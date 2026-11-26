@@ -160,8 +160,7 @@ impl PlayerImpl {
     pub(super) fn content_mark_position(&self, mark: SlotMark) -> Option<Position> {
         if mark.lane.frame == 0 {
             self.extent.media_origin.map(|origin| {
-                if self.segment.id == SegmentId::FIRST && self.segment.origin == Some(mark.position)
-                {
+                if self.segment.load_entry && self.segment.origin == Some(mark.position) {
                     self.position
                 } else {
                     mark.position.saturating_sub(origin)
@@ -333,6 +332,7 @@ mod tests {
         track.position = Position::from_millis(500);
         track.status = TrackStatus::Loaded;
         track.segment.origin = Some(raw);
+        track.segment.load_entry = true;
         track.extent.media_origin = Some(origin);
         track.observed_source = Some(AudioChunkInfo {
             spec,
