@@ -214,12 +214,44 @@ fn smoothing_coeff(sample_rate: f32, smoothing: SmootherConfig) -> SmoothingFilt
 
 #[cfg(test)]
 mod tests {
+    use kithara_test_fixtures::unit_fixtures::eq_silence;
     use kithara_test_utils::kithara;
 
     use super::*;
 
     fn linear(bank: &GainBank, band: usize) -> f32 {
         bank.gains[band].current()
+    }
+
+    #[kithara::test]
+    fn eq_gain_change_starts_smoothing() {
+        let mut bank = GainBank::new(
+            [GainDb::DEFAULT; 3].into_iter(),
+            44_100.0,
+            crate::consts::DEFAULT_EQ_SMOOTHING,
+        );
+        assert_eq!(linear(&bank, 0), 1.0);
+        bank.set(0, GainDb::MAX);
+        assert_eq!(linear(&bank, 0), 1.0);
+        assert_eq!(bank.target(0), Some(GainDb::MAX));
+        bank.tick();
+        assert!(linear(&bank, 0) > 1.0);
+        assert!(linear(&bank, 0) < GainDb::MAX.linear());
+    }
+
+    #[kithara::test]
+    fn eq_smooth_gain_converges(eq_silence: Vec<f32>) {
+        let mut bank = GainBank::new(
+            [GainDb::DEFAULT; 3].into_iter(),
+            44_100.0,
+            crate::consts::DEFAULT_EQ_SMOOTHING,
+        );
+        bank.set(0, GainDb::MAX);
+        let mut planes = vec![vec![0.0; eq_silence.len()]; 3];
+        bank.fill(&mut planes, eq_silence.len());
+        assert_eq!(linear(&bank, 0).to_bits(), GainDb::MAX.linear().to_bits());
+        assert_eq!(planes[0].last(), Some(&GainDb::MAX.linear()));
+        assert!(planes[1..].iter().flatten().all(|gain| *gain == 1.0));
     }
 
     /// `IsolatorEq::new` takes a plain `u32`, so a caller can hand the bank a
