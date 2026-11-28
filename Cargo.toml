@@ -86,6 +86,10 @@ members = [
     "tests/crates/hls-keys",
     "tests/crates/host",
     "tests/crates/play",
+    "tests/crates/play-quality-switch",
+    "tests/crates/play-resource",
+    "tests/crates/play-seek",
+    "tests/crates/play-stress",
     "tests/crates/queue",
     "tests/crates/queue-network",
     "tests/crates/queue-zvuk",
@@ -174,6 +178,10 @@ default-members = [
     "tests/crates/hls-keys",
     "tests/crates/host",
     "tests/crates/play",
+    "tests/crates/play-quality-switch",
+    "tests/crates/play-resource",
+    "tests/crates/play-seek",
+    "tests/crates/play-stress",
     "tests/crates/queue",
     "tests/crates/queue-network",
     "tests/crates/queue-zvuk",
@@ -813,6 +821,18 @@ opt-level = 1
 opt-level = 1
 
 [profile.test-release.package.kithara-play-tests]
+opt-level = 1
+
+[profile.test-release.package.kithara-play-quality-switch-tests]
+opt-level = 1
+
+[profile.test-release.package.kithara-play-resource-tests]
+opt-level = 1
+
+[profile.test-release.package.kithara-play-seek-tests]
+opt-level = 1
+
+[profile.test-release.package.kithara-play-stress-tests]
 opt-level = 1
 
 [profile.test-release.package.kithara-queue-tests]
