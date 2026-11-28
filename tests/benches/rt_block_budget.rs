@@ -40,7 +40,7 @@ use kithara_command::{
 };
 use kithara_integration_tests::{
     assets_ext::memory_asset_store,
-    bufpool_ext::{TestPools, pools},
+    bufpool_ext::{Pools, TestPools, pools},
     mock::PcmDeck,
 };
 use kithara_render::{
@@ -175,7 +175,7 @@ impl SessionInbox for BenchInbox {
 struct BenchMixer {
     processor: DeckMixer<BenchInbox>,
     limiter: Box<dyn AudioNodeProcessor>,
-    pools: TestPools,
+    pools: Pools,
     limited: [Vec<f32>; 2],
     extra: ProcExtra,
     control: ScopedSender<DeckProtocol, DeckProtocol>,
