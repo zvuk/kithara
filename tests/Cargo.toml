@@ -41,9 +41,22 @@ link = ["audio", "kithara/link", "kithara/queue"]
 # player coverage lives in this crate's full integration suite, so this closure
 # excludes the app, analysis, queue and user-simulation support.
 audio = [
+    "dep:axum",
+    "dep:firewheel",
     "dep:kithara-command",
+    "dep:kithara-dsp",
     "dep:kithara-render",
+    "dep:kithara-test-fixtures",
     "dep:kithara",
+    "dep:reqwest",
+    "dep:tower-http",
+    "dep:tower-service",
+    "dep:unimock",
+    "kithara-test-utils/hang",
+    "kithara-test-utils/http-server",
+    "kithara-test-utils/mock",
+    "kithara-test-utils/subscriber",
+    "kithara-test-utils/temp-dir",
     "kithara/abr",
     "kithara/assets",
     "kithara/audio",
@@ -72,12 +85,19 @@ audio = [
 ]
 # Helpers used by `kithara-stream-tests`: the in-memory source only.
 stream = ["dep:kithara", "kithara/events", "kithara/platform", "kithara/storage", "kithara/stream"]
+# Static PCM synchronization oracle only, without pulling in the player facade.
+cochlea = []
 # Browser targets deliberately name their closure instead of inheriting the
 # native default: native C++ decoder and stretch backends cannot compile there.
 wasm = [
     "dep:kithara-command",
     "dep:kithara-render",
+    "dep:kithara-test-fixtures",
     "dep:kithara",
+    "dep:reqwest",
+    "kithara-test-utils/hang",
+    "kithara-test-utils/mock",
+    "kithara-test-utils/subscriber",
     "kithara/full",
     "kithara/worker",
     "kithara/download",
@@ -124,7 +144,7 @@ usdt = ["dep:kithara", "kithara/usdt"]
 kithara-command = { workspace = true, optional = true }
 kithara-events = { workspace = true }
 kithara-render = { workspace = true, optional = true }
-kithara-test-utils = { workspace = true, features = ["test", "usdt", "mock", "hang", "http-server", "subscriber", "temp-dir"] }
+kithara-test-utils = { workspace = true, features = ["test", "usdt"] }
 
 # Crypto (for HLS encryption tests)
 aes = { workspace = true }
@@ -205,18 +225,18 @@ kithara = { workspace = true, default-features = false, optional = true, feature
 # --- Native-only dependencies ---
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 kithara = { features = ["test"], workspace = true, default-features = false, optional = true }
-kithara-dsp = { workspace = true }
+kithara-dsp = { workspace = true, optional = true }
 kithara-encode = { workspace = true, default-features = false, optional = true }
 kithara-record = { workspace = true, features = ["assets"], optional = true }
-kithara-test-fixtures = { workspace = true, default-features = false, features = ["encoded", "hls", "hls-inputs", "signal"] }
+kithara-test-fixtures = { workspace = true, default-features = false, features = ["encoded", "hls", "hls-inputs", "signal"], optional = true }
 
 async-trait = { workspace = true }
 
 # HTTP server. The axum stack is not available on WASM, which is the whole
 # reason these are declared per target rather than plainly.
-axum = { workspace = true }
+axum = { workspace = true, optional = true }
 cochlea-features = { workspace = true }
-firewheel = { workspace = true }
+firewheel = { workspace = true, optional = true }
 
 # Performance monitoring (optional)
 hotpath = { workspace = true, optional = true }
@@ -230,13 +250,13 @@ memory-stats = { workspace = true }
 # random stream so failures stay reproducible across CI re-runs.
 rand = { workspace = true }
 
-reqwest = { workspace = true, features = ["json", "rustls", "stream"] }
+reqwest = { workspace = true, features = ["json", "rustls", "stream"], optional = true }
 tokio = { workspace = true, features = ["process"] }
-tower-http = { workspace = true }
-tower-service = { workspace = true }
+tower-http = { workspace = true, optional = true }
+tower-service = { workspace = true, optional = true }
 
 # Mocking
-unimock = { workspace = true }
+unimock = { workspace = true, optional = true }
 
 # `v4` mints the random tokens the test server hands out; the workspace
 # default carries only `v5`. It stays off wasm: `v4` needs an RNG, and
@@ -252,11 +272,11 @@ kithara = { features = ["test"], workspace = true, default-features = false, opt
 # Only `signal` reaches wasm: the store and its accessors are a host
 # filesystem, and the wasm lane names assets through `SignalAsset` instead,
 # fetching their bytes from the native test server.
-kithara-test-fixtures = { workspace = true, default-features = false }
+kithara-test-fixtures = { workspace = true, default-features = false, optional = true }
 
 # WASM-specific
 js-sys = { workspace = true }
-reqwest = { workspace = true }
+reqwest = { workspace = true, optional = true }
 
 # The Web Audio backend reports its own start-up failures through `log`; without
 # the bridge a silent audio node is silent in the lane output too.
