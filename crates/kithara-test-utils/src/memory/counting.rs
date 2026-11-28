@@ -1,24 +1,11 @@
-//! Heap measurement for tests: a global allocator that counts what it hands
-//! out, so a test can charge a budget to the subsystem that spent it.
-//!
-//! A test binary installs it once at its root:
-//!
-//! ```ignore
-//! #[global_allocator]
-//! static HEAP: kithara_test_utils::memory::Counting = kithara_test_utils::memory::Counting;
-//! ```
-//!
-//! and then reads [`live_bytes`] around the construction it is measuring.
-//! [`measure`] wraps that pattern: it returns what the value it built holds,
-//! so a suite can name one line per subsystem instead of one total.
-
 use std::{
     alloc::{GlobalAlloc, Layout, System},
-    cell::Cell,
     sync::atomic::{AtomicIsize, Ordering},
 };
 
-/// Live heap bytes, maintained by [`Counting`].
+use super::excluded;
+
+/// Live and peak heap byte counters maintained by [`Counting`].
 ///
 /// Signed, because the counter only sees what this binary allocates: a target
 /// that links `std` dynamically frees buffers through here that `std` itself
@@ -26,49 +13,33 @@ use std::{
 /// unsigned that free would underflow it and the next allocation would panic
 /// on the overflowing add — a panic inside the global allocator, which the
 /// runtime can only answer by aborting the process.
-static LIVE_BYTES: AtomicIsize = AtomicIsize::new(0);
-/// Highest [`LIVE_BYTES`] since the last [`reset_peak`].
-static PEAK_BYTES: AtomicIsize = AtomicIsize::new(0);
-
-thread_local! {
-    static EXCLUDED: Cell<bool> = const { Cell::new(false) };
+struct Counters {
+    live: AtomicIsize,
+    peak: AtomicIsize,
 }
 
-#[doc(hidden)]
-#[must_use]
-#[derive(Debug)]
-pub struct ThreadExclusion {
-    previous: bool,
-}
-
-impl Drop for ThreadExclusion {
-    fn drop(&mut self) {
-        let previous = self.previous;
-        let _ = EXCLUDED.try_with(|excluded| excluded.set(previous));
+impl Counters {
+    const fn new() -> Self {
+        Self {
+            live: AtomicIsize::new(0),
+            peak: AtomicIsize::new(0),
+        }
     }
 }
 
-#[doc(hidden)]
-pub fn exclude_current_thread() -> ThreadExclusion {
-    let previous = EXCLUDED.with(|excluded| excluded.replace(true));
-    ThreadExclusion { previous }
-}
-
-fn excluded() -> bool {
-    EXCLUDED.try_with(Cell::get).unwrap_or(false)
-}
+static COUNTERS: Counters = Counters::new();
 
 /// Live heap bytes this process currently holds, and zero while the balance
 /// stands below where it started.
 #[must_use]
 pub fn live_bytes() -> usize {
-    above_zero(LIVE_BYTES.load(Ordering::Relaxed))
+    above_zero(COUNTERS.live.load(Ordering::Relaxed))
 }
 
 /// Highest live heap since the last [`reset_peak`].
 #[must_use]
 pub fn peak_bytes() -> usize {
-    above_zero(PEAK_BYTES.load(Ordering::Relaxed))
+    above_zero(COUNTERS.peak.load(Ordering::Relaxed))
 }
 
 /// A balance as a count of bytes: what it holds, or nothing once it has fallen
@@ -79,7 +50,9 @@ fn above_zero(balance: isize) -> usize {
 
 /// Drop the recorded peak to what is live now.
 pub fn reset_peak() {
-    PEAK_BYTES.store(LIVE_BYTES.load(Ordering::Relaxed), Ordering::Relaxed);
+    COUNTERS
+        .peak
+        .store(COUNTERS.live.load(Ordering::Relaxed), Ordering::Relaxed);
 }
 
 /// Bytes still live after `build` returns, and the peak it passed through.
@@ -108,10 +81,15 @@ pub struct Heap {
 }
 
 impl Heap {
+    const BYTES_PER_KIB: usize = 1024;
+
     /// Render as whole kilobytes, for a one-line-per-subsystem report.
     #[must_use]
     pub fn kib(&self) -> (usize, usize) {
-        (self.held / 1024, self.peak / 1024)
+        (
+            self.held / Self::BYTES_PER_KIB,
+            self.peak / Self::BYTES_PER_KIB,
+        )
     }
 }
 
@@ -125,7 +103,7 @@ unsafe impl GlobalAlloc for Counting {
         // SAFETY: forwarded verbatim to the system allocator.
         let ptr = unsafe { System.alloc(layout) };
         if !ptr.is_null() {
-            charge(layout.size());
+            record_alloc(ptr, layout.size());
         }
         ptr
     }
@@ -134,47 +112,61 @@ unsafe impl GlobalAlloc for Counting {
         // SAFETY: forwarded verbatim to the system allocator.
         let ptr = unsafe { System.alloc_zeroed(layout) };
         if !ptr.is_null() {
-            charge(layout.size());
+            record_alloc(ptr, layout.size());
         }
         ptr
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        release(layout.size());
+        if !excluded::take(ptr) {
+            release(layout.size());
+        }
         // SAFETY: forwarded verbatim to the system allocator.
         unsafe { System.dealloc(ptr, layout) }
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        let was_excluded = excluded::take(ptr);
         // SAFETY: forwarded verbatim to the system allocator.
         let moved = unsafe { System.realloc(ptr, layout, new_size) };
-        if !moved.is_null() {
-            if let Some(grown) = new_size.checked_sub(layout.size()) {
-                charge(grown);
-            } else {
-                release(layout.size() - new_size);
+        if moved.is_null() {
+            if was_excluded && !excluded::insert(ptr) {
+                charge(layout.size());
             }
+            return moved;
+        }
+        if was_excluded {
+            if !excluded::insert(moved) {
+                charge(new_size);
+            }
+        } else if let Some(grown) = new_size.checked_sub(layout.size()) {
+            charge(grown);
+        } else {
+            release(layout.size() - new_size);
         }
         moved
     }
 }
 
-/// Add `bytes` to the live total and raise the peak when that is a new high.
-fn charge(bytes: usize) {
-    if excluded() {
+/// Record a live allocation as excluded or charge it to the process counters.
+fn record_alloc(ptr: *mut u8, bytes: usize) {
+    if excluded::is_active() && excluded::insert(ptr) {
         return;
     }
+    charge(bytes);
+}
+
+/// Add `bytes` to the live total and raise the peak when that is a new high.
+fn charge(bytes: usize) {
     let bytes = bytes as isize;
-    let live = LIVE_BYTES
+    let live = COUNTERS
+        .live
         .fetch_add(bytes, Ordering::Relaxed)
         .wrapping_add(bytes);
-    PEAK_BYTES.fetch_max(live, Ordering::Relaxed);
+    COUNTERS.peak.fetch_max(live, Ordering::Relaxed);
 }
 
 /// Take `bytes` off the live total.
 fn release(bytes: usize) {
-    if excluded() {
-        return;
-    }
-    LIVE_BYTES.fetch_sub(bytes as isize, Ordering::Relaxed);
+    COUNTERS.live.fetch_sub(bytes as isize, Ordering::Relaxed);
 }

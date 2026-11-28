@@ -22,19 +22,17 @@ impl LoadGuard {
     #[cfg(feature = "load")]
     #[must_use]
     pub fn start() -> Self {
+        let _exclusion = crate::memory::exclude_current_thread();
         let count = thread::available_parallelism().map_or(1, usize::from);
         let (stops, spinners) = (0..count)
             .map(|_| {
                 let (stop, stopped) = mpsc::channel::<()>();
-                let spinner = thread::Builder::new()
-                    .name("kithara-test-load".into())
-                    .spawn(move || {
-                        let _exclusion = crate::memory::exclude_current_thread();
-                        while matches!(stopped.try_recv(), Err(TryRecvError::Empty)) {
-                            hint::spin_loop();
-                        }
-                    })
-                    .unwrap_or_else(|error| panic!("spawn a load spinner: {error}"));
+                let spinner = crate::memory::spawn_excluded("kithara-test-load", move || {
+                    while matches!(stopped.try_recv(), Err(TryRecvError::Empty)) {
+                        hint::spin_loop();
+                    }
+                })
+                .unwrap_or_else(|error| panic!("spawn a load spinner: {error}"));
                 (stop, spinner)
             })
             .unzip();
