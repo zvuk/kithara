@@ -24,7 +24,6 @@ use kithara_test_utils::{
     kithara,
 };
 
-#[path = "dsp_properties/eq_response.rs"]
 mod eq_response;
 
 const HOST_RATE: u16 = 48_000;
