@@ -1,13 +1,13 @@
 use vello::{
     Scene,
     kurbo::{Affine, Rect as KurboRect},
-    peniko::{ImageBrush, ImageData},
+    peniko::ImageData,
 };
 
 use crate::{
     backends::{
         VelloBackend,
-        vello::backend::{has_system_text, placed},
+        vello::backend::{draw_image, has_system_text},
     },
     draw::{Backend, Caps, DrawList, Geom, Image, Paint, Pen, Rect, Rgba, Transform, replay},
     shaping::GlyphRun,
@@ -68,8 +68,7 @@ where
             tracing::error!(?image, "Vello device image has an inconsistent extent");
             return;
         }
-        self.scene
-            .draw_image(&ImageBrush::new(data.clone()), placed(image, rect, turn));
+        draw_image(self.scene, data.clone(), image, rect, turn);
     }
 
     delegate::delegate! {

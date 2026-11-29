@@ -73,7 +73,11 @@ pub(crate) fn max_bucket(buckets: &[WaveBucket], range: Range<usize>) -> Option<
 }
 
 pub(crate) fn norm_to_x(norm: f32, window: &Range<f32>, width: f32) -> f32 {
-    (norm - window.start) / (window.end - window.start) * width
+    let span = f64::from(window.end) - f64::from(window.start);
+    if span <= 0.0 {
+        return 0.0;
+    }
+    ((f64::from(norm) - f64::from(window.start)) / span * f64::from(width)).as_()
 }
 
 pub(crate) fn visible_marks<'a>(marks: &'a [f32], window: &Range<f32>) -> &'a [f32] {

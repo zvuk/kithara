@@ -9,7 +9,7 @@ use vello::{
     },
     peniko::{
         Blob, Brush, Color, ColorStop, Fill, FontData, Gradient, ImageAlphaType, ImageBrush,
-        ImageData, ImageFormat,
+        ImageData, ImageFormat, ImageQuality,
     },
 };
 
@@ -93,6 +93,35 @@ pub(in crate::backends) fn placed(image: &Image, rect: Rect, turn: f32) -> Affin
         .then_translate(Vec2::new(-centre.0, -centre.1))
         .then_rotate(f64::from(turn))
         .then_translate(Vec2::new(centre.0, centre.1))
+}
+
+/// Draws an image brush with bilinear sampling aligned to pixel centres.
+///
+/// Vello 0.6 evaluates `fine.wgsl` image UVs at integer pixel corners and then
+/// subtracts `0.5`, shifting bilinear samples by half a texel. Translating the
+/// brush by `(-0.5, -0.5)` in image space cancels that offset without moving
+/// the painted rectangle.
+pub(in crate::backends) fn draw_image(
+    scene: &mut Scene,
+    data: ImageData,
+    image: &Image,
+    rect: Rect,
+    turn: f32,
+) {
+    let brush = ImageBrush::new(data).with_quality(ImageQuality::Medium);
+    let bounds = KurboRect::new(
+        0.0,
+        0.0,
+        f64::from(image.width()),
+        f64::from(image.height()),
+    );
+    scene.fill(
+        Fill::NonZero,
+        placed(image, rect, turn),
+        &brush,
+        Some(Affine::translate((-0.5, -0.5))),
+        &bounds,
+    );
 }
 
 pub(in crate::backends) fn has_system_text(list: &DrawList) -> bool {
@@ -189,8 +218,7 @@ impl Backend for VelloBackend<'_> {
             );
             return;
         };
-        self.scene
-            .draw_image(&ImageBrush::new(data), placed(image, rect, turn));
+        draw_image(self.scene, data, image, rect, turn);
     }
 
     fn stroke(&mut self, geom: &Geom, color: Rgba, pen: Pen) {
