@@ -789,7 +789,9 @@ mod tests {
 
             fn next_packet(&mut self) -> Result<Option<Packet>> {
                 if let Some(reported) = self.reported.take() {
-                    drop(reported.send(current_nice()));
+                    reported
+                        .send(current_nice())
+                        .expect("receiver waits for parser nice");
                 }
                 Ok(None)
             }
