@@ -1,7 +1,7 @@
 use std::sync::OnceLock;
 
 use kithara::{
-    host::{HostConfig, HostOwned, HostSettingsControl},
+    host::{HostConfig, HostOwned, HostSettingsControl, RealtimeOutput},
     platform::{CancelScope, sync::Mutex},
     play::{DeckControl, HostedDeck, PlayError, PlayWorkerConfig},
 };
@@ -47,7 +47,55 @@ impl SessionHost {
     }
 }
 
-static HOST: OnceLock<Mutex<Option<SessionHost>>> = OnceLock::new();
+static HOST: OnceLock<Mutex<ProcessHost>> = OnceLock::new();
+
+/// Output backend selected for the process-wide realtime `Host`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, kithara_derive::Mirror)]
+#[mirror(into = RealtimeOutput)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum FfiRealtimeOutput {
+    /// Platform audio output device.
+    #[default]
+    Device,
+    /// Device-free realtime pacer that pulls audio blocks without opening hardware.
+    Null,
+}
+
+#[derive(Default)]
+struct ProcessHost {
+    output: RealtimeOutput,
+    started: bool,
+    session: Option<SessionHost>,
+}
+
+impl ProcessHost {
+    fn active(&mut self) -> Result<&mut SessionHost, PlayError> {
+        if self.session.is_none() {
+            let pools = crate::pools::build()?;
+            let config = HostConfig::builder(pools.clone())
+                .output(self.output)
+                .build();
+            self.session = Some(SessionHost::new(config, pools)?);
+            self.started = true;
+        }
+        self.session.as_mut().ok_or(PlayError::SessionGone {
+            reason: "process audio Host is unavailable",
+        })
+    }
+
+    fn set_output(&mut self, output: RealtimeOutput) -> Result<(), FfiError> {
+        if self.started && self.output != output {
+            return Err(FfiError::InvalidArgument {
+                reason: format!(
+                    "host output is already locked to {:?} after start; cannot switch to {output:?}",
+                    self.output
+                ),
+            });
+        }
+        self.output = output;
+        Ok(())
+    }
+}
 
 #[cfg(all(test, feature = "mock"))]
 pub(crate) mod mock {
@@ -74,12 +122,13 @@ pub(crate) mod mock {
             .try_lock()
             .expect("the process Host fixture is uncontended");
         assert!(
-            slot.is_none(),
+            slot.session.is_none(),
             "the fixture starts before a process Host exists"
         );
         let pools = crate::pools::build().expect("FFI pools");
         let config = HostConfig::offline(pools.clone()).build();
-        *slot = Some(SessionHost::new(config, pools).expect("offline FFI Host"));
+        slot.session = Some(SessionHost::new(config, pools).expect("offline FFI Host"));
+        slot.started = true;
     }
 
     pub(crate) fn render(
@@ -89,7 +138,10 @@ pub(crate) mod mock {
         let mut slot = host()
             .try_lock()
             .expect("the process Host fixture is uncontended");
-        let session = slot.as_mut().expect("offline process Host is installed");
+        let session = slot
+            .session
+            .as_mut()
+            .expect("offline process Host is installed");
         let request = OfflineRenderRequest::builder()
             .spec(AudioSpec::new(2, session.host.sample_rate()))
             .frames(frames)
@@ -100,18 +152,23 @@ pub(crate) mod mock {
     }
 }
 
-fn host() -> &'static Mutex<Option<SessionHost>> {
-    HOST.get_or_init(|| Mutex::new(None))
+fn host() -> &'static Mutex<ProcessHost> {
+    HOST.get_or_init(|| Mutex::new(ProcessHost::default()))
 }
 
-fn active_host(slot: &mut Option<SessionHost>) -> Result<&mut SessionHost, PlayError> {
-    if let Some(session) = slot {
-        Ok(session)
-    } else {
-        let pools = crate::pools::build()?;
-        let config = HostConfig::builder(pools.clone()).build();
-        Ok(slot.insert(SessionHost::new(config, pools)?))
-    }
+/// Configure the output backend for the process-wide audio `Host`.
+///
+/// Call before the first [`AudioPlayer`] is created. Repeating the active
+/// mode is allowed; requesting a different mode after the Host has started
+/// returns [`FfiError::InvalidArgument`].
+///
+/// # Errors
+///
+/// Returns [`FfiError::InvalidArgument`] when the Host has already started
+/// with a different output backend.
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn set_host_output(output: FfiRealtimeOutput) -> Result<(), FfiError> {
+    host().lock().set_output(output.into())
 }
 
 pub(crate) fn insert_with<P>(build: impl FnOnce(FfiWorker) -> P) -> Result<HostOwned<P>, PlayError>
@@ -119,19 +176,22 @@ where
     P: HostedDeck<FfiPools> + DeckControl,
 {
     let mut slot = host().lock();
-    let session = active_host(&mut slot)?;
-    let player = build(session.worker.clone());
-    let result = session.host.insert(player);
-    let tear_down = result.is_err() && session.host.is_empty();
-    if tear_down {
-        drop(slot.take());
-    }
+    let result = {
+        let session = slot.active()?;
+        let player = build(session.worker.clone());
+        let inserted = session.host.insert(player);
+        let tear_down = inserted.is_err() && session.host.is_empty();
+        (inserted, tear_down)
+    };
+    let (inserted, tear_down) = result;
+    let retired = tear_down.then(|| slot.session.take()).flatten();
     drop(slot);
-    result
+    drop(retired);
+    inserted
 }
 
 fn with_active<R>(apply: impl FnOnce(&FfiHost) -> Result<R, PlayError>) -> Result<R, PlayError> {
-    host().lock().as_ref().map_or(
+    host().lock().session.as_ref().map_or(
         Err(PlayError::SessionGone {
             reason: "process audio Host is unavailable",
         }),
@@ -144,14 +204,17 @@ where
     P: DeckControl,
 {
     let mut slot = host().lock();
-    let active = slot.as_mut().ok_or(PlayError::SessionGone {
+    let active = slot.session.as_mut().ok_or(PlayError::SessionGone {
         reason: "process audio Host is unavailable",
     })?;
     active.host.remove(player)?;
-    if active.host.is_empty() {
-        drop(slot.take());
-    }
+    let retired = active
+        .host
+        .is_empty()
+        .then(|| slot.session.take())
+        .flatten();
     drop(slot);
+    drop(retired);
     Ok(())
 }
 
@@ -181,5 +244,44 @@ impl AudioPlayer {
     /// Returns [`FfiError`] when the audio session rejects the change.
     pub fn set_ducking_mode(&self, mode: FfiDuckingMode) -> Result<(), FfiError> {
         with_active(|host| host.set_ducking(mode.into())).map_err(FfiError::from)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara_test_utils::kithara;
+
+    use super::{FfiRealtimeOutput, ProcessHost, RealtimeOutput};
+    use crate::types::FfiError;
+
+    #[kithara::test(native, flash(false))]
+    fn process_host_output_allows_prestart_change_and_rejects_poststart_conflict() {
+        let mut slot = ProcessHost::default();
+        assert_eq!(slot.output, RealtimeOutput::Device);
+
+        slot.set_output(FfiRealtimeOutput::Null.into())
+            .expect("switch before start");
+        slot.set_output(FfiRealtimeOutput::Device.into())
+            .expect("switch back before start");
+        slot.set_output(FfiRealtimeOutput::Null.into())
+            .expect("select null before start");
+
+        assert!(
+            slot.active().is_ok(),
+            "null FfiHost starts without hardware"
+        );
+        assert!(slot.started);
+
+        assert!(
+            slot.set_output(RealtimeOutput::Null).is_ok(),
+            "repeating active output mode is idempotent"
+        );
+        assert!(
+            matches!(
+                slot.set_output(RealtimeOutput::Device),
+                Err(FfiError::InvalidArgument { .. })
+            ),
+            "changing output mode after Host start must fail explicitly"
+        );
     }
 }

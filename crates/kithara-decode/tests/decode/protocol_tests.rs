@@ -4,14 +4,14 @@ use kithara_decode::{Decoder, DecoderChunkOutcome, DecoderConfig, DecoderFactory
 use kithara_platform::time::Duration;
 use kithara_signal::AudioChunk;
 use kithara_stream::{AudioCodec, ContainerFormat, MediaInfo};
-#[cfg(feature = "apple")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 use kithara_test_fixtures::assets::{alac_silence_1s, flac_unknown_length_saw_1s};
 use kithara_test_fixtures::{assets::sine_wav_a440_full_scale_2s, fixtures::tone_mp3};
 use kithara_test_utils::{
     bufpool::{TestPools, pools},
     kithara,
 };
-#[cfg(feature = "apple")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 use num_traits::AsPrimitive;
 
 mod consts {
@@ -24,7 +24,7 @@ mod consts {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Backend {
     Default,
-    #[cfg(feature = "apple")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     Apple,
 }
 
@@ -59,7 +59,7 @@ impl Backend {
         use kithara_decode::DecoderBackend;
         match self {
             Self::Default => DecoderBackend::default(),
-            #[cfg(feature = "apple")]
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
             Self::Apple => DecoderBackend::Apple,
         }
     }
@@ -81,7 +81,7 @@ fn drain_all(decoder: &mut dyn Decoder) -> Vec<f32> {
 }
 
 /// L2 norm of a PCM slice.
-#[cfg(feature = "apple")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 fn l2_norm(samples: &[f32]) -> f64 {
     samples
         .iter()
@@ -92,7 +92,7 @@ fn l2_norm(samples: &[f32]) -> f64 {
 
 #[kithara::test]
 #[case::default(Backend::Default)]
-#[cfg_attr(feature = "apple", case::apple(platform = apple, Backend::Apple))]
+#[case::apple(platform = apple, Backend::Apple)]
 fn spec_after_create_is_consistent_across_backends(
     #[case] backend: Backend,
     tone_mp3: &'static [u8],
@@ -109,7 +109,7 @@ fn spec_after_create_is_consistent_across_backends(
 
 #[kithara::test]
 #[case::default(Backend::Default)]
-#[cfg_attr(feature = "apple", case::apple(platform = apple, Backend::Apple))]
+#[case::apple(platform = apple, Backend::Apple)]
 fn duration_after_create_is_consistent_across_backends(
     #[case] backend: Backend,
     tone_mp3: &'static [u8],
@@ -139,7 +139,7 @@ fn duration_after_create_is_consistent_across_backends(
 
 #[kithara::test]
 #[case::default(Backend::Default)]
-#[cfg_attr(feature = "apple", case::apple(platform = apple, Backend::Apple))]
+#[case::apple(platform = apple, Backend::Apple)]
 fn total_frames_are_consistent_across_backends(#[case] backend: Backend, tone_mp3: &'static [u8]) {
     let frames = |backend: Backend| {
         let mut dec = backend.make_mp3(tone_mp3);
@@ -159,7 +159,7 @@ fn total_frames_are_consistent_across_backends(#[case] backend: Backend, tone_mp
 
 #[kithara::test]
 #[case::default(Backend::Default)]
-#[cfg_attr(feature = "apple", case::apple(platform = apple, Backend::Apple))]
+#[case::apple(platform = apple, Backend::Apple)]
 fn seek_then_first_chunk_timestamp_is_after_target(
     #[case] backend: Backend,
     tone_mp3: &'static [u8],
@@ -181,7 +181,7 @@ fn seek_then_first_chunk_timestamp_is_after_target(
 
 #[kithara::test]
 #[case::default(Backend::Default)]
-#[cfg_attr(feature = "apple", case::apple(platform = apple, Backend::Apple))]
+#[case::apple(platform = apple, Backend::Apple)]
 fn end_of_stream_returns_none_repeatedly(#[case] backend: Backend, tone_mp3: &'static [u8]) {
     let mut dec = backend.make_mp3(tone_mp3);
     while matches!(
@@ -200,7 +200,7 @@ fn end_of_stream_returns_none_repeatedly(#[case] backend: Backend, tone_mp3: &'s
 
 #[kithara::test]
 #[case::default(Backend::Default)]
-#[cfg_attr(feature = "apple", case::apple(platform = apple, Backend::Apple))]
+#[case::apple(platform = apple, Backend::Apple)]
 fn wav_pcm_round_trip_matches_signal_across_backends(
     #[case] backend: Backend,
     protocol_wav: &'static [u8],
@@ -241,14 +241,14 @@ fn wav_pcm_round_trip_matches_signal_across_backends(
 /// Standalone (non-fMP4) container codecs the Apple `AudioFileServices`
 /// path must decode. Each case yields the encoded fixture bytes plus the
 /// `MediaInfo` the production stream layer detects for it.
-#[cfg(feature = "apple")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 #[derive(Clone, Copy, Debug)]
 enum StandaloneCase {
     AlacM4a,
     NativeFlac,
 }
 
-#[cfg(feature = "apple")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 impl StandaloneCase {
     fn fixture(self, standalone_audio: [&'static [u8]; 2]) -> (Vec<u8>, MediaInfo) {
         match self {
@@ -275,7 +275,6 @@ impl StandaloneCase {
 /// is the regression contract: zvuk `streamfl` tracks are raw `fLaC`
 /// bitstreams that the device must decode through the Apple backend (the
 /// only decoder shipped in the iOS build — no Symphonia fallback).
-#[cfg(feature = "apple")]
 #[kithara::test(platform = apple)]
 #[case::alac(StandaloneCase::AlacM4a)]
 #[case::native_flac(StandaloneCase::NativeFlac)]
@@ -308,7 +307,6 @@ fn apple_decodes_standalone(#[case] case: StandaloneCase, standalone_audio: [&'s
     }
 }
 
-#[cfg(feature = "apple")]
 #[kithara::test(platform = apple)]
 fn full_decode_l2_norm_matches_within_tolerance(tone_mp3: &'static [u8]) {
     const TOL_REL: f64 = 0.02;
@@ -341,7 +339,7 @@ fn protocol_wav() -> &'static [u8] {
     sine_wav_a440_full_scale_2s().bytes()
 }
 
-#[cfg(feature = "apple")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 #[kithara::fixture]
 fn standalone_audio() -> [&'static [u8]; 2] {
     let flac = flac_unknown_length_saw_1s().bytes();

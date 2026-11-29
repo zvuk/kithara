@@ -3119,18 +3119,10 @@ checks = [
 program = "just"
 steps = [
   { args = [
-    "lint",
-    "full",
-  ], label = "full lint gate", args_by_kind = { branch = [
     "check",
     "clippy",
-  ], merge-request = [
-    "check",
-    "clippy",
-  ], quarantine = [
-    "check",
-    "clippy",
-  ] } },
+    "--lane=apple",
+  ], label = "Apple Clippy gate" },
 ]
 role = "platforms"
 kinds_gitlab = [
@@ -3166,7 +3158,8 @@ steps = [
   { args = [
     "check",
     "workspace",
-  ], label = "MSRV workspace check", env = { RUSTUP_TOOLCHAIN = "{pin.msrv_toolchain}" } },
+    "--lane=apple",
+  ], label = "Apple MSRV check", env = { RUSTUP_TOOLCHAIN = "{pin.msrv_toolchain}" } },
 ]
 role = "platforms"
 kinds_gitlab = ["platforms", "main", "nightly"]
@@ -3240,6 +3233,8 @@ steps = [
   { args = [
     "test",
     "run",
+    "--lane=apple",
+    "--platform=apple",
     "--flash=on",
     "--no-block=on",
     "--profile",
@@ -3250,24 +3245,6 @@ steps = [
     "--lane=apple",
     "--platform=apple",
     "--selection-output=.ci-artifacts/junit/apple-test.selection.json",
-    "--flash=on",
-    "--no-block=on",
-    "--profile",
-    "ci",
-  ], merge-request = [
-    "test",
-    "run",
-    "--lane=apple",
-    "--platform=apple",
-    "--flash=on",
-    "--no-block=on",
-    "--profile",
-    "ci",
-  ], quarantine = [
-    "test",
-    "run",
-    "--lane=apple",
-    "--platform=apple",
     "--flash=on",
     "--no-block=on",
     "--profile",
@@ -3284,35 +3261,6 @@ kinds_gitlab = [
   "nightly",
   "release",
 ]
-kinds_github = []
-timeout_minutes = 60
-
-[ext.ci.lanes.apple-test-utils]
-semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
-  "apple-sdk",
-] }
-cache_group = "macos"
-label = "Apple"
-os = "macos"
-tools = ["cargo", "just", "sccache", "kache", "swift", "xcodebuild", "xcodegen"]
-checks = [
-  { tool = "xcodebuild", args = [
-    "-version",
-  ] },
-  { tool = "xcodebuild", args = [
-    "-checkFirstLaunchStatus",
-  ] },
-]
-kinds_refused = { quarantine = "quarantine pipelines do not run Apple test utilities" }
-program = "just"
-steps = [
-  { args = [
-    "test",
-    "test-utils",
-  ], label = "Test utilities at checked-out revision" },
-]
-role = "platforms"
-kinds_gitlab = ["platforms", "main", "nightly"]
 kinds_github = []
 timeout_minutes = 60
 
@@ -3339,6 +3287,8 @@ steps = [
   { args = [
     "test",
     "run",
+    "--lane=apple",
+    "--platform=apple",
     "--flash=off",
     "--profile",
     "ci",
@@ -4294,7 +4244,6 @@ timeout_minutes = 180
 ".gitlab/ci/apple.yml::apple:swift-test" = ["apple-swift-test"]
 ".gitlab/ci/apple.yml::apple:test" = ["apple-test"]
 ".gitlab/ci/apple.yml::apple:test-flash-off" = ["apple-test-flash-off"]
-".gitlab/ci/apple.yml::apple:test-utils" = ["apple-test-utils"]
 ".gitlab/ci/apple.yml::apple:xcframework" = ["apple-xcframework"]
 ".gitlab/ci/deep.yml::deep:bench" = ["deep-bench"]
 ".gitlab/ci/deep.yml::deep:perf" = ["deep-perf"]
