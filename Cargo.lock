@@ -6168,11 +6168,67 @@ dependencies = [
 ]
 
 [[package]]
-name = "kithara-play-tests"
+name = "kithara-play-quality-switch-tests"
 version = "0.0.1-alpha5"
 dependencies = [
  "cochlea-features",
  "derive_more",
+ "kithara",
+ "kithara-integration-tests",
+ "kithara-render",
+ "kithara-test-dylib",
+ "kithara-test-fixtures",
+ "kithara-test-utils",
+ "num-traits",
+ "rustfft",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "kithara-play-resource-tests"
+version = "0.0.1-alpha5"
+dependencies = [
+ "kithara",
+ "kithara-integration-tests",
+ "kithara-test-dylib",
+ "kithara-test-fixtures",
+ "kithara-test-utils",
+ "num-traits",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "kithara-play-seek-tests"
+version = "0.0.1-alpha5"
+dependencies = [
+ "kithara",
+ "kithara-integration-tests",
+ "kithara-test-dylib",
+ "kithara-test-fixtures",
+ "kithara-test-utils",
+ "num-traits",
+ "url",
+]
+
+[[package]]
+name = "kithara-play-stress-tests"
+version = "0.0.1-alpha5"
+dependencies = [
+ "kithara",
+ "kithara-integration-tests",
+ "kithara-test-dylib",
+ "kithara-test-utils",
+ "num-traits",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "kithara-play-tests"
+version = "0.0.1-alpha5"
+dependencies = [
  "kithara",
  "kithara-command",
  "kithara-config",
@@ -6182,7 +6238,6 @@ dependencies = [
  "kithara-test-fixtures",
  "kithara-test-utils",
  "num-traits",
- "rustfft",
  "tracing",
  "url",
 ]

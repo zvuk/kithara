@@ -64,6 +64,8 @@ futures-io = { workspace = true, features = ["default", "std"] }
 getrandom-03 = { workspace = true, features = ["std"] }
 hashbrown-014 = { workspace = true, features = ["ahash", "allocator-api2", "default", "inline-more", "raw"] }
 hashbrown-016 = { workspace = true, features = ["allocator-api2", "default", "default-hasher", "equivalent", "inline-more", "raw-entry"] }
+num-complex = { workspace = true, features = ["bytemuck", "default", "libm", "std"] }
+num-integer = { workspace = true, features = ["default", "i128", "std"] }
 serde_json = { workspace = true, features = ["alloc", "float_roundtrip", "raw_value", "std"] }
 toml_datetime-07 = { workspace = true, features = ["alloc", "default", "serde", "std"] }
 toml_datetime-1 = { workspace = true, features = ["alloc", "default", "serde", "std"] }
