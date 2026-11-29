@@ -8,11 +8,6 @@ repository.workspace = true
 description = "Build-time fixture generation: asset definitions, their dependency graph, and the accessors written for them."
 publish = false
 
-[[bin]]
-name = "measure-candidates"
-path = "src/bin/measure_candidates/main.rs"
-required-features = ["library"]
-
 [features]
 # Families. Each one registers the assets declared in its own `src/defs` file;
 # a build that enables none registers only the synthetic PCM they all build on.
