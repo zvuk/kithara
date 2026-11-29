@@ -99,6 +99,9 @@ pub(crate) struct CiPins {
     pub(crate) rustfs_macos_arm64_sha256: String,
     pub(crate) rustup_version: String,
     pub(crate) rustup_windows_sha256: String,
+    pub(crate) skillevaluator_tier1_image: String,
+    pub(crate) skillevaluator_version: String,
+    pub(crate) skillspector_version: String,
     pub(crate) stable_toolchain: String,
     pub(crate) windows_eval_iso_sha256: String,
     pub(crate) windows_eval_iso_url: String,
@@ -178,6 +181,15 @@ impl CiPins {
             ("rtsan_version", self.rtsan_version.as_str()),
             ("rustfs_version", self.rustfs_version.as_str()),
             ("rustup_version", self.rustup_version.as_str()),
+            (
+                "skillevaluator_tier1_image",
+                self.skillevaluator_tier1_image.as_str(),
+            ),
+            (
+                "skillevaluator_version",
+                self.skillevaluator_version.as_str(),
+            ),
+            ("skillspector_version", self.skillspector_version.as_str()),
             ("stable_toolchain", self.stable_toolchain.as_str()),
             ("windows_eval_iso_url", self.windows_eval_iso_url.as_str()),
         ] {
