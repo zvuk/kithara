@@ -856,22 +856,29 @@ impl ProductHarness {
     /// Ticks every deck from the host owner thread, as the app update loop
     /// would.
     async fn tick_all(&self, case: SyncCase) -> kithara::warp::BeatGridSnapshot {
-        use ::kithara::warp::BeatGrid;
+        let mut tick = self.ticker(case);
+        self.host.with(move |host| tick(host)).await
+    }
+
+    /// The owner-thread work of one tick: every deck ticks, then the host
+    /// grid is read.
+    fn ticker<H: ::kithara::warp::BeatGrid>(
+        &self,
+        case: SyncCase,
+    ) -> impl FnMut(&mut H) -> kithara::warp::BeatGridSnapshot + Send + 'static {
         let controls: Vec<_> = self
             .decks
             .iter()
             .map(|deck| deck.control().clone())
             .collect();
-        self.host
-            .with(move |host| {
-                for (index, control) in controls.iter().enumerate() {
-                    control
-                        .tick()
-                        .unwrap_or_else(|error| panic!("{}: tick deck {index}: {error}", case.id));
-                }
-                host.snapshot()
-            })
-            .await
+        move |host| {
+            for (index, control) in controls.iter().enumerate() {
+                control
+                    .tick()
+                    .unwrap_or_else(|error| panic!("{}: tick deck {index}: {error}", case.id));
+            }
+            host.snapshot()
+        }
     }
 
     #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
@@ -880,19 +887,17 @@ impl ProductHarness {
             "{}: rendering {frames} frames from {}",
             case.id, self.output_frames
         ));
-        let grid = self.tick_all(case).await;
         let start_frame = SessionFrame::new(
             i64::try_from(self.output_frames).expect("observed Host frame fits its session axis"),
         );
-        self.host_grids.push((start_frame, grid));
         let start = self.output_frames;
         let end = start
             .checked_add(u64::try_from(frames).expect("render frame count fits u64"))
             .expect("offline render timeline fits u64");
-        let samples = self.host.render(frames).await;
+        let (before, samples, grid) = self.host.render_observed(frames, self.ticker(case)).await;
+        self.host_grids.push((start_frame, before));
         assert_eq!(self.host.position(), end);
         hang_reset!();
-        let grid = self.tick_all(case).await;
         let end_frame = SessionFrame::new(
             i64::try_from(end).expect("observed Host frame fits its session axis"),
         );
