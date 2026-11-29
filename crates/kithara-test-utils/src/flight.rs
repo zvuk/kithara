@@ -1,7 +1,7 @@
 use std::{
     collections::VecDeque,
     fmt::{self, Write as _},
-    hash::{DefaultHasher, Hash as _, Hasher as _},
+    hash::{Hash as _, Hasher},
     sync::{
         Arc, Mutex, MutexGuard, OnceLock, PoisonError,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -93,6 +93,78 @@ thread_local! {
     static THREAD_RECORDER: ThreadRecorder = ThreadRecorder::new();
 }
 
+#[derive(Clone, Default)]
+struct KeyHasher(u64);
+
+impl KeyHasher {
+    const SEED: u64 = 0x517c_c1b7_2722_0a95;
+
+    const fn new() -> Self {
+        Self(0)
+    }
+
+    #[inline]
+    const fn mix(&mut self, word: u64) {
+        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(Self::SEED);
+    }
+}
+
+impl Hasher for KeyHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        let (chunks, tail) = bytes.as_chunks::<8>();
+        for chunk in chunks {
+            self.mix(u64::from_ne_bytes(*chunk));
+        }
+        if !tail.is_empty() {
+            let mut last = 0u64;
+            for (shift, &byte) in tail.iter().enumerate() {
+                last |= u64::from(byte) << (shift * 8);
+            }
+            self.mix(last);
+        }
+        self.mix(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
+    }
+
+    #[inline]
+    fn write_u8(&mut self, value: u8) {
+        self.mix(u64::from(value));
+    }
+
+    #[inline]
+    fn write_u64(&mut self, value: u64) {
+        self.mix(value);
+    }
+
+    #[inline]
+    fn write_i64(&mut self, value: i64) {
+        self.mix(value.cast_unsigned());
+    }
+
+    #[inline]
+    fn write_u128(&mut self, value: u128) {
+        let bytes = value.to_ne_bytes();
+        let (low, high) = bytes.split_at(8);
+        self.mix(u64::from_ne_bytes(low.try_into().unwrap_or([0; 8])));
+        self.mix(u64::from_ne_bytes(high.try_into().unwrap_or([0; 8])));
+    }
+
+    #[inline]
+    fn write_i128(&mut self, value: i128) {
+        self.write_u128(value.cast_unsigned());
+    }
+
+    #[inline]
+    fn write_usize(&mut self, value: usize) {
+        self.mix(u64::try_from(value).unwrap_or(u64::MAX));
+    }
+}
+
 struct ThreadInfo {
     id: ThreadId,
     name: Option<Box<str>>,
@@ -104,7 +176,7 @@ impl ThreadInfo {
         let current = thread::current();
         let id = current.id();
         let name = current.name().map(Box::<str>::from);
-        let mut key = DefaultHasher::new();
+        let mut key = KeyHasher::new();
         id.hash(&mut key);
         name.as_deref().hash(&mut key);
         Self {
@@ -359,14 +431,14 @@ struct CapturedEvent {
     fields: ArrayVec<RecordedField, { consts::MAX_CAPTURE_FIELDS }>,
     overflow_fields: Option<Vec<RecordedField>>,
     text: ArrayString<{ consts::MAX_CAPTURE_BYTES }>,
-    key: DefaultHasher,
+    key: KeyHasher,
 }
 
 impl CapturedEvent {
     fn new(meta: &'static Metadata<'static>, thread_header_key: u64) -> Self {
         let level = *meta.level();
         let target = meta.target();
-        let mut key = DefaultHasher::new();
+        let mut key = KeyHasher::new();
         key.write_u8(level_tag(level));
         key.write(target.as_bytes());
         key.write_u8(0xff);
@@ -692,7 +764,7 @@ impl<'writer> FormatFields<'writer> for RingLayer {
 struct SpanFields {
     fields: FormattedFields<RingLayer>,
     cached: Arc<str>,
-    key: DefaultHasher,
+    key: KeyHasher,
 }
 
 impl<S> Layer<S> for RingLayer
@@ -705,7 +777,7 @@ where
         };
         let mut fields = FormattedFields::<Self>::new(String::new());
         if self.format_fields(fields.as_writer(), attrs).is_ok() {
-            let mut key = DefaultHasher::new();
+            let mut key = KeyHasher::new();
             fields.fields.hash(&mut key);
             fields.fields = clamp(fields.fields);
             let cached = Arc::from(fields.fields.as_str());
@@ -867,7 +939,7 @@ impl Visit for RawFieldVisitor<'_> {
 
 struct DebugCapture<'a> {
     text: &'a mut ArrayString<{ consts::MAX_CAPTURE_BYTES }>,
-    key: Option<&'a mut DefaultHasher>,
+    key: Option<&'a mut KeyHasher>,
     truncated: bool,
 }
 
