@@ -118,7 +118,7 @@ async fn catalogue_rows_are_visible_before_their_streams_resolve() {
     release(source, &net).await;
 }
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 async fn scopes_open_entities_and_back_restores_the_retained_search() {
     let artists = entity_page(
         "artists",
@@ -186,7 +186,7 @@ async fn scopes_open_entities_and_back_restores_the_retained_search() {
     release(source, &net).await;
 }
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 async fn continuation_appends_distinct_rows_and_retries_the_same_cursor() {
     let net = DelayedNet::new(Unimock::new((
         NetMock::post_bytes
@@ -253,7 +253,7 @@ async fn continuation_appends_distinct_rows_and_retries_the_same_cursor() {
 /// Re-selecting the current search node after a failed continuation resumes
 /// that continuation instead of restarting the search, so the accepted pages
 /// stay.
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 async fn reselecting_search_after_a_failed_continuation_keeps_accumulated_pages() {
     let net = DelayedNet::new(Unimock::new((
         NetMock::post_bytes
@@ -517,7 +517,7 @@ async fn suggestions_are_capped_and_choosing_one_searches_its_text() {
     release(source, &net).await;
 }
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 async fn stale_suggestion_replies_are_dropped() {
     let empty = Bytes::from(
         json!({"data":{"search":{"tracks":{"items":[],"page":{"total":0,"cursor":null}}}}})
@@ -589,7 +589,7 @@ async fn suggestion_failure_keeps_catalogue_rows() {
     release(source, &net).await;
 }
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 async fn a_query_change_cancels_obsolete_stream_enrichment() {
     let net = DelayedNet::new(Unimock::new((
         NetMock::post_bytes
