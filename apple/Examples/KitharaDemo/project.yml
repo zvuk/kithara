@@ -214,6 +214,10 @@ schemes:
         KitharaDemoUnitTests_iOS: [test]
     test:
       config: Debug
+      environmentVariables:
+        - variable: KITHARA_OFFLINE_OUTPUT
+          value: "1"
+          isEnabled: true
       targets:
         - KitharaDemoUnitTests_iOS
   KitharaDemoUITests_macOS:

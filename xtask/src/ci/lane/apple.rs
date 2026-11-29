@@ -61,6 +61,7 @@ pub(crate) fn swift_test(
     let mut command = process.command(tools.program("swift"));
     command
         .env("KITHARA_LOCAL_DEV", "1")
+        .env("KITHARA_OFFLINE_OUTPUT", "1")
         .arg("test")
         .arg("--disable-xctest")
         .arg("--cache-path")
@@ -360,6 +361,36 @@ mod tests {
         assert_eq!(last.program, "xcrun");
         assert_eq!(last.args, ["simctl", "delete", UUID]);
         assert!(suite < steps.len() - 1);
+    }
+
+    #[test]
+    fn swift_test_enables_device_free_offline_output() {
+        let directory = tempfile::tempdir().unwrap();
+        let process = Process::recording(
+            directory.path(),
+            Recording::default().with_reply(
+                &["xcodebuild", "-version"],
+                "Xcode 99.1\nBuild version 99A1",
+            ),
+        );
+
+        super::swift_test(
+            &process,
+            &ToolsConfig::default(),
+            Path::new(".swiftpm-cache"),
+        )
+        .unwrap();
+
+        let recording = process.recorded().unwrap();
+        let step = recording
+            .steps()
+            .iter()
+            .find(|step| {
+                step.program == "swift" && step.args.first().map(String::as_str) == Some("test")
+            })
+            .unwrap();
+        assert_eq!(step.env["KITHARA_LOCAL_DEV"], "1");
+        assert_eq!(step.env["KITHARA_OFFLINE_OUTPUT"], "1");
     }
 
     /// An `xcrun` that creates one device and answers a delete the way

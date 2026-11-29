@@ -83,7 +83,7 @@ stretch-identity = ["kithara/stretch-identity"]
 # client-reqwest/tls-rustls forwarding below.
 wasm = ["client-reqwest", "tls-rustls", "stretch-glide"]
 usdt = ["kithara/usdt"]
-mock = ["dep:unimock", "kithara/mock"]
+mock = ["offline", "dep:unimock", "kithara/mock"]
 # HTTP backend forwarding to every kithara-net-reaching dep. `kithara`
 # (native) and the wasm-only `kithara-hls`/`kithara-abr` are target-gated;
 # their edges are inert on the other target. The framework `apple` feature
@@ -94,6 +94,9 @@ client-reqwest = ["kithara/client-reqwest"]
 client-wreq = ["kithara/client-wreq"]
 tls-rustls = ["kithara/tls-rustls"]
 tls-native = ["kithara/tls-native"]
+# Device-free paced offline process Host for debug/test binaries (e.g. Apple
+# SwiftPM and iOS Simulator unit suites). Never ship in release builds.
+offline = ["kithara/offline", "kithara/signal"]
 # Dev-only conveniences enabled in xcframework builds for demo/staging.
 # Currently: accepts TLS certs with invalid hostname / CA / expiry.
 # Not for production use.
@@ -102,7 +105,7 @@ dev = []
 # Exposes JNI entrypoints that render through the offline firewheel
 # backend and write WAV output, bypassing cpal/AAudio. Never ship in a
 # release AAR.
-test = ["kithara/offline", "kithara/usdt", "kithara/signal", "dep:cpal"]
+test = ["offline", "kithara/usdt", "dep:cpal"]
 
 [dependencies]
 kithara = { workspace = true, default-features = false, features = [

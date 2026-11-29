@@ -45,7 +45,7 @@ extension IntegrationRegressionsIOS {
         try audioSession.setActive(true)
         audioSessionActivated = true
 
-        let player = KitharaPlayer.silent(
+        let player = KitharaPlayer(
             config: .init(store: AssetStore(root: cacheURL.path))
         )
         let item = KitharaPlayerItem(

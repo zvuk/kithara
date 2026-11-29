@@ -54,7 +54,8 @@ fn execute(command: AppleCommand, process: &Process, tools: &ToolsConfig) -> Res
                         "ARCHS=arm64",
                         "SWIFT_ENABLE_EXPLICIT_MODULES=NO",
                     ])
-                    .env("TEST_RUNNER_KITHARA_TEST_SERVER_URL", server),
+                    .env("TEST_RUNNER_KITHARA_TEST_SERVER_URL", server)
+                    .env("TEST_RUNNER_KITHARA_OFFLINE_OUTPUT", "1"),
                 "test iOS unit suite",
             )
         }
@@ -217,6 +218,7 @@ fn integration_regressions(
         xcodebuild(process, tools, "KitharaDemoUnitTests_iOS", &destination)
             .args(["test-without-building", &selection])
             .env("TEST_RUNNER_KITHARA_TEST_SERVER_URL", server)
+            .env("TEST_RUNNER_KITHARA_OFFLINE_OUTPUT", "1")
             .stdout(file.try_clone()?)
             .stderr(file),
         "test iOS integration regressions",
@@ -527,6 +529,7 @@ printf '%s\n' "$*" >> xcode-commands
 for arg in "$@"; do
     if [ "$arg" = test ] || [ "$arg" = test-without-building ]; then
         test "$TEST_RUNNER_KITHARA_TEST_SERVER_URL" = http://127.0.0.1:1
+        test "$TEST_RUNNER_KITHARA_OFFLINE_OUTPUT" = 1
     fi
 done
 while [ "$#" -gt 0 ]; do

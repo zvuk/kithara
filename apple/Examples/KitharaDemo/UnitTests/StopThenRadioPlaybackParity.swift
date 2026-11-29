@@ -27,7 +27,7 @@ extension IntegrationRegressionsIOS {
         defer { try? FileManager.default.removeItem(at: cacheURL) }
 
         do {
-            let player = KitharaPlayer.silent(config: .init(store: AssetStore(root: cacheURL.path)))
+            let player = KitharaPlayer(config: .init(store: AssetStore(root: cacheURL.path)))
             defer { player.stop() }
 
             try player.insert(KitharaPlayerItem(url: trackURL.absoluteString))
@@ -48,6 +48,7 @@ extension IntegrationRegressionsIOS {
         }
 
         let apple = AVQueuePlayer(items: [AVPlayerItem(url: trackURL)])
+        apple.isMuted = true
         defer {
             apple.pause()
             apple.removeAllItems()

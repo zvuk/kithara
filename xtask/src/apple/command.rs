@@ -377,7 +377,7 @@ fn run_build(
     };
 
     println!("==> Building Apple static libraries");
-    let features = device_features("apple", true);
+    let features = device_features("apple", profile);
     let plan = slice_build_plan(consts::SLICE_TARGETS, target);
     let mut builds = Vec::new();
     for triple in plan.iter().flatten() {
@@ -560,10 +560,10 @@ fn assemble_staticlib_xcframework(
     run_quiet(&mut command, "create staticlib xcframework")
 }
 
-fn device_features(platform: &str, dev: bool) -> String {
-    let mut features = format!("uniffi,{platform}");
-    if dev {
-        features.push_str(",dev");
+fn device_features(platform: &str, profile: crate::BuildProfile) -> String {
+    let mut features = format!("uniffi,{platform},dev");
+    if matches!(profile, crate::BuildProfile::Debug) {
+        features.push_str(",offline");
     }
     let selected = env::var("KITHARA_FFI_FEATURES").unwrap_or_else(|_| "standard".to_owned());
     if !selected.trim().is_empty() {
@@ -2339,5 +2339,20 @@ public typealias SeekCallback = KitharaFFI.SeekCallback
         assert!(out.contains("let ffiTrackId: FfiTrackId"), "{out}");
         assert!(!out.contains("KitharaFFI."), "{out}");
         assert!(!out.contains("SeekCallback ="), "{out}");
+    }
+
+    #[test]
+    fn apple_device_features_enable_offline_only_in_debug() {
+        let debug = device_features("apple", crate::BuildProfile::Debug);
+        let release = device_features("apple", crate::BuildProfile::Release);
+
+        assert!(
+            debug.split(',').any(|feature| feature == "offline"),
+            "{debug}"
+        );
+        assert!(
+            !release.split(',').any(|feature| feature == "offline"),
+            "{release}"
+        );
     }
 }
