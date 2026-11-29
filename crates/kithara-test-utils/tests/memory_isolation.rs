@@ -16,8 +16,6 @@ use kithara_test_utils::{
 #[global_allocator]
 static ALLOCATOR: Counting = Counting;
 
-const TEST_TIMEOUT: Duration = Duration::from_secs(10);
-
 struct Measurement {
     held: Vec<u8>,
     subsystem: Vec<u8>,
@@ -76,7 +74,7 @@ fn measure_worker_allocations(harness_bytes: usize, subsystem_bytes: usize) -> M
     }
 }
 
-#[kithara::test(native, serial, flash(false), timeout(TEST_TIMEOUT))]
+#[kithara::test(native, serial, flash(false), timeout(Duration::from_secs(10)))]
 fn measure_excludes_harness_threads_and_counts_subsystem_threads() {
     const HELD_BYTES: usize = 4096;
     const HARNESS_BYTES: usize = 8192;
@@ -96,7 +94,7 @@ fn measure_excludes_harness_threads_and_counts_subsystem_threads() {
     assert!(harnessed.heap.peak >= harnessed.heap.held);
 }
 
-#[kithara::test(native, serial, flash(false), timeout(TEST_TIMEOUT))]
+#[kithara::test(native, serial, flash(false), timeout(Duration::from_secs(10)))]
 fn worker_allocations_remain_visible_after_the_shared_owner_drops() {
     const LEAK_BYTES: usize = 8192;
 
@@ -136,7 +134,7 @@ fn worker_allocations_remain_visible_after_the_shared_owner_drops() {
     assert!(after_release + LEAK_BYTES <= after_drop);
 }
 
-#[kithara::test(native, serial, flash(false), timeout(TEST_TIMEOUT))]
+#[kithara::test(native, serial, flash(false), timeout(Duration::from_secs(10)))]
 fn excluded_allocation_freed_and_reallocated_on_counted_thread_keeps_balance() {
     const ANCHOR_BYTES: usize = 32_768;
     const EXCLUDED_BYTES: usize = 8192;
@@ -199,7 +197,7 @@ fn excluded_allocation_freed_and_reallocated_on_counted_thread_keeps_balance() {
     drop(anchor);
 }
 
-#[kithara::test(native, serial, flash(false), timeout(TEST_TIMEOUT))]
+#[kithara::test(native, serial, flash(false), timeout(Duration::from_secs(10)))]
 fn counted_allocation_freed_on_excluded_thread_releases_balance() {
     const ANCHOR_BYTES: usize = 32_768;
     const COUNTED_BYTES: usize = 8192;
@@ -240,7 +238,7 @@ fn counted_allocation_freed_on_excluded_thread_releases_balance() {
     drop(anchor);
 }
 
-#[kithara::test(native, serial, flash(false), timeout(TEST_TIMEOUT))]
+#[kithara::test(native, serial, flash(false), timeout(Duration::from_secs(10)))]
 fn exclusion_guard_restores_previous_state_and_scales_past_inline_table() {
     const ANCHOR_BYTES: usize = 32_768;
     const BULK_ALLOCATIONS: usize = 512;
@@ -275,7 +273,7 @@ fn exclusion_guard_restores_previous_state_and_scales_past_inline_table() {
     drop(anchor);
 }
 
-#[kithara::test(native, serial, flash(false), timeout(TEST_TIMEOUT))]
+#[kithara::test(native, serial, flash(false), timeout(Duration::from_secs(10)))]
 fn spawn_excluded_hides_thread_startup_and_teardown_from_measurement() {
     const ANCHOR_BYTES: usize = 32_768;
     const WORKERS: usize = 8;
