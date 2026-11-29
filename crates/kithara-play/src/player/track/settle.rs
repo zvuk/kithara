@@ -2,7 +2,7 @@ use std::num::NonZeroU32;
 
 use kithara_command::{Batch, Outcome, Rejection, Seq, When};
 use kithara_render::{
-    LaneCommand,
+    LaneCommand, LaneFrame,
     bridge::{DeckPart, DeckProtocol, DeckRefusal, Returned, SlotMark},
 };
 use kithara_signal::SessionFrame;
@@ -27,12 +27,17 @@ impl PlayerImpl {
         rate: Option<NonZeroU32>,
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, PlayError> {
-        self.segment_with(
+        let load_entry = self.segment.load_entry;
+        let sent = self.segment_with(
             from,
             rate,
             SpeedCurve::Constant(self.projected_settings().speed()),
             out,
-        )
+        );
+        if rate.is_some() {
+            self.segment.load_entry = load_entry;
+        }
+        sent
     }
 
     pub(super) fn segment_with(
@@ -101,6 +106,34 @@ impl PlayerImpl {
             }
             return Ok(adopt);
         }
+        Ok(Some(seq))
+    }
+
+    pub(super) fn execute_speed(
+        &mut self,
+        speed: SpeedCurve,
+        target: f32,
+        when: When<LaneFrame>,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, PlayError> {
+        if !matches!(self.status, TrackStatus::Playing { .. }) {
+            let unopened = !self.attached();
+            if let Some(loading) = self
+                .loading
+                .as_mut()
+                .filter(|loading| unopened && loading.opened.is_none())
+            {
+                loading.speed = Some((speed, target));
+                return Ok(None);
+            }
+            let load_entry = self.segment.load_entry;
+            let sent = self.segment_with(self.speed_position()?, None, speed, out);
+            self.segment.load_entry = load_entry;
+            return sent;
+        }
+        let seq = self.send_speed_programme(vec![LaneCommand::SetSpeed(speed)], when)?;
+        self.settings
+            .track(seq, when, TrackSettingsChange::Speed(target));
         Ok(Some(seq))
     }
 

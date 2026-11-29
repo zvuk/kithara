@@ -139,6 +139,8 @@ lockbud_exclude = [
   "kithara-app-tests",
   "kithara-audio-tests",
   "kithara-broadcast-tests",
+  "kithara-decode-gapless-tests",
+  "kithara-decode-seek-tests",
   "kithara-decode-tests",
   "kithara-devtools",
   "kithara-dsp-tests",
@@ -636,6 +638,8 @@ packages = [
   "xtask",
   "kithara-app",
   "kithara-decode-tests",
+  "kithara-decode-gapless-tests",
+  "kithara-decode-seek-tests",
 ]
 
 # Cargo applies an unqualified workspace feature to every selected package
@@ -703,6 +707,8 @@ cargo.packages = [
   "kithara-apple",
   "kithara-audio-tests",
   "kithara-decode",
+  "kithara-decode-gapless-tests",
+  "kithara-decode-seek-tests",
   "kithara-decode-tests",
   "kithara-dsp",
   "kithara-effects-tests",
@@ -791,6 +797,8 @@ cargo.packages = [
   "kithara-command",
   "kithara-config",
   "kithara-decode",
+  "kithara-decode-gapless-tests",
+  "kithara-decode-seek-tests",
   "kithara-decode-tests",
   "kithara-download",
   "kithara-drm",
@@ -876,6 +884,8 @@ default_flash = true
 default_no_block = false
 cargo.packages = [
   "kithara-audio-tests",
+  "kithara-decode-gapless-tests",
+  "kithara-decode-seek-tests",
   "kithara-decode-tests",
   "kithara-file-tests",
   "kithara-hls-tests",
@@ -977,7 +987,12 @@ cargo.packages = ["kithara-assets"]
 cargo.profile = "test-release"
 
 [test.lanes.decode]
-cargo.packages = ["kithara-decode", "kithara-decode-tests"]
+cargo.packages = [
+  "kithara-decode",
+  "kithara-decode-tests",
+  "kithara-decode-gapless-tests",
+  "kithara-decode-seek-tests",
+]
 cargo.profile = "test-release"
 
 [test.lanes.dsp]
@@ -1391,6 +1406,16 @@ pr_review_line_limit = 5000
 # project migration, so a moved known failure stays known while a new failure
 # still blocks the pipeline.
 [ext.ci.verdict.id_aliases]
+"kithara-decode-tests::decode::decoder_seek_tests::" = "kithara-decode-seek-tests::decode::decoder_seek_tests::"
+"kithara-decode-tests::decode::timeline_tests::" = "kithara-decode-seek-tests::decode::timeline_tests::"
+"kithara-decode-tests::decode_heavy::stress_seek_random::" = "kithara-decode-seek-tests::decode_heavy::stress_seek_random::"
+"kithara-decode-tests::decode_heavy::stress_timeline::" = "kithara-decode-seek-tests::decode_heavy::stress_timeline::"
+"kithara-decode-tests::decode::mp3_id3_gapless::" = "kithara-decode-gapless-tests::decode::mp3_id3_gapless::"
+"kithara-decode-tests::decode_heavy::gapless_encoding_parity::" = "kithara-decode-gapless-tests::decode_heavy::gapless_encoding_parity::"
+"kithara-decode-tests::decode_heavy::gapless_offline_e2e::" = "kithara-decode-gapless-tests::decode_heavy::gapless_offline_e2e::"
+"kithara-decode-tests::decode_heavy::gapless_parity::" = "kithara-decode-gapless-tests::decode_heavy::gapless_parity::"
+"kithara-decode-tests::decode_heavy::gapless_startup_regressions::" = "kithara-decode-gapless-tests::decode_heavy::gapless_startup_regressions::"
+"kithara-decode-tests::decode_heavy::generated_gapless_hls::" = "kithara-decode-gapless-tests::decode_heavy::generated_gapless_hls::"
 "kithara-play-tests::play::quality_switch_continuity::" = "kithara-play-quality-switch-tests::play::quality_switch_continuity::"
 "kithara-play-tests::play::resource_regressions::" = "kithara-play-resource-tests::play::resource_regressions::"
 "kithara-play-tests::play::hls_seek_middle_no_queue::" = "kithara-play-seek-tests::play::hls_seek_middle_no_queue::"

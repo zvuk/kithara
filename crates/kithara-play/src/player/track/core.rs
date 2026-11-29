@@ -159,9 +159,13 @@ impl PlayerImpl {
 
     pub(super) fn content_mark_position(&self, mark: SlotMark) -> Option<Position> {
         if mark.lane.frame == 0 {
-            self.extent
-                .media_origin
-                .map(|origin| mark.position.saturating_sub(origin))
+            self.extent.media_origin.map(|origin| {
+                if self.segment.load_entry && self.segment.origin == Some(mark.position) {
+                    self.position
+                } else {
+                    mark.position.saturating_sub(origin)
+                }
+            })
         } else {
             self.content_position(mark.position)
         }
@@ -302,5 +306,68 @@ impl PlayerImpl {
             }],
             out,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroU32;
+
+    use kithara_signal::AudioSpec;
+    use kithara_test_utils::kithara;
+
+    use super::*;
+
+    #[kithara::test]
+    fn unconsumed_source_retains_exact_entry_before_native_frame_progress() {
+        let mut track = PlayerImpl::new(PlayerConfig {
+            item: TrackId::allocate(),
+            slot: None,
+            settings: TrackSettings::default(),
+        })
+        .expect("valid track");
+        let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("native rate"));
+        let origin = Position::from_millis(12);
+        let raw = Position::from_nanos(512_009_070);
+        track.position = Position::from_millis(500);
+        track.status = TrackStatus::Loaded;
+        track.segment.origin = Some(raw);
+        track.segment.load_entry = true;
+        track.extent.media_origin = Some(origin);
+        track.observed_source = Some(AudioChunkInfo {
+            spec,
+            media_origin: Some(origin),
+            ..AudioChunkInfo::default()
+        });
+        let mut mark = SlotMark {
+            session: SessionFrame::new(15_872),
+            lane: LaneFrame {
+                segment: SegmentId::FIRST,
+                frame: 0,
+            },
+            position: raw,
+        };
+        assert_ne!(raw - origin, track.position);
+        assert_eq!(track.content_mark_position(mark), Some(track.position));
+        mark.lane.frame = 1;
+        mark.position = raw + spec.duration_for(1).expect("one native frame");
+        assert_eq!(
+            track.content_mark_position(mark),
+            Some(Position::from_nanos(500_031_745))
+        );
+        mark.lane.frame = 0;
+        mark.position = origin + Position::from_secs(8);
+        assert_eq!(
+            track.content_mark_position(mark),
+            Some(Position::from_secs(8))
+        );
+
+        track.select_segment(Segment::issued(SegmentId::FIRST.next(), Some(raw), 1.0));
+        mark.lane.segment = track.segment.id;
+        mark.position = raw;
+        assert_eq!(
+            track.content_mark_position(mark),
+            Some(Position::from_nanos(500_009_070))
+        );
     }
 }

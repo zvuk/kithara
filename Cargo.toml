@@ -76,6 +76,8 @@ members = [
     "tests/crates/broadcast",
     "tests/crates/core",
     "tests/crates/decode",
+    "tests/crates/decode-gapless",
+    "tests/crates/decode-seek",
     "tests/crates/dsp",
     "tests/crates/effects",
     "tests/crates/ffi-web",
@@ -168,6 +170,8 @@ default-members = [
     "tests/crates/broadcast",
     "tests/crates/core",
     "tests/crates/decode",
+    "tests/crates/decode-gapless",
+    "tests/crates/decode-seek",
     "tests/crates/dsp",
     "tests/crates/effects",
     "tests/crates/ffi-web",
@@ -788,6 +792,12 @@ opt-level = 1
 opt-level = 1
 
 [profile.test-release.package.kithara-decode-tests]
+opt-level = 1
+
+[profile.test-release.package.kithara-decode-gapless-tests]
+opt-level = 1
+
+[profile.test-release.package.kithara-decode-seek-tests]
 opt-level = 1
 
 [profile.test-release.package.kithara-dsp-tests]

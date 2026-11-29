@@ -5270,11 +5270,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "kithara-decode-gapless-tests"
+version = "0.0.1-alpha5"
+dependencies = [
+ "futures",
+ "kithara",
+ "kithara-integration-tests",
+ "kithara-test-dylib",
+ "kithara-test-fixtures",
+ "kithara-test-utils",
+ "reqwest",
+ "tempfile",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "kithara-decode-seek-tests"
+version = "0.0.1-alpha5"
+dependencies = [
+ "kithara",
+ "kithara-integration-tests",
+ "kithara-test-dylib",
+ "kithara-test-fixtures",
+ "kithara-test-utils",
+ "num-traits",
+ "tempfile",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "kithara-decode-tests"
 version = "0.0.1-alpha5"
 dependencies = [
  "derive_more",
- "futures",
  "kithara",
  "kithara-integration-tests",
  "kithara-test-dylib",
@@ -5282,7 +5312,6 @@ dependencies = [
  "kithara-test-utils",
  "num-traits",
  "reqwest",
- "tempfile",
  "tracing",
  "url",
 ]
