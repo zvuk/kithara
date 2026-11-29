@@ -773,10 +773,12 @@ fn detached_reload_script(spec: &DetachedReloadSpec<'_>) -> String {
          trap cleanup EXIT\n\
          pid=$('{lc}' print '{target}' 2>/dev/null | sed -n 's/^[[:space:]]*pid = \\([0-9][0-9]*\\)$/\\1/p' | head -n 1)\n\
          if [ -n \"$pid\" ]; then\n\
+           '{lc}' disable '{target}'\n\
            kill -QUIT \"$pid\" 2>/dev/null || true\n\
            waited=0\n\
            while kill -0 \"$pid\" 2>/dev/null; do\n\
              if [ \"$waited\" -ge {timeout} ]; then\n\
+               '{lc}' enable '{target}' >/dev/null 2>&1 || true\n\
                echo \"timed out after {timeout}s waiting for {target} (pid $pid) to drain after SIGQUIT\" >&2\n\
                exit 1\n\
              fi\n\
@@ -1892,6 +1894,9 @@ mod tests {
                 .as_array()
                 .unwrap();
             let script = args[2].as_string().unwrap();
+            let disable_pos = script
+                .find(&format!("disable 'gui/501/com.zvuk.kithara-ci.{runner}'"))
+                .expect("disables runner before SIGQUIT");
             let quit_pos = script.find("kill -QUIT").expect("sends SIGQUIT");
             let wait_pos = script.find("kill -0").expect("waits for process exit");
             let bootout_pos = script
@@ -1900,9 +1905,16 @@ mod tests {
             let bootstrap_pos = script
                 .find("bootstrap 'gui/501'")
                 .expect("bootstraps updated plist");
+            let enable_pos = script
+                .rfind(&format!("enable 'gui/501/com.zvuk.kithara-ci.{runner}'"))
+                .expect("enables runner after bootstrap");
             assert!(
-                quit_pos < wait_pos && wait_pos < bootout_pos && bootout_pos < bootstrap_pos,
-                "reload order must be SIGQUIT -> wait -> bootout -> bootstrap: {script}"
+                disable_pos < quit_pos
+                    && quit_pos < wait_pos
+                    && wait_pos < bootout_pos
+                    && bootout_pos < bootstrap_pos
+                    && bootstrap_pos < enable_pos,
+                "reload order must be disable -> SIGQUIT -> wait -> bootout -> bootstrap -> enable: {script}"
             );
             assert!(
                 script.contains(&RunnerManager::MAX_RUNNER_JOB_TIMEOUT_SECS.to_string()),
@@ -1984,7 +1996,7 @@ mod tests {
                        rm -f '{loaded}'\n\
                      fi\n\
                      ;;\n\
-                   bootstrap|enable|kickstart) : ;;\n\
+                   disable|bootstrap|enable|kickstart) : ;;\n\
                  esac\n",
                 log = log.display(),
                 loaded = loaded.display(),
@@ -2067,6 +2079,9 @@ mod tests {
             "reload script must clean up its own plist"
         );
         let calls = fs::read_to_string(&log).unwrap();
+        let disable = calls
+            .find("disable gui/501/com.zvuk.kithara-ci.gitlab-runner\n")
+            .expect("disable before SIGQUIT");
         let bootout = calls
             .find("bootout gui/501/com.zvuk.kithara-ci.gitlab-runner\n")
             .expect("bootout after drain");
@@ -2080,7 +2095,7 @@ mod tests {
             .find("kickstart -k gui/501/com.zvuk.kithara-ci.gitlab-runner\n")
             .expect("kickstart after enable");
         assert!(
-            bootout < bootstrap && bootstrap < enable && enable < kickstart,
+            disable < bootout && bootout < bootstrap && bootstrap < enable && enable < kickstart,
             "unexpected launchctl sequence:\n{calls}"
         );
     }
@@ -2135,6 +2150,14 @@ mod tests {
             "missing timeout log: {stderr}"
         );
         let timeout_calls = fs::read_to_string(&log).unwrap();
+        assert!(
+            timeout_calls.contains("disable gui/501/com.zvuk.kithara-ci.gitlab-runner\n"),
+            "drain must disable the runner before SIGQUIT: {timeout_calls}"
+        );
+        assert!(
+            timeout_calls.contains("enable gui/501/com.zvuk.kithara-ci.gitlab-runner\n"),
+            "timed-out drain must re-enable the runner before aborting: {timeout_calls}"
+        );
         assert!(
             !timeout_calls.contains("bootout gui/501/com.zvuk.kithara-ci.gitlab-runner\n"),
             "timed-out drain must not force-bootout the runner: {timeout_calls}"
