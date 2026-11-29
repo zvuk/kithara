@@ -824,7 +824,7 @@ mod tests {
                 Packets::new(Box::new(reader), 0, &params, None, ReaderControl::new(None))
                     .expect("native parser starts");
 
-            assert_eq!(packets.read(PrepareWait::Wait).expect("EOF"), None);
+            assert!(packets.read(PrepareWait::Wait).expect("EOF").is_none());
             let actual = rx.recv().expect("parser thread reported nice value");
             let expected = thread::spawn(|| {
                 drop(thread::set_current_class(ThreadClass::AudioFeed));
