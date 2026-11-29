@@ -541,18 +541,27 @@ async fn natural_eof_advance_with_late_variant_switch_flac(
 #[case::flac(
     SAMPLE_RATE,
     collapse_short_unknown_islands,
+    false,
     "app-layer crossfade FLAC"
 )]
 #[case::flac_resampled_48k(
     RESAMPLED_RENDER_RATE,
     collapse_resampled_noise_islands,
+    false,
     "app-layer crossfade resampled FLAC"
+)]
+#[case::flac_resampled_48k_paced(
+    RESAMPLED_RENDER_RATE,
+    collapse_resampled_noise_islands,
+    true,
+    "app-layer crossfade resampled FLAC paced"
 )]
 async fn natural_eof_advance_app_layer_crossfade_advance(
     #[future(awt)] crossfade_tracks: (TestServerHelper, [Url; 2]),
     temp_dir: TestTempDir,
     #[case] render_sample_rate: u32,
     #[case] collapse_runs: fn(&[ClassRun]) -> Vec<ClassRun>,
+    #[case] paced: bool,
     #[case] label: &str,
 ) {
     let (_server, sources) = crossfade_tracks;
@@ -560,7 +569,7 @@ async fn natural_eof_advance_app_layer_crossfade_advance(
         &sources,
         &temp_dir,
         render_sample_rate,
-        crossfade_eq_stretch_player_config(),
+        crossfade_eq_stretch_player_config(!paced),
     )
     .await;
 
@@ -568,6 +577,7 @@ async fn natural_eof_advance_app_layer_crossfade_advance(
         &setup.queue,
         &setup.harness,
         render_sample_rate,
+        paced,
     )
     .await;
     assert_provenance_headroom(&rendered, label);
@@ -601,7 +611,7 @@ async fn natural_eof_advance_app_layer_crossfade_advance_flac_resampled_48k_real
         &sources,
         &temp_dir,
         RESAMPLED_RENDER_RATE,
-        crossfade_eq_stretch_player_config(),
+        crossfade_eq_stretch_player_config(true),
     )
     .await;
 
@@ -611,6 +621,7 @@ async fn natural_eof_advance_app_layer_crossfade_advance_flac_resampled_48k_real
         RESAMPLED_RENDER_RATE,
         REAL_GEOMETRY_BLOCK_BUDGET,
         REAL_GEOMETRY_DURATION_WAIT_SECS,
+        false,
     )
     .await;
     assert_provenance_headroom(
@@ -1370,10 +1381,10 @@ async fn run_crossfade_flac_case(
     setup.close().await;
 }
 
-fn crossfade_eq_stretch_player_config() -> OfflinePlayerOptions {
+fn crossfade_eq_stretch_player_config(block_on_underrun: bool) -> OfflinePlayerOptions {
     OfflinePlayerOptions::builder()
         .crossfade_duration(CROSSFADE_SECS)
-        .block_on_underrun(true)
+        .block_on_underrun(block_on_underrun)
         .eq_layout(generate_log_spaced_bands(10))
         .warp(WarpConfig::builder().build())
         .build()
@@ -1766,6 +1777,7 @@ async fn render_app_layer_crossfade_until_b_with_postroll(
     queue: &QueueControl<TestPools>,
     harness: &OfflinePlayer,
     render_sample_rate: u32,
+    paced: bool,
 ) -> (Vec<f32>, usize) {
     render_app_layer_crossfade_until_b_with_postroll_config(
         queue,
@@ -1773,6 +1785,7 @@ async fn render_app_layer_crossfade_until_b_with_postroll(
         render_sample_rate,
         CROSSFADE_BLOCK_BUDGET,
         CROSSFADE_DURATION_WAIT_SECS,
+        paced,
     )
     .await
 }
@@ -1785,7 +1798,9 @@ async fn render_app_layer_crossfade_until_b_with_postroll_config(
     render_sample_rate: u32,
     block_budget: usize,
     duration_wait_secs: f64,
+    paced: bool,
 ) -> (Vec<f32>, usize) {
+    let block_duration = paced.then(|| render_block_duration(render_sample_rate));
     let mut progress = RenderProgress::new();
     let mut expected_a_end_frame: Option<usize> = None;
     let mut auto_advanced_index: Option<usize> = None;
@@ -1809,6 +1824,9 @@ async fn render_app_layer_crossfade_until_b_with_postroll_config(
             expected_a_end_frame = Some(frames_from_secs(duration, render_sample_rate));
         }
 
+        if let Some(delay) = block_duration {
+            time::sleep(delay).await;
+        }
         if (queue.current_index(), queue.position_seconds()) != before {
             hang_reset!();
         }
