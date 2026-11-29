@@ -102,13 +102,18 @@ where
     }
 
     pub(crate) async fn invalidate(&self, key: &ResourceKey) -> HlsResult<()> {
+        let offload = self.needs_blocking_io(key);
         let store = self.scope.store().clone();
         let key = key.clone();
-        run_store_io(move || {
+        run_store_io(offload, move || {
             store.remove_resource(&key)?;
             Ok(())
         })
         .await
+    }
+
+    fn needs_blocking_io(&self, key: &ResourceKey) -> bool {
+        key.is_absolute() || self.scope.store().ephemeral_cache_capacity().is_none()
     }
 
     /// Try to read the resource from the cache. Returns `Ok(Some(bytes))`
@@ -121,11 +126,12 @@ where
         key: &ResourceKey,
         url: &Url,
     ) -> HlsResult<Option<Bytes>> {
+        let offload = self.needs_blocking_io(key);
         let scope = self.scope.clone();
         let pools = self.pools.clone();
         let key = key.clone();
         let url = url.clone();
-        run_store_io(move || {
+        run_store_io(offload, move || {
             let rel_path = rel_path_for_log(&key);
             try_read_cached(&scope, &pools, &key, &url, rel_path, R::KIND)
         })
@@ -144,11 +150,12 @@ where
         url: &Url,
         bytes: &Bytes,
     ) -> HlsResult<()> {
+        let offload = self.needs_blocking_io(key);
         let scope = self.scope.clone();
         let key = key.clone();
         let url = url.clone();
         let bytes = bytes.clone();
-        run_store_io(move || {
+        run_store_io(offload, move || {
             let rel_path = rel_path_for_log(&key);
             if let AcquisitionResult::Pending(writer) =
                 scope.store().acquire_resource(&key, None)?
@@ -161,11 +168,14 @@ where
     }
 }
 
-async fn run_store_io<F, T>(op: F) -> HlsResult<T>
+async fn run_store_io<F, T>(offload: bool, op: F) -> HlsResult<T>
 where
     F: FnOnce() -> HlsResult<T> + Send + 'static,
     T: Send + 'static,
 {
+    if !offload {
+        return op();
+    }
     let dispatch = get_default(Clone::clone);
     let span = Span::current();
     spawn_sync(move || {
@@ -502,18 +512,43 @@ mod tests {
     }
 
     #[kithara::test(tokio)]
+    async fn fetch_validated_runs_memory_store_io_inline() {
+        let store = AssetStore::builder(crate::test_pools::pools())
+            .backend(StorageBackend::Memory)
+            .build();
+        let (recorded_io, recorded_polls) = probe_fetch_validated_threads(store).await;
+        for tid in &recorded_io {
+            assert!(
+                recorded_polls.contains(tid),
+                "in-memory store I/O unexpectedly offloaded to thread {tid:?} instead of running inline (polls={recorded_polls:?}, io={recorded_io:?})"
+            );
+        }
+    }
+
+    #[kithara::test(tokio)]
     async fn fetch_validated_runs_store_io_off_the_polling_thread() {
-        let app = Router::new().route("/master.m3u8", get(|| async { "#EXTM3U\n" }));
-        let server = TestHttpServer::new(app).await;
-        let url = server.url("/master.m3u8");
         let dir = tempdir().expect("tempdir");
-        let cancel = CancelToken::never();
         let store = AssetStore::builder(crate::test_pools::pools())
             .backend(StorageBackend::Disk {
                 root: dir.path().into(),
             })
-            .cancel(cancel.clone())
             .build();
+        let (recorded_io, recorded_polls) = probe_fetch_validated_threads(store).await;
+        for tid in &recorded_io {
+            assert!(
+                !recorded_polls.contains(tid),
+                "store I/O ran on polling thread {tid:?} instead of blocking pool (polls={recorded_polls:?}, io={recorded_io:?})"
+            );
+        }
+    }
+
+    async fn probe_fetch_validated_threads(
+        store: AssetStore<crate::test_pools::TestPools>,
+    ) -> (Vec<ThreadId>, HashSet<ThreadId>) {
+        let app = Router::new().route("/master.m3u8", get(|| async { "#EXTM3U\n" }));
+        let server = TestHttpServer::new(app).await;
+        let url = server.url("/master.m3u8");
+        let cancel = CancelToken::never();
         let scope = store
             .scope::<crate::Hls<crate::test_pools::TestPools>>(&AssetSource::Remote {
                 url: url.clone(),
@@ -582,11 +617,6 @@ mod tests {
             !recorded_polls.is_empty(),
             "expected poll thread to be recorded"
         );
-        for tid in &recorded_io {
-            assert!(
-                !recorded_polls.contains(tid),
-                "store I/O ran on polling thread {tid:?} instead of blocking pool (polls={recorded_polls:?}, io={recorded_io:?})"
-            );
-        }
+        (recorded_io, recorded_polls)
     }
 }
