@@ -54,16 +54,10 @@ fn malformed_pcm_is_a_terminal_render_failure_before_it_enters_the_deck(
     feature = "stretch-glide"
 ))]
 #[kithara::test(native)]
-#[cfg_attr(
-    feature = "stretch-identity",
-    case::identity(StretchKind::Identity, false)
-)]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith, true)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee, true))]
-#[cfg_attr(feature = "stretch-glide", case::glide(StretchKind::Glide, true))]
+#[case::identity(StretchKind::Identity, false; cfg(feature = "stretch-identity"))]
+#[case::signalsmith(StretchKind::Signalsmith, true; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee, true; cfg(feature = "stretch-bungee"))]
+#[case::glide(StretchKind::Glide, true; cfg(feature = "stretch-glide"))]
 fn upstream_terminal_failure_keeps_its_classification(
     #[case] backend: StretchKind,
     #[case] staged: bool,
@@ -106,16 +100,10 @@ fn upstream_terminal_failure_keeps_its_classification(
     feature = "stretch-glide"
 ))]
 #[kithara::test(native)]
-#[cfg_attr(
-    feature = "stretch-identity",
-    case::identity(StretchKind::Identity, false)
-)]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith, true)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee, true))]
-#[cfg_attr(feature = "stretch-glide", case::glide(StretchKind::Glide, true))]
+#[case::identity(StretchKind::Identity, false; cfg(feature = "stretch-identity"))]
+#[case::signalsmith(StretchKind::Signalsmith, true; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee, true; cfg(feature = "stretch-bungee"))]
+#[case::glide(StretchKind::Glide, true; cfg(feature = "stretch-glide"))]
 #[kithara::hang_watchdog]
 fn upstream_terminal_failure_keeps_its_classification_after_buffered_pcm(
     #[case] backend: StretchKind,

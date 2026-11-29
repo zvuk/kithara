@@ -3,17 +3,30 @@
     reason = "match is more readable for format_ident! case names"
 )]
 
-use kithara_test_args::TestPlatform;
+use kithara_test_args::CaseArgs;
 use quote::format_ident;
-use syn::{Attribute, Error, Expr, Ident, Meta, Token, parse::Parser, punctuated::Punctuated};
+use syn::{Attribute, Ident, Meta, parse_quote};
 
 pub(crate) struct Case {
     pub(crate) name: Option<Ident>,
     /// Declaration position; numbers an unnamed case.
     pub(crate) index: usize,
-    /// The platform a leading `platform = <name>` argument declares.
-    pub(crate) platform: Option<TestPlatform>,
-    pub(crate) values: Vec<Expr>,
+    pub(crate) args: CaseArgs,
+}
+
+impl Case {
+    /// Attributes the case options add to its emitted test.
+    pub(crate) fn attributes(&self) -> Vec<Attribute> {
+        let mut attributes = Vec::new();
+        if let Some(condition) = self.args.cfg() {
+            attributes.push(parse_quote!(#[cfg(#condition)]));
+        }
+        if let Some((condition, reason)) = self.args.ignore() {
+            let ignore: Meta = parse_quote!(cfg_attr(#condition, ignore = #reason));
+            attributes.push(parse_quote!(#[#ignore]));
+        }
+        attributes
+    }
 }
 
 pub(crate) fn is_case_attr(attr: &Attribute) -> bool {
@@ -32,56 +45,14 @@ pub(crate) fn extract_cases(attrs: &[Attribute]) -> syn::Result<Vec<Case>> {
         } else {
             None
         };
-        let mut values: Vec<Expr> = if let Meta::List(list) = &attr.meta {
-            Punctuated::<Expr, Token![,]>::parse_terminated
-                .parse2(list.tokens.clone())?
-                .into_iter()
-                .collect()
+        let args = if let Meta::List(list) = &attr.meta {
+            list.parse_args()?
         } else {
-            vec![]
+            CaseArgs::default()
         };
-        let platform = match values.first().map(declared_platform).transpose()? {
-            Some(Some(platform)) => {
-                values.remove(0);
-                Some(platform)
-            }
-            _ => None,
-        };
-        cases.push(Case {
-            name,
-            index,
-            platform,
-            values,
-        });
+        cases.push(Case { name, index, args });
     }
     Ok(cases)
-}
-
-/// Reads `platform = <name>`; any other expression is an ordinary value.
-fn declared_platform(value: &Expr) -> syn::Result<Option<TestPlatform>> {
-    let Expr::Assign(assign) = value else {
-        return Ok(None);
-    };
-    let Expr::Path(key) = &*assign.left else {
-        return Ok(None);
-    };
-    if !key.path.is_ident("platform") {
-        return Ok(None);
-    }
-    let Expr::Path(name) = &*assign.right else {
-        return Err(Error::new_spanned(
-            &assign.right,
-            "`platform` takes a platform name",
-        ));
-    };
-    let name = name
-        .path
-        .get_ident()
-        .ok_or_else(|| Error::new_spanned(&assign.right, "`platform` takes a platform name"))?;
-    name.to_string()
-        .parse()
-        .map(Some)
-        .map_err(|message| Error::new(name.span(), message))
 }
 
 /// Case-name convention: `{fn_name}_{case.name}` or `{fn_name}_case_{index+1}`.

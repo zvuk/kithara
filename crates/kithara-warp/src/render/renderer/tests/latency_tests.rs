@@ -80,11 +80,8 @@ impl ElasticEngine for TrackedEngine {
 }
 
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn tempo_retargets_keep_prepared_engines_and_the_source_frontier(#[case] backend: StretchKind) {
     let mut renderer = prepared_renderer(backend);
     let mut source = 0;
@@ -155,11 +152,8 @@ fn tempo_retargets_keep_prepared_engines_and_the_source_frontier(#[case] backend
 }
 
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn prepared_engine_latency_is_visible_before_activation(#[case] backend: StretchKind) {
     let renderer = prepared_renderer(backend);
     let expected = renderer
@@ -177,11 +171,8 @@ fn prepared_engine_latency_is_visible_before_activation(#[case] backend: Stretch
 }
 
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn latency_receipt_retires_engine_without_advancing_output(#[case] backend: StretchKind) {
     let mut renderer = active_renderer(backend);
     let frontier = renderer.rendered_source_end();
@@ -208,11 +199,8 @@ fn latency_receipt_retires_engine_without_advancing_output(#[case] backend: Stre
 }
 
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn latency_receipt_waits_for_queued_unity(#[case] backend: StretchKind) {
     let mut renderer = active_renderer(backend);
     renderer.pending_unity_meta = Some(AudioChunkInfo::default());
@@ -225,11 +213,8 @@ fn latency_receipt_waits_for_queued_unity(#[case] backend: StretchKind) {
 }
 
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn latency_receipt_uses_the_prepared_replacement(#[case] backend: StretchKind) {
     let mut renderer = prepared_renderer(backend);
     assert!(renderer.engine_latency().get() > 0);
@@ -249,11 +234,8 @@ fn latency_receipt_uses_the_prepared_replacement(#[case] backend: StretchKind) {
 /// fades its retained tail into the passthrough source by the linear law and
 /// then passes the source through bit-identical.
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 #[kithara::hang_watchdog]
 fn keylock_off_at_unity_crossfades_the_retained_tail_by_the_linear_law(
     #[case] backend: StretchKind,
@@ -363,11 +345,8 @@ fn keylock_off_at_unity_crossfades_the_retained_tail_by_the_linear_law(
 }
 
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn retained_tail_crossfade_preserves_identity_and_the_linear_law(#[case] backend: StretchKind) {
     for identical in [false, true] {
         let mut renderer = prepared_renderer(backend);

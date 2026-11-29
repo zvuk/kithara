@@ -13,12 +13,9 @@ use crate::{Pitch, WarpControls, test_pools::pools_with_budget as test_pools};
     feature = "stretch-glide"
 ))]
 #[kithara::test]
-#[cfg_attr(feature = "stretch-glide", case::glide(StretchKind::Glide))]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::glide(StretchKind::Glide; cfg(feature = "stretch-glide"))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn target_rebuild_reuses_one_target_pool_budget(#[case] backend: StretchKind) {
     let initial = spec();
     let rebuilt = AudioSpec {
@@ -78,12 +75,9 @@ fn target_rebuild_reuses_one_target_pool_budget(#[case] backend: StretchKind) {
     feature = "stretch-glide"
 ))]
 #[kithara::test]
-#[cfg_attr(feature = "stretch-glide", case::glide(StretchKind::Glide))]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::glide(StretchKind::Glide; cfg(feature = "stretch-glide"))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn failed_target_rebuild_is_not_retried_without_a_new_revision(#[case] backend: StretchKind) {
     let pools = test_pools(0);
     let config = WarpConfig::builder()

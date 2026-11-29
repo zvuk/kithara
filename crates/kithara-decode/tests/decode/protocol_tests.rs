@@ -92,7 +92,7 @@ fn l2_norm(samples: &[f32]) -> f64 {
 
 #[kithara::test]
 #[case::default(Backend::Default)]
-#[cfg_attr(feature = "apple", case::apple(platform = apple, Backend::Apple))]
+#[case::apple(platform = apple, Backend::Apple; cfg(feature = "apple"))]
 fn spec_after_create_is_consistent_across_backends(
     #[case] backend: Backend,
     tone_mp3: &'static [u8],
@@ -109,7 +109,7 @@ fn spec_after_create_is_consistent_across_backends(
 
 #[kithara::test]
 #[case::default(Backend::Default)]
-#[cfg_attr(feature = "apple", case::apple(platform = apple, Backend::Apple))]
+#[case::apple(platform = apple, Backend::Apple; cfg(feature = "apple"))]
 fn duration_after_create_is_consistent_across_backends(
     #[case] backend: Backend,
     tone_mp3: &'static [u8],
@@ -139,7 +139,7 @@ fn duration_after_create_is_consistent_across_backends(
 
 #[kithara::test]
 #[case::default(Backend::Default)]
-#[cfg_attr(feature = "apple", case::apple(platform = apple, Backend::Apple))]
+#[case::apple(platform = apple, Backend::Apple; cfg(feature = "apple"))]
 fn total_frames_are_consistent_across_backends(#[case] backend: Backend, tone_mp3: &'static [u8]) {
     let frames = |backend: Backend| {
         let mut dec = backend.make_mp3(tone_mp3);
@@ -159,7 +159,7 @@ fn total_frames_are_consistent_across_backends(#[case] backend: Backend, tone_mp
 
 #[kithara::test]
 #[case::default(Backend::Default)]
-#[cfg_attr(feature = "apple", case::apple(platform = apple, Backend::Apple))]
+#[case::apple(platform = apple, Backend::Apple; cfg(feature = "apple"))]
 fn seek_then_first_chunk_timestamp_is_after_target(
     #[case] backend: Backend,
     tone_mp3: &'static [u8],
@@ -181,7 +181,7 @@ fn seek_then_first_chunk_timestamp_is_after_target(
 
 #[kithara::test]
 #[case::default(Backend::Default)]
-#[cfg_attr(feature = "apple", case::apple(platform = apple, Backend::Apple))]
+#[case::apple(platform = apple, Backend::Apple; cfg(feature = "apple"))]
 fn end_of_stream_returns_none_repeatedly(#[case] backend: Backend, tone_mp3: &'static [u8]) {
     let mut dec = backend.make_mp3(tone_mp3);
     while matches!(
@@ -200,7 +200,7 @@ fn end_of_stream_returns_none_repeatedly(#[case] backend: Backend, tone_mp3: &'s
 
 #[kithara::test]
 #[case::default(Backend::Default)]
-#[cfg_attr(feature = "apple", case::apple(platform = apple, Backend::Apple))]
+#[case::apple(platform = apple, Backend::Apple; cfg(feature = "apple"))]
 fn wav_pcm_round_trip_matches_signal_across_backends(
     #[case] backend: Backend,
     protocol_wav: &'static [u8],

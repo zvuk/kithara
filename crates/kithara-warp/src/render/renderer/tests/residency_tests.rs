@@ -88,14 +88,8 @@ fn quantum(renderer: &mut WarpRenderer<TestPools>, source: &mut u64) -> AudioChu
 #[kithara::hang_watchdog]
 #[case::signalsmith_off(StretchKind::Signalsmith, true)]
 #[case::signalsmith_on(StretchKind::Signalsmith, false)]
-#[cfg_attr(
-    feature = "stretch-bungee",
-    case::bungee_off(StretchKind::Bungee, true)
-)]
-#[cfg_attr(
-    feature = "stretch-bungee",
-    case::bungee_on(StretchKind::Bungee, false)
-)]
+#[case::bungee_off(StretchKind::Bungee, true; cfg(feature = "stretch-bungee"))]
+#[case::bungee_on(StretchKind::Bungee, false; cfg(feature = "stretch-bungee"))]
 fn retiring_keylock_admits_both_engines_source_packets(
     #[case] backend: StretchKind,
     #[case] keylock: bool,

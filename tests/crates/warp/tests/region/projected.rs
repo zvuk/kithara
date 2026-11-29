@@ -3,17 +3,8 @@ use ::kithara::warp::{Pitch, WarpControls};
 use super::*;
 
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(
-    all(
-        not(target_os = "android"),
-        not(all(target_os = "windows", target_env = "msvc"))
-    ),
-    case::bungee(StretchKind::Bungee)
-)]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(all( not(android), not(all(target_os = "windows", target_env = "msvc")) )))]
 fn rendered_clicks_follow_the_integral_of_the_tempo_ramp(
     #[case] backend: StretchKind,
     warp_nominal_clicks: Vec<f32>,
@@ -100,17 +91,8 @@ fn rendered_clicks_follow_the_integral_of_the_tempo_ramp(
 }
 
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(
-    all(
-        not(target_os = "android"),
-        not(all(target_os = "windows", target_env = "msvc"))
-    ),
-    case::bungee(StretchKind::Bungee)
-)]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(all( not(android), not(all(target_os = "windows", target_env = "msvc")) )))]
 fn rendered_beats_follow_deck_tempo_and_ignore_manual_speed(
     #[case] backend: StretchKind,
     warp_nominal_clicks: Vec<f32>,
@@ -148,17 +130,8 @@ fn rendered_beats_follow_deck_tempo_and_ignore_manual_speed(
 /// the recording change tempo at the frontier the pass happened to reach, and
 /// a manual speed that disagrees with the projection makes that audible.
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(
-    all(
-        not(target_os = "android"),
-        not(all(target_os = "windows", target_env = "msvc"))
-    ),
-    case::bungee(StretchKind::Bungee)
-)]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(all( not(android), not(all(target_os = "windows", target_env = "msvc")) )))]
 fn an_unmarked_span_renders_at_the_projected_rate(
     #[case] backend: StretchKind,
     warp_nominal_clicks: Vec<f32>,
@@ -197,17 +170,8 @@ fn an_unmarked_span_renders_at_the_projected_rate(
 /// acceptance queue carries, so a rate derived from the wrong member's tempo
 /// moves the interval away from its case by more than the shared tolerance.
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(
-    all(
-        not(target_os = "android"),
-        not(all(target_os = "windows", target_env = "msvc"))
-    ),
-    case::bungee(StretchKind::Bungee)
-)]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(all( not(android), not(all(target_os = "windows", target_env = "msvc")) )))]
 fn host_sync_stretches_each_asset_tempo_onto_the_host_grid(
     #[case] backend: StretchKind,
     warp_nominal_clicks: Vec<f32>,
@@ -244,17 +208,8 @@ fn host_sync_stretches_each_asset_tempo_onto_the_host_grid(
 /// A slot outlives the item loaded into it, so the tempo of a departed item must
 /// not survive in the renderer that served it.
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(
-    all(
-        not(target_os = "android"),
-        not(all(target_os = "windows", target_env = "msvc"))
-    ),
-    case::bungee(StretchKind::Bungee)
-)]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(all( not(android), not(all(target_os = "windows", target_env = "msvc")) )))]
 fn a_second_plan_through_one_renderer_keeps_only_its_own_tempo(
     #[case] backend: StretchKind,
     warp_nominal_clicks: Vec<f32>,
