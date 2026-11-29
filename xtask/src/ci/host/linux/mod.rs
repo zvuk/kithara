@@ -7,6 +7,7 @@ mod deployment;
 mod firewall;
 mod gitlab;
 mod permissions;
+mod pressure;
 mod profile;
 mod reach;
 mod registration;

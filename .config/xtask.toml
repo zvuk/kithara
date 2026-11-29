@@ -139,6 +139,8 @@ lockbud_exclude = [
   "kithara-app-tests",
   "kithara-audio-tests",
   "kithara-broadcast-tests",
+  "kithara-decode-gapless-tests",
+  "kithara-decode-seek-tests",
   "kithara-decode-tests",
   "kithara-devtools",
   "kithara-devtools-arch",
@@ -165,6 +167,10 @@ lockbud_exclude = [
   "kithara-host-tests",
   "kithara-integration-tests",
   "kithara-play-tests",
+  "kithara-play-quality-switch-tests",
+  "kithara-play-resource-tests",
+  "kithara-play-seek-tests",
+  "kithara-play-stress-tests",
   "kithara-queue-tests",
   "kithara-queue-network-tests",
   "kithara-queue-zvuk-tests",
@@ -637,9 +643,14 @@ packages = [
   "kithara-hls-tests",
   "kithara-sync-tests",
   "kithara-play-tests",
+  "kithara-play-quality-switch-tests",
+  "kithara-play-resource-tests",
+  "kithara-play-seek-tests",
   "xtask",
   "kithara-app",
   "kithara-decode-tests",
+  "kithara-decode-gapless-tests",
+  "kithara-decode-seek-tests",
 ]
 
 # Cargo applies an unqualified workspace feature to every selected package
@@ -718,6 +729,8 @@ cargo.packages = [
   "kithara-apple",
   "kithara-audio-tests",
   "kithara-decode",
+  "kithara-decode-gapless-tests",
+  "kithara-decode-seek-tests",
   "kithara-decode-tests",
   "kithara-dsp",
   "kithara-effects-tests",
@@ -728,6 +741,10 @@ cargo.packages = [
   "kithara-net",
   "kithara-platform",
   "kithara-play-tests",
+  "kithara-play-quality-switch-tests",
+  "kithara-play-resource-tests",
+  "kithara-play-seek-tests",
+  "kithara-play-stress-tests",
   "kithara-queue-network-tests",
   "kithara-queue-tests",
   "kithara-queue-zvuk-tests",
@@ -767,6 +784,10 @@ cargo.packages = [
   "kithara-host-tests",
   "kithara-play",
   "kithara-play-tests",
+  "kithara-play-quality-switch-tests",
+  "kithara-play-resource-tests",
+  "kithara-play-seek-tests",
+  "kithara-play-stress-tests",
   "kithara-queue",
   "kithara-queue-tests",
   "kithara-queue-network-tests",
@@ -798,6 +819,8 @@ cargo.packages = [
   "kithara-command",
   "kithara-config",
   "kithara-decode",
+  "kithara-decode-gapless-tests",
+  "kithara-decode-seek-tests",
   "kithara-decode-tests",
   "kithara-download",
   "kithara-drm",
@@ -825,6 +848,10 @@ cargo.packages = [
   "kithara-platform",
   "kithara-play",
   "kithara-play-tests",
+  "kithara-play-quality-switch-tests",
+  "kithara-play-resource-tests",
+  "kithara-play-seek-tests",
+  "kithara-play-stress-tests",
   "kithara-queue",
   "kithara-queue-tests",
   "kithara-queue-network-tests",
@@ -879,6 +906,8 @@ default_flash = true
 default_no_block = false
 cargo.packages = [
   "kithara-audio-tests",
+  "kithara-decode-gapless-tests",
+  "kithara-decode-seek-tests",
   "kithara-decode-tests",
   "kithara-file-tests",
   "kithara-hls-tests",
@@ -886,6 +915,10 @@ cargo.packages = [
   "kithara-host-tests",
   "kithara-integration-tests",
   "kithara-play-tests",
+  "kithara-play-quality-switch-tests",
+  "kithara-play-resource-tests",
+  "kithara-play-seek-tests",
+  "kithara-play-stress-tests",
   "kithara-queue-tests",
   "kithara-queue-network-tests",
   "kithara-queue-zvuk-tests",
@@ -976,7 +1009,12 @@ cargo.packages = ["kithara-assets"]
 cargo.profile = "test-release"
 
 [test.lanes.decode]
-cargo.packages = ["kithara-decode", "kithara-decode-tests"]
+cargo.packages = [
+  "kithara-decode",
+  "kithara-decode-tests",
+  "kithara-decode-gapless-tests",
+  "kithara-decode-seek-tests",
+]
 cargo.profile = "test-release"
 
 [test.lanes.dsp]
@@ -1024,7 +1062,14 @@ cargo.packages = ["kithara-net"]
 cargo.profile = "test-release"
 
 [test.lanes.play]
-cargo.packages = ["kithara-play", "kithara-play-tests"]
+cargo.packages = [
+  "kithara-play",
+  "kithara-play-tests",
+  "kithara-play-quality-switch-tests",
+  "kithara-play-resource-tests",
+  "kithara-play-seek-tests",
+  "kithara-play-stress-tests",
+]
 cargo.profile = "test-release"
 
 [test.lanes.queue]
@@ -1210,14 +1255,14 @@ default_flash = false
 
 [test.lanes.network]
 cargo.packages = [
-  "kithara-play-tests",
+  "kithara-play-seek-tests",
   "kithara-queue-network-tests",
   "kithara-queue-zvuk-tests",
 ]
 cargo.profile = "test-release"
 cargo.tests = ["network"]
 default_features = [
-  "kithara-play-tests/network",
+  "kithara-play-seek-tests/network",
   "kithara-queue-network-tests/network",
   "kithara-queue-zvuk-tests/network",
   "kithara/resample-rubato",
@@ -1230,14 +1275,14 @@ default_flash = false
 # the fence around itself, not the code. `just test run --lane=network-manual`.
 [test.lanes.network-manual]
 cargo.packages = [
-  "kithara-play-tests",
+  "kithara-play-resource-tests",
   "kithara-queue-network-tests",
   "kithara-queue-zvuk-tests",
 ]
 cargo.profile = "test-release"
 cargo.tests = ["network_manual"]
 default_features = [
-  "kithara-play-tests/network-manual",
+  "kithara-play-resource-tests/network-manual",
   "kithara-queue-network-tests/network-manual",
   "kithara-queue-zvuk-tests/network-manual",
   "kithara/resample-rubato",
@@ -1388,6 +1433,25 @@ pr_review_line_limit = 5000
 # project migration, so a moved known failure stays known while a new failure
 # still blocks the pipeline.
 [ext.ci.verdict.id_aliases]
+"kithara-decode-tests::decode::decoder_seek_tests::" = "kithara-decode-seek-tests::decode::decoder_seek_tests::"
+"kithara-decode-tests::decode::timeline_tests::" = "kithara-decode-seek-tests::decode::timeline_tests::"
+"kithara-decode-tests::decode_heavy::stress_seek_random::" = "kithara-decode-seek-tests::decode_heavy::stress_seek_random::"
+"kithara-decode-tests::decode_heavy::stress_timeline::" = "kithara-decode-seek-tests::decode_heavy::stress_timeline::"
+"kithara-decode-tests::decode::mp3_id3_gapless::" = "kithara-decode-gapless-tests::decode::mp3_id3_gapless::"
+"kithara-decode-tests::decode_heavy::gapless_encoding_parity::" = "kithara-decode-gapless-tests::decode_heavy::gapless_encoding_parity::"
+"kithara-decode-tests::decode_heavy::gapless_offline_e2e::" = "kithara-decode-gapless-tests::decode_heavy::gapless_offline_e2e::"
+"kithara-decode-tests::decode_heavy::gapless_parity::" = "kithara-decode-gapless-tests::decode_heavy::gapless_parity::"
+"kithara-decode-tests::decode_heavy::gapless_startup_regressions::" = "kithara-decode-gapless-tests::decode_heavy::gapless_startup_regressions::"
+"kithara-decode-tests::decode_heavy::generated_gapless_hls::" = "kithara-decode-gapless-tests::decode_heavy::generated_gapless_hls::"
+"kithara-play-tests::play::quality_switch_continuity::" = "kithara-play-quality-switch-tests::play::quality_switch_continuity::"
+"kithara-play-tests::play::resource_regressions::" = "kithara-play-resource-tests::play::resource_regressions::"
+"kithara-play-tests::play::hls_seek_middle_no_queue::" = "kithara-play-seek-tests::play::hls_seek_middle_no_queue::"
+"kithara-play-tests::play::hls_seek_middle_stress::" = "kithara-play-seek-tests::play::hls_seek_middle_stress::"
+"kithara-play-tests::play::hls_seek_past_end_terminates::" = "kithara-play-seek-tests::play::hls_seek_past_end_terminates::"
+"kithara-play-tests::play::local_seek_hang_iters::" = "kithara-play-seek-tests::play::local_seek_hang_iters::"
+"kithara-play-tests::play_stress::" = "kithara-play-stress-tests::play_stress::"
+"kithara-play-tests::network::" = "kithara-play-seek-tests::network::"
+"kithara-play-tests::network_manual::" = "kithara-play-resource-tests::network_manual::"
 "kithara-sync-tests::sync::sync_oracle::" = "kithara-sync-oracle-tests::sync::sync_oracle::"
 "kithara-hls-tests::hls::keys_integration::" = "kithara-hls-keys-tests::hls::keys_integration::"
 "kithara-hls-tests::hls_heavy::drm_stream_integrity::" = "kithara-hls-keys-tests::hls_heavy::drm_stream_integrity::"
@@ -1614,7 +1678,7 @@ pr_review_line_limit = 5000
 "suite_light::kithara_play::" = "kithara-play-tests::play::"
 "suite_light::kithara_queue::" = "kithara-queue-tests::queue::"
 "suite_stress::kithara_hls::" = "kithara-hls-tests::hls_stress::"
-"suite_stress::kithara_play::" = "kithara-play-tests::play_stress::"
+"suite_stress::kithara_play::" = "kithara-play-stress-tests::play_stress::"
 
 # Lanes that are nothing but the work they ask the executor for. A lane needs a
 # function only when a parameter cannot say what it does.
@@ -3093,18 +3157,10 @@ checks = [
 program = "just"
 steps = [
   { args = [
-    "lint",
-    "full",
-  ], label = "full lint gate", args_by_kind = { branch = [
     "check",
     "clippy",
-  ], merge-request = [
-    "check",
-    "clippy",
-  ], quarantine = [
-    "check",
-    "clippy",
-  ] } },
+    "--lane=apple",
+  ], label = "Apple Clippy gate" },
 ]
 role = "platforms"
 kinds_gitlab = [
@@ -3140,7 +3196,8 @@ steps = [
   { args = [
     "check",
     "workspace",
-  ], label = "MSRV workspace check", env = { RUSTUP_TOOLCHAIN = "{pin.msrv_toolchain}" } },
+    "--lane=apple",
+  ], label = "Apple MSRV check", env = { RUSTUP_TOOLCHAIN = "{pin.msrv_toolchain}" } },
 ]
 role = "platforms"
 kinds_gitlab = ["platforms", "main", "nightly"]
@@ -3214,6 +3271,8 @@ steps = [
   { args = [
     "test",
     "run",
+    "--lane=apple",
+    "--platform=apple",
     "--flash=on",
     "--no-block=on",
     "--profile",
@@ -3224,24 +3283,6 @@ steps = [
     "--lane=apple",
     "--platform=apple",
     "--selection-output=.ci-artifacts/junit/apple-test.selection.json",
-    "--flash=on",
-    "--no-block=on",
-    "--profile",
-    "ci",
-  ], merge-request = [
-    "test",
-    "run",
-    "--lane=apple",
-    "--platform=apple",
-    "--flash=on",
-    "--no-block=on",
-    "--profile",
-    "ci",
-  ], quarantine = [
-    "test",
-    "run",
-    "--lane=apple",
-    "--platform=apple",
     "--flash=on",
     "--no-block=on",
     "--profile",
@@ -3258,35 +3299,6 @@ kinds_gitlab = [
   "nightly",
   "release",
 ]
-kinds_github = []
-timeout_minutes = 60
-
-[ext.ci.lanes.apple-test-utils]
-semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
-  "apple-sdk",
-] }
-cache_group = "macos"
-label = "Apple"
-os = "macos"
-tools = ["cargo", "just", "sccache", "kache", "swift", "xcodebuild", "xcodegen"]
-checks = [
-  { tool = "xcodebuild", args = [
-    "-version",
-  ] },
-  { tool = "xcodebuild", args = [
-    "-checkFirstLaunchStatus",
-  ] },
-]
-kinds_refused = { quarantine = "quarantine pipelines do not run Apple test utilities" }
-program = "just"
-steps = [
-  { args = [
-    "test",
-    "test-utils",
-  ], label = "Test utilities at checked-out revision" },
-]
-role = "platforms"
-kinds_gitlab = ["platforms", "main", "nightly"]
 kinds_github = []
 timeout_minutes = 60
 
@@ -3313,6 +3325,8 @@ steps = [
   { args = [
     "test",
     "run",
+    "--lane=apple",
+    "--platform=apple",
     "--flash=off",
     "--profile",
     "ci",
@@ -4268,7 +4282,6 @@ timeout_minutes = 180
 ".gitlab/ci/apple.yml::apple:swift-test" = ["apple-swift-test"]
 ".gitlab/ci/apple.yml::apple:test" = ["apple-test"]
 ".gitlab/ci/apple.yml::apple:test-flash-off" = ["apple-test-flash-off"]
-".gitlab/ci/apple.yml::apple:test-utils" = ["apple-test-utils"]
 ".gitlab/ci/apple.yml::apple:xcframework" = ["apple-xcframework"]
 ".gitlab/ci/deep.yml::deep:bench" = ["deep-bench"]
 ".gitlab/ci/deep.yml::deep:perf" = ["deep-perf"]

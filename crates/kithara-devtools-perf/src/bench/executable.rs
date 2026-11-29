@@ -21,6 +21,7 @@ pub(super) struct Binary {
     libraries: (&'static str, OsString),
     executable: PathBuf,
     root: PathBuf,
+    target_dir: PathBuf,
 }
 
 pub(super) fn build(
@@ -77,10 +78,12 @@ pub(super) fn build(
         Path::new(String::from_utf8(libdir.stdout)?.trim()),
     )?;
     let root = root.into();
+    let target_dir = directory.to_path_buf();
     Ok(Binary {
         libraries,
         executable,
         root,
+        target_dir,
     })
 }
 
@@ -89,6 +92,7 @@ impl Binary {
         let mut command = Command::new(&self.executable);
         command
             .current_dir(&self.root)
+            .env("CARGO_TARGET_DIR", &self.target_dir)
             .env("CRITERION_HOME", data)
             .env(self.libraries.0, &self.libraries.1);
         command

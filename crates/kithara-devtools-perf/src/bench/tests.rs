@@ -29,6 +29,14 @@ fn main() {
         args.iter().any(|arg| arg == "--criterion" || arg == "--allocations"),
         "fixture requires an explicit Metabench engine selector"
     );
+    let target_dir = env::var_os("CARGO_TARGET_DIR")
+        .expect("runner must pass CARGO_TARGET_DIR for unit-dir executables");
+    assert!(
+        fs::canonicalize(env::current_exe().unwrap())
+            .unwrap()
+            .starts_with(fs::canonicalize(target_dir).unwrap()),
+        "CARGO_TARGET_DIR must own the benchmark executable"
+    );
     let mut filter = String::new();
     let mut first = true;
     let mut index = 0;

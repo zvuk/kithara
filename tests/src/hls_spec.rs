@@ -416,8 +416,12 @@ fn resolve_packaged_audio(
         container: ContainerFormat::Fmp4,
         sample_rate: packaged.sample_rate,
         channels: packaged.channels,
-        encoder_delay: packaged.encoder_delay.map(Into::into).unwrap_or_default(),
-        trailing_delay: packaged.trailing_delay.map(Into::into).unwrap_or_default(),
+        encoder_delay: packaged
+            .encoder_delay
+            .map_or_else(Default::default, Into::into),
+        trailing_delay: packaged
+            .trailing_delay
+            .map_or_else(Default::default, Into::into),
         gapless_encoding: packaged.gapless_encoding,
         segments_per_variant: spec.segments_per_variant,
         segment_duration_secs: spec.segment_duration_secs,

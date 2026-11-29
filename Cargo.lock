@@ -5270,11 +5270,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "kithara-decode-gapless-tests"
+version = "0.0.1-alpha5"
+dependencies = [
+ "futures",
+ "kithara",
+ "kithara-integration-tests",
+ "kithara-test-dylib",
+ "kithara-test-fixtures",
+ "kithara-test-utils",
+ "reqwest",
+ "tempfile",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "kithara-decode-seek-tests"
+version = "0.0.1-alpha5"
+dependencies = [
+ "kithara",
+ "kithara-integration-tests",
+ "kithara-test-dylib",
+ "kithara-test-fixtures",
+ "kithara-test-utils",
+ "num-traits",
+ "tempfile",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "kithara-decode-tests"
 version = "0.0.1-alpha5"
 dependencies = [
  "derive_more",
- "futures",
  "kithara",
  "kithara-integration-tests",
  "kithara-test-dylib",
@@ -5282,7 +5312,6 @@ dependencies = [
  "kithara-test-utils",
  "num-traits",
  "reqwest",
- "tempfile",
  "tracing",
  "url",
 ]
@@ -5675,6 +5704,7 @@ dependencies = [
  "kithara-test-utils",
  "kithara-workspace-hack",
  "metabench",
+ "mimalloc",
  "num-traits",
  "serde",
  "serde_json",
@@ -6391,11 +6421,67 @@ dependencies = [
 ]
 
 [[package]]
-name = "kithara-play-tests"
+name = "kithara-play-quality-switch-tests"
 version = "0.0.1-alpha5"
 dependencies = [
  "cochlea-features",
  "derive_more",
+ "kithara",
+ "kithara-integration-tests",
+ "kithara-render",
+ "kithara-test-dylib",
+ "kithara-test-fixtures",
+ "kithara-test-utils",
+ "num-traits",
+ "rustfft",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "kithara-play-resource-tests"
+version = "0.0.1-alpha5"
+dependencies = [
+ "kithara",
+ "kithara-integration-tests",
+ "kithara-test-dylib",
+ "kithara-test-fixtures",
+ "kithara-test-utils",
+ "num-traits",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "kithara-play-seek-tests"
+version = "0.0.1-alpha5"
+dependencies = [
+ "kithara",
+ "kithara-integration-tests",
+ "kithara-test-dylib",
+ "kithara-test-fixtures",
+ "kithara-test-utils",
+ "num-traits",
+ "url",
+]
+
+[[package]]
+name = "kithara-play-stress-tests"
+version = "0.0.1-alpha5"
+dependencies = [
+ "kithara",
+ "kithara-integration-tests",
+ "kithara-test-dylib",
+ "kithara-test-utils",
+ "num-traits",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "kithara-play-tests"
+version = "0.0.1-alpha5"
+dependencies = [
  "kithara",
  "kithara-command",
  "kithara-config",
@@ -6405,7 +6491,6 @@ dependencies = [
  "kithara-test-fixtures",
  "kithara-test-utils",
  "num-traits",
- "rustfft",
  "tracing",
  "url",
 ]
@@ -7373,6 +7458,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
+name = "libmimalloc-sys"
+version = "0.1.49"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a45a52f43e1c16f667ccfe4dd8c85b7f7c204fd5e3bf46c5b0db9a5c3c0b8e9"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "libredox"
 version = "0.1.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7787,6 +7881,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "mimalloc"
+version = "0.1.52"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2d4139bb28d14ad1facf21d5eb8825051b326e172d216b39f6d31df53cc97862"
+dependencies = [
+ "libmimalloc-sys",
 ]
 
 [[package]]

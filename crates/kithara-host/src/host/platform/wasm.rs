@@ -1,4 +1,4 @@
-use std::{marker::PhantomData, num::NonZeroU32};
+use std::marker::PhantomData;
 
 use kithara_bufpool::HasPool;
 use kithara_command::{Live, ScopedConfig};
@@ -10,7 +10,8 @@ use crate::host::{
     offline::{OfflineRuntime, StartedOffline},
 };
 use crate::{
-    HostCore, HostOwner, HostSettings, PlayError,
+    HostCore, HostOwner, HostSettings, PlayError, RealtimeOutput,
+    host::RealtimeStreamConfig,
     rt::SessionOutput,
     session::{HostDispatcher, HostProtocol, HostRoot, RootView, web::WebSessionState},
     wasm::{HostReceiver, HostRoute, HostSender},
@@ -31,7 +32,7 @@ impl<S, O: HostOwner<S>> Platform<S, O> {
     pub(in crate::host) fn realtime(
         root: HostRoot,
         view: RootView,
-        _block: Option<NonZeroU32>,
+        stream: RealtimeStreamConfig,
         channel_config: ScopedConfig,
         output: SessionOutput<S>,
         settings: Live<HostSettings, HostProtocol>,
@@ -40,6 +41,11 @@ impl<S, O: HostOwner<S>> Platform<S, O> {
     where
         S: HasPool<f32> + Send + Sync + 'static,
     {
+        if stream.output != RealtimeOutput::Device {
+            return Err(PlayError::Internal(
+                "device-free null realtime output is not supported on wasm32".to_owned(),
+            ));
+        }
         let (dispatcher, state, route) = crate::session::web::spawn::<S, O>(
             root,
             view,

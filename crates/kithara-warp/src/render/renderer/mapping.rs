@@ -105,7 +105,7 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
                     .source_ratio_at(middle)
                     .ok_or(ElasticError::SampleCountOverflow)?,
             );
-            let whole = endpoint.numerator / endpoint.denominator.get();
+            let whole = endpoint.numerator / endpoint.denominator;
             if whole < u128::from(end)
                 || (whole == u128::from(end)
                     && endpoint

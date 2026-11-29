@@ -24,8 +24,10 @@ pub enum CoreCommand {
     AuditClippy(audit_clippy::AuditClippyArgs),
     /// Thin wrapper around `typos` that pins the workspace config.
     Typos(typos::TyposArgs),
-    /// Workspace Clippy gate, cached the way the machine it runs on wants.
-    Clippy,
+    /// Workspace or lane-scoped `cargo check` gate.
+    Check(clippy::CheckArgs),
+    /// Workspace or lane-scoped Clippy gate, cached the way the machine it runs on wants.
+    Clippy(clippy::ClippyArgs),
     /// Analyze structural and behavioral similarity, then run similarity-rs.
     Similarity(similarity::SimilarityArgs),
     /// Cargo manifest hygiene checks.
@@ -82,7 +84,8 @@ pub fn run(cmd: &CoreCommand, ctx: &Ctx) -> anyhow::Result<()> {
         CoreCommand::AstGrep(args) => ast_grep::run(args, ctx),
         CoreCommand::AuditClippy(args) => audit_clippy::run(args, ctx),
         CoreCommand::Typos(args) => typos::run(args, ctx),
-        CoreCommand::Clippy => clippy::run(ctx),
+        CoreCommand::Check(args) => clippy::run_check(args, ctx),
+        CoreCommand::Clippy(args) => clippy::run(args, ctx),
         CoreCommand::Similarity(args) => similarity::run(args, ctx),
         CoreCommand::Manifest(args) => manifest::run(args, ctx),
         CoreCommand::Orphans(args) => orphans::run(args, ctx),

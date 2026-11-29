@@ -112,7 +112,9 @@ fn review_mac_jobs_wait_only_for_data() {
 fn no_linux_job_waits_for_a_mac_job() {
     let config = GitlabConfig::load(&workspace_root());
     for job in jobs(&config) {
-        if !tags(&config, job).iter().any(|tag| tag == POOL_TAG) {
+        // `verdict` runs on the Linux pool precisely to keep verdict aggregation
+        // off the Mac slots; it must wait for the Apple JUnit reports it judges.
+        if job == "verdict" || !tags(&config, job).iter().any(|tag| tag == POOL_TAG) {
             continue;
         }
         for need in needs(&config, job) {

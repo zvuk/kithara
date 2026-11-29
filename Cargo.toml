@@ -87,6 +87,8 @@ members = [
     "tests/crates/broadcast",
     "tests/crates/core",
     "tests/crates/decode",
+    "tests/crates/decode-gapless",
+    "tests/crates/decode-seek",
     "tests/crates/dsp",
     "tests/crates/effects",
     "tests/crates/ffi-web",
@@ -97,6 +99,10 @@ members = [
     "tests/crates/hls-keys",
     "tests/crates/host",
     "tests/crates/play",
+    "tests/crates/play-quality-switch",
+    "tests/crates/play-resource",
+    "tests/crates/play-seek",
+    "tests/crates/play-stress",
     "tests/crates/queue",
     "tests/crates/queue-network",
     "tests/crates/queue-zvuk",
@@ -175,6 +181,8 @@ default-members = [
     "tests/crates/broadcast",
     "tests/crates/core",
     "tests/crates/decode",
+    "tests/crates/decode-gapless",
+    "tests/crates/decode-seek",
     "tests/crates/dsp",
     "tests/crates/effects",
     "tests/crates/ffi-web",
@@ -185,6 +193,10 @@ default-members = [
     "tests/crates/hls-keys",
     "tests/crates/host",
     "tests/crates/play",
+    "tests/crates/play-quality-switch",
+    "tests/crates/play-resource",
+    "tests/crates/play-seek",
+    "tests/crates/play-stress",
     "tests/crates/queue",
     "tests/crates/queue-network",
     "tests/crates/queue-zvuk",
@@ -522,6 +534,7 @@ lucide-icons = { version = "1.52", default-features = false }
 masonry = "0.4"
 memory-stats = "1.2"
 metabench = "0.3.0"
+mimalloc = { version = "0.1.52", default-features = false }
 mmap-io = { version = "1.0", default-features = false }
 naga = { version = "27", features = ["wgsl-in", "termcolor"] }
 ndk-context = "0.1.1"
@@ -712,6 +725,16 @@ opt-level = 2
 opt-level = 2
 [profile.dev.package.kithara-dsp]
 opt-level = 2
+[profile.dev.package.kithara-render]
+opt-level = 2
+[profile.dev.package.kithara-resampler]
+opt-level = 2
+[profile.dev.package.kithara-stretch]
+opt-level = 2
+[profile.dev.package.kithara-warp]
+opt-level = 2
+[profile.dev.package.kithara-worker]
+opt-level = 2
 [profile.dev.package.kithara-workspace-hack]
 opt-level = 2
 # Time-stretch DSP (FFT/phase-vocoder + C++) is ~10× slower in debug.
@@ -816,6 +839,12 @@ opt-level = 1
 [profile.test-release.package.kithara-decode-tests]
 opt-level = 1
 
+[profile.test-release.package.kithara-decode-gapless-tests]
+opt-level = 1
+
+[profile.test-release.package.kithara-decode-seek-tests]
+opt-level = 1
+
 [profile.test-release.package.kithara-dsp-tests]
 opt-level = 1
 
@@ -847,6 +876,18 @@ opt-level = 1
 opt-level = 1
 
 [profile.test-release.package.kithara-play-tests]
+opt-level = 1
+
+[profile.test-release.package.kithara-play-quality-switch-tests]
+opt-level = 1
+
+[profile.test-release.package.kithara-play-resource-tests]
+opt-level = 1
+
+[profile.test-release.package.kithara-play-seek-tests]
+opt-level = 1
+
+[profile.test-release.package.kithara-play-stress-tests]
 opt-level = 1
 
 [profile.test-release.package.kithara-queue-tests]

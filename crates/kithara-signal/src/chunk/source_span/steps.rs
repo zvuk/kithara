@@ -131,7 +131,7 @@ impl ApproachSteps {
         let current = self.current;
         let item = SourceStep {
             frame: current.source_frame()?,
-            fraction: (current.numerator % current.denominator.get()).to_f64()?
+            fraction: (current.numerator % current.denominator).to_f64()?
                 / current.denominator.get().to_f64()?,
             advance: advance.numerator.to_f64()? / advance.denominator.get().to_f64()?,
         };
