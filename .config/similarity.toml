@@ -3,7 +3,6 @@
 # crate and test-only infra crates that legitimately share boilerplate.
 excluded_crates = [
   "kithara-workspace-hack",
-  "kithara-test-unify",
   "kithara-test-utils",
   "kithara-test-macros",
 ]

@@ -63,11 +63,6 @@ pub(super) fn validate_config(config: &TestCommandConfig) -> Result<()> {
         if !lane.cargo.workspace && !lane.cargo.exclude.is_empty() {
             bail!("test.lanes.{name}.cargo.exclude needs `workspace = true`");
         }
-        if let Some(unify) = &lane.cargo.unify_package
-            && unify.trim().is_empty()
-        {
-            bail!("test.lanes.{name}.cargo.unify_package must not be empty");
-        }
         if let Some(backend) = &lane.default_backend
             && !config.net_backends.contains_key(backend)
         {

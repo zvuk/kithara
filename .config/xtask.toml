@@ -105,7 +105,6 @@ feature_powerset_exclude = [
   "kithara-fuzz",
   "kithara-warp",
   "kithara-integration-tests",
-  "kithara-test-unify",
 ]
 # The package whose public API is a contract outside this workspace: the facade
 # a consumer depends on. Internal crates are free to break (AGENTS.md says so)
@@ -125,7 +124,7 @@ geiger_package = "kithara"
 # machete reports every one of them and the stage can only ever be red. It takes
 # no exclude flag, so the stage names the packages to walk instead, and this is
 # what it leaves out.
-machete_exclude = ["kithara-workspace-hack", "kithara-test-unify"]
+machete_exclude = ["kithara-workspace-hack"]
 # Members whose deadlock findings this stage reports without failing on.
 # Dependencies need no entry: the verdict only ever judges this workspace's own
 # crates, so a bug in tokio is already out of it. What is listed is the scaffold
@@ -166,7 +165,6 @@ lockbud_exclude = [
   "kithara-sync-oracle-tests",
   "kithara-warp-tests",
   "kithara-test-macros",
-  "kithara-test-unify",
   "kithara-test-utils",
   "kithara-workspace-hack",
   "xtask",
@@ -694,7 +692,6 @@ cargo.exclude = [
   "kithara-ffi-web-analysis-tests",
 ]
 cargo.profile = "test-release"
-cargo.unify_package = "kithara-test-unify"
 
 [test.lanes.apple]
 default_features = []
@@ -724,13 +721,11 @@ cargo.packages = [
   "kithara-queue-zvuk-tests",
   "kithara-resampler",
   "kithara-sync-tests",
-  "kithara-test-unify",
   "kithara-test-utils",
   "kithara-ui",
   "kithara-workspace-hack",
 ]
 cargo.profile = "test-release"
-cargo.unify_package = "kithara-test-unify"
 
 # The player's core domains in one build: what a night repeats. Its features
 # are the union of theirs, as `engine` takes them.
@@ -770,7 +765,6 @@ cargo.packages = [
   "kithara-queue-zvuk-tests",
 ]
 cargo.profile = "test-release"
-cargo.unify_package = "kithara-test-unify"
 
 # The stress surface is the audio engine and its domain test facades. The
 # support crates these tests depend on still compile; their own tests are not
@@ -849,7 +843,6 @@ cargo.packages = [
   "kithara-worker",
 ]
 cargo.profile = "test-release"
-cargo.unify_package = "kithara-test-unify"
 runner.nextest.filter = """
 not (
   package(=kithara-platform)
@@ -902,7 +895,6 @@ cargo.packages = [
   "kithara-sync-oracle-tests",
 ]
 cargo.profile = "test-release"
-cargo.unify_package = "kithara-test-unify"
 
 # Core data-flow contracts have no reason to compile decoders, encoders, the
 # player, or the app. Keep their selected packages together because they share
@@ -919,7 +911,6 @@ cargo.packages = [
   "kithara-core-test-fixtures",
 ]
 cargo.profile = "test-release"
-cargo.unify_package = "kithara-test-unify"
 
 # The audio closure owns decode/playback-adjacent implementations and the
 # dedicated tests package. It deliberately uses the lightweight fixture
@@ -933,7 +924,6 @@ cargo.packages = [
   "kithara-audio-tests",
 ]
 cargo.profile = "test-release"
-cargo.unify_package = "kithara-test-unify"
 
 
 [test.lanes.sync]
@@ -944,19 +934,16 @@ cargo.packages = [
   "kithara-sync-oracle-tests",
 ]
 cargo.profile = "test-release"
-cargo.unify_package = "kithara-test-unify"
 
 [test.lanes.warp]
 default_backend = "none"
 cargo.packages = ["kithara-warp", "kithara-warp-tests"]
 cargo.profile = "test-release"
-cargo.unify_package = "kithara-test-unify"
 
 [test.lanes.render]
 default_backend = "none"
 cargo.packages = ["kithara-render"]
 cargo.profile = "test-release"
-cargo.unify_package = "kithara-test-unify"
 
 # Each domain facade stays in `tests/`, but a branch selects it with the crate
 # that owns the production contract. The full workspace lane remains the
@@ -964,7 +951,6 @@ cargo.unify_package = "kithara-test-unify"
 [test.lanes.abr]
 cargo.packages = ["kithara-abr"]
 cargo.profile = "test-release"
-cargo.unify_package = "kithara-test-unify"
 
 [test.lanes.analysis]
 default_features = [
@@ -980,29 +966,24 @@ cargo.packages = [
   "kithara-analysis-tests",
 ]
 cargo.profile = "test-release"
-cargo.unify_package = "kithara-test-unify"
 
 [test.lanes.app]
 cargo.packages = ["kithara-app", "kithara-app-document", "kithara-app-tests"]
 cargo.profile = "test-release"
-cargo.unify_package = "kithara-test-unify"
 
 [test.lanes.assets]
 cargo.packages = ["kithara-assets"]
 cargo.profile = "test-release"
-cargo.unify_package = "kithara-test-unify"
 
 [test.lanes.decode]
 cargo.packages = ["kithara-decode", "kithara-decode-tests"]
 cargo.profile = "test-release"
-cargo.unify_package = "kithara-test-unify"
 
 [test.lanes.dsp]
 default_backend = "none"
 default_features = ["kithara-dsp/spectrum"]
 cargo.packages = ["kithara-dsp", "kithara-dsp-tests"]
 cargo.profile = "test-release"
-cargo.unify_package = "kithara-test-unify"
 # kithara-dsp declares no `flash` feature: its kernels never wait on a clock, so
 # the virtual clock has nothing to drive. The poll-blocking detector is the same
 # kind of property, and an unqualified feature no selected package declares fails
@@ -1012,32 +993,26 @@ undeclared_toggles = ["flash", "no-block"]
 [test.lanes.effects]
 cargo.packages = ["kithara-effects", "kithara-effects-tests"]
 cargo.profile = "test-release"
-cargo.unify_package = "kithara-test-unify"
 
 [test.lanes.encode]
 cargo.packages = ["kithara-encode"]
 cargo.profile = "test-release"
-cargo.unify_package = "kithara-test-unify"
 
 [test.lanes.file]
 cargo.packages = ["kithara-file", "kithara-file-tests"]
 cargo.profile = "test-release"
-cargo.unify_package = "kithara-test-unify"
 
 [test.lanes.hls]
 cargo.packages = ["kithara-hls", "kithara-hls-tests", "kithara-hls-keys-tests"]
 cargo.profile = "test-release"
-cargo.unify_package = "kithara-test-unify"
 
 [test.lanes.host]
 cargo.packages = ["kithara-host", "kithara-host-tests"]
 cargo.profile = "test-release"
-cargo.unify_package = "kithara-test-unify"
 
 [test.lanes.net]
 cargo.packages = ["kithara-net"]
 cargo.profile = "test-release"
-cargo.unify_package = "kithara-test-unify"
 
 # kithara-net's own tests with the `client-host` backend, which run against the
 # fake transport in the crate. The other packages reach real servers and have
@@ -1047,7 +1022,6 @@ default_backend = "host"
 undeclared_toggles = ["flash", "no-block"]
 cargo.packages = ["kithara-net"]
 cargo.profile = "test-release"
-cargo.unify_package = "kithara-test-unify"
 
 [test.lanes.play]
 cargo.packages = [
@@ -1059,7 +1033,6 @@ cargo.packages = [
   "kithara-play-stress-tests",
 ]
 cargo.profile = "test-release"
-cargo.unify_package = "kithara-test-unify"
 
 [test.lanes.queue]
 cargo.packages = [
@@ -1069,12 +1042,10 @@ cargo.packages = [
   "kithara-queue-zvuk-tests",
 ]
 cargo.profile = "test-release"
-cargo.unify_package = "kithara-test-unify"
 
 [test.lanes.storage]
 cargo.packages = ["kithara-storage"]
 cargo.profile = "test-release"
-cargo.unify_package = "kithara-test-unify"
 
 # What the product-only first split excludes is not product:
 # `kithara-devtools` and `xtask` are build tooling, and `kithara-test-utils`
@@ -1153,7 +1124,6 @@ default_backend = "none"
 default_features = ["harness", "kithara-integration-tests/analysis"]
 cargo.packages = ["kithara-integration-tests", "kithara-harness-tests"]
 cargo.profile = "test-release"
-cargo.unify_package = "kithara-test-unify"
 cargo.lib = true
 cargo.tests = ["suite_harness"]
 runner.nextest.ignore_default_filter = true
@@ -1246,7 +1216,6 @@ cargo.packages = [
   "kithara-queue-zvuk-tests",
 ]
 cargo.profile = "test-release"
-cargo.unify_package = "kithara-test-unify"
 cargo.tests = ["network"]
 default_features = [
   "kithara-play-seek-tests/network",
@@ -1267,7 +1236,6 @@ cargo.packages = [
   "kithara-queue-zvuk-tests",
 ]
 cargo.profile = "test-release"
-cargo.unify_package = "kithara-test-unify"
 cargo.tests = ["network_manual"]
 default_features = [
   "kithara-play-resource-tests/network-manual",
@@ -1282,7 +1250,6 @@ default_flash = false
 [test.lanes.broadcast]
 cargo.packages = ["kithara-app", "kithara-broadcast", "kithara-broadcast-tests"]
 cargo.profile = "test-release"
-cargo.unify_package = "kithara-test-unify"
 cargo.lib = true
 cargo.tests = ["broadcast", "packaging_tests"]
 runner.nextest.filter = "binary(broadcast) + package(kithara-broadcast) + (package(kithara-app) & (test(/^broadcast::engine::/) | test(/^engine::owner::/)))"
@@ -1303,7 +1270,6 @@ default_no_block = true
 [test.lanes.engine-broadcast]
 cargo.packages = ["kithara-broadcast", "kithara-broadcast-tests"]
 cargo.profile = "test-release"
-cargo.unify_package = "kithara-test-unify"
 cargo.lib = true
 cargo.tests = ["broadcast", "packaging_tests"]
 runner.nextest.filter = "binary(broadcast) + package(=kithara-broadcast)"
@@ -1315,7 +1281,6 @@ default_no_block = true
 [test.lanes.integration-regressions]
 cargo.packages = ["kithara-integration-tests"]
 cargo.profile = "test-release"
-cargo.unify_package = "kithara-test-unify"
 cargo.tests = ["suite_integration_regressions"]
 default_features = ["integration-regressions"]
 default_flash = true
@@ -1323,7 +1288,6 @@ default_flash = true
 [test.lanes.usdt-warp]
 cargo.packages = ["kithara-warp-tests"]
 cargo.profile = "test-release"
-cargo.unify_package = "kithara-test-unify"
 cargo.tests = ["warp_playback"]
 runner.nextest.filter = "test(/rate_response::/)"
 default_features = ["kithara-warp-tests/usdt"]
@@ -1332,7 +1296,6 @@ default_flash = false
 [test.lanes.usdt-render-scheduler]
 cargo.packages = ["kithara-render"]
 cargo.profile = "test-release"
-cargo.unify_package = "kithara-test-unify"
 cargo.lib = true
 runner.nextest.filter = "test(/worker::node::tests::scheduler_tests::probed::/)"
 default_features = ["kithara-render/usdt"]
@@ -1341,7 +1304,6 @@ default_flash = false
 [test.lanes.usdt-hls]
 cargo.packages = ["kithara-hls-tests"]
 cargo.profile = "test-release"
-cargo.unify_package = "kithara-test-unify"
 cargo.tests = ["hls"]
 runner.nextest.filter = "test(/(hls_variant_playlists_concurrent::variant_media_playlists_load_concurrently|flac_swallow_fixture)/)"
 default_features = ["kithara-hls-tests/usdt"]
@@ -1350,7 +1312,6 @@ default_flash = false
 [test.lanes.usdt-hls-stress]
 cargo.packages = ["kithara-hls-tests"]
 cargo.profile = "test-release"
-cargo.unify_package = "kithara-test-unify"
 cargo.tests = ["hls_stress"]
 runner.nextest.filter = "test(/stress_seek_audio::stress_seek_audio_hls/)"
 default_features = ["kithara-hls-tests/usdt"]
@@ -1359,7 +1320,6 @@ default_flash = false
 [test.lanes.usdt-queue]
 cargo.packages = ["kithara-queue-tests"]
 cargo.profile = "test-release"
-cargo.unify_package = "kithara-test-unify"
 cargo.tests = ["queue"]
 runner.nextest.filter = "test(/full_playthrough_census/)"
 default_features = ["kithara-queue-tests/usdt"]
