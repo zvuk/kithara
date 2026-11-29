@@ -479,7 +479,8 @@ async fn recover_window(
     gate.release();
     let mut recovered = false;
     for _ in 0..256 {
-        let output = render_unpaced_window(harness, 512).await;
+        let frames = next_render(harness, item, usize::MAX).await.min(512);
+        let output = render_unpaced_window(harness, frames).await;
         if output.iter().any(|sample| sample.abs() > 0.01) {
             recovered = true;
             break;
