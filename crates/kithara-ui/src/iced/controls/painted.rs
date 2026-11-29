@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use iced::{
     Element, Event, Length, Rectangle, Renderer, Size as IcedSize, Theme, Vector,
@@ -15,6 +15,7 @@ use iced::{
     event::Status,
     mouse::{self, Cursor},
     widget::canvas::Action,
+    window,
 };
 use kithara_platform::time::Instant;
 
@@ -23,7 +24,7 @@ use crate::{
         button::VisualState,
         painter::{ControlPainter, IndexedVisual},
     },
-    backends::replay_ordered_in,
+    backends::{layer_ranges, replay_slice_ordered_in},
     draw::{DrawBuffers, DrawList, DrawListBuilder, Rect, Transform, ink, union},
     hosts::{
         controls::{Drag, Grip, IndexEvent, IndexPress, Indexing, Press, Span},
@@ -32,6 +33,7 @@ use crate::{
     },
     iced::{
         controls::{Marked, Marks, Probe, snapped},
+        immediate::cache,
         paint::PainterLength,
         tree::{activate, publish, scalar},
     },
@@ -77,6 +79,7 @@ pub(crate) struct PaintKey<Painter, Data> {
     data: Data,
     painter: Painter,
     bounds: Rect,
+    scale_bits: u32,
     transform: Transform,
     visual: Visual,
 }
@@ -95,6 +98,7 @@ impl<Painter, Data> PaintKey<Painter, Data> {
             bounds: self.bounds,
             data: &self.data,
             painter: &self.painter,
+            scale_bits: self.scale_bits,
             transform: self.transform,
             visual: self.visual,
         }
@@ -117,6 +121,7 @@ where
             bounds: self.bounds,
             data: self.data.clone(),
             painter: self.painter.clone(),
+            scale_bits: self.scale_bits,
             transform: self.transform,
             visual: self.visual,
         }
@@ -125,13 +130,26 @@ where
 
 /// What one painted canvas keeps between frames: the shaping context, and the
 /// picture it drew kept beside the key it was drawn from.
-#[derive_where::derive_where(Default)]
 pub(crate) struct PaintState<Key>
 where
     Key: PartialEq,
 {
     marks: Marks<Key>,
+    scale: Cell<f32>,
     text: RefCell<Option<TextContext>>,
+}
+
+impl<Key> Default for PaintState<Key>
+where
+    Key: PartialEq,
+{
+    fn default() -> Self {
+        Self {
+            marks: Marks::default(),
+            scale: Cell::new(1.0),
+            text: RefCell::default(),
+        }
+    }
 }
 
 impl<Key> PaintState<Key>
@@ -161,7 +179,7 @@ where
         region: impl FnOnce(&DrawList) -> Rectangle,
         resources: &TextResources,
     ) {
-        self.marks.drawn(|geometry, list| {
+        self.marks.drawn_layers(|geometry, extra_layers, list| {
             let region = region(list);
             let inner = Rect {
                 h: region.height,
@@ -169,11 +187,42 @@ where
                 x: region.x,
                 y: region.y,
             };
+            let ranges = layer_ranges(list);
             renderer.with_translation(Vector::new(bounds.x, bounds.y), |renderer| {
-                let drawn = geometry.draw_with_bounds(renderer, region, |frame| {
-                    replay_ordered_in(list, frame, resources, inner);
-                });
-                renderer.draw_geometry(drawn);
+                if ranges.len() <= 1 {
+                    if let Some(range) = ranges.into_iter().next() {
+                        let drawn = geometry.draw_with_bounds(renderer, region, |frame| {
+                            replay_slice_ordered_in(
+                                &list.commands()[range],
+                                frame,
+                                resources,
+                                inner,
+                            );
+                        });
+                        renderer.draw_geometry(drawn);
+                    }
+                } else {
+                    let mut extra = extra_layers.borrow_mut();
+                    extra.resize_with(ranges.len().saturating_sub(1), cache::canvas);
+                    for (index, range) in ranges.into_iter().enumerate() {
+                        let cache = if index == 0 {
+                            geometry
+                        } else {
+                            &extra[index - 1]
+                        };
+                        let drawn = cache.draw_with_bounds(renderer, region, |frame| {
+                            replay_slice_ordered_in(
+                                &list.commands()[range],
+                                frame,
+                                resources,
+                                inner,
+                            );
+                        });
+                        renderer.with_layer(region, |renderer| {
+                            renderer.draw_geometry(drawn);
+                        });
+                    }
+                }
             });
         });
     }
@@ -215,8 +264,10 @@ where
         bounds: Rect,
         visual: VisualState,
     ) -> DrawList {
+        let scale = state.scale.get();
         self.build_draw_list(state, |builder, text| {
-            self.painter.draw(builder, text, &self.data, bounds, visual);
+            self.painter
+                .draw_at_scale(builder, text, &self.data, bounds, visual, scale);
         })
     }
 
@@ -245,12 +296,13 @@ where
     /// the next frame can ask whether any of them moved. Borrowed rather than
     /// copied: the frame that holds must not pay for what it drew from just to
     /// learn that it held.
-    fn key(&self, bounds: Rect, visual: Visual) -> ControlProbe<'_, Painter> {
+    fn key(&self, bounds: Rect, scale: f32, visual: Visual) -> ControlProbe<'_, Painter> {
         PaintKey {
             bounds,
             visual,
             data: &self.data,
             painter: &self.painter,
+            scale_bits: scale.to_bits(),
             transform: self.transform,
         }
     }
@@ -292,9 +344,10 @@ where
         }
         let bounds = snapped(bounds);
         let local = local(bounds);
-        state.mark(self.key(local, Visual::Indexed(visual)), || {
-            self.indexed_draw_list(state, local, visual)
-        });
+        state.mark(
+            self.key(local, state.scale.get(), Visual::Indexed(visual)),
+            || self.indexed_draw_list(state, local, visual),
+        );
         self.replay_into(state, renderer, bounds);
     }
 
@@ -314,9 +367,10 @@ where
         }
         let bounds = snapped(bounds);
         let local = local(bounds);
-        state.mark(self.key(local, Visual::Whole(visual)), || {
-            self.draw_list(state, local, visual)
-        });
+        state.mark(
+            self.key(local, state.scale.get(), Visual::Whole(visual)),
+            || self.draw_list(state, local, visual),
+        );
         self.replay_into(state, renderer, bounds);
     }
 
@@ -475,6 +529,28 @@ where
 
     fn tag(&self) -> Tag {
         Tag::of::<PaintState<ControlKey<Painter>>>()
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        _layout: Layout<'_>,
+        _cursor: Cursor,
+        _renderer: &Renderer,
+        _clipboard: &mut dyn Clipboard,
+        _shell: &mut Shell<'_, Published>,
+        _viewport: &Rectangle,
+    ) {
+        if let Event::Window(window::Event::Rescaled(scale)) = event
+            && scale.is_finite()
+            && *scale > 0.0
+        {
+            tree.state
+                .downcast_ref::<PaintState<ControlKey<Painter>>>()
+                .scale
+                .set(*scale);
+        }
     }
 }
 
@@ -744,6 +820,12 @@ where
         _viewport: &Rectangle,
     ) {
         let state = tree.state.downcast_mut::<GestureState<Painter>>();
+        if let Event::Window(window::Event::Rescaled(scale)) = event
+            && scale.is_finite()
+            && *scale > 0.0
+        {
+            state.paint.scale.set(*scale);
+        }
         let Some(action) = self.on_input(state, event, layout.bounds(), cursor) else {
             return;
         };
@@ -2464,9 +2546,10 @@ mod cached {
         Painter::Data: 'static,
     {
         let paint = Paint::pooled(painter, data, builtin::skin(), &DrawBuffers::default());
-        state.mark(paint.key(bounds, Visual::Whole(VisualState::Idle)), || {
-            paint.draw_list(state, bounds, VisualState::Idle)
-        })
+        state.mark(
+            paint.key(bounds, 1.0, Visual::Whole(VisualState::Idle)),
+            || paint.draw_list(state, bounds, VisualState::Idle),
+        )
     }
 
     /// The host rebuilds the whole element tree every frame, so without a key
