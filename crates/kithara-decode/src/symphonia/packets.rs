@@ -169,6 +169,7 @@ impl Packets {
         let (completed, completion) = mpsc::channel();
         let worker_control = control.clone();
         drop(thread::spawn_named("kithara-native-parser", move || {
+            drop(thread::set_current_class(thread::ThreadClass::AudioFeed));
             run(
                 reader,
                 native_geometry.as_ref(),
@@ -728,5 +729,110 @@ mod tests {
                 .expect("MPEG track uses its packet clock")
                 .is_none()
         );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    mod linux_tests {
+        use std::io::Cursor;
+
+        use kithara_platform::thread::{self, ThreadClass};
+        use symphonia_core::{
+            codecs::audio::well_known::CODEC_ID_MP3,
+            formats::{
+                FormatInfo, FormatReader, MediaInfo, SeekMode, SeekTo, SeekedTo, Track,
+                well_known::FORMAT_ID_MP3,
+            },
+            io::{MediaSourceStream, MediaSourceStreamOptions},
+            meta::{Metadata, MetadataLog},
+        };
+
+        use super::*;
+
+        struct NiceProbeReader {
+            format: FormatInfo,
+            media: MediaInfo,
+            metadata: MetadataLog,
+            reported: Option<mpsc::Sender<i32>>,
+        }
+
+        fn current_nice() -> i32 {
+            let stat =
+                std::fs::read_to_string("/proc/thread-self/stat").expect("readable thread stat");
+            let (_, fields) = stat.rsplit_once(')').expect("stat command name");
+            fields
+                .split_whitespace()
+                .nth(16)
+                .and_then(|value| value.parse::<i32>().ok())
+                .expect("stat nice field")
+        }
+
+        impl FormatReader for NiceProbeReader {
+            fn format_info(&self) -> &FormatInfo {
+                &self.format
+            }
+
+            fn media_info(&self) -> &MediaInfo {
+                &self.media
+            }
+
+            fn metadata(&mut self) -> Metadata<'_> {
+                self.metadata.metadata()
+            }
+
+            fn seek(&mut self, _mode: SeekMode, _to: SeekTo) -> Result<SeekedTo> {
+                Err(Error::Unsupported("stub seek"))
+            }
+
+            fn tracks(&self) -> &[Track] {
+                &[]
+            }
+
+            fn next_packet(&mut self) -> Result<Option<Packet>> {
+                if let Some(reported) = self.reported.take() {
+                    drop(reported.send(current_nice()));
+                }
+                Ok(None)
+            }
+
+            fn into_inner<'s>(self: Box<Self>) -> MediaSourceStream<'s>
+            where
+                Self: 's,
+            {
+                MediaSourceStream::new(
+                    Box::new(Cursor::new(Vec::<u8>::new())),
+                    MediaSourceStreamOptions::default(),
+                )
+            }
+        }
+
+        #[kithara::test(native)]
+        fn native_parser_thread_claims_audio_feed_class() {
+            let (tx, rx) = mpsc::channel();
+            let reader = NiceProbeReader {
+                format: FormatInfo {
+                    format: FORMAT_ID_MP3,
+                    short_name: "mp3",
+                    long_name: "MPEG Audio Layer 3",
+                },
+                media: MediaInfo::default(),
+                metadata: MetadataLog::default(),
+                reported: Some(tx),
+            };
+            let mut params = AudioCodecParameters::new();
+            params.for_codec(CODEC_ID_MP3);
+            let mut packets =
+                Packets::new(Box::new(reader), 0, &params, None, ReaderControl::new(None))
+                    .expect("native parser starts");
+
+            assert_eq!(packets.read(PrepareWait::Wait).expect("EOF"), None);
+            let actual = rx.recv().expect("parser thread reported nice value");
+            let expected = thread::spawn(|| {
+                drop(thread::set_current_class(ThreadClass::AudioFeed));
+                current_nice()
+            })
+            .join()
+            .expect("probe thread joins");
+            assert_eq!(actual, expected);
+        }
     }
 }
