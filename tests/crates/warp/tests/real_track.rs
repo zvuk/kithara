@@ -442,13 +442,13 @@ fn record(track: &Track, backend: StretchKind, trajectory: &Trajectory, output: 
 const TUNNEL: Library = Library {
     name: "library_mp3_zvuk_27390231",
 };
-/// Newtechno's grid states no bars: its detected downbeats disagree on the
+/// Zvuk 176114086's grid states no bars: its detected downbeats disagree on the
 /// bar phase. Its first phrase change lands on analysed beat 64.
-const NEWTECHNO: Library = Library {
-    name: "library_flac_newtechno",
+const ZVUK_176114086: Library = Library {
+    name: "library_flac_48k_zvuk_176114086",
 };
-/// Newtechno's second phrase, where the full groove enters.
-const NEWTECHNO_PHRASE: Start = Start::Beat(64);
+/// Zvuk 176114086's second phrase, where the full groove enters.
+const ZVUK_176114086_PHRASE: Start = Start::Beat(64);
 /// An entry on the second beat of Tunnel's first bar.
 const WEAK_BEAT: Start = Start::Bar { bar: 0, beat: 1 };
 
@@ -459,7 +459,11 @@ const WEAK_BEAT: Start = Start::Bar { bar: 0, beat: 1 };
 )]
 #[cfg_attr(
     feature = "stretch-signalsmith",
-    case::newtechno_signalsmith(NEWTECHNO, NEWTECHNO_PHRASE, StretchKind::Signalsmith)
+    case::zvuk_176114086_signalsmith(
+        ZVUK_176114086,
+        ZVUK_176114086_PHRASE,
+        StretchKind::Signalsmith
+    )
 )]
 #[cfg_attr(
     all(
@@ -473,10 +477,10 @@ const WEAK_BEAT: Start = Start::Bar { bar: 0, beat: 1 };
         not(target_os = "android"),
         not(all(target_os = "windows", target_env = "msvc"))
     ),
-    case::newtechno_bungee(NEWTECHNO, NEWTECHNO_PHRASE, StretchKind::Bungee)
+    case::zvuk_176114086_bungee(ZVUK_176114086, ZVUK_176114086_PHRASE, StretchKind::Bungee)
 )]
 #[case::tunnel_glide(TUNNEL, Start::bar(0), StretchKind::Glide)]
-#[case::newtechno_glide(NEWTECHNO, NEWTECHNO_PHRASE, StretchKind::Glide)]
+#[case::zvuk_176114086_glide(ZVUK_176114086, ZVUK_176114086_PHRASE, StretchKind::Glide)]
 #[case::tunnel_weak_beat_glide(TUNNEL, WEAK_BEAT, StretchKind::Glide)]
 fn analysed_beats_land_on_the_host_beats_they_project_to(
     #[case] library: Library,
