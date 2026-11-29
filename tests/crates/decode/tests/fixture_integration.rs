@@ -397,6 +397,8 @@ async fn test_packaged_hls_aac_and_flac_roundtrip_decode_descending_saw(
 #[case::aac_he_v2_apple(platform = apple, "aac_he_v2_apple", AudioCodec::AacHeV2, DecoderBackend::Apple, he_fragment().await)]
 #[case::flac_apple(platform = apple, "flac_apple", AudioCodec::Flac, DecoderBackend::Apple, flac_fragment().await)]
 #[case::aac_lc_android("aac_lc_android", AudioCodec::AacLc, DecoderBackend::Android, aac_fragment().await; cfg(android))]
+#[case::aac_he_v2_android("aac_he_v2_android", AudioCodec::AacHeV2, DecoderBackend::Android, he_fragment().await; cfg(android))]
+#[case::flac_android("flac_android", AudioCodec::Flac, DecoderBackend::Android, flac_fragment().await; cfg(android))]
 async fn test_packaged_hls_concat_bytes_work_with_decoder_factory_direct_fmp4(
     #[case] label: &str,
     #[case] codec: AudioCodec,
