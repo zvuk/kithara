@@ -74,6 +74,8 @@ workspace-members = [
   "kithara-harness-tests",
   "kithara-hls-keys-tests",
   "kithara-hls-tests",
+  "kithara-host-metronome-tests",
+  "kithara-host-real-media-tests",
   "kithara-host-tests",
   "kithara-integration-tests",
   "kithara-platform",

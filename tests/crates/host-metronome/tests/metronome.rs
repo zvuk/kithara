@@ -17,14 +17,15 @@ use kithara_config::Configure;
 use kithara_integration_tests::{
     audio_artifact::{AudioArtifactTap, artifact_label},
     bufpool_ext::{TestPools, pools},
-    offline::{OfflineHostHarness, OfflinePlayer, OfflinePlayerOptions, TapProbe, asset_source},
+    offline::{
+        OfflineHostHarness, OfflinePlayer, OfflinePlayerOptions, ROOMY_CAPACITY, TapProbe,
+        asset_source, play_source, playing_harness, render_blocks,
+    },
 };
 use kithara_test_fixtures::{
     analysis_beat_fixtures::sine_440_long, asset::Asset, assets, unit_fixtures::metronome_sine_wav,
 };
 use num_traits::AsPrimitive;
-
-use super::mix_tap::{ROOMY_CAPACITY, play_source, playing_harness, render_blocks};
 
 mod consts {
     pub(super) const SAMPLE_RATE: u32 = 44_100;

@@ -87,6 +87,8 @@ members = [
     "tests/crates/hls",
     "tests/crates/hls-keys",
     "tests/crates/host",
+    "tests/crates/host-metronome",
+    "tests/crates/host-real-media",
     "tests/crates/play",
     "tests/crates/play-quality-switch",
     "tests/crates/play-resource",
@@ -181,6 +183,8 @@ default-members = [
     "tests/crates/hls",
     "tests/crates/hls-keys",
     "tests/crates/host",
+    "tests/crates/host-metronome",
+    "tests/crates/host-real-media",
     "tests/crates/play",
     "tests/crates/play-quality-switch",
     "tests/crates/play-resource",
@@ -828,6 +832,12 @@ opt-level = 1
 opt-level = 1
 
 [profile.test-release.package.kithara-host-tests]
+opt-level = 1
+
+[profile.test-release.package.kithara-host-metronome-tests]
+opt-level = 1
+
+[profile.test-release.package.kithara-host-real-media-tests]
 opt-level = 1
 
 [profile.test-release.package.kithara-play-tests]
