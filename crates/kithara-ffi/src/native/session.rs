@@ -195,7 +195,11 @@ mod offline {
         let mut due = Instant::now();
         while let Some(interval) = render_paced_block(host, cancel, &mut cursor) {
             let now = Instant::now();
-            due = (due + interval).max(now.checked_sub(consts::MAX_CATCHUP_LAG).unwrap_or(now));
+            let next = due + interval;
+            let excess_lag = now
+                .saturating_duration_since(next)
+                .saturating_sub(consts::MAX_CATCHUP_LAG);
+            due = next + excess_lag;
             match stop_rx.recv_timeout(due) {
                 Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -406,7 +410,7 @@ impl AudioPlayer {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "offline"))]
 mod tests {
     use kithara::platform::{
         thread::paced_backoff,
