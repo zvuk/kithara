@@ -120,6 +120,10 @@ kithara-test-utils = { path = "../kithara-test-utils", features = ["test", "usdt
 unimock = { workspace = true }
 wasm-bindgen-test = { workspace = true }
 
+# Apple-declared test cases run the Apple decoder, so Apple test builds always carry it.
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dev-dependencies]
+kithara-decode = { path = ".", default-features = false, features = ["apple"] }
+
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 kithara-test-fixtures = { workspace = true, default-features = false, features = ["encoded", "hls", "signal"] }
 serde_yaml_ng = { workspace = true }

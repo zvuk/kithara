@@ -300,117 +300,117 @@
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just lint full
+  just check clippy --lane=apple
 # apple-lint / branch
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just check clippy
+  just check clippy --lane=apple
 # apple-lint / platforms
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just lint full
+  just check clippy --lane=apple
 # apple-lint / merge-request
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just check clippy
+  just check clippy --lane=apple
 # apple-lint / quarantine
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just check clippy
+  just check clippy --lane=apple
 # apple-lint / main
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just lint full
+  just check clippy --lane=apple
 # apple-lint / nightly
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just lint full
+  just check clippy --lane=apple
 # apple-lint / weekly
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just lint full
+  just check clippy --lane=apple
 # apple-lint / release
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just lint full
+  just check clippy --lane=apple
 # apple-msrv / bench
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just check workspace
+  just check workspace --lane=apple
     RUSTUP_TOOLCHAIN=1.95.0
 # apple-msrv / branch
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just check workspace
+  just check workspace --lane=apple
     RUSTUP_TOOLCHAIN=1.95.0
 # apple-msrv / platforms
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just check workspace
+  just check workspace --lane=apple
     RUSTUP_TOOLCHAIN=1.95.0
 # apple-msrv / merge-request
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just check workspace
+  just check workspace --lane=apple
     RUSTUP_TOOLCHAIN=1.95.0
 # apple-msrv / quarantine
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just check workspace
+  just check workspace --lane=apple
     RUSTUP_TOOLCHAIN=1.95.0
 # apple-msrv / main
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just check workspace
+  just check workspace --lane=apple
     RUSTUP_TOOLCHAIN=1.95.0
 # apple-msrv / nightly
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just check workspace
+  just check workspace --lane=apple
     RUSTUP_TOOLCHAIN=1.95.0
 # apple-msrv / weekly
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just check workspace
+  just check workspace --lane=apple
     RUSTUP_TOOLCHAIN=1.95.0
 # apple-msrv / release
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just check workspace
+  just check workspace --lane=apple
     RUSTUP_TOOLCHAIN=1.95.0
 # apple-net-units / bench
   <require os> macos
@@ -588,7 +588,7 @@
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just test run --flash=on --no-block=on --profile ci
+  just test run --lane=apple --platform=apple --flash=on --no-block=on --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
   just test run --lane=apple-doc
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
@@ -606,7 +606,7 @@
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just test run --flash=on --no-block=on --profile ci
+  just test run --lane=apple --platform=apple --flash=on --no-block=on --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
   just test run --lane=apple-doc
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
@@ -633,7 +633,7 @@
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just test run --flash=on --no-block=on --profile ci
+  just test run --lane=apple --platform=apple --flash=on --no-block=on --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
   just test run --lane=apple-doc
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
@@ -642,7 +642,7 @@
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just test run --flash=on --no-block=on --profile ci
+  just test run --lane=apple --platform=apple --flash=on --no-block=on --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
   just test run --lane=apple-doc
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
@@ -653,7 +653,7 @@
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just test run --flash=on --no-block=on --profile ci
+  just test run --lane=apple --platform=apple --flash=on --no-block=on --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
   just test run --lane=apple-doc
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
@@ -662,114 +662,64 @@
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just test run --flash=off --profile ci
+  just test run --lane=apple --platform=apple --flash=off --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
 # apple-test-flash-off / branch
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just test run --draft --flash=off --profile ci
+  just test run --draft --lane=apple --platform=apple --flash=off --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
 # apple-test-flash-off / platforms
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just test run --flash=off --profile ci
+  just test run --lane=apple --platform=apple --flash=off --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
 # apple-test-flash-off / merge-request
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just test run --flash=off --profile ci
+  just test run --lane=apple --platform=apple --flash=off --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
 # apple-test-flash-off / quarantine
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just test run --flash=off --profile ci
+  just test run --lane=apple --platform=apple --flash=off --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
 # apple-test-flash-off / main
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just test run --flash=off --profile ci
+  just test run --lane=apple --platform=apple --flash=off --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
 # apple-test-flash-off / nightly
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just test run --flash=off --profile ci
+  just test run --lane=apple --platform=apple --flash=off --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
 # apple-test-flash-off / weekly
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just test run --flash=off --profile ci
+  just test run --lane=apple --platform=apple --flash=off --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
 # apple-test-flash-off / release
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just test run --flash=off --profile ci
+  just test run --lane=apple --platform=apple --flash=off --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
-# apple-test-utils / bench
-  <require os> macos
-  <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
-  /usr/bin/xcodebuild -version
-  /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just test test-utils
-# apple-test-utils / branch
-  <require os> macos
-  <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
-  /usr/bin/xcodebuild -version
-  /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just test test-utils
-# apple-test-utils / platforms
-  <require os> macos
-  <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
-  /usr/bin/xcodebuild -version
-  /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just test test-utils
-# apple-test-utils / merge-request
-  <require os> macos
-  <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
-  /usr/bin/xcodebuild -version
-  /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just test test-utils
-# apple-test-utils / quarantine
-  refused: quarantine pipelines do not run Apple test utilities
-# apple-test-utils / main
-  <require os> macos
-  <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
-  /usr/bin/xcodebuild -version
-  /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just test test-utils
-# apple-test-utils / nightly
-  <require os> macos
-  <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
-  /usr/bin/xcodebuild -version
-  /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just test test-utils
-# apple-test-utils / weekly
-  <require os> macos
-  <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
-  /usr/bin/xcodebuild -version
-  /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just test test-utils
-# apple-test-utils / release
-  <require os> macos
-  <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
-  /usr/bin/xcodebuild -version
-  /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just test test-utils
 # apple-xcframework / bench
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen

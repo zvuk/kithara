@@ -147,8 +147,8 @@ impl Lane {
             | Self::AppleIosTest
             | Self::ReleaseXcframework
             | Self::ReleaseDocs
-            | Self::ReleaseWasm
-            | Self::Verdict => CacheGroup::Macos,
+            | Self::ReleaseWasm => CacheGroup::Macos,
+            Self::Verdict => CacheGroup::Linux,
             Self::ReleaseAndroid | Self::ReleasePublish => CacheGroup::Host,
             Self::Declared { cache_group, .. } => *cache_group,
         }
@@ -979,26 +979,53 @@ mod tests {
 
     #[test]
     fn apple_suite_scope() {
-        for (kind, review) in [
-            (PipelineKind::MergeRequest, true),
-            (PipelineKind::Quarantine, true),
-            (PipelineKind::Main, false),
-            (PipelineKind::Platforms, false),
-            (PipelineKind::Nightly, false),
-            (PipelineKind::Release, false),
+        for kind in [
+            PipelineKind::MergeRequest,
+            PipelineKind::Quarantine,
+            PipelineKind::Main,
+            PipelineKind::Platforms,
+            PipelineKind::Nightly,
+            PipelineKind::Release,
         ] {
             let (args, _) = gate("apple-test", kind);
-            let mut expected = vec!["test", "run"];
-            if review {
-                expected.extend(["--lane=apple", "--platform=apple"]);
-            }
-            expected.extend(["--flash=on", "--no-block=on", "--profile", "ci"]);
-            assert_eq!(args, expected);
+            assert_eq!(
+                args,
+                [
+                    "test",
+                    "run",
+                    "--lane=apple",
+                    "--platform=apple",
+                    "--flash=on",
+                    "--no-block=on",
+                    "--profile",
+                    "ci",
+                ]
+            );
             let (outcome, steps) = resolve("apple-test", kind);
             outcome.unwrap();
             let just_steps: Vec<_> = steps.iter().filter(|step| step.program == "just").collect();
             assert_eq!(just_steps.len(), 2);
             assert_eq!(just_steps[1].args, ["test", "run", "--lane=apple-doc"]);
+        }
+        for kind in [
+            PipelineKind::Main,
+            PipelineKind::Platforms,
+            PipelineKind::Nightly,
+            PipelineKind::Release,
+        ] {
+            let (args, _) = gate("apple-test-flash-off", kind);
+            assert_eq!(
+                args,
+                [
+                    "test",
+                    "run",
+                    "--lane=apple",
+                    "--platform=apple",
+                    "--flash=off",
+                    "--profile",
+                    "ci",
+                ]
+            );
         }
     }
 
@@ -1050,36 +1077,41 @@ mod tests {
     fn platform_runs_use_the_default_branch_apple_lint_gate() {
         let (args, label) = gate("apple-lint", PipelineKind::Platforms);
 
-        assert_eq!(args, ["lint", "full"]);
-        assert_eq!(label, "full lint gate");
+        assert_eq!(args, ["check", "clippy", "--lane=apple"]);
+        assert_eq!(label, "Apple Clippy gate");
     }
 
     #[test]
     fn apple_lint_scope() {
-        for (kind, expected) in [
-            (PipelineKind::Branch, ["check", "clippy"]),
-            (PipelineKind::MergeRequest, ["check", "clippy"]),
-            (PipelineKind::Quarantine, ["check", "clippy"]),
-            (PipelineKind::Main, ["lint", "full"]),
+        for kind in [
+            PipelineKind::Branch,
+            PipelineKind::MergeRequest,
+            PipelineKind::Quarantine,
+            PipelineKind::Main,
+            PipelineKind::Platforms,
+            PipelineKind::Nightly,
+            PipelineKind::Release,
         ] {
-            assert_eq!(gate("apple-lint", kind).0, expected);
+            assert_eq!(
+                gate("apple-lint", kind).0,
+                ["check", "clippy", "--lane=apple"]
+            );
+        }
+        for kind in [
+            PipelineKind::Main,
+            PipelineKind::Platforms,
+            PipelineKind::Nightly,
+        ] {
+            assert_eq!(
+                gate("apple-msrv", kind).0,
+                ["check", "workspace", "--lane=apple"]
+            );
         }
     }
 
     #[test]
-    fn apple_test_utils_scope() {
-        for (kind, admitted) in [
-            (PipelineKind::Quarantine, false),
-            (PipelineKind::Main, true),
-        ] {
-            let (outcome, steps) = resolve("apple-test-utils", kind);
-            assert_eq!(outcome.is_ok(), admitted);
-            if admitted {
-                assert_eq!(gate("apple-test-utils", kind).0, ["test", "test-utils"]);
-            } else {
-                assert!(steps.is_empty());
-            }
-        }
+    fn apple_test_utils_is_retired() {
+        assert!(Lane::parse("apple-test-utils", &declared_lanes()).is_err());
     }
 
     /// The conversion runs off what a simulator run leaves behind, so a
@@ -1411,8 +1443,8 @@ mod tests {
     }
 
     #[test]
-    fn verdict_uses_the_macos_cache_group() {
-        assert_eq!(Lane::Verdict.cache_group(), CacheGroup::Macos);
+    fn verdict_uses_the_linux_cache_group() {
+        assert_eq!(Lane::Verdict.cache_group(), CacheGroup::Linux);
     }
 
     #[test]
