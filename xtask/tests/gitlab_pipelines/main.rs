@@ -914,7 +914,6 @@ fn macos_review_jobs_can_use_either_native_registration() {
         "apple:net-units",
         "apple:test",
         "apple:xcframework",
-        "verdict",
     ] {
         let tags = config.effective_value(job, "tags").expect("job has tags");
         let tags = tags.as_sequence().expect("job tags are a sequence");
@@ -927,6 +926,24 @@ fn macos_review_jobs_can_use_either_native_registration() {
             );
         }
     }
+}
+
+#[test]
+fn verdict_runs_on_the_linux_pool_with_persistent_journal() {
+    let config = GitlabConfig::load(&workspace_root());
+    assert_eq!(
+        job_tags(&config, "verdict"),
+        vec![POOL_TAG.to_owned()],
+        "verdict must run on the Linux pool rather than consuming a Mac slot"
+    );
+    assert_eq!(
+        config
+            .variables("verdict")
+            .get("KITHARA_VERDICT_JOURNAL")
+            .and_then(Value::as_str),
+        Some("/cache/fixtures/verdict/journal.json"),
+        "verdict must point its journal at the persistent shared volume"
+    );
 }
 
 /// The tags a job takes, following `extends`.
@@ -1098,7 +1115,6 @@ fn an_open_merge_request_runs_the_complete_apple_review_matrix() {
         "apple:swift-test",
         "apple:test",
         "apple:test-flash-off",
-        "apple:test-utils",
         "apple:xcframework",
     ]);
     let actual_jobs: BTreeSet<&str> = config
@@ -1878,12 +1894,8 @@ fn host_independent_apple_jobs_wait_for_full_kinds() {
         config.admitted_kinds("deps:publish"),
         BTreeSet::from(["weekly".to_owned()])
     );
-    assert_eq!(
-        config.admitted_kinds("apple:test-utils"),
-        BTreeSet::from(["platforms", "main", "nightly"].map(str::to_owned))
-    );
-    assert_eq!(
-        config.effective_value("apple:test-utils", "needs"),
-        Some(Value::Sequence(vec![]))
+    assert!(
+        !config.job_names().any(|job| job == "apple:test-utils"),
+        "portable test-utils checks run on Linux rather than duplicating on macOS"
     );
 }
