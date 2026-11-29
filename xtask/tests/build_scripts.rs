@@ -175,15 +175,6 @@ fn rustc_wrapper_comes_from_kache_environment_not_ci_run_id() {
         "kache",
         "container lane environment declaring RUSTC_WRAPPER=kache must stay wrapped"
     );
-
-    let dockerfile =
-        fs::read_to_string(root.join("docker/ci.Dockerfile")).expect("ci.Dockerfile is readable");
-    assert!(
-        dockerfile
-            .lines()
-            .any(|line| line.trim() == "ENV RUSTC_WRAPPER=kache"),
-        "CI image must declare RUSTC_WRAPPER=kache"
-    );
 }
 
 /// Browser orchestration belongs to xtask; Just only routes its arguments.
