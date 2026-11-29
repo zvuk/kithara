@@ -489,6 +489,9 @@ fn both_hosts_restore_lint_builds_after_local_eviction() {
 fn a_ready_pull_request_schedules_exactly_the_lanes_a_branch_push_does() {
     let config = xtask_config();
     for (name, lane) in ci_lanes(&config) {
+        if name == "linux-doc" {
+            continue;
+        }
         let kinds = github_membership(lane);
         assert_eq!(
             kinds.contains(&"branch"),
@@ -496,6 +499,19 @@ fn a_ready_pull_request_schedules_exactly_the_lanes_a_branch_push_does() {
             "lane `{name}` runs on GitHub for one of a branch push and a ready pull request but not the other: {kinds:?}"
         );
     }
+}
+
+#[test]
+fn linux_doc_is_a_gate_in_full_scope_and_absent_from_branch() {
+    let config = xtask_config();
+    let lane = &ci_lanes(&config)["linux-doc"];
+    assert_eq!(lane["role"].as_str(), Some("gate"));
+    let kinds = github_membership(lane);
+    assert_eq!(kinds, vec!["main", "merge-request", "nightly"]);
+    assert!(
+        !kinds.contains(&"branch"),
+        "linux-doc must stay off draft branch pushes"
+    );
 }
 
 /// The product suite is what a `test run` naming no lane runs. Every lane a

@@ -590,12 +590,16 @@
   /usr/bin/xcodebuild -checkFirstLaunchStatus
   just test run --flash=on --no-block=on --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+  just test run --lane=apple-doc
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
 # apple-test / branch
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
   just test run --draft --lane=apple --selection-output=.ci-artifacts/junit/apple-test.selection.json --flash=on --no-block=on --profile ci
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+  just test run --draft --lane=apple-doc
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
 # apple-test / platforms
   <require os> macos
@@ -604,12 +608,16 @@
   /usr/bin/xcodebuild -checkFirstLaunchStatus
   just test run --flash=on --no-block=on --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+  just test run --lane=apple-doc
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
 # apple-test / merge-request
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
   just test run --lane=apple --flash=on --no-block=on --profile ci
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+  just test run --lane=apple-doc
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
 # apple-test / quarantine
   <require os> macos
@@ -618,6 +626,8 @@
   /usr/bin/xcodebuild -checkFirstLaunchStatus
   just test run --lane=apple --flash=on --no-block=on --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+  just test run --lane=apple-doc
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
 # apple-test / main
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
@@ -625,12 +635,16 @@
   /usr/bin/xcodebuild -checkFirstLaunchStatus
   just test run --flash=on --no-block=on --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+  just test run --lane=apple-doc
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
 # apple-test / nightly
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
   just test run --flash=on --no-block=on --profile ci
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+  just test run --lane=apple-doc
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
 # apple-test / weekly
   refused: weekly pipelines do not run the Apple suite
@@ -640,6 +654,8 @@
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
   just test run --flash=on --no-block=on --profile ci
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+  just test run --lane=apple-doc
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
 # apple-test-flash-off / bench
   <require os> macos

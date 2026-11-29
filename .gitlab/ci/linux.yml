@@ -51,6 +51,13 @@ linux:tooling:
     - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND =~ /^(nightly|platforms)$/
       interruptible: false
 
+.gitlab-only-main-merge-request-nightly:
+  rules:
+    - !reference [.linux-pool, rules]
+    - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND =~ /^(merge-request|quarantine)$/
+    - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND =~ /^(main|nightly|platforms)$/
+      interruptible: false
+
 .gitlab-only-branch-main-merge-request-nightly:
   rules:
     - !reference [.linux-pool, rules]
@@ -290,7 +297,7 @@ linux:test-simulated-clock:
       - .ci-artifacts/hang/
 
 linux:doc:
-  extends: [.linux-lane, .gitlab-only-nightly]
+  extends: [.linux-lane, .gitlab-only-main-merge-request-nightly]
   timeout: 180 minutes
   script:
     - just ci lane linux-doc --kind "$KITHARA_PIPELINE_KIND"
