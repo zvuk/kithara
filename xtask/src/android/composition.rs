@@ -243,7 +243,7 @@ fn relevant<'a>(
         .filter(|feature| {
             if matches!(
                 (package, *feature),
-                ("kithara-ffi", "dev" | "test" | "offline")
+                ("kithara-ffi", "dev" | "test")
                     | ("kithara" | "kithara-host", "offline")
                     | ("kithara-platform", "signal")
                     | ("kithara-record", "assets")

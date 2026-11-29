@@ -519,7 +519,6 @@
   just platform apple xcframework --profile debug
   swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml
     KITHARA_LOCAL_DEV=1
-    KITHARA_OFFLINE_OUTPUT=1
 # apple-swift-test / branch
   <require os> macos
   <require tools> cargo just kache sccache swift /usr/bin/xcodebuild xcodegen xcrun
@@ -528,7 +527,6 @@
   just platform apple xcframework --profile debug
   swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml
     KITHARA_LOCAL_DEV=1
-    KITHARA_OFFLINE_OUTPUT=1
 # apple-swift-test / platforms
   <require os> macos
   <require tools> cargo just kache sccache swift /usr/bin/xcodebuild xcodegen xcrun
@@ -537,7 +535,6 @@
   just platform apple xcframework --profile debug
   swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml
     KITHARA_LOCAL_DEV=1
-    KITHARA_OFFLINE_OUTPUT=1
 # apple-swift-test / merge-request
   <require os> macos
   <require tools> cargo just kache sccache swift /usr/bin/xcodebuild xcodegen xcrun
@@ -546,7 +543,6 @@
   just platform apple xcframework --profile debug
   swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml
     KITHARA_LOCAL_DEV=1
-    KITHARA_OFFLINE_OUTPUT=1
 # apple-swift-test / quarantine
   <require os> macos
   <require tools> cargo just kache sccache swift /usr/bin/xcodebuild xcodegen xcrun
@@ -555,7 +551,6 @@
   just platform apple xcframework --profile debug
   swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml
     KITHARA_LOCAL_DEV=1
-    KITHARA_OFFLINE_OUTPUT=1
 # apple-swift-test / main
   <require os> macos
   <require tools> cargo just kache sccache swift /usr/bin/xcodebuild xcodegen xcrun
@@ -564,7 +559,6 @@
   just platform apple xcframework --profile debug
   swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml
     KITHARA_LOCAL_DEV=1
-    KITHARA_OFFLINE_OUTPUT=1
 # apple-swift-test / nightly
   <require os> macos
   <require tools> cargo just kache sccache swift /usr/bin/xcodebuild xcodegen xcrun
@@ -573,7 +567,6 @@
   just platform apple xcframework --profile debug
   swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml
     KITHARA_LOCAL_DEV=1
-    KITHARA_OFFLINE_OUTPUT=1
 # apple-swift-test / weekly
   <require os> macos
   <require tools> cargo just kache sccache swift /usr/bin/xcodebuild xcodegen xcrun
@@ -582,7 +575,6 @@
   just platform apple xcframework --profile debug
   swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml
     KITHARA_LOCAL_DEV=1
-    KITHARA_OFFLINE_OUTPUT=1
 # apple-swift-test / release
   <require os> macos
   <require tools> cargo just kache sccache swift /usr/bin/xcodebuild xcodegen xcrun
@@ -591,7 +583,6 @@
   just platform apple xcframework --profile debug
   swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml
     KITHARA_LOCAL_DEV=1
-    KITHARA_OFFLINE_OUTPUT=1
 # apple-test / bench
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen

@@ -9,7 +9,7 @@ pub(crate) mod layout;
 pub mod logging;
 mod runtime;
 pub mod salt;
-pub(crate) mod session;
+pub mod session;
 mod storage;
 
 pub(crate) use bridge::{
