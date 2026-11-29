@@ -362,6 +362,37 @@ mod native_detector_tests {
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[kithara::test(native, flash(true))]
+    fn pause_after_reset_grants_one_post_wakeup_check_without_remaining() {
+        let dir = env::temp_dir().join(format!("kithara-hang-reset-pause-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let timeout = Duration::from_millis(100);
+        let mut detector: HangDetector =
+            HangDetector::new("tests.reset_pause", timeout).with_dump_dir(dir.clone());
+
+        detector.reset();
+        sleep(timeout + Duration::from_millis(60));
+        detector.tick();
+        let grace = detector.remaining();
+        assert!(
+            !grace.is_zero(),
+            "first tick after a post-reset pause must grant one recovery window"
+        );
+        detector.reset();
+
+        sleep(timeout + Duration::from_millis(60));
+        detector.tick();
+        let grace = detector.remaining();
+        sleep(grace);
+        let panic = catch_unwind(AssertUnwindSafe(|| detector.tick()))
+            .expect_err("detector must fire when no progress follows post-reset wakeup");
+        let msg = panic
+            .downcast_ref::<String>()
+            .expect("watchdog panic string");
+        assert!(msg.contains("HangDetector"), "msg: {msg}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[kithara::test]

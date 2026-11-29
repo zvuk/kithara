@@ -235,7 +235,9 @@ impl<C: HangDump> HangDetector<C> {
             self.spins_since_progress = self.spins_since_progress.saturating_add(1);
             return;
         }
-        if self.recovery_deadline.is_none() && self.wait_armed {
+        let single_wait_expired =
+            self.wait_armed || (self.spins_since_progress == 0 && self.last_progress.is_some());
+        if self.recovery_deadline.is_none() && single_wait_expired {
             let overshoot = observed.saturating_duration_since(deadline);
             let pause_threshold =
                 (self.timeout / consts::PAUSE_OVERSHOOT_DIVISOR).min(consts::PAUSE_OVERSHOOT_MIN);
