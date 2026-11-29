@@ -93,7 +93,7 @@ ui:
     just test run --lane=ui-perf
     just test parity --dir "$dir"
     cargo test -p kithara-ui-gallery --test gallery --profile test-release
-    cargo test -p kithara-ui-gallery --test ui_memory --features kithara-ui-gallery/masonry --profile test-release -- --test-threads=1
+    just test run --lane=ui -E 'binary_id(=kithara-ui-gallery::ui_memory)' --test-threads=1
 
 # The picture parity programme on its own. `just test ui` runs it after the UI
 # lanes; run it alone to re-check a drawing change without paying for the

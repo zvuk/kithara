@@ -737,6 +737,8 @@ pub struct TestCargoOptions {
     pub exclude: Vec<String>,
     /// The packages the lane builds when it does not build the workspace.
     pub packages: Vec<String>,
+    /// Optional anchor package appended to non-workspace builds to unify shared dependency features.
+    pub unify_package: Option<String>,
     /// Integration-test targets the lane narrows to.
     pub tests: Vec<String>,
     /// Narrows the lane to library unit tests, alone or beside `tests`.

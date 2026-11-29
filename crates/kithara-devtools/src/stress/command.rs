@@ -3632,6 +3632,7 @@ mod engine_selection_tests {
         "kithara-core-test-fixtures",
         "kithara-test-dylib",
         "kithara-workspace-hack",
+        "kithara-test-unify",
         "kithara-future-support",
     ];
 
@@ -3768,6 +3769,16 @@ mod engine_selection_tests {
         fs::write(dir.join("Cargo.toml"), manifest).expect("fixture package manifest");
     }
 
+    fn bench_anchor_package(root: &Path, name: &str) {
+        let dir = root.join(name);
+        fs::create_dir_all(dir.join("benches")).expect("fixture bench directory");
+        let manifest = format!(
+            "[package]\nname = {name:?}\nversion = \"0.0.0\"\nedition = \"2024\"\nautolib = false\nautobins = false\nautoexamples = false\nautotests = false\nautobenches = false\n\n[[bench]]\nname = {name:?}\npath = \"benches/anchor.rs\"\ntest = false\n"
+        );
+        fs::write(dir.join("benches/anchor.rs"), "fn main() {}\n").expect("fixture anchor bench");
+        fs::write(dir.join("Cargo.toml"), manifest).expect("fixture anchor manifest");
+    }
+
     fn engine_fixture(project: &ProjectConfig) -> TempDir {
         let fixture = TempDir::new().expect("fixture workspace");
         let mut packages = project.test.lanes["engine"]
@@ -3790,6 +3801,10 @@ mod engine_selection_tests {
             "kithara-harness-tests",
         ]);
         for package in &packages {
+            if *package == "kithara-test-unify" {
+                bench_anchor_package(fixture.path(), package);
+                continue;
+            }
             let targets = match *package {
                 "kithara-platform" => vec![
                     ("flash_attr", "#[test] fn support_contract() {}"),

@@ -1580,3 +1580,236 @@ fn a_narrowing_flag_without_a_filterset_is_refused() {
         );
     }
 }
+
+fn count_package_flag(args: &[String], name: &str) -> usize {
+    args.windows(2)
+        .filter(|pair| pair[0] == "-p" && pair[1] == name)
+        .count()
+}
+
+#[test]
+fn unify_package_appends_only_to_narrowed_or_non_workspace_builds() {
+    let mut project = synthetic_project();
+    for lane_name in ["workspace", "toolsmith", "browser"] {
+        project
+            .test
+            .lanes
+            .get_mut(lane_name)
+            .expect("synthetic lane exists")
+            .cargo
+            .unify_package = Some("demo-unify".to_owned());
+    }
+    project.test.lanes.insert(
+        "unify_explicit".to_owned(),
+        TestLaneConfig {
+            cargo: TestCargoOptions {
+                packages: vec!["demo-a".to_owned(), "demo-unify".to_owned()],
+                unify_package: Some("demo-unify".to_owned()),
+                ..TestCargoOptions::default()
+            },
+            ..TestLaneConfig::default()
+        },
+    );
+
+    let full_workspace =
+        args_of(&command_of(&project, "workspace", NextestAction::Run, &[]).expect("command"));
+    assert!(
+        full_workspace.iter().any(|arg| arg == "--workspace"),
+        "{full_workspace:?}"
+    );
+    assert_eq!(
+        count_package_flag(&full_workspace, "demo-unify"),
+        0,
+        "{full_workspace:?}"
+    );
+
+    let narrowed_workspace = args_of(
+        &command_of(&project, "workspace", NextestAction::Run, &["-p", "demo-a"]).expect("command"),
+    );
+    assert!(
+        !narrowed_workspace.iter().any(|arg| arg == "--workspace"),
+        "{narrowed_workspace:?}"
+    );
+    assert_eq!(
+        count_package_flag(&narrowed_workspace, "demo-a"),
+        1,
+        "{narrowed_workspace:?}"
+    );
+    assert_eq!(
+        count_package_flag(&narrowed_workspace, "demo-unify"),
+        1,
+        "{narrowed_workspace:?}"
+    );
+
+    let dedup_nextest = args_of(
+        &command_of(
+            &project,
+            "workspace",
+            NextestAction::Run,
+            &["-p", "demo-a", "-p", "demo-unify"],
+        )
+        .expect("command"),
+    );
+    assert_eq!(
+        count_package_flag(&dedup_nextest, "demo-unify"),
+        1,
+        "{dedup_nextest:?}"
+    );
+
+    let non_workspace =
+        args_of(&command_of(&project, "toolsmith", NextestAction::Run, &[]).expect("command"));
+    assert_eq!(
+        count_package_flag(&non_workspace, "demo-tools"),
+        1,
+        "{non_workspace:?}"
+    );
+    assert_eq!(
+        count_package_flag(&non_workspace, "demo-unify"),
+        1,
+        "{non_workspace:?}"
+    );
+
+    let explicit =
+        args_of(&command_of(&project, "unify_explicit", NextestAction::Run, &[]).expect("command"));
+    assert_eq!(
+        count_package_flag(&explicit, "demo-unify"),
+        1,
+        "{explicit:?}"
+    );
+
+    let cargo_lane =
+        args_of(&command_of(&project, "browser", NextestAction::Run, &[]).expect("command"));
+    assert_eq!(
+        count_package_flag(&cargo_lane, "demo-unify"),
+        1,
+        "{cargo_lane:?}"
+    );
+
+    let dedup_cargo = args_of(
+        &command_of(
+            &project,
+            "browser",
+            NextestAction::Run,
+            &["-p", "demo-unify"],
+        )
+        .expect("command"),
+    );
+    assert_eq!(
+        count_package_flag(&dedup_cargo, "demo-unify"),
+        1,
+        "{dedup_cargo:?}"
+    );
+}
+
+#[test]
+fn empty_unify_package_is_refused_by_config_validation() {
+    let mut project = synthetic_project();
+    project
+        .test
+        .lanes
+        .get_mut("toolsmith")
+        .expect("toolsmith lane")
+        .cargo
+        .unify_package = Some("   ".to_owned());
+
+    let error =
+        validate_config(&project.test).expect_err("blank unify_package must fail validation");
+    assert!(
+        format!("{error:#}").contains("unify_package must not be empty"),
+        "{error:#}"
+    );
+}
+
+#[test]
+fn package_flag_narrows_non_workspace_nextest_lane_via_filterset() {
+    let mut project = synthetic_project();
+    project.test.lanes.insert(
+        "family".to_owned(),
+        TestLaneConfig {
+            cargo: TestCargoOptions {
+                packages: vec!["demo-a".to_owned(), "demo-b".to_owned()],
+                unify_package: Some("demo-unify".to_owned()),
+                ..TestCargoOptions::default()
+            },
+            runner: TestRunner::Nextest(TestNextestRunner {
+                filter: Some("test(fast)".to_owned()),
+                ..TestNextestRunner::default()
+            }),
+            ..TestLaneConfig::default()
+        },
+    );
+
+    let subset = args_of(
+        &command_of(
+            &project,
+            "family",
+            NextestAction::Run,
+            &["-p", "demo-a", "--package=demo-b"],
+        )
+        .expect("subset command"),
+    );
+    assert_eq!(count_package_flag(&subset, "demo-a"), 1, "{subset:?}");
+    assert_eq!(count_package_flag(&subset, "demo-b"), 1, "{subset:?}");
+    assert_eq!(count_package_flag(&subset, "demo-unify"), 1, "{subset:?}");
+    assert_eq!(
+        filtersets(&subset),
+        ["(test(fast)) & ((package(=demo-a) | package(=demo-b)))"],
+        "{subset:?}"
+    );
+
+    let combined = args_of(
+        &command_of(
+            &project,
+            "family",
+            NextestAction::Run,
+            &["-p", "demo-a", "-E", "test(seek)"],
+        )
+        .expect("combined command"),
+    );
+    assert_eq!(
+        filtersets(&combined),
+        ["((test(fast)) & ((package(=demo-a)))) & ((test(seek)))"],
+        "{combined:?}"
+    );
+
+    let non_member = args_of(
+        &command_of(&project, "family", NextestAction::Run, &["-p", "outside"])
+            .expect("non-member command"),
+    );
+    assert_eq!(
+        count_package_flag(&non_member, "demo-a"),
+        1,
+        "{non_member:?}"
+    );
+    assert_eq!(
+        count_package_flag(&non_member, "demo-b"),
+        1,
+        "{non_member:?}"
+    );
+    assert_eq!(
+        count_package_flag(&non_member, "outside"),
+        1,
+        "{non_member:?}"
+    );
+    assert_eq!(
+        count_package_flag(&non_member, "demo-unify"),
+        1,
+        "{non_member:?}"
+    );
+    assert_eq!(filtersets(&non_member), ["test(fast)"], "{non_member:?}");
+
+    let after_sep = args_of(
+        &command_of(
+            &project,
+            "family",
+            NextestAction::Run,
+            &["--", "-p", "demo-a"],
+        )
+        .expect("binary args command"),
+    );
+    assert!(
+        after_sep.ends_with(&["--".to_owned(), "-p".to_owned(), "demo-a".to_owned()]),
+        "{after_sep:?}"
+    );
+    assert_eq!(filtersets(&after_sep), ["test(fast)"], "{after_sep:?}");
+}

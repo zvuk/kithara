@@ -79,20 +79,58 @@ impl ResolvedLane {
                     NextestAction::Run => "run",
                     NextestAction::List => "list",
                 });
-                command.args(self.cargo_args("--cargo-profile", selects_packages(caller)));
+                let (cargo_caller_slice, binary_caller) = split_at_separator(caller);
+                let has_separator = caller.len() > cargo_caller_slice.len();
+                let mut cargo_caller = cargo_caller_slice.to_vec();
+                let mut narrowed_packages = None;
+                if !self.cargo.workspace {
+                    let (rest, packages) = split_packages(&cargo_caller)?;
+                    if !packages.is_empty()
+                        && packages.iter().all(|package| {
+                            self.cargo.packages.iter().any(|member| member == package)
+                        })
+                    {
+                        cargo_caller = rest;
+                        narrowed_packages = Some(
+                            packages
+                                .iter()
+                                .map(|package| format!("package(={package})"))
+                                .collect::<Vec<_>>()
+                                .join(" | "),
+                        );
+                    }
+                }
+                let (caller_selects, caller_has_unify) =
+                    self.caller_package_flags(&cargo_caller)?;
+                command.args(self.cargo_args_with_unify(
+                    "--cargo-profile",
+                    caller_selects,
+                    caller_has_unify,
+                ));
                 if let (NextestAction::Run, Some(threads)) = (action, nextest.test_threads) {
                     command.arg("--test-threads").arg(threads.to_string());
                 }
                 if nextest.ignore_default_filter {
                     command.arg("--ignore-default-filter");
                 }
-                let mut caller = caller.to_vec();
-                if let Some(filter) = &nextest.filter {
-                    let (rest, filters) = split_filters(&caller)?;
-                    command.arg("-E").arg(intersect(filter, &filters));
-                    caller = rest;
+                let base_filter = match (&nextest.filter, narrowed_packages) {
+                    (Some(lane_filter), Some(narrowed)) => {
+                        Some(intersect(lane_filter, &[narrowed]))
+                    }
+                    (Some(lane_filter), None) => Some(lane_filter.clone()),
+                    (None, Some(narrowed)) => Some(narrowed),
+                    (None, None) => None,
+                };
+                if let Some(filter) = base_filter {
+                    let (rest, filters) = split_filters(&cargo_caller)?;
+                    command.arg("-E").arg(intersect(&filter, &filters));
+                    cargo_caller = rest;
                 }
-                command.args(caller);
+                command.args(cargo_caller);
+                if has_separator {
+                    command.arg("--");
+                    command.args(binary_caller);
+                }
             }
             TestRunner::Cargo(cargo) => {
                 if action == NextestAction::List {
@@ -102,8 +140,13 @@ impl ResolvedLane {
                     );
                 }
                 let (cargo_caller, binary_caller) = split_at_separator(caller);
+                let (caller_selects, caller_has_unify) = self.caller_package_flags(cargo_caller)?;
                 command.arg("test");
-                command.args(self.cargo_args("--profile", selects_packages(cargo_caller)));
+                command.args(self.cargo_args_with_unify(
+                    "--profile",
+                    caller_selects,
+                    caller_has_unify,
+                ));
                 if self.cargo.profile.is_some() {
                     command.args(without_profile(cargo_caller));
                 } else {
@@ -144,6 +187,15 @@ impl ResolvedLane {
     /// `--profile`. A caller that selects packages drops the workspace
     /// selection.
     pub(super) fn cargo_args(&self, profile_flag: &str, caller_selects: bool) -> Vec<String> {
+        self.cargo_args_with_unify(profile_flag, caller_selects, false)
+    }
+
+    fn cargo_args_with_unify(
+        &self,
+        profile_flag: &str,
+        caller_selects: bool,
+        caller_has_unify: bool,
+    ) -> Vec<String> {
         let mut args = Vec::new();
         if matches!(&self.runner, TestRunner::Cargo(cargo) if cargo.doc) {
             args.push("--doc".to_owned());
@@ -156,6 +208,13 @@ impl ResolvedLane {
         }
         for package in &self.cargo.packages {
             args.extend(["-p".to_owned(), package.clone()]);
+        }
+        if let Some(unify) = &self.cargo.unify_package
+            && (!self.cargo.workspace || caller_selects)
+            && !caller_has_unify
+            && !self.cargo.packages.iter().any(|package| package == unify)
+        {
+            args.extend(["-p".to_owned(), unify.clone()]);
         }
         if let Some(profile) = &self.cargo.profile {
             args.extend([profile_flag.to_owned(), profile.clone()]);
@@ -170,6 +229,17 @@ impl ResolvedLane {
             args.extend(["--features".to_owned(), self.features.join(",")]);
         }
         args
+    }
+
+    fn caller_package_flags(&self, args: &[String]) -> Result<(bool, bool)> {
+        let (_, caller_packages) = split_packages(args)?;
+        let caller_selects = !caller_packages.is_empty();
+        let caller_has_unify = self
+            .cargo
+            .unify_package
+            .as_ref()
+            .is_some_and(|unify| caller_packages.iter().any(|package| package == unify));
+        Ok((caller_selects, caller_has_unify))
     }
 
     /// A recorded runner has to be one a lane could resolve to.
@@ -215,12 +285,6 @@ fn without_profile(args: &[String]) -> Vec<String> {
     kept
 }
 
-/// Whether the caller names packages, which replaces a workspace selection.
-fn selects_packages(args: &[String]) -> bool {
-    args.iter()
-        .any(|arg| matches!(arg.as_str(), "-p" | "--package") || arg.starts_with("--package="))
-}
-
 /// The caller's cargo arguments, and the ones after `--` for the test binary.
 fn split_at_separator(args: &[String]) -> (&[String], &[String]) {
     args.iter()
@@ -231,27 +295,49 @@ fn split_at_separator(args: &[String]) -> (&[String], &[String]) {
         })
 }
 
+/// Splits `-p` / `--package` selections out of `args`.
+fn split_packages(args: &[String]) -> Result<(Vec<String>, Vec<String>)> {
+    split_option_values(
+        args,
+        &["-p", "--package"],
+        &["--package=", "-p="],
+        "package name",
+    )
+}
+
 /// The caller's arguments without its filtersets, and those filtersets. A
 /// filterset flag with no value after it is refused rather than dropped.
 fn split_filters(args: &[String]) -> Result<(Vec<String>, Vec<String>)> {
-    const VALUED: [&str; 3] = ["-E", "--filterset", "--filter-expr"];
-    const ATTACHED: [&str; 4] = ["--filterset=", "--filter-expr=", "-E=", "-E"];
+    split_option_values(
+        args,
+        &["-E", "--filterset", "--filter-expr"],
+        &["--filterset=", "--filter-expr=", "-E=", "-E"],
+        "filterset",
+    )
+}
+
+fn split_option_values(
+    args: &[String],
+    valued: &[&str],
+    attached: &[&str],
+    value_label: &str,
+) -> Result<(Vec<String>, Vec<String>)> {
     let mut rest = Vec::with_capacity(args.len());
-    let mut filters = Vec::new();
+    let mut values = Vec::new();
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
-        if VALUED.contains(&arg.as_str()) {
-            let filter = iter
+        if valued.contains(&arg.as_str()) {
+            let value = iter
                 .next()
-                .with_context(|| format!("`{arg}` needs a filterset after it"))?;
-            filters.push(filter.clone());
-        } else if let Some(filter) = ATTACHED.iter().find_map(|prefix| arg.strip_prefix(prefix)) {
-            filters.push(filter.to_owned());
+                .with_context(|| format!("`{arg}` needs a {value_label} after it"))?;
+            values.push(value.clone());
+        } else if let Some(value) = attached.iter().find_map(|prefix| arg.strip_prefix(prefix)) {
+            values.push(value.to_owned());
         } else {
             rest.push(arg.clone());
         }
     }
-    Ok((rest, filters))
+    Ok((rest, values))
 }
 
 /// The lane's filter narrowed by the union of the caller's filtersets.

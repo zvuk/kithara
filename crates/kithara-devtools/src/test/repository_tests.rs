@@ -472,3 +472,424 @@ fn the_pinned_nextest_rejects_an_earlier_failed_stress_iteration() {
         String::from_utf8_lossy(&outcome.stderr)
     );
 }
+
+const UNIFY_IGNORED_3P: &[&str] = &["reqwest", "fearless_simd"];
+
+type UnitKey = (String, String, String, String, String);
+type FamilyInvocation<'a> = (&'a str, &'a str, &'a [&'a str]);
+type FamilySpec<'a> = (&'a str, &'a [FamilyInvocation<'a>], &'a [&'a str]);
+
+fn pinned_nightly_cargo(repo: &std::path::Path) -> PathBuf {
+    let pins: toml::Table = toml::from_str(
+        &fs::read_to_string(repo.join(".config/ci-pins.toml")).expect("pins are readable"),
+    )
+    .expect("pins are TOML");
+    let nightly = pins["nightly_toolchain"]
+        .as_str()
+        .expect("nightly toolchain pin");
+    let output = Command::new("rustup")
+        .args(["which", "--toolchain", nightly, "cargo"])
+        .current_dir(repo)
+        .output()
+        .expect("locate pinned nightly cargo");
+    assert!(
+        output.status.success(),
+        "rustup which failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    PathBuf::from(
+        String::from_utf8(output.stdout)
+            .expect("cargo path UTF-8")
+            .trim(),
+    )
+}
+
+fn unit_graph_args(
+    test: &crate::common::project::TestCommandConfig,
+    lane_name: &str,
+    caller_pkgs: &[&str],
+    target: Option<&str>,
+) -> Vec<String> {
+    let resolved =
+        resolve(test, &requested(test, lane_name, None).expect("lane")).expect("resolve");
+    let subset_of_explicit = !resolved.cargo.workspace
+        && !caller_pkgs.is_empty()
+        && caller_pkgs
+            .iter()
+            .all(|pkg| resolved.cargo.packages.iter().any(|m| m == pkg));
+    let cargo_caller: Vec<String> = if subset_of_explicit {
+        Vec::new()
+    } else {
+        caller_pkgs
+            .iter()
+            .flat_map(|pkg| ["-p".to_owned(), (*pkg).to_owned()])
+            .collect()
+    };
+    let mut args = vec![
+        "test".to_owned(),
+        "--no-run".to_owned(),
+        "--unit-graph".to_owned(),
+        "-Z".to_owned(),
+        "unstable-options".to_owned(),
+        "--locked".to_owned(),
+    ];
+    args.extend(resolved.cargo_args("--profile", !cargo_caller.is_empty()));
+    args.extend(cargo_caller);
+    if let Some(target) = target {
+        args.extend(["--target".to_owned(), target.to_owned()]);
+    }
+    args
+}
+
+fn fetch_unit_graph(
+    repo: &std::path::Path,
+    cargo: &std::path::Path,
+    args: &[String],
+) -> serde_json::Value {
+    let output = Command::new(cargo)
+        .args(args)
+        .current_dir(repo)
+        .env_remove("RUSTC_WRAPPER")
+        .env_remove("RUSTC_WORKSPACE_WRAPPER")
+        .output()
+        .expect("run cargo --unit-graph");
+    assert!(
+        output.status.success(),
+        "cargo {:?} failed: {}",
+        args,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).expect("parse cargo unit graph JSON")
+}
+
+fn is_unify_pkg(pkg_id: &str) -> bool {
+    pkg_id.contains("kithara-test-unify#") || pkg_id.contains("/kithara-test-unify@")
+}
+
+fn pkg_name_from_id(pkg_id: &str) -> &str {
+    let tail = pkg_id.rsplit('#').next().unwrap_or(pkg_id);
+    tail.split('@').next().unwrap_or(tail)
+}
+
+fn collect_3p_units(
+    family: &str,
+    target_label: &str,
+    entries: &[(&str, &serde_json::Value)],
+    ws_members: &BTreeSet<&str>,
+    naga_free_lanes: &[&str],
+) {
+    let mut seen: BTreeMap<UnitKey, BTreeMap<String, BTreeSet<String>>> = BTreeMap::new();
+    for (label, graph) in entries {
+        let units = graph["units"].as_array().expect("units array");
+        for root_idx in graph["roots"].as_array().expect("roots array") {
+            let idx = usize::try_from(root_idx.as_u64().expect("root index"))
+                .expect("root index fits usize");
+            let root_id = units[idx]["pkg_id"].as_str().expect("root pkg_id");
+            assert!(
+                !is_unify_pkg(root_id),
+                "[{target_label}] {family}/{label}: kithara-test-unify appeared as root {root_id}"
+            );
+        }
+        let forbid_naga = naga_free_lanes.contains(label);
+        for unit in units {
+            let pkg_id = unit["pkg_id"].as_str().expect("unit pkg_id");
+            assert!(
+                !is_unify_pkg(pkg_id),
+                "[{target_label}] {family}/{label}: kithara-test-unify compiled as unit {pkg_id}"
+            );
+            let pkg_name = pkg_name_from_id(pkg_id);
+            if forbid_naga {
+                assert_ne!(
+                    pkg_name, "naga",
+                    "[{target_label}] {label} unexpectedly pulled naga ({pkg_id})"
+                );
+            }
+            if pkg_id.starts_with("path+file://")
+                || ws_members.contains(pkg_name)
+                || UNIFY_IGNORED_3P.contains(&pkg_name)
+            {
+                continue;
+            }
+            let name_ver = pkg_id.rsplit('#').next().unwrap_or(pkg_id).to_owned();
+            let plat = unit["platform"].as_str().unwrap_or("HOST").to_owned();
+            let cgu = unit["profile"]["codegen_units"]
+                .as_u64()
+                .map_or_else(|| "none".to_owned(), |n| n.to_string());
+            let mode = unit["mode"].as_str().expect("mode").to_owned();
+            let mut kinds: Vec<&str> = unit["target"]["kind"]
+                .as_array()
+                .expect("target kinds")
+                .iter()
+                .filter_map(|k| k.as_str())
+                .collect();
+            kinds.sort_unstable();
+            let mut feats: Vec<&str> = unit["features"]
+                .as_array()
+                .expect("unit features")
+                .iter()
+                .filter_map(|f| f.as_str())
+                .collect();
+            feats.sort_unstable();
+            seen.entry((name_ver, plat, cgu, mode, kinds.join(",")))
+                .or_default()
+                .entry((*label).to_owned())
+                .or_default()
+                .insert(feats.join(","));
+        }
+    }
+    let divergences: Vec<String> = seen
+        .into_iter()
+        .filter_map(|(key, per_label)| {
+            let mut variants: BTreeMap<Vec<String>, Vec<String>> = BTreeMap::new();
+            for (label, fset) in per_label {
+                variants
+                    .entry(fset.into_iter().collect())
+                    .or_default()
+                    .push(label);
+            }
+            (variants.len() > 1).then(|| format!("{key:?}: {variants:?}"))
+        })
+        .collect();
+    assert!(
+        divergences.is_empty(),
+        "[{target_label}] {family} has divergent shared 3p features:\n{}",
+        divergences.join("\n")
+    );
+}
+
+#[test]
+fn same_family_test_invocations_unify_shared_third_party_features() {
+    let repo = root();
+    let project = ProjectConfig::load(&repo).expect("load repository config");
+    let metadata = this_workspace();
+    let ws_members: BTreeSet<&str> = metadata
+        .workspace_packages()
+        .iter()
+        .map(|p| p.name.as_str())
+        .collect();
+    let cargo = pinned_nightly_cargo(&repo);
+
+    let product_invocations: &[FamilyInvocation<'_>] = &[
+        ("workspace", "workspace", &[]),
+        (
+            "workspace -p kithara-play-tests",
+            "workspace",
+            &["kithara-play-tests"],
+        ),
+        ("core", "core", &[]),
+        ("dsp", "dsp", &[]),
+        ("play", "play", &[]),
+        ("queue", "queue", &[]),
+        ("render", "render", &[]),
+        ("app", "app", &[]),
+        ("broadcast", "broadcast", &[]),
+        ("net-host", "net-host", &[]),
+        ("usdt-render-scheduler", "usdt-render-scheduler", &[]),
+    ];
+    let ui_invocations: &[FamilyInvocation<'_>] = &[
+        ("ui", "ui", &[]),
+        ("ui -p kithara-ui", "ui", &["kithara-ui"]),
+        ("ui-perf", "ui-perf", &[]),
+    ];
+    let tooling_invocations: &[FamilyInvocation<'_>] = &[
+        ("tooling", "tooling", &[]),
+        ("tooling -p xtask", "tooling", &["xtask"]),
+        (
+            "tooling -p kithara-devtools",
+            "tooling",
+            &["kithara-devtools"],
+        ),
+    ];
+
+    let families: &[FamilySpec<'_>] = &[
+        (
+            "product_tests",
+            product_invocations,
+            &["core", "usdt-render-scheduler"],
+        ),
+        ("ui", ui_invocations, &[]),
+        ("tooling", tooling_invocations, &[]),
+    ];
+
+    let mut specs: Vec<Vec<String>> = Vec::new();
+    let mut plan: Vec<(&str, &str, &str, usize)> = Vec::new();
+    for target in [None, Some("x86_64-unknown-linux-gnu")] {
+        let target_label = target.unwrap_or("host");
+        for (family, invs, _) in families {
+            for (label, lane, caller) in *invs {
+                let args = unit_graph_args(&project.test, lane, caller, target);
+                let idx = specs
+                    .iter()
+                    .position(|existing| *existing == args)
+                    .unwrap_or_else(|| {
+                        specs.push(args);
+                        specs.len() - 1
+                    });
+                plan.push((target_label, family, label, idx));
+            }
+        }
+    }
+
+    let graphs: Vec<serde_json::Value> = std::thread::scope(|scope| {
+        let mut results: Vec<(usize, serde_json::Value)> = Vec::with_capacity(specs.len());
+        let chunk_size = specs.len().div_ceil(4).max(1);
+        let workers: Vec<_> = specs
+            .chunks(chunk_size)
+            .enumerate()
+            .map(|(chunk_idx, chunk)| {
+                let repo = &repo;
+                let cargo = &cargo;
+                let base = chunk_idx * chunk_size;
+                scope.spawn(move || {
+                    chunk
+                        .iter()
+                        .enumerate()
+                        .map(|(offset, args)| (base + offset, fetch_unit_graph(repo, cargo, args)))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        for worker in workers {
+            results.extend(worker.join().expect("unit-graph worker finished"));
+        }
+        results.sort_by_key(|(idx, _)| *idx);
+        results.into_iter().map(|(_, graph)| graph).collect()
+    });
+
+    for target_label in ["host", "x86_64-unknown-linux-gnu"] {
+        for (family, _, naga_free) in families {
+            let entries: Vec<(&str, &serde_json::Value)> = plan
+                .iter()
+                .filter(|(t, f, _, _)| *t == target_label && f == family)
+                .map(|(_, _, label, idx)| (*label, &graphs[*idx]))
+                .collect();
+            collect_3p_units(family, target_label, &entries, &ws_members, naga_free);
+        }
+    }
+}
+
+#[test]
+fn unification_crate_stays_out_of_production_and_device_closures() {
+    let repo = root();
+    let closures: &[(&str, &[&str])] = &[
+        ("kithara(host)", &["-p", "kithara"]),
+        (
+            "kithara-ffi(ios)",
+            &[
+                "-p",
+                "kithara-ffi",
+                "--target",
+                "aarch64-apple-ios",
+                "--no-default-features",
+                "--features",
+                "apple",
+            ],
+        ),
+        (
+            "kithara-ffi(android)",
+            &[
+                "-p",
+                "kithara-ffi",
+                "--target",
+                "aarch64-linux-android",
+                "--no-default-features",
+                "--features",
+                "android",
+            ],
+        ),
+        (
+            "kithara-ffi(wasm)",
+            &[
+                "-p",
+                "kithara-ffi",
+                "--target",
+                "wasm32-unknown-unknown",
+                "--no-default-features",
+                "--features",
+                "wasm",
+            ],
+        ),
+    ];
+
+    for (label, selector) in closures {
+        let output = Command::new("cargo")
+            .current_dir(&repo)
+            .args([
+                "tree",
+                "--locked",
+                "--offline",
+                "--edges",
+                "normal,build",
+                "--prefix",
+                "none",
+                "--format",
+                "{p}",
+            ])
+            .args(*selector)
+            .output()
+            .expect("cargo tree executes");
+        assert!(
+            output.status.success(),
+            "cargo tree {label} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8(output.stdout).expect("UTF-8 cargo tree output");
+        assert!(
+            !stdout
+                .lines()
+                .any(|line| line.contains("kithara-test-unify")),
+            "{label} closure leaked kithara-test-unify"
+        );
+    }
+
+    let hakari: toml::Table = toml::from_str(
+        &fs::read_to_string(repo.join(".config/hakari.toml")).expect("hakari config readable"),
+    )
+    .expect("hakari config TOML");
+    let excluded = hakari["traversal-excludes"]["workspace-members"]
+        .as_array()
+        .expect("traversal-excludes workspace-members array");
+    assert!(
+        excluded
+            .iter()
+            .any(|v| v.as_str() == Some("kithara-test-unify")),
+        "kithara-test-unify must stay in .config/hakari.toml traversal-excludes"
+    );
+
+    let root_manifest: toml::Table = toml::from_str(
+        &fs::read_to_string(repo.join("Cargo.toml")).expect("root Cargo.toml readable"),
+    )
+    .expect("root Cargo.toml TOML");
+    let default_members = root_manifest["workspace"]["default-members"]
+        .as_array()
+        .expect("default-members array");
+    assert!(
+        !default_members
+            .iter()
+            .any(|v| v.as_str().is_some_and(|s| s.contains("kithara-test-unify"))),
+        "kithara-test-unify must not belong to workspace.default-members"
+    );
+
+    let metadata = this_workspace();
+    let unify = metadata
+        .workspace_packages()
+        .into_iter()
+        .find(|p| p.name.as_str() == "kithara-test-unify")
+        .expect("kithara-test-unify is a workspace package");
+    for target in &unify.targets {
+        assert!(
+            !target.test && !target.doctest,
+            "kithara-test-unify target {} must have test=false and doctest=false",
+            target.name
+        );
+        assert!(
+            target
+                .kind
+                .iter()
+                .all(|k| !matches!(k.to_string().as_str(), "lib" | "rlib" | "dylib" | "test")),
+            "kithara-test-unify target {} has forbidden kind {:?}",
+            target.name,
+            target.kind
+        );
+    }
+}

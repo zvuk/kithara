@@ -87,6 +87,7 @@ workspace-members = [
   "kithara-test-dylib",
   "kithara-test-fixtures",
   "kithara-test-macros",
+  "kithara-test-unify",
   "kithara-test-utils",
   "kithara-ui",
   "kithara-ui-capture",

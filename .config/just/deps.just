@@ -28,7 +28,7 @@ deny *CHECKS:
     exit "${check_status[0]}"
 
 machete:
-    cargo machete --skip-target-dir $(find crates -maxdepth 1 -mindepth 1 -not -name kithara-workspace-hack | sort) tests xtask
+    cargo machete --skip-target-dir $(find crates -maxdepth 1 -mindepth 1 -not -name kithara-workspace-hack -not -name kithara-test-unify | sort) tests xtask
 
 shear:
     # Advisory: this source-only scan cannot see every cfg-, bench-, and

@@ -6605,6 +6605,44 @@ dependencies = [
 ]
 
 [[package]]
+name = "kithara-test-unify"
+version = "0.0.1-alpha5"
+dependencies = [
+ "ahash",
+ "bitflags 2.13.2",
+ "bytemuck",
+ "dasp_frame",
+ "errno",
+ "futures-io",
+ "getrandom 0.3.4",
+ "hashbrown 0.14.5",
+ "hashbrown 0.16.1",
+ "icu_locale_core",
+ "kithara-platform",
+ "litemap",
+ "naga 27.0.3",
+ "nix 0.31.3",
+ "num-complex",
+ "num-integer",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+ "rustfft",
+ "rustix 1.1.6",
+ "semver",
+ "serde_json",
+ "stable_deref_trait",
+ "swash",
+ "tinystr",
+ "toml_datetime 0.7.5+spec-1.1.0",
+ "toml_datetime 1.1.2+spec-1.1.0",
+ "toml_parser",
+ "usdt-impl",
+ "winnow 1.0.4",
+ "writeable",
+ "zerovec",
+]
+
+[[package]]
 name = "kithara-test-utils"
 version = "0.0.1-alpha5"
 dependencies = [
