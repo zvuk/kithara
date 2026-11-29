@@ -302,6 +302,13 @@ impl Bridge {
         }
     }
 
+    fn is_trusted(&self, pull: &PullRequest) -> bool {
+        self.config
+            .trusted_authors
+            .iter()
+            .any(|author| author == &pull.author)
+    }
+
     fn moved_base(
         &self,
         ledger: &Ledger,
@@ -311,12 +318,26 @@ impl Bridge {
         current: &str,
     ) -> Result<String> {
         let from = latest.base.clone();
-        let (reach, moved) = self.weigh_move(workspace, pull, &from, current);
         let branch = &self.config.github_branch;
+        let trusted = self.is_trusted(pull);
+        let (reach, moved) =
+            if latest.state == VerificationState::Verified && latest.scope == Scope::Full {
+                (MoveReach::Disjoint, None)
+            } else {
+                self.weigh_move(workspace, pull, &from, current)
+            };
         moved_base(
             current,
             latest,
             reach,
+            || {
+                self.repo
+                    .fetch_pull_head(&self.github, pull.number, &pull.head_sha)?;
+                Ok(matches!(
+                    self.repo.judged_commit(current, &pull.head_sha, !trusted)?,
+                    Judged::Commit(_)
+                ))
+            },
             || {
                 let (Some(workspace), Some(moved)) = (workspace.as_ref(), moved.as_deref()) else {
                     return Ok(Repeatable::Reverify);
@@ -342,8 +363,8 @@ impl Bridge {
             },
             || {
                 let detail = format!(
-                    "GitLab verification with {branch} {from} stands: {branch} {current} changed \
-                     nothing this pull request touches"
+                    "GitLab verification with {branch} {from} stands: {branch} {current} merges \
+                     cleanly"
                 );
                 self.github
                     .report_status(&pull.head_sha, "success", &detail, None)?;
@@ -449,11 +470,7 @@ impl Bridge {
         // touching it. For everyone else the rule stands, and a contributor who
         // cannot open a GitLab merge request is not the one it is aimed at —
         // see the follow-up in `model`.
-        let trusted = self
-            .config
-            .trusted_authors
-            .iter()
-            .any(|author| author == &pull.author);
+        let trusted = self.is_trusted(pull);
         let changed_controls = if trusted {
             Vec::new()
         } else {
@@ -827,42 +844,60 @@ enum Repeatable {
 /// The base a ready head moves to when the default branch moved past its
 /// settled verdict.
 ///
-/// A move that reaches none of what the head changed leaves the verdict where
-/// it is: a pass stands on the new base, and a rejection waits for its author.
-/// A move that reaches a pass judges the head again on the new base, in full.
-/// One that reaches a full rejection runs again only the jobs that failed, and
-/// only when it reached every one of them: the others would fail the same way,
-/// so the rejection waits for its author, whose next push runs everything. A
-/// draft rejected before its pull request turned ready never ran the full set,
-/// so it runs whole. When weighing genuinely cannot decide, the designed
-/// decision is to re-verify against the new base rather than hold pending.
+/// A full pass stands on the new base whenever the pull request still merges
+/// cleanly into it — advancing the default branch alone must not re-queue a
+/// full pipeline on an already-verified ready head. If the new base conflicts,
+/// the head moves to `current` without carrying forward so `start_pull` rejects
+/// it as unmergeable.
+///
+/// For rejections, a move that reaches none of what the head changed leaves the
+/// rejection waiting for its author. One that reaches a full rejection runs
+/// again only the jobs that failed, and only when it reached every one of them:
+/// the others would fail the same way, so the rejection waits for its author,
+/// whose next push runs everything. A draft rejected before its pull request
+/// turned ready never ran the full set, so it runs whole. When weighing a
+/// rejection genuinely cannot decide, the designed decision is to re-verify
+/// against the new base rather than hold pending.
 fn moved_base(
     current: &str,
     latest: Latest,
     reach: MoveReach,
+    merges_cleanly: impl FnOnce() -> Result<bool>,
     repeatable: impl FnOnce() -> Result<Repeatable>,
     carry_forward: impl FnOnce() -> Result<()>,
     repeat_failed: impl FnOnce(Vec<String>) -> Result<()>,
 ) -> Result<String> {
-    match (latest.state, latest.scope, reach) {
-        (VerificationState::Verified, _, MoveReach::Disjoint) => {
-            carry_forward()?;
+    match (latest.state, latest.scope) {
+        (VerificationState::Verified, Scope::Full) => {
+            if merges_cleanly()? {
+                carry_forward()?;
+            }
             Ok(current.to_owned())
         }
-        (VerificationState::Verified, _, MoveReach::Reaches | MoveReach::Undecidable)
-        | (_, Scope::Draft, MoveReach::Reaches | MoveReach::Undecidable)
-        | (VerificationState::Rejected, Scope::Full, MoveReach::Undecidable) => {
-            Ok(current.to_owned())
-        }
-        (VerificationState::Rejected, Scope::Full, MoveReach::Reaches) => match repeatable()? {
-            Repeatable::Repeat(jobs) => {
-                repeat_failed(jobs)?;
+        (VerificationState::Verified, Scope::Draft) => match reach {
+            MoveReach::Disjoint => {
+                carry_forward()?;
                 Ok(current.to_owned())
             }
-            Repeatable::Keep => Ok(latest.base),
-            Repeatable::Reverify => Ok(current.to_owned()),
+            MoveReach::Reaches | MoveReach::Undecidable => Ok(current.to_owned()),
         },
-        _ => Ok(latest.base),
+        (VerificationState::Rejected, Scope::Full) => match reach {
+            MoveReach::Disjoint => Ok(latest.base),
+            MoveReach::Undecidable => Ok(current.to_owned()),
+            MoveReach::Reaches => match repeatable()? {
+                Repeatable::Repeat(jobs) => {
+                    repeat_failed(jobs)?;
+                    Ok(current.to_owned())
+                }
+                Repeatable::Keep => Ok(latest.base),
+                Repeatable::Reverify => Ok(current.to_owned()),
+            },
+        },
+        (_, Scope::Draft) => match reach {
+            MoveReach::Reaches | MoveReach::Undecidable => Ok(current.to_owned()),
+            MoveReach::Disjoint => Ok(latest.base),
+        },
+        (VerificationState::Testing, Scope::Full) => Ok(latest.base),
     }
 }
 
@@ -2829,67 +2864,100 @@ mod tests {
         );
     }
 
-    /// Head e2c83ee641 ran four full verifications on four bases in sixteen
-    /// hours, all failing the same way, while a passed head was never checked
-    /// again whatever main changed under it.
+    /// A ready head that already passed full verification stands on a moved
+    /// default branch whenever the merge stays conflict-free; only a conflict
+    /// moves it without carrying forward so `start_pull` rejects it. Rejections
+    /// still move only when the default-branch change reaches what failed.
     #[test]
     fn a_settled_verdict_moves_only_with_a_move_that_reaches_it() {
-        let choose = |state, scope, reach: MoveReach, repeatable: Repeatable| {
-            let settled = RefCell::new(Vec::new());
-            let base = moved_base(
-                consts::CURRENT_BASE,
-                latest(consts::OLDER_BASE, state, scope),
-                reach,
-                || Ok(repeatable),
-                || {
-                    settled.borrow_mut().push("carried".to_owned());
-                    Ok(())
-                },
-                |jobs| {
-                    settled.borrow_mut().push(jobs.join(","));
-                    Ok(())
-                },
-            )
-            .unwrap();
-            (base, settled.into_inner())
-        };
+        let choose =
+            |state, scope, reach: MoveReach, merges_cleanly: bool, repeatable: Repeatable| {
+                let settled = RefCell::new(Vec::new());
+                let base = moved_base(
+                    consts::CURRENT_BASE,
+                    latest(consts::OLDER_BASE, state, scope),
+                    reach,
+                    || Ok(merges_cleanly),
+                    || Ok(repeatable),
+                    || {
+                        settled.borrow_mut().push("carried".to_owned());
+                        Ok(())
+                    },
+                    |jobs| {
+                        settled.borrow_mut().push(jobs.join(","));
+                        Ok(())
+                    },
+                )
+                .unwrap();
+                (base, settled.into_inner())
+            };
         let lint = || Repeatable::Repeat(vec!["linux:lint".to_owned(), "verdict".to_owned()]);
         let (verified, rejected) = (VerificationState::Verified, VerificationState::Rejected);
         let current = consts::CURRENT_BASE.to_owned();
         let older = consts::OLDER_BASE.to_owned();
 
         assert_eq!(
-            choose(verified, Scope::Full, MoveReach::Disjoint, Repeatable::Keep),
+            choose(
+                verified,
+                Scope::Full,
+                MoveReach::Disjoint,
+                true,
+                Repeatable::Keep
+            ),
             (current.clone(), vec!["carried".to_owned()]),
-            "a pass the move does not reach stands on the new base"
+            "a full pass that merges cleanly stands on the new base"
         );
         assert_eq!(
-            choose(verified, Scope::Full, MoveReach::Reaches, Repeatable::Keep),
-            (current.clone(), Vec::new()),
-            "a move that reaches a pass judges the head again in full"
+            choose(
+                verified,
+                Scope::Full,
+                MoveReach::Reaches,
+                true,
+                Repeatable::Keep
+            ),
+            (current.clone(), vec!["carried".to_owned()]),
+            "a full pass stands on a moved base even when shared workspace files moved, provided it merges cleanly"
         );
         assert_eq!(
             choose(
                 verified,
                 Scope::Full,
                 MoveReach::Undecidable,
+                true,
+                Repeatable::Keep
+            ),
+            (current.clone(), vec!["carried".to_owned()]),
+            "a full pass stands on a moved base without re-running when clean merge succeeds"
+        );
+        assert_eq!(
+            choose(
+                verified,
+                Scope::Full,
+                MoveReach::Disjoint,
+                false,
                 Repeatable::Keep
             ),
             (current.clone(), Vec::new()),
-            "an undecidable move re-verifies a pass against the new base"
+            "a full pass that conflicts with the new base moves without carrying forward so start_pull rejects it"
         );
         assert_eq!(
-            choose(rejected, Scope::Full, MoveReach::Disjoint, lint()),
+            choose(rejected, Scope::Full, MoveReach::Disjoint, true, lint()),
             (older.clone(), Vec::new()),
             "a rejection the move does not reach waits for its author"
         );
         assert_eq!(
-            choose(rejected, Scope::Full, MoveReach::Reaches, lint()),
+            choose(rejected, Scope::Full, MoveReach::Reaches, true, lint()),
             (current.clone(), vec!["linux:lint,verdict".to_owned()]),
             "a rejection the move reaches runs again only the jobs that failed"
         );
         assert_eq!(
-            choose(rejected, Scope::Full, MoveReach::Reaches, Repeatable::Keep),
+            choose(
+                rejected,
+                Scope::Full,
+                MoveReach::Reaches,
+                true,
+                Repeatable::Keep
+            ),
             (older.clone(), Vec::new()),
             "a failed job the move did not reach would fail again"
         );
@@ -2898,6 +2966,7 @@ mod tests {
                 rejected,
                 Scope::Full,
                 MoveReach::Reaches,
+                true,
                 Repeatable::Reverify
             ),
             (current.clone(), Vec::new()),
@@ -2908,23 +2977,24 @@ mod tests {
                 rejected,
                 Scope::Full,
                 MoveReach::Undecidable,
+                true,
                 Repeatable::Keep
             ),
             (current.clone(), Vec::new()),
             "an undecidable move re-verifies a full rejection against the new base"
         );
         assert_eq!(
-            choose(rejected, Scope::Draft, MoveReach::Reaches, lint()),
+            choose(rejected, Scope::Draft, MoveReach::Reaches, true, lint()),
             (current.clone(), Vec::new()),
             "a rejected draft turned ready never ran the full set"
         );
         assert_eq!(
-            choose(rejected, Scope::Draft, MoveReach::Undecidable, lint()),
+            choose(rejected, Scope::Draft, MoveReach::Undecidable, true, lint()),
             (current, Vec::new()),
             "an undecidable move re-verifies a rejected draft turned ready"
         );
         assert_eq!(
-            choose(rejected, Scope::Draft, MoveReach::Disjoint, lint()),
+            choose(rejected, Scope::Draft, MoveReach::Disjoint, true, lint()),
             (older, Vec::new())
         );
     }
@@ -2939,15 +3009,16 @@ mod tests {
         let live = judge_each(
             &[consts::PULL_HEAD, consts::RETIRED_HEAD],
             |head| {
-                let reach = if *head == consts::PULL_HEAD {
-                    MoveReach::Undecidable
+                let (state, reach) = if *head == consts::PULL_HEAD {
+                    (VerificationState::Rejected, MoveReach::Undecidable)
                 } else {
-                    MoveReach::Disjoint
+                    (VerificationState::Verified, MoveReach::Disjoint)
                 };
                 moved_base(
                     consts::CURRENT_BASE,
-                    latest(consts::OLDER_BASE, VerificationState::Verified, Scope::Full),
+                    latest(consts::OLDER_BASE, state, Scope::Full),
                     reach,
+                    || Ok(true),
                     || Ok(Repeatable::Keep),
                     || Ok(()),
                     |_| Ok(()),

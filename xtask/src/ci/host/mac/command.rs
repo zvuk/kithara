@@ -90,8 +90,10 @@ pub(in crate::ci::host) fn provision(provision: &Provision<'_>) -> Result<()> {
     );
     let process = Process::new(&std::env::current_dir()?, vars);
     let runners = RunnerManager::new(&config, &process);
+    let services = ServiceInstaller::new(&config, &process);
     runners.enrol_control()?;
-    provision.as_root("mac", "install-services")?;
+    services.replace_binary()?;
+    provision.as_root_executable(&services.replaceable_binary(), "mac", "install-services")?;
     runners.configure()?;
     runners.activate()?;
     info!(platform = "mac", "host provisioned from this commit");
