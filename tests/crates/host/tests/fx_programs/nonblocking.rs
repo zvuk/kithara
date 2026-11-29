@@ -120,7 +120,7 @@ async fn false_mode(
     harness.close().await;
 }
 
-#[kithara::test(tokio, multi_thread, timeout(Long))]
+#[kithara::test(tokio, multi_thread)]
 async fn a_dry_wet_program_callback_returns_while_its_segment_gate_is_closed(
     cancel_token: CancelToken,
 ) {
@@ -150,7 +150,7 @@ async fn a_dry_wet_program_callback_returns_while_its_segment_gate_is_closed(
     .await;
 }
 
-#[kithara::test(tokio, multi_thread, timeout(Long))]
+#[kithara::test(tokio, multi_thread)]
 async fn an_effect_parameter_program_callback_returns_while_its_segment_gate_is_closed(
     cancel_token: CancelToken,
 ) {
@@ -176,7 +176,7 @@ async fn an_effect_parameter_program_callback_returns_while_its_segment_gate_is_
     .await;
 }
 
-#[kithara::test(tokio, multi_thread, timeout(Long))]
+#[kithara::test(tokio, multi_thread)]
 async fn a_trim_program_callback_returns_while_its_segment_gate_is_closed(
     cancel_token: CancelToken,
 ) {
