@@ -216,24 +216,13 @@ impl Bridge {
             &pulls,
             |pull| self.base_for(&ledger, &mut workspace, pull, base_sha),
             |pull, verified_base| self.judge_pull(&ledger, pull, verified_base, base_sha),
-            |pull, error, (state, detail)| {
+            |pull, error| {
                 warn!(
                     pull_number = pull.number,
                     head_sha = %pull.head_sha,
                     %error,
                     "GitLab verification tick failed without changing its verdict"
                 );
-                if let Err(error) = self
-                    .github
-                    .report_status(&pull.head_sha, state, &detail, None)
-                {
-                    warn!(
-                        pull_number = pull.number,
-                        head_sha = %pull.head_sha,
-                        %error,
-                        "an unweighed head's verification status could not be published"
-                    );
-                }
             },
         )?;
         let Some(live) = live else {
@@ -297,8 +286,9 @@ impl Bridge {
         })
     }
 
-    /// The base this tick judges `pull` against. A move that cannot be weighed
-    /// is an error: the verdict on the old base does not stand for the new tree.
+    /// The base this tick judges `pull` against. When weighing a moved base
+    /// cannot prove the move is disjoint, the designed decision is to
+    /// re-verify against `current` rather than leave the pull request pending.
     fn base_for(
         &self,
         ledger: &Ledger,
@@ -320,34 +310,35 @@ impl Bridge {
         latest: Latest,
         current: &str,
     ) -> Result<String> {
-        let workspace = match workspace {
-            Some(workspace) => workspace,
-            None => workspace.insert(self.repo.workspace(current)?),
-        };
         let from = latest.base.clone();
-        let moved = self.repo.moved_paths(&from, current)?;
+        let (reach, moved) = self.weigh_move(workspace, pull, &from, current);
         let branch = &self.config.github_branch;
         moved_base(
             current,
             latest,
+            reach,
             || {
-                Ok(intersection::reaches(
-                    &moved,
-                    &self.repo.pull_paths(&from, &pull.head_sha)?,
-                    &workspace.members,
-                ))
-            },
-            || {
-                let Some(pipeline) = ledger.answering_pipeline(&pull.head_sha, &from)? else {
-                    return Ok(None);
+                let (Some(workspace), Some(moved)) = (workspace.as_ref(), moved.as_deref()) else {
+                    return Ok(Repeatable::Reverify);
                 };
-                let jobs = self.gitlab.downstream_jobs(pipeline)?.failed()?;
-                for job in &jobs {
-                    if !intersection::touches(job, &moved, workspace)? {
-                        return Ok(None);
+                let Some(pipeline) = ledger.answering_pipeline(&pull.head_sha, &from)? else {
+                    return Ok(Repeatable::Keep);
+                };
+                match self.repeatable_jobs(pipeline, moved, workspace) {
+                    Ok(Some(jobs)) => Ok(Repeatable::Repeat(jobs)),
+                    Ok(None) => Ok(Repeatable::Keep),
+                    Err(error) => {
+                        warn!(
+                            pull_number = pull.number,
+                            head_sha = %pull.head_sha,
+                            pipeline,
+                            %error,
+                            "could not determine repeatable failed jobs after main moved; \
+                             re-verifying against the new main"
+                        );
+                        Ok(Repeatable::Reverify)
                     }
                 }
-                Ok((!jobs.is_empty()).then_some(jobs))
             },
             || {
                 let detail = format!(
@@ -360,6 +351,81 @@ impl Bridge {
             },
             |jobs| ledger.repeat_failed(&pull.head_sha, &from, current, jobs),
         )
+    }
+
+    fn weigh_move(
+        &self,
+        workspace: &mut Option<Workspace>,
+        pull: &PullRequest,
+        from: &str,
+        current: &str,
+    ) -> (MoveReach, Option<Vec<String>>) {
+        let workspace = match workspace {
+            Some(workspace) => workspace,
+            None => match self.repo.workspace(current) {
+                Ok(loaded) => workspace.insert(loaded),
+                Err(error) => {
+                    warn!(
+                        pull_number = pull.number,
+                        head_sha = %pull.head_sha,
+                        %current,
+                        %error,
+                        "could not read workspace while weighing main move; \
+                         re-verifying against the new main"
+                    );
+                    return (MoveReach::Undecidable, None);
+                }
+            },
+        };
+        let moved = match self.repo.moved_paths(from, current) {
+            Ok(moved) => moved,
+            Err(error) => {
+                warn!(
+                    pull_number = pull.number,
+                    head_sha = %pull.head_sha,
+                    %from,
+                    %current,
+                    %error,
+                    "could not diff moved default-branch paths; re-verifying against the new main"
+                );
+                return (MoveReach::Undecidable, None);
+            }
+        };
+        let pr_paths = match self.repo.pull_paths(from, &pull.head_sha) {
+            Ok(paths) => paths,
+            Err(error) => {
+                warn!(
+                    pull_number = pull.number,
+                    head_sha = %pull.head_sha,
+                    %from,
+                    %error,
+                    "could not diff pull-request paths while weighing main move; \
+                     re-verifying against the new main"
+                );
+                return (MoveReach::Undecidable, Some(moved));
+            }
+        };
+        let reach = if intersection::reaches(&moved, &pr_paths, &workspace.members) {
+            MoveReach::Reaches
+        } else {
+            MoveReach::Disjoint
+        };
+        (reach, Some(moved))
+    }
+
+    fn repeatable_jobs(
+        &self,
+        pipeline: u64,
+        moved: &[String],
+        workspace: &Workspace,
+    ) -> Result<Option<Vec<String>>> {
+        let jobs = self.gitlab.downstream_jobs(pipeline)?.failed()?;
+        for job in &jobs {
+            if !intersection::touches(job, moved, workspace)? {
+                return Ok(None);
+            }
+        }
+        Ok((!jobs.is_empty()).then_some(jobs))
     }
 
     fn verify_pull(
@@ -742,6 +808,22 @@ fn verification_base(scope: Scope, latest: Option<Latest>, current: &str) -> Bas
     }
 }
 
+/// Whether a default-branch move reaches what a pull request changed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum MoveReach {
+    Disjoint,
+    Reaches,
+    Undecidable,
+}
+
+/// How a full rejection is handled when a default-branch move reaches it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum Repeatable {
+    Repeat(Vec<String>),
+    Keep,
+    Reverify,
+}
+
 /// The base a ready head moves to when the default branch moved past its
 /// settled verdict.
 ///
@@ -752,65 +834,60 @@ fn verification_base(scope: Scope, latest: Option<Latest>, current: &str) -> Bas
 /// only when it reached every one of them: the others would fail the same way,
 /// so the rejection waits for its author, whose next push runs everything. A
 /// draft rejected before its pull request turned ready never ran the full set,
-/// so it runs whole.
+/// so it runs whole. When weighing genuinely cannot decide, the designed
+/// decision is to re-verify against the new base rather than hold pending.
 fn moved_base(
     current: &str,
     latest: Latest,
-    reaches: impl FnOnce() -> Result<bool>,
-    repeatable: impl FnOnce() -> Result<Option<Vec<String>>>,
+    reach: MoveReach,
+    repeatable: impl FnOnce() -> Result<Repeatable>,
     carry_forward: impl FnOnce() -> Result<()>,
     repeat_failed: impl FnOnce(Vec<String>) -> Result<()>,
 ) -> Result<String> {
-    let reached = reaches()?;
-    match (latest.state, latest.scope) {
-        (VerificationState::Verified, _) => {
-            if !reached {
-                carry_forward()?;
-            }
+    match (latest.state, latest.scope, reach) {
+        (VerificationState::Verified, _, MoveReach::Disjoint) => {
+            carry_forward()?;
             Ok(current.to_owned())
         }
-        (_, Scope::Draft) if reached => Ok(current.to_owned()),
-        (_, Scope::Full) if reached => match repeatable()? {
-            Some(jobs) => {
+        (VerificationState::Verified, _, MoveReach::Reaches | MoveReach::Undecidable)
+        | (_, Scope::Draft, MoveReach::Reaches | MoveReach::Undecidable)
+        | (VerificationState::Rejected, Scope::Full, MoveReach::Undecidable) => {
+            Ok(current.to_owned())
+        }
+        (VerificationState::Rejected, Scope::Full, MoveReach::Reaches) => match repeatable()? {
+            Repeatable::Repeat(jobs) => {
                 repeat_failed(jobs)?;
                 Ok(current.to_owned())
             }
-            None => Ok(latest.base),
+            Repeatable::Keep => Ok(latest.base),
+            Repeatable::Reverify => Ok(current.to_owned()),
         },
         _ => Ok(latest.base),
     }
 }
 
-/// Judges every pull request on the base its verdict moves to. A pull whose
-/// base could not be weighed is not judged this tick, and its verification
-/// status turns pending so an old pass does not read as one for the new tree;
-/// its ledger verdict stays. What is live is then unknown, so no verification
-/// branch can be swept and the answer is `None`.
+/// Judges every pull request on the base its verdict moves to. If a transient
+/// ledger or API error prevents resolving one pull request on this tick, it is
+/// logged without overwriting its GitHub status, and what is live is then
+/// unknown so no verification branch is swept (`None`).
 fn judge_each<P>(
     pulls: &[P],
     mut base_for: impl FnMut(&P) -> Result<String>,
     mut judge: impl FnMut(&P, String) -> Result<LiveVerification>,
-    mut hold: impl FnMut(&P, &anyhow::Error, (&'static str, String)),
+    mut on_error: impl FnMut(&P, &anyhow::Error),
 ) -> Result<Option<Vec<LiveVerification>>> {
     let mut live = Vec::with_capacity(pulls.len());
-    let mut weighed = true;
+    let mut complete = true;
     for pull in pulls {
         match base_for(pull) {
             Ok(base) => live.push(judge(pull, base)?),
             Err(error) => {
-                weighed = false;
-                let status = unweighed(&error);
-                hold(pull, &error, status);
+                complete = false;
+                on_error(pull, &error);
             }
         }
     }
-    Ok(weighed.then_some(live))
-}
-
-/// The status of a head whose base move could not be weighed.
-fn unweighed(error: &anyhow::Error) -> (&'static str, String) {
-    let detail = format!("Main moved and the move was not weighed: {error}");
-    ("pending", detail.chars().take(140).collect())
+    Ok(complete.then_some(live))
 }
 
 /// A status description, marked when it speaks for a draft's narrower run.
@@ -2757,13 +2834,13 @@ mod tests {
     /// again whatever main changed under it.
     #[test]
     fn a_settled_verdict_moves_only_with_a_move_that_reaches_it() {
-        let choose = |state, scope, reached: bool, failed: Option<&[&str]>| {
+        let choose = |state, scope, reach: MoveReach, repeatable: Repeatable| {
             let settled = RefCell::new(Vec::new());
             let base = moved_base(
                 consts::CURRENT_BASE,
                 latest(consts::OLDER_BASE, state, scope),
-                || Ok(reached),
-                || Ok(failed.map(|jobs| jobs.iter().map(|job| (*job).to_owned()).collect())),
+                reach,
+                || Ok(repeatable),
                 || {
                     settled.borrow_mut().push("carried".to_owned());
                     Ok(())
@@ -2776,71 +2853,146 @@ mod tests {
             .unwrap();
             (base, settled.into_inner())
         };
-        let lint: Option<&[&str]> = Some(&["linux:lint", "verdict"]);
+        let lint = || Repeatable::Repeat(vec!["linux:lint".to_owned(), "verdict".to_owned()]);
         let (verified, rejected) = (VerificationState::Verified, VerificationState::Rejected);
         let current = consts::CURRENT_BASE.to_owned();
         let older = consts::OLDER_BASE.to_owned();
 
         assert_eq!(
-            choose(verified, Scope::Full, false, None),
+            choose(verified, Scope::Full, MoveReach::Disjoint, Repeatable::Keep),
             (current.clone(), vec!["carried".to_owned()]),
             "a pass the move does not reach stands on the new base"
         );
         assert_eq!(
-            choose(verified, Scope::Full, true, None),
+            choose(verified, Scope::Full, MoveReach::Reaches, Repeatable::Keep),
             (current.clone(), Vec::new()),
             "a move that reaches a pass judges the head again in full"
         );
         assert_eq!(
-            choose(rejected, Scope::Full, false, lint),
+            choose(
+                verified,
+                Scope::Full,
+                MoveReach::Undecidable,
+                Repeatable::Keep
+            ),
+            (current.clone(), Vec::new()),
+            "an undecidable move re-verifies a pass against the new base"
+        );
+        assert_eq!(
+            choose(rejected, Scope::Full, MoveReach::Disjoint, lint()),
             (older.clone(), Vec::new()),
             "a rejection the move does not reach waits for its author"
         );
         assert_eq!(
-            choose(rejected, Scope::Full, true, lint),
+            choose(rejected, Scope::Full, MoveReach::Reaches, lint()),
             (current.clone(), vec!["linux:lint,verdict".to_owned()]),
             "a rejection the move reaches runs again only the jobs that failed"
         );
         assert_eq!(
-            choose(rejected, Scope::Full, true, None),
+            choose(rejected, Scope::Full, MoveReach::Reaches, Repeatable::Keep),
             (older.clone(), Vec::new()),
             "a failed job the move did not reach would fail again"
         );
         assert_eq!(
-            choose(rejected, Scope::Draft, true, lint),
-            (current, Vec::new()),
+            choose(
+                rejected,
+                Scope::Full,
+                MoveReach::Reaches,
+                Repeatable::Reverify
+            ),
+            (current.clone(), Vec::new()),
+            "an undecidable failed-job check re-verifies in full against the new base"
+        );
+        assert_eq!(
+            choose(
+                rejected,
+                Scope::Full,
+                MoveReach::Undecidable,
+                Repeatable::Keep
+            ),
+            (current.clone(), Vec::new()),
+            "an undecidable move re-verifies a full rejection against the new base"
+        );
+        assert_eq!(
+            choose(rejected, Scope::Draft, MoveReach::Reaches, lint()),
+            (current.clone(), Vec::new()),
             "a rejected draft turned ready never ran the full set"
         );
         assert_eq!(
-            choose(rejected, Scope::Draft, false, lint),
-            (older, Vec::new())
+            choose(rejected, Scope::Draft, MoveReach::Undecidable, lint()),
+            (current, Vec::new()),
+            "an undecidable move re-verifies a rejected draft turned ready"
         );
-        assert!(
-            moved_base(
-                consts::CURRENT_BASE,
-                latest(consts::OLDER_BASE, verified, Scope::Full),
-                || bail!("metadata unreadable"),
-                || panic!("nothing is repeated without an answer"),
-                || panic!("nothing is carried without an answer"),
-                |_| panic!("nothing is repeated without an answer"),
-            )
-            .is_err()
+        assert_eq!(
+            choose(rejected, Scope::Draft, MoveReach::Disjoint, lint()),
+            (older, Vec::new())
         );
     }
 
-    /// A move of main that could not be weighed once kept the old verdict, so
-    /// an unchecked merge tree could reach main on a stale pass.
+    /// Weighing a moved base that genuinely cannot decide must never hold the
+    /// pull request pending with an error string; it moves the verification to
+    /// the new base so a real pipeline runs and produces a verdict.
     #[test]
-    fn an_unweighed_move_of_main_judges_and_sweeps_nothing_for_that_head() {
+    fn an_undecidable_move_re_verifies_on_the_new_base_and_sweeps_normally() {
         let judged = RefCell::new(Vec::new());
-        let held = RefCell::new(Vec::new());
+        let errors = RefCell::new(Vec::new());
+        let live = judge_each(
+            &[consts::PULL_HEAD, consts::RETIRED_HEAD],
+            |head| {
+                let reach = if *head == consts::PULL_HEAD {
+                    MoveReach::Undecidable
+                } else {
+                    MoveReach::Disjoint
+                };
+                moved_base(
+                    consts::CURRENT_BASE,
+                    latest(consts::OLDER_BASE, VerificationState::Verified, Scope::Full),
+                    reach,
+                    || Ok(Repeatable::Keep),
+                    || Ok(()),
+                    |_| Ok(()),
+                )
+            },
+            |head, base| {
+                judged.borrow_mut().push((*head, base.clone()));
+                Ok(LiveVerification {
+                    head_sha: (*head).to_owned(),
+                    base_sha: base,
+                    scope: Scope::Full,
+                })
+            },
+            |head, error| errors.borrow_mut().push((*head, error.to_string())),
+        )
+        .unwrap();
+
+        assert!(errors.into_inner().is_empty());
+        assert_eq!(
+            judged.into_inner(),
+            [
+                (consts::PULL_HEAD, consts::CURRENT_BASE.to_owned()),
+                (consts::RETIRED_HEAD, consts::CURRENT_BASE.to_owned()),
+            ]
+        );
+        assert!(
+            live.is_some(),
+            "all pulls were judged, so sweeping proceeds"
+        );
+    }
+
+    /// A transient error outside weighing (for example, reading the ledger)
+    /// logs the failure and skips sweeping without posting a stuck pending
+    /// status on the head.
+    #[test]
+    fn a_transient_base_resolution_error_skips_sweeping_for_that_tick() {
+        let judged = RefCell::new(Vec::new());
+        let errors = RefCell::new(Vec::new());
         let live = judge_each(
             &[consts::PULL_HEAD, consts::RETIRED_HEAD],
             |head| {
                 if *head == consts::RETIRED_HEAD {
                     Ok(consts::CURRENT_BASE.to_owned())
                 } else {
-                    bail!("cargo metadata failed")
+                    bail!("ledger busy")
                 }
             },
             |head, base| {
@@ -2851,20 +3003,12 @@ mod tests {
                     scope: Scope::Full,
                 })
             },
-            |head, _, status| held.borrow_mut().push((*head, status)),
+            |head, error| errors.borrow_mut().push((*head, error.to_string())),
         )
         .unwrap();
+
         assert_eq!(judged.into_inner(), [consts::RETIRED_HEAD]);
-        let held = held.into_inner();
-        assert_eq!(held.len(), 1);
-        let (head, (state, detail)) = &held[0];
-        assert_eq!(*head, consts::PULL_HEAD);
-        assert_eq!(
-            *state, "pending",
-            "an old pass must not stand for the new tree"
-        );
-        assert!(detail.contains("not weighed") && detail.contains("cargo metadata failed"));
-        assert!(detail.chars().count() <= 140);
+        assert_eq!(errors.into_inner().len(), 1);
         assert!(live.is_none(), "an unknown live set sweeps no branch");
     }
 
