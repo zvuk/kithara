@@ -170,6 +170,20 @@ fn hls_variants(context: &BuildContext<'_>) -> Vec<u8> {
         .into_bytes()
 }
 
+/// Complete fMP4 bytes (`init` + all media segments) for the 4 x 1 s
+/// descending-saw packaged HLS variants so round-trip tests verify HTTP
+/// delivery against a build-time prepared PCM reference without spawning
+/// `ffmpeg` at test runtime.
+#[kithara::asset(ext = "mp4", content_type = "audio/mp4")]
+#[case::aac(AudioCodec::AacLc)]
+#[case::flac(AudioCodec::Flac)]
+fn packaged_hls_descending_saw(codec: AudioCodec) -> Vec<u8> {
+    let mut profile = Profile::new(&[codec], 4, 1.0);
+    profile.signal = Wave::SawtoothDescending;
+    let [input] = profile.inputs().try_into().expect("single variant input");
+    Vec::from(encode(&input))
+}
+
 fn catalog_format() -> Vec<u8> {
     inputs()
         .iter()

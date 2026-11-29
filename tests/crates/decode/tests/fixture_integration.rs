@@ -358,9 +358,20 @@ async fn test_packaged_hls_aac_and_flac_roundtrip_decode_descending_saw(
         mp4_bytes.extend_from_slice(&segment);
     }
 
-    let samples = kithara_integration_tests::pcm_oracle::decode(&mp4_bytes)
-        .await
-        .unwrap_or_else(|error| panic!("packaged {label}: {error:#}"));
+    let expected = match codec {
+        AudioCodec::AacLc => kithara_test_fixtures::assets::packaged_hls_descending_saw_aac(),
+        AudioCodec::Flac => kithara_test_fixtures::assets::packaged_hls_descending_saw_flac(),
+        other => panic!("unsupported packaged codec case: {other:?}"),
+    };
+    assert_eq!(
+        mp4_bytes.as_slice(),
+        expected.bytes(),
+        "packaged {label} HTTP segments should match the build-time prepared asset"
+    );
+
+    let samples = kithara_integration_tests::pcm_oracle::prepared(&expected)
+        .unwrap_or_else(|error| panic!("packaged {label}: {error:#}"))
+        .samples;
     assert_valid_pcm_samples(&samples, &format!("packaged {label} decoded PCM"));
 
     assert!(
