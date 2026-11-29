@@ -101,7 +101,7 @@ where
             ));
         }
         let scope = self.open_deck_scope(deck.mixer_config().slots().get())?;
-        let (mut record, inputs) = Deck::new(deck, scope)?;
+        let (mut record, inputs) = Deck::new(deck, scope);
         if let Err(error) = graph::install_deck(&mut self.session, id, inputs, pools, bus) {
             if let Some(channel) = &mut self.session.channel {
                 let _ = channel.close(scope);

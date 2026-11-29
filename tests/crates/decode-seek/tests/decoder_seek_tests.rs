@@ -57,7 +57,13 @@ async fn open_test_audio(
         )
         .build();
     let config = AudioConfig::<File<TestPools>>::for_stream(file_config)
-        .hint(url.path().rsplit_once('.').unwrap().1.to_owned())
+        .hint(
+            url.path()
+                .rsplit_once('.')
+                .expect("fixture url has extension")
+                .1
+                .to_owned(),
+        )
         .decoder(
             kithara::audio::AudioDecoderConfig::builder()
                 .backend(backend)
@@ -818,7 +824,13 @@ async fn a_seek_onto_a_decoded_chunk_start_never_reuses_its_identity_for_other_p
         )
         .build();
     let config = AudioConfig::<File<TestPools>, PlaybackResamplerBackend>::for_stream(file_config)
-        .hint(url.path().rsplit_once('.').unwrap().1.to_owned())
+        .hint(
+            url.path()
+                .rsplit_once('.')
+                .expect("fixture url has extension")
+                .1
+                .to_owned(),
+        )
         .decoder(
             kithara::audio::AudioDecoderConfig::builder()
                 .backend(backend)

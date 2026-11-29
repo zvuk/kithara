@@ -477,7 +477,7 @@ fn reanchor_source<S: HasPool<f32>>(
             );
             WarpRenderError::InvalidSourceGeometry
         })?;
-    if position.0 / position.1.get() < u128::from(meta.frame_offset) {
+    if position.0 / position.1 < u128::from(meta.frame_offset) {
         tracing::error!(
             ?meta,
             ?to,

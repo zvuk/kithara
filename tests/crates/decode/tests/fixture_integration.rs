@@ -446,7 +446,7 @@ async fn fmp4_input(codec: AudioCodec) -> (TestServerHelper, Vec<u8>) {
         .unwrap_or_else(|error| panic!("fetch packaged {label} init: {error}"))
         .bytes()
         .await
-        .unwrap();
+        .expect("read packaged init body");
     let segment = client
         .get(created.segment_url(0, 0))
         .send()
@@ -454,7 +454,7 @@ async fn fmp4_input(codec: AudioCodec) -> (TestServerHelper, Vec<u8>) {
         .unwrap_or_else(|error| panic!("fetch packaged {label} segment: {error}"))
         .bytes()
         .await
-        .unwrap();
+        .expect("read packaged segment body");
 
     let mut mp4_bytes = Vec::with_capacity(init.len() + segment.len());
     mp4_bytes.extend_from_slice(&init);
@@ -592,7 +592,11 @@ fn scan_top_level_box_summaries(bytes: &[u8]) -> Vec<BoxSummary> {
     let mut summaries = Vec::new();
     let mut offset = 0usize;
     while offset + 8 <= bytes.len() {
-        let size = u32::from_be_bytes(bytes[offset..offset + 4].try_into().unwrap()) as usize;
+        let size = u32::from_be_bytes(
+            bytes[offset..offset + 4]
+                .try_into()
+                .expect("four-byte MP4 box size"),
+        ) as usize;
         let tag = String::from_utf8_lossy(&bytes[offset + 4..offset + 8]).to_string();
         summaries.push(BoxSummary { tag });
         if size < 8 {
