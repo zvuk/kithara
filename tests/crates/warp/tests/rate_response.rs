@@ -486,20 +486,13 @@ fn unrendered_frames_counts_exactly_the_output_no_span_covers() {
 /// boundary and holds the engine only to what it owns once that backlog is
 /// spent: the parameter ramp, and the window the tone detector needs to call the
 /// new rate dominant.
-#[kithara::test(
-    tokio,
-    multi_thread,
-    serial,
-    flash(false),
-    timeout(Heavy),
-    hang_timeout_secs(5)
-)]
+#[kithara::test(tokio, multi_thread, serial, flash(false), hang_timeout_secs(5))]
 #[case::signalsmith_minimum(StretchKind::Signalsmith, response_backends(), MINIMUM)]
-#[case::signalsmith_product(StretchKind::Signalsmith, response_backends(), PRODUCT)]
-#[case::signalsmith_extreme(StretchKind::Signalsmith, response_backends(), EXTREME)]
+#[case::signalsmith_product(StretchKind::Signalsmith, response_backends(), PRODUCT; timeout(Long))]
+#[case::signalsmith_extreme(StretchKind::Signalsmith, response_backends(), EXTREME; timeout(Long))]
 #[case::bungee_minimum(StretchKind::Bungee, response_backends(), MINIMUM; cfg(all( not(android), not(all(target_os = "windows", target_env = "msvc")) )))]
-#[case::bungee_product(StretchKind::Bungee, response_backends(), PRODUCT; cfg(all( not(android), not(all(target_os = "windows", target_env = "msvc")) )))]
-#[case::bungee_extreme(StretchKind::Bungee, response_backends(), EXTREME; cfg(all( not(android), not(all(target_os = "windows", target_env = "msvc")) )))]
+#[case::bungee_product(StretchKind::Bungee, response_backends(), PRODUCT; cfg(all( not(android), not(all(target_os = "windows", target_env = "msvc")) )), timeout(Long))]
+#[case::bungee_extreme(StretchKind::Bungee, response_backends(), EXTREME; cfg(all( not(android), not(all(target_os = "windows", target_env = "msvc")) )), timeout(Long))]
 async fn a_live_rate_change_becomes_audible_within_the_pcm_already_rendered(
     temp_dir: TestTempDir,
     response_source: PathBuf,
@@ -670,7 +663,7 @@ async fn run_strict_case(
     hang_tick!();
 }
 
-#[kithara::test(tokio, multi_thread, serial, timeout(Heavy), hang_timeout_secs(5))]
+#[kithara::test(tokio, multi_thread, serial, hang_timeout_secs(5))]
 #[case::signalsmith_default_quantum(
     StretchKind::Signalsmith,
     response_backends(),
@@ -680,11 +673,11 @@ async fn run_strict_case(
     }
 )]
 #[case::signalsmith_minimum(StretchKind::Signalsmith, response_backends(), MINIMUM)]
-#[case::signalsmith_product(StretchKind::Signalsmith, response_backends(), PRODUCT)]
-#[case::signalsmith_extreme(StretchKind::Signalsmith, response_backends(), EXTREME)]
+#[case::signalsmith_product(StretchKind::Signalsmith, response_backends(), PRODUCT; timeout(Long))]
+#[case::signalsmith_extreme(StretchKind::Signalsmith, response_backends(), EXTREME; timeout(Long))]
 #[case::bungee_minimum(StretchKind::Bungee, response_backends(), MINIMUM; cfg(all( not(android), not(all(target_os = "windows", target_env = "msvc")) )))]
-#[case::bungee_product(StretchKind::Bungee, response_backends(), PRODUCT; cfg(all( not(android), not(all(target_os = "windows", target_env = "msvc")) )))]
-#[case::bungee_extreme(StretchKind::Bungee, response_backends(), EXTREME; cfg(all( not(android), not(all(target_os = "windows", target_env = "msvc")) )))]
+#[case::bungee_product(StretchKind::Bungee, response_backends(), PRODUCT; cfg(all( not(android), not(all(target_os = "windows", target_env = "msvc")) )), timeout(Long))]
+#[case::bungee_extreme(StretchKind::Bungee, response_backends(), EXTREME; cfg(all( not(android), not(all(target_os = "windows", target_env = "msvc")) )), timeout(Long))]
 async fn live_rate_change_reaches_presented_pcm_within_response_budget(
     temp_dir: TestTempDir,
     response_source: PathBuf,
