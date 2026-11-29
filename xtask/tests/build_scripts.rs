@@ -131,6 +131,61 @@ fn a_nested_just_hands_build_scripts_the_same_pkg_config_path() {
     assert_eq!(evaluate(&outer), outer, "a nested just changed the value");
 }
 
+#[cfg(unix)]
+#[test]
+fn rustc_wrapper_comes_from_kache_environment_not_ci_run_id() {
+    use std::{env, process::Command};
+
+    let root = workspace_root();
+    let just = env::split_paths(&env::var_os("PATH").unwrap_or_default())
+        .map(|dir| dir.join("just"))
+        .find(|candidate| candidate.is_file())
+        .expect("just is on PATH");
+    let evaluate = |wrapper: Option<&str>| {
+        let mut command = Command::new(&just);
+        command
+            .arg("--justfile")
+            .arg(root.join("justfile"))
+            .arg("--working-directory")
+            .arg(&root)
+            .args(["--evaluate", "RUSTC_WRAPPER"])
+            .env("PATH", "/usr/bin:/bin")
+            .env("GITHUB_RUN_ID", "46308167882")
+            .env("CI_JOB_ID", "11076552")
+            .env_remove("RUSTC_WRAPPER");
+        if let Some(value) = wrapper {
+            command.env("RUSTC_WRAPPER", value);
+        }
+        let output = command.output().expect("just runs");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).expect("the value is UTF-8")
+    };
+
+    assert_eq!(
+        evaluate(None),
+        "",
+        "bare-metal host runner without kache must not infer RUSTC_WRAPPER from CI IDs"
+    );
+    assert_eq!(
+        evaluate(Some("kache")),
+        "kache",
+        "container lane environment declaring RUSTC_WRAPPER=kache must stay wrapped"
+    );
+
+    let dockerfile =
+        fs::read_to_string(root.join("docker/ci.Dockerfile")).expect("ci.Dockerfile is readable");
+    assert!(
+        dockerfile
+            .lines()
+            .any(|line| line.trim() == "ENV RUSTC_WRAPPER=kache"),
+        "CI image must declare RUSTC_WRAPPER=kache"
+    );
+}
+
 /// Browser orchestration belongs to xtask; Just only routes its arguments.
 #[test]
 fn wasm_recipe_only_dispatches_to_its_rust_owner() {

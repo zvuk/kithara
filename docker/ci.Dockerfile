@@ -363,4 +363,7 @@ ENV MONKEYS_AUDIO_DIR=/usr/local
 # Cached CMake build scripts retain Cargo's compiler-launcher path.
 RUN ln -s /usr/local/bin/kache /usr/local/cargo/bin/kache
 
+ENV RUSTC_WRAPPER=kache
+ENV KACHE_FALLBACK=sccache
+
 USER runner
