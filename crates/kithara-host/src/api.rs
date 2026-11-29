@@ -6,7 +6,7 @@ pub use kithara_play::{
     TransportRevision,
 };
 
-use crate::{DeckId, error::PlayError};
+use crate::error::PlayError;
 
 /// Beats in one bar of the session: the metronome accents and the accepted
 /// tempo map count bars of this many beats from session beat 0.
@@ -25,14 +25,10 @@ pub enum CrossfaderBus {
     Bypass,
 }
 
-/// A point in the session audio graph a consumer group can attach to.
+/// A point on the session output a consumer group can attach to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Tap {
-    /// A single deck's pre-sum stereo stem, after deck mix and FX and before
-    /// the session master bus sum and limiter: stem recording, per-deck
-    /// metering, and isolated deck broadcast.
-    Deck(DeckId),
     /// The limited mix, before the metronome: broadcast and oracles.
     Master,
     /// What the device hears: the limited mix with the metronome click.

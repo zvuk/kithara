@@ -10,6 +10,7 @@ use kithara_bufpool::HasPool;
 use kithara_command::{Live, ScopedConfig, ScopedSender, Seq, When};
 use kithara_config::ConfigOwner;
 use kithara_events::EventBus;
+use kithara_output::OutputGroup;
 use kithara_platform::{sync::Arc, time::Duration};
 use kithara_play::{PlayError, SessionOutputView, SessionSampleRate, StreamShape};
 use kithara_render::bridge::DeckProtocol;
@@ -25,16 +26,37 @@ use super::{
     graph::tap,
     protocol::{SessionError, StartStreamFn},
     queue::HostProtocol,
-    taps::Taps,
     timeline::SessionTimeline,
     transport::{SessionGridGeneration, SessionInboxReturnNode, TransportObservation, install},
 };
 use crate::{
     DeckId,
+    api::Tap,
     host::HostSettings,
     rt::{LimiterNode, MasterNode, MetronomeNode, SessionOutput},
     session::context::SessionGraph,
 };
+
+pub(crate) enum TapSlot {
+    Requested(OutputGroup),
+    Installed(NodeID),
+    Retiring(NodeID),
+}
+
+#[derive(Default)]
+pub(crate) struct Taps {
+    master: Option<TapSlot>,
+    output: Option<TapSlot>,
+}
+
+impl Taps {
+    pub(crate) fn slot(&mut self, tap: Tap) -> &mut Option<TapSlot> {
+        match tap {
+            Tap::Master => &mut self.master,
+            Tap::Output => &mut self.output,
+        }
+    }
+}
 
 /// The Host's session grid, which its transport publishes into.
 #[derive(fieldwork::Fieldwork)]

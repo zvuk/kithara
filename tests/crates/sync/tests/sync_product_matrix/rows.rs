@@ -159,53 +159,42 @@ async fn run(case: SyncCase, prepared: PreparedSources, start: Start) {
 }
 
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
-async fn run_with_decoder(
+async fn run_mix_with_decoder(
     case: SyncCase,
-    prepared: PreparedSources,
+    prepared: &PreparedSources,
     start: Start,
     decoder: Option<(DecoderBackend, EventDecoderBackend)>,
-) {
+    expected_samples: usize,
+) -> (Vec<Vec<f32>>, Vec<String>) {
     let provider = prepared.provider();
-    let expected_frames: usize = (f64::from(case.sample_rate) * 60.0 / case.ride.final_bpm() * 6.0)
-        .round()
-        .as_();
-    let expected_samples = expected_frames * usize::from(CHANNELS);
     let wrong_sources: Vec<_> = (0..case.decks)
         .map(|deck| {
             kithara_integration_tests::pcm_oracle::prepared(&provider.wrong_control_reference(deck))
                 .expect("independent wrong-source payload")
         })
         .collect();
-    hang_tick!(format!("{} {provider:?}: capturing stems and mix", case.id));
+    hang_tick!(format!("{} {provider:?}: capturing mix", case.id));
     let mut harness = if let Some((backend, expected)) = decoder {
         let harness =
-            ProductHarness::new_with_decoder(case, &prepared, start, Audible::Mix, backend).await;
+            ProductHarness::new_with_decoder(case, prepared, start, Audible::Mix, backend).await;
         harness.assert_decoder_backend(expected);
         harness
     } else {
-        ProductHarness::new(case, &prepared, start, Audible::Mix).await
+        ProductHarness::new(case, prepared, start, Audible::Mix).await
     };
     harness.run_operations(case).await;
     harness.ride_tempo(case).await;
-    let (pcm, stems) = harness.capture_mix(case).await;
+    let pcm = harness.capture(case).await;
     assert_eq!(
         pcm.len(),
         expected_samples,
-        "{} {provider:?}: master capture must contain six complete beats",
+        "{} {provider:?}: mix capture must contain six complete beats",
         case.id,
     );
-    for (deck, stem) in stems.iter().enumerate() {
-        assert_eq!(
-            stem.len(),
-            expected_samples,
-            "{} {provider:?}: deck {deck} stem capture must contain six complete beats",
-            case.id,
-        );
-    }
     let mut request_failures = Vec::new();
     request_failures.extend(
         harness
-            .physical_mix_failures(case, &pcm, &stems, &wrong_sources)
+            .physical_mix_failures(case, &pcm, &wrong_sources)
             .await,
     );
     request_failures.extend(harness.grid_binding_failures(case).await);
@@ -224,15 +213,101 @@ async fn run_with_decoder(
     if direct_binding {
         request_failures.extend(synchronization_failures(
             "supplementary PCM",
-            &[&stems[0]],
+            &[&pcm],
             CHANNELS,
             case.sample_rate,
             case.final_bpm(),
         ));
     }
     hang_reset!();
+    (vec![pcm], request_failures)
+}
+
+#[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
+async fn run_with_decoder(
+    case: SyncCase,
+    prepared: PreparedSources,
+    start: Start,
+    decoder: Option<(DecoderBackend, EventDecoderBackend)>,
+) {
+    let provider = prepared.provider();
+    let expected_frames: usize = (f64::from(case.sample_rate) * 60.0 / case.ride.final_bpm() * 6.0)
+        .round()
+        .as_();
+    let expected_samples = expected_frames * usize::from(CHANNELS);
+    let (tracks, request_failures) =
+        if case.decks > 1 && provider.has_distinct_deck_signals(case.decks) {
+            run_mix_with_decoder(case, &prepared, start, decoder, expected_samples).await
+        } else {
+            let mut tracks = Vec::with_capacity(case.decks);
+            let mut request_failures = Vec::new();
+            for audible_deck in 0..case.decks {
+                let wrong_source = kithara_integration_tests::pcm_oracle::prepared(
+                    &provider.wrong_control_reference(audible_deck),
+                )
+                .expect("independent wrong-source payload");
+                hang_tick!(format!(
+                    "{} {provider:?}: capturing deck {audible_deck}",
+                    case.id
+                ));
+                let mut harness = if let Some((backend, expected)) = decoder {
+                    let harness = ProductHarness::new_with_decoder(
+                        case,
+                        &prepared,
+                        start,
+                        Audible::Deck(audible_deck),
+                        backend,
+                    )
+                    .await;
+                    harness.assert_decoder_backend(expected);
+                    harness
+                } else {
+                    ProductHarness::new(case, &prepared, start, Audible::Deck(audible_deck)).await
+                };
+                harness.run_operations(case).await;
+                harness.ride_tempo(case).await;
+                let pcm = harness.capture(case).await;
+                assert_eq!(
+                    pcm.len(),
+                    expected_samples,
+                    "{} {provider:?}: deck {audible_deck} capture must contain six complete beats",
+                    case.id,
+                );
+                request_failures.extend(
+                    harness
+                        .physical_failures(case, audible_deck, &pcm, &wrong_source, None)
+                        .await,
+                );
+                request_failures.extend(harness.grid_binding_failures(case).await);
+                request_failures.extend(harness.grid_anchor_failures(case, None).await);
+                #[cfg(not(target_os = "android"))]
+                let direct_binding = audible_deck == 0
+                    && decoder.is_none()
+                    && matches!(provider, Provider::HlsMp3(_))
+                    && [TEMPO_DOWN_30.id, SYNC_SEEK_PLAY.id].contains(&case.id);
+                #[cfg(not(target_os = "android"))]
+                if direct_binding {
+                    request_failures.extend(harness.grid_anchor_failures(case, Some(2)).await);
+                }
+                request_failures.append(&mut harness.failures);
+                drop(harness);
+                #[cfg(not(target_os = "android"))]
+                if direct_binding {
+                    request_failures.extend(synchronization_failures(
+                        "supplementary PCM",
+                        &[&pcm],
+                        CHANNELS,
+                        case.sample_rate,
+                        case.final_bpm(),
+                    ));
+                }
+                tracks.push(pcm);
+                hang_reset!();
+            }
+            (tracks, request_failures)
+        };
     if !request_failures.is_empty() {
-        let track_slices = stems.iter().map(Vec::as_slice).collect::<Vec<_>>();
+        let track_slices = tracks.iter().map(Vec::as_slice).collect::<Vec<_>>();
         let label = format!("{} {provider:?}", case.id);
         let supplemental = if provider.has_score_markers() {
             marked_synchronization_failures(

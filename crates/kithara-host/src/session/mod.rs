@@ -8,7 +8,6 @@ pub(crate) mod processor;
 pub(crate) mod protocol;
 pub(crate) mod queue;
 pub(crate) mod state;
-pub(crate) mod taps;
 #[cfg(test)]
 pub(crate) mod tests;
 pub(crate) mod timeline;

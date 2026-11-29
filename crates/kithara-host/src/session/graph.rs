@@ -10,8 +10,9 @@ use super::{
     SessionError,
     context::GraphError,
     queue::settle_root_receipts,
-    state::{DeckNode, OutputPhase, RetiredDeck, SessionState, add_graph_node, ensure_ctx},
-    taps::TapSlot,
+    state::{
+        DeckNode, OutputPhase, RetiredDeck, SessionState, TapSlot, add_graph_node, ensure_ctx,
+    },
     transport::TransportState,
 };
 use crate::{
@@ -86,7 +87,6 @@ where
         #[cfg(feature = "offline")]
         offline,
     });
-    tap::install_requested(state)?;
     Ok(())
 }
 
@@ -111,7 +111,6 @@ pub(crate) fn remove_deck<T, S>(
         deck: removed,
         staged: false,
     });
-    tap::retire(state, crate::api::Tap::Deck(id));
     flush_retired(state)?;
     Ok(())
 }
@@ -210,7 +209,12 @@ pub(crate) fn drop_idle_context<T, S>(state: &mut SessionState<T, S>) -> Result<
     state.session_output_node_id = None;
     state.session_limiter_node_id = None;
     state.session_metronome_node_id = None;
-    state.taps.clear_live();
+    for tap in [crate::api::Tap::Master, crate::api::Tap::Output] {
+        let slot = state.taps.slot(tap);
+        if matches!(slot, Some(TapSlot::Installed(_) | TapSlot::Retiring(_))) {
+            *slot = None;
+        }
+    }
     state.publish_root();
     Ok(())
 }
@@ -240,27 +244,17 @@ pub(crate) mod tap {
             return Err(SessionError::TapActive);
         }
         let Some(from) = source(state, tap) else {
-            state.taps.set(tap, TapSlot::Requested(outputs));
+            *state.taps.slot(tap) = Some(TapSlot::Requested(outputs));
             return Ok(());
         };
         install(state, tap, from, outputs)
     }
 
-    pub(crate) fn retire<T, S>(state: &mut SessionState<T, S>, tap: Tap) {
-        match state.taps.slot(tap) {
-            Some(TapSlot::Installed(id)) => {
-                let id = *id;
-                state.taps.set(tap, TapSlot::Retiring(id));
-            }
-            Some(TapSlot::Requested(_)) => {
-                state.taps.remove(tap);
-            }
-            Some(TapSlot::Retiring(_)) | None => {}
-        }
-    }
-
     pub(crate) fn detach<T, S>(state: &mut SessionState<T, S>, tap: Tap) {
-        retire(state, tap);
+        let slot = state.taps.slot(tap);
+        if let Some(TapSlot::Installed(id)) = slot {
+            *slot = Some(TapSlot::Retiring(*id));
+        }
         if let Err(error) = flush(state) {
             warn!(%error, ?tap, "session tap retirement failed");
         }
@@ -270,19 +264,19 @@ pub(crate) mod tap {
         let Some(ctx) = &mut state.ctx else {
             return Ok(());
         };
-        for tap in state.taps.keys() {
-            let Some(TapSlot::Retiring(id)) = state.taps.slot(tap) else {
+        for tap in [Tap::Master, Tap::Output] {
+            let slot = state.taps.slot(tap);
+            let Some(TapSlot::Retiring(id)) = slot else {
                 continue;
             };
-            let id = *id;
-            match ctx.remove_node(id) {
+            match ctx.remove_node(*id) {
                 Ok(_) => {}
                 Err(GraphError::Full) => continue,
                 Err(error) => return Err(SessionError::Graph(error.to_string())),
             }
             ctx.update()
                 .map_err(|error| SessionError::Graph(error.to_string()))?;
-            state.taps.remove(tap);
+            *slot = None;
         }
         Ok(())
     }
@@ -290,14 +284,15 @@ pub(crate) mod tap {
     pub(crate) fn install_requested<T, S>(
         state: &mut SessionState<T, S>,
     ) -> Result<(), SessionError> {
-        for tap in state.taps.keys() {
-            if !matches!(state.taps.slot(tap), Some(TapSlot::Requested(_))) {
-                continue;
-            }
+        for tap in [Tap::Master, Tap::Output] {
             let Some(from) = source(state, tap) else {
                 continue;
             };
-            let Some(TapSlot::Requested(outputs)) = state.taps.remove(tap) else {
+            let slot = state.taps.slot(tap);
+            if !matches!(slot, Some(TapSlot::Requested(_))) {
+                continue;
+            }
+            let Some(TapSlot::Requested(outputs)) = slot.take() else {
                 continue;
             };
             install(state, tap, from, outputs)?;
@@ -307,11 +302,6 @@ pub(crate) mod tap {
 
     fn source<T, S>(state: &SessionState<T, S>, tap: Tap) -> Option<NodeID> {
         match tap {
-            Tap::Deck(id) => state
-                .deck_nodes
-                .iter()
-                .find(|deck| deck.id == id)
-                .map(|deck| deck.node),
             Tap::Master => state.session_limiter_node_id,
             Tap::Output => state.session_metronome_node_id,
         }
@@ -325,11 +315,7 @@ pub(crate) mod tap {
     ) -> Result<(), SessionError> {
         let fw_ctx = state.ctx.as_mut().ok_or(SessionError::NoContext)?;
         let tap_id = add_graph_node(fw_ctx, TapNode::new(outputs))?;
-        let label = match tap {
-            Tap::Deck(_) => "connect deck stem->tap",
-            Tap::Master | Tap::Output => "connect session output->tap",
-        };
-        if let Err(err) = connect_stereo(fw_ctx, from, tap_id, label) {
+        if let Err(err) = connect_stereo(fw_ctx, from, tap_id, "connect session output->tap") {
             if let Err(remove_err) = fw_ctx.remove_node(tap_id) {
                 warn!(?remove_err, "failed to remove the unconnected tap node");
             }
@@ -338,7 +324,7 @@ pub(crate) mod tap {
         if let Err(err) = fw_ctx.update() {
             warn!("graph update after tap install failed: {err:?}");
         }
-        state.taps.set(tap, TapSlot::Installed(tap_id));
+        *state.taps.slot(tap) = Some(TapSlot::Installed(tap_id));
         debug!(?tap, ?tap_id, "[KITHARA-ROUTE] session tap installed");
         Ok(())
     }

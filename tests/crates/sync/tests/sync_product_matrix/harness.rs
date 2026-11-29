@@ -34,10 +34,6 @@ pub(crate) struct ProductHarness {
     pub(crate) host: OfflineHostHarness<TestPools, LinkedOwner<TestPools>>,
     /// The limited mix before the metronome: what the oracles read.
     master: TapProbe,
-    /// Pre-sum stereo stems for every deck in this harness.
-    deck_taps: Vec<TapProbe>,
-    /// Per-deck crossfader gain configured on each deck mixer.
-    mix_gain: f32,
     /// Keeps real renderer probes scoped to this harness.
     _trace: usdt_trace::Scope,
     output_frames: u64,
@@ -397,21 +393,13 @@ fn segment_custody(
     })
 }
 
-fn deck_mix_gain(case: SyncCase, audible: Audible) -> f32 {
-    if matches!(audible, Audible::Mix) && case.decks > 2 {
-        0.125
-    } else {
-        super::control::CONTROL_GAIN
-    }
-}
-
-fn linked_mixer(mix_gain: f32) -> kithara::play::DeckMixerConfig {
+fn linked_mixer() -> kithara::play::DeckMixerConfig {
     kithara::play::DeckMixerConfig::builder()
         .eq_bands(0)
         .mix(
             kithara::play::DeckMixSettings::builder()
                 .crossfader(
-                    kithara::play::CrossfaderGain::checked(mix_gain)
+                    kithara::play::CrossfaderGain::checked(super::control::CONTROL_GAIN)
                         .expect("the control gain is a crossfader gain"),
                 )
                 .build(),
@@ -421,7 +409,6 @@ fn linked_mixer(mix_gain: f32) -> kithara::play::DeckMixerConfig {
 
 fn linked_queue(
     case: SyncCase,
-    mix_gain: f32,
     worker: &PlayWorker<TestPools>,
     trajectory: &TempoTrajectory,
     observation: &Arc<Mutex<LinkObservation>>,
@@ -435,7 +422,7 @@ fn linked_queue(
                 .trajectory(trajectory.clone())
                 .build(),
         ))
-        .mixer(linked_mixer(mix_gain))
+        .mixer(linked_mixer())
         .should_autoplay(false)
         .prep(
             ResourcePrep::builder()
@@ -626,37 +613,25 @@ impl ProductHarness {
         let _ = host.render(block_frames).await;
         hang_reset!();
         let output_frames = host.position();
-        let tap_capacity = case.sample_rate as usize * usize::from(CHANNELS) * MASTER_TAP_SECONDS;
         let master = host
-            .attach_tap(Tap::Master, tap_capacity)
+            .attach_tap(
+                Tap::Master,
+                case.sample_rate as usize * usize::from(CHANNELS) * MASTER_TAP_SECONDS,
+            )
             .await
             .unwrap_or_else(|error| panic!("{}: master tap: {error}", case.id));
-        let mix_gain = deck_mix_gain(case, audible);
         let mut decks = Vec::with_capacity(sources.len());
-        let mut deck_taps = Vec::with_capacity(sources.len());
         let mut ids = Vec::with_capacity(sources.len());
         let mut decoder_receivers = Vec::new();
         let mut decoded = Vec::with_capacity(sources.len());
         for (index, source) in sources.into_iter().enumerate() {
             hang_tick!(format!("{}: creating deck {index}", case.id));
             let observation = Arc::new(Mutex::new(LinkObservation::default()));
-            let queue = linked_queue(
-                case,
-                mix_gain,
-                &worker,
-                &trajectory,
-                &observation,
-                block_frames,
-            );
+            let queue = linked_queue(case, &worker, &trajectory, &observation, block_frames);
             let deck = host
                 .insert_linked(queue, observation)
                 .await
                 .unwrap_or_else(|error| panic!("{}: insert deck {index}: {error}", case.id));
-            let stem_tap = host
-                .attach_tap(Tap::Deck(deck.id()), tap_capacity)
-                .await
-                .unwrap_or_else(|error| panic!("{}: deck {index} tap: {error}", case.id));
-            deck_taps.push(stem_tap);
             let config = ResourceConfig::for_src(
                 ResourceSrc::parse(&source)
                     .unwrap_or_else(|error| panic!("{}: parse source {source}: {error}", case.id)),
@@ -701,8 +676,6 @@ impl ProductHarness {
             block_frames,
             host,
             master,
-            deck_taps,
-            mix_gain,
             output_frames,
             provider,
             grids: prepared.grids().to_vec(),
@@ -783,7 +756,6 @@ impl ProductHarness {
         let observation = Arc::new(Mutex::new(LinkObservation::default()));
         let queue = linked_queue(
             case,
-            self.mix_gain,
             &self.worker,
             &self.trajectory,
             &observation,
@@ -922,23 +894,8 @@ impl ProductHarness {
         }
     }
 
-    delegate::delegate! {
-        to self {
-            #[expr($.0)]
-            #[call(render_with_stems)]
-            pub(crate) async fn render(&mut self, case: SyncCase, frames: usize) -> Vec<f32>;
-            #[expr($.0)]
-            #[call(capture_mix)]
-            pub(super) async fn capture(&mut self, case: SyncCase) -> Vec<f32>;
-        }
-    }
-
     #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
-    async fn render_with_stems(
-        &mut self,
-        case: SyncCase,
-        frames: usize,
-    ) -> (Vec<f32>, Vec<Vec<f32>>) {
+    pub(crate) async fn render(&mut self, case: SyncCase, frames: usize) -> Vec<f32> {
         hang_tick!(format!(
             "{}: rendering {frames} frames from {}",
             case.id, self.output_frames
@@ -968,17 +925,6 @@ impl ProductHarness {
             frames * usize::from(CHANNELS),
             "the master tap sees every rendered frame"
         );
-        let mut stems = Vec::with_capacity(self.deck_taps.len());
-        for (deck, tap) in self.deck_taps.iter_mut().enumerate() {
-            let stem = tap.drain();
-            assert_eq!(tap.drops(), 0, "deck {deck} tap keeps every frame");
-            assert_eq!(
-                stem.len(),
-                frames * usize::from(CHANNELS),
-                "deck {deck} tap sees every rendered frame"
-            );
-            stems.push(stem);
-        }
         #[cfg(not(target_os = "android"))]
         {
             self.master_tap.push(&master);
@@ -988,7 +934,7 @@ impl ProductHarness {
                 .map(|(output, master)| (output - master).abs())
                 .fold(self.tap.delta_peak, f32::max);
         }
-        (master, stems)
+        master
     }
 
     /// Stamps a control marker on the listening artifact.
@@ -1096,7 +1042,7 @@ impl ProductHarness {
     ) {
         let deadline = Instant::now() + LOAD_TIMEOUT;
         let rate = NonZeroU32::new(case.sample_rate).expect("seek sample rate");
-        let declick = i64::try_from(linked_mixer(self.mix_gain).declick_frames(rate).get())
+        let declick = i64::try_from(linked_mixer().declick_frames(rate).get())
             .expect("declick fits the session axis");
         loop {
             hang_tick!(format!(
@@ -1292,7 +1238,6 @@ impl ProductHarness {
         &mut self,
         case: SyncCase,
         pcm: &[f32],
-        stems: &[Vec<f32>],
         wrong_sources: &[kithara_integration_tests::pcm_oracle::Audio],
     ) -> Vec<String> {
         let mut inputs = Vec::with_capacity(self.decks.len());
@@ -1342,8 +1287,6 @@ impl ProductHarness {
                 consumed,
                 grid,
                 wrong_source,
-                stem: stems[deck].clone(),
-                mix_gain: self.mix_gain,
             });
         }
         #[cfg(not(target_os = "android"))]
@@ -1359,10 +1302,10 @@ impl ProductHarness {
         self.master_tap.evidence(
             "physical_capture",
             serde_json::json!({
-                "boundary": "postdecoder/SRC PCM through actual Warp SourceSpan to Tap::Deck + Tap::Master",
+                "boundary": "postdecoder/SRC PCM through actual Warp SourceSpan to Master (Audible::Mix)",
                 "sources": self.source_uris,
                 "items": items,
-                "mix_gain": self.mix_gain,
+                "mix_gain": super::control::CONTROL_GAIN,
                 "frames": frames,
                 "ledger_points": ledger_points,
                 "failures": result.as_ref().err().into_iter().collect::<Vec<_>>(),
@@ -1965,12 +1908,8 @@ impl ProductHarness {
     async fn wait_playing(&mut self, case: SyncCase, event: &str, window: CaptureWindow) {
         let deadline = Instant::now() + LOAD_TIMEOUT;
         let sample_rate = NonZeroU32::new(case.sample_rate).expect("capture sample rate");
-        let declick = i64::try_from(
-            linked_mixer(self.mix_gain)
-                .declick_frames(sample_rate)
-                .get(),
-        )
-        .expect("configured declick fits the session axis");
+        let declick = i64::try_from(linked_mixer().declick_frames(sample_rate).get())
+            .expect("configured declick fits the session axis");
         #[cfg(not(target_os = "android"))]
         let mut first_live_at = None;
         #[cfg(not(target_os = "android"))]
@@ -2212,14 +2151,14 @@ impl ProductHarness {
         }));
     }
 
-    pub(super) async fn capture_mix(&mut self, case: SyncCase) -> (Vec<f32>, Vec<Vec<f32>>) {
+    pub(super) async fn capture(&mut self, case: SyncCase) -> Vec<f32> {
         let capture_frames: usize = (f64::from(case.sample_rate) * 60.0 / case.ride.final_bpm()
             * 6.0)
             .round()
             .as_();
         self.wait_playing(case, "capture_ready", CaptureWindow::Frames(capture_frames))
             .await;
-        self.capture_blocks_with_stems(
+        self.capture_blocks(
             case,
             capture_frames,
             self.block_frames.min(128),
@@ -2234,14 +2173,13 @@ impl ProductHarness {
         capture_frames: usize,
         block_frames: usize,
     ) -> Vec<f32> {
-        self.capture_blocks_with_stems(
+        self.capture_blocks(
             case,
             capture_frames,
             block_frames,
             CaptureMode::SourceBoundaries,
         )
         .await
-        .0
     }
 
     pub(crate) async fn capture_frames(
@@ -2250,9 +2188,8 @@ impl ProductHarness {
         capture_frames: usize,
         block_frames: usize,
     ) -> Vec<f32> {
-        self.capture_blocks_with_stems(case, capture_frames, block_frames, CaptureMode::Fixed)
+        self.capture_blocks(case, capture_frames, block_frames, CaptureMode::Fixed)
             .await
-            .0
     }
 
     pub(crate) async fn capture_paced(
@@ -2260,19 +2197,18 @@ impl ProductHarness {
         case: SyncCase,
         capture_frames: usize,
     ) -> Vec<f32> {
-        self.capture_blocks_with_stems(case, capture_frames, self.block_frames, CaptureMode::Paced)
+        self.capture_blocks(case, capture_frames, self.block_frames, CaptureMode::Paced)
             .await
-            .0
     }
 
     #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
-    async fn capture_blocks_with_stems(
+    async fn capture_blocks(
         &mut self,
         case: SyncCase,
         capture_frames: usize,
         block_frames: usize,
         mode: CaptureMode,
-    ) -> (Vec<f32>, Vec<Vec<f32>>) {
+    ) -> Vec<f32> {
         assert!(block_frames > 0, "capture block contains frames");
         let paced = matches!(mode, CaptureMode::Paced);
         let capture_kind = if paced { "paced" } else { "product" };
@@ -2287,13 +2223,10 @@ impl ProductHarness {
             .collect();
         #[cfg(not(target_os = "android"))]
         self.mark("capture start");
-        let total_samples = capture_frames * usize::from(CHANNELS);
-        let mut pcm = Vec::with_capacity(total_samples);
-        let mut stems: Vec<Vec<f32>> = (0..self.deck_taps.len())
-            .map(|_| Vec::with_capacity(total_samples))
-            .collect();
-        while pcm.len() < total_samples {
-            let remaining_frames = (total_samples - pcm.len()) / usize::from(CHANNELS);
+        let mut pcm = Vec::with_capacity(capture_frames * usize::from(CHANNELS));
+        while pcm.len() < capture_frames * usize::from(CHANNELS) {
+            let remaining_frames =
+                (capture_frames * usize::from(CHANNELS) - pcm.len()) / usize::from(CHANNELS);
             hang_tick!(format!(
                 "{}: capturing at frame {} with {remaining_frames} frames remaining",
                 case.id, self.output_frames
@@ -2359,7 +2292,7 @@ impl ProductHarness {
                 );
             }
             let started = paced.then(Instant::now);
-            let (block, block_stems) = self.render_with_stems(case, frames).await;
+            let block = self.render(case, frames).await;
             let observed_frame = SessionFrame::new(
                 i64::try_from(self.output_frames).expect("actual capture frame fits session axis"),
             );
@@ -2376,9 +2309,6 @@ impl ProductHarness {
                 case.id,
             );
             pcm.extend(block);
-            for (acc, stem) in stems.iter_mut().zip(block_stems) {
-                acc.extend(stem);
-            }
             hang_reset!();
             if let Some(started) = started {
                 let frames: f64 = frames.as_();
@@ -2403,7 +2333,7 @@ impl ProductHarness {
             self.master_tap
                 .evidence_raw_json("observations", observations_json);
         }
-        (pcm, stems)
+        pcm
     }
 }
 
