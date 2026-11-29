@@ -15,6 +15,7 @@ ignored = ["proc-macro2"]
 kithara-devtools-context = { workspace = true }
 
 anyhow = { workspace = true }
+delegate = { workspace = true }
 derive_more = { workspace = true }
 fieldwork = { workspace = true }
 glob = { workspace = true }

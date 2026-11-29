@@ -5475,6 +5475,7 @@ name = "kithara-devtools-ratchet"
 version = "0.0.1-alpha5"
 dependencies = [
  "anyhow",
+ "delegate",
  "derive_more",
  "fieldwork",
  "glob",

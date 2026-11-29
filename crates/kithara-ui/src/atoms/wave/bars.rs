@@ -3,7 +3,6 @@ use std::iter;
 use num_traits::cast::AsPrimitive;
 
 use crate::{
-    atoms::design::quad::snap,
     draw::{DrawListBuilder, Rect, Rgba},
     render::WaveBucket,
     skin::WaveSkin,
@@ -50,7 +49,7 @@ impl Played {
     }
 }
 
-fn composite(over: Rgba, under: Rgba) -> Rgba {
+pub(crate) fn composite(over: Rgba, under: Rgba) -> Rgba {
     let over_alpha = over.a.clamp(0.0, 1.0);
     let under_alpha = under.a.clamp(0.0, 1.0);
     let under_scale = under_alpha * (1.0 - over_alpha);
@@ -71,12 +70,8 @@ fn composite(over: Rgba, under: Rgba) -> Rgba {
     }
 }
 
-/// Draws three nested, centre-aligned bands for one waveform column.
-/// Horizontal edges snap to whole pixels: half-pixel grid coverage composites
-/// three half-covered bands to `1-(1-0.5)^3`, obscuring the following gap.
+/// Draws three nested, centre-aligned bands for one overview waveform column.
 /// Height remains unsnapped because rounding would quantise the signal level.
-/// Ties snap in one direction across zero so columns from a far-left track origin
-/// share the same grid and retain their gaps.
 pub(crate) fn draw_column(
     list: &mut DrawListBuilder,
     bounds: Rect,
@@ -86,8 +81,8 @@ pub(crate) fn draw_column(
     metrics: WaveSkin,
     colors: [Rgba; 3],
 ) {
-    let left = snap(center_x - metrics.bar_width / 2.0);
-    let width = snap(center_x + metrics.bar_width / 2.0) - left;
+    let left = center_x - metrics.bar_width / 2.0;
+    let width = metrics.bar_width;
     for (level, color) in [bucket.low, bucket.mid, bucket.high]
         .into_iter()
         .zip(colors)
@@ -340,52 +335,6 @@ mod tests {
                 _ => None,
             })
             .collect()
-    }
-
-    /// A bar landing off the pixel grid costs an area-sampling backend the gap
-    /// after it, because the three bands composite their part-covered edge into
-    /// something that reads as bar. Snapping is what keeps the comb a comb.
-    #[kithara::test]
-    fn a_column_off_the_pixel_grid_still_draws_on_it() {
-        let rects = column_at(10.5);
-
-        for rect in rects {
-            assert_eq!(rect.x, rect.x.round(), "the left edge left the pixel grid");
-        }
-    }
-
-    /// The gap is the whole point of snapping, so it is measured rather than
-    /// assumed: two neighbouring columns must not end up touching.
-    #[kithara::test]
-    fn neighbouring_columns_keep_a_whole_pixel_between_them() {
-        let step = step(builtin::skin().wave);
-        let left = column_at(10.5);
-        let right = column_at(10.5 + step);
-
-        let first = left.first().expect("a band must draw");
-        let second = right.first().expect("a band must draw");
-        assert!(
-            second.x - (first.x + first.w) >= 1.0,
-            "columns {first:?} and {second:?} left no gap"
-        );
-    }
-
-    /// A hero wave is laid out from the track's origin, so at any zoom most of
-    /// its comb sits at negative coordinates. Snapping that flipped direction
-    /// at zero would cost the column straddling the origin its gap.
-    #[kithara::test]
-    fn columns_either_side_of_the_origin_snap_the_same_way() {
-        let step = step(builtin::skin().wave);
-        let left = column_at(-step / 2.0);
-        let right = column_at(step / 2.0);
-
-        let first = left.first().expect("a band must draw");
-        let second = right.first().expect("a band must draw");
-        assert_eq!(
-            second.x - first.x,
-            step,
-            "columns {first:?} and {second:?} are one pitch apart in the grid"
-        );
     }
 
     /// The count picks which slice of the track each column summarises, so two
