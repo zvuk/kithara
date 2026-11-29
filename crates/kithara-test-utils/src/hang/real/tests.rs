@@ -237,6 +237,131 @@ mod native_detector_tests {
             "diagnostic must report the last-progress location: {msg}"
         );
     }
+
+    #[kithara::test(native, flash(true))]
+    fn pause_longer_than_budget_stays_alive_when_peer_answers_after_wakeup() {
+        use kithara_platform::{
+            sync::mpsc::{self, RecvTimeoutError},
+            time::Instant,
+        };
+
+        let timeout = Duration::from_millis(100);
+        let (tx, rx) = mpsc::channel();
+        let mut detector: HangDetector = HangDetector::new("tests.pause_recovers", timeout);
+
+        let budget = detector.remaining();
+        sleep(budget + Duration::from_millis(60));
+        detector.tick();
+        let grace = detector.remaining();
+        assert!(
+            !grace.is_zero(),
+            "post-wakeup recovery must grant a non-zero check window"
+        );
+
+        tx.send(42).expect("channel open");
+        let answer = rx
+            .recv_timeout(Instant::now() + grace)
+            .expect("peer answer arrives in post-wakeup window");
+        assert_eq!(answer, 42);
+        detector.reset();
+        assert!(
+            !detector.remaining().is_zero(),
+            "reset after recovery must restore the full budget"
+        );
+        assert!(!matches!(
+            rx.recv_timeout(Instant::now()),
+            Err(RecvTimeoutError::Disconnected)
+        ));
+    }
+
+    #[kithara::test(native, flash(true))]
+    fn pause_longer_than_budget_fires_when_no_progress_follows_wakeup() {
+        use kithara_platform::{
+            sync::mpsc::{self, RecvTimeoutError},
+            time::Instant,
+        };
+
+        let dir = env::temp_dir().join(format!(
+            "kithara-hang-pause-no-progress-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let timeout = Duration::from_millis(100);
+        let (_tx, rx) = mpsc::channel::<()>();
+        let mut detector: HangDetector =
+            HangDetector::new("tests.pause_still_stuck", timeout).with_dump_dir(dir.clone());
+
+        let budget = detector.remaining();
+        sleep(budget + Duration::from_millis(60));
+        detector.tick();
+        let grace = detector.remaining();
+        assert!(
+            !grace.is_zero(),
+            "first post-pause tick must grant one recovery check"
+        );
+        assert!(matches!(
+            rx.recv_timeout(Instant::now() + grace),
+            Err(RecvTimeoutError::Timeout)
+        ));
+
+        let panic = catch_unwind(AssertUnwindSafe(|| detector.tick()))
+            .expect_err("detector must fire when no progress follows wakeup");
+        let msg = panic
+            .downcast_ref::<String>()
+            .expect("watchdog panic string");
+        assert!(msg.contains("HangDetector"), "msg: {msg}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[kithara::test(native, flash(true))]
+    fn stalled_peer_while_running_fires_within_budget() {
+        use kithara_platform::{
+            sync::mpsc::{self, RecvTimeoutError},
+            time::Instant,
+        };
+
+        let dir = env::temp_dir().join(format!(
+            "kithara-hang-running-deadlock-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let timeout = Duration::from_millis(100);
+        let (_tx, rx) = mpsc::channel::<()>();
+        let mut detector: HangDetector =
+            HangDetector::new("tests.running_deadlock", timeout).with_dump_dir(dir.clone());
+
+        let started = Instant::now();
+        let panic = catch_unwind(AssertUnwindSafe(|| {
+            loop {
+                let remaining = detector.remaining();
+                match rx.recv_timeout(Instant::now() + remaining) {
+                    Ok(()) => {
+                        detector.reset();
+                        break;
+                    }
+                    Err(RecvTimeoutError::Timeout) => detector.tick(),
+                    Err(RecvTimeoutError::Disconnected) => panic!("unexpected disconnect"),
+                }
+            }
+        }))
+        .expect_err("deadlocked peer on a running process must trigger watchdog");
+        let elapsed = started.elapsed();
+        let msg = panic
+            .downcast_ref::<String>()
+            .expect("watchdog panic string");
+        assert!(msg.contains("HangDetector"), "msg: {msg}");
+        assert!(
+            elapsed >= timeout,
+            "watchdog must not fire early: elapsed={elapsed:?}"
+        );
+        if cfg!(feature = "flash") {
+            assert_eq!(
+                elapsed, timeout,
+                "virtual-clock deadlock must fire at exact budget without post-wakeup grace"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[kithara::test]
