@@ -66,22 +66,10 @@ fn render_held(renderer: &mut WarpRenderer<TestPools>, source: &mut u64, frames:
 }
 
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith_cached(StretchKind::Signalsmith, 4_801, true)
-)]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith_empty(StretchKind::Signalsmith, 4_800, false)
-)]
-#[cfg_attr(
-    feature = "stretch-bungee",
-    case::bungee_cached(StretchKind::Bungee, 4_801, true)
-)]
-#[cfg_attr(
-    feature = "stretch-bungee",
-    case::bungee_empty(StretchKind::Bungee, 4_800, false)
-)]
+#[case::signalsmith_cached(StretchKind::Signalsmith, 4_801, true; cfg(feature = "stretch-signalsmith"))]
+#[case::signalsmith_empty(StretchKind::Signalsmith, 4_800, false; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee_cached(StretchKind::Bungee, 4_801, true; cfg(feature = "stretch-bungee"))]
+#[case::bungee_empty(StretchKind::Bungee, 4_800, false; cfg(feature = "stretch-bungee"))]
 fn native_retarget_rejects_incompatible_cached_source_geometry(
     #[case] backend: StretchKind,
     #[case] frames_to_render: usize,
@@ -127,11 +115,8 @@ fn native_retarget_rejects_incompatible_cached_source_geometry(
 /// engine on its frame; a nearer step of another law moves the one taken, and
 /// a reset withdraws it.
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn native_speed_step_taken_a_latency_ahead_keeps_the_engine(#[case] backend: StretchKind) {
     let spec = AudioSpec::new(2, NonZeroU32::new(8_000).expect("sample rate"));
     let config = WarpConfig::builder()
@@ -244,11 +229,8 @@ fn queued_output_before_a_packet_step_rejects_another_law(#[case] backend: Stret
 }
 
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn native_curves_leaving_the_rate_limit_keep_requests_bounded(#[case] backend: StretchKind) {
     for curve in [
         SpeedCurve::Steps(Arc::from([(0, 4.0), (64, 4.0_f32.next_down())])),
@@ -509,11 +491,8 @@ fn physical_source() -> (Vec<f32>, Vec<f64>) {
 }
 
 #[kithara::test(timeout(Long))]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn native_moving_keylock_keeps_physical_kicks_on_the_published_curve(#[case] backend: StretchKind) {
     let (source, source_onsets) = physical_source();
     for approaching in [false, true] {
@@ -645,11 +624,8 @@ fn render_gesture(
 }
 
 #[kithara::test(timeout(Long))]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn native_tempo_gestures_keep_physical_kicks_and_pitch_on_the_accepted_curve(
     #[case] backend: StretchKind,
 ) {
@@ -831,16 +807,10 @@ fn sampled_source_at(clock: &[f64], frame: f64) -> f64 {
 }
 
 #[kithara::test]
-#[cfg_attr(feature = "stretch-signalsmith", case::signalsmith_behind(StretchKind::Signalsmith, -0.0005))]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith_ahead(StretchKind::Signalsmith, 0.0005)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee_behind(StretchKind::Bungee, -0.0005))]
-#[cfg_attr(
-    feature = "stretch-bungee",
-    case::bungee_ahead(StretchKind::Bungee, 0.0005)
-)]
+#[case::signalsmith_behind(StretchKind::Signalsmith, -0.0005; cfg(feature = "stretch-signalsmith"))]
+#[case::signalsmith_ahead(StretchKind::Signalsmith, 0.0005; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee_behind(StretchKind::Bungee, -0.0005; cfg(feature = "stretch-bungee"))]
+#[case::bungee_ahead(StretchKind::Bungee, 0.0005; cfg(feature = "stretch-bungee"))]
 fn commanded_slew_gestures_keep_physical_phase_pitch_and_level(
     #[case] backend: StretchKind,
     #[case] nudge: f32,

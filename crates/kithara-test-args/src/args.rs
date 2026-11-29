@@ -25,7 +25,7 @@ bitflags::bitflags! {
 }
 
 /// Arguments accepted by the shared Kithara test attribute.
-#[derive(Default, fieldwork::Fieldwork)]
+#[derive(Clone, Default, fieldwork::Fieldwork)]
 #[fieldwork(get, set)]
 pub struct TestArgs {
     #[field(get(copy))]
@@ -41,7 +41,7 @@ pub struct TestArgs {
 }
 
 impl TestArgs {
-    fn parse_timeout(input: ParseStream<'_>) -> syn::Result<Ident> {
+    pub(crate) fn parse_timeout(input: ParseStream<'_>) -> syn::Result<Ident> {
         let expected = "timeout requires a TestBudget tier name: Quick, Long, Heavy or Network";
         let budget: Ident = input.parse().map_err(|_| input.error(expected))?;
         if !input.is_empty()
@@ -242,7 +242,7 @@ impl Parse for TestArgs {
 }
 
 /// Reads `= <name>` after `platform`.
-fn parse_platform(input: ParseStream<'_>) -> syn::Result<TestPlatform> {
+pub(crate) fn parse_platform(input: ParseStream<'_>) -> syn::Result<TestPlatform> {
     input.parse::<Token![=]>()?;
     let name: Ident = input.parse()?;
     name.to_string()

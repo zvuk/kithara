@@ -6543,6 +6543,7 @@ dependencies = [
  "bitflags 2.13.2",
  "fieldwork",
  "proc-macro2",
+ "quote",
  "syn 3.0.6",
 ]
 
@@ -13714,6 +13715,7 @@ dependencies = [
  "nix 0.31.3",
  "plist",
  "proc-macro2",
+ "quote",
  "regex",
  "reqwest",
  "roxmltree 0.21.1",

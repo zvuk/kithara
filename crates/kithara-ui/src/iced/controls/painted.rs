@@ -2242,11 +2242,9 @@ mod dragged {
 /// state.
 #[cfg(test)]
 mod lengths {
-    use std::borrow::Cow;
-
     use iced::{
         Pixels,
-        advanced::{graphics::text::font_system, layout::Limits, widget::Tree},
+        advanced::{layout::Limits, widget::Tree},
     };
     use iced_renderer::fallback::Renderer as FallbackRenderer;
     use iced_tiny_skia::Renderer as TinySkiaRenderer;
@@ -2260,18 +2258,12 @@ mod lengths {
             tab::TabLarge,
         },
         builtin,
-        iced::fonts::{FONT_BYTES, SANS},
+        iced::fonts::{SANS, load_once},
         module::ButtonStyle,
     };
 
     fn headless_renderer() -> Renderer {
-        let mut fonts = font_system()
-            .write()
-            .unwrap_or_else(|error| panic!("iced font system must be available: {error}"));
-        for bytes in FONT_BYTES {
-            fonts.load_font(Cow::Borrowed(bytes));
-        }
-        drop(fonts);
+        load_once();
 
         FallbackRenderer::Secondary(TinySkiaRenderer::new(SANS, Pixels(14.0)))
     }

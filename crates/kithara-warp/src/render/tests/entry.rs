@@ -99,26 +99,11 @@ fn source_span(renderer: &WarpRenderer, start: u64, frames: usize) -> AudioChunk
 
 #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-glide"))]
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith_keylocked(consts::SR, StretchKind::Signalsmith, true)
-)]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith_keylocked_host_rate_differs(48_000, StretchKind::Signalsmith, true)
-)]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith_varispeed(consts::SR, StretchKind::Signalsmith, false)
-)]
-#[cfg_attr(
-    feature = "stretch-glide",
-    case::glide(consts::SR, StretchKind::Glide, false)
-)]
-#[cfg_attr(
-    feature = "stretch-glide",
-    case::glide_host_rate_differs(48_000, StretchKind::Glide, false)
-)]
+#[case::signalsmith_keylocked(consts::SR, StretchKind::Signalsmith, true; cfg(feature = "stretch-signalsmith"))]
+#[case::signalsmith_keylocked_host_rate_differs(48_000, StretchKind::Signalsmith, true; cfg(feature = "stretch-signalsmith"))]
+#[case::signalsmith_varispeed(consts::SR, StretchKind::Signalsmith, false; cfg(feature = "stretch-signalsmith"))]
+#[case::glide(consts::SR, StretchKind::Glide, false; cfg(feature = "stretch-glide"))]
+#[case::glide_host_rate_differs(48_000, StretchKind::Glide, false; cfg(feature = "stretch-glide"))]
 #[kithara::hang_watchdog]
 fn an_entered_plan_presents_its_activation_source_after_exact_history(
     #[case] host_rate: u32,
@@ -177,11 +162,8 @@ fn an_entered_plan_presents_its_activation_source_after_exact_history(
 
 #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-glide"))]
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith, true)
-)]
-#[cfg_attr(feature = "stretch-glide", case::glide(StretchKind::Glide, false))]
+#[case::signalsmith(StretchKind::Signalsmith, true; cfg(feature = "stretch-signalsmith"))]
+#[case::glide(StretchKind::Glide, false; cfg(feature = "stretch-glide"))]
 fn an_entered_plan_refuses_a_landing_after_its_activation_source(
     #[case] backend: StretchKind,
     #[case] keylock: bool,

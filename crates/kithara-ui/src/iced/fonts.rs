@@ -42,3 +42,17 @@ pub const fn mono(weight: FontWeight) -> Font {
 pub const fn display(weight: FontWeight) -> Font {
     font(FontFamily::Display, weight)
 }
+
+/// Registers the embedded toolkit fonts with iced's global font system once
+/// per process.
+pub fn load_once() {
+    static LOADED: std::sync::Once = std::sync::Once::new();
+    LOADED.call_once(|| {
+        let mut fonts = iced::advanced::graphics::text::font_system()
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for bytes in FONT_BYTES {
+            fonts.load_font(std::borrow::Cow::Borrowed(bytes));
+        }
+    });
+}

@@ -1,3 +1,5 @@
+use std::str::FromStr;
+
 use kithara_platform::time::Duration;
 
 /// Wall-time allowance for a test in real, Flash, `RTSan` or Miri execution.
@@ -31,6 +33,22 @@ impl TestBudget {
         } else {
             real
         })
+    }
+}
+
+impl FromStr for TestBudget {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "Quick" => Ok(Self::Quick),
+            "Long" => Ok(Self::Long),
+            "Heavy" => Ok(Self::Heavy),
+            "Network" => Ok(Self::Network),
+            _ => Err(format!(
+                "unknown TestBudget `{value}`; expected Quick, Long, Heavy or Network"
+            )),
+        }
     }
 }
 

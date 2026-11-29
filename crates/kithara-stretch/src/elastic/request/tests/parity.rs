@@ -225,12 +225,9 @@ fn misplaced_kicks(backend: StretchKind, name: &str, profile: Profile) -> Vec<St
 }
 
 #[kithara::test(timeout(Long))]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
-#[cfg_attr(feature = "stretch-glide", case::glide(StretchKind::Glide))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
+#[case::glide(StretchKind::Glide; cfg(feature = "stretch-glide"))]
 fn product_engines_land_kicks_where_the_source_advance_projects_them(#[case] backend: StretchKind) {
     let misplaced: Vec<String> = profiles()
         .into_iter()

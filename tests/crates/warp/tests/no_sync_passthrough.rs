@@ -9,13 +9,7 @@ use kithara_warp_tests::mock::{
 
 #[kithara::test(tokio, serial, timeout(Long), hang_timeout_secs(5))]
 #[case(StretchKind::Signalsmith)]
-#[cfg_attr(
-    all(
-        not(target_os = "android"),
-        not(all(target_os = "windows", target_env = "msvc"))
-    ),
-    case(StretchKind::Bungee)
-)]
+#[case(StretchKind::Bungee; cfg(all( not(android), not(all(target_os = "windows", target_env = "msvc")) )))]
 async fn no_sync_unity_player_and_queue_playback_is_bit_exact_and_cochlea_clean(
     source_pcm: &'static [u8],
     #[case] backend: StretchKind,
@@ -25,13 +19,7 @@ async fn no_sync_unity_player_and_queue_playback_is_bit_exact_and_cochlea_clean(
 
 #[kithara::test(tokio, serial, timeout(Long), hang_timeout_secs(5))]
 #[case(StretchKind::Signalsmith)]
-#[cfg_attr(
-    all(
-        not(target_os = "android"),
-        not(all(target_os = "windows", target_env = "msvc"))
-    ),
-    case(StretchKind::Bungee)
-)]
+#[case(StretchKind::Bungee; cfg(all( not(android), not(all(target_os = "windows", target_env = "msvc")) )))]
 async fn no_sync_active_keylock_is_continuous_and_preserves_pitch(
     source_pcm: &'static [u8],
     marked_source_pcm: &'static [u8],
@@ -43,13 +31,7 @@ async fn no_sync_active_keylock_is_continuous_and_preserves_pitch(
 
 #[kithara::test(tokio, serial, timeout(Long), hang_timeout_secs(5))]
 #[case(StretchKind::Signalsmith)]
-#[cfg_attr(
-    all(
-        not(target_os = "android"),
-        not(all(target_os = "windows", target_env = "msvc"))
-    ),
-    case(StretchKind::Bungee)
-)]
+#[case(StretchKind::Bungee; cfg(all( not(android), not(all(target_os = "windows", target_env = "msvc")) )))]
 #[ignore = "writes opt-in listening artifacts; run explicitly with KITHARA_AUDIO_ARTIFACT_DIR"]
 async fn record_no_sync_unity_playback_artifacts(
     source_pcm: &'static [u8],
@@ -60,13 +42,7 @@ async fn record_no_sync_unity_playback_artifacts(
 
 #[kithara::test(tokio, serial, timeout(Long), hang_timeout_secs(5))]
 #[case(StretchKind::Signalsmith)]
-#[cfg_attr(
-    all(
-        not(target_os = "android"),
-        not(all(target_os = "windows", target_env = "msvc"))
-    ),
-    case(StretchKind::Bungee)
-)]
+#[case(StretchKind::Bungee; cfg(all( not(android), not(all(target_os = "windows", target_env = "msvc")) )))]
 #[ignore = "writes opt-in listening artifacts; run explicitly with KITHARA_AUDIO_ARTIFACT_DIR"]
 async fn record_no_sync_active_keylock_artifacts(
     source_pcm: &'static [u8],

@@ -7,10 +7,10 @@ use kithara_test_args::{TestArgs, TestFlags, TestPlatform};
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::{format_ident, quote};
-use syn::{Attribute, Error, Expr, Ident, ItemFn, ReturnType, parse_macro_input};
+use syn::{Attribute, Error, Expr, Ident, ItemFn, ReturnType, parse_macro_input, parse_quote};
 
 use super::{
-    case::{Case, case_ident, extract_cases, is_case_attr},
+    case::{case_ident, extract_cases, is_case_attr},
     expand_async::emit_browser_test,
     expand_sync::{emit_native_only_one, emit_one_test},
     fixture_args::{ParamInfo, extract_params, make_preamble},
@@ -52,74 +52,108 @@ fn generate(args: TestArgs, func: ItemFn) -> syn::Result<TokenStream2> {
     }
 
     let cases = extract_cases(&func.attrs)?;
-    let mut attributes: Vec<_> = func
+    let attributes: Vec<_> = func
         .attrs
         .iter()
         .filter(|a| !is_case_attr(a))
         .cloned()
         .collect();
-    if !args.flags().contains(TestFlags::MIRI) {
-        attributes.push(syn::parse_quote!(#[cfg_attr(miri, ignore = "not selected for Miri")]));
-    }
     let params = extract_params(&func)?;
 
     // The emit paths enter dynamic flash after installing ambient. Ordinary
     // platform time calls then use the same mode in the body and its callees.
 
     let mut tests = TokenStream2::new();
-    for (platform, cases) in platform_groups(&args, cases)? {
-        let mut attributes = attributes.clone();
-        let fn_name = match platform {
-            Some(platform) => {
-                let condition = platform_cfg(platform);
-                attributes.push(syn::parse_quote!(#[cfg(#condition)]));
-                format_ident!(
-                    "platform_{}_{}",
-                    platform.name(),
-                    func.sig.ident,
-                    span = func.sig.ident.span()
-                )
+    if args.flags().contains(TestFlags::WASM_ONLY) {
+        tests.extend(make_dedicated_worker_config());
+    }
+    let variant = Variant {
+        func: &func,
+        params: &params,
+    };
+    if cases.is_empty() {
+        let mut attributes = attributes;
+        let name = resolve_platform(&args, &func.sig.ident, args.platform(), &mut attributes)?;
+        tests.extend(variant.emit(&args, attributes, &name, None, false));
+    } else {
+        for case in &cases {
+            let mut case_args = args.clone();
+            if let Some(budget) = case.args.timeout() {
+                case_args.set_timeout(Some(budget.clone()));
             }
-            None => func.sig.ident.clone(),
-        };
-        let remaining_attrs: Vec<_> = attributes.iter().collect();
-        let ctx = GenCtx {
-            args: &args,
-            params: &params,
-            remaining_attrs: &remaining_attrs,
-            cases: &cases,
-            is_async: func.sig.asyncness.is_some(),
-            vis: &func.vis,
-            fn_name: &fn_name,
-            ret_type: &func.sig.output,
-            body_stmts: &func.block.stmts,
-        };
-        tests.extend(generate_branch(&ctx));
+            let mut case_attributes = attributes.clone();
+            let base_name = resolve_platform(
+                &case_args,
+                &func.sig.ident,
+                case.args.platform().or_else(|| args.platform()),
+                &mut case_attributes,
+            )?;
+            case_attributes.extend(case.attributes());
+            let name = case_ident(&base_name, case);
+            tests.extend(variant.emit(
+                &case_args,
+                case_attributes,
+                &name,
+                Some(case.args.values()),
+                case.args.miri(),
+            ));
+        }
     }
     Ok(tests)
 }
 
-/// The cases that share one required platform.
-type PlatformGroup = (Option<TestPlatform>, Vec<Case>);
+fn resolve_platform(
+    args: &TestArgs,
+    fn_name: &Ident,
+    platform: Option<TestPlatform>,
+    attributes: &mut Vec<Attribute>,
+) -> syn::Result<Ident> {
+    let Some(platform) = platform else {
+        return Ok(fn_name.clone());
+    };
+    args.validate_platform(platform)?;
+    let condition = platform_cfg(platform);
+    attributes.push(parse_quote!(#[cfg(#condition)]));
+    Ok(format_ident!(
+        "platform_{}_{}",
+        platform.name(),
+        fn_name,
+        span = fn_name.span()
+    ))
+}
 
-/// Groups cases by the platform each requires, in declaration order; a case
-/// without its own declaration takes the test's.
-fn platform_groups(args: &TestArgs, cases: Vec<Case>) -> syn::Result<Vec<PlatformGroup>> {
-    let mut groups: Vec<PlatformGroup> = Vec::new();
-    if cases.is_empty() {
-        groups.push((args.platform(), Vec::new()));
-    }
-    for case in cases {
-        let platform = case.platform.or_else(|| args.platform());
-        if let Some(platform) = platform {
-            args.validate_platform(platform)?;
+/// The function parts every emitted test shares.
+struct Variant<'a> {
+    func: &'a ItemFn,
+    params: &'a [ParamInfo],
+}
+
+impl Variant<'_> {
+    fn emit(
+        &self,
+        args: &TestArgs,
+        mut attributes: Vec<Attribute>,
+        name: &Ident,
+        case_values: Option<&[Expr]>,
+        miri: bool,
+    ) -> TokenStream2 {
+        if !miri && !args.flags().contains(TestFlags::MIRI) {
+            attributes.push(parse_quote!(#[cfg_attr(miri, ignore = "not selected for Miri")]));
         }
-        match groups.iter_mut().find(|(group, _)| *group == platform) {
-            Some((_, group)) => group.push(case),
-            None => groups.push((platform, vec![case])),
-        }
+        let remaining_attrs: Vec<_> = attributes.iter().collect();
+        let ctx = GenCtx {
+            args,
+            params: self.params,
+            remaining_attrs: &remaining_attrs,
+            case_values,
+            is_async: self.func.sig.asyncness.is_some(),
+            vis: &self.func.vis,
+            fn_name: name,
+            ret_type: &self.func.sig.output,
+            body_stmts: &self.func.block.stmts,
+        };
+        generate_branch(&ctx)
     }
-    Ok(groups)
 }
 
 /// The compile-time condition a declared platform requires.
@@ -143,104 +177,74 @@ fn generate_branch(ctx: &GenCtx<'_>) -> TokenStream2 {
     generate_default(ctx)
 }
 
-/// Shared context for the `generate*` per-branch helpers.
+/// Shared context of one emitted test.
 pub(crate) struct GenCtx<'a> {
     pub(crate) fn_name: &'a Ident,
     pub(crate) ret_type: &'a ReturnType,
     pub(crate) args: &'a TestArgs,
     pub(crate) vis: &'a syn::Visibility,
     pub(crate) remaining_attrs: &'a [&'a Attribute],
-    pub(crate) cases: &'a [Case],
+    pub(crate) case_values: Option<&'a [Expr]>,
     pub(crate) params: &'a [ParamInfo],
     pub(crate) body_stmts: &'a [syn::Stmt],
     pub(crate) is_async: bool,
 }
 
 /// wasm-only: `cfg(wasm32)` + `wasm_bindgen_test`, no native counterpart.
-/// Also emits `run_in_dedicated_worker` config so the test runner uses a
-/// browser-based Web Worker instead of Node.js (required by wasm-bindgen-rayon).
+/// The caller emits the `run_in_dedicated_worker` config once per function
+/// so the runner uses a browser Web Worker (required by wasm-bindgen-rayon).
 fn generate_wasm_only(ctx: &GenCtx<'_>) -> TokenStream2 {
-    let worker_config = make_dedicated_worker_config();
-    let mut tests = TokenStream2::new();
-    tests.extend(worker_config);
-
-    let emit = |name: &Ident, case_values: Option<&[Expr]>| -> TokenStream2 {
-        let preamble = make_preamble(ctx.params, case_values);
-        let scoped = preamble.scoped(false);
-        let preamble = &preamble.body;
-        let test_setup = make_test_setup(ctx.args, ctx.remaining_attrs);
-        // wasm emission: no per-poll `with_ambient`, the body-held scope is
-        // the sole ambient writer — KEEP it.
-        let ambient = make_ambient_stmt(ctx.args);
-        let body_stmts = ctx.body_stmts;
-        let full = quote! { { #test_setup #scoped #preamble #ambient #(#body_stmts)* } };
-        let with_timeout = wrap_with_timeout(&full, ctx.args, true, name, ctx.ret_type);
-        let wrapped = finalize_body(&with_timeout, ctx.args, name, true);
-        let serial_guard = make_wasm_serial_guard(ctx.args);
-        let remaining_attrs = ctx.remaining_attrs;
-        let vis = ctx.vis;
-        let ret_type = ctx.ret_type;
-        quote! {
-            #(#remaining_attrs)*
-            #[cfg(target_arch = "wasm32")]
-            #[wasm_bindgen_test::wasm_bindgen_test]
-            #vis async fn #name() #ret_type {
-                #serial_guard
-                #wrapped
-            }
-        }
-    };
-
-    if ctx.cases.is_empty() {
-        tests.extend(emit(ctx.fn_name, None));
-    } else {
-        for case in ctx.cases {
-            let case_name = case_ident(ctx.fn_name, case);
-            tests.extend(emit(&case_name, Some(&case.values)));
+    let name = ctx.fn_name;
+    let preamble = make_preamble(ctx.params, ctx.case_values);
+    let scoped = preamble.scoped(false);
+    let preamble = &preamble.body;
+    let test_setup = make_test_setup(ctx.args, ctx.remaining_attrs);
+    // wasm emission: no per-poll `with_ambient`, the body-held scope is
+    // the sole ambient writer — KEEP it.
+    let ambient = make_ambient_stmt(ctx.args);
+    let body_stmts = ctx.body_stmts;
+    let full = quote! { { #test_setup #scoped #preamble #ambient #(#body_stmts)* } };
+    let with_timeout = wrap_with_timeout(&full, ctx.args, true, name, ctx.ret_type);
+    let wrapped = finalize_body(&with_timeout, ctx.args, name, true);
+    let serial_guard = make_wasm_serial_guard(ctx.args);
+    let remaining_attrs = ctx.remaining_attrs;
+    let vis = ctx.vis;
+    let ret_type = ctx.ret_type;
+    quote! {
+        #(#remaining_attrs)*
+        #[cfg(target_arch = "wasm32")]
+        #[wasm_bindgen_test::wasm_bindgen_test]
+        #vis async fn #name() #ret_type {
+            #serial_guard
+            #wrapped
         }
     }
-    tests
 }
 
 /// native-only (without browser): `cfg(not(wasm32))` + `#[test]` or `#[tokio::test]`.
 fn generate_native_only(ctx: &GenCtx<'_>) -> TokenStream2 {
     let native_is_async = ctx.is_async || ctx.args.flags().contains(TestFlags::TOKIO);
     let serial_attr = make_serial_attr(ctx.args);
-    let mut tests = TokenStream2::new();
-
-    let mut emit_one = |name: &Ident, case_values: Option<&[Expr]>| {
-        let preamble = make_preamble(ctx.params, case_values);
-        let scoped = preamble.scoped(false);
-        let test_setup = make_test_setup(ctx.args, ctx.remaining_attrs);
-        let ambient = make_ambient_stmt(ctx.args);
-        let body_stmts = ctx.body_stmts;
-        // Plain body for the async-native branches (sole ambient holder there
-        // is the per-poll `with_ambient`); held body for the sync branch.
-        let full_plain = preamble.with_body(body_stmts);
-        let preamble = &preamble.body;
-        let sync_body = wrap_with_sync_participation(&quote! { #(#body_stmts)* }, ctx.args);
-        let full_held = quote! { #test_setup #scoped #preamble #ambient #sync_body };
-        tests.extend(emit_native_only_one(
-            ctx,
-            name,
-            &full_plain,
-            &full_held,
-            &serial_attr,
-            native_is_async,
-        ));
-    };
-
-    if ctx.cases.is_empty() {
-        let name = emitted_name(ctx.fn_name, ctx.args);
-        emit_one(&name, None);
-    } else {
-        for case in ctx.cases {
-            let case_name = case_ident(ctx.fn_name, case);
-            let name = emitted_name(&case_name, ctx.args);
-            emit_one(&name, Some(&case.values));
-        }
-    }
-    tests
+    let name = emitted_name(ctx.fn_name, ctx.args);
+    let preamble = make_preamble(ctx.params, ctx.case_values);
+    let scoped = preamble.scoped(false);
+    let test_setup = make_test_setup(ctx.args, ctx.remaining_attrs);
+    let ambient = make_ambient_stmt(ctx.args);
+    let body_stmts = ctx.body_stmts;
+    // Plain body for the async-native branches (sole ambient holder there
+    // is the per-poll `with_ambient`); held body for the sync branch.
+    let full_plain = preamble.with_body(body_stmts);
+    let preamble = &preamble.body;
+    let sync_body = wrap_with_sync_participation(&quote! { #(#body_stmts)* }, ctx.args);
+    let full_held = quote! { #test_setup #scoped #preamble #ambient #sync_body };
+    emit_native_only_one(
+        ctx,
+        &name,
+        &full_plain,
+        &full_held,
+        &serial_attr,
+        native_is_async,
+    )
 }
 
 fn emitted_name(name: &Ident, args: &TestArgs) -> Ident {
@@ -258,61 +262,33 @@ fn emitted_name(name: &Ident, args: &TestArgs) -> Ident {
 fn generate_browser(ctx: &GenCtx<'_>) -> TokenStream2 {
     let browser_only = !ctx.args.flags().contains(TestFlags::TOKIO)
         && !ctx.args.flags().contains(TestFlags::NATIVE_ONLY);
-    let mut tests = TokenStream2::new();
-
-    let mut emit = |name: &Ident, case_values: Option<&[Expr]>| {
-        let preamble = make_preamble(ctx.params, case_values);
-        tests.extend(emit_browser_test(
-            name,
-            ctx.vis,
-            ctx.ret_type,
-            ctx.remaining_attrs,
-            ctx.is_async,
-            &preamble,
-            ctx.body_stmts,
-            ctx.args,
-            browser_only,
-        ));
-    };
-
-    if ctx.cases.is_empty() {
-        emit(ctx.fn_name, None);
-    } else {
-        for case in ctx.cases {
-            let case_name = case_ident(ctx.fn_name, case);
-            emit(&case_name, Some(&case.values));
-        }
-    }
-    tests
+    let preamble = make_preamble(ctx.params, ctx.case_values);
+    emit_browser_test(
+        ctx.fn_name,
+        ctx.vis,
+        ctx.ret_type,
+        ctx.remaining_attrs,
+        ctx.is_async,
+        &preamble,
+        ctx.body_stmts,
+        ctx.args,
+        browser_only,
+    )
 }
 
-/// Default branch: sync native + WASM, or single-platform when async. One test per case.
+/// Default branch: sync native + WASM, or single-platform when async.
 fn generate_default(ctx: &GenCtx<'_>) -> TokenStream2 {
-    let mut tests = TokenStream2::new();
-
-    let mut emit = |name: &Ident, case_values: Option<&[Expr]>| {
-        let preamble = make_preamble(ctx.params, case_values);
-        tests.extend(emit_one_test(
-            name,
-            ctx.vis,
-            ctx.ret_type,
-            ctx.remaining_attrs,
-            ctx.is_async,
-            &preamble,
-            ctx.body_stmts,
-            ctx.args,
-        ));
-    };
-
-    if ctx.cases.is_empty() {
-        emit(ctx.fn_name, None);
-    } else {
-        for case in ctx.cases {
-            let case_name = case_ident(ctx.fn_name, case);
-            emit(&case_name, Some(&case.values));
-        }
-    }
-    tests
+    let preamble = make_preamble(ctx.params, ctx.case_values);
+    emit_one_test(
+        ctx.fn_name,
+        ctx.vis,
+        ctx.ret_type,
+        ctx.remaining_attrs,
+        ctx.is_async,
+        &preamble,
+        ctx.body_stmts,
+        ctx.args,
+    )
 }
 
 #[cfg(test)]
@@ -778,6 +754,132 @@ mod tests {
             assert!(
                 !expanded.contains("participate_sync"),
                 "{attrs}: {expanded}"
+            );
+        }
+        Ok(())
+    }
+
+    fn emitted_test_sources(attrs: &str, source: &str) -> syn::Result<Vec<(String, String)>> {
+        let expanded = generate(syn::parse_str(attrs)?, syn::parse_str(source)?)?;
+        Ok(syn::parse2::<syn::File>(expanded)?
+            .items
+            .into_iter()
+            .filter_map(|item| match item {
+                syn::Item::Fn(function) => Some((
+                    function.sig.ident.to_string(),
+                    quote::quote!(#function).to_string(),
+                )),
+                _ => None,
+            })
+            .collect())
+    }
+
+    #[test]
+    fn case_options_apply_only_to_their_own_case() -> syn::Result<()> {
+        let tests = emitted_test_sources(
+            "tokio, native",
+            r#"
+        #[case::short(1)]
+        #[case::long(2; timeout(Heavy), ignore(not(flash), "real-clock run on demand"))]
+        #[case::apple(3; cfg(apple), miri)]
+        async fn contract(#[case] value: u8) {}
+        "#,
+        )?;
+        let [(short_name, short), (long_name, long), (apple_name, apple)] = &tests[..] else {
+            panic!("one test per case: {tests:?}");
+        };
+        assert_eq!(
+            [short_name, long_name, apple_name],
+            ["contract_short", "contract_long", "contract_apple"]
+        );
+
+        assert!(short.contains("TestBudget :: Quick . timeout"), "{short}");
+        assert!(!short.contains("ignore = \"real-clock"), "{short}");
+        assert!(!short.contains("# [cfg (any"), "{short}");
+
+        assert!(long.contains("TestBudget :: Heavy . timeout"), "{long}");
+        assert!(
+            long.contains(
+                "# [cfg_attr (not (feature = \"flash\") , ignore = \"real-clock run on demand\")]"
+            ),
+            "{long}"
+        );
+
+        assert!(
+            apple.contains("# [cfg (any (target_os = \"macos\" , target_os = \"ios\"))]"),
+            "{apple}"
+        );
+        for (name, text, selected) in [("short", short, false), ("apple", apple, true)] {
+            assert_eq!(
+                !text.contains("not selected for Miri"),
+                selected,
+                "{name}: {text}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn case_platform_aliases_expand_inside_predicates() -> syn::Result<()> {
+        for (predicate, expected) in [
+            ("android", "target_os = \"android\""),
+            ("not(wasm)", "not (target_arch = \"wasm32\")"),
+            (
+                "any(miri, feature = \"stretch-bungee\")",
+                "any (miri , feature = \"stretch-bungee\")",
+            ),
+            (
+                "all(apple, not(flash))",
+                "all (any (target_os = \"macos\" , target_os = \"ios\") , not (feature = \"flash\"))",
+            ),
+        ] {
+            let source =
+                format!("#[case::only(1; cfg({predicate}))]\nfn contract(#[case] value: u8) {{}}");
+            let tests = emitted_test_sources("native", &source)?;
+            let [(_, text)] = &tests[..] else {
+                panic!("{predicate}: {tests:?}");
+            };
+            assert!(
+                text.contains(&format!("# [cfg ({expected})]")),
+                "{predicate}: {text}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn case_can_combine_platform_with_cfg_option() -> syn::Result<()> {
+        let tests = emitted_test_sources(
+            "native",
+            r#"#[case::apple(platform = apple, 1; cfg(feature = "apple"))]
+        fn contract(#[case] value: u8) {}"#,
+        )?;
+        let [(name, text)] = &tests[..] else {
+            panic!("expected one emitted test: {tests:?}");
+        };
+        assert_eq!(name, "platform_apple_contract_apple");
+        assert!(text.contains("# [cfg (any (target_os = \"macos\" , target_os = \"ios\"))]"));
+        assert!(text.contains("# [cfg (feature = \"apple\")]"));
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_case_options_are_compile_errors() -> syn::Result<()> {
+        for case in [
+            "#[case::x(1; retries(3))]",
+            "#[case::x(1; timeout(Long), timeout(Heavy))]",
+            "#[case::x(1; timeout(Duration::from_secs(5)))]",
+            "#[case::x(1; timeout(Short))]",
+            "#[case::x(1; cfg(maybe(flash)))]",
+            "#[case::x(1; cfg(not()))]",
+            "#[case::x(1; cfg(not(flash, apple)))]",
+            "#[case::x(1; ignore(flash))]",
+            "#[case::x(1; miri, miri)]",
+        ] {
+            let function = syn::parse_str(&format!("{case}\nfn contract(#[case] value: u8) {{}}"))?;
+            assert!(
+                generate(syn::parse_str("native")?, function).is_err(),
+                "accepted {case}"
             );
         }
         Ok(())

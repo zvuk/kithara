@@ -481,30 +481,24 @@ async fn wait_for_post_seek_advance(
 }
 
 #[kithara::test(tokio, multi_thread, timeout(Long))]
-#[cfg_attr(
-    not(target_os = "android"),
-    case::symphonia_no_sidx_00_09(DecoderBackend::Symphonia, plain_hls().await, 0..10),
-    case::symphonia_no_sidx_10_19(DecoderBackend::Symphonia, plain_hls().await, 10..20),
-    case::symphonia_no_sidx_20_29(DecoderBackend::Symphonia, plain_hls().await, 20..30),
-    case::symphonia_with_sidx_00_09(DecoderBackend::Symphonia, sidx_hls().await, 0..10),
-    case::symphonia_with_sidx_10_19(DecoderBackend::Symphonia, sidx_hls().await, 10..20),
-    case::symphonia_with_sidx_20_29(DecoderBackend::Symphonia, sidx_hls().await, 20..30)
-)]
+#[case::symphonia_no_sidx_00_09(DecoderBackend::Symphonia, plain_hls().await, 0..10; cfg(not(android)))]
+#[case::symphonia_no_sidx_10_19(DecoderBackend::Symphonia, plain_hls().await, 10..20; cfg(not(android)))]
+#[case::symphonia_no_sidx_20_29(DecoderBackend::Symphonia, plain_hls().await, 20..30; cfg(not(android)))]
+#[case::symphonia_with_sidx_00_09(DecoderBackend::Symphonia, sidx_hls().await, 0..10; cfg(not(android)))]
+#[case::symphonia_with_sidx_10_19(DecoderBackend::Symphonia, sidx_hls().await, 10..20; cfg(not(android)))]
+#[case::symphonia_with_sidx_20_29(DecoderBackend::Symphonia, sidx_hls().await, 20..30; cfg(not(android)))]
 #[case::apple_no_sidx_00_09(platform = apple, DecoderBackend::Apple, plain_hls().await, 0..10)]
 #[case::apple_no_sidx_10_19(platform = apple, DecoderBackend::Apple, plain_hls().await, 10..20)]
 #[case::apple_no_sidx_20_29(platform = apple, DecoderBackend::Apple, plain_hls().await, 20..30)]
 #[case::apple_with_sidx_00_09(platform = apple, DecoderBackend::Apple, sidx_hls().await, 0..10)]
 #[case::apple_with_sidx_10_19(platform = apple, DecoderBackend::Apple, sidx_hls().await, 10..20)]
 #[case::apple_with_sidx_20_29(platform = apple, DecoderBackend::Apple, sidx_hls().await, 20..30)]
-#[cfg_attr(
-    target_os = "android",
-    case::android_no_sidx_00_09(DecoderBackend::Android, plain_hls().await, 0..10),
-    case::android_no_sidx_10_19(DecoderBackend::Android, plain_hls().await, 10..20),
-    case::android_no_sidx_20_29(DecoderBackend::Android, plain_hls().await, 20..30),
-    case::android_with_sidx_00_09(DecoderBackend::Android, sidx_hls().await, 0..10),
-    case::android_with_sidx_10_19(DecoderBackend::Android, sidx_hls().await, 10..20),
-    case::android_with_sidx_20_29(DecoderBackend::Android, sidx_hls().await, 20..30)
-)]
+#[case::android_no_sidx_00_09(DecoderBackend::Android, plain_hls().await, 0..10; cfg(android))]
+#[case::android_no_sidx_10_19(DecoderBackend::Android, plain_hls().await, 10..20; cfg(android))]
+#[case::android_no_sidx_20_29(DecoderBackend::Android, plain_hls().await, 20..30; cfg(android))]
+#[case::android_with_sidx_00_09(DecoderBackend::Android, sidx_hls().await, 0..10; cfg(android))]
+#[case::android_with_sidx_10_19(DecoderBackend::Android, sidx_hls().await, 10..20; cfg(android))]
+#[case::android_with_sidx_20_29(DecoderBackend::Android, sidx_hls().await, 20..30; cfg(android))]
 async fn hls_seek_near_end_fresh_player_stress(
     #[case] backend: DecoderBackend,
     #[case] source: (TestServerHelper, Url),

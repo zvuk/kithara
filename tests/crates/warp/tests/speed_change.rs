@@ -348,13 +348,7 @@ fn beat_failures(onsets: &[Onset]) -> Vec<String> {
 
 #[kithara::test(tokio, serial, timeout(Long), hang_timeout_secs(5))]
 #[case::signalsmith(StretchKind::Signalsmith, true)]
-#[cfg_attr(
-    all(
-        not(target_os = "android"),
-        not(all(target_os = "windows", target_env = "msvc"))
-    ),
-    case::bungee(StretchKind::Bungee, true)
-)]
+#[case::bungee(StretchKind::Bungee, true; cfg(all( not(android), not(all(target_os = "windows", target_env = "msvc")) )))]
 #[case::varispeed(StretchKind::Signalsmith, false)]
 async fn a_speed_change_keeps_every_beat_on_the_source_it_opened(
     temp_dir: TestTempDir,

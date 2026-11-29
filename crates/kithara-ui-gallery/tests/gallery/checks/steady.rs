@@ -197,14 +197,14 @@ fn moves(page: Shot) -> bool {
 
 /// The immediate host, which is the one the gallery's own window runs.
 mod immediate {
-    use std::{borrow::Cow, mem};
+    use std::{mem, sync::LazyLock};
 
     use futures_lite::future::block_on;
     use iced::{
         Pixels, Size,
         advanced::{
             clipboard,
-            graphics::{Shell, Viewport, text::font_system},
+            graphics::{Shell, Viewport},
             mouse::Cursor,
             renderer::Style,
         },
@@ -220,7 +220,7 @@ mod immediate {
             TextureFormat,
         },
     };
-    use kithara_ui::render::fonts::{FONT_BYTES, SANS};
+    use kithara_ui::render::fonts::{SANS, load_once};
 
     use super::{Between, Picture, Shot, physical};
     use crate::app::Message;
@@ -290,34 +290,37 @@ mod immediate {
         }
     }
 
+    fn shared_engine() -> &'static Engine {
+        static ENGINE: LazyLock<Engine> = LazyLock::new(|| {
+            let instance = Instance::new(&InstanceDescriptor {
+                backends: Backends::PRIMARY,
+                ..InstanceDescriptor::default()
+            });
+            let adapter = block_on(instance.request_adapter(&RequestAdapterOptions::default()))
+                .unwrap_or_else(|error| panic!("no wgpu adapter: {error}"));
+            let (device, queue) = block_on(adapter.request_device(&DeviceDescriptor::default()))
+                .unwrap_or_else(|error| panic!("no wgpu device: {error}"));
+            Engine::new(
+                &adapter,
+                device,
+                queue,
+                TextureFormat::Rgba8UnormSrgb,
+                None,
+                Shell::headless(),
+            )
+        });
+        &ENGINE
+    }
+
     /// A renderer with the gallery's own faces registered, drawing into a
     /// texture rather than into a surface.
     fn renderer() -> iced::Renderer {
-        let mut fonts = font_system()
-            .write()
-            .unwrap_or_else(|error| panic!("iced font system lock: {error}"));
-        for bytes in FONT_BYTES {
-            fonts.load_font(Cow::Borrowed(bytes));
-        }
-        drop(fonts);
-
-        let instance = Instance::new(&InstanceDescriptor {
-            backends: Backends::PRIMARY,
-            ..InstanceDescriptor::default()
-        });
-        let adapter = block_on(instance.request_adapter(&RequestAdapterOptions::default()))
-            .unwrap_or_else(|error| panic!("no wgpu adapter: {error}"));
-        let (device, queue) = block_on(adapter.request_device(&DeviceDescriptor::default()))
-            .unwrap_or_else(|error| panic!("no wgpu device: {error}"));
-        let engine = Engine::new(
-            &adapter,
-            device,
-            queue,
-            TextureFormat::Rgba8UnormSrgb,
-            None,
-            Shell::headless(),
-        );
-        FallbackRenderer::Primary(WgpuRenderer::new(engine, SANS, Pixels(14.0)))
+        load_once();
+        FallbackRenderer::Primary(WgpuRenderer::new(
+            shared_engine().clone(),
+            SANS,
+            Pixels(14.0),
+        ))
     }
 }
 

@@ -108,18 +108,12 @@ async fn stress_offline_crossfade_no_gaps(
 /// MP3 through `ResourceConfig` (same path as kithara-app) must probe, decode,
 /// and report correct duration — with and without extension/hint.
 #[kithara::test(tokio, timeout(Long), hang_timeout_secs(5))]
-#[cfg_attr(not(target_os = "android"), case::with_extension_symphonia(mp3_extension().await, DecoderBackend::Symphonia))]
+#[case::with_extension_symphonia(mp3_extension().await, DecoderBackend::Symphonia; cfg(not(android)))]
 #[case::with_extension_apple(platform = apple, mp3_extension().await, DecoderBackend::Apple)]
-#[cfg_attr(
-    target_os = "android",
-    case::with_extension_android(mp3_extension().await, DecoderBackend::Android)
-)]
-#[cfg_attr(not(target_os = "android"), case::no_extension_symphonia(mp3_no_extension().await, DecoderBackend::Symphonia))]
+#[case::with_extension_android(mp3_extension().await, DecoderBackend::Android; cfg(android))]
+#[case::no_extension_symphonia(mp3_no_extension().await, DecoderBackend::Symphonia; cfg(not(android)))]
 #[case::no_extension_apple(platform = apple, mp3_no_extension().await, DecoderBackend::Apple)]
-#[cfg_attr(
-    target_os = "android",
-    case::no_extension_android(mp3_no_extension().await, DecoderBackend::Android)
-)]
+#[case::no_extension_android(mp3_no_extension().await, DecoderBackend::Android; cfg(android))]
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
 async fn resource_mp3_no_hint_decodes_with_duration(
     #[case] mp3_source: (TestServerHelper, url::Url),
@@ -206,18 +200,12 @@ async fn resource_mp3_no_hint_decodes_with_duration(
 /// `live_remote_network.rs`) but against `TestServerHelper`, so it stays in the
 /// regular suite: no VPN, no internet.
 #[kithara::test(tokio, timeout(Long), hang_timeout_secs(10))]
-#[cfg_attr(not(target_os = "android"), case::mp3_symphonia(local_mp3().await, DecoderBackend::Symphonia))]
+#[case::mp3_symphonia(local_mp3().await, DecoderBackend::Symphonia; cfg(not(android)))]
 #[case::mp3_apple(platform = apple, local_mp3().await, DecoderBackend::Apple)]
-#[cfg_attr(
-    target_os = "android",
-    case::mp3_android(local_mp3().await, DecoderBackend::Android)
-)]
-#[cfg_attr(not(target_os = "android"), case::hls_aac_symphonia(local_hls().await, DecoderBackend::Symphonia))]
+#[case::mp3_android(local_mp3().await, DecoderBackend::Android; cfg(android))]
+#[case::hls_aac_symphonia(local_hls().await, DecoderBackend::Symphonia; cfg(not(android)))]
 #[case::hls_aac_apple(platform = apple, local_hls().await, DecoderBackend::Apple)]
-#[cfg_attr(
-    target_os = "android",
-    case::hls_aac_android(local_hls().await, DecoderBackend::Android)
-)]
+#[case::hls_aac_android(local_hls().await, DecoderBackend::Android; cfg(android))]
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
 async fn local_resource_decodes_with_duration(
     #[case] local_source: (TestServerHelper, url::Url),

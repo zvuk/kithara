@@ -53,89 +53,49 @@ fn asset_store(temp_dir: &TestTempDir, ephemeral: bool, pools: Pools) -> AssetSt
 // flash(false): live-internet sockets are invisible to the flash engine; virtual
 // sleep/deadline would outrun the real download and fail spuriously.
 #[kithara::test(tokio, flash(false), timeout(Long), hang_timeout_secs(10))]
-#[cfg_attr(
-    not(target_os = "android"),
-    case::silvercomet_mp3_symphonia(
+#[case::silvercomet_mp3_symphonia(
         "https://stream.silvercomet.top/track.mp3",
-        DecoderBackend::Symphonia
-    )
-)]
+        DecoderBackend::Symphonia; cfg(not(android)))]
 #[case::silvercomet_mp3_apple(platform = apple, "https://stream.silvercomet.top/track.mp3", DecoderBackend::Apple)]
-#[cfg_attr(
-    target_os = "android",
-    case::silvercomet_mp3_android(
+#[case::silvercomet_mp3_android(
         "https://stream.silvercomet.top/track.mp3",
-        DecoderBackend::Android
-    )
-)]
-#[cfg_attr(
-    not(target_os = "android"),
-    case::silvercomet_hls_symphonia(
+        DecoderBackend::Android; cfg(android))]
+#[case::silvercomet_hls_symphonia(
         "https://stream.silvercomet.top/hls/master.m3u8",
-        DecoderBackend::Symphonia
-    )
-)]
+        DecoderBackend::Symphonia; cfg(not(android)))]
 #[case::silvercomet_hls_apple(platform = apple, "https://stream.silvercomet.top/hls/master.m3u8",
         DecoderBackend::Apple
     )]
-#[cfg_attr(
-    target_os = "android",
-    case::silvercomet_hls_android(
+#[case::silvercomet_hls_android(
         "https://stream.silvercomet.top/hls/master.m3u8",
-        DecoderBackend::Android
-    )
-)]
-#[cfg_attr(
-    not(target_os = "android"),
-    case::zvuk_27390231_symphonia(
+        DecoderBackend::Android; cfg(android))]
+#[case::zvuk_27390231_symphonia(
         "https://cdn-edge.zvq.me/track/streamhq?id=27390231",
-        DecoderBackend::Symphonia
-    )
-)]
+        DecoderBackend::Symphonia; cfg(not(android)))]
 #[case::zvuk_27390231_apple(platform = apple, "https://cdn-edge.zvq.me/track/streamhq?id=27390231",
         DecoderBackend::Apple
     )]
-#[cfg_attr(
-    target_os = "android",
-    case::zvuk_27390231_android(
+#[case::zvuk_27390231_android(
         "https://cdn-edge.zvq.me/track/streamhq?id=27390231",
-        DecoderBackend::Android
-    )
-)]
-#[cfg_attr(
-    not(target_os = "android"),
-    case::zvuk_151585912_symphonia(
+        DecoderBackend::Android; cfg(android))]
+#[case::zvuk_151585912_symphonia(
         "https://cdn-edge.zvq.me/track/streamhq?id=151585912",
-        DecoderBackend::Symphonia
-    )
-)]
+        DecoderBackend::Symphonia; cfg(not(android)))]
 #[case::zvuk_151585912_apple(platform = apple, "https://cdn-edge.zvq.me/track/streamhq?id=151585912",
         DecoderBackend::Apple
     )]
-#[cfg_attr(
-    target_os = "android",
-    case::zvuk_151585912_android(
+#[case::zvuk_151585912_android(
         "https://cdn-edge.zvq.me/track/streamhq?id=151585912",
-        DecoderBackend::Android
-    )
-)]
-#[cfg_attr(
-    not(target_os = "android"),
-    case::zvuk_125475417_symphonia(
+        DecoderBackend::Android; cfg(android))]
+#[case::zvuk_125475417_symphonia(
         "https://cdn-edge.zvq.me/track/streamhq?id=125475417",
-        DecoderBackend::Symphonia
-    )
-)]
+        DecoderBackend::Symphonia; cfg(not(android)))]
 #[case::zvuk_125475417_apple(platform = apple, "https://cdn-edge.zvq.me/track/streamhq?id=125475417",
         DecoderBackend::Apple
     )]
-#[cfg_attr(
-    target_os = "android",
-    case::zvuk_125475417_android(
+#[case::zvuk_125475417_android(
         "https://cdn-edge.zvq.me/track/streamhq?id=125475417",
-        DecoderBackend::Android
-    )
-)]
+        DecoderBackend::Android; cfg(android))]
 async fn live_remote_resource_decodes_with_duration(
     #[case] url: &str,
     #[case] backend: DecoderBackend,
@@ -223,38 +183,22 @@ async fn live_remote_resource_decodes_with_duration(
 // flash(false): live-internet sockets are invisible to the flash engine; a virtual
 // 500ms pacing sleep would elapse before the real metadata fetch completes.
 #[kithara::test(tokio, flash(false), timeout(Long), hang_timeout_secs(10))]
-#[cfg_attr(
-    not(target_os = "android"),
-    case::silvercomet_mp3_symphonia(
+#[case::silvercomet_mp3_symphonia(
         "https://stream.silvercomet.top/track.mp3",
-        DecoderBackend::Symphonia
-    )
-)]
+        DecoderBackend::Symphonia; cfg(not(android)))]
 #[case::silvercomet_mp3_apple(platform = apple, "https://stream.silvercomet.top/track.mp3", DecoderBackend::Apple)]
-#[cfg_attr(
-    target_os = "android",
-    case::silvercomet_mp3_android(
+#[case::silvercomet_mp3_android(
         "https://stream.silvercomet.top/track.mp3",
-        DecoderBackend::Android
-    )
-)]
-#[cfg_attr(
-    not(target_os = "android"),
-    case::zvuk_125475417_symphonia(
+        DecoderBackend::Android; cfg(android))]
+#[case::zvuk_125475417_symphonia(
         "https://cdn-edge.zvq.me/track/streamhq?id=125475417",
-        DecoderBackend::Symphonia
-    )
-)]
+        DecoderBackend::Symphonia; cfg(not(android)))]
 #[case::zvuk_125475417_apple(platform = apple, "https://cdn-edge.zvq.me/track/streamhq?id=125475417",
         DecoderBackend::Apple
     )]
-#[cfg_attr(
-    target_os = "android",
-    case::zvuk_125475417_android(
+#[case::zvuk_125475417_android(
         "https://cdn-edge.zvq.me/track/streamhq?id=125475417",
-        DecoderBackend::Android
-    )
-)]
+        DecoderBackend::Android; cfg(android))]
 async fn player_mp3_duration_matches_app_flow(
     #[case] url: &str,
     #[case] backend: DecoderBackend,

@@ -253,49 +253,43 @@ async fn run_case(
 /// Run with `--run-ignored`.
 #[kithara::test(tokio, multi_thread, timeout(Long))]
 #[ignore = "load-dependent flake, not yet deterministic — paced offline render starves decode under host load and trips the player underrun path; needs a forced-underrun trigger to become a reliable RED for the production forward-skip"]
-#[cfg_attr(not(target_os = "android"), case::sustained_flac_symphonia(Scenario::SustainedFlac, DecoderBackend::Symphonia, flac_source().await, 44_100))]
-#[cfg_attr(target_os = "android", case::sustained_flac_android(Scenario::SustainedFlac, DecoderBackend::default(), flac_source().await, 44_100))]
-#[cfg_attr(not(target_os = "android"), case::switch_to_flac_symphonia(Scenario::SwitchToFlac, DecoderBackend::Symphonia, flac_source().await, 44_100))]
-#[cfg_attr(target_os = "android", case::switch_to_flac_android(Scenario::SwitchToFlac, DecoderBackend::default(), flac_source().await, 44_100))]
-#[cfg_attr(not(target_os = "android"), case::switch_to_flac_symphonia_delay(
+#[case::sustained_flac_symphonia(Scenario::SustainedFlac, DecoderBackend::Symphonia, flac_source().await, 44_100; cfg(not(android)))]
+#[case::sustained_flac_android(Scenario::SustainedFlac, DecoderBackend::default(), flac_source().await, 44_100; cfg(android))]
+#[case::switch_to_flac_symphonia(Scenario::SwitchToFlac, DecoderBackend::Symphonia, flac_source().await, 44_100; cfg(not(android)))]
+#[case::switch_to_flac_android(Scenario::SwitchToFlac, DecoderBackend::default(), flac_source().await, 44_100; cfg(android))]
+#[case::switch_to_flac_symphonia_delay(
     Scenario::SwitchToFlac,
     DecoderBackend::Symphonia,
     delayed_flac_source().await,
-    44_100
-))]
-#[cfg_attr(target_os = "android", case::switch_to_flac_android_delay(
+    44_100; cfg(not(android)))]
+#[case::switch_to_flac_android_delay(
     Scenario::SwitchToFlac,
     DecoderBackend::default(),
     delayed_flac_source().await,
-    44_100
-))]
+    44_100; cfg(android))]
 // Host output rate 48 kHz ≠ content 44.1 kHz: activates the playback-pipeline
 // resampler, the dominant real-cpal condition absent from same-rate offline
 // pulls. This is where a periodic forward jump during sustained FLAC would live.
-#[cfg_attr(not(target_os = "android"), case::sustained_flac_symphonia_resamp(
+#[case::sustained_flac_symphonia_resamp(
     Scenario::SustainedFlac,
     DecoderBackend::Symphonia,
     flac_source().await,
-    48_000
-))]
-#[cfg_attr(target_os = "android", case::sustained_flac_android_resamp(
+    48_000; cfg(not(android)))]
+#[case::sustained_flac_android_resamp(
     Scenario::SustainedFlac,
     DecoderBackend::default(),
     flac_source().await,
-    48_000
-))]
-#[cfg_attr(not(target_os = "android"), case::switch_to_flac_symphonia_resamp(
+    48_000; cfg(android))]
+#[case::switch_to_flac_symphonia_resamp(
     Scenario::SwitchToFlac,
     DecoderBackend::Symphonia,
     flac_source().await,
-    48_000
-))]
-#[cfg_attr(target_os = "android", case::switch_to_flac_android_resamp(
+    48_000; cfg(not(android)))]
+#[case::switch_to_flac_android_resamp(
     Scenario::SwitchToFlac,
     DecoderBackend::default(),
     flac_source().await,
-    48_000
-))]
+    48_000; cfg(android))]
 #[case::switch_to_flac_apple_resamp(platform = apple, Scenario::SwitchToFlac, DecoderBackend::Apple, flac_source().await, 48_000)]
 async fn flac_realtime_player_continuity(
     #[case] scenario: Scenario,

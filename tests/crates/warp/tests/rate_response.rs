@@ -497,27 +497,9 @@ fn unrendered_frames_counts_exactly_the_output_no_span_covers() {
 #[case::signalsmith_minimum(StretchKind::Signalsmith, response_backends(), MINIMUM)]
 #[case::signalsmith_product(StretchKind::Signalsmith, response_backends(), PRODUCT)]
 #[case::signalsmith_extreme(StretchKind::Signalsmith, response_backends(), EXTREME)]
-#[cfg_attr(
-    all(
-        not(target_os = "android"),
-        not(all(target_os = "windows", target_env = "msvc"))
-    ),
-    case::bungee_minimum(StretchKind::Bungee, response_backends(), MINIMUM)
-)]
-#[cfg_attr(
-    all(
-        not(target_os = "android"),
-        not(all(target_os = "windows", target_env = "msvc"))
-    ),
-    case::bungee_product(StretchKind::Bungee, response_backends(), PRODUCT)
-)]
-#[cfg_attr(
-    all(
-        not(target_os = "android"),
-        not(all(target_os = "windows", target_env = "msvc"))
-    ),
-    case::bungee_extreme(StretchKind::Bungee, response_backends(), EXTREME)
-)]
+#[case::bungee_minimum(StretchKind::Bungee, response_backends(), MINIMUM; cfg(all( not(android), not(all(target_os = "windows", target_env = "msvc")) )))]
+#[case::bungee_product(StretchKind::Bungee, response_backends(), PRODUCT; cfg(all( not(android), not(all(target_os = "windows", target_env = "msvc")) )))]
+#[case::bungee_extreme(StretchKind::Bungee, response_backends(), EXTREME; cfg(all( not(android), not(all(target_os = "windows", target_env = "msvc")) )))]
 async fn a_live_rate_change_becomes_audible_within_the_pcm_already_rendered(
     temp_dir: TestTempDir,
     response_source: PathBuf,
@@ -700,27 +682,9 @@ async fn run_strict_case(
 #[case::signalsmith_minimum(StretchKind::Signalsmith, response_backends(), MINIMUM)]
 #[case::signalsmith_product(StretchKind::Signalsmith, response_backends(), PRODUCT)]
 #[case::signalsmith_extreme(StretchKind::Signalsmith, response_backends(), EXTREME)]
-#[cfg_attr(
-    all(
-        not(target_os = "android"),
-        not(all(target_os = "windows", target_env = "msvc"))
-    ),
-    case::bungee_minimum(StretchKind::Bungee, response_backends(), MINIMUM)
-)]
-#[cfg_attr(
-    all(
-        not(target_os = "android"),
-        not(all(target_os = "windows", target_env = "msvc"))
-    ),
-    case::bungee_product(StretchKind::Bungee, response_backends(), PRODUCT)
-)]
-#[cfg_attr(
-    all(
-        not(target_os = "android"),
-        not(all(target_os = "windows", target_env = "msvc"))
-    ),
-    case::bungee_extreme(StretchKind::Bungee, response_backends(), EXTREME)
-)]
+#[case::bungee_minimum(StretchKind::Bungee, response_backends(), MINIMUM; cfg(all( not(android), not(all(target_os = "windows", target_env = "msvc")) )))]
+#[case::bungee_product(StretchKind::Bungee, response_backends(), PRODUCT; cfg(all( not(android), not(all(target_os = "windows", target_env = "msvc")) )))]
+#[case::bungee_extreme(StretchKind::Bungee, response_backends(), EXTREME; cfg(all( not(android), not(all(target_os = "windows", target_env = "msvc")) )))]
 async fn live_rate_change_reaches_presented_pcm_within_response_budget(
     temp_dir: TestTempDir,
     response_source: PathBuf,

@@ -677,14 +677,12 @@ fn control_pointer_answered(engine: &Engine, input: Input<'_>, path: &str, answe
 
 #[cfg(test)]
 mod tests {
-    use std::{borrow::Cow, cell::Cell, rc::Rc, sync::LazyLock};
+    use std::{cell::Cell, rc::Rc, sync::LazyLock};
 
     use iced::{
         Pixels, Point, Rectangle, Size,
         advanced::{
-            InputMethod as IcedInputMethod, clipboard,
-            graphics::text::font_system,
-            input_method,
+            InputMethod as IcedInputMethod, clipboard, input_method,
             layout::{Layout, Limits},
             overlay,
             widget::{Tree, tree::Tag},
@@ -718,7 +716,7 @@ mod tests {
             solve::{Length as SolveLength, Size as SolveSize},
         },
         iced::{
-            fonts::{FONT_BYTES, SANS},
+            fonts::{SANS, load_once},
             immediate::{ModuleChrome, WheelSurface},
             layer::window_layer,
             text_input::ClipboardText,
@@ -1821,13 +1819,7 @@ mod tests {
     }
 
     fn headless_renderer() -> Renderer {
-        let mut fonts = font_system()
-            .write()
-            .unwrap_or_else(|error| panic!("iced font system lock must be available: {error}"));
-        for bytes in FONT_BYTES {
-            fonts.load_font(Cow::Borrowed(bytes));
-        }
-        drop(fonts);
+        load_once();
 
         FallbackRenderer::Secondary(TinySkiaRenderer::new(SANS, Pixels(14.0)))
     }
@@ -2302,7 +2294,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(timeout(Long))]
+    #[kithara::test]
     fn tree_boundary_passes_downward_wheel_to_the_iced_surface_but_keeps_upward_wheel() {
         let ui = compiled_tree_surface();
         let reads = FixtureReads::default();
@@ -4770,7 +4762,7 @@ mod tests {
     /// A drag that starts inside a box and leaves it keeps reaching the control
     /// that owns it: a gesture already in flight is the one thing the cut lets
     /// through.
-    #[kithara::test(timeout(Long))]
+    #[kithara::test]
     fn a_drag_that_leaves_the_box_it_started_in_still_reaches_its_owner() {
         let dragged = dragged_out_of_the_box();
 

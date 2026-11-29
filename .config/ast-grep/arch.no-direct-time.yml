@@ -60,6 +60,12 @@ rule:
     # Any `web_time` import (the wasm backing — platform-internal only).
     - kind: use_declaration
       regex: '\bweb_time\b'
+    # Attribute arguments are token trees, so a path pattern cannot see them:
+    # `#[kithara::test(timeout(::std::time::Duration::from_secs(1)))]`.
+    - kind: attribute_item
+      regex: '\b(std|tokio)::time\b|\bweb_time\b'
+    - kind: inner_attribute_item
+      regex: '\b(std|tokio)::time\b|\bweb_time\b'
     # Qualified usages in expression/type position (contiguous paths).
     - pattern: std::time::$$$REST
     - pattern: tokio::time::$$$REST

@@ -4,7 +4,6 @@ use iced::{
     Event, Pixels, Point, Rectangle, Renderer, Size, Theme,
     advanced::{
         Widget as IcedWidget,
-        graphics::text::font_system,
         layout::{Layout, Limits, Node},
         widget::Tree,
     },
@@ -32,7 +31,7 @@ use crate::{
     draw::{DrawCmd, DrawList, Geom, Rect, Rgba},
     iced::{
         controls::Marked,
-        fonts::{FONT_BYTES, SANS},
+        fonts::{SANS, load_once},
     },
     ids::SourceUri,
     interact::recognizers::Track,
@@ -148,13 +147,7 @@ fn leaf_icon_action_captures_its_payload_without_selecting_or_dragging_the_row()
 }
 
 fn headless_renderer() -> Renderer {
-    let mut fonts = font_system()
-        .write()
-        .unwrap_or_else(|error| panic!("iced font system lock must be available: {error}"));
-    for bytes in FONT_BYTES {
-        fonts.load_font(Cow::Borrowed(bytes));
-    }
-    drop(fonts);
+    load_once();
 
     FallbackRenderer::Secondary(TinySkiaRenderer::new(SANS, Pixels(14.0)))
 }

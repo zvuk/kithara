@@ -1,11 +1,9 @@
-use std::borrow::Cow;
-
 use futures_lite::future::block_on;
 use iced::{
     Element, Pixels, Size, Theme,
     advanced::{
         clipboard,
-        graphics::{Shell, Viewport, color::GAMMA_CORRECTION, text::font_system},
+        graphics::{Shell, Viewport, color::GAMMA_CORRECTION},
         mouse::Cursor,
         renderer::Style,
     },
@@ -23,7 +21,7 @@ use iced_wgpu::{
 use kithara_ui_capture::Geometry;
 use num_traits::cast::AsPrimitive;
 
-use crate::iced::fonts::{FONT_BYTES, SANS};
+use crate::iced::fonts::{SANS, load_once};
 
 /// Photographs a page through iced with no window and no display.
 ///
@@ -42,13 +40,7 @@ impl Photographer {
     /// Fails when the machine offers no wgpu adapter or device, which is a
     /// machine without a graphics device rather than a defect.
     pub fn new() -> Result<Self, String> {
-        let mut fonts = font_system()
-            .write()
-            .map_err(|error| format!("iced font system lock: {error}"))?;
-        for bytes in FONT_BYTES {
-            fonts.load_font(Cow::Borrowed(bytes));
-        }
-        drop(fonts);
+        load_once();
 
         let instance = Instance::new(&InstanceDescriptor {
             backends: Backends::PRIMARY,
