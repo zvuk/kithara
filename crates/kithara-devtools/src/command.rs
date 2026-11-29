@@ -5,8 +5,8 @@ use super::lint;
 #[cfg(feature = "viz")]
 use super::viz;
 use super::{
-    ast_grep, audit_clippy, ci_report, clippy, ctx::Ctx, format, health, init, manifest, orphans,
-    perf, perf_compare, powerset, quality, scope, semver, similarity, stress, test, typos,
+    Ctx, ast_grep, audit_clippy, ci_report, clippy, format, health, init, manifest, orphans, perf,
+    perf_compare, powerset, quality, scope, semver, similarity, stress, test, typos,
 };
 
 #[derive(Debug, clap::Subcommand)]
@@ -96,7 +96,7 @@ pub fn run(cmd: &CoreCommand, ctx: &Ctx) -> anyhow::Result<()> {
         CoreCommand::Semver(args) => semver::run(args, ctx),
         CoreCommand::Test(args) => test::run(args, ctx),
         CoreCommand::TestCensus(args) => test::census(args),
-        CoreCommand::Stress { command } => stress::run(command, ctx),
+        CoreCommand::Stress { command } => stress::run_command(command, ctx),
         CoreCommand::Health(args) => health::run(args, ctx),
         CoreCommand::CiReport(args) => ci_report::run(args, ctx),
         #[cfg(feature = "viz")]

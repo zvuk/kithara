@@ -22,7 +22,18 @@ members = [
     "crates/kithara-decode",
     "crates/kithara-derive",
     "crates/kithara-devtools",
+    "crates/kithara-devtools-arch",
+    "crates/kithara-devtools-context",
+    "crates/kithara-devtools-idioms",
+    "crates/kithara-devtools-perf",
+    "crates/kithara-devtools-quality",
+    "crates/kithara-devtools-ratchet",
+    "crates/kithara-devtools-similarity",
+    "crates/kithara-devtools-stress",
+    "crates/kithara-devtools-style",
+    "crates/kithara-devtools-test",
     "crates/kithara-devtools-trace-format",
+    "crates/kithara-devtools-viz",
     "crates/kithara-download",
     "crates/kithara-drm",
     "crates/kithara-dsp",
@@ -321,7 +332,18 @@ kithara-core-test-fixtures = { path = "tests/crates/core" }
 kithara-decode = { path = "crates/kithara-decode", version = "0.0.1-alpha5", default-features = false }
 kithara-derive = { path = "crates/kithara-derive", version = "0.0.1-alpha5", default-features = false }
 kithara-devtools = { path = "crates/kithara-devtools", version = "0.0.1-alpha5" }
+kithara-devtools-arch = { path = "crates/kithara-devtools-arch", version = "0.0.1-alpha5" }
+kithara-devtools-context = { path = "crates/kithara-devtools-context", version = "0.0.1-alpha5" }
+kithara-devtools-idioms = { path = "crates/kithara-devtools-idioms", version = "0.0.1-alpha5" }
+kithara-devtools-perf = { path = "crates/kithara-devtools-perf", version = "0.0.1-alpha5" }
+kithara-devtools-quality = { path = "crates/kithara-devtools-quality", version = "0.0.1-alpha5" }
+kithara-devtools-ratchet = { path = "crates/kithara-devtools-ratchet", version = "0.0.1-alpha5" }
+kithara-devtools-similarity = { path = "crates/kithara-devtools-similarity", version = "0.0.1-alpha5" }
+kithara-devtools-stress = { path = "crates/kithara-devtools-stress", version = "0.0.1-alpha5" }
+kithara-devtools-style = { path = "crates/kithara-devtools-style", version = "0.0.1-alpha5" }
+kithara-devtools-test = { path = "crates/kithara-devtools-test", version = "0.0.1-alpha5" }
 kithara-devtools-trace-format = { path = "crates/kithara-devtools-trace-format", version = "0.0.1-alpha5" }
+kithara-devtools-viz = { path = "crates/kithara-devtools-viz", version = "0.0.1-alpha5" }
 kithara-download = { path = "crates/kithara-download", version = "0.0.1-alpha5", default-features = false }
 kithara-drm = { path = "crates/kithara-drm", version = "0.0.1-alpha5" }
 kithara-dsp = { path = "crates/kithara-dsp", version = "0.0.1-alpha5" }
@@ -637,7 +659,19 @@ winit = "0.30"
 wreq = "=6.0.0-rc.31"
 
 # Source lint gates run from the cached dev binary and spend most CPU in analysis and parsing.
-[profile.dev.package.kithara-devtools]
+[profile.dev.package.kithara-devtools-ratchet]
+opt-level = 2
+[profile.dev.package.kithara-devtools-arch]
+opt-level = 2
+[profile.dev.package.kithara-devtools-idioms]
+opt-level = 2
+[profile.dev.package.kithara-devtools-style]
+opt-level = 2
+[profile.dev.package.kithara-devtools-similarity]
+opt-level = 2
+[profile.dev.package.kithara-devtools-viz]
+opt-level = 2
+[profile.dev.package.kithara-devtools-quality]
 opt-level = 2
 [profile.dev.package.syn]
 opt-level = 2

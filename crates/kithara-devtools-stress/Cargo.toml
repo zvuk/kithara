@@ -1,0 +1,29 @@
+[package]
+name = "kithara-devtools-stress"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version = "1.88"
+description = "Stress test scheduling, pressure telemetry, hang-dump correlation, and report rendering"
+
+[dependencies]
+kithara-devtools-context = { workspace = true }
+kithara-devtools-test = { workspace = true }
+
+anyhow = { workspace = true }
+cargo_metadata = { workspace = true }
+clap = { workspace = true }
+derive_more = { workspace = true }
+fieldwork = { workspace = true }
+regex = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true
