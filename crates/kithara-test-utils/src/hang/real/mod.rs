@@ -12,6 +12,9 @@ use wasm as platform;
 mod panic_dump;
 
 #[cfg(not(target_arch = "wasm32"))]
+mod host;
+
+#[cfg(not(target_arch = "wasm32"))]
 mod threads;
 
 mod shared;

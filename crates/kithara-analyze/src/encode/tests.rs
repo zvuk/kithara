@@ -16,7 +16,7 @@ use kithara::{
 use kithara_test_fixtures::assets;
 use serde_json::{Value, json};
 
-use super::json as encode;
+use super::{binary, json as encode};
 use crate::{Args, Batch, analysis::Engine, input::Track};
 
 fn publication() -> AnalysisProgress {
@@ -35,8 +35,11 @@ fn publication() -> AnalysisProgress {
         once(36_000..40_000).collect(),
     );
     let waveform = Waveform::try_new(
-        vec![Bucket::new(0.1, 0.4, 0.2), Bucket::new(0.8, 0.2, 0.3)],
-        NonZeroU64::new(10_240).expect("span"),
+        vec![
+            Bucket::new([0.1, 0.4, 0.2, 0.6], [0.8, 0.2, 0.3, 1.0]),
+            Bucket::new([0.8, 0.2, 0.3, 1.0], [0.1, 0.4, 0.2, 0.6]),
+        ],
+        NonZeroU64::new(640).expect("span"),
     )
     .expect("waveform");
     let key = KeyEstimate::new(
@@ -57,7 +60,7 @@ fn publication() -> AnalysisProgress {
         .revision(0)
         .fingerprint(
             AnalysisFingerprint::builder()
-                .waveform("wave:fold10:v2")
+                .waveform("wave:fold10:v3")
                 .beat("beat:test")
                 .key("key:test")
                 .build(),
@@ -95,7 +98,7 @@ fn full_record_preserves_every_artifact_and_confidence() {
     assert_eq!(record["coverage"], json!([[0, 96_000]]));
     assert_eq!(
         record["fingerprint"],
-        json!({"waveform": "wave:fold10:v2", "beat": "beat:test", "key": "key:test"})
+        json!({"waveform": "wave:fold10:v3", "beat": "beat:test", "key": "key:test"})
     );
     assert_eq!(record["beat"]["state"], "final");
     assert_eq!(record["beat"]["bpm"], 120.0);
@@ -121,7 +124,7 @@ fn full_record_preserves_every_artifact_and_confidence() {
     );
     assert_eq!(
         record["waveform"],
-        json!({"bands":["low","mid","high"],"span_frames":10_240,"buckets":[[0.1,0.4,0.2],[0.8,0.2,0.3]]})
+        json!({"bands":["low","low_mid","high_mid","high"],"span_frames":640,"buckets":[[[0.101960786,0.4,0.2,0.6],[0.8,0.2,0.3019608,1.0]],[[0.8,0.2,0.3019608,1.0],[0.101960786,0.4,0.2,0.6]]]})
     );
 }
 
@@ -179,6 +182,54 @@ fn incomplete_record_keeps_gaps_and_an_unmapped_origin() {
     assert!(record["grid_unavailable"].as_str().is_some());
     assert!(record["key"].is_null());
     assert!(record["waveform"].is_null());
+}
+
+/// Nothing beside the document marks an incomplete pass: its extent and
+/// coverage give the same missing ranges the JSON record names.
+#[kithara::test]
+fn an_incomplete_binary_record_reads_back_with_the_json_missing_ranges() {
+    let analysis = TrackAnalysis::builder()
+        .token(AnalysisToken::from("t1"))
+        .source_sample_rate(NonZeroU32::new(44_100).expect("rate"))
+        .extent(100)
+        .coverage(RangeSet::from_iter([0..20, 40..100]))
+        .revision(0)
+        .settled(true)
+        .build();
+    let outcome = Ok(AnalysisOutcome::Incomplete(
+        AnalysisProgress::try_from(analysis).expect("settled"),
+    ));
+    let record: Value =
+        serde_json::from_slice(&encode(&track(), &outcome).expect("json")).expect("record");
+    let bytes = binary(&track(), &outcome)
+        .expect("encode")
+        .expect("a settled pass has a document");
+
+    let document = TrackAnalysis::try_from(bytes.as_slice()).expect("an analysis document");
+    assert!(document.is_settled());
+    assert!(!document.is_complete());
+    let missing: Vec<[u64; 2]> = document
+        .missing()
+        .iter()
+        .map(|range| [range.start, range.end])
+        .collect();
+    assert_eq!(json!(missing), record["missing"]);
+    assert_eq!(document.token().as_str(), "t1");
+}
+
+#[kithara::test]
+fn failed_and_cancelled_passes_have_no_binary_record() {
+    for outcome in [
+        AnalysisOutcome::Failed {
+            error: AnalysisError::Empty,
+            last: Some(publication()),
+        },
+        AnalysisOutcome::Cancelled {
+            last: Some(publication()),
+        },
+    ] {
+        assert!(binary(&track(), &Ok(outcome)).expect("encode").is_none());
+    }
 }
 
 #[kithara::test(tokio, native, flash(false))]

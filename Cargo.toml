@@ -76,6 +76,8 @@ members = [
     "tests/crates/broadcast",
     "tests/crates/core",
     "tests/crates/decode",
+    "tests/crates/decode-gapless",
+    "tests/crates/decode-seek",
     "tests/crates/dsp",
     "tests/crates/effects",
     "tests/crates/ffi-web",
@@ -86,11 +88,16 @@ members = [
     "tests/crates/hls-keys",
     "tests/crates/host",
     "tests/crates/play",
+    "tests/crates/play-quality-switch",
+    "tests/crates/play-resource",
+    "tests/crates/play-seek",
+    "tests/crates/play-stress",
     "tests/crates/queue",
     "tests/crates/queue-network",
     "tests/crates/queue-zvuk",
     "tests/crates/stream",
     "tests/crates/sync",
+    "tests/crates/sync-oracle",
     "tests/crates/warp",
     "tests/fuzz",
     "tests/wasm-runner",
@@ -163,6 +170,8 @@ default-members = [
     "tests/crates/broadcast",
     "tests/crates/core",
     "tests/crates/decode",
+    "tests/crates/decode-gapless",
+    "tests/crates/decode-seek",
     "tests/crates/dsp",
     "tests/crates/effects",
     "tests/crates/ffi-web",
@@ -173,6 +182,10 @@ default-members = [
     "tests/crates/hls-keys",
     "tests/crates/host",
     "tests/crates/play",
+    "tests/crates/play-quality-switch",
+    "tests/crates/play-resource",
+    "tests/crates/play-seek",
+    "tests/crates/play-stress",
     "tests/crates/queue",
     "tests/crates/queue-network",
     "tests/crates/queue-zvuk",
@@ -741,6 +754,11 @@ opt-level = 3
 [profile.release.package.kithara-warp]
 opt-level = 3
 
+# The waveform analyzer folds every filtered window into column peaks; at "z"
+# the per-frame lane copy, peak scan and finite check stay scalar.
+[profile.release.package.kithara-waveform]
+opt-level = 3
+
 # Best-of-both-worlds profile for maximum testing speed.
 # Combines release-grade runtime performance (opt-level 3) with fast
 # parallel compilation (codegen-units 16, LTO off).
@@ -776,6 +794,12 @@ opt-level = 1
 [profile.test-release.package.kithara-decode-tests]
 opt-level = 1
 
+[profile.test-release.package.kithara-decode-gapless-tests]
+opt-level = 1
+
+[profile.test-release.package.kithara-decode-seek-tests]
+opt-level = 1
+
 [profile.test-release.package.kithara-dsp-tests]
 opt-level = 1
 
@@ -809,6 +833,18 @@ opt-level = 1
 [profile.test-release.package.kithara-play-tests]
 opt-level = 1
 
+[profile.test-release.package.kithara-play-quality-switch-tests]
+opt-level = 1
+
+[profile.test-release.package.kithara-play-resource-tests]
+opt-level = 1
+
+[profile.test-release.package.kithara-play-seek-tests]
+opt-level = 1
+
+[profile.test-release.package.kithara-play-stress-tests]
+opt-level = 1
+
 [profile.test-release.package.kithara-queue-tests]
 opt-level = 1
 
@@ -822,6 +858,9 @@ opt-level = 1
 opt-level = 1
 
 [profile.test-release.package.kithara-sync-tests]
+opt-level = 1
+
+[profile.test-release.package.kithara-sync-oracle-tests]
 opt-level = 1
 
 [profile.test-release.package.kithara-warp-tests]

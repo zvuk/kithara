@@ -8,6 +8,17 @@ pub(crate) use xtask::ci::cache_report::INPUT_LIMIT as CACHE_EVIDENCE_INPUT_LIMI
 pub(crate) const INPUT_BYTES: usize = 32 * 1024 * 1024;
 
 pub(crate) const DRAFT_FLAG: &str = "--draft";
+pub(crate) const REST_OF_DRAFT_FLAG: &str = "--rest-of-draft";
+
+/// Set on a ready verification that follows its draft's passed run of the
+/// same merge: it runs only what that draft left.
+pub(crate) const QUARANTINE_REUSED_ENV: &str = "KITHARA_QUARANTINE_REUSED";
+/// Set on a verification that repeats the jobs a rejected run of the same
+/// head failed: a GitLab regular expression naming them.
+pub(crate) const QUARANTINE_JOBS_ENV: &str = "KITHARA_QUARANTINE_JOBS";
+/// The GitLab job that judges the lanes reporting to it, which fail without
+/// gating on their own.
+pub(crate) const VERDICT_JOB: &str = "verdict";
 
 pub(crate) const WINDOWS_DIAGNOSTIC_REPORTS: usize = 64;
 pub(crate) const WINDOWS_DIAGNOSTIC_TIMEOUT: Duration = Duration::from_secs(30);
@@ -288,6 +299,13 @@ pub(crate) const CONTROL_PATHS: &[&str] = &[
     "justfile",
     "xtask/",
 ];
+
+/// Files outside every workspace member that every member builds with. A
+/// change to one reaches every member, whichever side of a merge made it.
+pub(crate) const WORKSPACE_INPUTS: &[&str] = &["Cargo.toml", "Cargo.lock", ".cargo/"];
+
+/// The file name of a package manifest.
+pub(crate) const CARGO_MANIFEST: &str = "Cargo.toml";
 
 #[cfg(test)]
 pub(crate) const CURRENT_BASE: &str = "04fcb5a0a1978c3d1f0e2b3a4c5d6e7f80910111";
@@ -840,6 +858,10 @@ pub(crate) const PIPELINE_KINDS: [&str; 9] = [
     "release",
 ];
 
+/// The kinds that verify a change under review. Each provider owns a lane's
+/// run of one of them alone, so one change is never verified twice.
+pub(crate) const REVIEW_KINDS: [&str; 3] = ["branch", "merge-request", "quarantine"];
+
 pub(crate) const LANE_ROLES: [&str; 6] =
     ["gate", "platforms", "deep", "mutants", "quality", "release"];
 
@@ -1085,6 +1107,17 @@ pub(crate) const SERVICE_CLEANUP_UNIT: &str = "kithara-ci-cleanup.service";
 
 pub(crate) const SERVICE_CLEANUP_TIMER: &str = "kithara-ci-cleanup.timer";
 
+pub(crate) const SERVICE_HEALTH_UNIT: &str = "kithara-ci-health.service";
+
+pub(crate) const SERVICE_HEALTH_TIMER: &str = "kithara-ci-health.timer";
+
+/// Outside endpoints every lane reaches: the crate index and the forge.
+pub(crate) const EXTERNAL_ENDPOINTS: [&str; 2] = ["index.crates.io:443", "github.com:443"];
+
+/// How long one TCP connect to an outside endpoint may take before health
+/// reports it unreachable.
+pub(crate) const EXTERNAL_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
 pub(crate) const SERVICE_RENEWAL_UNIT: &str = "kithara-ci-windows-renewal.service";
 
 pub(crate) const SERVICE_RENEWAL_TIMER: &str = "kithara-ci-windows-renewal.timer";
@@ -1096,3 +1129,22 @@ pub(crate) const PROBE_MANIFEST: &str =
 
 /// How far back from a CI bootstrap unit's newest build to keep its other builds.
 pub(crate) const GARBAGE_WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// The token file of the Mac control registration: `runner-<this>.token`.
+pub(crate) const MAC_CONTROL_RUNNER: &str = "macos-control";
+/// The tag control jobs select, and the only one the control registration carries.
+pub(crate) const MAC_CONTROL_TAG: &str = "kithara-macos-control";
+/// The name the Mac control registration is issued and configured under.
+pub(crate) const MAC_CONTROL_DESCRIPTION: &str = "kithara-mac-mini-control";
+/// The `GitLab` token scope that may issue a runner registration.
+pub(crate) const CREATE_RUNNER_SCOPE: &str = "create_runner";
+/// How long one `GitLab` REST call made while provisioning may take.
+pub(crate) const GITLAB_API_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Cgroup v2 `cpu.stat` keys captured in Linux host health telemetry.
+pub(crate) const HOST_PRESSURE_CPU_STAT_KEYS: &[&str] =
+    &["usage_usec", "nr_periods", "nr_throttled", "throttled_usec"];
+
+/// Cgroup v2 `memory.events` keys captured in Linux host health telemetry.
+pub(crate) const HOST_PRESSURE_MEMORY_EVENT_KEYS: &[&str] =
+    &["low", "high", "max", "oom", "oom_kill", "oom_group_kill"];

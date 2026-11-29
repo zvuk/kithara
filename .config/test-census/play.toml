@@ -1,0 +1,12 @@
+[binaries]
+"kithara-play-tests::play" = [
+  "kithara-play-tests::play",
+  "kithara-play-quality-switch-tests::play",
+  "kithara-play-resource-tests::play",
+  "kithara-play-seek-tests::play",
+]
+"kithara-play-tests::play_stress" = ["kithara-play-stress-tests::play_stress"]
+"kithara-play-tests::network" = ["kithara-play-seek-tests::network"]
+"kithara-play-tests::network_manual" = [
+  "kithara-play-resource-tests::network_manual",
+]
