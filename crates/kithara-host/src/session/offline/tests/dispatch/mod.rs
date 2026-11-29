@@ -42,7 +42,8 @@ use crate::{
         applied_spans,
         dispatch::{OwnerPosts, tick_session},
         protocol::{SessionError, SessionSampleRate},
-        state::{DeckNode, OutputPhase, SessionStream, TapSlot, add_graph_node},
+        state::{DeckNode, OutputPhase, SessionStream, add_graph_node},
+        taps::TapSlot,
     },
 };
 
