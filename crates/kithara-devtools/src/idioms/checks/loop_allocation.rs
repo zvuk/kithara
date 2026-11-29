@@ -61,10 +61,10 @@ impl Check for LoopAllocation {
             if matches_any(&exempt, std::path::Path::new(&rel)) {
                 continue;
             }
-            let Ok(source) = std::fs::read_to_string(path) else {
+            let Some(source) = ctx.scan.source(path) else {
                 continue;
             };
-            let Ok(file) = ctx.scan.parse_file(path) else {
+            let Ok(file) = syn::parse_file(&source) else {
                 continue;
             };
             let suppress = Suppressions::parse(&source);
@@ -433,5 +433,129 @@ mod tests {
             r#"fn f() -> Result<(), String> { for i in 0..10 { let hot = format!("frame {i}"); log(&hot); step(i).map_err(|e| format!("cold {e}"))?; } Ok(()) }"#,
         );
         assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn disk_suppression_after_capture_does_not_suppress_captured_syntax() {
+        use cargo_metadata::MetadataCommand;
+
+        use crate::{
+            common::{scan::Scan, scope::Scope},
+            idioms::config::IdiomsConfig,
+        };
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let src_dir = dir.path().join("crates/demo/src");
+        std::fs::create_dir_all(&src_dir).expect("mkdir");
+        let path = src_dir.join("lib.rs");
+        let captured = "\
+fn f() {
+    for i in 0..10 {
+        // placeholder comment
+        let s = format!(\"x-{i}\");
+        drop(s);
+    }
+}
+";
+        let disk_suppressed = "\
+fn f() {
+    for i in 0..10 {
+        // xtask-lint-ignore: loop_allocation
+        let s = format!(\"x-{i}\");
+        drop(s);
+    }
+}
+";
+        std::fs::write(&path, captured).expect("write initial");
+
+        let scan = Scan::new(dir.path());
+        assert_eq!(scan.source(&path).expect("capture").as_str(), captured);
+        std::fs::write(&path, disk_suppressed).expect("overwrite disk");
+
+        let metadata = MetadataCommand::new()
+            .no_deps()
+            .exec()
+            .expect("workspace metadata");
+        let config = IdiomsConfig::default();
+        let scope = Scope::default();
+        let ctx = Context {
+            config: &config,
+            metadata: &metadata,
+            workspace_root: dir.path(),
+            scan: &scan,
+            scope: &scope,
+        };
+
+        let violations = LoopAllocation.run(&ctx).expect("run check");
+        assert_eq!(
+            violations.len(),
+            1,
+            "later on-disk suppression must not hide captured syntax violation"
+        );
+        assert_eq!(violations[0].key, "crates/demo/src/lib.rs:4:16");
+    }
+
+    #[test]
+    fn run_preserves_exemption_ordering_and_malformed_source_policy() {
+        use cargo_metadata::MetadataCommand;
+
+        use crate::{
+            common::{scan::Scan, scope::Scope},
+            idioms::config::IdiomsConfig,
+        };
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let src_dir = dir.path().join("crates/demo/src");
+        std::fs::create_dir_all(&src_dir).expect("mkdir");
+        let bad = src_dir.join("a_malformed.rs");
+        let exempt = src_dir.join("b_exempt.rs");
+        let second = src_dir.join("z_second.rs");
+        let first = src_dir.join("c_first.rs");
+        std::fs::write(&bad, "fn broken( {").expect("write malformed");
+        std::fs::write(
+            &exempt,
+            "fn f() { for _ in 0..1 { let _ = format!(\"a\"); } }",
+        )
+        .expect("write exempt");
+        std::fs::write(
+            &second,
+            "fn f() { for _ in 0..1 { let _ = format!(\"z\"); } }",
+        )
+        .expect("write second");
+        std::fs::write(
+            &first,
+            "fn f() { for _ in 0..1 { let _ = format!(\"c\"); } }",
+        )
+        .expect("write first");
+
+        let scan = Scan::new(dir.path());
+        let metadata = MetadataCommand::new()
+            .no_deps()
+            .exec()
+            .expect("workspace metadata");
+        let mut config = IdiomsConfig::default();
+        config
+            .thresholds
+            .loop_allocation
+            .exempt_files
+            .push("**/b_exempt.rs".into());
+        let scope = Scope::default();
+        let ctx = Context {
+            config: &config,
+            metadata: &metadata,
+            workspace_root: dir.path(),
+            scan: &scan,
+            scope: &scope,
+        };
+
+        let violations = LoopAllocation.run(&ctx).expect("run check");
+        let keys: Vec<&str> = violations.iter().map(|v| v.key.as_str()).collect();
+        assert_eq!(
+            keys,
+            vec![
+                "crates/demo/src/c_first.rs:1:33",
+                "crates/demo/src/z_second.rs:1:33",
+            ]
+        );
     }
 }
