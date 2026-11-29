@@ -4849,6 +4849,7 @@ dependencies = [
  "futures",
  "getrandom 0.4.3",
  "iced",
+ "iced_runtime",
  "image",
  "keyring-core",
  "kithara",
@@ -5299,6 +5300,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "serde",
+ "serde_json",
  "syn 3.0.6",
  "yaml_serde",
 ]
@@ -6168,11 +6170,67 @@ dependencies = [
 ]
 
 [[package]]
-name = "kithara-play-tests"
+name = "kithara-play-quality-switch-tests"
 version = "0.0.1-alpha5"
 dependencies = [
  "cochlea-features",
  "derive_more",
+ "kithara",
+ "kithara-integration-tests",
+ "kithara-render",
+ "kithara-test-dylib",
+ "kithara-test-fixtures",
+ "kithara-test-utils",
+ "num-traits",
+ "rustfft",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "kithara-play-resource-tests"
+version = "0.0.1-alpha5"
+dependencies = [
+ "kithara",
+ "kithara-integration-tests",
+ "kithara-test-dylib",
+ "kithara-test-fixtures",
+ "kithara-test-utils",
+ "num-traits",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "kithara-play-seek-tests"
+version = "0.0.1-alpha5"
+dependencies = [
+ "kithara",
+ "kithara-integration-tests",
+ "kithara-test-dylib",
+ "kithara-test-fixtures",
+ "kithara-test-utils",
+ "num-traits",
+ "url",
+]
+
+[[package]]
+name = "kithara-play-stress-tests"
+version = "0.0.1-alpha5"
+dependencies = [
+ "kithara",
+ "kithara-integration-tests",
+ "kithara-test-dylib",
+ "kithara-test-utils",
+ "num-traits",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "kithara-play-tests"
+version = "0.0.1-alpha5"
+dependencies = [
  "kithara",
  "kithara-command",
  "kithara-config",
@@ -6182,7 +6240,6 @@ dependencies = [
  "kithara-test-fixtures",
  "kithara-test-utils",
  "num-traits",
- "rustfft",
  "tracing",
  "url",
 ]
@@ -6512,6 +6569,15 @@ dependencies = [
  "num-traits",
  "serde",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "kithara-sync-oracle-tests"
+version = "0.0.1-alpha5"
+dependencies = [
+ "kithara-integration-tests",
+ "kithara-test-fixtures",
+ "kithara-test-utils",
 ]
 
 [[package]]
@@ -6889,6 +6955,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tracing",
+ "wasm-bindgen-test",
 ]
 
 [[package]]
@@ -6945,6 +7012,7 @@ dependencies = [
  "firewheel-graph",
  "foldhash 0.2.0",
  "form_urlencoded",
+ "futures",
  "futures-channel",
  "futures-core",
  "futures-sink",
@@ -6956,6 +7024,8 @@ dependencies = [
  "hashbrown 0.17.1",
  "hyper",
  "hyper-util",
+ "iced_core",
+ "iced_futures",
  "idna",
  "indexmap",
  "itertools 0.13.0",

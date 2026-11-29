@@ -2,17 +2,52 @@ use std::sync::OnceLock;
 
 use kithara::{
     host::{HostConfig, HostOwned, HostSettingsControl},
-    platform::sync::Mutex,
-    play::{DeckControl, HostedDeck, PlayError},
+    platform::{CancelScope, sync::Mutex},
+    play::{DeckControl, HostedDeck, PlayError, PlayWorkerConfig},
 };
 
 use crate::{
     player::AudioPlayer,
-    pools::{FfiHost, FfiPools},
+    pools::{FfiHost, FfiPools, FfiWorker, Pools},
     types::{FfiDuckingMode, FfiError},
 };
 
-static HOST: OnceLock<Mutex<Option<FfiHost>>> = OnceLock::new();
+struct SessionShutdown(CancelScope);
+
+impl Drop for SessionShutdown {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
+/// Process-wide native audio Host paired with the play worker shared by its
+/// dispatcher and every attached queue. Field order drops `host` before
+/// cancelling and dropping `worker`.
+struct SessionHost {
+    host: FfiHost,
+    _shutdown: SessionShutdown,
+    worker: FfiWorker,
+}
+
+impl SessionHost {
+    fn new(config: HostConfig<FfiPools>, pools: Pools) -> Result<Self, PlayError> {
+        let host = FfiHost::new(config)?;
+        let shutdown = CancelScope::new(None);
+        let worker = FfiWorker::new(
+            PlayWorkerConfig::builder(pools)
+                .cancel(shutdown.token().child())
+                .runtime(Some(crate::FFI_RUNTIME.clone()))
+                .build(),
+        );
+        Ok(Self {
+            host,
+            _shutdown: SessionShutdown(shutdown),
+            worker,
+        })
+    }
+}
+
+static HOST: OnceLock<Mutex<Option<SessionHost>>> = OnceLock::new();
 
 #[cfg(all(test, feature = "mock"))]
 pub(crate) mod mock {
@@ -24,7 +59,7 @@ pub(crate) mod mock {
         signal::AudioSpec,
     };
 
-    use super::{FfiHost, HostConfig, HostSettingsControl, host};
+    use super::{HostConfig, HostSettingsControl, SessionHost, host};
 
     struct Discard;
 
@@ -42,10 +77,9 @@ pub(crate) mod mock {
             slot.is_none(),
             "the fixture starts before a process Host exists"
         );
-        *slot = Some(
-            FfiHost::new(HostConfig::offline(crate::pools::build().expect("FFI pools")).build())
-                .expect("offline FFI Host"),
-        );
+        let pools = crate::pools::build().expect("FFI pools");
+        let config = HostConfig::offline(pools.clone()).build();
+        *slot = Some(SessionHost::new(config, pools).expect("offline FFI Host"));
     }
 
     pub(crate) fn render(
@@ -55,35 +89,45 @@ pub(crate) mod mock {
         let mut slot = host()
             .try_lock()
             .expect("the process Host fixture is uncontended");
-        let host = slot.as_mut().expect("offline process Host is installed");
+        let session = slot.as_mut().expect("offline process Host is installed");
         let request = OfflineRenderRequest::builder()
-            .spec(AudioSpec::new(2, host.sample_rate()))
+            .spec(AudioSpec::new(2, session.host.sample_rate()))
             .frames(frames)
             .build();
-        let result = host.render(&request, cancel, &mut Discard);
+        let result = session.host.render(&request, cancel, &mut Discard);
         drop(slot);
         result.map(|_| ())
     }
 }
 
-fn host() -> &'static Mutex<Option<FfiHost>> {
+fn host() -> &'static Mutex<Option<SessionHost>> {
     HOST.get_or_init(|| Mutex::new(None))
 }
 
-fn active_host(slot: &mut Option<FfiHost>) -> Result<&mut FfiHost, PlayError> {
-    match slot {
-        Some(host) => Ok(host),
-        None => Ok(slot.insert(FfiHost::new(
-            HostConfig::builder(crate::pools::build()?).build(),
-        )?)),
+fn active_host(slot: &mut Option<SessionHost>) -> Result<&mut SessionHost, PlayError> {
+    if let Some(session) = slot {
+        Ok(session)
+    } else {
+        let pools = crate::pools::build()?;
+        let config = HostConfig::builder(pools.clone()).build();
+        Ok(slot.insert(SessionHost::new(config, pools)?))
     }
 }
 
-pub(crate) fn insert<P>(player: P) -> Result<HostOwned<P>, PlayError>
+pub(crate) fn insert_with<P>(build: impl FnOnce(FfiWorker) -> P) -> Result<HostOwned<P>, PlayError>
 where
     P: HostedDeck<FfiPools> + DeckControl,
 {
-    active_host(&mut host().lock())?.insert(player)
+    let mut slot = host().lock();
+    let session = active_host(&mut slot)?;
+    let player = build(session.worker.clone());
+    let result = session.host.insert(player);
+    let tear_down = result.is_err() && session.host.is_empty();
+    if tear_down {
+        drop(slot.take());
+    }
+    drop(slot);
+    result
 }
 
 fn with_active<R>(apply: impl FnOnce(&FfiHost) -> Result<R, PlayError>) -> Result<R, PlayError> {
@@ -91,7 +135,7 @@ fn with_active<R>(apply: impl FnOnce(&FfiHost) -> Result<R, PlayError>) -> Resul
         Err(PlayError::SessionGone {
             reason: "process audio Host is unavailable",
         }),
-        apply,
+        |session| apply(&session.host),
     )
 }
 
@@ -103,8 +147,8 @@ where
     let active = slot.as_mut().ok_or(PlayError::SessionGone {
         reason: "process audio Host is unavailable",
     })?;
-    active.remove(player)?;
-    if active.is_empty() {
+    active.host.remove(player)?;
+    if active.host.is_empty() {
         drop(slot.take());
     }
     drop(slot);

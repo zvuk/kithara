@@ -14,14 +14,14 @@ use serde::Deserialize;
 #[command(version, about)]
 #[non_exhaustive]
 pub struct Args {
-    /// Native waveform windows folded into each bucket.
+    /// Native waveform columns folded into each bucket.
     #[arg(long, default_value = "1")]
     pub(crate) waveform_fold: NonZeroU32,
     /// Maximum concurrent source loads and analysis passes.
     #[arg(long)]
     pub(crate) jobs: Option<NonZeroUsize>,
     /// Directory for atomic per-track files; omit for stdout NDJSON.
-    #[arg(long)]
+    #[arg(long, required_if_eq("format", "binary"))]
     pub(crate) out: Option<PathBuf>,
     /// Record encoding.
     #[arg(long, value_enum, default_value = "json")]
@@ -48,7 +48,10 @@ pub(crate) enum Artifact {
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub(crate) enum OutputFormat {
+    /// One self-describing JSON record per track.
     Json,
+    /// One analysis document per track, written as `<id>.analysis`.
+    Binary,
 }
 
 #[derive(Debug, Deserialize)]
