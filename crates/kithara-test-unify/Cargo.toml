@@ -68,12 +68,10 @@ serde_json = { workspace = true, features = ["alloc", "float_roundtrip", "raw_va
 toml_datetime-07 = { workspace = true, features = ["alloc", "default", "serde", "std"] }
 toml_datetime-1 = { workspace = true, features = ["alloc", "default", "serde", "std"] }
 
-[target.'cfg(target_os = "macos")'.build-dependencies]
-usdt-impl = { workspace = true, features = ["des", "dof"] }
-
 [target.'cfg(unix)'.build-dependencies]
 nix = { workspace = true, features = ["fs", "process", "time"] }
 rustix = { workspace = true, features = ["alloc", "default", "fs", "std", "termios"] }
+usdt-impl = { workspace = true, features = ["des"] }
 
 [[bench]]
 name = "kithara-test-unify"
