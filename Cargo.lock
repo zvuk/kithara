@@ -5270,11 +5270,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "kithara-decode-gapless-tests"
+version = "0.0.1-alpha5"
+dependencies = [
+ "futures",
+ "kithara",
+ "kithara-integration-tests",
+ "kithara-test-dylib",
+ "kithara-test-fixtures",
+ "kithara-test-utils",
+ "reqwest",
+ "tempfile",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "kithara-decode-seek-tests"
+version = "0.0.1-alpha5"
+dependencies = [
+ "kithara",
+ "kithara-integration-tests",
+ "kithara-test-dylib",
+ "kithara-test-fixtures",
+ "kithara-test-utils",
+ "num-traits",
+ "tempfile",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "kithara-decode-tests"
 version = "0.0.1-alpha5"
 dependencies = [
  "derive_more",
- "futures",
  "kithara",
  "kithara-integration-tests",
  "kithara-test-dylib",
@@ -5282,7 +5312,6 @@ dependencies = [
  "kithara-test-utils",
  "num-traits",
  "reqwest",
- "tempfile",
  "tracing",
  "url",
 ]
@@ -6168,11 +6197,67 @@ dependencies = [
 ]
 
 [[package]]
-name = "kithara-play-tests"
+name = "kithara-play-quality-switch-tests"
 version = "0.0.1-alpha5"
 dependencies = [
  "cochlea-features",
  "derive_more",
+ "kithara",
+ "kithara-integration-tests",
+ "kithara-render",
+ "kithara-test-dylib",
+ "kithara-test-fixtures",
+ "kithara-test-utils",
+ "num-traits",
+ "rustfft",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "kithara-play-resource-tests"
+version = "0.0.1-alpha5"
+dependencies = [
+ "kithara",
+ "kithara-integration-tests",
+ "kithara-test-dylib",
+ "kithara-test-fixtures",
+ "kithara-test-utils",
+ "num-traits",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "kithara-play-seek-tests"
+version = "0.0.1-alpha5"
+dependencies = [
+ "kithara",
+ "kithara-integration-tests",
+ "kithara-test-dylib",
+ "kithara-test-fixtures",
+ "kithara-test-utils",
+ "num-traits",
+ "url",
+]
+
+[[package]]
+name = "kithara-play-stress-tests"
+version = "0.0.1-alpha5"
+dependencies = [
+ "kithara",
+ "kithara-integration-tests",
+ "kithara-test-dylib",
+ "kithara-test-utils",
+ "num-traits",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "kithara-play-tests"
+version = "0.0.1-alpha5"
+dependencies = [
  "kithara",
  "kithara-command",
  "kithara-config",
@@ -6182,7 +6267,6 @@ dependencies = [
  "kithara-test-fixtures",
  "kithara-test-utils",
  "num-traits",
- "rustfft",
  "tracing",
  "url",
 ]
@@ -6512,6 +6596,15 @@ dependencies = [
  "num-traits",
  "serde",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "kithara-sync-oracle-tests"
+version = "0.0.1-alpha5"
+dependencies = [
+ "kithara-integration-tests",
+ "kithara-test-fixtures",
+ "kithara-test-utils",
 ]
 
 [[package]]

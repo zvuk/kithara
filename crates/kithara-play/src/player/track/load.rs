@@ -138,6 +138,7 @@ impl PlayerImpl {
         self.source_basis = prepared;
         self.observed_source = prepared;
         self.extent = Extent::of(prepared);
+        self.segment.load_entry = true;
         if let Some(loading) = self.loading.as_mut() {
             loading.opened = Some(pcm);
         }
@@ -154,11 +155,7 @@ impl PlayerImpl {
             .as_mut()
             .and_then(|loading| loading.speed.take());
         let entry = match speed {
-            Some((speed, _)) => prepared
-                .map(|meta| meta.timestamp)
-                .ok_or(PlayError::Untimed)
-                .and_then(|from| self.segment_with(from, None, speed, out))
-                .map(drop),
+            Some((speed, target)) => self.execute_speed(speed, target, When::Next, out).map(drop),
             None => Ok(()),
         };
         if let Err(error) = entry.and_then(|()| self.attach(out)) {
