@@ -17,8 +17,10 @@ use super::state::Position;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Segment {
     pub(super) id: SegmentId,
-    /// The media position the segment starts from, once it is known.
+    /// The raw source position the segment starts from, once it is known.
     pub(super) origin: Option<Position>,
+    /// The raw origin inherits the owner's exact content entry.
+    pub(super) load_entry: bool,
     /// The speed the segment starts at.
     pub(super) speed: f32,
     /// The lane's latest readiness report names this segment.
@@ -37,6 +39,7 @@ impl Segment {
         Self {
             id,
             origin,
+            load_entry: false,
             speed,
             ready: false,
             request: None,
