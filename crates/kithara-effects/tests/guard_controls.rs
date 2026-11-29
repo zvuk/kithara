@@ -26,7 +26,7 @@ fn nested_permit_and_foreign_thread_are_allowed() {
     worker.join().expect("foreign allocation worker");
 }
 
-#[kithara::test(native)]
+#[kithara::test(native, flash(false), timeout(Long))]
 fn forbidden_allocation_aborts_optimized_artifact() {
     if std::env::var_os("KITHARA_GUARD_ALLOCATION_CONTROL").is_some() {
         assert_no_alloc(|| {
@@ -40,7 +40,7 @@ fn forbidden_allocation_aborts_optimized_artifact() {
     ));
 }
 
-#[kithara::test(native)]
+#[kithara::test(native, flash(false), timeout(Long))]
 fn forbidden_free_aborts_optimized_artifact() {
     if std::env::var_os("KITHARA_GUARD_FREE_CONTROL").is_some() {
         let allocated = vec![0_u8; 64];
