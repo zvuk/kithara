@@ -98,13 +98,11 @@ fn normal_transitive_deps(
         .iter()
         .map(|pkg| (pkg.id.repr.as_str(), pkg))
         .collect();
-    let Some(start) = metadata
+    let start = metadata
         .packages
         .iter()
         .find(|pkg| pkg.name.as_str() == pkg_name)
-    else {
-        return HashSet::new();
-    };
+        .unwrap_or_else(|| panic!("workspace package `{pkg_name}` not found in cargo metadata"));
 
     let mut visited = HashSet::new();
     let mut queue = VecDeque::new();
