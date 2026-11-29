@@ -33,14 +33,12 @@ static COUNTERS: Counters = Counters::new();
 /// stands below where it started.
 #[must_use]
 pub fn live_bytes() -> usize {
-    excluded::enter_measured_thread();
     above_zero(COUNTERS.live.load(Ordering::Relaxed))
 }
 
 /// Highest live heap since the last [`reset_peak`].
 #[must_use]
 pub fn peak_bytes() -> usize {
-    excluded::enter_measured_thread();
     above_zero(COUNTERS.peak.load(Ordering::Relaxed))
 }
 
@@ -52,7 +50,6 @@ fn above_zero(balance: isize) -> usize {
 
 /// Drop the recorded peak to what is live now.
 pub fn reset_peak() {
-    excluded::enter_measured_thread();
     COUNTERS
         .peak
         .store(COUNTERS.live.load(Ordering::Relaxed), Ordering::Relaxed);
@@ -63,7 +60,6 @@ pub fn reset_peak() {
 /// The value stays alive across the measurement and is handed back, so a
 /// caller measures what a subsystem *holds*, not what it touched and freed.
 pub fn measure<T, Build: FnOnce() -> T>(build: Build) -> (T, Heap) {
-    excluded::enter_measured_thread();
     let before = live_bytes();
     reset_peak();
     let built = build();

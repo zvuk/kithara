@@ -10,19 +10,10 @@ use std::{
     thread::{Builder, JoinHandle},
 };
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ThreadMode {
-    BootstrapMain,
-    Counted,
-    Unseen,
-}
-
-static MAIN_CLAIMED: AtomicBool = AtomicBool::new(false);
 static REGISTRY: ExcludedRegistry = ExcludedRegistry::new();
 
 thread_local! {
     static EXCLUDED: Cell<bool> = const { Cell::new(false) };
-    static MODE: Cell<ThreadMode> = const { Cell::new(ThreadMode::Unseen) };
 }
 
 /// Excludes this thread's allocations from heap accounting until dropped, restoring the previous state.
@@ -78,32 +69,8 @@ where
     Ok(handle)
 }
 
-pub(super) fn enter_measured_thread() {
-    MAIN_CLAIMED.store(true, Ordering::Relaxed);
-    let _ = MODE.try_with(|mode| mode.set(ThreadMode::Counted));
-}
-
 pub(super) fn is_active() -> bool {
-    if EXCLUDED.try_with(Cell::get).unwrap_or(false) {
-        return true;
-    }
-    MODE.try_with(|mode| match mode.get() {
-        ThreadMode::Counted => false,
-        ThreadMode::BootstrapMain => true,
-        ThreadMode::Unseen => {
-            let next = if MAIN_CLAIMED
-                .compare_exchange(false, true, Ordering::Relaxed, Ordering::Relaxed)
-                .is_ok()
-            {
-                ThreadMode::BootstrapMain
-            } else {
-                ThreadMode::Counted
-            };
-            mode.set(next);
-            next == ThreadMode::BootstrapMain
-        }
-    })
-    .unwrap_or(false)
+    EXCLUDED.try_with(Cell::get).unwrap_or(false)
 }
 
 pub(super) fn insert(ptr: *mut u8) -> bool {

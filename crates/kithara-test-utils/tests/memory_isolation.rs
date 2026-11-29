@@ -112,6 +112,7 @@ fn worker_allocations_remain_visible_after_the_shared_owner_drops() {
             sync.wait();
             drop(retained);
             sync.wait();
+            sync.wait();
         });
 
         sync.wait();
@@ -125,6 +126,7 @@ fn worker_allocations_remain_visible_after_the_shared_owner_drops() {
         sync.wait();
         sync.wait();
         let after_release = memory::live_bytes();
+        sync.wait();
         worker.join().expect("the retaining worker must finish");
         (before, with_owner, after_drop, after_release)
     });
@@ -218,6 +220,7 @@ fn counted_allocation_freed_on_excluded_thread_releases_balance() {
                     .expect("the counted sender sent its allocation");
                 drop(buf);
                 sync.wait();
+                sync.wait();
             })
         };
 
@@ -229,6 +232,7 @@ fn counted_allocation_freed_on_excluded_thread_releases_balance() {
         sync.wait();
         sync.wait();
         let after_excluded_drop = memory::live_bytes();
+        sync.wait();
         worker.join().expect("the excluded consumer must finish");
         (before, while_held, after_excluded_drop)
     });
