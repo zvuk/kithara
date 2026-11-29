@@ -5660,6 +5660,7 @@ dependencies = [
  "cochlea-score",
  "delegate",
  "derive_more",
+ "ffmpeg-next",
  "futures-lite",
  "hex",
  "hls_m3u8",
