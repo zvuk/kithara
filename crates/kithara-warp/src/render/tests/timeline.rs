@@ -206,11 +206,11 @@ fn live_unity_transition_drains_active_backend_tail(
             .source_ratio_at(0)
             .expect("source position");
         assert_eq!(
-            before.0 % before.1.get() * 2,
+            before.0 % before.1 * 2,
             before.1.get(),
             "the fixture exercises an exact half-frame tie"
         );
-        let snapped = before.0 / before.1.get() + 1;
+        let snapped = before.0 / before.1 + 1;
         assert!(
             before.0 < u128::from(source) * before.1.get(),
             "the active engine retains decoded lookahead"

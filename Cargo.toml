@@ -512,6 +512,7 @@ lucide-icons = { version = "1.52", default-features = false }
 masonry = "0.4"
 memory-stats = "1.2"
 metabench = "0.3.0"
+mimalloc = { version = "0.1.52", default-features = false }
 mmap-io = { version = "1.0", default-features = false }
 naga = { version = "27", features = ["wgsl-in", "termcolor"] }
 ndk-context = "0.1.1"

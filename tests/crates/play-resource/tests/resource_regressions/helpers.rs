@@ -125,7 +125,7 @@ pub(super) fn resource_config(
     backend: DecoderBackend,
     hint: Option<&str>,
 ) -> ResourceConfig<TestPools> {
-    ResourceConfig::for_src(ResourceSrc::parse(url.as_str()).unwrap())
+    ResourceConfig::for_src(ResourceSrc::parse(url.as_str()).expect("valid fixture url"))
         .downloader(create_test_downloader())
         .store(store)
         .maybe_hint(hint)

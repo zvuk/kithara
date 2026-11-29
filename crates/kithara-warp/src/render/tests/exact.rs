@@ -481,7 +481,7 @@ fn switching_to_keylock_retains_the_full_reprime_history(#[case] backend: Stretc
         .history_position(needed as u64)
         .expect("mapped history");
     assert!(
-        numerator / denominator.get()
+        numerator / denominator
             >= u128::try_from(resident.start).expect("resident source start is nonnegative")
     );
     let output = mapped_render(&mut renderer, &mut source, 7);
