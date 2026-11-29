@@ -1,10 +1,12 @@
+use std::num::NonZeroUsize;
+
 use kithara_bufpool::{HasPool, PoolRegion, SampleBuffer};
 #[cfg(not(target_arch = "wasm32"))]
 use kithara_platform::time::{Duration, ThreadTime, WallInstant};
 use kithara_signal::{AudioSpec, SampleCount};
 use kithara_stretch::{
-    BackendCapabilities, ElasticConfig, ElasticEngine, ElasticError, StretchKind, build_engine,
-    build_varispeed_engine,
+    BackendCapabilities, ElasticConfig, ElasticEngine, ElasticError, StretchKind,
+    backend_capabilities, build_engine, build_varispeed_engine,
 };
 use num_traits::ToPrimitive;
 use tracing::warn;
@@ -93,13 +95,22 @@ where
         let mut replacement_frames = reusable_residency
             .as_ref()
             .map_or(0, |resident| resident.replacement.capacity() / channels);
+        let mut prepared_engine: Option<Box<dyn ElasticEngine>> = None;
+        let wants_kind_engine =
+            pitch_engine || !kind.capabilities().contains(BackendCapabilities::RATE);
         let measured = (|| -> Result<(), ElasticError> {
             for backend in
                 StretchKind::supporting(BackendCapabilities::RATE).filter(|_| measure_capabilities)
             {
-                let capabilities = Self::config_for(backend, config, spec, pools)
-                    .and_then(build_engine)
-                    .map(|engine| engine.capabilities())?;
+                let capabilities = if backend == kind && wants_kind_engine {
+                    let engine =
+                        Self::config_for(backend, config, spec, pools).and_then(build_engine)?;
+                    let capabilities = engine.capabilities();
+                    prepared_engine = Some(engine);
+                    capabilities
+                } else {
+                    Self::config_for(backend, config, spec, pools).and_then(backend_capabilities)?
+                };
                 {
                     let latency = capabilities.latency();
                     history_frames = history_frames.max(latency.first().saturating_mul(12));
@@ -128,13 +139,15 @@ where
             Ok(())
         })();
         measured
-            .and_then(|()| Self::config_for(kind, config, spec, pools))
-            .and_then(|config| {
-                if pitch_engine || !kind.capabilities().contains(BackendCapabilities::RATE) {
-                    build_engine(config)
-                } else {
-                    build_varispeed_engine(config)
-                }
+            .and_then(|()| {
+                Self::finish_target_engine(
+                    kind,
+                    wants_kind_engine,
+                    prepared_engine,
+                    config,
+                    spec,
+                    pools,
+                )
             })
             .and_then(|engine| {
                 let channels = usize::from(spec.channels.max(1));
@@ -166,7 +179,12 @@ where
                         .ok_or(ElasticError::SampleCountOverflow)?,
                 );
                 let pending = Self::prepare_buffer(pools, reusable_pending, pending_samples.get())?;
-                let scratch_samples = Self::scratch_samples(engine.as_ref(), spec)?;
+                let scratch_samples = Self::scratch_samples(
+                    engine.as_ref(),
+                    spec,
+                    config.render_quantum_frames(),
+                    source_block_frames,
+                )?;
                 let scratch = Self::prepare_buffer(pools, reusable_scratch, scratch_samples.get())?;
                 let activation_samples = engine
                     .capabilities()
@@ -189,10 +207,10 @@ where
                     .transpose()?;
                 Ok(PreparedTarget {
                     projection,
-                    residency: Some(residency),
                     activation_scratch: Some(activation_scratch),
                     engine: Some(engine),
                     pending_source: Some(pending),
+                    residency: Some(residency),
                     scratch: Some(scratch),
                 })
             })
@@ -260,13 +278,51 @@ where
         })
     }
 
+    fn finish_target_engine(
+        kind: StretchKind,
+        wants_kind_engine: bool,
+        prepared_engine: Option<Box<dyn ElasticEngine>>,
+        config: &crate::WarpConfig,
+        spec: AudioSpec,
+        pools: &PoolRegion<S>,
+    ) -> Result<Box<dyn ElasticEngine>, ElasticError> {
+        prepared_engine.map_or_else(
+            || {
+                Self::config_for(kind, config, spec, pools).and_then(|config| {
+                    if wants_kind_engine {
+                        build_engine(config)
+                    } else {
+                        build_varispeed_engine(config)
+                    }
+                })
+            },
+            Ok,
+        )
+    }
+
     fn scratch_samples(
         engine: &dyn ElasticEngine,
         spec: AudioSpec,
+        render_quantum_frames: Option<NonZeroUsize>,
+        source_block_frames: NonZeroUsize,
     ) -> Result<SampleCount, ElasticError> {
         let capabilities = engine.capabilities();
-        capabilities
-            .max_output_frames()
+        let max_output_frames = capabilities.max_output_frames();
+        let frames = if capabilities
+            .functions()
+            .contains(BackendCapabilities::KEYLOCK)
+        {
+            render_quantum_frames.map_or(max_output_frames, |quantum| {
+                quantum
+                    .get()
+                    .max(capabilities.latency().second())
+                    .max(source_block_frames.get())
+                    .min(max_output_frames)
+            })
+        } else {
+            max_output_frames
+        };
+        frames
             .checked_mul(usize::from(spec.channels.max(1)))
             .map(SampleCount::new)
             .ok_or(ElasticError::SampleCountOverflow)
@@ -281,7 +337,12 @@ where
             drop(self.deferred_scratch.take());
             return;
         };
-        let required = match Self::scratch_samples(engine, self.spec) {
+        let required = match Self::scratch_samples(
+            engine,
+            self.spec,
+            self.render_quantum_frames,
+            self.source_block_frames,
+        ) {
             Ok(required) => required,
             Err(error) => {
                 warn!(%error, "time-stretch output scratch sizing failed");
@@ -289,10 +350,14 @@ where
                 return;
             }
         };
-        let mut scratch = self
-            .deferred_scratch
-            .take()
-            .unwrap_or_else(|| self.pools.get::<f32>());
+        let mut scratch = match self.deferred_scratch.take() {
+            Some(buffer) if buffer.capacity() >= required.get() => buffer,
+            other => {
+                let scratch = self.pools.get::<f32>();
+                drop(other);
+                scratch
+            }
+        };
         scratch.clear();
         if scratch.try_reserve(required.get()).is_err() {
             warn!("pool capacity exhausted while preparing time-stretch output scratch");

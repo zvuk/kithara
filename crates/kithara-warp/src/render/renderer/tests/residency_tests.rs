@@ -286,3 +286,51 @@ fn lost_source_history_terminates_until_an_explicit_reset(#[case] start: u64) {
     renderer.reset();
     quantum(&mut renderer, &mut source);
 }
+
+#[kithara::test]
+fn remember_mapping_trims_oldest_frames_preserving_history_window() {
+    use kithara_signal::SourceSpan as Span;
+
+    use crate::render::renderer::residency::SourceResidency as Res;
+
+    let (rate, nz) = (
+        NonZeroU32::new(44_100).expect("sr"),
+        std::num::NonZeroU128::MIN,
+    );
+    for history in [0, 32, 100] {
+        let mut residency = Res::prepare(&pools(), None, history, 512, 0, 2).expect("residency");
+        let (mut expected, mut src) = (Vec::<Span>::new(), 0_u64);
+        for (i, frames) in [20_u64, 25, 60, 15, 110, 40, 10].into_iter().enumerate() {
+            let spd = if i.is_multiple_of(2) { 1 } else { 3 };
+            let span = Span::try_from((src.into(), spd, nz, rate, frames)).expect("span");
+            src += u64::try_from(spd).expect("u64") * frames;
+            residency.remember_mapping(span).expect("remember");
+            if let Some(joined) = expected.last_mut().and_then(|p| p.followed_by(span)) {
+                *expected.last_mut().expect("last") = joined;
+            } else {
+                expected.push(span);
+            }
+            let (mut rem, mut keep) = (u64::try_from(history).expect("u64"), 0);
+            for m in expected.iter_mut().rev() {
+                let len = m.output_frames();
+                let take = len.min(rem);
+                *m = m.for_output_range(len - take..len).expect("slice");
+                rem -= take;
+                keep += usize::from(take > 0);
+            }
+            expected.drain(..expected.len() - keep);
+            let total: u64 = expected.iter().map(Span::output_frames).sum();
+            for off in 0..=total + 5 {
+                let (mut left, mut ref_pos) = (off, None);
+                for s in expected.iter().rev() {
+                    if left <= s.output_frames() {
+                        ref_pos = s.source_ratio_at(s.output_frames() - left);
+                        break;
+                    }
+                    left -= s.output_frames();
+                }
+                assert_eq!(residency.history_position(off), ref_pos);
+            }
+        }
+    }
+}
