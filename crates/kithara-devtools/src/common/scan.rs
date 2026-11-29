@@ -12,9 +12,13 @@
 //! unreadable file is remembered as absent, as each check already treated it.
 
 use std::{
+    borrow::Borrow,
     collections::HashMap,
+    convert::Infallible,
+    hash::Hash,
     path::{Path, PathBuf},
-    sync::{Arc, RwLock},
+    result::Result as StdResult,
+    sync::{Arc, Mutex, OnceLock, PoisonError, RwLock},
 };
 
 use anyhow::{Context as _, Result};
@@ -26,13 +30,36 @@ use super::{
 };
 
 #[derive(Debug)]
+struct SourceGeneration {
+    digest: OnceLock<Option<[u8; 32]>>,
+    text: Option<Arc<String>>,
+}
+
+impl SourceGeneration {
+    fn digest(&self) -> Option<[u8; 32]> {
+        *self.digest.get_or_init(|| {
+            self.text
+                .as_deref()
+                .map(|source| Sha256::digest(source.as_bytes()).into())
+        })
+    }
+
+    fn from_text(text: Option<Arc<String>>) -> Self {
+        Self {
+            text,
+            digest: OnceLock::new(),
+        }
+    }
+}
+
+#[derive(Debug)]
 pub struct Scan {
-    workspace_root: PathBuf,
+    write_lock: Mutex<()>,
     /// The one file a view made by `for_file` holds.
     only: Option<Arc<Vec<PathBuf>>>,
-    digests: RwLock<HashMap<PathBuf, Option<[u8; 32]>>>,
+    workspace_root: PathBuf,
     rs_files: RwLock<HashMap<Scope, Arc<Vec<PathBuf>>>>,
-    sources: RwLock<HashMap<PathBuf, Option<Arc<String>>>>,
+    sources: RwLock<HashMap<PathBuf, Arc<SourceGeneration>>>,
     text_files: RwLock<HashMap<Scope, Arc<Vec<PathBuf>>>>,
 }
 
@@ -40,72 +67,66 @@ impl Scan {
     #[must_use]
     pub fn new(workspace_root: &Path) -> Self {
         Self {
-            workspace_root: workspace_root.to_path_buf(),
+            write_lock: Mutex::new(()),
             only: None,
-            digests: RwLock::new(HashMap::new()),
+            workspace_root: workspace_root.to_path_buf(),
             rs_files: RwLock::new(HashMap::new()),
             sources: RwLock::new(HashMap::new()),
             text_files: RwLock::new(HashMap::new()),
         }
     }
 
-    /// The SHA-256 of `path`'s contents, or `None` if it cannot be read.
-    ///
-    /// Hashed once per path from the shared source text, so a run that asks
-    /// every check about the same file hashes its bytes once.
-    #[must_use]
-    pub fn digest(&self, path: &Path) -> Option<[u8; 32]> {
-        if let Some(hit) = self
-            .digests
-            .read()
-            .ok()
-            .and_then(|map| map.get(path).copied())
-        {
-            return hit;
-        }
-        let computed = self
-            .source(path)
-            .map(|source| Sha256::digest(source.as_bytes()).into());
-        if let Ok(mut map) = self.digests.write() {
-            map.insert(path.to_path_buf(), computed);
-        }
-        computed
-    }
-
     /// A view of the workspace holding `path` alone.
     ///
     /// Every file list it answers is that one path, whatever scope is asked
-    /// for, and its text is the one this scan read. A check run over it
-    /// judges that file and nothing else, which is what lets its verdict be
-    /// kept per file.
+    /// for, and its generation is the one this scan captured when the view was
+    /// created. A check run over it judges that file and nothing else, which is
+    /// what lets its verdict be kept per file.
     #[must_use]
     pub fn for_file(&self, path: &Path) -> Self {
-        let sources = HashMap::from([(path.to_path_buf(), self.source(path))]);
+        let sources = HashMap::from([(path.to_path_buf(), self.generation(path))]);
         Self {
-            workspace_root: self.workspace_root.clone(),
+            write_lock: Mutex::new(()),
             only: Some(Arc::new(vec![path.to_path_buf()])),
-            digests: RwLock::new(HashMap::new()),
+            workspace_root: self.workspace_root.clone(),
             rs_files: RwLock::new(HashMap::new()),
             sources: RwLock::new(sources),
             text_files: RwLock::new(HashMap::new()),
         }
     }
 
+    fn generation(&self, path: &Path) -> Arc<SourceGeneration> {
+        let Ok(generation) = Self::memoise(&self.sources, path, || {
+            Ok::<_, Infallible>(SourceGeneration::from_text(
+                std::fs::read_to_string(path).ok().map(Arc::new),
+            ))
+        });
+        generation
+    }
+
     /// Read-check-write under two short locks rather than one long one: the
-    /// walk runs unlocked, so a second scope asking at the same time is not
-    /// held behind it. A race merely walks twice and keeps the later answer,
-    /// which is the same answer.
-    fn memoise<K, V, F>(cell: &RwLock<HashMap<K, Arc<V>>>, key: &K, produce: F) -> Result<Arc<V>>
+    /// I/O runs unlocked so parallel checks and unrelated walks are not held
+    /// behind it. If another publication won the race while `produce` ran, the
+    /// winning entry is kept and returned rather than overwritten.
+    fn memoise<K, Q, V, E, F>(
+        cell: &RwLock<HashMap<K, Arc<V>>>,
+        key: &Q,
+        produce: F,
+    ) -> StdResult<Arc<V>, E>
     where
-        K: Clone + Eq + std::hash::Hash,
-        F: FnOnce() -> Result<V>,
+        K: Borrow<Q> + Eq + Hash,
+        Q: ?Sized + Eq + Hash + ToOwned<Owned = K>,
+        F: FnOnce() -> StdResult<V, E>,
     {
         if let Some(hit) = cell.read().ok().and_then(|map| map.get(key).cloned()) {
             return Ok(hit);
         }
         let value = Arc::new(produce()?);
         if let Ok(mut map) = cell.write() {
-            map.insert(key.clone(), Arc::clone(&value));
+            if let Some(existing) = map.get(key) {
+                return Ok(Arc::clone(existing));
+            }
+            map.insert(key.to_owned(), Arc::clone(&value));
         }
         Ok(value)
     }
@@ -140,24 +161,6 @@ impl Scan {
         })
     }
 
-    /// The contents of `path`, read once, or `None` if it cannot be read.
-    #[must_use]
-    pub fn source(&self, path: &Path) -> Option<Arc<String>> {
-        if let Some(hit) = self
-            .sources
-            .read()
-            .ok()
-            .and_then(|map| map.get(path).cloned())
-        {
-            return hit;
-        }
-        let read = std::fs::read_to_string(path).ok().map(Arc::new);
-        if let Ok(mut map) = self.sources.write() {
-            map.insert(path.to_path_buf(), read.clone());
-        }
-        read
-    }
-
     /// The tracked text files under `scope`, walked once per distinct scope.
     ///
     /// # Errors
@@ -173,8 +176,8 @@ impl Scan {
         })
     }
 
-    /// Write `contents` to `path` and make it the text every later reader of
-    /// this scan sees.
+    /// Write `contents` to `path` and publish a new source generation so every
+    /// later read, parse, and digest in this scan sees the new bytes.
     ///
     /// An autofix writes through here: the next fix in the same run then edits
     /// what this one left instead of the text read before it, which it would
@@ -184,11 +187,35 @@ impl Scan {
     ///
     /// Returns an error if the file cannot be written.
     pub fn write(&self, path: &Path, contents: String) -> Result<()> {
+        let _guard = self
+            .write_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         std::fs::write(path, &contents).with_context(|| format!("write {}", path.display()))?;
+        let generation = Arc::new(SourceGeneration::from_text(Some(Arc::new(contents))));
         if let Ok(mut map) = self.sources.write() {
-            map.insert(path.to_path_buf(), Some(Arc::new(contents)));
+            map.insert(path.to_path_buf(), generation);
         }
         Ok(())
+    }
+
+    delegate::delegate! {
+        to self {
+            /// The SHA-256 of `path`'s contents, or `None` if it cannot be read.
+            ///
+            /// Hashed once per source generation from its owned bytes, so a run that
+            /// asks every check about the same file hashes its bytes once and never
+            /// disagrees with the cached source text.
+            #[must_use]
+            #[expr($.digest())]
+            #[call(generation)]
+            pub fn digest(&self, path: &Path) -> Option<[u8; 32]>;
+            /// The contents of `path`, read once, or `None` if it cannot be read.
+            #[must_use]
+            #[expr($.text.clone())]
+            #[call(generation)]
+            pub fn source(&self, path: &Path) -> Option<Arc<String>>;
+        }
     }
 }
 
@@ -245,6 +272,96 @@ mod tests {
     }
 
     #[test]
+    fn write_updates_cached_source_parse_and_digest_together() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("lib.rs");
+        let before = "fn before() {}";
+        let after = "fn after() {}";
+        std::fs::write(&path, before).expect("write before");
+        let scan = Scan::new(dir.path());
+
+        let before_digest = scan.digest(&path).expect("digest before");
+        assert_eq!(
+            before_digest,
+            <[u8; 32]>::from(Sha256::digest(before.as_bytes()))
+        );
+
+        scan.write(&path, after.to_string()).expect("owned write");
+
+        let expected_after_digest: [u8; 32] = Sha256::digest(after.as_bytes()).into();
+        assert_eq!(scan.digest(&path), Some(expected_after_digest));
+        assert_ne!(scan.digest(&path), Some(before_digest));
+        assert_eq!(scan.source(&path).expect("source after").as_str(), after);
+
+        let parsed = scan.parse_file(&path).expect("parse after");
+        let syn::Item::Fn(func) = &parsed.items[0] else {
+            panic!("expected function item");
+        };
+        assert_eq!(func.sig.ident, "after");
+        assert_eq!(std::fs::read_to_string(&path).expect("disk"), after);
+    }
+
+    #[test]
+    fn failed_write_reports_error_and_does_not_publish_proposed_bytes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("lib.rs");
+        let before = "fn before() {}";
+        std::fs::write(&path, before).expect("write before");
+        let scan = Scan::new(dir.path());
+
+        let before_digest = scan.digest(&path).expect("digest before");
+        std::fs::remove_file(&path).expect("remove file");
+        std::fs::create_dir(&path).expect("replace with directory");
+
+        let err = scan.write(&path, "fn proposed() {}".to_string());
+        assert!(err.is_err(), "writing to a directory must fail");
+        assert_eq!(scan.source(&path).expect("retained").as_str(), before);
+        assert_eq!(scan.digest(&path), Some(before_digest));
+
+        let uncached_dir = dir.path().join("unwritable");
+        std::fs::create_dir(&uncached_dir).expect("mkdir");
+        assert!(
+            scan.write(&uncached_dir, "fn proposed() {}".to_string())
+                .is_err()
+        );
+        assert!(scan.source(&uncached_dir).is_none());
+        assert!(scan.digest(&uncached_dir).is_none());
+    }
+
+    #[test]
+    fn file_view_keeps_captured_bytes_and_digest_after_parent_write() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("crates/one/src")).expect("mkdir");
+        let lib = dir.path().join("crates/one/src/lib.rs");
+        let before = "fn one() {}";
+        let after = "fn two() {}";
+        std::fs::write(&lib, before).expect("write");
+        let scan = Scan::new(dir.path());
+        let before_digest: [u8; 32] = Sha256::digest(before.as_bytes()).into();
+        let after_digest: [u8; 32] = Sha256::digest(after.as_bytes()).into();
+
+        let view = scan.for_file(&lib);
+        scan.write(&lib, after.to_string()).expect("parent write");
+
+        assert_eq!(view.source(&lib).expect("view source").as_str(), before);
+        assert_eq!(view.digest(&lib), Some(before_digest));
+        assert_eq!(scan.source(&lib).expect("parent source").as_str(), after);
+        assert_eq!(scan.digest(&lib), Some(after_digest));
+
+        let other_scope = Scope::new(vec!["unrelated".into()], vec![]);
+        assert_eq!(
+            view.rs_files(&other_scope).expect("rs_files").as_slice(),
+            std::slice::from_ref(&lib)
+        );
+        assert_eq!(
+            view.text_files(&other_scope)
+                .expect("text_files")
+                .as_slice(),
+            std::slice::from_ref(&lib)
+        );
+    }
+
+    #[test]
     fn a_digest_names_the_bytes_this_scan_read() {
         let dir = tempfile::tempdir().expect("tempdir");
         let one = dir.path().join("one.rs");
@@ -283,5 +400,47 @@ mod tests {
             &all,
             &scan.rs_files(&Scope::default()).expect("cached")
         ));
+    }
+
+    #[test]
+    fn late_initial_read_cannot_overwrite_winning_owned_write() {
+        use std::sync::Barrier;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("lib.rs");
+        let old_src = "fn old() {}";
+        let new_src = "fn new() {}";
+        std::fs::write(&path, old_src).expect("write old");
+        let scan = Scan::new(dir.path());
+
+        let read_completed = Barrier::new(2);
+        let write_published = Barrier::new(2);
+
+        let losing_read = std::thread::scope(|scope| {
+            let reader = scope.spawn(|| {
+                let Ok(generation) = Scan::memoise(&scan.sources, path.as_path(), || {
+                    let text = std::fs::read_to_string(&path).ok().map(Arc::new);
+                    read_completed.wait();
+                    write_published.wait();
+                    Ok::<_, Infallible>(SourceGeneration::from_text(text))
+                });
+                generation
+            });
+
+            read_completed.wait();
+            scan.write(&path, new_src.to_string()).expect("owned write");
+            write_published.wait();
+
+            reader.join().expect("reader thread")
+        });
+
+        let expected_digest: [u8; 32] = Sha256::digest(new_src.as_bytes()).into();
+        let winning_text = losing_read.text.as_ref().expect("winning text");
+        let scan_text = scan.source(&path).expect("scan text");
+        assert_eq!(winning_text.as_str(), new_src);
+        assert_eq!(losing_read.digest(), Some(expected_digest));
+        assert_eq!(scan_text.as_str(), new_src);
+        assert_eq!(scan.digest(&path), Some(expected_digest));
+        assert!(Arc::ptr_eq(winning_text, &scan_text));
     }
 }
