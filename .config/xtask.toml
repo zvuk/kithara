@@ -158,6 +158,7 @@ lockbud_exclude = [
   "kithara-queue-zvuk-tests",
   "kithara-stream-tests",
   "kithara-sync-tests",
+  "kithara-sync-oracle-tests",
   "kithara-warp-tests",
   "kithara-test-macros",
   "kithara-test-utils",
@@ -733,6 +734,7 @@ cargo.packages = [
   "kithara-audio-tests",
   "kithara-sync",
   "kithara-sync-tests",
+  "kithara-sync-oracle-tests",
   "kithara-file",
   "kithara-file-tests",
   "kithara-hls",
@@ -815,6 +817,7 @@ cargo.packages = [
   "kithara-stretch",
   "kithara-sync",
   "kithara-sync-tests",
+  "kithara-sync-oracle-tests",
   "kithara-warp",
   "kithara-warp-tests",
   "kithara-waveform",
@@ -866,6 +869,7 @@ cargo.packages = [
   "kithara-stream-tests",
   "kithara-warp-tests",
   "kithara-sync-tests",
+  "kithara-sync-oracle-tests",
 ]
 cargo.profile = "test-release"
 
@@ -900,7 +904,12 @@ cargo.profile = "test-release"
 
 
 [test.lanes.sync]
-cargo.packages = ["kithara-sync", "kithara-link", "kithara-sync-tests"]
+cargo.packages = [
+  "kithara-sync",
+  "kithara-link",
+  "kithara-sync-tests",
+  "kithara-sync-oracle-tests",
+]
 cargo.profile = "test-release"
 
 [test.lanes.warp]
@@ -1341,6 +1350,7 @@ pr_review_line_limit = 5000
 # project migration, so a moved known failure stays known while a new failure
 # still blocks the pipeline.
 [ext.ci.verdict.id_aliases]
+"kithara-sync-tests::sync::sync_oracle::" = "kithara-sync-oracle-tests::sync::sync_oracle::"
 "kithara-hls-tests::hls::keys_integration::" = "kithara-hls-keys-tests::hls::keys_integration::"
 "kithara-hls-tests::hls_heavy::drm_stream_integrity::" = "kithara-hls-keys-tests::hls_heavy::drm_stream_integrity::"
 "kithara-assets::eviction_subscription::dropping_second_subscriber_preserves_first" = "kithara-assets::eviction_subscription::dropping_one_subscriber_preserves_the_other_second"
@@ -1409,15 +1419,15 @@ pr_review_line_limit = 5000
 "kithara-integration-tests::suite_light::kithara_play::sync_fixture_census::" = "kithara-sync-tests::sync::sync_fixture_census::"
 "suite_light::kithara_play::sync_listening::" = "kithara-sync-tests::sync::sync_listening::"
 "kithara-integration-tests::suite_light::kithara_play::sync_listening::" = "kithara-sync-tests::sync::sync_listening::"
-"suite_light::kithara_play::sync_oracle::" = "kithara-sync-tests::sync::sync_oracle::"
-"kithara-integration-tests::suite_light::kithara_play::sync_oracle::" = "kithara-sync-tests::sync::sync_oracle::"
+"suite_light::kithara_play::sync_oracle::" = "kithara-sync-oracle-tests::sync::sync_oracle::"
+"kithara-integration-tests::suite_light::kithara_play::sync_oracle::" = "kithara-sync-oracle-tests::sync::sync_oracle::"
 "suite_light::kithara_play::sync_product_matrix::" = "kithara-sync-tests::sync::sync_product_matrix::"
 "kithara-integration-tests::suite_light::kithara_play::sync_product_matrix::" = "kithara-sync-tests::sync::sync_product_matrix::"
 "suite_light::kithara_play::sync_runtime_oracles::" = "kithara-sync-tests::sync::sync_runtime_oracles::"
 "kithara-integration-tests::suite_light::kithara_play::sync_runtime_oracles::" = "kithara-sync-tests::sync::sync_runtime_oracles::"
 "kithara-play-tests::play::sync_fixture_census::" = "kithara-sync-tests::sync::sync_fixture_census::"
 "kithara-play-tests::play::sync_listening::" = "kithara-sync-tests::sync::sync_listening::"
-"kithara-play-tests::play::sync_oracle::" = "kithara-sync-tests::sync::sync_oracle::"
+"kithara-play-tests::play::sync_oracle::" = "kithara-sync-oracle-tests::sync::sync_oracle::"
 "kithara-play-tests::play::sync_product_matrix::" = "kithara-sync-tests::sync::sync_product_matrix::"
 "kithara-play-tests::play::sync_runtime_oracles::" = "kithara-sync-tests::sync::sync_runtime_oracles::"
 "kithara-integration-tests::suite_light::kithara_play::parameter_smoothing::queue_append_while_playing_does_not_wait_for_host" = "kithara-queue-tests::queue::append_while_playing::queue_append_while_playing_does_not_wait_for_host"
@@ -3379,9 +3389,9 @@ role = "platforms"
 kinds_gitlab = ["branch", "quarantine", "nightly"]
 kinds_github = []
 path_globs = [
-  "tests/wasm-runner/**",
-  "tests/wasm-runner-fixture/**",
-  "xtask/src/wasm/**",
+  "tests/wasm-runner/**/*",
+  "tests/wasm-runner-fixture/**/*",
+  "xtask/src/wasm/**/*",
   ".cargo/config.toml",
 ]
 timeout_minutes = 60
@@ -4049,6 +4059,14 @@ sources = [
 ]
 timeout_minutes = 180
 
+[ext.ci.planning.dedicated.host-replace-binary]
+owner = "xtask/src/ci/host/mac/services.rs"
+platforms = ["macos"]
+kinds = ["main"]
+semantics = { kind = "provisioning", acceptance = "native-exit" }
+sources = [".gitlab/ci/host.yml", "xtask/src/ci/host/mac/services.rs"]
+timeout_minutes = 30
+
 [ext.ci.planning.dedicated.network]
 owner = ".config/just/test.just"
 platforms = ["linux", "macos"]
@@ -4225,6 +4243,7 @@ timeout_minutes = 180
 ".gitlab/ci/deep.yml::deps:shear" = ["deps-shear"]
 ".gitlab/ci/deep.yml::deps:unused" = ["deps-unused"]
 ".gitlab/ci/host.yml::host:provision" = ["host-provision"]
+".gitlab/ci/host.yml::host:replace-binary" = ["host-replace-binary"]
 ".gitlab/ci/linux.yml::linux:arch" = ["linux-arch"]
 ".gitlab/ci/linux.yml::linux:broadcast" = ["linux-broadcast"]
 ".gitlab/ci/linux.yml::linux:check" = ["linux-check"]

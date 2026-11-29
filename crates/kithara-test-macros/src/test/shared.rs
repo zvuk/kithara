@@ -266,25 +266,30 @@ pub(crate) fn wrap_with_timeout(
                 let __body = move || { #body };
                 #[cfg(not(target_arch = "wasm32"))]
                 {
-                    let (tx, rx) = ::std::sync::mpsc::channel();
-                    let mut __thread_builder = ::std::thread::Builder::new();
-                    if let Some(__thread_name) = ::std::thread::current().name() {
-                        __thread_builder = __thread_builder.name(__thread_name.to_owned());
-                    }
-                    let handle = __thread_builder
-                        .spawn(move || {
-                            // Only the exit code or panic payload crosses threads. The
-                            // user's Termination type can contain a non-Send error.
-                            let __outcome = ::std::panic::catch_unwind(
-                                ::std::panic::AssertUnwindSafe(|| {
-                                    let __result: #result_type = ({ __body })();
-                                    ::std::process::Termination::report(__result)
-                                }),
-                            );
-                            let _ = tx.send(__outcome);
-                        })
-                        .expect("kithara sync test thread");
-                    match rx.recv_timeout(__timeout_dur) {
+                    let (handle, __recv) = {
+                        let _exclusion =
+                            ::kithara_test_utils::memory::exclude_current_thread();
+                        let (tx, rx) = ::std::sync::mpsc::channel();
+                        let mut __thread_builder = ::std::thread::Builder::new();
+                        if let Some(__thread_name) = ::std::thread::current().name() {
+                            __thread_builder = __thread_builder.name(__thread_name.to_owned());
+                        }
+                        let handle = __thread_builder
+                            .spawn(move || {
+                                // Only the exit code or panic payload crosses threads. The
+                                // user's Termination type can contain a non-Send error.
+                                let __outcome = ::std::panic::catch_unwind(
+                                    ::std::panic::AssertUnwindSafe(|| {
+                                        let __result: #result_type = ({ __body })();
+                                        ::std::process::Termination::report(__result)
+                                    }),
+                                );
+                                let _ = tx.send(__outcome);
+                            })
+                            .expect("kithara sync test thread");
+                        (handle, rx.recv_timeout(__timeout_dur))
+                    };
+                    match __recv {
                         Ok(Ok(__code)) => {
                             handle.join().ok();
                             __code
@@ -363,7 +368,7 @@ pub(crate) fn make_hard_timeout_watchdog(fn_name: &str) -> TokenStream2 {
         {
             let __done_w = __done.clone();
             let __fn = #fn_name;
-            ::std::thread::spawn(move || {
+            ::kithara_test_utils::memory::spawn_excluded("kithara-hard-timeout", move || {
                 ::std::thread::sleep(
                     __timeout_dur + ::std::time::Duration::from_secs(3),
                 );
@@ -382,7 +387,8 @@ pub(crate) fn make_hard_timeout_watchdog(fn_name: &str) -> TokenStream2 {
                     );
                     ::std::process::abort();
                 }
-            });
+            })
+            .expect("spawn hard-timeout watchdog");
         }
     }
 }

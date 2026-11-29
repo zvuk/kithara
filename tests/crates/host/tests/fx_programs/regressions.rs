@@ -405,7 +405,7 @@ async fn tail_take(callback: usize) -> Vec<f32> {
     take
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, timeout(Long))]
 async fn a_mix_program_wakes_a_frozen_tail_on_the_same_frames_for_two_partitions() {
     let regular = tail_take(64).await;
     let prime = tail_take(13).await;

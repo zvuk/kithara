@@ -1,0 +1,24 @@
+[package]
+name = "kithara-sync-oracle-tests"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+publish = false
+autotests = false
+
+[package.metadata.cargo-machete]
+# `kithara-test-utils` is reached only through the `#[kithara::test]` expansion.
+ignored = ["kithara-test-utils"]
+
+[dependencies]
+kithara-integration-tests = { workspace = true, default-features = false, features = ["cochlea"] }
+kithara-test-fixtures = { workspace = true, default-features = false, features = ["rhythm", "wav"] }
+kithara-test-utils = { workspace = true, default-features = false, features = ["test"] }
+
+[lints]
+workspace = true
+
+[[test]]
+name = "sync"
+path = "tests/suite.rs"
