@@ -54,6 +54,30 @@ fn pins_quiescence(entry: &Entry, reg: &Registry) -> bool {
         .is_some_and(|p| reg.bridged.contains(&p.thread))
 }
 
+impl FlashInner {
+    fn write_sync_holders(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Ok(holders) = self.sync_holders.try_lock() else {
+            return Ok(());
+        };
+        for (key, holder) in &*holders {
+            if let Ok(state) = holder.state.try_lock()
+                && state.running
+            {
+                writeln!(
+                    f,
+                    "  active holder thread={key:?} name={} held_for_real_ns={} resumed_from={}",
+                    holder.name.as_deref().unwrap_or("<unnamed>"),
+                    self.clock
+                        .real_now_nanos()
+                        .saturating_sub(state.resumed_at_real_ns),
+                    state.resumed_from,
+                )?;
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Diagnostic snapshot of the engine for hang dumps: counters, who pins
 /// quiescence, every parked waiter (with the async primitive it is parked on and
 /// the task waiting), plus every recorded engine primitive. Uses `try_lock` so a
@@ -95,17 +119,7 @@ impl fmt::Display for FlashInner {
             }
             writeln!(f)?;
         }
-        for (key, holder) in &s.registry.active_sync_holders {
-            writeln!(
-                f,
-                "  active holder thread={key:?} name={} held_for_real_ns={} resumed_from={}",
-                holder.name.as_deref().unwrap_or("<unnamed>"),
-                self.clock
-                    .real_now_nanos()
-                    .saturating_sub(holder.resumed_at_real_ns),
-                holder.resumed_from,
-            )?;
-        }
+        self.write_sync_holders(f)?;
         for ((deadline, id), entry) in &s.sched.timed {
             write!(
                 f,
