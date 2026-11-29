@@ -39,6 +39,8 @@ impl<'a> RunnerManager<'a> {
     /// Runner agents that automatically reload `config.toml`/`control.toml` and
     /// only require a launchd restart when their `.plist` definition changes.
     const RUNNER_AGENTS: [&'static str; 2] = ["gitlab-runner", "gitlab-runner-control"];
+    /// Longest timeout among jobs admitted by Mac runners (`release:publish`, 240m).
+    const MAX_RUNNER_JOB_TIMEOUT_SECS: u64 = 240 * 60;
     /// Environment variables `gitlab-runner verify` binds to selector flags.
     /// Inside a GitLab CI job (`host:provision`), `CI_SERVER_URL` is exported
     /// with an empty `CI_SERVER_TOKEN`, turning `verify` into a selector that
@@ -158,23 +160,7 @@ impl<'a> RunnerManager<'a> {
 
     fn retire_legacy_macos_runner(&self, domain: &str, launchctl: &Path) -> Result<()> {
         let service = format!("{domain}/{}", Self::LEGACY_MACOS_RUNNER_LABEL);
-        let status = self
-            .process
-            .command(launchctl)
-            .args(["bootout", &service])
-            .status()
-            .context("starting legacy macOS runner retirement")?;
-        if !status.success() {
-            match self.legacy_runner_state(launchctl, &service)? {
-                LaunchdServiceState::Absent => {}
-                LaunchdServiceState::Loaded => {
-                    bail!(
-                        "retiring legacy macOS runner failed with exit code {}",
-                        status.code().unwrap_or(-1)
-                    );
-                }
-            }
-        }
+        self.bootout_if_loaded(launchctl, &service, "retiring legacy macOS runner")?;
         let plist = self
             .agent_root()
             .join(format!("{}.plist", Self::LEGACY_MACOS_RUNNER_LABEL));
@@ -189,13 +175,40 @@ impl<'a> RunnerManager<'a> {
         Ok(())
     }
 
-    fn legacy_runner_state(&self, launchctl: &Path, service: &str) -> Result<LaunchdServiceState> {
+    fn bootout_if_loaded(&self, launchctl: &Path, service: &str, context: &str) -> Result<()> {
+        let output = self
+            .process
+            .command(launchctl)
+            .args(["bootout", service])
+            .output()
+            .with_context(|| format!("starting {context}"))?;
+        if output.status.success() {
+            return Ok(());
+        }
+        match self.service_state(launchctl, service, context)? {
+            LaunchdServiceState::Absent => Ok(()),
+            LaunchdServiceState::Loaded => {
+                bail!(
+                    "{context} failed with exit code {}: {}",
+                    output.status.code().unwrap_or(-1),
+                    String::from_utf8_lossy(&output.stderr).trim()
+                )
+            }
+        }
+    }
+
+    fn service_state(
+        &self,
+        launchctl: &Path,
+        service: &str,
+        context: &str,
+    ) -> Result<LaunchdServiceState> {
         let output = self
             .process
             .command(launchctl)
             .args(["print", service])
             .output()
-            .context("starting probe for legacy macOS runner")?;
+            .with_context(|| format!("starting probe for {context}"))?;
         if output.status.success() {
             return Ok(LaunchdServiceState::Loaded);
         }
@@ -208,7 +221,7 @@ impl<'a> RunnerManager<'a> {
             return Ok(LaunchdServiceState::Absent);
         }
         bail!(
-            "probe legacy macOS runner failed with exit code {}: {}",
+            "probe {context} failed with exit code {}: {}",
             output.status.code().unwrap_or(-1),
             String::from_utf8_lossy(&output.stderr).trim()
         )
@@ -237,30 +250,13 @@ impl<'a> RunnerManager<'a> {
                 self.config.host.ci_user
             );
         }
-        self.activate_with(
-            &domain,
-            launchctl,
-            Self::owning_runner_agent(),
-            changed_runners,
-        )
-    }
-
-    fn owning_runner_agent() -> Option<&'static str> {
-        std::env::var_os("CI_JOB_ID")?;
-        if std::env::var("CI_RUNNER_DESCRIPTION").ok().as_deref()
-            == Some(consts::MAC_CONTROL_DESCRIPTION)
-        {
-            Some("gitlab-runner-control")
-        } else {
-            Some("gitlab-runner")
-        }
+        self.activate_with(&domain, launchctl, changed_runners)
     }
 
     fn activate_with(
         &self,
         domain: &str,
         launchctl: &Path,
-        owning_agent: Option<&str>,
         changed_runners: Option<&BTreeSet<&'static str>>,
     ) -> Result<()> {
         let launchctl_text = path_text(launchctl)?;
@@ -271,31 +267,22 @@ impl<'a> RunnerManager<'a> {
                 continue;
             }
             let service = format!("{domain}/{label}");
-            let is_runner = Self::RUNNER_AGENTS.contains(&name);
-            let plist_changed = changed_runners.is_none_or(|changed| changed.contains(name));
-            if is_runner && !plist_changed && self.launchctl_knows_with(launchctl, &service) {
-                info!(
-                    %service,
-                    "runner agent plist unchanged; gitlab-runner reloads config in place"
-                );
+            if Self::RUNNER_AGENTS.contains(&name) {
+                let plist_changed = changed_runners.is_none_or(|changed| changed.contains(name));
+                if !plist_changed
+                    && self.service_state(launchctl, &service, &label)?
+                        == LaunchdServiceState::Loaded
+                {
+                    info!(
+                        %service,
+                        "runner agent plist unchanged; gitlab-runner reloads config in place"
+                    );
+                    continue;
+                }
+                self.schedule_detached_reload(domain, launchctl, name, &label, &plist)?;
                 continue;
             }
-            if owning_agent == Some(name) {
-                self.schedule_detached_reload(
-                    domain,
-                    launchctl,
-                    name,
-                    &label,
-                    &plist,
-                    std::process::id(),
-                )?;
-                continue;
-            }
-            let _ = self
-                .process
-                .command(launchctl)
-                .args(["bootout", &service])
-                .status();
+            self.bootout_if_loaded(launchctl, &service, "unload CI launch agent")?;
             self.await_unload_with(launchctl, &service)?;
             self.process.run(
                 launchctl_text,
@@ -317,9 +304,9 @@ impl<'a> RunnerManager<'a> {
         Ok(())
     }
 
-    /// Runs a runner-agent restart in its own launchd service after `wait_pid`
-    /// exits, outside the job's service group so `bootout` cannot terminate the
-    /// provisioning job mid-flight.
+    /// Schedules a one-shot launchd agent that gracefully drains `gitlab-runner`
+    /// with `SIGQUIT`, waits for all in-flight jobs to finish, and reloads the
+    /// runner agent with its updated plist.
     fn schedule_detached_reload(
         &self,
         domain: &str,
@@ -327,32 +314,21 @@ impl<'a> RunnerManager<'a> {
         name: &str,
         label: &str,
         plist: &Path,
-        wait_pid: u32,
     ) -> Result<()> {
         let launchctl_text = path_text(launchctl)?;
         let reload_label = format!("com.zvuk.kithara-ci.reload-{name}");
         let reload_service = format!("{domain}/{reload_label}");
         let reload_plist = self.agent_root().join(format!("{reload_label}.plist"));
         let target_service = format!("{domain}/{label}");
-        let script = format!(
-            "while /bin/kill -0 {wait_pid} 2>/dev/null; do /bin/sleep 1; done; \
-             '{lc}' bootout '{target}' >/dev/null 2>&1 || true; \
-             i=0; while [ \"$i\" -lt 120 ]; do \
-               '{lc}' print '{target}' >/dev/null 2>&1 || break; \
-               /bin/sleep 0.5; i=$((i + 1)); \
-             done; \
-             '{lc}' bootstrap '{domain}' '{plist}'; \
-             '{lc}' enable '{target}'; \
-             '{lc}' kickstart -k '{target}'; \
-             /bin/rm -f '{self_plist}'; \
-             '{lc}' bootout '{reload_service}' >/dev/null 2>&1 || true",
-            lc = launchctl_text.replace('\'', "'\\''"),
-            target = target_service.replace('\'', "'\\''"),
-            domain = domain.replace('\'', "'\\''"),
-            plist = path_text(plist)?.replace('\'', "'\\''"),
-            self_plist = path_text(&reload_plist)?.replace('\'', "'\\''"),
-            reload_service = reload_service.replace('\'', "'\\''"),
-        );
+        let script = detached_reload_script(&DetachedReloadSpec {
+            launchctl: launchctl_text,
+            domain,
+            target_service: &target_service,
+            target_plist: path_text(plist)?,
+            reload_service: &reload_service,
+            reload_plist: path_text(&reload_plist)?,
+            drain_timeout_secs: Self::MAX_RUNNER_JOB_TIMEOUT_SECS,
+        });
         let definition = launchd(
             &reload_label,
             &["/bin/sh", "-c", &script],
@@ -366,11 +342,11 @@ impl<'a> RunnerManager<'a> {
         );
         fs::write(&reload_plist, definition)
             .with_context(|| format!("writing detached reload agent {}", reload_plist.display()))?;
-        let _ = self
-            .process
-            .command(launchctl)
-            .args(["bootout", &reload_service])
-            .status();
+        self.bootout_if_loaded(
+            launchctl,
+            &reload_service,
+            "unload previous detached runner reload agent",
+        )?;
         self.await_unload_with(launchctl, &reload_service)?;
         self.process.run(
             launchctl_text,
@@ -390,8 +366,8 @@ impl<'a> RunnerManager<'a> {
         info!(
             %target_service,
             %reload_label,
-            wait_pid,
-            "scheduled detached runner agent reload after job exit"
+            drain_timeout_secs = Self::MAX_RUNNER_JOB_TIMEOUT_SECS,
+            "scheduled detached graceful runner reload"
         );
         Ok(())
     }
@@ -774,6 +750,68 @@ pub(super) fn replace_file(source: &Path, destination: &Path) -> Result<()> {
             let _ = fs::remove_file(&staged);
         })
         .with_context(|| format!("installing {}", destination.display()))
+}
+
+struct DetachedReloadSpec<'a> {
+    launchctl: &'a str,
+    domain: &'a str,
+    target_service: &'a str,
+    target_plist: &'a str,
+    reload_service: &'a str,
+    reload_plist: &'a str,
+    drain_timeout_secs: u64,
+}
+
+fn detached_reload_script(spec: &DetachedReloadSpec<'_>) -> String {
+    let quote = |value: &str| value.replace('\'', "'\\''");
+    format!(
+        "set -eu\n\
+         cleanup() {{\n\
+           rm -f '{self_plist}'\n\
+           '{lc}' bootout '{reload_service}' >/dev/null 2>&1 || true\n\
+         }}\n\
+         trap cleanup EXIT\n\
+         pid=$('{lc}' print '{target}' 2>/dev/null | sed -n 's/^[[:space:]]*pid = \\([0-9][0-9]*\\)$/\\1/p' | head -n 1)\n\
+         if [ -n \"$pid\" ]; then\n\
+           kill -QUIT \"$pid\" 2>/dev/null || true\n\
+           waited=0\n\
+           while kill -0 \"$pid\" 2>/dev/null; do\n\
+             if [ \"$waited\" -ge {timeout} ]; then\n\
+               echo \"timed out after {timeout}s waiting for {target} (pid $pid) to drain after SIGQUIT\" >&2\n\
+               exit 1\n\
+             fi\n\
+             sleep 1\n\
+             waited=$((waited + 1))\n\
+           done\n\
+         fi\n\
+         if '{lc}' print '{target}' >/dev/null 2>&1; then\n\
+           if ! '{lc}' bootout '{target}'; then\n\
+             if '{lc}' print '{target}' >/dev/null 2>&1; then\n\
+               echo \"failed to bootout {target}\" >&2\n\
+               exit 1\n\
+             fi\n\
+           fi\n\
+         fi\n\
+         i=0\n\
+         while '{lc}' print '{target}' >/dev/null 2>&1; do\n\
+           if [ \"$i\" -ge 120 ]; then\n\
+             echo \"timed out waiting for {target} to unload\" >&2\n\
+             exit 1\n\
+           fi\n\
+           sleep 0.5\n\
+           i=$((i + 1))\n\
+         done\n\
+         '{lc}' bootstrap '{domain}' '{plist}'\n\
+         '{lc}' enable '{target}'\n\
+         '{lc}' kickstart -k '{target}'",
+        lc = quote(spec.launchctl),
+        domain = quote(spec.domain),
+        target = quote(spec.target_service),
+        plist = quote(spec.target_plist),
+        reload_service = quote(spec.reload_service),
+        self_plist = quote(spec.reload_plist),
+        timeout = spec.drain_timeout_secs,
+    )
 }
 
 fn launchctl_reports_absent(
@@ -1702,16 +1740,64 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn activate_inside_job_skips_unchanged_runners_and_defers_owning_runner_reload() {
+    fn write_activate_launchctl(
+        dir: &Path,
+        log: &Path,
+        state: &Path,
+        fail_bootout: &Path,
+    ) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
 
-        let directory = tempfile::tempdir().unwrap();
-        let mut config = fixture();
-        config.host.host_root = directory.path().join("ci");
-        let process = Process::new(directory.path(), BTreeMap::new());
-        let manager = RunnerManager::new(&config, &process);
+        let fake = dir.join("launchctl");
+        fs::write(
+            &fake,
+            format!(
+                "#!/bin/sh\n\
+                 set -eu\n\
+                 printf '%s\\n' \"$*\" >> '{log}'\n\
+                 cmd=\"$1\"\n\
+                 target=\"$2\"\n\
+                 key=$(printf '%s' \"$target\" | tr '/' '_')\n\
+                 label=\"${{target##*/}}\"\n\
+                 case \"$cmd\" in\n\
+                   print)\n\
+                     if [ -f '{state}/'\"$key\" ]; then\n\
+                       exit 0\n\
+                     fi\n\
+                     printf 'Bad request.\\nCould not find service \"%s\" in domain for user gui: 501\\n' \"$label\" >&2\n\
+                     exit 113\n\
+                     ;;\n\
+                   bootout)\n\
+                     if [ -f '{fail_bootout}' ] && [ \"$target\" = \"$(cat '{fail_bootout}')\" ]; then\n\
+                       echo 'Boot-out failed: 1: Operation not permitted' >&2\n\
+                       exit 1\n\
+                     fi\n\
+                     if [ ! -f '{state}/'\"$key\" ]; then\n\
+                       echo 'Boot-out failed: 3: No such process' >&2\n\
+                       exit 3\n\
+                     fi\n\
+                     rm -f '{state}/'\"$key\"\n\
+                     ;;\n\
+                   bootstrap) : ;;\n\
+                   enable) : ;;\n\
+                   kickstart)\n\
+                     target=\"$3\"\n\
+                     key=$(printf '%s' \"$target\" | tr '/' '_')\n\
+                     touch '{state}/'\"$key\"\n\
+                     ;;\n\
+                 esac\n",
+                log = log.display(),
+                state = state.display(),
+                fail_bootout = fail_bootout.display(),
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+        fake
+    }
 
+    #[cfg(unix)]
+    fn seed_activate_agents(manager: &RunnerManager<'_>, state: &Path) {
         let first = manager.install_runner_agents(&manager.ci_home()).unwrap();
         assert_eq!(
             first,
@@ -1729,38 +1815,6 @@ mod tests {
             )
             .unwrap();
         }
-
-        let log = directory.path().join("launchctl.log");
-        let state = directory.path().join("loaded");
-        fs::create_dir_all(&state).unwrap();
-        let fake = directory.path().join("launchctl");
-        fs::write(
-            &fake,
-            format!(
-                "#!/bin/sh\n\
-                 set -eu\n\
-                 printf '%s\\n' \"$*\" >> '{}'\n\
-                 cmd=\"$1\"\n\
-                 target=\"$2\"\n\
-                 key=$(printf '%s' \"$target\" | tr '/' '_')\n\
-                 case \"$cmd\" in\n\
-                   print) [ -f '{state}/'\"$key\" ] ;;\n\
-                   bootout) rm -f '{state}/'\"$key\" ;;\n\
-                   bootstrap) : ;;\n\
-                   enable) : ;;\n\
-                   kickstart)\n\
-                     target=\"$3\"\n\
-                     key=$(printf '%s' \"$target\" | tr '/' '_')\n\
-                     touch '{state}/'\"$key\"\n\
-                     ;;\n\
-                 esac\n",
-                log.display(),
-                state = state.display(),
-            ),
-        )
-        .unwrap();
-        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
-
         for name in RunnerManager::AGENTS {
             fs::write(
                 state.join(format!("gui_501_com.zvuk.kithara-ci.{name}")),
@@ -1768,15 +1822,26 @@ mod tests {
             )
             .unwrap();
         }
+    }
 
-        // 1. Inside a CI job with unchanged runner plists: neither runner is restarted.
+    #[cfg(unix)]
+    #[test]
+    fn activate_defers_runner_reloads_via_detached_graceful_drain() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut config = fixture();
+        config.host.host_root = directory.path().join("ci");
+        let process = Process::new(directory.path(), BTreeMap::new());
+        let manager = RunnerManager::new(&config, &process);
+
+        let log = directory.path().join("launchctl.log");
+        let state = directory.path().join("loaded");
+        let fail_bootout = directory.path().join("fail_bootout");
+        fs::create_dir_all(&state).unwrap();
+        seed_activate_agents(&manager, &state);
+        let fake = write_activate_launchctl(directory.path(), &log, &state, &fail_bootout);
+
         manager
-            .activate_with(
-                "gui/501",
-                &fake,
-                Some("gitlab-runner"),
-                Some(&BTreeSet::new()),
-            )
+            .activate_with("gui/501", &fake, Some(&BTreeSet::new()))
             .unwrap();
         let unchanged_log = fs::read_to_string(&log).unwrap();
         assert!(
@@ -1787,64 +1852,296 @@ mod tests {
             unchanged_log.contains("bootout gui/501/com.zvuk.kithara-ci.health"),
             "{unchanged_log}"
         );
-        assert!(
-            !unchanged_log.contains("bootout gui/501/com.zvuk.kithara-ci.gitlab-runner"),
-            "unchanged runner agents must not be booted out: {unchanged_log}"
-        );
-        assert!(
-            !unchanged_log.contains("reload-gitlab-runner"),
-            "unchanged runner agents need no detached reload: {unchanged_log}"
-        );
-
-        // 2. Inside a CI job when the owning runner's plist changed: never boot out
-        // synchronously; schedule a detached reload agent outside the job's service.
-        fs::write(&log, "").unwrap();
-        let changed = BTreeSet::from(["gitlab-runner"]);
-        manager
-            .activate_with("gui/501", &fake, Some("gitlab-runner"), Some(&changed))
-            .unwrap();
-        let deferred_log = fs::read_to_string(&log).unwrap();
-        assert!(
-            !deferred_log.contains("bootout gui/501/com.zvuk.kithara-ci.gitlab-runner\n"),
-            "owning runner must never be synchronously booted out inside a job: {deferred_log}"
-        );
-        assert!(
-            deferred_log.contains("kickstart -k gui/501/com.zvuk.kithara-ci.reload-gitlab-runner"),
-            "changed owning runner must schedule a detached reload agent: {deferred_log}"
-        );
-        let reload_plist = fs::read(
-            manager
-                .agent_root()
-                .join("com.zvuk.kithara-ci.reload-gitlab-runner.plist"),
-        )
-        .unwrap();
-        let parsed = plist::Value::from_reader_xml(reload_plist.as_slice()).unwrap();
-        let args = parsed
-            .as_dictionary()
-            .unwrap()
-            .get("ProgramArguments")
-            .unwrap()
-            .as_array()
-            .unwrap();
-        let script = args[2].as_string().unwrap();
-        assert!(
-            script.contains(&format!("kill -0 {}", std::process::id())),
-            "detached reload must wait for the provisioning process to exit: {script}"
-        );
-        assert!(
-            script.contains("bootstrap 'gui/501'"),
-            "detached reload must bootstrap the runner back up: {script}"
-        );
-
-        // 3. Outside a CI job (standalone SSH activate): all four agents reload synchronously.
-        fs::write(&log, "").unwrap();
-        manager.activate_with("gui/501", &fake, None, None).unwrap();
-        let standalone_log = fs::read_to_string(&log).unwrap();
-        for name in RunnerManager::AGENTS {
+        for runner in RunnerManager::RUNNER_AGENTS {
             assert!(
-                standalone_log.contains(&format!("bootout gui/501/com.zvuk.kithara-ci.{name}")),
-                "standalone activate must reload {name}: {standalone_log}"
+                !unchanged_log.contains(&format!("bootout gui/501/com.zvuk.kithara-ci.{runner}\n")),
+                "unchanged runner {runner} must not be booted out: {unchanged_log}"
+            );
+            assert!(
+                !unchanged_log.contains(&format!("reload-{runner}")),
+                "unchanged runner {runner} needs no detached reload: {unchanged_log}"
             );
         }
+
+        fs::write(&log, "").unwrap();
+        manager.activate_with("gui/501", &fake, None).unwrap();
+        let reload_log = fs::read_to_string(&log).unwrap();
+        for runner in RunnerManager::RUNNER_AGENTS {
+            assert!(
+                !reload_log.contains(&format!("bootout gui/501/com.zvuk.kithara-ci.{runner}\n")),
+                "runner {runner} must never be synchronously booted out: {reload_log}"
+            );
+            assert!(
+                reload_log.contains(&format!(
+                    "kickstart -k gui/501/com.zvuk.kithara-ci.reload-{runner}"
+                )),
+                "runner {runner} must schedule a detached reload agent: {reload_log}"
+            );
+            let reload_plist = fs::read(
+                manager
+                    .agent_root()
+                    .join(format!("com.zvuk.kithara-ci.reload-{runner}.plist")),
+            )
+            .unwrap();
+            let parsed = plist::Value::from_reader_xml(reload_plist.as_slice()).unwrap();
+            let args = parsed
+                .as_dictionary()
+                .unwrap()
+                .get("ProgramArguments")
+                .unwrap()
+                .as_array()
+                .unwrap();
+            let script = args[2].as_string().unwrap();
+            let quit_pos = script.find("kill -QUIT").expect("sends SIGQUIT");
+            let wait_pos = script.find("kill -0").expect("waits for process exit");
+            let bootout_pos = script
+                .find(&format!("bootout 'gui/501/com.zvuk.kithara-ci.{runner}'"))
+                .expect("boots out runner after drain");
+            let bootstrap_pos = script
+                .find("bootstrap 'gui/501'")
+                .expect("bootstraps updated plist");
+            assert!(
+                quit_pos < wait_pos && wait_pos < bootout_pos && bootout_pos < bootstrap_pos,
+                "reload order must be SIGQUIT -> wait -> bootout -> bootstrap: {script}"
+            );
+            assert!(
+                script.contains(&RunnerManager::MAX_RUNNER_JOB_TIMEOUT_SECS.to_string()),
+                "drain wait must use the max runner job timeout: {script}"
+            );
+            let bootstrap_line = script
+                .lines()
+                .find(|line| line.contains("bootstrap 'gui/501'"))
+                .unwrap();
+            assert!(
+                !bootstrap_line.contains("|| true"),
+                "bootstrap failure must not be swallowed: {bootstrap_line}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn activate_propagates_non_absent_reload_bootout_error() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut config = fixture();
+        config.host.host_root = directory.path().join("ci");
+        let process = Process::new(directory.path(), BTreeMap::new());
+        let manager = RunnerManager::new(&config, &process);
+
+        let log = directory.path().join("launchctl.log");
+        let state = directory.path().join("loaded");
+        let fail_bootout = directory.path().join("fail_bootout");
+        fs::create_dir_all(&state).unwrap();
+        seed_activate_agents(&manager, &state);
+        fs::write(
+            state.join("gui_501_com.zvuk.kithara-ci.reload-gitlab-runner"),
+            "",
+        )
+        .unwrap();
+        fs::write(
+            &fail_bootout,
+            "gui/501/com.zvuk.kithara-ci.reload-gitlab-runner",
+        )
+        .unwrap();
+        let fake = write_activate_launchctl(directory.path(), &log, &state, &fail_bootout);
+
+        let error = manager
+            .activate_with("gui/501", &fake, Some(&BTreeSet::from(["gitlab-runner"])))
+            .expect_err("bootout error on loaded reload agent must propagate");
+        assert!(
+            error
+                .to_string()
+                .contains("unload previous detached runner reload agent"),
+            "{error:#}"
+        );
+    }
+
+    #[cfg(unix)]
+    fn write_reload_script_launchctl(
+        dir: &Path,
+        log: &Path,
+        loaded: &Path,
+        pid_file: &Path,
+    ) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+
+        let fake = dir.join("launchctl");
+        fs::write(
+            &fake,
+            format!(
+                "#!/bin/sh\n\
+                 set -eu\n\
+                 printf '%s\\n' \"$*\" >> '{log}'\n\
+                 cmd=\"$1\"\n\
+                 target=\"$2\"\n\
+                 case \"$cmd\" in\n\
+                   print)\n\
+                     [ -f '{loaded}' ] || exit 113\n\
+                     printf '\\tstate = running\\n\\tpid = %s\\n' \"$(cat '{pid_file}')\"\n\
+                     ;;\n\
+                   bootout)\n\
+                     if [ \"$target\" = 'gui/501/com.zvuk.kithara-ci.gitlab-runner' ]; then\n\
+                       rm -f '{loaded}'\n\
+                     fi\n\
+                     ;;\n\
+                   bootstrap|enable|kickstart) : ;;\n\
+                 esac\n",
+                log = log.display(),
+                loaded = loaded.display(),
+                pid_file = pid_file.display(),
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+        fake
+    }
+
+    #[cfg(unix)]
+    fn wait_for_marker(path: &Path) {
+        for _ in 0..100 {
+            if path.is_file() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        panic!("child marker {} did not appear in time", path.display());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn detached_reload_script_drains_runner_with_sigquit_before_bootstrap() {
+        let directory = tempfile::tempdir().unwrap();
+        let log = directory.path().join("launchctl.log");
+        let loaded = directory.path().join("loaded");
+        let pid_file = directory.path().join("runner.pid");
+        let quit_marker = directory.path().join("quit.marker");
+        let ready_marker = directory.path().join("ready.marker");
+        let reload_plist = directory.path().join("reload.plist");
+        let target_plist = directory.path().join("runner.plist");
+        fs::write(&loaded, "").unwrap();
+        fs::write(&reload_plist, "<plist/>").unwrap();
+        fs::write(&target_plist, "<plist/>").unwrap();
+        let fake = write_reload_script_launchctl(directory.path(), &log, &loaded, &pid_file);
+
+        let mut child = Command::new("/bin/sh")
+            .args([
+                "-c",
+                &format!(
+                    "trap 'printf quit > \"{}\"; exit 0' QUIT; \
+                     printf ready > \"{}\"; \
+                     while :; do sleep 0.05; done",
+                    quit_marker.display(),
+                    ready_marker.display(),
+                ),
+            ])
+            .spawn()
+            .unwrap();
+        fs::write(&pid_file, child.id().to_string()).unwrap();
+        wait_for_marker(&ready_marker);
+        // Reap the child as launchd does in production so it does not linger as a zombie.
+        let reaper = thread::spawn(move || child.wait().unwrap());
+
+        let script = detached_reload_script(&DetachedReloadSpec {
+            launchctl: fake.to_str().unwrap(),
+            domain: "gui/501",
+            target_service: "gui/501/com.zvuk.kithara-ci.gitlab-runner",
+            target_plist: target_plist.to_str().unwrap(),
+            reload_service: "gui/501/com.zvuk.kithara-ci.reload-gitlab-runner",
+            reload_plist: reload_plist.to_str().unwrap(),
+            drain_timeout_secs: 10,
+        });
+        let output = Command::new("/bin/sh")
+            .args(["-c", &script])
+            .output()
+            .unwrap();
+        let status = reaper.join().unwrap();
+        assert!(status.success(), "child should exit cleanly on SIGQUIT");
+        assert!(
+            output.status.success(),
+            "reload script failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(fs::read_to_string(&quit_marker).unwrap(), "quit");
+        assert!(
+            !reload_plist.exists(),
+            "reload script must clean up its own plist"
+        );
+        let calls = fs::read_to_string(&log).unwrap();
+        let bootout = calls
+            .find("bootout gui/501/com.zvuk.kithara-ci.gitlab-runner\n")
+            .expect("bootout after drain");
+        let bootstrap = calls
+            .find(&format!("bootstrap gui/501 {}", target_plist.display()))
+            .expect("bootstrap after unload");
+        let enable = calls
+            .find("enable gui/501/com.zvuk.kithara-ci.gitlab-runner\n")
+            .expect("enable after bootstrap");
+        let kickstart = calls
+            .find("kickstart -k gui/501/com.zvuk.kithara-ci.gitlab-runner\n")
+            .expect("kickstart after enable");
+        assert!(
+            bootout < bootstrap && bootstrap < enable && enable < kickstart,
+            "unexpected launchctl sequence:\n{calls}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn detached_reload_script_aborts_on_drain_timeout_without_bootout() {
+        let directory = tempfile::tempdir().unwrap();
+        let log = directory.path().join("launchctl.log");
+        let loaded = directory.path().join("loaded");
+        let pid_file = directory.path().join("runner.pid");
+        let stuck_ready = directory.path().join("stuck.ready");
+        let reload_plist = directory.path().join("reload.plist");
+        let target_plist = directory.path().join("runner.plist");
+        fs::write(&loaded, "").unwrap();
+        fs::write(&reload_plist, "<plist/>").unwrap();
+        fs::write(&target_plist, "<plist/>").unwrap();
+        let fake = write_reload_script_launchctl(directory.path(), &log, &loaded, &pid_file);
+
+        let mut stuck = Command::new("/bin/sh")
+            .args([
+                "-c",
+                &format!(
+                    "trap '' QUIT; printf ready > \"{}\"; exec sleep 30",
+                    stuck_ready.display()
+                ),
+            ])
+            .spawn()
+            .unwrap();
+        fs::write(&pid_file, stuck.id().to_string()).unwrap();
+        wait_for_marker(&stuck_ready);
+
+        let timeout_script = detached_reload_script(&DetachedReloadSpec {
+            launchctl: fake.to_str().unwrap(),
+            domain: "gui/501",
+            target_service: "gui/501/com.zvuk.kithara-ci.gitlab-runner",
+            target_plist: target_plist.to_str().unwrap(),
+            reload_service: "gui/501/com.zvuk.kithara-ci.reload-gitlab-runner",
+            reload_plist: reload_plist.to_str().unwrap(),
+            drain_timeout_secs: 1,
+        });
+        let timeout_output = Command::new("/bin/sh")
+            .args(["-c", &timeout_script])
+            .output()
+            .unwrap();
+        let _ = stuck.kill();
+        let _ = stuck.wait();
+        assert!(!timeout_output.status.success());
+        let stderr = String::from_utf8_lossy(&timeout_output.stderr);
+        assert!(
+            stderr.contains("timed out"),
+            "missing timeout log: {stderr}"
+        );
+        let timeout_calls = fs::read_to_string(&log).unwrap();
+        assert!(
+            !timeout_calls.contains("bootout gui/501/com.zvuk.kithara-ci.gitlab-runner\n"),
+            "timed-out drain must not force-bootout the runner: {timeout_calls}"
+        );
+        assert!(
+            !timeout_calls.contains("bootstrap gui/501"),
+            "timed-out drain must not bootstrap over the running runner: {timeout_calls}"
+        );
     }
 }
