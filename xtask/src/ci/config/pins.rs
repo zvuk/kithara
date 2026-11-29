@@ -103,9 +103,6 @@ pub(crate) struct CiPins {
     pub(crate) skillevaluator_version: String,
     pub(crate) skillspector_version: String,
     pub(crate) stable_toolchain: String,
-    pub(crate) uv_linux_amd64_sha256: String,
-    pub(crate) uv_linux_arm64_sha256: String,
-    pub(crate) uv_version: String,
     pub(crate) windows_eval_iso_sha256: String,
     pub(crate) windows_eval_iso_url: String,
     /// Serialised last: TOML requires tables after plain values.
@@ -194,7 +191,6 @@ impl CiPins {
             ),
             ("skillspector_version", self.skillspector_version.as_str()),
             ("stable_toolchain", self.stable_toolchain.as_str()),
-            ("uv_version", self.uv_version.as_str()),
             ("windows_eval_iso_url", self.windows_eval_iso_url.as_str()),
         ] {
             if value.trim().is_empty() {
@@ -320,8 +316,6 @@ impl CiPins {
                 self.rustfs_macos_arm64_sha256.as_str(),
             ),
             ("rustup_windows_sha256", self.rustup_windows_sha256.as_str()),
-            ("uv_linux_amd64_sha256", self.uv_linux_amd64_sha256.as_str()),
-            ("uv_linux_arm64_sha256", self.uv_linux_arm64_sha256.as_str()),
             (
                 "windows_eval_iso_sha256",
                 self.windows_eval_iso_sha256.as_str(),
