@@ -48,6 +48,7 @@ extension IntegrationRegressionsIOS {
         }
 
         let apple = AVQueuePlayer(items: [AVPlayerItem(url: trackURL)])
+        apple.isMuted = true
         defer {
             apple.pause()
             apple.removeAllItems()
