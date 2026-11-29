@@ -89,6 +89,21 @@ pub(crate) fn run(args: &LaneArgs, ctx: &Ctx) -> Result<()> {
 fn run_in(args: &LaneArgs, ctx: &Ctx, var: &dyn Fn(&str) -> Option<OsString>) -> Result<()> {
     let ext = KitharaExt::from_ctx(ctx)?;
     ext.ci.validate()?;
+    if args.lane == "verdict" {
+        crate::ci::verdict::clear(&ctx.root, &args.lane)?;
+        let process = Process::new(&ctx.root, executor_vars(None, args.kind));
+        let fallback_root = ctx.root.join("target");
+        return crate::ci::run::journalled(&process, &args.lane, || {
+            crate::ci::verdict::lane_in(
+                &ctx.root,
+                &fallback_root,
+                args.kind,
+                &ext.ci,
+                &ctx.config.test,
+                var,
+            )
+        });
+    }
     let lane = lookup(&ext.ci.lanes, &args.lane)?;
     let pins = CiPins::load(&ctx.root.join(&ext.ci.pins))?;
     let narrow = args.narrow.as_deref();
@@ -1959,5 +1974,49 @@ cargo.packages = ["tools"]
         assert!(declared.contains("snapshot::restore_for_lane"));
         assert!(declared.contains("snapshot::publish_for_lane"));
         assert!(declared.contains("could not publish optional target snapshot"));
+    }
+
+    #[test]
+    fn verdict_runs_through_ci_lane_using_journal_env_without_host_profile() {
+        let temp = tempfile::tempdir().expect("create fixture workspace");
+        let (ctx, _) = trivial_lane(temp.path());
+        let reports = temp.path().join(consts::REPORT_DIR);
+        fs::create_dir_all(&reports).expect("create junit directory");
+        fs::write(
+            reports.join("apple-test.xml"),
+            r#"<testsuites><testsuite name="suite"><testcase classname="suite" name="pass" time="0.1"/></testsuite></testsuites>"#,
+        )
+        .expect("write junit fixture");
+        let journal = temp.path().join("persistent/verdict/journal.json");
+        let journal_str = journal.to_str().expect("UTF-8 journal path");
+
+        run_in(
+            &LaneArgs {
+                lane: "verdict".to_owned(),
+                kind: PipelineKind::Main,
+                narrow: None,
+            },
+            &ctx,
+            &environment(&[
+                ("KITHARA_VERDICT_JOURNAL", journal_str),
+                ("CI_COMMIT_SHA", "deadbeef"),
+            ]),
+        )
+        .expect("main verdict records into the executor journal without a host profile");
+        assert!(journal.is_file(), "main verdict wrote the journal file");
+
+        run_in(
+            &LaneArgs {
+                lane: "verdict".to_owned(),
+                kind: PipelineKind::Quarantine,
+                narrow: None,
+            },
+            &ctx,
+            &environment(&[
+                ("KITHARA_VERDICT_JOURNAL", journal_str),
+                ("CI_MERGE_REQUEST_DIFF_BASE_SHA", "deadbeef"),
+            ]),
+        )
+        .expect("quarantine verdict checks against the recorded journal");
     }
 }

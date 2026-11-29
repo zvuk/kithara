@@ -56,6 +56,8 @@ workspace-members = [
   "kithara-bufpool",
   "kithara-config",
   "kithara-core-test-fixtures",
+  "kithara-decode-gapless-tests",
+  "kithara-decode-seek-tests",
   "kithara-decode-tests",
   "kithara-derive",
   "kithara-devtools",
