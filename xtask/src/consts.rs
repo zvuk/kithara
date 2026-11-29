@@ -1140,3 +1140,11 @@ pub(crate) const MAC_CONTROL_DESCRIPTION: &str = "kithara-mac-mini-control";
 pub(crate) const CREATE_RUNNER_SCOPE: &str = "create_runner";
 /// How long one `GitLab` REST call made while provisioning may take.
 pub(crate) const GITLAB_API_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Cgroup v2 `cpu.stat` keys captured in Linux host health telemetry.
+pub(crate) const HOST_PRESSURE_CPU_STAT_KEYS: &[&str] =
+    &["usage_usec", "nr_periods", "nr_throttled", "throttled_usec"];
+
+/// Cgroup v2 `memory.events` keys captured in Linux host health telemetry.
+pub(crate) const HOST_PRESSURE_MEMORY_EVENT_KEYS: &[&str] =
+    &["low", "high", "max", "oom", "oom_kill", "oom_group_kill"];

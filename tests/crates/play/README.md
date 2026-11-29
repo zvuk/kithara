@@ -1,12 +1,7 @@
 # kithara-play-tests
 
-Playback, seeking, buffering, and player lifecycle tests that need real media
-or the offline harness live in [`tests`](tests). Regular, heavy, stress,
-device, and network contracts use separate binaries so each execution surface
-keeps an independent cached artifact.
+Tests player core lifecycle, track advancement, parameter smoothing, and worker load.
 
-Player, resource, engine, and RT processor contracts that drive
-`kithara-play` alone are crate tests in `kithara-play`. Host mixing contracts
-live in `kithara-host-tests`, and warp tempo/pitch and rate-response contracts
-in `kithara-warp-tests`. Functional assertions determine ownership; the test
-driver does not.
+Quality-switch continuity lives in `kithara-play-quality-switch-tests`, resource regressions live in `kithara-play-resource-tests`, seek regressions live in `kithara-play-seek-tests`, and sustained real-time continuity stress lives in `kithara-play-stress-tests`.
+
+Run this package's tests with `just test run --lane=play --narrow='package(kithara-play-tests)'`.

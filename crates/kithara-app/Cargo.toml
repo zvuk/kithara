@@ -75,6 +75,7 @@ stretch-all = ["stretch-signalsmith", "stretch-bungee"]
 kithara = { workspace = true, default-features = false, features = [
     "download",
     "analysis",
+    "analysis-beat",
     "audio",
     "bufpool",
     "decode",
