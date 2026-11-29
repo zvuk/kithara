@@ -701,7 +701,7 @@ mod tests {
                 .expect("native jobs must check host admission before fetching sources");
             for code in [0, 73] {
                 let trace = directory.path().join("preflight-arguments");
-                let output = std::process::Command::new("bash")
+                let output = Command::new("bash")
                     .args(["-e", "-c", &format!("{hook}\nprintf 'admitted\\n'")])
                     .env("KITHARA_TEST_RULES", format!("kithara-ci:ci:*={code}"))
                     .env("KITHARA_TEST_TRACE", &trace)
