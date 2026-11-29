@@ -153,11 +153,16 @@ lockbud_exclude = [
   "kithara-host-tests",
   "kithara-integration-tests",
   "kithara-play-tests",
+  "kithara-play-quality-switch-tests",
+  "kithara-play-resource-tests",
+  "kithara-play-seek-tests",
+  "kithara-play-stress-tests",
   "kithara-queue-tests",
   "kithara-queue-network-tests",
   "kithara-queue-zvuk-tests",
   "kithara-stream-tests",
   "kithara-sync-tests",
+  "kithara-sync-oracle-tests",
   "kithara-warp-tests",
   "kithara-test-macros",
   "kithara-test-utils",
@@ -624,6 +629,9 @@ packages = [
   "kithara-hls-tests",
   "kithara-sync-tests",
   "kithara-play-tests",
+  "kithara-play-quality-switch-tests",
+  "kithara-play-resource-tests",
+  "kithara-play-seek-tests",
   "xtask",
   "kithara-app",
   "kithara-decode-tests",
@@ -704,6 +712,10 @@ cargo.packages = [
   "kithara-net",
   "kithara-platform",
   "kithara-play-tests",
+  "kithara-play-quality-switch-tests",
+  "kithara-play-resource-tests",
+  "kithara-play-seek-tests",
+  "kithara-play-stress-tests",
   "kithara-queue-network-tests",
   "kithara-queue-tests",
   "kithara-queue-zvuk-tests",
@@ -733,6 +745,7 @@ cargo.packages = [
   "kithara-audio-tests",
   "kithara-sync",
   "kithara-sync-tests",
+  "kithara-sync-oracle-tests",
   "kithara-file",
   "kithara-file-tests",
   "kithara-hls",
@@ -742,6 +755,10 @@ cargo.packages = [
   "kithara-host-tests",
   "kithara-play",
   "kithara-play-tests",
+  "kithara-play-quality-switch-tests",
+  "kithara-play-resource-tests",
+  "kithara-play-seek-tests",
+  "kithara-play-stress-tests",
   "kithara-queue",
   "kithara-queue-tests",
   "kithara-queue-network-tests",
@@ -800,6 +817,10 @@ cargo.packages = [
   "kithara-platform",
   "kithara-play",
   "kithara-play-tests",
+  "kithara-play-quality-switch-tests",
+  "kithara-play-resource-tests",
+  "kithara-play-seek-tests",
+  "kithara-play-stress-tests",
   "kithara-queue",
   "kithara-queue-tests",
   "kithara-queue-network-tests",
@@ -815,6 +836,7 @@ cargo.packages = [
   "kithara-stretch",
   "kithara-sync",
   "kithara-sync-tests",
+  "kithara-sync-oracle-tests",
   "kithara-warp",
   "kithara-warp-tests",
   "kithara-waveform",
@@ -860,12 +882,17 @@ cargo.packages = [
   "kithara-host-tests",
   "kithara-integration-tests",
   "kithara-play-tests",
+  "kithara-play-quality-switch-tests",
+  "kithara-play-resource-tests",
+  "kithara-play-seek-tests",
+  "kithara-play-stress-tests",
   "kithara-queue-tests",
   "kithara-queue-network-tests",
   "kithara-queue-zvuk-tests",
   "kithara-stream-tests",
   "kithara-warp-tests",
   "kithara-sync-tests",
+  "kithara-sync-oracle-tests",
 ]
 cargo.profile = "test-release"
 
@@ -900,7 +927,12 @@ cargo.profile = "test-release"
 
 
 [test.lanes.sync]
-cargo.packages = ["kithara-sync", "kithara-link", "kithara-sync-tests"]
+cargo.packages = [
+  "kithara-sync",
+  "kithara-link",
+  "kithara-sync-tests",
+  "kithara-sync-oracle-tests",
+]
 cargo.profile = "test-release"
 
 [test.lanes.warp]
@@ -992,7 +1024,14 @@ cargo.packages = ["kithara-net"]
 cargo.profile = "test-release"
 
 [test.lanes.play]
-cargo.packages = ["kithara-play", "kithara-play-tests"]
+cargo.packages = [
+  "kithara-play",
+  "kithara-play-tests",
+  "kithara-play-quality-switch-tests",
+  "kithara-play-resource-tests",
+  "kithara-play-seek-tests",
+  "kithara-play-stress-tests",
+]
 cargo.profile = "test-release"
 
 [test.lanes.queue]
@@ -1163,14 +1202,14 @@ default_flash = false
 
 [test.lanes.network]
 cargo.packages = [
-  "kithara-play-tests",
+  "kithara-play-seek-tests",
   "kithara-queue-network-tests",
   "kithara-queue-zvuk-tests",
 ]
 cargo.profile = "test-release"
 cargo.tests = ["network"]
 default_features = [
-  "kithara-play-tests/network",
+  "kithara-play-seek-tests/network",
   "kithara-queue-network-tests/network",
   "kithara-queue-zvuk-tests/network",
   "kithara/resample-rubato",
@@ -1183,14 +1222,14 @@ default_flash = false
 # the fence around itself, not the code. `just test run --lane=network-manual`.
 [test.lanes.network-manual]
 cargo.packages = [
-  "kithara-play-tests",
+  "kithara-play-resource-tests",
   "kithara-queue-network-tests",
   "kithara-queue-zvuk-tests",
 ]
 cargo.profile = "test-release"
 cargo.tests = ["network_manual"]
 default_features = [
-  "kithara-play-tests/network-manual",
+  "kithara-play-resource-tests/network-manual",
   "kithara-queue-network-tests/network-manual",
   "kithara-queue-zvuk-tests/network-manual",
   "kithara/resample-rubato",
@@ -1341,6 +1380,16 @@ pr_review_line_limit = 5000
 # project migration, so a moved known failure stays known while a new failure
 # still blocks the pipeline.
 [ext.ci.verdict.id_aliases]
+"kithara-play-tests::play::quality_switch_continuity::" = "kithara-play-quality-switch-tests::play::quality_switch_continuity::"
+"kithara-play-tests::play::resource_regressions::" = "kithara-play-resource-tests::play::resource_regressions::"
+"kithara-play-tests::play::hls_seek_middle_no_queue::" = "kithara-play-seek-tests::play::hls_seek_middle_no_queue::"
+"kithara-play-tests::play::hls_seek_middle_stress::" = "kithara-play-seek-tests::play::hls_seek_middle_stress::"
+"kithara-play-tests::play::hls_seek_past_end_terminates::" = "kithara-play-seek-tests::play::hls_seek_past_end_terminates::"
+"kithara-play-tests::play::local_seek_hang_iters::" = "kithara-play-seek-tests::play::local_seek_hang_iters::"
+"kithara-play-tests::play_stress::" = "kithara-play-stress-tests::play_stress::"
+"kithara-play-tests::network::" = "kithara-play-seek-tests::network::"
+"kithara-play-tests::network_manual::" = "kithara-play-resource-tests::network_manual::"
+"kithara-sync-tests::sync::sync_oracle::" = "kithara-sync-oracle-tests::sync::sync_oracle::"
 "kithara-hls-tests::hls::keys_integration::" = "kithara-hls-keys-tests::hls::keys_integration::"
 "kithara-hls-tests::hls_heavy::drm_stream_integrity::" = "kithara-hls-keys-tests::hls_heavy::drm_stream_integrity::"
 "kithara-assets::eviction_subscription::dropping_second_subscriber_preserves_first" = "kithara-assets::eviction_subscription::dropping_one_subscriber_preserves_the_other_second"
@@ -1409,15 +1458,15 @@ pr_review_line_limit = 5000
 "kithara-integration-tests::suite_light::kithara_play::sync_fixture_census::" = "kithara-sync-tests::sync::sync_fixture_census::"
 "suite_light::kithara_play::sync_listening::" = "kithara-sync-tests::sync::sync_listening::"
 "kithara-integration-tests::suite_light::kithara_play::sync_listening::" = "kithara-sync-tests::sync::sync_listening::"
-"suite_light::kithara_play::sync_oracle::" = "kithara-sync-tests::sync::sync_oracle::"
-"kithara-integration-tests::suite_light::kithara_play::sync_oracle::" = "kithara-sync-tests::sync::sync_oracle::"
+"suite_light::kithara_play::sync_oracle::" = "kithara-sync-oracle-tests::sync::sync_oracle::"
+"kithara-integration-tests::suite_light::kithara_play::sync_oracle::" = "kithara-sync-oracle-tests::sync::sync_oracle::"
 "suite_light::kithara_play::sync_product_matrix::" = "kithara-sync-tests::sync::sync_product_matrix::"
 "kithara-integration-tests::suite_light::kithara_play::sync_product_matrix::" = "kithara-sync-tests::sync::sync_product_matrix::"
 "suite_light::kithara_play::sync_runtime_oracles::" = "kithara-sync-tests::sync::sync_runtime_oracles::"
 "kithara-integration-tests::suite_light::kithara_play::sync_runtime_oracles::" = "kithara-sync-tests::sync::sync_runtime_oracles::"
 "kithara-play-tests::play::sync_fixture_census::" = "kithara-sync-tests::sync::sync_fixture_census::"
 "kithara-play-tests::play::sync_listening::" = "kithara-sync-tests::sync::sync_listening::"
-"kithara-play-tests::play::sync_oracle::" = "kithara-sync-tests::sync::sync_oracle::"
+"kithara-play-tests::play::sync_oracle::" = "kithara-sync-oracle-tests::sync::sync_oracle::"
 "kithara-play-tests::play::sync_product_matrix::" = "kithara-sync-tests::sync::sync_product_matrix::"
 "kithara-play-tests::play::sync_runtime_oracles::" = "kithara-sync-tests::sync::sync_runtime_oracles::"
 "kithara-integration-tests::suite_light::kithara_play::parameter_smoothing::queue_append_while_playing_does_not_wait_for_host" = "kithara-queue-tests::queue::append_while_playing::queue_append_while_playing_does_not_wait_for_host"
@@ -1566,7 +1615,7 @@ pr_review_line_limit = 5000
 "suite_light::kithara_play::" = "kithara-play-tests::play::"
 "suite_light::kithara_queue::" = "kithara-queue-tests::queue::"
 "suite_stress::kithara_hls::" = "kithara-hls-tests::hls_stress::"
-"suite_stress::kithara_play::" = "kithara-play-tests::play_stress::"
+"suite_stress::kithara_play::" = "kithara-play-stress-tests::play_stress::"
 
 # Lanes that are nothing but the work they ask the executor for. A lane needs a
 # function only when a parameter cannot say what it does.
