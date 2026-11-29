@@ -136,7 +136,7 @@ impl Trajectory {
         Ok((position.numerator, position.denominator))
     }
 
-    fn fallback_at_offset(
+    fn cursor_at_offset(
         &self,
         start: u64,
         rate: NonZeroU32,
@@ -185,7 +185,7 @@ impl Trajectory {
                     .ok_or(ElasticError::SampleCountOverflow)
             }
             SpeedCurve::ApproachSteps(_) | SpeedCurve::Ramp { .. } => {
-                self.fallback_at_offset(start, rate, offset)
+                self.cursor_at_offset(start, rate, offset)
             }
         }
     }
