@@ -2,7 +2,7 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    process::Stdio,
+    process::{Command, Stdio},
     thread,
     time::Duration,
 };
@@ -35,6 +35,18 @@ impl<'a> RunnerManager<'a> {
         "health",
         "gitlab-runner",
         "gitlab-runner-control",
+    ];
+    /// Environment variables `gitlab-runner verify` binds to selector flags.
+    /// Inside a GitLab CI job (`host:provision`), `CI_SERVER_URL` is exported
+    /// with an empty `CI_SERVER_TOKEN`, turning `verify` into a selector that
+    /// matches no runner in `config.toml` or `control.toml`.
+    const VERIFY_CLEARED_ENV: [&'static str; 6] = [
+        "CI_SERVER_URL",
+        "CI_SERVER_TOKEN",
+        "CI_SERVER_TLS_CA_FILE",
+        "CI_SERVER_TLS_CERT_FILE",
+        "CI_SERVER_TLS_KEY_FILE",
+        "CONFIG_FILE",
     ];
 
     /// Cargo workers one admitted job may occupy.
@@ -120,16 +132,25 @@ impl<'a> RunnerManager<'a> {
         )?;
         self.install_runner_agents(&home)?;
         for config in ["config.toml", "control.toml"] {
-            self.process.run(
-                path_text(&self.config.host.brew_tool("gitlab-runner"))?,
-                &["verify", "--config", path_text(&runner_root.join(config))?],
-                "verify GitLab runners",
-            )?;
+            let mut command = self.verify_command(&runner_root.join(config))?;
+            self.process
+                .run_command(&mut command, "verify GitLab runners")?;
         }
         let uid = self.process.capture("/usr/bin/id", &["-u"], "CI user id")?;
         self.retire_legacy_macos_runner(&format!("gui/{uid}"), Path::new("/bin/launchctl"))?;
         info!("GitLab runner configuration installed");
         Ok(())
+    }
+
+    fn verify_command(&self, config: &Path) -> Result<Command> {
+        let mut command = self
+            .process
+            .command(path_text(&self.config.host.brew_tool("gitlab-runner"))?);
+        command.args(["verify", "--config", path_text(config)?]);
+        for name in Self::VERIFY_CLEARED_ENV {
+            command.env_remove(name);
+        }
+        Ok(command)
     }
 
     fn retire_legacy_macos_runner(&self, domain: &str, launchctl: &Path) -> Result<()> {
@@ -1491,5 +1512,46 @@ mod tests {
         assert!(read_secret(&path).is_err());
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(read_secret(&path).unwrap(), "value");
+    }
+
+    #[test]
+    fn verify_command_strips_gitlab_ci_selector_env_vars() {
+        let root = crate::testing::workspace::root();
+        let config = fixture();
+        let process = Process::new(
+            &root,
+            BTreeMap::from([
+                ("CI_SERVER_URL".into(), "https://gitlab.example".into()),
+                ("CI_SERVER_TOKEN".into(), "stale".into()),
+                ("CONFIG_FILE".into(), "/tmp/other.toml".into()),
+            ]),
+        );
+        let manager = RunnerManager::new(&config, &process);
+        let command = manager
+            .verify_command(Path::new("/Users/kithara-ci/.gitlab-runner/config.toml"))
+            .unwrap();
+        let args: Vec<_> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            [
+                "verify",
+                "--config",
+                "/Users/kithara-ci/.gitlab-runner/config.toml"
+            ]
+        );
+        let envs: BTreeMap<_, _> = command
+            .get_envs()
+            .map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(ToOwned::to_owned)))
+            .collect();
+        for name in RunnerManager::VERIFY_CLEARED_ENV {
+            assert_eq!(
+                envs.get(name),
+                Some(&None),
+                "`gitlab-runner verify` must clear `{name}` so CI job env does not activate selector filtering"
+            );
+        }
     }
 }
