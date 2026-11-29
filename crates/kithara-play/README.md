@@ -43,6 +43,8 @@ let track: ResourceConfig<AppPools> =
     ResourceConfig::for_src(ResourceSrc::parse("https://example.com/track.m3u8")?)
         .store(AssetStore::builder(pools).build())
         .build();
+# let _ = track;
+# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 For a playlist with crossfade use `kithara-queue`, which drives a player.

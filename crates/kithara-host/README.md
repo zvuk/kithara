@@ -20,15 +20,22 @@ master limiter.
 
 ## Usage
 
-```rust
+```rust,no_run
 use kithara_host::{Host, HostConfig};
 use kithara_queue::{Queue, QueueConfig};
+# use kithara_bufpool::{HasPool, PoolRegion};
+# fn demo<S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static>(
+#     pools: PoolRegion<S>,
+#     queue_config: QueueConfig<S>,
+# ) -> Result<(), Box<dyn std::error::Error>> {
 
-let mut host = Host::new(HostConfig::builder().build())?;
+let mut host = Host::new(HostConfig::builder(pools).build())?;
 let deck = host.insert(Queue::new(queue_config))?;
 deck.play();
 // Removing the deck or dropping the Host releases its resources.
 host.remove(&deck)?;
+# Ok(())
+# }
 ```
 
 `insert` takes ownership of a fully built player or queue and returns a

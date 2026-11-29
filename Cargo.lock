@@ -5290,7 +5290,9 @@ dependencies = [
 name = "kithara-derive"
 version = "0.0.1-alpha5"
 dependencies = [
+ "kithara-bufpool",
  "kithara-config",
+ "kithara-events",
  "kithara-test-dylib",
  "kithara-test-utils",
  "proc-macro-crate",
@@ -6588,6 +6590,7 @@ name = "kithara-test-macros"
 version = "0.0.1-alpha5"
 dependencies = [
  "kithara-test-args",
+ "kithara-test-utils",
  "proc-macro2",
  "quote",
  "syn 3.0.6",

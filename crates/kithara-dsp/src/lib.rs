@@ -55,3 +55,7 @@ pub use vector::{
     multiply_squared_in_place, narrow_f64, ramp, ratio_ramp, scale_add, scale_in_place, sub,
     sum_squares,
 };
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

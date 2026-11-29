@@ -12,3 +12,7 @@ pub mod fixture;
 #[cfg(feature = "masonry")]
 pub mod host;
 pub mod sections;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

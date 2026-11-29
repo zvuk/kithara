@@ -12,3 +12,7 @@ mod sink;
 
 pub use error::RunError;
 pub use input::{Args, Batch};
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

@@ -16,3 +16,6 @@ mod apple_mp3_priming_probe;
 mod decoder_seek_tests;
 mod mp3_id3_gapless;
 mod timeline_tests;
+
+#[doc = include_str!("../README.md")]
+mod readme_example;

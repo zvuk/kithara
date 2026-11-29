@@ -27,4 +27,13 @@ capabilities rather than a library name.
 With key lock off, `build_varispeed_engine` changes duration and pitch together
 through the Glide resampler.
 
+## Usage
+
+```rust
+use kithara_stretch::{BackendCapabilities, StretchKind};
+
+let caps = StretchKind::Signalsmith.capabilities();
+assert!(caps.contains(BackendCapabilities::KEYLOCK));
+```
+
 See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-stretch) for the backend contract and wasm notes.

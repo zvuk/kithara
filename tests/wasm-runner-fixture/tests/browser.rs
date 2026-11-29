@@ -8,9 +8,7 @@ wasm_bindgen_test_configure!(run_in_browser);
 /// suites need for `SharedArrayBuffer`.
 #[wasm_bindgen_test]
 fn passes() {
-    let isolated = js_sys::Reflect::get(&js_sys::global(), &"crossOriginIsolated".into())
-        .ok()
-        .and_then(|value| value.as_bool());
+    let isolated = readme_example::is_cross_origin_isolated();
     assert_eq!(
         isolated,
         Some(true),
@@ -38,3 +36,6 @@ fn fails() {
 #[wasm_bindgen_test]
 #[ignore = "the runner reports it as ignored unless asked to include it"]
 fn ignored() {}
+
+#[doc = include_str!("../README.md")]
+mod readme_example;

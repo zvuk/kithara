@@ -36,5 +36,12 @@ the initial URL must name one of those choices. Drag decoding validates the
 identity, labels and HTTP URLs before the shell receives them. Sources without
 quality choices keep their ordinary URL loading behavior.
 
+```rust
+use kithara_app_library::Playable;
+
+let playable = Playable::new("https://example.com/track.mp3".to_owned());
+assert!(playable.validate().is_ok());
+```
+
 See [library sources](https://github.com/zvuk/kithara/wiki/kithara-app#library-sources)
 for the source contract.

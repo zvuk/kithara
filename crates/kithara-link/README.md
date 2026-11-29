@@ -23,9 +23,26 @@ A decorated Host holds synchronized and ordinary decks in the same HostCore
 registry. `insert` waits for the owner's registration answer before returning its
 control endpoint. Use `Unlinked` to register a deck without synchronization:
 
-```rust,ignore
+```rust,no_run
+# use kithara_host::{Host, HostOwner};
+# use kithara_link::{LinkedDeck, LinkedHost, LinkedHostDeck, Unlinked};
+# use kithara_play::{DeckControl, HostedDeck, PlayError};
+# fn attach<S, H, L, O>(
+#     host: &mut Host<S, LinkedHost<S, H>>,
+#     linked_queue: L,
+#     ordinary_queue: O,
+# ) -> Result<(), PlayError>
+# where
+#     S: 'static,
+#     H: HostOwner<S, Deck = LinkedHostDeck<S>> + 'static,
+#     L: LinkedDeck<S> + DeckControl + 'static,
+#     O: HostedDeck<S> + DeckControl + 'static,
+# {
 let linked = host.insert(linked_queue)?;
 let ordinary = host.insert(Unlinked::new(ordinary_queue))?;
+# let _ = (linked, ordinary);
+# Ok(())
+# }
 ```
 
 `Host::send` returns the owner's answer ticket. Ordinary answers confirm

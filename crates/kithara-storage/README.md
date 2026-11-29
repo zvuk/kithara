@@ -18,8 +18,11 @@ Storage primitives for kithara. Provides a unified `StorageResource` enum (`Mmap
 
 ## Usage
 
-```rust
+```rust,no_run
 use kithara_storage::{MmapResource, MmapOptions, OpenMode, StorageResource};
+# use std::path::PathBuf;
+# use kithara_platform::CancelToken;
+# fn demo(cancel_token: CancelToken, path: PathBuf, data: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
 
 // File-backed (mmap)
 let mmap = MmapResource::open(
@@ -29,6 +32,9 @@ let mmap = MmapResource::open(
 let resource = StorageResource::from(mmap);
 resource.write_at(0, &data)?;
 let outcome = resource.wait_range(0..1024)?;
+# let _ = outcome;
+# Ok(())
+# }
 ```
 
 ## Key Types

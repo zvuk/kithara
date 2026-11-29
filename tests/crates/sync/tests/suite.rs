@@ -14,3 +14,6 @@ mod sync_oracle;
 mod sync_product_matrix;
 mod sync_runtime_oracles;
 mod sync_staging;
+
+#[doc = include_str!("../README.md")]
+mod readme_example;

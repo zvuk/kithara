@@ -24,6 +24,18 @@ the platform global. The transport the application installs through
 `com.kithara.net` becomes the process's `kithara-net` `HostTransport`. Codec policy remains in `kithara-decode`; the
 player's `Java_*` entry points remain in `kithara-ffi`.
 
+## Usage
+
+```rust
+use kithara_android::{AndroidBackendError, attach_current_thread};
+
+// Outside an initialized Android host process, attaching returns `NotInitialized`.
+assert!(matches!(
+    attach_current_thread(),
+    Err(AndroidBackendError::NotInitialized)
+));
+```
+
 ## Integration
 
 [Crate contracts](https://github.com/zvuk/kithara/wiki/kithara-android).

@@ -20,7 +20,7 @@ An mp4 index needs box headers, not payload. The walk reads each header and seek
 
 ## Usage
 
-```rust
+```rust,no_run
 use std::io;
 
 use kithara_mp4::{Fmp4Layout, ReadAt};

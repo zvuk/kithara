@@ -22,27 +22,47 @@ crate. Host-rate changes rebuild the decoder without reopening the source.
 
 ## Usage
 
-```rust
+```rust,no_run
 use kithara_audio::{
-    Audio, AudioConfig, AudioDecoderConfig, DecoderResamplerSettings, ResamplerQuality,
+    Audio, AudioConfig, AudioDecoderConfig, DecoderResamplerSettings, NoResamplerBackend,
+    ResamplerQuality,
 };
 use kithara_decode::GaplessMode;
+# use std::num::NonZeroU32;
+# use kithara_bufpool::{HasPool, PoolRegion};
+# use kithara_events::EventBus;
+# use kithara_platform::sync::Arc;
+# use kithara_stream::{StreamType, WorkerWake};
+# async fn demo<T, S>(
+#     hls_config: T::Config,
+#     sample_rate: NonZeroU32,
+#     worker_wake: Arc<dyn WorkerWake>,
+#     pools: PoolRegion<S>,
+# ) -> Result<(), Box<dyn std::error::Error>>
+# where
+#     T: StreamType<Events = EventBus>,
+#     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
+# {
 
 let decoder_config = AudioDecoderConfig::builder()
     .gapless_mode(GaplessMode::CodecPriming)
     .resampler(
         DecoderResamplerSettings::builder()
+            .backend(NoResamplerBackend)
             .quality(ResamplerQuality::High)
             .build(),
     )
     .build();
-let audio_config = AudioConfig::for_stream(hls_config)
+let audio_config = AudioConfig::<T, NoResamplerBackend>::for_stream(hls_config)
     .host_sample_rate(sample_rate)
     .decoder(decoder_config)
     .build();
 
 let mut audio = Audio::prepare(audio_config, worker_wake, pools).await?;
 let activity_writer = audio.take_activity_writer();
+# let _ = activity_writer;
+# Ok(())
+# }
 ```
 
 ## Key Types

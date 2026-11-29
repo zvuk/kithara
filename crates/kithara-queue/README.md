@@ -21,7 +21,7 @@ next.
 
 ## Usage
 
-```rust
+```rust,no_run
 use kithara_bufpool::{OverallBudget, Pool, PoolConfig, PoolSlot};
 use kithara_host::{Host, HostConfig};
 use kithara_play::{PlayWorker, PlayWorkerConfig, ResourcePrep};
@@ -38,9 +38,9 @@ let pools = AppPools::builder(OverallBudget(64 * 1024 * 1024))
     .bytes(pool())
     .samples(pool())
     .build()?;
-let worker = PlayWorker::new(PlayWorkerConfig::builder(pools).build());
+let worker = PlayWorker::new(PlayWorkerConfig::builder(pools.clone()).build());
 
-let mut host = Host::new(HostConfig::builder().build())?;
+let mut host = Host::new(HostConfig::builder(pools).build())?;
 let queue = host.insert(Queue::new(
     QueueConfig::builder()
         .prep(ResourcePrep::builder().worker(worker).build())
@@ -50,6 +50,7 @@ queue.set_tracks(["https://example.com/a.mp3", "https://example.com/b.m3u8"])?;
 let first = queue.tracks()[0].id;
 queue.select(first, Transition::None)?;
 queue.play();
+# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 `set_tracks` and `append` must run inside a tokio runtime. Without

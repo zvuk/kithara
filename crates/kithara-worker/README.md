@@ -20,6 +20,15 @@ The crate owns scheduler threads, admission limits, task priority, bounded
 compute submission, and cancellation ancestry. Playback, analysis, storage,
 and other domain behavior remain in their owning crates.
 
+## Usage
+
+```rust
+use kithara_worker::{DispatcherConfig, Worker, WorkerConfig};
+
+let worker = Worker::new(WorkerConfig::new());
+let _dispatcher = worker.dispatcher(DispatcherConfig::builder().name("example").build());
+```
+
 ## Integration
 
 [Crate contracts](https://github.com/zvuk/kithara/wiki/kithara-worker).

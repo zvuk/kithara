@@ -22,6 +22,23 @@ cargo run -p kithara-analyze -- --artifacts beat,key --jobs 4 --out ./analysis -
 cargo run -p kithara-analyze -- --waveform-fold 10 /music/one.flac
 ```
 
+```rust
+use clap::Parser;
+use kithara_analyze::{Args, Batch};
+
+let args = Args::try_parse_from([
+    "kithara-analyze",
+    "--artifacts",
+    "beat,key",
+    "--waveform-fold",
+    "10",
+    "/music/one.flac",
+])?;
+let batch = Batch::try_new(args, &b""[..])?;
+let _ = batch;
+# Ok::<(), clap::Error>(())
+```
+
 Paths and URLs use the file stem as their identifier. With `-`, standard input
 contains one object per line:
 

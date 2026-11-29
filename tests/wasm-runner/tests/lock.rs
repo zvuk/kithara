@@ -4,9 +4,30 @@
 //! `wasm-bindgen-test` pins its harness to one bindgen release. One version of
 //! each, all equal, keeps the generator, the runtime and the harness in step.
 
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{collections::BTreeMap, fs, path::Path, process::Command};
 
 use kithara_test_utils::kithara;
+
+#[doc = include_str!("../README.md")]
+#[kithara::test(native)]
+fn documented_help_invocation_runs_the_built_runner_binary() {
+    let readme = include_str!("../README.md");
+    assert!(readme.contains("wasm_test_runner --help"));
+    let output = Command::new(env!("CARGO_BIN_EXE_wasm_test_runner"))
+        .arg("--help")
+        .output()
+        .expect("execute built wasm_test_runner binary");
+    assert!(
+        output.status.success(),
+        "wasm_test_runner --help failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("Usage:"),
+        "expected clap usage output, got: {stdout}"
+    );
+}
 
 const PACKAGES: [&str; 3] = [
     "wasm-bindgen",

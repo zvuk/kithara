@@ -38,3 +38,39 @@ pub use common::{
 #[cfg(all(not(target_arch = "wasm32"), feature = "flash"))]
 pub use flash::*;
 mod consts;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}
+
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/guides/rust-shape.md")]
+mod guide_rust_shape {}
+
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/guides/performance/allocation.md")]
+mod guide_perf_allocation {}
+
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/guides/performance/api-iterators.md")]
+mod guide_perf_api_iterators {}
+
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/guides/performance/async.md")]
+mod guide_perf_async {}
+
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/guides/performance/dispatch-build.md")]
+mod guide_perf_dispatch_build {}
+
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/guides/performance/dsp-layout.md")]
+mod guide_perf_dsp_layout {}
+
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/guides/performance/io-ffi.md")]
+mod guide_perf_io_ffi {}
+
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/guides/performance/realtime.md")]
+mod guide_perf_realtime {}

@@ -22,6 +22,15 @@ instead of declaring local Apple FFI structs, externs, or binding dependencies.
 Codec policy remains in `kithara-decode`; resampler algorithms remain in
 `kithara-resampler`; HTTP semantics remain in `kithara-net`.
 
+## Usage
+
+```rust
+use kithara_apple::accelerate::max_magnitude_f32;
+
+let peak = max_magnitude_f32(&[-0.25_f32, 0.75, -0.5]);
+assert_eq!(peak, 0.75);
+```
+
 ## Integration
 
 [Crate contracts](https://github.com/zvuk/kithara/wiki/kithara-apple).

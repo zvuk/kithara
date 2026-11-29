@@ -27,7 +27,13 @@ overview.
 Add the dependency and flatten `CoreCommand` into your own bin's subcommand
 enum, keeping your project-specific commands alongside it:
 
-```rust
+```rust,no_run
+# use clap::Parser;
+# #[derive(clap::Parser)]
+# struct Cli {
+#     #[command(subcommand)]
+#     command: Command,
+# }
 #[derive(clap::Subcommand)]
 enum Command {
     #[command(flatten)]

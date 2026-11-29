@@ -22,4 +22,14 @@ configured part. `RecordingSink` is the transactional byte boundary: write at an
 offset, commit the final length, or abort. The optional `assets` feature
 provides `AssetPartSink` for transactional recording into `AssetStore`.
 
+## Usage
+
+```rust
+use kithara_record::RecordingConfig;
+
+let config = RecordingConfig::builder().build();
+assert_eq!(config.encode().sample_rate, 48_000);
+assert_eq!(config.encode().channels, 2);
+```
+
 See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-record) for transaction and failure invariants.

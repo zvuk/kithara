@@ -35,7 +35,7 @@ defaults). The pool schema derive names the crate that owns the pool types, so
 a crate that depends on the facade declares its schema against
 `kithara::bufpool`:
 
-```rust
+```rust,no_run
 use kithara::bufpool::{OverallBudget, Pool, PoolConfig, PoolSlot};
 use kithara::host::{Host, HostConfig};
 use kithara::play::{PlayWorker, PlayWorkerConfig, ResourcePrep};
@@ -47,18 +47,17 @@ pub struct AppPools {
     samples: PoolSlot<f32>,
 }
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // One memory budget for every buffer the engine allocates.
     let pool = || PoolConfig::builder().max_buffers(128).build();
     let pools = AppPools::builder(OverallBudget(64 * 1024 * 1024))
         .bytes(pool())
         .samples(pool())
         .build()?;
-    let worker = PlayWorker::new(PlayWorkerConfig::builder(pools).build());
+    let worker = PlayWorker::new(PlayWorkerConfig::builder(pools.clone()).build());
 
     // The Host owns the output device; a Queue is one deck.
-    let mut host = Host::new(HostConfig::builder().build())?;
+    let mut host = Host::new(HostConfig::builder(pools).build())?;
     let deck = host.insert(Queue::new(
         QueueConfig::builder()
             .prep(ResourcePrep::builder().worker(worker).build())
@@ -70,7 +69,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "https://example.com/stream/master.m3u8",
     ])?;
 
-    tokio::signal::ctrl_c().await?;
+    kithara::platform::tokio::signal::ctrl_c().await?;
     Ok(())
 }
 ```

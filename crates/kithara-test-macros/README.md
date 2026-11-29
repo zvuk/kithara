@@ -27,6 +27,7 @@ Test-utils forwards this opt-in through its own `test` feature.
 ## Usage
 
 ```rust
+# use kithara_test_utils::kithara;
 #[kithara::test(tokio, browser, timeout(std::time::Duration::from_secs(30)))]
 async fn plays_hls_in_browser() {
     // test body

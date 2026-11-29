@@ -20,4 +20,17 @@ sample/time conversion, frame-range coverage, and the session output axis.
 `SourceSpan` keeps the exact source-to-output mapping through nested slices.
 No I/O, no threads, no backend features.
 
+## Usage
+
+```rust
+use std::{num::NonZeroU32, time::Duration};
+
+use kithara_signal::AudioSpec;
+
+let spec = AudioSpec::new(2, NonZeroU32::new(48_000).expect("non-zero rate"));
+assert_eq!(spec.channel_count()?.get(), 2);
+assert_eq!(spec.duration_for(48_000)?, Duration::from_secs(1));
+# Ok::<(), kithara_signal::SignalError>(())
+```
+
 See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-signal) for the ownership contract.

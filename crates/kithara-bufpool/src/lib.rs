@@ -28,3 +28,7 @@ pub use kithara_ring::{RingCons, RingHalves, RingProd};
 pub use pool::PoolStats;
 pub use region::{PoolRegion, PoolSlot, RegionStats};
 pub use schema::HasPool;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

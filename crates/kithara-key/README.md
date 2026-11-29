@@ -23,13 +23,31 @@ it stopped.
 
 ## Usage
 
-```rust,ignore
+```rust
+use std::num::NonZeroUsize;
+
+use kithara_bufpool::{OverallBudget, Pool, PoolConfig, PoolSlot};
+use kithara_key::KeyEstimator;
+
+#[derive(Pool)]
+struct KeyPools {
+    samples: PoolSlot<f32>,
+}
+
+let pools = KeyPools::builder(OverallBudget(16 * 1024 * 1024))
+    .samples(PoolConfig::builder().max_buffers(32).build())
+    .build()?;
+let sample_rate = 44_100;
+let channels = NonZeroUsize::new(2).expect("stereo");
+let total_frames = 4_096_u64;
+let interleaved = vec![0.0_f32; usize::try_from(total_frames)? * channels.get()];
+let first_frame = 0_u64;
+
 let mut estimator = KeyEstimator::new(sample_rate, &pools)?;
 estimator.push(&pools, &interleaved, channels, first_frame)?;
 estimator.set_end(total_frames)?;
-if let Some(estimate) = estimator.estimate() {
-    let key = estimate.key();
-}
+assert!(estimator.estimate().is_none());
+# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 ## Key Types

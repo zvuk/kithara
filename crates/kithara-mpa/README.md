@@ -27,5 +27,27 @@ bitrate instead of extrapolating one. Layer III streams without encoder delay
 metadata retain the decoder's intrinsic 529-frame priming in their timestamps
 and trim. Everything else tracks upstream verbatim so the delta stays reviewable.
 
+## Usage
+
+```rust
+use std::io::Cursor;
+
+use kithara_mpa::MpaReader;
+use symphonia_core::{
+    formats::{FormatOptions, FormatReader},
+    io::{MediaSourceStream, MediaSourceStreamOptions},
+};
+
+// Minimal MPEG-1 Layer III 128 kbps 44.1 kHz frame (417 bytes).
+let mut frame = vec![0_u8; 417];
+frame[0] = 0xff;
+frame[1] = 0xfb;
+frame[2] = 0x90;
+let mss = MediaSourceStream::new(Box::new(Cursor::new(frame)), MediaSourceStreamOptions::default());
+let reader = MpaReader::try_new(mss, FormatOptions::default())?;
+assert_eq!(reader.tracks().len(), 1);
+# Ok::<(), symphonia_core::errors::Error>(())
+```
+
 See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-mpa) for the rollback and duration contracts, the fork's exact
 delta, and how to rebase it onto a new upstream release.

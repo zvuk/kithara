@@ -18,11 +18,14 @@ Assets store (disk or in-memory) with lease/pin semantics and LRU eviction. An *
 
 ## Usage
 
-```rust
+```rust,no_run
 use kithara_assets::{
     AssetResource, AssetSource, AssetStore, StorageBackend,
 };
 use kithara_bufpool::{OverallBudget, Pool, PoolConfig, PoolSlot};
+# use std::path::PathBuf;
+# use kithara_platform::CancelToken;
+# use url::Url;
 
 #[derive(Pool)]
 struct AppPools {
@@ -30,6 +33,7 @@ struct AppPools {
 }
 
 struct Protocol;
+# fn demo(cache_dir: PathBuf, cancel: CancelToken, url: Url) -> Result<(), Box<dyn std::error::Error>> {
 
 let pools = AppPools::builder(OverallBudget(64 * 1024 * 1024))
     .bytes(PoolConfig::builder().max_buffers(128).build())
@@ -47,6 +51,9 @@ let key = scope.key(&AssetResource::Source {
     extension: "mp3".to_string(),
 })?;
 let resource = store.acquire_resource(&key, None)?;
+# let _ = resource;
+# Ok(())
+# }
 ```
 
 ## Key Types

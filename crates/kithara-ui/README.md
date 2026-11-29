@@ -48,6 +48,16 @@ compiler producing a normalized UI tree for renderers.
   runner does. Masonry holds one pointer capture at a time, so a second pointer's release ends
   the first one's capture too; the widget tells its pointers apart by id.
 
+## Usage
+
+```rust
+use kithara_ui::builtin::{DARK_SKIN_PATH, skin_doc, text_doc};
+
+assert!(!DARK_SKIN_PATH.is_empty());
+assert!(!skin_doc().id.0.is_empty());
+assert!(!text_doc().entries.is_empty());
+```
+
 ## Integration
 
 A skin supplies caller-owned Lottie JSON through its ordinary resolver:

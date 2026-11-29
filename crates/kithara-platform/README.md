@@ -27,7 +27,13 @@ let lock = Mutex::new(42_u32);
     *guard += 1;
 }
 
+# let rt = kithara_platform::tokio::runtime::Builder::new_current_thread()
+#     .enable_time()
+#     .build()
+#     .expect("runtime");
+# rt.block_on(async {
 time::sleep(time::Duration::from_millis(10)).await;
+# });
 ```
 
 ## Key Types

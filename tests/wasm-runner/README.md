@@ -8,6 +8,7 @@ the page (`run_in_browser`) or in a dedicated worker
 (`run_in_dedicated_worker`).
 
 ```sh
+wasm_test_runner --help
 CHROMEDRIVER=/path/to/chromedriver \
   cargo +nightly test --target wasm32-unknown-unknown -p <crate> -- [FILTER] [--exact] [--include-ignored]
 ```
@@ -15,7 +16,7 @@ CHROMEDRIVER=/path/to/chromedriver \
 `CHROMEDRIVER`, `GECKODRIVER` or `SAFARIDRIVER` selects the browser, and
 `<VAR>_ARGS` passes extra driver arguments, split as a shell splits them.
 Session capabilities come from `webdriver.json`. Before running tests, the
-runner waits for the page to initialize and uses WebDriver to click its start
+runner waits for the page to initialize and uses `WebDriver` to click its start
 button, supplying the genuine user activation required by Safari Web Audio.
 For the traced fixtures Chrome also records performance logs, and a network log
 in `KITHARA_WEB_NETLOG_DIR` when the lane names one. The media fixtures come

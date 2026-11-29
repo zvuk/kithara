@@ -20,7 +20,7 @@ The public surface centres on one trait - `Decoder`. Concrete backends (Symphoni
 
 ## Usage
 
-```rust
+```rust,no_run
 use std::io::Cursor;
 use kithara_bufpool::{OverallBudget, Pool, PoolConfig, PoolSlot};
 use kithara_decode::{DecoderBackend, DecoderConfig, DecoderFactory};
@@ -30,6 +30,7 @@ pub struct AppPools {
     bytes: PoolSlot<u8>,
     samples: PoolSlot<f32>,
 }
+# fn demo(wav_bytes: Vec<u8>, mut play: impl FnMut(&[f32])) -> Result<(), Box<dyn std::error::Error>> {
 
 let pool_config = || PoolConfig::builder().max_buffers(32).build();
 let pools = AppPools::builder(OverallBudget(64 * 1024 * 1024))
@@ -37,13 +38,14 @@ let pools = AppPools::builder(OverallBudget(64 * 1024 * 1024))
     .samples(pool_config())
     .build()?;
 let reader = Cursor::new(wav_bytes);
-let config = DecoderConfig::builder()
+let config: DecoderConfig<kithara_resampler::NoResamplerBackend, _> = DecoderConfig::builder()
     .backend(DecoderBackend::Symphonia)
     .pools(pools)
     .build();
 let mut decoder = DecoderFactory::create_with_probe(reader, Some("wav"), config)?;
 
 let spec = decoder.spec(); // sample_rate, channels
+# let _ = spec;
 loop {
     match decoder.next_chunk()? {
         kithara_decode::DecoderChunkOutcome::Chunk(chunk) => play(&chunk.samples),
@@ -51,6 +53,8 @@ loop {
         kithara_decode::DecoderChunkOutcome::Eof => break,
     }
 }
+# Ok(())
+# }
 ```
 
 For HLS / cross-codec recreate paths, prefer `DecoderFactory::create_from_media_info(reader, &media_info, config)` — it skips probing and uses the carried `MediaInfo` to pick the backend.

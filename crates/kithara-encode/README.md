@@ -27,6 +27,8 @@ let config = EncodeConfig::builder()
     .build();
 let encoder = EncoderSession::new(&config)?;
 let container = ContainerSession::new(&config)?;
+# let _ = (encoder, container);
+# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 ## Key Types

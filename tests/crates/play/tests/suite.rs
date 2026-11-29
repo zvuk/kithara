@@ -28,3 +28,6 @@ mod resource_regressions;
 mod seamless_queue_advance;
 mod track_replay_after_switch;
 mod worker_load;
+
+#[doc = include_str!("../README.md")]
+mod readme_example;

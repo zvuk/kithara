@@ -18,16 +18,20 @@ Single-file media streaming (MP3, AAC, FLAC, ALAC, WAV ...). Implements `kithara
 
 ## Usage
 
-```rust
+```rust,no_run
 use kithara_assets::AssetStore;
 use kithara_bufpool::{OverallBudget, Pool, PoolConfig, PoolSlot};
 use kithara_file::{File, FileConfig, FileSrc};
 use kithara_stream::Stream;
+# use std::path::PathBuf;
+# use kithara_download::Downloader;
+# use url::Url;
 
 #[derive(Pool)]
 struct AppPools {
     bytes: PoolSlot<u8>,
 }
+# async fn demo(url: Url, downloader: Downloader, path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
 
 let pools = AppPools::builder(OverallBudget(64 * 1024 * 1024))
     .bytes(PoolConfig::builder().max_buffers(128).build())
@@ -40,12 +44,16 @@ let config = FileConfig::for_src(FileSrc::Remote(url))
     .downloader(downloader.clone())
     .build();
 let stream = Stream::<File<AppPools>>::new(config).await?;
+# let _ = stream;
 
 // Local file source
 let local = FileConfig::for_src(FileSrc::Local(path))
     .store(store)
     .build();
 let stream = Stream::<File<AppPools>>::new(local).await?;
+# let _ = stream;
+# Ok(())
+# }
 ```
 
 `FileConfig<S>` is a [`bon`](https://crates.io/crates/bon) builder. Start with `FileConfig::for_src(src)` and set the shared asset store with `.store(store)`. Remote sources also require `.downloader(downloader)`, including fully cached files; local sources ignore it. The chain accepts cache discriminator, cancel token, extension hint, event and reader channel capacities, tmp-claim poll interval, and look-ahead cap as setters of their own.

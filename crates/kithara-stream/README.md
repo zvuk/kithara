@@ -22,12 +22,16 @@ Bridges async producers (network) to sync consumers (decoders). Exposes:
 
 ## Usage
 
-```rust
+```rust,no_run
 use kithara_stream::{Stream, StreamType};
+# async fn demo<T: StreamType>(config: T::Config) -> Result<(), Box<dyn std::error::Error>> {
 
 // `File<S>` and `Hls<S>` implement `StreamType`.
-let stream = Stream::new(config).await?;
+let stream = Stream::<T>::new(config).await?;
 // `stream` implements `Read + Seek` via the underlying `Source`.
+# let _ = stream;
+# Ok(())
+# }
 ```
 
 ## Key Types

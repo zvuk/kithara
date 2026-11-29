@@ -50,3 +50,7 @@ pub use transition::{
     OutgoingDisposition, VariantPromotion, VariantTransition, VariantTransitionId,
 };
 pub use wake::{DeferredWake, WorkerWake};
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

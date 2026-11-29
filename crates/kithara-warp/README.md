@@ -28,4 +28,13 @@ Enable at least one engine: `stretch-signalsmith`, `stretch-bungee`,
 `stretch-glide`, or `stretch-identity`. The `render` feature adds the
 renderer; beat-map geometry is available without it.
 
+## Usage
+
+```rust
+use kithara_warp::{Pitch, WarpControls};
+
+let controls = WarpControls::default();
+assert_eq!(controls.pitch(), Pitch::default());
+```
+
 See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-warp) for ownership and dependency boundaries.

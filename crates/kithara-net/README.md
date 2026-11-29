@@ -18,23 +18,29 @@ HTTP client with retry, timeout, and streaming. Wraps the selected backend (`req
 
 ## Usage
 
-```rust
+```rust,no_run
 use kithara_bufpool::{OverallBudget, Pool, PoolConfig, PoolSlot};
 use kithara_net::{HttpClient, Net, NetOptions};
 use kithara_platform::CancelToken;
+# use bytes::Bytes;
+# use url::Url;
 
 #[derive(Pool)]
 struct NetPools {
     bytes: PoolSlot<u8>,
 }
+# async fn demo(url: Url, body: Bytes) -> Result<(), Box<dyn std::error::Error>> {
 
 let pools = NetPools::builder(OverallBudget(64 * 1024 * 1024))
     .bytes(PoolConfig::builder().max_buffers(32).build())
     .build()?;
 let client = HttpClient::new(NetOptions::default(), pools, CancelToken::never());
-let bytes = client.get_bytes(url, None).await?;        // None = no extra headers
-let created = client.post_bytes(url, body, None).await?; // POST bytes, read the response body
+let bytes = client.get_bytes(url.clone(), None).await?;        // None = no extra headers
+let created = client.post_bytes(url.clone(), body, None).await?; // POST bytes, read the response body
 let stream = client.stream(url, None).await?;
+# let _ = (bytes, created, stream);
+# Ok(())
+# }
 ```
 
 Retry and the inactivity timeout come from `NetOptions`. `with_retry_policy` returns a handle with a different retry policy that shares the connection pool.

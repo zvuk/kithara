@@ -6,11 +6,17 @@
 
 **Per-sample virtual dispatch** - hoist `dyn`/`Box<dyn>` calls to block or track granularity so the concrete impl's inner loop can inline and vectorize.
 
-```rust
+```rust,no_run
+# trait Stage { fn process_sample(&mut self, x: f32) -> f32; fn process(&mut self, buf: &mut [f32]); }
+# struct Chain { effects: Vec<Box<dyn Stage>> }
+# impl Chain {
+# fn demo(&mut self, effect: &mut dyn Stage, buf: &mut [f32]) {
 // bad: one vtable call per sample
 for x in buf.iter_mut() { *x = effect.process_sample(*x); }
 // good: one vtable call per block, monomorphic loop inside the impl
 for effect in &mut self.effects { effect.process(buf); } // Vec<Box<dyn Stage>>
+# }
+# }
 ```
 
 Closed sets -> `enum` + `match`; keep `dyn` only where the backend is runtime-selected (`Box<dyn Decoder>` per track, `Box<dyn StretchBackend>` per stream).
@@ -18,12 +24,26 @@ Closed sets -> `enum` + `match`; keep `dyn` only where the backend is runtime-se
 
 **Monomorphization bloat** - split a large generic fn so a tiny type-parametric shell delegates to one non-generic core; only the shell is duplicated per instantiation.
 
-```rust
+```rust,no_run
+# trait Demux {}
+# trait Codec {}
+# trait DecodeIo {}
+# struct Pcm;
+# struct Erased;
+# impl DecodeIo for Erased {}
+# fn erase<D, C>(_: D, _: C) -> Erased { Erased }
+# mod bad {
+# use super::{Codec, Demux, Pcm};
 // bad: whole 500-line body monomorphized for every <D, C>
-fn run<D: Demux, C: Codec>(d: D, c: C) -> Pcm { /* 500 lines */ }
+fn run<D: Demux, C: Codec>(d: D, c: C) -> Pcm { let _ = (d, c); Pcm }
+# }
+# mod good {
+# use super::{Codec, DecodeIo, Demux, Pcm, erase};
 // good: thin generic shell, one core compiled once
 fn run<D: Demux, C: Codec>(d: D, c: C) -> Pcm { run_core(&mut erase(d, c)) }
-#[inline(never)] fn run_core(io: &mut dyn DecodeIo) -> Pcm { /* 500 lines */ }
+#[inline(never)] fn run_core(io: &mut dyn DecodeIo) -> Pcm { let _ = io; Pcm }
+# }
+# fn main() {}
 ```
 
 Relevant only to the iOS-size axis and only after `cargo llvm-lines` / `cargo bloat --release` (justfile exposes bloat) prove a specific generic dominates.
@@ -31,12 +51,23 @@ Relevant only to the iOS-size axis and only after `cargo llvm-lines` / `cargo bl
 
 **Recomputing statics per call** - cache registries/tables once, don't rebuild them on the hot path.
 
-```rust
+```rust,no_run
+# use std::sync::OnceLock;
+# struct CodecRegistry;
+# impl CodecRegistry { fn build() -> Self { Self } }
+# mod bad {
+# use super::CodecRegistry;
 // bad: rebuild the codec registry every call
 fn registry() -> CodecRegistry { CodecRegistry::build() }
+# }
+# mod good {
+# use std::sync::OnceLock;
+# use super::CodecRegistry;
 // good
 static CODEC_REGISTRY: OnceLock<CodecRegistry> = OnceLock::new();
 fn registry() -> &'static CodecRegistry { CODEC_REGISTRY.get_or_init(CodecRegistry::build) }
+# }
+# fn main() {}
 ```
 
 *tier: hot | detector: manual | present in kithara (symphonia `CODEC_REGISTRY: OnceLock`)*

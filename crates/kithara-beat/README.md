@@ -21,8 +21,15 @@ MIT-licensed; this crate keeps that attribution.
 
 ## Usage
 
-```rust
+```rust,no_run
 use kithara_beat::{BeatThis, RawBeats};
+# use kithara_bufpool::{HasPool, PoolRegion};
+# fn demo<S: HasPool<f32>>(
+#     mel_bytes: &[u8],
+#     beat_bytes: &[u8],
+#     pools: PoolRegion<S>,
+#     mono_22050: &[f32],
+# ) -> Result<(), Box<dyn std::error::Error>> {
 
 let bt = BeatThis::builder()
     .mel_model(mel_bytes)
@@ -30,6 +37,9 @@ let bt = BeatThis::builder()
     .pools(pools.clone())
     .build()?;
 let raw: RawBeats = bt.analyze(&mono_22050)?;
+# let _ = raw;
+# Ok(())
+# }
 ```
 
 ## Key Types

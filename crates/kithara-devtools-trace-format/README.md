@@ -20,12 +20,18 @@ on this format crate without building the devtools command infrastructure.
 ```rust
 use kithara_devtools_trace_format::{TraceRecord, TraceWriter};
 
-let mut writer = TraceWriter::create(std::path::Path::new("trace.jsonl"))?;
+let path = std::env::temp_dir().join(format!(
+    "kithara-trace-readme-{}.jsonl",
+    std::process::id()
+));
+let mut writer = TraceWriter::create(&path)?;
 let record: TraceRecord = serde_json::from_str(
     r#"{"schema_version":1,"sequence":1,"kind":"event","name":"queue.append"}"#,
 )?;
 writer.write(&record)?;
 writer.finish()?;
+assert!(std::fs::read_to_string(&path)?.contains("queue.append"));
+# let _ = std::fs::remove_file(&path);
 # Ok::<(), anyhow::Error>(())
 ```
 

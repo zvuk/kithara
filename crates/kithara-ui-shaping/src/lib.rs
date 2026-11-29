@@ -8,3 +8,7 @@ pub use shape::{
     TextResources,
 };
 pub use style::{Elision, FontFamily, FontWeight, TextStyle};
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

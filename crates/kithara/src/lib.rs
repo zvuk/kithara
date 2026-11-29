@@ -224,3 +224,7 @@ pub mod mock {
         kithara_sync::Meter,
     };
 }
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

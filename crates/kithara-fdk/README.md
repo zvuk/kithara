@@ -21,4 +21,15 @@ packets and interleaved PCM storage. `StreamInfo` re-exports native metadata.
 Codec registration, delay budgets, geometry validation, and Symphonia error
 mapping remain in `kithara-decode`.
 
+## Usage
+
+```rust
+use kithara_fdk::Decoder;
+
+// MPEG-4 AudioSpecificConfig for 44.1 kHz stereo AAC-LC.
+let mut decoder = Decoder::new(&[0x12, 0x10])?;
+let _info = decoder.stream_info();
+# Ok::<(), kithara_fdk::Error>(())
+```
+
 [Crate contracts](https://github.com/zvuk/kithara/wiki/kithara-decode).

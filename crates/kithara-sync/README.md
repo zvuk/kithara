@@ -30,4 +30,13 @@ the media position, expressed as `kithara_platform::time::Duration`.
 `phase_error` reports beat phase, and `speed` uses the source's local beat
 interval at the requested media position and Host frame.
 
+```rust
+use kithara_sync::Tempo;
+
+let tempo = Tempo::new(120.0)?;
+assert_eq!(tempo.beats_per_minute(), 120.0);
+assert_eq!(tempo.beats_per_second(), 2.0);
+# Ok::<(), kithara_sync::TempoError>(())
+```
+
 See the [Sync contract](https://github.com/zvuk/kithara/wiki/kithara-sync).

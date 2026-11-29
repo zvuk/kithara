@@ -41,3 +41,7 @@ pub use segment::{
 pub use warp::{Warp, WarpConfig, WarpConfigPatch, WarpConfigPatchError};
 pub use warp::{WarpCursor, WarpMap, WarpMapRevision};
 mod consts;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

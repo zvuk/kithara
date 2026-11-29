@@ -20,4 +20,13 @@ and codec are built, for apps that display or transfer a waveform without
 analyzing audio. With `dsp`, the analyzer runs on `kithara-dsp` and can resume
 a stopped pass exactly where it left off.
 
+## Usage
+
+```rust
+use kithara_waveform::AnalysisParams;
+
+let params = AnalysisParams::default();
+assert!(params.low_mid_hz() < params.mid_high_hz());
+```
+
 See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-waveform) for the ownership contract.

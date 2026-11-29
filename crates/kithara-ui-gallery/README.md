@@ -25,6 +25,13 @@ cargo run -p kithara-ui-gallery --features masonry --bin gallery -- --host retai
 cargo run -p kithara-ui-gallery --bin gallery -- --help
 ```
 
+```rust
+use kithara_ui_gallery::cli::{Host, MIN_WINDOW, WINDOW};
+
+assert_eq!(Host::default(), Host::Immediate);
+assert!(WINDOW.width >= MIN_WINDOW.width && WINDOW.height >= MIN_WINDOW.height);
+```
+
 ## Key Types
 
 <table>

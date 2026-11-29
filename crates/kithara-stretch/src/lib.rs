@@ -29,3 +29,7 @@ pub use elastic::{
 #[cfg(test)]
 pub(crate) use kithara_test_utils::bufpool as test_pools;
 mod consts;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

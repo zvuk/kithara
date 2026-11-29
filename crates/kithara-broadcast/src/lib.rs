@@ -18,3 +18,7 @@ pub use segment::{Segment, Segmenter};
 pub use service::{Broadcast, BroadcastHandle, BroadcastOutput, BroadcastStatus};
 pub use window::{LiveWindow, PlaylistSnapshot};
 mod consts;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

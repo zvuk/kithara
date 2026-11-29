@@ -39,6 +39,15 @@ The crate features are the source of truth for available capabilities. Platform
 features select only their platform backend and do not implicitly enable
 analysis or UI. UI backends keep their own target support constraints.
 
+### Native asset store
+
+```rust
+use kithara_ffi::asset::{FfiAssetLayoutRegistry, FfiAssetStore};
+
+let layouts = FfiAssetLayoutRegistry::new();
+let _store = FfiAssetStore::new(None, layouts);
+```
+
 ## Integration
 
 - Exposes a stable, language-agnostic surface over `kithara-play` so platform shims (`kithara/apple`, `kithara/android`, and the browser demo) can talk to the engine without depending on internal Rust types.

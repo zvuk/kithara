@@ -24,12 +24,25 @@ to drive a deck's audio-thread end from a test in place of a `DeckMixer`.
 
 ## Usage
 
-```rust,ignore
+```rust,no_run
 use kithara_render::WarpSource;
 
+# fn build_stage<T, S>(
+#     source: T,
+#     renderer: kithara_warp::WarpRenderer<S>,
+#     spec: kithara_signal::AudioSpec,
+#     pools: kithara_bufpool::PoolRegion<S>,
+#     lane: kithara_render::LaneSetup,
+# ) -> WarpSource<T, S>
+# where
+#     T: kithara_audio::AudioSource<Chunk = kithara_signal::AudioChunk>,
+#     S: kithara_bufpool::HasPool<f32>,
+# {
 let stage = WarpSource::new(source, renderer, spec, pools, lane);
 // `stage` is itself an `AudioSource`: the play worker steps it like any
 // decoded source and writes what it produces into the output ring.
+# stage
+# }
 ```
 
 ## Key Types

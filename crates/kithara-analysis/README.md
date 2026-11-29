@@ -22,6 +22,17 @@ source twice. It owns analysis state, scheduling, DSP, and pure versioned bytes;
 the source reader remains in `kithara-audio` and caching results is the
 application's job.
 
+## Usage
+
+```rust
+use kithara_analysis::{AnalysisDemand, BeatAnalysisConfig};
+use kithara_resampler::NoResamplerBackend;
+
+let demand = AnalysisDemand::default();
+let beat: BeatAnalysisConfig<NoResamplerBackend> = BeatAnalysisConfig::default();
+let _ = (demand, beat);
+```
+
 ## Key Types
 
 - `AnalyzerBuilder` / `AnalysisWorkerConfig` / `AnalysisWorker` — configure

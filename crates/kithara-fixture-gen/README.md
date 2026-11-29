@@ -33,7 +33,7 @@ hydration they cannot be produced again, so the store keeps what it holds.
 
 ## Usage
 
-```rust,ignore
+```rust,no_run
 // build.rs of kithara-test-fixtures
 fn main() {
     kithara_fixture_gen::generate();

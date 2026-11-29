@@ -85,6 +85,7 @@ existing `kithara-fixture-export <accessor-name> <output-path>` exports one asse
 ## Usage
 
 ```rust
+# use kithara_test_utils::kithara;
 use kithara_test_fixtures::fixtures::tone_mp3;
 
 #[kithara::test]

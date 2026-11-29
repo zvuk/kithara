@@ -61,3 +61,7 @@ pub use {
     kithara_sync::Meter,
 };
 mod consts;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

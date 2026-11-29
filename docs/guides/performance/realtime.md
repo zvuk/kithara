@@ -10,12 +10,20 @@ unboundedly, touch the allocator, or call the OS. Cross the boundary with a
 wait-free SPSC ring for PCM and commands, and with atomics or `ArcSwap` for the
 state the callback reads.
 
-```rust
+```rust,no_run
+# use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+# use kithara_test_utils::kithara;
+# struct Cons;
+# impl Cons { fn pop(&mut self) -> Option<f32> { None } }
+# struct Shared { playing: AtomicBool }
+# struct Processor { cons: Cons, shared: Shared }
+# impl Processor {
 #[kithara::rtsan_forbid_blocking]
 fn process(&mut self, out: &mut [f32]) {
     while let Some(frame) = self.cons.pop() { /* preallocated slots */ }
     if self.shared.playing.load(Relaxed) { /* atomic, no lock */ }
 }
+# }
 ```
 
 - **No blocking primitive** (I1). No lock guard, no `.await`, no channel `recv()`

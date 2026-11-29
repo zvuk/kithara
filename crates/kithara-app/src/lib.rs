@@ -36,3 +36,7 @@ pub use baked::secret;
 
 #[cfg(feature = "gui")]
 pub mod gui;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

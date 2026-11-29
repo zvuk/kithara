@@ -53,3 +53,11 @@ pub use ctx::Ctx;
 mod consts;
 #[cfg(test)]
 mod testing;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}
+
+#[cfg(doctest)]
+#[doc = include_str!("common/fix/README.md")]
+mod fix_readme {}

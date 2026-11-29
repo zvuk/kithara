@@ -38,3 +38,6 @@ mod size_probe_resolves_exact_offsets;
 mod source_seek;
 mod sync_reader_hls_test;
 mod wait_range_contract;
+
+#[doc = include_str!("../README.md")]
+mod readme_example;

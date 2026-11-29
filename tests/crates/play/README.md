@@ -10,3 +10,15 @@ Player, resource, engine, and RT processor contracts that drive
 live in `kithara-host-tests`, and warp tempo/pitch and rate-response contracts
 in `kithara-warp-tests`. Functional assertions determine ownership; the test
 driver does not.
+
+## Usage
+
+```rust
+use kithara::play::ResourceSrc;
+
+#[kithara::test(native)]
+fn readme_play_example() {
+    let src = ResourceSrc::parse("https://example.test/track.m3u8").expect("valid URL");
+    assert!(matches!(src, ResourceSrc::Url(_)));
+}
+```

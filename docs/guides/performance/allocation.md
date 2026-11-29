@@ -9,10 +9,22 @@ the injected `PoolRegion`. A fresh `Vec` per block, per packet, or per segment
 churns the long-lived heap, and a shrink_to_fit on a reused buffer hands the
 pages straight back.
 
-```rust
+```rust,no_run
+# struct Buf(Vec<f32>);
+# impl Buf {
+#     fn ensure_len(&mut self, len: usize) -> Result<(), ()> { self.0.resize(len, 0.0); Ok(()) }
+#     fn clear(&mut self) { self.0.clear(); }
+#     fn try_extend_from_slice(&mut self, s: &[f32]) -> Result<(), ()> { self.0.extend_from_slice(s); Ok(()) }
+# }
+# struct Pools;
+# impl Pools { fn get<T>(&self) -> Buf { Buf(Vec::new()) } }
+# fn decode(_: &Buf) {}
+# fn demo(pools: &Pools, frames: usize, channels: usize, packets: &[&[f32]]) -> Result<(), ()> {
 let mut buf = pools.get::<f32>();       // guard recycles on drop
 buf.ensure_len(frames * channels)?;
 for packet in packets { buf.clear(); buf.try_extend_from_slice(packet)?; decode(&buf); }
+# Ok(())
+# }
 ```
 
 - The region is injected from the composition root; a component never builds one.

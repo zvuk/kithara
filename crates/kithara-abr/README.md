@@ -18,11 +18,14 @@ Protocol-agnostic adaptive bitrate (ABR) for HLS and any other streaming source.
 
 ## Usage
 
-```rust
+```rust,no_run
 use std::sync::Arc;
 
 use kithara_abr::{Abr, AbrController, AbrHandle, AbrSettings};
 use kithara_platform::CancelToken;
+# use kithara_abr::{AbrPeerId, BandwidthSource};
+# use kithara_platform::time::Duration;
+# fn demo<T: Abr + 'static>(peer: Arc<T>, peer_id: AbrPeerId, bytes: u64, duration: Duration, source: BandwidthSource) {
 
 // Owned at the consumer-crate top (Queue / App / FFI player / PlayerImpl).
 let cancel = CancelToken::root();
@@ -34,6 +37,8 @@ let handle: AbrHandle = controller.register(&(peer as Arc<dyn Abr>));
 
 // Throughput samples flow back from the downloader.
 controller.record_bandwidth(peer_id, bytes, duration, source);
+# let _ = handle;
+# }
 ```
 
 `AbrController::new` returns `Arc<Self>`. The controller is registered with multiple peers via `register(peer)`; dropping the returned `AbrHandle` unregisters the peer automatically.

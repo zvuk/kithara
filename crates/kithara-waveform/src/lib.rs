@@ -24,3 +24,7 @@ pub(crate) use kithara_test_utils::bufpool as test_pools;
 pub use params::AnalysisParams;
 pub use resume::{WaveformPartialResume, WaveformResume};
 mod consts;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}
