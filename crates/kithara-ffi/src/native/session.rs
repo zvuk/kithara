@@ -2,15 +2,50 @@ use std::sync::OnceLock;
 
 use kithara::{
     host::{HostConfig, HostOwned, HostSettingsControl, RealtimeOutput},
-    platform::sync::Mutex,
-    play::{DeckControl, HostedDeck, PlayError},
+    platform::{CancelScope, sync::Mutex},
+    play::{DeckControl, HostedDeck, PlayError, PlayWorkerConfig},
 };
 
 use crate::{
     player::AudioPlayer,
-    pools::{FfiHost, FfiPools},
+    pools::{FfiHost, FfiPools, FfiWorker, Pools},
     types::{FfiDuckingMode, FfiError},
 };
+
+struct SessionShutdown(CancelScope);
+
+impl Drop for SessionShutdown {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
+/// Process-wide native audio Host paired with the play worker shared by its
+/// dispatcher and every attached queue. Field order drops `host` before
+/// cancelling and dropping `worker`.
+struct SessionHost {
+    host: FfiHost,
+    _shutdown: SessionShutdown,
+    worker: FfiWorker,
+}
+
+impl SessionHost {
+    fn new(config: HostConfig<FfiPools>, pools: Pools) -> Result<Self, PlayError> {
+        let host = FfiHost::new(config)?;
+        let shutdown = CancelScope::new(None);
+        let worker = FfiWorker::new(
+            PlayWorkerConfig::builder(pools)
+                .cancel(shutdown.token().child())
+                .runtime(Some(crate::FFI_RUNTIME.clone()))
+                .build(),
+        );
+        Ok(Self {
+            host,
+            _shutdown: SessionShutdown(shutdown),
+            worker,
+        })
+    }
+}
 
 static HOST: OnceLock<Mutex<ProcessHost>> = OnceLock::new();
 
@@ -30,19 +65,20 @@ pub enum FfiRealtimeOutput {
 struct ProcessHost {
     output: RealtimeOutput,
     started: bool,
-    host: Option<FfiHost>,
+    session: Option<SessionHost>,
 }
 
 impl ProcessHost {
-    fn active(&mut self) -> Result<&mut FfiHost, PlayError> {
-        if self.host.is_none() {
-            let config = HostConfig::builder(crate::pools::build()?)
+    fn active(&mut self) -> Result<&mut SessionHost, PlayError> {
+        if self.session.is_none() {
+            let pools = crate::pools::build()?;
+            let config = HostConfig::builder(pools.clone())
                 .output(self.output)
                 .build();
-            self.host = Some(FfiHost::new(config)?);
+            self.session = Some(SessionHost::new(config, pools)?);
             self.started = true;
         }
-        self.host.as_mut().ok_or(PlayError::SessionGone {
+        self.session.as_mut().ok_or(PlayError::SessionGone {
             reason: "process audio Host is unavailable",
         })
     }
@@ -71,7 +107,7 @@ pub(crate) mod mock {
         signal::AudioSpec,
     };
 
-    use super::{FfiHost, HostConfig, HostSettingsControl, host};
+    use super::{HostConfig, HostSettingsControl, SessionHost, host};
 
     struct Discard;
 
@@ -86,13 +122,12 @@ pub(crate) mod mock {
             .try_lock()
             .expect("the process Host fixture is uncontended");
         assert!(
-            slot.host.is_none(),
+            slot.session.is_none(),
             "the fixture starts before a process Host exists"
         );
-        slot.host = Some(
-            FfiHost::new(HostConfig::offline(crate::pools::build().expect("FFI pools")).build())
-                .expect("offline FFI Host"),
-        );
+        let pools = crate::pools::build().expect("FFI pools");
+        let config = HostConfig::offline(pools.clone()).build();
+        slot.session = Some(SessionHost::new(config, pools).expect("offline FFI Host"));
         slot.started = true;
     }
 
@@ -103,15 +138,15 @@ pub(crate) mod mock {
         let mut slot = host()
             .try_lock()
             .expect("the process Host fixture is uncontended");
-        let host = slot
-            .host
+        let session = slot
+            .session
             .as_mut()
             .expect("offline process Host is installed");
         let request = OfflineRenderRequest::builder()
-            .spec(AudioSpec::new(2, host.sample_rate()))
+            .spec(AudioSpec::new(2, session.host.sample_rate()))
             .frames(frames)
             .build();
-        let result = host.render(&request, cancel, &mut Discard);
+        let result = session.host.render(&request, cancel, &mut Discard);
         drop(slot);
         result.map(|_| ())
     }
@@ -136,19 +171,31 @@ pub fn set_host_output(output: FfiRealtimeOutput) -> Result<(), FfiError> {
     host().lock().set_output(output.into())
 }
 
-pub(crate) fn insert<P>(player: P) -> Result<HostOwned<P>, PlayError>
+pub(crate) fn insert_with<P>(build: impl FnOnce(FfiWorker) -> P) -> Result<HostOwned<P>, PlayError>
 where
     P: HostedDeck<FfiPools> + DeckControl,
 {
-    host().lock().active()?.insert(player)
+    let mut slot = host().lock();
+    let result = {
+        let session = slot.active()?;
+        let player = build(session.worker.clone());
+        let inserted = session.host.insert(player);
+        let tear_down = inserted.is_err() && session.host.is_empty();
+        (inserted, tear_down)
+    };
+    let (inserted, tear_down) = result;
+    let retired = tear_down.then(|| slot.session.take()).flatten();
+    drop(slot);
+    drop(retired);
+    inserted
 }
 
 fn with_active<R>(apply: impl FnOnce(&FfiHost) -> Result<R, PlayError>) -> Result<R, PlayError> {
-    host().lock().host.as_ref().map_or(
+    host().lock().session.as_ref().map_or(
         Err(PlayError::SessionGone {
             reason: "process audio Host is unavailable",
         }),
-        apply,
+        |session| apply(&session.host),
     )
 }
 
@@ -157,11 +204,15 @@ where
     P: DeckControl,
 {
     let mut slot = host().lock();
-    let active = slot.host.as_mut().ok_or(PlayError::SessionGone {
+    let active = slot.session.as_mut().ok_or(PlayError::SessionGone {
         reason: "process audio Host is unavailable",
     })?;
-    active.remove(player)?;
-    let retired = active.is_empty().then(|| slot.host.take()).flatten();
+    active.host.remove(player)?;
+    let retired = active
+        .host
+        .is_empty()
+        .then(|| slot.session.take())
+        .flatten();
     drop(slot);
     drop(retired);
     Ok(())
