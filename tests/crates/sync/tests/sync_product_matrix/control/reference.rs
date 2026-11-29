@@ -1634,6 +1634,21 @@ impl DecodedCapture {
         wrong_source: &Audio,
         jump: Option<(SessionFrame, SessionFrame)>,
     ) -> Result<Vec<f32>, String> {
+        let frames = pcm.len() / usize::from(CHANNELS);
+        let reference =
+            self.build_physical_reference(pcm, marks, consumed, grid, wrong_source, jump)?;
+        reference.check(pcm, consumed.sample_rate, frames)
+    }
+
+    fn build_physical_reference(
+        &self,
+        pcm: &[f32],
+        marks: &[(SessionFrame, kithara_render::bridge::SlotSnapshot)],
+        consumed: &consumed::Capture,
+        grid: &BeatGridModel,
+        wrong_source: &Audio,
+        jump: Option<(SessionFrame, SessionFrame)>,
+    ) -> Result<PhysicalReference, String> {
         let (capture_start, frames) = self.physical_capture_clock(pcm, marks)?;
         let sample_rate = consumed.sample_rate;
         check_physical_marks(marks, sample_rate)?;
@@ -1660,6 +1675,7 @@ impl DecodedCapture {
             supplied_beats: Vec::new(),
         };
         let mut next_position = None;
+        let mut speeds = SourceSpeeds::default();
         for frame in 0..frames {
             let session = i64::from(capture_start) + frame as i64;
             let gain = physical_jump_gain(SessionFrame::new(session), jump);
@@ -1712,7 +1728,7 @@ impl DecodedCapture {
                 .output_at(raw_next)
                 .ok_or_else(|| "raw source endpoint has no physical PCM position".to_owned())?;
             next_position = Some((start, raw_next, physical_next));
-            let speed = physical_source_speed((numerator, denominator), physical_next)?;
+            let speed = speeds.between((numerator, denominator), physical_next)?;
             let kernel = sampling::SampleKernel::new((numerator, denominator.get()), speed)?;
             let [expected, wrong_cue] =
                 self.samples_with_wrong_cue((numerator, denominator), &kernel, expected_source)?;
@@ -1769,7 +1785,7 @@ impl DecodedCapture {
                 frame,
             )?;
         }
-        reference.check(pcm, sample_rate, frames)
+        Ok(reference)
     }
 }
 
@@ -1847,30 +1863,72 @@ fn physical_jump_gain(frame: SessionFrame, jump: Option<(SessionFrame, SessionFr
     }
 }
 
-pub(in super::super) fn physical_source_speed(
-    (numerator, denominator): (u128, std::num::NonZeroU128),
-    (next, next_denominator): (u128, std::num::NonZeroU128),
-) -> Result<f64, String> {
-    let step = next
-        .checked_mul(denominator.get())
-        .and_then(|next| next.checked_sub(numerator.checked_mul(next_denominator.get())?))
-        .ok_or_else(|| "physical source advance overflows or reverses".to_owned())?;
-    let step_denominator = next_denominator
-        .get()
-        .checked_mul(denominator.get())
-        .ok_or_else(|| "physical source denominator overflows".to_owned())?;
-    let mut divisor = step;
-    let mut remainder = step_denominator;
-    while remainder != 0 {
-        (divisor, remainder) = (remainder, divisor % remainder);
+/// Stein's algorithm: shifts and subtractions instead of the `u128` divisions
+/// a Euclidean loop needs at every step.
+fn binary_gcd(mut a: u128, mut b: u128) -> u128 {
+    if a == 0 {
+        return b;
     }
-    let speed = (step / divisor)
-        .to_f64()
-        .zip((step_denominator / divisor).to_f64())
-        .map(|(advance, period)| advance / period)
-        .filter(|speed| speed.is_finite() && *speed > 0.0)
-        .ok_or_else(|| "physical source speed cannot be represented".to_owned())?;
-    Ok(speed)
+    if b == 0 {
+        return a;
+    }
+    let shift = (a | b).trailing_zeros();
+    a >>= a.trailing_zeros();
+    loop {
+        b >>= b.trailing_zeros();
+        if a > b {
+            std::mem::swap(&mut a, &mut b);
+        }
+        b -= a;
+        if b == 0 {
+            return a << shift;
+        }
+    }
+}
+
+pub(in super::super) fn physical_source_speed(
+    position: (u128, std::num::NonZeroU128),
+    next: (u128, std::num::NonZeroU128),
+) -> Result<f64, String> {
+    SourceSpeeds::default().between(position, next)
+}
+
+/// Speeds of consecutive physical source frames. A frame that advances by the
+/// same rational step as the frame before it reuses that frame's reduced speed.
+#[derive(Default)]
+pub(in super::super) struct SourceSpeeds {
+    last: Option<((u128, u128), f64)>,
+}
+
+impl SourceSpeeds {
+    pub(in super::super) fn between(
+        &mut self,
+        (numerator, denominator): (u128, std::num::NonZeroU128),
+        (next, next_denominator): (u128, std::num::NonZeroU128),
+    ) -> Result<f64, String> {
+        let step = next
+            .checked_mul(denominator.get())
+            .and_then(|next| next.checked_sub(numerator.checked_mul(next_denominator.get())?))
+            .ok_or_else(|| "physical source advance overflows or reverses".to_owned())?;
+        let step_denominator = next_denominator
+            .get()
+            .checked_mul(denominator.get())
+            .ok_or_else(|| "physical source denominator overflows".to_owned())?;
+        if let Some((last, speed)) = self.last
+            && last == (step, step_denominator)
+        {
+            return Ok(speed);
+        }
+        let divisor = binary_gcd(step, step_denominator);
+        let speed = (step / divisor)
+            .to_f64()
+            .zip((step_denominator / divisor).to_f64())
+            .map(|(advance, period)| advance / period)
+            .filter(|speed| speed.is_finite() && *speed > 0.0)
+            .ok_or_else(|| "physical source speed cannot be represented".to_owned())?;
+        self.last = Some(((step, step_denominator), speed));
+        Ok(speed)
+    }
 }
 
 fn check_physical_marks(
@@ -1913,6 +1971,250 @@ fn check_physical_marks(
     Ok(())
 }
 
+pub(in super::super) struct MixDeckInput {
+    pub(in super::super) deck: usize,
+    pub(in super::super) decoded: DecodedCapture,
+    pub(in super::super) marks: Vec<(SessionFrame, kithara_render::bridge::SlotSnapshot)>,
+    pub(in super::super) consumed: consumed::Capture,
+    pub(in super::super) grid: Arc<BeatGridModel>,
+    pub(in super::super) wrong_source: Audio,
+}
+
+fn check_limiter_headroom(expected: &[f32], sample_rate: u32) -> Result<(), String> {
+    let mut limited: Vec<Vec<f32>> = (0..usize::from(CHANNELS))
+        .map(|channel| {
+            expected
+                .chunks_exact(usize::from(CHANNELS))
+                .map(|frame| frame[channel])
+                .collect()
+        })
+        .collect();
+    let rate = NonZeroU32::new(sample_rate)
+        .ok_or_else(|| "physical capture has a zero output rate".to_owned())?;
+    let mut limiter = kithara::effects::PeakLimiter::new(
+        rate,
+        rate,
+        NonZeroUsize::new(usize::from(CHANNELS)).expect("fixture channels"),
+        LimiterConfig::default(),
+        &pools(),
+    )
+    .map_err(|error| error.to_string())?;
+    let mut channels: Vec<_> = limited.iter_mut().map(Vec::as_mut_slice).collect();
+    limiter.process_planar(&mut channels);
+    for (channel, limited) in limited.iter().enumerate() {
+        let original: Vec<_> = expected
+            .chunks_exact(usize::from(CHANNELS))
+            .map(|frame| frame[channel])
+            .collect();
+        compare_pcm(limited, &original).map_err(|error| {
+            format!("physical reference exceeds default limiter headroom: {error}")
+        })?;
+    }
+    Ok(())
+}
+
+/// Solves `G * g = b` for per-deck linear gains `g` in `candidate` given
+/// expected stems `stems`. Returns `None` when stems are linearly dependent.
+fn estimate_deck_gains(candidate: &[f32], stems: &[&[f32]]) -> Option<Vec<f64>> {
+    let count = stems.len();
+    if count == 0 || stems.iter().any(|stem| stem.len() != candidate.len()) {
+        return None;
+    }
+    let mut system = vec![vec![0.0_f64; count + 1]; count];
+    let mut max_diag = 0.0_f64;
+    for row in 0..count {
+        for column in 0..count {
+            let dot: f64 = stems[row]
+                .iter()
+                .zip(stems[column])
+                .map(|(left, right)| f64::from(*left) * f64::from(*right))
+                .sum();
+            system[row][column] = dot;
+        }
+        max_diag = max_diag.max(system[row][row].abs());
+        system[row][count] = stems[row]
+            .iter()
+            .zip(candidate)
+            .map(|(stem, actual)| f64::from(*stem) * f64::from(*actual))
+            .sum();
+    }
+    let pivot_floor = (max_diag * 1e-9).max(f64::EPSILON);
+    for pivot in 0..count {
+        let resolved = (pivot..count).max_by(|left, right| {
+            system[*left][pivot]
+                .abs()
+                .total_cmp(&system[*right][pivot].abs())
+        })?;
+        if system[resolved][pivot].abs() <= pivot_floor {
+            return None;
+        }
+        system.swap(pivot, resolved);
+        let divisor = system[pivot][pivot];
+        for value in &mut system[pivot][pivot..=count] {
+            *value /= divisor;
+        }
+        let pivot_row = system[pivot].clone();
+        for (row, values) in system.iter_mut().enumerate() {
+            if row == pivot {
+                continue;
+            }
+            let factor = values[pivot];
+            for (value, pivot_value) in values[pivot..=count]
+                .iter_mut()
+                .zip(&pivot_row[pivot..=count])
+            {
+                *value -= factor * pivot_value;
+            }
+        }
+    }
+    Some(system.into_iter().map(|row| row[count]).collect())
+}
+
+fn check_mix_separation(pcm: &[f32], stems: &[&[f32]]) -> Result<(), String> {
+    const GAIN_TOL: f64 = 1e-3;
+    let gains = estimate_deck_gains(pcm, stems)
+        .ok_or_else(|| "physical mix stems are not linearly separable by signal".to_owned())?;
+    for (deck, gain) in gains.iter().enumerate() {
+        if (*gain - 1.0).abs() > GAIN_TOL {
+            return Err(format!(
+                "deck {deck}: mix signal separation estimated gain {gain:.6}, expected 1.0"
+            ));
+        }
+    }
+    for (dropped, stem) in stems.iter().enumerate() {
+        let without: Vec<f32> = pcm
+            .iter()
+            .zip(*stem)
+            .map(|(mix, contribution)| mix - contribution)
+            .collect();
+        let dropped_gains = estimate_deck_gains(&without, stems)
+            .ok_or_else(|| format!("deck {dropped}: dropped-deck Gram separation failed"))?;
+        if dropped_gains[dropped].abs() > GAIN_TOL {
+            return Err(format!(
+                "deck {dropped}: mix separation failed to detect dropped deck (gain {:.6})",
+                dropped_gains[dropped]
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn check_mix_deck_negatives(
+    deck: usize,
+    reference: &PhysicalReference,
+    frames: usize,
+) -> Result<(), String> {
+    let channels = usize::from(CHANNELS);
+    for (name, wrong) in [
+        ("wrong source payload", &reference.wrong_payload),
+        ("wrong source cue", &reference.wrong_cue),
+        ("wrong tempo payload", &reference.wrong_tempo),
+    ] {
+        if compare_pcm(wrong, &reference.expected).is_ok() {
+            return Err(format!(
+                "deck {deck}: physical mix cannot reject {name} with unchanged consumed metadata"
+            ));
+        }
+    }
+    if !reference.expected.iter().any(|sample| *sample != 0.0) {
+        return Err(format!("deck {deck}: physical mix stem is entirely silent"));
+    }
+    if reference.expected.len() < channels * 3 {
+        return Err(format!(
+            "deck {deck}: physical mix has no one-frame negative domain"
+        ));
+    }
+    let interior = &reference.expected[channels..reference.expected.len() - channels];
+    for shifted in [
+        &reference.expected[..reference.expected.len() - channels * 2],
+        &reference.expected[channels * 2..],
+    ] {
+        if compare_pcm(shifted, interior).is_ok() {
+            return Err(format!(
+                "deck {deck}: physical mix cannot reject a one-frame PCM shift"
+            ));
+        }
+    }
+    if reference.supplied_beats.is_empty() {
+        return Err(format!(
+            "deck {deck}: physical mix contains no crossing from the supplied beat grid"
+        ));
+    }
+    for &(ordinal, frame) in &reference.supplied_beats {
+        let start = frame.saturating_sub(64) * channels;
+        let end = (frame + 64).min(frames) * channels;
+        if !reference.expected[start..end]
+            .iter()
+            .any(|sample| *sample != 0.0)
+        {
+            return Err(format!(
+                "deck {deck}: physical mix cannot reject removed supplied beat {ordinal}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(in super::super) fn check_physical_mix(
+    pcm: &[f32],
+    sample_rate: u32,
+    decks: &[MixDeckInput],
+) -> Result<(), String> {
+    if decks.is_empty() {
+        return Err("physical mix has no decks".to_owned());
+    }
+    let frames = pcm.len() / usize::from(CHANNELS);
+    let references: Vec<(usize, PhysicalReference)> = decks
+        .iter()
+        .map(|input| {
+            input
+                .decoded
+                .build_physical_reference(
+                    pcm,
+                    &input.marks,
+                    &input.consumed,
+                    &input.grid,
+                    &input.wrong_source,
+                    None,
+                )
+                .map(|reference| (input.deck, reference))
+                .map_err(|error| format!("deck {}: {error}", input.deck))
+        })
+        .collect::<Result<_, _>>()?;
+    let mut expected_mix = vec![0.0_f32; pcm.len()];
+    for (_, reference) in &references {
+        for (sum, sample) in expected_mix.iter_mut().zip(&reference.expected) {
+            *sum += *sample;
+        }
+    }
+    for (index, sample) in expected_mix.iter_mut().enumerate() {
+        *sample = output_sample(*sample).map_err(|_| {
+            format!(
+                "physical mix reference has no limiter headroom at frame {}",
+                index / usize::from(CHANNELS)
+            )
+        })?;
+    }
+    compare_pcm(pcm, &expected_mix)?;
+    check_limiter_headroom(&expected_mix, sample_rate)?;
+    let stems: Vec<&[f32]> = references
+        .iter()
+        .map(|(_, reference)| reference.expected.as_slice())
+        .collect();
+    check_mix_separation(pcm, &stems)?;
+    for (deck, reference) in &references {
+        check_mix_deck_negatives(*deck, reference, frames)?;
+    }
+    let mut shifted = pcm.to_vec();
+    shifted.rotate_left(usize::from(CHANNELS));
+    if compare_pcm(&shifted, &expected_mix).is_ok() {
+        return Err(
+            "physical mix oracle accepted shifted PCM with unchanged native metadata".to_owned(),
+        );
+    }
+    Ok(())
+}
+
 struct PhysicalReference {
     expected: Vec<f32>,
     wrong_cue: Vec<f32>,
@@ -1931,35 +2233,7 @@ impl PhysicalReference {
             supplied_beats,
         } = self;
         compare_pcm(pcm, &expected)?;
-        let mut limited: Vec<Vec<f32>> = (0..usize::from(CHANNELS))
-            .map(|channel| {
-                expected
-                    .chunks_exact(usize::from(CHANNELS))
-                    .map(|frame| frame[channel])
-                    .collect()
-            })
-            .collect();
-        let rate = NonZeroU32::new(sample_rate)
-            .ok_or_else(|| "physical capture has a zero output rate".to_owned())?;
-        let mut limiter = kithara::effects::PeakLimiter::new(
-            rate,
-            rate,
-            NonZeroUsize::new(usize::from(CHANNELS)).expect("fixture channels"),
-            LimiterConfig::default(),
-            &pools(),
-        )
-        .map_err(|error| error.to_string())?;
-        let mut channels: Vec<_> = limited.iter_mut().map(Vec::as_mut_slice).collect();
-        limiter.process_planar(&mut channels);
-        for (channel, limited) in limited.iter().enumerate() {
-            let original: Vec<_> = expected
-                .chunks_exact(usize::from(CHANNELS))
-                .map(|frame| frame[channel])
-                .collect();
-            compare_pcm(limited, &original).map_err(|error| {
-                format!("physical reference exceeds default limiter headroom: {error}")
-            })?;
-        }
+        check_limiter_headroom(&expected, sample_rate)?;
         for (name, wrong) in [
             ("wrong source payload", wrong_payload),
             ("wrong source cue", wrong_cue),
@@ -2991,4 +3265,78 @@ fn decoded_capture_reader_drop_closes_observer() {
     let chunk = decoded_test_chunk(0, &[0.125, -0.25, 0.5, -0.75]);
     drop(recording);
     assert_eq!(observer.try_observe(&chunk), Err(AudioObserveError::Closed));
+}
+
+#[kithara::test]
+fn binary_gcd_reduces_like_the_euclidean_loop() {
+    fn euclid(mut a: u128, mut b: u128) -> u128 {
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        a
+    }
+    let values = [
+        0,
+        1,
+        2,
+        3,
+        12,
+        18,
+        44_100,
+        48_000,
+        1 << 64,
+        (1 << 64) - 1,
+        u128::MAX,
+        u128::MAX - 1,
+        3 << 100,
+        44_100 << 90,
+    ];
+    for a in values {
+        for b in values.into_iter().filter(|&b| b != 0) {
+            assert_eq!(binary_gcd(a, b), euclid(a, b), "gcd({a}, {b})");
+        }
+    }
+}
+
+#[kithara::test]
+fn mix_separation_recovers_four_orthogonal_decks_and_rejects_singular_or_dropped_decks() {
+    let freqs = [220.0_f64, 880.0, 1760.0, 3520.0];
+    let frames = 2400_u32;
+    let stems: Vec<Vec<f32>> = freqs
+        .iter()
+        .map(|&hz| {
+            (0..frames)
+                .flat_map(|frame| {
+                    let phase = 2.0 * std::f64::consts::PI * hz * f64::from(frame) / 48_000.0;
+                    let sample = (phase.sin() * 0.25)
+                        .to_f32()
+                        .expect("finite orthogonal tone sample");
+                    [sample, sample]
+                })
+                .collect()
+        })
+        .collect();
+    let stem_slices: Vec<&[f32]> = stems.iter().map(Vec::as_slice).collect();
+    let mut mix = vec![0.0_f32; (frames as usize) * 2];
+    for stem in &stems {
+        for (acc, sample) in mix.iter_mut().zip(stem) {
+            *acc += *sample;
+        }
+    }
+    assert!(check_mix_separation(&mix, &stem_slices).is_ok());
+
+    for (dropped, stem) in stems.iter().enumerate() {
+        let without: Vec<f32> = mix.iter().zip(stem).map(|(m, s)| m - s).collect();
+        assert!(
+            check_mix_separation(&without, &stem_slices).is_err(),
+            "dropping deck {dropped} must fail mix separation"
+        );
+    }
+
+    let duplicate = [stems[0].as_slice(), stems[0].as_slice()];
+    let doubled: Vec<f32> = stems[0].iter().map(|s| s * 2.0).collect();
+    assert!(
+        check_mix_separation(&doubled, &duplicate).is_err(),
+        "identical deck signals must be rejected as linearly dependent"
+    );
 }

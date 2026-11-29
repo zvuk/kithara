@@ -1234,6 +1234,86 @@ impl ProductHarness {
         reference
     }
 
+    pub(crate) async fn physical_mix_failures(
+        &mut self,
+        case: SyncCase,
+        pcm: &[f32],
+        wrong_sources: &[kithara_integration_tests::pcm_oracle::Audio],
+    ) -> Vec<String> {
+        let mut inputs = Vec::with_capacity(self.decks.len());
+        let mut items = Vec::with_capacity(self.decks.len());
+        let mut ledger_points = 0usize;
+        for (deck, selected) in self.decks.iter().enumerate() {
+            let item = selected
+                .current()
+                .expect("selected physical mix capture item")
+                .id;
+            if selected
+                .track_source(item)
+                .as_ref()
+                .and_then(TrackSource::uri)
+                != Some(self.source_uris[deck].as_str())
+            {
+                return vec![format!(
+                    "deck {deck}: selected source differs from the requested provider URI"
+                )];
+            }
+            let ArtifactSource::Value(grid) = self.provider_grid(deck) else {
+                panic!("physical capture has a declared source grid");
+            };
+            let marks: Vec<_> = self
+                .capture_marks
+                .iter()
+                .filter_map(|(frame, owner, slot)| (*owner == item).then_some((*frame, *slot)))
+                .collect();
+            ledger_points += marks.len();
+            let decoded = self.decoded[deck].lock().view().clone();
+            let consumed =
+                match super::consumed::Capture::for_track(u64::from(item), case.sample_rate) {
+                    Ok(consumed) => consumed,
+                    Err(error) => return vec![format!("deck {deck}: {error}")],
+                };
+            let wrong = &wrong_sources[deck];
+            let wrong_source = kithara_integration_tests::pcm_oracle::Audio {
+                samples: wrong.samples.clone(),
+                channels: wrong.channels,
+                sample_rate: wrong.sample_rate,
+            };
+            items.push(u64::from(item));
+            inputs.push(super::control::MixDeckInput {
+                deck,
+                decoded,
+                marks,
+                consumed,
+                grid,
+                wrong_source,
+            });
+        }
+        #[cfg(not(target_os = "android"))]
+        let frames = pcm.len() / usize::from(CHANNELS);
+        let pcm = pcm.to_vec();
+        let sample_rate = case.sample_rate;
+        let result = kithara::platform::tokio::task::spawn_blocking(move || {
+            super::control::check_physical_mix(&pcm, sample_rate, &inputs)
+        })
+        .await
+        .expect("physical mix PCM reference analysis must join");
+        #[cfg(not(target_os = "android"))]
+        self.master_tap.evidence(
+            "physical_capture",
+            serde_json::json!({
+                "boundary": "postdecoder/SRC PCM through actual Warp SourceSpan to Master (Audible::Mix)",
+                "sources": self.source_uris,
+                "items": items,
+                "mix_gain": super::control::CONTROL_GAIN,
+                "frames": frames,
+                "ledger_points": ledger_points,
+                "failures": result.as_ref().err().into_iter().collect::<Vec<_>>(),
+            }),
+        );
+        result.err().into_iter().collect()
+    }
+
     pub(crate) async fn command_boundary_failures(
         &self,
         issued: SessionFrame,

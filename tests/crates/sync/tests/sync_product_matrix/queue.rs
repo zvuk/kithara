@@ -858,6 +858,7 @@ fn reference(
             // A frame's endpoint is the next frame's start, so each coordinate is
             // projected once and carried into the following frame.
             let mut carried = None;
+            let mut speeds = super::control::SourceSpeeds::default();
             let active_start = active.start;
             for session in active {
                 let offset = u64::try_from(session - active_start).expect("source offset");
@@ -869,7 +870,8 @@ fn reference(
                     .source_ratio_at(offset + 1)
                     .expect("physical source endpoint");
                 carried = Some(endpoint);
-                let speed = super::control::physical_source_speed(physical, endpoint)
+                let speed = speeds
+                    .between(physical, endpoint)
                     .expect("actual source speed");
                 let position = if shift == Some(interval.voice) {
                     (
