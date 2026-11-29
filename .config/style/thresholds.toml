@@ -81,6 +81,10 @@ globs = ["**/README.md"]
 warn = 8000
 deny = 16000
 
+[doc_examples]
+include_globs = ["crates/**/*.md", "docs/guides/**/*.md"]
+exclude_paths = []
+
 [doc_staleness]
 # Platform, upstream, and illustrative names the workspace sources never define.
 allow_terms = [

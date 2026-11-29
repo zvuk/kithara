@@ -5,9 +5,9 @@ use cargo_metadata::Metadata;
 
 use super::{
     super::config::StyleConfig, comment_hygiene, const_locality, dead_doc_refs,
-    declaration_spacing, doc_size, doc_staleness, non_english_text, qualified_path_depth,
-    readme_shape, split_module, struct_field_order, struct_init_order, thin_module_dir,
-    trait_item_order,
+    declaration_spacing, doc_examples, doc_size, doc_staleness, non_english_text,
+    qualified_path_depth, readme_shape, split_module, struct_field_order, struct_init_order,
+    thin_module_dir, trait_item_order,
 };
 use crate::common::{fix::FixOutcome, scan::Scan, scope::Scope, violation::Violation};
 
@@ -45,6 +45,7 @@ pub(crate) fn registry() -> Vec<Box<dyn Check>> {
         Box::new(const_locality::ConstLocality),
         Box::new(dead_doc_refs::DeadDocRefs),
         Box::new(declaration_spacing::DeclarationSpacing),
+        Box::new(doc_examples::DocExamples),
         Box::new(doc_size::DocSize),
         Box::new(doc_staleness::DocStaleness),
         Box::new(non_english_text::NonEnglishText),
