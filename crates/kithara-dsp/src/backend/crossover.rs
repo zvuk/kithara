@@ -27,104 +27,224 @@ impl Section {
         }
     }
 
-    #[inline(always)]
-    fn run_pair<S: Simd>(
-        &mut self,
-        simd: S,
-        channel: usize,
-        samples: [&mut [f32]; 2],
-        response: Response,
-    ) {
-        let Some(end) = channel.checked_add(2) else {
-            return;
-        };
-        let (Some([s1_slot0, s1_slot1]), Some([s2_slot0, s2_slot1]), Some([q_slot0, q_slot1])) = (
-            self.state1.get_mut(channel..end),
-            self.state2.get_mut(channel..end),
-            self.quiet.get_mut(channel..end),
-        ) else {
-            return;
-        };
-        let mut s1 = f64x2::simd_from(simd, [*s1_slot0, *s1_slot1]);
-        let mut s2 = f64x2::simd_from(simd, [*s2_slot0, *s2_slot1]);
-        let mut quiet = [*q_slot0, *q_slot1];
-        let coefficients = self.coefficients;
-        let [samples0, samples1] = samples;
-        for (slot0, slot1) in samples0.iter_mut().zip(samples1.iter_mut()) {
-            let (in0, in1) = (*slot0, *slot1);
-            let x = f64x2::simd_from(simd, [f64::from(in0), f64::from(in1)]);
-            let ([next1, next2], output) = svf::step(
-                simd,
-                x,
-                [s1, s2],
-                coefficients,
-                consts::CROSSOVER_DAMPING,
-                response,
-            );
-            let [out0, out1]: [f64; 2] = output.into();
-            let (out0, out1): (f32, f32) = (out0.as_(), out1.as_());
-            *slot0 = out0;
-            *slot1 = out1;
-            s1 = next1;
-            s2 = next2;
-            let silent0 = in0.abs() <= consts::SILENT_PEAK && out0.abs() <= consts::SILENT_PEAK;
-            let silent1 = in1.abs() <= consts::SILENT_PEAK && out1.abs() <= consts::SILENT_PEAK;
-            if silent0 || silent1 {
-                retire_pair(simd, [silent0, silent1], &mut quiet, [&mut s1, &mut s2]);
-            } else {
-                quiet = [0, 0];
-            }
-        }
-        [*s1_slot0, *s1_slot1] = s1.into();
-        [*s2_slot0, *s2_slot1] = s2.into();
-        [*q_slot0, *q_slot1] = quiet;
-    }
-
-    #[inline(always)]
-    fn run_scalar(&mut self, channel: usize, samples: &mut [f32], response: Response) {
-        let (Some(s1_slot), Some(s2_slot), Some(quiet_slot)) = (
-            self.state1.get_mut(channel),
-            self.state2.get_mut(channel),
-            self.quiet.get_mut(channel),
-        ) else {
-            return;
-        };
-        let mut s1 = *s1_slot;
-        let mut s2 = *s2_slot;
-        let mut quiet = *quiet_slot;
-        let coefficients = self.coefficients;
-        for sample in samples {
-            let input = *sample;
-            let ([next1, next2], output) = svf::step_scalar(
-                f64::from(input),
-                [s1, s2],
-                coefficients,
-                consts::CROSSOVER_DAMPING,
-                response,
-            );
-            let output: f32 = output.as_();
-            *sample = output;
-            s1 = next1;
-            s2 = next2;
-            if input.abs() <= consts::SILENT_PEAK && output.abs() <= consts::SILENT_PEAK {
-                quiet = quiet.saturating_add(1).min(consts::SECTION_MEMORY);
-                if quiet == consts::SECTION_MEMORY {
-                    s1 = 0.0;
-                    s2 = 0.0;
-                }
-            } else {
-                quiet = 0;
-            }
-        }
-        *s1_slot = s1;
-        *s2_slot = s2;
-        *quiet_slot = quiet;
-    }
-
     fn reset(&mut self) {
         self.state1.fill(0.0);
         self.state2.fill(0.0);
         self.quiet.fill(0);
+    }
+}
+
+#[inline(always)]
+fn retire_scalar(silent: bool, quiet: &mut usize, [s1, s2]: [&mut f64; 2]) {
+    if silent {
+        *quiet = quiet.saturating_add(1).min(consts::SECTION_MEMORY);
+        if *quiet == consts::SECTION_MEMORY {
+            *s1 = 0.0;
+            *s2 = 0.0;
+        }
+    } else {
+        *quiet = 0;
+    }
+}
+
+#[inline(always)]
+fn run_scalar_chain<const N: usize>(
+    sections: &mut [Section; N],
+    channel: usize,
+    samples: &mut [f32],
+    response: Response,
+) {
+    let mut mem1 = [0.0_f64; N];
+    let mut mem2 = [0.0_f64; N];
+    let mut quiet = [0_usize; N];
+    let mut coeffs = [[0.0_f64; 3]; N];
+    for (section, (((m1, m2), q), c)) in sections.iter().zip(
+        mem1.iter_mut()
+            .zip(mem2.iter_mut())
+            .zip(quiet.iter_mut())
+            .zip(coeffs.iter_mut()),
+    ) {
+        let (Some(s1_slot), Some(s2_slot), Some(q_slot)) = (
+            section.state1.get(channel),
+            section.state2.get(channel),
+            section.quiet.get(channel),
+        ) else {
+            return;
+        };
+        *m1 = *s1_slot;
+        *m2 = *s2_slot;
+        *q = *q_slot;
+        *c = section.coefficients;
+    }
+    for sample in samples {
+        let mut x = *sample;
+        for (((m1, m2), q), c) in mem1
+            .iter_mut()
+            .zip(mem2.iter_mut())
+            .zip(quiet.iter_mut())
+            .zip(&coeffs)
+        {
+            let input = x;
+            let ([next1, next2], output) = svf::step_scalar(
+                f64::from(input),
+                [*m1, *m2],
+                *c,
+                consts::CROSSOVER_DAMPING,
+                response,
+            );
+            let out: f32 = output.as_();
+            *m1 = next1;
+            *m2 = next2;
+            retire_scalar(
+                input.abs() <= consts::SILENT_PEAK && out.abs() <= consts::SILENT_PEAK,
+                q,
+                [m1, m2],
+            );
+            x = out;
+        }
+        *sample = x;
+    }
+    for (section, ((m1, m2), q)) in sections
+        .iter_mut()
+        .zip(mem1.iter().zip(mem2.iter()).zip(quiet.iter()))
+    {
+        let (Some(s1_slot), Some(s2_slot), Some(q_slot)) = (
+            section.state1.get_mut(channel),
+            section.state2.get_mut(channel),
+            section.quiet.get_mut(channel),
+        ) else {
+            return;
+        };
+        *s1_slot = *m1;
+        *s2_slot = *m2;
+        *q_slot = *q;
+    }
+}
+
+#[inline(always)]
+fn run_scalar_slice(
+    sections: &mut [Section],
+    channel: usize,
+    samples: &mut [f32],
+    response: Response,
+) {
+    let (quads, rest) = sections.as_chunks_mut::<4>();
+    for chunk in quads {
+        run_scalar_chain(chunk, channel, samples, response);
+    }
+    let (pairs, rem) = rest.as_chunks_mut::<2>();
+    for chunk in pairs {
+        run_scalar_chain(chunk, channel, samples, response);
+    }
+    for section in rem {
+        run_scalar_chain(std::array::from_mut(section), channel, samples, response);
+    }
+}
+
+#[inline(always)]
+fn run_pair_simd_chain<S: Simd, const N: usize>(
+    simd: S,
+    sections: &mut [Section; N],
+    channel: usize,
+    [left, right]: [&mut [f32]; 2],
+    response: Response,
+) {
+    let Some(end) = channel.checked_add(2) else {
+        return;
+    };
+    let mut mem1 = [f64x2::simd_from(simd, [0.0, 0.0]); N];
+    let mut mem2 = [f64x2::simd_from(simd, [0.0, 0.0]); N];
+    let mut quiet = [[0_usize; 2]; N];
+    let mut coeffs = [[0.0_f64; 3]; N];
+    for (section, (((m1, m2), q), c)) in sections.iter().zip(
+        mem1.iter_mut()
+            .zip(mem2.iter_mut())
+            .zip(quiet.iter_mut())
+            .zip(coeffs.iter_mut()),
+    ) {
+        let (Some(&[s1_0, s1_1]), Some(&[s2_0, s2_1]), Some(&[q0, q1])) = (
+            section.state1.get(channel..end),
+            section.state2.get(channel..end),
+            section.quiet.get(channel..end),
+        ) else {
+            return;
+        };
+        *m1 = f64x2::simd_from(simd, [s1_0, s1_1]);
+        *m2 = f64x2::simd_from(simd, [s2_0, s2_1]);
+        *q = [q0, q1];
+        *c = section.coefficients;
+    }
+    for (sl, sr) in left.iter_mut().zip(right.iter_mut()) {
+        let mut x0 = *sl;
+        let mut x1 = *sr;
+        for (((m1, m2), q), c) in mem1
+            .iter_mut()
+            .zip(mem2.iter_mut())
+            .zip(quiet.iter_mut())
+            .zip(&coeffs)
+        {
+            let x = f64x2::simd_from(simd, [f64::from(x0), f64::from(x1)]);
+            let ([next1, next2], output) =
+                svf::step(simd, x, [*m1, *m2], *c, consts::CROSSOVER_DAMPING, response);
+            let [o0, o1]: [f64; 2] = output.into();
+            let (out0, out1): (f32, f32) = (o0.as_(), o1.as_());
+            *m1 = next1;
+            *m2 = next2;
+            let silent0 = x0.abs() <= consts::SILENT_PEAK && out0.abs() <= consts::SILENT_PEAK;
+            let silent1 = x1.abs() <= consts::SILENT_PEAK && out1.abs() <= consts::SILENT_PEAK;
+            if silent0 || silent1 {
+                retire_pair(simd, [silent0, silent1], q, [m1, m2]);
+            } else {
+                *q = [0, 0];
+            }
+            x0 = out0;
+            x1 = out1;
+        }
+        *sl = x0;
+        *sr = x1;
+    }
+    for (section, ((m1, m2), &[q0, q1])) in sections
+        .iter_mut()
+        .zip(mem1.iter().zip(mem2.iter()).zip(quiet.iter()))
+    {
+        let (Some([s1_0, s1_1]), Some([s2_0, s2_1]), Some([q_0, q_1])) = (
+            section.state1.get_mut(channel..end),
+            section.state2.get_mut(channel..end),
+            section.quiet.get_mut(channel..end),
+        ) else {
+            return;
+        };
+        [*s1_0, *s1_1] = (*m1).into();
+        [*s2_0, *s2_1] = (*m2).into();
+        *q_0 = q0;
+        *q_1 = q1;
+    }
+}
+
+#[inline(always)]
+fn run_pair_simd_slice<S: Simd>(
+    simd: S,
+    sections: &mut [Section],
+    channel: usize,
+    [left, right]: [&mut [f32]; 2],
+    response: Response,
+) {
+    let (quads, rest) = sections.as_chunks_mut::<4>();
+    for chunk in quads {
+        run_pair_simd_chain(simd, chunk, channel, [left, right], response);
+    }
+    let (pairs, rem) = rest.as_chunks_mut::<2>();
+    for chunk in pairs {
+        run_pair_simd_chain(simd, chunk, channel, [left, right], response);
+    }
+    for section in rem {
+        run_pair_simd_chain(
+            simd,
+            std::array::from_mut(section),
+            channel,
+            [left, right],
+            response,
+        );
     }
 }
 
@@ -242,15 +362,27 @@ fn process_pair<S: Simd>(
     {
         band0.copy_from_slice(high0);
         band1.copy_from_slice(high1);
-        for section in &mut split.lowpass {
-            section.run_pair(simd, channel, [band0, band1], Response::LowPass);
-        }
-        for section in &mut split.allpass {
-            section.run_pair(simd, channel, [band0, band1], Response::AllPass);
-        }
-        for section in &mut split.highpass {
-            section.run_pair(simd, channel, [high0, high1], Response::HighPass);
-        }
+        run_pair_simd_chain(
+            simd,
+            &mut split.lowpass,
+            channel,
+            [band0, band1],
+            Response::LowPass,
+        );
+        run_pair_simd_slice(
+            simd,
+            &mut split.allpass,
+            channel,
+            [band0, band1],
+            Response::AllPass,
+        );
+        run_pair_simd_chain(
+            simd,
+            &mut split.highpass,
+            channel,
+            [high0, high1],
+            Response::HighPass,
+        );
     }
 }
 
@@ -274,15 +406,9 @@ fn process_channel_scalar(
     high.copy_from_slice(src);
     for (split, band) in splits.iter_mut().zip(lower.chunks_exact_mut(frames)) {
         band.copy_from_slice(high);
-        for section in &mut split.lowpass {
-            section.run_scalar(channel, band, Response::LowPass);
-        }
-        for section in &mut split.allpass {
-            section.run_scalar(channel, band, Response::AllPass);
-        }
-        for section in &mut split.highpass {
-            section.run_scalar(channel, high, Response::HighPass);
-        }
+        run_scalar_chain(&mut split.lowpass, channel, band, Response::LowPass);
+        run_scalar_slice(&mut split.allpass, channel, band, Response::AllPass);
+        run_scalar_chain(&mut split.highpass, channel, high, Response::HighPass);
     }
 }
 

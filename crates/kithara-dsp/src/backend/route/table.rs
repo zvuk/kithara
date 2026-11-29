@@ -54,7 +54,7 @@ macro_rules! vector_routes {
                 simd: crate::filter::Crossover::split_simd;
                 scalar: crate::filter::Crossover::split_scalar;
                 entry: crate::filter::Crossover::split;
-                targets: [Scalar, Simd, Simd];
+                targets: [Simd, Simd, Simd];
             }
         }
     };
