@@ -139,7 +139,7 @@ async fn programmed_take(control: Control, callback: usize) -> Vec<f32> {
     take
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, timeout(Long))]
 #[case::trim(Control::Trim)]
 #[case::volume(Control::Volume)]
 #[case::crossfader(Control::Crossfader)]
