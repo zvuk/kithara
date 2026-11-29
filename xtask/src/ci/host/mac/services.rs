@@ -47,6 +47,9 @@ impl<'a> ServiceInstaller<'a> {
     pub(super) fn replace_binary(&self) -> Result<()> {
         let source = std::env::current_exe().context("resolving current CI executable")?;
         let target = self.replaceable_binary();
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+        }
         replace_executable(&source, &target)?;
         info!(binary = %target.display(), "replaceable CI executable updated");
         Ok(())
@@ -215,12 +218,24 @@ impl<'a> ServiceInstaller<'a> {
         self.install_file(&source, &self.installed_binary(), "0755", "root")?;
         let shared = self.config.host.host_root.join("toolchains/shared-bin");
         self.install_directory(&shared, "0755", &self.config.host.ci_user)?;
-        self.install_file(
-            &source,
-            &shared.join(Self::BINARY_NAME),
-            "0755",
-            &self.config.host.ci_user,
-        )
+        let shared_binary = shared.join(Self::BINARY_NAME);
+        if same_path(&source, &shared_binary) {
+            self.process.run(
+                "/usr/sbin/chown",
+                &[
+                    &format!("{}:staff", self.config.host.ci_user),
+                    path_text(&shared_binary)?,
+                ],
+                "set shared CI executable ownership",
+            )?;
+            self.process.run(
+                "/bin/chmod",
+                &["0755", path_text(&shared_binary)?],
+                "set shared CI executable permissions",
+            )
+        } else {
+            self.install_file(&source, &shared_binary, "0755", &self.config.host.ci_user)
+        }
     }
 
     fn install_config(&self, config_path: &Path, pins_path: &Path) -> Result<()> {
@@ -455,7 +470,7 @@ impl<'a> ServiceInstaller<'a> {
     /// cleanup stayed broken: the repository had the fix and the mac kept
     /// running the binary from before it. The bridge daemon already runs from
     /// here for exactly this reason.
-    fn replaceable_binary(&self) -> PathBuf {
+    pub(super) fn replaceable_binary(&self) -> PathBuf {
         self.config
             .host
             .host_root
@@ -490,6 +505,14 @@ fn require_macos() -> Result<()> {
 fn path_text(path: &Path) -> Result<&str> {
     path.to_str()
         .with_context(|| format!("path is not UTF-8: {}", path.display()))
+}
+
+fn same_path(left: &Path, right: &Path) -> bool {
+    left == right
+        || matches!(
+            (fs::canonicalize(left), fs::canonicalize(right)),
+            (Ok(a), Ok(b)) if a == b
+        )
 }
 
 /// Swaps `target` for a copy of `source` in one rename, so a process already

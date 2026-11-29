@@ -79,7 +79,8 @@ mod consts {
     pub(super) const MAX_FLIGHT_CHANNEL_BYTES: usize = 32 * 1024;
 
     // Keep worst-case JSON expansion below the exclusive envelope limit.
-    pub(super) const MAX_THREADS_BYTES: usize = 32 * 1024 - 1;
+    pub(super) const MAX_THREADS_BYTES: usize = 28 * 1024 - 1;
+    pub(super) const MAX_HOST_BYTES: usize = 4 * 1024;
     pub(super) const MAX_JSON_EXPANSION: usize = 6;
     pub(super) const ENVELOPE_OVERHEAD_BYTES: usize = 16 * 1024;
 
@@ -89,7 +90,8 @@ mod consts {
         + MAX_CONTEXT_BYTES
         + MAX_FLASH_BYTES
         + 2 * MAX_FLIGHT_CHANNEL_BYTES
-        + MAX_THREADS_BYTES;
+        + MAX_THREADS_BYTES
+        + MAX_HOST_BYTES;
 }
 
 #[derive(Debug, Serialize)]
@@ -155,6 +157,9 @@ struct DumpEnvelope<'a> {
     /// already gone — a leaked credit is indistinguishable from a live holder
     /// without it.
     threads: Vec<String>,
+    /// Host steal, PSI, and cgroup v2 CPU/memory counters separating host-side
+    /// freezes from code hangs (or an explicit unavailable record when absent).
+    host: super::host::HostSnapshot,
     timestamp_ms: u128,
     pid: u32,
 }
@@ -250,6 +255,9 @@ fn serialize_envelope(mut envelope: DumpEnvelope<'_>) -> serde_json::Result<Opti
     envelope.flight_events = Vec::new();
     envelope.flight_probes = Vec::new();
     envelope.threads = Vec::new();
+    envelope.host = super::host::HostSnapshot::Unavailable {
+        reason: "omitted by envelope size fallback",
+    };
     envelope.context = Value::String(format!(
         "[kithara context and Flash omitted: encoded_bytes={encoded_bytes}]"
     ));
@@ -372,6 +380,7 @@ pub(crate) fn write_dump<C: HangDump>(label: &str, ctx: &C, dir: Option<&Path>, 
             consts::MAX_FLIGHT_CHANNEL_BYTES,
         ),
         threads: bounded_tail(super::threads::snapshot(), consts::MAX_THREADS_BYTES),
+        host: super::host::snapshot(),
     };
     let payload = match serialize_envelope(envelope) {
         Ok(Some(payload)) => payload,
@@ -451,7 +460,7 @@ pub(crate) fn parse_timeout_secs(value: &str) -> Option<Duration> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::host, *};
 
     #[test]
     fn nextest_context_captures_attempt_correlation() {
@@ -599,12 +608,33 @@ mod tests {
             flight_events: vec!["DEBUG kithara_test: marker".to_owned()],
             flight_probes: Vec::new(),
             threads: vec!["name=main tid=1 state=S cpu_ticks=0 wchan=do_wait".to_owned()],
+            host: host::HostSnapshot::Available(Box::new(host::HostCounters {
+                cpu_ticks: Some(host::CpuTicks {
+                    steal: 4,
+                    iowait: 1,
+                    total: 100,
+                }),
+                psi_cpu: Some("some avg10=0.10 avg60=0.05 avg300=0.01 total=42".to_owned()),
+                psi_memory: None,
+                psi_io: None,
+                cgroup_cpu_max: Some("max 100000".to_owned()),
+                cgroup_cpu_stat: Some("nr_throttled=2 throttled_usec=50000".to_owned()),
+                cgroup_memory: None,
+                cgroup_memory_events: Some("high=3 oom=0".to_owned()),
+            })),
         };
 
         let value = serde_json::to_value(envelope).expect("serialize hang envelope");
 
         assert_eq!(value["flash"], "[flash hang dump] still running");
         assert_eq!(value["flight_events"][0], "DEBUG kithara_test: marker");
+        assert_eq!(value["host"]["status"], "available");
+        assert_eq!(value["host"]["cpu_ticks"]["steal"], 4);
+        assert_eq!(
+            value["host"]["cgroup_cpu_stat"],
+            "nr_throttled=2 throttled_usec=50000"
+        );
+        assert_eq!(value["host"]["cgroup_memory_events"], "high=3 oom=0");
     }
 
     #[test]
@@ -640,6 +670,9 @@ mod tests {
                 vec!["\0".repeat(consts::MAX_THREADS_BYTES / 2); 3],
                 consts::MAX_THREADS_BYTES,
             ),
+            host: host::HostSnapshot::Unavailable {
+                reason: "test unavailable",
+            },
         };
 
         let payload = serialize_envelope(envelope)
@@ -647,6 +680,9 @@ mod tests {
             .expect("bounded envelope fits consumer limit");
 
         assert!(payload.len() < consts::MAX_ENVELOPE_BYTES);
+        let value: Value = serde_json::from_str(&payload).expect("parse bounded envelope");
+        assert_eq!(value["host"]["status"], "unavailable");
+        assert_eq!(value["host"]["reason"], "test unavailable");
     }
 
     #[test]
@@ -666,6 +702,9 @@ mod tests {
             flight_events: vec!["evicted by the size fallback".to_owned()],
             flight_probes: Vec::new(),
             threads: vec!["evicted by the size fallback".to_owned()],
+            host: host::HostSnapshot::Unavailable {
+                reason: "test unavailable",
+            },
         };
 
         let payload = serialize_envelope(envelope)
