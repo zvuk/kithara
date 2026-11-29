@@ -46,6 +46,16 @@ macro_rules! vector_routes {
                 entry: crate::backend::curve::parameter::linear;
                 targets: [Simd, Simd, Simd];
             }
+            crossover(
+                filter: &mut crate::filter::Crossover,
+                input: &[&[f32]],
+                bands: &mut [&mut [f32]],
+            ) -> usize {
+                simd: crate::filter::Crossover::split_simd;
+                scalar: crate::filter::Crossover::split_scalar;
+                entry: crate::filter::Crossover::split;
+                targets: [Scalar, Simd, Simd];
+            }
         }
     };
 }
@@ -55,24 +65,6 @@ vector_routes!();
 #[cfg(feature = "routes")]
 pub mod measured {
     vector_routes!(@public);
-
-    /// Measured execution forms for planar crossover splitting.
-    pub mod crossover {
-        pub use crate::filter::crossover_routes::{Kernel, forms};
-    }
-}
-
-routes! { @export
-    crossover[const CHANNELS: usize, I: std::ops::Deref<Target = [f32]>, P: std::ops::DerefMut<Target = [f32]>](
-        filter: &mut crate::filter::Crossover<CHANNELS>,
-        input: &[I; CHANNELS],
-        bands: &mut [[P; CHANNELS]],
-    ) -> usize {
-        simd: crate::filter::Crossover::<CHANNELS>::split_simd;
-        scalar: crate::filter::Crossover::<CHANNELS>::split_scalar;
-        entry: crate::filter::Crossover::<CHANNELS>::split;
-        targets: [Scalar, Simd, Simd];
-    }
 }
 
 routes! { @export
