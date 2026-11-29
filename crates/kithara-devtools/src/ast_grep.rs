@@ -928,6 +928,28 @@ mod tests {
             ),
             0
         );
+
+        let carrier = "#[cfg(doctest)]\n#[doc = include_str!(\"../README.md\")]\nmod readme {}\n";
+        assert_eq!(
+            module_root_hits("crates/kithara-ring/src/lib.rs", carrier),
+            0
+        );
+    }
+
+    #[test]
+    fn module_root_rule_rejects_non_carrier_or_non_empty_inline_modules() {
+        for source in [
+            "mod empty {}\n",
+            "#[cfg(test)]\nmod tests {}\n",
+            "#[cfg(doctest)]\nmod empty {}\n",
+            "#[doc = include_str!(\"../README.md\")]\nmod readme {}\n",
+            "#[cfg(doctest)]\n#[doc = include_str!(\"../README.md\")]\nmod readme {\n    fn helper() {}\n}\n",
+        ] {
+            assert!(
+                module_root_hits("crates/kithara-ring/src/lib.rs", source) > 0,
+                "{source}"
+            );
+        }
     }
 
     #[test]

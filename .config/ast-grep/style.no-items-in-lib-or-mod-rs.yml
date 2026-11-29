@@ -39,5 +39,24 @@ rule:
     # `mod tests { ... }` (inline test module) — even though `mod_item`
     # is the legal form for re-exports, an inline module *with* a body
     # is logic, not a declaration. Detect via the explicit `mod foo {}`
-    # pattern; bare `mod foo;` declarations remain valid.
-    - pattern: mod $NAME { $$$ }
+    # pattern; bare `mod foo;` declarations and empty `#[cfg(doctest)]`
+    # `#[doc = include_str!(...)]` doc-carrier declarations remain valid.
+    - all:
+        - pattern: mod $NAME { $$$ }
+        - not:
+            all:
+              - has:
+                  field: body
+                  regex: '^\{\s*\}$'
+              - follows:
+                  kind: attribute_item
+                  regex: 'cfg\(doctest\)|cfg\(all\([^)]*\bdoctest\b'
+                  stopBy:
+                    not:
+                      kind: attribute_item
+              - follows:
+                  kind: attribute_item
+                  regex: 'doc\s*=\s*include_str!\s*\('
+                  stopBy:
+                    not:
+                      kind: attribute_item
