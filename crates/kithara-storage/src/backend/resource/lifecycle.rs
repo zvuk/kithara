@@ -12,9 +12,6 @@ impl<D: DriverIo> ResourceCore<D> {
     /// Release the writer without the anti-hang failure stamp. Idempotent.
     pub(super) fn abandon_inner(&self) {
         self.inner.stamp_on_drop.store(false, Ordering::Release);
-        if let Some(observer) = self.inner.observer.as_ref() {
-            observer.on_discard();
-        }
     }
 
     pub(super) fn commit_inner(&self, final_len: Option<u64>) -> StorageResult<()> {
@@ -46,9 +43,6 @@ impl<D: DriverIo> ResourceCore<D> {
         {
             let mut state = self.inner.gate.lock();
             state.failed = Some(reason);
-        }
-        if let Some(observer) = self.inner.observer.as_ref() {
-            observer.on_discard();
         }
         self.inner.gate.notify_all();
     }

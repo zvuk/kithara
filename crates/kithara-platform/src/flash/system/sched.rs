@@ -574,34 +574,6 @@ impl FlashInner {
     /// entry, and fires their tokens after releasing the `core` lock.
     pub(in crate::flash) fn signal_condvar(&self, cvid: CvId, all: bool) {
         let mut s = self.core.lock();
-        if s.sched.timed.is_empty() && s.sched.indef.is_empty() {
-            return;
-        }
-        if !all {
-            let entry = s
-                .sched
-                .timed
-                .iter()
-                .find(|(_, e)| e.kind == WaitKind::Condvar(cvid))
-                .map(|(&k, _)| k)
-                .and_then(|key| s.sched.timed.remove(&key))
-                .or_else(|| {
-                    s.sched
-                        .indef
-                        .iter()
-                        .find(|(_, e)| e.kind == WaitKind::Condvar(cvid))
-                        .map(|(&k, _)| k)
-                        .and_then(|key| s.sched.indef.remove(&key))
-                });
-            let Some(entry) = entry else {
-                return;
-            };
-            s.registry
-                .account_woken(&self.clock, std::slice::from_ref(&entry.wake));
-            drop(s);
-            entry.wake.fire();
-            return;
-        }
         let timed_keys: Vec<(u64, WaiterId)> = s
             .sched
             .timed
@@ -616,17 +588,20 @@ impl FlashInner {
             .filter(|(_, e)| e.kind == WaitKind::Condvar(cvid))
             .map(|(&k, _)| k)
             .collect();
-        if timed_keys.is_empty() && indef_keys.is_empty() {
-            return;
-        }
 
-        let mut woken: Vec<Wake> = Vec::with_capacity(timed_keys.len() + indef_keys.len());
+        let mut woken: Vec<Wake> = Vec::new();
         for key in timed_keys {
+            if !all && !woken.is_empty() {
+                break;
+            }
             if let Some(entry) = s.sched.timed.remove(&key) {
                 woken.push(entry.wake);
             }
         }
         for key in indef_keys {
+            if !all && !woken.is_empty() {
+                break;
+            }
             if let Some(entry) = s.sched.indef.remove(&key) {
                 woken.push(entry.wake);
             }
@@ -871,28 +846,6 @@ impl FlashInner {
     /// blocked sender; a dropped last sender wakes the receiver).
     pub(in crate::flash) fn signal_channel(&self, cvid: CvId, all: bool) {
         let mut s = self.core.lock();
-        if s.sched.indef.is_empty() {
-            return;
-        }
-        if !all {
-            let Some(key) = s
-                .sched
-                .indef
-                .iter()
-                .find(|(_, e)| e.kind == WaitKind::Condvar(cvid))
-                .map(|(&k, _)| k)
-            else {
-                return;
-            };
-            let Some(entry) = s.sched.indef.remove(&key) else {
-                return;
-            };
-            s.registry
-                .account_woken(&self.clock, std::slice::from_ref(&entry.wake));
-            drop(s);
-            entry.wake.fire();
-            return;
-        }
         let keys: Vec<WaiterId> = s
             .sched
             .indef
@@ -900,14 +853,17 @@ impl FlashInner {
             .filter(|(_, e)| e.kind == WaitKind::Condvar(cvid))
             .map(|(&k, _)| k)
             .collect();
-        if keys.is_empty() {
-            return;
-        }
-        let mut woken: Vec<Wake> = Vec::with_capacity(keys.len());
+        let mut woken: Vec<Wake> = Vec::new();
         for key in keys {
+            if !all && !woken.is_empty() {
+                break;
+            }
             if let Some(entry) = s.sched.indef.remove(&key) {
                 woken.push(entry.wake);
             }
+        }
+        if woken.is_empty() {
+            return;
         }
         s.registry.account_woken(&self.clock, &woken);
         drop(s);

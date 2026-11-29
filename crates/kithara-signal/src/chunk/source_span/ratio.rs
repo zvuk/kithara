@@ -18,7 +18,7 @@ pub(super) fn divisor(first: u128, second: u128) -> u128 {
     if second == 0 {
         return first;
     }
-    if first.is_power_of_two() || second.is_power_of_two() {
+    if second.is_power_of_two() {
         return 1u128 << first.trailing_zeros().min(second.trailing_zeros());
     }
     let shift = first.trailing_zeros().min(second.trailing_zeros());
@@ -63,80 +63,18 @@ impl Ratio {
         NonZeroU128::new(quotient(first.get(), common).checked_mul(second.get())?)
     }
 
-    fn combine_dyadic(
-        self,
-        other: Self,
-        numerator: fn(u128, u128) -> Option<u128>,
-    ) -> Option<Self> {
-        let first_bits = self.denominator.get().trailing_zeros();
-        let other_bits = other.denominator.get().trailing_zeros();
-        match first_bits.cmp(&other_bits) {
-            Ordering::Equal => {
-                let combined = numerator(self.numerator, other.numerator)?;
-                if combined == 0 {
-                    return Self::new(0, NonZeroU128::MIN);
-                }
-                let reduction = combined.trailing_zeros().min(first_bits);
-                Some(Self {
-                    numerator: combined >> reduction,
-                    denominator: NonZeroU128::new(1u128 << (first_bits - reduction))?,
-                })
-            }
-            Ordering::Greater => {
-                let scaled = other
-                    .numerator
-                    .checked_mul(1u128 << (first_bits - other_bits))?;
-                Some(Self {
-                    numerator: numerator(self.numerator, scaled)?,
-                    denominator: self.denominator,
-                })
-            }
-            Ordering::Less => {
-                let scaled = self
-                    .numerator
-                    .checked_mul(1u128 << (other_bits - first_bits))?;
-                Some(Self {
-                    numerator: numerator(scaled, other.numerator)?,
-                    denominator: other.denominator,
-                })
-            }
-        }
-    }
-
-    fn combine_same_den(
-        self,
-        other: Self,
-        numerator: fn(u128, u128) -> Option<u128>,
-    ) -> Option<Self> {
-        let den = self.denominator.get();
-        let combined = numerator(self.numerator, other.numerator)?;
-        if combined == 0 {
-            return Self::new(0, NonZeroU128::MIN);
-        }
-        let reduction = NonZeroU128::new(divisor(combined, den))?;
-        Some(Self {
-            numerator: quotient(combined, reduction),
-            denominator: NonZeroU128::new(quotient(den, reduction))?,
-        })
-    }
-
     /// Combines coprime fractions over their least common denominator. Only the
     /// shared factor of the denominators can divide the combined numerator, so
     /// the result is reduced by a divisor of that factor instead of the whole
     /// common denominator.
     fn combine(self, other: Self, numerator: fn(u128, u128) -> Option<u128>) -> Option<Self> {
-        let first_den = self.denominator.get();
-        let other_den = other.denominator.get();
-        if first_den.is_power_of_two() && other_den.is_power_of_two() {
-            return self.combine_dyadic(other, numerator);
-        }
-        if first_den == other_den {
-            return self.combine_same_den(other, numerator);
-        }
-        let shared = NonZeroU128::new(divisor(first_den, other_den))?;
+        let shared = NonZeroU128::new(divisor(self.denominator.get(), other.denominator.get()))?;
         let combined = numerator(
-            self.numerator.checked_mul(quotient(other_den, shared))?,
-            other.numerator.checked_mul(quotient(first_den, shared))?,
+            self.numerator
+                .checked_mul(quotient(other.denominator.get(), shared))?,
+            other
+                .numerator
+                .checked_mul(quotient(self.denominator.get(), shared))?,
         )?;
         if combined == 0 {
             return Self::new(0, NonZeroU128::MIN);
@@ -145,7 +83,8 @@ impl Ratio {
         Some(Self {
             numerator: quotient(combined, reduction),
             denominator: NonZeroU128::new(
-                quotient(first_den, shared).checked_mul(quotient(other_den, reduction))?,
+                quotient(self.denominator.get(), shared)
+                    .checked_mul(quotient(other.denominator.get(), reduction))?,
             )?,
         })
     }
@@ -168,39 +107,20 @@ impl Ratio {
     }
 
     pub(super) fn mul(self, other: Self) -> Option<Self> {
-        if self.numerator == 0 || other.numerator == 0 {
-            return Self::new(0, NonZeroU128::MIN);
-        }
         if self.numerator == self.denominator.get() {
             return Some(other);
         }
         if other.numerator == other.denominator.get() {
             return Some(self);
         }
-        let first_den = self.denominator.get();
-        let other_den = other.denominator.get();
-        if first_den.is_power_of_two() && other_den.is_power_of_two() {
-            let first_bits = first_den.trailing_zeros();
-            let other_bits = other_den.trailing_zeros();
-            let cancel_first = self.numerator.trailing_zeros().min(other_bits);
-            let cancel_other = other.numerator.trailing_zeros().min(first_bits);
-            let exp = (first_bits - cancel_other) + (other_bits - cancel_first);
-            if exp >= u128::BITS {
-                return None;
-            }
-            return Some(Self {
-                numerator: (self.numerator >> cancel_first)
-                    .checked_mul(other.numerator >> cancel_other)?,
-                denominator: NonZeroU128::new(1u128 << exp)?,
-            });
-        }
-        let first = NonZeroU128::new(divisor(self.numerator, other_den))?;
-        let second = NonZeroU128::new(divisor(other.numerator, first_den))?;
+        let first = NonZeroU128::new(divisor(self.numerator, other.denominator.get()))?;
+        let second = NonZeroU128::new(divisor(other.numerator, self.denominator.get()))?;
         Some(Self {
             numerator: quotient(self.numerator, first)
                 .checked_mul(quotient(other.numerator, second))?,
             denominator: NonZeroU128::new(
-                quotient(first_den, second).checked_mul(quotient(other_den, first))?,
+                quotient(self.denominator.get(), second)
+                    .checked_mul(quotient(other.denominator.get(), first))?,
             )?,
         })
     }

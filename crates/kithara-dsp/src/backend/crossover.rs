@@ -24,6 +24,90 @@ impl<const CHANNELS: usize> Section<CHANNELS> {
         }
     }
 
+    #[inline(always)]
+    fn run<S: Simd>(
+        &mut self,
+        simd: S,
+        mut samples: [f32; CHANNELS],
+        response: Response,
+    ) -> [f32; CHANNELS] {
+        let [state1, state2] = &mut self.state;
+        for (((samples, memory1), memory2), quiet) in samples
+            .chunks_mut(2)
+            .zip(state1.chunks_mut(2))
+            .zip(state2.chunks_mut(2))
+            .zip(self.quiet.chunks_mut(2))
+        {
+            let x = f64x2::from_fn(simd, |lane| {
+                samples.get(lane).copied().map_or(0.0, f64::from)
+            });
+            let ([next1, next2], output) = svf::step(
+                simd,
+                x,
+                [load_pair(simd, memory1), load_pair(simd, memory2)],
+                self.coefficients,
+                consts::CROSSOVER_DAMPING,
+                response,
+            );
+            let memory = memory1.iter_mut().zip(memory2);
+            let next = next1.as_slice().iter().zip(next2.as_slice());
+            let output = samples.iter_mut().zip(output.as_slice());
+            for (((sample, output), (memory1, memory2)), (quiet, (next1, next2))) in
+                output.zip(memory).zip(quiet.iter_mut().zip(next))
+            {
+                let input = *sample;
+                *sample = output.as_();
+                let silent =
+                    input.abs() <= consts::SILENT_PEAK && sample.abs() <= consts::SILENT_PEAK;
+                *quiet = if silent {
+                    quiet.saturating_add(1).min(consts::SECTION_MEMORY)
+                } else {
+                    0
+                };
+                if *quiet == consts::SECTION_MEMORY {
+                    *memory1 = 0.0;
+                    *memory2 = 0.0;
+                } else {
+                    *memory1 = *next1;
+                    *memory2 = *next2;
+                }
+            }
+        }
+        samples
+    }
+
+    #[inline(always)]
+    fn run_scalar(&mut self, channel: usize, input: f32, response: Response) -> f32 {
+        let [memory1, memory2] = &mut self.state;
+        let memory1 = memory1.get_mut(channel).expect("validated scalar channel");
+        let memory2 = memory2.get_mut(channel).expect("validated scalar channel");
+        let ([next1, next2], output) = svf::step_scalar(
+            f64::from(input),
+            [*memory1, *memory2],
+            self.coefficients,
+            consts::CROSSOVER_DAMPING,
+            response,
+        );
+        *memory1 = next1;
+        *memory2 = next2;
+        let output: f32 = output.as_();
+        let quiet = self
+            .quiet
+            .get_mut(channel)
+            .expect("validated scalar channel");
+        let limit = consts::SECTION_MEMORY;
+        *quiet = if input.abs() <= consts::SILENT_PEAK && output.abs() <= consts::SILENT_PEAK {
+            quiet.saturating_add(1).min(limit)
+        } else {
+            0
+        };
+        if *quiet == limit {
+            *memory1 = 0.0;
+            *memory2 = 0.0;
+        }
+        output
+    }
+
     fn reset(&mut self) {
         self.state.fill([0.0; CHANNELS]);
         self.quiet.fill(0);
@@ -31,229 +115,10 @@ impl<const CHANNELS: usize> Section<CHANNELS> {
 }
 
 #[inline(always)]
-fn run_scalar_chain<const N: usize, const CHANNELS: usize>(
-    sections: &mut [Section<CHANNELS>; N],
-    channel: usize,
-    samples: &mut [f32],
-    response: Response,
-) {
-    let mut mem1 = [0.0_f64; N];
-    let mut mem2 = [0.0_f64; N];
-    let mut quiet = [0_usize; N];
-    let mut coeffs = [[0.0_f64; 3]; N];
-    for (section, (((m1, m2), q), c)) in sections.iter().zip(
-        mem1.iter_mut()
-            .zip(mem2.iter_mut())
-            .zip(quiet.iter_mut())
-            .zip(coeffs.iter_mut()),
-    ) {
-        let [state1, state2] = &section.state;
-        *m1 = *state1.get(channel).expect("validated scalar channel");
-        *m2 = *state2.get(channel).expect("validated scalar channel");
-        *q = *section
-            .quiet
-            .get(channel)
-            .expect("validated scalar channel");
-        *c = section.coefficients;
-    }
-    let limit = consts::SECTION_MEMORY;
-    for sample in samples {
-        let mut x = *sample;
-        for (((m1, m2), q), c) in mem1
-            .iter_mut()
-            .zip(mem2.iter_mut())
-            .zip(quiet.iter_mut())
-            .zip(&coeffs)
-        {
-            let input = x;
-            let ([next1, next2], output) = svf::step_scalar(
-                f64::from(input),
-                [*m1, *m2],
-                *c,
-                consts::CROSSOVER_DAMPING,
-                response,
-            );
-            let out: f32 = output.as_();
-            if input.abs() <= consts::SILENT_PEAK && out.abs() <= consts::SILENT_PEAK {
-                let next_q = q.saturating_add(1).min(limit);
-                *q = next_q;
-                if next_q == limit {
-                    *m1 = 0.0;
-                    *m2 = 0.0;
-                } else {
-                    *m1 = next1;
-                    *m2 = next2;
-                }
-            } else {
-                *q = 0;
-                *m1 = next1;
-                *m2 = next2;
-            }
-            x = out;
-        }
-        *sample = x;
-    }
-    for (section, ((m1, m2), q)) in sections
-        .iter_mut()
-        .zip(mem1.iter().zip(mem2.iter()).zip(quiet.iter()))
-    {
-        let [state1, state2] = &mut section.state;
-        *state1.get_mut(channel).expect("validated scalar channel") = *m1;
-        *state2.get_mut(channel).expect("validated scalar channel") = *m2;
-        *section
-            .quiet
-            .get_mut(channel)
-            .expect("validated scalar channel") = *q;
-    }
-}
-
-#[inline(always)]
-fn run_scalar_slice<const CHANNELS: usize>(
-    sections: &mut [Section<CHANNELS>],
-    channel: usize,
-    samples: &mut [f32],
-    response: Response,
-) {
-    let (quads, rest) = sections.as_chunks_mut::<4>();
-    for chunk in quads {
-        run_scalar_chain(chunk, channel, samples, response);
-    }
-    let (pairs, rem) = rest.as_chunks_mut::<2>();
-    for chunk in pairs {
-        run_scalar_chain(chunk, channel, samples, response);
-    }
-    for section in rem {
-        run_scalar_chain(std::array::from_mut(section), channel, samples, response);
-    }
-}
-
-#[inline(always)]
-fn run_pair_simd_chain<S: Simd, const N: usize, const CHANNELS: usize>(
-    simd: S,
-    sections: &mut [Section<CHANNELS>; N],
-    ch0: usize,
-    ch1: usize,
-    left: &mut [f32],
-    right: &mut [f32],
-    response: Response,
-) {
-    let mut mem1 = [f64x2::splat(simd, 0.0); N];
-    let mut mem2 = [f64x2::splat(simd, 0.0); N];
-    let mut quiet = [[0_usize; 2]; N];
-    let mut coeffs = [[0.0_f64; 3]; N];
-    for (section, (((m1, m2), q), c)) in sections.iter().zip(
-        mem1.iter_mut()
-            .zip(mem2.iter_mut())
-            .zip(quiet.iter_mut())
-            .zip(coeffs.iter_mut()),
-    ) {
-        let [state1, state2] = &section.state;
-        let s1_0 = *state1.get(ch0).expect("validated simd channel");
-        let s1_1 = *state1.get(ch1).expect("validated simd channel");
-        let s2_0 = *state2.get(ch0).expect("validated simd channel");
-        let s2_1 = *state2.get(ch1).expect("validated simd channel");
-        *m1 = f64x2::from_slice(simd, &[s1_0, s1_1]);
-        *m2 = f64x2::from_slice(simd, &[s2_0, s2_1]);
-        *q = [
-            *section.quiet.get(ch0).expect("validated simd channel"),
-            *section.quiet.get(ch1).expect("validated simd channel"),
-        ];
-        *c = section.coefficients;
-    }
-    let limit = consts::SECTION_MEMORY;
-    for (sl, sr) in left.iter_mut().zip(right.iter_mut()) {
-        let mut x0 = *sl;
-        let mut x1 = *sr;
-        for (((m1, m2), q), c) in mem1
-            .iter_mut()
-            .zip(mem2.iter_mut())
-            .zip(quiet.iter_mut())
-            .zip(&coeffs)
-        {
-            let x = f64x2::from_slice(simd, &[f64::from(x0), f64::from(x1)]);
-            let ([next1, next2], output) =
-                svf::step(simd, x, [*m1, *m2], *c, consts::CROSSOVER_DAMPING, response);
-            let [o0, o1]: [f64; 2] = output.into();
-            let out0: f32 = o0.as_();
-            let out1: f32 = o1.as_();
-            let s0 = x0.abs() <= consts::SILENT_PEAK && out0.abs() <= consts::SILENT_PEAK;
-            let s1 = x1.abs() <= consts::SILENT_PEAK && out1.abs() <= consts::SILENT_PEAK;
-            if s0 | s1 {
-                let mut lane_m1: [f64; 2] = next1.into();
-                let mut lane_m2: [f64; 2] = next2.into();
-                for ((lane_q, silent), (lm1, lm2)) in q
-                    .iter_mut()
-                    .zip([s0, s1])
-                    .zip(lane_m1.iter_mut().zip(lane_m2.iter_mut()))
-                {
-                    let next_q = if silent {
-                        lane_q.saturating_add(1).min(limit)
-                    } else {
-                        0
-                    };
-                    *lane_q = next_q;
-                    if next_q == limit {
-                        *lm1 = 0.0;
-                        *lm2 = 0.0;
-                    }
-                }
-                *m1 = f64x2::from_slice(simd, &lane_m1);
-                *m2 = f64x2::from_slice(simd, &lane_m2);
-            } else {
-                *q = [0, 0];
-                *m1 = next1;
-                *m2 = next2;
-            }
-            x0 = out0;
-            x1 = out1;
-        }
-        *sl = x0;
-        *sr = x1;
-    }
-    for (section, ((m1, m2), [q0, q1])) in sections
-        .iter_mut()
-        .zip(mem1.iter().zip(mem2.iter()).zip(quiet.iter()))
-    {
-        let [m1_0, m1_1]: [f64; 2] = (*m1).into();
-        let [m2_0, m2_1]: [f64; 2] = (*m2).into();
-        let [state1, state2] = &mut section.state;
-        *state1.get_mut(ch0).expect("validated simd channel") = m1_0;
-        *state1.get_mut(ch1).expect("validated simd channel") = m1_1;
-        *state2.get_mut(ch0).expect("validated simd channel") = m2_0;
-        *state2.get_mut(ch1).expect("validated simd channel") = m2_1;
-        *section.quiet.get_mut(ch0).expect("validated simd channel") = *q0;
-        *section.quiet.get_mut(ch1).expect("validated simd channel") = *q1;
-    }
-}
-
-#[inline(always)]
-fn run_pair_simd_slice<S: Simd, const CHANNELS: usize>(
-    simd: S,
-    sections: &mut [Section<CHANNELS>],
-    ch0: usize,
-    ch1: usize,
-    left: &mut [f32],
-    right: &mut [f32],
-    response: Response,
-) {
-    let (quads, rest) = sections.as_chunks_mut::<4>();
-    for chunk in quads {
-        run_pair_simd_chain(simd, chunk, ch0, ch1, left, right, response);
-    }
-    let (pairs, rem) = rest.as_chunks_mut::<2>();
-    for chunk in pairs {
-        run_pair_simd_chain(simd, chunk, ch0, ch1, left, right, response);
-    }
-    for section in rem {
-        run_pair_simd_chain(
-            simd,
-            std::array::from_mut(section),
-            ch0,
-            ch1,
-            left,
-            right,
-            response,
-        );
+fn load_pair<S: Simd>(simd: S, memory: &[f64]) -> f64x2<S> {
+    match memory {
+        [one] => f64x2::from_slice(simd, &[*one, 0.0]),
+        pair => f64x2::from_slice(simd, pair),
     }
 }
 
@@ -323,16 +188,25 @@ pub(crate) fn process_scalar<
         let high_plane = high_plane
             .get_mut(..frames)
             .expect("validated scalar high frames");
-        high_plane.copy_from_slice(input);
-        for (split, band) in splits.iter_mut().zip(lower.iter_mut()) {
-            let band_plane = band
-                .get_mut(channel)
-                .and_then(|plane| plane.get_mut(..frames))
-                .expect("validated scalar band frames");
-            band_plane.copy_from_slice(high_plane);
-            run_scalar_chain(&mut split.lowpass, channel, band_plane, Response::LowPass);
-            run_scalar_slice(&mut split.allpass, channel, band_plane, Response::AllPass);
-            run_scalar_chain(&mut split.highpass, channel, high_plane, Response::HighPass);
+        for (frame, (&sample, high_out)) in input.iter().zip(high_plane).enumerate() {
+            let mut high = sample;
+            for (split, band) in splits.iter_mut().zip(lower.iter_mut()) {
+                let mut low = high;
+                for section in &mut split.lowpass {
+                    low = section.run_scalar(channel, low, Response::LowPass);
+                }
+                for section in &mut split.highpass {
+                    high = section.run_scalar(channel, high, Response::HighPass);
+                }
+                for section in &mut split.allpass {
+                    low = section.run_scalar(channel, low, Response::AllPass);
+                }
+                *band
+                    .get_mut(channel)
+                    .and_then(|plane| plane.get_mut(frame))
+                    .expect("validated scalar band frame") = low;
+            }
+            *high_out = high;
         }
     }
 }
@@ -350,83 +224,34 @@ fn process_kernel<
     bands: &mut [[P; CHANNELS]],
     frames: usize,
 ) {
-    let (high_band, lower) = bands.split_last_mut().expect("validated high band");
-    let (input_pairs, input_rem) = input.as_chunks::<2>();
-    let (high_pairs, high_rem) = high_band.as_chunks_mut::<2>();
-    for (pair_idx, ([in_l, in_r], [high_l, high_r])) in
-        input_pairs.iter().zip(high_pairs.iter_mut()).enumerate()
-    {
-        let ch0 = pair_idx.saturating_mul(2);
-        let ch1 = ch0.saturating_add(1);
-        let in0 = in_l.get(..frames).expect("validated simd prefix");
-        let in1 = in_r.get(..frames).expect("validated simd prefix");
-        let high0 = high_l
-            .get_mut(..frames)
-            .expect("validated simd high frames");
-        let high1 = high_r
-            .get_mut(..frames)
-            .expect("validated simd high frames");
-        high0.copy_from_slice(in0);
-        high1.copy_from_slice(in1);
-        for (split, band) in splits.iter_mut().zip(lower.iter_mut()) {
-            let (band_pairs, _) = band.as_chunks_mut::<2>();
-            let [band_l, band_r] = band_pairs
-                .get_mut(pair_idx)
-                .expect("validated simd band pair");
-            let b0 = band_l
-                .get_mut(..frames)
-                .expect("validated simd band frames");
-            let b1 = band_r
-                .get_mut(..frames)
-                .expect("validated simd band frames");
-            b0.copy_from_slice(high0);
-            b1.copy_from_slice(high1);
-            run_pair_simd_chain(
-                simd,
-                &mut split.lowpass,
-                ch0,
-                ch1,
-                b0,
-                b1,
-                Response::LowPass,
-            );
-            run_pair_simd_slice(
-                simd,
-                &mut split.allpass,
-                ch0,
-                ch1,
-                b0,
-                b1,
-                Response::AllPass,
-            );
-            run_pair_simd_chain(
-                simd,
-                &mut split.highpass,
-                ch0,
-                ch1,
-                high0,
-                high1,
-                Response::HighPass,
-            );
+    for frame in 0..frames {
+        let mut high = input.each_ref().map(|plane| {
+            *plane
+                .get(frame)
+                .expect("frame belongs to the validated common prefix")
+        });
+        let (high_band, lower) = bands.split_last_mut().expect("validated high band");
+        for (split, band) in splits.iter_mut().zip(lower) {
+            let mut low = high;
+            for section in &mut split.lowpass {
+                low = section.run(simd, low, Response::LowPass);
+            }
+            for section in &mut split.highpass {
+                high = section.run(simd, high, Response::HighPass);
+            }
+            for section in &mut split.allpass {
+                low = section.run(simd, low, Response::AllPass);
+            }
+            for (plane, value) in band.iter_mut().zip(low) {
+                *plane
+                    .get_mut(frame)
+                    .expect("frame belongs to the validated common prefix") = value;
+            }
         }
-    }
-    let rem_base = input_pairs.len().saturating_mul(2);
-    for (offset, (in_ch, high_ch)) in input_rem.iter().zip(high_rem.iter_mut()).enumerate() {
-        let ch = rem_base.saturating_add(offset);
-        let input = in_ch.get(..frames).expect("validated simd prefix");
-        let high_plane = high_ch
-            .get_mut(..frames)
-            .expect("validated simd high frames");
-        high_plane.copy_from_slice(input);
-        for (split, band) in splits.iter_mut().zip(lower.iter_mut()) {
-            let band_plane = band
-                .get_mut(ch)
-                .and_then(|plane| plane.get_mut(..frames))
-                .expect("validated simd band frames");
-            band_plane.copy_from_slice(high_plane);
-            run_scalar_chain(&mut split.lowpass, ch, band_plane, Response::LowPass);
-            run_scalar_slice(&mut split.allpass, ch, band_plane, Response::AllPass);
-            run_scalar_chain(&mut split.highpass, ch, high_plane, Response::HighPass);
+        for (plane, value) in high_band.iter_mut().zip(high) {
+            *plane
+                .get_mut(frame)
+                .expect("frame belongs to the validated common prefix") = value;
         }
     }
 }

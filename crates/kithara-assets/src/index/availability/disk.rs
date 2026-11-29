@@ -164,7 +164,7 @@ fn sync_selected_file(
     selected: Option<&ResourceAvailabilityFile>,
 ) -> io::Result<()> {
     let synced = Handle::from_file(file)?;
-    kithara_platform::fs::flush_to_drive(synced.as_file())?;
+    synced.as_file().sync_data()?;
     let canonical = Handle::from_path(path)?;
     let synced_len = synced.as_file().metadata()?.len();
     let canonical_len = canonical.as_file().metadata()?.len();

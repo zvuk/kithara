@@ -164,11 +164,6 @@ pub trait AvailabilityObserver: Send + Sync {
 
     /// Record that `range` has just become available.
     fn on_write(&self, range: Range<u64>);
-
-    /// Called when an active writer ends without committing (`abandon`, `fail`,
-    /// or dropping an uncommitted writer) so observers can drop uncommitted
-    /// ranges no longer backed by a live writer.
-    fn on_discard(&self) {}
 }
 
 #[cfg(test)]

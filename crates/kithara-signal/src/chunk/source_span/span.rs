@@ -73,18 +73,6 @@ impl PartialOrd for SourceElapsed {
 }
 
 fn fractional_nanos(numerator: u128, denominator: u128) -> u32 {
-    if let Some(scaled) = numerator.checked_mul(1_000_000_000) {
-        let nanos = if denominator.is_power_of_two() {
-            scaled >> denominator.trailing_zeros()
-        } else {
-            scaled / denominator
-        };
-        return u32::try_from(nanos).unwrap_or(u32::MAX);
-    }
-    fractional_nanos_wide(numerator, denominator)
-}
-
-fn fractional_nanos_wide(numerator: u128, denominator: u128) -> u32 {
     let mut remainder = 0;
     let mut nanos = 0;
     for bit in (0..u32::BITS).rev() {
@@ -122,16 +110,10 @@ impl SourceSpan {
     #[must_use]
     pub fn position_at(self, output_frame: u64) -> Option<Duration> {
         let (numerator, denominator) = self.source_ratio_at(output_frame)?;
-        let den = denominator.get();
-        let (frames, remainder) = if den.is_power_of_two() {
-            let bits = den.trailing_zeros();
-            (numerator >> bits, numerator & (den - 1))
-        } else {
-            (numerator / den, numerator % den)
-        };
+        let frames = numerator / denominator.get();
         let rate = u128::from(self.sample_rate.get());
         let seconds = u64::try_from(frames / rate).ok()?;
-        let fraction = fractional_nanos(remainder, den);
+        let fraction = fractional_nanos(numerator % denominator.get(), denominator.get());
         let nanos =
             u32::try_from(((frames % rate) * 1_000_000_000 + u128::from(fraction)) / rate).ok()?;
         Some(Duration::new(seconds, nanos))
@@ -1304,31 +1286,6 @@ mod tests {
                 at(resumed, frame).add(lead),
                 Some(at(course, entered + frame)),
                 "frame {frame}"
-            );
-        }
-    }
-
-    #[kithara::test]
-    fn fractional_nanos_fast_path_matches_wide_reference() {
-        let cases = [
-            (0, 1),
-            (1, 2),
-            (3, 4),
-            (1, 1u128 << 32),
-            ((1u128 << 32) - 1, 1u128 << 32),
-            (123_456_789, 1u128 << 64),
-            (44_099, 44_100),
-            (47_999, 48_000),
-            (u128::MAX / 1_000_000_000, u128::MAX),
-            (u128::MAX / 1_000_000_000 + 1, u128::MAX),
-            (u128::MAX - 1, u128::MAX),
-            ((1u128 << 127) - 1, 1u128 << 127),
-        ];
-        for (numerator, denominator) in cases {
-            assert_eq!(
-                fractional_nanos(numerator, denominator),
-                fractional_nanos_wide(numerator, denominator),
-                "numerator={numerator}, denominator={denominator}",
             );
         }
     }

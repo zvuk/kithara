@@ -1,5 +1,3 @@
-#[cfg(not(feature = "loom"))]
-use std::cell::RefCell;
 use std::{
     panic::Location,
     sync::atomic::{AtomicBool, Ordering},
@@ -22,30 +20,6 @@ pub(crate) struct Token {
 
 impl Token {
     pub(crate) fn new() -> Arc<Self> {
-        #[cfg(not(feature = "loom"))]
-        {
-            thread_local! {
-                static REUSE: RefCell<Option<Arc<Token>>> = const { RefCell::new(None) };
-            }
-
-            if let Ok(reused) = REUSE.try_with(|slot| {
-                let mut slot = slot.borrow_mut();
-                if let Some(token) = slot.as_ref()
-                    && Arc::strong_count(token) == 1
-                {
-                    *token.woken.lock() = false;
-                    return Arc::clone(token);
-                }
-                let fresh = Arc::new(Self {
-                    woken: Mutex::default(),
-                    cv: Condvar::default(),
-                });
-                *slot = Some(Arc::clone(&fresh));
-                fresh
-            }) {
-                return reused;
-            }
-        }
         Arc::new(Self {
             woken: Mutex::default(),
             cv: Condvar::default(),
