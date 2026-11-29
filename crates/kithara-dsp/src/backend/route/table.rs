@@ -71,7 +71,7 @@ routes! { @export
         simd: crate::filter::Crossover::<CHANNELS>::split_simd;
         scalar: crate::filter::Crossover::<CHANNELS>::split_scalar;
         entry: crate::filter::Crossover::<CHANNELS>::split;
-        targets: [Scalar, Simd, Simd];
+        targets: [Simd, Simd, Simd];
     }
 }
 

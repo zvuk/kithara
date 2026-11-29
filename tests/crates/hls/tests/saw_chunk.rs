@@ -68,7 +68,7 @@ pub(crate) fn check_fractional_saw(
         ),
         None => first,
     };
-    for frame in 0..=frames {
+    let check_raw_at = |frame: usize| -> Result<(), String> {
         let raw = span
             .source_ratio_at(frame as u64)
             .ok_or("saw frame has no raw coordinate")?;
@@ -92,27 +92,45 @@ pub(crate) fn check_fractional_saw(
                 "saw raw law differs at frame {frame}: raw={raw:?}, requested origin={origin:?}, expected numerator={expected}"
             ));
         }
-        if frame == frames {
-            break;
+        Ok(())
+    };
+    check_raw_at(0)?;
+    check_raw_at(frames)?;
+
+    let origin_whole =
+        usize::try_from(origin.0 / origin.1.get()).map_err(|error| error.to_string())?;
+    let origin_fraction = (origin.0 % origin.1.get())
+        .to_f64()
+        .ok_or("saw fraction overflows")?
+        / origin.1.get().to_f64().ok_or("saw denominator overflows")?;
+    let sample_rate = span.sample_rate().get();
+    let mut steps = span.source_steps().ok_or("saw span has no step iterator")?;
+    for frame in 0..frames {
+        let step = steps
+            .next_step()
+            .ok_or("saw frame has no step coordinate")?;
+        let native = origin_whole
+            .checked_add(frame)
+            .ok_or("saw native frame overflows")?;
+        if step.frame != native as u64
+            || step.fraction.to_bits() != origin_fraction.to_bits()
+            || step.advance != 1.0
+        {
+            check_raw_at(frame)?;
         }
-        let native = usize::try_from(raw.0 / raw.1.get()).map_err(|error| error.to_string())?;
         if source_frames.is_some_and(|frames| native >= frames.get()) {
             return Err(format!(
-                "saw frame {frame} lies outside the source: raw={raw:?}"
+                "saw frame {frame} lies outside the source: frame={native}"
             ));
         }
-        let current = f64::from(wave.sample(native, span.sample_rate().get())) / 32_768.0;
-        let fraction = (raw.0 % raw.1.get())
-            .to_f64()
-            .ok_or("saw fraction overflows")?
-            / raw.1.get().to_f64().ok_or("saw denominator overflows")?;
-        let expected = if fraction == 0.0 {
+        let current = f64::from(wave.sample(native, sample_rate)) / 32_768.0;
+        let expected = if origin_fraction == 0.0 {
             current
         } else {
             let next = native.checked_add(1).ok_or("next saw frame overflows")?;
             let next = source_frames.map_or(next, |frames| next.min(frames.get() - 1));
-            let next = f64::from(wave.sample(next, span.sample_rate().get())) / 32_768.0;
-            (next - current).mul_add(fraction, current)
+            let next = f64::from(wave.sample(next, sample_rate)) / 32_768.0;
+            (next - current).mul_add(origin_fraction, current)
         }
         .to_f32()
         .ok_or("saw value is not f32")?;
@@ -120,7 +138,7 @@ pub(crate) fn check_fractional_saw(
             let actual = samples[frame * channels + channel];
             if !actual.is_finite() || actual != expected {
                 return Err(format!(
-                    "saw PCM differs at frame {frame}, channel {channel}: raw={raw:?}, expected={expected:?}, actual={actual:?}"
+                    "saw PCM differs at frame {frame}, channel {channel}: native={native}, fraction={origin_fraction}, expected={expected:?}, actual={actual:?}"
                 ));
             }
         }

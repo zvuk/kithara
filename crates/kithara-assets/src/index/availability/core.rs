@@ -228,6 +228,23 @@ impl AvailabilityIndex {
         }
     }
 
+    /// Drop uncommitted ranges when an active writer ends without committing.
+    /// A committed entry stays intact because its canonical backing remains
+    /// readable on disk even if a reactivated rewrite is discarded.
+    pub(crate) fn clear_uncommitted(&self, key: &ResourceKey) {
+        let (root, path) = Self::resolve_refs(key);
+        let Some(entry) = self.entry(root, path) else {
+            return;
+        };
+        let _ = self.update(&entry, |next| {
+            if next.committed || next.ranges.is_empty() {
+                return false;
+            }
+            next.ranges.clear();
+            true
+        });
+    }
+
     pub(crate) fn remove(&self, key: &ResourceKey) {
         let (root, path) = Self::resolve_refs(key);
         let mut removed = false;
@@ -362,6 +379,10 @@ impl AvailabilityObserver for ScopedAvailabilityObserver {
 
     fn on_write(&self, range: Range<u64>) {
         self.index.record_write(&self.key, range);
+    }
+
+    fn on_discard(&self) {
+        self.index.clear_uncommitted(&self.key);
     }
 }
 
@@ -718,5 +739,29 @@ mod tests {
         let idx = AvailabilityIndex::new();
         idx.load_from(&file, &mut buf).unwrap();
         assert!(idx.inner.state.assets.load().is_empty());
+    }
+
+    #[kithara::test]
+    fn discard_clears_uncommitted_ranges_but_preserves_committed_entries() {
+        let idx = AvailabilityIndex::new();
+        let uncommitted = ResourceKey::relative("test_asset", "inflight.m4s");
+        let committed = ResourceKey::relative("test_asset", "committed.m4s");
+
+        let u_obs = ScopedAvailabilityObserver::new(uncommitted.clone(), idx.clone());
+        u_obs.on_write(0..1024);
+        assert!(idx.contains_range(&uncommitted, 0..1024));
+        u_obs.on_discard();
+        assert!(
+            !idx.contains_range(&uncommitted, 0..1),
+            "abandoned uncommitted write must not leave stale readable ranges"
+        );
+
+        let c_obs = ScopedAvailabilityObserver::new(committed.clone(), idx.clone());
+        c_obs.on_commit(2048);
+        c_obs.on_discard();
+        assert!(
+            idx.contains_range(&committed, 0..2048),
+            "discarding a reactivated writer must preserve an already-committed entry"
+        );
     }
 }

@@ -24,11 +24,24 @@ mod consts {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Backend {
     Default,
+    #[cfg(feature = "symphonia")]
+    Symphonia,
     #[cfg(feature = "apple")]
     Apple,
 }
 
 impl Backend {
+    fn reference() -> Self {
+        #[cfg(feature = "symphonia")]
+        {
+            Self::Symphonia
+        }
+        #[cfg(not(feature = "symphonia"))]
+        {
+            Self::Default
+        }
+    }
+
     fn make_decoder(self, bytes: Vec<u8>, info: &MediaInfo) -> Box<dyn Decoder> {
         let source = Cursor::new(bytes);
         let config = DecoderConfig::<kithara_resampler::NoResamplerBackend, TestPools>::builder()
@@ -59,6 +72,8 @@ impl Backend {
         use kithara_decode::DecoderBackend;
         match self {
             Self::Default => DecoderBackend::default(),
+            #[cfg(feature = "symphonia")]
+            Self::Symphonia => DecoderBackend::Symphonia,
             #[cfg(feature = "apple")]
             Self::Apple => DecoderBackend::Apple,
         }
@@ -97,13 +112,12 @@ fn spec_after_create_is_consistent_across_backends(
     #[case] backend: Backend,
     tone_mp3: &'static [u8],
 ) {
-    let reference = Backend::Default.make_mp3(tone_mp3).spec();
+    let reference_backend = Backend::reference();
+    let reference = reference_backend.make_mp3(tone_mp3).spec();
     let spec = backend.make_mp3(tone_mp3).spec();
     assert_eq!(
-        spec,
-        reference,
-        "spec mismatch between {:?} and {backend:?}: {reference:?} vs {spec:?}",
-        Backend::Default
+        spec, reference,
+        "spec mismatch between {reference_backend:?} and {backend:?}: {reference:?} vs {spec:?}",
     );
 }
 
@@ -114,10 +128,11 @@ fn duration_after_create_is_consistent_across_backends(
     #[case] backend: Backend,
     tone_mp3: &'static [u8],
 ) {
+    let reference_backend = Backend::reference();
     let Some(kithara_decode::DecoderDuration::RawLength(first)) =
-        Backend::Default.make_mp3(tone_mp3).duration()
+        reference_backend.make_mp3(tone_mp3).duration()
     else {
-        panic!("Symphonia must report a raw PCM length");
+        panic!("{reference_backend:?} must report a raw PCM length");
     };
     let Some(kithara_decode::DecoderDuration::RawLength(other)) =
         backend.make_mp3(tone_mp3).duration()
@@ -132,7 +147,7 @@ fn duration_after_create_is_consistent_across_backends(
     let tol = first.as_secs_f64() * 0.05;
     assert!(
         diff <= tol,
-        "duration diverges between Symphonia ({first:?}) and {backend:?} ({other:?}); \
+        "duration diverges between {reference_backend:?} ({first:?}) and {backend:?} ({other:?}); \
          diff={diff:.3}s, tol={tol:.3}s"
     );
 }
@@ -146,14 +161,14 @@ fn total_frames_are_consistent_across_backends(#[case] backend: Backend, tone_mp
         let samples = drain_all(&mut *dec);
         samples.len() / dec.spec().channels.max(1) as usize
     };
-    let first = frames(Backend::Default);
+    let reference_backend = Backend::reference();
+    let first = frames(reference_backend);
     let other = frames(backend);
     let tol = first.max(other) / 100;
     let diff = first.abs_diff(other);
     assert!(
         diff <= tol,
-        "frame count mismatch: {:?}={first}, {backend:?}={other}, diff={diff} > tol={tol}",
-        Backend::Default
+        "frame count mismatch: {reference_backend:?}={first}, {backend:?}={other}, diff={diff} > tol={tol}",
     );
 }
 

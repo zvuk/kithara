@@ -12,7 +12,7 @@ name = "wasm_test_runner"
 path = "src/main.rs"
 
 [dependencies]
-kithara-platform = { workspace = true, features = ["tokio-net"] }
+kithara-platform = { workspace = true, features = ["tokio-net", "tokio-process"] }
 kithara-test-utils = { workspace = true, features = ["http-server"] }
 
 anyhow = { workspace = true }
