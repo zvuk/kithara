@@ -8,7 +8,7 @@ use std::{
         atomic::{AtomicU64, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
-    thread::{Builder, JoinHandle},
+    thread::JoinHandle,
 };
 
 use kithara_platform::{
@@ -294,19 +294,18 @@ impl PreKillGuard {
             };
         };
 
+        let _exclusion = crate::memory::exclude_current_thread();
         let (cancel, cancelled) = mpsc::channel();
         let test_name = test_name.to_owned();
         let error_name = test_name.clone();
-        let spawn = Builder::new()
-            .name("kithara-prekill".to_owned())
-            .spawn(move || {
-                if prekill_elapsed(&cancelled, timeout) {
-                    let diagnostic = format!(
-                        "test `{test_name}` still running after {timeout:?}; outer termination is imminent"
-                    );
-                    record_test_hang("pre-kill", &diagnostic);
-                }
-            });
+        let spawn = crate::memory::spawn_excluded("kithara-prekill", move || {
+            if prekill_elapsed(&cancelled, timeout) {
+                let diagnostic = format!(
+                    "test `{test_name}` still running after {timeout:?}; outer termination is imminent"
+                );
+                record_test_hang("pre-kill", &diagnostic);
+            }
+        });
 
         let worker = match spawn {
             Ok(worker) => worker,
