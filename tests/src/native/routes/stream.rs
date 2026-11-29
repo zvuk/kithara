@@ -142,18 +142,16 @@ async fn serve_media_segment(
             // HEAD, and any single-byte ranged GET (`Range: bytes=0-0`). Lets a
             // test observe the up-front estimation pass that probes every
             // segment of every variant at `PlayWorker::load`.
-            match method {
-                SegmentMethod::Head => state.mark_size_probe(hls_spec, variant, segment),
-                SegmentMethod::Get => {
-                    if let Some((0, Some(1))) = parse_range_header(headers) {
-                        state.mark_size_probe(hls_spec, variant, segment);
-                    }
-                }
+            let is_range_size_probe = matches!(method, SegmentMethod::Get)
+                && parse_range_header(headers) == Some((0, Some(1)));
+            if matches!(method, SegmentMethod::Head) || is_range_size_probe {
+                state.mark_size_probe(hls_spec, variant, segment);
             }
-            if matches!(method, SegmentMethod::Get) {
+            if matches!(method, SegmentMethod::Get) && !is_range_size_probe {
                 // Deterministic withhold gate (release-driven, not timer-driven):
-                // park the GET body until the test releases it. HEAD stays
-                // unblocked so the consumer can still learn the segment size.
+                // park the full-body GET until the test releases it. Size probes
+                // (HEAD and `Range: bytes=0-0`) stay unblocked so the consumer
+                // can still learn the segment size.
                 if let Some(gate) = state.segment_gate(hls_spec, variant, segment) {
                     gate.mark_requested();
                     gate.wait_until_released().await;
