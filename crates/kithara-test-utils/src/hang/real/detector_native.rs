@@ -208,8 +208,10 @@ impl<C: HangDump> HangDetector<C> {
             ctx = self
                 .ctx
                 .as_ref()
-                .map(|ctx| format!(" | ctx {}", ctx.dump_json()))
-                .unwrap_or_default(),
+                .map_or_else(Default::default, |ctx| format!(
+                    " | ctx {}",
+                    ctx.dump_json()
+                )),
         );
     }
 

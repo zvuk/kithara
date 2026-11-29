@@ -29,6 +29,12 @@ pub fn library_path(executable: &Path, target_libdir: &Path) -> Result<(&'static
     let directory = executable.parent().context("Cargo executable directory")?;
     let profile = match directory.file_name().and_then(OsStr::to_str) {
         Some("deps" | "examples") => directory.parent().context("Cargo profile directory")?,
+        Some("out") => directory
+            .ancestors()
+            .nth(3)
+            .filter(|ancestor| ancestor.file_name() == Some(OsStr::new("build")))
+            .and_then(Path::parent)
+            .unwrap_or(directory),
         _ => directory,
     };
     let variable = if cfg!(target_os = "macos") {
@@ -122,7 +128,12 @@ mod tests {
         let root = tempfile::tempdir()?;
         let profile = root.path().join("target/custom profile");
         let libdir = root.path().join("toolchain/lib");
-        for relative in ["program", "deps/program-hash", "examples/program"] {
+        for relative in [
+            "program",
+            "deps/program-hash",
+            "examples/program",
+            "build/pkg/hash/out/program-hash",
+        ] {
             let (variable, libraries) = library_path(&profile.join(relative), &libdir)?;
             let paths = env::split_paths(&libraries).collect::<Vec<_>>();
             assert_eq!(

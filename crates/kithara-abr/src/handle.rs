@@ -189,8 +189,7 @@ impl AbrHandle {
             .controller
             .peer_entry(self.inner.peer_id)
             .and_then(|e| e.peer_weak.upgrade())
-            .map(|peer| peer.variants())
-            .unwrap_or_default()
+            .map_or_else(Default::default, |peer| peer.variants())
     }
 
     /// Attach the track-scoped event bus. Stored directly on the handle;

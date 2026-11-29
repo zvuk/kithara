@@ -228,7 +228,7 @@ where
         while outputs > 0 {
             hang_tick!();
             let (numerator, denominator) = span.source_ratio_at(outputs - 1)?;
-            if numerator / denominator.get() < u128::from(end) {
+            if numerator / denominator < u128::from(end) {
                 break;
             }
             outputs -= 1;

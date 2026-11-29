@@ -37,10 +37,10 @@ pub(super) fn divisor(first: u128, second: u128) -> u128 {
 }
 
 fn quotient(numerator: u128, denominator: NonZeroU128) -> u128 {
-    if denominator.get().is_power_of_two() {
-        numerator >> denominator.get().trailing_zeros()
+    if denominator.is_power_of_two() {
+        numerator >> denominator.trailing_zeros()
     } else {
-        numerator / denominator.get()
+        numerator / denominator
     }
 }
 
@@ -237,7 +237,7 @@ mod tests {
             ]) {
                 assert_eq!(
                     quotient(numerator, denominator),
-                    numerator / denominator.get(),
+                    numerator / denominator,
                     "numerator={numerator}, denominator={denominator}",
                 );
             }
@@ -245,10 +245,7 @@ mod tests {
         for denominator in [3, 5, 44100, u128::from(u64::MAX), u128::MAX] {
             let denominator = NonZeroU128::new(denominator).expect("positive general divisor");
             for numerator in numerators {
-                assert_eq!(
-                    quotient(numerator, denominator),
-                    numerator / denominator.get()
-                );
+                assert_eq!(quotient(numerator, denominator), numerator / denominator);
             }
         }
     }
