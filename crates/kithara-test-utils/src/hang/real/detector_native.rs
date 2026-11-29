@@ -8,6 +8,23 @@ use super::{
 };
 use crate::clock;
 
+mod consts {
+    use kithara_platform::time::Duration;
+
+    /// Overshoot past `deadline` after a `remaining()`-bounded wait that
+    /// indicates the thread slept across a process pause rather than waking on
+    /// ordinary timer slack while the peer was deadlocked.
+    pub(super) const PAUSE_OVERSHOOT_MIN: Duration = Duration::from_millis(50);
+
+    /// Fraction of `timeout` used as the pause-overshoot threshold for short
+    /// budgets before capping at [`PAUSE_OVERSHOOT_MIN`].
+    pub(super) const PAUSE_OVERSHOOT_DIVISOR: u32 = 4;
+
+    /// Upper bound on the single post-wakeup progress check granted after a
+    /// continuous wait overshoots `deadline`.
+    pub(super) const MAX_POST_WAKEUP_WINDOW: Duration = Duration::from_millis(500);
+}
+
 /// Watchdog that detects loops stuck without progress.
 ///
 /// Generic over the context payload `C`. Defaults to [`NoContext`] so the
@@ -55,6 +72,10 @@ pub struct HangDetector<C: HangDump = NoContext> {
     last_tick: Option<(&'static str, u32)>,
     _marker: PhantomData<C>,
     fired: bool,
+    /// True after `remaining()` hands out a non-zero wait budget.
+    wait_armed: bool,
+    /// One-shot deadline granted after a single wait overshoots `deadline`.
+    recovery_deadline: Option<Instant>,
     /// Ticks observed since the last reset (spin depth before the deadline).
     spins_since_progress: u32,
 }
@@ -70,6 +91,8 @@ impl<C: HangDump> HangDetector<C> {
             ctx: None,
             dump_dir: None,
             fired: false,
+            wait_armed: false,
+            recovery_deadline: None,
             _marker: PhantomData,
             last_tick: None,
             last_progress: None,
@@ -82,6 +105,13 @@ impl<C: HangDump> HangDetector<C> {
         *self
             .deadline
             .get_or_insert_with(|| Instant::now() + self.timeout)
+    }
+
+    fn active_deadline(&mut self) -> Instant {
+        if let Some(recovery) = self.recovery_deadline {
+            return recovery;
+        }
+        self.deadline()
     }
 
     /// What the real clock did while the virtual deadline ran out.
@@ -131,7 +161,13 @@ impl<C: HangDump> HangDetector<C> {
     /// stall — no busy-poll, and no dependency on counting the producer.
     #[must_use]
     pub fn remaining(&mut self) -> Duration {
-        self.deadline().saturating_duration_since(Instant::now())
+        let remaining = self
+            .active_deadline()
+            .saturating_duration_since(Instant::now());
+        if !remaining.is_zero() && self.recovery_deadline.is_none() {
+            self.wait_armed = true;
+        }
+        remaining
     }
 
     #[track_caller]
@@ -143,7 +179,10 @@ impl<C: HangDump> HangDetector<C> {
     /// `reset` with an explicit source location, forwarded by `hang_reset!`.
     pub fn reset_from(&mut self, file: &'static str, line: u32) {
         self.deadline = Some(Instant::now() + self.timeout);
+        self.started_real = Some(WallInstant::now());
         self.fired = false;
+        self.wait_armed = false;
+        self.recovery_deadline = None;
         self.last_progress = Some((file, line));
         self.spins_since_progress = 0;
     }
@@ -191,9 +230,26 @@ impl<C: HangDump> HangDetector<C> {
         self.last_tick = Some((file, line));
         let observed = Instant::now();
         let deadline = self.deadline();
-        if observed < deadline {
+        let active = self.recovery_deadline.unwrap_or(deadline);
+        if observed < active {
             self.spins_since_progress = self.spins_since_progress.saturating_add(1);
             return;
+        }
+        let single_wait_expired =
+            self.wait_armed || (self.spins_since_progress == 0 && self.last_progress.is_some());
+        if self.recovery_deadline.is_none() && single_wait_expired {
+            let overshoot = observed.saturating_duration_since(deadline);
+            let pause_threshold =
+                (self.timeout / consts::PAUSE_OVERSHOOT_DIVISOR).min(consts::PAUSE_OVERSHOOT_MIN);
+            if overshoot >= pause_threshold {
+                let window = self.timeout.min(consts::MAX_POST_WAKEUP_WINDOW);
+                if !window.is_zero() {
+                    self.wait_armed = false;
+                    self.recovery_deadline = Some(observed + window);
+                    self.spins_since_progress = self.spins_since_progress.saturating_add(1);
+                    return;
+                }
+            }
         }
         let elapsed = self
             .timeout
