@@ -174,10 +174,6 @@ impl<'a> HostStorage<'a> {
     /// question: a job that arrived while a peer's cleanup held the lock on a
     /// full volume was failed at once, though the peer was freeing that room.
     pub(super) fn preflight(&self) -> Result<()> {
-        self.preflight_in(&|name| self.process.environment_var(name))
-    }
-
-    fn preflight_in(&self, var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Result<()> {
         if let Err(error) = self.cleanup() {
             warn!(%error, "pre-job cleanup failed; the job's room gate decides admission");
         }
@@ -201,23 +197,18 @@ impl<'a> HostStorage<'a> {
         writable_probe(&workspaces)?;
         self.process
             .require_tools(&["git", "kache", "rustup", "sccache"])?;
-        let requested_toolchain = var("RUSTUP_TOOLCHAIN")
+        let requested_toolchain = self
+            .process
+            .environment_var("RUSTUP_TOOLCHAIN")
             .and_then(|value| value.into_string().ok())
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty());
-        let is_provision = var("KITHARA_PIPELINE_KIND").is_some_and(|kind| kind == "provision");
-        self.check_rust_toolchain(requested_toolchain.as_deref(), is_provision)?;
-        info!(free_bytes = free, ?pressure, "host preflight passed");
-        Ok(())
-    }
-
-    fn check_rust_toolchain(
-        &self,
-        requested_toolchain: Option<&str>,
-        is_provision: bool,
-    ) -> Result<()> {
+        let is_provision = self
+            .process
+            .environment_var("KITHARA_PIPELINE_KIND")
+            .is_some_and(|kind| kind == "provision");
         if let Err(error) = super::toolchain::ToolchainInstaller::new(self.config, self.process)
-            .verify_rust(requested_toolchain)
+            .verify_rust(requested_toolchain.as_deref())
         {
             if is_provision {
                 warn!(
@@ -228,6 +219,7 @@ impl<'a> HostStorage<'a> {
                 return Err(error);
             }
         }
+        info!(free_bytes = free, ?pressure, "host preflight passed");
         Ok(())
     }
 
@@ -1235,6 +1227,8 @@ mod tests {
             .join("\n");
         let targets = super::super::toolchain::stable_targets().join("\n");
         Recording::default()
+            .with_env("RUSTUP_TOOLCHAIN", "")
+            .with_env("KITHARA_PIPELINE_KIND", "")
             .with_reply(&["rustup", "default"], &format!("{stable} (default)\n"))
             .with_reply(
                 &["rustup", "toolchain", "list"],
@@ -1257,7 +1251,7 @@ mod tests {
         let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
         storage.set_available_sequence([0, 61, 61, 61]);
 
-        storage.preflight_in(&|_| None).unwrap();
+        storage.preflight().unwrap();
 
         assert!(!stale.exists(), "preflight must run the existing cleanup");
         assert!(live.exists(), "the existing retention policy still applies");
@@ -1274,11 +1268,11 @@ mod tests {
         let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
         // Cleanup cannot restore its soft floor.
         storage.set_available_sequence([30, 30, 30, 30, 61]);
-        storage.preflight_in(&|_| None).unwrap();
+        storage.preflight().unwrap();
 
         fs::remove_dir(directory.path().join("toolchains")).unwrap();
         storage.set_available_sequence([61; 4]);
-        let error = storage.preflight_in(&|_| None).unwrap_err();
+        let error = storage.preflight().unwrap_err();
         assert!(
             error.to_string().contains("missing CI directory"),
             "{error:#}"
@@ -1299,7 +1293,7 @@ mod tests {
         let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
         storage.set_available_sequence([0; 6]);
 
-        storage.preflight_in(&|_| None).unwrap();
+        storage.preflight().unwrap();
     }
 
     #[cfg(unix)]
@@ -1317,7 +1311,7 @@ mod tests {
         let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
         storage.set_available_sequence([61; 5]);
 
-        storage.preflight_in(&|_| None).unwrap();
+        storage.preflight().unwrap();
         assert!(stale.exists(), "a peer owns this cleanup pass");
         assert!(matches!(
             FileLock::try_exclusive(open()),
@@ -1325,7 +1319,7 @@ mod tests {
         ));
 
         drop(peer);
-        storage.preflight_in(&|_| None).unwrap();
+        storage.preflight().unwrap();
         assert!(!stale.exists(), "a released lock must not suppress cleanup");
     }
 
@@ -1348,7 +1342,7 @@ mod tests {
         storage.set_available_sequence([61; 5]);
 
         let error = storage
-            .preflight_in(&|_| None)
+            .preflight()
             .expect_err("a host missing a pinned target must fail preflight before building");
         let message = format!("{error:#}");
         assert!(message.contains("host does not match pins"), "{message}");
@@ -1371,7 +1365,7 @@ mod tests {
         storage.set_available_sequence([61; 5]);
 
         let error = storage
-            .preflight_in(&|_| None)
+            .preflight()
             .expect_err("a host missing clippy must fail preflight");
         let message = format!("{error:#}");
         assert!(message.contains("host does not match pins"), "{message}");
@@ -1381,16 +1375,20 @@ mod tests {
     #[test]
     fn preflight_rejects_a_host_with_a_different_default_toolchain() {
         let directory = tempfile::tempdir().unwrap();
+        for name in ["cache", "logs", "toolchains", "vm", "workspaces"] {
+            fs::create_dir_all(directory.path().join(name)).unwrap();
+        }
         let cfg = config(directory.path());
         let recording = rustup_recording(&cfg).with_reply(
             &["rustup", "default"],
             "1.99.0-aarch64-apple-darwin (default)\n",
         );
         let process = Process::recording(directory.path(), recording);
-        let storage = HostStorage::for_test(&cfg, &process).unwrap();
+        let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
+        storage.set_available_sequence([61; 5]);
 
         let error = storage
-            .check_rust_toolchain(None, false)
+            .preflight()
             .expect_err("a drifted default toolchain must fail preflight");
         let message = format!("{error:#}");
         assert!(message.contains("host does not match pins"), "{message}");
@@ -1400,15 +1398,18 @@ mod tests {
     #[test]
     fn preflight_rejects_an_uninstalled_rustup_toolchain_override() {
         let directory = tempfile::tempdir().unwrap();
+        for name in ["cache", "logs", "toolchains", "vm", "workspaces"] {
+            fs::create_dir_all(directory.path().join(name)).unwrap();
+        }
         let cfg = config(directory.path());
-        let process = Process::recording(directory.path(), rustup_recording(&cfg));
-        let storage = HostStorage::for_test(&cfg, &process).unwrap();
+        let recording = rustup_recording(&cfg).with_env("RUSTUP_TOOLCHAIN", "1.101.0");
+        let process = Process::recording(directory.path(), recording);
+        let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
+        storage.set_available_sequence([61; 5]);
 
-        let error = storage
-            .check_rust_toolchain(Some("1.101.0"), false)
-            .expect_err(
-                "an uninstalled RUSTUP_TOOLCHAIN override must fail before rustup auto-downloads",
-            );
+        let error = storage.preflight().expect_err(
+            "an uninstalled RUSTUP_TOOLCHAIN override must fail before rustup auto-downloads",
+        );
         let message = format!("{error:#}");
         assert!(message.contains("host does not match pins"), "{message}");
         assert!(message.contains("1.101.0"), "{message}");
@@ -1417,16 +1418,22 @@ mod tests {
     #[test]
     fn preflight_allows_provision_runs_to_repair_a_drifted_host() {
         let directory = tempfile::tempdir().unwrap();
+        for name in ["cache", "logs", "toolchains", "vm", "workspaces"] {
+            fs::create_dir_all(directory.path().join(name)).unwrap();
+        }
         let cfg = config(directory.path());
-        let recording = rustup_recording(&cfg).with_reply(
-            &["rustup", "default"],
-            "1.99.0-aarch64-apple-darwin (default)\n",
-        );
+        let recording = rustup_recording(&cfg)
+            .with_env("KITHARA_PIPELINE_KIND", "provision")
+            .with_reply(
+                &["rustup", "default"],
+                "1.99.0-aarch64-apple-darwin (default)\n",
+            );
         let process = Process::recording(directory.path(), recording);
-        let storage = HostStorage::for_test(&cfg, &process).unwrap();
+        let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
+        storage.set_available_sequence([61; 5]);
 
         storage
-            .check_rust_toolchain(None, true)
+            .preflight()
             .expect("host:provision must be admitted so it can repair a drifted toolchain");
     }
 

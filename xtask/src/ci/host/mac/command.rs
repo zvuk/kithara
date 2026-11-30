@@ -251,33 +251,29 @@ mod tests {
         assert!(parse(&["rm"]).is_err());
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
+    fn fake_gitlab_verify_server() -> reqwest::Url {
+        let server = tiny_http::Server::http("127.0.0.1:0").expect("bind fake GitLab server");
+        let url = reqwest::Url::parse(&format!("http://{}", server.server_addr())).unwrap();
+        thread::spawn(move || {
+            if let Ok(request) = server.recv() {
+                let _ =
+                    request.respond(tiny_http::Response::from_string("{}").with_status_code(200));
+            }
+        });
+        url
+    }
+
+    #[cfg(target_os = "macos")]
     #[test]
     fn provision_installs_pinned_rust_toolchain_before_installing_services() {
-        use std::{
-            fs,
-            io::{Read as _, Write as _},
-            net::TcpListener,
-            os::unix::fs::PermissionsExt,
-        };
-
-        use reqwest::Url;
+        use std::{fs, os::unix::fs::PermissionsExt};
 
         use crate::ci::process::Recording;
 
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = thread::spawn(move || {
-            if let Ok((mut stream, _)) = listener.accept() {
-                let mut request = [0_u8; 1024];
-                let _ = stream.read(&mut request);
-                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");
-            }
-        });
-
         let directory = tempfile::tempdir().unwrap();
         let mut config = crate::ci::config::fixture();
-        config.host.gitlab_url = Url::parse(&format!("http://{address}")).unwrap();
+        config.host.gitlab_url = fake_gitlab_verify_server();
         config.host.host_root = directory.path().join("host");
         config.host.build_root = Some(directory.path().join("build"));
         config.host.brew_root = directory.path().join("brew");
@@ -348,10 +344,9 @@ mod tests {
             .expect_err("provision should stop inside runners.configure without brew xcodegen");
         let message = format!("{error:#}");
         assert!(
-            message.contains("xcodegen") || message.contains("macOS"),
+            message.contains("xcodegen"),
             "unexpected failure before runners.configure: {message}"
         );
-        server.join().unwrap();
 
         let recorded = process.recorded().unwrap();
         let steps = recorded.steps();
@@ -397,6 +392,128 @@ mod tests {
                 && install_android_target < verify_targets
                 && verify_targets < install_services,
             "provision must install the pinned toolchain, verify it, and only then publish pins"
+        );
+    }
+
+    /// Proves the full contract of the `KITHARA_PIPELINE_KIND=provision` waiver:
+    /// a drifted host (missing a pinned target) is admitted through preflight
+    /// when `KITHARA_PIPELINE_KIND=provision`, runs `install_rust`, and still
+    /// fails `verify_rust` before `install-services` if the pin did not land.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn provision_waives_preflight_on_drift_but_fails_if_pin_still_missing_after_install() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+
+        use crate::ci::process::Recording;
+
+        let directory = tempfile::tempdir().unwrap();
+        let mut config = crate::ci::config::fixture();
+        config.host.gitlab_url = fake_gitlab_verify_server();
+        config.host.host_root = directory.path().join("host");
+        config.host.build_root = Some(directory.path().join("build"));
+        config.host.brew_root = directory.path().join("brew");
+        for name in ["cache", "logs", "toolchains", "vm", "workspaces"] {
+            fs::create_dir_all(config.host.host_root.join(name)).unwrap();
+        }
+        fs::create_dir_all(config.host.build_root().join("workspaces")).unwrap();
+        let rustup_source = config.host.brew_root.join("opt/rustup/libexec/bin/rustup");
+        fs::create_dir_all(rustup_source.parent().unwrap()).unwrap();
+        fs::write(&rustup_source, b"#!/bin/sh\n").unwrap();
+
+        let token_dir = config
+            .host
+            .host_root
+            .join("home")
+            .join(&config.host.ci_user)
+            .join(".config/kithara-ci");
+        fs::create_dir_all(&token_dir).unwrap();
+        let control_token = token_dir.join("runner-macos-control.token");
+        fs::write(&control_token, "glrt-token\n").unwrap();
+        fs::set_permissions(&control_token, fs::Permissions::from_mode(0o600)).unwrap();
+
+        let stable = config.pins.stable_toolchain.as_str();
+        let stable_triple = format!("{stable}-aarch64-apple-darwin");
+        let components = consts::MAC_STABLE_COMPONENTS
+            .iter()
+            .map(|(_, prefix)| {
+                if *prefix == "rust-src" {
+                    (*prefix).to_owned()
+                } else {
+                    format!("{prefix}-aarch64-apple-darwin")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let targets_missing_android = super::super::toolchain::stable_targets()
+            .into_iter()
+            .filter(|target| *target != "aarch64-linux-android")
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        let drifted_recording = || {
+            Recording::default()
+                .with_env("RUSTUP_TOOLCHAIN", "")
+                .with_env("KITHARA_PIPELINE_KIND", "provision")
+                .with_reply(&["/usr/bin/id", "-un"], &config.host.ci_user)
+                .with_reply(&["/usr/bin/id", "-u"], &config.host.ci_uid.to_string())
+                .with_reply(&["id", "-u"], &config.host.ci_uid.to_string())
+                .with_reply(
+                    &["rustup", "default"],
+                    &format!("{stable_triple} (default)\n"),
+                )
+                .with_reply(
+                    &["rustup", "toolchain", "list"],
+                    &format!("{stable_triple} (default)\n"),
+                )
+                .with_reply(&["rustup", "component", "list"], &components)
+                .with_reply(&["rustup", "target", "list"], &targets_missing_android)
+        };
+
+        // 1. Preflight admits the drifted host when KITHARA_PIPELINE_KIND=provision.
+        let preflight_process = Process::recording(directory.path(), drifted_recording());
+        let storage = HostStorage::new(&config, &preflight_process).unwrap();
+        storage
+            .preflight()
+            .expect("provision run must pass preflight even while a pinned target is missing");
+
+        // 2. Provision installs the toolchain, then verify_rust fails the run
+        // before install-services when the missing target is still not installed.
+        let provision_process = Process::recording(directory.path(), drifted_recording());
+        let config_path = directory.path().join("mac-host.toml");
+        let pins_path = directory.path().join("pins.toml");
+        let provision = Provision {
+            process: &provision_process,
+            config: &config_path,
+            pins: &pins_path,
+        };
+        let error = provision_with(&provision, &config, &provision_process).expect_err(
+            "provision must fail if verify_rust still sees a missing pin after install",
+        );
+
+        let message = format!("{error:#}");
+        assert!(message.contains("host does not match pins"), "{message}");
+        assert!(message.contains("aarch64-linux-android"), "{message}");
+
+        let recorded = provision_process.recorded().unwrap();
+        let steps = recorded.steps();
+        assert!(
+            steps.iter().any(|step| {
+                step.args
+                    == [
+                        "target",
+                        "add",
+                        "aarch64-linux-android",
+                        "--toolchain",
+                        stable,
+                    ]
+            }),
+            "provision must have attempted to install the missing target before failing verify_rust"
+        );
+        assert!(
+            !steps.iter().any(|step| {
+                step.program == "sudo" && step.args.iter().any(|arg| arg == "install-services")
+            }),
+            "provision must not publish pins via install-services when verify_rust fails"
         );
     }
 }
