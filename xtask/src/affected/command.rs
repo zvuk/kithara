@@ -620,7 +620,8 @@ mod tests {
     #[test]
     fn changing_one_test_lane_profile_changes_only_its_rendered_configuration() {
         let root = crate::testing::workspace::root();
-        let ext = KitharaExt::load(&root).unwrap();
+        let mut ext = KitharaExt::load(&root).unwrap();
+        ext.ci.lanes.get_mut("linux-harness").unwrap().os.clear();
         let pins = CiPins::load(&root.join(&ext.ci.pins)).unwrap();
         let project = ProjectConfig::load(&root).unwrap();
         let mut edited = project.clone();

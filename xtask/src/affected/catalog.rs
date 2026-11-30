@@ -9,6 +9,7 @@ use std::{
 use anyhow::{Context, Result};
 use clap::ValueEnum;
 use kithara_devtools::{
+    arch::test_targets_for_platform,
     common::project::{ProjectConfig, TestRunner},
     test::Configuration,
 };
@@ -139,16 +140,18 @@ pub(super) fn configurations(
             command.args(&rendered_args);
             command.envs(declared_vars(step, &process, pins)?);
             let runner = Invocation::from_command(&command);
+            let native_graph_reason = native_graph_reason(lane);
             let test = direct
-                .filter(|_| resolve_graphs)
+                .filter(|_| resolve_graphs && native_graph_reason.is_none())
                 .map(|request| {
-                    let mut cfg = Configuration::resolve(
+                    Configuration::resolve(
                         project,
+                        root,
                         &rendered_args[args.len() - request.len()..],
+                        runner.env.clone(),
+                        test_targets_for_platform,
                     )
-                    .with_context(|| format!("resolve test configuration {id}"))?;
-                    cfg.inherit_step_env(runner.env.clone());
-                    Ok::<_, anyhow::Error>(cfg)
+                    .with_context(|| format!("resolve test configuration {id}"))
                 })
                 .transpose()?
                 .filter(|cfg| {
@@ -162,7 +165,7 @@ pub(super) fn configurations(
                     name: id,
                     runner,
                     test,
-                    native_graph_reason: native_graph_reason(lane),
+                    native_graph_reason,
                 },
             );
         }

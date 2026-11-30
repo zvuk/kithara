@@ -1153,7 +1153,7 @@ printf '%s\n' "$SELF_CACHE_BOOTSTRAP_ARTIFACT"
 
 #[test]
 fn concurrent_public_stale_refreshes_build_once() -> Result<()> {
-    let fixture = Arc::new(Fixture::new()?);
+    let fixture = Fixture::new()?;
     assert_success(&fixture.bootstrap()?);
     fs::write(
         fixture.root.join("xtask/src/main.rs"),
@@ -1180,27 +1180,35 @@ case "$*" in
     ;;
 esac
 printf '%s\n' "$*" >> "$SELF_CACHE_CARGO_LOG"
-sleep 0.2
 printf '%s\n' "$SELF_CACHE_BOOTSTRAP_ARTIFACT"
 "#,
     )?;
-    let barrier = Arc::new(Barrier::new(9));
-    let handles = (0..8)
-        .map(|_| {
-            let barrier = Arc::clone(&barrier);
-            let fixture = Arc::clone(&fixture);
-            thread::spawn(move || {
-                barrier.wait();
-                fixture.just(&fixture.root, &["tooling", "xtask", "--help"], None)
-            })
-        })
-        .collect::<Vec<_>>();
-    barrier.wait();
-    for handle in handles {
-        let output = handle
-            .join()
-            .map_err(|_| anyhow!("public xtask thread panicked"))??;
-        assert_success(&output);
+    let held = FileLock::try_exclusive(
+        fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(fixture.root.join(".git/xtask-cache/refresh.lock"))?,
+    )
+    .map_err(|error| anyhow!("claim fixture refresh lock: {error}"))?;
+    let start = || -> Result<_> {
+        let mut child = fixture
+            .just_command(&fixture.root, &["tooling", "xtask", "--help"])?
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let lines = stream_lines(&mut child)?;
+        Ok((child, lines))
+    };
+    let children = [start()?, start()?];
+    for (_, lines) in &children {
+        let (stream, waiting) = lines_until(lines, "waiting for self-cache refresh")?;
+        assert_eq!(stream, Stream::Stderr, "{waiting}");
+    }
+    drop(held);
+    for (mut child, lines) in children {
+        let remaining = lines.iter().collect::<Vec<_>>();
+        assert!(child.wait()?.success(), "{remaining:?}");
     }
 
     assert_eq!(fs::read_to_string(&fixture.cargo_log)?.lines().count(), 1);

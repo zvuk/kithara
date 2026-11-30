@@ -4,8 +4,12 @@ use anyhow::{Context, Result, bail, ensure};
 use kithara_devtools_context::common::project::{ProjectConfig, TestRunner};
 
 use super::{
-    NextestAction, ResolvedLane, UnitGraph, command::requested_lane, request::TestRequest,
-    selection::select_lane, unit_graph::cargo_test_command,
+    NextestAction, ResolvedLane, UnitGraph,
+    build_scope::{self, PlatformScan},
+    command::requested_lane,
+    request::TestRequest,
+    selection::select_lane,
+    unit_graph::cargo_test_command,
 };
 
 /// The resolution shared with a native `just test run` invocation.
@@ -21,7 +25,13 @@ impl Configuration {
     ///
     /// # Errors
     /// Returns an error if the request or its Cargo build options are unsupported.
-    pub fn resolve(project: &ProjectConfig, args: &[String]) -> Result<Self> {
+    pub fn resolve(
+        project: &ProjectConfig,
+        root: &Path,
+        args: &[String],
+        mut environment: BTreeMap<String, String>,
+        scan_platform: PlatformScan,
+    ) -> Result<Self> {
         let request = TestRequest::parse(args)?;
         ensure!(
             !request.draft && !request.rest_of_draft,
@@ -29,7 +39,10 @@ impl Configuration {
         );
         let test = &project.test;
         let name = select_lane(test, &request)?;
-        let lane = requested_lane(test, name, &request)?;
+        let mut lane = requested_lane(test, name, &request)?;
+        environment.append(&mut lane.env);
+        lane.env = environment;
+        let lane = build_scope::narrow(lane, &request, test, root, scan_platform)?;
         let cargo_args = graph_options(&lane, &request.passthrough)?;
         Ok(Self {
             lane,
@@ -42,12 +55,6 @@ impl Configuration {
     #[must_use]
     pub fn lane(&self) -> &ResolvedLane {
         &self.lane
-    }
-
-    /// Adds the step environment while preserving lane-specific overrides.
-    pub fn inherit_step_env(&mut self, mut env: BTreeMap<String, String>) {
-        env.append(&mut self.lane.env);
-        self.lane.env = env;
     }
 
     /// The native command, optionally narrowed by the owner to a set of targets.
@@ -236,6 +243,7 @@ fn graph_options(lane: &ResolvedLane, args: &[String]) -> Result<Vec<String>> {
 mod tests {
     use std::{collections::BTreeMap, ffi::OsStr, fs, path::Path};
 
+    use kithara_devtools_arch::test_targets_for_platform;
     use kithara_devtools_context::common::project::TestCargoOptions;
 
     use super::*;
@@ -250,11 +258,20 @@ mod tests {
             "--profile",
             "ci",
             "--timings",
+            "--narrow=package(=kithara-devtools-test)",
             "-E",
             "test(=one)",
         ]
         .map(str::to_owned);
-        let query = Configuration::resolve(&project, &args).unwrap();
+        let query = Configuration::resolve(
+            &project,
+            &root,
+            &args,
+            BTreeMap::new(),
+            test_targets_for_platform,
+        )
+        .unwrap();
+        assert_eq!(query.lane().cargo.packages, ["kithara-devtools-test"]);
         let requested = query.lane.cargo_args("--profile", false);
         let command = query.cargo_build(&root, Path::new("nightly-cargo"), &[]);
         let actual = command
@@ -331,7 +348,13 @@ mod tests {
         )
         .unwrap();
         let lane = ResolvedLane {
-            env: BTreeMap::from([("RUSTUP_TOOLCHAIN".to_owned(), stable.to_owned())]),
+            env: BTreeMap::from([
+                ("RUSTUP_TOOLCHAIN".to_owned(), stable.to_owned()),
+                (
+                    "CARGO_TARGET_DIR".to_owned(),
+                    root.join("target").display().to_string(),
+                ),
+            ]),
             backend: "none".to_owned(),
             lane: "subject".to_owned(),
             cargo: TestCargoOptions {
@@ -342,24 +365,11 @@ mod tests {
             features: Vec::new(),
         };
         let cargo_args = lane.cargo_args("--profile", false);
-        let mut query = Configuration {
+        let query = Configuration {
             lane,
             runner_args: Vec::new(),
             cargo_args,
         };
-        query.inherit_step_env(BTreeMap::from([
-            (
-                "CARGO_TARGET_DIR".to_owned(),
-                root.join("target").display().to_string(),
-            ),
-            ("RUSTC_WRAPPER".to_owned(), String::new()),
-            ("RUSTC_WORKSPACE_WRAPPER".to_owned(), String::new()),
-            ("RUSTUP_TOOLCHAIN".to_owned(), nightly.to_owned()),
-        ]));
-        assert_eq!(
-            query.lane().env.get("RUSTUP_TOOLCHAIN").map(String::as_str),
-            Some(stable)
-        );
         let graph_cargo = pinned_cargo(nightly, query.lane()).unwrap();
         let graph = query.graph(root, &graph_cargo, &[]).unwrap();
         let native_cargo = pinned_cargo(stable, query.lane()).unwrap();
