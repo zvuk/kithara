@@ -10,7 +10,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use cargo_metadata::Message;
+use cargo_metadata::{Message, camino::Utf8PathBuf};
 use kithara_devtools::{
     common::project::ProjectConfig,
     lock::FileLock,
@@ -75,7 +75,7 @@ pub(super) fn prepare(
         .get_args()
         .skip_while(|argument| *argument != "--cargo-profile")
         .nth(1)
-        .unwrap_or(OsStr::new("test"));
+        .unwrap_or_else(|| OsStr::new("test"));
     let composition = crate::android::composition::verify(root, target, &command, &evidence)?;
     let context_features = composition
         .get("ndk-context")
@@ -619,7 +619,7 @@ fn context_archive(report: &Path, features: &BTreeSet<String>) -> Result<PathBuf
                     .filenames
                     .into_iter()
                     .filter(|path| path.extension() == Some("rlib"))
-                    .map(|path| path.into_std_path_buf()),
+                    .map(Utf8PathBuf::into_std_path_buf),
             );
         }
     }
