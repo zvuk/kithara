@@ -6,6 +6,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
+use kithara_devtools_context::junit::CaseTiming;
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -14,8 +15,50 @@ use super::{
 };
 
 type TestKey = (String, String);
-type LaneSamples = BTreeMap<String, (Vec<f64>, u32)>;
-type TestSamples = BTreeMap<TestKey, LaneSamples>;
+type TestSamples = BTreeMap<TestKey, BTreeMap<String, Samples>>;
+
+#[derive(Default)]
+struct Samples {
+    secs: Vec<f64>,
+    failed: u32,
+    clocks: BTreeMap<Clock, ClockStat>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Clock {
+    Flash,
+    Real,
+    Unmeasured,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+pub(crate) struct ClockStat {
+    samples: u32,
+    max_wall_ms: f64,
+    max_elapsed_ns: Option<u128>,
+}
+
+#[derive(Deserialize)]
+struct ClockReceipt<'a> {
+    test: &'a str,
+    mode: Clock,
+    elapsed_ns: u128,
+}
+
+fn clock_receipt(case: &CaseTiming) -> Option<ClockReceipt<'_>> {
+    if case.flaky || case.output_truncated {
+        return None;
+    }
+    let mut receipts = case
+        .output
+        .lines()
+        .filter_map(|line| line.strip_prefix("KITHARA_TEST_CLOCK "));
+    let receipt: ClockReceipt<'_> = serde_json::from_str(receipts.next()?).ok()?;
+    let (_, name) = receipt.test.split_once("::")?;
+    (name == case.name && receipt.mode != Clock::Unmeasured && receipts.next().is_none())
+        .then_some(receipt)
+}
 
 #[derive(Debug, Deserialize, Serialize)]
 pub(crate) struct LaneStat {
@@ -24,6 +67,8 @@ pub(crate) struct LaneStat {
     pub(crate) min_ms: f64,
     pub(crate) failed: u32,
     pub(crate) repeats: u32,
+    #[serde(default)]
+    pub(crate) clocks: BTreeMap<Clock, ClockStat>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -68,17 +113,33 @@ pub(crate) fn aggregate(
                 .entry((case.suite.clone(), case.name.clone()))
                 .or_default()
                 .entry(lane.clone())
-                .or_insert_with(|| (Vec::new(), 0));
-            entry.0.push(case.secs);
+                .or_default();
+            entry.secs.push(case.secs);
             if case.failing() {
-                entry.1 += 1;
+                entry.failed += 1;
+            }
+            let receipt = clock_receipt(case);
+            let clock = receipt.as_ref().map_or(Clock::Unmeasured, |row| row.mode);
+            let stat = entry.clocks.entry(clock).or_default();
+            stat.samples += 1;
+            stat.max_wall_ms = stat.max_wall_ms.max(case.secs * 1000.0);
+            if let Some(row) = receipt {
+                stat.max_elapsed_ns = stat.max_elapsed_ns.max(Some(row.elapsed_ns));
             }
         }
     }
     let mut tests = Vec::new();
     for ((suite, name), lanes_raw) in by_test {
         let mut lanes = BTreeMap::new();
-        for (lane, (mut secs, failed)) in lanes_raw {
+        for (
+            lane,
+            Samples {
+                mut secs,
+                failed,
+                clocks,
+            },
+        ) in lanes_raw
+        {
             secs.sort_by(f64::total_cmp);
             lanes.insert(
                 lane,
@@ -88,6 +149,7 @@ pub(crate) fn aggregate(
                     min_ms: secs.first().copied().unwrap_or(0.0) * 1000.0,
                     max_ms: secs.last().copied().unwrap_or(0.0) * 1000.0,
                     repeats: u32::try_from(secs.len()).unwrap_or(u32::MAX),
+                    clocks,
                 },
             );
         }
@@ -124,7 +186,7 @@ pub(crate) fn render_md(report: &SlowReport) -> String {
     let mut out = String::new();
     let _ = write!(
         out,
-        "# Slow tests (maximum >= {}ms in any lane) - {}\n\nSelection, source, host and invocation configuration: [matrix.json](matrix.json).\n\nThis report covers the declared selection; clock classification and timing exemptions require separate evidence.\n\n",
+        "# Slow tests (maximum >= {}ms in any lane) - {}\n\nSelection, source, host and invocation configuration: [matrix.json](matrix.json).\n\nClock labels come from runtime receipts. Unmeasured samples have no unambiguous receipt. The threshold applies to the declared selection.\n\n",
         report.threshold_ms, report.run_id
     );
     let lane_names: Vec<String> = report
@@ -137,7 +199,7 @@ pub(crate) fn render_md(report: &SlowReport) -> String {
     let header = |out: &mut String| {
         out.push_str("| test | rank |");
         for lane in &lane_names {
-            let _ = write!(out, " {lane} med/min/max ms |");
+            let _ = write!(out, " {lane} med/min/max ms and clocks |");
         }
         out.push('\n');
         out.push_str("|---|---|");
@@ -157,12 +219,25 @@ pub(crate) fn render_md(report: &SlowReport) -> String {
                 Some(stat) => {
                     let _ = write!(
                         out,
-                        " {:.0}/{:.0}/{:.0}{} |",
+                        " {:.0}/{:.0}/{:.0}{}",
                         stat.median_ms,
                         stat.min_ms,
                         stat.max_ms,
                         if stat.failed > 0 { " FAIL" } else { "" }
                     );
+                    for (mode, observations) in &stat.clocks {
+                        let label = match mode {
+                            Clock::Flash => "flash",
+                            Clock::Real => "real",
+                            Clock::Unmeasured => "unmeasured",
+                        };
+                        let _ = write!(
+                            out,
+                            " / {label} (n={}, max {:.3} ms)",
+                            observations.samples, observations.max_wall_ms
+                        );
+                    }
+                    out.push_str(" |");
                 }
                 None => out.push_str(" - |"),
             }
@@ -250,8 +325,6 @@ pub(crate) fn load_report(paths: &RunPaths, run_id: &str) -> Result<SlowReport> 
 
 #[cfg(test)]
 mod tests {
-    use kithara_devtools_context::junit::CaseTiming;
-
     use super::*;
 
     fn case(suite: &str, name: &str, secs: f64) -> CaseTiming {
@@ -332,6 +405,48 @@ mod tests {
         let report = aggregate(&[(lane.to_owned(), vec![retried])], "run-1", 1000.0, lane);
 
         assert_eq!(report.tests[0].lanes[lane].failed, 1);
+    }
+
+    #[test]
+    fn slow_report_keeps_wall_maxima_separate_by_observed_clock() {
+        let lane = "flash-on-http";
+        let mut flash = case("suite", "tests::test", 0.25);
+        flash.output = r#"KITHARA_TEST_CLOCK {"test":"suite::tests::test","pid":1,"mode":"flash","elapsed_ns":10000000000}"#.into();
+        let mut real = case("suite", "tests::test", 1.25);
+        real.output = r#"KITHARA_TEST_CLOCK {"test":"suite::tests::test","pid":2,"mode":"real","elapsed_ns":1100000000}"#.into();
+        let unknown = case("suite", "tests::test", 1.1);
+        let runs = [flash, real, unknown].map(|case| (lane.to_owned(), vec![case]));
+        let report = aggregate(&runs, "run-1", 1000.0, lane);
+        let clocks = &report.tests[0].lanes[lane].clocks;
+
+        assert_eq!(clocks[&Clock::Flash].samples, 1);
+        assert_eq!(clocks[&Clock::Flash].max_wall_ms, 250.0);
+        assert_eq!(clocks[&Clock::Flash].max_elapsed_ns, Some(10_000_000_000));
+        assert_eq!(clocks[&Clock::Real].max_wall_ms, 1250.0);
+        assert_eq!(clocks[&Clock::Unmeasured].max_elapsed_ns, None);
+        assert!(render_md(&report).contains("real (n=1, max 1250.000 ms)"));
+    }
+
+    #[test]
+    fn clock_receipt_must_belong_to_the_case_and_be_unambiguous() {
+        const RECEIPT: &str =
+            r#"KITHARA_TEST_CLOCK {"test":"suite::tests::test","mode":"flash","elapsed_ns":0}"#;
+
+        let mut timing = case("suite", "tests::test_other", 1.0);
+        timing.output = RECEIPT.into();
+        assert!(clock_receipt(&timing).is_none());
+
+        timing.name = "tests::test".into();
+        timing.output = format!("{RECEIPT}\n{RECEIPT}");
+        assert!(clock_receipt(&timing).is_none());
+
+        timing.output = RECEIPT.into();
+        timing.flaky = true;
+        assert!(clock_receipt(&timing).is_none());
+
+        timing.flaky = false;
+        timing.output_truncated = true;
+        assert!(clock_receipt(&timing).is_none());
     }
 
     #[test]

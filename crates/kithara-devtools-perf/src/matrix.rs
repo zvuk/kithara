@@ -201,7 +201,10 @@ fn run_repeat(
     validate_inventory(&json)?;
     let preparation_secs = prepared.elapsed().as_secs_f64();
     let mut command = lane.runner.command(NextestAction::Run, &arguments)?;
-    command.current_dir(root).env("CARGO_TARGET_DIR", &target);
+    command
+        .current_dir(root)
+        .env("CARGO_TARGET_DIR", &target)
+        .env("KITHARA_TEST_CLOCK_MEASUREMENT", "1");
     ensure!(
         !junit_path.exists(),
         "fresh invocation already contains a JUnit report"
@@ -357,6 +360,10 @@ fn isolated_config(source: &Path, destination: &Path, profile: &str, junit: &Pat
     junit_config.insert(
         "path".to_owned(),
         toml::Value::String(junit.to_string_lossy().into_owned()),
+    );
+    junit_config.insert(
+        "store-success-output".to_owned(),
+        toml::Value::Boolean(true),
     );
     let store = table(
         config
@@ -519,7 +526,7 @@ store-failure-output = true
         .expect("subject manifest");
         fs::write(
             temp.path().join("lib.rs"),
-            r#"#[test]
+            r##"#[test]
 fn passes() {
     let home = std::env::var_os("CARGO_HOME").expect("fixture Cargo home");
     let expected = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/cargo-home");
@@ -527,8 +534,13 @@ fn passes() {
         std::fs::canonicalize(home).expect("actual Cargo home"),
         std::fs::canonicalize(expected).expect("expected Cargo home"),
     );
+    assert_eq!(std::env::var("KITHARA_TEST_CLOCK_MEASUREMENT").as_deref(), Ok("1"));
+    eprintln!(
+        r#"KITHARA_TEST_CLOCK {{"test":"matrix_subject::passes","pid":{},"mode":"real","elapsed_ns":12}}"#,
+        std::process::id(),
+    );
 }
-"#,
+"##,
         )
         .expect("subject test");
         let cargo_home = temp.path().join("target/cargo-home");
@@ -676,8 +688,17 @@ fn passes() {
                 toml::from_str(&fs::read_to_string(&destination).expect("isolated policy"))
                     .expect("parse isolated policy");
             let mut expected = original.clone();
-            expected["profile"]["perf"]["junit"]["path"] =
-                toml::Value::String(junit.to_string_lossy().into_owned());
+            let expected_junit = expected["profile"]["perf"]["junit"]
+                .as_table_mut()
+                .expect("expected JUnit configuration");
+            expected_junit.insert(
+                "path".to_owned(),
+                toml::Value::String(junit.to_string_lossy().into_owned()),
+            );
+            expected_junit.insert(
+                "store-success-output".to_owned(),
+                toml::Value::Boolean(true),
+            );
             expected["store"]["dir"] = toml::Value::String(
                 destination
                     .with_extension("store")
@@ -817,10 +838,15 @@ fn passes() {
             git_head(subject.path()).expect("subject revision")
         );
         assert_eq!(runs.len(), 2);
-        assert!(
-            runs.iter()
-                .all(|(lane, cases)| lane == LANE && cases.len() == 1 && cases[0].name == "passes")
-        );
+        for (lane, cases) in &runs {
+            assert_eq!(lane, LANE);
+            assert_eq!(cases.len(), 1);
+            assert_eq!(cases[0].name, "passes");
+            assert!(cases[0].output.lines().any(|line| {
+                line.starts_with(r#"KITHARA_TEST_CLOCK {"test":"matrix_subject::passes","pid":"#)
+                    && line.ends_with(r#","mode":"real","elapsed_ns":12}"#)
+            }));
+        }
         let retained_plan = fs::read(paths.run_dir.join("matrix.json")).expect("original plan");
         let error =
             run(&request, &project, subject.path()).expect_err("existing run cannot be replaced");

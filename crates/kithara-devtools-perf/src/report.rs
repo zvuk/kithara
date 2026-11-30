@@ -195,6 +195,7 @@ mod tests {
                 max_ms: 3000.0,
                 repeats: 3,
                 failed: 0,
+                clocks: BTreeMap::new(),
             },
         );
         let slow = SlowReport {
