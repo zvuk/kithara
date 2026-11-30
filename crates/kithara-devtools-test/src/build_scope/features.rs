@@ -5,8 +5,8 @@ use cargo_metadata::{Dependency, DependencyKind, Metadata, Package};
 #[derive(Default)]
 pub(super) struct EnabledFeatures {
     active: BTreeSet<(String, String)>,
-    optional_deps: BTreeSet<(String, String)>,
     active_packages: BTreeSet<String>,
+    optional_deps: BTreeSet<(String, String)>,
 }
 
 impl EnabledFeatures {
@@ -362,8 +362,8 @@ pub(super) fn project_features(
 
 struct AddressableDeps {
     all: BTreeSet<String>,
-    required: BTreeSet<String>,
     external: BTreeSet<String>,
+    required: BTreeSet<String>,
 }
 
 impl AddressableDeps {

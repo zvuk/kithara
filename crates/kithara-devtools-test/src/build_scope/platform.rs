@@ -7,7 +7,7 @@ use std::{
 use anyhow::{Context, Result};
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use syn::{
-    Attribute, ItemFn, ItemMod, Lit, LitStr, Macro, Meta,
+    Attribute, Expr, ItemFn, ItemMod, Lit, LitStr, Macro, Meta,
     punctuated::Punctuated,
     visit::{self, Visit},
 };
@@ -72,11 +72,11 @@ fn scan_rust_file(
     let mut visitor = FilePlatformVisitor {
         base_dir,
         file_stem,
-        inline_dirs: Vec::new(),
-        children: Vec::new(),
         platform_ident,
         platform_prefix,
         is_root,
+        inline_dirs: Vec::new(),
+        children: Vec::new(),
         declares_platform: false,
     };
     visitor.visit_file(&ast);
@@ -87,14 +87,14 @@ fn scan_rust_file(
 }
 
 struct FilePlatformVisitor<'a> {
-    base_dir: PathBuf,
-    file_stem: String,
-    inline_dirs: Vec<PathBuf>,
-    children: Vec<(PathBuf, bool)>,
     platform_ident: &'a str,
     platform_prefix: &'a str,
-    is_root: bool,
+    base_dir: PathBuf,
+    file_stem: String,
+    children: Vec<(PathBuf, bool)>,
+    inline_dirs: Vec<PathBuf>,
     declares_platform: bool,
+    is_root: bool,
 }
 
 impl FilePlatformVisitor<'_> {
@@ -118,6 +118,17 @@ impl FilePlatformVisitor<'_> {
 }
 
 impl<'ast> Visit<'ast> for FilePlatformVisitor<'_> {
+    fn visit_item_fn(&mut self, node: &'ast ItemFn) {
+        if !self.declares_platform
+            && (attrs_declare_platform(&node.attrs, self.platform_ident)
+                || (attrs_have_test_marker(&node.attrs)
+                    && node.sig.ident.to_string().starts_with(self.platform_prefix)))
+        {
+            self.declares_platform = true;
+        }
+        visit::visit_item_fn(self, node);
+    }
+
     fn visit_item_mod(&mut self, node: &'ast ItemMod) {
         let explicit_paths = extract_path_attrs(&node.attrs);
         if node.content.is_some() {
@@ -151,17 +162,6 @@ impl<'ast> Visit<'ast> for FilePlatformVisitor<'_> {
                 }
             }
         }
-    }
-
-    fn visit_item_fn(&mut self, node: &'ast ItemFn) {
-        if !self.declares_platform
-            && (attrs_declare_platform(&node.attrs, self.platform_ident)
-                || (attrs_have_test_marker(&node.attrs)
-                    && node.sig.ident.to_string().starts_with(self.platform_prefix)))
-        {
-            self.declares_platform = true;
-        }
-        visit::visit_item_fn(self, node);
     }
 
     fn visit_macro(&mut self, node: &'ast Macro) {
@@ -201,7 +201,7 @@ fn extract_path_attrs(attrs: &[Attribute]) -> Vec<String> {
 fn collect_path_meta(meta: &Meta, out: &mut Vec<String>) {
     match meta {
         Meta::NameValue(nv) if nv.path.is_ident("path") => {
-            if let syn::Expr::Lit(expr_lit) = &nv.value
+            if let Expr::Lit(expr_lit) = &nv.value
                 && let Lit::Str(lit) = &expr_lit.lit
             {
                 out.push(lit.value());
