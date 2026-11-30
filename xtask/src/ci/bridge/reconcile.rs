@@ -549,7 +549,6 @@ impl Bridge {
             |id, state, detail| {
                 ledger.finish(&pull.head_sha, base_sha, entry.attempt, id, state, detail)
             },
-            release,
         )
     }
 
@@ -818,7 +817,7 @@ fn verification_base(scope: Scope, latest: Option<Latest>, current: &str) -> Bas
     };
     match (scope, latest.state, latest.scope) {
         (Scope::Draft, ..)
-        | (Scope::Full, VerificationState::Testing, _)
+        | (Scope::Full, VerificationState::Testing | VerificationState::Cancelled, _)
         | (Scope::Full, VerificationState::Verified, Scope::Draft) => BaseChoice::On(latest.base),
         _ if latest.base == current => BaseChoice::On(latest.base),
         (Scope::Full, ..) => BaseChoice::Moved(latest),
@@ -897,7 +896,7 @@ fn moved_base(
             MoveReach::Reaches | MoveReach::Undecidable => Ok(current.to_owned()),
             MoveReach::Disjoint => Ok(latest.base),
         },
-        (VerificationState::Testing, Scope::Full) => Ok(latest.base),
+        (VerificationState::Testing | VerificationState::Cancelled, Scope::Full) => Ok(latest.base),
     }
 }
 
@@ -1164,12 +1163,9 @@ fn hold_for_source(
 
 /// One tick of a verification that already owns a pipeline.
 ///
-/// A stopped run is released rather than recorded. Six pull requests were
-/// marked failed at once when the queue holding their runs was emptied: nothing
-/// had been judged, yet every entry went terminal and no later tick addressed
-/// them again. What a cancellation reports is that the branch is still
-/// unverified, which is what the pull request is told while the next attempt
-/// opens.
+/// A cancelled pipeline is recorded as `VerificationState::Cancelled` on the
+/// current head instead of reopening a new attempt automatically. Re-running
+/// requires a new head commit or an explicit retry in GitLab / the ledger.
 fn observe_verification(
     attempt: &VerificationAttempt<'_>,
     pipeline_id: u64,
@@ -1177,21 +1173,20 @@ fn observe_verification(
     observe: impl FnOnce(u64) -> Result<PipelineObservation>,
     mut report: impl FnMut(&str, &str, &str, Option<&str>) -> Result<()>,
     mut finish: impl FnMut(u64, VerificationState, Option<String>) -> Result<()>,
-    release: impl FnOnce(u64) -> Result<()>,
 ) -> Result<()> {
     let url = attempt.config.gitlab_pipeline_url(pipeline_id);
     let branch = &attempt.config.github_branch;
     let base = abbreviate(attempt.base_sha);
     let observation = observe(pipeline_id)?;
     let state = match &observation {
-        PipelineObservation::Running => Some(VerificationState::Testing),
-        PipelineObservation::Succeeded => Some(VerificationState::Verified),
+        PipelineObservation::Running => VerificationState::Testing,
+        PipelineObservation::Succeeded => VerificationState::Verified,
         PipelineObservation::Failed(_) | PipelineObservation::Invalid(_) => {
-            Some(VerificationState::Rejected)
+            VerificationState::Rejected
         }
-        PipelineObservation::Cancelled => None,
+        PipelineObservation::Cancelled => VerificationState::Cancelled,
     };
-    if state == Some(previous) {
+    if state == previous {
         return Ok(());
     }
     match observation {
@@ -1224,12 +1219,12 @@ fn observe_verification(
             let detail = scoped(
                 attempt.scope,
                 format!(
-                    "GitLab pipeline {pipeline_id} was stopped; a new run against {branch} {base} \
-                     will be started"
+                    "GitLab pipeline {pipeline_id} was stopped; push a new commit or retry in \
+                     GitLab to verify against {branch} {base}"
                 ),
             );
-            report(attempt.head_sha, "pending", &detail, Some(&url))?;
-            release(pipeline_id)
+            report(attempt.head_sha, "error", &detail, Some(&url))?;
+            finish(pipeline_id, VerificationState::Cancelled, Some(detail))
         }
         PipelineObservation::Failed(status) => {
             let detail = scoped(
@@ -1486,7 +1481,6 @@ mod tests {
                 Ok(())
             },
             |_, _, _| Ok(()),
-            |_| Ok(()),
         )
         .unwrap();
         reports
@@ -1536,13 +1530,13 @@ mod tests {
     }
 
     #[test]
-    fn a_stopped_pr_pipeline_names_the_next_merge_base_and_stays_pending() {
+    fn a_stopped_pr_pipeline_reports_error_and_waits_for_new_head_or_retry() {
         assert_eq!(
             observed_pr_reports(PipelineObservation::Cancelled),
             [(
                 "head".into(),
-                "pending".into(),
-                "GitLab pipeline 42 was stopped; a new run against release 0123456789ab will be started".into(),
+                "error".into(),
+                "GitLab pipeline 42 was stopped; push a new commit or retry in GitLab to verify against release 0123456789ab".into(),
                 Some(consts::STATUS_URL.into()),
             )]
         );
@@ -2093,7 +2087,6 @@ mod tests {
             },
             |_, _, _, _| panic!("running is not a new commit-status transition"),
             |_, _, _| panic!("running must stay Testing"),
-            |_| panic!("a running pipeline was not stopped"),
         )
         .unwrap();
         assert_eq!(*calls.borrow(), 1);
@@ -2139,7 +2132,6 @@ mod tests {
                     Ok(())
                 },
                 |id, state, detail| ledger.finish("head", "base", 1, id, state, detail),
-                |_| panic!("a job retry must keep its pipeline"),
             )
             .unwrap();
         }
@@ -2187,7 +2179,6 @@ mod tests {
                     actions.borrow_mut().push(VerificationAction::Finish(state));
                     Ok(())
                 },
-                |_| panic!("a passing pipeline was not stopped"),
             )
             .unwrap();
 
@@ -2289,7 +2280,6 @@ mod tests {
                     actions.borrow_mut().push(VerificationAction::Finish(state));
                     Ok(())
                 },
-                |_| panic!("a verdict is not a stopped run"),
             )
             .unwrap();
             assert_eq!(
@@ -2302,50 +2292,70 @@ mod tests {
         }
     }
 
-    /// Six pull requests were marked failed at once when the queue they sat in was
-    /// emptied. Nothing had run, so nothing had been judged, yet the ledger held
-    /// every one of them terminal and no tick addressed them again. A cancellation
-    /// is the absence of a verdict: the verification stays open and says so.
     #[test]
-    fn a_cancelled_pipeline_reopens_the_verification_instead_of_rejecting_it() {
-        let actions = RefCell::new(Vec::new());
-        observe_verification(
-            &VerificationAttempt {
-                head_sha: "head",
-                base_sha: "base",
-                attempt: 1,
-                scope: Scope::Full,
-                config: &status_config(),
-                ready_follows: false,
-            },
-            42,
-            VerificationState::Testing,
-            |id| {
-                actions.borrow_mut().push(VerificationAction::Observe(id));
-                Ok(PipelineObservation::Cancelled)
-            },
-            |sha, state, _, _| {
-                actions
-                    .borrow_mut()
-                    .push(VerificationAction::Report(sha.into(), state.into()));
-                Ok(())
-            },
-            |_, _, _| panic!("a cancellation is not a verdict"),
-            |id| {
-                actions.borrow_mut().push(VerificationAction::Release(id));
-                Ok(())
-            },
-        )
-        .unwrap();
+    fn a_cancelled_pipeline_stays_cancelled_until_new_head_or_retry() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let config = status_config();
+        ledger
+            .reserve("head-1", consts::OLDER_BASE, Scope::Full)
+            .unwrap();
+        ledger.attach("head-1", consts::OLDER_BASE, 1, 42).unwrap();
+        ledger
+            .announce("head-1", consts::OLDER_BASE, 1, 42)
+            .unwrap();
 
+        let mut reports = Vec::new();
+        for _ in 0..2 {
+            let entry = ledger.get("head-1", consts::OLDER_BASE).unwrap().unwrap();
+            observe_verification(
+                &VerificationAttempt {
+                    head_sha: "head-1",
+                    base_sha: consts::OLDER_BASE,
+                    attempt: entry.attempt,
+                    scope: entry.scope,
+                    config: &config,
+                    ready_follows: false,
+                },
+                42,
+                entry.state,
+                |_| Ok(PipelineObservation::Cancelled),
+                |sha, state, _, _| {
+                    reports.push((sha.to_owned(), state.to_owned()));
+                    Ok(())
+                },
+                |id, state, detail| {
+                    ledger.finish("head-1", consts::OLDER_BASE, 1, id, state, detail)
+                },
+            )
+            .unwrap();
+        }
+        assert_eq!(reports, [("head-1".into(), "error".into())]);
+        let cancelled = ledger.get("head-1", consts::OLDER_BASE).unwrap().unwrap();
+        assert_eq!(cancelled.state, VerificationState::Cancelled);
+        assert_eq!(cancelled.attempt, 1);
+        assert_eq!(cancelled.pipeline_id, Some(42));
         assert_eq!(
-            *actions.borrow(),
-            [
-                VerificationAction::Observe(42),
-                VerificationAction::Report("head".into(), "pending".into()),
-                VerificationAction::Release(42),
-            ]
+            verification_base(
+                Scope::Full,
+                ledger.latest_base("head-1").unwrap(),
+                consts::CURRENT_BASE
+            ),
+            BaseChoice::On(consts::OLDER_BASE.to_owned()),
+            "a cancelled head must not spawn a new pipeline when main advances"
         );
+
+        let next_head = ledger
+            .reserve("head-2", consts::CURRENT_BASE, Scope::Full)
+            .unwrap();
+        assert_eq!(next_head.state, VerificationState::Testing);
+        assert_eq!(next_head.attempt, 1);
+        assert_eq!(next_head.pipeline_id, None);
+
+        let retried = ledger.retry("head-1", consts::OLDER_BASE).unwrap();
+        assert_eq!(retried.state, VerificationState::Testing);
+        assert_eq!(retried.attempt, 2);
+        assert_eq!(retried.pipeline_id, None);
     }
 
     fn held(
@@ -2450,7 +2460,6 @@ mod tests {
             |_| bail!("temporary GitLab API failure"),
             |_, _, _, _| panic!("an API error is not a verdict"),
             |_, _, _| panic!("an API error must leave Testing unchanged"),
-            |_| panic!("an API error did not stop the pipeline"),
         )
         .unwrap_err();
         assert!(error.to_string().contains("temporary GitLab API failure"));
@@ -2795,6 +2804,7 @@ mod tests {
             VerificationState::Testing,
             VerificationState::Verified,
             VerificationState::Rejected,
+            VerificationState::Cancelled,
         ] {
             assert_eq!(
                 verification_base(
@@ -2822,6 +2832,8 @@ mod tests {
         for (state, scope) in [
             (VerificationState::Testing, Scope::Full),
             (VerificationState::Testing, Scope::Draft),
+            (VerificationState::Cancelled, Scope::Full),
+            (VerificationState::Cancelled, Scope::Draft),
             (VerificationState::Verified, Scope::Draft),
         ] {
             assert_eq!(

@@ -94,8 +94,8 @@ pub(in crate::ci::host) fn provision(provision: &Provision<'_>) -> Result<()> {
     runners.enrol_control()?;
     services.replace_binary()?;
     provision.as_root_executable(&services.replaceable_binary(), "mac", "install-services")?;
-    runners.configure()?;
-    runners.activate()?;
+    let changed_runners = runners.configure()?;
+    runners.activate_provisioned(&changed_runners)?;
     info!(platform = "mac", "host provisioned from this commit");
     Ok(())
 }
@@ -131,7 +131,9 @@ pub(crate) fn run(args: &MacArgs) -> Result<()> {
         }
         MacCommand::ReplaceBinary => ServiceInstaller::new(&config, &process).replace_binary(),
         MacCommand::ActivateBridge => ServiceInstaller::new(&config, &process).activate_bridge(),
-        MacCommand::ConfigureRunners => RunnerManager::new(&config, &process).configure(),
+        MacCommand::ConfigureRunners => RunnerManager::new(&config, &process)
+            .configure()
+            .map(|_| ()),
         MacCommand::Activate => RunnerManager::new(&config, &process).activate(),
         MacCommand::GuestPrepare => RunnerManager::new(&config, &process).prepare_guest(),
         MacCommand::SmokeAndroid => RunnerManager::new(&config, &process).smoke_android(),
