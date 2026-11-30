@@ -39,6 +39,7 @@ syn = { workspace = true, features = ["extra-traits", "visit"] }
 [dev-dependencies]
 kithara-bufpool = { workspace = true }
 kithara-config = { workspace = true }
+kithara-devtools-context = { workspace = true }
 kithara-events = { workspace = true }
 kithara-test-utils = { features = ["test", "temp-dir"], workspace = true }
 

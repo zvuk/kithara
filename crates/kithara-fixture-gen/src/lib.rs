@@ -8,6 +8,7 @@
 mod consts;
 mod context;
 mod defs;
+mod flac;
 mod generate;
 mod graph;
 #[cfg(feature = "remote")]

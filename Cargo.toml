@@ -808,6 +808,15 @@ opt-level = 3
 [profile.release.package.kithara-waveform]
 opt-level = 3
 
+[profile.bench]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+debug = false
+debug-assertions = false
+overflow-checks = false
+strip = "symbols"
+
 # Best-of-both-worlds profile for maximum testing speed.
 # Combines release-grade runtime performance (opt-level 3) with fast
 # parallel compilation (codegen-units 16, LTO off).
