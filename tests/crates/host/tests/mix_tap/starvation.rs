@@ -1,7 +1,8 @@
+#[cfg(not(target_os = "android"))]
+use kithara::decode::DecoderBackend;
 use kithara::{
     abr::AbrMode,
     assets::AssetStore,
-    decode::DecoderBackend,
     download::{Downloader, DownloaderConfig},
     events::TrackId,
     net::NetOptions,
@@ -163,11 +164,14 @@ struct ActiveProgram {
 /// arrives.
 fn withheld_boundary(segment: usize) -> usize {
     let frame_samples = frame_samples(AudioCodec::AacLc).expect("AAC encoder frame geometry");
-    let holdback = if DecoderBackend::default() == DecoderBackend::Symphonia {
+    #[cfg(not(target_os = "android"))]
+    let holdback = if matches!(DecoderBackend::default(), DecoderBackend::Symphonia) {
         2 * frame_samples
     } else {
         0
     };
+    #[cfg(target_os = "android")]
+    let holdback = 0;
     packaged_content_frames(2 * 44_100, frame_samples, 1)
         .expect("packet-aligned starvation segment")
         * segment
