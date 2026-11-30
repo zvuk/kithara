@@ -318,20 +318,36 @@ fn count_tree_matches(dir: &std::path::Path, suffix: &str) -> usize {
 }
 
 #[cfg(unix)]
-fn find_build_out_dir(target_dir: &std::path::Path, crate_prefix: &str) -> PathBuf {
+fn find_build_out_dir(
+    target_dir: &std::path::Path,
+    crate_name: &str,
+    expected_file: &str,
+) -> PathBuf {
     let build_root = target_dir.join("debug/build");
+    let legacy_prefix = format!("{crate_name}-");
     for entry in fs::read_dir(&build_root)
         .expect("target debug/build exists")
         .flatten()
     {
         let name = entry.file_name();
-        let out = entry.path().join("out");
-        if name.to_string_lossy().starts_with(crate_prefix) && out.exists() {
-            return out;
+        let name = name.to_string_lossy();
+        if name.starts_with(&legacy_prefix) {
+            let out = entry.path().join("out");
+            if out.join(expected_file).exists() {
+                return out;
+            }
+        }
+        if name == crate_name {
+            for unit in fs::read_dir(entry.path()).into_iter().flatten().flatten() {
+                let out = unit.path().join("out");
+                if out.join(expected_file).exists() {
+                    return out;
+                }
+            }
         }
     }
     panic!(
-        "missing {crate_prefix} build out dir under {}",
+        "missing {crate_name} build out dir containing {expected_file} under {}",
         build_root.display()
     );
 }
@@ -493,7 +509,7 @@ fn kache_hermetic_mode_reuses_out_dir_embedding_build_script_across_target_dirs(
         0,
         "unexpected .refused markers"
     );
-    let out_t3 = find_build_out_dir(&t3, "hermetic-probe-");
+    let out_t3 = find_build_out_dir(&t3, "hermetic-probe", "generated.rs");
     assert!(
         fs::symlink_metadata(&out_t3)
             .expect("t3 out dir metadata")
