@@ -43,7 +43,9 @@ fn synthetic_grid() -> Vec<u8> {
     serde_json::to_vec(&model).expect("synthetic grid serializes")
 }
 
-#[kithara::asset(ext = "json", content_type = "application/json", embed)]
+#[kithara::asset(
+    ext = "json", content_type = "application/json", embed, format = synthetic_grid
+)]
 #[case::default()]
 fn ryabina_listening_grid() -> Vec<u8> {
     let beats: Vec<_> = (0..=512_i64)
