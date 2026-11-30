@@ -41,10 +41,10 @@ impl Serialize for RawBeatGrid {
             document.serialize_field("meter", &meter)?;
         }
         document.serialize_field("model_id", &self.model_id)?;
-        let beats = match Regular::encode(self) {
-            Some(regular) => WireBeats::Regular(regular),
-            None => WireBeats::Points(Cow::Borrowed(&self.beats)),
-        };
+        let beats = Regular::encode(self).map_or_else(
+            || WireBeats::Points(Cow::Borrowed(&self.beats)),
+            WireBeats::Regular,
+        );
         document.serialize_field("beats", &beats)?;
         document.serialize_field("downbeats", &self.downbeats)?;
         document.serialize_field("bpm", &self.bpm)?;
