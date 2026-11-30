@@ -14076,6 +14076,7 @@ dependencies = [
  "kithara-devtools",
  "kithara-test-args",
  "nix 0.31.3",
+ "objc2-foundation 0.3.2",
  "plist",
  "proc-macro2",
  "regex",
