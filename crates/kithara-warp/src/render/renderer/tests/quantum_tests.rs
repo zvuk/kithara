@@ -141,3 +141,62 @@ fn keylocked_output_preparation_retains_native_priming_capacity(#[case] backend:
         assert!(capabilities.max_output_frames() >= capabilities.latency().second());
     }
 }
+
+#[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
+#[kithara::test]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
+fn keylocked_quantum_bounds_scratch_and_reuses_pooled_buffers(#[case] backend: StretchKind) {
+    use crate::test_pools::sample_buffer;
+
+    let spec = AudioSpec::new(consts::CH, NonZeroU32::new(consts::SR).expect("sr"));
+    let quantum = NonZeroUsize::new(64).expect("quantum");
+    let config = WarpConfig::builder()
+        .backend(backend)
+        .speed(1.25)
+        .controls(WarpControls::builder().pitch(Pitch::HELD).build())
+        .render_quantum_frames(quantum)
+        .build();
+    let pools = pools();
+    let mut r = Warp::new((), &config).renderer(spec, pools.clone());
+    let lat = r
+        .engine
+        .as_ref()
+        .expect("engine")
+        .capabilities()
+        .latency()
+        .second();
+    let ch = usize::from(spec.channels);
+    assert_eq!(
+        r.scratch.as_ref().expect("scratch").capacity(),
+        quantum.get().max(lat).max(r.source_block_frames.get()) * ch,
+    );
+    let (pcm, mut source, mut steady) = (vec![0.25_f32; 65_536 * ch], 0_u64, None);
+    for step in 0..8 {
+        r.prepare(spec);
+        r.prepare_engine_latency(spec).expect("latency");
+        let mut info = AudioChunkInfo {
+            spec,
+            frame_offset: source,
+            ..AudioChunkInfo::default()
+        };
+        let frames = r
+            .prepare_source_window(info, 65_536, quantum.get())
+            .expect("w")
+            .get();
+        info.frames = u32::try_from(frames).expect("frames");
+        let chunk = AudioChunk::new(info, sample_buffer(&pools, &pcm[..frames * ch]));
+        drop(
+            r.render_quantum(chunk)
+                .continue_value()
+                .expect("shape")
+                .expect("out"),
+        );
+        source += u64::try_from(frames).expect("frames");
+        if step == 2 {
+            steady = Some(pools.stats().allocated_bytes);
+        } else if step > 2 {
+            assert_eq!(Some(pools.stats().allocated_bytes), steady);
+        }
+    }
+}

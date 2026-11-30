@@ -149,11 +149,11 @@ impl Frame {
     }
 }
 
-type SplitKernel = fn(&mut Crossover<2>, &[&[f32]; 2], &mut [[Vec<f32>; 2]]) -> usize;
+type SplitKernel = kithara_dsp::routes::crossover::Kernel;
 
 struct Svf {
-    filter: Crossover<2>,
-    bands: Vec<[Vec<f32>; 2]>,
+    filter: Crossover,
+    bands: [Vec<f32>; 2],
 }
 
 impl Svf {
@@ -162,15 +162,15 @@ impl Svf {
             .iter()
             .map(|frequency| Hertz::from_hz(f64::from(*frequency)).expect("positive cutoff"))
             .collect();
+        let channels = NonZeroUsize::MIN.saturating_add(1);
         Self {
             filter: Crossover::new(
+                channels,
                 &cutoffs,
                 Hertz::from_hz(f64::from(RATE)).expect("positive rate"),
             )
             .expect("TPT design"),
-            bands: (0..frequencies.len() + 1)
-                .map(|_| std::array::from_fn(|_| vec![0.0; frames]))
-                .collect(),
+            bands: std::array::from_fn(|_| vec![0.0; (frequencies.len() + 1) * frames]),
         }
     }
 
@@ -182,16 +182,22 @@ impl Svf {
         split: SplitKernel,
     ) {
         let input = io.each_ref().map(|plane| &plane[..frames]);
-        assert_eq!(
-            std::hint::black_box(split)(&mut self.filter, &input, &mut self.bands),
-            frames
-        );
-        for plane in &mut *io {
-            plane[..frames].fill(0.0);
+        let band_len = gains.len() * frames;
+        {
+            let mut bands = self
+                .bands
+                .each_mut()
+                .map(|plane| &mut plane[..band_len]);
+            assert_eq!(
+                std::hint::black_box(split)(&mut self.filter, &input, &mut bands),
+                frames
+            );
         }
-        for (band, gain) in self.bands.iter().zip(gains) {
-            for (plane, output) in band.iter().zip(&mut *io) {
-                kithara_dsp::mul_add(&plane[..frames], &gain[..frames], &mut output[..frames]);
+        for (output, band_plane) in io.iter_mut().zip(&self.bands) {
+            let output = &mut output[..frames];
+            output.fill(0.0);
+            for (band, gain) in band_plane[..band_len].chunks_exact(frames).zip(gains) {
+                kithara_dsp::mul_add(band, &gain[..frames], output);
             }
         }
     }
@@ -283,7 +289,7 @@ pub(crate) fn bench(c: &mut Criterion) {
                         BatchSize::SmallInput,
                     );
                 });
-                for (name, kernel) in kithara_dsp::routes::crossover::forms::<2, Vec<f32>>() {
+                for (name, kernel) in kithara_dsp::routes::crossover::routes() {
                     let mut svf = Svf::new(&frequencies, frames);
                     group.bench_function(
                         BenchmarkId::new("case", canonical_id(format!("{name}_{variant}_{frames}"))),

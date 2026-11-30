@@ -72,11 +72,37 @@ impl PartialOrd for SourceElapsed {
     }
 }
 
-fn fractional_nanos(numerator: u128, denominator: u128) -> u32 {
+fn div_rem_u128(numerator: u128, denominator: NonZeroU128) -> (u128, u128) {
+    let den = denominator.get();
+    if den.is_power_of_two() {
+        let shift = den.trailing_zeros();
+        return (numerator >> shift, numerator & (den - 1));
+    }
+    if let (Ok(numerator_u64), Ok(denominator_u64)) = (u64::try_from(numerator), u64::try_from(den))
+    {
+        return (
+            u128::from(numerator_u64 / denominator_u64),
+            u128::from(numerator_u64 % denominator_u64),
+        );
+    }
+    (numerator / denominator, numerator % denominator)
+}
+
+fn fractional_nanos(numerator: u128, denominator: NonZeroU128) -> u32 {
+    if numerator == 0 {
+        return 0;
+    }
+    let den = denominator.get();
+    if let Some(scaled) = numerator.checked_mul(1_000_000_000) {
+        let (nanos, _) = div_rem_u128(scaled, denominator);
+        if let Ok(nanos) = u32::try_from(nanos) {
+            return nanos;
+        }
+    }
     let mut remainder = 0;
     let mut nanos = 0;
     for bit in (0..u32::BITS).rev() {
-        let complement = denominator - remainder;
+        let complement = den - remainder;
         let mut carry = if remainder >= complement {
             remainder -= complement;
             1
@@ -85,7 +111,7 @@ fn fractional_nanos(numerator: u128, denominator: u128) -> u32 {
             0
         };
         if 1_000_000_000u32 & (1 << bit) != 0 {
-            let complement = denominator - numerator;
+            let complement = den - numerator;
             if remainder >= complement {
                 remainder -= complement;
                 carry += 1;
@@ -110,10 +136,18 @@ impl SourceSpan {
     #[must_use]
     pub fn position_at(self, output_frame: u64) -> Option<Duration> {
         let (numerator, denominator) = self.source_ratio_at(output_frame)?;
-        let frames = numerator / denominator;
+        let (frames, remainder) = div_rem_u128(numerator, denominator);
+        let fraction = fractional_nanos(remainder, denominator);
+        if let Ok(frames_u64) = u64::try_from(frames) {
+            let rate = u64::from(self.sample_rate.get());
+            let seconds = frames_u64 / rate;
+            let nanos =
+                u32::try_from(((frames_u64 % rate) * 1_000_000_000 + u64::from(fraction)) / rate)
+                    .ok()?;
+            return Some(Duration::new(seconds, nanos));
+        }
         let rate = u128::from(self.sample_rate.get());
         let seconds = u64::try_from(frames / rate).ok()?;
-        let fraction = fractional_nanos(numerator % denominator, denominator.get());
         let nanos =
             u32::try_from(((frames % rate) * 1_000_000_000 + u128::from(fraction)) / rate).ok()?;
         Some(Duration::new(seconds, nanos))
@@ -1287,6 +1321,39 @@ mod tests {
                 Some(at(course, entered + frame)),
                 "frame {frame}"
             );
+        }
+    }
+
+    #[kithara::test]
+    fn fractional_nanos_and_position_at_match_reference() {
+        for (rem, den, expected) in [
+            (0u128, 1u128, 0u32),
+            (1, 3, 333_333_333),
+            (5, 7, 714_285_714),
+            (1, 44_100, 22_675),
+            (1 << 31, 1 << 32, 500_000_000),
+            ((1u128 << 64) - 1, 1u128 << 64, 999_999_999),
+            ((u128::MAX - 17) / 2, u128::MAX - 17, 500_000_000),
+            (u128::MAX - 18, u128::MAX - 17, 999_999_999),
+            ((u128::MAX / 1_000_000_000) + 1, u128::MAX - 17, 1),
+        ] {
+            let denominator = NonZeroU128::new(den).expect("nonzero");
+            assert_eq!(fractional_nanos(rem, denominator), expected, "{rem}/{den}");
+        }
+        let rate = NonZeroU32::new(48_000).expect("sr");
+        let r_u128 = u128::from(rate.get());
+        for (start, step, change, den) in [(30_001, 5, 1_i128, 3), (1_024, 3 << 31, 2, 1 << 32)] {
+            let nz = NonZeroU128::new(den).expect("nz");
+            let span = SourceSpan::try_from((start, step, change, nz, rate, 16)).expect("span");
+            for frame in [0, 1, 7, 16] {
+                let (num, d) = span.source_ratio_at(frame).expect("ratio");
+                let (frames, rem) = (num / d, num % d);
+                let frac = (rem * 1_000_000_000) / d;
+                let nanos = ((frames % r_u128) * 1_000_000_000 + frac) / r_u128;
+                let secs = u64::try_from(frames / r_u128).expect("s");
+                let ns = u32::try_from(nanos).expect("ns");
+                assert_eq!(span.position_at(frame), Some(Duration::new(secs, ns)));
+            }
         }
     }
 }
