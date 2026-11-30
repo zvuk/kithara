@@ -191,17 +191,23 @@ fn frames_to_duration(frames: usize) -> Duration {
 /// the raw `boundary` frame. The snapshot's frontier is the port as of the last
 /// render; admissions since then come from the live usdt scope.
 fn ready_frames(slot: &SlotSnapshot, boundary: usize) -> (usize, bool) {
-    let published = ((slot.frontier - slot.position) * 44_100.0)
-        .round()
-        .to_usize()
-        .expect("the frontier never trails the position");
+    let published = slot.mark.map_or(0, |_| {
+        ((slot.frontier - slot.position) * 44_100.0)
+            .round()
+            .to_usize()
+            .expect("the frontier never trails the position")
+    });
     let admitted = slot
-        .mark
+        .binding
         .zip(usdt_trace::last("chunk_admitted"))
-        .filter(|(mark, chunk)| chunk.field("segment") == Some(mark.lane.segment.get()))
-        .and_then(|(mark, chunk)| {
+        .filter(|(binding, chunk)| chunk.field("segment") == Some(binding.segment().get()))
+        .and_then(|(binding, chunk)| {
+            let cursor = slot
+                .mark
+                .filter(|mark| mark.lane.segment == binding.segment())
+                .map_or(0, |mark| mark.lane.frame);
             let end = chunk.field("lane_frame")? + chunk.field("frames")?;
-            usize::try_from(end.saturating_sub(mark.lane.frame)).ok()
+            usize::try_from(end.saturating_sub(cursor)).ok()
         })
         .unwrap_or(0);
     let ready = published.max(admitted);
@@ -549,14 +555,7 @@ async fn verify_transport(
         3,
         "only the three withheld segments starve before seek"
     );
-    harness.seek(0.5).await;
-    let sought = render_unpaced_window(harness, 4096).await;
-    assert!(sought.iter().any(|sample| sample.abs() > 0.01));
-    assert!(
-        (0.49..0.75).contains(&harness.position()),
-        "seek changed the same item's audible source position: {}",
-        harness.position()
-    );
+    verify_seek(harness, item).await;
     assert_eq!(
         harness.player().current().expect("same controlled item").id,
         item
@@ -580,6 +579,40 @@ async fn verify_transport(
         .find(|slot| slot.binding.is_some_and(|binding| binding.item() == item))
         .expect("the controlled item remains bound");
     assert_eq!(slot.state, SlotState::Playing);
+}
+
+async fn verify_seek(harness: &OfflinePlayer, item: TrackId) {
+    let previous = source_witness(&harness.deck_snapshot(), item).expect("pre-seek source");
+    let trace = usdt_trace::scope();
+    harness.seek(0.5).await;
+    // Adopt runs in a callback, which can free lane space for the new PCM.
+    let _ = harness.render(CALLBACK_FRAMES).await;
+
+    let mut remaining = 4096;
+    let mut audible = false;
+    while remaining > 0 {
+        let frames = next_render(harness, item, usize::MAX).await.min(remaining);
+        let output = render_unpaced_window(harness, frames).await;
+        audible |= output.iter().any(|sample| sample.abs() > 0.01);
+        remaining -= frames;
+    }
+    drop(trace);
+
+    let sought = source_witness(&harness.deck_snapshot(), item).expect("post-seek source");
+    assert!(
+        sought.segment > previous.segment,
+        "the mixer adopted the seek"
+    );
+    let position = sought.raw_position.saturating_sub(sought.origin);
+    assert!(
+        audible && (0.49..0.75).contains(&position.as_secs_f64()),
+        "the sought segment is audible around 0.5 s: {position:?}"
+    );
+    assert!(
+        (0.49..0.75).contains(&harness.position()),
+        "the queue reports the same seek: {}",
+        harness.position()
+    );
 }
 
 #[kithara::test]
