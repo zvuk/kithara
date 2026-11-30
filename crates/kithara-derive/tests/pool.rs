@@ -2,6 +2,7 @@
 
 use std::{
     env,
+    ffi::OsStr,
     fmt::Write as _,
     fs,
     path::{Path, PathBuf},
@@ -51,24 +52,123 @@ fn host_profile_dir(profile_dir: &Path) -> PathBuf {
     target_root.join(profile_name)
 }
 
+enum CargoLayout {
+    LegacyDeps {
+        profile_dir: PathBuf,
+        test_hash: String,
+    },
+    UnitDir {
+        profile_dir: PathBuf,
+        unit_dir: PathBuf,
+    },
+}
+
+impl CargoLayout {
+    fn from_exe(exe: &Path) -> Self {
+        let exe_dir = exe.parent().expect("test executable directory");
+        match exe_dir.file_name().and_then(OsStr::to_str) {
+            Some("deps") => {
+                let profile_dir = exe_dir.parent().expect("profile directory").to_path_buf();
+                let stem = exe
+                    .file_stem()
+                    .and_then(OsStr::to_str)
+                    .expect("UTF-8 test executable stem");
+                let test_hash = stem
+                    .strip_prefix("pool-")
+                    .expect("pool integration test executable hash")
+                    .to_owned();
+                Self::LegacyDeps {
+                    profile_dir,
+                    test_hash,
+                }
+            }
+            Some("out") => {
+                let unit_dir = exe_dir.parent().expect("unit directory").to_path_buf();
+                let package_dir = unit_dir.parent().expect("package directory");
+                let build_dir = package_dir.parent().expect("build directory");
+                assert_eq!(
+                    build_dir.file_name(),
+                    Some(OsStr::new("build")),
+                    "unexpected Cargo unit-dir layout under {}",
+                    exe.display()
+                );
+                let profile_dir = build_dir.parent().expect("profile directory").to_path_buf();
+                Self::UnitDir {
+                    profile_dir,
+                    unit_dir,
+                }
+            }
+            _ => panic!("unexpected test executable directory in {}", exe.display()),
+        }
+    }
+
+    fn matching_libraries(&self, host_profile: &Path, target_fp: &str) -> Vec<PathBuf> {
+        let scan_dir = match self {
+            Self::LegacyDeps { .. } => host_profile.join(".fingerprint"),
+            Self::UnitDir { .. } => host_profile.join("build").join("kithara-derive"),
+        };
+        fs::read_dir(&scan_dir)
+            .expect("read Cargo proc-macro fingerprint directory")
+            .filter_map(|entry| {
+                let entry = entry.expect("read Cargo fingerprint entry");
+                let name = entry.file_name();
+                let name = name.to_str()?;
+                let (lib_hash, lib_fp_path, lib_dir) = match self {
+                    Self::LegacyDeps { .. } => (
+                        name.strip_prefix("kithara-derive-")?,
+                        entry.path().join("lib-kithara_derive"),
+                        host_profile.join("deps"),
+                    ),
+                    Self::UnitDir { .. } => (
+                        name,
+                        entry.path().join("fingerprint").join("lib-kithara_derive"),
+                        entry.path().join("out"),
+                    ),
+                };
+                if !lib_fp_path.is_file() {
+                    return None;
+                }
+                let lib_fp =
+                    fs::read_to_string(&lib_fp_path).expect("read lib-kithara_derive fingerprint");
+                (lib_fp.trim() == target_fp).then(|| {
+                    lib_dir.join(format!(
+                        "{}kithara_derive-{lib_hash}{}",
+                        env::consts::DLL_PREFIX,
+                        env::consts::DLL_SUFFIX
+                    ))
+                })
+            })
+            .collect()
+    }
+
+    fn profile_dir(&self) -> &Path {
+        match self {
+            Self::LegacyDeps { profile_dir, .. } | Self::UnitDir { profile_dir, .. } => profile_dir,
+        }
+    }
+
+    fn unit_fingerprint_path(&self) -> PathBuf {
+        match self {
+            Self::LegacyDeps {
+                profile_dir,
+                test_hash,
+            } => profile_dir
+                .join(".fingerprint")
+                .join(format!("kithara-derive-{test_hash}"))
+                .join("test-integration-test-pool.json"),
+            Self::UnitDir { unit_dir, .. } => unit_dir
+                .join("fingerprint")
+                .join("test-integration-test-pool.json"),
+        }
+    }
+}
+
 /// Exact proc-macro library built by Cargo for this integration test binary.
 fn derive_proc_macro_library() -> PathBuf {
     let exe = env::current_exe().expect("test executable path");
-    let deps_dir = exe.parent().expect("dependencies directory");
-    let profile_dir = deps_dir.parent().expect("profile directory");
-    let stem = exe
-        .file_stem()
-        .and_then(|value| value.to_str())
-        .expect("UTF-8 test executable stem");
-    let test_hash = stem
-        .strip_prefix("pool-")
-        .expect("pool integration test executable hash");
-
-    let unit_path = profile_dir
-        .join(".fingerprint")
-        .join(format!("kithara-derive-{test_hash}"))
-        .join("test-integration-test-pool.json");
-    let unit_raw = fs::read_to_string(&unit_path).expect("read pool test unit fingerprint");
+    let layout = CargoLayout::from_exe(&exe);
+    let unit_raw = fs::read_to_string(layout.unit_fingerprint_path())
+        .expect("read pool test unit fingerprint");
     let unit: UnitFingerprint =
         serde_json::from_str(&unit_raw).expect("parse pool test unit fingerprint");
     let (_, _, _, dep_fp) = unit
@@ -81,38 +181,14 @@ fn derive_proc_macro_library() -> PathBuf {
         let _ = write!(target_fp, "{byte:02x}");
     }
 
-    let host_profile = host_profile_dir(profile_dir);
-    let entries =
-        fs::read_dir(host_profile.join(".fingerprint")).expect("read Cargo fingerprint directory");
-    let mut matches: Vec<String> = Vec::new();
-    for entry in entries {
-        let entry = entry.expect("read Cargo fingerprint entry");
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-            continue;
-        };
-        let Some(lib_hash) = name.strip_prefix("kithara-derive-") else {
-            continue;
-        };
-        let lib_fp_path = entry.path().join("lib-kithara_derive");
-        if !lib_fp_path.is_file() {
-            continue;
-        }
-        let lib_fp = fs::read_to_string(&lib_fp_path).expect("read lib-kithara_derive fingerprint");
-        if lib_fp.trim() == target_fp {
-            matches.push(lib_hash.to_owned());
-        }
-    }
+    let host_profile = host_profile_dir(layout.profile_dir());
+    let matches = layout.matching_libraries(&host_profile, &target_fp);
     assert_eq!(
         matches.len(),
         1,
         "expected unique kithara-derive library for fingerprint {target_fp}, found {matches:?}"
     );
-    let lib_hash = &matches[0];
-    let library = host_profile.join("deps").join(format!(
-        "{}kithara_derive-{lib_hash}{}",
-        env::consts::DLL_PREFIX,
-        env::consts::DLL_SUFFIX
-    ));
+    let library = matches.into_iter().next().expect("unique match");
     assert!(
         library.is_file(),
         "built kithara-derive proc-macro library missing at {}",
