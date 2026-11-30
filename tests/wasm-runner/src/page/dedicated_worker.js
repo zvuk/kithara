@@ -10,8 +10,9 @@ worker.addEventListener("message", e => {
         document.getElementById("output").textContent += e.data[1];
     }
 });
-const button = document.getElementById("kithara-run-tests");
-button.addEventListener("click", () => {
+window.addEventListener("keydown", event => {
+    event.preventDefault();
+    window.__kithara_tests_started = true;
     worker.postMessage(__TESTS__);
 }, { once: true });
 window.__kithara_tests_ready = true;

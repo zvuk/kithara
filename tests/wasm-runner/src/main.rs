@@ -158,15 +158,30 @@ async fn drive(session: &Session, url: &str, watchdog: Instant) -> Result<bool> 
     report(session, limit).await
 }
 
-async fn activate(session: &Session) -> Result<()> {
-    let deadline = Instant::now() + PAGE_READY;
-    while !session.tests_ready().await? {
+async fn wait_for_flag(session: &Session, name: &str, limit: Duration) -> Result<bool> {
+    let deadline = Instant::now() + limit;
+    while !session.page_flag(name).await? {
         let Some(delay) = poll_sleep(Instant::now(), deadline) else {
-            bail!("the test page did not initialize within {PAGE_READY:?}");
+            return Ok(false);
         };
         sleep(delay).await;
     }
-    session.click("kithara-run-tests").await
+    Ok(true)
+}
+
+async fn activate(session: &Session) -> Result<()> {
+    if !wait_for_flag(session, "__kithara_tests_ready", PAGE_READY).await? {
+        bail!("the test page did not initialize within {PAGE_READY:?}");
+    }
+    session.press_start_key().await?;
+    if !wait_for_flag(session, "__kithara_tests_started", PAGE_READY).await? {
+        let diag = session
+            .activation_diagnostics()
+            .await
+            .unwrap_or_else(|error| format!("diagnostics failed: {error:#}"));
+        bail!("the test page did not start after the activation key within {PAGE_READY:?}: {diag}");
+    }
+    Ok(())
 }
 
 /// Streams the page's output until the summary appears or `limit` passes.
@@ -186,7 +201,7 @@ async fn report(session: &Session, limit: Duration) -> Result<bool> {
             break;
         };
         sleep(delay).await;
-        if Instant::now() >= deadline {
+        if deadline.saturating_duration_since(Instant::now()) < POLL / 2 {
             break;
         }
     }
