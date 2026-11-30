@@ -47,7 +47,7 @@ static CTX: LazyAppQueueFixture = LazyAppQueueFixture::const_new();
 #[kithara::test(tokio)]
 #[case::symphonia(DecoderBackend::Symphonia)]
 #[case::apple(platform = apple, DecoderBackend::Apple)]
-#[cfg_attr(target_os = "android", case::android(DecoderBackend::Android))]
+#[case::android(DecoderBackend::Android; cfg(android))]
 async fn zvuk_prod_drm_track_plays(#[case] backend: DecoderBackend) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     kithara_integration_tests::apple_warmup::warm_if_apple(backend);

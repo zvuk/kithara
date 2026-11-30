@@ -76,7 +76,7 @@ fn target_files(root: &Path) -> TargetFiles {
         .collect();
     TargetFiles {
         baselines,
-        config: root.join(consts::PROJECT_CONFIG_REL),
+        config: root.join(kithara_devtools_context::consts::PROJECT_CONFIG_REL),
     }
 }
 

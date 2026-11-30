@@ -375,7 +375,7 @@ fn phase5_revisit_seeks(audio: &mut TestAudio, seek_positions: &[f64], random_op
     target_arch = "wasm32",
     ignore = "PlayWorker::load bootstrap hangs in wasm-bindgen headless runner"
 )]
-#[cfg_attr(not(target_arch = "wasm32"), case::mmap(false))]
+#[case::mmap(false; cfg(not(wasm)))]
 #[case::ephemeral(true)]
 async fn live_stress_real_mp3_seek_read_cache(
     #[future(awt)] served_mp3: (TestServerHelper, Url),

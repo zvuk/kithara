@@ -17,7 +17,9 @@ impl AnalysisProgress {
         writer.write_u32(consts::ANALYSIS_PROGRESS_BYTES_VERSION);
         writer.write_len(analysis.len());
         writer.write_bytes(&analysis);
-        let resume = self.resume().map(AnalysisResume::bytes).unwrap_or_default();
+        let resume = self
+            .resume()
+            .map_or_else(Default::default, AnalysisResume::bytes);
         writer.write_len(resume.len());
         writer.write_bytes(resume);
         Ok(())

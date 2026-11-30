@@ -42,42 +42,15 @@ use crate::{Warp, consts, test_pools::pools};
     feature = "stretch-glide"
 ))]
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-glide",
-    case::glide_slow(StretchKind::Glide, 0.5, 17)
-)]
-#[cfg_attr(
-    feature = "stretch-glide",
-    case::glide_unity(StretchKind::Glide, 1.0, 32)
-)]
-#[cfg_attr(
-    feature = "stretch-glide",
-    case::glide_fast(StretchKind::Glide, 2.0, 79)
-)]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith_slow(StretchKind::Signalsmith, 0.5, 17)
-)]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith_unity(StretchKind::Signalsmith, 1.0, 32)
-)]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith_fast(StretchKind::Signalsmith, 2.0, 79)
-)]
-#[cfg_attr(
-    feature = "stretch-bungee",
-    case::bungee_slow(StretchKind::Bungee, 0.5, 17)
-)]
-#[cfg_attr(
-    feature = "stretch-bungee",
-    case::bungee_unity(StretchKind::Bungee, 1.0, 32)
-)]
-#[cfg_attr(
-    feature = "stretch-bungee",
-    case::bungee_fast(StretchKind::Bungee, 2.0, 79)
-)]
+#[case::glide_slow(StretchKind::Glide, 0.5, 17; cfg(feature = "stretch-glide"))]
+#[case::glide_unity(StretchKind::Glide, 1.0, 32; cfg(feature = "stretch-glide"))]
+#[case::glide_fast(StretchKind::Glide, 2.0, 79; cfg(feature = "stretch-glide"))]
+#[case::signalsmith_slow(StretchKind::Signalsmith, 0.5, 17; cfg(feature = "stretch-signalsmith"))]
+#[case::signalsmith_unity(StretchKind::Signalsmith, 1.0, 32; cfg(feature = "stretch-signalsmith"))]
+#[case::signalsmith_fast(StretchKind::Signalsmith, 2.0, 79; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee_slow(StretchKind::Bungee, 0.5, 17; cfg(feature = "stretch-bungee"))]
+#[case::bungee_unity(StretchKind::Bungee, 1.0, 32; cfg(feature = "stretch-bungee"))]
+#[case::bungee_fast(StretchKind::Bungee, 2.0, 79; cfg(feature = "stretch-bungee"))]
 fn source_span_is_planned_from_the_output_quantum(
     #[case] backend: StretchKind,
     #[case] speed: f32,
@@ -115,11 +88,8 @@ fn source_span_is_planned_from_the_output_quantum(
 
 #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn live_activation_primes_from_passthrough_history(
     #[case] backend: StretchKind,
     warp_sine: Vec<f32>,
@@ -379,11 +349,8 @@ fn assert_unity_contract(warp_sine: &[f32], kind: StretchKind) {
 
 #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn exact_timeline_and_unity_contracts(#[case] backend: StretchKind, warp_sine: Vec<f32>) {
     let in_frames = usize::try_from(consts::SR).unwrap() * 2;
     assert_half_speed_contract(&warp_sine, backend, 0.5, in_frames * 2);
@@ -393,11 +360,8 @@ fn exact_timeline_and_unity_contracts(#[case] backend: StretchKind, warp_sine: V
 
 #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn rendered_source_frontier_excludes_backend_lookahead(
     #[case] backend: StretchKind,
     warp_sine: Vec<f32>,
@@ -454,11 +418,8 @@ fn rendered_source_frontier_excludes_backend_lookahead(
 
 #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn rendered_source_frontier_reaches_end_only_on_completed_drain(
     #[case] backend: StretchKind,
     warp_sine: Vec<f32>,
@@ -534,12 +495,9 @@ fn rendered_source_frontier_reaches_end_only_on_completed_drain(
     feature = "stretch-glide"
 ))]
 #[kithara::test]
-#[cfg_attr(feature = "stretch-glide", case::glide(StretchKind::Glide))]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::glide(StretchKind::Glide; cfg(feature = "stretch-glide"))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 #[kithara::hang_watchdog]
 fn output_meta_preserves_decoder_timeline(#[case] backend: StretchKind, warp_sine: Vec<f32>) {
     let channels = usize::from(consts::CH);
@@ -607,11 +565,8 @@ fn output_meta_preserves_decoder_timeline(#[case] backend: StretchKind, warp_sin
 /// Key-lock on above unity: speed shortens duration while pitch holds.
 #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn keylocked_double_speed_preserves_pitch(#[case] backend: StretchKind, warp_sine: Vec<f32>) {
     let channels = usize::from(consts::CH);
     let in_frames = usize::try_from(consts::SR).unwrap() * 2;
@@ -643,12 +598,9 @@ fn keylocked_double_speed_preserves_pitch(#[case] backend: StretchKind, warp_sin
 /// Key-lock off is vinyl mode: speed changes duration and pitch in the
 /// stretch slot, with no resampler-rate handoff.
 #[kithara::test]
-#[cfg_attr(feature = "stretch-glide", case::glide(StretchKind::Glide))]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::glide(StretchKind::Glide; cfg(feature = "stretch-glide"))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn vinyl_speed_scales_duration_and_pitch(#[case] backend: StretchKind, warp_sine: Vec<f32>) {
     let channels = usize::from(consts::CH);
     let in_frames = usize::try_from(consts::SR).unwrap() * 2;
@@ -673,11 +625,8 @@ fn vinyl_speed_scales_duration_and_pitch(#[case] backend: StretchKind, warp_sine
 
 #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 #[kithara::hang_watchdog]
 fn live_speed_change_updates_stretch_duration(#[case] backend: StretchKind, warp_sine: Vec<f32>) {
     let mut fx = renderer(
@@ -717,11 +666,8 @@ fn live_speed_change_updates_stretch_duration(#[case] backend: StretchKind, warp
 /// pitch-preserving stretch - no reload.
 #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 #[kithara::hang_watchdog]
 fn live_keylock_toggle_switches_pitch_mode(#[case] backend: StretchKind, warp_sine: Vec<f32>) {
     let mut fx = renderer(&WarpConfig::builder().speed(0.5).backend(backend).build());
@@ -878,38 +824,14 @@ mod transpose {
     /// included only without keylock, and the timeline keeps the source's
     /// length at the speed. At unity a shift leaves the bypass.
     #[kithara::test]
-    #[cfg_attr(
-        feature = "stretch-signalsmith",
-        case::signalsmith_keylock(StretchKind::Signalsmith, true, 1.08, 3)
-    )]
-    #[cfg_attr(
-        feature = "stretch-signalsmith",
-        case::signalsmith_vinyl(StretchKind::Signalsmith, false, 1.08, -2)
-    )]
-    #[cfg_attr(
-        feature = "stretch-signalsmith",
-        case::signalsmith_keylock_unity(StretchKind::Signalsmith, true, 1.0, 12)
-    )]
-    #[cfg_attr(
-        feature = "stretch-signalsmith",
-        case::signalsmith_vinyl_unity(StretchKind::Signalsmith, false, 1.0, 12)
-    )]
-    #[cfg_attr(
-        feature = "stretch-bungee",
-        case::bungee_keylock(StretchKind::Bungee, true, 1.08, 3)
-    )]
-    #[cfg_attr(
-        feature = "stretch-bungee",
-        case::bungee_vinyl(StretchKind::Bungee, false, 1.08, -2)
-    )]
-    #[cfg_attr(
-        feature = "stretch-bungee",
-        case::bungee_keylock_unity(StretchKind::Bungee, true, 1.0, 12)
-    )]
-    #[cfg_attr(
-        feature = "stretch-bungee",
-        case::bungee_vinyl_unity(StretchKind::Bungee, false, 1.0, 12)
-    )]
+    #[case::signalsmith_keylock(StretchKind::Signalsmith, true, 1.08, 3; cfg(feature = "stretch-signalsmith"))]
+    #[case::signalsmith_vinyl(StretchKind::Signalsmith, false, 1.08, -2; cfg(feature = "stretch-signalsmith"))]
+    #[case::signalsmith_keylock_unity(StretchKind::Signalsmith, true, 1.0, 12; cfg(feature = "stretch-signalsmith"))]
+    #[case::signalsmith_vinyl_unity(StretchKind::Signalsmith, false, 1.0, 12; cfg(feature = "stretch-signalsmith"))]
+    #[case::bungee_keylock(StretchKind::Bungee, true, 1.08, 3; cfg(feature = "stretch-bungee"))]
+    #[case::bungee_vinyl(StretchKind::Bungee, false, 1.08, -2; cfg(feature = "stretch-bungee"))]
+    #[case::bungee_keylock_unity(StretchKind::Bungee, true, 1.0, 12; cfg(feature = "stretch-bungee"))]
+    #[case::bungee_vinyl_unity(StretchKind::Bungee, false, 1.0, 12; cfg(feature = "stretch-bungee"))]
     fn a_steady_pitch_sounds_at_its_factor(
         #[case] backend: StretchKind,
         #[case] keylock: bool,
@@ -945,11 +867,8 @@ mod transpose {
     /// An octave up at a speed well below the deck's 0.5 floor fits the
     /// projected stages: the shift renders rather than failing on the render path.
     #[kithara::test]
-    #[cfg_attr(
-        feature = "stretch-signalsmith",
-        case::signalsmith(StretchKind::Signalsmith)
-    )]
-    #[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+    #[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+    #[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
     fn an_octave_up_at_a_slow_speed_fits_the_projection(
         #[case] backend: StretchKind,
         warp_sine: Vec<f32>,
@@ -997,30 +916,12 @@ mod transpose {
     /// source position runs on without a jump: a shift with keylock off,
     /// keylock off under a shift, and a shift under keylock.
     #[kithara::test]
-    #[cfg_attr(
-        feature = "stretch-signalsmith",
-        case::signalsmith_vinyl_shift(StretchKind::Signalsmith, false, 0, Pitch::Vinyl { shift: semitones(5) })
-    )]
-    #[cfg_attr(
-        feature = "stretch-signalsmith",
-        case::signalsmith_unlock(StretchKind::Signalsmith, true, 3, Pitch::Vinyl { shift: semitones(3) })
-    )]
-    #[cfg_attr(
-        feature = "stretch-signalsmith",
-        case::signalsmith_keylock_shift(StretchKind::Signalsmith, true, 3, Pitch::Held { shift: semitones(4) })
-    )]
-    #[cfg_attr(
-        feature = "stretch-bungee",
-        case::bungee_vinyl_shift(StretchKind::Bungee, false, 0, Pitch::Vinyl { shift: semitones(5) })
-    )]
-    #[cfg_attr(
-        feature = "stretch-bungee",
-        case::bungee_unlock(StretchKind::Bungee, true, 3, Pitch::Vinyl { shift: semitones(3) })
-    )]
-    #[cfg_attr(
-        feature = "stretch-bungee",
-        case::bungee_keylock_shift(StretchKind::Bungee, true, 3, Pitch::Held { shift: semitones(4) })
-    )]
+    #[case::signalsmith_vinyl_shift(StretchKind::Signalsmith, false, 0, Pitch::Vinyl { shift: semitones(5) }; cfg(feature = "stretch-signalsmith"))]
+    #[case::signalsmith_unlock(StretchKind::Signalsmith, true, 3, Pitch::Vinyl { shift: semitones(3) }; cfg(feature = "stretch-signalsmith"))]
+    #[case::signalsmith_keylock_shift(StretchKind::Signalsmith, true, 3, Pitch::Held { shift: semitones(4) }; cfg(feature = "stretch-signalsmith"))]
+    #[case::bungee_vinyl_shift(StretchKind::Bungee, false, 0, Pitch::Vinyl { shift: semitones(5) }; cfg(feature = "stretch-bungee"))]
+    #[case::bungee_unlock(StretchKind::Bungee, true, 3, Pitch::Vinyl { shift: semitones(3) }; cfg(feature = "stretch-bungee"))]
+    #[case::bungee_keylock_shift(StretchKind::Bungee, true, 3, Pitch::Held { shift: semitones(4) }; cfg(feature = "stretch-bungee"))]
     fn a_live_pitch_change_moves_the_pitch_and_keeps_the_position(
         #[case] backend: StretchKind,
         #[case] keylock: bool,
@@ -1042,22 +943,10 @@ mod transpose {
     /// Back to transpose 0 at unity speed the pitch returns to the source's and
     /// the position runs on through the bypass.
     #[kithara::test]
-    #[cfg_attr(
-        feature = "stretch-signalsmith",
-        case::signalsmith_keylock(StretchKind::Signalsmith, true)
-    )]
-    #[cfg_attr(
-        feature = "stretch-signalsmith",
-        case::signalsmith_vinyl(StretchKind::Signalsmith, false)
-    )]
-    #[cfg_attr(
-        feature = "stretch-bungee",
-        case::bungee_keylock(StretchKind::Bungee, true)
-    )]
-    #[cfg_attr(
-        feature = "stretch-bungee",
-        case::bungee_vinyl(StretchKind::Bungee, false)
-    )]
+    #[case::signalsmith_keylock(StretchKind::Signalsmith, true; cfg(feature = "stretch-signalsmith"))]
+    #[case::signalsmith_vinyl(StretchKind::Signalsmith, false; cfg(feature = "stretch-signalsmith"))]
+    #[case::bungee_keylock(StretchKind::Bungee, true; cfg(feature = "stretch-bungee"))]
+    #[case::bungee_vinyl(StretchKind::Bungee, false; cfg(feature = "stretch-bungee"))]
     fn a_live_return_to_no_transpose_at_unity_reenters_the_bypass(
         #[case] backend: StretchKind,
         #[case] keylock: bool,

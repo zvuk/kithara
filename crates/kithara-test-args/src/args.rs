@@ -228,7 +228,7 @@ impl Parse for TestArgs {
 }
 
 /// Reads `= <name>` after `platform`.
-fn parse_platform(input: ParseStream<'_>) -> syn::Result<TestPlatform> {
+pub(crate) fn parse_platform(input: ParseStream<'_>) -> syn::Result<TestPlatform> {
     input.parse::<Token![=]>()?;
     let name: Ident = input.parse()?;
     name.to_string()

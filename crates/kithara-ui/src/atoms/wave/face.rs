@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+
 use num_traits::cast::AsPrimitive;
 
 use super::{
@@ -5,6 +7,7 @@ use super::{
     overlay::{Overlay, OverlayPalette},
     paint::{WavePaint, WavePalette},
     snapshot::{OverlayData, WaveformData},
+    strips::WaveStrips,
 };
 use crate::{
     draw::{DrawListBuilder, Rect, Rgba},
@@ -17,7 +20,6 @@ use crate::{
 
 /// The waveform a deck shows: the track's shape, where the playhead is in it,
 /// and — on the hero wave — the panel naming what is loaded.
-#[derive(Clone, PartialEq)]
 pub(crate) struct Wave {
     render_palette: kithara_platform::sync::Arc<RenderPalette>,
     overlay_palette: OverlayPalette,
@@ -28,7 +30,41 @@ pub(crate) struct Wave {
     cue_text: Rgba,
     palette: WavePalette,
     metrics: WaveSkin,
+    strips: RefCell<WaveStrips>,
     pub(crate) style: WaveStyle,
+}
+
+impl Clone for Wave {
+    fn clone(&self) -> Self {
+        Self {
+            render_palette: kithara_platform::sync::Arc::clone(&self.render_palette),
+            overlay_palette: self.overlay_palette,
+            background: self.background,
+            border: self.border,
+            cache_strip: self.cache_strip,
+            cue_badge: self.cue_badge,
+            cue_text: self.cue_text,
+            palette: self.palette,
+            metrics: self.metrics,
+            strips: RefCell::default(),
+            style: self.style,
+        }
+    }
+}
+
+impl PartialEq for Wave {
+    fn eq(&self, other: &Self) -> bool {
+        self.render_palette == other.render_palette
+            && self.overlay_palette == other.overlay_palette
+            && self.background == other.background
+            && self.border == other.border
+            && self.cache_strip == other.cache_strip
+            && self.cue_badge == other.cue_badge
+            && self.cue_text == other.cue_text
+            && self.palette == other.palette
+            && self.metrics == other.metrics
+            && self.style == other.style
+    }
 }
 
 /// What the wave is handed each frame.
@@ -56,6 +92,7 @@ impl Wave {
             cue_badge: skin.rgba(skin.wave.cue_badge_background),
             cue_text: skin.rgba(skin.wave.cue_badge_text.color),
             metrics: skin.wave,
+            strips: RefCell::default(),
             overlay_palette: overlay_palette(skin),
             palette: WavePalette {
                 coverage: CoveragePalette {
@@ -122,7 +159,38 @@ impl Wave {
         bounds: Rect,
         show_overlay: bool,
     ) {
-        self.face(data).paint(list, text, bounds, show_overlay);
+        self.paint_at_scale(list, text, data, bounds, show_overlay, 1.0);
+    }
+
+    pub(crate) fn paint_at_scale(
+        &self,
+        list: &mut DrawListBuilder,
+        text: &mut TextContext,
+        data: &Drawn,
+        bounds: Rect,
+        show_overlay: bool,
+        scale: f32,
+    ) {
+        let mut strips = self.strips.borrow_mut();
+        self.face(data)
+            .paint_with_strips(list, text, bounds, show_overlay, scale, &mut strips);
+    }
+
+    pub(crate) fn paint_with_strips(
+        &self,
+        canvas: &mut super::hero::HeroCanvas<'_>,
+        data: &Drawn,
+        bounds: Rect,
+        show_overlay: bool,
+    ) {
+        self.face(data).paint_with_strips(
+            canvas.list,
+            canvas.text,
+            bounds,
+            show_overlay,
+            canvas.scale,
+            canvas.strips,
+        );
     }
 }
 
@@ -512,16 +580,16 @@ pub(crate) mod tests {
                 ..
             }
         )));
-        let grid = Rgba {
+        let grid = super::super::strips::rgba_bytes(Rgba {
             a: skin.wave.grid_alpha,
             ..skin.rgba(skin.wave.grid_color)
-        };
+        });
         assert!(list.commands().iter().any(|command| matches!(
             command,
-            DrawCmd::Fill {
-                geom: Geom::Rect(rect),
-                paint: Paint::Solid(found),
-            } if *found == grid && rect.h > rect.w
+            DrawCmd::Image { image, .. }
+                if image
+                    .rgba()
+                    .is_some_and(|rgba| rgba.as_chunks::<4>().0.contains(&grid))
         )));
         assert!(list.commands().iter().any(|command| matches!(
             command,

@@ -1,4 +1,4 @@
-use std::{marker::PhantomData, num::NonZeroU32};
+use std::marker::PhantomData;
 
 use kithara_bufpool::HasPool;
 use kithara_command::{Live, ScopedConfig};
@@ -13,6 +13,7 @@ use crate::host::{
 };
 use crate::{
     HostCore, HostOwner, HostSettings,
+    host::RealtimeStreamConfig,
     rt::SessionOutput,
     session::{HostDispatcher, HostProtocol, HostRoot, RootView},
 };
@@ -58,7 +59,7 @@ impl<S, O: HostOwner<S>> Platform<S, O> {
     pub(in crate::host) fn realtime(
         root: HostRoot,
         view: RootView,
-        output_block_frames: Option<NonZeroU32>,
+        stream: RealtimeStreamConfig,
         channel_config: ScopedConfig,
         output: SessionOutput<S>,
         settings: Live<HostSettings, HostProtocol>,
@@ -70,7 +71,7 @@ impl<S, O: HostOwner<S>> Platform<S, O> {
         let session = crate::session::native_engine::spawn::<S, O>(
             root,
             view,
-            output_block_frames,
+            stream,
             channel_config,
             output,
             settings,

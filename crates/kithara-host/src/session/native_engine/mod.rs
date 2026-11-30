@@ -3,6 +3,7 @@ mod client;
 mod config;
 mod device;
 mod engine;
+mod paced;
 mod start;
 mod stream;
 

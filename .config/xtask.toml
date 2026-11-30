@@ -20,8 +20,8 @@ default_roots = ["."]
 
 [architecture.filters]
 exclude_crates = [
-  "kithara-devtools-trace-format",
   "kithara-devtools",
+  "kithara-devtools-*",
   "kithara-fuzz",
   "kithara-*-tests",
   "kithara-test-*",
@@ -139,8 +139,22 @@ lockbud_exclude = [
   "kithara-app-tests",
   "kithara-audio-tests",
   "kithara-broadcast-tests",
+  "kithara-decode-gapless-tests",
+  "kithara-decode-seek-tests",
   "kithara-decode-tests",
   "kithara-devtools",
+  "kithara-devtools-arch",
+  "kithara-devtools-context",
+  "kithara-devtools-idioms",
+  "kithara-devtools-perf",
+  "kithara-devtools-quality",
+  "kithara-devtools-ratchet",
+  "kithara-devtools-similarity",
+  "kithara-devtools-stress",
+  "kithara-devtools-style",
+  "kithara-devtools-test",
+  "kithara-devtools-trace-format",
+  "kithara-devtools-viz",
   "kithara-dsp-tests",
   "kithara-effects-tests",
   "kithara-ffi-web-analysis-tests",
@@ -635,6 +649,8 @@ packages = [
   "xtask",
   "kithara-app",
   "kithara-decode-tests",
+  "kithara-decode-gapless-tests",
+  "kithara-decode-seek-tests",
 ]
 
 # Cargo applies an unqualified workspace feature to every selected package
@@ -683,7 +699,18 @@ cargo.exclude = [
   "kithara-ui-input",
   "kithara-ui-shaping",
   "kithara-devtools",
+  "kithara-devtools-arch",
+  "kithara-devtools-context",
+  "kithara-devtools-idioms",
+  "kithara-devtools-perf",
+  "kithara-devtools-quality",
+  "kithara-devtools-ratchet",
+  "kithara-devtools-similarity",
+  "kithara-devtools-stress",
+  "kithara-devtools-style",
+  "kithara-devtools-test",
   "kithara-devtools-trace-format",
+  "kithara-devtools-viz",
   "xtask",
   "kithara-test-args",
   "kithara-test-utils",
@@ -702,6 +729,8 @@ cargo.packages = [
   "kithara-apple",
   "kithara-audio-tests",
   "kithara-decode",
+  "kithara-decode-gapless-tests",
+  "kithara-decode-seek-tests",
   "kithara-decode-tests",
   "kithara-dsp",
   "kithara-effects-tests",
@@ -790,6 +819,8 @@ cargo.packages = [
   "kithara-command",
   "kithara-config",
   "kithara-decode",
+  "kithara-decode-gapless-tests",
+  "kithara-decode-seek-tests",
   "kithara-decode-tests",
   "kithara-download",
   "kithara-drm",
@@ -875,6 +906,8 @@ default_flash = true
 default_no_block = false
 cargo.packages = [
   "kithara-audio-tests",
+  "kithara-decode-gapless-tests",
+  "kithara-decode-seek-tests",
   "kithara-decode-tests",
   "kithara-file-tests",
   "kithara-hls-tests",
@@ -976,7 +1009,12 @@ cargo.packages = ["kithara-assets"]
 cargo.profile = "test-release"
 
 [test.lanes.decode]
-cargo.packages = ["kithara-decode", "kithara-decode-tests"]
+cargo.packages = [
+  "kithara-decode",
+  "kithara-decode-tests",
+  "kithara-decode-gapless-tests",
+  "kithara-decode-seek-tests",
+]
 cargo.profile = "test-release"
 
 [test.lanes.dsp]
@@ -1071,7 +1109,22 @@ cargo.profile = "test-release"
 # and the generators that write the CI pipelines. None of it ships.
 [test.lanes.tooling]
 default_backend = "none"
-cargo.packages = ["kithara-devtools-trace-format", "kithara-devtools", "xtask"]
+cargo.packages = [
+  "kithara-devtools",
+  "kithara-devtools-arch",
+  "kithara-devtools-context",
+  "kithara-devtools-idioms",
+  "kithara-devtools-perf",
+  "kithara-devtools-quality",
+  "kithara-devtools-ratchet",
+  "kithara-devtools-similarity",
+  "kithara-devtools-stress",
+  "kithara-devtools-style",
+  "kithara-devtools-test",
+  "kithara-devtools-trace-format",
+  "kithara-devtools-viz",
+  "xtask",
+]
 cargo.profile = "test-release"
 runner.nextest.ignore_default_filter = true
 # These crates declare no `flash` feature — the virtual clock is a property of
@@ -1389,6 +1442,16 @@ pr_review_line_limit = 5000
 # project migration, so a moved known failure stays known while a new failure
 # still blocks the pipeline.
 [ext.ci.verdict.id_aliases]
+"kithara-decode-tests::decode::decoder_seek_tests::" = "kithara-decode-seek-tests::decode::decoder_seek_tests::"
+"kithara-decode-tests::decode::timeline_tests::" = "kithara-decode-seek-tests::decode::timeline_tests::"
+"kithara-decode-tests::decode_heavy::stress_seek_random::" = "kithara-decode-seek-tests::decode_heavy::stress_seek_random::"
+"kithara-decode-tests::decode_heavy::stress_timeline::" = "kithara-decode-seek-tests::decode_heavy::stress_timeline::"
+"kithara-decode-tests::decode::mp3_id3_gapless::" = "kithara-decode-gapless-tests::decode::mp3_id3_gapless::"
+"kithara-decode-tests::decode_heavy::gapless_encoding_parity::" = "kithara-decode-gapless-tests::decode_heavy::gapless_encoding_parity::"
+"kithara-decode-tests::decode_heavy::gapless_offline_e2e::" = "kithara-decode-gapless-tests::decode_heavy::gapless_offline_e2e::"
+"kithara-decode-tests::decode_heavy::gapless_parity::" = "kithara-decode-gapless-tests::decode_heavy::gapless_parity::"
+"kithara-decode-tests::decode_heavy::gapless_startup_regressions::" = "kithara-decode-gapless-tests::decode_heavy::gapless_startup_regressions::"
+"kithara-decode-tests::decode_heavy::generated_gapless_hls::" = "kithara-decode-gapless-tests::decode_heavy::generated_gapless_hls::"
 "kithara-play-tests::play::quality_switch_continuity::" = "kithara-play-quality-switch-tests::play::quality_switch_continuity::"
 "kithara-play-tests::play::resource_regressions::" = "kithara-play-resource-tests::play::resource_regressions::"
 "kithara-play-tests::play::hls_seek_middle_no_queue::" = "kithara-play-seek-tests::play::hls_seek_middle_no_queue::"
@@ -3103,18 +3166,10 @@ checks = [
 program = "just"
 steps = [
   { args = [
-    "lint",
-    "full",
-  ], label = "full lint gate", args_by_kind = { branch = [
     "check",
     "clippy",
-  ], merge-request = [
-    "check",
-    "clippy",
-  ], quarantine = [
-    "check",
-    "clippy",
-  ] } },
+    "--lane=apple",
+  ], label = "Apple Clippy gate" },
 ]
 role = "platforms"
 kinds_gitlab = [
@@ -3150,7 +3205,8 @@ steps = [
   { args = [
     "check",
     "workspace",
-  ], label = "MSRV workspace check", env = { RUSTUP_TOOLCHAIN = "{pin.msrv_toolchain}" } },
+    "--lane=apple",
+  ], label = "Apple MSRV check", env = { RUSTUP_TOOLCHAIN = "{pin.msrv_toolchain}" } },
 ]
 role = "platforms"
 kinds_gitlab = ["platforms", "main", "nightly"]
@@ -3224,6 +3280,8 @@ steps = [
   { args = [
     "test",
     "run",
+    "--lane=apple",
+    "--platform=apple",
     "--flash=on",
     "--no-block=on",
     "--profile",
@@ -3234,24 +3292,6 @@ steps = [
     "--lane=apple",
     "--platform=apple",
     "--selection-output=.ci-artifacts/junit/apple-test.selection.json",
-    "--flash=on",
-    "--no-block=on",
-    "--profile",
-    "ci",
-  ], merge-request = [
-    "test",
-    "run",
-    "--lane=apple",
-    "--platform=apple",
-    "--flash=on",
-    "--no-block=on",
-    "--profile",
-    "ci",
-  ], quarantine = [
-    "test",
-    "run",
-    "--lane=apple",
-    "--platform=apple",
     "--flash=on",
     "--no-block=on",
     "--profile",
@@ -3268,35 +3308,6 @@ kinds_gitlab = [
   "nightly",
   "release",
 ]
-kinds_github = []
-timeout_minutes = 60
-
-[ext.ci.lanes.apple-test-utils]
-semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
-  "apple-sdk",
-] }
-cache_group = "macos"
-label = "Apple"
-os = "macos"
-tools = ["cargo", "just", "sccache", "kache", "swift", "xcodebuild", "xcodegen"]
-checks = [
-  { tool = "xcodebuild", args = [
-    "-version",
-  ] },
-  { tool = "xcodebuild", args = [
-    "-checkFirstLaunchStatus",
-  ] },
-]
-kinds_refused = { quarantine = "quarantine pipelines do not run Apple test utilities" }
-program = "just"
-steps = [
-  { args = [
-    "test",
-    "test-utils",
-  ], label = "Test utilities at checked-out revision" },
-]
-role = "platforms"
-kinds_gitlab = ["platforms", "main", "nightly"]
 kinds_github = []
 timeout_minutes = 60
 
@@ -3323,6 +3334,8 @@ steps = [
   { args = [
     "test",
     "run",
+    "--lane=apple",
+    "--platform=apple",
     "--flash=off",
     "--profile",
     "ci",
@@ -3897,7 +3910,7 @@ paths = [
 # carry the very patterns they detect. `style` does NOT drop them - comment
 # hygiene, doc size, and ordering are about the source an agent reads, and
 # tooling source is read like any other.
-tooling_paths = ["crates/kithara-devtools/**"]
+tooling_paths = ["crates/kithara-devtools/**", "crates/kithara-devtools-*/**"]
 modules = []
 # Hard-correctness rules that must scan the FULL tree (tests included),
 # bypassing the `paths` exclusions above. Each runs in a second ast-grep pass
@@ -4064,7 +4077,7 @@ sources = ["xtask/src/ci/command.rs"]
 timeout_minutes = 10
 
 [ext.ci.planning.dedicated.ci-report]
-owner = "crates/kithara-devtools/src/ci_report.rs"
+owner = "crates/kithara-devtools-quality/src/ci_report.rs"
 platforms = ["linux", "macos"]
 kinds = []
 semantics = { kind = "evidence-control", acceptance = "source-run-and-attempt", reports = [
@@ -4072,7 +4085,7 @@ semantics = { kind = "evidence-control", acceptance = "source-run-and-attempt", 
 ] }
 sources = [
   ".github/workflows/report.yml",
-  "crates/kithara-devtools/src/ci_report.rs",
+  "crates/kithara-devtools-quality/src/ci_report.rs",
 ]
 parameters = ["run", "attempt"]
 timeout_minutes = 10
@@ -4129,7 +4142,7 @@ parameters = ["filter", "backend"]
 timeout_minutes = 180
 
 [ext.ci.planning.dedicated.stress]
-owner = "crates/kithara-devtools/src/stress/command.rs"
+owner = "crates/kithara-devtools-stress/src/command.rs"
 platforms = ["linux", "macos"]
 kinds = []
 semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
@@ -4139,7 +4152,7 @@ semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
 ] }
 sources = [
   ".github/workflows/stress.yml",
-  "crates/kithara-devtools/src/stress/command.rs",
+  "crates/kithara-devtools-stress/src/command.rs",
 ]
 parameters = [
   "subject",
@@ -4156,7 +4169,7 @@ parameters = [
 timeout_minutes = 1380
 
 [ext.ci.planning.dedicated.stress-report]
-owner = "crates/kithara-devtools/src/stress_report/mod.rs"
+owner = "crates/kithara-devtools-stress/src/report/mod.rs"
 platforms = ["linux", "macos"]
 kinds = []
 semantics = { kind = "evidence-control", acceptance = "all-expected-shards", reports = [
@@ -4164,13 +4177,13 @@ semantics = { kind = "evidence-control", acceptance = "all-expected-shards", rep
 ] }
 sources = [
   ".github/workflows/stress.yml",
-  "crates/kithara-devtools/src/stress_report/mod.rs",
+  "crates/kithara-devtools-stress/src/report/mod.rs",
 ]
 needs = ["stress"]
 timeout_minutes = 30
 
 [ext.ci.planning.dedicated.test-census]
-owner = "crates/kithara-devtools/src/test/census.rs"
+owner = "crates/kithara-devtools-test/src/census.rs"
 platforms = ["linux", "macos"]
 kinds = []
 semantics = { kind = "validation", acceptance = "complete-inventory", reports = [
@@ -4178,19 +4191,19 @@ semantics = { kind = "validation", acceptance = "complete-inventory", reports = 
 ] }
 sources = [
   ".github/workflows/test-census.yml",
-  "crates/kithara-devtools/src/test/census.rs",
+  "crates/kithara-devtools-test/src/census.rs",
 ]
 parameters = ["before", "after", "renames"]
 timeout_minutes = 120
 
 [ext.ci.planning.dedicated.test-census-compare]
-owner = "crates/kithara-devtools/src/test/census.rs"
+owner = "crates/kithara-devtools-test/src/census.rs"
 platforms = ["linux", "macos"]
 kinds = []
 semantics = { kind = "evidence-control", acceptance = "inventory-identity-equality" }
 sources = [
   ".github/workflows/test-census.yml",
-  "crates/kithara-devtools/src/test/census.rs",
+  "crates/kithara-devtools-test/src/census.rs",
 ]
 needs = ["test-census"]
 timeout_minutes = 30
@@ -4278,7 +4291,6 @@ timeout_minutes = 180
 ".gitlab/ci/apple.yml::apple:swift-test" = ["apple-swift-test"]
 ".gitlab/ci/apple.yml::apple:test" = ["apple-test"]
 ".gitlab/ci/apple.yml::apple:test-flash-off" = ["apple-test-flash-off"]
-".gitlab/ci/apple.yml::apple:test-utils" = ["apple-test-utils"]
 ".gitlab/ci/apple.yml::apple:xcframework" = ["apple-xcframework"]
 ".gitlab/ci/deep.yml::deep:bench" = ["deep-bench"]
 ".gitlab/ci/deep.yml::deep:perf" = ["deep-perf"]

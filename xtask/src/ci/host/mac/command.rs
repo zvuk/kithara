@@ -90,10 +90,12 @@ pub(in crate::ci::host) fn provision(provision: &Provision<'_>) -> Result<()> {
     );
     let process = Process::new(&std::env::current_dir()?, vars);
     let runners = RunnerManager::new(&config, &process);
+    let services = ServiceInstaller::new(&config, &process);
     runners.enrol_control()?;
-    provision.as_root("mac", "install-services")?;
-    runners.configure()?;
-    runners.activate()?;
+    services.replace_binary()?;
+    provision.as_root_executable(&services.replaceable_binary(), "mac", "install-services")?;
+    let changed_runners = runners.configure()?;
+    runners.activate_provisioned(&changed_runners)?;
     info!(platform = "mac", "host provisioned from this commit");
     Ok(())
 }
@@ -129,7 +131,9 @@ pub(crate) fn run(args: &MacArgs) -> Result<()> {
         }
         MacCommand::ReplaceBinary => ServiceInstaller::new(&config, &process).replace_binary(),
         MacCommand::ActivateBridge => ServiceInstaller::new(&config, &process).activate_bridge(),
-        MacCommand::ConfigureRunners => RunnerManager::new(&config, &process).configure(),
+        MacCommand::ConfigureRunners => RunnerManager::new(&config, &process)
+            .configure()
+            .map(|_| ()),
         MacCommand::Activate => RunnerManager::new(&config, &process).activate(),
         MacCommand::GuestPrepare => RunnerManager::new(&config, &process).prepare_guest(),
         MacCommand::SmokeAndroid => RunnerManager::new(&config, &process).smoke_android(),

@@ -1,5 +1,6 @@
 use kithara::platform::sync::Arc;
 
+pub use super::session::{FfiRealtimeOutput, set_host_output};
 use crate::{
     asset::FfiAssetStore,
     types::{FfiActionAtItemEnd, FfiCrossfadeSettings, FfiKeyOptions, FfiPlaybackOrder},
