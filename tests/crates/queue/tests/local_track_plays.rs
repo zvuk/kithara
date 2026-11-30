@@ -5,7 +5,7 @@ use kithara::{
     abr::AbrMode,
     audio::AudioEvent,
     decode::DecoderBackend,
-    events::{EventReceiver, TrackId},
+    events::{EventBus, EventReceiver, TrackId},
     platform::{
         time::{self, Duration, timeout},
         tokio::sync::broadcast::error::{RecvError, TryRecvError},
@@ -65,16 +65,8 @@ async fn build_fixture_url(kind: LocalSource, helper: &TestServerHelper) -> Url 
     }
 }
 
-/// Drain `rx` non-blockingly and return the most recent sink-truth
-/// `PlaybackProgress` position seen (seconds), or `None` if none is
-/// buffered. Reads an event-sourced position WITHOUT consuming virtual
-/// time — the caller brackets it around a body-level (virtualized)
-/// `time::sleep`. Deliberately does NOT fall back to the tick cache: the
-/// REAL-clock background tick loop refreshes that cache, so it goes stale
-/// once an event-driven wait collapses real time. Callers decide what an
-/// empty buffer means (a live-playback window waits for the next event; a
-/// PAUSE window — where progress is silent by design — reads the frozen
-/// `Queue::position_seconds()` explicitly).
+/// Drain buffered events without advancing virtual time and return the most
+/// recent PCM-read position in seconds.
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
 fn drain_latest_position(rx: &mut EventReceiver<TestEvent>) -> Option<f64> {
     let mut latest: Option<f64> = None;
@@ -96,69 +88,53 @@ fn drain_latest_position(rx: &mut EventReceiver<TestEvent>) -> Option<f64> {
 
 #[kithara_test_utils::kithara::flash(io)]
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
-async fn receive_progress(
-    rx: &mut EventReceiver<TestEvent>,
-    mut lagged: impl FnMut() -> Option<f64>,
-) -> Result<f64, String> {
+async fn receive_progress(rx: &mut EventReceiver<TestEvent>) -> Result<(), String> {
     loop {
-        hang_tick!("local track awaits sink PlaybackProgress".to_owned());
+        hang_tick!("local track awaits PlaybackProgress".to_owned());
         let received = timeout(__hang_detector.remaining(), rx.recv()).await;
         let received = received.unwrap_or_else(|_| {
-            hang_tick!("local track awaits sink PlaybackProgress".to_owned());
+            hang_tick!("local track awaits PlaybackProgress".to_owned());
             panic!("local track progress did not arrive")
         });
         match received.map(|env| env.event) {
-            Ok(TestEvent::Audio(AudioEvent::PlaybackProgress { position_ms, .. })) => {
+            Ok(TestEvent::Audio(AudioEvent::PlaybackProgress { .. })) => {
                 hang_reset!();
-                return Ok(Duration::from_millis(position_ms).as_secs_f64());
+                return Ok(());
             }
-            Ok(_) => {}
-            Err(RecvError::Lagged(_)) => {
-                if let Some(position) = lagged() {
-                    return Ok(position);
-                }
-            }
+            Ok(_) | Err(RecvError::Lagged(_)) => {}
             Err(RecvError::Closed) => return Err("event stream closed".to_string()),
         }
     }
 }
 
-/// Block for the next sink-truth `PlaybackProgress` and return its
-/// position (seconds). `recv()` parks on the virtual clock, so the offline
-/// render worker advances and a fresh progress event is emitted; this
-/// anchors a window endpoint to the SAME event clock as `drain_latest_position`
-/// instead of the REAL-clock-gated tick cache. A buffered event already
-/// past is fine — it is still event-sourced and on the render cadence.
-async fn next_progress_position(
+/// Wait for a PCM-read notification, allowing the offline worker to advance.
+async fn wait_for_progress(
     rx: &mut EventReceiver<TestEvent>,
     deadline: Duration,
-) -> Result<f64, String> {
-    timeout(deadline, receive_progress(rx, || None))
+) -> Result<(), String> {
+    timeout(deadline, receive_progress(rx))
         .await
         .map_err(|_| format!("no PlaybackProgress within {deadline:?}"))?
 }
 
-/// Collect `count` playback positions sampled on consecutive sink-truth
-/// `PlaybackProgress` events (real PCM-commit cadence under the virtual
-/// clock), then assert non-decreasing. Replaces a wall-clock sample loop
-/// whose REAL `sleep` would not park the engine. The fast-path seed keeps
-/// the first sample aligned with the current head.
+/// Sample the current queue position after each PCM-read notification.
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
 async fn sample_positions_via_progress(
     rx: &mut EventReceiver<TestEvent>,
-    queue: &QueueControl<TestPools>,
+    mut position: impl FnMut() -> f64,
     count: usize,
     deadline: Duration,
 ) -> Result<Vec<f64>, String> {
     let mut out = Vec::with_capacity(count);
-    out.push(queue.position_seconds().unwrap_or(0.0));
+    out.push(position());
     timeout(deadline, async {
         while out.len() < count {
             hang_tick!(format!(
                 "local playback sampled {} of {count} positions",
                 out.len()
             ));
-            out.push(receive_progress(rx, || Some(queue.position_seconds().unwrap_or(0.0))).await?);
+            receive_progress(rx).await?;
+            out.push(position());
             hang_reset!();
         }
         Ok::<(), String>(())
@@ -171,6 +147,29 @@ async fn sample_positions_via_progress(
         )
     })??;
     Ok(out)
+}
+
+#[kithara::test(tokio)]
+async fn buffered_audio_progress_does_not_replace_the_queue_position() {
+    let bus = EventBus::new(4);
+    let mut rx = bus.subscribe::<TestEvent>();
+    bus.publish(AudioEvent::PlaybackProgress {
+        position_ms: 452,
+        total_ms: None,
+        buffered_ms: None,
+    });
+    let mut confirmed = [0.58, 0.66].into_iter();
+
+    let samples = sample_positions_via_progress(
+        &mut rx,
+        || confirmed.next().expect("confirmed position"),
+        2,
+        Duration::from_millis(100),
+    )
+    .await
+    .expect("buffered event wakes the position sample");
+
+    assert_eq!(samples, [0.58, 0.66]);
 }
 
 fn assert_monotonic_nondecreasing(samples: &[f64], label: &str) {
@@ -248,7 +247,7 @@ async fn local_track_plays_end_to_end(
     // Subscribe before the actions that drive loading / playback so no
     // status or progress event can slip in before the first `recv`. The
     // queue bus is the player bus (`Queue::new` clones `player.bus()`),
-    // so audio sink-truth events arrive here too.
+    // so PCM-read notifications arrive here too.
     let mut rx = queue.subscribe();
 
     let track_id = queue
@@ -268,9 +267,14 @@ async fn local_track_plays_end_to_end(
     wait_for_position_event(&mut rx, &queue, 0.5, Duration::from_secs(15))
         .await
         .unwrap_or_else(|e| panic!("play fail [{label}]: {e}"));
-    let progress = sample_positions_via_progress(&mut rx, &queue, 5, Duration::from_secs(15))
-        .await
-        .unwrap_or_else(|e| panic!("sample fail [{label}]: {e}"));
+    let progress = sample_positions_via_progress(
+        &mut rx,
+        || queue.position_seconds().unwrap_or(0.0),
+        5,
+        Duration::from_secs(15),
+    )
+    .await
+    .unwrap_or_else(|e| panic!("sample fail [{label}]: {e}"));
     assert_monotonic_nondecreasing(&progress, &label);
 
     let duration = queue
@@ -321,7 +325,7 @@ async fn local_track_plays_end_to_end(
 
     // Audio progress reports source admission; playback position comes from
     // the queue's confirmed render snapshot, sampled with the render cursor.
-    next_progress_position(&mut rx, Duration::from_secs(10))
+    wait_for_progress(&mut rx, Duration::from_secs(10))
         .await
         .unwrap_or_else(|e| panic!("window start anchor [{label}]: {e}"));
     // Advance while the observer is delayed, as a contended runtime can do
@@ -341,7 +345,7 @@ async fn local_track_plays_end_to_end(
         .await;
     time::sleep(Duration::from_secs(2)).await;
     let _ = drain_latest_position(&mut rx);
-    next_progress_position(&mut rx, Duration::from_secs(10))
+    wait_for_progress(&mut rx, Duration::from_secs(10))
         .await
         .unwrap_or_else(|e| panic!("window end anchor [{label}]: {e}"));
     let control = queue.control();

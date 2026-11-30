@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeSet,
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -94,13 +95,134 @@ impl<'a> ToolchainInstaller<'a> {
     }
 
     pub(super) fn install_user_tools(&self) -> Result<()> {
-        require_macos()?;
-        self.require_user(&self.config.host.ci_user)?;
         self.install_rust()?;
         self.install_cargo_tools()?;
         self.install_android()?;
         info!("CI user toolchain installed");
         Ok(())
+    }
+
+    /// Synchronize the pinned Rust toolchains, components, and targets for the
+    /// CI account. Shared by first-time setup (`install-user-tools`) and live
+    /// host provisioning (`host:provision`) so both use one installation path.
+    pub(super) fn install_rust(&self) -> Result<()> {
+        require_macos()?;
+        self.require_user(&self.config.host.ci_user)?;
+        self.install_rust_toolchain()
+    }
+
+    /// Verify the host's installed Rust toolchain, components, and cross
+    /// targets against `--pins` using read-only `rustup` queries so a drifted
+    /// host fails preflight immediately instead of letting `rustup` download a
+    /// bare toolchain mid-job.
+    ///
+    /// Shared by [`super::storage::HostStorage::preflight`] and
+    /// [`super::command::provision`] so provisioning ends by proving the exact
+    /// invariant preflight enforces.
+    pub(super) fn verify_rust(&self, requested_toolchain: Option<&str>) -> Result<()> {
+        let stable = self.config.pins.stable_toolchain.as_str();
+        let default_output = self.rustup_query(&["default"], "read default Rust toolchain")?;
+        let default_toolchain = default_output.split_whitespace().next().unwrap_or_default();
+        if !toolchain_matches_pin(default_toolchain, stable) {
+            bail!(
+                "host does not match pins: rustup default is `{default_toolchain}`, expected \
+                 `{stable}`; run host:provision (KITHARA_PROVISION=1)"
+            );
+        }
+
+        let list_output =
+            self.rustup_query(&["toolchain", "list"], "list installed Rust toolchains")?;
+        let installed: Vec<&str> = list_output
+            .lines()
+            .filter_map(|line| line.split_whitespace().next())
+            .collect();
+        let Some(installed_stable) = installed
+            .iter()
+            .copied()
+            .find(|toolchain| toolchain_matches_pin(toolchain, stable))
+        else {
+            bail!(
+                "host does not match pins: pinned Rust toolchain `{stable}` is not installed; \
+                 run host:provision (KITHARA_PROVISION=1)"
+            );
+        };
+
+        if let Some(requested) = requested_toolchain
+            && !installed
+                .iter()
+                .any(|toolchain| toolchain_matches_pin(toolchain, requested))
+        {
+            bail!(
+                "host does not match pins: RUSTUP_TOOLCHAIN=`{requested}` is not installed on \
+                 this host; run host:provision (KITHARA_PROVISION=1)"
+            );
+        }
+
+        let components_output = self.rustup_query(
+            &[
+                "component",
+                "list",
+                "--installed",
+                "--toolchain",
+                installed_stable,
+            ],
+            "list installed Rust components",
+        )?;
+        let installed_components: Vec<&str> = components_output
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect();
+        let missing_components: Vec<&str> = crate::consts::MAC_STABLE_COMPONENTS
+            .iter()
+            .filter(|(_, reported_prefix)| {
+                !installed_components.iter().any(|entry| {
+                    *entry == *reported_prefix || entry.starts_with(&format!("{reported_prefix}-"))
+                })
+            })
+            .map(|(install_name, _)| *install_name)
+            .collect();
+        if !missing_components.is_empty() {
+            bail!(
+                "host does not match pins: Rust toolchain `{installed_stable}` is missing \
+                 component(s) {}; run host:provision (KITHARA_PROVISION=1)",
+                missing_components.join(", ")
+            );
+        }
+
+        let targets_output = self.rustup_query(
+            &[
+                "target",
+                "list",
+                "--installed",
+                "--toolchain",
+                installed_stable,
+            ],
+            "list installed Rust targets",
+        )?;
+        let installed_targets: BTreeSet<&str> = targets_output
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect();
+        let missing_targets: Vec<&str> = stable_targets()
+            .into_iter()
+            .filter(|target| !installed_targets.contains(target))
+            .collect();
+        if !missing_targets.is_empty() {
+            bail!(
+                "host does not match pins: Rust toolchain `{installed_stable}` is missing \
+                 target(s) {}; run host:provision (KITHARA_PROVISION=1)",
+                missing_targets.join(", ")
+            );
+        }
+        Ok(())
+    }
+
+    fn rustup_query(&self, args: &[&str], label: &str) -> Result<String> {
+        let mut command = self.process.command("rustup");
+        command.env_remove("RUSTUP_TOOLCHAIN").args(args);
+        self.process.capture_command(&mut command, label)
     }
 
     pub(super) fn install_cache(&self) -> Result<PathBuf> {
@@ -132,12 +254,13 @@ impl<'a> ToolchainInstaller<'a> {
         Ok(directory)
     }
 
-    fn install_rust(&self) -> Result<()> {
+    fn install_rust_toolchain(&self) -> Result<()> {
         let home = self.ci_home();
         let cargo_home = home.join(".cargo");
         let rustup_home = home.join(".rustup");
         let cargo_bin = cargo_home.join("bin");
         fs::create_dir_all(&cargo_bin)?;
+        fs::create_dir_all(&rustup_home)?;
         // The macOS guest reaches these over a share and traverses them as its
         // own account, so they have to stay readable to everyone. A directory
         // left at 0750 is not an error here and is a missing `cargo` there:
@@ -174,6 +297,7 @@ impl<'a> ToolchainInstaller<'a> {
         let run = |args: &[&str], label: &str| -> Result<()> {
             let mut command = self.process.command(&rustup);
             command
+                .env_remove("RUSTUP_TOOLCHAIN")
                 .env("CARGO_HOME", &cargo_home)
                 .env("RUSTUP_HOME", &rustup_home)
                 .args(args);
@@ -235,16 +359,14 @@ impl<'a> ToolchainInstaller<'a> {
             &["default", &self.config.pins.stable_toolchain],
             "select stable Rust",
         )?;
-        run(
-            &[
-                "component",
-                "add",
-                "clippy",
-                "llvm-tools-preview",
-                "rustfmt",
-            ],
-            "install Rust components",
-        )?;
+        let mut component_args = vec!["component", "add"];
+        component_args.extend(
+            crate::consts::MAC_STABLE_COMPONENTS
+                .iter()
+                .map(|(install_name, _)| *install_name),
+        );
+        component_args.extend(["--toolchain", self.config.pins.stable_toolchain.as_str()]);
+        run(&component_args, "install Rust components")?;
         for target in stable_targets() {
             run(
                 &[
@@ -566,7 +688,7 @@ fn replace_symlink(_source: &Path, _target: &Path) -> Result<()> {
 
 /// Every Apple xcframework slice target, plus the Android and WASM targets
 /// the other lanes on this host build.
-fn stable_targets() -> Vec<&'static str> {
+pub(super) fn stable_targets() -> Vec<&'static str> {
     crate::consts::SLICE_TARGETS
         .iter()
         .flat_map(|(_, targets)| targets.iter().copied())
@@ -576,6 +698,11 @@ fn stable_targets() -> Vec<&'static str> {
             "x86_64-linux-android",
         ])
         .collect()
+}
+
+fn toolchain_matches_pin(toolchain: &str, expected: &str) -> bool {
+    !toolchain.is_empty()
+        && (toolchain == expected || toolchain.starts_with(&format!("{expected}-")))
 }
 
 fn path_text(path: &Path) -> Result<&str> {
@@ -632,6 +759,190 @@ mod tests {
                 "{target} is built for an Apple slice but the host never installs it"
             );
         }
+    }
+
+    #[test]
+    fn install_rust_toolchain_selects_pinned_default_components_and_targets() {
+        use crate::ci::process::Recording;
+
+        let directory = tempfile::tempdir().unwrap();
+        let mut config = crate::ci::config::fixture();
+        config.host.host_root = directory.path().join("host");
+        config.host.brew_root = directory.path().join("brew");
+        let rustup_source = config.host.brew_root.join("opt/rustup/libexec/bin/rustup");
+        fs::create_dir_all(rustup_source.parent().unwrap()).unwrap();
+        fs::write(&rustup_source, b"#!/bin/sh\n").unwrap();
+
+        let process = Process::recording(directory.path(), Recording::default());
+        ToolchainInstaller::new(&config, &process)
+            .install_rust_toolchain()
+            .unwrap();
+
+        let recorded = process.recorded().unwrap();
+        let args_list: Vec<Vec<&str>> = recorded
+            .steps()
+            .iter()
+            .map(|step| step.args.iter().map(String::as_str).collect())
+            .collect();
+        let stable = config.pins.stable_toolchain.as_str();
+        assert!(
+            args_list.contains(&vec![
+                "toolchain",
+                "install",
+                stable,
+                "--component",
+                "rust-src"
+            ]),
+            "must install pinned stable toolchain {stable}: {args_list:?}"
+        );
+        assert!(
+            args_list.contains(&vec!["default", stable]),
+            "must set rustup default to {stable}: {args_list:?}"
+        );
+        assert!(
+            args_list.contains(&vec![
+                "component",
+                "add",
+                "clippy",
+                "llvm-tools-preview",
+                "rustfmt",
+                "rust-src",
+                "--toolchain",
+                stable,
+            ]),
+            "must install pinned components explicitly against {stable}: {args_list:?}"
+        );
+        for target in stable_targets() {
+            assert!(
+                args_list.contains(&vec!["target", "add", target, "--toolchain", stable]),
+                "must install target {target} on {stable}: {args_list:?}"
+            );
+        }
+        assert!(
+            recorded
+                .steps()
+                .iter()
+                .all(|step| !step.env.contains_key("RUSTUP_TOOLCHAIN")),
+            "rustup setup must clear RUSTUP_TOOLCHAIN so an inherited override cannot redirect it"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn provision_repairs_a_missing_target_and_passes_the_preflight_check() {
+        use std::{collections::BTreeMap, ffi::OsString};
+
+        let directory = tempfile::tempdir().unwrap();
+        let mut config = crate::ci::config::fixture();
+        config.host.host_root = directory.path().join("host");
+        config.host.brew_root = directory.path().join("brew");
+        let state_dir = directory.path().join("rustup-state");
+        fs::create_dir_all(&state_dir).unwrap();
+
+        let stable = config.pins.stable_toolchain.clone();
+        fs::write(
+            state_dir.join("default"),
+            format!("{stable}-aarch64-apple-darwin\n"),
+        )
+        .unwrap();
+        fs::write(
+            state_dir.join("toolchains"),
+            format!("{stable}-aarch64-apple-darwin\n"),
+        )
+        .unwrap();
+        let initial_components = crate::consts::MAC_STABLE_COMPONENTS
+            .iter()
+            .map(|(_, prefix)| {
+                if *prefix == "rust-src" {
+                    (*prefix).to_owned()
+                } else {
+                    format!("{prefix}-aarch64-apple-darwin")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        fs::write(
+            state_dir.join("components"),
+            format!("{initial_components}\n"),
+        )
+        .unwrap();
+        let missing_android_targets = stable_targets()
+            .into_iter()
+            .filter(|target| *target != "aarch64-linux-android")
+            .collect::<Vec<_>>()
+            .join("\n");
+        fs::write(
+            state_dir.join("targets"),
+            format!("{missing_android_targets}\n"),
+        )
+        .unwrap();
+
+        let rustup_source = config.host.brew_root.join("opt/rustup/libexec/bin/rustup");
+        fs::create_dir_all(rustup_source.parent().unwrap()).unwrap();
+        let body = format!(
+            "#!/bin/sh\n\
+             set -eu\n\
+             STATE='{state}'\n\
+             case \"${{1:-}}:${{2:-}}\" in\n\
+               default:)\n\
+                 printf '%s (default)\\n' \"$(cat \"$STATE/default\")\"\n\
+                 ;;\n\
+               default:*)\n\
+                 printf '%s-aarch64-apple-darwin\\n' \"$2\" > \"$STATE/default\"\n\
+                 ;;\n\
+               toolchain:list)\n\
+                 cat \"$STATE/toolchains\"\n\
+                 ;;\n\
+               toolchain:install)\n\
+                 printf '%s-aarch64-apple-darwin\\n' \"$3\" >> \"$STATE/toolchains\"\n\
+                 ;;\n\
+               component:list)\n\
+                 cat \"$STATE/components\"\n\
+                 ;;\n\
+               component:add)\n\
+                 ;;\n\
+               target:list)\n\
+                 cat \"$STATE/targets\"\n\
+                 ;;\n\
+               target:add)\n\
+                 printf '%s\\n' \"$3\" >> \"$STATE/targets\"\n\
+                 ;;\n\
+               set:profile)\n\
+                 ;;\n\
+             esac\n",
+            state = state_dir.display()
+        );
+        crate::testing::install_script(&rustup_source, &body);
+
+        let ci_bin = config
+            .host
+            .host_root
+            .join("home")
+            .join(&config.host.ci_user)
+            .join(".cargo/bin");
+        let path = std::env::join_paths([
+            ci_bin.as_path(),
+            rustup_source.parent().unwrap(),
+            Path::new("/usr/bin"),
+            Path::new("/bin"),
+        ])
+        .unwrap();
+        let mut vars = BTreeMap::new();
+        vars.insert(OsString::from("PATH"), path);
+        let process = Process::new(directory.path(), vars);
+        let installer = ToolchainInstaller::new(&config, &process);
+
+        let before = installer
+            .verify_rust(None)
+            .expect_err("a normal job on a host missing a target must fail preflight");
+        let message = format!("{before:#}");
+        assert!(message.contains("host does not match pins"), "{message}");
+        assert!(message.contains("aarch64-linux-android"), "{message}");
+
+        installer.install_rust_toolchain().unwrap();
+        installer
+            .verify_rust(None)
+            .expect("provisioning must repair the missing target and pass the preflight check");
     }
 
     #[test]

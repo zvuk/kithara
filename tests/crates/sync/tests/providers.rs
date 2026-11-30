@@ -18,11 +18,14 @@ const CROSS_STYLE: &[&str] = &[
     "rhythm_wav_house_124_aligned",
     "rhythm_wav_breakbeat_140_aligned",
 ];
-pub(super) const LIBRARY: &[&str] = &["library_flac_song2", "library_flac_slowtechno"];
+pub(super) const LIBRARY: &[&str] = &[
+    "library_flac_48k_zvuk_48087747",
+    "library_flac_48k_zvuk_158047584",
+];
 /// Richie Hawtin - The Tunnel, a straight-kick track with a steady grid.
 pub(super) const TUNNEL: &[&str] = &["library_mp3_zvuk_27390231"];
 /// A straight 48 kHz techno track, the Tunnel's counterpart at the session rate.
-pub(super) const NEWTECHNO: &[&str] = &["library_flac_newtechno"];
+pub(super) const ZVUK_176114086: &[&str] = &["library_flac_48k_zvuk_176114086"];
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Provider {
     Synthetic,
@@ -43,7 +46,7 @@ impl Provider {
         Self::HlsSame(HlsProtection::Drm),
         Self::Library(LIBRARY),
         Self::Library(TUNNEL),
-        Self::Library(NEWTECHNO),
+        Self::Library(ZVUK_176114086),
         Self::Mp3Same,
         Self::Mp3Distinct,
         Self::HlsMp3(HlsProtection::Plain),

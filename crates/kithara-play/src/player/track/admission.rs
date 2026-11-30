@@ -358,37 +358,81 @@ impl PlayerImpl {
             }
             None => return Err(PlayError::Untimed),
         };
-        let mut commands = self.lane_changes(false)?;
-        let through = commands.operations.partition_point(|operation| {
-            operation
-                .frame_for(commands.segment)
-                .is_some_and(|at| at <= frame)
-        });
-        commands.operations = &commands.operations[..through];
-        let speeds = commands
-            .indexed()
-            .filter_map(|(at, seq, ordinal, change)| match change {
-                PlannedChange::Speed(curve) => Some((at, seq, ordinal, curve)),
-                PlannedChange::Jump(_) => None,
+        let segment = self.segment.id;
+        let declick = self
+            .geometry
+            .declick
+            .get()
+            .to_u64()
+            .ok_or(PlayError::Untimed)?;
+        let operations = self.lane_commands.operations();
+        let first = operations.partition_point(|operation| operation.frame_for(segment).is_none());
+        let known = &operations[first..];
+        let mut current: Option<HashSet<Seq>> = None;
+        let mut is_projected = |operation: &LaneOperation| -> bool {
+            if operation.applied || operation.basis.is_empty() {
+                return true;
+            }
+            let pending = current.get_or_insert_with(|| {
+                self.lane
+                    .sender()
+                    .into_iter()
+                    .flat_map(Sender::current_pending)
+                    .collect()
             });
-        let anchor = speeds
-            .clone()
-            .rev()
-            .find(|(_, _, _, curve)| match curve {
+            pending.contains(&operation.seq)
+        };
+        let maximum = u64::MAX - declick;
+        let overflow = known.partition_point(|operation| {
+            operation.frame_for(segment).is_some_and(|at| at <= maximum)
+        });
+        if known[overflow..].iter().any(|operation| {
+            matches!(operation.command, LaneCommand::Jump { .. }) && is_projected(operation)
+        }) {
+            return Err(PlayError::Untimed);
+        }
+        let through = known.partition_point(|operation| {
+            operation.frame_for(segment).is_some_and(|at| at <= frame)
+        });
+        let prefix = &known[..through];
+        let mut anchor_index = None;
+        for (index, operation) in prefix.iter().enumerate().rev() {
+            let (LaneCommand::SetSpeed(curve) | LaneCommand::Segment { speed: curve, .. }) =
+                &operation.command
+            else {
+                continue;
+            };
+            if !is_projected(operation) {
+                continue;
+            }
+            let resets_origin = match curve {
                 SpeedCurve::Constant(_)
                 | SpeedCurve::Approach(_)
                 | SpeedCurve::ApproachSteps(_) => true,
                 SpeedCurve::Steps(steps) => steps.first().is_some_and(|(at, _)| *at == 0),
                 SpeedCurve::Ramp { .. } => false,
-            })
-            .map(|(at, seq, ordinal, _)| (at, seq, ordinal));
+            };
+            if resets_origin {
+                anchor_index = Some(index);
+                break;
+            }
+        }
         let base = SpeedCurve::Constant(self.segment.speed);
         let mut curve = &base;
         let mut origin = f64::from(self.segment.speed);
         let mut start = 0;
-        for (at, _, _, next) in speeds.skip_while(|(at, seq, ordinal, _)| {
-            anchor.is_some_and(|anchor| (*at, *seq, *ordinal) < anchor)
-        }) {
+        for operation in &prefix[anchor_index.unwrap_or(0)..] {
+            let (LaneCommand::SetSpeed(next) | LaneCommand::Segment { speed: next, .. }) =
+                &operation.command
+            else {
+                continue;
+            };
+            if !is_projected(operation) {
+                continue;
+            }
+            let Some(at) = operation.frame_for(segment) else {
+                continue;
+            };
             origin = curve_speed(curve, origin, at.saturating_sub(start))?;
             curve = next;
             start = at;

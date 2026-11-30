@@ -23,7 +23,7 @@ use kithara_render::bridge::{Fade, FadeDir, Slot, SlotSnapshot, SlotState};
 use kithara_test_utils::tracing;
 
 use super::{
-    cases::NEWTECHNO_PHRASE,
+    cases::ZVUK_176114086_PHRASE,
     consumed::{Capture, SourceIdentity},
     control::{CONTROL_GAIN, DecodedRecorder},
     imports::*,
@@ -41,11 +41,11 @@ const SOURCES: &[&str] = &[
     "rhythm_wav_breakbeat_140_aligned",
 ];
 const REAL_SOURCES: &[&str] = &[
-    "library_flac_song2",
-    "library_flac_slowtechno",
-    "library_flac_newtechno",
-    "library_flac_ryabina",
-    "library_flac_song1",
+    "library_flac_48k_zvuk_48087747",
+    "library_flac_48k_zvuk_158047584",
+    "library_flac_48k_zvuk_176114086",
+    "library_flac_48k_zvuk_113675858",
+    "library_flac_48k_zvuk_122881119",
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -858,6 +858,7 @@ fn reference(
             // A frame's endpoint is the next frame's start, so each coordinate is
             // projected once and carried into the following frame.
             let mut carried = None;
+            let mut speeds = super::control::SourceSpeeds::default();
             let active_start = active.start;
             for session in active {
                 let offset = u64::try_from(session - active_start).expect("source offset");
@@ -869,7 +870,8 @@ fn reference(
                     .source_ratio_at(offset + 1)
                     .expect("physical source endpoint");
                 carried = Some(endpoint);
-                let speed = super::control::physical_source_speed(physical, endpoint)
+                let speed = speeds
+                    .between(physical, endpoint)
                     .expect("actual source speed");
                 let position = if shift == Some(interval.voice) {
                     (
@@ -1241,17 +1243,14 @@ impl QueueMusic {
             let path_secs = path_started.elapsed().as_secs_f64();
             let grid_started = WallInstant::now();
             let model = provider.beat_grid(index);
-            let model = if !self.forward_oracle && *name == "library_flac_ryabina" {
-                Arc::new(ryabina_listening_grid(&model))
-            } else {
-                model
-            };
             let entry = Position::from_secs_f64(start.seconds(Some(&model)));
             let pinned_cue = match *name {
-                "library_flac_newtechno" => Some((64, 28.045344540)),
-                "library_flac_ryabina" if self.forward_oracle => Some((128, 38.829567771)),
-                "library_flac_ryabina" => Some((96, 43.63635416666666)),
-                "library_flac_song1" => Some((64, 31.233890663)),
+                "library_flac_48k_zvuk_176114086" => Some((64, 29.664161797)),
+                "library_flac_48k_zvuk_113675858" if self.forward_oracle => {
+                    Some((128, 58.197003289))
+                }
+                "library_flac_48k_zvuk_113675858" => Some((96, 43.651788585)),
+                "library_flac_48k_zvuk_122881119" => Some((66, 32.153970477)),
                 _ => None,
             };
             if let Some((ordinal, seconds)) = pinned_cue {
@@ -3538,25 +3537,25 @@ async fn one_queue_crossfades_five_music_tracks_and_retargets_host_during_overla
     tracing("kithara_test::sync::queue321=info")
 )]
 #[case::rate_from_start(false, &[
-    ("library_flac_song2", Start::Seconds(0.0)),
-    ("library_flac_slowtechno", Start::Seconds(0.0)),
-    ("library_flac_newtechno", Start::Seconds(0.0)),
-    ("library_flac_ryabina", Start::Seconds(0.0)),
-    ("library_flac_song1", Start::Seconds(0.0)),
+    ("library_flac_48k_zvuk_48087747", Start::Seconds(0.0)),
+    ("library_flac_48k_zvuk_158047584", Start::Seconds(0.0)),
+    ("library_flac_48k_zvuk_176114086", Start::Seconds(0.0)),
+    ("library_flac_48k_zvuk_113675858", Start::Seconds(0.0)),
+    ("library_flac_48k_zvuk_122881119", Start::Seconds(0.0)),
 ], 0)]
 #[case::keylock_with_offsets(true, &[
-    ("library_flac_song2", Start::Seconds(0.0)),
-    ("library_flac_slowtechno", Start::Seconds(0.0)),
-    ("library_flac_newtechno", NEWTECHNO_PHRASE),
-    ("library_flac_ryabina", Start::Beat(96)),
-    ("library_flac_song1", Start::Beat(64)),
+    ("library_flac_48k_zvuk_48087747", Start::Seconds(0.0)),
+    ("library_flac_48k_zvuk_158047584", Start::Seconds(0.0)),
+    ("library_flac_48k_zvuk_176114086", ZVUK_176114086_PHRASE),
+    ("library_flac_48k_zvuk_113675858", Start::Beat(96)),
+    ("library_flac_48k_zvuk_122881119", Start::Beat(66)),
 ], 0)]
 #[case::keylock_after_silent_clock(true, &[
-    ("library_flac_song2", Start::Seconds(0.0)),
-    ("library_flac_slowtechno", Start::Seconds(0.0)),
-    ("library_flac_newtechno", NEWTECHNO_PHRASE),
-    ("library_flac_ryabina", Start::Beat(96)),
-    ("library_flac_song1", Start::Beat(64)),
+    ("library_flac_48k_zvuk_48087747", Start::Seconds(0.0)),
+    ("library_flac_48k_zvuk_158047584", Start::Seconds(0.0)),
+    ("library_flac_48k_zvuk_176114086", ZVUK_176114086_PHRASE),
+    ("library_flac_48k_zvuk_113675858", Start::Beat(96)),
+    ("library_flac_48k_zvuk_122881119", Start::Beat(66)),
 ], 60)]
 async fn one_queue_crossfades_five_real_tracks_through_four_public_next_requests(
     #[case] key_lock: bool,

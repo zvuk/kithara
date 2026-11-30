@@ -19,6 +19,11 @@ on:
           has to replace what the store already answers for.
         default: ""
         type: string
+    secrets:
+      KITHARA_DRM_PROD_AUTH_TOKEN:
+        required: false
+      KITHARA_DRM_PROD_SP_ZV_TOKEN:
+        required: false
   workflow_dispatch:
     inputs:
       required_lanes:
@@ -144,6 +149,9 @@ jobs:
       pr-tests: ${{ needs.authorize.outputs.pr-tests }}
       only: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && 'all' || inputs.required_lanes || '' }}
       fixture-refresh: ${{ inputs.fixture-refresh }}
+    secrets:
+      KITHARA_DRM_PROD_AUTH_TOKEN: ${{ secrets.KITHARA_DRM_PROD_AUTH_TOKEN }}
+      KITHARA_DRM_PROD_SP_ZV_TOKEN: ${{ secrets.KITHARA_DRM_PROD_SP_ZV_TOKEN }}
 
   deep:
     name: Deep
@@ -158,6 +166,9 @@ jobs:
       pr-tests: ${{ needs.authorize.outputs.pr-tests }}
       only: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && 'all' || inputs.required_lanes }}
       fixture-refresh: ${{ inputs.fixture-refresh }}
+    secrets:
+      KITHARA_DRM_PROD_AUTH_TOKEN: ${{ secrets.KITHARA_DRM_PROD_AUTH_TOKEN }}
+      KITHARA_DRM_PROD_SP_ZV_TOKEN: ${{ secrets.KITHARA_DRM_PROD_SP_ZV_TOKEN }}
 
   # Mutation testing is not scheduled from here: a push to the default branch
   # asks for every lane, and the suites cost hours. `dispatch.yml` runs them
@@ -176,6 +187,9 @@ jobs:
       pr-tests: ${{ needs.authorize.outputs.pr-tests }}
       only: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && 'all' || inputs.required_lanes }}
       fixture-refresh: ${{ inputs.fixture-refresh }}
+    secrets:
+      KITHARA_DRM_PROD_AUTH_TOKEN: ${{ secrets.KITHARA_DRM_PROD_AUTH_TOKEN }}
+      KITHARA_DRM_PROD_SP_ZV_TOKEN: ${{ secrets.KITHARA_DRM_PROD_SP_ZV_TOKEN }}
 
   quality:
     name: Quality
@@ -190,6 +204,9 @@ jobs:
       pr-tests: ${{ needs.authorize.outputs.pr-tests }}
       only: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && 'all' || inputs.required_lanes }}
       fixture-refresh: ${{ inputs.fixture-refresh }}
+    secrets:
+      KITHARA_DRM_PROD_AUTH_TOKEN: ${{ secrets.KITHARA_DRM_PROD_AUTH_TOKEN }}
+      KITHARA_DRM_PROD_SP_ZV_TOKEN: ${{ secrets.KITHARA_DRM_PROD_SP_ZV_TOKEN }}
 
   # A ready pull request runs everything, the UI suite included; a draft runs
   # it only when asked for by name.
