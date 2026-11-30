@@ -300,20 +300,16 @@ mod tests {
         );
         let missing = super::swift_test(&process, &tools, root).unwrap_err();
         assert!(missing.to_string().contains("XCFramework"));
-        assert!(
-            process
-                .recorded()
-                .unwrap()
-                .steps()
-                .iter()
-                .all(|step| step.program != "just")
-        );
-
         fs::create_dir_all(root.join("apple/KitharaFFIInternal.xcframework")).unwrap();
         super::swift_test(&process, &tools, root).unwrap();
         let recording = process.recorded().unwrap();
         assert!(recording.steps().iter().all(|step| step.program != "just"));
-        let test = recording.steps().last().unwrap();
+        let mut swift = recording
+            .steps()
+            .iter()
+            .filter(|step| step.program == "swift");
+        let test = swift.next().unwrap();
+        assert!(swift.next().is_none());
         assert_eq!(test.program, "swift");
         assert_eq!(test.args[..2], ["test", "--disable-xctest"]);
         assert_eq!(test.env["KITHARA_LOCAL_DEV"], "1");
