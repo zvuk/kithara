@@ -3,7 +3,7 @@ use std::process::Command;
 use anyhow::{Result, bail};
 use clap::{Args, ValueEnum};
 
-use crate::{Ctx, common::project::FeatureInvariant, consts};
+use crate::{Ctx, common::project::FeatureInvariant};
 
 #[derive(Debug, Args)]
 pub struct PowersetArgs {
@@ -62,7 +62,7 @@ fn plan(
             "check".to_owned(),
             "--feature-powerset".to_owned(),
             "--depth".to_owned(),
-            consts::DEPTH.to_owned(),
+            kithara_devtools_context::consts::DEPTH.to_owned(),
         ];
         if no_dev_deps {
             args.push("--no-dev-deps".to_owned());

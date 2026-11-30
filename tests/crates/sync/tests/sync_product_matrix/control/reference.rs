@@ -1322,8 +1322,8 @@ impl DecodedCapture {
                     let Some((frame, denominator)) = inverse.output_at(position) else {
                         continue;
                     };
-                    let frame = u64::try_from(frame / denominator.get())
-                        .map_err(|error| error.to_string())?;
+                    let frame =
+                        u64::try_from(frame / denominator).map_err(|error| error.to_string())?;
                     mapped_frame = Some((*inverse, frame));
                     frame
                 }
@@ -1394,8 +1394,7 @@ impl DecodedCapture {
         if self.rejected {
             return Err("decoder observer rejected or conflicted while capturing PCM".to_owned());
         }
-        let source =
-            i64::try_from(position.0 / position.1.get()).map_err(|error| error.to_string())?;
+        let source = i64::try_from(position.0 / position.1).map_err(|error| error.to_string())?;
         kernel.samples(|offset| {
             let frame = source
                 .checked_add(offset)
@@ -1417,8 +1416,7 @@ impl DecodedCapture {
         if self.rejected {
             return Err("decoder observer rejected or conflicted while capturing PCM".to_owned());
         }
-        let source =
-            i64::try_from(position.0 / position.1.get()).map_err(|error| error.to_string())?;
+        let source = i64::try_from(position.0 / position.1).map_err(|error| error.to_string())?;
         let mut window = [[0.0; 2]; (2 * SINC_RADIUS + 1) as usize];
         let mut through = 0;
         let expected = kernel.samples(|offset| {
@@ -1438,7 +1436,7 @@ impl DecodedCapture {
             .ok_or_else(|| "wrong-cue negative coordinate overflows".to_owned())?;
         // Shifted taps start one frame later, so reused taps were already admitted above.
         let prepared = &window[..through];
-        let wrong_cue = i64::try_from(shifted / position.1.get())
+        let wrong_cue = i64::try_from(shifted / position.1)
             .map_err(|error| error.to_string())
             .and_then(|source| {
                 kernel.samples(|offset| {
@@ -1561,7 +1559,7 @@ impl DecodedCapture {
         let mut window = [None::<(i64, [f32; N])>; (2 * SINC_RADIUS + 1) as usize];
         Ok(move |position: SourcePosition, speed: f64| {
             let source =
-                i64::try_from(position.0 / position.1.get()).map_err(|error| error.to_string())?;
+                i64::try_from(position.0 / position.1).map_err(|error| error.to_string())?;
             mapped_samples((position.0, position.1.get()), speed, |offset| {
                 let frame = source
                     .checked_add(offset)

@@ -86,14 +86,13 @@ fn tick(renderer: &mut Renderer, source: &mut u64) -> Vec<f32> {
         .render_quantum(chunk)
         .continue_value()
         .expect("rendered quantum")
-        .map(|output| {
+        .map_or_else(Default::default, |output| {
             output
                 .samples
                 .chunks_exact(usize::from(output.meta.spec.channels))
                 .map(|frame| frame[0])
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 fn after_gap(announced: bool) -> Vec<Vec<f32>> {

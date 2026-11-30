@@ -55,8 +55,7 @@ impl<'a> RequestContext<'a> {
         if tracing::enabled!(tracing::Level::TRACE) {
             let names: Vec<&str> = headers
                 .as_ref()
-                .map(|h| h.iter().map(|(k, _)| k).collect())
-                .unwrap_or_default();
+                .map_or_else(Default::default, |h| h.iter().map(|(k, _)| k).collect());
             tracing::trace!(%url, ?method, ?range, header_names = ?names, "fetch: outgoing FetchCmd");
         }
 

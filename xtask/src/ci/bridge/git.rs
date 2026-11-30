@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::Write,
     num::NonZeroU64,
@@ -8,7 +8,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use cargo_metadata::MetadataCommand;
+use glob::Pattern;
 use tempfile::NamedTempFile;
 
 use super::{
@@ -233,58 +233,18 @@ impl GitRepo {
             .collect())
     }
 
-    /// The workspace at `commit`: its members as `cargo metadata` reads them
-    /// from a checkout of it, and its CI catalog. The checkout stays between
-    /// ticks, so the next one rewrites only what the default branch changed.
+    /// The workspace at `commit`: its members read directly from the committed
+    /// Cargo manifests, and its CI catalog. Reading git blobs directly needs no
+    /// `cargo` binary (the bridge runs under the unprivileged sync user, which
+    /// has no Rust toolchain) and keeps no worktree checkout on disk.
     pub(super) fn workspace(&self, commit: &str) -> Result<Workspace> {
-        let tree = self.root.join("metadata-worktree");
-        if tree.exists() {
-            git_in(
-                &tree,
-                &["checkout", "--detach", "--force", "--quiet", commit],
-            )?;
-        } else {
-            self.run(
-                &[
-                    "worktree",
-                    "add",
-                    "--detach",
-                    "--force",
-                    path_text(&tree)?,
-                    commit,
-                ],
-                None,
-            )?;
-        }
-        let metadata = MetadataCommand::new()
-            .current_dir(&tree)
-            .no_deps()
-            .other_options(["--offline".to_owned()])
-            .exec()
+        let members = self
+            .workspace_members(commit)
             .with_context(|| format!("reading the workspace members at {commit}"))?;
-        let root = metadata.workspace_root.as_std_path();
-        let members = metadata
-            .workspace_packages()
-            .into_iter()
-            .map(|package| {
-                let manifest = package.manifest_path.as_std_path();
-                let dir = manifest
-                    .parent()
-                    .and_then(|dir| dir.strip_prefix(root).ok())
-                    .and_then(Path::to_str)
-                    .with_context(|| format!("locating {} in the workspace", package.name))?;
-                Ok(Member {
-                    name: package.name.to_string(),
-                    dir: dir.to_owned(),
-                    dependencies: package
-                        .dependencies
-                        .iter()
-                        .map(|dependency| dependency.name.clone())
-                        .collect(),
-                })
-            })
-            .collect::<Result<_>>()?;
-        let ci = KitharaExt::load(&tree)
+        let text = self
+            .file_at(commit, ".config/xtask.toml")?
+            .with_context(|| format!("missing .config/xtask.toml at {commit}"))?;
+        let ci = KitharaExt::from_toml(&text)
             .with_context(|| format!("reading the CI catalog at {commit}"))?
             .ci;
         let mut jobs: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -298,6 +258,102 @@ impl GitRepo {
             jobs,
             lanes: ci.lanes,
         })
+    }
+
+    fn workspace_members(&self, commit: &str) -> Result<Vec<Member>> {
+        let root_text = self
+            .file_at(commit, consts::CARGO_MANIFEST)?
+            .with_context(|| format!("missing {} at {commit}", consts::CARGO_MANIFEST))?;
+        let root = parse_manifest(&root_text, consts::CARGO_MANIFEST)?;
+        let workspace_renames = workspace_dep_renames(&root);
+        let dirs = self.workspace_member_dirs(commit, &root)?;
+        let mut members = Vec::with_capacity(dirs.len());
+        for dir in dirs {
+            let manifest_path = if dir.is_empty() {
+                consts::CARGO_MANIFEST.to_owned()
+            } else {
+                format!("{dir}/{}", consts::CARGO_MANIFEST)
+            };
+            let table = if dir.is_empty() {
+                root.clone()
+            } else {
+                let text = self
+                    .file_at(commit, &manifest_path)?
+                    .with_context(|| format!("missing {manifest_path} at {commit}"))?;
+                parse_manifest(&text, &manifest_path)?
+            };
+            members.push(member_from_manifest(&dir, &table, &workspace_renames)?);
+        }
+        Ok(members)
+    }
+
+    fn workspace_member_dirs(&self, commit: &str, root: &toml::Table) -> Result<Vec<String>> {
+        let mut dirs = BTreeSet::new();
+        if root.contains_key("package") {
+            dirs.insert(String::new());
+        }
+        let Some(workspace) = root.get("workspace").and_then(toml::Value::as_table) else {
+            if dirs.is_empty() {
+                bail!("root manifest defines neither [workspace] nor [package]");
+            }
+            return Ok(dirs.into_iter().collect());
+        };
+        let excludes = manifest_string_list(workspace.get("exclude"), "workspace.exclude")?;
+        let exclude_patterns = excludes
+            .iter()
+            .map(|entry| {
+                let normalized = normalize_member_dir(entry);
+                let pattern = Pattern::new(&normalized)
+                    .with_context(|| format!("invalid workspace.exclude pattern {entry:?}"))?;
+                Ok((normalized, pattern))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let is_excluded = |dir: &str| {
+            exclude_patterns.iter().any(|(raw, pattern)| {
+                pattern.matches(dir)
+                    || (!raw.is_empty()
+                        && dir
+                            .strip_prefix(raw.as_str())
+                            .is_some_and(|rest| rest.starts_with('/')))
+            })
+        };
+        let entries = manifest_string_list(workspace.get("members"), "workspace.members")?;
+        let mut all_manifests: Option<Vec<String>> = None;
+        for entry in entries {
+            let normalized = normalize_member_dir(&entry);
+            if has_glob_meta(&normalized) {
+                let pattern = Pattern::new(&normalized)
+                    .with_context(|| format!("invalid workspace.members pattern {entry:?}"))?;
+                let candidates = match &all_manifests {
+                    Some(list) => list,
+                    None => all_manifests.insert(self.manifest_dirs(commit)?),
+                };
+                for candidate in candidates {
+                    if pattern.matches(candidate) && !is_excluded(candidate) {
+                        dirs.insert(candidate.clone());
+                    }
+                }
+            } else if !is_excluded(&normalized) {
+                dirs.insert(normalized);
+            }
+        }
+        Ok(dirs.into_iter().collect())
+    }
+
+    fn manifest_dirs(&self, commit: &str) -> Result<Vec<String>> {
+        let output = self.run(&["ls-tree", "-r", "--name-only", "-z", commit], None)?;
+        let paths = String::from_utf8(output).context("git ls-tree returned a non-UTF-8 path")?;
+        let suffix = format!("/{}", consts::CARGO_MANIFEST);
+        Ok(paths
+            .split('\0')
+            .filter_map(|path| {
+                if path == consts::CARGO_MANIFEST {
+                    Some(String::new())
+                } else {
+                    path.strip_suffix(&suffix).map(str::to_owned)
+                }
+            })
+            .collect())
     }
 
     /// The subset of [`Self::changed_control_paths`] that does not survive the
@@ -619,6 +675,117 @@ fn quarantine_heads(listing: &str) -> Vec<String> {
         .filter_map(|(_, reference)| reference.trim().strip_prefix("refs/heads/"))
         .map(str::to_owned)
         .collect()
+}
+
+fn parse_manifest(text: &str, path: &str) -> Result<toml::Table> {
+    toml::from_str(text).with_context(|| format!("parsing {path}"))
+}
+
+fn manifest_string_list(value: Option<&toml::Value>, field: &str) -> Result<Vec<String>> {
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
+    let array = value
+        .as_array()
+        .with_context(|| format!("{field} must be an array"))?;
+    array
+        .iter()
+        .map(|entry| {
+            entry
+                .as_str()
+                .map(str::to_owned)
+                .with_context(|| format!("{field} entries must be strings"))
+        })
+        .collect()
+}
+
+fn normalize_member_dir(entry: &str) -> String {
+    let trimmed = entry.trim_start_matches("./").trim_end_matches('/');
+    if trimmed == "." {
+        String::new()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn has_glob_meta(entry: &str) -> bool {
+    entry.contains(['*', '?', '['])
+}
+
+fn workspace_dep_renames(root: &toml::Table) -> BTreeMap<String, String> {
+    let Some(deps) = root
+        .get("workspace")
+        .and_then(toml::Value::as_table)
+        .and_then(|workspace| workspace.get("dependencies"))
+        .and_then(toml::Value::as_table)
+    else {
+        return BTreeMap::new();
+    };
+    deps.iter()
+        .filter_map(|(key, value)| {
+            let package = value
+                .as_table()
+                .and_then(|table| table.get("package"))
+                .and_then(toml::Value::as_str)?;
+            Some((key.clone(), package.to_owned()))
+        })
+        .collect()
+}
+
+fn member_from_manifest(
+    dir: &str,
+    table: &toml::Table,
+    workspace_renames: &BTreeMap<String, String>,
+) -> Result<Member> {
+    let name = table
+        .get("package")
+        .and_then(toml::Value::as_table)
+        .and_then(|package| package.get("name"))
+        .and_then(toml::Value::as_str)
+        .with_context(|| format!("missing [package].name in manifest at {dir:?}"))?
+        .to_owned();
+    let mut deps = BTreeSet::new();
+    for section in ["dependencies", "dev-dependencies", "build-dependencies"] {
+        collect_dep_names(table.get(section), workspace_renames, &mut deps);
+    }
+    if let Some(targets) = table.get("target").and_then(toml::Value::as_table) {
+        for target in targets.values().filter_map(toml::Value::as_table) {
+            for section in ["dependencies", "dev-dependencies", "build-dependencies"] {
+                collect_dep_names(target.get(section), workspace_renames, &mut deps);
+            }
+        }
+    }
+    Ok(Member {
+        name,
+        dir: dir.to_owned(),
+        dependencies: deps.into_iter().collect(),
+    })
+}
+
+fn collect_dep_names(
+    value: Option<&toml::Value>,
+    workspace_renames: &BTreeMap<String, String>,
+    out: &mut BTreeSet<String>,
+) {
+    let Some(table) = value.and_then(toml::Value::as_table) else {
+        return;
+    };
+    for (key, spec) in table {
+        let package = spec.as_table().map_or(key.as_str(), |spec| {
+            spec.get("package")
+                .and_then(toml::Value::as_str)
+                .unwrap_or_else(|| {
+                    if spec.get("workspace").and_then(toml::Value::as_bool) == Some(true) {
+                        workspace_renames
+                            .get(key)
+                            .map_or(key.as_str(), String::as_str)
+                    } else {
+                        key.as_str()
+                    }
+                })
+        });
+        out.insert(package.to_owned());
+    }
 }
 
 fn path_text(path: &Path) -> Result<&str> {
@@ -1324,5 +1491,172 @@ mod tests {
     #[test]
     fn a_listing_line_that_names_no_branch_is_skipped() {
         assert_eq!(quarantine_heads("\n"), [] as [String; 0]);
+    }
+
+    #[test]
+    fn workspace_reads_members_and_dependencies_from_git_without_worktree() {
+        let (state, repo, ..) = repository();
+        let work = state.path().join("work");
+        fs::write(
+            work.join("Cargo.toml"),
+            r#"
+[workspace]
+resolver = "2"
+members = ["crates/*", "tests/crates/oracle"]
+exclude = ["crates/ignored"]
+
+[workspace.dependencies]
+net_alias = { package = "kithara-net", path = "crates/kithara-net" }
+"#,
+        )
+        .unwrap();
+        fs::create_dir_all(work.join("crates/kithara-net")).unwrap();
+        fs::write(
+            work.join("crates/kithara-net/Cargo.toml"),
+            "[package]\nname = \"kithara-net\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        fs::create_dir_all(work.join("crates/ignored")).unwrap();
+        fs::write(
+            work.join("crates/ignored/Cargo.toml"),
+            "[package]\nname = \"ignored\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        fs::create_dir_all(work.join("tests/crates/oracle")).unwrap();
+        fs::write(
+            work.join("tests/crates/oracle/Cargo.toml"),
+            r#"
+[package]
+name = "kithara-oracle"
+version = "0.1.0"
+
+[dependencies]
+net_alias = { workspace = true }
+renamed = { package = "custom-dep", version = "1" }
+
+[target.'cfg(unix)'.dev-dependencies]
+nix = "0.29"
+"#,
+        )
+        .unwrap();
+        fs::write(
+            work.join(".config/xtask.toml"),
+            r#"
+[ext.ci]
+pins = ".config/ci-pins.toml"
+
+[ext.ci.planning.bindings]
+".gitlab/ci/linux.yml::linux:lint" = ["linux-lint"]
+
+[ext.ci.lanes.linux-lint]
+cache_group = "linux"
+label = "Linux lint"
+os = "linux"
+program = "just"
+role = "gate"
+timeout_minutes = 30
+steps = [{ args = ["lint", "fast"], label = "lint" }]
+"#,
+        )
+        .unwrap();
+        let commit = commit_review(&repo, &work);
+
+        let workspace = repo.workspace(&commit).unwrap();
+
+        assert!(
+            !repo.root.join("metadata-worktree").exists(),
+            "reading workspace metadata directly from git must not create a worktree"
+        );
+        assert_eq!(
+            workspace.members,
+            vec![
+                Member {
+                    name: "kithara-net".to_owned(),
+                    dir: "crates/kithara-net".to_owned(),
+                    dependencies: Vec::new(),
+                },
+                Member {
+                    name: "kithara-oracle".to_owned(),
+                    dir: "tests/crates/oracle".to_owned(),
+                    dependencies: vec![
+                        "custom-dep".to_owned(),
+                        "kithara-net".to_owned(),
+                        "nix".to_owned(),
+                    ],
+                },
+            ]
+        );
+        assert_eq!(
+            workspace.jobs.get("linux:lint"),
+            Some(&vec!["linux-lint".to_owned()])
+        );
+        assert!(workspace.lanes.contains_key("linux-lint"));
+    }
+
+    #[test]
+    fn workspace_reads_both_trees_when_a_pull_request_adds_a_workspace_member() {
+        let (state, repo, ..) = repository();
+        let work = state.path().join("work");
+        let xtask_config = r#"
+[ext.ci]
+pins = ".config/ci-pins.toml"
+"#;
+        fs::write(work.join(".config/xtask.toml"), xtask_config).unwrap();
+        fs::write(
+            work.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/a\", \"crates/b\"]\n",
+        )
+        .unwrap();
+        for crate_name in ["a", "b"] {
+            let dir = work.join("crates").join(crate_name);
+            fs::create_dir_all(dir.join("src")).unwrap();
+            fs::write(
+                dir.join("Cargo.toml"),
+                format!("[package]\nname = \"kithara-{crate_name}\"\nversion = \"0.1.0\"\n"),
+            )
+            .unwrap();
+            fs::write(dir.join("src/lib.rs"), "").unwrap();
+        }
+        let old_main = commit_review(&repo, &work);
+
+        git(
+            &work,
+            &["checkout", "--quiet", "-b", "pr-new-member", &old_main],
+        );
+        fs::write(
+            work.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/a\", \"crates/b\", \"tests/crates/sync-oracle\"]\n",
+        )
+        .unwrap();
+        fs::create_dir_all(work.join("tests/crates/sync-oracle/src")).unwrap();
+        fs::write(
+            work.join("tests/crates/sync-oracle/Cargo.toml"),
+            "[package]\nname = \"kithara-sync-oracle\"\nversion = \"0.1.0\"\n\n[dependencies]\nkithara-a = { path = \"../../../crates/a\" }\n",
+        )
+        .unwrap();
+        fs::write(work.join("tests/crates/sync-oracle/src/lib.rs"), "").unwrap();
+        let pr_head = commit_review(&repo, &work);
+
+        git(&work, &["checkout", "--quiet", &old_main]);
+        fs::write(work.join("crates/b/src/lib.rs"), "// main moved\n").unwrap();
+        let new_main = commit_review(&repo, &work);
+
+        let main_ws = repo.workspace(&new_main).unwrap();
+        let pr_ws = repo.workspace(&pr_head).unwrap();
+        assert_eq!(main_ws.members.len(), 2);
+        assert_eq!(pr_ws.members.len(), 3);
+        assert!(
+            pr_ws
+                .members
+                .iter()
+                .any(|member| member.name == "kithara-sync-oracle")
+        );
+        let moved = repo.moved_paths(&old_main, &new_main).unwrap();
+        let pr_paths = repo.pull_paths(&old_main, &pr_head).unwrap();
+        assert!(crate::ci::bridge::intersection::reaches(
+            &moved,
+            &pr_paths,
+            &main_ws.members
+        ));
     }
 }

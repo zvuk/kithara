@@ -232,40 +232,102 @@ fn native_start_at(
     })
 }
 
-fn stable_capture_at(
-    observation: &LinkObservation,
-    item: TrackId,
-    start: i64,
-    declick: i64,
-) -> Option<i64> {
-    let stable = start.checked_add(declick)?;
-    let Some(speed) = observation
+/// Speed operation projected onto session frames for capture-stability checks.
+#[derive(Clone, Copy, Debug)]
+struct SpeedProjection {
+    at: When<i64>,
+    applied: Option<i64>,
+    landing: Option<i64>,
+}
+
+/// Take window checked for pending speed operations before playback is considered steady.
+#[derive(Clone, Copy, Debug)]
+enum CaptureWindow {
+    AllPending,
+    Frames(usize),
+}
+
+impl CaptureWindow {
+    fn end_at(self, session: Option<SessionFrame>) -> Option<Option<i64>> {
+        match self {
+            Self::AllPending => Some(None),
+            Self::Frames(frames) => {
+                let frames = i64::try_from(frames).ok()?;
+                Some(Some(i64::from(session?).checked_add(frames)?))
+            }
+        }
+    }
+}
+
+fn project_speeds(observation: &LinkObservation, item: TrackId) -> Vec<SpeedProjection> {
+    observation
         .speeds
         .iter()
-        .rev()
-        .find(|speed| speed.item == item)
-    else {
-        return Some(stable);
-    };
-    let applied = observation
-        .placement_receipts
-        .iter()
-        .find_map(|(owner, origin, receipt)| match receipt {
-            Settled::Applied { seq, at }
-                if *owner == item && *origin == LinkReceiptOrigin::Lane && *seq == speed.seq =>
-            {
-                Some(i64::from(*at))
+        .filter(|speed| speed.item == item)
+        .filter_map(|speed| {
+            let receipt = observation
+                .placement_receipts
+                .iter()
+                .find(|(owner, origin, receipt)| {
+                    *owner == item
+                        && *origin == LinkReceiptOrigin::Lane
+                        && matches!(
+                            receipt,
+                            Settled::Applied { seq, .. } | Settled::Rejected { seq, .. }
+                                if *seq == speed.seq
+                        )
+                });
+            let applied = match receipt {
+                Some((_, _, Settled::Applied { at, .. })) => Some(i64::from(*at)),
+                Some((_, _, Settled::Rejected { .. })) => return None,
+                _ => None,
+            };
+            let at = match speed.at {
+                When::Next => When::Next,
+                When::At(frame) => When::At(i64::from(frame)),
+                When::Deferred => When::Deferred,
+            };
+            Some(SpeedProjection {
+                at,
+                applied,
+                landing: speed.landing.map(|(_, at)| i64::from(at)),
+            })
+        })
+        .collect()
+}
+
+/// Earliest session frame from which playback is speed-stable through `window_end`,
+/// or `None` while a relevant speed operation is still pending.
+fn stable_capture_at(
+    speeds: &[SpeedProjection],
+    start: i64,
+    declick: i64,
+    window_end: Option<i64>,
+) -> Option<i64> {
+    let stable = start.checked_add(declick)?;
+    let has_pending = speeds.iter().any(|speed| {
+        speed.applied.is_none()
+            && match (speed.at, window_end) {
+                (When::At(at), Some(end)) => at <= end,
+                _ => true,
             }
-            _ => None,
-        })?;
-    let completed = if let Some((_, landing)) = speed.landing {
-        let landing = i64::from(landing);
-        let fade = landing.checked_sub(applied).filter(|frames| *frames >= 0)?;
-        landing.checked_add(fade)?
-    } else {
-        applied
-    };
-    Some(stable.max(completed))
+    });
+    if has_pending {
+        return None;
+    }
+    speeds
+        .iter()
+        .filter_map(|speed| speed.applied.map(|applied| (speed, applied)))
+        .try_fold(stable, |ready_at, (speed, applied)| {
+            let completed = match speed.landing {
+                Some(landing) => {
+                    let fade = landing.checked_sub(applied).filter(|frames| *frames >= 0)?;
+                    landing.checked_add(fade)?
+                }
+                None => applied,
+            };
+            Some(ready_at.max(completed))
+        })
 }
 
 fn segment_custody(
@@ -1705,7 +1767,8 @@ impl ProductHarness {
 
     #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
     pub(crate) async fn ride_tempo(&mut self, case: SyncCase) {
-        self.wait_playing(case, "tempo_ride_ready").await;
+        self.wait_playing(case, "tempo_ride_ready", CaptureWindow::AllPending)
+            .await;
         let steps_per_leg = (case.updates_hz / 2).max(1);
         let mut start = case.start_bpm();
         let mut rendered = 0_u64;
@@ -1735,7 +1798,7 @@ impl ProductHarness {
     }
 
     #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
-    async fn wait_playing(&mut self, case: SyncCase, event: &str) {
+    async fn wait_playing(&mut self, case: SyncCase, event: &str, window: CaptureWindow) {
         let deadline = Instant::now() + LOAD_TIMEOUT;
         let sample_rate = NonZeroU32::new(case.sample_rate).expect("capture sample rate");
         let declick = i64::try_from(linked_mixer().declick_frames(sample_rate).get())
@@ -1777,7 +1840,9 @@ impl ProductHarness {
                     let &(_, seq) = observation.starts.iter().rev().find(|(owner, _)| *owner == item)?;
                     let slot_id = snapshot.track.slot?;
                     let at = native_start_at(observation, item, seq, slot_id)?;
-                    let stable_at = stable_capture_at(observation, item, at, declick)?;
+                    let window_end = window.end_at(Some(mark.session))?;
+                    let speeds = project_speeds(observation, item);
+                    let stable_at = stable_capture_at(&speeds, at, declick, window_end)?;
                     if i64::from(mark.session) < stable_at {
                         return None;
                     }
@@ -1837,7 +1902,12 @@ impl ProductHarness {
                         Some(_) => None,
                     };
                     if let Some(event) = event {
-                        self.record_capture_readiness_failure(event, declick, rejected_mark_pair);
+                        self.record_capture_readiness_failure(
+                            event,
+                            declick,
+                            window,
+                            rejected_mark_pair,
+                        );
                     }
                 }
             }
@@ -1847,6 +1917,7 @@ impl ProductHarness {
                 self.record_capture_readiness_failure(
                     "capture_readiness_failure",
                     declick,
+                    window,
                     rejected_mark_pair,
                 );
             }
@@ -1865,6 +1936,7 @@ impl ProductHarness {
         &mut self,
         event: &str,
         declick: i64,
+        window: CaptureWindow,
         rejected_mark_pair: Option<(
             TrackId,
             Option<kithara_render::bridge::SlotMark>,
@@ -1884,8 +1956,11 @@ impl ProductHarness {
             let slot_id = track.and_then(|track| track.slot);
             let at = item.zip(seq).zip(slot_id)
                 .and_then(|((item, seq), slot)| native_start_at(observation, item, seq, slot));
-            let stable_at = item.zip(at)
-                .and_then(|(item, at)| stable_capture_at(observation, item, at, declick));
+            let stable_at = item.zip(at).and_then(|(item, at)| {
+                let window_end = window.end_at(mark.map(|mark| mark.session))?;
+                let speeds = project_speeds(observation, item);
+                stable_capture_at(&speeds, at, declick, window_end)
+            });
             let custody = item.zip(info).zip(slot_id)
                 .and_then(|((item, info), slot)| segment_custody(observation, item, slot, info.segment));
             let owns_segment = mark.zip(custody.as_ref()).is_some_and(|(mark, (at, _))| {
@@ -1942,11 +2017,12 @@ impl ProductHarness {
     }
 
     pub(super) async fn capture(&mut self, case: SyncCase) -> Vec<f32> {
-        self.wait_playing(case, "capture_ready").await;
         let capture_frames: usize = (f64::from(case.sample_rate) * 60.0 / case.ride.final_bpm()
             * 6.0)
             .round()
             .as_();
+        self.wait_playing(case, "capture_ready", CaptureWindow::Frames(capture_frames))
+            .await;
         self.capture_blocks(
             case,
             capture_frames,
@@ -2029,14 +2105,30 @@ impl ProductHarness {
                         let item = deck
                             .current()
                             .unwrap_or_else(|| {
+                                let (consumed, speeds) = deck.observe(|observation| {
+                                    let speeds: Vec<_> = observation
+                                        .speeds
+                                        .iter()
+                                        .map(|speed| {
+                                            (
+                                                u64::from(speed.item),
+                                                speed.seq.get(),
+                                                format!("{:?}", speed.at),
+                                                speed.landing.map(|(_, at)| i64::from(at)),
+                                            )
+                                        })
+                                        .collect();
+                                    (observation.consumed.clone(), speeds)
+                                });
                                 panic!(
-                                    "{}: capture lost its selected Playing item; deck={}, output_frame={}, captured_frames={}, expected_frames={}, consumed={:?}",
+                                    "{}: capture lost its selected Playing item; deck={}, output_frame={}, captured_frames={}, expected_frames={}, consumed={:?}, speeds(item,seq,at,landing)={:?}",
                                     case.id,
                                     u64::from(deck.id()),
                                     self.output_frames,
                                     pcm.len() / usize::from(CHANNELS),
                                     capture_frames,
-                                    deck.observe(|observation| observation.consumed.clone()),
+                                    consumed,
+                                    speeds,
                                 )
                             })
                             .id;
@@ -2139,5 +2231,55 @@ impl ProductHarness {
                 .evidence("observations", serde_json::json!(observations));
         }
         pcm
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara_command::When;
+    use kithara_test_utils::kithara;
+
+    use super::{SpeedProjection, stable_capture_at};
+
+    const START: i64 = 100;
+    const DECLICK: i64 = 48;
+
+    fn speed(at: When<i64>, applied: Option<i64>, landing: Option<i64>) -> SpeedProjection {
+        SpeedProjection {
+            at,
+            applied,
+            landing,
+        }
+    }
+
+    #[kithara::test(native)]
+    #[case::no_speeds(&[], Some(1_000), Some(148))]
+    #[case::pending_beyond_window(&[speed(When::At(1_001), None, None)], Some(1_000), Some(148))]
+    #[case::pending_at_window_end(&[speed(When::At(1_000), None, None)], Some(1_000), None)]
+    #[case::pending_inside_window(&[speed(When::At(600), None, None)], Some(1_000), None)]
+    #[case::pending_unbounded(&[speed(When::At(1_001), None, None)], None, None)]
+    #[case::pending_next(&[speed(When::Next, None, None)], Some(1_000), None)]
+    #[case::pending_deferred(&[speed(When::Deferred, None, None)], Some(1_000), None)]
+    #[case::applied_alignment(&[speed(When::At(200), Some(200), Some(248))], Some(1_000), Some(296))]
+    #[case::applied_retime(&[speed(When::At(400), Some(400), None)], Some(1_000), Some(400))]
+    #[case::applied_alignment_with_pending_beyond_window(
+        &[speed(When::At(200), Some(200), Some(248)), speed(When::At(200_000), None, None)],
+        Some(1_000),
+        Some(296),
+    )]
+    #[case::applied_alignment_then_earlier_retime(
+        &[speed(When::At(200), Some(200), Some(300)), speed(When::At(350), Some(350), None)],
+        Some(1_000),
+        Some(400),
+    )]
+    fn stable_capture_at_respects_take_window_and_speed_settlement(
+        #[case] speeds: &[SpeedProjection],
+        #[case] window_end: Option<i64>,
+        #[case] expected: Option<i64>,
+    ) {
+        assert_eq!(
+            stable_capture_at(speeds, START, DECLICK, window_end),
+            expected
+        );
     }
 }

@@ -1,3 +1,5 @@
+use std::num::NonZeroU32;
+
 use firewheel::{
     ActivateInfo,
     cpal::cpal::{
@@ -10,18 +12,41 @@ use ringbuf::{
     traits::{Observer, Producer, Split},
 };
 
-use super::{callback::OutputCallback, device::AcquiredOutput};
-use crate::session::processor::SessionProcessor;
+use super::{callback::OutputCallback, device::AcquiredOutput, paced::PacedStream};
+use crate::session::{context::SessionGraph, processor::SessionProcessor};
+
+/// Owns the active realtime output stream, whose processor settles before returning to its context.
+pub(crate) struct NativeStream {
+    _kind: StreamKind,
+}
+
+enum StreamKind {
+    Cpal { _stream: CpalStream },
+    Paced { _stream: PacedStream },
+}
+
+impl NativeStream {
+    pub(in crate::session::native_engine) fn start_paced(
+        ctx: &mut SessionGraph,
+        sample_rate: u32,
+        output_block_frames: Option<NonZeroU32>,
+    ) -> Result<Self, String> {
+        let _stream = PacedStream::start(ctx, sample_rate, output_block_frames)?;
+        Ok(Self {
+            _kind: StreamKind::Paced { _stream },
+        })
+    }
+}
 
 /// Owns the device callback, whose processor settles before returning to its context.
-pub(crate) struct NativeStream {
+pub(in crate::session::native_engine) struct CpalStream {
     stream: cpal::Stream,
     install: HeapProd<SessionProcessor>,
     pub(in crate::session::native_engine) info: ActivateInfo,
 }
 
 impl AcquiredOutput {
-    pub(in crate::session::native_engine) fn open(self) -> Result<NativeStream, String> {
+    pub(in crate::session::native_engine) fn open(self) -> Result<CpalStream, String> {
         let channels = usize::from(self.config.channels);
         let (install, incoming) = HeapRb::new(1).split();
         let mut callback = OutputCallback::new(incoming, channels, self.info.sample_rate);
@@ -45,7 +70,7 @@ impl AcquiredOutput {
             format => return Err(format!("unsupported output sample format {format}")),
         }
         .map_err(|error| error.to_string())?;
-        Ok(NativeStream {
+        Ok(CpalStream {
             stream,
             install,
             info: self.info,
@@ -53,7 +78,7 @@ impl AcquiredOutput {
     }
 }
 
-impl NativeStream {
+impl CpalStream {
     pub(in crate::session::native_engine) fn reserve_processor(&self) -> Result<(), String> {
         if self.install.is_full() {
             return Err("native processor installation is still occupied".into());
@@ -64,13 +89,15 @@ impl NativeStream {
     pub(in crate::session::native_engine) fn start(
         mut self,
         processor: SessionProcessor,
-    ) -> Result<Self, String> {
+    ) -> Result<NativeStream, String> {
         if let Err(processor) = self.install.try_push(processor) {
             drop(processor);
             return Err("native processor installation is still occupied".into());
         }
         self.stream.play().map_err(|error| error.to_string())?;
-        Ok(self)
+        Ok(NativeStream {
+            _kind: StreamKind::Cpal { _stream: self },
+        })
     }
 }
 
