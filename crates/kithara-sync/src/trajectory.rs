@@ -80,6 +80,20 @@ impl TempoTrajectory {
         }
     }
 
+    /// Retains the law active at `frame` and all later changes.
+    ///
+    /// Earlier frames are no longer preserved. The active anchor keeps its
+    /// original tempo approach, so beats, frames and tempos from `frame` on
+    /// remain unchanged. Returns whether an earlier prefix was removed.
+    pub fn fold_before(&mut self, frame: SessionFrame) -> bool {
+        let prefix = self
+            .steps
+            .partition_point(|step| step.frame() <= frame)
+            .saturating_sub(1);
+        self.steps.drain(..prefix);
+        prefix != 0
+    }
+
     /// The continuous beat at a session frame.
     ///
     /// # Panics
@@ -210,6 +224,47 @@ mod tests {
     use kithara_test_utils::kithara;
 
     use super::*;
+
+    #[kithara::test]
+    #[case::before_the_base(-1)]
+    #[case::at_the_base(0)]
+    #[case::before_a_step(95_999)]
+    #[case::at_a_step(96_000)]
+    #[case::inside_an_approach(96_123)]
+    #[case::at_the_last_step(192_000)]
+    #[case::after_the_last_step(240_000)]
+    fn folding_retains_the_exact_active_approach_and_future(#[case] from: i64) {
+        let mut trajectory = TempoTrajectory::new(
+            TempoStep {
+                frame: SessionFrame::new(0),
+                beat: SessionBeat::default(),
+                tempo: Tempo::DEFAULT,
+            },
+            NonZeroU16::new(4).expect("meter"),
+            NonZeroU32::new(48_000).expect("sample rate"),
+        );
+        for (frame, bpm) in [(48_000, 150.0), (96_000, 60.0), (192_000, 180.0)] {
+            trajectory
+                .push(SessionFrame::new(frame), Tempo::new(bpm).expect("tempo"))
+                .expect("distinct future frame");
+        }
+        let reference = trajectory.clone();
+        let from = SessionFrame::new(from);
+        let future = reference.changes_after(from).count();
+
+        trajectory.fold_before(from);
+
+        assert_eq!(trajectory.steps.len(), (future + 1).min(reference.steps.len()));
+        for offset in [0, 1, 17, 127, 512, 48_000, 192_000] {
+            let frame = SessionFrame::new(i64::from(from) + offset);
+            let beat = reference.beat_at(frame);
+            assert_eq!(trajectory.anchor_at(frame), reference.anchor_at(frame));
+            assert_eq!(trajectory.beat_at(frame), beat);
+            assert_eq!(trajectory.frame_at(beat), reference.frame_at(beat));
+            assert_eq!(trajectory.tempo_at(frame), reference.tempo_at(frame));
+        }
+        assert!(!trajectory.fold_before(from));
+    }
 
     #[kithara::test]
     fn tempo_steps_round_trip_and_withdraw_reanchors_their_successors() {

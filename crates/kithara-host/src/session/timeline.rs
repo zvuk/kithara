@@ -175,17 +175,29 @@ impl SessionTimeline {
     /// A tempo accepted for the next block holds the old axis until it is
     /// answered: the block it lands in is unknown, so the confirmed anchor
     /// may not carry it yet.
+    /// On the same axis, retires confirmed history after the previous pass's
+    /// readers finish, retaining the basis of every unanswered tempo.
     pub(crate) fn observe(&mut self, snapshot: Option<SessionTransportSnapshot>) {
         let Some(snapshot) = snapshot else {
             return;
         };
         let axis = Some(snapshot.session_epoch());
-        if self.axis == axis
-            || self
+        if self
+            .entries
+            .iter()
+            .any(|entry| entry.live_tempo() && entry.placed == Placed::Next)
+        {
+            return;
+        }
+        if self.axis == axis {
+            let from = self
                 .entries
                 .iter()
-                .any(|entry| entry.live_tempo() && entry.placed == Placed::Next)
-        {
+                .filter_map(|entry| entry.step(axis))
+                .fold(snapshot.anchor().frame(), |from, (at, _)| from.min(at));
+            if self.applied.fold_before(from) {
+                self.replan();
+            }
             return;
         }
         self.applied.reaxis_observed(snapshot.anchor());

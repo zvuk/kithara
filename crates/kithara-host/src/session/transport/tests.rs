@@ -1195,7 +1195,15 @@ fn an_applied_tempo_stays_the_base_of_the_next_accepted_one() {
     assert!(matches!(answers(&mut state).as_slice(), [(_, Ok(_))]));
 
     begin_pass_at(&mut state, block_frame(3));
-    assert_eq!(steps(&state), [SessionFrame::new(first)]);
+    assert!(steps(&state).is_empty());
+    assert_eq!(
+        state
+            .timeline
+            .trajectory()
+            .anchor_at(SessionFrame::new(first))
+            .frame(),
+        SessionFrame::new(first)
+    );
     assert_eq!(target(&state, first), tempo(60.0).beats_per_second());
     let second = block_frame(4);
     accepted(&mut state, 90.0, at(second));
@@ -1203,10 +1211,7 @@ fn an_applied_tempo_stays_the_base_of_the_next_accepted_one() {
         assert_eq!(render(&mut state, block_frame(block)), Ok(()));
     }
 
-    assert_eq!(
-        steps(&state),
-        [SessionFrame::new(first), SessionFrame::new(second)]
-    );
+    assert_eq!(steps(&state), [SessionFrame::new(second)]);
     assert_eq!(
         transport(&mut state).anchor(),
         state
@@ -1284,7 +1289,7 @@ fn a_restart_starts_the_accepted_map_from_the_confirmed_anchor() {
     begin_pass_at(&mut state, block_frame(3));
     let asap = accepted(&mut state, 60.0, When::Next);
     let exact = accepted(&mut state, 90.0, at(block_frame(5)));
-    assert_eq!(steps(&state).len(), 3);
+    assert_eq!(steps(&state).len(), 2);
     publish(&mut state);
 
     restart_axis(&mut state);
@@ -1294,10 +1299,15 @@ fn a_restart_starts_the_accepted_map_from_the_confirmed_anchor() {
         answers(&mut state).as_slice(),
         [(answered, Err(Rejection::Late))] if *answered == exact
     ));
+    assert!(steps(&state).is_empty());
     assert_eq!(
-        steps(&state),
-        [SessionFrame::new(applied)],
-        "the applied step stands until the new axis is confirmed"
+        state
+            .timeline
+            .trajectory()
+            .anchor_at(SessionFrame::new(applied))
+            .frame(),
+        SessionFrame::new(applied),
+        "the applied base stands until the new axis is confirmed"
     );
     assert_eq!(render(&mut state, 0), Ok(()));
     assert!(matches!(
@@ -1622,7 +1632,15 @@ fn a_tempo_at_or_before_a_played_step_is_late(#[case] offset: i64) {
         ),
         Err(PlayError::Late)
     ));
-    assert_eq!(steps(&state), [SessionFrame::new(played)]);
+    assert!(steps(&state).is_empty());
+    assert_eq!(
+        state
+            .timeline
+            .trajectory()
+            .anchor_at(SessionFrame::new(played))
+            .frame(),
+        SessionFrame::new(played)
+    );
     assert_eq!(target(&state, played), tempo(60.0).beats_per_second());
 }
 
