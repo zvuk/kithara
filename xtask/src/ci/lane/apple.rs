@@ -18,13 +18,6 @@ use crate::{
     test_server::{Port, TestServer},
 };
 
-mod ios {
-    pub(super) const TARGET: &str = "aarch64-apple-ios-sim";
-    pub(super) const SWIFT_JUNIT: &str = "target/xcresult/ios-test.junit.xml";
-    pub(super) const RUST_JUNIT: &str = "target/nextest/ios/junit.xml";
-    pub(super) const RUST_REPORT: &str = "apple-ios-test-rust";
-}
-
 /// The two Apple lanes a parameter cannot describe. Both hold something open
 /// for the length of a run - a package cache, a server, a simulator - and one
 /// of them answers with the test's outcome rather than the build's.
@@ -189,7 +182,7 @@ fn ios_swift_tests(
             process,
             tools.program("xcrun"),
             &bundle,
-            &process.root().join(ios::SWIFT_JUNIT),
+            &process.root().join(consts::IOS_SWIFT_JUNIT),
         )
     } else {
         ensure!(
@@ -234,7 +227,7 @@ fn ios_rust_tests(
             "--platform=ios",
             "--net-backend=apple",
             "--target",
-            ios::TARGET,
+            consts::IOS_SIMULATOR_TARGET,
             "--profile",
             "ios",
             "--no-tests=fail",
@@ -242,7 +235,7 @@ fn ios_rust_tests(
     if let Some(bin) = nextest_bin {
         nextest::prepend(&mut command, bin)?;
     }
-    let report = process.root().join(ios::RUST_JUNIT);
+    let report = process.root().join(consts::IOS_RUST_JUNIT);
     let mut run = || {
         run_owned(process, &mut command, "iOS Rust tests", cancel)?;
         ensure!(
@@ -254,7 +247,7 @@ fn ios_rust_tests(
     if process.is_recording() {
         run()
     } else {
-        verdict::with_report(process.root(), ios::RUST_REPORT, &report, run)
+        verdict::with_report(process.root(), consts::IOS_RUST_REPORT, &report, run)
     }
 }
 
@@ -373,7 +366,7 @@ impl<'a> Simulator<'a> {
             &["simctl", "getenv", &self.uuid, "SIMULATOR_RUNTIME_VERSION"],
             "read the iOS simulator runtime",
         )?;
-        info!(uuid = %self.uuid, runtime = runtime.trim(), target = ios::TARGET, "iOS simulator selected");
+        info!(uuid = %self.uuid, runtime = runtime.trim(), target = consts::IOS_SIMULATOR_TARGET, "iOS simulator selected");
         Ok(())
     }
 
@@ -433,13 +426,14 @@ mod tests {
     use nix::{errno::Errno, sys::signal::kill, unistd::Pid};
 
     use self::consts::UUID;
-    use super::{Simulator, ios, ios_test, run_on_simulator};
+    use super::{Simulator, ios_test, run_on_simulator};
     use crate::{
         child::Cancel,
         ci::{
             config::fixture,
             process::{Process, Recording},
         },
+        consts::{IOS_RUST_JUNIT, IOS_SWIFT_JUNIT},
         test_server::{Port, TestServer},
         testing::{install_script, signals},
     };
@@ -618,7 +612,7 @@ mod tests {
                 .contains("iOS Swift tests failed (exit code 65)")
         );
         assert!(
-            fs::read_to_string(directory.path().join(ios::SWIFT_JUNIT))?
+            fs::read_to_string(directory.path().join(IOS_SWIFT_JUNIT))?
                 .contains("<failure message=")
         );
         assert!(!directory.path().join("rust-started").exists());
@@ -644,7 +638,7 @@ mod tests {
                 .to_string()
                 .contains("iOS Rust tests failed (exit code 100)")
         );
-        assert!(directory.path().join(ios::SWIFT_JUNIT).is_file());
+        assert!(directory.path().join(IOS_SWIFT_JUNIT).is_file());
         assert_eq!(
             fs::read_to_string(
                 directory
@@ -664,7 +658,7 @@ mod tests {
                 .to_string()
                 .contains("iOS Rust tests failed (exit code 4)")
         );
-        assert!(!directory.path().join(ios::RUST_JUNIT).exists());
+        assert!(!directory.path().join(IOS_RUST_JUNIT).exists());
         assert!(
             !directory
                 .path()
@@ -732,7 +726,7 @@ exit 1
         );
         fs::write(root.join("swift-result.json"), swift_result)?;
         fs::write(root.join("rust-result.xml"), RUST_FAIL)?;
-        let stale = root.join(ios::RUST_JUNIT);
+        let stale = root.join(IOS_RUST_JUNIT);
         fs::create_dir_all(
             stale
                 .parent()
