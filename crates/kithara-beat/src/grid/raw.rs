@@ -38,17 +38,17 @@ pub struct GridDownbeat {
 ///
 /// Reading a [`BeatGridModel`](super::BeatGridModel) goes through this, so no
 /// deserialization reaches a validated grid without the checks.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct RawBeatGrid {
     pub state: BeatGridState,
     /// Media seconds the track is known to run for; absent where the length is
     /// not known, which is a different answer from zero.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub duration: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub meter: Option<Meter>,
     pub model_id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::wire::deserialize_beats")]
     pub beats: Vec<GridBeat>,
     #[serde(default)]
     pub downbeats: Vec<GridDownbeat>,

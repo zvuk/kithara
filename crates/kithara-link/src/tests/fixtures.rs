@@ -95,7 +95,7 @@ pub(super) fn grid(
         beats,
         downbeats,
         bpm: 60.0 * 48_000.0 / f64::from(beat_frames),
-        schema_version: 1,
+        schema_version: kithara_beat::SCHEMA_VERSION,
         revision: 0,
     })
     .expect("consistent test grid")

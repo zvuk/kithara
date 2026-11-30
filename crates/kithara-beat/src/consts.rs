@@ -1,3 +1,6 @@
+pub(crate) const MIN_REGULAR_BEATS: usize = 8;
+pub(crate) const NANOS_PER_SECOND: f64 = 1_000_000_000.0;
+
 #[cfg(test)]
 pub(crate) const BPM: f64 = 120.0;
 

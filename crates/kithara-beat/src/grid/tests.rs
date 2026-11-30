@@ -25,7 +25,7 @@ fn downbeat(ordinal: i16) -> GridDownbeat {
     }
 }
 
-fn raw(beats: Vec<GridBeat>, downbeats: Vec<GridDownbeat>) -> RawBeatGrid {
+pub(super) fn raw(beats: Vec<GridBeat>, downbeats: Vec<GridDownbeat>) -> RawBeatGrid {
     RawBeatGrid {
         beats,
         downbeats,
@@ -99,17 +99,17 @@ fn rejects(raw: RawBeatGrid) -> BeatGridError {
 #[kithara::test(native, flash(false))]
 fn the_documented_example_parses_into_the_grid_it_shows() {
     let document = r#"{
-      "schema_version": 1,
+      "schema_version": 2,
       "model_id": "track-42",
       "revision": 1,
       "state": "provisional",
       "duration": 60.0,
       "bpm": 120.0,
-      "beats": [
+      "beats": {"points": [
         {"at": 0.25, "ordinal": 0},
         {"at": 0.75, "ordinal": 1},
         {"at": 30.25, "ordinal": 60}
-      ],
+      ]},
       "downbeats": [
         {"at": 0.25, "beat_ordinal": 0},
         {"at": 30.25, "beat_ordinal": 60}
@@ -144,9 +144,9 @@ fn the_documented_example_parses_into_the_grid_it_shows() {
 #[kithara::test(native, flash(false))]
 fn a_document_that_contradicts_itself_never_deserializes_into_a_grid() {
     let document = r#"{
-      "schema_version": 1, "model_id": "track-42", "revision": 0,
+      "schema_version": 2, "model_id": "track-42", "revision": 0,
       "state": "final", "bpm": 120.0,
-      "beats": [{"at": 1.0, "ordinal": 1}, {"at": 0.5, "ordinal": 2}]
+      "beats": {"points": [{"at": 1.0, "ordinal": 1}, {"at": 0.5, "ordinal": 2}]}
     }"#;
 
     assert!(

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use super::{error::BeatGridError, raw::RawBeatGrid};
 
 /// The wire schema this build reads and writes.
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// A checked wire document and its immutable mathematical geometry.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
