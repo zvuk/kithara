@@ -117,11 +117,8 @@ fn prepared_output_storage_follows_the_quantum_without_narrowing_rates(
 
 #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn keylocked_output_preparation_retains_native_priming_capacity(#[case] backend: StretchKind) {
     let spec = AudioSpec::new(
         consts::CH,
@@ -147,11 +144,8 @@ fn keylocked_output_preparation_retains_native_priming_capacity(#[case] backend:
 
 #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn keylocked_quantum_bounds_scratch_and_reuses_pooled_buffers(#[case] backend: StretchKind) {
     use crate::test_pools::sample_buffer;
 

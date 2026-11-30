@@ -705,26 +705,10 @@ fn cochlea_silent_buckets(samples: &[f32]) -> usize {
         "kithara_audio=debug,kithara_decode=debug,kithara_hls=debug,kithara_play=debug,render_refill=trace"
     )
 )]
-#[cfg_attr(not(target_os = "android"), case::delayed_symphonia(
-    DecoderBackend::Symphonia,
-    TARGET_SEGMENT_DELAY_MS,
-    "delayed target rebuild"
-, target_source().await))]
-#[cfg_attr(target_os = "android", case::delayed_android(
-    DecoderBackend::default(),
-    TARGET_SEGMENT_DELAY_MS,
-    "delayed target rebuild"
-, target_source().await))]
-#[cfg_attr(not(target_os = "android"), case::slow_symphonia(
-    DecoderBackend::Symphonia,
-    SLOW_TARGET_SEGMENT_DELAY_MS,
-    "manual AAC-to-FLAC switch"
-, slow_source().await))]
-#[cfg_attr(target_os = "android", case::slow_android(
-    DecoderBackend::default(),
-    SLOW_TARGET_SEGMENT_DELAY_MS,
-    "manual AAC-to-FLAC switch"
-, slow_source().await))]
+#[case::delayed_symphonia(DecoderBackend::Symphonia, TARGET_SEGMENT_DELAY_MS, "delayed target rebuild" , target_source().await; cfg(not(android)))]
+#[case::delayed_android(DecoderBackend::default(), TARGET_SEGMENT_DELAY_MS, "delayed target rebuild" , target_source().await; cfg(android))]
+#[case::slow_symphonia(DecoderBackend::Symphonia, SLOW_TARGET_SEGMENT_DELAY_MS, "manual AAC-to-FLAC switch" , slow_source().await; cfg(not(android)))]
+#[case::slow_android(DecoderBackend::default(), SLOW_TARGET_SEGMENT_DELAY_MS, "manual AAC-to-FLAC switch" , slow_source().await; cfg(android))]
 #[case::delayed_apple(platform = apple, DecoderBackend::Apple,
         TARGET_SEGMENT_DELAY_MS,
         "delayed target rebuild"
@@ -792,8 +776,8 @@ async fn target_rebuild_keeps_player_output_continuous(
         "kithara_audio=debug,kithara_decode=debug,kithara_hls=debug,kithara_play=debug,kithara_audio::pipeline::decode::transition=trace,kithara_audio::pipeline::source::variant=trace"
     )
 )]
-#[cfg_attr(not(target_os = "android"), case::symphonia(DecoderBackend::Symphonia))]
-#[cfg_attr(target_os = "android", case::android(DecoderBackend::default()))]
+#[case::symphonia(DecoderBackend::Symphonia; cfg(not(android)))]
+#[case::android(DecoderBackend::default(); cfg(android))]
 #[case::apple(platform = apple, DecoderBackend::Apple)]
 async fn cold_target_variant_switch_keeps_playback_uninterrupted(
     #[case] backend: DecoderBackend,
@@ -891,8 +875,8 @@ async fn cold_target_variant_switch_keeps_playback_uninterrupted(
     timeout(Duration::from_secs(30)),
     hang_timeout_secs(3)
 )]
-#[cfg_attr(not(target_os = "android"), case::symphonia(DecoderBackend::Symphonia))]
-#[cfg_attr(target_os = "android", case::android(DecoderBackend::default()))]
+#[case::symphonia(DecoderBackend::Symphonia; cfg(not(android)))]
+#[case::android(DecoderBackend::default(); cfg(android))]
 #[case::apple(platform = apple, DecoderBackend::Apple)]
 async fn aac_lane_packets_carry_the_render_quantum(
     #[case] backend: DecoderBackend,

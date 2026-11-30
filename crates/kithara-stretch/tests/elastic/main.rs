@@ -465,14 +465,8 @@ mod facade;
 mod priming;
 
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith, 208, 208)
-)]
-#[cfg_attr(
-    feature = "stretch-bungee",
-    case::bungee(StretchKind::Bungee, 256, 896)
-)]
+#[case::signalsmith(StretchKind::Signalsmith, 208, 208; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee, 256, 896; cfg(feature = "stretch-bungee"))]
 fn backend_declares_its_prepared_domain_and_latency(
     #[case] backend: StretchKind,
     #[case] expected_source_latency: usize,
@@ -496,11 +490,8 @@ fn backend_declares_its_prepared_domain_and_latency(
 }
 
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn unprimed_render_exposes_the_declared_total_latency(
     #[case] backend: StretchKind,
     stretch_pcm: &'static StretchPcm,
@@ -536,11 +527,8 @@ fn unprimed_render_exposes_the_declared_total_latency(
 }
 
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn prepare_uses_the_injected_pool_region_budget(#[case] backend: StretchKind) {
     let config = ElasticConfig::builder()
         .backend(backend)
@@ -561,11 +549,8 @@ fn prepare_uses_the_injected_pool_region_budget(#[case] backend: StretchKind) {
 }
 
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn config_rejects_channels_outside_audio_spec_range(#[case] backend: StretchKind) {
     let channels = usize::from(u16::MAX) + 1;
 

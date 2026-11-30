@@ -85,7 +85,7 @@ fn div_rem_u128(numerator: u128, denominator: NonZeroU128) -> (u128, u128) {
             u128::from(numerator_u64 % denominator_u64),
         );
     }
-    (numerator / den, numerator % den)
+    (numerator / denominator, numerator % denominator)
 }
 
 fn fractional_nanos(numerator: u128, denominator: NonZeroU128) -> u32 {
@@ -1347,8 +1347,8 @@ mod tests {
             let span = SourceSpan::try_from((start, step, change, nz, rate, 16)).expect("span");
             for frame in [0, 1, 7, 16] {
                 let (num, d) = span.source_ratio_at(frame).expect("ratio");
-                let (frames, rem) = (num / d.get(), num % d.get());
-                let frac = (rem * 1_000_000_000) / d.get();
+                let (frames, rem) = (num / d, num % d);
+                let frac = (rem * 1_000_000_000) / d;
                 let nanos = ((frames % r_u128) * 1_000_000_000 + frac) / r_u128;
                 let secs = u64::try_from(frames / r_u128).expect("s");
                 let ns = u32::try_from(nanos).expect("ns");

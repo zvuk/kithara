@@ -167,11 +167,8 @@ fn manual_ramp_to_the_rate_limit_keeps_quantized_requests_bounded() {
 
 #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn live_unity_transition_drains_active_backend_tail(
     #[case] backend: StretchKind,
     warp_sine: Vec<f32>,
@@ -206,11 +203,11 @@ fn live_unity_transition_drains_active_backend_tail(
             .source_ratio_at(0)
             .expect("source position");
         assert_eq!(
-            before.0 % before.1.get() * 2,
+            before.0 % before.1 * 2,
             before.1.get(),
             "the fixture exercises an exact half-frame tie"
         );
-        let snapped = before.0 / before.1.get() + 1;
+        let snapped = before.0 / before.1 + 1;
         assert!(
             before.0 < u128::from(source) * before.1.get(),
             "the active engine retains decoded lookahead"
@@ -301,11 +298,8 @@ fn live_unity_transition_drains_active_backend_tail(
 
 #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn a_fractional_identity_phase_snaps_to_its_nearest_frame_without_starving(
     #[case] backend: StretchKind,
     warp_sine: Vec<f32>,
@@ -355,11 +349,8 @@ fn a_fractional_identity_phase_snaps_to_its_nearest_frame_without_starving(
 
 #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn keylocked_unity_reenters_the_engine_without_a_source_jump_or_starvation(
     #[case] backend: StretchKind,
     warp_sine: Vec<f32>,
@@ -437,12 +428,9 @@ fn keylocked_unity_reenters_the_engine_without_a_source_jump_or_starvation(
     feature = "stretch-glide"
 ))]
 #[kithara::test]
-#[cfg_attr(feature = "stretch-glide", case::glide(StretchKind::Glide))]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::glide(StretchKind::Glide; cfg(feature = "stretch-glide"))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn reset_discards_pending_span_before_new_timeline(
     #[case] backend: StretchKind,
     warp_sine: Vec<f32>,
@@ -484,11 +472,8 @@ fn reset_discards_pending_span_before_new_timeline(
 
 #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn a_deferred_reset_renders_like_a_fresh_renderer(
     #[case] backend: StretchKind,
     warp_sine: Vec<f32>,
@@ -721,11 +706,8 @@ fn hand_over_to_unity(
 
 #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn an_active_varispeed_run_hands_its_queued_unity_quantum_over_without_a_copy(
     #[case] backend: StretchKind,
     warp_sine: Vec<f32>,
@@ -761,11 +743,8 @@ fn an_active_varispeed_run_hands_its_queued_unity_quantum_over_without_a_copy(
 
 #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn rendered_source_is_committed_before_live_unity_passthrough(
     #[case] backend: StretchKind,
     warp_sine: Vec<f32>,

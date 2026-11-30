@@ -1010,7 +1010,7 @@ fn bench_source_window(c: &mut Criterion) {
             assert_eq!(output.frames(), expected_frames);
             let span = output.meta.source_span.expect("exact sampler mapping");
             let (numerator, denominator) = span.source_ratio_at(1).expect("fractional frame");
-            assert_ne!(numerator % denominator.get(), 0);
+            assert_ne!(numerator % denominator, 0);
             assert!(output.samples.iter().any(|value| *value != 0.0));
             group.bench_function(
                 BenchmarkId::new("render", format!("{label}_{shape}")),

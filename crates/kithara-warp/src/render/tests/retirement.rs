@@ -232,11 +232,8 @@ fn assert_continuous(tone: &[f32], scenario: &Scenario, twins: &mut SteadyTwins)
 /// inside the fade, keylock off inside a speed change's fade, and entry to
 /// and exit from keylocked unity.
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn retirement_keeps_the_tone_continuous(#[case] backend: StretchKind, warp_sine: Vec<f32>) {
     let mut twins = SteadyTwins::new();
     for scenario in retirement_scripts(backend) {
@@ -245,22 +242,10 @@ fn retirement_keeps_the_tone_continuous(#[case] backend: StretchKind, warp_sine:
 }
 
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith_unity(StretchKind::Signalsmith, 1.0)
-)]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith_active(StretchKind::Signalsmith, 1.05)
-)]
-#[cfg_attr(
-    feature = "stretch-bungee",
-    case::bungee_unity(StretchKind::Bungee, 1.0)
-)]
-#[cfg_attr(
-    feature = "stretch-bungee",
-    case::bungee_active(StretchKind::Bungee, 1.05)
-)]
+#[case::signalsmith_unity(StretchKind::Signalsmith, 1.0; cfg(feature = "stretch-signalsmith"))]
+#[case::signalsmith_active(StretchKind::Signalsmith, 1.05; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee_unity(StretchKind::Bungee, 1.0; cfg(feature = "stretch-bungee"))]
+#[case::bungee_active(StretchKind::Bungee, 1.05; cfg(feature = "stretch-bungee"))]
 fn tempo_gestures_keep_keylocked_tone_continuous(
     #[case] backend: StretchKind,
     #[case] speed: f32,
@@ -302,30 +287,12 @@ fn tempo_gestures_keep_keylocked_tone_continuous(
 }
 
 #[kithara::test(native, flash(false), tracing("info"))]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith_repeated(StretchKind::Signalsmith, false, 1.05)
-)]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith_gesture(StretchKind::Signalsmith, true, 1.05)
-)]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith_unity(StretchKind::Signalsmith, true, 1.0)
-)]
-#[cfg_attr(
-    feature = "stretch-bungee",
-    case::bungee_repeated(StretchKind::Bungee, false, 1.05)
-)]
-#[cfg_attr(
-    feature = "stretch-bungee",
-    case::bungee_gesture(StretchKind::Bungee, true, 1.05)
-)]
-#[cfg_attr(
-    feature = "stretch-bungee",
-    case::bungee_unity(StretchKind::Bungee, true, 1.0)
-)]
+#[case::signalsmith_repeated(StretchKind::Signalsmith, false, 1.05; cfg(feature = "stretch-signalsmith"))]
+#[case::signalsmith_gesture(StretchKind::Signalsmith, true, 1.05; cfg(feature = "stretch-signalsmith"))]
+#[case::signalsmith_unity(StretchKind::Signalsmith, true, 1.0; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee_repeated(StretchKind::Bungee, false, 1.05; cfg(feature = "stretch-bungee"))]
+#[case::bungee_gesture(StretchKind::Bungee, true, 1.05; cfg(feature = "stretch-bungee"))]
+#[case::bungee_unity(StretchKind::Bungee, true, 1.0; cfg(feature = "stretch-bungee"))]
 fn tempo_gestures_preserve_tone_level(
     #[case] backend: StretchKind,
     #[case] approaching: bool,
@@ -336,19 +303,10 @@ fn tempo_gestures_preserve_tone_level(
 }
 
 #[kithara::test(native, flash(false), tracing("info"))]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith, 1.05)
-)]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith_unity(StretchKind::Signalsmith, 1.0)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee, 1.05))]
-#[cfg_attr(
-    feature = "stretch-bungee",
-    case::bungee_unity(StretchKind::Bungee, 1.0)
-)]
+#[case::signalsmith(StretchKind::Signalsmith, 1.05; cfg(feature = "stretch-signalsmith"))]
+#[case::signalsmith_unity(StretchKind::Signalsmith, 1.0; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee, 1.05; cfg(feature = "stretch-bungee"))]
+#[case::bungee_unity(StretchKind::Bungee, 1.0; cfg(feature = "stretch-bungee"))]
 fn host_tempo_smoothing_preserves_tone_level(
     #[case] backend: StretchKind,
     #[case] speed: f32,

@@ -203,9 +203,9 @@ threads-required = "num-test-threads"
 
 # Tooling fixtures share Cargo's package cache; reserve the owning package.
 [[profile.default.overrides]]
-filter = 'package(kithara-devtools)'
+filter = 'package(/^kithara-devtools/)'
 threads-required = "num-test-threads"
 
 [[profile.ci.overrides]]
-filter = 'package(kithara-devtools)'
+filter = 'package(/^kithara-devtools/)'
 threads-required = "num-test-threads"

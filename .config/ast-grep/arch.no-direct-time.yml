@@ -50,6 +50,17 @@ ignores:
   # Build tooling: generates report timestamps with wall-clock time and owns no
   # production runtime path, so it is outside the flash virtual-time model.
   - crates/kithara-devtools/**
+  - crates/kithara-devtools-arch/**
+  - crates/kithara-devtools-context/**
+  - crates/kithara-devtools-idioms/**
+  - crates/kithara-devtools-perf/**
+  - crates/kithara-devtools-quality/**
+  - crates/kithara-devtools-ratchet/**
+  - crates/kithara-devtools-similarity/**
+  - crates/kithara-devtools-stress/**
+  - crates/kithara-devtools-style/**
+  - crates/kithara-devtools-test/**
+  - crates/kithara-devtools-viz/**
 rule:
   any:
     # Imports (flat OR grouped/multi-line) pulling a `time` segment from a

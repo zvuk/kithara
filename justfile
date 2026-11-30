@@ -10,7 +10,7 @@ sccache := `command -v sccache >/dev/null 2>&1 && printf sccache || true`
 # checkout's path, so worktrees on one machine reuse what each other built; a
 # machine that has it caches with it and hands sccache what it cannot cache.
 kache := `command -v kache >/dev/null 2>&1 && printf kache || true`
-export RUSTC_WRAPPER := if env_var_or_default("CI_JOB_ID", "") + env_var_or_default("GITHUB_RUN_ID", "") != "" { "kache" } else { if kache == "" { sccache } else { kache } }
+export RUSTC_WRAPPER := env_var_or_default("RUSTC_WRAPPER", if kache == "" { sccache } else { kache })
 export KACHE_FALLBACK := if kache == "" { "" } else { sccache }
 
 # cc-rs puts kache in front of a build script's C compile on its own; a CMake

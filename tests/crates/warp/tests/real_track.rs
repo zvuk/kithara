@@ -463,77 +463,18 @@ const NEWTECHNO_PHRASE: Start = Start::Beat(64);
 const WEAK_BEAT: Start = Start::Bar { bar: 0, beat: 1 };
 
 #[kithara::test(timeout(Duration::from_secs(600)))]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::tunnel_signalsmith_fixed(TUNNEL, Start::bar(0), StretchKind::Signalsmith, FIXED)
-)]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::tunnel_signalsmith_rise(TUNNEL, Start::bar(0), StretchKind::Signalsmith, RISE)
-)]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::tunnel_signalsmith_ride(TUNNEL, Start::bar(0), StretchKind::Signalsmith, RIDE)
-)]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::newtechno_signalsmith_fixed(
-        NEWTECHNO,
-        NEWTECHNO_PHRASE,
-        StretchKind::Signalsmith,
-        FIXED
-    )
-)]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::newtechno_signalsmith_rise(NEWTECHNO, NEWTECHNO_PHRASE, StretchKind::Signalsmith, RISE)
-)]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::newtechno_signalsmith_ride(NEWTECHNO, NEWTECHNO_PHRASE, StretchKind::Signalsmith, RIDE)
-)]
-#[cfg_attr(
-    all(
-        not(target_os = "android"),
-        not(all(target_os = "windows", target_env = "msvc"))
-    ),
-    case::tunnel_bungee_fixed(TUNNEL, Start::bar(0), StretchKind::Bungee, FIXED)
-)]
-#[cfg_attr(
-    all(
-        not(target_os = "android"),
-        not(all(target_os = "windows", target_env = "msvc"))
-    ),
-    case::tunnel_bungee_rise(TUNNEL, Start::bar(0), StretchKind::Bungee, RISE)
-)]
-#[cfg_attr(
-    all(
-        not(target_os = "android"),
-        not(all(target_os = "windows", target_env = "msvc"))
-    ),
-    case::tunnel_bungee_ride(TUNNEL, Start::bar(0), StretchKind::Bungee, RIDE)
-)]
-#[cfg_attr(
-    all(
-        not(target_os = "android"),
-        not(all(target_os = "windows", target_env = "msvc"))
-    ),
-    case::newtechno_bungee_fixed(NEWTECHNO, NEWTECHNO_PHRASE, StretchKind::Bungee, FIXED)
-)]
-#[cfg_attr(
-    all(
-        not(target_os = "android"),
-        not(all(target_os = "windows", target_env = "msvc"))
-    ),
-    case::newtechno_bungee_rise(NEWTECHNO, NEWTECHNO_PHRASE, StretchKind::Bungee, RISE)
-)]
-#[cfg_attr(
-    all(
-        not(target_os = "android"),
-        not(all(target_os = "windows", target_env = "msvc"))
-    ),
-    case::newtechno_bungee_ride(NEWTECHNO, NEWTECHNO_PHRASE, StretchKind::Bungee, RIDE)
-)]
+#[case::tunnel_signalsmith_fixed(TUNNEL, Start::bar(0), StretchKind::Signalsmith, FIXED; cfg(feature = "stretch-signalsmith"))]
+#[case::tunnel_signalsmith_rise(TUNNEL, Start::bar(0), StretchKind::Signalsmith, RISE; cfg(feature = "stretch-signalsmith"))]
+#[case::tunnel_signalsmith_ride(TUNNEL, Start::bar(0), StretchKind::Signalsmith, RIDE; cfg(feature = "stretch-signalsmith"))]
+#[case::newtechno_signalsmith_fixed(NEWTECHNO, NEWTECHNO_PHRASE, StretchKind::Signalsmith, FIXED; cfg(feature = "stretch-signalsmith"))]
+#[case::newtechno_signalsmith_rise(NEWTECHNO, NEWTECHNO_PHRASE, StretchKind::Signalsmith, RISE; cfg(feature = "stretch-signalsmith"))]
+#[case::newtechno_signalsmith_ride(NEWTECHNO, NEWTECHNO_PHRASE, StretchKind::Signalsmith, RIDE; cfg(feature = "stretch-signalsmith"))]
+#[case::tunnel_bungee_fixed(TUNNEL, Start::bar(0), StretchKind::Bungee, FIXED; cfg(all(not(android), not(all(target_os = "windows", target_env = "msvc")))))]
+#[case::tunnel_bungee_rise(TUNNEL, Start::bar(0), StretchKind::Bungee, RISE; cfg(all(not(android), not(all(target_os = "windows", target_env = "msvc")))))]
+#[case::tunnel_bungee_ride(TUNNEL, Start::bar(0), StretchKind::Bungee, RIDE; cfg(all(not(android), not(all(target_os = "windows", target_env = "msvc")))))]
+#[case::newtechno_bungee_fixed(NEWTECHNO, NEWTECHNO_PHRASE, StretchKind::Bungee, FIXED; cfg(all(not(android), not(all(target_os = "windows", target_env = "msvc")))))]
+#[case::newtechno_bungee_rise(NEWTECHNO, NEWTECHNO_PHRASE, StretchKind::Bungee, RISE; cfg(all(not(android), not(all(target_os = "windows", target_env = "msvc")))))]
+#[case::newtechno_bungee_ride(NEWTECHNO, NEWTECHNO_PHRASE, StretchKind::Bungee, RIDE; cfg(all(not(android), not(all(target_os = "windows", target_env = "msvc")))))]
 #[case::tunnel_glide_steady_and_rise(TUNNEL, Start::bar(0), StretchKind::Glide, STEADY_AND_RISE)]
 #[case::tunnel_glide_ride(TUNNEL, Start::bar(0), StretchKind::Glide, RIDE)]
 #[case::newtechno_glide_steady_and_rise(

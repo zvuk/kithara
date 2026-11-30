@@ -126,8 +126,8 @@ impl SourceResidency {
             outgoing,
             output,
             channels,
-            self.replacement_offset / channels.get() + 1,
-            (self.replacement.len() / channels.get()).max(1),
+            self.replacement_offset / channels + 1,
+            (self.replacement.len() / channels).max(1),
         );
         self.replacement_offset += processed * channels.get();
         if self.replacement_offset == self.replacement.len() {
@@ -364,7 +364,7 @@ impl SourceResidency {
                 .and_then(|span| span.source_ratio_at(0)),
         };
         if let Some((numerator, denominator)) = mapped {
-            let source = i64::try_from(numerator / denominator.get()).unwrap_or(i64::MAX);
+            let source = i64::try_from(numerator / denominator).unwrap_or(i64::MAX);
             first =
                 first.min(source.saturating_sub(
                     i64::try_from(crate::consts::SOURCE_RADIUS).unwrap_or(i64::MAX),
