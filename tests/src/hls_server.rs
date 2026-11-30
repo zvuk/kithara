@@ -299,4 +299,64 @@ mod tests {
             .expect("body GET succeeds");
         assert!(body.status().is_success() || body.status().as_u16() == 206);
     }
+
+    #[kithara::test(tokio)]
+    async fn segment_gate_allows_range_size_probe_while_body_get_is_withheld() {
+        let helper = TestServerHelper::new().await;
+        let hls = helper
+            .create_hls(packaged_ladder())
+            .await
+            .expect("create packaged ladder");
+        let gate = helper.register_segment_gate(hls.token(), 0, 1);
+        let url = hls.segment_url(0, 1);
+
+        let _real_io = real_io();
+
+        let body_fetch = {
+            let url = url.clone();
+            tokio::task::spawn(async move { reqwest::get(url).await.map(|r| r.status()) })
+        };
+
+        time::timeout(Duration::from_secs(5), async {
+            while gate.requested() == 0 {
+                time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("withheld segment body GET should reach the server within budget");
+
+        let probe = time::timeout(
+            Duration::from_secs(1),
+            reqwest::Client::new()
+                .get(url)
+                .header(reqwest::header::RANGE, "bytes=0-0")
+                .send(),
+        )
+        .await
+        .expect("Range: bytes=0-0 size probe must not park on the body gate")
+        .expect("Range: bytes=0-0 size probe succeeds");
+        assert_eq!(probe.status().as_u16(), 206);
+        assert_eq!(
+            helper.size_probe_count(hls.token(), 0, 1),
+            1,
+            "Range: bytes=0-0 probe must be recorded"
+        );
+        assert_eq!(
+            gate.requested(),
+            1,
+            "Range: bytes=0-0 probe must not increment body gate count"
+        );
+        assert!(
+            !body_fetch.is_finished(),
+            "full-body GET remains withheld until release"
+        );
+
+        gate.release();
+        let status = time::timeout(Duration::from_secs(5), body_fetch)
+            .await
+            .expect("released GET completes")
+            .expect("body GET task joins")
+            .expect("body GET succeeds");
+        assert!(status.is_success() || status.as_u16() == 206);
+    }
 }

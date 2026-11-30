@@ -286,3 +286,67 @@ fn lost_source_history_terminates_until_an_explicit_reset(#[case] start: u64) {
     renderer.reset();
     quantum(&mut renderer, &mut source);
 }
+
+#[kithara::test]
+#[cfg(feature = "stretch-glide")]
+fn glide_residency_does_not_measure_unrelated_keylock_backends() {
+    let spec = AudioSpec::new(
+        consts::CH,
+        NonZeroU32::new(consts::SR).expect("sample rate"),
+    );
+    let config = WarpConfig::builder()
+        .backend(StretchKind::Glide)
+        .render_quantum_frames(NonZeroUsize::new(128).expect("quantum"))
+        .build();
+    let renderer = Warp::new((), &config).renderer(spec, pools());
+
+    assert_eq!(
+        renderer
+            .residency
+            .as_ref()
+            .expect("residency")
+            .history_frames,
+        32,
+        "Glide never switches to keylock and must not inflate residency from keylock backends"
+    );
+}
+
+#[kithara::test]
+#[cfg(all(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
+#[case::signalsmith(StretchKind::Signalsmith)]
+#[case::bungee(StretchKind::Bungee)]
+fn residency_measures_only_selected_backend(#[case] backend: StretchKind) {
+    let spec = AudioSpec::new(
+        consts::CH,
+        NonZeroU32::new(consts::SR).expect("sample rate"),
+    );
+    let varispeed_config = WarpConfig::builder()
+        .backend(backend)
+        .render_quantum_frames(NonZeroUsize::new(128).expect("quantum"))
+        .build();
+    let varispeed = Warp::new((), &varispeed_config).renderer(spec, pools());
+    let keylock_config = WarpConfig::builder()
+        .backend(backend)
+        .controls(WarpControls::builder().pitch(Pitch::HELD).build())
+        .render_quantum_frames(NonZeroUsize::new(128).expect("quantum"))
+        .build();
+    let keylock = Warp::new((), &keylock_config).renderer(spec, pools());
+    let latency_first = keylock
+        .engine
+        .as_ref()
+        .expect("selected keylock engine")
+        .capabilities()
+        .latency()
+        .first();
+    let expected = latency_first.saturating_mul(12).max(32);
+
+    assert_eq!(
+        varispeed
+            .residency
+            .as_ref()
+            .expect("residency")
+            .history_frames,
+        expected,
+        "{backend} residency must measure only {backend} rather than unrelated backends"
+    );
+}

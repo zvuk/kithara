@@ -3,8 +3,9 @@ use num_traits::cast::AsPrimitive;
 use super::{
     bars,
     bars::Played,
-    hero::{self, HeroPalette, HeroWave},
+    hero::{self, HeroCanvas, HeroPalette, HeroWave},
     overlay::{self, Overlay},
+    strips::WaveStrips,
 };
 use crate::{
     atoms::design::quad::rule,
@@ -50,6 +51,20 @@ impl WavePaint<'_> {
         matches!(self.style, WaveStyle::Hero)
     }
 
+    pub(crate) fn paint_with_strips(
+        &self,
+        list: &mut DrawListBuilder,
+        text: &mut TextContext,
+        bounds: Rect,
+        show_overlay: bool,
+        scale: f32,
+        strips: &mut WaveStrips,
+    ) {
+        self.paint_wave_with_strips(list, text, bounds, scale, strips);
+        self.paint_foreground(list, text, bounds, show_overlay);
+    }
+
+    #[cfg(test)]
     pub(crate) fn paint(
         &self,
         list: &mut DrawListBuilder,
@@ -57,8 +72,8 @@ impl WavePaint<'_> {
         bounds: Rect,
         show_overlay: bool,
     ) {
-        self.paint_wave(list, text, bounds);
-        self.paint_foreground(list, text, bounds, show_overlay);
+        let mut strips = WaveStrips::default();
+        self.paint_with_strips(list, text, bounds, show_overlay, 1.0, &mut strips);
     }
 
     /// The bottom strip the micro wave draws: played to the playhead, held
@@ -112,22 +127,30 @@ impl WavePaint<'_> {
         }
     }
 
-    pub(crate) fn paint_wave(
+    pub(crate) fn paint_wave_with_strips(
         &self,
         list: &mut DrawListBuilder,
         text: &mut TextContext,
         bounds: Rect,
+        scale: f32,
+        strips: &mut WaveStrips,
     ) {
         list.fill_rect(bounds, self.background);
         if let Some(waveform) = self.waveform {
             if self.hero() {
-                hero::draw(
+                let mut canvas = HeroCanvas {
                     list,
                     text,
+                    strips,
+                    scale,
+                };
+                hero::draw(
+                    &mut canvas,
                     bounds,
                     HeroWave {
                         beats: waveform.beats,
                         buckets: waveform.buckets,
+                        revision: waveform.revision,
                         cues: waveform.cues,
                         downbeats: waveform.downbeats,
                         unready: waveform.unready,
@@ -137,6 +160,7 @@ impl WavePaint<'_> {
                     },
                     self.metrics,
                     HeroPalette {
+                        background: self.background,
                         base: self.palette,
                         cue_badge: self.cue_badge,
                         cue_text: self.cue_text,
@@ -313,8 +337,9 @@ mod tests {
         };
         let mut text = TextContext::from(builtin::skin().text_resources.as_ref());
         let mut list = DrawListBuilder::default();
+        let mut strips = WaveStrips::default();
 
-        paint.paint_wave(&mut list, &mut text, bounds);
+        paint.paint_wave_with_strips(&mut list, &mut text, bounds, 1.0, &mut strips);
         paint.paint_foreground(&mut list, &mut text, bounds, true);
 
         let list = list.finish();
@@ -327,13 +352,9 @@ mod tests {
         assert!(has_fill(commands, palette.played));
         assert!(has_fill(commands, overlay_palette.background));
         assert!(has_stroke(commands, paint.border));
-        for expected in [
-            palette.band_low,
-            palette.band_mid,
-            palette.band_high,
-            cue_badge,
-        ] {
-            assert!(has_fill(commands, expected));
+        assert!(has_fill(commands, cue_badge));
+        for expected in [palette.band_low, palette.band_mid, palette.band_high] {
+            assert!(has_image_color(commands, expected));
         }
         assert!(has_fill(
             commands,
@@ -349,14 +370,14 @@ mod tests {
                 ..palette.trough
             }
         ));
-        assert!(has_rule(
+        assert!(has_image_color(
             commands,
             Rgba {
                 a: paint.metrics.grid_alpha,
                 ..palette.grid
             }
         ));
-        assert!(has_rule(
+        assert!(has_image_color(
             commands,
             Rgba {
                 a: paint.metrics.downbeat_alpha,
@@ -364,7 +385,7 @@ mod tests {
             }
         ));
         assert!(has_rule(commands, palette.played));
-        assert!(has_rule(commands, palette.band_high));
+        assert!(has_image_color(commands, palette.band_high));
         assert!(
             commands
                 .iter()
@@ -570,6 +591,17 @@ mod tests {
                 "{style:?} drew the held strip"
             );
         }
+    }
+
+    fn has_image_color(commands: &[DrawCmd], color: Rgba) -> bool {
+        let target = super::super::strips::rgba_bytes(color);
+        commands.iter().any(|command| match command {
+            DrawCmd::Image { image, .. } => image
+                .rgba()
+                .is_some_and(|rgba| rgba.as_chunks::<4>().0.contains(&target)),
+            DrawCmd::Clip { list, .. } => has_image_color(list.commands(), color),
+            _ => false,
+        })
     }
 
     fn has_fill(commands: &[DrawCmd], color: Rgba) -> bool {

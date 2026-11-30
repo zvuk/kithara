@@ -1,4 +1,4 @@
-use super::excluded::ExcludedSet;
+use super::{counting::Counters, excluded::ExcludedSet};
 
 #[test]
 fn insert_and_remove_tracks_present_and_missing_addresses() {
@@ -71,4 +71,54 @@ fn set_grows_past_inline_capacity_and_releases_heap_when_empty() {
     assert_eq!(set.len, 0);
     assert!(set.heap_ptr.is_null());
     assert_eq!(set.cap, ExcludedSet::INLINE_CAP);
+}
+
+#[test]
+fn bootstrap_changes_do_not_perturb_worker_balance() {
+    let counters = Counters::new();
+
+    counters.process.charge(512);
+    assert_eq!(counters.active(true).live_bytes(), 512);
+    assert_eq!(counters.active(false).live_bytes(), 0);
+
+    counters.process.resize(512, 900);
+    assert_eq!(counters.active(true).live_bytes(), 900);
+    assert_eq!(counters.active(true).peak_bytes(), 900);
+    assert_eq!(counters.active(false).live_bytes(), 0);
+    assert_eq!(counters.active(false).peak_bytes(), 0);
+
+    counters.process.release(900);
+    assert_eq!(counters.active(true).live_bytes(), 0);
+    assert_eq!(counters.active(true).peak_bytes(), 900);
+    assert_eq!(counters.active(false).live_bytes(), 0);
+    assert_eq!(counters.active(false).peak_bytes(), 0);
+}
+
+#[test]
+fn worker_allocations_update_both_balances_with_independent_peaks() {
+    let counters = Counters::new();
+
+    counters.process.charge(300);
+    counters.charge_all(1_000);
+    assert_eq!(counters.active(true).live_bytes(), 1_300);
+    assert_eq!(counters.active(false).live_bytes(), 1_000);
+    assert_eq!(counters.active(false).peak_bytes(), 1_000);
+
+    counters.resize_all(1_000, 1_500);
+    assert_eq!(counters.active(true).live_bytes(), 1_800);
+    assert_eq!(counters.active(false).live_bytes(), 1_500);
+    assert_eq!(counters.active(false).peak_bytes(), 1_500);
+
+    counters.release_all(500);
+    assert_eq!(counters.active(true).live_bytes(), 1_300);
+    assert_eq!(counters.active(false).live_bytes(), 1_000);
+    assert_eq!(counters.active(true).peak_bytes(), 1_800);
+    assert_eq!(counters.active(false).peak_bytes(), 1_500);
+
+    counters.active(false).reset_peak();
+    assert_eq!(counters.active(false).peak_bytes(), 1_000);
+    assert_eq!(counters.active(true).peak_bytes(), 1_800);
+
+    counters.active(true).reset_peak();
+    assert_eq!(counters.active(true).peak_bytes(), 1_300);
 }

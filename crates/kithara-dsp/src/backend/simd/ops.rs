@@ -329,11 +329,11 @@ fn crossfade_linear_u32<S: Simd>(
         crossfade_linear_channels(simd, outgoing, samples, channels.get().as_(), first, frames);
         return;
     }
-    if !channels.get().is_power_of_two() || S::f32s::LEN & channels.get().wrapping_sub(1) != 0 {
+    if !channels.is_power_of_two() || S::f32s::LEN & channels.get().wrapping_sub(1) != 0 {
         crossfade_linear_frames(simd, outgoing, samples, channels, first.as_(), frames);
         return;
     }
-    let shift = channels.get().trailing_zeros();
+    let shift = channels.trailing_zeros();
     let mut positions = crossfade_lane_offsets::<S>(simd)
         .shr(shift)
         .add(S::u32s::splat(simd, first));

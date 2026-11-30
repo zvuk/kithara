@@ -52,8 +52,7 @@ pub(super) fn build_track_info(
     let extra_data = codec_params
         .extra_data
         .as_ref()
-        .map(|d| d.to_vec())
-        .unwrap_or_default();
+        .map_or_else(Default::default, |d| d.to_vec());
     let duration =
         calculate_track_duration(track, codec, format).map(crate::DecoderDuration::RawLength);
 

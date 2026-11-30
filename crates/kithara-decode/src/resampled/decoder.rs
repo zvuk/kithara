@@ -773,7 +773,7 @@ mod origin_tests {
             );
             Ok(RepeatResampler {
                 mode: settings.mode,
-                factor: usize::try_from(target_sample_rate.get() / source_sample_rate.get())
+                factor: usize::try_from(target_sample_rate.get() / source_sample_rate)
                     .expect("small integer rate conversion"),
             })
         }
@@ -1065,7 +1065,7 @@ mod origin_tests {
                 .expect("actual SRC wrapper");
             let first = first_pcm(&mut decoder);
             let factor =
-                usize::try_from(output_rate.get() / native_rate.get()).expect("integer SRC ratio");
+                usize::try_from(output_rate.get() / native_rate).expect("integer SRC ratio");
             let anchor = decoder
                 .spec()
                 .frame_at(raw_origin)

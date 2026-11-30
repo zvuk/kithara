@@ -10,6 +10,32 @@ use super::{
 };
 use crate::{Ctx, test::draft::DraftScope};
 
+fn active_toolchain(root: &Path) -> String {
+    if let Some(toolchain) = std::env::var("RUSTUP_TOOLCHAIN")
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+    {
+        return toolchain;
+    }
+    let output = Command::new("rustup")
+        .args(["show", "active-toolchain"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout)
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_owned()
+}
+
 fn workspace(optional: &str) -> (tempfile::TempDir, Ctx) {
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path();
@@ -62,12 +88,11 @@ fn workspace(optional: &str) -> (tempfile::TempDir, Ctx) {
     fs::create_dir(&cargo_home).unwrap();
     env.insert("CARGO_HOME".to_owned(), cargo_home.display().to_string());
     env.insert("NEXTEST_PROFILE".to_owned(), "default".to_owned());
-    for (name, key) in [
-        ("RUSTUP_TOOLCHAIN", "stable_toolchain"),
-        ("KITHARA_NIGHTLY_TOOLCHAIN", "nightly_toolchain"),
-    ] {
-        env.insert(name.to_owned(), pins[key].as_str().unwrap().to_owned());
-    }
+    env.insert("RUSTUP_TOOLCHAIN".to_owned(), active_toolchain(root));
+    env.insert(
+        "KITHARA_NIGHTLY_TOOLCHAIN".to_owned(),
+        pins["nightly_toolchain"].as_str().unwrap().to_owned(),
+    );
     let setup = Command::new("cargo")
         .args(["generate-lockfile", "--offline"])
         .envs(&ctx.config.test.lanes["workspace"].env)

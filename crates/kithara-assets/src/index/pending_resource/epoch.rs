@@ -234,8 +234,7 @@ where
         let wakers = result
             .as_ref()
             .ok()
-            .map(|()| state.reader_wakers())
-            .unwrap_or_default();
+            .map_or_else(Default::default, |()| state.reader_wakers());
         drop(state);
         for waker in wakers {
             waker.wake();

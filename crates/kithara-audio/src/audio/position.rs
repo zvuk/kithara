@@ -29,7 +29,7 @@ pub fn source_lattice_position(
         )
         .ok_or_else(geometry_error)?;
     let (origin, denominator) = pcm.source_ratio_at(0).ok_or_else(geometry_error)?;
-    let phase = origin % denominator.get();
+    let phase = origin % denominator;
     let mut first = denominator.get();
     let mut second = consts::NANOS_PER_SEC;
     while second != 0 {
@@ -46,7 +46,7 @@ pub fn source_lattice_position(
         .and_then(|value| value.checked_mul(common / consts::NANOS_PER_SEC))
         .ok_or_else(geometry_error)?;
     let phase_at_common = phase
-        .checked_mul(common / denominator.get())
+        .checked_mul(common / denominator)
         .ok_or_else(geometry_error)?;
     let distance = target.saturating_sub(phase_at_common);
     let remainder = distance % common;

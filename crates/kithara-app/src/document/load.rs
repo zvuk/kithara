@@ -278,9 +278,8 @@ impl Config {
         }
 
         let mut expanded = source.clone();
-        let mut providers = Self::providers_mut(&mut expanded)
-            .map(mem::take)
-            .unwrap_or_default();
+        let mut providers =
+            Self::providers_mut(&mut expanded).map_or_else(Default::default, mem::take);
         expand(&mut expanded, "", lookup).map_err(LoadError::Env)?;
         let disabled_providers = Self::expand_providers(&mut providers, lookup);
         if let Some(slot) = Self::providers_mut(&mut expanded) {
