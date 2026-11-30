@@ -478,14 +478,8 @@ fn an_unprojected_renderer_starts_at_the_manual_target() {
 
 #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-glide"))]
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(kithara_stretch::StretchKind::Signalsmith)
-)]
-#[cfg_attr(
-    feature = "stretch-glide",
-    case::glide(kithara_stretch::StretchKind::Glide)
-)]
+#[case::signalsmith(kithara_stretch::StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::glide(kithara_stretch::StretchKind::Glide; cfg(feature = "stretch-glide"))]
 fn entering_a_unity_grid_preserves_the_next_source_samples(
     #[case] backend: kithara_stretch::StretchKind,
     warp_sine: Vec<f32>,
@@ -535,14 +529,8 @@ fn entering_a_unity_grid_preserves_the_next_source_samples(
 
 #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-glide"))]
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(kithara_stretch::StretchKind::Signalsmith)
-)]
-#[cfg_attr(
-    feature = "stretch-glide",
-    case::glide(kithara_stretch::StretchKind::Glide)
-)]
+#[case::signalsmith(kithara_stretch::StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::glide(kithara_stretch::StretchKind::Glide; cfg(feature = "stretch-glide"))]
 fn distant_reanchor_keeps_each_source_quantum_bounded(
     #[case] backend: kithara_stretch::StretchKind,
     warp_sine: Vec<f32>,
@@ -714,22 +702,10 @@ fn projected_activation_refuses_uncommitted_manual_source_before_consumption() {
 
 #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(kithara_stretch::StretchKind::Signalsmith, false)
-)]
-#[cfg_attr(
-    feature = "stretch-bungee",
-    case::bungee(kithara_stretch::StretchKind::Bungee, false)
-)]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith_ramp(kithara_stretch::StretchKind::Signalsmith, true)
-)]
-#[cfg_attr(
-    feature = "stretch-bungee",
-    case::bungee_ramp(kithara_stretch::StretchKind::Bungee, true)
-)]
+#[case::signalsmith(kithara_stretch::StretchKind::Signalsmith, false; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(kithara_stretch::StretchKind::Bungee, false; cfg(feature = "stretch-bungee"))]
+#[case::signalsmith_ramp(kithara_stretch::StretchKind::Signalsmith, true; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee_ramp(kithara_stretch::StretchKind::Bungee, true; cfg(feature = "stretch-bungee"))]
 #[kithara::hang_watchdog]
 fn a_finite_projected_recording_shorter_than_backend_latency_renders_its_covered_span(
     #[case] backend: kithara_stretch::StretchKind,
@@ -902,14 +878,8 @@ fn repeated_terminal_padding_keeps_the_decoded_eof_and_resident_extent() {
 
 #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(kithara_stretch::StretchKind::Signalsmith)
-)]
-#[cfg_attr(
-    feature = "stretch-bungee",
-    case::bungee(kithara_stretch::StretchKind::Bungee)
-)]
+#[case::signalsmith(kithara_stretch::StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(kithara_stretch::StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 #[kithara::hang_watchdog]
 fn removing_a_projection_drains_only_its_admitted_interval_before_manual_pcm(
     #[case] backend: kithara_stretch::StretchKind,
@@ -1000,11 +970,8 @@ fn removing_a_projection_drains_only_its_admitted_interval_before_manual_pcm(
 
 #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(crate::StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(crate::StretchKind::Bungee))]
+#[case::signalsmith(crate::StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(crate::StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn partial_manual_history_after_seek_keeps_the_reset_prime_contract(
     #[case] backend: crate::StretchKind,
     warp_sine: Vec<f32>,
@@ -1090,14 +1057,8 @@ fn partial_manual_history_after_seek_keeps_the_reset_prime_contract(
 
 #[kithara::test]
 #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(kithara_stretch::StretchKind::Signalsmith)
-)]
-#[cfg_attr(
-    feature = "stretch-bungee",
-    case::bungee(kithara_stretch::StretchKind::Bungee)
-)]
+#[case::signalsmith(kithara_stretch::StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(kithara_stretch::StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 #[kithara::hang_watchdog]
 fn a_one_frame_decoder_chunk_keeps_the_slowed_projection_presenting(
     #[case] backend: kithara_stretch::StretchKind,

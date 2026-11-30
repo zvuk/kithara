@@ -37,10 +37,12 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # The host runner runs outside the CI container image and has no kache or
+      # KACHE_HOST_CONFIG yet; invoke xtask directly rather than via ci-bootstrap.
       - name: Provision this machine
         if: ${{ inputs.operation == 'provision' }}
-        run: just ci host provision
+        run: cargo run --locked -p xtask --bin xtask -- ci host provision
 
       - name: Build the Linux CI toolchain image
         if: ${{ inputs.operation == 'toolchain-image' }}
-        run: just ci host linux image toolchain
+        run: cargo run --locked -p xtask --bin xtask -- ci host linux image toolchain

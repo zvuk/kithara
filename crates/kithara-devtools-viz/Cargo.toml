@@ -1,0 +1,32 @@
+[package]
+name = "kithara-devtools-viz"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version = "1.88"
+description = "Architecture call-graph extraction, trace correlation, and LOD visualization"
+
+[dependencies]
+kithara-devtools-context = { workspace = true }
+kithara-devtools-ratchet = { workspace = true }
+kithara-devtools-trace-format = { workspace = true }
+
+anyhow = { workspace = true }
+cargo_metadata = { workspace = true }
+clap = { workspace = true }
+delegate = { workspace = true }
+derive_more = { workspace = true }
+fieldwork = { workspace = true }
+glob = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+syn = { workspace = true, features = ["full", "extra-traits", "visit"] }
+url = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

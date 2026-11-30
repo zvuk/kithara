@@ -269,6 +269,40 @@ RUN case "$(dpkg --print-architecture)" in \
  && ln -s /opt/binaryen/bin/wasm-opt /usr/local/bin/wasm-opt \
  && /usr/local/bin/wasm-opt --version
 
+ARG SKILLEVALUATOR_VERSION
+ARG SKILLSPECTOR_VERSION
+ARG UV_VERSION
+ARG UV_AMD64_SHA256
+ARG UV_ARM64_SHA256
+
+# `just lint skills` runs SkillEvaluator Tier 1 offline with SkillSpector
+# (both require Python >= 3.12, newer than Debian bookworm's Python 3.11).
+# Pinned `uv` installs standalone Python 3.12 and both tools under
+# `/opt/skillevaluator` so the unprivileged `runner` user can invoke them.
+RUN case "$(dpkg --print-architecture)" in \
+      amd64) slice=x86_64; sum="${UV_AMD64_SHA256}" ;; \
+      arm64) slice=aarch64; sum="${UV_ARM64_SHA256}" ;; \
+      *) echo "unsupported architecture: $(dpkg --print-architecture)" >&2; exit 1 ;; \
+    esac \
+ && curl -fsSL -o /tmp/uv.tar.gz \
+      "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-${slice}-unknown-linux-gnu.tar.gz" \
+ && echo "${sum}  /tmp/uv.tar.gz" | sha256sum -c - \
+ && tar -xzf /tmp/uv.tar.gz -C /usr/local/bin --strip-components=1 \
+      "uv-${slice}-unknown-linux-gnu/uv" \
+ && rm /tmp/uv.tar.gz \
+ && mkdir -p /opt/skillevaluator/python /opt/skillevaluator/tools \
+ && UV_PYTHON_INSTALL_DIR=/opt/skillevaluator/python \
+    UV_TOOL_DIR=/opt/skillevaluator/tools \
+    UV_TOOL_BIN_DIR=/usr/local/bin \
+    uv tool install --python 3.12 "skillevaluator==${SKILLEVALUATOR_VERSION}" \
+ && UV_PYTHON_INSTALL_DIR=/opt/skillevaluator/python \
+    UV_TOOL_DIR=/opt/skillevaluator/tools \
+    UV_TOOL_BIN_DIR=/usr/local/bin \
+    uv tool install --python 3.12 "skillspector==${SKILLSPECTOR_VERSION}" \
+ && chmod -R a+rX /opt/skillevaluator \
+ && /usr/local/bin/skillevaluator --version \
+ && /usr/local/bin/skillspector --version
+
 # The account a job runs as. It is declared here rather than in the image that
 # starts the runner because images built on top of this one have state to hand
 # over — an emulator writes into the SDK it was created in — and they can only

@@ -97,9 +97,8 @@ pub(crate) fn check_fractional_saw(
     check_raw_at(0)?;
     check_raw_at(frames)?;
 
-    let origin_whole =
-        usize::try_from(origin.0 / origin.1.get()).map_err(|error| error.to_string())?;
-    let origin_fraction = (origin.0 % origin.1.get())
+    let origin_whole = usize::try_from(origin.0 / origin.1).map_err(|error| error.to_string())?;
+    let origin_fraction = (origin.0 % origin.1)
         .to_f64()
         .ok_or("saw fraction overflows")?
         / origin.1.get().to_f64().ok_or("saw denominator overflows")?;

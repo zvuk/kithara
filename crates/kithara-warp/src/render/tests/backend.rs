@@ -36,11 +36,8 @@ fn glide_masks_unsupported_keylock_from_its_prepared_engine() {
 
 #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-glide"))]
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-glide", case::glide(StretchKind::Glide))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::glide(StretchKind::Glide; cfg(feature = "stretch-glide"))]
 fn vinyl_varispeed_preserves_periodic_attack_positions(#[case] backend: StretchKind) {
     const SPEED: f32 = 1.25;
     const SPEED_NUMERATOR: usize = 5;

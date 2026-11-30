@@ -11,6 +11,10 @@ import Testing
 )
 struct LiveStreamTests {
 
+    init() throws {
+        try setHostOutput(.null)
+    }
+
     @Test("zvuk MP3 loads and reports duration")
     func zvukLoadsWithDuration() async throws {
         let player = KitharaPlayer()

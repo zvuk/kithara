@@ -764,11 +764,12 @@ impl Widget for Node {
     fn paint(&mut self, ctx: &mut PaintCtx<'_>, _props: &PropertiesRef<'_>, scene: &mut Scene) {
         let size = ctx.size();
         let bounds = own_box(size);
+        let scale: f32 = ctx.get_scale_factor().as_();
         let mut list = DrawListBuilder::default();
         paint_node_background(bounds, self.background, self.round, self.radius, &mut list);
         replay(&list.finish(), &mut VelloBackend::new(scene));
         if let Some(leaf) = self.layout.leaf() {
-            leaf.paint(bounds, scene);
+            leaf.paint(bounds, scale, scene);
         }
     }
 
