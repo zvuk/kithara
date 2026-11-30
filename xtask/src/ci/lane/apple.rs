@@ -1,15 +1,29 @@
-use std::{path::Path, process::Output};
+use std::{
+    fs,
+    io::ErrorKind,
+    path::Path,
+    process::{Command, Output},
+};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use kithara_devtools::{common::tools::ToolsConfig, verdict::ChildFailure};
+use sha2::{Digest, Sha256};
 use tracing::{info, warn};
 
+use super::nextest;
 use crate::{
     child,
-    ci::{config::CiConfig, process::Process, xcresult},
+    ci::{config::CiConfig, process::Process, verdict, xcresult},
     consts,
     test_server::{Port, TestServer},
 };
+
+mod ios {
+    pub(super) const TARGET: &str = "aarch64-apple-ios-sim";
+    pub(super) const SWIFT_JUNIT: &str = "target/xcresult/ios-test.junit.xml";
+    pub(super) const RUST_JUNIT: &str = "target/nextest/ios/junit.xml";
+    pub(super) const RUST_REPORT: &str = "apple-ios-test-rust";
+}
 
 /// The two Apple lanes a parameter cannot describe. Both hold something open
 /// for the length of a run - a package cache, a server, a simulator - and one
@@ -78,12 +92,30 @@ pub(crate) fn ios_test(
     tools: &ToolsConfig,
     device_name: &str,
 ) -> Result<()> {
+    let artifacts = process.root().join(consts::IOS_ARTIFACTS_DIR);
+    if !process.is_recording() {
+        match fs::remove_dir_all(&artifacts) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error).context("remove previous iOS diagnostics"),
+        }
+    }
     preflight(process, tools)?;
     let cancel = child::Cancel::install()?;
+    let formatter_dir = (!process.is_recording())
+        .then(tempfile::tempdir)
+        .transpose()?;
+    let formatter = if let Some(dir) = &formatter_dir {
+        install_formatter(process, config, dir.path(), &cancel)?;
+        dir.path().join("xcbeautify")
+    } else {
+        "<xcbeautify>".into()
+    };
+    let nextest_bin = nextest::prepare(process, &config.pins, tools.program("cargo"))?;
     let server = TestServer::start(
         process,
         Port::Fixed(consts::TEST_SERVER_PORT),
-        &process.root().join("target/xcresult/test-server.log"),
+        &artifacts.join("test-server.log"),
         Some(&cancel),
     )?;
     let simulator = Simulator::create(
@@ -92,45 +124,186 @@ pub(crate) fn ios_test(
         device_name,
         &config.pins.ios_simulator_device_type,
     )?;
+    let outcome = simulator
+        .boot(&cancel)
+        .and_then(|()| ios_swift_tests(&simulator, tools, server.url(), &formatter, &cancel))
+        .and_then(|()| {
+            ios_rust_tests(
+                &simulator,
+                tools,
+                nextest_bin.as_deref(),
+                server.url(),
+                &cancel,
+            )
+        });
+    let stopped = server.stop();
+    let deleted = simulator.delete();
+    match (&stopped, &deleted) {
+        (Ok(()), Ok(())) => info!("iOS test resources released"),
+        _ => warn!(server = ?stopped, simulator = ?deleted, "iOS test cleanup failed"),
+    }
+    outcome.and(stopped).and(deleted)
+}
+
+fn ios_swift_tests(
+    simulator: &Simulator<'_>,
+    tools: &ToolsConfig,
+    server_url: &str,
+    formatter: &Path,
+    cancel: &child::Cancel,
+) -> Result<()> {
+    let process = simulator.process;
     let mut command = process.command(tools.program("just"));
     command
         .env("KITHARA_IOS_DESTINATION", simulator.destination())
+        .env("KITHARA_IOS_XCBEAUTIFY", formatter)
         .env("KITHARA_LOCAL_DEV", "1")
-        .env("KITHARA_TEST_SERVER_URL", server.url())
+        .env("KITHARA_TEST_SERVER_URL", server_url)
         // The framework comes from the job that builds it. This one holds the
         // measured group while a simulator runs, and rebuilding what another
         // job already produced spends that window twice.
         .args(["platform", "apple", "test", "--skip-build"]);
-    child::isolate(&mut command);
-    let outcome = process
-        .spawn(&mut command, "iOS Simulator tests")
-        .and_then(|child| {
-            let Some(mut child) = child else {
-                return Ok(());
-            };
-            let status = child::supervise(&mut child, Some(&cancel), None)?;
-            if !status.success() {
-                return Err(ChildFailure::inherited(
-                    "iOS Simulator tests".to_owned(),
-                    status.code(),
-                ));
-            }
-            Ok(())
-        });
-    let stopped = server.stop();
-    let deleted = simulator.delete();
-    // A failing run is exactly the one whose report matters, so the bundle is
-    // converted either way and the test outcome is returned afterwards.
-    let bundle = process.root().join("target/xcresult/ios-test.xcresult");
-    if bundle.exists() {
+    let swift = run_owned(process, &mut command, "iOS Swift tests", cancel);
+    let bundle = process
+        .root()
+        .join(consts::IOS_ARTIFACTS_DIR)
+        .join(consts::IOS_RESULT_BUNDLE);
+    let report = if bundle.exists() {
         xcresult::write_junit(
             process,
             tools.program("xcrun"),
             &bundle,
-            &process.root().join("target/xcresult/ios-test.junit.xml"),
-        )?;
+            &process.root().join(ios::SWIFT_JUNIT),
+        )
+    } else {
+        ensure!(
+            process.is_recording() || swift.is_err(),
+            "iOS Swift tests produced no XCResult"
+        );
+        Ok(())
+    };
+    if let Err(error) = &report
+        && swift.is_err()
+    {
+        warn!(%error, "could not convert the failed Swift attempt to JUnit");
     }
-    outcome.and(stopped).and(deleted)
+    swift.and(report)
+}
+
+fn ios_rust_tests(
+    simulator: &Simulator<'_>,
+    tools: &ToolsConfig,
+    nextest_bin: Option<&Path>,
+    server_url: &str,
+    cancel: &child::Cancel,
+) -> Result<()> {
+    let process = simulator.process;
+    let sdk = process.capture(
+        simulator.xcrun,
+        &["--sdk", "iphonesimulator", "--show-sdk-path"],
+        "locate the iOS Simulator SDK",
+    )?;
+    let mut command = process.command(tools.program("just"));
+    command
+        .env(
+            "CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER",
+            format!("/usr/bin/xcrun simctl spawn {}", simulator.uuid),
+        )
+        .env("SIMCTL_CHILD_KITHARA_TEST_SERVER_URL", server_url)
+        .env("SDKROOT", sdk.trim())
+        .args([
+            "test",
+            "run",
+            "--lane=apple",
+            "--platform=ios",
+            "--net-backend=apple",
+            "--target",
+            ios::TARGET,
+            "--profile",
+            "ios",
+            "--no-tests=fail",
+        ]);
+    if let Some(bin) = nextest_bin {
+        nextest::prepend(&mut command, bin)?;
+    }
+    let report = process.root().join(ios::RUST_JUNIT);
+    let mut run = || {
+        run_owned(process, &mut command, "iOS Rust tests", cancel)?;
+        ensure!(
+            process.is_recording() || report.is_file(),
+            "iOS Rust tests produced no JUnit"
+        );
+        Ok(())
+    };
+    if process.is_recording() {
+        run()
+    } else {
+        verdict::with_report(process.root(), ios::RUST_REPORT, &report, run)
+    }
+}
+
+fn run_owned(
+    process: &Process,
+    command: &mut Command,
+    label: &str,
+    cancel: &child::Cancel,
+) -> Result<()> {
+    child::check(Some(cancel))?;
+    child::isolate(command);
+    if let Some(mut command) = process.spawn(command, label)? {
+        info!(step = label, "starting");
+        let status = child::supervise(&mut command, Some(cancel), None)?;
+        if !status.success() {
+            return Err(ChildFailure::inherited(label.to_owned(), status.code()));
+        }
+    }
+    Ok(())
+}
+
+fn install_formatter(
+    process: &Process,
+    config: &CiConfig,
+    dir: &Path,
+    cancel: &child::Cancel,
+) -> Result<()> {
+    let version = &config.pins.xcbeautify_version;
+    let url = format!(
+        "https://github.com/cpisciotta/xcbeautify/releases/download/{version}/xcbeautify-{version}-universal-apple-macosx.zip"
+    );
+    let archive = dir.join("xcbeautify.zip");
+    run_owned(
+        process,
+        process
+            .command("/usr/bin/curl")
+            .args([
+                "--fail",
+                "--silent",
+                "--show-error",
+                "--location",
+                "--max-time",
+                "120",
+                "--output",
+            ])
+            .arg(&archive)
+            .arg(url),
+        "download pinned xcbeautify",
+        cancel,
+    )?;
+    let actual = hex::encode(Sha256::digest(fs::read(&archive)?));
+    ensure!(
+        actual == config.pins.xcbeautify_macos_universal_sha256,
+        "xcbeautify {version} checksum mismatch: {actual}"
+    );
+    run_owned(
+        process,
+        process
+            .command("/usr/bin/ditto")
+            .args(["-x", "-k"])
+            .arg(&archive)
+            .arg(dir),
+        "extract pinned xcbeautify",
+        cancel,
+    )
 }
 
 /// A simulator the lane created for one run. A device keeps every app
@@ -168,6 +341,24 @@ impl<'a> Simulator<'a> {
     /// The `xcodebuild` destination naming this device and no other.
     fn destination(&self) -> String {
         format!("platform=iOS Simulator,id={}", self.uuid)
+    }
+
+    fn boot(&self, cancel: &child::Cancel) -> Result<()> {
+        run_owned(
+            self.process,
+            self.process
+                .command(self.xcrun)
+                .args(["simctl", "bootstatus", &self.uuid, "-b"]),
+            "boot the run's iOS simulator",
+            cancel,
+        )?;
+        let runtime = self.process.capture(
+            self.xcrun,
+            &["simctl", "getenv", &self.uuid, "SIMULATOR_RUNTIME_VERSION"],
+            "read the iOS simulator runtime",
+        )?;
+        info!(uuid = %self.uuid, runtime = runtime.trim(), target = ios::TARGET, "iOS simulator selected");
+        Ok(())
     }
 
     /// [`Drop`] does the same, logging rather than returning, for a run that
@@ -347,6 +538,27 @@ mod tests {
             .iter()
             .position(|step| step.args == ["platform", "apple", "test", "--skip-build"])
             .unwrap();
+        let rust = steps
+            .iter()
+            .position(|step| step.label == "iOS Rust tests")
+            .unwrap();
+        assert!(
+            steps[rust]
+                .args
+                .windows(2)
+                .any(|args| args == ["--target", "aarch64-apple-ios-sim"])
+        );
+        assert!(steps[rust].args.iter().any(|arg| arg == "--platform=ios"));
+        assert!(steps[rust].args.iter().any(|arg| arg == "--no-tests=fail"));
+        assert_eq!(
+            steps[rust].env["CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER"],
+            format!("/usr/bin/xcrun simctl spawn {UUID}")
+        );
+        assert_eq!(
+            steps[rust].env["SIMCTL_CHILD_KITHARA_TEST_SERVER_URL"],
+            steps[suite].env["KITHARA_TEST_SERVER_URL"]
+        );
+        assert!(suite < rust);
         assert!(server < suite);
         assert_eq!(
             steps[suite].env["KITHARA_IOS_DESTINATION"],
@@ -359,7 +571,7 @@ mod tests {
         let last = steps.last().unwrap();
         assert_eq!(last.program, "xcrun");
         assert_eq!(last.args, ["simctl", "delete", UUID]);
-        assert!(suite < steps.len() - 1);
+        assert!(rust < steps.len() - 1);
     }
 
     /// An `xcrun` that creates one device and answers a delete the way

@@ -94,10 +94,13 @@ apple:ios-test:
   artifacts:
     when: always
     reports:
-      junit: .ci-artifacts/junit/apple-ios-test.xml
+      junit:
+        - .ci-artifacts/junit/apple-ios-test.xml
+        - .ci-artifacts/junit/apple-ios-test-rust.xml
     paths:
       - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
       - .ci-artifacts/junit/
+      - .ci-artifacts/ios/
 
 apple:ios:
   extends:

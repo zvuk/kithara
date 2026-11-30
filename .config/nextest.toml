@@ -102,6 +102,15 @@ leak-timeout = { period = "2s", result = "fail" }
 path = "junit.xml"
 store-failure-output = true
 
+[profile.ios]
+test-threads = 1
+retries = 0
+fail-fast = false
+
+[profile.ios.junit]
+path = "junit.xml"
+store-failure-output = true
+
 # Fast-only profile: heavy tests are excluded via -E filter in justfile.
 [profile.fast]
 fail-fast = false

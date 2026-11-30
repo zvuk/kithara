@@ -841,6 +841,8 @@ pub(crate) const REMEMBERED_RUNS: usize = 5;
 /// travel between runners at their own paths, so one directory is what makes a
 /// report from the simulator and a report from a container comparable.
 pub(crate) const REPORT_DIR: &str = ".ci-artifacts/junit";
+pub(crate) const IOS_ARTIFACTS_DIR: &str = ".ci-artifacts/ios";
+pub(crate) const IOS_RESULT_BUNDLE: &str = "ios-test.xcresult";
 
 /// The pipeline kinds a lane may name. Kept beside the cache groups, which the
 /// catalog already validates by name for the same reason: the executor's enum

@@ -638,6 +638,15 @@ fn executor_replies(tools: &ToolsConfig) -> Recording {
             "Xcode 99.1\nBuild version 99A1",
         )
         .with_reply(&[tools.program("xcrun"), "simctl", "create"], "<simulator>")
+        .with_reply(
+            &[
+                tools.program("xcrun"),
+                "--sdk",
+                "iphonesimulator",
+                "--show-sdk-path",
+            ],
+            "<ios-sdk>",
+        )
 }
 
 /// Every lane that resolves to commands on the executor.
@@ -816,7 +825,7 @@ mod tests {
     /// is the state the conversion step exists for.
     fn checkout_after_a_simulator_run() -> TempDir {
         let checkout = checkout();
-        fs::create_dir_all(checkout.path().join("target/xcresult/ios-test.xcresult"))
+        fs::create_dir_all(checkout.path().join(".ci-artifacts/ios/ios-test.xcresult"))
             .expect("leave a result bundle behind");
         checkout
     }
@@ -1161,7 +1170,7 @@ mod tests {
                     // real results is pinned where that conversion lives.
                     .with_reply(
                         &[project.tools.program("xcrun"), "xcresulttool"],
-                        r#"{"testNodes":[]}"#,
+                        include_str!("../../tests/fixtures/xcresult-tests.json"),
                     );
                 let process = Process::recording(root, recording);
                 let outcome = command_lane(
