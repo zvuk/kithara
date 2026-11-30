@@ -11,7 +11,7 @@ use kithara::{
 };
 use kithara_command::When;
 use kithara_integration_tests::{offline::asset_source, waits::wait_for_loader_done};
-use kithara_test_fixtures::assets;
+use kithara_test_fixtures::{asset::Asset, assets};
 use kithara_test_utils::wait_until;
 
 use super::{consumed::Capture, imports::*};
@@ -28,6 +28,16 @@ fn frame(value: usize) -> SessionFrame {
     SessionFrame::new(i64::try_from(value).expect("bounded session frame"))
 }
 
+fn source_config(asset: &Asset) -> ResourceConfig<TestPools> {
+    ResourceConfig::for_src(
+        ResourceSrc::parse(&asset_source(asset)).expect("local PCM source"),
+    )
+    .store(memory_asset_store())
+    .maybe_preload_chunks(NonZeroUsize::new(12))
+    .maybe_audio_buffer_chunks(NonZeroUsize::new(16))
+    .build()
+}
+
 struct Fixture {
     host: OfflineHostHarness<TestPools>,
     decks: Vec<HostOwned<Queue<TestPools>>>,
@@ -40,7 +50,8 @@ struct Fixture {
 impl Fixture {
     #[kithara::flash(io)]
     #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
-    async fn new() -> Self {
+    async fn new(count: usize) -> Self {
+        assert!((1..=3).contains(&count));
         let trace = usdt_trace::scope();
         let start_baseline = stream_starts();
         let preload_baseline = preloaded_frames().len();
@@ -68,7 +79,10 @@ impl Fixture {
             assets::fixed_constant_wav_cd_fifth_1323000(),
             assets::fixed_constant_wav_cd_three_tenths_1323000(),
             assets::fixed_constant_wav_cd_tenth_1323000(),
-        ] {
+        ]
+        .into_iter()
+        .take(count)
+        {
             let queue = Queue::new(
                 QueueConfig::builder()
                     .prep(
@@ -105,13 +119,7 @@ impl Fixture {
             if decks.is_empty() {
                 assert_eq!(host.render(1).await, [0.0, 0.0]);
             }
-            let source = ResourceConfig::for_src(
-                ResourceSrc::parse(&asset_source(&asset)).expect("local PCM source"),
-            )
-            .store(memory_asset_store())
-            .maybe_preload_chunks(NonZeroUsize::new(12))
-            .maybe_audio_buffer_chunks(NonZeroUsize::new(16))
-            .build();
+            let source = source_config(&asset);
             let control = deck.control().clone();
             let item = host
                 .run(move || control.append(source))
@@ -130,14 +138,14 @@ impl Fixture {
             || {
                 let history = preloaded_frames();
                 let prepared = &history[preload_baseline..];
-                prepared.len() == 3
+                prepared.len() == count
                     && prepared
                         .iter()
                         .all(|frames| *frames >= u64::try_from(END - FIRST).expect("capture size"))
             },
         )
         .await
-        .expect("all three lanes prepared the complete capture window");
+        .expect("all resident lanes prepared the complete capture window");
         Self {
             host,
             decks,
@@ -146,6 +154,28 @@ impl Fixture {
             start_baseline,
             _trace: trace,
         }
+    }
+
+    #[kithara::flash(io)]
+    #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
+    async fn append_candidate(&mut self, asset: Asset) -> TrackId {
+        let control = self.decks[0].control().clone();
+        let source = source_config(&asset);
+        let item = self
+            .host
+            .run(move || control.append(source))
+            .await
+            .expect("append to sounding queue");
+        hang_tick!(format!("load candidate {item:?}"));
+        wait_for_loader_done(self.decks[0].control(), item, __hang_detector.remaining())
+            .await
+            .expect("candidate loads while incumbent keeps ownership");
+        assert_eq!(
+            self.decks[0].control().current().map(|entry| entry.id),
+            Some(self.items[0])
+        );
+        self.items.push(item);
+        item
     }
 
     #[kithara::flash(io)]
@@ -303,8 +333,8 @@ fn first_difference(control: &Take, actual: &Take) -> Option<usize> {
         .map(|offset| WARM + offset)
 }
 
-async fn take(block: usize, starts: [Option<usize>; 2]) -> Take {
-    let mut fixture = Fixture::new().await;
+async fn take(block: usize, count: usize, starts: [Option<usize>; 2]) -> Take {
+    let mut fixture = Fixture::new(count).await;
     fixture.warm().await;
     for (deck, at) in (1..=2).zip(starts) {
         if let Some(at) = at {
@@ -319,11 +349,11 @@ async fn take(block: usize, starts: [Option<usize>; 2]) -> Take {
 #[case::blocks_128(128)]
 #[case::blocks_512(512)]
 async fn prepared_queue_play_enters_on_its_shared_output_frame(#[case] block: usize) {
-    let control = take(block, [None, None]).await;
-    let actual = take(block, [Some(START), None]).await;
+    let control = take(block, 2, [None, None]).await;
+    let actual = take(block, 2, [Some(START), None]).await;
     assert_eq!(first_difference(&control, &actual), Some(START));
     let late = (START / 512 + 1) * 512;
-    let shifted = take(block, [Some(late), None]).await;
+    let shifted = take(block, 2, [Some(late), None]).await;
     assert_eq!(first_difference(&control, &shifted), Some(late));
     assert_ne!(first_difference(&control, &shifted), Some(START));
 }
@@ -331,15 +361,43 @@ async fn prepared_queue_play_enters_on_its_shared_output_frame(#[case] block: us
 #[kithara::test(native, tokio, multi_thread)]
 #[kithara_test_utils::kithara::hang_watchdog]
 async fn prepared_queues_from_different_passes_share_their_start_frame() {
-    let mut fixture = Fixture::new().await;
+    let mut fixture = Fixture::new(3).await;
     fixture.warm().await;
     fixture.play(1, When::At(frame(START))).await;
     fixture.host.run(|| ()).await;
     fixture.play(2, When::At(frame(START))).await;
     let actual = fixture.capture(512).await;
     assert_eq!(actual.onsets, [Some(START), Some(START)]);
-    let first_only = take(512, [Some(START), None]).await;
-    let second_only = take(512, [None, Some(START)]).await;
+    let first_only = take(512, 3, [Some(START), None]).await;
+    let second_only = take(512, 3, [None, Some(START)]).await;
     assert_eq!(first_difference(&first_only, &actual), Some(START));
     assert_eq!(first_difference(&second_only, &actual), Some(START));
+}
+
+#[kithara::test(native, tokio, multi_thread)]
+#[kithara_test_utils::kithara::hang_watchdog]
+async fn loading_candidates_and_a_distant_append_preserve_the_sounding_queue() {
+    let control = take(512, 1, [None, None]).await;
+    let mut fixture = Fixture::new(1).await;
+    fixture.warm().await;
+    let next = fixture
+        .append_candidate(assets::fixed_constant_wav_cd_three_tenths_1323000())
+        .await;
+    let distant = fixture
+        .append_candidate(assets::fixed_constant_wav_cd_tenth_1323000())
+        .await;
+    let order: Vec<_> = fixture.decks[0]
+        .control()
+        .tracks()
+        .iter()
+        .map(|entry| entry.id)
+        .collect();
+    assert_eq!(order, [fixture.items[0], next, distant]);
+    let actual = fixture.capture(512).await;
+    assert_eq!(first_difference(&control, &actual), None);
+    assert_eq!(
+        actual.onsets,
+        [None, None],
+        "loading assigns no sounding interval"
+    );
 }
