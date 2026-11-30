@@ -17,9 +17,11 @@ use kithara_test_utils::wait_until;
 use super::{consumed::Capture, imports::*};
 
 const RATE: u32 = 44_100;
-const WARM: usize = 512;
-const START: usize = 4096 + 17;
-const TEMPO_AT: usize = 2048 + 23;
+const SEATED: usize = 2048;
+const FIRST: usize = 4096;
+const WARM: usize = FIRST + 512;
+const START: usize = WARM + 4096 + 17;
+const TEMPO_AT: usize = WARM + 2048 + 23;
 const END: usize = START + 512;
 
 fn frame(value: usize) -> SessionFrame {
@@ -31,6 +33,7 @@ struct Fixture {
     decks: Vec<HostOwned<Queue<TestPools>>>,
     items: Vec<TrackId>,
     tap: TapProbe,
+    start_baseline: usize,
     _trace: usdt_trace::Scope,
 }
 
@@ -39,6 +42,8 @@ impl Fixture {
     #[kithara::hang_watchdog(ctx = String)]
     async fn new() -> Self {
         let trace = usdt_trace::scope();
+        let start_baseline = stream_starts();
+        let preload_baseline = preloaded_frames().len();
         let pools = pools();
         let host = OfflineHostHarness::new(
             HostConfig::offline(pools.clone())
@@ -97,6 +102,9 @@ impl Fixture {
                     .build(),
             );
             let deck = host.insert(queue).await.expect("resident queue");
+            if decks.is_empty() {
+                assert_eq!(host.render(1).await, [0.0, 0.0]);
+            }
             let source = ResourceConfig::for_src(
                 ResourceSrc::parse(&asset_source(&asset)).expect("local PCM source"),
             )
@@ -117,16 +125,12 @@ impl Fixture {
             items.push(item);
         }
         wait_until(__hang_detector.remaining(), "prepared PCM frontiers", || {
-            let prepared: Vec<_> = usdt_trace::events()
-                .into_iter()
-                .filter(|event| {
-                    event.target == "kithara_render_probe" && event.probe == "finish_preload"
-                })
-                .collect();
+            let history = preloaded_frames();
+            let prepared = &history[preload_baseline..];
             prepared.len() == 3
-                && prepared.iter().all(|event| {
-                    event.field("frames") >= Some(u64::try_from(END).expect("capture size"))
-                })
+                && prepared
+                    .iter()
+                    .all(|frames| *frames >= u64::try_from(END - FIRST).expect("capture size"))
         })
         .await
         .expect("all three lanes prepared the complete capture window");
@@ -135,6 +139,7 @@ impl Fixture {
             decks,
             items,
             tap,
+            start_baseline,
             _trace: trace,
         }
     }
@@ -155,11 +160,21 @@ impl Fixture {
     }
 
     async fn warm(&mut self) {
-        self.play(0, When::Next).await;
-        let samples = self.host.render(WARM).await;
+        let prepared = usize::try_from(self.host.position()).expect("prepared cursor");
+        let silent = self.host.render(SEATED - prepared).await;
+        assert!(silent.iter().all(|sample| *sample == 0.0));
+        self.host.run(|| ()).await;
+        for (deck, item) in self.decks.iter().zip(&self.items) {
+            assert_eq!(deck.control().current().map(|entry| entry.id), Some(*item));
+        }
+        self.play(0, When::At(frame(FIRST))).await;
+        let samples = self.host.render(WARM - SEATED).await;
         assert!(samples.iter().any(|sample| *sample != 0.0));
         assert_eq!(self.tap.drain().len(), WARM * 2);
-        assert_eq!(stream_starts(), 1);
+        assert_eq!(stream_starts() - self.start_baseline, 1);
+        let incumbent = Capture::for_track(u64::from(self.items[0]), RATE)
+            .expect("incumbent consumed source");
+        assert_eq!(incumbent.first_frame(), Some(i64::from(frame(FIRST))));
     }
 
     #[kithara::hang_watchdog(ctx = String)]
@@ -182,7 +197,11 @@ impl Fixture {
         assert_eq!(samples.len(), (END - WARM) * 2);
         let grid = self.host.session_grid().await;
         assert_eq!(grid.axis(), axis, "launch preserves the output epoch");
-        assert_eq!(stream_starts(), 1, "launch never restarts the stream");
+        assert_eq!(
+            stream_starts() - self.start_baseline,
+            1,
+            "launch never restarts the stream"
+        );
         let elapsed = f64::from(u32::try_from(END - TEMPO_AT).expect("elapsed frames"))
             / f64::from(RATE);
         let expected = 2.0 * f64::from(u32::try_from(TEMPO_AT).expect("tempo frame"))
@@ -227,6 +246,14 @@ fn stream_starts() -> usize {
         .iter()
         .filter(|event| event.target == "kithara_host_probe" && event.probe == "start_stream")
         .count()
+}
+
+fn preloaded_frames() -> Vec<u64> {
+    usdt_trace::events()
+        .iter()
+        .filter(|event| event.target == "kithara_render_probe" && event.probe == "finish_preload")
+        .map(|event| event.field("frames").expect("prepared frame count"))
+        .collect()
 }
 
 fn coordinates(capture: &Capture, range: std::ops::Range<usize>) -> Vec<u128> {
