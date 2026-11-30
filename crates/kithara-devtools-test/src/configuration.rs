@@ -1,0 +1,378 @@
+use std::{collections::BTreeMap, path::Path, process::Command};
+
+use anyhow::{Context, Result, bail, ensure};
+use kithara_devtools_context::common::project::{ProjectConfig, TestRunner};
+
+use super::{
+    NextestAction, ResolvedLane, UnitGraph, command::requested_lane, request::TestRequest,
+    selection::select_lane, unit_graph::cargo_test_command,
+};
+
+/// The resolution shared with a native `just test run` invocation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Configuration {
+    lane: ResolvedLane,
+    runner_args: Vec<String>,
+    cargo_args: Vec<String>,
+}
+
+impl Configuration {
+    /// Resolves typed test options from the request owned by the test harness.
+    ///
+    /// # Errors
+    /// Returns an error if the request or its Cargo build options are unsupported.
+    pub fn resolve(project: &ProjectConfig, args: &[String]) -> Result<Self> {
+        let request = TestRequest::parse(args)?;
+        ensure!(
+            !request.draft && !request.rest_of_draft,
+            "resolve the full test configuration"
+        );
+        let test = &project.test;
+        let name = select_lane(test, &request)?;
+        let lane = requested_lane(test, name, &request)?;
+        let cargo_args = graph_options(&lane, &request.passthrough)?;
+        Ok(Self {
+            lane,
+            runner_args: request.passthrough,
+            cargo_args,
+        })
+    }
+
+    /// The lane environment before its runner-specific additions.
+    #[must_use]
+    pub fn lane(&self) -> &ResolvedLane {
+        &self.lane
+    }
+
+    /// Adds the step environment while preserving lane-specific overrides.
+    pub fn inherit_step_env(&mut self, mut env: BTreeMap<String, String>) {
+        env.append(&mut self.lane.env);
+        self.lane.env = env;
+    }
+
+    /// The native command, optionally narrowed by the owner to a set of targets.
+    ///
+    /// # Errors
+    /// Returns an error if the runner cannot express the requested selection.
+    pub fn command(&self, narrowed: Option<(&[String], &str)>, root: &Path) -> Result<Command> {
+        let mut args = self.runner_args.clone();
+        let mut lane = self.lane.clone();
+        if let Some((targets, filter)) = narrowed {
+            let at = args
+                .iter()
+                .position(|arg| arg == "--")
+                .unwrap_or(args.len());
+            let mut runner_args = without_target_flags(&args[..at]);
+            runner_args.extend(targets.iter().cloned());
+            runner_args.push("--no-tests=pass".to_owned());
+            runner_args.extend_from_slice(&args[at..]);
+            args = runner_args;
+            lane.cargo.lib = false;
+            lane.cargo.tests.clear();
+            lane = lane.filtered(filter.to_owned())?;
+        }
+        let mut command = lane.command(NextestAction::Run, &args)?;
+        command.current_dir(root);
+        Ok(command)
+    }
+
+    /// Resolve the Cargo graph for the same runner request and optional target flags.
+    ///
+    /// # Errors
+    /// Returns Cargo diagnostics on failure or rejects a malformed graph.
+    pub fn graph(&self, root: &Path, cargo: &Path, targets: &[String]) -> Result<UnitGraph> {
+        let mut command = self.cargo_build(root, cargo, targets);
+        command.args(["--unit-graph", "-Z", "unstable-options"]);
+        UnitGraph::from_command(command)
+    }
+
+    /// Renders the locked Cargo build shared by native artifacts and unit graphs.
+    #[must_use]
+    pub fn cargo_build(&self, root: &Path, cargo: &Path, targets: &[String]) -> Command {
+        let options;
+        let arguments = if targets.is_empty() {
+            self.cargo_args.as_slice()
+        } else {
+            options = without_target_flags(&self.cargo_args);
+            &options
+        };
+        let mut command = cargo_test_command(&self.lane, root, cargo);
+        command.arg("--locked").args(arguments).args(targets);
+        command
+    }
+}
+
+fn without_target_flags(args: &[String]) -> Vec<String> {
+    let mut kept = Vec::new();
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let (name, inline) = arg
+            .split_once('=')
+            .map_or((arg.as_str(), false), |(name, _)| (name, true));
+        match name {
+            "--bin" | "--test" | "--example" | "--bench" => {
+                if !inline {
+                    args.next();
+                }
+            }
+            "--lib" | "--bins" | "--tests" | "--examples" | "--benches" | "--all-targets" => {}
+            _ => kept.push(arg.clone()),
+        }
+    }
+    kept
+}
+
+fn graph_options(lane: &ResolvedLane, args: &[String]) -> Result<Vec<String>> {
+    let (cargo_caller, _) = super::resolve::split_at_separator(args);
+    let mut options = lane.cargo_args("--profile", super::resolve::selects_packages(cargo_caller));
+    let mut args = cargo_caller.iter();
+    while let Some(flag) = args.next() {
+        let (name, inline) = flag
+            .split_once('=')
+            .map_or((flag.as_str(), false), |(name, _)| (name, true));
+        match name {
+            "-p"
+            | "--package"
+            | "--target"
+            | "--lib"
+            | "--bin"
+            | "--test"
+            | "--example"
+            | "--bench"
+            | "--workspace"
+            | "--exclude"
+            | "--all-targets"
+            | "--tests"
+            | "--bins"
+            | "--examples"
+            | "--benches"
+            | "--no-default-features"
+            | "--all-features"
+            | "--features"
+            | "-F"
+            | "--release"
+            | "--config"
+            | "--target-dir"
+            | "--manifest-path"
+            | "--jobs"
+            | "-j" => {
+                options.push(flag.clone());
+                if !inline
+                    && matches!(
+                        name,
+                        "-p" | "--package"
+                            | "--target"
+                            | "--bin"
+                            | "--test"
+                            | "--example"
+                            | "--bench"
+                            | "--exclude"
+                            | "--features"
+                            | "-F"
+                            | "--config"
+                            | "--target-dir"
+                            | "--manifest-path"
+                            | "--jobs"
+                            | "-j"
+                    )
+                {
+                    options.push(
+                        args.next()
+                            .with_context(|| format!("{flag} needs a value"))?
+                            .clone(),
+                    );
+                }
+            }
+            "-P" | "--profile" | "--cargo-profile" => {
+                let value = if inline {
+                    None
+                } else {
+                    Some(
+                        args.next()
+                            .with_context(|| format!("{flag} needs a value"))?,
+                    )
+                };
+                if name == "--cargo-profile"
+                    || matches!(lane.runner, TestRunner::Cargo(_)) && lane.cargo.profile.is_none()
+                {
+                    if let Some(value) = value {
+                        options.extend(["--profile".to_owned(), value.clone()]);
+                    } else {
+                        options.push(flag.replacen(name, "--profile", 1));
+                    }
+                }
+            }
+            "-E"
+            | "--filterset"
+            | "--retries"
+            | "--test-threads"
+            | "--failure-output"
+            | "--success-output"
+            | "--status-level"
+            | "--final-status-level"
+            | "--no-tests"
+            | "--run-ignored"
+            | "--partition"
+            | "--color" => {
+                if !inline {
+                    args.next()
+                        .with_context(|| format!("{flag} needs a value"))?;
+                }
+            }
+            "--locked"
+            | "--timings"
+            | "--no-run"
+            | "--no-capture"
+            | "--no-fail-fast"
+            | "--fail-fast"
+            | "--ignore-default-filter" => {}
+            _ => bail!("cannot derive a Cargo graph for test runner argument {flag}"),
+        }
+    }
+    Ok(options)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{collections::BTreeMap, ffi::OsStr, fs, path::Path};
+
+    use kithara_devtools_context::common::project::TestCargoOptions;
+
+    use super::*;
+    use crate::pinned_cargo;
+
+    #[test]
+    fn graph_uses_cargo_options_without_nextest_runtime_flags() {
+        let root = crate::testing::root();
+        let project = ProjectConfig::load(&root).unwrap();
+        let args = [
+            "--lane=tooling",
+            "--profile",
+            "ci",
+            "--timings",
+            "-E",
+            "test(=one)",
+        ]
+        .map(str::to_owned);
+        let query = Configuration::resolve(&project, &args).unwrap();
+        let requested = query.lane.cargo_args("--profile", false);
+        let command = query.cargo_build(&root, Path::new("nightly-cargo"), &[]);
+        let actual = command
+            .get_args()
+            .map(|arg| arg.to_str().unwrap())
+            .collect::<Vec<_>>();
+        let mut expected = vec!["test", "--no-run", "--locked"];
+        expected.extend(requested.iter().map(String::as_str));
+        assert_eq!(actual, expected);
+        assert_eq!(command.get_current_dir(), Some(root.as_path()));
+        for key in ["RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER"] {
+            assert!(
+                command
+                    .get_envs()
+                    .any(|(name, value)| name == key && value.is_some_and(OsStr::is_empty))
+            );
+        }
+    }
+
+    #[test]
+    fn target_narrowing_keeps_package_features_profile_and_compilation_platform() {
+        let args = [
+            "--workspace",
+            "--exclude",
+            "demo-ui",
+            "--test",
+            "first",
+            "--test=second",
+            "--all-targets",
+            "--features",
+            "test-mode",
+            "--target",
+            "x86_64-unknown-linux-gnu",
+            "--profile",
+            "test-release",
+        ]
+        .map(str::to_owned);
+        assert_eq!(
+            without_target_flags(&args),
+            [
+                "--workspace",
+                "--exclude",
+                "demo-ui",
+                "--features",
+                "test-mode",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--profile",
+                "test-release",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_pinned_nightly_graph_matches_stable_artifacts() {
+        let repo = crate::testing::root();
+        let pins: toml::Value =
+            toml::from_str(&fs::read_to_string(repo.join(".config/ci-pins.toml")).unwrap())
+                .unwrap();
+        let stable = pins["stable_toolchain"].as_str().unwrap();
+        let nightly = pins["nightly_toolchain"].as_str().unwrap();
+        let checkout = tempfile::tempdir().unwrap();
+        let root = checkout.path();
+        fs::create_dir(root.join("src")).unwrap();
+        fs::write(root.join("src/lib.rs"), "pub fn subject() {}\n").unwrap();
+        fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"subject\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("Cargo.lock"),
+            "version = 4\n[[package]]\nname = \"subject\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        let lane = ResolvedLane {
+            env: BTreeMap::from([("RUSTUP_TOOLCHAIN".to_owned(), stable.to_owned())]),
+            backend: "none".to_owned(),
+            lane: "subject".to_owned(),
+            cargo: TestCargoOptions {
+                lib: true,
+                ..Default::default()
+            },
+            runner: TestRunner::default(),
+            features: Vec::new(),
+        };
+        let cargo_args = lane.cargo_args("--profile", false);
+        let mut query = Configuration {
+            lane,
+            runner_args: Vec::new(),
+            cargo_args,
+        };
+        query.inherit_step_env(BTreeMap::from([
+            (
+                "CARGO_TARGET_DIR".to_owned(),
+                root.join("target").display().to_string(),
+            ),
+            ("RUSTC_WRAPPER".to_owned(), String::new()),
+            ("RUSTC_WORKSPACE_WRAPPER".to_owned(), String::new()),
+            ("RUSTUP_TOOLCHAIN".to_owned(), nightly.to_owned()),
+        ]));
+        assert_eq!(
+            query.lane().env.get("RUSTUP_TOOLCHAIN").map(String::as_str),
+            Some(stable)
+        );
+        let graph_cargo = pinned_cargo(nightly, query.lane()).unwrap();
+        let graph = query.graph(root, &graph_cargo, &[]).unwrap();
+        let native_cargo = pinned_cargo(stable, query.lane()).unwrap();
+        let artifact = query
+            .cargo_build(root, &native_cargo, &[])
+            .arg("--message-format=json")
+            .output()
+            .unwrap();
+        assert!(
+            artifact.status.success(),
+            "{}",
+            String::from_utf8_lossy(&artifact.stderr)
+        );
+        graph.verify_artifacts(&artifact.stdout).unwrap();
+    }
+}

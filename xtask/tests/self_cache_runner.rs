@@ -84,6 +84,10 @@ esac
         let repository = workspace_root();
         fs::copy(repository.join("justfile"), &justfile)?;
         fs::copy(
+            repository.join(".config/ci-pins.toml"),
+            root.join(".config/ci-pins.toml"),
+        )?;
+        fs::copy(
             env!("CARGO_BIN_EXE_ci-bootstrap"),
             fake_bin.join("ci-bootstrap"),
         )?;
@@ -114,6 +118,9 @@ esac
             &fake_bin.join("cargo"),
             r#"#!/bin/sh
 set -eu
+if test -n "${SELF_CACHE_TOOLCHAIN_LOG-}"; then
+    printf '%s\n' "${RUSTUP_TOOLCHAIN-}" >> "$SELF_CACHE_TOOLCHAIN_LOG"
+fi
 case "$*" in
   *'-p xtask --no-default-features --bin ci-bootstrap'*)
     driver_target=; driver_host=
@@ -795,15 +802,29 @@ fn ci_public_just_runner_holds_the_xtask_build_an_eviction_moved_away() -> Resul
 fn ci_bootstrap_builds_where_the_executor_names() -> Result<()> {
     let fixture = Fixture::new()?;
     let xtask = fixture._temp.path().join("builds/xtask");
+    let toolchain_log = fixture._temp.path().join("toolchain.log");
+    let pins: toml::Value = toml::from_str(&fs::read_to_string(
+        fixture.root.join(".config/ci-pins.toml"),
+    )?)?;
+    let stable = pins["stable_toolchain"].as_str().context("stable pin")?;
+    let nightly = pins["nightly_toolchain"].as_str().context("nightly pin")?;
     let output = fixture
         .just_command(&fixture.root, &["_xtask-bootstrap", "--force"])?
         .env("CI", "true")
         .env("KITHARA_XTASK_TARGET", &xtask)
+        .env("RUSTUP_TOOLCHAIN", stable)
+        .env("SELF_CACHE_TOOLCHAIN_LOG", &toolchain_log)
         .output()?;
 
     assert_eq!(output.status.code(), Some(97));
     assert!(
         fs::read_to_string(&fixture.cargo_log)?.contains(&format!("target={}\n", xtask.display()))
+    );
+    assert_eq!(
+        fs::read_to_string(toolchain_log)?
+            .lines()
+            .collect::<Vec<_>>(),
+        [nightly, nightly]
     );
     Ok(())
 }

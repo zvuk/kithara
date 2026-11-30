@@ -232,13 +232,13 @@ fn without_profile(args: &[String]) -> Vec<String> {
 }
 
 /// Whether the caller names packages, which replaces a workspace selection.
-fn selects_packages(args: &[String]) -> bool {
+pub(super) fn selects_packages(args: &[String]) -> bool {
     args.iter()
         .any(|arg| matches!(arg.as_str(), "-p" | "--package") || arg.starts_with("--package="))
 }
 
 /// The caller's cargo arguments, and the ones after `--` for the test binary.
-fn split_at_separator(args: &[String]) -> (&[String], &[String]) {
+pub(super) fn split_at_separator(args: &[String]) -> (&[String], &[String]) {
     args.iter()
         .position(|arg| arg == "--")
         .map_or((args, &[][..]), |index| {

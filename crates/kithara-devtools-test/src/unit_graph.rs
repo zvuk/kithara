@@ -1,13 +1,22 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 use anyhow::{Context, Result, bail};
+use kithara_devtools_context::{common::project::TestRunner, verdict::ChildFailure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use url::Url;
 
+use super::ResolvedLane;
+
+/// A version-checked Cargo unit graph for a single test build.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct UnitGraph {
+pub struct UnitGraph {
     version: u64,
     units: Vec<Unit>,
     roots: Vec<usize>,
@@ -45,7 +54,139 @@ enum CompileMode {
     DocScrape,
 }
 
+/// A test-build root, with an identity independent of graph indices.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct GraphTarget {
+    pub package: String,
+    pub name: String,
+    pub kind: String,
+    pub is_test: bool,
+}
+
 impl UnitGraph {
+    /// Reads the pinned Cargo unit graph with the test lane's native rustc.
+    ///
+    /// # Errors
+    /// Returns Cargo diagnostics on a failed invocation or rejects a malformed graph.
+    pub fn load(lane: &ResolvedLane, root: &Path, cargo: &Path) -> Result<Self> {
+        Self::from_command(graph_command(
+            lane,
+            root,
+            cargo,
+            &lane.cargo_args("--profile", false),
+        ))
+    }
+
+    pub(super) fn from_command(mut command: Command) -> Result<Self> {
+        let output = command.output().context("resolve Cargo test unit graph")?;
+        if !output.status.success() {
+            return Err(ChildFailure::captured(
+                "resolve Cargo test unit graph".to_owned(),
+                output.status.code(),
+                String::from_utf8_lossy(&output.stderr).into_owned(),
+            ));
+        }
+        Self::parse(&output.stdout)
+    }
+
+    /// Finds the graph roots that reach the units selected by `matches`.
+    pub fn affected_targets<F>(&self, mut matches: F) -> BTreeSet<GraphTarget>
+    where
+        F: FnMut(&str, &Path, &[String]) -> bool,
+    {
+        let mut users = vec![Vec::new(); self.units.len()];
+        let mut pending = Vec::new();
+        for (index, unit) in self.units.iter().enumerate() {
+            if unit.target["src_path"]
+                .as_str()
+                .is_some_and(|path| matches(&unit.pkg_id, Path::new(path), &unit.features))
+            {
+                pending.push(index);
+            }
+            for dependency in &unit.dependencies {
+                users[dependency.index].push(index);
+            }
+        }
+        let mut affected = vec![false; self.units.len()];
+        while let Some(index) = pending.pop() {
+            if !std::mem::replace(&mut affected[index], true) {
+                pending.extend(&users[index]);
+            }
+        }
+        self.roots
+            .iter()
+            .filter(|&&index| affected[index])
+            .filter_map(|&index| self.units[index].root_target())
+            .collect()
+    }
+
+    /// Visits paths Cargo actually compiles in this configuration.
+    pub fn inputs(&self) -> impl Iterator<Item = (&str, &Path)> {
+        self.units.iter().filter_map(|unit| {
+            Some((
+                unit.pkg_id.as_str(),
+                Path::new(unit.target["src_path"].as_str()?),
+            ))
+        })
+    }
+
+    /// The targets Cargo identifies as graph roots.
+    #[must_use]
+    pub fn targets(&self) -> BTreeSet<GraphTarget> {
+        self.roots
+            .iter()
+            .filter_map(|&index| self.units[index].root_target())
+            .collect()
+    }
+
+    /// Finds the current roots with a different build closure from the base.
+    ///
+    /// # Errors
+    /// Returns an error when either graph cannot be normalized or hashed.
+    pub fn changed_targets(
+        &self,
+        checkout: &Path,
+        base: &Self,
+        base_checkout: &Path,
+    ) -> Result<BTreeSet<GraphTarget>> {
+        let current = self.root_digests(checkout)?;
+        let previous = base.root_digests(base_checkout)?;
+        let checkout = Checkout::new(checkout)?;
+        let mut changed = BTreeSet::new();
+        for target in self.targets() {
+            let mut key = target.clone();
+            key.package = checkout.package(&key.package);
+            if current.get(&key) != previous.get(&key) {
+                changed.insert(target);
+            }
+        }
+        Ok(changed)
+    }
+
+    /// Digests each root in a way that can be compared between checkouts.
+    ///
+    /// # Errors
+    /// Returns an error when the graph cannot be hashed or the root is not an absolute path.
+    fn root_digests(
+        &self,
+        checkout: &Path,
+    ) -> Result<BTreeMap<GraphTarget, BTreeMap<String, usize>>> {
+        let location = Checkout::new(checkout)?;
+        let digests = self.digests(Some(&location))?;
+        let mut result = BTreeMap::<GraphTarget, BTreeMap<String, usize>>::new();
+        for &index in &self.roots {
+            if let Some(mut target) = self.units[index].root_target() {
+                target.package = location.package(&target.package);
+                *result
+                    .entry(target)
+                    .or_default()
+                    .entry(digests[index].clone())
+                    .or_default() += 1;
+            }
+        }
+        Ok(result)
+    }
+
     pub(super) fn has_selected_roots(&self, packages: &BTreeSet<String>) -> bool {
         self.roots
             .iter()
@@ -131,7 +272,7 @@ impl UnitGraph {
                 bail!("Cargo unit graph has a dangling dependency index");
             }
         }
-        graph.digests()?;
+        graph.digests(None)?;
         Ok(graph)
     }
 
@@ -139,7 +280,7 @@ impl UnitGraph {
         &self,
         packages: &BTreeSet<String>,
     ) -> Result<BTreeMap<String, usize>> {
-        let digests = self.digests()?;
+        let digests = self.digests(None)?;
         let mut selected = BTreeMap::new();
         for &root in &self.roots {
             if packages.contains(&self.units[root].pkg_id) {
@@ -156,7 +297,11 @@ impl UnitGraph {
         self.selected_roots(&self.units.iter().map(|u| u.pkg_id.clone()).collect())
     }
 
-    pub(super) fn verify_artifacts(&self, output: &[u8]) -> Result<()> {
+    /// Compares the graph with the native Cargo artifact stream.
+    ///
+    /// # Errors
+    /// Returns an error when any artifact is missing, unexpected, or malformed.
+    pub fn verify_artifacts(&self, output: &[u8]) -> Result<()> {
         let expected = self
             .units
             .iter()
@@ -206,11 +351,11 @@ impl UnitGraph {
         Ok(())
     }
 
-    fn digests(&self) -> Result<Vec<String>> {
+    fn digests(&self, checkout: Option<&Checkout<'_>>) -> Result<Vec<String>> {
         let mut digests = vec![None; self.units.len()];
         let mut pending = BTreeSet::new();
         for index in 0..self.units.len() {
-            self.digest(index, &mut digests, &mut pending)?;
+            self.digest(index, &mut digests, &mut pending, checkout)?;
         }
         digests
             .into_iter()
@@ -223,6 +368,7 @@ impl UnitGraph {
         index: usize,
         digests: &mut [Option<String>],
         pending: &mut BTreeSet<usize>,
+        checkout: Option<&Checkout<'_>>,
     ) -> Result<String> {
         if let Some(digest) = &digests[index] {
             return Ok(digest.clone());
@@ -236,12 +382,20 @@ impl UnitGraph {
             let mut edge = dependency.properties.clone();
             edge.insert(
                 "unit-digest".to_owned(),
-                Value::String(self.digest(dependency.index, digests, pending)?),
+                Value::String(self.digest(dependency.index, digests, pending, checkout)?),
             );
             dependencies.push(serde_json::to_string(&edge)?);
         }
         dependencies.sort();
         let mut value = serde_json::to_value(unit)?;
+        if let Some(checkout) = checkout {
+            value["pkg_id"] = json!(checkout.package(&unit.pkg_id));
+            if let Some(source) = unit.target["src_path"].as_str()
+                && let Ok(relative) = Path::new(source).strip_prefix(checkout.path)
+            {
+                value["target"]["src_path"] = json!(relative.to_string_lossy().replace('\\', "/"));
+            }
+        }
         value["dependencies"] = json!(dependencies);
         let mut features = unit.features.clone();
         features.sort();
@@ -251,6 +405,93 @@ impl UnitGraph {
         digests[index] = Some(digest.clone());
         Ok(digest)
     }
+}
+
+struct Checkout<'a> {
+    path: &'a Path,
+    url: Url,
+}
+
+impl<'a> Checkout<'a> {
+    fn new(path: &'a Path) -> Result<Self> {
+        let url = Url::from_directory_path(path).map_err(|()| {
+            anyhow::anyhow!("checkout must be an absolute directory: {}", path.display())
+        })?;
+        Ok(Self { path, url })
+    }
+
+    fn package(&self, id: &str) -> String {
+        id.strip_prefix("path+")
+            .and_then(|url| url.strip_prefix(self.url.as_str().trim_end_matches('/')))
+            .filter(|rest| rest.starts_with('/') || rest.starts_with('#'))
+            .map_or_else(|| id.to_owned(), |rest| format!("workspace:{rest}"))
+    }
+}
+
+impl Unit {
+    fn root_target(&self) -> Option<GraphTarget> {
+        if self.mode == CompileMode::Doctest {
+            return None;
+        }
+        Some(GraphTarget {
+            package: self.pkg_id.clone(),
+            name: self.target["name"].as_str()?.to_owned(),
+            kind: self.target["kind"]
+                .as_array()?
+                .first()?
+                .as_str()?
+                .to_owned(),
+            is_test: self.mode == CompileMode::Test,
+        })
+    }
+}
+
+pub(super) fn graph_command(
+    lane: &ResolvedLane,
+    root: &Path,
+    cargo: &Path,
+    options: &[String],
+) -> Command {
+    let mut command = cargo_test_command(lane, root, cargo);
+    command
+        .args(["--unit-graph", "-Z", "unstable-options", "--locked"])
+        .args(options);
+    command
+}
+
+pub(super) fn cargo_test_command(lane: &ResolvedLane, root: &Path, cargo: &Path) -> Command {
+    let mut command = Command::new(cargo);
+    command
+        .envs(&lane.env)
+        .env("RUSTC_WRAPPER", "")
+        .env("RUSTC_WORKSPACE_WRAPPER", "")
+        .current_dir(root)
+        .arg("test");
+    if !matches!(&lane.runner, TestRunner::Cargo(cargo) if cargo.doc) {
+        command.arg("--no-run");
+    }
+    command
+}
+
+/// Locates a pinned Cargo binary without changing the lane's native rustc.
+///
+/// # Errors
+/// Returns an error with the Rustup diagnostics when the pin is unavailable.
+pub fn pinned_cargo(nightly: &str, lane: &ResolvedLane) -> Result<PathBuf> {
+    let output = Command::new("rustup")
+        .args(["which", "--toolchain", nightly, "cargo"])
+        .envs(&lane.env)
+        .output()
+        .context("locate pinned graph Cargo")?;
+    if !output.status.success() {
+        return Err(ChildFailure::captured(
+            "locate pinned graph Cargo".to_owned(),
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        ));
+    }
+    let cargo = String::from_utf8(output.stdout).context("graph Cargo path is not UTF-8")?;
+    Ok(PathBuf::from(cargo.trim()))
 }
 
 fn canonical(value: &Value) -> Value {
