@@ -1069,9 +1069,15 @@ async fn waiting_for_seek_pcm_does_not_open_an_underrun() {
     assert_eq!(mark.lane.segment, segment);
     assert!(matches!(
         ends.events.drain().collect::<Vec<_>>().as_slice(),
-        [DeckEvent::UnderrunStarted { slot, item: owner, at, .. }]
-            if *slot == A && *owner == item && *at == frame_at(2 * BLOCK + SOUGHT_FRAMES)
+        [DeckEvent::UnderrunStarted { slot, item: owner, at, .. },
+         DeckEvent::UnderrunEnded { slot: ended_slot, item: ended_owner, at: ended_at, frames, recovered: true, .. },
+         DeckEvent::UnderrunStarted { slot: next_slot, item: next_owner, at: next_at, .. }]
+            if *slot == A && *owner == item && *at == frame_at(BLOCK)
+                && *ended_slot == A && *ended_owner == item && *ended_at == frame_at(2 * BLOCK)
+                && usize::try_from(*frames).expect("frame count") == BLOCK
+                && *next_slot == A && *next_owner == item && *next_at == frame_at(2 * BLOCK + SOUGHT_FRAMES)
     ));
+    assert_eq!(ends.deck.snapshot.read().metrics.underruns(), 2);
     send(&mut ends, When::Next, vec![DeckPart::Detach { slot: A }]);
     render(&mut mixer, 3 * BLOCK);
     assert!(matches!(
@@ -1159,7 +1165,14 @@ async fn a_transport_reset_finishes_the_active_underrun_once(#[case] reset: Deck
         assert!(pending.mark(frame_at(2 * BLOCK)).is_none());
         send(&mut ends, When::Next, vec![DeckPart::Detach { slot: A }]);
         render(&mut mixer, 3 * BLOCK);
-        assert!(ends.events.drain().next().is_none());
+        assert!(matches!(
+            ends.events.drain().collect::<Vec<_>>().as_slice(),
+            [DeckEvent::UnderrunStarted { slot, item: owner, at, .. },
+             DeckEvent::UnderrunEnded { slot: ended_slot, item: ended_owner, at: ended_at, frames, recovered: false, .. }]
+                if *slot == A && *owner == item && *at == frame_at(2 * BLOCK)
+                    && *ended_slot == A && *ended_owner == item && *ended_at == frame_at(3 * BLOCK)
+                    && usize::try_from(*frames).expect("frame count") == BLOCK
+        ));
     }
 }
 

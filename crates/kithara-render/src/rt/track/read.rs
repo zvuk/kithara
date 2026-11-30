@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use kithara_platform::time::Duration;
-use kithara_signal::OutputContext;
+use kithara_signal::{OutputContext, SessionFrame};
 use kithara_test_macros as kithara;
 use num_traits::ToPrimitive;
 
@@ -167,6 +167,9 @@ impl PlayerTrack {
     ) {
         self.paid = 0;
         if self.gap > 0 {
+            if let Some((at, position)) = self.deferred_gap_start.take() {
+                self.report_underrun_start(at, position, sink);
+            }
             sink.report(DeckEvent::UnderrunEnded {
                 slot: sink.slot,
                 item: self.item_id,
@@ -178,6 +181,21 @@ impl PlayerTrack {
         }
     }
 
+    fn report_underrun_start(
+        &self,
+        at: SessionFrame,
+        position: Option<Duration>,
+        sink: &mut RtSink<'_>,
+    ) {
+        sink.metrics.record_underrun();
+        sink.report(DeckEvent::UnderrunStarted {
+            slot: sink.slot,
+            item: self.item_id,
+            at,
+            position,
+        });
+    }
+
     fn record_missing_frames(
         &mut self,
         offset: usize,
@@ -185,20 +203,16 @@ impl PlayerTrack {
         limit: usize,
         sink: &mut RtSink<'_>,
     ) {
-        // Media time starts at the first PCM of the adopted segment.
-        if frames < limit
-            && self.state == SlotState::Playing
-            && !self.stopping()
-            && (self.clock == TrackClock::Session || !self.resource.awaiting_segment())
-        {
+        if frames < limit && self.state == SlotState::Playing && !self.stopping() {
             if self.gap == 0 {
-                sink.metrics.record_underrun();
-                sink.report(DeckEvent::UnderrunStarted {
-                    slot: sink.slot,
-                    item: self.item_id,
-                    at: sink.at(offset.saturating_add(frames)),
-                    position: self.media_position(),
-                });
+                let at = sink.at(offset.saturating_add(frames));
+                let position = self.media_position();
+                // Publish the seek entry gap as a completed interval.
+                if self.clock == TrackClock::Media && self.resource.awaiting_segment() {
+                    self.deferred_gap_start = Some((at, position));
+                } else {
+                    self.report_underrun_start(at, position, sink);
+                }
             }
             let missing = u32::try_from(limit - frames).unwrap_or(u32::MAX);
             self.gap = self.gap.saturating_add(missing);
