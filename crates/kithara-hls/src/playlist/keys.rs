@@ -132,7 +132,7 @@ where
             return Ok(cached);
         }
 
-        if let Some(cached) = self.validated_key_cache(cache_key, url)? {
+        if let Some(cached) = self.validated_key_cache(cache_key, url).await? {
             return Ok(cached);
         }
 
@@ -155,7 +155,7 @@ where
             "drm key: fetched + decrypted, caching to asset store"
         );
 
-        if let Err(error) = self.key_peer.write_back(cache_key, url, &decrypted) {
+        if let Err(error) = self.key_peer.write_back(cache_key, url, &decrypted).await {
             tracing::warn!(
                 url = %RedactedUrl::new(url),
                 error = %error,
@@ -348,8 +348,12 @@ where
         Ok(decrypted)
     }
 
-    fn validated_key_cache(&self, cache_key: &ResourceKey, url: &Url) -> HlsResult<Option<Bytes>> {
-        let Some(bytes) = self.key_peer.try_cached(cache_key, url)? else {
+    async fn validated_key_cache(
+        &self,
+        cache_key: &ResourceKey,
+        url: &Url,
+    ) -> HlsResult<Option<Bytes>> {
+        let Some(bytes) = self.key_peer.try_cached(cache_key, url).await? else {
             return Ok(None);
         };
         if let Err(error) = validate_aes128_key(&bytes) {
@@ -358,7 +362,7 @@ where
                 error = %error,
                 "drm key: cached final key is invalid; removing it before refetch"
             );
-            self.scope.store().remove_resource(cache_key)?;
+            self.key_peer.invalidate(cache_key).await?;
             return Ok(None);
         }
         tracing::info!(

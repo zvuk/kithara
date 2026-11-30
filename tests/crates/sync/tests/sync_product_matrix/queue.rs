@@ -1240,9 +1240,7 @@ impl QueueMusic {
             let path = asset.path().expect("musical fixture materialized on disk");
             let path_secs = path_started.elapsed().as_secs_f64();
             let grid_started = WallInstant::now();
-            let ArtifactSource::Value(model) = provider.beat_grid(index) else {
-                panic!("declared fixture analysis");
-            };
+            let model = provider.beat_grid(index);
             let entry = Position::from_secs_f64(start.seconds(Some(&model)));
             let pinned_cue = match *name {
                 "library_flac_48k_zvuk_176114086" => Some((64, 29.664161797)),
@@ -1285,7 +1283,6 @@ impl QueueMusic {
             )
             .store(memory_asset_store())
             .discriminator(format!("queue321-{index}"))
-            .beat_grid(ArtifactSource::Value(model.clone()))
             .build();
             let (decoded, observer) = DecodedRecorder::open();
             let control = self.deck.control().clone();

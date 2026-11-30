@@ -1,4 +1,4 @@
-use std::ops::Range;
+use std::{num::NonZeroU128, ops::Range};
 
 use kithara_bufpool::HasPool;
 use kithara_platform::sync::Arc;
@@ -14,6 +14,51 @@ use super::{
     projected::Projection,
 };
 use crate::WarpRenderError;
+
+fn cache_frame_within_one(
+    span: SourceSpan,
+    offset: usize,
+    frame: usize,
+    current: (u128, NonZeroU128),
+) -> Result<bool, ElasticError> {
+    let previous = fraction(
+        offset
+            .checked_add(frame)
+            .and_then(|frame| u64::try_from(frame).ok())
+            .and_then(|frame| span.source_ratio_at(frame))
+            .ok_or(ElasticError::SampleCountOverflow)?,
+    );
+    let current = fraction(current);
+    let difference = previous
+        .sub(current)
+        .or_else(|| current.sub(previous))
+        .ok_or(ElasticError::SampleCountOverflow)?;
+    Ok(difference.numerator <= difference.denominator.get())
+}
+
+fn cache_piece_matches(
+    span: SourceSpan,
+    current_span: SourceSpan,
+    offset: usize,
+    checked: usize,
+    piece: usize,
+) -> Result<bool, ElasticError> {
+    let range = if span.is_affine() && current_span.is_affine() {
+        piece..=piece
+    } else {
+        1..=piece
+    };
+    for local in range {
+        let local_u64 = u64::try_from(local).map_err(|_| ElasticError::SampleCountOverflow)?;
+        let current = current_span
+            .source_ratio_at(local_u64)
+            .ok_or(ElasticError::SampleCountOverflow)?;
+        if !cache_frame_within_one(span, offset, checked + local, current)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
 
 pub(super) struct NativePacket {
     pub(super) source: Range<u64>,
@@ -325,26 +370,106 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
         else {
             return Ok(false);
         };
-        for frame in 0..=cached {
-            let previous = offset
-                .checked_add(frame)
-                .and_then(|frame| u64::try_from(frame).ok())
-                .and_then(|frame| span.source_ratio_at(frame))
-                .map(fraction)
-                .ok_or(ElasticError::SampleCountOverflow)?;
-            let current = fraction(trajectory.at_offset(
-                start,
-                self.spec.sample_rate,
-                u64::try_from(frame).map_err(|_| ElasticError::SampleCountOverflow)?,
-            )?);
-            let difference = previous
-                .sub(current)
-                .or_else(|| current.sub(previous))
-                .ok_or(ElasticError::SampleCountOverflow)?;
-            if difference.numerator > difference.denominator.get() {
+        if !cache_frame_within_one(
+            span,
+            offset,
+            0,
+            trajectory.at_offset(start, self.spec.sample_rate, 0)?,
+        )? {
+            return Ok(false);
+        }
+        let mut cursor = trajectory.clone();
+        let mut checked = 0;
+        while checked < cached {
+            let piece = cursor.output_limit(cached - checked);
+            let current_span = cursor.span(start, self.spec.sample_rate, piece)?;
+            if !cache_piece_matches(span, current_span, offset, checked, piece)? {
                 return Ok(false);
             }
+            cursor.advance(current_span)?;
+            checked += piece;
         }
         Ok(true)
+    }
+}
+
+#[cfg(all(test, feature = "stretch-signalsmith"))]
+mod tests {
+    use std::num::{NonZeroU32, NonZeroU64};
+
+    use kithara_signal::{AudioSpec, ExponentialApproach};
+    use kithara_stretch::StretchKind;
+    use kithara_sync::SpeedCurve;
+    use kithara_test_utils::kithara;
+
+    use super::*;
+    use crate::{Pitch, Warp, WarpConfig, WarpControls, consts, test_pools::pools};
+
+    #[kithara::test]
+    fn native_cache_matches_agrees_with_pointwise_at_offset() {
+        let spec = AudioSpec::new(consts::CH, NonZeroU32::new(8_000).expect("sr"));
+        let controls = WarpControls::builder().pitch(Pitch::HELD).build();
+        let cfg = WarpConfig::builder()
+            .backend(StretchKind::Signalsmith)
+            .controls(controls)
+            .build();
+        let ch = usize::from(spec.channels);
+        let mut renderer = Warp::new((), &cfg).renderer(spec, pools());
+        let mut proj = renderer.projection.take().expect("projection");
+        proj.buffers[0].ensure_len(128 * ch).expect("len");
+        proj.buffers[0].truncate(128 * ch);
+
+        let law = ExponentialApproach::new(1.1, 1.8, 400.0).expect("law");
+        let ramp = SpeedCurve::Ramp {
+            to: 1.5,
+            frames: NonZeroU64::new(64).expect("f"),
+        };
+        let steps = |pairs: &[(u64, f32)]| SpeedCurve::Steps(pairs.to_vec().into());
+        let c1 = [
+            ("same", 1.0_f32, SpeedCurve::Constant(1.1)),
+            ("close", 1.0, steps(&[(0, 1.1), (60, 1.105)])),
+            ("ramp", 1.1, ramp),
+            ("approach", 1.1, SpeedCurve::Approach(law)),
+            ("drifted", 1.0, steps(&[(0, 1.1), (10, 1.6)])),
+        ];
+        let c2 = [
+            ("step_same", 1.0, SpeedCurve::Constant(0.9)),
+            ("step_drifted", 1.0, steps(&[(0, 0.9), (8, 1.5)])),
+        ];
+        for (base, from_span, off, cases) in [
+            (SpeedCurve::Constant(1.1), 0usize, 16usize, c1.as_slice()),
+            (
+                steps(&[(0, 1.1), (40, 1.3), (90, 0.9)]),
+                16,
+                96,
+                c2.as_slice(),
+            ),
+        ] {
+            let mut traj = Trajectory::new(1.0);
+            traj.replace(base).expect("base");
+            renderer.trajectory = traj;
+            let (from, cached) = renderer
+                .native_cached_span(1_000, from_span, 128)
+                .expect("span");
+            proj.offset = off * ch;
+            proj.cached_span = Some((from, cached));
+            let u = |n| u64::try_from(n).expect("u64");
+            let origin = cached.source_ratio_at(u(off - from)).expect("origin");
+            for (label, speed, curve) in cases {
+                let mut cand = Trajectory::new(*speed);
+                cand.replace(curve.clone()).expect("curve");
+                cand.reanchor(1_000, spec.sample_rate, origin)
+                    .expect("reanchor");
+                let actual = renderer
+                    .native_cache_matches(&proj, &cand, 1_000)
+                    .expect("match");
+                let expected = (0..=128 - off).all(|f| {
+                    let p = cached.source_ratio_at(u(off - from + f)).expect("p");
+                    let c = cand.at_offset(1_000, spec.sample_rate, u(f)).expect("c");
+                    (p.0 * c.1.get()).abs_diff(c.0 * p.1.get()) <= p.1.get() * c.1.get()
+                });
+                assert_eq!(actual, expected, "{label}");
+            }
+        }
     }
 }

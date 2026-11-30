@@ -6,6 +6,8 @@ pub mod host;
 #[cfg(feature = "link")]
 pub mod linked;
 mod loader;
+#[cfg(all(feature = "all", not(target_arch = "wasm32")))]
+mod mix_tap;
 mod owner;
 pub mod player;
 mod render_clock;
@@ -28,6 +30,10 @@ pub use host::{
 pub use loader::{LOCAL_LOAD_DEADLINE, append_source_loaded};
 #[cfg(not(target_arch = "wasm32"))]
 pub use loader::{append_loaded, asset_source};
+#[cfg(all(feature = "all", not(target_arch = "wasm32")))]
+pub use mix_tap::{
+    ROOMY_CAPACITY, load_source, play_resource, play_source, playing_harness, render_blocks,
+};
 pub use player::{
     NotificationKind, OfflinePlayer, OfflinePlayerOptions, offline_queue_fixture,
     offline_queue_fixture_with_options, resource_from_reader, resource_from_reader_with_src,
