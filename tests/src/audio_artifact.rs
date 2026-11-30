@@ -1,7 +1,7 @@
 use std::{
     collections::BTreeMap,
     env, fs,
-    io::{self, Write},
+    io::{self, BufWriter, Seek as _, SeekFrom, Write},
     path::{Path, PathBuf},
 };
 
@@ -14,20 +14,91 @@ use kithara::{
     warp::BeatGridSnapshot,
 };
 use kithara_encode::EncodeConfig;
-use kithara_record::{RecordingConfig, RecordingCore, assets::AssetPartSink};
+use kithara_record::{RecordingConfig, RecordingCore, RecordingSink, assets::AssetPartSink};
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::{
-    artifact_timeline::ArtifactTimeline,
+    artifact_timeline::{ArtifactTimeline, TimelineEvent},
     bufpool_ext::{TestPools, pools},
     underrun_ledger::UnderrunLedger,
     usdt_trace,
 };
 
 const ARTIFACT_DIR_ENV: &str = "KITHARA_AUDIO_ARTIFACT_DIR";
+const STREAMING_BUF_BYTES: usize = 64 * 1024;
 
 pub type AudioArtifactRecording = RecordingCore<AssetPartSink<TestPools>>;
+
+struct StreamingFileSink {
+    path: PathBuf,
+    writer: Option<BufWriter<fs::File>>,
+    pos: u64,
+    len: u64,
+}
+
+impl StreamingFileSink {
+    fn create(path: PathBuf) -> io::Result<Self> {
+        let file = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&path)?;
+        Ok(Self {
+            path,
+            writer: Some(BufWriter::with_capacity(STREAMING_BUF_BYTES, file)),
+            pos: 0,
+            len: 0,
+        })
+    }
+}
+
+impl RecordingSink for StreamingFileSink {
+    type Error = io::Error;
+    type Output = PathBuf;
+
+    fn abort(&mut self) {
+        self.writer.take();
+        let _ = fs::remove_file(&self.path);
+    }
+
+    fn commit(&mut self, final_len: u64) -> Result<Self::Output, Self::Error> {
+        let mut writer = self
+            .writer
+            .take()
+            .ok_or_else(|| io::Error::other("streaming audio artifact sink is closed"))?;
+        writer.flush()?;
+        if self.len > final_len {
+            writer.get_ref().set_len(final_len)?;
+        }
+        Ok(self.path.clone())
+    }
+
+    fn write_at(&mut self, offset: u64, bytes: &[u8]) -> Result<(), Self::Error> {
+        let writer = self
+            .writer
+            .as_mut()
+            .ok_or_else(|| io::Error::other("streaming audio artifact sink is closed"))?;
+        if offset != self.pos {
+            writer.flush()?;
+            writer.seek(SeekFrom::Start(offset))?;
+            self.pos = offset;
+        }
+        writer.write_all(bytes)?;
+        let written = u64::try_from(bytes.len())
+            .map_err(|_| io::Error::other("streaming audio artifact write overflow"))?;
+        self.pos = self
+            .pos
+            .checked_add(written)
+            .ok_or_else(|| io::Error::other("streaming audio artifact offset overflow"))?;
+        self.len = self.len.max(self.pos);
+        Ok(())
+    }
+}
+
+enum EvidenceValue {
+    Value(Value),
+    Json(String),
+}
 
 /// One opt-in disk `AssetStore` scope for related listening artifacts.
 pub struct AudioArtifactSet {
@@ -38,20 +109,23 @@ pub struct AudioArtifactSet {
     scope: AssetScope<TestPools>,
 }
 
-/// One listening artifact per harness: PCM pushed by the render funnel,
-/// markers stamped by control calls, published on drop.
+/// One listening artifact per harness: PCM streamed through `RecordingCore`
+/// during render, markers stamped by control calls, manifest finalized on drop.
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get, get_mut)]
 pub struct AudioArtifactTap {
-    set: AudioArtifactSet,
-    recording: Option<AudioArtifactRecording>,
+    case: String,
+    root: PathBuf,
+    dir: PathBuf,
+    sample_rate: u32,
+    recording: Option<RecordingCore<StreamingFileSink>>,
     markers: Vec<Marker>,
     frames: u64,
     channels: u16,
     #[field(get_mut = timeline)]
     timeline: ArtifactTimeline,
     source_grids: BTreeMap<u64, BeatGridSnapshot>,
-    evidence: BTreeMap<String, Value>,
+    evidence: BTreeMap<String, EvidenceValue>,
 }
 
 #[derive(Serialize)]
@@ -60,21 +134,87 @@ struct Marker {
     label: String,
 }
 
+#[derive(Serialize)]
+struct ManifestHeader<'a> {
+    case: &'a str,
+    frames: u64,
+    channels: u16,
+    sample_rate: u32,
+    markers: &'a [Marker],
+    output: Option<&'a Path>,
+    timeline: Option<&'a Path>,
+    timeline_events: &'a [TimelineEvent],
+    underruns: &'a UnderrunLedger,
+    probes_truncated: bool,
+}
+
+#[derive(Serialize)]
+struct IndexEntry<'a> {
+    case: &'a str,
+    sample_rate: u32,
+    channels: u16,
+    manifest: &'a Path,
+    output: Option<&'a Path>,
+    timeline: Option<&'a Path>,
+}
+
+fn append_index_entry(
+    root: &Path,
+    case: &str,
+    sample_rate: u32,
+    channels: u16,
+    manifest: &Path,
+    output: Option<&Path>,
+    timeline: Option<&Path>,
+) -> io::Result<()> {
+    let entry = IndexEntry {
+        case,
+        sample_rate,
+        channels,
+        manifest,
+        output,
+        timeline,
+    };
+    let mut line = serde_json::to_vec(&entry).map_err(io::Error::other)?;
+    line.push(b'\n');
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(root.join("index.jsonl"))?;
+    file.write_all(&line)
+}
+
 impl AudioArtifactTap {
     /// Build a tap only when `KITHARA_AUDIO_ARTIFACT_DIR` is set.
     pub fn from_env(case: &str, sample_rate: u32, channels: u16) -> io::Result<Option<Self>> {
-        let Some(set) = AudioArtifactSet::from_env(case, sample_rate, channels)? else {
+        let Some(root) = env::var_os(ARTIFACT_DIR_ENV).map(PathBuf::from) else {
             return Ok(None);
         };
-        Self::over(set).map(Some)
+        Self::create_in(&root, case, sample_rate, channels).map(Some)
     }
 
-    /// Open the tap over an artifact set that is already placed on disk.
-    fn over(set: AudioArtifactSet) -> io::Result<Self> {
-        let channels = set.channels;
-        let recording = set.recording("output", None)?;
+    fn create_in(root: &Path, case: &str, sample_rate: u32, channels: u16) -> io::Result<Self> {
+        validate_artifact_root(root, case, sample_rate, channels)?;
+        fs::create_dir_all(root)?;
+        let dir = tempfile::Builder::new()
+            .prefix("capture-")
+            .tempdir_in(root)?
+            .keep();
+        let sink = StreamingFileSink::create(dir.join("output.wav"))?;
+        let config = RecordingConfig::builder()
+            .encode(
+                EncodeConfig::builder()
+                    .sample_rate(sample_rate)
+                    .channels(channels)
+                    .build(),
+            )
+            .build();
+        let recording = RecordingCore::new(&config, sink, None).map_err(io::Error::other)?;
         Ok(Self {
-            set,
+            case: case.to_owned(),
+            root: root.to_path_buf(),
+            dir,
+            sample_rate,
             recording: Some(recording),
             markers: Vec::new(),
             frames: 0,
@@ -98,12 +238,7 @@ impl AudioArtifactTap {
         if let Some(tap) = Self::from_env(case, sample_rate, channels)? {
             return Ok(tap);
         }
-        Self::over(AudioArtifactSet::new(
-            fallback,
-            case,
-            sample_rate,
-            channels,
-        )?)
+        Self::create_in(fallback, case, sample_rate, channels)
     }
 
     pub fn push(&mut self, pcm: &[f32]) {
@@ -130,7 +265,27 @@ impl AudioArtifactTap {
 
     /// Attach test-owned observed evidence to this artifact's manifest.
     pub fn evidence(&mut self, key: &str, value: Value) {
-        self.evidence.insert(key.to_owned(), value);
+        self.evidence
+            .insert(key.to_owned(), EvidenceValue::Value(value));
+    }
+
+    /// Serialize typed observed evidence once without building an intermediate `serde_json::Value`.
+    pub fn evidence_typed<T: Serialize>(&mut self, key: &str, value: &T) {
+        match serde_json::to_string(value) {
+            Ok(json) => {
+                self.evidence
+                    .insert(key.to_owned(), EvidenceValue::Json(json));
+            }
+            Err(error) => {
+                eprintln!("KITHARA_AUDIO_ARTIFACT evidence `{key}` not serialized: {error}");
+            }
+        }
+    }
+
+    /// Attach pre-serialized compact JSON evidence directly to the manifest.
+    pub fn evidence_raw_json(&mut self, key: &str, json: String) {
+        self.evidence
+            .insert(key.to_owned(), EvidenceValue::Json(json));
     }
 
     /// Per-track ledger of every starved render this capture observed.
@@ -142,6 +297,49 @@ impl AudioArtifactTap {
     pub fn underrun_ledger(&self) -> UnderrunLedger {
         UnderrunLedger::from_probes(&usdt_trace::events())
     }
+
+    fn serialize_manifest(
+        &self,
+        output: Option<&Path>,
+        timeline: Option<&Path>,
+        underruns: &UnderrunLedger,
+        probes_truncated: bool,
+    ) -> io::Result<Vec<u8>> {
+        let header = ManifestHeader {
+            case: &self.case,
+            frames: self.frames,
+            channels: self.channels,
+            sample_rate: self.sample_rate,
+            markers: &self.markers,
+            output,
+            timeline,
+            timeline_events: self.timeline.events(),
+            underruns,
+            probes_truncated,
+        };
+        let mut bytes = serde_json::to_vec(&header).map_err(io::Error::other)?;
+        if bytes.pop() != Some(b'}') {
+            return Err(io::Error::other(
+                "serialized manifest header missing closing brace",
+            ));
+        }
+        bytes.extend_from_slice(b",\"evidence\":{");
+        for (index, (key, value)) in self.evidence.iter().enumerate() {
+            if index > 0 {
+                bytes.push(b',');
+            }
+            serde_json::to_writer(&mut bytes, key).map_err(io::Error::other)?;
+            bytes.push(b':');
+            match value {
+                EvidenceValue::Value(val) => {
+                    serde_json::to_writer(&mut bytes, val).map_err(io::Error::other)?;
+                }
+                EvidenceValue::Json(raw) => bytes.extend_from_slice(raw.as_bytes()),
+            }
+        }
+        bytes.extend_from_slice(b"}}");
+        Ok(bytes)
+    }
 }
 
 impl Drop for AudioArtifactTap {
@@ -149,8 +347,8 @@ impl Drop for AudioArtifactTap {
         let Some(recording) = self.recording.take() else {
             return;
         };
-        let output = match AudioArtifactSet::finish(recording) {
-            Ok(reader) => audio_artifact_path(&reader).ok(),
+        let output = match recording.finish() {
+            Ok(path) => Some(path),
             Err(error) => {
                 eprintln!("KITHARA_AUDIO_ARTIFACT output not published: {error}");
                 None
@@ -166,41 +364,41 @@ impl Drop for AudioArtifactTap {
         let timeline = if self.timeline.is_empty() {
             None
         } else {
-            self.set
-                .write_bytes("timeline.svg", self.timeline.svg().as_bytes())
-                .and_then(|reader| audio_artifact_path(&reader))
-                .map_err(|error| {
+            let path = self.dir.join("timeline.svg");
+            match fs::write(&path, self.timeline.svg().as_bytes()) {
+                Ok(()) => Some(path),
+                Err(error) => {
                     eprintln!("KITHARA_AUDIO_ARTIFACT timeline not published: {error}");
-                    error
-                })
-                .ok()
+                    None
+                }
+            }
         };
-        let manifest = serde_json::json!({
-            "case": self.set.case,
-            "frames": self.frames,
-            "channels": self.channels,
-            "sample_rate": self.set.sample_rate,
-            "markers": self.markers,
-            "output": output,
-            "timeline": timeline,
-            "timeline_events": self.timeline.events(),
-            "underruns": underruns,
-            "probes_truncated": probes_truncated,
-            "evidence": self.evidence,
-        });
-        match self
-            .set
-            .write_manifest(&manifest)
-            .and_then(|reader| audio_artifact_path(&reader))
-        {
-            Ok(path) => {
-                if let Err(error) =
-                    self.set
-                        .append_index(&path, output.as_deref(), timeline.as_deref())
-                {
+        let manifest_path = self.dir.join("manifest.json");
+        let published = self
+            .serialize_manifest(
+                output.as_deref(),
+                timeline.as_deref(),
+                &underruns,
+                probes_truncated,
+            )
+            .and_then(|bytes| fs::write(&manifest_path, &bytes));
+        match published {
+            Ok(()) => {
+                if let Err(error) = append_index_entry(
+                    &self.root,
+                    &self.case,
+                    self.sample_rate,
+                    self.channels,
+                    &manifest_path,
+                    output.as_deref(),
+                    timeline.as_deref(),
+                ) {
                     eprintln!("KITHARA_AUDIO_ARTIFACT index not extended: {error}");
                 }
-                eprintln!("KITHARA_AUDIO_ARTIFACT manifest: {}", path.display());
+                eprintln!(
+                    "KITHARA_AUDIO_ARTIFACT manifest: {}",
+                    manifest_path.display()
+                );
             }
             Err(error) => eprintln!("KITHARA_AUDIO_ARTIFACT manifest not published: {error}"),
         }
@@ -223,6 +421,27 @@ pub fn artifact_label() -> String {
             }
         })
         .collect()
+}
+
+fn validate_artifact_root(
+    root: &Path,
+    case: &str,
+    sample_rate: u32,
+    channels: u16,
+) -> io::Result<()> {
+    if !root.is_absolute() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{ARTIFACT_DIR_ENV} must be an absolute path"),
+        ));
+    }
+    if sample_rate == 0 || channels == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "audio artifact sample rate and channel count must be non-zero",
+        ));
+    }
+    validate_label(case)
 }
 
 impl AudioArtifactSet {
@@ -252,19 +471,7 @@ impl AudioArtifactSet {
 
     /// Build an artifact set in an explicit absolute directory.
     pub fn new(root: &Path, case: &str, sample_rate: u32, channels: u16) -> io::Result<Self> {
-        if !root.is_absolute() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("{ARTIFACT_DIR_ENV} must be an absolute path"),
-            ));
-        }
-        if sample_rate == 0 || channels == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "audio artifact sample rate and channel count must be non-zero",
-            ));
-        }
-        validate_label(case)?;
+        validate_artifact_root(root, case, sample_rate, channels)?;
         fs::create_dir_all(root)?;
         let namespace = tempfile::Builder::new()
             .prefix("capture-")
@@ -313,7 +520,7 @@ impl AudioArtifactSet {
 
     /// Serialize and atomically publish the set manifest.
     pub fn write_manifest<T: Serialize>(&self, manifest: &T) -> io::Result<AssetReader<TestPools>> {
-        let bytes = serde_json::to_vec_pretty(manifest).map_err(io::Error::other)?;
+        let bytes = serde_json::to_vec(manifest).map_err(io::Error::other)?;
         self.write_bytes("manifest.json", &bytes)
     }
 
@@ -325,21 +532,15 @@ impl AudioArtifactSet {
         output: Option<&Path>,
         timeline: Option<&Path>,
     ) -> io::Result<()> {
-        let entry = serde_json::json!({
-            "case": self.case,
-            "sample_rate": self.sample_rate,
-            "channels": self.channels,
-            "manifest": manifest,
-            "output": output,
-            "timeline": timeline,
-        });
-        let mut line = serde_json::to_vec(&entry).map_err(io::Error::other)?;
-        line.push(b'\n');
-        let mut file = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.root.join("index.jsonl"))?;
-        file.write_all(&line)
+        append_index_entry(
+            &self.root,
+            &self.case,
+            self.sample_rate,
+            self.channels,
+            manifest,
+            output,
+            timeline,
+        )
     }
 
     /// Atomically publish one non-audio artifact in this set.
@@ -448,4 +649,79 @@ fn validate_artifact_name(name: &str) -> io::Result<()> {
     }
     validate_label(stem)?;
     validate_label(extension)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Serialize)]
+    struct TypedEvidence<'a> {
+        deck: u64,
+        label: &'a str,
+    }
+
+    #[crate::kithara::test(native, flash(false))]
+    fn streaming_tap_matches_asset_set_wav_and_writes_compact_typed_manifest() {
+        let temp = tempfile::tempdir().expect("temporary artifact directory");
+        let samples = [0.25_f32, -0.25, 0.5, -0.5, 0.125, -0.125];
+
+        let set = AudioArtifactSet::new(temp.path(), "reference", 48_000, 2).expect("artifact set");
+        let mut recording = set
+            .recording("output", Some(3))
+            .expect("reference recording");
+        recording.push(&samples).expect("push reference samples");
+        let reader = AudioArtifactSet::finish(recording).expect("finish reference");
+        let len = usize::try_from(reader.len().expect("wav len")).expect("len fits usize");
+        let mut expected_wav = vec![0_u8; len];
+        assert_eq!(reader.read_at(0, &mut expected_wav).expect("read wav"), len);
+
+        let tap_root = tempfile::tempdir().expect("tap root");
+        {
+            let mut tap =
+                AudioArtifactTap::from_env_or(tap_root.path(), "streaming_case", 48_000, 2)
+                    .expect("streaming tap");
+            tap.mark("start");
+            tap.push(&samples[..2]);
+            tap.push(&samples[2..]);
+            tap.evidence("plain", serde_json::json!({"ok": true}));
+            tap.evidence_typed(
+                "typed",
+                &TypedEvidence {
+                    deck: 7,
+                    label: "alpha",
+                },
+            );
+            tap.evidence_raw_json("raw", "[1,2,3]".to_owned());
+        }
+
+        let index_raw =
+            fs::read_to_string(tap_root.path().join("index.jsonl")).expect("index.jsonl");
+        let index_line: Value = serde_json::from_str(index_raw.lines().next().expect("index line"))
+            .expect("valid index");
+        let manifest_path = index_line["manifest"].as_str().expect("manifest path");
+        let output_path = index_line["output"].as_str().expect("output path");
+
+        assert_eq!(fs::read(output_path).expect("streamed wav"), expected_wav);
+        let manifest_bytes = fs::read(manifest_path).expect("manifest bytes");
+        assert!(
+            !manifest_bytes.contains(&b'\n'),
+            "manifest.json should be compact single-line JSON"
+        );
+        let manifest: Value =
+            serde_json::from_slice(&manifest_bytes).expect("valid compact manifest");
+        assert_eq!(manifest["case"], "streaming_case");
+        assert_eq!(manifest["frames"], 3);
+        assert_eq!(manifest["channels"], 2);
+        assert_eq!(manifest["sample_rate"], 48_000);
+        assert_eq!(
+            manifest["evidence"]["plain"],
+            serde_json::json!({"ok": true})
+        );
+        assert_eq!(
+            manifest["evidence"]["typed"],
+            serde_json::json!({"deck": 7, "label": "alpha"})
+        );
+        assert_eq!(manifest["evidence"]["raw"], serde_json::json!([1, 2, 3]));
+    }
 }

@@ -1,3 +1,4 @@
+mod build_scope;
 mod census;
 mod command;
 mod configuration;
@@ -26,9 +27,11 @@ mod tests;
 #[cfg(test)]
 mod unit_graph_tests;
 
+pub use build_scope::PlatformScan;
 pub use census::{CensusArgs, run as census};
 pub use command::{
-    NextestAction, TestArgs, nextest_command_for_lane, run, selection_receipt, selects_any_lane,
+    NextestAction, TestArgs, nextest_command_for_lane, resolve_lane_for_workspace, run,
+    selection_receipt, selects_any_lane,
 };
 pub use configuration::Configuration;
 pub use draft::{PR_TESTS_ENV, validate_pr_tests};

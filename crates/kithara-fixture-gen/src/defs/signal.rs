@@ -23,11 +23,6 @@ mod consts {
     pub(super) const RATE_44K1: u32 = 44_100;
     pub(super) const RATE_48K: u32 = 48_000;
     pub(super) const STEREO: u16 = 2;
-    /// The sample count occupies the low 36 bits of that field.
-    pub(super) const STREAMINFO_COUNT_MASK: u64 = 0x0000_000f_ffff_ffff;
-    /// Offset of STREAMINFO's packed rate/channels/depth/sample-count field:
-    /// `fLaC` and the metablock header, then ten bytes into the body.
-    pub(super) const STREAMINFO_COUNT_OFFSET: usize = 18;
 }
 
 /// Renders the waveform and hands it to one of the byte encoders.
@@ -67,20 +62,6 @@ macro_rules! encode_signal {
             $bit_rate,
         )
     };
-}
-
-/// Writes the frame count into STREAMINFO, which the streaming encoder leaves
-/// at zero. A decoder that reads zero there reports an unknown duration.
-pub(super) fn backfill_flac_frame_count(bytes: &mut [u8], total_frames: usize) {
-    let field = consts::STREAMINFO_COUNT_OFFSET;
-    let Some(slot) = bytes.get_mut(field..field + size_of::<u64>()) else {
-        panic!("kithara-test-fixtures: FLAC output is too short to hold a STREAMINFO block");
-    };
-    let packed = u64::from_be_bytes(slot.try_into().expect("invariant: the slot is eight bytes"));
-    let count = u64::try_from(total_frames).expect("invariant: a fixture is under 2^64 frames");
-    let updated =
-        (packed & !consts::STREAMINFO_COUNT_MASK) | (count & consts::STREAMINFO_COUNT_MASK);
-    slot.copy_from_slice(&updated.to_be_bytes());
 }
 
 /// Uncompressed bodies the `/signal` route serves.
@@ -333,7 +314,8 @@ fn signal_flac(wave: Wave, sample_rate: u32, channels: u16, total_frames: usize)
         total_frames,
         None,
     );
-    backfill_flac_frame_count(&mut bytes, total_frames);
+    crate::flac::try_backfill_flac_frame_count(&mut bytes, total_frames)
+        .unwrap_or_else(|error| panic!("kithara-test-fixtures: {error}"));
     bytes
 }
 
