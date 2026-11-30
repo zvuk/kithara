@@ -1,36 +1,14 @@
 #![cfg(not(target_arch = "wasm32"))]
-#[cfg(not(target_os = "android"))]
-use std::io::Cursor;
-#[cfg(not(target_os = "android"))]
-use std::ops::Range;
 
 use hls_m3u8::{MasterPlaylist, MediaPlaylist, tags::VariantStream};
-#[cfg(not(target_os = "android"))]
-use kithara_decode::{DecoderChunkOutcome, DecoderConfig, DecoderFactory};
 use kithara_drm::{DecryptContext, aes128_cbc_process_chunk};
-#[cfg(not(target_os = "android"))]
-use kithara_platform::sync::Arc;
 use kithara_platform::time::Duration;
-#[cfg(not(target_os = "android"))]
-use kithara_resampler::NoResamplerBackend;
-#[cfg(not(target_os = "android"))]
-use kithara_stream::{AudioCodec, ByteMap, ContainerFormat, MediaInfo, SegmentDescriptor};
 #[cfg(all(test, target_os = "android"))]
 use kithara_test_dylib as _;
-#[cfg(not(target_os = "android"))]
-use kithara_test_fixtures::signal::{deinterleave_left, goertzel_magnitude, rms};
-#[cfg(feature = "remote")]
-use kithara_test_fixtures::{
-    asset::AssetError,
-    hls::{HlsBundleError, zvuk_112355726_drm, zvuk_112355726_plain},
-    store,
-};
 use kithara_test_fixtures::{
     assets,
     hls::{HlsBundle, gapless_drm, gapless_plain, long_drm, long_plain, rss_plain, tones_plain},
 };
-#[cfg(not(target_os = "android"))]
-use kithara_test_utils::bufpool::{TestPools, pools};
 use kithara_test_utils::kithara;
 
 const LABELS: [&str; 4] = ["slq", "smq", "shq", "slossless"];
@@ -264,106 +242,6 @@ fn assert_recorded_topology(bundle: &HlsBundle, encrypted: bool, topology: &Reco
     }
 }
 
-#[cfg(not(target_os = "android"))]
-#[derive(Clone)]
-struct SingleSegmentMap {
-    descriptor: SegmentDescriptor,
-    init_range: Range<u64>,
-    total_len: u64,
-}
-
-#[cfg(not(target_os = "android"))]
-impl SingleSegmentMap {
-    fn new(init_len: usize, seg_len: usize, duration: Duration) -> Self {
-        let init_len = u64::try_from(init_len).expect("init fits u64");
-        let seg_len = u64::try_from(seg_len).expect("segment fits u64");
-        let total_len = init_len + seg_len;
-        Self {
-            descriptor: SegmentDescriptor::builder()
-                .byte_range(init_len..total_len)
-                .decode_time(Duration::ZERO)
-                .duration(duration)
-                .segment_index(0)
-                .variant_index(0)
-                .build(),
-            init_range: 0..init_len,
-            total_len,
-        }
-    }
-}
-
-#[cfg(not(target_os = "android"))]
-impl ByteMap for SingleSegmentMap {
-    fn init_segment_range(&self) -> Range<u64> {
-        self.init_range.clone()
-    }
-
-    fn len(&self) -> Option<u64> {
-        Some(self.total_len)
-    }
-
-    fn segment_after_byte(&self, byte_offset: u64) -> Option<SegmentDescriptor> {
-        (byte_offset <= self.descriptor.byte_range.start).then(|| self.descriptor.clone())
-    }
-
-    fn segment_at_index(&self, segment_index: u32) -> Option<SegmentDescriptor> {
-        (segment_index == 0).then(|| self.descriptor.clone())
-    }
-
-    fn segment_at_time(&self, time: Duration) -> Option<SegmentDescriptor> {
-        (time < self.descriptor.duration).then(|| self.descriptor.clone())
-    }
-
-    fn segment_count(&self) -> Option<u32> {
-        Some(1)
-    }
-}
-
-#[cfg(not(target_os = "android"))]
-fn decode_first_segment_left(
-    bundle: &HlsBundle,
-    label: &str,
-    codec: AudioCodec,
-    duration: Duration,
-) -> (u32, Vec<f32>) {
-    let init = bytes(bundle, &format!("/hls/init-{label}-a1.mp4"));
-    let segment = bytes(bundle, &format!("/hls/segment-1-{label}-a1.m4s"));
-    let map = SingleSegmentMap::new(init.len(), segment.len(), duration);
-    let mut blob = init;
-    blob.extend_from_slice(&segment);
-
-    let media_info = MediaInfo::builder()
-        .codec(codec)
-        .container(ContainerFormat::Fmp4)
-        .sample_rate(44_100)
-        .channels(2)
-        .build();
-    let config = DecoderConfig::<NoResamplerBackend, TestPools>::builder()
-        .pools(pools())
-        .byte_map(Arc::new(map))
-        .build();
-    let mut decoder =
-        DecoderFactory::create_from_media_info(Cursor::new(blob), &media_info, config)
-            .unwrap_or_else(|error| panic!("open tones variant `{label}`: {error}"));
-    let mut samples = Vec::new();
-    let mut channels = 2usize;
-    let sample_rate = decoder.spec().sample_rate;
-    loop {
-        match decoder
-            .next_chunk()
-            .unwrap_or_else(|error| panic!("decode tones variant `{label}`: {error}"))
-        {
-            DecoderChunkOutcome::Chunk(chunk) => {
-                channels = usize::from(chunk.spec().channels);
-                samples.extend_from_slice((*chunk).as_ref());
-            }
-            DecoderChunkOutcome::Pending(_) => continue,
-            DecoderChunkOutcome::Eof => break,
-        }
-    }
-    (sample_rate.get(), deinterleave_left(&samples, channels))
-}
-
 #[kithara::test(native, flash(false))]
 fn generated_plain_and_drm_bundles_are_complete() {
     let plain = long_plain();
@@ -482,10 +360,141 @@ fn generated_tones_bundle_has_five_distinct_variants_and_monotonic_ladder() {
             );
         }
     }
+}
 
-    #[cfg(not(target_os = "android"))]
-    {
+#[kithara::test(native, flash(false))]
+fn preparation_has_no_silvercomet_or_remote_tones_assets() {
+    assert!(
+        assets::MANIFEST
+            .iter()
+            .all(|entry| !entry.name.contains("silvercomet")),
+        "manifest must not declare any silvercomet asset"
+    );
+    assert!(
+        assets::tones_hls_plain().entry().unavailable.is_none(),
+        "tones bundle must be built locally without network fetch"
+    );
+}
+
+#[cfg(not(target_os = "android"))]
+mod tones_decode {
+    use std::{io::Cursor, ops::Range};
+
+    use kithara_decode::{DecoderChunkOutcome, DecoderConfig, DecoderFactory};
+    use kithara_platform::{sync::Arc, time::Duration};
+    use kithara_resampler::NoResamplerBackend;
+    use kithara_stream::{AudioCodec, ByteMap, ContainerFormat, MediaInfo, SegmentDescriptor};
+    use kithara_test_fixtures::{
+        hls::{HlsBundle, tones_plain},
+        signal::{deinterleave_left, goertzel_magnitude, rms},
+    };
+    use kithara_test_utils::{
+        bufpool::{TestPools, pools},
+        kithara,
+    };
+
+    use super::{TONES_LABELS, bytes};
+
+    #[derive(Clone)]
+    struct SingleSegmentMap {
+        descriptor: SegmentDescriptor,
+        init_range: Range<u64>,
+        total_len: u64,
+    }
+
+    impl SingleSegmentMap {
+        fn new(init_len: usize, seg_len: usize, duration: Duration) -> Self {
+            let init_len = u64::try_from(init_len).expect("init fits u64");
+            let seg_len = u64::try_from(seg_len).expect("segment fits u64");
+            let total_len = init_len + seg_len;
+            Self {
+                descriptor: SegmentDescriptor::builder()
+                    .byte_range(init_len..total_len)
+                    .decode_time(Duration::ZERO)
+                    .duration(duration)
+                    .segment_index(0)
+                    .variant_index(0)
+                    .build(),
+                init_range: 0..init_len,
+                total_len,
+            }
+        }
+    }
+
+    impl ByteMap for SingleSegmentMap {
+        fn init_segment_range(&self) -> Range<u64> {
+            self.init_range.clone()
+        }
+
+        fn len(&self) -> Option<u64> {
+            Some(self.total_len)
+        }
+
+        fn segment_after_byte(&self, byte_offset: u64) -> Option<SegmentDescriptor> {
+            (byte_offset <= self.descriptor.byte_range.start).then(|| self.descriptor.clone())
+        }
+
+        fn segment_at_index(&self, segment_index: u32) -> Option<SegmentDescriptor> {
+            (segment_index == 0).then(|| self.descriptor.clone())
+        }
+
+        fn segment_at_time(&self, time: Duration) -> Option<SegmentDescriptor> {
+            (time < self.descriptor.duration).then(|| self.descriptor.clone())
+        }
+
+        fn segment_count(&self) -> Option<u32> {
+            Some(1)
+        }
+    }
+
+    fn decode_first_segment_left(
+        bundle: &HlsBundle,
+        label: &str,
+        codec: AudioCodec,
+        duration: Duration,
+    ) -> (u32, Vec<f32>) {
+        let init = bytes(bundle, &format!("/hls/init-{label}-a1.mp4"));
+        let segment = bytes(bundle, &format!("/hls/segment-1-{label}-a1.m4s"));
+        let map = SingleSegmentMap::new(init.len(), segment.len(), duration);
+        let mut blob = init;
+        blob.extend_from_slice(&segment);
+
+        let media_info = MediaInfo::builder()
+            .codec(codec)
+            .container(ContainerFormat::Fmp4)
+            .sample_rate(44_100)
+            .channels(2)
+            .build();
+        let config = DecoderConfig::<NoResamplerBackend, TestPools>::builder()
+            .pools(pools())
+            .byte_map(Arc::new(map))
+            .build();
+        let mut decoder =
+            DecoderFactory::create_from_media_info(Cursor::new(blob), &media_info, config)
+                .unwrap_or_else(|error| panic!("open tones variant `{label}`: {error}"));
+        let mut samples = Vec::new();
+        let mut channels = 2usize;
+        let sample_rate = decoder.spec().sample_rate;
+        loop {
+            match decoder
+                .next_chunk()
+                .unwrap_or_else(|error| panic!("decode tones variant `{label}`: {error}"))
+            {
+                DecoderChunkOutcome::Chunk(chunk) => {
+                    channels = usize::from(chunk.spec().channels);
+                    samples.extend_from_slice((*chunk).as_ref());
+                }
+                DecoderChunkOutcome::Pending(_) => continue,
+                DecoderChunkOutcome::Eof => break,
+            }
+        }
+        (sample_rate.get(), deinterleave_left(&samples, channels))
+    }
+
+    #[kithara::test(native, flash(false))]
+    fn generated_tones_variants_decode_with_distinct_signals() {
         const TONE_FREQS: [f64; 4] = [220.0, 330.0, 440.0, 550.0];
+        let tones = tones_plain();
         let mut min_tone_peak = f64::INFINITY;
         let mut noise_max = 0.0_f64;
 
@@ -548,165 +557,166 @@ fn generated_tones_bundle_has_five_distinct_variants_and_monotonic_ladder() {
     }
 }
 
-#[kithara::test(native, flash(false))]
-fn preparation_has_no_silvercomet_or_remote_tones_assets() {
-    assert!(
-        assets::MANIFEST
+#[cfg(feature = "remote")]
+mod remote {
+    use hls_m3u8::{MasterPlaylist, MediaPlaylist};
+    use kithara_test_fixtures::{
+        asset::AssetError,
+        assets,
+        hls::{HlsBundle, HlsBundleError, zvuk_112355726_drm, zvuk_112355726_plain},
+        store,
+    };
+    use kithara_test_utils::kithara;
+
+    use super::{
+        RecordedTopology, assert_recorded_topology, bytes, decrypt_aes128, route, text,
+        variant_info,
+    };
+
+    const REAL_TRACK_TOPOLOGY: RecordedTopology<'static> = RecordedTopology {
+        bandwidths: &[64_769, 129_439, 257_468, 808_906],
+        codecs: &["mp4a.40.29", "mp4a.40.2", "mp4a.40.2", "fLaC"],
+        first_duration: Some((2.05, 0.15)),
+        lossless_tolerance: None,
+        middle_duration: 10.031,
+        middle_tolerance: 0.05,
+        segments: 23,
+        tail_range: Some((5.3, 5.8)),
+        target_duration_secs: 10,
+    };
+
+    fn variant_routes_by_bandwidth(bundle: &HlsBundle) -> Vec<(u64, String)> {
+        let master_text = text(bundle, bundle.master_route());
+        let master = MasterPlaylist::try_from(master_text.as_str()).expect("parse master");
+        master
+            .variant_streams
             .iter()
-            .all(|entry| !entry.name.contains("silvercomet")),
-        "manifest must not declare any silvercomet asset"
-    );
-    assert!(
-        assets::tones_hls_plain().entry().unavailable.is_none(),
-        "tones bundle must be built locally without network fetch"
-    );
-}
+            .map(|stream| {
+                let (uri, bandwidth, _) = variant_info(stream);
+                (bandwidth, route(uri))
+            })
+            .collect()
+    }
 
-#[cfg(feature = "remote")]
-const REAL_TRACK_TOPOLOGY: RecordedTopology<'static> = RecordedTopology {
-    bandwidths: &[64_769, 129_439, 257_468, 808_906],
-    codecs: &["mp4a.40.29", "mp4a.40.2", "mp4a.40.2", "fLaC"],
-    first_duration: Some((2.05, 0.15)),
-    lossless_tolerance: None,
-    middle_duration: 10.031,
-    middle_tolerance: 0.05,
-    segments: 23,
-    tail_range: Some((5.3, 5.8)),
-    target_duration_secs: 10,
-};
-
-#[cfg(feature = "remote")]
-fn variant_routes_by_bandwidth(bundle: &HlsBundle) -> Vec<(u64, String)> {
-    let master_text = text(bundle, bundle.master_route());
-    let master = MasterPlaylist::try_from(master_text.as_str()).expect("parse master");
-    master
-        .variant_streams
-        .iter()
-        .map(|stream| {
-            let (uri, bandwidth, _) = variant_info(stream);
-            (bandwidth, route(uri))
-        })
-        .collect()
-}
-
-#[cfg(feature = "remote")]
-fn assert_drm_decrypts_to_plain(drm: &HlsBundle, plain: &HlsBundle) {
-    let key_count = drm
-        .iter()
-        .filter(|(bundle_route, _)| bundle_route.ends_with(".key"))
-        .count();
-    assert_eq!(key_count, 4, "DRM bundle must hold 4 variant keys");
-    assert_eq!(
-        plain
+    fn assert_drm_decrypts_to_plain(drm: &HlsBundle, plain: &HlsBundle) {
+        let key_count = drm
             .iter()
             .filter(|(bundle_route, _)| bundle_route.ends_with(".key"))
-            .count(),
-        0,
-        "plain bundle must hold zero key resources"
-    );
-
-    let drm_variants = variant_routes_by_bandwidth(drm);
-    let plain_variants = variant_routes_by_bandwidth(plain);
-    assert_eq!(drm_variants.len(), plain_variants.len());
-
-    for ((drm_bw, drm_route), (plain_bw, plain_route)) in drm_variants.iter().zip(&plain_variants) {
-        assert_eq!(drm_bw, plain_bw);
-        let drm_playlist = text(drm, drm_route)
-            .parse::<MediaPlaylist>()
-            .expect("parse drm playlist");
-        let plain_playlist = text(plain, plain_route)
-            .parse::<MediaPlaylist>()
-            .expect("parse plain playlist");
-        let drm_seg = drm_playlist
-            .segments
-            .values()
-            .next()
-            .expect("drm first segment");
-        let plain_seg = plain_playlist
-            .segments
-            .values()
-            .next()
-            .expect("plain first segment");
-        let key_meta = drm_seg
-            .keys
-            .iter()
-            .filter_map(|key| key.as_ref())
-            .next()
-            .expect("drm segment has EXT-X-KEY");
-        let key_bytes: [u8; 16] = bytes(drm, &route(key_meta.uri()))
-            .try_into()
-            .expect("16-byte AES key");
-        let iv = key_meta.iv.to_slice().expect("explicit IV on 112355726_1");
-
-        let drm_init_route = route(drm_seg.map.as_ref().expect("drm map").uri());
-        let plain_init_route = route(plain_seg.map.as_ref().expect("plain map").uri());
-        let drm_init = bytes(drm, &drm_init_route);
-        let plain_init = bytes(plain, &plain_init_route);
-        assert_ne!(drm_init, plain_init);
-        assert_eq!(decrypt_aes128(key_bytes, iv, &drm_init), plain_init);
-        assert!(
-            plain_init.windows(4).any(|window| window == b"ftyp"),
-            "decrypted init `{plain_init_route}` must contain ISO BMFF ftyp box"
+            .count();
+        assert_eq!(key_count, 4, "DRM bundle must hold 4 variant keys");
+        assert_eq!(
+            plain
+                .iter()
+                .filter(|(bundle_route, _)| bundle_route.ends_with(".key"))
+                .count(),
+            0,
+            "plain bundle must hold zero key resources"
         );
 
-        let drm_media = bytes(drm, &route(drm_seg.uri()));
-        let plain_media = bytes(plain, &route(plain_seg.uri()));
-        assert_ne!(drm_media, plain_media);
-        assert_eq!(decrypt_aes128(key_bytes, iv, &drm_media), plain_media);
+        let drm_variants = variant_routes_by_bandwidth(drm);
+        let plain_variants = variant_routes_by_bandwidth(plain);
+        assert_eq!(drm_variants.len(), plain_variants.len());
+
+        for ((drm_bw, drm_route), (plain_bw, plain_route)) in
+            drm_variants.iter().zip(&plain_variants)
+        {
+            assert_eq!(drm_bw, plain_bw);
+            let drm_playlist = text(drm, drm_route)
+                .parse::<MediaPlaylist>()
+                .expect("parse drm playlist");
+            let plain_playlist = text(plain, plain_route)
+                .parse::<MediaPlaylist>()
+                .expect("parse plain playlist");
+            let drm_seg = drm_playlist
+                .segments
+                .values()
+                .next()
+                .expect("drm first segment");
+            let plain_seg = plain_playlist
+                .segments
+                .values()
+                .next()
+                .expect("plain first segment");
+            let key_meta = drm_seg
+                .keys
+                .iter()
+                .filter_map(|key| key.as_ref())
+                .next()
+                .expect("drm segment has EXT-X-KEY");
+            let key_bytes: [u8; 16] = bytes(drm, &route(key_meta.uri()))
+                .try_into()
+                .expect("16-byte AES key");
+            let iv = key_meta.iv.to_slice().expect("explicit IV on 112355726_1");
+
+            let drm_init_route = route(drm_seg.map.as_ref().expect("drm map").uri());
+            let plain_init_route = route(plain_seg.map.as_ref().expect("plain map").uri());
+            let drm_init = bytes(drm, &drm_init_route);
+            let plain_init = bytes(plain, &plain_init_route);
+            assert_ne!(drm_init, plain_init);
+            assert_eq!(decrypt_aes128(key_bytes, iv, &drm_init), plain_init);
+            assert!(
+                plain_init.windows(4).any(|window| window == b"ftyp"),
+                "decrypted init `{plain_init_route}` must contain ISO BMFF ftyp box"
+            );
+
+            let drm_media = bytes(drm, &route(drm_seg.uri()));
+            let plain_media = bytes(plain, &route(plain_seg.uri()));
+            assert_ne!(drm_media, plain_media);
+            assert_eq!(decrypt_aes128(key_bytes, iv, &drm_media), plain_media);
+        }
     }
-}
 
-#[cfg(feature = "remote")]
-#[kithara::test(native, flash(false))]
-fn hydrated_zvuk_112355726_bundles_match_recorded_topology_and_decrypt_to_plain() {
-    let all_creds_present = [
-        "KITHARA_DRM_PROD_AUTH_TOKEN",
-        "KITHARA_DRM_PROD_KEY",
-        "KITHARA_DRM_PROD_SP_ZV_TOKEN",
-    ]
-    .iter()
-    .all(|name| std::env::var(name).is_ok_and(|value| !value.is_empty()));
-    let hydration_disabled =
-        std::env::var_os("KITHARA_DISABLE_REMOTE_FIXTURES").is_some_and(|value| !value.is_empty());
+    #[kithara::test(native, flash(false))]
+    fn hydrated_zvuk_112355726_bundles_match_recorded_topology_and_decrypt_to_plain() {
+        let all_creds_present = [
+            "KITHARA_DRM_PROD_AUTH_TOKEN",
+            "KITHARA_DRM_PROD_KEY",
+            "KITHARA_DRM_PROD_SP_ZV_TOKEN",
+        ]
+        .iter()
+        .all(|name| std::env::var(name).is_ok_and(|value| !value.is_empty()));
+        let hydration_disabled = std::env::var_os("KITHARA_DISABLE_REMOTE_FIXTURES")
+            .is_some_and(|value| !value.is_empty());
 
-    match (zvuk_112355726_drm(), zvuk_112355726_plain()) {
-        (Ok(drm), Ok(plain)) => {
-            assert_recorded_topology(drm, true, &REAL_TRACK_TOPOLOGY);
-            assert_recorded_topology(plain, false, &REAL_TRACK_TOPOLOGY);
-            assert_drm_decrypts_to_plain(drm, plain);
-        }
-        (
-            Err(HlsBundleError::Asset(AssetError::Unavailable {
-                reason: drm_reason, ..
-            })),
-            Err(HlsBundleError::Asset(AssetError::Unavailable {
-                reason: plain_reason,
-                ..
-            })),
-        ) if !all_creds_present || hydration_disabled => {
-            for reason in [drm_reason, plain_reason] {
-                assert!(
-                    reason.contains("KITHARA_DRM_PROD_")
-                        || reason.contains("KITHARA_DISABLE_REMOTE_FIXTURES"),
-                    "unexpected unavailable reason: {reason}"
-                );
+        match (zvuk_112355726_drm(), zvuk_112355726_plain()) {
+            (Ok(drm), Ok(plain)) => {
+                assert_recorded_topology(drm, true, &REAL_TRACK_TOPOLOGY);
+                assert_recorded_topology(plain, false, &REAL_TRACK_TOPOLOGY);
+                assert_drm_decrypts_to_plain(drm, plain);
             }
-            let root = store::runtime_root().expect("fixture runtime root");
-            for asset in [
-                assets::remote_hls_bundle_zvuk_112355726_1_drm(),
-                assets::remote_hls_bundle_zvuk_112355726_1_plain(),
-            ] {
-                assert!(
-                    !root.join(asset.entry().path).exists(),
-                    "unavailable real-track bundle must not write a partial manifest at {}",
-                    asset.entry().path
-                );
+            (
+                Err(HlsBundleError::Asset(AssetError::Unavailable {
+                    reason: drm_reason, ..
+                })),
+                Err(HlsBundleError::Asset(AssetError::Unavailable {
+                    reason: plain_reason,
+                    ..
+                })),
+            ) if !all_creds_present || hydration_disabled => {
+                for reason in [drm_reason, plain_reason] {
+                    assert!(
+                        reason.contains("KITHARA_DRM_PROD_")
+                            || reason.contains("KITHARA_DISABLE_REMOTE_FIXTURES"),
+                        "unexpected unavailable reason: {reason}"
+                    );
+                }
+                let root = store::runtime_root().expect("fixture runtime root");
+                for asset in [
+                    assets::remote_hls_bundle_zvuk_112355726_1_drm(),
+                    assets::remote_hls_bundle_zvuk_112355726_1_plain(),
+                ] {
+                    assert!(
+                        !root.join(asset.entry().path).exists(),
+                        "unavailable real-track bundle must not write a partial manifest at {}",
+                        asset.entry().path
+                    );
+                }
             }
+            (drm_res, plain_res) => panic!(
+                "unexpected real-track bundle state (creds={all_creds_present}, disabled={hydration_disabled}): drm={}, plain={}",
+                drm_res.map_or_else(ToString::to_string, |_| "Ok".to_owned()),
+                plain_res.map_or_else(ToString::to_string, |_| "Ok".to_owned()),
+            ),
         }
-        (drm_res, plain_res) => panic!(
-            "unexpected real-track bundle state (creds={all_creds_present}, disabled={hydration_disabled}): drm={}, plain={}",
-            drm_res.map_or_else(ToString::to_string, |_| "Ok".to_owned()),
-            plain_res.map_or_else(ToString::to_string, |_| "Ok".to_owned()),
-        ),
     }
 }
