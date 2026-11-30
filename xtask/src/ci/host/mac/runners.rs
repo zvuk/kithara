@@ -447,6 +447,10 @@ impl<'a> RunnerManager<'a> {
                         .to_string(),
                 ),
                 (
+                    "RUSTUP_TOOLCHAIN".to_owned(),
+                    self.config.pins.stable_toolchain.clone(),
+                ),
+                (
                     "SCCACHE_CACHE_SIZE".to_owned(),
                     self.config.host.sccache_size.clone(),
                 ),
@@ -1439,6 +1443,16 @@ mod tests {
                         value.as_str() == Some(manager.cargo_build_jobs_env().as_str())
                     }),
                 "{} has no per-job Cargo CPU budget",
+                runner["name"]
+            );
+            let pinned_toolchain = format!("RUSTUP_TOOLCHAIN={}", config.pins.stable_toolchain);
+            assert!(
+                runner["environment"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|value| value.as_str() == Some(pinned_toolchain.as_str())),
+                "{} must carry the pinned RUSTUP_TOOLCHAIN from --pins",
                 runner["name"]
             );
         }

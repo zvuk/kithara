@@ -1,9 +1,12 @@
+use std::num::NonZeroUsize;
+
 use kithara_dsp::filter::{Crossover, FilterError, Hertz};
 
-pub(crate) fn build_crossover<const CHANNELS: usize>(
+pub(crate) fn build_crossover(
+    channels: NonZeroUsize,
     frequencies: &[f32],
     sample_rate: u32,
-) -> Result<(Crossover<CHANNELS>, usize), FilterError> {
+) -> Result<(Crossover, usize), FilterError> {
     validate_frequencies(frequencies.iter().copied())?;
     let active_bands = active_band_count(frequencies, sample_rate);
     let nyquist = f64::from(sample_rate.max(1)) * 0.5;
@@ -14,7 +17,11 @@ pub(crate) fn build_crossover<const CHANNELS: usize>(
         .filter(|frequency| *frequency < nyquist)
         .map(hertz_checked)
         .collect::<Result<_, _>>()?;
-    let filters = Crossover::new(&frequencies, hertz_checked(f64::from(sample_rate.max(1)))?)?;
+    let filters = Crossover::new(
+        channels,
+        &frequencies,
+        hertz_checked(f64::from(sample_rate.max(1)))?,
+    )?;
     Ok((filters, active_bands))
 }
 

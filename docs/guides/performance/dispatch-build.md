@@ -86,7 +86,7 @@ rustflags = ["-C", "target-feature=+atomics,+bulk-memory,+mutable-globals,+simd1
 Also add `--enable-simd` to the `wasm-opt` params. Only pays off *with* the opt-3 fix above (opt-z otherwise defeats the autovectorizer).
 *tier: hot | detector: manual (build-config census) | present in kithara (.cargo/config.toml + kithara-ffi index.html)*
 
-**Benchmarking a binary nobody ships** - no `[profile.bench]` is defined, so `cargo bench` runs opt-3 / LTO-off / cgu=16 while the shipped artifact is opt-z / fat-LTO / cgu=1.
+**Benchmarking a binary nobody ships** - keep the benchmark profile pinned to the shipping opt-level, LTO and codegen-unit settings. The workspace now declares those settings explicitly; inspect the actual compiler commands when qualifying a result.
 
 ```toml
 # good: pin the bench profile to the shipping knobs, then assert it in CI
@@ -99,7 +99,7 @@ overflow-checks = false
 ```
 
 At opt-3 the `tests/benches/perf_audit.rs` gate can never surface the opt-z vectorization loss above.
-*tier: n/a | detector: manual (Cargo.toml census) | present in kithara (no `[profile.bench]`)*
+*tier: n/a | detector: manual (Cargo.toml and compiler-command census) | bench codegen settings match release*
 
 **Distributed `target-cpu=native`** - never on a shipped binary; pin an explicit floor matching the deploy target instead.
 

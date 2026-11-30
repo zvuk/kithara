@@ -219,6 +219,9 @@ impl StereoEq {
 
     /// Retunes every layout this EQ holds, and its crossover, to `sample_rate`.
     pub fn update_sample_rate(&mut self, sample_rate: NonZeroU32) {
+        if self.sample_rate == sample_rate {
+            return;
+        }
         self.sample_rate = sample_rate;
         self.crossover.update_sample_rate(sample_rate);
         let pending = match &mut self.update {
@@ -345,28 +348,56 @@ fn render_stereo(
         .zip(right.chunks_mut(EQ_BLOCK_FRAMES))
     {
         let [wet_left, wet_right] = active.channels.process_block([&*left, &*right]);
-        for ((left, right), (wet_left, wet_right)) in left
-            .iter_mut()
-            .zip(right.iter_mut())
-            .zip(wet_left.iter_mut().zip(wet_right.iter_mut()))
-        {
-            if !crossover.has_settled() {
-                let [from_left, from_right] = match retiring.as_deref_mut() {
-                    Some(retiring) => retiring.channels.process_frame([*left, *right]),
-                    None => [*left, *right],
-                };
+        if !crossover.has_settled() {
+            let (mix_frames, settles) = unsettled_frames(*crossover, left.len());
+            let (from_left, from_right) = match retiring.as_deref_mut() {
+                Some(retiring) => {
+                    let [ret_left, ret_right] = retiring
+                        .channels
+                        .process_block([&left[..mix_frames], &right[..mix_frames]]);
+                    (&*ret_left, &*ret_right)
+                }
+                None => (&left[..mix_frames], &right[..mix_frames]),
+            };
+            if settles {
+                for frame in 0..mix_frames {
+                    crossover.mix_dry_into_wet_stereo(
+                        &from_left[frame..=frame],
+                        &from_right[frame..=frame],
+                        &mut wet_left[frame..=frame],
+                        &mut wet_right[frame..=frame],
+                        1,
+                    );
+                }
+            } else {
                 crossover.mix_dry_into_wet_stereo(
-                    &[from_left],
-                    &[from_right],
-                    std::slice::from_mut(wet_left),
-                    std::slice::from_mut(wet_right),
-                    1,
+                    from_left, from_right, wet_left, wet_right, mix_frames,
                 );
             }
-            *left = *wet_left;
-            *right = *wet_right;
+        }
+        left.copy_from_slice(wet_left);
+        right.copy_from_slice(wet_right);
+    }
+}
+
+fn unsettled_frames(crossover: MixDSP, frames: usize) -> (usize, bool) {
+    let frames = frames.min(EQ_BLOCK_FRAMES);
+    let zeros = [0.0_f32; EQ_BLOCK_FRAMES];
+    let mut wet = [0.0_f32; EQ_BLOCK_FRAMES];
+    let mut probe = crossover;
+    probe.mix_dry_into_wet_mono(&zeros[..frames], &mut wet[..frames], frames);
+    if !probe.has_settled() {
+        return (frames, false);
+    }
+    let mut step = crossover;
+    let mut one = [0.0_f32];
+    for frame in 0..frames {
+        step.mix_dry_into_wet_mono(&[0.0], &mut one, 1);
+        if step.has_settled() {
+            return (frame.saturating_add(1), true);
         }
     }
+    (frames, false)
 }
 
 fn render_frame(

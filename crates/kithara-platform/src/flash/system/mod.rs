@@ -50,6 +50,6 @@ pub(in crate::flash) use forward::{
     signal_condvar, signal_notify, sleep_timed, unpark, yield_until_advance,
 };
 pub(in crate::flash) use inner::{
-    Clock, Core, CvDesc, CvId, FLASH, FlashInner, Registry, SyncHolder, WaiterId,
+    Clock, Core, CvDesc, CvId, FLASH, FlashInner, Registry, SyncHolder, SyncHolderState, WaiterId,
 };
 pub(in crate::flash) use pace::{real_io_enter, real_io_exit};
