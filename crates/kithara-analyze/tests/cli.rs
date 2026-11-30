@@ -414,9 +414,15 @@ fn an_mp3_with_codec_delay_is_complete_on_its_original_source_clock() {
     let analysis = document(&directory, "mp3");
     assert!(analysis.is_complete(), "{:?}", analysis.missing());
     assert!(analysis.missing().is_empty());
-    assert_eq!(analysis.extent(), record["source"]["extent_frames"].as_u64());
     assert_eq!(
-        analysis.media_origin().expect("known media origin").as_secs_f64(),
+        analysis.extent(),
+        record["source"]["extent_frames"].as_u64()
+    );
+    assert_eq!(
+        analysis
+            .media_origin()
+            .expect("known media origin")
+            .as_secs_f64(),
         origin
     );
 }
