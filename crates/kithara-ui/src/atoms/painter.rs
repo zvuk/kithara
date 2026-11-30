@@ -48,6 +48,20 @@ pub(crate) trait ControlPainter: Clone + PartialEq {
         state: VisualState,
     );
 
+    /// Draws with knowledge of the display scale factor; ordinary painters are
+    /// scale-independent and delegate directly to [`Self::draw`].
+    fn draw_at_scale(
+        &self,
+        list: &mut DrawListBuilder,
+        text: &mut TextContext,
+        data: &Self::Data,
+        bounds: Rect,
+        state: VisualState,
+        _scale: f32,
+    ) {
+        self.draw(list, text, data, bounds, state);
+    }
+
     /// Draws adapter-owned indexed state; ordinary painters keep normal drawing.
     fn draw_indexed(
         &self,
@@ -236,6 +250,25 @@ impl ControlPainter for Wave {
         state: VisualState,
     ) {
         self.paint(list, text, data, bounds, matches!(state, VisualState::Idle));
+    }
+
+    fn draw_at_scale(
+        &self,
+        list: &mut DrawListBuilder,
+        text: &mut TextContext,
+        data: &Self::Data,
+        bounds: Rect,
+        state: VisualState,
+        scale: f32,
+    ) {
+        self.paint_at_scale(
+            list,
+            text,
+            data,
+            bounds,
+            matches!(state, VisualState::Idle),
+            scale,
+        );
     }
 }
 

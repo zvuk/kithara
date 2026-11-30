@@ -1,4 +1,4 @@
-#![cfg(all(feature = "perf", feature = "iced", feature = "masonry"))]
+#![cfg(all(feature = "iced", feature = "masonry"))]
 
 use kithara_test_utils::kithara;
 use kithara_ui::expand::ControlSpec;

@@ -526,8 +526,9 @@ fn build_media_playlist(
         }
         MaterializedHlsBody::Packaged { variants } => variants
             .get(variant)
-            .map(|variant| variant.segment_durations_secs.clone())
-            .unwrap_or_default(),
+            .map_or_else(Default::default, |variant| {
+                variant.segment_durations_secs.clone()
+            }),
     };
     for (segment, duration) in segment_durations.iter().copied().enumerate() {
         playlist.push_str(&format!(

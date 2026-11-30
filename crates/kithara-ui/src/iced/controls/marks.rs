@@ -66,6 +66,7 @@ where
     Key: PartialEq,
 {
     geometry: Cache,
+    layers: RefCell<Vec<Cache>>,
     kept: RefCell<CachedValue<Option<Key>, DrawList>>,
 }
 
@@ -76,6 +77,7 @@ where
     fn default() -> Self {
         Self {
             geometry: crate::iced::immediate::cache::canvas(),
+            layers: RefCell::default(),
             kept: RefCell::default(),
         }
     }
@@ -90,6 +92,16 @@ where
     pub(crate) fn drawn<T>(&self, with: impl FnOnce(&Cache, &DrawList) -> T) -> Option<T> {
         let kept = self.kept.borrow();
         kept.value().map(|list| with(&self.geometry, list))
+    }
+
+    /// The kept picture and its primary plus overflow layer caches.
+    pub(crate) fn drawn_layers<T>(
+        &self,
+        with: impl FnOnce(&Cache, &RefCell<Vec<Cache>>, &DrawList) -> T,
+    ) -> Option<T> {
+        let kept = self.kept.borrow();
+        kept.value()
+            .map(|list| with(&self.geometry, &self.layers, list))
     }
 
     /// Builds the picture only when the key it hangs on moved, drops the kept
@@ -112,6 +124,9 @@ where
         let changed = kept.value() != Some(&list);
         if changed {
             self.geometry.clear();
+            for cache in self.layers.borrow().iter() {
+                cache.clear();
+            }
         }
         kept.update(Some(probe.keep()), Some(list));
         if changed {

@@ -49,6 +49,11 @@ pub(crate) trait MasonryControl {
     /// Draws into a box-local list.
     fn draw_list(&mut self, bounds: Rect) -> DrawList;
 
+    /// Draws into a box-local list at the host's device scale factor.
+    fn draw_list_at(&mut self, bounds: Rect, _scale: f32) -> DrawList {
+        self.draw_list(bounds)
+    }
+
     /// Takes the hover edge the host observed and reports whether the control
     /// now draws differently.
     fn hover(&mut self, _hovered: bool) -> bool {

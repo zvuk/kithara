@@ -68,12 +68,11 @@ impl DiskQueue {
             ))
             .block_on_underrun(block_on_underrun)
             .build();
-        let crossfade_settings = crossfade_seconds
-            .map(|duration| CrossfadeSettings {
+        let crossfade_settings =
+            crossfade_seconds.map_or_else(Default::default, |duration| CrossfadeSettings {
                 duration,
                 ..CrossfadeSettings::default()
-            })
-            .unwrap_or_default();
+            });
         let downloader = Downloader::new({
             let config = DownloaderConfig::for_client(
                 crate::test_server::TestServerHelper::shared_client(net, CancelToken::never()),

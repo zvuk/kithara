@@ -70,8 +70,8 @@ pub(crate) mod consts {
         },
         Scenario {
             name: "Wave",
-            control: r#"Wave(id: "control", read: Model(id: "demo.wave"))"#,
-            interaction: Interaction::Press,
+            control: r#"Wave(id: "control", style: Hero, read: Model(id: "demo.wave"))"#,
+            interaction: Interaction::DataChange,
         },
         Scenario {
             name: "Vis",

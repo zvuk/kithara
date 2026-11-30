@@ -503,18 +503,6 @@ async fn play_to_the_end(census: &Census) -> (Vec<f32>, QueueLog) {
     let mut observed = (None, None, 0, 0, false);
 
     for _ in 0..BLOCK_BUDGET {
-        hang_tick!(format!(
-            "queue census awaiting owner tick: index={:?}, position={:?}, advances={}, \
-             crossfades={}, ended={}, playing={}, status={:?}, rendered={} frames",
-            observed.0,
-            observed.1,
-            observed.2,
-            observed.3,
-            observed.4,
-            census.queue.is_playing(),
-            census.queue.status(),
-            rendered.len() / 2,
-        ));
         let _ = census.harness.run(&census.queue, QueueControl::tick).await;
         rendered.extend(census.harness.render(BLOCK_FRAMES).await);
 
@@ -527,7 +515,6 @@ async fn play_to_the_end(census: &Census) -> (Vec<f32>, QueueLog) {
         }
 
         while let Ok(envelope) = receiver.try_recv() {
-            hang_tick!(format!("queue census drains events at {observed:?}"));
             match envelope.event {
                 TestEvent::Queue(QueueEvent::CurrentTrackAdvance { id, reason }) => {
                     log.advances.push((id, reason));
@@ -547,6 +534,19 @@ async fn play_to_the_end(census: &Census) -> (Vec<f32>, QueueLog) {
         if progress != observed {
             observed = progress;
             hang_reset!();
+        } else {
+            hang_tick!(format!(
+                "queue census stalled: index={:?}, position={:?}, advances={}, \
+                 crossfades={}, ended={}, playing={}, status={:?}, rendered={} frames",
+                observed.0,
+                observed.1,
+                observed.2,
+                observed.3,
+                observed.4,
+                census.queue.is_playing(),
+                census.queue.status(),
+                rendered.len() / 2,
+            ));
         }
 
         pace_block().await;

@@ -7946,6 +7946,82 @@ public func FfiConverterTypeFfiPlayerStatus_lower(_ value: FfiPlayerStatus) -> R
 
 // Note that we don't yet support `indirect` for enums.
 // See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * Output backend selected for the process-wide realtime `Host`.
+ */
+
+public enum FfiRealtimeOutput: Equatable, Hashable {
+
+    /**
+     * Platform audio output device.
+     */
+    case device
+    /**
+     * Device-free realtime pacer that pulls audio blocks without opening hardware.
+     */
+    case null
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension FfiRealtimeOutput: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFfiRealtimeOutput: FfiConverterRustBuffer {
+    typealias SwiftType = FfiRealtimeOutput
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FfiRealtimeOutput {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .device
+
+        case 2: return .null
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: FfiRealtimeOutput, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .device:
+            writeInt(&buf, Int32(1))
+
+
+        case .null:
+            writeInt(&buf, Int32(2))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiRealtimeOutput_lift(_ buf: RustBuffer) throws -> FfiRealtimeOutput {
+    return try FfiConverterTypeFfiRealtimeOutput.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiRealtimeOutput_lower(_ value: FfiRealtimeOutput) -> RustBuffer {
+    return FfiConverterTypeFfiRealtimeOutput.lower(value)
+}
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
 
 public enum FfiRepeatMode: Equatable, Hashable {
 
@@ -9334,6 +9410,24 @@ public func drmLowercaseHexSalt() -> String  {
     )
 })
 }
+/**
+ * Configure the output backend for the process-wide audio `Host`.
+ *
+ * Call before the first [`AudioPlayer`] is created. Repeating the active
+ * mode is allowed; requesting a different mode after the Host has started
+ * returns [`FfiError::InvalidArgument`].
+ *
+ * # Errors
+ *
+ * Returns [`FfiError::InvalidArgument`] when the Host has already started
+ * with a different output backend.
+ */
+public func setHostOutput(output: FfiRealtimeOutput)throws   {try rustCallWithError(FfiConverterTypeFfiError_lift) {
+    uniffi_kithara_ffi_fn_func_set_host_output(
+        FfiConverterTypeFfiRealtimeOutput_lower(output),$0
+    )
+}
+}
 
 private enum InitializationResult {
     case ok
@@ -9360,6 +9454,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_kithara_ffi_checksum_func_drm_lowercase_hex_salt() != 44576) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_kithara_ffi_checksum_func_set_host_output() != 18148) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_kithara_ffi_checksum_method_audioplayeritem_add_observer() != 24047) {

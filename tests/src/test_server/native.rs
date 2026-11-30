@@ -362,6 +362,15 @@ impl BehaviorHandle {
         }
     }
 
+    /// Wait until at least one response body is withheld at this behavior's gate.
+    pub async fn wait_until_body_pending(&self) {
+        self.state
+            .behavior_body_gate(&self.token)
+            .expect("the behavior uses gated delivery")
+            .wait_until_pending()
+            .await;
+    }
+
     /// URL that dispatches to this behavior.
     #[must_use]
     pub fn url(&self) -> Url {
