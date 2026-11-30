@@ -2143,6 +2143,28 @@ kinds_github = ["nightly", "bench"]
 timeout_minutes = 120
 artifact = { name = "bench-results", path = "bench-results.txt\nbench-results/", when = "always" }
 
+[ext.ci.lanes.live-network]
+semantics = { kind = "validation", acceptance = "native-exit", automatic_kinds = [
+], capabilities = [
+  "network-drm",
+] }
+cache_group = "macos"
+label = "deep Apple"
+os = "macos"
+tools = ["cargo", "just"]
+program = "just"
+steps = [
+  { args = [
+    "test",
+    "run",
+    "--lane=network",
+  ], label = "live network suite", env = { KITHARA_DRM_REQUIRE = "1", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
+]
+role = "deep"
+kinds_gitlab = ["main"]
+kinds_github = []
+timeout_minutes = 180
+
 # A shader that stopped reading what Rust writes it looks identical from the
 # outside until a frame is rendered and read back, so this is the one suite
 # that needs an attached graphics device rather than a software rasterizer.
@@ -4135,19 +4157,6 @@ semantics = { kind = "provisioning", acceptance = "native-exit" }
 sources = [".gitlab/ci/host.yml", "xtask/src/ci/host/mac/services.rs"]
 timeout_minutes = 30
 
-[ext.ci.planning.dedicated.network]
-owner = ".config/just/test.just"
-platforms = ["linux", "macos"]
-kinds = ["nightly"]
-semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
-  "network-drm",
-], reports = [
-  "network-junit",
-] }
-sources = [".config/just/test.just", ".github/workflows/network.yml"]
-parameters = ["filter", "backend"]
-timeout_minutes = 180
-
 [ext.ci.planning.dedicated.stress]
 owner = "crates/kithara-devtools-stress/src/command.rs"
 platforms = ["linux", "macos"]
@@ -4255,7 +4264,6 @@ timeout_minutes = 180
 ".github/workflows/dispatch.yml::deep" = ["catalog:deep"]
 ".github/workflows/dispatch.yml::gate" = ["catalog:gate"]
 ".github/workflows/dispatch.yml::mutants" = ["catalog:mutants"]
-".github/workflows/dispatch.yml::network" = ["network"]
 ".github/workflows/dispatch.yml::platforms" = ["catalog:platforms"]
 ".github/workflows/dispatch.yml::quality" = ["catalog:quality"]
 ".github/workflows/dispatch.yml::stress" = ["stress"]
@@ -4263,7 +4271,6 @@ timeout_minutes = 180
 ".github/workflows/dispatch.yml::windows" = ["windows"]
 ".github/workflows/host.yml::provision" = ["host-provision"]
 ".github/workflows/lane.yml::run" = ["ci-execute"]
-".github/workflows/network.yml::network" = ["network"]
 ".github/workflows/report.yml::report" = ["ci-report"]
 ".github/workflows/run.yml::dependent" = ["catalog:all"]
 ".github/workflows/run.yml::run" = ["catalog:all"]
@@ -4309,6 +4316,7 @@ timeout_minutes = 180
 ".gitlab/ci/deep.yml::deps:semver" = ["deps-semver"]
 ".gitlab/ci/deep.yml::deps:shear" = ["deps-shear"]
 ".gitlab/ci/deep.yml::deps:unused" = ["deps-unused"]
+".gitlab/ci/deep.yml::live:network" = ["live-network"]
 ".gitlab/ci/host.yml::host:provision" = ["host-provision"]
 ".gitlab/ci/host.yml::host:replace-binary" = ["host-replace-binary"]
 ".gitlab/ci/linux.yml::linux:arch" = ["linux-arch"]

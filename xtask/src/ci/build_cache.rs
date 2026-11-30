@@ -1315,24 +1315,24 @@ mod tests {
         assert!(root.path().join("review-lane-lint-1.lock").is_file());
     }
 
-    /// A build no lease names, the network lane's or a bootstrap of xtask, is
+    /// A build no lease names, an unleased lane's or a bootstrap of xtask, is
     /// held by Cargo itself while it runs: its lock sits in each profile it
     /// builds, with or without a target triple.
     #[test]
     fn a_build_cargo_is_running_in_survives_the_budget() {
         let root = tempfile::tempdir().unwrap();
-        let network = build_dir(root.path(), "lane-network", 4096);
+        let unleased = build_dir(root.path(), "lane-unleased", 4096);
         let bootstrap = root.path().join("target-macos-aarch64-local");
         let triple = bootstrap.join("aarch64-apple-darwin/debug");
         fs::create_dir_all(&triple).unwrap();
         let idle = build_dir(root.path(), "lane-idle", 4096);
-        let _network = locked(&network.join("debug/.cargo-lock"));
+        let _unleased = locked(&unleased.join("debug/.cargo-lock"));
         let _bootstrap = locked(&triple.join(".cargo-lock"));
         drop(locked(&idle.join("debug/.cargo-lock")));
 
         enforce_budget(&[root.path().to_path_buf()], 0).unwrap();
 
-        assert!(network.exists(), "a build Cargo runs in was evicted");
+        assert!(unleased.exists(), "a build Cargo runs in was evicted");
         assert!(
             bootstrap.exists(),
             "a triple build Cargo runs in was evicted"
