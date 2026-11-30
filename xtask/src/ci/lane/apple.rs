@@ -5,6 +5,7 @@ use kithara_devtools::{common::tools::ToolsConfig, verdict::ChildFailure};
 use tracing::{info, warn};
 
 use crate::{
+    apple::require_local_framework,
     child,
     ci::{config::CiConfig, process::Process, xcresult},
     consts,
@@ -48,10 +49,7 @@ pub(crate) fn swift_test(
     swiftpm_cache: &Path,
 ) -> Result<()> {
     preflight(process, tools)?;
-    // The Swift package resolves the framework from the debug build tree, so
-    // this job builds it too. Repeated work is nearly free — the jobs share a
-    // target directory on the executor — and it keeps the job self-contained.
-    build_xcframework(process, tools)?;
+    require_local_framework(process.root())?;
     // SwiftPM writes xUnit on request, so this lane needs no conversion.
     let report = process.root().join("target/xcresult/swift-test.junit.xml");
     if let Some(parent) = report.parent() {
@@ -203,14 +201,6 @@ fn device_absent(output: &Output) -> bool {
         && String::from_utf8_lossy(&output.stderr).contains(consts::SIMCTL_INVALID_DEVICE)
 }
 
-fn build_xcframework(process: &Process, tools: &ToolsConfig) -> Result<()> {
-    process.run(
-        tools.program("just"),
-        &["platform", "apple", "xcframework", "--profile", "debug"],
-        "Apple XCFramework",
-    )
-}
-
 #[cfg(all(test, unix))]
 mod tests {
     use std::{
@@ -294,6 +284,39 @@ mod tests {
                 .contains("Xcode first launch readiness failed (exit code 69)"),
             "{error:#}"
         );
+    }
+
+    #[test]
+    fn swift_tests_require_the_producer_framework_and_never_rebuild_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let tools = ToolsConfig::default();
+        let process = Process::recording(
+            root,
+            Recording::default().with_reply(
+                &["xcodebuild", "-version"],
+                "Xcode 99.1\nBuild version 99A1",
+            ),
+        );
+        let missing = super::swift_test(&process, &tools, root).unwrap_err();
+        assert!(missing.to_string().contains("XCFramework"));
+        assert!(
+            process
+                .recorded()
+                .unwrap()
+                .steps()
+                .iter()
+                .all(|step| step.program != "just")
+        );
+
+        fs::create_dir_all(root.join("apple/KitharaFFIInternal.xcframework")).unwrap();
+        super::swift_test(&process, &tools, root).unwrap();
+        let recording = process.recorded().unwrap();
+        assert!(recording.steps().iter().all(|step| step.program != "just"));
+        let test = recording.steps().last().unwrap();
+        assert_eq!(test.program, "swift");
+        assert_eq!(test.args[..2], ["test", "--disable-xctest"]);
+        assert_eq!(test.env["KITHARA_LOCAL_DEV"], "1");
     }
 
     #[test]

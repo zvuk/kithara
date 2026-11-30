@@ -1,7 +1,9 @@
-use std::process::Command;
+use std::{collections::BTreeSet, path::Path, process::Command};
 
 use anyhow::{Context, Result, bail};
+use cargo_metadata::{Metadata, MetadataCommand};
 use clap::Args;
+use tracing::info;
 
 use crate::{Ctx, sccache, verdict::ChildFailure};
 
@@ -11,6 +13,9 @@ pub struct ClippyArgs {
     /// Restrict Clippy to the packages declared by a configured test lane.
     #[arg(long)]
     pub lane: Option<String>,
+    /// Keep lane packages containing Apple-specific Rust code or owning configured Apple features.
+    #[arg(long, requires = "lane")]
+    pub apple_cfg: bool,
 }
 
 /// Arguments for the `cargo check` gate (`just check workspace`).
@@ -40,7 +45,28 @@ pub struct CheckArgs {
 /// Returns an error when the lane is unknown, Clippy cannot be started, or the
 /// child reports a lint.
 pub(crate) fn run(args: &ClippyArgs, ctx: &Ctx) -> Result<()> {
-    let mut cmd = build_clippy_command(ctx, args.lane.as_deref(), cfg!(target_os = "macos"))?;
+    let candidates = args
+        .lane
+        .as_deref()
+        .map(|name| lane_packages(ctx, name))
+        .transpose()?;
+    let native_packages;
+    let packages = if args.apple_cfg {
+        let candidates = candidates.context("--apple-cfg requires a test lane")?;
+        let metadata = MetadataCommand::new()
+            .cargo_path(ctx.config.tools.program("cargo"))
+            .current_dir(&ctx.root)
+            .no_deps()
+            .other_options(vec!["--locked".to_owned()])
+            .exec()
+            .context("resolve workspace targets for Apple Clippy")?;
+        native_packages = apple_packages(&metadata, candidates, &ctx.config.clippy.macos_features)?;
+        info!(packages = ?native_packages, "Apple Clippy packages");
+        Some(native_packages.as_slice())
+    } else {
+        candidates
+    };
+    let mut cmd = build_clippy_command(ctx, packages, cfg!(target_os = "macos"));
     for name in sccache::clippy_cleared() {
         cmd.env_remove(name);
     }
@@ -81,13 +107,59 @@ fn lane_packages<'a>(ctx: &'a Ctx, lane_name: &str) -> Result<&'a [String]> {
     Ok(&lane.cargo.packages)
 }
 
-fn build_clippy_command(ctx: &Ctx, lane: Option<&str>, is_macos: bool) -> Result<Command> {
+fn apple_packages(
+    metadata: &Metadata,
+    candidates: &[String],
+    macos_features: &[String],
+) -> Result<Vec<String>> {
+    let candidate_names: BTreeSet<_> = candidates.iter().map(String::as_str).collect();
+    let members: Vec<_> = metadata
+        .workspace_packages()
+        .into_iter()
+        .filter(|package| candidate_names.contains(package.name.as_str()))
+        .collect();
+    if members.len() != candidate_names.len() {
+        bail!("Apple Clippy lane must name workspace packages");
+    }
+    let roots: Vec<&Path> = members
+        .iter()
+        .flat_map(|package| {
+            package
+                .targets
+                .iter()
+                .map(|target| target.src_path.as_std_path())
+        })
+        .collect();
+    let apple_sources = kithara_devtools_arch::apple_cfg_targets(&roots)?;
+    let feature_owners: BTreeSet<_> = macos_features
+        .iter()
+        .filter_map(|feature| feature.split_once('/').map(|(owner, _)| owner))
+        .collect();
+    let mut names: Vec<_> = members
+        .into_iter()
+        .filter(|package| {
+            feature_owners.contains(package.name.as_str())
+                || package
+                    .targets
+                    .iter()
+                    .any(|target| apple_sources.contains(target.src_path.as_std_path()))
+        })
+        .map(|package| package.name.to_string())
+        .collect();
+    names.sort_unstable();
+    if names.is_empty() {
+        bail!("lane declares no Apple Clippy packages");
+    }
+    Ok(names)
+}
+
+fn build_clippy_command(ctx: &Ctx, packages: Option<&[String]>, is_macos: bool) -> Command {
     let mut cmd = Command::new(ctx.config.tools.program("cargo"));
     cmd.current_dir(&ctx.root);
     cmd.arg("clippy");
-    match lane {
-        Some(name) => {
-            for package in lane_packages(ctx, name)? {
+    match packages {
+        Some(packages) => {
+            for package in packages {
                 cmd.args(["-p", package]);
             }
         }
@@ -100,7 +172,7 @@ fn build_clippy_command(ctx: &Ctx, lane: Option<&str>, is_macos: bool) -> Result
         cmd.args(["--features", &ctx.config.clippy.macos_features.join(",")]);
     }
     cmd.args(["--", "-D", "warnings"]);
-    Ok(cmd)
+    cmd
 }
 
 fn build_check_command(ctx: &Ctx, lane: Option<&str>, is_macos: bool) -> Result<Command> {
@@ -149,7 +221,7 @@ mod tests {
     fn clippy_defaults_to_workspace_and_narrows_to_lane_packages() {
         let ctx = ctx_with_apple_lane();
         assert_eq!(
-            argv(&build_clippy_command(&ctx, None, false).unwrap()),
+            argv(&build_clippy_command(&ctx, None, false)),
             [
                 "clippy",
                 "--workspace",
@@ -160,7 +232,11 @@ mod tests {
             ]
         );
         assert_eq!(
-            argv(&build_clippy_command(&ctx, Some("apple"), true).unwrap()),
+            argv(&build_clippy_command(
+                &ctx,
+                Some(lane_packages(&ctx, "apple").unwrap()),
+                true
+            )),
             [
                 "clippy",
                 "-p",
@@ -173,6 +249,66 @@ mod tests {
                 "--",
                 "-D",
                 "warnings",
+            ]
+        );
+    }
+
+    #[test]
+    fn apple_clippy_uses_cargo_targets_and_keeps_framework_features() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join("Cargo.toml"),
+            "[workspace]\nresolver = \"3\"\nmembers = [\"native\", \"portable\", \"bridge\", \"outside\"]",
+        )
+        .unwrap();
+        for (name, source) in [
+            (
+                "native",
+                "#[cfg_attr(unix, cfg(target_vendor = \"apple\"))] mod gated;",
+            ),
+            (
+                "portable",
+                "fn linux() -> bool { cfg!(target_os = \"linux\") }",
+            ),
+            ("bridge", "pub fn bridge() {}"),
+            ("outside", "#[cfg(target_os = \"macos\")] fn extra() {}"),
+        ] {
+            let directory = root.path().join(name);
+            std::fs::create_dir_all(directory.join("src")).unwrap();
+            std::fs::write(
+                directory.join("Cargo.toml"),
+                format!("[package]\nname = {name:?}\nversion = \"0.0.0\"\nedition = \"2024\""),
+            )
+            .unwrap();
+            std::fs::write(directory.join("src/lib.rs"), source).unwrap();
+        }
+        let metadata = MetadataCommand::new()
+            .current_dir(root.path())
+            .no_deps()
+            .exec()
+            .unwrap();
+        let features = ["bridge/framework".to_owned()];
+        let candidates = ["native", "portable", "bridge"].map(str::to_owned);
+        let packages = apple_packages(&metadata, &candidates, &features).unwrap();
+        assert_eq!(packages, ["bridge", "native"]);
+
+        let mut config = ProjectConfig::default();
+        config.clippy.macos_features = features.to_vec();
+        let ctx = Ctx::new(root.path().to_path_buf(), config);
+        assert_eq!(
+            argv(&build_clippy_command(&ctx, Some(&packages), true)),
+            [
+                "clippy",
+                "-p",
+                "bridge",
+                "-p",
+                "native",
+                "--all-targets",
+                "--features",
+                "bridge/framework",
+                "--",
+                "-D",
+                "warnings"
             ]
         );
     }
@@ -201,7 +337,7 @@ mod tests {
     #[test]
     fn unknown_lane_is_rejected() {
         let ctx = ctx_with_apple_lane();
-        assert!(build_clippy_command(&ctx, Some("missing"), true).is_err());
+        assert!(lane_packages(&ctx, "missing").is_err());
         assert!(build_check_command(&ctx, Some("missing"), true).is_err());
     }
 }
