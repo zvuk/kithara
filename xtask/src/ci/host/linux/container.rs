@@ -264,6 +264,10 @@ pub(super) fn image(runner: &LinuxRunner, pins: &CiPins) -> Result<String> {
     })
 }
 
+pub(super) fn name(runner: &LinuxRunner) -> String {
+    format!("kithara-ci-{}", runner.name)
+}
+
 pub(super) fn container<'a>(
     host: &'a LinuxHost,
     runner: &'a LinuxRunner,
@@ -271,7 +275,7 @@ pub(super) fn container<'a>(
     pins: &'a CiPins,
 ) -> Result<Container<'a>> {
     Ok(Container {
-        name: format!("kithara-ci-{}", runner.name),
+        name: name(runner),
         image: image(runner, pins)?,
         network: &host.network,
         cpuset,
