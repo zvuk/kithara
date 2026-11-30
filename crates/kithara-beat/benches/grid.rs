@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use std::{hint::black_box, mem::size_of_val};
+use std::mem::size_of_val;
 
 use criterion::{Criterion, Throughput};
 use kithara_beat::{BeatGridModel, GridBeat, RawBeatGrid};
@@ -64,9 +64,10 @@ fn explicit_bytes(raw: &RawBeatGrid) -> Vec<u8> {
 
 fn encode(prepared: &Prepared) -> Vec<u8> {
     match prepared.encoding {
-        Encoding::Points => explicit_bytes(black_box(prepared.model.as_raw())),
+        Encoding::Points => explicit_bytes(std::hint::black_box(prepared.model.as_raw())),
         Encoding::Regular => {
-            serde_json::to_vec(black_box(prepared.model.as_raw())).expect("regular encoding")
+            serde_json::to_vec(std::hint::black_box(prepared.model.as_raw()))
+                .expect("regular encoding")
         }
     }
 }
@@ -76,55 +77,59 @@ fn decode(prepared: &Prepared) -> BeatGridModel {
         Encoding::Points => &prepared.points,
         Encoding::Regular => &prepared.regular,
     };
-    serde_json::from_slice(black_box(bytes)).expect("owning decoder")
+    serde_json::from_slice(std::hint::black_box(bytes)).expect("owning decoder")
 }
 
 fn prepare(encoding: Encoding) -> Prepared {
-    assert!(
-        !cfg!(feature = "nn") && !cfg!(feature = "dsp"),
-        "data-only benchmark"
-    );
-    let model: BeatGridModel = serde_json::from_str(consts::FIXTURE).expect("native grid excerpt");
-    let points = explicit_bytes(model.as_raw());
-    let regular = serde_json::to_vec(model.as_raw()).expect("owning encoder");
-    let encoded: serde_json::Value = serde_json::from_slice(&regular).expect("JSON");
-    assert!(encoded["beats"]["regular"].is_object());
-    for bytes in [&points, &regular] {
-        let decoded: BeatGridModel = serde_json::from_slice(bytes).expect("owning reader");
-        assert_eq!(decoded, model);
+    if cfg!(not(any(feature = "nn", feature = "dsp"))) {
+        let model: BeatGridModel =
+            serde_json::from_str(consts::FIXTURE).expect("native grid excerpt");
+        let points = explicit_bytes(model.as_raw());
+        let regular = serde_json::to_vec(model.as_raw()).expect("owning encoder");
+        let encoded: serde_json::Value = serde_json::from_slice(&regular).expect("JSON");
+        assert!(encoded["beats"]["regular"].is_object());
+        for bytes in [&points, &regular] {
+            let decoded: BeatGridModel = serde_json::from_slice(bytes).expect("owning reader");
+            assert_eq!(decoded, model);
+        }
+        let raw = model.as_raw();
+        let marker_payload = size_of_val(raw.beats.as_slice())
+            + size_of_val(raw.downbeats.as_slice())
+            + size_of_val(model.geometry().beats())
+            + size_of_val(model.geometry().downbeats());
+        eprintln!(
+            concat!(
+                "grid_wire: beats={} explicit_bytes={} regular_bytes={} ",
+                "logical_marker_payload_bytes={}"
+            ),
+            raw.beats.len(),
+            points.len(),
+            regular.len(),
+            marker_payload
+        );
+        let prepared = Prepared {
+            model,
+            points,
+            regular,
+            encoding,
+        };
+        let expected = match encoding {
+            Encoding::Points => &prepared.points,
+            Encoding::Regular => &prepared.regular,
+        };
+        assert_eq!(&encode(&prepared), expected);
+        assert_eq!(decode(&prepared), prepared.model);
+        prepared
+    } else {
+        panic!("data-only benchmark requires detector features disabled");
     }
-    let raw = model.as_raw();
-    let marker_payload = size_of_val(raw.beats.as_slice())
-        + size_of_val(raw.downbeats.as_slice())
-        + size_of_val(model.geometry().beats())
-        + size_of_val(model.geometry().downbeats());
-    eprintln!(
-        "grid_wire: beats={} explicit_bytes={} regular_bytes={} logical_marker_payload_bytes={}",
-        raw.beats.len(),
-        points.len(),
-        regular.len(),
-        marker_payload
-    );
-    let prepared = Prepared {
-        model,
-        points,
-        regular,
-        encoding,
-    };
-    let expected = match encoding {
-        Encoding::Points => &prepared.points,
-        Encoding::Regular => &prepared.regular,
-    };
-    assert_eq!(&encode(&prepared), expected);
-    assert_eq!(decode(&prepared), prepared.model);
-    prepared
 }
 
 #[metabench::benchmark(GRID_ENCODE, "beat_grid_wire", "encode", gungraun_setup = prepare)]
 #[bench::points(Encoding::Points)]
 #[bench::regular(Encoding::Regular)]
 fn encode_case(prepared: Prepared) -> Prepared {
-    drop(black_box(encode(black_box(&prepared))));
+    drop(std::hint::black_box(encode(std::hint::black_box(&prepared))));
     prepared
 }
 
@@ -132,7 +137,7 @@ fn encode_case(prepared: Prepared) -> Prepared {
 #[bench::points(Encoding::Points)]
 #[bench::regular(Encoding::Regular)]
 fn decode_case(prepared: Prepared) -> Prepared {
-    drop(black_box(decode(black_box(&prepared))));
+    drop(std::hint::black_box(decode(std::hint::black_box(&prepared))));
     prepared
 }
 
@@ -147,10 +152,10 @@ fn criterion_benchmarks(c: &mut Criterion) {
             u64::try_from(prepared.model.as_raw().beats.len()).expect("beat count"),
         ));
         group.bench_function(format!("encode/{name}"), |b| {
-            b.iter_with_large_drop(|| encode(black_box(&prepared)));
+            b.iter_with_large_drop(|| encode(std::hint::black_box(&prepared)));
         });
         group.bench_function(format!("decode/{name}"), |b| {
-            b.iter_with_large_drop(|| decode(black_box(&prepared)));
+            b.iter_with_large_drop(|| decode(std::hint::black_box(&prepared)));
         });
     }
     group.finish();
