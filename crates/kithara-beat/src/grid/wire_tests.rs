@@ -183,9 +183,25 @@ fn arbitrary_subnanosecond_times_stay_explicit_and_exact() {
 }
 
 #[kithara::test(native, flash(false))]
+fn a_native_grid_excerpt_keeps_every_published_bit() {
+    let fixture = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/benches/fixtures/rounded_grid.json"
+    ));
+    let document: RawBeatGrid = serde_json::from_str(fixture).expect("native grid excerpt");
+    assert_eq!(document.beats.len(), 128);
+    for beat in &document.beats {
+        let at = (beat.at * 1e9).round() / 1e9;
+        assert_eq!(at.to_bits(), beat.at.to_bits());
+    }
+    let (_, encoded) = round_trip(document);
+    assert!(encoded["beats"]["regular"].is_object());
+}
+
+#[kithara::test(native, flash(false))]
 fn explicit_transport_preserves_every_finite_time_scale() {
     let times = [
-        0.0,
+        -0.0,
         f64::from_bits(1),
         f64::MIN_POSITIVE,
         1e-100,
