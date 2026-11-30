@@ -9,7 +9,7 @@ use kithara_ui::{
     registry::{EndpointCategory, EndpointDesc, EndpointRegistry, ValueKind},
     render::{
         PortalMapView, PortalTarget, ReadValue, Reads, ScalarRange, Skin, StereoLevels, TableCell,
-        TableRow, TreeRow, UiEvent, WaveBucket, WaveformView, custom::CustomKinds,
+        TableRow, TreeRow, UiEvent, WaveBands, WaveBucket, WaveformView, custom::CustomKinds,
     },
     shaping::FontPolicy,
     source::{MemResolver, UiConfig},
@@ -40,9 +40,8 @@ static PORTALS: [PortalTarget; 2] = [
 ];
 
 static WAVE: [WaveBucket; 1] = [WaveBucket {
-    high: 0.8,
-    low: 0.2,
-    mid: 0.5,
+    left: [51, 128, 128, 204],
+    right: [51, 128, 128, 204],
 }];
 
 /// More rows than the window holds, so a table has something under the hand
@@ -96,6 +95,7 @@ impl Reads for CensusReads {
             "library.visible_tracks" => Some(ReadValue::Table(&TABLE_ROWS)),
             "vis.preset" => Some(ReadValue::Scalar(1.0)),
             "demo.wave" => Some(ReadValue::Waveform(WaveformView {
+                bands: WaveBands::Three,
                 beats: &[],
                 buckets: &WAVE,
                 revision: 0,

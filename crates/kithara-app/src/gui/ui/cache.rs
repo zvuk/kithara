@@ -1,10 +1,7 @@
 use std::collections::BTreeMap;
 
 use kithara::{
-    analysis::{Band, Waveform},
-    platform::tokio::runtime::Handle,
-    play::Pitch,
-    ui::render::WaveBucket,
+    analysis::Waveform, platform::tokio::runtime::Handle, play::Pitch, ui::render::WaveBucket,
 };
 use num_traits::cast::ToPrimitive;
 
@@ -247,18 +244,10 @@ fn format_remain(deck: &DeckSnapshot) -> String {
 }
 
 fn waveform_buckets(wave: &Waveform) -> impl Iterator<Item = WaveBucket> + '_ {
-    wave.buckets().map(|bucket| {
-        let left = bucket.left();
-        let right = bucket.right();
-        WaveBucket {
-            low: left[Band::Low.idx()].max(right[Band::Low.idx()]),
-            mid: left[Band::LowMid.idx()]
-                .max(left[Band::HighMid.idx()])
-                .max(right[Band::LowMid.idx()])
-                .max(right[Band::HighMid.idx()]),
-            high: left[Band::High.idx()].max(right[Band::High.idx()]),
-        }
-    })
+    wave.quantized_buckets()
+        .iter()
+        .copied()
+        .map(WaveBucket::from)
 }
 
 #[cfg(test)]
@@ -326,6 +315,26 @@ mod tests {
     fn wave_of(height: f32) -> Waveform {
         Waveform::try_new(vec![Bucket::new([height; 4], [height; 4])], NonZeroU64::MIN)
             .expect("hand-built buckets are valid")
+    }
+
+    #[kithara::test]
+    fn waveform_buckets_copy_every_quantized_band_and_side() {
+        let wave = Waveform::try_new(
+            vec![Bucket::new(
+                [1.0, 0.25, 0.75, 0.125],
+                [0.5, 0.375, 0.1875, 0.0625],
+            )],
+            NonZeroU64::MIN,
+        )
+        .unwrap();
+        let buckets: Vec<_> = waveform_buckets(&wave).collect();
+        assert_eq!(
+            buckets,
+            vec![WaveBucket {
+                left: [255, 64, 191, 32],
+                right: [128, 96, 48, 16]
+            }]
+        );
     }
 
     fn revision(revision: u64, wave: Waveform) -> TrackArtifacts {

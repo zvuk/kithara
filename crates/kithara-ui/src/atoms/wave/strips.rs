@@ -1,12 +1,15 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, ops::Range};
 
 use kithara_platform::sync::Arc;
 use num_traits::cast::AsPrimitive;
 
-use super::zoom_math::{bar_bucket_range, max_bucket};
+use super::{
+    bars::layers,
+    zoom_math::{bar_bucket_range, max_bucket},
+};
 use crate::{
     draw::{Image, ImageId, Rect, Rgba},
-    render::WaveBucket,
+    render::{WaveBands, WaveBucket},
     skin::WaveSkin,
 };
 
@@ -79,8 +82,9 @@ impl StripGeometry {
 }
 
 /// Shared key fields across every strip of the current waveform view.
-#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct StripScope {
+    pub(crate) bands: WaveBands,
     pub(crate) revision: u64,
     pub(crate) bucket_count: usize,
     pub(crate) zoom_bits: u32,
@@ -92,11 +96,11 @@ pub(crate) struct StripScope {
     pub(crate) bg_rgba: [u8; 4],
 }
 
-#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 struct StripKey {
     scope: StripScope,
     first_bar: i64,
-    colors_rgba: [[u8; 4]; 3],
+    colors_rgba: [[u8; 4]; 4],
 }
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
@@ -119,7 +123,7 @@ pub(crate) struct StripRequest<'wave> {
     pub(crate) geom: StripGeometry,
     pub(crate) norm_width: f32,
     pub(crate) first_bar: i64,
-    pub(crate) colors: [Rgba; 3],
+    pub(crate) colors: [Rgba; 4],
 }
 
 impl WaveStrips {
@@ -133,7 +137,7 @@ impl WaveStrips {
         if let Some(cached) = self.strips.get(&key) {
             return Some(cached.clone());
         }
-        let image = rasterise_strip(request, colors_rgba)?;
+        let image = rasterise_strip(request, key)?;
         self.strips.insert(key, image.clone());
         Some(image)
     }
@@ -217,7 +221,21 @@ fn blend_opaque(dst: &mut [u8], src: [u8; 4], coverage: f32) {
     dst[3] = 255;
 }
 
-fn rasterise_strip(request: &StripRequest<'_>, colors: [[u8; 4]; 3]) -> Option<Image> {
+fn rasterise_band(buf: &mut [u8], width: usize, x: Range<usize>, y: Range<f32>, color: [u8; 4]) {
+    let rows = buf.chunks_exact_mut(width * 4);
+    let height: f32 = rows.len().as_();
+    let y_start: usize = y.start.floor().max(0.0).as_();
+    let y_end: usize = y.end.ceil().min(height).as_();
+    for (row, pixels) in rows.enumerate().take(y_end).skip(y_start) {
+        let yf: f32 = row.as_();
+        let coverage = ((yf + 1.0).min(y.end) - yf.max(y.start)).clamp(0.0, 1.0);
+        for pixel in pixels[x.start * 4..x.end * 4].as_chunks_mut::<4>().0 {
+            blend_opaque(pixel, color, coverage);
+        }
+    }
+}
+
+fn rasterise_strip(request: &StripRequest<'_>, key: StripKey) -> Option<Image> {
     let geom = request.geom;
     let width_px = geom.strip_width_px();
     let height_px = geom.height_px;
@@ -235,7 +253,7 @@ fn rasterise_strip(request: &StripRequest<'_>, colors: [[u8; 4]; 3]) -> Option<I
     let buf = Arc::get_mut(&mut pixels)?;
 
     let height_f: f32 = height_px.as_();
-    let available_h = (height_f - geom.inset_px * 2.0).max(0.0);
+    let available_h = (height_f / 2.0 - geom.inset_px).max(0.0);
     let pitch_usize = usize::try_from(geom.pitch_px).ok()?;
     let bar_usize = usize::try_from(geom.bar_px).ok()?;
     let start_bar = request.first_bar - consts::STRIP_PAD_BARS;
@@ -249,53 +267,24 @@ fn rasterise_strip(request: &StripRequest<'_>, colors: [[u8; 4]; 3]) -> Option<I
         };
         let x0 = slot * pitch_usize;
         let x1 = x0 + bar_usize;
-        for (level, color) in [bucket.low, bucket.mid, bucket.high]
-            .into_iter()
-            .zip(colors)
-        {
-            let band_h = level.clamp(0.0, 1.0) * available_h;
-            if band_h <= 0.0 {
-                continue;
-            }
-            let top = (height_f - band_h) * 0.5;
-            let bot = top + band_h;
-            let y_start: usize = top.floor().max(0.0).as_();
-            let y_end: usize = bot.ceil().min(height_f).as_();
-            for y in y_start..y_end {
-                let yf: f32 = y.as_();
-                let cov = ((yf + 1.0).min(bot) - yf.max(top)).clamp(0.0, 1.0);
-                let row_offset = y * width_usize;
-                for x in x0..x1 {
-                    let at = (row_offset + x) * 4;
-                    blend_opaque(&mut buf[at..at + 4], color, cov);
+        for (side, above) in [(bucket.left, true), (bucket.right, false)] {
+            for (level, color) in layers(side, request.scope.bands, key.colors_rgba) {
+                let band_h = f32::from(level) / 255.0 * available_h;
+                if band_h <= 0.0 {
+                    continue;
                 }
+                let axis = height_f / 2.0;
+                let (top, bot) = if above {
+                    (axis - band_h, axis)
+                } else {
+                    (axis, axis + band_h)
+                };
+                rasterise_band(buf, width_usize, x0..x1, top..bot, color);
             }
         }
     }
 
-    let id = ImageId::new(&format!(
-        "wave-strip:{}:{}:{}:{}:{}:{}:{}:{}:{:02x}{:02x}{:02x}:{:02x}{:02x}{:02x}:{:02x}{:02x}{:02x}:{:02x}{:02x}{:02x}",
-        request.scope.revision,
-        request.scope.bucket_count,
-        request.first_bar,
-        request.scope.zoom_bits,
-        request.scope.width_key,
-        request.scope.height_px,
-        request.scope.bar_px,
-        request.scope.gap_px,
-        bg[0],
-        bg[1],
-        bg[2],
-        colors[0][0],
-        colors[0][1],
-        colors[0][2],
-        colors[1][0],
-        colors[1][1],
-        colors[1][2],
-        colors[2][0],
-        colors[2][1],
-        colors[2][2],
-    ));
+    let id = ImageId::new(&format!("wave-strip:{key:?}"));
     Image::pixels(id, width_px, height_px, pixels)
 }
 
@@ -308,6 +297,7 @@ mod tests {
 
     fn sample_scope(geom: StripGeometry, bg: Rgba) -> StripScope {
         StripScope {
+            bands: WaveBands::Three,
             revision: 1,
             bucket_count: 64,
             zoom_bits: 0.12_f32.to_bits(),
@@ -343,9 +333,8 @@ mod tests {
         };
         let buckets = vec![
             WaveBucket {
-                low: 1.0,
-                mid: 1.0,
-                high: 1.0,
+                left: [255, 255, 255, 255],
+                right: [255, 255, 255, 255]
             };
             64
         ];
@@ -364,7 +353,7 @@ mod tests {
                 geom,
                 norm_width: 0.015_625,
                 first_bar: 0,
-                colors: [white; 3],
+                colors: [white; 4],
             };
             let image = cache.strip_image(&req).expect("strip must rasterise");
             let rgba = image.rgba().expect("strip has RGBA bytes");
@@ -411,9 +400,8 @@ mod tests {
         };
         let buckets = vec![
             WaveBucket {
-                low: 0.5,
-                mid: 0.5,
-                high: 0.5,
+                left: [128, 128, 128, 128],
+                right: [128, 128, 128, 128]
             };
             64
         ];
@@ -425,7 +413,7 @@ mod tests {
             geom,
             norm_width: 0.015_625,
             first_bar: 0,
-            colors: [white; 3],
+            colors: [white; 4],
         };
         let first = cache.strip_image(&req).expect("first build");
         let second = cache.strip_image(&req).expect("cache hit");
@@ -463,9 +451,8 @@ mod tests {
         };
         let buckets = vec![
             WaveBucket {
-                low: 0.515,
-                mid: 0.0,
-                high: 0.0,
+                left: [131, 0, 0, 0],
+                right: [131, 0, 0, 0]
             };
             64
         ];
@@ -476,7 +463,7 @@ mod tests {
             geom,
             norm_width: 0.015_625,
             first_bar: 0,
-            colors: [white; 3],
+            colors: [white; 4],
         };
         let image = cache.strip_image(&req).expect("strip builds");
         let rgba = image.rgba().expect("rgba");
