@@ -10,10 +10,27 @@ use std::{
     thread::{Builder, JoinHandle},
 };
 
+static BOOTSTRAP_CLAIMED: AtomicBool = AtomicBool::new(false);
+static BOOTSTRAP_REGISTRY: ExcludedRegistry = ExcludedRegistry::new();
 static REGISTRY: ExcludedRegistry = ExcludedRegistry::new();
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ThreadRole {
+    Unassigned,
+    Bootstrap,
+    Worker,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Origin {
+    Excluded,
+    Bootstrap,
+    Worker,
+}
 
 thread_local! {
     static EXCLUDED: Cell<bool> = const { Cell::new(false) };
+    static THREAD_ROLE: Cell<ThreadRole> = const { Cell::new(ThreadRole::Unassigned) };
 }
 
 /// Excludes this thread's allocations from heap accounting until dropped, restoring the previous state.
@@ -73,12 +90,44 @@ pub(super) fn is_active() -> bool {
     EXCLUDED.try_with(Cell::get).unwrap_or(false)
 }
 
-pub(super) fn insert(ptr: *mut u8) -> bool {
+pub(super) fn is_bootstrap_thread() -> bool {
+    THREAD_ROLE
+        .try_with(|role| match role.get() {
+            ThreadRole::Unassigned => {
+                let assigned = if BOOTSTRAP_CLAIMED
+                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+                {
+                    ThreadRole::Bootstrap
+                } else {
+                    ThreadRole::Worker
+                };
+                role.set(assigned);
+                assigned == ThreadRole::Bootstrap
+            }
+            ThreadRole::Bootstrap => true,
+            ThreadRole::Worker => false,
+        })
+        .unwrap_or(false)
+}
+
+pub(super) fn insert_bootstrap(ptr: *mut u8) -> bool {
+    BOOTSTRAP_REGISTRY.insert(ptr.addr())
+}
+
+pub(super) fn insert_excluded(ptr: *mut u8) -> bool {
     REGISTRY.insert(ptr.addr())
 }
 
-pub(super) fn take(ptr: *mut u8) -> bool {
-    REGISTRY.take(ptr.addr())
+pub(super) fn take_origin(ptr: *mut u8) -> Origin {
+    let addr = ptr.addr();
+    if REGISTRY.take(addr) {
+        return Origin::Excluded;
+    }
+    if BOOTSTRAP_REGISTRY.take(addr) {
+        return Origin::Bootstrap;
+    }
+    Origin::Worker
 }
 
 struct ExcludedRegistry {

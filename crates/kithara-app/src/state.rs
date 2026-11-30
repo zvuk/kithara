@@ -79,7 +79,7 @@ impl UiState {
     pub(crate) fn new(queue: &AppQueueControl) -> Self {
         let tracks = queue.tracks();
         let current_track_index = tracks.first().map(|_| 0usize);
-        let track_name = tracks.first().map(caption).unwrap_or_default();
+        let track_name = tracks.first().map_or_else(Default::default, caption);
         let beat_marks = empty_marks();
         let downbeat_marks = empty_marks();
 
@@ -316,7 +316,9 @@ impl StateController {
         let queue = &self.queue;
         let abr = queue.current_abr_handle();
         let current_variant = abr.as_ref().and_then(AbrHandle::current_variant);
-        let variants = abr.as_ref().map(AbrHandle::variants).unwrap_or_default();
+        let variants = abr
+            .as_ref()
+            .map_or_else(Default::default, AbrHandle::variants);
         let mode = abr.as_ref().and_then(AbrHandle::mode);
         let mut st = self.state.lock();
         st.playing = queue.is_playing();

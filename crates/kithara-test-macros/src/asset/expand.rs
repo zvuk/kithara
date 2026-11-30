@@ -37,7 +37,7 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
 
     let submissions = names.iter().zip(&cases).map(|(case_literal, case)| {
         let dependencies = case_dependencies(&args.depends_on, case_literal);
-        let values = &case.values;
+        let values = case.args.values();
         let call = match (optional || context, dependencies.is_empty()) {
             (true, true) => quote! { #fn_name(&__context, #(#values),*) },
             (true, false) => {

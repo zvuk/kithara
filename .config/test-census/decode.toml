@@ -1,0 +1,11 @@
+[binaries]
+"kithara-decode-tests::decode" = [
+  "kithara-decode-tests::decode",
+  "kithara-decode-gapless-tests::decode",
+  "kithara-decode-seek-tests::decode",
+]
+"kithara-decode-tests::decode_heavy" = [
+  "kithara-decode-tests::decode_heavy",
+  "kithara-decode-gapless-tests::decode_heavy",
+  "kithara-decode-seek-tests::decode_heavy",
+]

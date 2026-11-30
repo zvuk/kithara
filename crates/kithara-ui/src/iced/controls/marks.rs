@@ -66,6 +66,7 @@ where
     Key: PartialEq,
 {
     geometry: Cache,
+    layers: RefCell<Vec<Cache>>,
     kept: RefCell<CachedValue<Option<Key>, DrawList>>,
 }
 
@@ -76,6 +77,7 @@ where
     fn default() -> Self {
         Self {
             geometry: crate::iced::immediate::cache::canvas(),
+            layers: RefCell::default(),
             kept: RefCell::default(),
         }
     }
@@ -90,6 +92,16 @@ where
     pub(crate) fn drawn<T>(&self, with: impl FnOnce(&Cache, &DrawList) -> T) -> Option<T> {
         let kept = self.kept.borrow();
         kept.value().map(|list| with(&self.geometry, list))
+    }
+
+    /// The kept picture and its primary plus overflow layer caches.
+    pub(crate) fn drawn_layers<T>(
+        &self,
+        with: impl FnOnce(&Cache, &RefCell<Vec<Cache>>, &DrawList) -> T,
+    ) -> Option<T> {
+        let kept = self.kept.borrow();
+        kept.value()
+            .map(|list| with(&self.geometry, &self.layers, list))
     }
 
     /// Builds the picture only when the key it hangs on moved, drops the kept
@@ -112,6 +124,9 @@ where
         let changed = kept.value() != Some(&list);
         if changed {
             self.geometry.clear();
+            for cache in self.layers.borrow().iter() {
+                cache.clear();
+            }
         }
         kept.update(Some(probe.keep()), Some(list));
         if changed {
@@ -119,6 +134,21 @@ where
         } else {
             Marked::Same
         }
+    }
+}
+
+impl Marks<()> {
+    /// Retains an already-built picture without cloning a drawing key or value.
+    pub(crate) fn picture(&self, picture: DrawList) -> Marked {
+        let mut kept = self.kept.borrow_mut();
+        if kept.value() == Some(&picture) {
+            return Marked::Same;
+        }
+        self.geometry.clear();
+        let mut next = CachedValue::default();
+        next.update(None, Some(picture));
+        *kept = next;
+        Marked::Changed
     }
 }
 
@@ -228,5 +258,22 @@ mod tests {
             )),
             Marked::Kept
         );
+    }
+
+    #[kithara::test]
+    fn already_built_picture_is_moved_once_and_compared_without_a_drawlist_key() {
+        let marks: Marks<()> = Marks::default();
+        let first = filled(1.0);
+        let backing = first.commands().as_ptr();
+        assert_eq!(marks.picture(first), Marked::Changed);
+        marks.drawn(|_, kept| assert_eq!(kept.commands().as_ptr(), backing));
+        assert_eq!(marks.kept.borrow().key(), &None);
+        assert_eq!(marks.picture(filled(1.0)), Marked::Same);
+        marks.drawn(|_, kept| assert_eq!(kept.commands().as_ptr(), backing));
+        let changed = filled(0.0);
+        let changed_backing = changed.commands().as_ptr();
+        assert_eq!(marks.picture(changed), Marked::Changed);
+        marks.drawn(|_, kept| assert_eq!(kept.commands().as_ptr(), changed_backing));
+        assert_eq!(marks.kept.borrow().key(), &None);
     }
 }

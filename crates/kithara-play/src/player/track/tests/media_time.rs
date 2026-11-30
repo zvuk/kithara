@@ -253,7 +253,7 @@ fn assert_quiet_curve_projection(
             meta.source_span
                 .and_then(|span| span.source_ratio_at(span.output_frames()))
                 .is_none_or(|(numerator, denominator)| {
-                    numerator / denominator.get() < u128::from(endpoint)
+                    numerator / denominator < u128::from(endpoint)
                 })
         })
     {
@@ -314,7 +314,7 @@ fn assert_quiet_curve_projection(
             let (numerator, denominator) = span
                 .source_ratio_at(offset)
                 .expect("exact physical boundary");
-            if physical_end.is_none() && numerator / denominator.get() >= u128::from(endpoint) {
+            if physical_end.is_none() && numerator / denominator >= u128::from(endpoint) {
                 physical_end = Some(frame(i64::try_from(at).expect("physical end")));
             }
         }

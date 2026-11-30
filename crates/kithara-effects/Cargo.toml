@@ -51,6 +51,7 @@ serde_json = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 assert_no_alloc = { workspace = true }
+mimalloc = { workspace = true }
 
 [[bench]]
 name = "feedback_delay"
@@ -62,6 +63,10 @@ harness = false
 
 [[bench]]
 name = "feedback_delay_heap"
+harness = false
+
+[[bench]]
+name = "feedback_delay_mimalloc"
 harness = false
 
 [[bench]]

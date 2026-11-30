@@ -95,7 +95,7 @@ fn sample_projected_frame(
         output.fill(0.0);
         return Ok(());
     };
-    let source = u64::try_from(position.numerator / position.denominator.get())
+    let source = u64::try_from(position.numerator / position.denominator)
         .map_err(|_| ElasticError::SampleCountOverflow)?;
     if terminal_source_end.is_some_and(|end| source >= end) {
         output.fill(0.0);
