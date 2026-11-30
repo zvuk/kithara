@@ -5321,6 +5321,7 @@ name = "kithara-derive"
 version = "0.0.1-alpha5"
 dependencies = [
  "kithara-config",
+ "kithara-devtools-context",
  "kithara-test-dylib",
  "kithara-test-utils",
  "proc-macro-crate",
@@ -5561,6 +5562,7 @@ dependencies = [
  "clap",
  "guppy",
  "hex",
+ "kithara-devtools-arch",
  "kithara-devtools-context",
  "nextest-filtering",
  "serde",
@@ -6879,6 +6881,7 @@ dependencies = [
  "kithara-test-utils",
  "num-traits",
  "ringbuf",
+ "serde",
  "serde_json",
 ]
 

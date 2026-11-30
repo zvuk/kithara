@@ -15,7 +15,7 @@ use super::{
 use crate::{
     atoms::design::quad::rule,
     draw::{DrawListBuilder, Image, Pt, Rect, Rgba, Transform},
-    render::{WaveBucket, Zoom},
+    render::{WaveBands, WaveBucket, Zoom},
     shaping::TextContext,
     skin::WaveSkin,
 };
@@ -31,6 +31,7 @@ pub(crate) struct HeroPalette {
 #[derive(Clone, Copy)]
 pub(crate) struct HeroWave<'wave> {
     pub(crate) buckets: &'wave [WaveBucket],
+    pub(crate) bands: WaveBands,
     pub(crate) revision: u64,
     pub(crate) unready: &'wave [[f32; 2]],
     pub(crate) beats: &'wave [f32],
@@ -109,11 +110,7 @@ fn draw_bars(
         return;
     }
 
-    let unplayed_colors = [
-        palette.base.band_low,
-        palette.base.band_mid,
-        palette.base.band_high,
-    ];
+    let unplayed_colors = palette.base.colors(data.bands);
     let played_overlay = Rgba {
         a: metrics.played_alpha,
         ..palette.base.trough
@@ -122,6 +119,7 @@ fn draw_bars(
 
     let width_key: u32 = window_width.max(0.0).as_();
     let scope = StripScope {
+        bands: data.bands,
         revision: data.revision,
         bucket_count: data.buckets.len(),
         zoom_bits: f32::from(zoom).to_bits(),
@@ -461,6 +459,8 @@ mod tests {
                 band_low: ink,
                 band_mid: ink,
                 band_high: ink,
+                band_low_mid: ink,
+                band_high_mid: ink,
             },
         }
     }
@@ -470,12 +470,12 @@ mod tests {
             .iter()
             .copied()
             .map(|level| WaveBucket {
-                high: level,
-                low: level,
-                mid: level,
+                left: [(level * 255.0).round().as_(); 4],
+                right: [(level * 255.0).round().as_(); 4],
             })
             .collect::<Vec<_>>();
         let data = HeroWave {
+            bands: WaveBands::Three,
             zoom,
             buckets: &buckets,
             revision: 1,

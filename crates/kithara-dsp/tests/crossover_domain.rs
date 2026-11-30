@@ -1,3 +1,5 @@
+use std::num::NonZeroUsize;
+
 use kithara_dsp::filter::{Crossover, Hertz};
 use kithara_test_utils::kithara;
 use num_traits::ToPrimitive;
@@ -7,15 +9,9 @@ fn hz(value: f64) -> Hertz<f64> {
 }
 
 fn impulse(filter: &mut Crossover, bands: usize) -> [f32; 3] {
-    let mut output = [[0.0_f32; 1]; 3];
-    let [low, middle, high] = &mut output;
-    let mut planes = [
-        [low.as_mut_slice()],
-        [middle.as_mut_slice()],
-        [high.as_mut_slice()],
-    ];
-    assert_eq!(filter.split(&[&[1.0][..]], &mut planes[..bands]), 1);
-    output.map(|plane| plane[0])
+    let mut output = [0.0_f32; 3];
+    assert_eq!(filter.split(&[&[1.0][..]], &mut [&mut output[..bands]]), 1);
+    output
 }
 
 #[kithara::test]
@@ -41,10 +37,10 @@ fn lr4_ap2_domain_constructs_and_retunes_without_response_holes(#[case] rate: u3
         } else {
             vec![hz(20.0), hz(cutoff)]
         };
-        let mut fresh =
-            Crossover::<1>::new(&frequencies, hz(f64::from(rate))).expect("fresh domain design");
-        let mut retuned =
-            Crossover::<1>::new(&frequencies, hz(44_100.0)).expect("original domain design");
+        let mut fresh = Crossover::new(NonZeroUsize::MIN, &frequencies, hz(f64::from(rate)))
+            .expect("fresh domain design");
+        let mut retuned = Crossover::new(NonZeroUsize::MIN, &frequencies, hz(44_100.0))
+            .expect("original domain design");
         retuned
             .update_sample_rate(hz(f64::from(rate)))
             .expect("domain retune");
@@ -58,7 +54,14 @@ fn lr4_ap2_domain_constructs_and_retunes_without_response_holes(#[case] rate: u3
         assert_eq!(actual.map(f32::to_bits), updated.map(f32::to_bits));
         minimum = minimum.min(actual[0]);
     }
-    assert!(Crossover::<1>::new(&[hz(f64::from(rate) / 2.0)], hz(f64::from(rate))).is_err());
+    assert!(
+        Crossover::new(
+            NonZeroUsize::MIN,
+            &[hz(f64::from(rate) / 2.0)],
+            hz(f64::from(rate)),
+        )
+        .is_err()
+    );
     println!(
         "LR4_AP2_DOMAIN,rate={rate},points={},refused=0,collapsed=0,minimum_low={minimum:e}",
         INTERVALS + 1
@@ -94,12 +97,16 @@ fn response(frequencies: &[f64], rate: u32, tone: u32) {
         .collect();
     let gains = vec![vec![1.0_f32; frames]; frequencies.len() + 1];
     let cutoffs: Vec<_> = frequencies.iter().copied().map(hz).collect();
-    let mut filter = Crossover::<1>::new(&cutoffs, hz(f64::from(rate))).expect("response design");
-    let mut bands = vec![[vec![0.0; frames]]; gains.len()];
-    assert_eq!(filter.split(&[output.as_slice()], &mut bands), frames);
+    let mut filter =
+        Crossover::new(NonZeroUsize::MIN, &cutoffs, hz(f64::from(rate))).expect("response design");
+    let mut bands = vec![0.0; gains.len() * frames];
+    assert_eq!(
+        filter.split(&[output.as_slice()], &mut [bands.as_mut_slice()]),
+        frames
+    );
     output.fill(0.0);
-    for (band, gain) in bands.iter().zip(&gains) {
-        kithara_dsp::mul_add(&band[0], gain, &mut output);
+    for (band, gain) in bands.chunks_exact(frames).zip(&gains) {
+        kithara_dsp::mul_add(band, gain, &mut output);
     }
     assert!(output.iter().all(|sample| sample.is_finite()));
     let (mut real, mut imaginary) = (0.0, 0.0);

@@ -62,13 +62,35 @@ impl ArtifactTimeline {
     }
 
     pub fn record_probes(&mut self, probes: &[ProbeEvent]) {
+        let mut open_renders: BTreeMap<u64, (u64, u64)> = BTreeMap::new();
+        let mut open_pcm: BTreeMap<u64, (u64, u64, u64, u64)> = BTreeMap::new();
         for probe in probes {
             match probe.probe {
-                "render" => self.record_render(probe),
-                "pcm_consumed" => self.record_pcm(probe),
+                "render" => self.accumulate_render(probe, &mut open_renders),
+                "pcm_consumed" => self.accumulate_pcm(probe, &mut open_pcm),
                 "warp_plan_published" => self.record_warp_plan(probe),
                 _ => {}
             }
+        }
+        for (track, (start, end)) in open_renders {
+            self.span(
+                &format!("track-{track}"),
+                start,
+                end,
+                "presented",
+                "rendered PCM",
+                None,
+            );
+        }
+        for (revision, (output_start, output_end, source_start, source_end)) in open_pcm {
+            self.span(
+                &format!("pcm-revision-{revision}"),
+                output_start,
+                output_end,
+                "presented",
+                &format!("consumed PCM revision {revision}"),
+                Some((source_start, source_end)),
+            );
         }
         self.compact();
     }
@@ -224,7 +246,7 @@ impl ArtifactTimeline {
         svg
     }
 
-    fn record_render(&mut self, probe: &ProbeEvent) {
+    fn accumulate_render(&mut self, probe: &ProbeEvent, open: &mut BTreeMap<u64, (u64, u64)>) {
         let Some(base) = probe.field("output_base").filter(|base| *base != u64::MAX) else {
             return;
         };
@@ -232,18 +254,34 @@ impl ArtifactTimeline {
         let Some(frames) = probe.field("rendered_frames").filter(|frames| *frames > 0) else {
             return;
         };
+        let end = start.saturating_add(frames);
         let track = probe.field("track_id").unwrap_or(0);
-        self.span(
-            &format!("track-{track}"),
-            start,
-            start.saturating_add(frames),
-            "presented",
-            "rendered PCM",
-            None,
-        );
+        if let Some((open_start, open_end)) = open.get_mut(&track) {
+            if *open_end == start {
+                *open_end = end;
+                return;
+            }
+            let (prev_start, prev_end) = (*open_start, *open_end);
+            *open_start = start;
+            *open_end = end;
+            self.span(
+                &format!("track-{track}"),
+                prev_start,
+                prev_end,
+                "presented",
+                "rendered PCM",
+                None,
+            );
+        } else {
+            open.insert(track, (start, end));
+        }
     }
 
-    fn record_pcm(&mut self, probe: &ProbeEvent) {
+    fn accumulate_pcm(
+        &mut self,
+        probe: &ProbeEvent,
+        open: &mut BTreeMap<u64, (u64, u64, u64, u64)>,
+    ) {
         let (Some(output_start), Some(output_end), Some(source_start), Some(source_end)) = (
             probe.field("output_start"),
             probe.field("output_end"),
@@ -252,15 +290,33 @@ impl ArtifactTimeline {
         ) else {
             return;
         };
+        let output_end = output_end.max(output_start);
         let revision = probe.field("render_revision").unwrap_or(0);
-        self.span(
-            &format!("pcm-revision-{revision}"),
-            output_start,
-            output_end,
-            "presented",
-            &format!("consumed PCM revision {revision}"),
-            Some((source_start, source_end)),
-        );
+        if let Some((os, oe, ss, se)) = open.get_mut(&revision) {
+            if *oe == output_start && *se == source_start {
+                *oe = output_end;
+                *se = source_end;
+                return;
+            }
+            let (prev_os, prev_oe, prev_ss, prev_se) = (*os, *oe, *ss, *se);
+            *os = output_start;
+            *oe = output_end;
+            *ss = source_start;
+            *se = source_end;
+            self.span(
+                &format!("pcm-revision-{revision}"),
+                prev_os,
+                prev_oe,
+                "presented",
+                &format!("consumed PCM revision {revision}"),
+                Some((prev_ss, prev_se)),
+            );
+        } else {
+            open.insert(
+                revision,
+                (output_start, output_end, source_start, source_end),
+            );
+        }
     }
 
     /// Place the silenced suffix of every starved render on its track's lane.

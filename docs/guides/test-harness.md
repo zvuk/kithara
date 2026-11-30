@@ -31,14 +31,20 @@ artifacts. An unguarded run keeps its existing behavior.
 
 ### Platform-declared tests
 
-A test, or one of its cases, that exercises platform-only code declares the
-platform in the test macro: `#[kithara::test(platform = apple)]` or
-`#[case::name(platform = apple, ...)]`. The macro compiles it only for that
-platform and prefixes the emitted name with `platform_apple_`; do not gate such
-tests with `cfg` or `cfg_attr` chains. `just test run --platform=apple` runs
-only the declared tests, intersected with the lane, `--narrow`, and `--draft`
-selection. `[test.platforms]` in `.config/xtask.toml` names each platform's
-filterset. Mac review CI runs the `apple` lane restricted this way.
+Declare a platform on the function with `#[kithara::test(platform = apple)]`.
+A case inherits the function's platform. Override it by placing
+`platform = ios` before the case values, as in `#[case(platform = ios, 1)]`
+or `#[case::simulator(platform = ios, 1)]`.
+
+`apple` compiles on macOS and iOS. `ios`, `android`, `linux`, and `windows`
+each compile only on the named OS. The macro prefixes the emitted test name
+with `platform_<name>_` using the case's effective declaration. A test with no
+declaration keeps its ordinary name and target rules.
+
+`just test run --platform=<name>` selects the corresponding name prefix,
+intersected with the lane, `--narrow`, and `--draft` selection.
+`[test.platforms]` in `.config/xtask.toml` defines these filtersets. Mac review
+CI uses `--lane=apple --platform=apple`.
 
 ### Package-split census
 

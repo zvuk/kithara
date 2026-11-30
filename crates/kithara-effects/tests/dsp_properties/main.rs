@@ -7,7 +7,7 @@ use std::{
 
 use kithara_effects::{
     Ceiling, GainDb, LimiterConfig, PeakLimiter, ReleaseMs,
-    eq::{EqConfig, EqLayout, StereoEq, generate_log_spaced_bands},
+    eq::{EqBandConfig, EqConfig, EqLayout, StereoEq, generate_log_spaced_bands},
 };
 use kithara_resampler::{
     Resampler, ResamplerConfig, ResamplerMode, ResamplerOptions, ResamplerQuality,
@@ -23,6 +23,8 @@ use kithara_test_utils::{
     bufpool::{Pools, pools},
     kithara,
 };
+
+mod eq_response;
 
 const HOST_RATE: u16 = 48_000;
 const INTERMEDIATE_RATE: u16 = 44_100;
@@ -58,14 +60,17 @@ fn host_spec(channels: u16) -> AudioSpec {
 
 fn eq_with_gain(pools: &Pools, gain_db: GainDb, band_count: usize) -> StereoEq {
     let rate = NonZeroU32::new(u32::from(HOST_RATE)).expect("host rate is non-zero");
-    let config = EqConfig::builder(pools.clone()).build();
-    let layout = EqLayout::new(&config, &generate_log_spaced_bands(band_count), rate)
-        .unwrap_or_else(|error| panic!("test EQ: {error}"));
-    let mut eq = StereoEq::with_layout(&config, rate, Box::new(layout));
+    let mut eq = eq_with_bands(pools, &generate_log_spaced_bands(band_count), rate);
     for band in 0..band_count {
         eq.set_gain(band, gain_db);
     }
     eq
+}
+
+fn eq_with_bands(pools: &Pools, bands: &[EqBandConfig], rate: NonZeroU32) -> StereoEq {
+    let config = EqConfig::builder(pools.clone()).build();
+    let layout = EqLayout::new(&config, bands, rate).expect("test band layout");
+    StereoEq::with_layout(&config, rate, Box::new(layout))
 }
 
 fn settle(eq: &mut StereoEq, spec: AudioSpec, silence: &[f32]) {

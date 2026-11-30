@@ -465,10 +465,10 @@ pub(crate) const CROSS_STYLE: &[&str] = &[
 /// Richie Hawtin - The Tunnel, a straight-kick track with a steady grid.
 pub(crate) const TUNNEL: &[&str] = &["library_mp3_zvuk_27390231"];
 /// A straight 48 kHz techno track, the Tunnel's counterpart at the session rate.
-pub(crate) const NEWTECHNO: &[&str] = &["library_flac_newtechno"];
-/// Newtechno's grid states no bars: its detected downbeats disagree on the
+pub(crate) const ZVUK_176114086: &[&str] = &["library_flac_48k_zvuk_176114086"];
+/// Zvuk 176114086's grid states no bars: its detected downbeats disagree on the
 /// bar phase. Its second phrase, where the full groove enters, opens on
 /// analysed beat 64.
-pub(crate) const NEWTECHNO_PHRASE: Start = Start::Beat(64);
+pub(crate) const ZVUK_176114086_PHRASE: Start = Start::Beat(64);
 /// The Tunnel's fifth bar: a cue well inside the track, on its kick.
 pub(crate) const TUNNEL_CUE: Start = Start::bar(4);
