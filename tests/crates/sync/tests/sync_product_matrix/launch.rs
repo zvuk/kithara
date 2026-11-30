@@ -1,0 +1,314 @@
+use std::num::NonZeroU32;
+
+use kithara::{
+    dsp::param::SmootherConfig,
+    events::TrackId,
+    host::{HostCommand, HostOwned, HostSettingsChange},
+    platform::tokio::task::spawn_blocking,
+    play::{CrossfadeSettings, DeckMixerConfig},
+    queue::{QueueCommand, QueueSettings},
+    warp::{MapPosition, WarpConfig},
+};
+use kithara_command::When;
+use kithara_integration_tests::{offline::asset_source, waits::wait_for_loader_done};
+use kithara_test_fixtures::assets;
+use kithara_test_utils::wait_until;
+
+use super::{consumed::Capture, imports::*};
+
+const RATE: u32 = 44_100;
+const WARM: usize = 512;
+const START: usize = 4096 + 17;
+const TEMPO_AT: usize = 2048 + 23;
+const END: usize = START + 512;
+
+fn frame(value: usize) -> SessionFrame {
+    SessionFrame::new(i64::try_from(value).expect("bounded session frame"))
+}
+
+struct Fixture {
+    host: OfflineHostHarness<TestPools>,
+    decks: Vec<HostOwned<Queue<TestPools>>>,
+    items: Vec<TrackId>,
+    tap: TapProbe,
+    _trace: usdt_trace::Scope,
+}
+
+impl Fixture {
+    #[kithara::flash(io)]
+    #[kithara::hang_watchdog(ctx = String)]
+    async fn new() -> Self {
+        let trace = usdt_trace::scope();
+        let pools = pools();
+        let host = OfflineHostHarness::new(
+            HostConfig::offline(pools.clone())
+                .max_block_frames(NonZeroU32::new(512).expect("block size"))
+                .settings(
+                    HostSettings::builder()
+                        .sample_rate(NonZeroU32::new(RATE).expect("sample rate"))
+                        .build(),
+                )
+                .build(),
+        )
+        .await
+        .expect("offline product Host");
+        let tap = host
+            .attach_tap(Tap::Master, END * 2)
+            .await
+            .expect("bounded master capture");
+        let worker = PlayWorker::new(PlayWorkerConfig::builder(pools).build());
+        let mut decks = Vec::new();
+        let mut items = Vec::new();
+        for asset in [
+            assets::fixed_constant_wav_cd_fifth_1323000(),
+            assets::fixed_constant_wav_cd_three_tenths_1323000(),
+            assets::fixed_constant_wav_cd_tenth_1323000(),
+        ] {
+            let queue = Queue::new(
+                QueueConfig::builder()
+                    .prep(
+                        ResourcePrep::builder()
+                            .worker(worker.clone())
+                            .warp(
+                                WarpConfig::builder()
+                                    .render_quantum_frames(
+                                        NonZeroUsize::new(512).expect("render quantum"),
+                                    )
+                                    .build(),
+                            )
+                            .build(),
+                    )
+                    .mixer(
+                        DeckMixerConfig::builder()
+                            .declick(SmootherConfig {
+                                smooth_seconds: 0.0,
+                                ..SmootherConfig::default()
+                            })
+                            .build(),
+                    )
+                    .settings(
+                        QueueSettings::builder()
+                            .crossfade(CrossfadeSettings {
+                                duration: 0.0,
+                                ..CrossfadeSettings::default()
+                            })
+                            .build(),
+                    )
+                    .build(),
+            );
+            let deck = host.insert(queue).await.expect("resident queue");
+            let source = ResourceConfig::for_src(
+                ResourceSrc::parse(&asset_source(&asset)).expect("local PCM source"),
+            )
+            .store(memory_asset_store())
+            .maybe_preload_chunks(NonZeroUsize::new(12))
+            .maybe_audio_buffer_chunks(NonZeroUsize::new(16))
+            .build();
+            let control = deck.control().clone();
+            let item = host
+                .run(move || control.append(source))
+                .await
+                .expect("append paused candidate");
+            hang_tick!(format!("prepare candidate {item:?}"));
+            wait_for_loader_done(deck.control(), item, __hang_detector.remaining())
+                .await
+                .expect("prepared candidate");
+            decks.push(deck);
+            items.push(item);
+        }
+        wait_until(__hang_detector.remaining(), "prepared PCM frontiers", || {
+            let prepared: Vec<_> = usdt_trace::events()
+                .into_iter()
+                .filter(|event| {
+                    event.target == "kithara_render_probe" && event.probe == "finish_preload"
+                })
+                .collect();
+            prepared.len() == 3
+                && prepared.iter().all(|event| {
+                    event.field("frames") >= Some(u64::try_from(END).expect("capture size"))
+                })
+        })
+        .await
+        .expect("all three lanes prepared the complete capture window");
+        Self {
+            host,
+            decks,
+            items,
+            tap,
+            _trace: trace,
+        }
+    }
+
+    #[kithara::flash(io)]
+    #[kithara::hang_watchdog(ctx = String)]
+    async fn play(&self, deck: usize, at: When<SessionFrame>) {
+        let ticket = self.decks[deck]
+            .control()
+            .post(QueueCommand::Play { at })
+            .expect("post public Play");
+        hang_tick!(format!("admit deck {deck} at {at:?}"));
+        let deadline = Instant::now() + __hang_detector.remaining();
+        let answer = spawn_blocking(move || ticket.wait_until(deadline))
+            .await
+            .expect("owner admission joins");
+        assert!(matches!(answer, Ok(Ok(()))), "public Play is admitted");
+    }
+
+    async fn warm(&mut self) {
+        self.play(0, When::Next).await;
+        let samples = self.host.render(WARM).await;
+        assert!(samples.iter().any(|sample| *sample != 0.0));
+        assert_eq!(self.tap.drain().len(), WARM * 2);
+        assert_eq!(stream_starts(), 1);
+    }
+
+    #[kithara::hang_watchdog(ctx = String)]
+    async fn capture(mut self, block: usize) -> Take {
+        let axis = self.host.session_grid().await.axis();
+        self.host
+            .send(HostCommand::Configure(
+                HostSettingsChange::Tempo(Tempo::new(60.0).expect("tempo target")),
+                When::At(frame(TEMPO_AT)),
+            ))
+            .await
+            .expect("fixed tempo frame admitted");
+        while self.host.position() < u64::try_from(END).expect("end frame") {
+            let remaining = END - usize::try_from(self.host.position()).expect("cursor");
+            hang_tick!(format!("render {} through {END}", self.host.position()));
+            self.host.render(block.min(remaining)).await;
+        }
+        let samples = self.tap.drain();
+        assert_eq!(self.tap.drops(), 0);
+        assert_eq!(samples.len(), (END - WARM) * 2);
+        let grid = self.host.session_grid().await;
+        assert_eq!(grid.axis(), axis, "launch preserves the output epoch");
+        assert_eq!(stream_starts(), 1, "launch never restarts the stream");
+        let elapsed = f64::from(u32::try_from(END - TEMPO_AT).expect("elapsed frames"))
+            / f64::from(RATE);
+        let expected = 2.0 * f64::from(u32::try_from(TEMPO_AT).expect("tempo frame"))
+            / f64::from(RATE)
+            + elapsed
+            + 0.005 * (1.0 - (-elapsed / 0.005).exp());
+        let actual = super::binding::grid_beat_at(&grid, MapPosition::Session(frame(END)))
+            .expect("published Host beat");
+        assert!(
+            (actual - expected).abs() < 1e-12,
+            "tempo changes at its exact frame"
+        );
+        let mut onsets = Vec::new();
+        let mut consumed = Vec::new();
+        for (index, item) in self.items.iter().enumerate() {
+            let capture = Capture::for_track(u64::from(*item), RATE)
+                .expect("actual consumed source geometry");
+            if index == 0 {
+                consumed = coordinates(&capture, WARM..END);
+            } else {
+                let first = capture
+                    .first_frame()
+                    .map(|frame| usize::try_from(frame).expect("nonnegative onset"));
+                if let Some(first) = first {
+                    assert_eq!(coordinates(&capture, first..END).first(), Some(&0));
+                }
+                onsets.push(first);
+            }
+        }
+        drop(self.decks);
+        self.host.close().await;
+        Take {
+            samples,
+            consumed,
+            onsets,
+        }
+    }
+}
+
+fn stream_starts() -> usize {
+    usdt_trace::events()
+        .iter()
+        .filter(|event| event.target == "kithara_host_probe" && event.probe == "start_stream")
+        .count()
+}
+
+fn coordinates(capture: &Capture, range: std::ops::Range<usize>) -> Vec<u128> {
+    let intervals = capture
+        .covered(i64::from(frame(range.start))..i64::from(frame(range.end)))
+        .expect("unbroken incumbent consumption");
+    let mut positions = Vec::new();
+    for (start, interval) in intervals {
+        let start = usize::try_from(start).expect("nonnegative session frame");
+        let end = start + usize::try_from(interval.source.output_frames()).expect("span size");
+        for at in start.max(range.start)..end.min(range.end) {
+            let (numerator, denominator) = interval
+                .source
+                .source_ratio_at(u64::try_from(at - start).expect("span offset"))
+                .expect("consumed source position");
+            assert_eq!(numerator % denominator.get(), 0, "unity-speed PCM fixture");
+            positions.push(numerator / denominator.get());
+        }
+    }
+    assert_eq!(positions.len(), range.len());
+    positions
+}
+
+struct Take {
+    samples: Vec<f32>,
+    consumed: Vec<u128>,
+    onsets: Vec<Option<usize>>,
+}
+
+fn first_difference(control: &Take, actual: &Take) -> Option<usize> {
+    assert_eq!(actual.consumed, control.consumed, "incumbent source spans");
+    assert_eq!(actual.samples.len(), control.samples.len());
+    control
+        .samples
+        .chunks_exact(2)
+        .zip(actual.samples.chunks_exact(2))
+        .position(|(control, actual)| {
+            control
+                .iter()
+                .zip(actual)
+                .any(|(control, actual)| control.to_bits() != actual.to_bits())
+        })
+        .map(|offset| WARM + offset)
+}
+
+async fn take(block: usize, starts: [Option<usize>; 2]) -> Take {
+    let mut fixture = Fixture::new().await;
+    fixture.warm().await;
+    for (deck, at) in (1..=2).zip(starts) {
+        if let Some(at) = at {
+            fixture.play(deck, When::At(frame(at))).await;
+        }
+    }
+    fixture.capture(block).await
+}
+
+#[kithara::test(native, tokio, multi_thread)]
+#[kithara::hang_watchdog]
+#[case::blocks_128(128)]
+#[case::blocks_512(512)]
+async fn prepared_queue_play_enters_on_its_shared_output_frame(#[case] block: usize) {
+    let control = take(block, [None, None]).await;
+    let actual = take(block, [Some(START), None]).await;
+    assert_eq!(first_difference(&control, &actual), Some(START));
+    let late = (START / 512 + 1) * 512;
+    let shifted = take(block, [Some(late), None]).await;
+    assert_eq!(first_difference(&control, &shifted), Some(late));
+    assert_ne!(first_difference(&control, &shifted), Some(START));
+}
+
+#[kithara::test(native, tokio, multi_thread)]
+#[kithara::hang_watchdog]
+async fn prepared_queues_from_different_passes_share_their_start_frame() {
+    let mut fixture = Fixture::new().await;
+    fixture.warm().await;
+    fixture.play(1, When::At(frame(START))).await;
+    fixture.host.run(|| ()).await;
+    fixture.play(2, When::At(frame(START))).await;
+    let actual = fixture.capture(512).await;
+    assert_eq!(actual.onsets, [Some(START), Some(START)]);
+    let first_only = take(512, [Some(START), None]).await;
+    let second_only = take(512, [None, Some(START)]).await;
+    assert_eq!(first_difference(&first_only, &actual), Some(START));
+    assert_eq!(first_difference(&second_only, &actual), Some(START));
+}

@@ -3555,7 +3555,7 @@ fn media_position(media: Duration, evaluation_rate: NonZeroU32) -> Result<MapPos
         .map_err(|error| error.to_string())
 }
 
-fn grid_beat_at(grid: &BeatGridSnapshot, position: MapPosition) -> Result<f64, String> {
+pub(super) fn grid_beat_at(grid: &BeatGridSnapshot, position: MapPosition) -> Result<f64, String> {
     let point = MapPoint::new(grid.stamp(), position);
     let BeatGridQuery::Resolved(beat) = grid.beat_at(point) else {
         return Err(format!("position {:?} has no declared grid beat", position));
