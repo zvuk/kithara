@@ -106,7 +106,13 @@ pub(crate) fn ios_test(
         .transpose()?;
     let formatter = if let Some(dir) = &formatter_dir {
         install_formatter(process, config, dir.path(), &cancel)?;
-        dir.path().join("xcbeautify")
+        let executable = dir.path().join("release/xcbeautify");
+        ensure!(
+            executable.is_file(),
+            "xcbeautify {} archive has no release/xcbeautify",
+            config.pins.xcbeautify_version
+        );
+        executable
     } else {
         "<xcbeautify>".into()
     };
