@@ -38,6 +38,7 @@ impl DriverIo for MmapDriver {
                     MmapState::Active(mmap) if len < mmap.len()
                 );
 
+                #[cfg(windows)]
                 if rewrite_temp.is_some()
                     && let MmapState::Active(m) = &*mmap_guard
                 {
@@ -74,6 +75,7 @@ impl DriverIo for MmapDriver {
         } else {
             let is_active = matches!(*mmap_guard, MmapState::Active(_));
             if is_active {
+                #[cfg(windows)]
                 if rewrite_temp.is_some()
                     && let MmapState::Active(m) = &*mmap_guard
                 {
@@ -167,12 +169,15 @@ impl DriverIo for MmapDriver {
 
     fn release_backing(&self, final_len: Option<u64>) -> StorageResult<()> {
         let mut mmap_guard = self.mmap.lock();
+        #[cfg(windows)]
         if let MmapState::Active(mmap) = &*mmap_guard {
             match final_len.filter(|len| *len < mmap.len()) {
                 Some(len) => mmap.flush_range(0, len)?,
                 None => mmap.flush()?,
             }
         }
+        #[cfg(not(windows))]
+        let _ = final_len;
         let displaced = self.committed.swap(None);
         *mmap_guard = MmapState::Empty;
         drop(mmap_guard);

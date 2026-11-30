@@ -1,0 +1,6 @@
+[binaries]
+"kithara-host-tests::host" = [
+  "kithara-host-tests::host",
+  "kithara-host-metronome-tests::host",
+  "kithara-host-real-media-tests::host",
+]

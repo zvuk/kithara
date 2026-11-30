@@ -165,6 +165,8 @@ lockbud_exclude = [
   "kithara-hls-tests",
   "kithara-hls-keys-tests",
   "kithara-host-tests",
+  "kithara-host-metronome-tests",
+  "kithara-host-real-media-tests",
   "kithara-integration-tests",
   "kithara-play-tests",
   "kithara-play-quality-switch-tests",
@@ -783,6 +785,8 @@ cargo.packages = [
   "kithara-hls-keys-tests",
   "kithara-host",
   "kithara-host-tests",
+  "kithara-host-metronome-tests",
+  "kithara-host-real-media-tests",
   "kithara-play",
   "kithara-play-tests",
   "kithara-play-quality-switch-tests",
@@ -839,6 +843,8 @@ cargo.packages = [
   "kithara-hls-keys-tests",
   "kithara-host",
   "kithara-host-tests",
+  "kithara-host-metronome-tests",
+  "kithara-host-real-media-tests",
   "kithara-integration-tests",
   "kithara-key",
   "kithara-link",
@@ -914,6 +920,8 @@ cargo.packages = [
   "kithara-hls-tests",
   "kithara-hls-keys-tests",
   "kithara-host-tests",
+  "kithara-host-metronome-tests",
+  "kithara-host-real-media-tests",
   "kithara-integration-tests",
   "kithara-play-tests",
   "kithara-play-quality-switch-tests",
@@ -1046,7 +1054,12 @@ cargo.packages = ["kithara-hls", "kithara-hls-tests", "kithara-hls-keys-tests"]
 cargo.profile = "test-release"
 
 [test.lanes.host]
-cargo.packages = ["kithara-host", "kithara-host-tests"]
+cargo.packages = [
+  "kithara-host",
+  "kithara-host-tests",
+  "kithara-host-metronome-tests",
+  "kithara-host-real-media-tests",
+]
 cargo.profile = "test-release"
 
 [test.lanes.net]
@@ -1588,7 +1601,10 @@ pr_review_line_limit = 5000
 "kithara-play-tests::play::parameter_smoothing::failed_deck_preparation_releases_host_membership" = "kithara-host-tests::host::deck_membership::failed_deck_preparation_releases_host_membership"
 "kithara-integration-tests::suite_stress::phase_continuity::hls::" = "kithara-hls-tests::hls_stress::phase_continuity::"
 "kithara-integration-tests::suite_stress::phase_continuity::file::" = "kithara-decode-tests::decode_heavy::phase_continuity::"
-"kithara-play-tests::play_heavy::no_sync_real_media::" = "kithara-host-tests::host::no_sync_real_media::"
+"kithara-play-tests::play_heavy::no_sync_real_media::" = "kithara-host-real-media-tests::host::no_sync_real_media::"
+"kithara-host-tests::host::no_sync_real_media::" = "kithara-host-real-media-tests::host::no_sync_real_media::"
+"kithara-host-tests::host::metronome::" = "kithara-host-metronome-tests::host::metronome::"
+"kithara-host-tests::host::metronome_grid::" = "kithara-host-metronome-tests::host::metronome_grid::"
 "kithara-play-tests::play_stress::hls_seek_middle_stress_long::" = "kithara-integration-tests::suite_stress::hls_seek_middle_stress_long::"
 "kithara-file-tests::file::waveform_shared_download::" = "kithara-integration-tests::suite_light::waveform_shared_download::"
 "kithara-queue-tests::queue::playback_warms_its_own_analysis::" = "kithara-analysis-tests::analysis::playback_warms_its_own_analysis::"
@@ -1684,7 +1700,7 @@ pr_review_line_limit = 5000
 "loom::" = "kithara-platform::loom::"
 "kithara-integration-tests::suite_stress::abr_contract::probe_commit_sequence::" = "kithara-abr::abr_stress::abr_contract::"
 "kithara-integration-tests::loom::" = "kithara-platform::loom::"
-"suite_heavy::no_sync_real_media::" = "kithara-host-tests::host::no_sync_real_media::"
+"suite_heavy::no_sync_real_media::" = "kithara-host-real-media-tests::host::no_sync_real_media::"
 "suite_light::kithara_audio::" = "kithara-audio-tests::audio::"
 "suite_light::kithara_play::" = "kithara-play-tests::play::"
 "suite_light::kithara_queue::" = "kithara-queue-tests::queue::"
