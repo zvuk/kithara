@@ -72,4 +72,8 @@ are unchanged; only publication identity and revision are sanitised, and the
 wire envelope is schema v2. It is a codec fixture independent of any app catalog.
 It lives under `benches` so the published crate keeps this shared test input.
 Source JSON SHA256: `14610af79dcfd1cfba1e0e493bfb0aed3d6f0224c3767d11680bb50db35a5e9a`.
-Fixture SHA256: `c5fe84d3a698ca5f9cd044957de1cce174f756d51e4af49167919089c2b6fbc7`.
+Extraction SHA256: `c5fe84d3a698ca5f9cd044957de1cce174f756d51e4af49167919089c2b6fbc7`.
+Canonical fixture SHA256: `10335acf42515719d33967bd6c7faf632db475d9d9c1dc3fb327bd96a27592a3`.
+The pinned `tidy-json` rendering changes some decimal confidence spellings;
+every confidence retains its original f32 bits, and all f64 fields and integer
+values are unchanged.
