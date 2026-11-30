@@ -6879,6 +6879,7 @@ dependencies = [
  "kithara-test-utils",
  "num-traits",
  "ringbuf",
+ "serde",
  "serde_json",
 ]
 

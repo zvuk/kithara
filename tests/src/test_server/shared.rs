@@ -35,9 +35,9 @@ pub(crate) fn shared() -> &'static SharedTestServer {
                     .build()
                     .expect("build shared-server runtime");
                 rt.block_on(async move {
-                    // Server STARTUP (socket bind + readiness delay) is real
+                    // Server STARTUP (socket bind and its retry delay) is real
                     // infrastructure, not sim-clock-driven test logic: run it on
-                    // REAL time so its readiness sleep does not wait on the virtual
+                    // REAL time so a bind retry does not wait on the virtual
                     // clock — which the caller has frozen by blocking on `rx.recv()`
                     // below (a deadlock otherwise). The scope drops before serving
                     // begins, so per-request THROTTLE sleeps stay on the sim clock
