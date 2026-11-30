@@ -758,6 +758,71 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
             .ok_or(ElasticError::SampleCountOverflow)
     }
 
+    fn reset_active_tail_engine(&mut self) -> Result<(), ElasticError> {
+        let engine = if self.mapped_render
+            && self
+                .projection
+                .as_ref()
+                .is_some_and(|projection| projection.stages > 1)
+        {
+            let projection = self.projection.as_mut().ok_or(ElasticError::PoolCapacity)?;
+            projection.engines[projection.stages - 2].as_mut()
+        } else {
+            self.engine
+                .as_mut()
+                .ok_or(ElasticError::EnginePreparation("engine is unavailable"))?
+                .as_mut()
+        };
+        engine.reset()
+    }
+
+    fn finish_replacement(
+        &mut self,
+        complete: bool,
+        supported_samples: usize,
+    ) -> Result<(), ElasticError> {
+        if !complete {
+            self.reset_active_tail_engine()?;
+        }
+        let resident = self.residency.as_mut().ok_or(ElasticError::PoolCapacity)?;
+        // Terminal zero-padding has no future source context for a continuing handoff.
+        resident.next_replacement.truncate(supported_samples);
+        resident.finish_fold();
+        Ok(())
+    }
+
+    fn collect_replacement_step(
+        &mut self,
+        channels: usize,
+        quantum: usize,
+        supported_frames: usize,
+        supported_samples: usize,
+    ) -> Result<(bool, bool), ElasticError> {
+        let collected = self
+            .residency
+            .as_ref()
+            .ok_or(ElasticError::PoolCapacity)?
+            .next_replacement
+            .len()
+            / channels;
+        let remaining = supported_frames.saturating_sub(collected);
+        self.scratch
+            .as_mut()
+            .ok_or(ElasticError::PoolCapacity)?
+            .clear();
+        let complete = self.drain_tail(channels, quantum.min(remaining))?;
+        let resident = self.residency.as_mut().ok_or(ElasticError::PoolCapacity)?;
+        let output = self.scratch.as_mut().ok_or(ElasticError::PoolCapacity)?;
+        let folded = resident.fold_supply(output, channels)? > 0;
+        output.clear();
+        let reached = resident.next_replacement.len() >= supported_samples;
+        if complete || reached {
+            self.finish_replacement(complete, supported_samples)?;
+            return Ok((true, folded));
+        }
+        Ok((false, folded))
+    }
+
     /// Drain the running engine's tail and keep its source-supported prefix
     /// as the replacement the next engine fades from. A fade still under way
     /// blends into it on the way, so the next fade starts from what sounds
@@ -765,8 +830,8 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
     #[kithara::hang_watchdog]
     fn retain_replacement(&mut self) -> Result<(), ElasticError> {
         let channels = usize::from(self.spec.channels.max(1));
-        let supported_samples = self
-            .supported_tail_frames()?
+        let supported_frames = self.supported_tail_frames()?;
+        let supported_samples = supported_frames
             .checked_mul(channels)
             .ok_or(ElasticError::SampleCountOverflow)?;
         let output_latency = self
@@ -778,25 +843,23 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
             .second();
         let resident = self.residency.as_mut().ok_or(ElasticError::PoolCapacity)?;
         resident.next_replacement.clear();
+        if supported_frames == 0 {
+            return self.finish_replacement(!self.active, 0);
+        }
         let capacity = resident.next_replacement.capacity() / channels;
         let quantum = output_latency.max(1);
         for _ in 0..=capacity.div_ceil(quantum) {
             hang_tick!();
-            self.scratch
-                .as_mut()
-                .ok_or(ElasticError::PoolCapacity)?
-                .clear();
-            let complete = self.drain_tail(channels, quantum)?;
-            let resident = self.residency.as_mut().ok_or(ElasticError::PoolCapacity)?;
-            let output = self.scratch.as_mut().ok_or(ElasticError::PoolCapacity)?;
-            if resident.fold_supply(output, channels)? > 0 {
+            let (done, folded) = self.collect_replacement_step(
+                channels,
+                quantum,
+                supported_frames,
+                supported_samples,
+            )?;
+            if folded {
                 hang_reset!();
             }
-            output.clear();
-            if complete {
-                // Terminal zero-padding has no future source context for a continuing handoff.
-                resident.next_replacement.truncate(supported_samples);
-                resident.finish_fold();
+            if done {
                 return Ok(());
             }
         }
