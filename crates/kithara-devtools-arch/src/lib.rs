@@ -10,4 +10,7 @@ mod config;
 #[cfg(test)]
 mod consts;
 
+mod platform;
+
 pub use command::{ArchArgs, redundant_accessor_keys, run};
+pub use platform::test_targets_for_platform;

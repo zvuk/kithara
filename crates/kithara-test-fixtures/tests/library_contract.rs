@@ -102,8 +102,16 @@ fn a_steady_four_four_track_states_every_beat_and_its_bars() {
 #[case::app_playlist_130432502("library_mp3_zvuk_130432502", None)]
 #[case::app_playlist_132017169("library_mp3_zvuk_132017169", None)]
 #[case::tunnel("library_mp3_zvuk_27390231", None)]
-#[case::newtechno("library_flac_newtechno", None)]
-#[case::slowtechno("library_flac_slowtechno", None)]
+#[case::zvuk_176114086("library_flac_zvuk_176114086", None)]
+#[case::zvuk_176114086_48k("library_flac_48k_zvuk_176114086", None)]
+#[case::zvuk_158047584("library_flac_zvuk_158047584", None)]
+#[case::zvuk_158047584_48k("library_flac_48k_zvuk_158047584", None)]
+#[case::zvuk_48087747("library_flac_zvuk_48087747", None)]
+#[case::zvuk_48087747_48k("library_flac_48k_zvuk_48087747", None)]
+#[case::zvuk_113675858("library_flac_zvuk_113675858", None)]
+#[case::zvuk_113675858_48k("library_flac_48k_zvuk_113675858", None)]
+#[case::zvuk_122881119("library_flac_zvuk_122881119", None)]
+#[case::zvuk_122881119_48k("library_flac_48k_zvuk_122881119", None)]
 fn a_one_tempo_track_holds_its_tempo_on_every_beat(
     #[case] track: &str,
     #[case] expected_bpm: Option<f64>,

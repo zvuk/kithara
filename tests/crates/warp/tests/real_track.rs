@@ -452,13 +452,13 @@ fn record(track: &Track, backend: StretchKind, trajectory: &Trajectory, output: 
 const TUNNEL: Library = Library {
     name: "library_mp3_zvuk_27390231",
 };
-/// Newtechno's grid states no bars: its detected downbeats disagree on the
+/// Zvuk 176114086's grid states no bars: its detected downbeats disagree on the
 /// bar phase. Its first phrase change lands on analysed beat 64.
-const NEWTECHNO: Library = Library {
-    name: "library_flac_newtechno",
+const ZVUK_176114086: Library = Library {
+    name: "library_flac_48k_zvuk_176114086",
 };
-/// Newtechno's second phrase, where the full groove enters.
-const NEWTECHNO_PHRASE: Start = Start::Beat(64);
+/// Zvuk 176114086's second phrase, where the full groove enters.
+const ZVUK_176114086_PHRASE: Start = Start::Beat(64);
 /// An entry on the second beat of Tunnel's first bar.
 const WEAK_BEAT: Start = Start::Bar { bar: 0, beat: 1 };
 
@@ -466,24 +466,24 @@ const WEAK_BEAT: Start = Start::Bar { bar: 0, beat: 1 };
 #[case::tunnel_signalsmith_fixed(TUNNEL, Start::bar(0), StretchKind::Signalsmith, FIXED; cfg(feature = "stretch-signalsmith"))]
 #[case::tunnel_signalsmith_rise(TUNNEL, Start::bar(0), StretchKind::Signalsmith, RISE; cfg(feature = "stretch-signalsmith"))]
 #[case::tunnel_signalsmith_ride(TUNNEL, Start::bar(0), StretchKind::Signalsmith, RIDE; cfg(feature = "stretch-signalsmith"))]
-#[case::newtechno_signalsmith_fixed(NEWTECHNO, NEWTECHNO_PHRASE, StretchKind::Signalsmith, FIXED; cfg(feature = "stretch-signalsmith"))]
-#[case::newtechno_signalsmith_rise(NEWTECHNO, NEWTECHNO_PHRASE, StretchKind::Signalsmith, RISE; cfg(feature = "stretch-signalsmith"))]
-#[case::newtechno_signalsmith_ride(NEWTECHNO, NEWTECHNO_PHRASE, StretchKind::Signalsmith, RIDE; cfg(feature = "stretch-signalsmith"))]
+#[case::zvuk_176114086_signalsmith_fixed(ZVUK_176114086, ZVUK_176114086_PHRASE, StretchKind::Signalsmith, FIXED; cfg(feature = "stretch-signalsmith"))]
+#[case::zvuk_176114086_signalsmith_rise(ZVUK_176114086, ZVUK_176114086_PHRASE, StretchKind::Signalsmith, RISE; cfg(feature = "stretch-signalsmith"))]
+#[case::zvuk_176114086_signalsmith_ride(ZVUK_176114086, ZVUK_176114086_PHRASE, StretchKind::Signalsmith, RIDE; cfg(feature = "stretch-signalsmith"))]
 #[case::tunnel_bungee_fixed(TUNNEL, Start::bar(0), StretchKind::Bungee, FIXED; cfg(all(not(android), not(all(target_os = "windows", target_env = "msvc")))))]
 #[case::tunnel_bungee_rise(TUNNEL, Start::bar(0), StretchKind::Bungee, RISE; cfg(all(not(android), not(all(target_os = "windows", target_env = "msvc")))))]
 #[case::tunnel_bungee_ride(TUNNEL, Start::bar(0), StretchKind::Bungee, RIDE; cfg(all(not(android), not(all(target_os = "windows", target_env = "msvc")))))]
-#[case::newtechno_bungee_fixed(NEWTECHNO, NEWTECHNO_PHRASE, StretchKind::Bungee, FIXED; cfg(all(not(android), not(all(target_os = "windows", target_env = "msvc")))))]
-#[case::newtechno_bungee_rise(NEWTECHNO, NEWTECHNO_PHRASE, StretchKind::Bungee, RISE; cfg(all(not(android), not(all(target_os = "windows", target_env = "msvc")))))]
-#[case::newtechno_bungee_ride(NEWTECHNO, NEWTECHNO_PHRASE, StretchKind::Bungee, RIDE; cfg(all(not(android), not(all(target_os = "windows", target_env = "msvc")))))]
+#[case::zvuk_176114086_bungee_fixed(ZVUK_176114086, ZVUK_176114086_PHRASE, StretchKind::Bungee, FIXED; cfg(all(not(android), not(all(target_os = "windows", target_env = "msvc")))))]
+#[case::zvuk_176114086_bungee_rise(ZVUK_176114086, ZVUK_176114086_PHRASE, StretchKind::Bungee, RISE; cfg(all(not(android), not(all(target_os = "windows", target_env = "msvc")))))]
+#[case::zvuk_176114086_bungee_ride(ZVUK_176114086, ZVUK_176114086_PHRASE, StretchKind::Bungee, RIDE; cfg(all(not(android), not(all(target_os = "windows", target_env = "msvc")))))]
 #[case::tunnel_glide_steady_and_rise(TUNNEL, Start::bar(0), StretchKind::Glide, STEADY_AND_RISE)]
 #[case::tunnel_glide_ride(TUNNEL, Start::bar(0), StretchKind::Glide, RIDE)]
-#[case::newtechno_glide_steady_and_rise(
-    NEWTECHNO,
-    NEWTECHNO_PHRASE,
+#[case::zvuk_176114086_glide_steady_and_rise(
+    ZVUK_176114086,
+    ZVUK_176114086_PHRASE,
     StretchKind::Glide,
     STEADY_AND_RISE
 )]
-#[case::newtechno_glide_ride(NEWTECHNO, NEWTECHNO_PHRASE, StretchKind::Glide, RIDE)]
+#[case::zvuk_176114086_glide_ride(ZVUK_176114086, ZVUK_176114086_PHRASE, StretchKind::Glide, RIDE)]
 #[case::tunnel_weak_beat_glide_steady_and_rise(
     TUNNEL,
     WEAK_BEAT,

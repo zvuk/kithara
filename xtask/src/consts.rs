@@ -1144,6 +1144,15 @@ pub(crate) const MAC_CONTROL_TAG: &str = "kithara-macos-control";
 pub(crate) const MAC_CONTROL_DESCRIPTION: &str = "kithara-mac-mini-control";
 /// The `GitLab` token scope that may issue a runner registration.
 pub(crate) const CREATE_RUNNER_SCOPE: &str = "create_runner";
+/// Rustup components installed on the pinned stable toolchain and verified by
+/// Mac host preflight. Each entry pairs the `rustup component add` argument
+/// with the prefix `rustup component list --installed` reports.
+pub(crate) const MAC_STABLE_COMPONENTS: [(&str, &str); 4] = [
+    ("clippy", "clippy"),
+    ("llvm-tools-preview", "llvm-tools"),
+    ("rustfmt", "rustfmt"),
+    ("rust-src", "rust-src"),
+];
 /// How long one `GitLab` REST call made while provisioning may take.
 pub(crate) const GITLAB_API_TIMEOUT: Duration = Duration::from_secs(60);
 

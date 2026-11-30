@@ -2,6 +2,7 @@
 use std::{collections::BTreeMap, fs};
 
 #[cfg(unix)]
+use kithara_devtools_arch::test_targets_for_platform;
 use kithara_devtools_context::common::project::TestCommandConfig;
 #[cfg(unix)]
 use serde_json::json;
@@ -38,6 +39,13 @@ fn fixture(
             }}),
         );
     }
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .expect("write fixture manifest");
+    fs::create_dir(root.join("src")).expect("create fixture src");
+    fs::write(root.join("src/lib.rs"), "").expect("write fixture lib");
     fs::write(
         root.join("selected.json"),
         json!({"rust-suites": suites}).to_string(),
@@ -108,8 +116,14 @@ fn children(temp: &TempDir) -> String {
 fn expected_selection_rejects_one_of_four_before_running_any_test() {
     let expected = b"demo::tests\tone\ndemo::tests\ttwo\ndemo::tests\tthree\ndemo::tests\tfour\n";
     let (temp, test, request) = fixture(&[("demo::tests", "one")], expected);
-    let error = run_lane(&test, temp.path(), "workspace", &request)
-        .expect_err("a partial selection is not the requested four tests");
+    let error = run_lane(
+        &test,
+        temp.path(),
+        "workspace",
+        &request,
+        test_targets_for_platform,
+    )
+    .expect_err("a partial selection is not the requested four tests");
     let message = format!("{error:#}");
     for name in ["two", "three", "four"] {
         assert!(
@@ -128,7 +142,14 @@ fn expected_selection_reports_unexpected_tests_without_running_them() {
         &[("demo::tests", "one"), ("demo::tests", "extra")],
         b"demo::tests\tone\n",
     );
-    let error = run_lane(&test, temp.path(), "workspace", &request).expect_err("unexpected test");
+    let error = run_lane(
+        &test,
+        temp.path(),
+        "workspace",
+        &request,
+        test_targets_for_platform,
+    )
+    .expect_err("unexpected test");
     let message = format!("{error:#}");
     assert!(message.contains("unexpected (1)"), "{message}");
     assert!(message.contains("demo::tests\textra"), "{message}");
@@ -139,7 +160,14 @@ fn expected_selection_reports_unexpected_tests_without_running_them() {
 #[cfg(unix)]
 fn expected_selection_distinguishes_binary_ids_with_the_same_test_name() {
     let (temp, test, request) = fixture(&[("demo::tests", "seek")], b"demo::other\tseek\n");
-    let error = run_lane(&test, temp.path(), "workspace", &request).expect_err("wrong binary");
+    let error = run_lane(
+        &test,
+        temp.path(),
+        "workspace",
+        &request,
+        test_targets_for_platform,
+    )
+    .expect_err("wrong binary");
     let message = format!("{error:#}");
     for identity in ["demo::tests\tseek", "demo::other\tseek"] {
         assert!(message.contains(identity), "{message}");
@@ -153,7 +181,14 @@ fn expected_selection_distinguishes_binary_ids_with_the_same_test_name() {
 #[cfg(unix)]
 fn expected_selection_reports_every_missing_identity_for_an_empty_selection() {
     let (temp, test, request) = fixture(&[], b"demo::tests\tone\ndemo::tests\ttwo\n");
-    let error = run_lane(&test, temp.path(), "workspace", &request).expect_err("empty selection");
+    let error = run_lane(
+        &test,
+        temp.path(),
+        "workspace",
+        &request,
+        test_targets_for_platform,
+    )
+    .expect_err("empty selection");
     let message = format!("{error:#}");
     assert!(message.contains("missing (2)"), "{message}");
     assert!(message.contains("demo::tests\tone"), "{message}");
@@ -178,8 +213,14 @@ fn expected_selection_rejects_invalid_ledgers_before_starting_a_child() {
         "demo::tests\t\u{e9}\n".as_bytes(),
     ] {
         let (temp, test, request) = fixture(&[("demo::tests", "one")], expected);
-        run_lane(&test, temp.path(), "workspace", &request)
-            .expect_err("invalid expected identities");
+        run_lane(
+            &test,
+            temp.path(),
+            "workspace",
+            &request,
+            test_targets_for_platform,
+        )
+        .expect_err("invalid expected identities");
         assert_eq!(children(&temp), "", "{expected:?}");
     }
 }
@@ -189,7 +230,14 @@ fn expected_selection_rejects_invalid_ledgers_before_starting_a_child() {
 fn expected_selection_rejects_a_missing_ledger_before_starting_a_child() {
     let (temp, test, request) = fixture(&[("demo::tests", "one")], b"demo::tests\tone\n");
     fs::remove_file(temp.path().join("expected.tsv")).expect("remove ledger fixture");
-    run_lane(&test, temp.path(), "workspace", &request).expect_err("missing expected identities");
+    run_lane(
+        &test,
+        temp.path(),
+        "workspace",
+        &request,
+        test_targets_for_platform,
+    )
+    .expect_err("missing expected identities");
     assert_eq!(children(&temp), "");
 }
 
@@ -202,7 +250,14 @@ fn expected_selection_requires_a_successful_native_inventory() {
         .expect("workspace")
         .env
         .insert("TEST_LIST_CODE".to_owned(), "17".to_owned());
-    run_lane(&test, temp.path(), "workspace", &request).expect_err("failed inventory command");
+    run_lane(
+        &test,
+        temp.path(),
+        "workspace",
+        &request,
+        test_targets_for_platform,
+    )
+    .expect_err("failed inventory command");
     assert_eq!(children(&temp), "list\n");
 }
 
@@ -213,7 +268,14 @@ fn expected_selection_admits_exact_sets_independent_of_input_order() {
         &[("demo::tests", "one"), ("demo::tests", "two")],
         b"demo::tests\ttwo\ndemo::tests\tone\n",
     );
-    run_lane(&test, temp.path(), "workspace", &request).expect("exact selection");
+    run_lane(
+        &test,
+        temp.path(),
+        "workspace",
+        &request,
+        test_targets_for_platform,
+    )
+    .expect("exact selection");
     assert_eq!(children(&temp), "list\nrun\n");
 }
 
@@ -222,7 +284,14 @@ fn expected_selection_admits_exact_sets_independent_of_input_order() {
 fn unguarded_runs_do_not_add_an_inventory_process() {
     let (temp, test, _) = fixture(&[("demo::tests", "one")], b"demo::tests\tone\n");
     let request = TestRequest::parse(&["--narrow=test(one)".to_owned()]).expect("request");
-    run_lane(&test, temp.path(), "workspace", &request).expect("unguarded run");
+    run_lane(
+        &test,
+        temp.path(),
+        "workspace",
+        &request,
+        test_targets_for_platform,
+    )
+    .expect("unguarded run");
     assert_eq!(children(&temp), "run\n");
 }
 
@@ -249,8 +318,14 @@ fn expected_selection_admits_runner_options_in_separate_and_attached_forms() {
         request
             .passthrough
             .extend(extra.into_iter().map(str::to_owned));
-        run_lane(&test, temp.path(), "workspace", &request)
-            .expect("exact selection with runner options");
+        run_lane(
+            &test,
+            temp.path(),
+            "workspace",
+            &request,
+            test_targets_for_platform,
+        )
+        .expect("exact selection with runner options");
         assert_eq!(children(&temp), "list\nrun\n");
     }
 }
@@ -276,7 +351,14 @@ fn expected_selection_treats_shared_option_values_as_values() {
         "default".to_owned(),
     ])
     .expect("values do not introduce rerun options");
-    run_lane(&test, temp.path(), "workspace", &request).expect("exact selection");
+    run_lane(
+        &test,
+        temp.path(),
+        "workspace",
+        &request,
+        test_targets_for_platform,
+    )
+    .expect("exact selection");
     assert_eq!(children(&temp), "list\nrun\n");
 }
 
@@ -295,7 +377,14 @@ fn expected_selection_preserves_libtest_filters_and_skip_values_after_the_separa
         "--ignored".to_owned(),
     ])
     .expect("postseparator filters and skip values do not introduce runner options");
-    run_lane(&test, temp.path(), "workspace", &request).expect("exact selection");
+    run_lane(
+        &test,
+        temp.path(),
+        "workspace",
+        &request,
+        test_targets_for_platform,
+    )
+    .expect("exact selection");
     assert_eq!(children(&temp), "list\nrun\n");
 }
 
@@ -311,8 +400,14 @@ fn expected_selection_excludes_ignored_mismatched_and_skipped_inventory_entries(
         }},
         "other::tests": {"binary-id": "other::tests", "status": "skipped-default-filter", "testcases": {}}
     }}).to_string()).expect("write filtered inventory");
-    run_lane(&test, temp.path(), "workspace", &request)
-        .expect("only runnable matching identities count");
+    run_lane(
+        &test,
+        temp.path(),
+        "workspace",
+        &request,
+        test_targets_for_platform,
+    )
+    .expect("only runnable matching identities count");
     assert_eq!(children(&temp), "list\nrun\n");
 }
 
@@ -322,8 +417,14 @@ fn expected_selection_reports_missing_identities_when_no_binary_is_listed() {
     let (temp, test, request) = fixture(&[], b"demo::tests\tone\n");
     fs::write(temp.path().join("selected.json"), "{\"rust-suites\": {}}")
         .expect("write empty inventory");
-    let error =
-        run_lane(&test, temp.path(), "workspace", &request).expect_err("no selected binary");
+    let error = run_lane(
+        &test,
+        temp.path(),
+        "workspace",
+        &request,
+        test_targets_for_platform,
+    )
+    .expect_err("no selected binary");
     let message = format!("{error:#}");
     assert!(message.contains("missing (1)"), "{message}");
     assert!(message.contains("demo::tests\tone"), "{message}");
