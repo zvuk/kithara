@@ -676,6 +676,18 @@ features = ["kithara-test-utils/load"]
 [test.platforms.apple]
 filter = "test(/(^|::)platform_apple_/)"
 
+[test.platforms.android]
+filter = "test(/(^|::)platform_android_/)"
+
+[test.platforms.ios]
+filter = "test(/(^|::)platform_ios_/)"
+
+[test.platforms.linux]
+filter = "test(/(^|::)platform_linux_/)"
+
+[test.platforms.windows]
+filter = "test(/(^|::)platform_windows_/)"
+
 [test.net_backends.none]
 features = []
 
