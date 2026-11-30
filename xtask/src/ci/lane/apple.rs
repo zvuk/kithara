@@ -69,8 +69,7 @@ pub(crate) fn swift_test(
     // SwiftPM writes xUnit on request, so this lane needs no conversion.
     let report = process.root().join("target/xcresult/swift-test.junit.xml");
     if let Some(parent) = report.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("creating {}", parent.display()))?;
+        fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
     }
     let mut command = process.command(tools.program("swift"));
     command
@@ -138,9 +137,10 @@ pub(crate) fn ios_test(
         });
     let stopped = server.stop();
     let deleted = simulator.delete();
-    match (&stopped, &deleted) {
-        (Ok(()), Ok(())) => info!("iOS test resources released"),
-        _ => warn!(server = ?stopped, simulator = ?deleted, "iOS test cleanup failed"),
+    if stopped.is_ok() && deleted.is_ok() {
+        info!("iOS test resources released");
+    } else {
+        warn!(server = ?stopped, simulator = ?deleted, "iOS test cleanup failed");
     }
     outcome.and(stopped).and(deleted)
 }

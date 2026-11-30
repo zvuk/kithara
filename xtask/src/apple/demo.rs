@@ -420,7 +420,7 @@ mod tests {
     #[test]
     fn simulator_override_bypasses_inventory_and_preserves_destination() {
         let process = Process::new(
-            std::path::Path::new("."),
+            Path::new("."),
             BTreeMap::from([(
                 "KITHARA_IOS_DESTINATION".into(),
                 "platform=iOS Simulator,id=owned".into(),
@@ -466,7 +466,7 @@ mod tests {
         assert!(Cli::try_parse_from(["apple", "unknown"]).is_err());
     }
 
-    fn project(root: &std::path::Path) {
+    fn project(root: &Path) {
         let demo = root.join("apple/Examples/KitharaDemo");
         fs::create_dir_all(demo.join("UnitTests")).unwrap();
         fs::write(
@@ -567,7 +567,7 @@ mod tests {
 
         let mut xcodebuild = process.command("/bin/sh");
         xcodebuild.args(["-c", "echo stdout; echo stderr >&2; exit 65"]);
-        let outcome = super::formatted_xcodebuild(&process, &xcodebuild, &formatter, &raw)
+        let outcome = formatted_xcodebuild(&process, &xcodebuild, &formatter, &raw)
             .status()
             .unwrap();
 
