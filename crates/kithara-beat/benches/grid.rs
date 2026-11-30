@@ -65,10 +65,8 @@ fn explicit_bytes(raw: &RawBeatGrid) -> Vec<u8> {
 fn encode(prepared: &Prepared) -> Vec<u8> {
     match prepared.encoding {
         Encoding::Points => explicit_bytes(std::hint::black_box(prepared.model.as_raw())),
-        Encoding::Regular => {
-            serde_json::to_vec(std::hint::black_box(prepared.model.as_raw()))
-                .expect("regular encoding")
-        }
+        Encoding::Regular => serde_json::to_vec(std::hint::black_box(prepared.model.as_raw()))
+            .expect("regular encoding"),
     }
 }
 
@@ -129,7 +127,9 @@ fn prepare(encoding: Encoding) -> Prepared {
 #[bench::points(Encoding::Points)]
 #[bench::regular(Encoding::Regular)]
 fn encode_case(prepared: Prepared) -> Prepared {
-    drop(std::hint::black_box(encode(std::hint::black_box(&prepared))));
+    drop(std::hint::black_box(encode(std::hint::black_box(
+        &prepared,
+    ))));
     prepared
 }
 
@@ -137,7 +137,9 @@ fn encode_case(prepared: Prepared) -> Prepared {
 #[bench::points(Encoding::Points)]
 #[bench::regular(Encoding::Regular)]
 fn decode_case(prepared: Prepared) -> Prepared {
-    drop(std::hint::black_box(decode(std::hint::black_box(&prepared))));
+    drop(std::hint::black_box(decode(std::hint::black_box(
+        &prepared,
+    ))));
     prepared
 }
 
