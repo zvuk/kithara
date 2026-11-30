@@ -116,7 +116,7 @@ mod tests {
         platform::{time::Duration, tokio::runtime::Handle},
         play::{Pitch, TrackSettings},
         ui::{
-            render::{ReadValue, Reads, TableCell, Walk},
+            render::{ReadValue, Reads, TableCell, Walk, WaveBands, WaveBucket},
             skin::ColorRole,
         },
         warp::{Semitones, WarpControls},
@@ -669,6 +669,39 @@ mod tests {
                         "the menu marks the mode in force",
                     );
                 }
+            }
+        }
+    }
+
+    #[kithara::test]
+    fn switching_eq_changes_the_waveform_bands_without_rewriting_buckets() {
+        let mut fixture = fixture_in(EqMode::ThreeBand);
+        let bucket = WaveBucket {
+            left: [255, 64, 192, 32],
+            right: [128, 96, 48, 16],
+        };
+        for (_, _, cache) in &mut fixture.decks {
+            cache.wave = vec![bucket];
+            cache.wave_revision = 17;
+        }
+        for (mode, expected) in [
+            (EqMode::ThreeBand, WaveBands::Three),
+            (EqMode::FourBand, WaveBands::Four),
+            (EqMode::ThreeBand, WaveBands::Three),
+        ] {
+            fixture.eq_mode = mode;
+            let shown = fixture.shown();
+            let root = fixture.root(&shown);
+            let walk = Walk::new(&root);
+            for deck in ["a", "b"] {
+                let Some(ReadValue::Waveform(view)) =
+                    walk.get(&format!("deck.playback.waveform@deck={deck}"))
+                else {
+                    panic!("the deck exposes its waveform");
+                };
+                assert_eq!(view.bands, expected);
+                assert_eq!(view.buckets, &[bucket]);
+                assert_eq!(view.revision, 17);
             }
         }
     }

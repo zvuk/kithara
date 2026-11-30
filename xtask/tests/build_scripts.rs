@@ -318,22 +318,18 @@ fn count_tree_matches(dir: &std::path::Path, suffix: &str) -> usize {
 }
 
 #[cfg(unix)]
-fn find_build_out_dir(target_dir: &std::path::Path, crate_prefix: &str) -> PathBuf {
-    let build_root = target_dir.join("debug/build");
-    for entry in fs::read_dir(&build_root)
-        .expect("target debug/build exists")
-        .flatten()
-    {
-        let name = entry.file_name();
-        let out = entry.path().join("out");
-        if name.to_string_lossy().starts_with(crate_prefix) && out.exists() {
-            return out;
-        }
-    }
-    panic!(
-        "missing {crate_prefix} build out dir under {}",
-        build_root.display()
-    );
+fn build_script_out_dir(cargo_stdout: &[u8], package: &str) -> PathBuf {
+    String::from_utf8_lossy(cargo_stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|message| {
+            message["reason"] == "build-script-executed"
+                && message["package_id"]
+                    .as_str()
+                    .is_some_and(|id| id.contains(package))
+        })
+        .and_then(|message| message["out_dir"].as_str().map(PathBuf::from))
+        .unwrap_or_else(|| panic!("Cargo reported no {package} build-script OUT_DIR"))
 }
 
 #[cfg(unix)]
@@ -447,7 +443,7 @@ fn kache_hermetic_mode_reuses_out_dir_embedding_build_script_across_target_dirs(
     let run_probe = |label: &str| {
         let target_dir = scratch.path().join(label);
         let mut cmd = Command::new("cargo");
-        cmd.args(["check", "--offline"])
+        cmd.args(["check", "--offline", "--message-format=json"])
             .current_dir(&pkg)
             .env("CARGO_TARGET_DIR", &target_dir)
             .env_remove("CARGO_INCREMENTAL")
@@ -466,12 +462,12 @@ fn kache_hermetic_mode_reuses_out_dir_embedding_build_script_across_target_dirs(
             .expect("read execution counter")
             .lines()
             .count();
-        (target_dir, runs)
+        (build_script_out_dir(&output.stdout, "hermetic-probe"), runs)
     };
 
     let (_t1, runs_t1) = run_probe("t1");
     let (_t2, runs_t2) = run_probe("t2");
-    let (t3, runs_t3) = run_probe("t3");
+    let (out_t3, runs_t3) = run_probe("t3");
 
     assert!(runs_t1 >= 1, "first build must execute build.rs once");
     assert_eq!(
@@ -493,7 +489,6 @@ fn kache_hermetic_mode_reuses_out_dir_embedding_build_script_across_target_dirs(
         0,
         "unexpected .refused markers"
     );
-    let out_t3 = find_build_out_dir(&t3, "hermetic-probe-");
     assert!(
         fs::symlink_metadata(&out_t3)
             .expect("t3 out dir metadata")

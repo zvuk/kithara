@@ -34,6 +34,9 @@ impl Drawn {
     }
 
     pub(crate) fn set_waveform(&mut self, view: WaveformView<'_>) -> bool {
+        let bands_changed = self.waveform.as_mut().is_some_and(|waveform| {
+            std::mem::replace(&mut waveform.bands, view.bands) != view.bands
+        });
         let waveform_changed = self
             .waveform
             .as_ref()
@@ -50,7 +53,7 @@ impl Drawn {
                 true
             }
         });
-        waveform_changed || bpm_changed
+        waveform_changed || bands_changed || bpm_changed
     }
 }
 
@@ -63,6 +66,7 @@ impl WaveformData {
     /// of floats from a different producer, and are still read as they are.
     pub(crate) fn matches(&self, view: WaveformView<'_>) -> bool {
         self.revision == view.revision
+            && self.bands == view.bands
             && self.beats.as_ref() == view.beats
             && self.downbeats.as_ref() == view.downbeats
             && self.unready.as_ref() == view.unready
@@ -74,6 +78,7 @@ impl WaveformData {
 #[cfg(test)]
 mod tests {
     use kithara_test_utils::kithara;
+    use num_traits::cast::AsPrimitive;
 
     use crate::{
         atoms::wave::{
@@ -85,19 +90,20 @@ mod tests {
         },
         builtin,
         module::WaveStyle,
-        render::{ReadValue, Reads, WaveBucket, WaveformView},
+        render::{ReadValue, Reads, WaveBands, WaveBucket, WaveformView},
     };
 
     fn bucket(high: f32) -> WaveBucket {
+        let side = [1.0 - high, 0.5, 0.5, high].map(|value| (value * 255.0).round().as_());
         WaveBucket {
-            high,
-            low: 1.0 - high,
-            mid: 0.5,
+            left: side,
+            right: side,
         }
     }
 
     fn view<'a>(buckets: &'a [WaveBucket], revision: u64, beats: &'a [f32]) -> WaveformView<'a> {
         WaveformView {
+            bands: WaveBands::Three,
             buckets,
             revision,
             beats,
@@ -121,6 +127,24 @@ mod tests {
         let held = WaveformData::from(view(&[bucket(0.9)], 7, &[]));
 
         assert!(held.matches(view(&[bucket(0.2)], 7, &[])));
+    }
+
+    #[kithara::test]
+    fn switching_bands_redraws_without_replacing_the_held_buckets() {
+        let (_, mut drawn) = hero(builtin::skin());
+        let buckets = [bucket(0.9)];
+        let mut frame = view(&buckets, 7, &[]);
+        frame.bands = WaveBands::Three;
+        assert!(drawn.set_waveform(frame));
+        let held = drawn.waveform.as_ref().unwrap().buckets.as_ptr();
+        frame.bands = WaveBands::Four;
+
+        assert!(drawn.set_waveform(frame));
+        let waveform = drawn.waveform.as_ref().unwrap();
+        assert_eq!(waveform.bands, WaveBands::Four);
+        assert_eq!(waveform.buckets.as_ptr(), held);
+        assert_eq!(waveform.revision, 7);
+        assert!(!drawn.set_waveform(frame));
     }
 
     #[kithara::test]

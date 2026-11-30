@@ -6,10 +6,14 @@ use std::{
 };
 
 use cargo_metadata::{Metadata, MetadataCommand};
+use kithara_devtools_arch::test_targets_for_platform;
 use kithara_devtools_context::common::project::{ProjectConfig, TestCargoOptions, TestRunner};
 use tempfile::TempDir;
 
-use super::{NextestAction, request::TestRequest, resolve, selection::requested};
+use super::{
+    NextestAction, command::requested_lane_for_workspace, request::TestRequest, resolve,
+    selection::requested,
+};
 
 pub(crate) fn root() -> PathBuf {
     crate::testing::package().join("../..")
@@ -474,5 +478,122 @@ fn the_pinned_nextest_rejects_an_earlier_failed_stress_iteration() {
         Some(100),
         "an earlier stress failure must fail the command: {}",
         String::from_utf8_lossy(&outcome.stderr)
+    );
+}
+
+#[test]
+fn apple_platform_and_narrow_net_units_narrow_their_builds() {
+    let root = root();
+    let project = ProjectConfig::load(&root).expect("load repository config");
+
+    let apple_request = TestRequest::parse(
+        &[
+            "--lane=apple",
+            "--platform=apple",
+            "--flash=on",
+            "--no-block=on",
+            "--profile",
+            "ci",
+        ]
+        .map(str::to_owned),
+    )
+    .expect("parse apple request");
+    let apple = requested_lane_for_workspace(
+        &project.test,
+        &root,
+        "apple",
+        &apple_request,
+        test_targets_for_platform,
+    )
+    .expect("narrow apple lane");
+
+    assert!(!apple.cargo.workspace);
+    assert!(apple.cargo.lib);
+    for excluded in [
+        "kithara-app",
+        "kithara-app-document",
+        "kithara-app-library",
+        "kithara-effects-tests",
+        "kithara-ffi",
+        "kithara-hls-keys-tests",
+        "kithara-play-tests",
+        "kithara-queue-network-tests",
+        "kithara-queue-zvuk-tests",
+        "kithara-sync-tests",
+        "kithara-ui",
+        "kithara-workspace-hack",
+    ] {
+        assert!(
+            !apple.cargo.packages.iter().any(|pkg| pkg == excluded),
+            "apple --platform=apple must drop {excluded}: {:?}",
+            apple.cargo.packages
+        );
+    }
+    for required in [
+        "kithara-apple",
+        "kithara-decode",
+        "kithara-dsp",
+        "kithara-hls-tests",
+        "kithara-net",
+        "kithara-platform",
+        "kithara-queue-tests",
+        "kithara-resampler",
+        "kithara-test-utils",
+    ] {
+        assert!(
+            apple.cargo.packages.iter().any(|pkg| pkg == required),
+            "apple --platform=apple must include {required}: {:?}",
+            apple.cargo.packages
+        );
+    }
+    for dropped_target in ["audio_heavy", "hls_heavy", "network", "network_manual"] {
+        assert!(
+            !apple.cargo.tests.iter().any(|test| test == dropped_target),
+            "apple --platform=apple must drop target {dropped_target}: {:?}",
+            apple.cargo.tests
+        );
+    }
+
+    let net_request = TestRequest::parse(
+        &[
+            "--net-backend=apple",
+            "--narrow=package(=kithara-net)",
+            "--flash=on",
+            "--no-block=on",
+            "--profile",
+            "ci",
+        ]
+        .map(str::to_owned),
+    )
+    .expect("parse net-units request");
+    let net = requested_lane_for_workspace(
+        &project.test,
+        &root,
+        "workspace",
+        &net_request,
+        test_targets_for_platform,
+    )
+    .expect("narrow net-units lane");
+
+    assert!(!net.cargo.workspace);
+    assert_eq!(net.cargo.packages, ["kithara-net"]);
+    assert!(!net.cargo.lib && net.cargo.tests.is_empty());
+    assert!(
+        net.features
+            .iter()
+            .any(|feat| feat == "kithara-net/client-apple")
+            && net.features.iter().any(|feat| feat == "flash")
+            && net.features.iter().any(|feat| feat == "no-block")
+            && net
+                .features
+                .iter()
+                .any(|feat| feat == "kithara-test-utils/flash")
+            && net
+                .features
+                .iter()
+                .any(|feat| feat == "kithara-test-utils/no-block")
+            && !net.features.iter().any(|feat| feat == "kithara/apple-net"),
+        "{:?}",
+        net.features
     );
 }

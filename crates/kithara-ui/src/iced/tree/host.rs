@@ -728,7 +728,7 @@ mod tests {
         registry::{EndpointCategory, EndpointDesc, EndpointRegistry, ValueKind},
         render::{
             Badge, Carry, ControlAction, InputOwner, ReadValue, Reads, StereoLevels, TableCell,
-            TableRow, TreeRow, WaveBucket, WaveformView, WindowCommand,
+            TableRow, TreeRow, WaveBands, WaveBucket, WaveformView, WindowCommand,
             document::{Clock, Ctx},
         },
         shaping::TextResources,
@@ -1041,14 +1041,12 @@ mod tests {
         }; 8],
         wave_buckets: [
             WaveBucket {
-                low: 0.2,
-                mid: 0.4,
-                high: 0.6,
+                left: [51, 102, 102, 153],
+                right: [51, 102, 102, 153],
             },
             WaveBucket {
-                low: 0.3,
-                mid: 0.5,
-                high: 0.7,
+                left: [77, 128, 128, 179],
+                right: [77, 128, 128, 179],
             },
         ],
     });
@@ -1247,6 +1245,7 @@ mod tests {
                     Some(ReadValue::Bool(true))
                 }
                 "demo.wave@deck=a" => Some(ReadValue::Waveform(WaveformView {
+                    bands: WaveBands::Three,
                     buckets: &FIXTURES.wave_buckets,
                     revision: 0,
                     beats: &[],
