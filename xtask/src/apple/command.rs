@@ -4,7 +4,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use cargo_metadata::{Message, MetadataCommand};
 use kithara_devtools::{Ctx, common::tools::ToolsConfig};
 use plist::{Dictionary as PlistDictionary, Value as PlistValue};
@@ -265,6 +265,16 @@ pub(crate) fn run(cmd: AppleCommand, ctx: &Ctx) -> Result<()> {
         | AppleCommand::Doc { .. } => demo::run(cmd, ctx),
         AppleCommand::Release => run_release(&ext.release, &ext.apple, tools),
     }
+}
+
+pub(crate) fn require_local_framework(root: &FsPath) -> Result<()> {
+    let path = root.join("apple/KitharaFFIInternal.xcframework");
+    ensure!(
+        path.is_dir(),
+        "{} is missing; prepare the debug XCFramework",
+        path.display()
+    );
+    Ok(())
 }
 
 /// Run `nm` on every slice's static lib and fail if any software-backend
