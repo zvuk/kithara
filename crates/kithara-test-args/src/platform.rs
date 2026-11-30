@@ -8,17 +8,35 @@ use std::{fmt, str::FromStr};
 pub enum TestPlatform {
     /// macOS and iOS: Apple frameworks, decoders and system services.
     Apple,
+    /// iOS.
+    Ios,
+    /// Android.
+    Android,
+    /// Linux.
+    Linux,
+    /// Windows.
+    Windows,
 }
 
 impl TestPlatform {
     /// Every platform a test can declare.
-    pub const ALL: [Self; 1] = [Self::Apple];
+    pub const ALL: [Self; 5] = [
+        Self::Apple,
+        Self::Ios,
+        Self::Android,
+        Self::Linux,
+        Self::Windows,
+    ];
 
     /// The name a test attribute and a runner use for this platform.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
             Self::Apple => "apple",
+            Self::Ios => "ios",
+            Self::Android => "android",
+            Self::Linux => "linux",
+            Self::Windows => "windows",
         }
     }
 }
