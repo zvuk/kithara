@@ -390,8 +390,8 @@ impl AddressableDeps {
         }
         Self {
             all,
-            required,
             external,
+            required,
         }
     }
 }
