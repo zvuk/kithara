@@ -48,6 +48,8 @@ use kithara_test_utils::{TestTempDir, temp_dir};
 use url::Url;
 
 #[kithara::test(tokio, timeout(Duration::from_secs(30)))]
+#[case::portable(; cfg(not(android)))]
+#[case::android(platform = android)]
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
 async fn a_press_before_f_on_one_slot_leaves_the_sounding_track_untouched() {
     use kithara::{
@@ -557,6 +559,8 @@ fn mk_cfg(
 /// its loader completes and skips on the cancelled status, then assert `slow`
 /// never becomes `current()` — including after `fast` plays out.
 #[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(60)))]
+#[case::portable(; cfg(not(android)))]
+#[case::android(platform = android)]
 async fn supersede_while_loading_cancels_slow_track(
     #[future(awt)] race_tracks: (TestServerHelper, CreatedHls, CreatedHls),
 ) {
@@ -684,6 +688,8 @@ async fn supersede_while_loading_cancels_slow_track(
 /// runs; `play()` must not re-point the pending selection at the head and
 /// cancel the user's pick.
 #[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(60)))]
+#[case::portable(; cfg(not(android)))]
+#[case::android(platform = android)]
 async fn play_keeps_pending_select_of_loading_track(
     #[future(awt)] race_tracks: (TestServerHelper, CreatedHls, CreatedHls),
 ) {
@@ -772,6 +778,8 @@ fn drain_event_backlog(rx: &mut EventReceiver<TestEvent>) {
 
 #[cfg(feature = "flash")]
 #[kithara::test(tokio, timeout(Duration::from_secs(10)))]
+#[case::portable(; cfg(not(android)))]
+#[case::android(platform = android)]
 async fn an_idle_queue_event_wait_uses_virtual_time() {
     let bus = EventBus::new(16);
     let mut events = bus.subscribe::<TestEvent>();
@@ -842,16 +850,30 @@ async fn observe_completion_order(
 }
 
 #[kithara::test(tokio, timeout(Duration::from_secs(5)))]
-#[case::ordered_backlog(&[0, 1], Duration::ZERO, None)]
-#[case::late_slow(&[0, 1, 0], Duration::ZERO, Some("slow became current after fast"))]
-#[case::missing_fast(&[0], Duration::ZERO, Some("fast was not observed"))]
-#[case::no_events(&[], Duration::ZERO, Some("fast was not observed"))]
+#[case::ordered_backlog(&[0, 1], Duration::ZERO, None; cfg(not(android)))]
+#[case::late_slow(&[0, 1, 0], Duration::ZERO, Some("slow became current after fast"); cfg(not(android)))]
+#[case::missing_fast(&[0], Duration::ZERO, Some("fast was not observed"); cfg(not(android)))]
+#[case::no_events(&[], Duration::ZERO, Some("fast was not observed"); cfg(not(android)))]
 #[case::fast_after_the_race_window(
     &[1],
     consts::RACE_OBSERVE + consts::RACE_GAP,
     None
-)]
+; cfg(not(android)))]
 #[case::late_fast_then_slow(
+    &[1, 0],
+    consts::RACE_OBSERVE + consts::RACE_GAP,
+    Some("slow became current after fast")
+; cfg(not(android)))]
+#[case::android_ordered_backlog(platform = android, &[0, 1], Duration::ZERO, None)]
+#[case::android_late_slow(platform = android, &[0, 1, 0], Duration::ZERO, Some("slow became current after fast"))]
+#[case::android_missing_fast(platform = android, &[0], Duration::ZERO, Some("fast was not observed"))]
+#[case::android_no_events(platform = android, &[], Duration::ZERO, Some("fast was not observed"))]
+#[case::android_fast_after_the_race_window(platform = android,
+    &[1],
+    consts::RACE_OBSERVE + consts::RACE_GAP,
+    None
+)]
+#[case::android_late_fast_then_slow(platform = android,
     &[1, 0],
     consts::RACE_OBSERVE + consts::RACE_GAP,
     Some("slow became current after fast")
@@ -924,6 +946,8 @@ async fn completion_observer_keeps_current_changes_in_bus_order(
 // gate exists to probe. It therefore has no state-wait equivalent and is left
 // as a timer on purpose.
 #[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(120)))]
+#[case::portable(; cfg(not(android)))]
+#[case::android(platform = android)]
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
 async fn concurrent_completion_race_does_not_barge_in(
     #[future(awt)] race_tracks: (TestServerHelper, CreatedHls, CreatedHls),

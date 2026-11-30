@@ -117,6 +117,8 @@ async fn fixture_playing_the_second_copy(track: &Asset) -> SecondCopyPlaying {
 }
 
 #[kithara::test(tokio, flash(false))]
+#[case::portable(; cfg(not(android)))]
+#[case::android(platform = android)]
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
 async fn a_real_source_cancellation_reaches_only_its_queue_entry_once() {
     let asset = assets::constant_wav_loud_30s();
@@ -334,6 +336,8 @@ async fn a_real_source_cancellation_reaches_only_its_queue_entry_once() {
 }
 
 #[kithara::test(tokio, flash(false))]
+#[case::portable(; cfg(not(android)))]
+#[case::android(platform = android)]
 async fn second_entry_with_the_same_source_owns_its_real_eof() {
     let SecondCopyPlaying {
         harness,

@@ -9,7 +9,7 @@ use super::*;
 #[kithara::test(tokio, browser, timeout(Duration::from_secs(10)), hang_timeout_secs(5))]
 #[case::symphonia(DecoderBackend::Symphonia; cfg(not(android)))]
 #[case::apple(platform = apple, DecoderBackend::Apple)]
-#[case::android(DecoderBackend::Android; cfg(android))]
+#[case::android(platform = android, DecoderBackend::Android)]
 async fn player_resource_repeated_unavailable_mp3_does_not_panic(
     #[future(awt)] mp3_endpoints: (TestServerHelper, url::Url, url::Url),
     #[case] backend: DecoderBackend,
@@ -62,11 +62,11 @@ async fn player_resource_repeated_unavailable_mp3_does_not_panic(
 #[case::disk_symphonia_headerless(false, DecoderBackend::Symphonia, Mp3Shape::Headerless; cfg(all(not(wasm), not(android))))]
 #[case::disk_apple(platform = apple, false, DecoderBackend::Apple, Mp3Shape::Tagged)]
 #[case::disk_apple_headerless(platform = apple, false, DecoderBackend::Apple, Mp3Shape::Headerless)]
-#[case::disk_android(false, DecoderBackend::Android, Mp3Shape::Tagged; cfg(android))]
+#[case::disk_android(platform = android, false, DecoderBackend::Android, Mp3Shape::Tagged)]
 #[case::ephemeral_symphonia(true, DecoderBackend::Symphonia, Mp3Shape::Tagged; cfg(not(android)))]
 #[case::ephemeral_apple(platform = apple, true, DecoderBackend::Apple, Mp3Shape::Tagged)]
 #[case::ephemeral_apple_headerless(platform = apple, true, DecoderBackend::Apple, Mp3Shape::Headerless)]
-#[case::ephemeral_android(true, DecoderBackend::Android, Mp3Shape::Tagged; cfg(android))]
+#[case::ephemeral_android(platform = android, true, DecoderBackend::Android, Mp3Shape::Tagged)]
 async fn player_resource_mp3_reopen_same_cache_keeps_backward_seek(
     tone_mp3: &'static [u8],
     #[case] ephemeral: bool,
@@ -112,10 +112,10 @@ async fn player_resource_mp3_reopen_same_cache_keeps_backward_seek(
 )]
 #[case::disk_symphonia(false, DecoderBackend::Symphonia; cfg(all(not(wasm), not(android))))]
 #[case::disk_apple(platform = apple, false, DecoderBackend::Apple)]
-#[case::disk_android(false, DecoderBackend::Android; cfg(android))]
+#[case::disk_android(platform = android, false, DecoderBackend::Android)]
 #[case::ephemeral_symphonia(true, DecoderBackend::Symphonia; cfg(not(android)))]
 #[case::ephemeral_apple(platform = apple, true, DecoderBackend::Apple)]
-#[case::ephemeral_android(true, DecoderBackend::Android; cfg(android))]
+#[case::ephemeral_android(platform = android, true, DecoderBackend::Android)]
 async fn player_worker_hls_then_unavailable_mp3_then_mp3_recovery(
     #[future(awt)] open_audio_hls_server: CreatedHls,
     #[future(awt)] mp3_endpoints: (TestServerHelper, url::Url, url::Url),
@@ -195,13 +195,13 @@ enum WarmupTeardown {
 #[kithara::test(tokio, browser, timeout(Duration::from_secs(10)), hang_timeout_secs(5))]
 #[case::shutdown_symphonia(WarmupTeardown::Shutdown, DecoderBackend::Symphonia; cfg(not(android)))]
 #[case::shutdown_apple(platform = apple, WarmupTeardown::Shutdown, DecoderBackend::Apple)]
-#[case::shutdown_android(WarmupTeardown::Shutdown, DecoderBackend::Android; cfg(android))]
+#[case::shutdown_android(platform = android, WarmupTeardown::Shutdown, DecoderBackend::Android)]
 #[case::drop_only_symphonia(WarmupTeardown::DropOnly, DecoderBackend::Symphonia; cfg(not(android)))]
 #[case::drop_only_apple(platform = apple, WarmupTeardown::DropOnly, DecoderBackend::Apple)]
-#[case::drop_only_android(WarmupTeardown::DropOnly, DecoderBackend::Android; cfg(android))]
+#[case::drop_only_android(platform = android, WarmupTeardown::DropOnly, DecoderBackend::Android)]
 #[case::read_only_symphonia(WarmupTeardown::ReadOnlyThenDrop, DecoderBackend::Symphonia; cfg(not(android)))]
 #[case::read_only_apple(platform = apple, WarmupTeardown::ReadOnlyThenDrop, DecoderBackend::Apple)]
-#[case::read_only_android(WarmupTeardown::ReadOnlyThenDrop, DecoderBackend::Android; cfg(android))]
+#[case::read_only_android(platform = android, WarmupTeardown::ReadOnlyThenDrop, DecoderBackend::Android)]
 async fn sequential_hls_warmup_does_not_poison_next_ephemeral_session(
     #[future(awt)] audio_hls_pair: (CreatedHls, CreatedHls),
     #[case] teardown: WarmupTeardown,
@@ -307,10 +307,10 @@ async fn sequential_hls_stream_sessions_do_not_poison_next_ephemeral_session(
 #[kithara::test(tokio, native, timeout(Duration::from_secs(25)), hang_timeout_secs(3))]
 #[case::aac_symphonia(AudioCodec::AacLc, DecoderBackend::Symphonia, aac_source().await; cfg(not(android)))]
 #[case::aac_apple(platform = apple, AudioCodec::AacLc, DecoderBackend::Apple, aac_source().await)]
-#[case::aac_android(AudioCodec::AacLc, DecoderBackend::Android, aac_source().await; cfg(android))]
+#[case::aac_android(platform = android, AudioCodec::AacLc, DecoderBackend::Android, aac_source().await)]
 #[case::flac_symphonia(AudioCodec::Flac, DecoderBackend::Symphonia, flac_source().await; cfg(not(android)))]
 #[case::flac_apple(platform = apple, AudioCodec::Flac, DecoderBackend::Apple, flac_source().await)]
-#[case::flac_android(AudioCodec::Flac, DecoderBackend::Android, flac_source().await; cfg(android))]
+#[case::flac_android(platform = android, AudioCodec::Flac, DecoderBackend::Android, flac_source().await)]
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
 async fn packaged_hls_single_variant_continuity_is_stable(
     #[case] codec: AudioCodec,
@@ -437,10 +437,10 @@ async fn packaged_hls_single_variant_continuity_is_stable(
 #[kithara::test(tokio, browser, timeout(Duration::from_secs(10)), hang_timeout_secs(5))]
 #[case::disk_symphonia(false, DecoderBackend::Symphonia; cfg(all(not(wasm), not(android))))]
 #[case::disk_apple(platform = apple, false, DecoderBackend::Apple)]
-#[case::disk_android(false, DecoderBackend::Android; cfg(android))]
+#[case::disk_android(platform = android, false, DecoderBackend::Android)]
 #[case::ephemeral_symphonia(true, DecoderBackend::Symphonia; cfg(not(android)))]
 #[case::ephemeral_apple(platform = apple, true, DecoderBackend::Apple)]
-#[case::ephemeral_android(true, DecoderBackend::Android; cfg(android))]
+#[case::ephemeral_android(platform = android, true, DecoderBackend::Android)]
 async fn player_worker_hls_then_mp3_reopen_keeps_backward_seek(
     #[future(awt)] open_audio_hls_server: CreatedHls,
     #[future(awt)] mp3_endpoints: (TestServerHelper, url::Url, url::Url),

@@ -64,6 +64,8 @@ const TONE_SCAN_WINDOW: usize = BLOCK_FRAMES as usize;
     hang_timeout_secs(1),
     tracing("kithara_audio=debug,kithara_decode=debug,kithara_play=debug,kithara_stream=debug")
 )]
+#[case::portable(; cfg(not(android)))]
+#[case::android(platform = android)]
 async fn seamless_queue_advance_gapless_when_crossfade_is_zero(
     #[future(awt)] gapless_sources: (TestServerHelper, [Url; 2]),
 ) {
@@ -150,6 +152,8 @@ async fn seamless_queue_advance_gapless_when_crossfade_is_zero(
     hang_timeout_secs(1),
     tracing("kithara_play=info")
 )]
+#[case::portable(; cfg(not(android)))]
+#[case::android(platform = android)]
 async fn seamless_queue_advance_overlaps_tracks_when_crossfade_is_non_zero(
     #[future(awt)] crossfade_sources: (TestServerHelper, [Url; 2]),
 ) {

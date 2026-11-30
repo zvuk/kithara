@@ -201,8 +201,10 @@ async fn mp3_track_ends_rather_than_fails(
     timeout(Duration::from_secs(180)),
     hang_timeout_secs(30)
 )]
-#[case::without_a_crossfade(NO_CROSSFADE_SECS, 0)]
-#[case::with_a_crossfade(CROSSFADE_SECS, 1)]
+#[case::without_a_crossfade(NO_CROSSFADE_SECS, 0; cfg(not(android)))]
+#[case::with_a_crossfade(CROSSFADE_SECS, 1; cfg(not(android)))]
+#[case::android_without_a_crossfade(platform = android, NO_CROSSFADE_SECS, 0)]
+#[case::android_with_a_crossfade(platform = android, CROSSFADE_SECS, 1)]
 async fn a_streamed_mp3_ends_its_track(
     temp_dir: TestTempDir,
     #[future(awt)] mp3_sources: (TestServerHelper, Vec<ResourceSrc>),

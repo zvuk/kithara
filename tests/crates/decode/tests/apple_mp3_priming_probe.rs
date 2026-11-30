@@ -112,11 +112,11 @@ async fn measure_leading_silence(
     hang_timeout_secs(1)
 )]
 #[case::symphonia_default(DecoderBackend::Symphonia, SignalAsset::MP3_SAW_2S, saw().await; cfg(not(android)))]
-#[case::android_default(DecoderBackend::default(), SignalAsset::MP3_SAW_2S, saw().await; cfg(android))]
+#[case::android_default(platform = android, DecoderBackend::default(), SignalAsset::MP3_SAW_2S, saw().await)]
 #[case::symphonia_320k(DecoderBackend::Symphonia, SignalAsset::MP3_SAW_2S_320K, saw_320k().await; cfg(not(android)))]
-#[case::android_320k(DecoderBackend::default(), SignalAsset::MP3_SAW_2S_320K, saw_320k().await; cfg(android))]
+#[case::android_320k(platform = android, DecoderBackend::default(), SignalAsset::MP3_SAW_2S_320K, saw_320k().await)]
 #[case::symphonia_64k(DecoderBackend::Symphonia, SignalAsset::MP3_SAW_2S_64K, saw_64k().await; cfg(not(android)))]
-#[case::android_64k(DecoderBackend::default(), SignalAsset::MP3_SAW_2S_64K, saw_64k().await; cfg(android))]
+#[case::android_64k(platform = android, DecoderBackend::default(), SignalAsset::MP3_SAW_2S_64K, saw_64k().await)]
 #[case::apple_default(platform = apple, DecoderBackend::Apple, SignalAsset::MP3_SAW_2S, saw().await)]
 #[case::apple_320k(platform = apple, DecoderBackend::Apple, SignalAsset::MP3_SAW_2S_320K, saw_320k().await)]
 #[case::apple_64k(platform = apple, DecoderBackend::Apple, SignalAsset::MP3_SAW_2S_64K, saw_64k().await)]
@@ -155,7 +155,7 @@ async fn mp3_raw_decoder_shift_vs_reference(
     hang_timeout_secs(1)
 )]
 #[case::symphonia(DecoderBackend::Symphonia; cfg(not(android)))]
-#[case::android(DecoderBackend::default(); cfg(android))]
+#[case::android(platform = android, DecoderBackend::default())]
 #[case::apple(platform = apple, DecoderBackend::Apple)]
 async fn mp3_decoder_reads_lame_enc_delay_or_not(
     #[case] backend: DecoderBackend,

@@ -120,9 +120,12 @@ fn publish_completion(
 /// with minutes left. The queue must key the advance on the track that
 /// ended being the current one.
 #[kithara::test(tokio, flash(false))]
-#[case::background_eof(Completion::Eof, NonLeadingRole::Background)]
-#[case::outgoing_eof(Completion::Eof, NonLeadingRole::Outgoing)]
-#[case::background_failure(Completion::Failure, NonLeadingRole::Background)]
+#[case::background_eof(Completion::Eof, NonLeadingRole::Background; cfg(not(android)))]
+#[case::outgoing_eof(Completion::Eof, NonLeadingRole::Outgoing; cfg(not(android)))]
+#[case::background_failure(Completion::Failure, NonLeadingRole::Background; cfg(not(android)))]
+#[case::android_background_eof(platform = android, Completion::Eof, NonLeadingRole::Background)]
+#[case::android_outgoing_eof(platform = android, Completion::Eof, NonLeadingRole::Outgoing)]
+#[case::android_background_failure(platform = android, Completion::Failure, NonLeadingRole::Background)]
 async fn non_leading_completion_does_not_advance_the_queue(
     #[case] completion: Completion,
     #[case] role: NonLeadingRole,
@@ -165,8 +168,10 @@ async fn non_leading_completion_does_not_advance_the_queue(
 /// The audible half of the same defect: the listener hears the current
 /// track handed over to the successor while it is still playing.
 #[kithara::test(tokio, flash(false))]
-#[case::eof(Completion::Eof)]
-#[case::failure(Completion::Failure)]
+#[case::eof(Completion::Eof; cfg(not(android)))]
+#[case::failure(Completion::Failure; cfg(not(android)))]
+#[case::android_eof(platform = android, Completion::Eof)]
+#[case::android_failure(platform = android, Completion::Failure)]
 async fn background_completion_does_not_cut_the_current_track_audio(
     #[case] completion: Completion,
 ) {
@@ -209,6 +214,8 @@ async fn background_completion_does_not_cut_the_current_track_audio(
 /// `ItemRole::Outgoing` is produced by the player from the crossfade's actual
 /// terminal notification.
 #[kithara::test(tokio, flash(false))]
+#[case::portable(; cfg(not(android)))]
+#[case::android(platform = android)]
 async fn outgoing_eof_does_not_advance_the_promoted_successor() {
     let (harness, queue) = offline_queue_fixture_with_options(
         OfflinePlayerOptions::builder()

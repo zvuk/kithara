@@ -24,6 +24,8 @@ use kithara_test_fixtures::signal::peak;
 /// The fixture parks its reads instead, so the window its siblings measure
 /// carries no block the decoder never produced.
 #[kithara::test(tokio, timeout(Duration::from_secs(120)))]
+#[case::portable(; cfg(not(android)))]
+#[case::android(platform = android)]
 async fn the_observation_window_carries_no_silent_block() {
     let (harness, _) = sine_queue(SmoothingCase { eq_layout: None }).await;
 
@@ -43,6 +45,8 @@ async fn the_observation_window_carries_no_silent_block() {
 }
 
 #[kithara::test(tokio, timeout(Duration::from_secs(120)))]
+#[case::portable(; cfg(not(android)))]
+#[case::android(platform = android)]
 async fn deck_volume_step_is_ramped() {
     let (harness, _) = sine_queue(SmoothingCase { eq_layout: None }).await;
     let before = observe(&harness, consts::OBSERVE_BLOCKS).await;
@@ -68,6 +72,8 @@ async fn deck_volume_step_is_ramped() {
 }
 
 #[kithara::test(tokio, timeout(Duration::from_secs(120)))]
+#[case::portable(; cfg(not(android)))]
+#[case::android(platform = android)]
 async fn prepared_deck_preserves_play_pause_order() {
     let (harness, _) = sine_queue(SmoothingCase { eq_layout: None }).await;
     harness

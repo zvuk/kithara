@@ -93,7 +93,7 @@ async fn wait_for_position_at_least(
 )]
 #[case::symphonia(DecoderBackend::Symphonia; cfg(not(android)))]
 #[case::apple(platform = apple, DecoderBackend::Apple)]
-#[case::android(DecoderBackend::Android; cfg(android))]
+#[case::android(platform = android, DecoderBackend::Android)]
 async fn cpal_cold_seek_silvercomet_hls(#[case] backend: DecoderBackend) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     kithara_integration_tests::apple_warmup::warm_if_apple(backend);

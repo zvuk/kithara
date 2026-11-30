@@ -107,7 +107,7 @@ async fn play_paced(player: &mut OfflinePlayer, windows: u64, window_secs: f64) 
 /// forward by more than [`MAX_COMMITTED_STEP_SECS`] in a single commit.
 #[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(120)))]
 #[case::symphonia(DecoderBackend::Symphonia; cfg(not(android)))]
-#[case::android(DecoderBackend::default(); cfg(android))]
+#[case::android(platform = android, DecoderBackend::default())]
 #[case::apple(platform = apple, DecoderBackend::Apple)]
 async fn flac_swallow_fixture(
     #[case] backend: DecoderBackend,

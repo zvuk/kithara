@@ -21,10 +21,14 @@ use url::Url;
 use crate::bufpool_ext::pools;
 
 #[kithara::test(tokio, flash(false))]
-#[case::paused(false, None)]
-#[case::playing(true, None)]
-#[case::paused_in_one_slot(false, Some(1))]
-#[case::playing_in_one_slot(true, Some(1))]
+#[case::paused(false, None; cfg(not(android)))]
+#[case::playing(true, None; cfg(not(android)))]
+#[case::paused_in_one_slot(false, Some(1); cfg(not(android)))]
+#[case::playing_in_one_slot(true, Some(1); cfg(not(android)))]
+#[case::android_paused(platform = android, false, None)]
+#[case::android_playing(platform = android, true, None)]
+#[case::android_paused_in_one_slot(platform = android, false, Some(1))]
+#[case::android_playing_in_one_slot(platform = android, true, Some(1))]
 async fn changing_a_current_source_preserves_identity_position_and_play_state(
     #[future(awt)] served_mp3: (TestServerHelper, Url),
     #[case] playing: bool,
@@ -157,6 +161,8 @@ async fn changing_a_current_source_preserves_identity_position_and_play_state(
 /// A source change while every mixer slot sounds (the new current fading in,
 /// its predecessor fading out) must still land on the current track.
 #[kithara::test(tokio)]
+#[case::portable(; cfg(not(android)))]
+#[case::android(platform = android)]
 async fn a_source_change_on_a_full_mixer_lands_on_the_current_track(
     #[future(awt)] served_mp3: (TestServerHelper, Url),
 ) {

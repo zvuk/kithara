@@ -2559,7 +2559,7 @@ async fn rapid_cross_codec_then_same_codec_switch_no_false_eof(
     tracing("kithara_abr=debug,kithara_hls=debug,kithara_audio=debug")
 )]
 #[case::sw(DecoderBackend::Symphonia; cfg(not(android)))]
-#[case::android(DecoderBackend::default(); cfg(android))]
+#[case::android(platform = android, DecoderBackend::default())]
 #[case::hw(platform = apple, DecoderBackend::Apple)]
 async fn play_seek_back_then_same_codec_downswitch_no_premature_eof(
     #[case] backend: DecoderBackend,
@@ -2750,9 +2750,9 @@ async fn play_seek_back_then_same_codec_downswitch_no_premature_eof(
     tracing("kithara_abr=debug,kithara_hls=debug,kithara_audio=debug")
 )]
 #[case::sw_same_codec_aac_low_to_high(DecoderBackend::Symphonia, 2usize; cfg(not(android)))]
-#[case::sw_same_codec_aac_low_to_high_android(DecoderBackend::default(), 2usize; cfg(android))]
+#[case::sw_same_codec_aac_low_to_high_android(platform = android, DecoderBackend::default(), 2usize)]
 #[case::sw_cross_codec_aac_to_flac(DecoderBackend::Symphonia, 3usize; cfg(not(android)))]
-#[case::sw_cross_codec_aac_to_flac_android(DecoderBackend::default(), 3usize; cfg(android))]
+#[case::sw_cross_codec_aac_to_flac_android(platform = android, DecoderBackend::default(), 3usize)]
 #[case::hw_same_codec_aac_low_to_high(platform = apple, DecoderBackend::Apple, 2usize)]
 #[case::hw_cross_codec_aac_to_flac(platform = apple, DecoderBackend::Apple, 3usize)]
 async fn seek_backwards_after_manual_switch_to_uncached_variant_does_not_hang(

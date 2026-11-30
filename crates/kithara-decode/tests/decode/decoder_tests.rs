@@ -32,8 +32,10 @@ fn mp3_media_info() -> MediaInfo {
 }
 
 #[kithara::test]
-#[case::wav(true, "wav")]
-#[case::mp3(false, "mp3")]
+#[case::wav(true, "wav"; cfg(not(android_backend)))]
+#[case::mp3(false, "mp3"; cfg(not(android_backend)))]
+#[case::android_wav(platform = android, true, "wav"; cfg(android_backend))]
+#[case::android_mp3(platform = android, false, "mp3"; cfg(android_backend))]
 fn decode_with_probe(
     #[case] use_wav: bool,
     #[case] ext: &str,
@@ -57,8 +59,10 @@ fn decode_with_probe(
 }
 
 #[kithara::test]
-#[case::wav(true, "wav")]
-#[case::mp3(false, "mp3")]
+#[case::wav(true, "wav"; cfg(not(android_backend)))]
+#[case::mp3(false, "mp3"; cfg(not(android_backend)))]
+#[case::android_wav(platform = android, true, "wav"; cfg(android_backend))]
+#[case::android_mp3(platform = android, false, "mp3"; cfg(android_backend))]
 fn decode_complete(
     #[case] use_wav: bool,
     #[case] ext: &str,
@@ -83,8 +87,10 @@ fn decode_complete(
 }
 
 #[kithara::test]
-#[case::wav(true)]
-#[case::mp3(false)]
+#[case::wav(true; cfg(not(android_backend)))]
+#[case::mp3(false; cfg(not(android_backend)))]
+#[case::android_wav(platform = android, true; cfg(android_backend))]
+#[case::android_mp3(platform = android, false; cfg(android_backend))]
 fn from_media_info(
     wav_media_info: MediaInfo,
     mp3_media_info: MediaInfo,
@@ -129,8 +135,10 @@ fn assert_spec(spec: AudioSpec, ext: &str) {
 }
 
 #[kithara::test]
-#[case::wav("wav")]
-#[case::mp3("mp3")]
+#[case::wav("wav"; cfg(not(android_backend)))]
+#[case::mp3("mp3"; cfg(not(android_backend)))]
+#[case::android_wav(platform = android, "wav"; cfg(android_backend))]
+#[case::android_mp3(platform = android, "mp3"; cfg(android_backend))]
 fn spec_properties(#[case] ext: &str, tone_wav: &'static [u8], tone_mp3: &'static [u8]) {
     let data = if ext == "wav" { tone_wav } else { tone_mp3 };
     let reader = Cursor::new(data);
@@ -140,8 +148,10 @@ fn spec_properties(#[case] ext: &str, tone_wav: &'static [u8], tone_mp3: &'stati
 }
 
 #[kithara::test]
-#[case::invalid(vec![0u8; 100])]
-#[case::empty(vec![])]
+#[case::invalid(vec![0u8; 100]; cfg(not(android_backend)))]
+#[case::empty(vec![]; cfg(not(android_backend)))]
+#[case::android_invalid(platform = android, vec![0u8; 100]; cfg(android_backend))]
+#[case::android_empty(platform = android, vec![]; cfg(android_backend))]
 fn invalid_data_fails(#[case] data: Vec<u8>) {
     let reader = Cursor::new(data);
     let result = DecoderFactory::create_with_probe(reader, Some("wav"), test_config());
@@ -149,6 +159,8 @@ fn invalid_data_fails(#[case] data: Vec<u8>) {
 }
 
 #[kithara::test]
+#[case::portable(; cfg(not(android_backend)))]
+#[case::android(platform = android; cfg(android_backend))]
 fn truncated_data_handles_gracefully(tone_wav: &'static [u8]) {
     let truncated: Vec<u8> = tone_wav.iter().take(1000).copied().collect();
     let reader = Cursor::new(truncated);
@@ -161,6 +173,8 @@ fn truncated_data_handles_gracefully(tone_wav: &'static [u8]) {
 }
 
 #[kithara::test]
+#[case::portable(; cfg(not(android_backend)))]
+#[case::android(platform = android; cfg(android_backend))]
 fn chunk_has_valid_samples(tone_wav: &'static [u8]) {
     let reader = Cursor::new(tone_wav);
 
@@ -191,6 +205,8 @@ fn chunk_has_valid_samples(tone_wav: &'static [u8]) {
 }
 
 #[kithara::test]
+#[case::portable(; cfg(not(android_backend)))]
+#[case::android(platform = android; cfg(android_backend))]
 fn multiple_chunks_consistent(tone_mp3: &'static [u8]) {
     let reader = Cursor::new(tone_mp3);
 
@@ -224,6 +240,8 @@ fn multiple_chunks_consistent(tone_mp3: &'static [u8]) {
 }
 
 #[kithara::test]
+#[case::portable(; cfg(not(android_backend)))]
+#[case::android(platform = android; cfg(android_backend))]
 fn consecutive_chunks_differ(tone_wav: &'static [u8]) {
     let reader = Cursor::new(tone_wav);
 

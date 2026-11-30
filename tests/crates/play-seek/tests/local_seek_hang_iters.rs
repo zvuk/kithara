@@ -219,13 +219,13 @@ async fn build_resource(
 #[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(120)))]
 #[case::symphonia_auto(DecoderBackend::Symphonia, AbrMode::Auto(None); cfg(not(android)))]
 #[case::symphonia_locked_low(DecoderBackend::Symphonia, AbrMode::manual(0); cfg(not(android)))]
-#[case::symphonia_locked_low_product_android(DecoderBackend::default(), AbrMode::manual(0); cfg(android))]
+#[case::symphonia_locked_low_product_android(platform = android, DecoderBackend::default(), AbrMode::manual(0))]
 #[case::symphonia_locked_high(DecoderBackend::Symphonia, AbrMode::manual(2); cfg(not(android)))]
-#[case::symphonia_locked_high_product_android(DecoderBackend::default(), AbrMode::manual(2); cfg(android))]
+#[case::symphonia_locked_high_product_android(platform = android, DecoderBackend::default(), AbrMode::manual(2))]
 #[case::apple_auto(platform = apple, DecoderBackend::Apple, AbrMode::Auto(None))]
 #[case::apple_locked_low(platform = apple, DecoderBackend::Apple, AbrMode::manual(0))]
 #[case::apple_locked_high(platform = apple, DecoderBackend::Apple, AbrMode::manual(2))]
-#[case::android(DecoderBackend::Android, AbrMode::Auto(None); cfg(android))]
+#[case::android(platform = android, DecoderBackend::Android, AbrMode::Auto(None))]
 async fn local_seek_middle_hang_iters(
     #[future(awt)] seek_source: (TestServerHelper, Url),
     #[case] backend: DecoderBackend,

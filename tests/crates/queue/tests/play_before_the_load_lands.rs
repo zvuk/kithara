@@ -35,6 +35,8 @@ use crate::bufpool_ext::pools;
 /// the very first `start_stream` blocks `play()` long enough for the load
 /// to win the race.
 #[kithara::test(tokio, timeout(Duration::from_secs(120)))]
+#[case::portable(; cfg(not(android)))]
+#[case::android(platform = android)]
 async fn play_issued_before_the_load_lands_still_starts_the_track(
     #[future(awt)] served_mp3: (TestServerHelper, Url),
 ) {

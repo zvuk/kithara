@@ -17,6 +17,8 @@ const BLOCKS: usize = 40;
 const LEVEL: f32 = 0.25;
 
 #[kithara::test(tokio)]
+#[case::portable(; cfg(not(android)))]
+#[case::android(platform = android)]
 async fn a_bare_deck_keeps_its_item_past_the_end() {
     let harness = OfflinePlayer::with_sample_rate(
         OfflinePlayerOptions::builder()

@@ -391,7 +391,7 @@ mod tests {
         test_pools::pools,
     };
 
-    #[kithara::test]
+    #[kithara::test(platform = android)]
     #[case::declared(true)]
     #[case::undeclared(false)]
     fn implicit_sbr_trim_follows_output_format_across_flush(#[case] declared: bool) {

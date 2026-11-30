@@ -445,6 +445,8 @@ async fn an_implicit_sbr_seek_before_first_output_matches_the_prepared_seek(
 }
 
 #[kithara::test(native, tokio, timeout(Duration::from_secs(30)), hang_timeout_secs(1))]
+#[case::portable(; cfg(not(android)))]
+#[case::android(platform = android)]
 async fn gapless_encoding_variants_yield_matching_decoder_metadata(
     #[future(awt)] metadata_sources: (TestServerHelper, [Vec<u8>; 4]),
 ) {

@@ -706,9 +706,9 @@ fn cochlea_silent_buckets(samples: &[f32]) -> usize {
     )
 )]
 #[case::delayed_symphonia(DecoderBackend::Symphonia, TARGET_SEGMENT_DELAY_MS, "delayed target rebuild" , target_source().await; cfg(not(android)))]
-#[case::delayed_android(DecoderBackend::default(), TARGET_SEGMENT_DELAY_MS, "delayed target rebuild" , target_source().await; cfg(android))]
+#[case::delayed_android(platform = android, DecoderBackend::default(), TARGET_SEGMENT_DELAY_MS, "delayed target rebuild" , target_source().await)]
 #[case::slow_symphonia(DecoderBackend::Symphonia, SLOW_TARGET_SEGMENT_DELAY_MS, "manual AAC-to-FLAC switch" , slow_source().await; cfg(not(android)))]
-#[case::slow_android(DecoderBackend::default(), SLOW_TARGET_SEGMENT_DELAY_MS, "manual AAC-to-FLAC switch" , slow_source().await; cfg(android))]
+#[case::slow_android(platform = android, DecoderBackend::default(), SLOW_TARGET_SEGMENT_DELAY_MS, "manual AAC-to-FLAC switch" , slow_source().await)]
 #[case::delayed_apple(platform = apple, DecoderBackend::Apple,
         TARGET_SEGMENT_DELAY_MS,
         "delayed target rebuild"
@@ -777,7 +777,7 @@ async fn target_rebuild_keeps_player_output_continuous(
     )
 )]
 #[case::symphonia(DecoderBackend::Symphonia; cfg(not(android)))]
-#[case::android(DecoderBackend::default(); cfg(android))]
+#[case::android(platform = android, DecoderBackend::default())]
 #[case::apple(platform = apple, DecoderBackend::Apple)]
 async fn cold_target_variant_switch_keeps_playback_uninterrupted(
     #[case] backend: DecoderBackend,
@@ -876,7 +876,7 @@ async fn cold_target_variant_switch_keeps_playback_uninterrupted(
     hang_timeout_secs(3)
 )]
 #[case::symphonia(DecoderBackend::Symphonia; cfg(not(android)))]
-#[case::android(DecoderBackend::default(); cfg(android))]
+#[case::android(platform = android, DecoderBackend::default())]
 #[case::apple(platform = apple, DecoderBackend::Apple)]
 async fn aac_lane_packets_carry_the_render_quantum(
     #[case] backend: DecoderBackend,

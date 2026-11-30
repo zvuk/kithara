@@ -26,7 +26,7 @@ const CHANNELS: u16 = 2;
     hang_timeout_secs(3)
 )]
 #[case::symphonia(DecoderBackend::Symphonia; cfg(not(android)))]
-#[case::android(DecoderBackend::default(); cfg(android))]
+#[case::android(platform = android, DecoderBackend::default())]
 #[case::apple(platform = apple, DecoderBackend::Apple)]
 async fn aac_he_v2_hls_produces_pcm(
     temp_dir: TestTempDir,

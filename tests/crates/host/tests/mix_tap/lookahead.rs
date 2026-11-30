@@ -65,6 +65,8 @@ fn bits(samples: &[f32]) -> Vec<u32> {
 }
 
 #[kithara::test(tokio)]
+#[case::portable(; cfg(not(android)))]
+#[case::android(platform = android)]
 async fn the_master_tap_carries_the_mix_the_lookahead_later() {
     let rate = NonZeroU32::new(SAMPLE_RATE).expect("nonzero fixture rate");
     let lookahead = LimiterConfig::builder()

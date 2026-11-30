@@ -20,6 +20,8 @@ pub(super) const BLOCK_FRAMES: usize = 512;
 const BLOCKS: usize = 20;
 
 #[kithara::test(tokio)]
+#[case::portable(; cfg(not(android)))]
+#[case::android(platform = android)]
 async fn deck_eq_processes_the_crossfade_sum() {
     use std::num::NonZeroU32;
 
@@ -159,6 +161,8 @@ pub(super) async fn render_effect_window(harness: &OfflinePlayer, frames: usize)
 
 #[cfg(not(rtsan))]
 #[kithara::test(tokio)]
+#[case::portable(; cfg(not(android)))]
+#[case::android(platform = android)]
 async fn deck_multiband_eq_keeps_pcm_and_settings_across_a_host_rate_change() {
     deck_eq_format_change(true).await;
 }
@@ -169,6 +173,8 @@ async fn deck_multiband_eq_keeps_pcm_and_settings_across_a_host_rate_change() {
         "kithara_render_probe=trace,kithara_decode_probe=trace,kithara_audio_probe=trace,kithara_worker_probe=trace,kithara_test::host_rate_telemetry=info,host_rate_feed_intervals=info,warp_target_cost=debug"
     )
 )]
+#[case::portable(; cfg(not(android)))]
+#[case::android(platform = android)]
 async fn nonblocking_deck_multiband_eq_keeps_pcm_and_settings_across_a_host_rate_change() {
     #[cfg(not(any(feature = "flash", feature = "no-block", rtsan)))]
     let sampling = kithara::platform::tokio::task::spawn(trace_native_feeds());
@@ -415,6 +421,8 @@ async fn deck_eq_format_change(block_on_underrun: bool) {
 /// realtime sanitizer the callback must neither allocate nor free: the cleared
 /// effect leaves through the receipt.
 #[kithara::test(tokio)]
+#[case::portable(; cfg(not(android)))]
+#[case::android(platform = android)]
 async fn deck_fx_install_change_and_clear_during_playback() {
     use kithara::play::{DeckFxChange, FxMix};
     use kithara_command::When;
@@ -478,6 +486,8 @@ async fn deck_fx_install_change_and_clear_during_playback() {
 /// neither allocate nor free: the delay arrives with its history and leaves
 /// through the receipt.
 #[kithara::test(tokio)]
+#[case::portable(; cfg(not(android)))]
+#[case::android(platform = android)]
 async fn deck_fx_delay_install_change_and_clear_during_playback() {
     use kithara::{
         effects::{
@@ -555,6 +565,8 @@ async fn deck_fx_delay_install_change_and_clear_during_playback() {
 /// allocate nor free: the reverb arrives with every ring and leaves through the
 /// receipt.
 #[kithara::test(tokio)]
+#[case::portable(; cfg(not(android)))]
+#[case::android(platform = android)]
 async fn deck_fx_reverb_install_change_and_clear_during_playback() {
     use std::num::NonZeroU32;
 
@@ -642,6 +654,8 @@ async fn render_with_tap() -> (Vec<f32>, Vec<f32>, u64) {
 }
 
 #[kithara::test(tokio)]
+#[case::portable(; cfg(not(android)))]
+#[case::android(platform = android)]
 async fn zero_output_sink_is_processed_beside_graph_out() {
     let (rendered, tapped, drops) = render_with_tap().await;
 
@@ -659,6 +673,8 @@ async fn zero_output_sink_is_processed_beside_graph_out() {
 }
 
 #[kithara::test(tokio)]
+#[case::portable(; cfg(not(android)))]
+#[case::android(platform = android)]
 async fn mix_tap_matches_graph_out_bit_exactly() {
     let (rendered, tapped, _) = render_with_tap().await;
 
@@ -674,6 +690,8 @@ async fn mix_tap_matches_graph_out_bit_exactly() {
 }
 
 #[kithara::test(tokio)]
+#[case::portable(; cfg(not(android)))]
+#[case::android(platform = android)]
 async fn a_tap_armed_before_playback_reaches_the_graph_it_waits_for() {
     let harness =
         OfflinePlayer::with_sample_rate(OfflinePlayerOptions::builder().build(), SAMPLE_RATE).await;
@@ -716,6 +734,8 @@ async fn a_tap_armed_before_playback_reaches_the_graph_it_waits_for() {
 }
 
 #[kithara::test(tokio)]
+#[case::portable(; cfg(not(android)))]
+#[case::android(platform = android)]
 async fn the_tap_keeps_feeding_across_a_device_route_restart() {
     let harness = playing_harness().await;
     let mut tap = harness
@@ -746,6 +766,8 @@ async fn the_tap_keeps_feeding_across_a_device_route_restart() {
 }
 
 #[kithara::test(tokio)]
+#[case::portable(; cfg(not(android)))]
+#[case::android(platform = android)]
 async fn mix_tap_overflow_drops_exactly_the_capacity_deficit() {
     const TIGHT_CAPACITY: usize = 2_048;
 
@@ -774,6 +796,8 @@ async fn mix_tap_overflow_drops_exactly_the_capacity_deficit() {
 }
 
 #[kithara::test(tokio)]
+#[case::portable(; cfg(not(android)))]
+#[case::android(platform = android)]
 async fn second_enable_is_rejected_and_disable_releases_the_writer() {
     let harness = playing_harness().await;
     let tap = harness
@@ -814,6 +838,8 @@ async fn second_enable_is_rejected_and_disable_releases_the_writer() {
 }
 
 #[kithara::test(tokio)]
+#[case::portable(; cfg(not(android)))]
+#[case::android(platform = android)]
 async fn the_master_and_output_taps_run_together() {
     let harness = playing_harness().await;
     let mut master = harness

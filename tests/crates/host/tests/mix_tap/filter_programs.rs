@@ -96,8 +96,10 @@ async fn loaded_filter_source(source: String) -> (OfflinePlayer, Underruns) {
         "warn,kithara_render_probe=trace,kithara_worker_probe=trace,kithara_test::host_rate_telemetry=info"
     )
 )]
-#[case::inside_callback(0)]
-#[case::callback_edge(47)]
+#[case::inside_callback(0; cfg(not(android)))]
+#[case::callback_edge(47; cfg(not(android)))]
+#[case::android_inside_callback(platform = android, 0)]
+#[case::android_callback_edge(platform = android, 47)]
 async fn public_knob_turns_programs_and_takeover_reach_the_host(#[case] phase: u64) {
     let (harness, mut underruns) =
         loaded_filter_source(asset_source(&assets::fixed_constant_wav_cd_half_44100())).await;
@@ -226,6 +228,8 @@ async fn public_knob_turns_programs_and_takeover_reach_the_host(#[case] phase: u
 }
 
 #[kithara::test(tokio)]
+#[case::portable(; cfg(not(android)))]
+#[case::android(platform = android)]
 async fn filter_tail_and_programme_outlive_source_eof_and_close_while_owned() {
     let (harness, mut underruns) =
         loaded_filter_source(asset_source(&assets::fixed_constant_wav_cd_half_4410())).await;

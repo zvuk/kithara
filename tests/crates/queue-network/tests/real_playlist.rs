@@ -99,11 +99,11 @@ fn assert_monotonic_nondecreasing(samples: &[f64], url: &str) {
         DecoderBackend::Apple,
         AbrMode::Auto(None)
     )]
-#[case::silvercomet_mp3_android(
+#[case::silvercomet_mp3_android(platform = android,
         "https://stream.silvercomet.top/track.mp3",
         42,
         DecoderBackend::Android,
-        AbrMode::Auto(None); cfg(android))]
+        AbrMode::Auto(None))]
 #[case::silvercomet_hls_symphonia_auto(
     "https://stream.silvercomet.top/hls/master.m3u8",
     42,
@@ -137,11 +137,11 @@ fn assert_monotonic_nondecreasing(samples: &[f64], url: &str) {
         DecoderBackend::Apple,
         AbrMode::manual(2)
     )]
-#[case::silvercomet_hls_android(
+#[case::silvercomet_hls_android(platform = android,
         "https://stream.silvercomet.top/hls/master.m3u8",
         42,
         DecoderBackend::Android,
-        AbrMode::Auto(None); cfg(android))]
+        AbrMode::Auto(None))]
 #[case::silvercomet_drm_symphonia_auto(
     "https://stream.silvercomet.top/drm/master.m3u8",
     42,
@@ -175,11 +175,11 @@ fn assert_monotonic_nondecreasing(samples: &[f64], url: &str) {
         DecoderBackend::Apple,
         AbrMode::manual(2)
     )]
-#[case::silvercomet_drm_android(
+#[case::silvercomet_drm_android(platform = android,
         "https://stream.silvercomet.top/drm/master.m3u8",
         42,
         DecoderBackend::Android,
-        AbrMode::Auto(None); cfg(android))]
+        AbrMode::Auto(None))]
 #[case::zvuk_drm_1_symphonia(
     "https://cdn-hls-slicer.zvuk.com/drm/track/5807750_3/master.m3u8",
     42,
@@ -191,11 +191,11 @@ fn assert_monotonic_nondecreasing(samples: &[f64], url: &str) {
         DecoderBackend::Apple,
         AbrMode::Auto(None)
     )]
-#[case::zvuk_drm_1_android(
+#[case::zvuk_drm_1_android(platform = android,
         "https://cdn-hls-slicer.zvuk.com/drm/track/5807750_3/master.m3u8",
         42,
         DecoderBackend::Android,
-        AbrMode::Auto(None); cfg(android))]
+        AbrMode::Auto(None))]
 #[case::zvuk_drm_2_symphonia(
     "https://cdn-hls-slicer.zvuk.com/drm/track/160830411_2/master.m3u8",
     42,
@@ -207,11 +207,11 @@ fn assert_monotonic_nondecreasing(samples: &[f64], url: &str) {
         DecoderBackend::Apple,
         AbrMode::Auto(None)
     )]
-#[case::zvuk_drm_2_android(
+#[case::zvuk_drm_2_android(platform = android,
         "https://cdn-hls-slicer.zvuk.com/drm/track/160830411_2/master.m3u8",
         42,
         DecoderBackend::Android,
-        AbrMode::Auto(None); cfg(android))]
+        AbrMode::Auto(None))]
 #[case::zvuk_prod_drm_flac_apple(platform = apple, "https://cdn-hls-slicer.zvuk.com/drm/track/125895892_2/master.m3u8",
         42,
         DecoderBackend::Apple,
@@ -324,7 +324,7 @@ where
 #[kithara::test(tokio, tracing("kithara_test::playlist_progress=info"))]
 #[case::symphonia(DecoderBackend::Symphonia)]
 #[case::apple(platform = apple, DecoderBackend::Apple)]
-#[case::android(DecoderBackend::Android; cfg(android))]
+#[case::android(platform = android, DecoderBackend::Android)]
 async fn queue_playlist_behavior(#[case] backend: DecoderBackend) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     kithara_integration_tests::apple_warmup::warm_if_apple(backend);
@@ -745,7 +745,7 @@ async fn seam_out_of(
 #[kithara::test(tokio)]
 #[case::symphonia(DecoderBackend::Symphonia)]
 #[case::apple(platform = apple, DecoderBackend::Apple)]
-#[case::android(DecoderBackend::Android; cfg(android))]
+#[case::android(platform = android, DecoderBackend::Android)]
 async fn hls_hands_over_to_mpeg_at_its_own_end(#[case] backend: DecoderBackend) {
     /// Sixty seconds of tones in ten segments, the shortest real HLS
     /// stream this playlist has.

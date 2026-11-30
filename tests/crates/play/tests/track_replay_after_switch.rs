@@ -163,8 +163,10 @@ async fn wait_for_current_track(
 /// `PlayWorker::load`. If the shortcut bypasses re-arming, the new read path
 /// observes a still-closed gate and never makes progress.
 #[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(120)))]
-#[case::plain(replay_plain().await)]
-#[case::aes128(replay_encrypted().await)]
+#[case::plain(replay_plain().await; cfg(not(android)))]
+#[case::aes128(replay_encrypted().await; cfg(not(android)))]
+#[case::android_plain(platform = android, replay_plain().await)]
+#[case::android_aes128(platform = android, replay_encrypted().await)]
 async fn replay_track_after_switch_does_not_hang_loader(
     #[case] tracks: (FixtureMode, TestServerHelper, Url, Url),
 ) {
@@ -281,8 +283,10 @@ async fn wait_for_position(
 /// restart from A's head instead of continuing along B. The crossfade
 /// case mirrors the GUI Prev button (`Transition::Crossfade`, cf=5 s).
 #[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(120)))]
-#[case::cut(0.0, Transition::None)]
-#[case::crossfade(5.0, Transition::Crossfade)]
+#[case::cut(0.0, Transition::None; cfg(not(android)))]
+#[case::crossfade(5.0, Transition::Crossfade; cfg(not(android)))]
+#[case::android_cut(platform = android, 0.0, Transition::None)]
+#[case::android_crossfade(platform = android, 5.0, Transition::Crossfade)]
 async fn switch_back_to_mp3_restarts_audio_not_just_ui(
     #[case] crossfade_seconds: f32,
     #[case] transition: Transition,
