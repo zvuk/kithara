@@ -37,11 +37,22 @@ fn round_trip(document: RawBeatGrid) -> (BeatGridModel, Value) {
     for (a, b) in before.as_raw().beats.iter().zip(&after.as_raw().beats) {
         assert_eq!(a.at.to_bits(), b.at.to_bits());
         assert_eq!(a.ordinal, b.ordinal);
-        assert_eq!(a.confidence.map(f32::to_bits), b.confidence.map(f32::to_bits));
+        assert_eq!(
+            a.confidence.map(f32::to_bits),
+            b.confidence.map(f32::to_bits)
+        );
     }
-    for (a, b) in before.as_raw().downbeats.iter().zip(&after.as_raw().downbeats) {
+    for (a, b) in before
+        .as_raw()
+        .downbeats
+        .iter()
+        .zip(&after.as_raw().downbeats)
+    {
         assert_eq!(a.at.to_bits(), b.at.to_bits());
-        assert_eq!(a.confidence.map(f32::to_bits), b.confidence.map(f32::to_bits));
+        assert_eq!(
+            a.confidence.map(f32::to_bits),
+            b.confidence.map(f32::to_bits)
+        );
     }
     (after, encoded)
 }
@@ -99,7 +110,10 @@ fn malformed_laws_counts_and_ordinal_arithmetic_are_rejected() {
         ("/beats/regular/period", json!(f64::MAX)),
         ("/beats/regular/phase", json!(f64::MAX)),
         ("/beats/regular/ordinals", json!([])),
-        ("/beats/regular/ordinals", json!([-4, -3, -2, -1, 0, 1, 2, 2])),
+        (
+            "/beats/regular/ordinals",
+            json!([-4, -3, -2, -1, 0, 1, 2, 2]),
+        ),
         (
             "/beats/regular/ordinals",
             json!([0, 1, 2, 3, 4, 5, 6, 9_007_199_254_740_993_i64]),
@@ -162,7 +176,10 @@ fn counted_ordinals_preserve_large_origins_and_the_count_limit() {
     let mut document = regular_document();
     document["beats"]["regular"]["ordinals"]["count"] = json!(u16::MAX);
     document["beats"]["regular"]["confidence"] = json!(vec![None::<f32>; usize::from(u16::MAX)]);
-    document.as_object_mut().expect("document").remove("duration");
+    document
+        .as_object_mut()
+        .expect("document")
+        .remove("duration");
     let raw: RawBeatGrid = serde_json::from_value(document).expect("bounded maximum count");
     let (model, _) = round_trip(raw);
     assert_eq!(model.as_raw().beats.len(), usize::from(u16::MAX));

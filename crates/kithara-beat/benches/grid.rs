@@ -41,7 +41,8 @@ fn explicit_bytes(raw: &RawBeatGrid) -> Vec<u8> {
         .expect("JSON map");
     doc.serialize_field("state", &raw.state).expect("state");
     if let Some(duration) = raw.duration {
-        doc.serialize_field("duration", &duration).expect("duration");
+        doc.serialize_field("duration", &duration)
+            .expect("duration");
     }
     if let Some(meter) = raw.meter {
         doc.serialize_field("meter", &meter).expect("meter");
