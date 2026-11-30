@@ -4809,7 +4809,6 @@ dependencies = [
  "kithara-test-utils",
  "serde",
  "serde_json",
- "sha2 0.11.1",
  "signal-hook",
  "tempfile",
  "thiserror 2.0.21",
