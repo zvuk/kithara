@@ -6,6 +6,7 @@ use std::{
 };
 
 use anyhow::Result;
+use kithara_devtools_arch::test_targets_for_platform;
 use kithara_devtools_context::{
     common::project::{
         AuditClippyConfig, HealthConfig, KnownFlake, LintExcludeConfig, OrphansConfig, PerfConfig,
@@ -19,7 +20,7 @@ use kithara_devtools_context::{
 use tempfile::TempDir;
 
 use super::{
-    command::{execute, requested_lane},
+    command::{execute, requested_lane, requested_lane_for_workspace},
     consts,
     request::TestRequest,
     selection::{lane_features, requested, select_lane, validate_config},
@@ -1578,4 +1579,437 @@ fn a_narrowing_flag_without_a_filterset_is_refused() {
             "{args:?}: {error:#}"
         );
     }
+}
+
+fn narrowing_workspace() -> (TempDir, ProjectConfig) {
+    let temp = TempDir::new().expect("narrowing workspace");
+    let root = temp.path();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = ['demo-facade', 'demo-net', 'demo-suite', 'demo-support']\nresolver = '3'\n",
+    )
+    .expect("workspace manifest");
+
+    for dir in [
+        "demo-facade/src",
+        "demo-net/src/outer/nested",
+        "demo-net/tests",
+        "demo-suite/tests",
+        "demo-suite/custom_dir",
+        "demo-support/src",
+    ] {
+        fs::create_dir_all(root.join(dir)).expect("package directory");
+    }
+
+    fs::write(
+        root.join("demo-facade/Cargo.toml"),
+        "[package]\nname = 'demo-facade'\nversion = '0.1.0'\nedition = '2024'\n\
+         [features]\n\
+         default = ['net']\n\
+         net = ['dep:demo-net']\n\
+         native-net = ['demo-net?/client-native']\n\
+         virtual-time = ['demo-support/virtual-time']\n\
+         [dependencies]\n\
+         demo-net = { path = '../demo-net', optional = true }\n\
+         demo-support = { path = '../demo-support' }\n",
+    )
+    .expect("facade manifest");
+    fs::write(root.join("demo-facade/src/lib.rs"), "").expect("facade lib");
+
+    fs::write(
+        root.join("demo-net/Cargo.toml"),
+        "[package]\nname = 'demo-net'\nversion = '0.1.0'\nedition = '2024'\n\
+         [features]\n\
+         client-native = []\n\
+         virtual-time = []\n\
+         [dependencies]\n\
+         demo-support = { path = '../demo-support' }\n",
+    )
+    .expect("net manifest");
+    fs::write(
+        root.join("demo-net/src/lib.rs"),
+        "mod outer {\n    mod nested;\n}\n",
+    )
+    .expect("net lib");
+    fs::write(root.join("demo-net/src/outer/nested.rs"), "mod leaf;\n").expect("net nested");
+    fs::write(
+        root.join("demo-net/src/outer/nested/leaf.rs"),
+        "#[kithara::test(platform = demo_os)]\nfn net_platform_contract() {}\n",
+    )
+    .expect("net leaf");
+    fs::write(
+        root.join("demo-net/tests/net_extra.rs"),
+        "#[test]\nfn portable_only() {}\n",
+    )
+    .expect("net extra");
+
+    write_narrowing_suite(root);
+
+    fs::write(
+        root.join("demo-support/Cargo.toml"),
+        "[package]\nname = 'demo-support'\nversion = '0.1.0'\nedition = '2024'\n\
+         [features]\nvirtual-time = []\n",
+    )
+    .expect("support manifest");
+    fs::write(
+        root.join("demo-support/src/lib.rs"),
+        "// platform = demo_os\npub const MARKER: &str = \"platform = demo_os\";\n",
+    )
+    .expect("support lib");
+
+    let mut project = synthetic_project();
+    project.test.features.clear();
+    project.test.platforms.insert(
+        "mobile-sim".to_owned(),
+        kithara_devtools_context::common::project::TestPlatformConfig {
+            filter: "test(/(^|::)platform_mobile_sim_/)".to_owned(),
+        },
+    );
+    project.test.net_backends.insert(
+        "native".to_owned(),
+        TestNetBackendConfig {
+            features: vec!["demo-facade/native-net".to_owned()],
+        },
+    );
+    project.test.lanes.insert(
+        "platform-lane".to_owned(),
+        TestLaneConfig {
+            cargo: TestCargoOptions {
+                packages: vec![
+                    "demo-facade".to_owned(),
+                    "demo-net".to_owned(),
+                    "demo-suite".to_owned(),
+                    "demo-support".to_owned(),
+                ],
+                ..TestCargoOptions::default()
+            },
+            ..TestLaneConfig::default()
+        },
+    );
+    project.test.lanes.insert(
+        "filtered-lane".to_owned(),
+        TestLaneConfig {
+            cargo: TestCargoOptions {
+                packages: vec![
+                    "demo-facade".to_owned(),
+                    "demo-net".to_owned(),
+                    "demo-suite".to_owned(),
+                    "demo-support".to_owned(),
+                ],
+                ..TestCargoOptions::default()
+            },
+            runner: TestRunner::Nextest(TestNextestRunner {
+                filter: Some("binary(custom_suite) | package(=demo-net)".to_owned()),
+                ..TestNextestRunner::default()
+            }),
+            ..TestLaneConfig::default()
+        },
+    );
+    project.test.lanes.insert(
+        "support-only".to_owned(),
+        TestLaneConfig {
+            cargo: TestCargoOptions {
+                packages: vec!["demo-support".to_owned()],
+                ..TestCargoOptions::default()
+            },
+            ..TestLaneConfig::default()
+        },
+    );
+    (temp, project)
+}
+
+fn write_narrowing_suite(root: &Path) {
+    fs::write(
+        root.join("demo-suite/Cargo.toml"),
+        "[package]\nname = 'demo-suite'\nversion = '0.1.0'\nedition = '2024'\n\
+         autotests = false\n\
+         [features]\n\
+         remote = []\n\
+         [[test]]\nname = 'suite'\npath = 'tests/suite.rs'\n\
+         [[test]]\nname = 'custom_suite'\npath = 'custom_dir/entry.rs'\n\
+         [[test]]\nname = 'other'\npath = 'tests/other.rs'\n\
+         [[test]]\nname = 'gated'\npath = 'tests/gated.rs'\nrequired-features = ['remote']\n",
+    )
+    .expect("suite manifest");
+    fs::write(
+        root.join("demo-suite/tests/suite.rs"),
+        "#[path = \"cases.rs\"]\nmod cases;\n",
+    )
+    .expect("suite entry");
+    fs::write(
+        root.join("demo-suite/tests/cases.rs"),
+        "#[kithara::test]\nfn portable_case() {}\n\
+         #[kithara::test]\n\
+         #[case::portable(0)]\n\
+         #[case::native(platform = demo_os, 1)]\n\
+         #[case::sim(platform = mobile_sim, 2)]\n\
+         fn mixed_contract() {}\n",
+    )
+    .expect("suite cases");
+    fs::write(root.join("demo-suite/custom_dir/entry.rs"), "mod sub;\n").expect("custom entry");
+    fs::write(
+        root.join("demo-suite/custom_dir/sub.rs"),
+        "#[kithara::test(platform = mobile_sim)]\nfn sim_custom_contract() {}\n",
+    )
+    .expect("custom sub");
+    fs::write(
+        root.join("demo-suite/tests/other.rs"),
+        "#[test]\nfn portable_suite() {}\n",
+    )
+    .expect("other test");
+    fs::write(
+        root.join("demo-suite/tests/gated.rs"),
+        "#[kithara::test(platform = demo_os)]\nfn gated_contract() {}\n",
+    )
+    .expect("gated test");
+}
+
+#[test]
+fn narrow_package_restricts_build_to_that_package_and_projects_facade_features() {
+    let (temp, project) = narrowing_workspace();
+    let request = request_of(&[
+        "--net-backend=native",
+        "--narrow=package(=demo-net)",
+        "--flash=on",
+    ])
+    .expect("parse request");
+
+    let lane = requested_lane_for_workspace(
+        &project.test,
+        temp.path(),
+        "workspace",
+        &request,
+        test_targets_for_platform,
+    )
+    .expect("narrowed workspace lane");
+    let args = args_of(
+        &lane
+            .command(NextestAction::Run, &request.passthrough)
+            .expect("command"),
+    );
+
+    assert!(!args.contains(&"--workspace".to_owned()), "{args:?}");
+    assert_eq!(lane.cargo.packages, ["demo-net"]);
+    assert!(!lane.cargo.lib && lane.cargo.tests.is_empty(), "{args:?}");
+    assert_eq!(
+        lane.features,
+        [
+            "demo-net/client-native",
+            "demo-support/virtual-time",
+            "virtual-time",
+        ]
+    );
+}
+
+#[test]
+fn platform_restriction_narrows_build_to_declaring_packages_and_targets() {
+    let (temp, project) = narrowing_workspace();
+    let request = request_of(&["--lane=platform-lane", "--platform=demo-os", "--flash=on"])
+        .expect("parse request");
+
+    let lane = requested_lane_for_workspace(
+        &project.test,
+        temp.path(),
+        "platform-lane",
+        &request,
+        test_targets_for_platform,
+    )
+    .expect("narrowed platform lane");
+    let args = args_of(
+        &lane
+            .command(NextestAction::Run, &request.passthrough)
+            .expect("command"),
+    );
+
+    assert_eq!(lane.cargo.packages, ["demo-net", "demo-suite"]);
+    assert!(lane.cargo.lib, "{args:?}");
+    assert_eq!(lane.cargo.tests, ["suite"]);
+    assert_eq!(
+        filtersets(&args),
+        ["test(/(^|::)platform_demo_os_/)"],
+        "mixed binary keeps exact platform filter: {args:?}"
+    );
+    assert!(
+        args.windows(2).any(|pair| pair == ["-p", "demo-net"])
+            && args.windows(2).any(|pair| pair == ["-p", "demo-suite"])
+            && !args.contains(&"demo-facade".to_owned())
+            && !args.contains(&"demo-support".to_owned())
+            && args.contains(&"--lib".to_owned())
+            && args.windows(2).any(|pair| pair == ["--test", "suite"])
+            && !args.contains(&"custom_suite".to_owned())
+            && !args.contains(&"net_extra".to_owned())
+            && !args.contains(&"other".to_owned())
+            && !args.contains(&"gated".to_owned()),
+        "{args:?}"
+    );
+}
+
+#[test]
+fn arbitrary_configured_platform_selects_mixed_and_custom_path_targets() {
+    let (temp, project) = narrowing_workspace();
+    let (lane, passthrough) = resolve_lane_for_workspace(
+        &project,
+        temp.path(),
+        &[
+            "--lane=platform-lane",
+            "--platform=mobile-sim",
+            "--flash=off",
+            "--target",
+            "aarch64-apple-ios-sim",
+        ]
+        .map(str::to_owned),
+        test_targets_for_platform,
+    )
+    .expect("narrowed mobile-sim lane");
+    let args = args_of(
+        &lane
+            .command(NextestAction::Run, &passthrough)
+            .expect("command"),
+    );
+
+    assert_eq!(lane.cargo.packages, ["demo-suite"]);
+    assert!(!lane.cargo.lib, "{args:?}");
+    assert_eq!(lane.cargo.tests, ["custom_suite", "suite"]);
+    assert_eq!(filtersets(&args), ["test(/(^|::)platform_mobile_sim_/)"]);
+    assert!(
+        args.windows(2)
+            .any(|pair| pair == ["--target", "aarch64-apple-ios-sim"]),
+        "{args:?}"
+    );
+}
+
+#[test]
+fn lane_filter_platform_and_narrow_intersect_packages_and_targets() {
+    let (temp, project) = narrowing_workspace();
+    let by_narrow = request_of(&[
+        "--lane=platform-lane",
+        "--platform=demo-os",
+        "--narrow=package(=demo-suite)",
+        "--flash=off",
+    ])
+    .expect("parse narrow request");
+    let narrow_lane = requested_lane_for_workspace(
+        &project.test,
+        temp.path(),
+        "platform-lane",
+        &by_narrow,
+        test_targets_for_platform,
+    )
+    .expect("intersected lane");
+    assert_eq!(narrow_lane.cargo.packages, ["demo-suite"]);
+    assert!(!narrow_lane.cargo.lib);
+    assert_eq!(narrow_lane.cargo.tests, ["suite"]);
+
+    let by_lane_filter = request_of(&[
+        "--lane=filtered-lane",
+        "--platform=mobile-sim",
+        "--flash=off",
+    ])
+    .expect("parse filtered-lane request");
+    let filtered_lane = requested_lane_for_workspace(
+        &project.test,
+        temp.path(),
+        "filtered-lane",
+        &by_lane_filter,
+        test_targets_for_platform,
+    )
+    .expect("lane filter intersected with platform");
+    assert_eq!(filtered_lane.cargo.packages, ["demo-suite"]);
+    assert!(!filtered_lane.cargo.lib);
+    assert_eq!(filtered_lane.cargo.tests, ["custom_suite"]);
+}
+
+#[test]
+fn empty_platform_or_narrow_selection_fails_without_building_the_whole_lane() {
+    let (temp, project) = narrowing_workspace();
+
+    let empty_platform =
+        request_of(&["--lane=support-only", "--platform=demo-os"]).expect("parse platform request");
+    let platform_error = requested_lane_for_workspace(
+        &project.test,
+        temp.path(),
+        "support-only",
+        &empty_platform,
+        test_targets_for_platform,
+    )
+    .expect_err("no platform tests in demo-support");
+    assert!(
+        format!("{platform_error:#}").contains("matches no test targets for platform `demo-os`"),
+        "{platform_error:#}"
+    );
+
+    let disjoint_narrow = request_of(&["--lane=support-only", "--narrow=package(=demo-net)"])
+        .expect("parse narrow request");
+    let narrow_error = requested_lane_for_workspace(
+        &project.test,
+        temp.path(),
+        "support-only",
+        &disjoint_narrow,
+        test_targets_for_platform,
+    )
+    .expect_err("disjoint package selection");
+    assert!(
+        format!("{narrow_error:#}").contains("matches no test targets"),
+        "{narrow_error:#}"
+    );
+}
+
+#[test]
+fn an_inactive_same_named_target_cannot_expand_a_platform_build() {
+    let temp = TempDir::new().expect("sibling workspace");
+    let root = temp.path();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = ['pkg-a', 'pkg-b']\nresolver = '3'\n",
+    )
+    .expect("workspace manifest");
+    for dir in ["pkg-a/tests", "pkg-b/src", "pkg-b/tests"] {
+        fs::create_dir_all(root.join(dir)).expect("package directory");
+    }
+    fs::write(
+        root.join("pkg-a/Cargo.toml"),
+        "[package]\nname = 'pkg-a'\nversion = '0.1.0'\nedition = '2024'\n\
+         autotests = false\n\
+         [[test]]\nname = 'suite'\npath = 'tests/suite.rs'\n\
+         [[test]]\nname = 'unused'\npath = 'tests/unused.rs'\n",
+    )
+    .expect("pkg-a manifest");
+    fs::write(
+        root.join("pkg-a/tests/suite.rs"),
+        "#[kithara::test(platform = demo_os)]\nfn a_contract() {}\n",
+    )
+    .expect("pkg-a suite");
+    fs::write(root.join("pkg-a/tests/unused.rs"), "").expect("pkg-a unused");
+
+    fs::write(
+        root.join("pkg-b/Cargo.toml"),
+        "[package]\nname = 'pkg-b'\nversion = '0.1.0'\nedition = '2024'\n\
+         autotests = false\n\
+         [features]\nremote = []\n\
+         [[test]]\nname = 'suite'\npath = 'tests/suite.rs'\nrequired-features = ['remote']\n",
+    )
+    .expect("pkg-b manifest");
+    fs::write(
+        root.join("pkg-b/src/lib.rs"),
+        "#[kithara::test(platform = demo_os)]\nfn b_contract() {}\n",
+    )
+    .expect("pkg-b lib");
+    fs::write(root.join("pkg-b/tests/suite.rs"), "").expect("pkg-b suite");
+
+    let mut project = synthetic_project();
+    project.test.features.clear();
+    let request = request_of(&["--platform=demo-os", "--flash=off"]).expect("parse request");
+    let error = requested_lane_for_workspace(
+        &project.test,
+        root,
+        "workspace",
+        &request,
+        test_targets_for_platform,
+    )
+    .expect_err("Cargo cannot select the active suite without selecting the inactive one");
+
+    assert!(
+        format!("{error:#}").contains("inactive test target `pkg-b::suite`"),
+        "{error:#}"
+    );
 }

@@ -5562,6 +5562,7 @@ dependencies = [
  "clap",
  "guppy",
  "hex",
+ "kithara-devtools-arch",
  "kithara-devtools-context",
  "nextest-filtering",
  "serde",
