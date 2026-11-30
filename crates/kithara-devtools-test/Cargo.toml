@@ -17,9 +17,11 @@ clap = { workspace = true }
 guppy = { workspace = true }
 hex = { workspace = true }
 nextest-filtering = { workspace = true }
+proc-macro2 = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
+syn = { workspace = true, features = ["full", "visit"] }
 toml = { workspace = true }
 tracing = { workspace = true }
 which = { workspace = true }

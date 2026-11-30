@@ -13,6 +13,7 @@ use kithara_devtools_context::{
 };
 
 use super::{
+    build_scope,
     draft::{DraftScope, PR_TESTS_ENV},
     inventory::{TestId, admit_expected, list_selection},
     package_build,
@@ -50,9 +51,10 @@ pub fn run(args: &TestArgs, ctx: &Ctx) -> Result<()> {
     let test = &ctx.config.test;
 
     let block = std::env::var(PR_TESTS_ENV).ok();
-    let plan = plan(test, root, &request, block.as_deref())?.admit(test, &request, |lane| {
-        list_selection(lane, &request.passthrough, root)
-    })?;
+    let plan =
+        plan(test, root, &request, block.as_deref())?.admit(test, root, &request, |lane| {
+            list_selection(lane, &request.passthrough, root)
+        })?;
     if let Some(output) = &request.selection_output {
         plan.write_selection(&root.join(output))?;
     }
@@ -64,8 +66,11 @@ pub fn run(args: &TestArgs, ctx: &Ctx) -> Result<()> {
         }
         Plan::Draft { lane, scope } => run_draft(test, root, lane, &scope, &request),
         Plan::Rest { lane, scope } => {
-            let mut command =
-                rest_command(requested_lane(test, lane, &request)?, &scope, &request)?;
+            let mut command = rest_command(
+                requested_lane_for_workspace(test, root, lane, &request)?,
+                &scope,
+                &request,
+            )?;
             execute(test, root, lane, &mut command)
         }
     }
@@ -78,7 +83,7 @@ pub(super) fn run_draft(
     scope: &DraftScope,
     request: &TestRequest,
 ) -> Result<()> {
-    let resolved = requested_lane(test, lane, request)?;
+    let resolved = requested_lane_for_workspace(test, root, lane, request)?;
     let admitted = package_build::admit(resolved, scope, request, root)?;
     let mut command = draft_command(admitted, scope, request)?;
     execute(test, root, lane, &mut command)
@@ -120,6 +125,7 @@ impl Plan<'_> {
     fn admit(
         self,
         test: &TestCommandConfig,
+        root: &Path,
         request: &TestRequest,
         mut list: impl FnMut(&ResolvedLane) -> Result<BTreeSet<TestId>>,
     ) -> Result<Self> {
@@ -135,7 +141,7 @@ impl Plan<'_> {
         else {
             return Ok(self);
         };
-        let resolved = requested_lane(test, lane, request)?;
+        let resolved = requested_lane_for_workspace(test, root, lane, request)?;
         let has_required_case =
             |cases: BTreeSet<TestId>| cases.iter().any(|(_, name)| name.starts_with(prefix));
         if !has_required_case(list(&resolved)?) {
@@ -224,7 +230,7 @@ pub(super) fn run_lane(
     lane_name: &str,
     request: &TestRequest,
 ) -> Result<()> {
-    let lane = requested_lane(test, lane_name, request)?;
+    let lane = requested_lane_for_workspace(test, root, lane_name, request)?;
     if let Some(path) = &request.expected_tests {
         admit_expected(&lane, &request.passthrough, root, &root.join(path))?;
     }
@@ -249,6 +255,18 @@ pub(super) fn execute(
         )
     })?;
     evidence.verdict(lane_name, &test.known_flakes, status.code())
+}
+
+/// The lane as `request` asks for it, narrowed to the request's filterset and
+/// to the workspace packages and test targets that can match that selection.
+pub(super) fn requested_lane_for_workspace(
+    test: &TestCommandConfig,
+    root: &Path,
+    lane_name: &str,
+    request: &TestRequest,
+) -> Result<ResolvedLane> {
+    let lane = requested_lane(test, lane_name, request)?;
+    build_scope::narrow(lane, request, test, root)
 }
 
 /// The lane as `request` asks for it, narrowed to the request's filterset.
@@ -320,6 +338,32 @@ pub fn nextest_command_for_lane(
 ) -> Result<Command> {
     let test = &project.test;
     resolve(test, &requested(test, lane_name, None)?)?.command(action, extra)
+}
+
+/// Resolve a test request (`--lane`, `--platform`, `--narrow`, toggles, and
+/// runner arguments) narrowed to the workspace packages and test targets that
+/// can match its selection, returning the narrowed lane and passthrough runner
+/// arguments.
+///
+/// # Errors
+///
+/// Returns an error when request parsing, lane/platform configuration,
+/// workspace metadata resolution, or target matching fails (including when no
+/// active test target matches the selection).
+pub fn resolve_lane_for_workspace(
+    project: &ProjectConfig,
+    root: &Path,
+    args: &[String],
+) -> Result<(ResolvedLane, Vec<String>)> {
+    let request = TestRequest::parse(args)?;
+    let test = &project.test;
+    validate_config(test)?;
+    if let Some(platform) = &request.platform {
+        platform_filter(test, platform)?;
+    }
+    let lane_name = select_lane(test, &request)?;
+    let lane = requested_lane_for_workspace(test, root, lane_name, &request)?;
+    Ok((lane, request.passthrough))
 }
 
 #[cfg(test)]
@@ -475,7 +519,7 @@ mod selection_tests {
             let result =
                 plan(&test, &root, request, block)
                     .unwrap()
-                    .admit(&test, request, |lane| {
+                    .admit(&test, &root, request, |lane| {
                         listed += 1;
                         let TestRunner::Nextest(config) = &lane.runner else {
                             panic!("case prefixes are selected through nextest");
@@ -580,7 +624,7 @@ mod selection_tests {
         ] {
             let admitted = plan(&test, &root, &rest, Some(block))
                 .unwrap()
-                .admit(&test, &rest, |lane| {
+                .admit(&test, &root, &rest, |lane| {
                     let TestRunner::Nextest(config) = &lane.runner else {
                         panic!("case prefixes are selected through nextest");
                     };

@@ -39,6 +39,13 @@ fn fixture(
         );
     }
     fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .expect("write fixture manifest");
+    fs::create_dir(root.join("src")).expect("create fixture src");
+    fs::write(root.join("src/lib.rs"), "").expect("write fixture lib");
+    fs::write(
         root.join("selected.json"),
         json!({"rust-suites": suites}).to_string(),
     )

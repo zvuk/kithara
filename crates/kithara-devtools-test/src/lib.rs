@@ -1,3 +1,4 @@
+mod build_scope;
 mod census;
 mod command;
 mod consts;
@@ -27,7 +28,8 @@ mod unit_graph_tests;
 
 pub use census::{CensusArgs, run as census};
 pub use command::{
-    NextestAction, TestArgs, nextest_command_for_lane, run, selection_receipt, selects_any_lane,
+    NextestAction, TestArgs, nextest_command_for_lane, resolve_lane_for_workspace, run,
+    selection_receipt, selects_any_lane,
 };
 pub use draft::{PR_TESTS_ENV, validate_pr_tests};
 pub use inventory::{TestId, inventory_args, parse_inventory, validate_inventory_case_count};
