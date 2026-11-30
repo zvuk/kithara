@@ -92,7 +92,7 @@ impl Photographer {
         );
         let mut ui = UserInterface::build(element, logical, Cache::default(), &mut self.renderer);
         drop(ui.update(
-            &[],
+            &[iced::Event::Window(iced::window::Event::Rescaled(scale))],
             Cursor::Unavailable,
             &mut self.renderer,
             &mut clipboard::Null,

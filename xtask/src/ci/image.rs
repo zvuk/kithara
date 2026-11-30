@@ -212,6 +212,14 @@ pub(crate) fn linux_build_args(pins: &CiPins) -> Result<Vec<(&'static str, Strin
         ("RTSAN_VERSION", pins.rtsan_version.clone()),
         ("RTSAN_AMD64_SHA256", pins.rtsan_linux_amd64_sha256.clone()),
         ("RTSAN_ARM64_SHA256", pins.rtsan_linux_arm64_sha256.clone()),
+        (
+            "SKILLEVALUATOR_VERSION",
+            pins.skillevaluator_version.clone(),
+        ),
+        ("SKILLSPECTOR_VERSION", pins.skillspector_version.clone()),
+        ("UV_VERSION", pins.uv_version.clone()),
+        ("UV_AMD64_SHA256", pins.uv_linux_amd64_sha256.clone()),
+        ("UV_ARM64_SHA256", pins.uv_linux_arm64_sha256.clone()),
     ];
     for (name, tool) in [
         ("AST_GREP_VERSION", "ast-grep"),
@@ -379,6 +387,26 @@ mod tests {
         let recipe = fs::read_to_string(workspace_root().join("docker/ci.Dockerfile")).unwrap();
         assert!(recipe.contains("/usr/local/bin/wasm-opt"));
         assert!(recipe.contains("binaryen-version_${BINARYEN_VERSION}"));
+    }
+
+    #[test]
+    fn the_toolchain_image_preinstalls_the_pinned_skill_validators() {
+        let pins = &fixture().pins;
+        let arguments: BTreeMap<_, _> = linux_build_args(pins).unwrap().into_iter().collect();
+        for (name, expected) in [
+            ("SKILLEVALUATOR_VERSION", &pins.skillevaluator_version),
+            ("SKILLSPECTOR_VERSION", &pins.skillspector_version),
+            ("UV_VERSION", &pins.uv_version),
+            ("UV_AMD64_SHA256", &pins.uv_linux_amd64_sha256),
+            ("UV_ARM64_SHA256", &pins.uv_linux_arm64_sha256),
+        ] {
+            assert_eq!(arguments.get(name), Some(expected));
+        }
+        let recipe = fs::read_to_string(workspace_root().join("docker/ci.Dockerfile")).unwrap();
+        assert!(recipe.contains("skillevaluator==${SKILLEVALUATOR_VERSION}"));
+        assert!(recipe.contains("skillspector==${SKILLSPECTOR_VERSION}"));
+        assert!(recipe.contains("/usr/local/bin/skillevaluator --version"));
+        assert!(recipe.contains("/usr/local/bin/skillspector --version"));
     }
 
     // The Android lane boots the AVD its pin names on every host, so the Linux

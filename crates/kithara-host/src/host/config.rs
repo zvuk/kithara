@@ -12,15 +12,34 @@ use {
 
 use crate::{HostSettings, consts};
 
+/// Output backend selected for a realtime `Host` session.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum RealtimeOutput {
+    /// Platform audio output device.
+    #[default]
+    Device,
+    /// Device-free realtime pacer that pulls audio blocks on a steady clock and discards samples.
+    Null,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct RealtimeStreamConfig {
+    pub(crate) output: RealtimeOutput,
+    pub(crate) output_block_frames: Option<NonZeroU32>,
+}
+
 /// Configuration for the shared output session owned by `Host`.
 #[cfg_attr(not(feature = "offline"), derive_where::derive_where(Clone))]
 #[non_exhaustive]
 pub enum HostConfig<S> {
-    /// Device-backed platform session.
+    /// Realtime platform session.
     #[non_exhaustive]
     Realtime {
         /// Typed pool the session output chain takes its storage from.
         pools: PoolRegion<S>,
+        /// Output backend for the realtime session. Default: [`RealtimeOutput::Device`].
+        output: RealtimeOutput,
         /// Optional native output callback-size override. `None` preserves the backend default.
         output_block_frames: Option<NonZeroU32>,
         /// Maximum simultaneously open or closing deck scopes. Default: 8.
@@ -75,6 +94,7 @@ impl<S> HostConfig<S> {
     )]
     fn new(
         #[builder(start_fn)] pools: PoolRegion<S>,
+        #[builder(default)] output: RealtimeOutput,
         output_block_frames: Option<NonZeroU32>,
         #[builder(default = consts::MAX_DECKS)] max_decks: NonZeroU16,
         #[builder(default = consts::DECK_CAPACITY)] deck_capacity: NonZeroUsize,
@@ -84,6 +104,7 @@ impl<S> HostConfig<S> {
     ) -> Self {
         Self::Realtime {
             pools,
+            output,
             output_block_frames,
             max_decks,
             deck_capacity,

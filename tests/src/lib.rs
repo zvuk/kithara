@@ -36,7 +36,7 @@ pub mod assets_ext;
 pub mod audio_artifact;
 #[cfg(any(feature = "all", feature = "audio", feature = "wasm"))]
 pub use kithara_test_utils::bufpool as bufpool_ext;
-#[cfg(all(feature = "all", not(target_arch = "wasm32")))]
+#[cfg(all(any(feature = "all", feature = "cochlea"), not(target_arch = "wasm32")))]
 pub mod cochlea;
 #[cfg(any(feature = "all", feature = "audio", feature = "wasm"))]
 pub mod consts;
@@ -91,7 +91,7 @@ pub mod output_continuity;
 pub mod packed_audio;
 #[cfg(all(any(feature = "all", feature = "audio"), not(target_arch = "wasm32")))]
 pub mod pcm_oracle;
-#[cfg(all(feature = "all", not(target_arch = "wasm32")))]
+#[cfg(all(any(feature = "all", feature = "audio"), not(target_arch = "wasm32")))]
 pub mod phase_continuity;
 #[cfg(any(feature = "all", feature = "audio", feature = "wasm"))]
 pub mod reads;
@@ -147,6 +147,11 @@ pub use hls_url::{
 };
 #[cfg(any(feature = "all", feature = "audio", feature = "wasm"))]
 pub use kithara;
+#[cfg(all(
+    feature = "cochlea",
+    not(any(feature = "all", feature = "audio", feature = "wasm"))
+))]
+pub use kithara_test_utils::kithara;
 #[cfg(feature = "all")]
 pub use log_filter::rust_log_filter;
 #[cfg(all(

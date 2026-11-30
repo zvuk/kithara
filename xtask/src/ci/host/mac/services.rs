@@ -41,6 +41,20 @@ impl<'a> ServiceInstaller<'a> {
         Ok(())
     }
 
+    /// Puts this executable where control jobs and the periodic agents run it
+    /// from, so they run the default branch's code rather than the code of the
+    /// last provisioning pass.
+    pub(super) fn replace_binary(&self) -> Result<()> {
+        let source = std::env::current_exe().context("resolving current CI executable")?;
+        let target = self.replaceable_binary();
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+        }
+        replace_executable(&source, &target)?;
+        info!(binary = %target.display(), "replaceable CI executable updated");
+        Ok(())
+    }
+
     pub(super) fn install_cache(&self, binary_directory: &Path) -> Result<()> {
         require_macos()?;
         let root = self.service_root().join("ci-cache");
@@ -204,12 +218,24 @@ impl<'a> ServiceInstaller<'a> {
         self.install_file(&source, &self.installed_binary(), "0755", "root")?;
         let shared = self.config.host.host_root.join("toolchains/shared-bin");
         self.install_directory(&shared, "0755", &self.config.host.ci_user)?;
-        self.install_file(
-            &source,
-            &shared.join(Self::BINARY_NAME),
-            "0755",
-            &self.config.host.ci_user,
-        )
+        let shared_binary = shared.join(Self::BINARY_NAME);
+        if same_path(&source, &shared_binary) {
+            self.process.run(
+                "/usr/sbin/chown",
+                &[
+                    &format!("{}:staff", self.config.host.ci_user),
+                    path_text(&shared_binary)?,
+                ],
+                "set shared CI executable ownership",
+            )?;
+            self.process.run(
+                "/bin/chmod",
+                &["0755", path_text(&shared_binary)?],
+                "set shared CI executable permissions",
+            )
+        } else {
+            self.install_file(&source, &shared_binary, "0755", &self.config.host.ci_user)
+        }
     }
 
     fn install_config(&self, config_path: &Path, pins_path: &Path) -> Result<()> {
@@ -444,7 +470,7 @@ impl<'a> ServiceInstaller<'a> {
     /// cleanup stayed broken: the repository had the fix and the mac kept
     /// running the binary from before it. The bridge daemon already runs from
     /// here for exactly this reason.
-    fn replaceable_binary(&self) -> PathBuf {
+    pub(super) fn replaceable_binary(&self) -> PathBuf {
         self.config
             .host
             .host_root
@@ -479,6 +505,28 @@ fn require_macos() -> Result<()> {
 fn path_text(path: &Path) -> Result<&str> {
     path.to_str()
         .with_context(|| format!("path is not UTF-8: {}", path.display()))
+}
+
+fn same_path(left: &Path, right: &Path) -> bool {
+    left == right
+        || matches!(
+            (fs::canonicalize(left), fs::canonicalize(right)),
+            (Ok(a), Ok(b)) if a == b
+        )
+}
+
+/// Swaps `target` for a copy of `source` in one rename, so a process already
+/// running the old file keeps it and the next one starts the new file.
+#[cfg(unix)]
+fn replace_executable(source: &Path, target: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let staged = target.with_extension("staged");
+    fs::copy(source, &staged)
+        .with_context(|| format!("copying {} to {}", source.display(), staged.display()))?;
+    fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))
+        .with_context(|| format!("making {} executable", staged.display()))?;
+    fs::rename(&staged, target).with_context(|| format!("replacing {}", target.display()))
 }
 
 pub(super) fn xml(value: &str) -> String {
@@ -553,6 +601,30 @@ mod tests {
         Cli,
         ci::{config::fixture, process::Recording},
     };
+
+    /// A control job already running the old executable keeps it; the next
+    /// one starts the new executable, never a half-written file.
+    #[test]
+    fn replacing_the_binary_leaves_running_copies_whole() -> Result<()> {
+        use std::{io::Read as _, os::unix::fs::PermissionsExt};
+
+        let directory = tempfile::tempdir()?;
+        let source = directory.path().join("built");
+        let target = directory.path().join(ServiceInstaller::BINARY_NAME);
+        fs::write(&source, "main head")?;
+        fs::write(&target, "last provision")?;
+        let mut running = fs::File::open(&target)?;
+
+        replace_executable(&source, &target)?;
+
+        let mut kept = String::new();
+        running.read_to_string(&mut kept)?;
+        assert_eq!(kept, "last provision");
+        assert_eq!(fs::read_to_string(&target)?, "main head");
+        assert_eq!(fs::metadata(&target)?.permissions().mode() & 0o777, 0o755);
+        assert_eq!(fs::read_dir(directory.path())?.count(), 2);
+        Ok(())
+    }
 
     #[test]
     fn periodic_agent_commands_are_accepted_by_the_host_cli() -> Result<()> {

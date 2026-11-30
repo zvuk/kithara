@@ -146,14 +146,9 @@ apple:lint:
     expire_in: 30 days
     paths:
       - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
-      - target/quality-report.md
-      - target/trait-mock-audit.md
-      - target/rstest-audit.md
 
-# The oldest toolchain the workspace claims to build on. That is a promise
-# about the crate, not a question about a patch, and answering it costs a full
-# workspace build under a second toolchain — one of the five this pipeline
-# already pays for on a single host. The default branch and nightly keep it.
+# The oldest toolchain the workspace claims to build on. Portable crates are
+# checked on Linux (`linux-msrv`); Mac checks only the Apple package lane.
 apple:msrv:
   extends:
     - .macos-job
@@ -163,16 +158,6 @@ apple:msrv:
   needs: []
   script:
     - just ci run apple-msrv
-
-apple:test-utils:
-  extends:
-    - .macos-job
-    - .rules-integration
-  stage: apple
-  timeout: 60 minutes
-  needs: []
-  script:
-    - just ci run apple-test-utils
 
 # The same suite with the clock left real. It owns a second target directory,
 # so it is another whole build of the workspace, and what it guards is the
@@ -241,9 +226,9 @@ apple:safari:
     - if: $KITHARA_PIPELINE_KIND == "quarantine"
       changes: &safari-inputs
         paths:
-          - tests/wasm-runner/**
-          - tests/wasm-runner-fixture/**
-          - xtask/src/wasm/**
+          - tests/wasm-runner/**/*
+          - tests/wasm-runner-fixture/**/*
+          - xtask/src/wasm/**/*
           - .cargo/config.toml
         compare_to: $KITHARA_QUARANTINE_BASE_SHA
     - if: $KITHARA_PIPELINE_KIND == "branch"

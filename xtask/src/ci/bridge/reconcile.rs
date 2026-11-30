@@ -216,24 +216,13 @@ impl Bridge {
             &pulls,
             |pull| self.base_for(&ledger, &mut workspace, pull, base_sha),
             |pull, verified_base| self.judge_pull(&ledger, pull, verified_base, base_sha),
-            |pull, error, (state, detail)| {
+            |pull, error| {
                 warn!(
                     pull_number = pull.number,
                     head_sha = %pull.head_sha,
                     %error,
                     "GitLab verification tick failed without changing its verdict"
                 );
-                if let Err(error) = self
-                    .github
-                    .report_status(&pull.head_sha, state, &detail, None)
-                {
-                    warn!(
-                        pull_number = pull.number,
-                        head_sha = %pull.head_sha,
-                        %error,
-                        "an unweighed head's verification status could not be published"
-                    );
-                }
             },
         )?;
         let Some(live) = live else {
@@ -297,8 +286,9 @@ impl Bridge {
         })
     }
 
-    /// The base this tick judges `pull` against. A move that cannot be weighed
-    /// is an error: the verdict on the old base does not stand for the new tree.
+    /// The base this tick judges `pull` against. When weighing a moved base
+    /// cannot prove the move is disjoint, the designed decision is to
+    /// re-verify against `current` rather than leave the pull request pending.
     fn base_for(
         &self,
         ledger: &Ledger,
@@ -312,6 +302,13 @@ impl Bridge {
         }
     }
 
+    fn is_trusted(&self, pull: &PullRequest) -> bool {
+        self.config
+            .trusted_authors
+            .iter()
+            .any(|author| author == &pull.author)
+    }
+
     fn moved_base(
         &self,
         ledger: &Ledger,
@@ -320,39 +317,54 @@ impl Bridge {
         latest: Latest,
         current: &str,
     ) -> Result<String> {
-        let workspace = match workspace {
-            Some(workspace) => workspace,
-            None => workspace.insert(self.repo.workspace(current)?),
-        };
         let from = latest.base.clone();
-        let moved = self.repo.moved_paths(&from, current)?;
         let branch = &self.config.github_branch;
+        let trusted = self.is_trusted(pull);
+        let (reach, moved) =
+            if latest.state == VerificationState::Verified && latest.scope == Scope::Full {
+                (MoveReach::Disjoint, None)
+            } else {
+                self.weigh_move(workspace, pull, &from, current)
+            };
         moved_base(
             current,
             latest,
+            reach,
             || {
-                Ok(intersection::reaches(
-                    &moved,
-                    &self.repo.pull_paths(&from, &pull.head_sha)?,
-                    &workspace.members,
+                self.repo
+                    .fetch_pull_head(&self.github, pull.number, &pull.head_sha)?;
+                Ok(matches!(
+                    self.repo.judged_commit(current, &pull.head_sha, !trusted)?,
+                    Judged::Commit(_)
                 ))
             },
             || {
-                let Some(pipeline) = ledger.answering_pipeline(&pull.head_sha, &from)? else {
-                    return Ok(None);
+                let (Some(workspace), Some(moved)) = (workspace.as_ref(), moved.as_deref()) else {
+                    return Ok(Repeatable::Reverify);
                 };
-                let jobs = self.gitlab.downstream_jobs(pipeline)?.failed()?;
-                for job in &jobs {
-                    if !intersection::touches(job, &moved, workspace)? {
-                        return Ok(None);
+                let Some(pipeline) = ledger.answering_pipeline(&pull.head_sha, &from)? else {
+                    return Ok(Repeatable::Keep);
+                };
+                match self.repeatable_jobs(pipeline, moved, workspace) {
+                    Ok(Some(jobs)) => Ok(Repeatable::Repeat(jobs)),
+                    Ok(None) => Ok(Repeatable::Keep),
+                    Err(error) => {
+                        warn!(
+                            pull_number = pull.number,
+                            head_sha = %pull.head_sha,
+                            pipeline,
+                            %error,
+                            "could not determine repeatable failed jobs after main moved; \
+                             re-verifying against the new main"
+                        );
+                        Ok(Repeatable::Reverify)
                     }
                 }
-                Ok((!jobs.is_empty()).then_some(jobs))
             },
             || {
                 let detail = format!(
-                    "GitLab verification with {branch} {from} stands: {branch} {current} changed \
-                     nothing this pull request touches"
+                    "GitLab verification with {branch} {from} stands: {branch} {current} merges \
+                     cleanly"
                 );
                 self.github
                     .report_status(&pull.head_sha, "success", &detail, None)?;
@@ -360,6 +372,81 @@ impl Bridge {
             },
             |jobs| ledger.repeat_failed(&pull.head_sha, &from, current, jobs),
         )
+    }
+
+    fn weigh_move(
+        &self,
+        workspace: &mut Option<Workspace>,
+        pull: &PullRequest,
+        from: &str,
+        current: &str,
+    ) -> (MoveReach, Option<Vec<String>>) {
+        let workspace = match workspace {
+            Some(workspace) => workspace,
+            None => match self.repo.workspace(current) {
+                Ok(loaded) => workspace.insert(loaded),
+                Err(error) => {
+                    warn!(
+                        pull_number = pull.number,
+                        head_sha = %pull.head_sha,
+                        %current,
+                        %error,
+                        "could not read workspace while weighing main move; \
+                         re-verifying against the new main"
+                    );
+                    return (MoveReach::Undecidable, None);
+                }
+            },
+        };
+        let moved = match self.repo.moved_paths(from, current) {
+            Ok(moved) => moved,
+            Err(error) => {
+                warn!(
+                    pull_number = pull.number,
+                    head_sha = %pull.head_sha,
+                    %from,
+                    %current,
+                    %error,
+                    "could not diff moved default-branch paths; re-verifying against the new main"
+                );
+                return (MoveReach::Undecidable, None);
+            }
+        };
+        let pr_paths = match self.repo.pull_paths(from, &pull.head_sha) {
+            Ok(paths) => paths,
+            Err(error) => {
+                warn!(
+                    pull_number = pull.number,
+                    head_sha = %pull.head_sha,
+                    %from,
+                    %error,
+                    "could not diff pull-request paths while weighing main move; \
+                     re-verifying against the new main"
+                );
+                return (MoveReach::Undecidable, Some(moved));
+            }
+        };
+        let reach = if intersection::reaches(&moved, &pr_paths, &workspace.members) {
+            MoveReach::Reaches
+        } else {
+            MoveReach::Disjoint
+        };
+        (reach, Some(moved))
+    }
+
+    fn repeatable_jobs(
+        &self,
+        pipeline: u64,
+        moved: &[String],
+        workspace: &Workspace,
+    ) -> Result<Option<Vec<String>>> {
+        let jobs = self.gitlab.downstream_jobs(pipeline)?.failed()?;
+        for job in &jobs {
+            if !intersection::touches(job, moved, workspace)? {
+                return Ok(None);
+            }
+        }
+        Ok((!jobs.is_empty()).then_some(jobs))
     }
 
     fn verify_pull(
@@ -383,11 +470,7 @@ impl Bridge {
         // touching it. For everyone else the rule stands, and a contributor who
         // cannot open a GitLab merge request is not the one it is aimed at —
         // see the follow-up in `model`.
-        let trusted = self
-            .config
-            .trusted_authors
-            .iter()
-            .any(|author| author == &pull.author);
+        let trusted = self.is_trusted(pull);
         let changed_controls = if trusted {
             Vec::new()
         } else {
@@ -466,7 +549,6 @@ impl Bridge {
             |id, state, detail| {
                 ledger.finish(&pull.head_sha, base_sha, entry.attempt, id, state, detail)
             },
-            release,
         )
     }
 
@@ -735,82 +817,111 @@ fn verification_base(scope: Scope, latest: Option<Latest>, current: &str) -> Bas
     };
     match (scope, latest.state, latest.scope) {
         (Scope::Draft, ..)
-        | (Scope::Full, VerificationState::Testing, _)
+        | (Scope::Full, VerificationState::Testing | VerificationState::Cancelled, _)
         | (Scope::Full, VerificationState::Verified, Scope::Draft) => BaseChoice::On(latest.base),
         _ if latest.base == current => BaseChoice::On(latest.base),
         (Scope::Full, ..) => BaseChoice::Moved(latest),
     }
 }
 
+/// Whether a default-branch move reaches what a pull request changed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum MoveReach {
+    Disjoint,
+    Reaches,
+    Undecidable,
+}
+
+/// How a full rejection is handled when a default-branch move reaches it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum Repeatable {
+    Repeat(Vec<String>),
+    Keep,
+    Reverify,
+}
+
 /// The base a ready head moves to when the default branch moved past its
 /// settled verdict.
 ///
-/// A move that reaches none of what the head changed leaves the verdict where
-/// it is: a pass stands on the new base, and a rejection waits for its author.
-/// A move that reaches a pass judges the head again on the new base, in full.
-/// One that reaches a full rejection runs again only the jobs that failed, and
-/// only when it reached every one of them: the others would fail the same way,
-/// so the rejection waits for its author, whose next push runs everything. A
-/// draft rejected before its pull request turned ready never ran the full set,
-/// so it runs whole.
+/// A full pass stands on the new base whenever the pull request still merges
+/// cleanly into it — advancing the default branch alone must not re-queue a
+/// full pipeline on an already-verified ready head. If the new base conflicts,
+/// the head moves to `current` without carrying forward so `start_pull` rejects
+/// it as unmergeable.
+///
+/// For rejections, a move that reaches none of what the head changed leaves the
+/// rejection waiting for its author. One that reaches a full rejection runs
+/// again only the jobs that failed, and only when it reached every one of them:
+/// the others would fail the same way, so the rejection waits for its author,
+/// whose next push runs everything. A draft rejected before its pull request
+/// turned ready never ran the full set, so it runs whole. When weighing a
+/// rejection genuinely cannot decide, the designed decision is to re-verify
+/// against the new base rather than hold pending.
 fn moved_base(
     current: &str,
     latest: Latest,
-    reaches: impl FnOnce() -> Result<bool>,
-    repeatable: impl FnOnce() -> Result<Option<Vec<String>>>,
+    reach: MoveReach,
+    merges_cleanly: impl FnOnce() -> Result<bool>,
+    repeatable: impl FnOnce() -> Result<Repeatable>,
     carry_forward: impl FnOnce() -> Result<()>,
     repeat_failed: impl FnOnce(Vec<String>) -> Result<()>,
 ) -> Result<String> {
-    let reached = reaches()?;
     match (latest.state, latest.scope) {
-        (VerificationState::Verified, _) => {
-            if !reached {
+        (VerificationState::Verified, Scope::Full) => {
+            if merges_cleanly()? {
                 carry_forward()?;
             }
             Ok(current.to_owned())
         }
-        (_, Scope::Draft) if reached => Ok(current.to_owned()),
-        (_, Scope::Full) if reached => match repeatable()? {
-            Some(jobs) => {
-                repeat_failed(jobs)?;
+        (VerificationState::Verified, Scope::Draft) => match reach {
+            MoveReach::Disjoint => {
+                carry_forward()?;
                 Ok(current.to_owned())
             }
-            None => Ok(latest.base),
+            MoveReach::Reaches | MoveReach::Undecidable => Ok(current.to_owned()),
         },
-        _ => Ok(latest.base),
+        (VerificationState::Rejected, Scope::Full) => match reach {
+            MoveReach::Disjoint => Ok(latest.base),
+            MoveReach::Undecidable => Ok(current.to_owned()),
+            MoveReach::Reaches => match repeatable()? {
+                Repeatable::Repeat(jobs) => {
+                    repeat_failed(jobs)?;
+                    Ok(current.to_owned())
+                }
+                Repeatable::Keep => Ok(latest.base),
+                Repeatable::Reverify => Ok(current.to_owned()),
+            },
+        },
+        (_, Scope::Draft) => match reach {
+            MoveReach::Reaches | MoveReach::Undecidable => Ok(current.to_owned()),
+            MoveReach::Disjoint => Ok(latest.base),
+        },
+        (VerificationState::Testing | VerificationState::Cancelled, Scope::Full) => Ok(latest.base),
     }
 }
 
-/// Judges every pull request on the base its verdict moves to. A pull whose
-/// base could not be weighed is not judged this tick, and its verification
-/// status turns pending so an old pass does not read as one for the new tree;
-/// its ledger verdict stays. What is live is then unknown, so no verification
-/// branch can be swept and the answer is `None`.
+/// Judges every pull request on the base its verdict moves to. If a transient
+/// ledger or API error prevents resolving one pull request on this tick, it is
+/// logged without overwriting its GitHub status, and what is live is then
+/// unknown so no verification branch is swept (`None`).
 fn judge_each<P>(
     pulls: &[P],
     mut base_for: impl FnMut(&P) -> Result<String>,
     mut judge: impl FnMut(&P, String) -> Result<LiveVerification>,
-    mut hold: impl FnMut(&P, &anyhow::Error, (&'static str, String)),
+    mut on_error: impl FnMut(&P, &anyhow::Error),
 ) -> Result<Option<Vec<LiveVerification>>> {
     let mut live = Vec::with_capacity(pulls.len());
-    let mut weighed = true;
+    let mut complete = true;
     for pull in pulls {
         match base_for(pull) {
             Ok(base) => live.push(judge(pull, base)?),
             Err(error) => {
-                weighed = false;
-                let status = unweighed(&error);
-                hold(pull, &error, status);
+                complete = false;
+                on_error(pull, &error);
             }
         }
     }
-    Ok(weighed.then_some(live))
-}
-
-/// The status of a head whose base move could not be weighed.
-fn unweighed(error: &anyhow::Error) -> (&'static str, String) {
-    let detail = format!("Main moved and the move was not weighed: {error}");
-    ("pending", detail.chars().take(140).collect())
+    Ok(complete.then_some(live))
 }
 
 /// A status description, marked when it speaks for a draft's narrower run.
@@ -1052,12 +1163,9 @@ fn hold_for_source(
 
 /// One tick of a verification that already owns a pipeline.
 ///
-/// A stopped run is released rather than recorded. Six pull requests were
-/// marked failed at once when the queue holding their runs was emptied: nothing
-/// had been judged, yet every entry went terminal and no later tick addressed
-/// them again. What a cancellation reports is that the branch is still
-/// unverified, which is what the pull request is told while the next attempt
-/// opens.
+/// A cancelled pipeline is recorded as `VerificationState::Cancelled` on the
+/// current head instead of reopening a new attempt automatically. Re-running
+/// requires a new head commit or an explicit retry in GitLab / the ledger.
 fn observe_verification(
     attempt: &VerificationAttempt<'_>,
     pipeline_id: u64,
@@ -1065,21 +1173,20 @@ fn observe_verification(
     observe: impl FnOnce(u64) -> Result<PipelineObservation>,
     mut report: impl FnMut(&str, &str, &str, Option<&str>) -> Result<()>,
     mut finish: impl FnMut(u64, VerificationState, Option<String>) -> Result<()>,
-    release: impl FnOnce(u64) -> Result<()>,
 ) -> Result<()> {
     let url = attempt.config.gitlab_pipeline_url(pipeline_id);
     let branch = &attempt.config.github_branch;
     let base = abbreviate(attempt.base_sha);
     let observation = observe(pipeline_id)?;
     let state = match &observation {
-        PipelineObservation::Running => Some(VerificationState::Testing),
-        PipelineObservation::Succeeded => Some(VerificationState::Verified),
+        PipelineObservation::Running => VerificationState::Testing,
+        PipelineObservation::Succeeded => VerificationState::Verified,
         PipelineObservation::Failed(_) | PipelineObservation::Invalid(_) => {
-            Some(VerificationState::Rejected)
+            VerificationState::Rejected
         }
-        PipelineObservation::Cancelled => None,
+        PipelineObservation::Cancelled => VerificationState::Cancelled,
     };
-    if state == Some(previous) {
+    if state == previous {
         return Ok(());
     }
     match observation {
@@ -1112,12 +1219,12 @@ fn observe_verification(
             let detail = scoped(
                 attempt.scope,
                 format!(
-                    "GitLab pipeline {pipeline_id} was stopped; a new run against {branch} {base} \
-                     will be started"
+                    "GitLab pipeline {pipeline_id} was stopped; push a new commit or retry in \
+                     GitLab to verify against {branch} {base}"
                 ),
             );
-            report(attempt.head_sha, "pending", &detail, Some(&url))?;
-            release(pipeline_id)
+            report(attempt.head_sha, "error", &detail, Some(&url))?;
+            finish(pipeline_id, VerificationState::Cancelled, Some(detail))
         }
         PipelineObservation::Failed(status) => {
             let detail = scoped(
@@ -1374,7 +1481,6 @@ mod tests {
                 Ok(())
             },
             |_, _, _| Ok(()),
-            |_| Ok(()),
         )
         .unwrap();
         reports
@@ -1424,13 +1530,13 @@ mod tests {
     }
 
     #[test]
-    fn a_stopped_pr_pipeline_names_the_next_merge_base_and_stays_pending() {
+    fn a_stopped_pr_pipeline_reports_error_and_waits_for_new_head_or_retry() {
         assert_eq!(
             observed_pr_reports(PipelineObservation::Cancelled),
             [(
                 "head".into(),
-                "pending".into(),
-                "GitLab pipeline 42 was stopped; a new run against release 0123456789ab will be started".into(),
+                "error".into(),
+                "GitLab pipeline 42 was stopped; push a new commit or retry in GitLab to verify against release 0123456789ab".into(),
                 Some(consts::STATUS_URL.into()),
             )]
         );
@@ -1981,7 +2087,6 @@ mod tests {
             },
             |_, _, _, _| panic!("running is not a new commit-status transition"),
             |_, _, _| panic!("running must stay Testing"),
-            |_| panic!("a running pipeline was not stopped"),
         )
         .unwrap();
         assert_eq!(*calls.borrow(), 1);
@@ -2027,7 +2132,6 @@ mod tests {
                     Ok(())
                 },
                 |id, state, detail| ledger.finish("head", "base", 1, id, state, detail),
-                |_| panic!("a job retry must keep its pipeline"),
             )
             .unwrap();
         }
@@ -2075,7 +2179,6 @@ mod tests {
                     actions.borrow_mut().push(VerificationAction::Finish(state));
                     Ok(())
                 },
-                |_| panic!("a passing pipeline was not stopped"),
             )
             .unwrap();
 
@@ -2177,7 +2280,6 @@ mod tests {
                     actions.borrow_mut().push(VerificationAction::Finish(state));
                     Ok(())
                 },
-                |_| panic!("a verdict is not a stopped run"),
             )
             .unwrap();
             assert_eq!(
@@ -2190,50 +2292,70 @@ mod tests {
         }
     }
 
-    /// Six pull requests were marked failed at once when the queue they sat in was
-    /// emptied. Nothing had run, so nothing had been judged, yet the ledger held
-    /// every one of them terminal and no tick addressed them again. A cancellation
-    /// is the absence of a verdict: the verification stays open and says so.
     #[test]
-    fn a_cancelled_pipeline_reopens_the_verification_instead_of_rejecting_it() {
-        let actions = RefCell::new(Vec::new());
-        observe_verification(
-            &VerificationAttempt {
-                head_sha: "head",
-                base_sha: "base",
-                attempt: 1,
-                scope: Scope::Full,
-                config: &status_config(),
-                ready_follows: false,
-            },
-            42,
-            VerificationState::Testing,
-            |id| {
-                actions.borrow_mut().push(VerificationAction::Observe(id));
-                Ok(PipelineObservation::Cancelled)
-            },
-            |sha, state, _, _| {
-                actions
-                    .borrow_mut()
-                    .push(VerificationAction::Report(sha.into(), state.into()));
-                Ok(())
-            },
-            |_, _, _| panic!("a cancellation is not a verdict"),
-            |id| {
-                actions.borrow_mut().push(VerificationAction::Release(id));
-                Ok(())
-            },
-        )
-        .unwrap();
+    fn a_cancelled_pipeline_stays_cancelled_until_new_head_or_retry() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let config = status_config();
+        ledger
+            .reserve("head-1", consts::OLDER_BASE, Scope::Full)
+            .unwrap();
+        ledger.attach("head-1", consts::OLDER_BASE, 1, 42).unwrap();
+        ledger
+            .announce("head-1", consts::OLDER_BASE, 1, 42)
+            .unwrap();
 
+        let mut reports = Vec::new();
+        for _ in 0..2 {
+            let entry = ledger.get("head-1", consts::OLDER_BASE).unwrap().unwrap();
+            observe_verification(
+                &VerificationAttempt {
+                    head_sha: "head-1",
+                    base_sha: consts::OLDER_BASE,
+                    attempt: entry.attempt,
+                    scope: entry.scope,
+                    config: &config,
+                    ready_follows: false,
+                },
+                42,
+                entry.state,
+                |_| Ok(PipelineObservation::Cancelled),
+                |sha, state, _, _| {
+                    reports.push((sha.to_owned(), state.to_owned()));
+                    Ok(())
+                },
+                |id, state, detail| {
+                    ledger.finish("head-1", consts::OLDER_BASE, 1, id, state, detail)
+                },
+            )
+            .unwrap();
+        }
+        assert_eq!(reports, [("head-1".into(), "error".into())]);
+        let cancelled = ledger.get("head-1", consts::OLDER_BASE).unwrap().unwrap();
+        assert_eq!(cancelled.state, VerificationState::Cancelled);
+        assert_eq!(cancelled.attempt, 1);
+        assert_eq!(cancelled.pipeline_id, Some(42));
         assert_eq!(
-            *actions.borrow(),
-            [
-                VerificationAction::Observe(42),
-                VerificationAction::Report("head".into(), "pending".into()),
-                VerificationAction::Release(42),
-            ]
+            verification_base(
+                Scope::Full,
+                ledger.latest_base("head-1").unwrap(),
+                consts::CURRENT_BASE
+            ),
+            BaseChoice::On(consts::OLDER_BASE.to_owned()),
+            "a cancelled head must not spawn a new pipeline when main advances"
         );
+
+        let next_head = ledger
+            .reserve("head-2", consts::CURRENT_BASE, Scope::Full)
+            .unwrap();
+        assert_eq!(next_head.state, VerificationState::Testing);
+        assert_eq!(next_head.attempt, 1);
+        assert_eq!(next_head.pipeline_id, None);
+
+        let retried = ledger.retry("head-1", consts::OLDER_BASE).unwrap();
+        assert_eq!(retried.state, VerificationState::Testing);
+        assert_eq!(retried.attempt, 2);
+        assert_eq!(retried.pipeline_id, None);
     }
 
     fn held(
@@ -2338,7 +2460,6 @@ mod tests {
             |_| bail!("temporary GitLab API failure"),
             |_, _, _, _| panic!("an API error is not a verdict"),
             |_, _, _| panic!("an API error must leave Testing unchanged"),
-            |_| panic!("an API error did not stop the pipeline"),
         )
         .unwrap_err();
         assert!(error.to_string().contains("temporary GitLab API failure"));
@@ -2683,6 +2804,7 @@ mod tests {
             VerificationState::Testing,
             VerificationState::Verified,
             VerificationState::Rejected,
+            VerificationState::Cancelled,
         ] {
             assert_eq!(
                 verification_base(
@@ -2710,6 +2832,8 @@ mod tests {
         for (state, scope) in [
             (VerificationState::Testing, Scope::Full),
             (VerificationState::Testing, Scope::Draft),
+            (VerificationState::Cancelled, Scope::Full),
+            (VerificationState::Cancelled, Scope::Draft),
             (VerificationState::Verified, Scope::Draft),
         ] {
             assert_eq!(
@@ -2752,95 +2876,206 @@ mod tests {
         );
     }
 
-    /// Head e2c83ee641 ran four full verifications on four bases in sixteen
-    /// hours, all failing the same way, while a passed head was never checked
-    /// again whatever main changed under it.
+    /// A ready head that already passed full verification stands on a moved
+    /// default branch whenever the merge stays conflict-free; only a conflict
+    /// moves it without carrying forward so `start_pull` rejects it. Rejections
+    /// still move only when the default-branch change reaches what failed.
     #[test]
     fn a_settled_verdict_moves_only_with_a_move_that_reaches_it() {
-        let choose = |state, scope, reached: bool, failed: Option<&[&str]>| {
-            let settled = RefCell::new(Vec::new());
-            let base = moved_base(
-                consts::CURRENT_BASE,
-                latest(consts::OLDER_BASE, state, scope),
-                || Ok(reached),
-                || Ok(failed.map(|jobs| jobs.iter().map(|job| (*job).to_owned()).collect())),
-                || {
-                    settled.borrow_mut().push("carried".to_owned());
-                    Ok(())
-                },
-                |jobs| {
-                    settled.borrow_mut().push(jobs.join(","));
-                    Ok(())
-                },
-            )
-            .unwrap();
-            (base, settled.into_inner())
-        };
-        let lint: Option<&[&str]> = Some(&["linux:lint", "verdict"]);
+        let choose =
+            |state, scope, reach: MoveReach, merges_cleanly: bool, repeatable: Repeatable| {
+                let settled = RefCell::new(Vec::new());
+                let base = moved_base(
+                    consts::CURRENT_BASE,
+                    latest(consts::OLDER_BASE, state, scope),
+                    reach,
+                    || Ok(merges_cleanly),
+                    || Ok(repeatable),
+                    || {
+                        settled.borrow_mut().push("carried".to_owned());
+                        Ok(())
+                    },
+                    |jobs| {
+                        settled.borrow_mut().push(jobs.join(","));
+                        Ok(())
+                    },
+                )
+                .unwrap();
+                (base, settled.into_inner())
+            };
+        let lint = || Repeatable::Repeat(vec!["linux:lint".to_owned(), "verdict".to_owned()]);
         let (verified, rejected) = (VerificationState::Verified, VerificationState::Rejected);
         let current = consts::CURRENT_BASE.to_owned();
         let older = consts::OLDER_BASE.to_owned();
 
         assert_eq!(
-            choose(verified, Scope::Full, false, None),
+            choose(
+                verified,
+                Scope::Full,
+                MoveReach::Disjoint,
+                true,
+                Repeatable::Keep
+            ),
             (current.clone(), vec!["carried".to_owned()]),
-            "a pass the move does not reach stands on the new base"
+            "a full pass that merges cleanly stands on the new base"
         );
         assert_eq!(
-            choose(verified, Scope::Full, true, None),
+            choose(
+                verified,
+                Scope::Full,
+                MoveReach::Reaches,
+                true,
+                Repeatable::Keep
+            ),
+            (current.clone(), vec!["carried".to_owned()]),
+            "a full pass stands on a moved base even when shared workspace files moved, provided it merges cleanly"
+        );
+        assert_eq!(
+            choose(
+                verified,
+                Scope::Full,
+                MoveReach::Undecidable,
+                true,
+                Repeatable::Keep
+            ),
+            (current.clone(), vec!["carried".to_owned()]),
+            "a full pass stands on a moved base without re-running when clean merge succeeds"
+        );
+        assert_eq!(
+            choose(
+                verified,
+                Scope::Full,
+                MoveReach::Disjoint,
+                false,
+                Repeatable::Keep
+            ),
             (current.clone(), Vec::new()),
-            "a move that reaches a pass judges the head again in full"
+            "a full pass that conflicts with the new base moves without carrying forward so start_pull rejects it"
         );
         assert_eq!(
-            choose(rejected, Scope::Full, false, lint),
+            choose(rejected, Scope::Full, MoveReach::Disjoint, true, lint()),
             (older.clone(), Vec::new()),
             "a rejection the move does not reach waits for its author"
         );
         assert_eq!(
-            choose(rejected, Scope::Full, true, lint),
+            choose(rejected, Scope::Full, MoveReach::Reaches, true, lint()),
             (current.clone(), vec!["linux:lint,verdict".to_owned()]),
             "a rejection the move reaches runs again only the jobs that failed"
         );
         assert_eq!(
-            choose(rejected, Scope::Full, true, None),
+            choose(
+                rejected,
+                Scope::Full,
+                MoveReach::Reaches,
+                true,
+                Repeatable::Keep
+            ),
             (older.clone(), Vec::new()),
             "a failed job the move did not reach would fail again"
         );
         assert_eq!(
-            choose(rejected, Scope::Draft, true, lint),
-            (current, Vec::new()),
+            choose(
+                rejected,
+                Scope::Full,
+                MoveReach::Reaches,
+                true,
+                Repeatable::Reverify
+            ),
+            (current.clone(), Vec::new()),
+            "an undecidable failed-job check re-verifies in full against the new base"
+        );
+        assert_eq!(
+            choose(
+                rejected,
+                Scope::Full,
+                MoveReach::Undecidable,
+                true,
+                Repeatable::Keep
+            ),
+            (current.clone(), Vec::new()),
+            "an undecidable move re-verifies a full rejection against the new base"
+        );
+        assert_eq!(
+            choose(rejected, Scope::Draft, MoveReach::Reaches, true, lint()),
+            (current.clone(), Vec::new()),
             "a rejected draft turned ready never ran the full set"
         );
         assert_eq!(
-            choose(rejected, Scope::Draft, false, lint),
-            (older, Vec::new())
+            choose(rejected, Scope::Draft, MoveReach::Undecidable, true, lint()),
+            (current, Vec::new()),
+            "an undecidable move re-verifies a rejected draft turned ready"
         );
-        assert!(
-            moved_base(
-                consts::CURRENT_BASE,
-                latest(consts::OLDER_BASE, verified, Scope::Full),
-                || bail!("metadata unreadable"),
-                || panic!("nothing is repeated without an answer"),
-                || panic!("nothing is carried without an answer"),
-                |_| panic!("nothing is repeated without an answer"),
-            )
-            .is_err()
+        assert_eq!(
+            choose(rejected, Scope::Draft, MoveReach::Disjoint, true, lint()),
+            (older, Vec::new())
         );
     }
 
-    /// A move of main that could not be weighed once kept the old verdict, so
-    /// an unchecked merge tree could reach main on a stale pass.
+    /// Weighing a moved base that genuinely cannot decide must never hold the
+    /// pull request pending with an error string; it moves the verification to
+    /// the new base so a real pipeline runs and produces a verdict.
     #[test]
-    fn an_unweighed_move_of_main_judges_and_sweeps_nothing_for_that_head() {
+    fn an_undecidable_move_re_verifies_on_the_new_base_and_sweeps_normally() {
         let judged = RefCell::new(Vec::new());
-        let held = RefCell::new(Vec::new());
+        let errors = RefCell::new(Vec::new());
+        let live = judge_each(
+            &[consts::PULL_HEAD, consts::RETIRED_HEAD],
+            |head| {
+                let (state, reach) = if *head == consts::PULL_HEAD {
+                    (VerificationState::Rejected, MoveReach::Undecidable)
+                } else {
+                    (VerificationState::Verified, MoveReach::Disjoint)
+                };
+                moved_base(
+                    consts::CURRENT_BASE,
+                    latest(consts::OLDER_BASE, state, Scope::Full),
+                    reach,
+                    || Ok(true),
+                    || Ok(Repeatable::Keep),
+                    || Ok(()),
+                    |_| Ok(()),
+                )
+            },
+            |head, base| {
+                judged.borrow_mut().push((*head, base.clone()));
+                Ok(LiveVerification {
+                    head_sha: (*head).to_owned(),
+                    base_sha: base,
+                    scope: Scope::Full,
+                })
+            },
+            |head, error| errors.borrow_mut().push((*head, error.to_string())),
+        )
+        .unwrap();
+
+        assert!(errors.into_inner().is_empty());
+        assert_eq!(
+            judged.into_inner(),
+            [
+                (consts::PULL_HEAD, consts::CURRENT_BASE.to_owned()),
+                (consts::RETIRED_HEAD, consts::CURRENT_BASE.to_owned()),
+            ]
+        );
+        assert!(
+            live.is_some(),
+            "all pulls were judged, so sweeping proceeds"
+        );
+    }
+
+    /// A transient error outside weighing (for example, reading the ledger)
+    /// logs the failure and skips sweeping without posting a stuck pending
+    /// status on the head.
+    #[test]
+    fn a_transient_base_resolution_error_skips_sweeping_for_that_tick() {
+        let judged = RefCell::new(Vec::new());
+        let errors = RefCell::new(Vec::new());
         let live = judge_each(
             &[consts::PULL_HEAD, consts::RETIRED_HEAD],
             |head| {
                 if *head == consts::RETIRED_HEAD {
                     Ok(consts::CURRENT_BASE.to_owned())
                 } else {
-                    bail!("cargo metadata failed")
+                    bail!("ledger busy")
                 }
             },
             |head, base| {
@@ -2851,20 +3086,12 @@ mod tests {
                     scope: Scope::Full,
                 })
             },
-            |head, _, status| held.borrow_mut().push((*head, status)),
+            |head, error| errors.borrow_mut().push((*head, error.to_string())),
         )
         .unwrap();
+
         assert_eq!(judged.into_inner(), [consts::RETIRED_HEAD]);
-        let held = held.into_inner();
-        assert_eq!(held.len(), 1);
-        let (head, (state, detail)) = &held[0];
-        assert_eq!(*head, consts::PULL_HEAD);
-        assert_eq!(
-            *state, "pending",
-            "an old pass must not stand for the new tree"
-        );
-        assert!(detail.contains("not weighed") && detail.contains("cargo metadata failed"));
-        assert!(detail.chars().count() <= 140);
+        assert_eq!(errors.into_inner().len(), 1);
         assert!(live.is_none(), "an unknown live set sweeps no branch");
     }
 

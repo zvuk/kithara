@@ -40,32 +40,30 @@ and privileged fleet provisioning.
 
 ## Provisioning
 
-`ci host provision` is the roll-out, run on the machine it provisions and
-reading everything from the commit it runs on. The macOS host reinstalls its
-services, rewrites its native runner configuration and reloads its agents; a Linux host builds the images its profile
-asks for, creates every cache mount its runners use and hands it to the job
-user, and installs its units. Every step is idempotent — an image that is
-already there is only retagged — so a run costs seconds when nothing moved.
+`ci host provision` rolls out the commit it runs on. macOS reinstalls services,
+rewrites native runner config and reloads agents; Linux builds profile images,
+prepares cache mounts for the job user and installs units. Every step is
+idempotent, so no-op runs take seconds.
 
-Neither pipeline runs it on a push. On GitLab it is `host:provision`, reached
-only by a pipeline started on the default branch with `KITHARA_PROVISION=1`;
-that run carries nothing else. On GitHub it is the `Host` workflow, started by
-hand. Provisioning writes to the machine
-every lane depends on, and a merge-request or quarantine ref carries code no
-one has reviewed yet.
+Pipelines never run it on a push: GitLab runs `host:provision` only on a default
+branch pipeline with `KITHARA_PROVISION=1`, and GitHub runs the manual `Host`
+workflow. Unreviewed branch or quarantine refs never provision a shared host.
 
-Three things are granted once, by hand, and nothing in a pipeline can grant
-them:
+Three prerequisites are granted once by hand:
 
-- A non-ephemeral runner on the Linux host itself, labelled by
-  `KITHARA_HOST_RUNNER_LABEL`, with the Docker daemon and `systemctl` in
-  reach. The fleet's own runners are throwaway containers that have neither.
-- The steps that own root-owned files re-run this executable under `sudo -n`,
-  which never prompts. A line in `/etc/sudoers.d/kithara-ci` granting the
-  runner user that one command — and nothing else — is what lets them run;
-  the step's own failure message spells it out.
-- A Rust toolchain on the provisioning host, because the pass is this
-  executable built from the checkout.
+- A non-ephemeral Linux host runner (`KITHARA_HOST_RUNNER_LABEL`) with Docker
+  and `systemctl` access; container runners have neither.
+- Passwordless `sudo -n` for steps that own root files. On macOS, provisioning
+  first updates `toolchains/shared-bin/kithara-ci` from the checkout build and
+  invokes that fixed path (never the per-generation xtask cache path).
+- A Rust toolchain on the provisioning host to build this executable.
+
+Grant the Mac runner user that exact command (no wildcard) in
+`/etc/sudoers.d/kithara-ci` and validate with `sudo visudo -cf /etc/sudoers.d/kithara-ci`:
+
+```sudoers
+kithara-ci ALL=(root) NOPASSWD: /Volumes/KitharaCI/toolchains/shared-bin/kithara-ci ci host mac --config /etc/kithara-ci/mac-host.toml --pins .config/ci-pins.toml install-services
+```
 
 ## GitLab runners
 
@@ -76,7 +74,14 @@ Linux Docker worker setup is in [Linux CI host provisioning](ci-linux-host.md).
 One `glrt-...` project runner token per file, mode `0600`, at
 `~/.config/kithara-ci/runner-<name>.token` for `macos-1`, `macos-2`, `android` and
 `release`, tagged to match each lane's `tags:`; keep the release runner
-protected. `configure-runners` writes native shell executors. Apple and
+protected. `configure-runners` writes native shell executors.
+
+The control registration (`kithara-macos-control`) runs in a separate runner
+process (`control.toml`, `concurrent = 1`) for jobs that build nothing.
+Provisioning issues `runner-macos-control.token` with `GITLAB_TOKEN` (scope
+`create_runner`) only when the file is absent. It and the periodic agents run
+`shared-bin/kithara-ci`, which `host:replace-binary` replaces when a `main`
+merge changes its code. Apple and
 dependency-audit lanes share the host filesystem and cache roots across jobs.
 Linux and browser placement is selected separately; the Mac has no
 Linux runner, Docker image builder or Colima launch agent.
@@ -388,7 +393,8 @@ the loaded service: a missing one looks like nothing from outside, its jobs
 sitting `pending` while the pipeline reads as hung.
 
 `ci host linux health` rejects stopped or failed services, accepting successful
-ephemeral transitions. GitHub registration needs a separate check.
+ephemeral transitions, and a host that cannot reach the crate index or GitHub;
+a timer runs it every two minutes. GitHub registration needs a separate check.
 
 Neither scheduler starts a second pass while one is alive, so a wedged pass
 silences cleanup: one hung for over a day inside `opendir` on a volume that had

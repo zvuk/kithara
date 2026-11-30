@@ -83,6 +83,9 @@ struct Health<'a> {
     /// suffix. Watching only the `gitlab-runner` agent missed the one whose death
     /// stops the work without stopping anything else.
     agents: BTreeMap<&'a str, &'static str>,
+    /// macOS does not expose Linux `/proc/stat` steal, PSI, or cgroup v2
+    /// counters, so health records their absence explicitly.
+    host_pressure: &'static str,
     timestamp: u64,
 }
 
@@ -356,6 +359,7 @@ impl<'a> HostStorage<'a> {
                 pressure,
                 volumes,
                 agents,
+                host_pressure: "unavailable",
                 timestamp: unix_time()?,
             },
         )
@@ -1378,6 +1382,20 @@ mod tests {
             "disk pressure must not destroy the shared runtime"
         );
         assert!(result.is_err(), "unresolved disk pressure must be reported");
+    }
+
+    #[test]
+    fn mac_health_reports_host_pressure_as_unavailable_explicitly() {
+        let value = serde_json::to_value(Health {
+            free_bytes: 1,
+            pressure: Pressure::Normal,
+            volumes: Vec::new(),
+            agents: BTreeMap::new(),
+            host_pressure: "unavailable",
+            timestamp: 0,
+        })
+        .expect("serialize mac health");
+        assert_eq!(value["host_pressure"], "unavailable");
     }
 
     #[test]

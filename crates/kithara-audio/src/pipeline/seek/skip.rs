@@ -33,8 +33,7 @@ pub(crate) fn apply(
             let (target, target_denominator) = crate::source_lattice_position(&chunk.meta, target)?;
             let (start, start_denominator) =
                 crate::source_lattice_position(&chunk.meta, chunk.meta.timestamp)?;
-            let frames =
-                (target / target_denominator.get()).saturating_sub(start / start_denominator.get());
+            let frames = (target / target_denominator).saturating_sub(start / start_denominator);
             usize::try_from(frames).map_err(|_| mapping_error())?
         }
         ResumeTarget::Source(end) => {

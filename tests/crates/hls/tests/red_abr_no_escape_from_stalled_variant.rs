@@ -75,8 +75,8 @@ mod consts {
 }
 
 #[kithara::test(tokio, native, serial, timeout(Duration::from_secs(40)))]
-#[cfg_attr(not(target_os = "android"), case::symphonia(DecoderBackend::Symphonia))]
-#[cfg_attr(target_os = "android", case::android(DecoderBackend::default()))]
+#[case::symphonia(DecoderBackend::Symphonia; cfg(not(android)))]
+#[case::android(DecoderBackend::default(); cfg(android))]
 #[case::apple(platform = apple, DecoderBackend::Apple)]
 async fn abr_escapes_stalled_initial_variant(
     #[case] backend: DecoderBackend,

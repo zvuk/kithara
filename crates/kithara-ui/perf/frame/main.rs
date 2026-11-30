@@ -1,4 +1,4 @@
-#![cfg(all(feature = "perf", feature = "iced", feature = "masonry"))]
+#![cfg(all(feature = "iced", feature = "masonry"))]
 
 mod fixture;
 mod immediate;

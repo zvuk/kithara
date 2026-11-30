@@ -199,8 +199,7 @@ pub fn compare(
     });
     let over = budget
         .as_ref()
-        .map(|budget| over_budget(&rows, budget))
-        .unwrap_or_default();
+        .map_or_else(Default::default, |budget| over_budget(&rows, budget));
     Ok(Report {
         over,
         pages,

@@ -90,14 +90,17 @@ struct BehaviorEntry {
 
 pub(crate) struct Gate {
     released: watch::Sender<bool>,
+    arrived: watch::Sender<()>,
     requested: AtomicU64,
 }
 
 impl Gate {
     fn new() -> Self {
         let (released, _rx) = watch::channel(false);
+        let (arrived, _rx) = watch::channel(());
         Self {
             released,
+            arrived,
             requested: AtomicU64::new(0),
         }
     }
@@ -108,7 +111,13 @@ impl Gate {
 
     pub(crate) async fn wait_until_released(&self) {
         let mut rx = self.released.subscribe();
+        self.arrived.send_replace(());
         let _ = rx.wait_for(|released| *released).await;
+    }
+
+    pub(crate) async fn wait_until_pending(&self) {
+        let mut rx = self.arrived.subscribe();
+        let _ = rx.wait_for(|()| self.pending() > 0).await;
     }
 
     pub(crate) fn release(&self) {

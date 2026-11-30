@@ -125,7 +125,6 @@ impl PlayerImpl {
         let when = self.lane_when(at, out)?;
         self.execute_speed(speed, final_speed, when, out)
     }
-
     fn accept_ready(&mut self, seq: Seq, data: &LaneApplied) {
         self.engine_latency = data.engine_latency;
         if let Some(ready) = data.ready
@@ -168,6 +167,7 @@ impl PlayerImpl {
             if let LaneCommand::Segment { id, from, .. } = operation.command
                 && data.ready == Some(id)
                 && id == self.segment.id
+                && !self.segment.load_entry
                 && !matches!(self.status, TrackStatus::Playing { .. })
                 && let Some(origin) = self.extent.media_origin
             {
@@ -228,7 +228,6 @@ impl PlayerImpl {
         });
         self.reserved_ready();
     }
-
     pub(super) fn configuring(
         &self,
         change: TrackSettingsChange,
@@ -344,31 +343,6 @@ impl PlayerImpl {
             return Err(PlayError::Full("lane"));
         }
         Ok(Some(0))
-    }
-
-    pub(super) fn execute_speed(
-        &mut self,
-        speed: SpeedCurve,
-        target: f32,
-        when: When<LaneFrame>,
-        out: &mut Outbox<'_>,
-    ) -> Result<Option<Seq>, PlayError> {
-        if !matches!(self.status, TrackStatus::Playing { .. }) {
-            let unopened = !self.attached();
-            if let Some(loading) = self
-                .loading
-                .as_mut()
-                .filter(|loading| unopened && loading.opened.is_none())
-            {
-                loading.speed = Some((speed, target));
-                return Ok(None);
-            }
-            return self.segment_with(self.speed_position()?, None, speed, out);
-        }
-        let seq = self.send_speed_programme(vec![LaneCommand::SetSpeed(speed)], when)?;
-        self.settings
-            .track(seq, when, TrackSettingsChange::Speed(target));
-        Ok(Some(seq))
     }
 
     pub(super) fn configure(

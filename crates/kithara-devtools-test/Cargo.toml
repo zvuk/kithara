@@ -1,0 +1,31 @@
+[package]
+name = "kithara-devtools-test"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version = "1.88"
+description = "Workspace test lane planning, nextest execution, census, and retried-evidence checking"
+
+[dependencies]
+kithara-devtools-context = { workspace = true }
+
+anyhow = { workspace = true }
+cargo_metadata = { workspace = true }
+clap = { workspace = true }
+guppy = { workspace = true }
+hex = { workspace = true }
+nextest-filtering = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+toml = { workspace = true }
+tracing = { workspace = true }
+which = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

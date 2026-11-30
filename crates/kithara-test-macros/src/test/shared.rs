@@ -265,11 +265,16 @@ pub(crate) fn wrap_with_timeout(
                 let __body = move || { #body };
                 #[cfg(not(target_arch = "wasm32"))]
                 {
-                    let (tx, rx) = ::std::sync::mpsc::channel();
-                    let handle = ::std::thread::spawn(move || {
-                        tx.send(__body()).ok();
-                    });
-                    match rx.recv_timeout(__timeout_dur) {
+                    let (handle, __recv) = {
+                        let _exclusion =
+                            ::kithara_test_utils::memory::exclude_current_thread();
+                        let (tx, rx) = ::std::sync::mpsc::channel();
+                        let handle = ::std::thread::spawn(move || {
+                            tx.send(__body()).ok();
+                        });
+                        (handle, rx.recv_timeout(__timeout_dur))
+                    };
+                    match __recv {
                         Ok(v) => {
                             handle.join().ok();
                             v
@@ -334,7 +339,7 @@ pub(crate) fn make_hard_timeout_watchdog(fn_name: &str) -> TokenStream2 {
         {
             let __done_w = __done.clone();
             let __fn = #fn_name;
-            ::std::thread::spawn(move || {
+            ::kithara_test_utils::memory::spawn_excluded("kithara-hard-timeout", move || {
                 ::std::thread::sleep(
                     __timeout_dur + ::std::time::Duration::from_secs(3),
                 );
@@ -353,7 +358,8 @@ pub(crate) fn make_hard_timeout_watchdog(fn_name: &str) -> TokenStream2 {
                     );
                     ::std::process::abort();
                 }
-            });
+            })
+            .expect("spawn hard-timeout watchdog");
         }
     }
 }

@@ -64,7 +64,12 @@ async fn false_mode(
         )
         .await
         .expect("packaged audio source");
-    let gates = [1, 3, 5].map(|segment| server.register_segment_gate(hls.token(), 0, segment));
+    let withheld = [1, 3, 5].map(|segment| {
+        (
+            segment,
+            server.register_segment_gate(hls.token(), 0, segment),
+        )
+    });
     let harness = OfflinePlayer::with_sample_rate(
         OfflinePlayerOptions::builder()
             .block_on_underrun(false)
@@ -111,7 +116,7 @@ async fn false_mode(
             .await
             .expect("the deck installs the effect on unit 0");
     }
-    run_withheld_windows(&harness, item, &gates, &mut events, &mut raw, on_window).await;
+    run_withheld_windows(&harness, item, &withheld, &mut events, &mut raw, on_window).await;
     harness.close().await;
 }
 

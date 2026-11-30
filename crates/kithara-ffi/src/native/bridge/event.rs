@@ -1040,18 +1040,14 @@ mod tests {
     async fn the_process_host_replays_a_consumed_repeat_one_track_after_eof() {
         crate::mock::offline();
         let store = crate::asset::FfiAssetStore::for_test();
-        let worker = FfiWorker::new(PlayWorkerConfig::builder(store.pools().clone()).build());
-        let prep = ResourcePrep::builder().worker(worker).build();
-        let queue = FfiQueue::new(
-            QueueConfig::builder()
-                .prep(prep)
-                .store(store.handle().clone())
-                .build(),
-        );
+        let queue_store = store.handle().clone();
         // The FFI surface calls the session from the caller's thread, never
         // from a runtime worker.
         let owner = completed(spawn_blocking(move || {
-            crate::native::session::insert(queue)
+            crate::native::session::insert_with(|worker| {
+                let prep = ResourcePrep::builder().worker(worker).build();
+                FfiQueue::new(QueueConfig::builder().prep(prep).store(queue_store).build())
+            })
         }))
         .await
         .expect("INVARIANT: the FFI test Host accepts its allocated Queue");

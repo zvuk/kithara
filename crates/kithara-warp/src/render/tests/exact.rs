@@ -117,12 +117,9 @@ fn mapped_render(renderer: &mut WarpRenderer, source: &mut u64, budget: usize) -
 
 #[kithara::test]
 #[kithara::hang_watchdog]
-#[cfg_attr(feature = "stretch-glide", case::varispeed(StretchKind::Glide))]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::varispeed(StretchKind::Glide; cfg(feature = "stretch-glide"))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn a_failed_large_mapping_cannot_leak_scratch_into_a_smaller_quantum(#[case] backend: StretchKind) {
     hang_tick!();
     let mut renderer = renderer(
@@ -181,11 +178,8 @@ fn a_failed_large_mapping_cannot_leak_scratch_into_a_smaller_quantum(#[case] bac
 }
 
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn a_large_drain_limit_is_only_an_upper_bound(#[case] backend: StretchKind) {
     let mut renderer = renderer(
         &WarpConfig::builder()
@@ -332,7 +326,7 @@ fn mapped_varispeed_filters_above_the_output_nyquist() {
 
 #[kithara::test]
 #[case::signalsmith(StretchKind::Signalsmith)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn primed_native_unity_keeps_the_physical_impulse_at_its_source_frame(
     #[case] backend: StretchKind,
 ) {
@@ -384,7 +378,7 @@ fn assert_positions(output: &AudioChunk, at: usize, expected: impl Fn(usize) -> 
 #[case::identity(StretchKind::Identity)]
 #[case::resample(StretchKind::Glide)]
 #[case::signalsmith(StretchKind::Signalsmith)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn every_engine_publishes_its_output_source_mapping(#[case] backend: StretchKind) {
     let config = WarpConfig::builder().backend(backend).speed(1.0).build();
     let mut renderer = renderer(&config);
@@ -402,7 +396,7 @@ fn every_engine_publishes_its_output_source_mapping(#[case] backend: StretchKind
 
 #[kithara::test]
 #[case::signalsmith(StretchKind::Signalsmith)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn an_unbounded_output_budget_stays_within_the_resident_shape(#[case] backend: StretchKind) {
     let mut renderer = renderer(
         &WarpConfig::builder()
@@ -456,7 +450,7 @@ fn a_tighter_budget_replans_a_cached_quantum_before_rendering() {
 
 #[kithara::test]
 #[case::signalsmith(StretchKind::Signalsmith)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn switching_to_keylock_retains_the_full_reprime_history(#[case] backend: StretchKind) {
     let mut renderer = renderer(&WarpConfig::builder().backend(backend).speed(4.0).build());
     let mut source = 0;
@@ -481,7 +475,7 @@ fn switching_to_keylock_retains_the_full_reprime_history(#[case] backend: Stretc
         .history_position(needed as u64)
         .expect("mapped history");
     assert!(
-        numerator / denominator.get()
+        numerator / denominator
             >= u128::try_from(resident.start).expect("resident source start is nonnegative")
     );
     let output = mapped_render(&mut renderer, &mut source, 7);
@@ -574,7 +568,7 @@ pub(super) fn assert_fades_from(output: &[[f32; 2]], tail: &[[f32; 2]]) {
 #[kithara::test]
 #[case::resample(StretchKind::Glide)]
 #[case::signalsmith(StretchKind::Signalsmith)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn fractional_mapping_continues_through_speed_and_keylock_changes(#[case] backend: StretchKind) {
     let config = WarpConfig::builder()
         .backend(backend)
@@ -675,7 +669,7 @@ fn curve_output(
 
 #[kithara::test]
 #[case::signalsmith(StretchKind::Signalsmith)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn native_curves_are_exact_and_partition_independent(#[case] backend: StretchKind) {
     for (curve, integral) in [
         (steps(), steps_integral as fn(usize) -> f64),
@@ -695,7 +689,7 @@ fn native_curves_are_exact_and_partition_independent(#[case] backend: StretchKin
 
 #[kithara::test]
 #[case::signalsmith(StretchKind::Signalsmith)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn native_minimum_speed_keeps_exact_positions(#[case] backend: StretchKind) {
     let config = WarpConfig::builder()
         .backend(backend)
@@ -715,7 +709,7 @@ fn native_minimum_speed_keeps_exact_positions(#[case] backend: StretchKind) {
 
 #[kithara::test]
 #[case::signalsmith(StretchKind::Signalsmith)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn native_pitch_cascade_reports_its_full_latency(#[case] backend: StretchKind) {
     let mut single = renderer(
         &WarpConfig::builder()
@@ -742,7 +736,7 @@ fn native_pitch_cascade_reports_its_full_latency(#[case] backend: StretchKind) {
 
 #[kithara::test]
 #[case::signalsmith(StretchKind::Signalsmith)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn replacing_a_curve_during_drain_applies_at_the_next_frame(#[case] backend: StretchKind) {
     let config = WarpConfig::builder()
         .backend(backend)
@@ -769,7 +763,7 @@ fn replacing_a_curve_during_drain_applies_at_the_next_frame(#[case] backend: Str
 
 #[kithara::test]
 #[case::signalsmith(StretchKind::Signalsmith)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn repriming_reads_the_published_history_not_the_replacement_curve(#[case] backend: StretchKind) {
     let config = WarpConfig::builder()
         .backend(backend)
@@ -875,7 +869,7 @@ fn replacing_a_ramp_preserves_its_exact_current_speed_and_position() {
 
 #[kithara::test]
 #[case::signalsmith(StretchKind::Signalsmith)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn eof_drain_obeys_each_output_budget_and_keeps_mapping(#[case] backend: StretchKind) {
     let config = WarpConfig::builder()
         .backend(backend)
@@ -947,7 +941,7 @@ fn resampled_pcm_uses_the_published_fractional_phase() {
 /// prefix of its tail into the exact mapped interpolation.
 #[kithara::test]
 #[case::signalsmith(StretchKind::Signalsmith)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn keylock_retirement_crossfades_the_drained_tail_into_exact_mapped_output(
     #[case] backend: StretchKind,
 ) {
@@ -988,7 +982,7 @@ fn keylock_retirement_crossfades_the_drained_tail_into_exact_mapped_output(
 #[kithara::test]
 #[case::resample(StretchKind::Glide)]
 #[case::signalsmith(StretchKind::Signalsmith)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn terminal_quantum_and_drain_do_not_map_padding_as_source(#[case] backend: StretchKind) {
     let config = WarpConfig::builder()
         .backend(backend)
@@ -1039,7 +1033,7 @@ fn terminal_quantum_and_drain_do_not_map_padding_as_source(#[case] backend: Stre
 
 #[kithara::test]
 #[case::signalsmith(StretchKind::Signalsmith)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn native_moving_curve_eof_preserves_duration_mapping_and_drain_partitions(
     #[case] backend: StretchKind,
 ) {

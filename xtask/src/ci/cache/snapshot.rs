@@ -237,7 +237,9 @@ pub(crate) fn publish_sources(
         );
         let mut command = Command::new("tar");
         command
-            .args(["--create", "--zstd", "--file"])
+            .arg("--create")
+            .args(zstd_create_args()?)
+            .arg("--file")
             .arg(archive.path())
             .arg("--directory")
             .arg(cargo_home);
@@ -287,16 +289,36 @@ fn lock_sources(cargo_home: &Path) -> Result<FileLock> {
 /// Cargo home while source mutations are locked out. The two
 /// tars disagree on which flag says it: the BSD one errors on `--skip-old-files`
 /// and the GNU one treats `--keep-old-files` as a demand that nothing collide.
-fn keep_existing() -> Result<&'static str> {
+fn is_gnu_tar() -> Result<bool> {
     let version = Command::new("tar")
         .arg("--version")
         .output()
         .context("read tar version")?;
-    Ok(if version.stdout.starts_with(b"tar (GNU tar)") {
+    Ok(version.stdout.starts_with(b"tar (GNU tar)"))
+}
+
+fn keep_existing() -> Result<&'static str> {
+    Ok(if is_gnu_tar()? {
         "--skip-old-files"
     } else {
         "--keep-old-files"
     })
+}
+
+fn zstd_create_args() -> Result<&'static [&'static str]> {
+    Ok(zstd_create_args_for(is_gnu_tar()?))
+}
+
+const fn zstd_create_args_for(is_gnu: bool) -> &'static [&'static str] {
+    if is_gnu {
+        &["-I", "zstd -T0 -1"]
+    } else {
+        &[
+            "--zstd",
+            "--options",
+            "zstd:threads=0,zstd:compression-level=1",
+        ]
+    }
 }
 
 /// The lock file is the whole key. It names every crate version and every git
@@ -414,7 +436,9 @@ fn publish(target: &Path, fingerprint: &str, rc: &Path) -> Result<()> {
     );
     run_command(
         Command::new("tar")
-            .args(["--create", "--format=pax", "--zstd", "--file"])
+            .args(["--create", "--format=pax"])
+            .args(zstd_create_args()?)
+            .arg("--file")
             .arg(archive.path())
             .arg(staged)
             .arg(format!("--exclude={}", lease::FILE))
@@ -1366,5 +1390,18 @@ exec '{tar}' "$@"
             Some("target-snapshots/listed/b.tar")
         );
         assert_eq!(client.latest(Snapshot::PREFIX, "unlisted").unwrap(), None);
+    }
+
+    #[test]
+    fn zstd_archive_creation_uses_multithreaded_level_one() {
+        assert_eq!(zstd_create_args_for(true), ["-I", "zstd -T0 -1"]);
+        assert_eq!(
+            zstd_create_args_for(false),
+            [
+                "--zstd",
+                "--options",
+                "zstd:threads=0,zstd:compression-level=1"
+            ]
+        );
     }
 }

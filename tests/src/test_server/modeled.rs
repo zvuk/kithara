@@ -312,6 +312,34 @@ mod tests {
     }
 
     #[kithara::test(tokio)]
+    async fn wait_until_body_pending_wakes_on_arrival_and_returns_when_already_pending() {
+        let helper = TestServerHelper::for_server(
+            TestServerState::new(),
+            Url::parse("http://fixture.invalid").unwrap(),
+        );
+        let handle = helper.register_behavior(FixtureBehavior {
+            content: Content::StaticBytes {
+                bytes: Arc::new(b"0123456789".to_vec()),
+                content_type: None,
+            },
+            delivery: Delivery::Gated { after_bytes: 0 },
+        });
+        let client = helper.modeled_client(options(Duration::from_secs(3)), cancel_token());
+        let mut wait = std::pin::pin!(handle.wait_until_body_pending());
+        assert!(futures::poll!(wait.as_mut()).is_pending());
+
+        let mut body = client.stream(handle.url(), None).await.unwrap();
+        assert!(futures::poll!(body.next()).is_pending());
+
+        wait.await;
+        assert_eq!(handle.body_pending(), 1);
+        handle.wait_until_body_pending().await;
+
+        drop(body);
+        assert_eq!(handle.body_pending(), 0);
+    }
+
+    #[kithara::test(tokio)]
     async fn modeled_transport_refuses_other_origins() {
         let helper = TestServerHelper::for_server(
             TestServerState::new(),
