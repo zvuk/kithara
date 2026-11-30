@@ -124,14 +124,18 @@ impl Fixture {
             decks.push(deck);
             items.push(item);
         }
-        wait_until(__hang_detector.remaining(), "prepared PCM frontiers", || {
-            let history = preloaded_frames();
-            let prepared = &history[preload_baseline..];
-            prepared.len() == 3
-                && prepared
-                    .iter()
-                    .all(|frames| *frames >= u64::try_from(END - FIRST).expect("capture size"))
-        })
+        wait_until(
+            __hang_detector.remaining(),
+            "prepared PCM frontiers",
+            || {
+                let history = preloaded_frames();
+                let prepared = &history[preload_baseline..];
+                prepared.len() == 3
+                    && prepared
+                        .iter()
+                        .all(|frames| *frames >= u64::try_from(END - FIRST).expect("capture size"))
+            },
+        )
         .await
         .expect("all three lanes prepared the complete capture window");
         Self {
@@ -172,8 +176,8 @@ impl Fixture {
         assert!(samples.iter().any(|sample| *sample != 0.0));
         assert_eq!(self.tap.drain().len(), WARM * 2);
         assert_eq!(stream_starts() - self.start_baseline, 1);
-        let incumbent = Capture::for_track(u64::from(self.items[0]), RATE)
-            .expect("incumbent consumed source");
+        let incumbent =
+            Capture::for_track(u64::from(self.items[0]), RATE).expect("incumbent consumed source");
         assert_eq!(incumbent.first_frame(), Some(i64::from(frame(FIRST))));
     }
 
@@ -202,8 +206,8 @@ impl Fixture {
             1,
             "launch never restarts the stream"
         );
-        let elapsed = f64::from(u32::try_from(END - TEMPO_AT).expect("elapsed frames"))
-            / f64::from(RATE);
+        let elapsed =
+            f64::from(u32::try_from(END - TEMPO_AT).expect("elapsed frames")) / f64::from(RATE);
         let expected = 2.0 * f64::from(u32::try_from(TEMPO_AT).expect("tempo frame"))
             / f64::from(RATE)
             + elapsed
