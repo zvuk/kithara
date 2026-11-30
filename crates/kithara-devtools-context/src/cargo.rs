@@ -9,7 +9,35 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 
-/// Resolve the Cargo profile directory (`<target>/<profile>`) owning `executable`.
+/// Cargo's directory layout for a built executable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExecutableLayout<'a> {
+    /// Legacy flat layout (`<profile>/deps/<bin>`, `<profile>/examples/<bin>`,
+    /// or `<profile>/<bin>`).
+    Legacy {
+        /// Owning `<target>/<profile>` directory.
+        profile_dir: &'a Path,
+    },
+    /// Cargo 1.100+ unit-dir layout (`<profile>/build/<pkg>/<hash>/out/<bin>`).
+    UnitDir {
+        /// Owning `<target>/<profile>` directory.
+        profile_dir: &'a Path,
+        /// Unit directory `<profile>/build/<pkg>/<hash>` holding `fingerprint/` and `out/`.
+        unit_dir: &'a Path,
+    },
+}
+
+impl<'a> ExecutableLayout<'a> {
+    /// Returns the owning Cargo profile directory (`<target>/<profile>`).
+    #[must_use]
+    pub const fn profile_dir(self) -> &'a Path {
+        match self {
+            Self::Legacy { profile_dir } | Self::UnitDir { profile_dir, .. } => profile_dir,
+        }
+    }
+}
+
+/// Inspect the Cargo layout owning `executable`.
 ///
 /// Handles both legacy (`<profile>/deps/<bin>`, `<profile>/examples/<bin>`,
 /// `<profile>/<bin>`) and Cargo 1.100+ unit-dir
@@ -18,23 +46,47 @@ use anyhow::{Context, Result, ensure};
 /// # Errors
 /// Returns an error when `executable` is relative or lacks a parent profile
 /// directory.
-pub fn profile_dir(executable: &Path) -> Result<&Path> {
+pub fn executable_layout(executable: &Path) -> Result<ExecutableLayout<'_>> {
     ensure!(
         executable.is_absolute(),
         "Cargo executable path must be absolute"
     );
     let directory = executable.parent().context("Cargo executable directory")?;
-    let profile = match directory.file_name().and_then(OsStr::to_str) {
-        Some("deps" | "examples") => directory.parent().context("Cargo profile directory")?,
-        Some("out") => directory
-            .ancestors()
-            .nth(3)
-            .filter(|ancestor| ancestor.file_name() == Some(OsStr::new("build")))
-            .and_then(Path::parent)
-            .unwrap_or(directory),
-        _ => directory,
-    };
-    Ok(profile)
+    match directory.file_name().and_then(OsStr::to_str) {
+        Some("deps" | "examples") => {
+            let profile_dir = directory.parent().context("Cargo profile directory")?;
+            Ok(ExecutableLayout::Legacy { profile_dir })
+        }
+        Some("out") => {
+            if let Some(unit_dir) = directory.parent()
+                && let Some(profile_dir) = directory
+                    .ancestors()
+                    .nth(3)
+                    .filter(|ancestor| ancestor.file_name() == Some(OsStr::new("build")))
+                    .and_then(Path::parent)
+            {
+                return Ok(ExecutableLayout::UnitDir {
+                    profile_dir,
+                    unit_dir,
+                });
+            }
+            Ok(ExecutableLayout::Legacy {
+                profile_dir: directory,
+            })
+        }
+        _ => Ok(ExecutableLayout::Legacy {
+            profile_dir: directory,
+        }),
+    }
+}
+
+/// Resolve the Cargo profile directory (`<target>/<profile>`) owning `executable`.
+///
+/// # Errors
+/// Returns an error when `executable` is relative or lacks a parent profile
+/// directory.
+pub fn profile_dir(executable: &Path) -> Result<&Path> {
+    executable_layout(executable).map(ExecutableLayout::profile_dir)
 }
 
 /// Build the loader environment entry for a Cargo executable.
