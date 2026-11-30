@@ -1,0 +1,164 @@
+use proc_macro2::TokenStream;
+use quote::{ToTokens, quote};
+use syn::{
+    Error, Expr, Ident, LitStr, Meta, Token,
+    parse::{Parse, ParseStream},
+    punctuated::Punctuated,
+};
+
+use crate::{TestPlatform, args::parse_platform};
+
+/// Values and options of one `#[case(values; options)]` row.
+///
+/// An optional leading `platform = <name>` pins the case to one target
+/// platform. Options after `;`: `cfg(<predicate>)` compiles the case only
+/// where the predicate holds, `ignore(<predicate>, "<reason>")` ignores it
+/// there, and `miri` selects the case for Miri. Predicates are `cfg` predicates where `apple`,
+/// `android`, `wasm` and `flash` name the platform targets and the crate's
+/// `flash` feature.
+#[derive(Default, fieldwork::Fieldwork)]
+#[fieldwork(get)]
+pub struct CaseArgs {
+    #[field(get(copy))]
+    platform: Option<TestPlatform>,
+    values: Vec<Expr>,
+    cfg: Option<TokenStream>,
+    ignore: Option<(TokenStream, LitStr)>,
+    #[field(get(copy))]
+    miri: bool,
+}
+
+impl Parse for CaseArgs {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        let mut args = Self::default();
+        args.parse_platform_prefix(input)?;
+        args.parse_values(input)?;
+        if input.parse::<Option<Token![;]>>()?.is_some() {
+            args.parse_options(input)?;
+        }
+        Ok(args)
+    }
+}
+
+impl CaseArgs {
+    fn parse_platform_prefix(&mut self, input: ParseStream<'_>) -> syn::Result<()> {
+        if input
+            .fork()
+            .parse::<Ident>()
+            .is_ok_and(|ident| ident == "platform")
+            && input.peek2(Token![=])
+        {
+            input.parse::<Ident>()?;
+            self.platform = Some(parse_platform(input)?);
+            if !input.is_empty() && !input.peek(Token![;]) {
+                input.parse::<Token![,]>()?;
+            }
+        }
+        Ok(())
+    }
+
+    fn parse_values(&mut self, input: ParseStream<'_>) -> syn::Result<()> {
+        while !input.is_empty() && !input.peek(Token![;]) {
+            self.values.push(input.parse()?);
+            if input.is_empty() || input.peek(Token![;]) {
+                break;
+            }
+            input.parse::<Token![,]>()?;
+        }
+        Ok(())
+    }
+
+    fn parse_options(&mut self, input: ParseStream<'_>) -> syn::Result<()> {
+        while !input.is_empty() {
+            let option: Ident = input.parse()?;
+            if self.parse_option(&option, input)? {
+                return Err(Error::new(
+                    option.span(),
+                    format!("case option `{option}` is repeated"),
+                ));
+            }
+            if !input.is_empty() {
+                input.parse::<Token![,]>()?;
+            }
+        }
+        Ok(())
+    }
+
+    fn parse_option(&mut self, option: &Ident, input: ParseStream<'_>) -> syn::Result<bool> {
+        match option.to_string().as_str() {
+            "cfg" => self.parse_cfg_option(input),
+            "ignore" => self.parse_ignore_option(input),
+            "miri" => Ok(std::mem::replace(&mut self.miri, true)),
+            other => Err(Error::new(
+                option.span(),
+                format!("unknown case option: {other}"),
+            )),
+        }
+    }
+
+    fn parse_cfg_option(&mut self, input: ParseStream<'_>) -> syn::Result<bool> {
+        let content;
+        syn::parenthesized!(content in input);
+        let condition = predicate(&content.parse()?)?;
+        if !content.is_empty() {
+            return Err(content.error("unexpected tokens after `cfg` predicate"));
+        }
+        Ok(self.cfg.replace(condition).is_some())
+    }
+
+    fn parse_ignore_option(&mut self, input: ParseStream<'_>) -> syn::Result<bool> {
+        let content;
+        syn::parenthesized!(content in input);
+        let condition = predicate(&content.parse()?)?;
+        content.parse::<Token![,]>()?;
+        let reason = content.parse()?;
+        if !content.is_empty() {
+            return Err(
+                content.error("unexpected tokens after `ignore(<predicate>, \"<reason>\")`")
+            );
+        }
+        Ok(self.ignore.replace((condition, reason)).is_some())
+    }
+}
+
+fn predicate(meta: &Meta) -> syn::Result<TokenStream> {
+    match meta {
+        Meta::Path(path) => Ok(match path.get_ident().map(Ident::to_string).as_deref() {
+            Some("apple") => quote!(any(target_os = "macos", target_os = "ios")),
+            Some("android") => quote!(target_os = "android"),
+            Some("wasm") => quote!(target_arch = "wasm32"),
+            Some("flash") => quote!(feature = "flash"),
+            _ => path.to_token_stream(),
+        }),
+        Meta::NameValue(_) => Ok(meta.to_token_stream()),
+        Meta::List(list)
+            if ["not", "any", "all"]
+                .iter()
+                .any(|op| list.path.is_ident(op)) =>
+        {
+            let operator = &list.path;
+            let operands = list
+                .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)?
+                .iter()
+                .map(predicate)
+                .collect::<syn::Result<Vec<_>>>()?;
+            if operands.is_empty() {
+                return Err(Error::new_spanned(
+                    &list.path,
+                    "predicate list cannot be empty",
+                ));
+            }
+            if list.path.is_ident("not") && operands.len() != 1 {
+                return Err(Error::new_spanned(
+                    &list.path,
+                    "`not(...)` takes exactly one predicate",
+                ));
+            }
+            Ok(quote!(#operator(#(#operands),*)))
+        }
+        Meta::List(list) => Err(Error::new_spanned(
+            &list.path,
+            "expected `not`, `any` or `all`",
+        )),
+    }
+}

@@ -28,7 +28,7 @@ pub(crate) use image::VelloImageBackend;
     feature = "masonry",
     any(test, feature = "capture", feature = "capture-masonry")
 ))]
-pub(crate) use readback::read_back;
+pub(crate) use readback::{read_back, vello_instance};
 #[cfg(feature = "masonry")]
 pub(crate) use vello::affine;
 #[cfg(feature = "vello")]

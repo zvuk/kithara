@@ -5339,34 +5339,237 @@ dependencies = [
  "anyhow",
  "cargo_metadata 0.23.1",
  "clap",
- "delegate",
- "derive-where",
  "derive_more",
  "fieldwork",
- "fs4",
  "glob",
- "guppy",
- "hex",
+ "kithara-devtools-arch",
+ "kithara-devtools-context",
+ "kithara-devtools-idioms",
+ "kithara-devtools-perf",
+ "kithara-devtools-quality",
+ "kithara-devtools-ratchet",
+ "kithara-devtools-similarity",
+ "kithara-devtools-stress",
+ "kithara-devtools-style",
+ "kithara-devtools-test",
+ "kithara-devtools-viz",
+ "regex",
+ "serde",
+ "serde_json",
+ "syn 3.0.6",
+ "tempfile",
+ "toml 1.1.7+spec-1.1.0",
+ "tracing-subscriber",
+ "yaml_serde",
+]
+
+[[package]]
+name = "kithara-devtools-arch"
+version = "0.0.1-alpha5"
+dependencies = [
+ "anyhow",
+ "cargo_metadata 0.23.1",
+ "clap",
+ "delegate",
+ "glob",
  "kithara-config",
- "kithara-devtools-trace-format",
- "nextest-filtering",
+ "kithara-devtools-context",
+ "kithara-devtools-ratchet",
  "proc-macro2",
  "quote",
- "rayon",
+ "regex",
+ "serde",
+ "serde_json",
+ "syn 3.0.6",
+ "tempfile",
+ "toml 1.1.7+spec-1.1.0",
+ "tracing",
+]
+
+[[package]]
+name = "kithara-devtools-context"
+version = "0.0.1-alpha5"
+dependencies = [
+ "anyhow",
+ "cargo_metadata 0.23.1",
+ "clap",
+ "derive-where",
+ "derive_more",
+ "fs4",
+ "glob",
+ "kithara-config",
  "regex",
  "roxmltree 0.21.1",
  "same-file",
+ "serde",
+ "tempfile",
+ "toml 1.1.7+spec-1.1.0",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "kithara-devtools-idioms"
+version = "0.0.1-alpha5"
+dependencies = [
+ "anyhow",
+ "cargo_metadata 0.23.1",
+ "clap",
+ "delegate",
+ "derive_more",
+ "fieldwork",
+ "kithara-config",
+ "kithara-devtools-context",
+ "kithara-devtools-ratchet",
+ "proc-macro2",
+ "quote",
+ "rayon",
+ "serde",
+ "syn 3.0.6",
+ "tempfile",
+ "toml 1.1.7+spec-1.1.0",
+ "tracing",
+]
+
+[[package]]
+name = "kithara-devtools-perf"
+version = "0.0.1-alpha5"
+dependencies = [
+ "anyhow",
+ "cargo_metadata 0.23.1",
+ "clap",
+ "hex",
+ "kithara-devtools-context",
+ "kithara-devtools-stress",
+ "kithara-devtools-test",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "toml 1.1.7+spec-1.1.0",
+ "url",
+]
+
+[[package]]
+name = "kithara-devtools-quality"
+version = "0.0.1-alpha5"
+dependencies = [
+ "anyhow",
+ "cargo_metadata 0.23.1",
+ "clap",
+ "derive_more",
+ "glob",
+ "kithara-config",
+ "kithara-devtools-context",
+ "kithara-devtools-ratchet",
+ "regex",
+ "serde",
+ "serde_json",
+ "syn 3.0.6",
+ "tempfile",
+ "toml 1.1.7+spec-1.1.0",
+]
+
+[[package]]
+name = "kithara-devtools-ratchet"
+version = "0.0.1-alpha5"
+dependencies = [
+ "anyhow",
+ "delegate",
+ "derive_more",
+ "fieldwork",
+ "glob",
+ "hex",
+ "kithara-devtools-context",
+ "proc-macro2",
  "serde",
  "serde_json",
  "sha2 0.11.1",
  "syn 3.0.6",
  "tempfile",
  "toml 1.1.7+spec-1.1.0",
+]
+
+[[package]]
+name = "kithara-devtools-similarity"
+version = "0.0.1-alpha5"
+dependencies = [
+ "anyhow",
+ "cargo_metadata 0.23.1",
+ "clap",
+ "fieldwork",
+ "kithara-config",
+ "kithara-devtools-context",
+ "kithara-devtools-ratchet",
+ "proc-macro2",
+ "quote",
+ "rayon",
+ "serde",
+ "serde_json",
+ "syn 3.0.6",
+ "tempfile",
+ "toml 1.1.7+spec-1.1.0",
  "tracing",
- "tracing-subscriber",
- "url",
+]
+
+[[package]]
+name = "kithara-devtools-stress"
+version = "0.0.1-alpha5"
+dependencies = [
+ "anyhow",
+ "cargo_metadata 0.23.1",
+ "clap",
+ "derive_more",
+ "fieldwork",
+ "kithara-devtools-context",
+ "kithara-devtools-test",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml 1.1.7+spec-1.1.0",
+]
+
+[[package]]
+name = "kithara-devtools-style"
+version = "0.0.1-alpha5"
+dependencies = [
+ "anyhow",
+ "cargo_metadata 0.23.1",
+ "clap",
+ "glob",
+ "kithara-config",
+ "kithara-devtools-context",
+ "kithara-devtools-ratchet",
+ "proc-macro2",
+ "quote",
+ "rayon",
+ "regex",
+ "serde",
+ "serde_json",
+ "syn 3.0.6",
+ "tempfile",
+ "toml 1.1.7+spec-1.1.0",
+]
+
+[[package]]
+name = "kithara-devtools-test"
+version = "0.0.1-alpha5"
+dependencies = [
+ "anyhow",
+ "cargo_metadata 0.23.1",
+ "clap",
+ "guppy",
+ "hex",
+ "kithara-devtools-context",
+ "nextest-filtering",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "toml 1.1.7+spec-1.1.0",
+ "tracing",
  "which",
- "yaml_serde",
 ]
 
 [[package]]
@@ -5379,6 +5582,27 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "kithara-devtools-viz"
+version = "0.0.1-alpha5"
+dependencies = [
+ "anyhow",
+ "cargo_metadata 0.23.1",
+ "clap",
+ "delegate",
+ "derive_more",
+ "fieldwork",
+ "glob",
+ "kithara-devtools-context",
+ "kithara-devtools-ratchet",
+ "kithara-devtools-trace-format",
+ "serde",
+ "serde_json",
+ "syn 3.0.6",
+ "tempfile",
+ "url",
 ]
 
 [[package]]
@@ -6637,6 +6861,7 @@ dependencies = [
  "bitflags 2.13.2",
  "fieldwork",
  "proc-macro2",
+ "quote",
  "syn 3.0.6",
 ]
 
