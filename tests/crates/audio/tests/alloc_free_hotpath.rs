@@ -341,13 +341,7 @@ fn resampler_presize_keeps_output_bit_exact(
 
 #[kithara::test]
 #[case(StretchKind::Signalsmith)]
-#[cfg_attr(
-    all(
-        not(target_os = "android"),
-        not(all(target_os = "windows", target_env = "msvc"))
-    ),
-    case(StretchKind::Bungee)
-)]
+#[case(StretchKind::Bungee; cfg(all( not(android), not(all(target_os = "windows", target_env = "msvc")) )))]
 fn timestretch_active_process_and_terminal_flush_are_allocation_free(
     allocation_ramp: Vec<f32>,
     #[case] kind: StretchKind,
@@ -391,13 +385,7 @@ fn timestretch_active_process_and_terminal_flush_are_allocation_free(
 
 #[kithara::test]
 #[case(StretchKind::Signalsmith)]
-#[cfg_attr(
-    all(
-        not(target_os = "android"),
-        not(all(target_os = "windows", target_env = "msvc"))
-    ),
-    case(StretchKind::Bungee)
-)]
+#[case(StretchKind::Bungee; cfg(all( not(android), not(all(target_os = "windows", target_env = "msvc")) )))]
 fn timestretch_maximum_output_is_allocation_free(
     allocation_ramp: Vec<f32>,
     #[case] kind: StretchKind,

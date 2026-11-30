@@ -110,10 +110,10 @@ impl SourceSpan {
     #[must_use]
     pub fn position_at(self, output_frame: u64) -> Option<Duration> {
         let (numerator, denominator) = self.source_ratio_at(output_frame)?;
-        let frames = numerator / denominator.get();
+        let frames = numerator / denominator;
         let rate = u128::from(self.sample_rate.get());
         let seconds = u64::try_from(frames / rate).ok()?;
-        let fraction = fractional_nanos(numerator % denominator.get(), denominator.get());
+        let fraction = fractional_nanos(numerator % denominator, denominator.get());
         let nanos =
             u32::try_from(((frames % rate) * 1_000_000_000 + u128::from(fraction)) / rate).ok()?;
         Some(Duration::new(seconds, nanos))

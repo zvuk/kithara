@@ -158,33 +158,15 @@ fn write_wav_f32(path: &Path, interleaved: &[f32], sample_rate: u32, channels: u
     timeout(Duration::from_secs(600)),
     tracing("kithara_audio=debug,kithara_hls=debug,kithara_stream=debug")
 )]
-#[cfg_attr(
-    not(target_os = "android"),
-    case::symphonia_auto(DecoderBackend::Symphonia, AbrMode::Auto(None))
-)]
-#[cfg_attr(
-    not(target_os = "android"),
-    case::symphonia_locked_low(DecoderBackend::Symphonia, AbrMode::manual(0))
-)]
-#[cfg_attr(
-    target_os = "android",
-    case::symphonia_locked_low_product_android(DecoderBackend::default(), AbrMode::manual(0))
-)]
-#[cfg_attr(
-    not(target_os = "android"),
-    case::symphonia_locked_high(DecoderBackend::Symphonia, AbrMode::manual(2))
-)]
-#[cfg_attr(
-    target_os = "android",
-    case::symphonia_locked_high_product_android(DecoderBackend::default(), AbrMode::manual(2))
-)]
+#[case::symphonia_auto(DecoderBackend::Symphonia, AbrMode::Auto(None); cfg(not(android)))]
+#[case::symphonia_locked_low(DecoderBackend::Symphonia, AbrMode::manual(0); cfg(not(android)))]
+#[case::symphonia_locked_low_product_android(DecoderBackend::default(), AbrMode::manual(0); cfg(android))]
+#[case::symphonia_locked_high(DecoderBackend::Symphonia, AbrMode::manual(2); cfg(not(android)))]
+#[case::symphonia_locked_high_product_android(DecoderBackend::default(), AbrMode::manual(2); cfg(android))]
 #[case::apple_auto(platform = apple, DecoderBackend::Apple, AbrMode::Auto(None))]
 #[case::apple_locked_low(platform = apple, DecoderBackend::Apple, AbrMode::manual(0))]
 #[case::apple_locked_high(platform = apple, DecoderBackend::Apple, AbrMode::manual(2))]
-#[cfg_attr(
-    target_os = "android",
-    case::android(DecoderBackend::Android, AbrMode::Auto(None))
-)]
+#[case::android(DecoderBackend::Android, AbrMode::Auto(None); cfg(android))]
 async fn silvercomet_3tracks_seek_middle_hang_10x(
     #[case] backend: DecoderBackend,
     #[case] abr: AbrMode,

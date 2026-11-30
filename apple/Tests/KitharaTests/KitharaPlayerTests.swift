@@ -8,6 +8,26 @@ import Testing
 struct KitharaPlayerTests {
     final class LegacyItem {}
 
+    init() throws {
+        try setHostOutput(.null)
+    }
+
+    @Test("setHostOutput rejects mode change after host starts")
+    func setHostOutputRejectsModeChangeAfterHostStarts() throws {
+        let player = KitharaPlayer()
+        try setHostOutput(.null)
+        do {
+            try setHostOutput(.device)
+            Issue.record("expected invalidArgument when switching host output after start")
+        } catch let error as KitharaError {
+            guard case .invalidArgument = error else {
+                Issue.record("expected KitharaError.invalidArgument, got \(error)")
+                return
+            }
+        }
+        _ = player
+    }
+
     @Test("init creates player with unknown status")
     func initCreatesPlayerWithUnknownStatus() {
         let player = KitharaPlayer()

@@ -19,6 +19,17 @@ ignores:
   - crates/kithara-test-macros/**
   # Lint fixtures and the lint engine's own tests.
   - crates/kithara-devtools/**
+  - crates/kithara-devtools-arch/**
+  - crates/kithara-devtools-context/**
+  - crates/kithara-devtools-idioms/**
+  - crates/kithara-devtools-perf/**
+  - crates/kithara-devtools-quality/**
+  - crates/kithara-devtools-ratchet/**
+  - crates/kithara-devtools-similarity/**
+  - crates/kithara-devtools-stress/**
+  - crates/kithara-devtools-style/**
+  - crates/kithara-devtools-test/**
+  - crates/kithara-devtools-viz/**
   # Beneath `kithara-test-utils`: its unit tests reach the primitives through a
   # second copy of the crate, not the one under test.
   - crates/kithara-platform/**

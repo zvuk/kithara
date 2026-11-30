@@ -21,14 +21,14 @@ mod vello;
 #[cfg(feature = "iced")]
 pub(crate) use geometry::finish;
 #[cfg(feature = "iced")]
-pub(crate) use iced_canvas::{font, path, replay_ordered, replay_ordered_in};
+pub(crate) use iced_canvas::{font, layer_ranges, path, replay_ordered, replay_slice_ordered_in};
 #[cfg(feature = "masonry")]
 pub(crate) use image::VelloImageBackend;
 #[cfg(all(
     feature = "masonry",
     any(test, feature = "capture", feature = "capture-masonry")
 ))]
-pub(crate) use readback::read_back;
+pub(crate) use readback::{read_back, vello_instance};
 #[cfg(feature = "masonry")]
 pub(crate) use vello::affine;
 #[cfg(feature = "vello")]

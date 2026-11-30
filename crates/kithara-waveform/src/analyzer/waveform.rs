@@ -193,8 +193,7 @@ impl WaveformAnalyzer {
                 if position >= total {
                     break;
                 }
-                let bucket =
-                    usize::try_from(position / stride.get()).map_err(|_| FilterError::Shape)?;
+                let bucket = usize::try_from(position / stride).map_err(|_| FilterError::Shape)?;
                 let bucket = out.get_mut(bucket).ok_or(FilterError::Shape)?;
                 *bucket = array::from_fn(|band| bucket[band].max(column[band]));
             }

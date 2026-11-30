@@ -16,6 +16,17 @@ files:
   - tests/**/*.rs
 ignores:
   - "**/kithara-devtools/**"
+  - "**/kithara-devtools-arch/**"
+  - "**/kithara-devtools-context/**"
+  - "**/kithara-devtools-idioms/**"
+  - "**/kithara-devtools-perf/**"
+  - "**/kithara-devtools-quality/**"
+  - "**/kithara-devtools-ratchet/**"
+  - "**/kithara-devtools-similarity/**"
+  - "**/kithara-devtools-stress/**"
+  - "**/kithara-devtools-style/**"
+  - "**/kithara-devtools-test/**"
+  - "**/kithara-devtools-viz/**"
   - "**/kithara-encode/**"
   - "**/kithara-fuzz/**"
   - "**/kithara-integration-tests/**"

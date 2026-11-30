@@ -453,28 +453,10 @@ const NEWTECHNO_PHRASE: Start = Start::Beat(64);
 const WEAK_BEAT: Start = Start::Bar { bar: 0, beat: 1 };
 
 #[kithara::test(timeout(Duration::from_secs(600)))]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::tunnel_signalsmith(TUNNEL, Start::bar(0), StretchKind::Signalsmith)
-)]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::newtechno_signalsmith(NEWTECHNO, NEWTECHNO_PHRASE, StretchKind::Signalsmith)
-)]
-#[cfg_attr(
-    all(
-        not(target_os = "android"),
-        not(all(target_os = "windows", target_env = "msvc"))
-    ),
-    case::tunnel_bungee(TUNNEL, Start::bar(0), StretchKind::Bungee)
-)]
-#[cfg_attr(
-    all(
-        not(target_os = "android"),
-        not(all(target_os = "windows", target_env = "msvc"))
-    ),
-    case::newtechno_bungee(NEWTECHNO, NEWTECHNO_PHRASE, StretchKind::Bungee)
-)]
+#[case::tunnel_signalsmith(TUNNEL, Start::bar(0), StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::newtechno_signalsmith(NEWTECHNO, NEWTECHNO_PHRASE, StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::tunnel_bungee(TUNNEL, Start::bar(0), StretchKind::Bungee; cfg(all( not(android), not(all(target_os = "windows", target_env = "msvc")) )))]
+#[case::newtechno_bungee(NEWTECHNO, NEWTECHNO_PHRASE, StretchKind::Bungee; cfg(all( not(android), not(all(target_os = "windows", target_env = "msvc")) )))]
 #[case::tunnel_glide(TUNNEL, Start::bar(0), StretchKind::Glide)]
 #[case::newtechno_glide(NEWTECHNO, NEWTECHNO_PHRASE, StretchKind::Glide)]
 #[case::tunnel_weak_beat_glide(TUNNEL, WEAK_BEAT, StretchKind::Glide)]

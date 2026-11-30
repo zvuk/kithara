@@ -120,8 +120,8 @@ impl Slots {
         let mut escalated: Vec<(usize, SlotEntry)> = Vec::new();
         let mut demoted: Vec<(usize, SlotEntry)> = Vec::new();
 
-        for slot_idx in 0..consts::SLOT_COUNT {
-            for slot_entry in take(&mut self.slots[slot_idx]) {
+        for (slot_idx, slot) in self.slots.iter_mut().enumerate() {
+            for slot_entry in take(slot) {
                 let cmd = &slot_entry.cmd;
                 if cmd.cancel.is_cancelled() {
                     let SlotEntry { cmd, peer_cancel } = slot_entry;
@@ -129,7 +129,7 @@ impl Slots {
                     continue;
                 }
                 let Some(peer_idx) = cmd.peer else {
-                    self.slots[slot_idx].push_back(slot_entry);
+                    slot.push_back(slot_entry);
                     continue;
                 };
                 let Some(priority) = peer_priority(peer_idx) else {
@@ -139,7 +139,7 @@ impl Slots {
                 };
                 let correct_slot = slot_index(priority, cmd.effective_priority());
                 if correct_slot == slot_idx {
-                    self.slots[slot_idx].push_back(slot_entry);
+                    slot.push_back(slot_entry);
                 } else if correct_slot < slot_idx {
                     trace!(
                         request_id = ?cmd.request_id,

@@ -864,10 +864,7 @@ async fn wait_v0_fully_cached(collector: &EventCollector, segment_count: usize) 
     tracing("kithara_abr=debug,kithara_hls=debug,kithara_audio=debug")
 )]
 #[case::platform_default(DecoderBackend::default())]
-#[cfg_attr(
-    not(any(target_os = "android", target_os = "linux")),
-    case::software(DecoderBackend::Symphonia)
-)]
+#[case::software(DecoderBackend::Symphonia; cfg(not(any(android, target_os = "linux"))))]
 async fn vod_manual_switch_affects_future_segments(
     #[future(awt)] manual_thirty_gated: (CreatedHls, SegmentGateHandle),
     #[case] backend: DecoderBackend,
@@ -1405,10 +1402,7 @@ async fn multi_track_shared_abr_with_cache(#[future(awt)] shared_tracks: (Create
     tracing("kithara_abr=debug,kithara_hls=debug,kithara_audio=debug")
 )]
 #[case::platform_default(DecoderBackend::default())]
-#[cfg_attr(
-    not(any(target_os = "android", target_os = "linux")),
-    case::software(DecoderBackend::Symphonia)
-)]
+#[case::software(DecoderBackend::Symphonia; cfg(not(any(android, target_os = "linux"))))]
 async fn abr_switch_must_not_redownload_covered_segments(
     #[future(awt)] manual_thirty_gated: (CreatedHls, SegmentGateHandle),
     #[case] backend: DecoderBackend,
@@ -2564,8 +2558,8 @@ async fn rapid_cross_codec_then_same_codec_switch_no_false_eof(
     hang_timeout_secs(15),
     tracing("kithara_abr=debug,kithara_hls=debug,kithara_audio=debug")
 )]
-#[cfg_attr(not(target_os = "android"), case::sw(DecoderBackend::Symphonia))]
-#[cfg_attr(target_os = "android", case::android(DecoderBackend::default()))]
+#[case::sw(DecoderBackend::Symphonia; cfg(not(android)))]
+#[case::android(DecoderBackend::default(); cfg(android))]
 #[case::hw(platform = apple, DecoderBackend::Apple)]
 async fn play_seek_back_then_same_codec_downswitch_no_premature_eof(
     #[case] backend: DecoderBackend,
@@ -2755,22 +2749,10 @@ async fn play_seek_back_then_same_codec_downswitch_no_premature_eof(
     hang_timeout_secs(5),
     tracing("kithara_abr=debug,kithara_hls=debug,kithara_audio=debug")
 )]
-#[cfg_attr(
-    not(target_os = "android"),
-    case::sw_same_codec_aac_low_to_high(DecoderBackend::Symphonia, 2usize)
-)]
-#[cfg_attr(
-    target_os = "android",
-    case::sw_same_codec_aac_low_to_high_android(DecoderBackend::default(), 2usize)
-)]
-#[cfg_attr(
-    not(target_os = "android"),
-    case::sw_cross_codec_aac_to_flac(DecoderBackend::Symphonia, 3usize)
-)]
-#[cfg_attr(
-    target_os = "android",
-    case::sw_cross_codec_aac_to_flac_android(DecoderBackend::default(), 3usize)
-)]
+#[case::sw_same_codec_aac_low_to_high(DecoderBackend::Symphonia, 2usize; cfg(not(android)))]
+#[case::sw_same_codec_aac_low_to_high_android(DecoderBackend::default(), 2usize; cfg(android))]
+#[case::sw_cross_codec_aac_to_flac(DecoderBackend::Symphonia, 3usize; cfg(not(android)))]
+#[case::sw_cross_codec_aac_to_flac_android(DecoderBackend::default(), 3usize; cfg(android))]
 #[case::hw_same_codec_aac_low_to_high(platform = apple, DecoderBackend::Apple, 2usize)]
 #[case::hw_cross_codec_aac_to_flac(platform = apple, DecoderBackend::Apple, 3usize)]
 async fn seek_backwards_after_manual_switch_to_uncached_variant_does_not_hang(
