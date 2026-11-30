@@ -68,7 +68,8 @@ pub(crate) fn run(args: &MeasureChildArgs) -> Result<()> {
             }
         }
     } else {
-        let (status, usage) = wait_for_child(&mut child, 0)?.context("measured child did not exit")?;
+        let (status, usage) =
+            wait_for_child(&mut child, 0)?.context("measured child did not exit")?;
         (status, started.elapsed(), usage)
     };
     #[cfg(not(target_os = "macos"))]
