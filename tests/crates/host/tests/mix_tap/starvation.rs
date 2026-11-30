@@ -183,6 +183,16 @@ fn frames_to_duration(frames: usize) -> Duration {
     )
 }
 
+fn admitted_end(segment: SegmentId) -> Option<u64> {
+    let chunk = usdt_trace::last("chunk_admitted")?;
+    if chunk.field("segment") != Some(segment.get()) {
+        return None;
+    }
+    chunk
+        .field("lane_frame")?
+        .checked_add(chunk.field("frames")?)
+}
+
 /// Decoded frames ahead of the slot's read cursor, and whether they run through
 /// the raw `boundary` frame. The snapshot's frontier is the port as of the last
 /// render; admissions since then come from the live usdt scope.
@@ -193,10 +203,8 @@ fn ready_frames(slot: &SlotSnapshot, boundary: usize) -> (usize, bool) {
         .expect("the frontier never trails the position");
     let admitted = slot
         .mark
-        .zip(usdt_trace::last("chunk_admitted"))
-        .filter(|(mark, chunk)| chunk.field("segment") == Some(mark.lane.segment.get()))
-        .and_then(|(mark, chunk)| {
-            let end = chunk.field("lane_frame")? + chunk.field("frames")?;
+        .and_then(|mark| {
+            let end = admitted_end(mark.lane.segment)?;
             usize::try_from(end.saturating_sub(mark.lane.frame)).ok()
         })
         .unwrap_or(0);
@@ -514,6 +522,62 @@ async fn recover_window(
     }
 }
 
+async fn verify_seek_pcm(harness: &OfflinePlayer, item: TrackId) {
+    const SEEK_RENDER_FRAMES: usize = 4096;
+
+    let before = source_witness(&harness.deck_snapshot(), item).expect("pre-seek source witness");
+    let segment = before.segment.next();
+    let index = usize::from(before.slot.get());
+    let _producer = usdt_trace::scope();
+    harness.seek(0.5).await;
+
+    let mut adopted = false;
+    for _ in 0..SEEK_RENDER_FRAMES / CALLBACK_FRAMES {
+        let _ = harness.render(CALLBACK_FRAMES).await;
+        adopted = harness.deck_snapshot().slots[index]
+            .binding
+            .is_some_and(|binding| binding.item() == item && binding.segment() == segment);
+        if adopted {
+            break;
+        }
+    }
+    assert!(adopted, "the renderer must adopt seek segment {segment:?}");
+
+    // Adoption can consume one callback before this snapshot.
+    let rendered_frames = u64::try_from(SEEK_RENDER_FRAMES).expect("seek sample window");
+    let required = rendered_frames + u64::try_from(CALLBACK_FRAMES).expect("callback size");
+    wait_until(Duration::from_secs(10), "seek PCM ready", || {
+        admitted_end(segment).is_some_and(|end| end >= required)
+    })
+    .await
+    .expect("the adopted segment supplies its PCM");
+
+    let sought = render_unpaced_window(harness, SEEK_RENDER_FRAMES).await;
+    assert!(
+        sought[sought.len() - 2 * CALLBACK_FRAMES..]
+            .iter()
+            .any(|sample| sample.abs() > 0.01)
+    );
+    let snapshot = harness.deck_snapshot();
+    let witness = source_witness(&snapshot, item).expect("post-seek source witness");
+    assert_eq!(witness.segment, segment);
+    assert_eq!(witness.attachment, before.attachment);
+    assert!(
+        snapshot.slots[index]
+            .mark
+            .is_some_and(|mark| mark.lane.frame >= rendered_frames)
+    );
+    let position = witness
+        .raw_position
+        .checked_sub(witness.origin)
+        .expect("seek PCM follows media zero")
+        .as_secs_f64();
+    assert!(
+        (0.49..0.75).contains(&position),
+        "render consumed seek PCM at {position}"
+    );
+}
+
 /// Verify pause/play and seek keep the same item bound and audible, and that no
 /// decode error, event overflow, or eviction tainted the run.
 async fn verify_transport(
@@ -545,14 +609,7 @@ async fn verify_transport(
         3,
         "only the three withheld segments starve before seek"
     );
-    harness.seek(0.5).await;
-    let sought = render_unpaced_window(harness, 4096).await;
-    assert!(sought.iter().any(|sample| sample.abs() > 0.01));
-    assert!(
-        (0.49..0.75).contains(&harness.position()),
-        "seek changed the same item's audible source position: {}",
-        harness.position()
-    );
+    verify_seek_pcm(harness, item).await;
     assert_eq!(
         harness.player().current().expect("same controlled item").id,
         item
