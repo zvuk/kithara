@@ -19,7 +19,7 @@ use kithara_devtools::{
 use super::{
     device,
     device::{Request, Reverse, Screen, Selected},
-    evidence, native, results,
+    evidence, instrumentation, native, results,
 };
 use crate::{
     BuildProfile, child,
@@ -648,7 +648,10 @@ fn run_tests(
             device::probe_origin(selected, &device_url, Some(&cancel)),
         )?;
         device::control(selected.adb().args(["logcat", "-c"]), Some(&cancel))?;
-        println!("==> Running instrumented tests via gradle");
+        println!(
+            "==> Running instrumented tests via Gradle on {}",
+            selected.serial
+        );
         let tests =
             run_gradle(&layout, selected, &device_url, &cancel, &evidence).and_then(|status| {
                 record.gradle_exit(status.code());
@@ -724,18 +727,16 @@ fn run_gradle(
     cancel: &child::Cancel,
     evidence: &evidence::Dir,
 ) -> Result<ExitStatus> {
-    let log = fs::File::create(evidence.gradle_log()).context("creating Gradle log")?;
-    child::run(
+    instrumentation::run(
         Command::new(&layout.gradlew)
             .current_dir(&layout.android_root)
             .env("ANDROID_SERIAL", &device.serial)
-            .stdout(log.try_clone()?)
-            .stderr(log)
             .args([
                 ":lib:connectedDebugAndroidTest",
                 "-x",
                 "generateKitharaFfi",
                 "--no-daemon",
+                "--console=plain",
                 &format!("-Pkithara.testResultsDir={}", evidence.results().display()),
                 &format!("-Pkithara.testReportDir={}", evidence.report().display()),
                 &format!(
@@ -743,7 +744,12 @@ fn run_gradle(
                     evidence::Manifest::URL_ARGUMENT
                 ),
             ]),
-        Some(cancel),
+        device
+            .adb()
+            .args(["logcat", "-v", "raw", "-T", "1", "KitharaTest:I", "*:S"]),
+        &evidence.gradle_log(),
+        cancel,
+        &mut std::io::stdout(),
     )
 }
 

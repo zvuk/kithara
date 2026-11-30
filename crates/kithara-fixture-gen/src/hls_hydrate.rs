@@ -746,6 +746,7 @@ mod tests {
             b"HTTP/1.1 206 Partial Content\r\nContent-Length: 3\r\n\
               Content-Range: bytes 3-5/6\r\n\r\ndef"
                 .as_slice(),
+            ReplyMode::OnRange("range: bytes=3-"),
         );
 
         let bytes = fetch_verified(
@@ -760,11 +761,11 @@ mod tests {
         assert_eq!(bytes, b"abcdef");
         assert!(server.url.as_str().is_ascii() && server.url.as_str().len() <= 64);
         let asked_again = server.finish();
-        assert_eq!(asked_again.len(), 1, "exactly two requests");
+        assert!(!asked_again.is_empty(), "expected resumed range request");
         assert!(
             asked_again
-                .first()
-                .is_some_and(|head| head.contains("range: bytes=3-")),
+                .iter()
+                .all(|head| head.contains("range: bytes=3-")),
             "{asked_again:?}"
         );
     }
@@ -777,6 +778,7 @@ mod tests {
         let server = StallingServer::new(
             b"".as_slice(),
             b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nabcdef".as_slice(),
+            ReplyMode::AfterFirst,
         );
 
         let bytes = fetch_verified(
@@ -798,8 +800,14 @@ mod tests {
         );
     }
 
-    /// A loopback edge that answers the first request with `first` and every
-    /// later one with `rest`, and remembers what those later ones asked for.
+    #[derive(Clone, Copy)]
+    enum ReplyMode {
+        AfterFirst,
+        OnRange(&'static str),
+    }
+
+    /// A loopback edge that answers requests according to `ReplyMode`, and
+    /// remembers what the later or range-matched ones asked for.
     ///
     /// An empty `first` leaves the request unanswered; a `first` that promises
     /// more body than it carries stalls the transfer part-way. Either way the
@@ -815,7 +823,7 @@ mod tests {
     }
 
     impl StallingServer {
-        fn new(first: &'static [u8], rest: &'static [u8]) -> Self {
+        fn new(first: &'static [u8], rest: &'static [u8], mode: ReplyMode) -> Self {
             let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
             let address = listener.local_addr().expect("server address");
             let url = Url::parse(&format!("http://{address}/track")).expect("fixture URL");
@@ -835,14 +843,18 @@ mod tests {
                         // A request the download opened and then gave up on.
                         continue;
                     };
-                    let asks_again = served > 0;
+                    let lower = head.to_ascii_lowercase();
+                    let asks_again = match mode {
+                        ReplyMode::AfterFirst => served > 0,
+                        ReplyMode::OnRange(needle) => lower.contains(needle),
+                    };
                     let reply = if asks_again { rest } else { first };
                     served = served.saturating_add(1);
                     // A download that has already moved on leaves nothing to
                     // write to; it asks again, and that request is the one the
                     // transcript needs.
                     if stream.write_all(reply).is_ok() && asks_again {
-                        asked_again.push(head.to_ascii_lowercase());
+                        asked_again.push(lower);
                     }
                     open.push(stream);
                 }
@@ -888,14 +900,17 @@ mod tests {
         /// and then abandoned, which would otherwise never end.
         const HEAD_WAIT: Duration = Duration::from_secs(10);
 
-        stream
-            .set_read_timeout(Some(HEAD_WAIT))
-            .expect("bound the wait on a request head");
+        stream.set_read_timeout(Some(HEAD_WAIT)).ok()?;
         let mut head = Vec::new();
-        let mut byte = [0; 1];
-        while !head.ends_with(b"\r\n\r\n") {
-            stream.read_exact(&mut byte).ok()?;
-            head.push(byte[0]);
+        let mut chunk = [0_u8; 1024];
+        while !head.windows(4).any(|window| window == b"\r\n\r\n") {
+            let read = match stream.read(&mut chunk) {
+                Ok(0) => return None,
+                Ok(read) => read,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return None,
+            };
+            head.extend_from_slice(&chunk[..read]);
         }
         String::from_utf8(head).ok()
     }

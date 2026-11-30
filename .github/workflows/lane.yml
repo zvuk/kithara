@@ -112,6 +112,11 @@ on:
           it beside the required tests.
         default: ""
         type: string
+    secrets:
+      KITHARA_DRM_PROD_AUTH_TOKEN:
+        required: false
+      KITHARA_DRM_PROD_SP_ZV_TOKEN:
+        required: false
 
 # Not inherited from the caller: a called workflow gets its own environment.
 env:
@@ -174,6 +179,8 @@ jobs:
           BENCH_MODE: ${{ inputs.bench_mode }}
           BENCH_ALLOCATOR_POLICY: ${{ inputs.bench_allocator_policy }}
           BENCH_PREFLIGHT: ${{ inputs.bench_preflight }}
+          KITHARA_DRM_PROD_AUTH_TOKEN: ${{ secrets.KITHARA_DRM_PROD_AUTH_TOKEN }}
+          KITHARA_DRM_PROD_SP_ZV_TOKEN: ${{ secrets.KITHARA_DRM_PROD_SP_ZV_TOKEN }}
         run: |
           # Cargo fetches into a cache outside checkout's credential scope.
           # Scope the header to the pinned dependency and RustSec database.
