@@ -17,14 +17,14 @@ use nextest_filtering::{
 };
 use toml::Value;
 
-use super::{
-    features::{EnabledFeatures, enabled_features, project_features},
-    platform::PlatformScanCache,
-};
+use super::features::{EnabledFeatures, enabled_features, project_features};
 use crate::{
     request::TestRequest,
     resolve::{ResolvedLane, intersect, selects_packages, split_filters},
 };
+
+/// Scan supplied Rust target roots for declarations matching a configured platform.
+pub type PlatformScan = fn(&[&Path], &str) -> Result<BTreeSet<PathBuf>>;
 
 /// Narrow a resolved nextest lane's Cargo package, target, and feature
 /// selection to match its filterset and platform. Explicit Cargo selectors
@@ -34,6 +34,7 @@ pub(crate) fn narrow(
     request: &TestRequest,
     test: &TestCommandConfig,
     root: &Path,
+    scan_platform: PlatformScan,
 ) -> Result<ResolvedLane> {
     let TestRunner::Nextest(nextest) = &lane.runner else {
         return Ok(lane);
@@ -68,7 +69,7 @@ pub(crate) fn narrow(
         selected = filter_by_nextest(selected, expr, &raw_json, root, &test.nextest_config)?;
     }
     if let Some(platform) = &request.platform {
-        selected = filter_by_platform(selected, platform)?;
+        selected = filter_by_platform(selected, platform, scan_platform)?;
     }
     if selected.is_empty() {
         bail_empty_selection(&lane.lane, request.platform.as_deref())?;
@@ -131,19 +132,17 @@ fn filter_by_nextest(
 }
 
 fn filter_by_platform(
-    candidates: Vec<CandidateTarget>,
+    mut candidates: Vec<CandidateTarget>,
     platform: &str,
+    scan_platform: PlatformScan,
 ) -> Result<Vec<CandidateTarget>> {
-    let ident = platform.replace('-', "_");
-    let prefix = format!("platform_{ident}_");
-    let mut cache = PlatformScanCache::default();
-    let mut kept = Vec::with_capacity(candidates.len());
-    for target in candidates {
-        if cache.target_declares_platform(&target.src_path, &ident, &prefix)? {
-            kept.push(target);
-        }
-    }
-    Ok(kept)
+    let roots: Vec<_> = candidates
+        .iter()
+        .map(|target| target.src_path.as_path())
+        .collect();
+    let matching = scan_platform(&roots, platform)?;
+    candidates.retain(|target| matching.contains(&target.src_path));
+    Ok(candidates)
 }
 
 fn bail_empty_selection(lane: &str, platform: Option<&str>) -> Result<()> {

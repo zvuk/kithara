@@ -1,5 +1,5 @@
 mod features;
-mod platform;
 mod selection;
 
+pub use selection::PlatformScan;
 pub(super) use selection::narrow;

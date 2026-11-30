@@ -6,6 +6,7 @@ use std::{
 };
 
 use cargo_metadata::{Metadata, MetadataCommand};
+use kithara_devtools_arch::test_targets_for_platform;
 use kithara_devtools_context::common::project::{ProjectConfig, TestCargoOptions, TestRunner};
 use tempfile::TempDir;
 
@@ -497,8 +498,14 @@ fn apple_platform_and_narrow_net_units_narrow_their_builds() {
         .map(str::to_owned),
     )
     .expect("parse apple request");
-    let apple = requested_lane_for_workspace(&project.test, &root, "apple", &apple_request)
-        .expect("narrow apple lane");
+    let apple = requested_lane_for_workspace(
+        &project.test,
+        &root,
+        "apple",
+        &apple_request,
+        test_targets_for_platform,
+    )
+    .expect("narrow apple lane");
 
     assert!(!apple.cargo.workspace);
     assert!(apple.cargo.lib);
@@ -559,8 +566,14 @@ fn apple_platform_and_narrow_net_units_narrow_their_builds() {
         .map(str::to_owned),
     )
     .expect("parse net-units request");
-    let net = requested_lane_for_workspace(&project.test, &root, "workspace", &net_request)
-        .expect("narrow net-units lane");
+    let net = requested_lane_for_workspace(
+        &project.test,
+        &root,
+        "workspace",
+        &net_request,
+        test_targets_for_platform,
+    )
+    .expect("narrow net-units lane");
 
     assert!(!net.cargo.workspace);
     assert_eq!(net.cargo.packages, ["kithara-net"]);

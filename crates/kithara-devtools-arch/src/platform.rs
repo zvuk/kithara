@@ -12,8 +12,25 @@ use syn::{
     visit::{self, Visit},
 };
 
+/// Find the supplied Rust target roots declaring a test for the requested platform.
+///
+/// # Errors
+/// Returns an error when a reachable Rust source cannot be read or parsed.
+pub fn test_targets_for_platform(roots: &[&Path], platform: &str) -> Result<BTreeSet<PathBuf>> {
+    let ident = platform.replace('-', "_");
+    let prefix = format!("platform_{ident}_");
+    let mut cache = PlatformScanCache::default();
+    let mut matching = BTreeSet::new();
+    for &root in roots {
+        if cache.target_declares_platform(root, &ident, &prefix)? {
+            matching.insert(root.to_path_buf());
+        }
+    }
+    Ok(matching)
+}
+
 #[derive(Default)]
-pub(super) struct PlatformScanCache {
+struct PlatformScanCache {
     files: BTreeMap<(PathBuf, bool), CachedFile>,
 }
 
@@ -23,7 +40,7 @@ struct CachedFile {
 }
 
 impl PlatformScanCache {
-    pub(super) fn target_declares_platform(
+    fn target_declares_platform(
         &mut self,
         root_src: &Path,
         platform_ident: &str,

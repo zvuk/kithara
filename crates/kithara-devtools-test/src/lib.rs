@@ -26,6 +26,7 @@ mod tests;
 #[cfg(test)]
 mod unit_graph_tests;
 
+pub use build_scope::PlatformScan;
 pub use census::{CensusArgs, run as census};
 pub use command::{
     NextestAction, TestArgs, nextest_command_for_lane, resolve_lane_for_workspace, run,

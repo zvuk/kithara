@@ -97,7 +97,9 @@ pub fn run(cmd: &CoreCommand, ctx: &Ctx) -> anyhow::Result<()> {
         CoreCommand::Quality { command } => quality::run(command, ctx),
         CoreCommand::Scope(args) => scope::run(args),
         CoreCommand::Semver(args) => semver::run(args, ctx),
-        CoreCommand::Test(args) => test::run(args, ctx),
+        CoreCommand::Test(args) => {
+            test::run(args, ctx, kithara_devtools_arch::test_targets_for_platform)
+        }
         CoreCommand::TestCensus(args) => test::census(args),
         CoreCommand::Stress { command } => stress::run_command(command, ctx),
         CoreCommand::Health(args) => health::run(args, ctx),

@@ -6,6 +6,7 @@ use std::{
 };
 
 use anyhow::Result;
+use kithara_devtools_arch::test_targets_for_platform;
 use kithara_devtools_context::{
     common::project::{
         AuditClippyConfig, HealthConfig, KnownFlake, LintExcludeConfig, OrphansConfig, PerfConfig,
@@ -1773,8 +1774,14 @@ fn narrow_package_restricts_build_to_that_package_and_projects_facade_features()
     ])
     .expect("parse request");
 
-    let lane = requested_lane_for_workspace(&project.test, temp.path(), "workspace", &request)
-        .expect("narrowed workspace lane");
+    let lane = requested_lane_for_workspace(
+        &project.test,
+        temp.path(),
+        "workspace",
+        &request,
+        test_targets_for_platform,
+    )
+    .expect("narrowed workspace lane");
     let args = args_of(
         &lane
             .command(NextestAction::Run, &request.passthrough)
@@ -1800,8 +1807,14 @@ fn platform_restriction_narrows_build_to_declaring_packages_and_targets() {
     let request = request_of(&["--lane=platform-lane", "--platform=demo-os", "--flash=on"])
         .expect("parse request");
 
-    let lane = requested_lane_for_workspace(&project.test, temp.path(), "platform-lane", &request)
-        .expect("narrowed platform lane");
+    let lane = requested_lane_for_workspace(
+        &project.test,
+        temp.path(),
+        "platform-lane",
+        &request,
+        test_targets_for_platform,
+    )
+    .expect("narrowed platform lane");
     let args = args_of(
         &lane
             .command(NextestAction::Run, &request.passthrough)
@@ -1845,6 +1858,7 @@ fn arbitrary_configured_platform_selects_mixed_and_custom_path_targets() {
             "aarch64-apple-ios-sim",
         ]
         .map(str::to_owned),
+        test_targets_for_platform,
     )
     .expect("narrowed mobile-sim lane");
     let args = args_of(
@@ -1874,9 +1888,14 @@ fn lane_filter_platform_and_narrow_intersect_packages_and_targets() {
         "--flash=off",
     ])
     .expect("parse narrow request");
-    let narrow_lane =
-        requested_lane_for_workspace(&project.test, temp.path(), "platform-lane", &by_narrow)
-            .expect("intersected lane");
+    let narrow_lane = requested_lane_for_workspace(
+        &project.test,
+        temp.path(),
+        "platform-lane",
+        &by_narrow,
+        test_targets_for_platform,
+    )
+    .expect("intersected lane");
     assert_eq!(narrow_lane.cargo.packages, ["demo-suite"]);
     assert!(!narrow_lane.cargo.lib);
     assert_eq!(narrow_lane.cargo.tests, ["suite"]);
@@ -1887,9 +1906,14 @@ fn lane_filter_platform_and_narrow_intersect_packages_and_targets() {
         "--flash=off",
     ])
     .expect("parse filtered-lane request");
-    let filtered_lane =
-        requested_lane_for_workspace(&project.test, temp.path(), "filtered-lane", &by_lane_filter)
-            .expect("lane filter intersected with platform");
+    let filtered_lane = requested_lane_for_workspace(
+        &project.test,
+        temp.path(),
+        "filtered-lane",
+        &by_lane_filter,
+        test_targets_for_platform,
+    )
+    .expect("lane filter intersected with platform");
     assert_eq!(filtered_lane.cargo.packages, ["demo-suite"]);
     assert!(!filtered_lane.cargo.lib);
     assert_eq!(filtered_lane.cargo.tests, ["custom_suite"]);
@@ -1901,9 +1925,14 @@ fn empty_platform_or_narrow_selection_fails_without_building_the_whole_lane() {
 
     let empty_platform =
         request_of(&["--lane=support-only", "--platform=demo-os"]).expect("parse platform request");
-    let platform_error =
-        requested_lane_for_workspace(&project.test, temp.path(), "support-only", &empty_platform)
-            .expect_err("no platform tests in demo-support");
+    let platform_error = requested_lane_for_workspace(
+        &project.test,
+        temp.path(),
+        "support-only",
+        &empty_platform,
+        test_targets_for_platform,
+    )
+    .expect_err("no platform tests in demo-support");
     assert!(
         format!("{platform_error:#}").contains("matches no test targets for platform `demo-os`"),
         "{platform_error:#}"
@@ -1911,9 +1940,14 @@ fn empty_platform_or_narrow_selection_fails_without_building_the_whole_lane() {
 
     let disjoint_narrow = request_of(&["--lane=support-only", "--narrow=package(=demo-net)"])
         .expect("parse narrow request");
-    let narrow_error =
-        requested_lane_for_workspace(&project.test, temp.path(), "support-only", &disjoint_narrow)
-            .expect_err("disjoint package selection");
+    let narrow_error = requested_lane_for_workspace(
+        &project.test,
+        temp.path(),
+        "support-only",
+        &disjoint_narrow,
+        test_targets_for_platform,
+    )
+    .expect_err("disjoint package selection");
     assert!(
         format!("{narrow_error:#}").contains("matches no test targets"),
         "{narrow_error:#}"
@@ -1965,8 +1999,14 @@ fn an_inactive_same_named_target_cannot_expand_a_platform_build() {
     let mut project = synthetic_project();
     project.test.features.clear();
     let request = request_of(&["--platform=demo-os", "--flash=off"]).expect("parse request");
-    let error = requested_lane_for_workspace(&project.test, root, "workspace", &request)
-        .expect_err("Cargo cannot select the active suite without selecting the inactive one");
+    let error = requested_lane_for_workspace(
+        &project.test,
+        root,
+        "workspace",
+        &request,
+        test_targets_for_platform,
+    )
+    .expect_err("Cargo cannot select the active suite without selecting the inactive one");
 
     assert!(
         format!("{error:#}").contains("inactive test target `pkg-b::suite`"),
