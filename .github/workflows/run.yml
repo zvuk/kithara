@@ -83,6 +83,11 @@ on:
           other kind ignores it.
         default: ""
         type: string
+    secrets:
+      KITHARA_DRM_PROD_AUTH_TOKEN:
+        required: false
+      KITHARA_DRM_PROD_SP_ZV_TOKEN:
+        required: false
 
 # Not inherited from the caller: a called workflow gets its own environment.
 env:
@@ -193,6 +198,9 @@ jobs:
       bench_allocator_policy: ${{ inputs.bench_allocator_policy }}
       bench_preflight: ${{ inputs.bench_preflight }}
       pr-tests: ${{ inputs.pr-tests }}
+    secrets:
+      KITHARA_DRM_PROD_AUTH_TOKEN: ${{ secrets.KITHARA_DRM_PROD_AUTH_TOKEN }}
+      KITHARA_DRM_PROD_SP_ZV_TOKEN: ${{ secrets.KITHARA_DRM_PROD_SP_ZV_TOKEN }}
 
   # A lane that reads what the matrix produced. It runs under `always()` so a
   # report still describes a night in which one measurement failed - a report
@@ -229,3 +237,6 @@ jobs:
       bench_mode: ${{ inputs.bench_mode }}
       bench_allocator_policy: ${{ inputs.bench_allocator_policy }}
       pr-tests: ${{ inputs.pr-tests }}
+    secrets:
+      KITHARA_DRM_PROD_AUTH_TOKEN: ${{ secrets.KITHARA_DRM_PROD_AUTH_TOKEN }}
+      KITHARA_DRM_PROD_SP_ZV_TOKEN: ${{ secrets.KITHARA_DRM_PROD_SP_ZV_TOKEN }}

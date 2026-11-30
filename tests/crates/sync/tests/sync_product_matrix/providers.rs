@@ -31,7 +31,7 @@ impl Provider {
             }
             Self::HlsSame(_) => Some(rhythm_wav_deck_a_120bpm_48k()),
             Self::Library(names) => match names[deck % names.len()] {
-                "library_flac_song2" | "library_flac_slowtechno" => Some(
+                "library_flac_48k_zvuk_48087747" | "library_flac_48k_zvuk_158047584" => Some(
                     by_name(names[deck % names.len()])
                         .expect("declared lossless library reference"),
                 ),

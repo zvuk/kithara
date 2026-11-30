@@ -13,7 +13,7 @@ use super::{cases::*, harness::*, imports::*, providers::*};
 #[case::downtempo_house(source_downtempo_house_provider().await, CUE)]
 #[case::techno_breakbeat(source_techno_breakbeat_provider().await, CUE)]
 #[case::tunnel(tunnel_sources().await, TUNNEL_CUE)]
-#[case::newtechno(newtechno_sources().await, NEWTECHNO_PHRASE)]
+#[case::zvuk_176114086(zvuk_176114086_sources().await, ZVUK_176114086_PHRASE)]
 #[case::library(prepared_sources(Provider::Library(crate::providers::LIBRARY)).await, Start::bar(0))]
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
 async fn provider_tempo_controls_measure_without_sync(
@@ -414,17 +414,17 @@ async fn real_media_product_rows_reach_the_pcm_oracle(
 #[case::tunnel_four_deck_sequential_sync(tunnel_sources().await, TUNNEL_CUE, FOUR_DECK_SYNC.gridded())]
 #[case::tunnel_tempo_up_120hz(tunnel_sources().await, TUNNEL_CUE, TEMPO_UP_120.gridded())]
 #[case::tunnel_tempo_down_30hz(tunnel_sources().await, TUNNEL_CUE, TEMPO_DOWN_30.gridded())]
-#[case::newtechno_play_sync_seek(newtechno_sources().await, NEWTECHNO_PHRASE, PLAY_SYNC_SEEK.gridded())]
-#[case::newtechno_play_seek_sync(newtechno_sources().await, NEWTECHNO_PHRASE, PLAY_SEEK_SYNC.gridded())]
-#[case::newtechno_seek_play_sync(newtechno_sources().await, NEWTECHNO_PHRASE, SEEK_PLAY_SYNC.gridded())]
-#[case::newtechno_seek_sync_play(newtechno_sources().await, NEWTECHNO_PHRASE, SEEK_SYNC_PLAY.gridded())]
-#[case::newtechno_sync_play_seek(newtechno_sources().await, NEWTECHNO_PHRASE, SYNC_PLAY_SEEK.gridded())]
-#[case::newtechno_sync_seek_play(newtechno_sources().await, NEWTECHNO_PHRASE, SYNC_SEEK_PLAY.gridded())]
-#[case::newtechno_sequential_sync(newtechno_sources().await, NEWTECHNO_PHRASE, SEQUENTIAL_SYNC.gridded())]
-#[case::newtechno_paused_sync_then_play(newtechno_sources().await, NEWTECHNO_PHRASE, PAUSED_SYNC.gridded())]
-#[case::newtechno_four_deck_sequential_sync(newtechno_sources().await, NEWTECHNO_PHRASE, FOUR_DECK_SYNC.gridded())]
-#[case::newtechno_tempo_up_120hz(newtechno_sources().await, NEWTECHNO_PHRASE, TEMPO_UP_120.gridded())]
-#[case::newtechno_tempo_down_30hz(newtechno_sources().await, NEWTECHNO_PHRASE, TEMPO_DOWN_30.gridded())]
+#[case::zvuk_176114086_play_sync_seek(zvuk_176114086_sources().await, ZVUK_176114086_PHRASE, PLAY_SYNC_SEEK.gridded())]
+#[case::zvuk_176114086_play_seek_sync(zvuk_176114086_sources().await, ZVUK_176114086_PHRASE, PLAY_SEEK_SYNC.gridded())]
+#[case::zvuk_176114086_seek_play_sync(zvuk_176114086_sources().await, ZVUK_176114086_PHRASE, SEEK_PLAY_SYNC.gridded())]
+#[case::zvuk_176114086_seek_sync_play(zvuk_176114086_sources().await, ZVUK_176114086_PHRASE, SEEK_SYNC_PLAY.gridded())]
+#[case::zvuk_176114086_sync_play_seek(zvuk_176114086_sources().await, ZVUK_176114086_PHRASE, SYNC_PLAY_SEEK.gridded())]
+#[case::zvuk_176114086_sync_seek_play(zvuk_176114086_sources().await, ZVUK_176114086_PHRASE, SYNC_SEEK_PLAY.gridded())]
+#[case::zvuk_176114086_sequential_sync(zvuk_176114086_sources().await, ZVUK_176114086_PHRASE, SEQUENTIAL_SYNC.gridded())]
+#[case::zvuk_176114086_paused_sync_then_play(zvuk_176114086_sources().await, ZVUK_176114086_PHRASE, PAUSED_SYNC.gridded())]
+#[case::zvuk_176114086_four_deck_sequential_sync(zvuk_176114086_sources().await, ZVUK_176114086_PHRASE, FOUR_DECK_SYNC.gridded())]
+#[case::zvuk_176114086_tempo_up_120hz(zvuk_176114086_sources().await, ZVUK_176114086_PHRASE, TEMPO_UP_120.gridded())]
+#[case::zvuk_176114086_tempo_down_30hz(zvuk_176114086_sources().await, ZVUK_176114086_PHRASE, TEMPO_DOWN_30.gridded())]
 async fn real_track_product_rows_reach_the_pcm_oracle(
     #[case] provider: PreparedSources,
     #[case] start: Start,
@@ -507,8 +507,8 @@ pub(crate) async fn tunnel_sources() -> PreparedSources {
 }
 
 #[kithara::fixture]
-pub(crate) async fn newtechno_sources() -> PreparedSources {
-    prepared_sources(Provider::Library(NEWTECHNO)).await
+pub(crate) async fn zvuk_176114086_sources() -> PreparedSources {
+    prepared_sources(Provider::Library(ZVUK_176114086)).await
 }
 
 #[cfg(not(target_os = "android"))]
