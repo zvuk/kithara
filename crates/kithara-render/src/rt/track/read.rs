@@ -6,7 +6,7 @@ use kithara_test_macros as kithara;
 use num_traits::ToPrimitive;
 
 use super::{PlayerTrack, ReadOutcome, ReadPcm, RtSink};
-use crate::bridge::{DeckEvent, ParameterCurve, PlaybackFault, SlotState};
+use crate::bridge::{DeckEvent, ParameterCurve, PlaybackFault, SlotState, TrackClock};
 
 pub(crate) struct TrackBuffers<'block, 'scratch, 'bus> {
     pub(crate) scratch: &'block mut [&'scratch mut [f32]],
@@ -185,7 +185,12 @@ impl PlayerTrack {
         limit: usize,
         sink: &mut RtSink<'_>,
     ) {
-        if frames < limit && self.state == SlotState::Playing && !self.stopping() {
+        // Media time starts at the first PCM of the adopted segment.
+        if frames < limit
+            && self.state == SlotState::Playing
+            && !self.stopping()
+            && (self.clock == TrackClock::Session || !self.resource.awaiting_segment())
+        {
             if self.gap == 0 {
                 sink.metrics.record_underrun();
                 sink.report(DeckEvent::UnderrunStarted {
