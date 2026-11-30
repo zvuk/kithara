@@ -254,7 +254,10 @@ mod tests {
 
         trajectory.fold_before(from);
 
-        assert_eq!(trajectory.steps.len(), (future + 1).min(reference.steps.len()));
+        assert_eq!(
+            trajectory.steps.len(),
+            (future + 1).min(reference.steps.len())
+        );
         for offset in [0, 1, 17, 127, 512, 48_000, 192_000] {
             let frame = SessionFrame::new(i64::from(from) + offset);
             let beat = reference.beat_at(frame);
