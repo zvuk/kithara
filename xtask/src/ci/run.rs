@@ -1552,21 +1552,35 @@ mod tests {
                 .expect("nextest configuration is readable"),
         )
         .expect("nextest configuration is TOML");
-        assert_eq!(
-            nextest["profile"]["ci"]["junit"]["path"].as_str(),
-            Some("junit.xml")
-        );
+        for profile in ["ci", "ios"] {
+            assert_eq!(
+                nextest["profile"][profile]["junit"]["path"].as_str(),
+                Some("junit.xml")
+            );
+        }
 
         let mut reports = Vec::new();
         for name in ["apple.yml", "windows.yml"] {
             let pipeline = fs::read_to_string(root.join(".gitlab/ci").join(name))
                 .expect("pipeline definition is readable");
-            reports.extend(
-                pipeline
-                    .lines()
-                    .filter_map(|line| line.trim().strip_prefix("junit: "))
-                    .map(str::to_owned),
-            );
+            let pipeline: serde_yaml_ng::Value =
+                serde_yaml_ng::from_str(&pipeline).expect("pipeline definition is YAML");
+            for job in pipeline
+                .as_mapping()
+                .expect("pipeline is a mapping")
+                .values()
+            {
+                let junit = &job["artifacts"]["reports"]["junit"];
+                if let Some(report) = junit.as_str() {
+                    reports.push(report.to_owned());
+                } else if let Some(paths) = junit.as_sequence() {
+                    reports.extend(
+                        paths.iter().map(|report| {
+                            report.as_str().expect("JUnit path is a string").to_owned()
+                        }),
+                    );
+                }
+            }
         }
         assert!(
             !reports.is_empty(),
@@ -1576,6 +1590,7 @@ mod tests {
         assert_eq!(
             reports,
             [
+                ".ci-artifacts/junit/apple-ios-test-rust.xml",
                 ".ci-artifacts/junit/apple-ios-test.xml",
                 ".ci-artifacts/junit/apple-net-units.xml",
                 ".ci-artifacts/junit/apple-swift-test.xml",

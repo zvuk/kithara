@@ -428,6 +428,7 @@ mod tests {
         time::Duration,
     };
 
+    use anyhow::{Context, Result};
     use kithara_devtools::common::tools::ToolsConfig;
     use nix::{errno::Errno, sys::signal::kill, unistd::Pid};
 
@@ -609,34 +610,35 @@ mod tests {
 "#;
 
     #[test]
-    fn a_swift_failure_keeps_its_status_and_failed_case() {
-        let (directory, error) = failed_ios_attempt("swift-failure", SWIFT_FAIL);
+    fn a_swift_failure_keeps_its_status_and_failed_case() -> Result<()> {
+        let (directory, error) = failed_ios_attempt("swift-failure", SWIFT_FAIL)?;
         assert!(
             error
                 .to_string()
                 .contains("iOS Swift tests failed (exit code 65)")
         );
         assert!(
-            fs::read_to_string(directory.path().join(ios::SWIFT_JUNIT))
-                .unwrap()
+            fs::read_to_string(directory.path().join(ios::SWIFT_JUNIT))?
                 .contains("<failure message=")
         );
         assert!(!directory.path().join("rust-started").exists());
+        Ok(())
     }
 
     #[test]
-    fn a_swift_report_conversion_error_preserves_the_original_failure() {
-        let (_, error) = failed_ios_attempt("swift-failure", "invalid xcresult json");
+    fn a_swift_report_conversion_error_preserves_the_original_failure() -> Result<()> {
+        let (_, error) = failed_ios_attempt("swift-failure", "invalid xcresult json")?;
         assert!(
             error
                 .to_string()
                 .contains("iOS Swift tests failed (exit code 65)")
         );
+        Ok(())
     }
 
     #[test]
-    fn a_rust_failure_keeps_the_swift_report_and_stages_rust_junit() {
-        let (directory, error) = failed_ios_attempt("rust-failure", SWIFT_PASS);
+    fn a_rust_failure_keeps_the_swift_report_and_stages_rust_junit() -> Result<()> {
+        let (directory, error) = failed_ios_attempt("rust-failure", SWIFT_PASS)?;
         assert!(
             error
                 .to_string()
@@ -648,15 +650,15 @@ mod tests {
                 directory
                     .path()
                     .join(".ci-artifacts/junit/apple-ios-test-rust.xml")
-            )
-            .unwrap(),
+            )?,
             RUST_FAIL
         );
+        Ok(())
     }
 
     #[test]
-    fn an_empty_rust_selection_cannot_publish_stale_evidence() {
-        let (directory, error) = failed_ios_attempt("missing-rust-case", SWIFT_PASS);
+    fn an_empty_rust_selection_cannot_publish_stale_evidence() -> Result<()> {
+        let (directory, error) = failed_ios_attempt("missing-rust-case", SWIFT_PASS)?;
         assert!(
             error
                 .to_string()
@@ -669,24 +671,29 @@ mod tests {
                 .join(".ci-artifacts/junit/apple-ios-test-rust.xml")
                 .exists()
         );
+        Ok(())
     }
 
     #[test]
-    fn an_interrupted_swift_or_rust_child_releases_the_attempt() {
+    fn an_interrupted_swift_or_rust_child_releases_the_attempt() -> Result<()> {
         for stage in ["cancel-swift", "cancel-rust"] {
-            let (directory, error) = failed_ios_attempt(stage, SWIFT_PASS);
+            let (directory, error) = failed_ios_attempt(stage, SWIFT_PASS)?;
             assert!(error.to_string().contains("cancelled"), "{error:#}");
-            assert_reaped(&directory.path().join("suite.pid"));
+            assert_reaped(&directory.path().join("suite.pid"))?;
         }
+        Ok(())
     }
 
-    fn failed_ios_attempt(mode: &str, swift_result: &str) -> (tempfile::TempDir, anyhow::Error) {
+    fn failed_ios_attempt(
+        mode: &str,
+        swift_result: &str,
+    ) -> Result<(tempfile::TempDir, anyhow::Error)> {
         let _signals = signals();
-        let directory = tempfile::tempdir().unwrap();
+        let directory = tempfile::tempdir()?;
         let root = directory.path();
         let bin = root.join("bin");
-        fs::create_dir_all(&bin).unwrap();
-        fs::create_dir_all(root.join("target/debug")).unwrap();
+        fs::create_dir_all(&bin)?;
+        fs::create_dir_all(root.join("target/debug"))?;
         let (xcrun, trace) = xcrun(root);
         install_script(&bin.join("cargo"), "#!/bin/sh\nexit 0\n");
         install_script(
@@ -723,14 +730,22 @@ esac
 exit 1
 "#,
         );
-        fs::write(root.join("swift-result.json"), swift_result).unwrap();
-        fs::write(root.join("rust-result.xml"), RUST_FAIL).unwrap();
+        fs::write(root.join("swift-result.json"), swift_result)?;
+        fs::write(root.join("rust-result.xml"), RUST_FAIL)?;
         let stale = root.join(ios::RUST_JUNIT);
-        fs::create_dir_all(stale.parent().unwrap()).unwrap();
-        fs::write(stale, "stale").unwrap();
+        fs::create_dir_all(
+            stale
+                .parent()
+                .context("Rust JUnit has a parent directory")?,
+        )?;
+        fs::write(stale, "stale")?;
 
-        let health = tiny_http::Server::http("127.0.0.1:0").unwrap();
-        let port = health.server_addr().to_ip().unwrap().port();
+        let health = tiny_http::Server::http("127.0.0.1:0").map_err(anyhow::Error::from_boxed)?;
+        let port = health
+            .server_addr()
+            .to_ip()
+            .context("fixture health TCP address")?
+            .port();
         let process = Process::new(
             root,
             BTreeMap::from([
@@ -745,30 +760,29 @@ exit 1
         let tools: ToolsConfig = serde_json::from_value(serde_json::json!({
             "just": {"program": suite},
             "xcrun": {"program": xcrun}
-        }))
-        .unwrap();
-        let cancel = Cancel::install().unwrap();
-        let server = thread::scope(|scope| {
-            scope.spawn(|| {
+        }))?;
+        let cancel = Cancel::install()?;
+        let server = thread::scope(|scope| -> Result<_> {
+            let reply = scope.spawn(|| -> Result<()> {
                 let request = health
-                    .recv_timeout(Duration::from_secs(10))
-                    .unwrap()
-                    .unwrap();
+                    .recv_timeout(Duration::from_secs(10))?
+                    .context("fixture server readiness request")?;
                 assert_eq!(request.url(), "/health");
-                request
-                    .respond(tiny_http::Response::from_string("ok"))
-                    .unwrap();
+                request.respond(tiny_http::Response::from_string("ok"))?;
+                Ok(())
             });
-            TestServer::start(
+            let server = TestServer::start(
                 &process,
                 Port::Ephemeral,
                 &root.join("server.log"),
                 Some(&cancel),
-            )
-            .unwrap()
-        });
-        let simulator =
-            Simulator::create(&process, tools.program("xcrun"), "fixture", "type").unwrap();
+            )?;
+            reply
+                .join()
+                .map_err(|_| anyhow::anyhow!("fixture health responder panicked"))??;
+            Ok(server)
+        })?;
+        let simulator = Simulator::create(&process, tools.program("xcrun"), "fixture", "type")?;
         let error = run_on_simulator(
             simulator,
             server,
@@ -777,23 +791,17 @@ exit 1
             None,
             &cancel,
         )
-        .unwrap_err();
-        assert_reaped(&root.join("fixture-server.pid"));
-        assert!(
-            fs::read_to_string(trace)
-                .unwrap()
-                .ends_with(&format!("simctl delete {UUID}\n"))
-        );
-        (directory, error)
+        .err()
+        .context("failure fixture unexpectedly passed")?;
+        assert_reaped(&root.join("fixture-server.pid"))?;
+        assert!(fs::read_to_string(trace)?.ends_with(&format!("simctl delete {UUID}\n")));
+        Ok((directory, error))
     }
 
-    fn assert_reaped(pid_file: &Path) {
-        let pid = fs::read_to_string(pid_file)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
+    fn assert_reaped(pid_file: &Path) -> Result<()> {
+        let pid = fs::read_to_string(pid_file)?.trim().parse()?;
         assert_eq!(kill(Pid::from_raw(pid), None), Err(Errno::ESRCH));
+        Ok(())
     }
 
     /// An `xcrun` that creates one device and answers a delete the way
