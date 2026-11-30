@@ -408,11 +408,9 @@ mod tests {
         command
     }
 
-    fn recorded_test(name: &str, case: Option<&str>) -> String {
+    fn recorded_test(name: &str, case: &str, expected_receipt: &[u8]) -> String {
         let directory = tempfile::tempdir().expect("private diagnostic control directory");
-        if let Some(case) = case {
-            std::fs::write(directory.path().join("diagnostic-case"), case).expect("select payload");
-        }
+        std::fs::write(directory.path().join("diagnostic-case"), case).expect("select payload");
         let stdout = tempfile::tempfile().expect("capture diagnostic stdout");
         let stderr = tempfile::tempfile().expect("capture diagnostic stderr");
         let mut child = DiagnosticChild(
@@ -426,12 +424,10 @@ mod tests {
         let output = read_capture(stdout);
         let errors = read_capture(stderr);
         assert!(status.success(), "{status}: {output}\n{errors}");
-        if case.is_some() {
-            assert_eq!(
-                std::fs::read(directory.path().join("receipt")).expect("payload receipt"),
-                b"abc"
-            );
-        }
+        assert_eq!(
+            std::fs::read(directory.path().join("receipt")).expect("payload receipt"),
+            expected_receipt
+        );
         assert!(errors.is_empty(), "{errors}");
         output
     }
@@ -450,15 +446,16 @@ mod tests {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
             Err(error) => panic!("read private child case: {error}"),
         };
-        let bytes = match case.as_str() {
-            "closed-fetch" => verified_fetch_after_reader_closed(),
-            "closed-reuse" => cache_payload(true, false),
-            "reuse" => cache_payload(false, false),
-            "cache-branches" => cache_payload(false, true),
-            "redaction" => redaction_payload(),
+        let (bytes, expected) = match case.as_str() {
+            "closed-fetch" => (verified_fetch_after_reader_closed(), b"abc".as_slice()),
+            "closed-reuse" => (cache_payload(true, false), b"abc".as_slice()),
+            "reuse" => (cache_payload(false, false), b"abc".as_slice()),
+            "cache-branches" => (cache_payload(false, true), b"abc".as_slice()),
+            "redaction" => (redaction_payload(), b"abc".as_slice()),
+            "partial-resume" => (partial_resume_payload(), b"abcdef".as_slice()),
             other => panic!("unexpected private child case {other}"),
         };
-        assert_eq!(bytes, b"abc");
+        assert_eq!(bytes, expected);
         let receipt = std::path::Path::new("receipt");
         assert!(!receipt.exists(), "receipt cannot precede the payload");
         std::fs::write(receipt, bytes).expect("record actual returned bytes");
@@ -700,6 +697,127 @@ mod tests {
         bytes
     }
 
+    fn read_http_request_head(stream: &mut std::net::TcpStream) -> Option<String> {
+        use std::io::Read as _;
+
+        const HEAD_WAIT: kithara_platform::time::Duration =
+            kithara_platform::time::Duration::from_secs(10);
+
+        stream.set_read_timeout(Some(HEAD_WAIT)).ok()?;
+        let mut head = Vec::new();
+        let mut chunk = [0_u8; 1024];
+        while !head.windows(4).any(|window| window == b"\r\n\r\n") {
+            let read = match stream.read(&mut chunk) {
+                Ok(0) => return None,
+                Ok(read) => read,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return None,
+            };
+            head.extend_from_slice(&chunk[..read]);
+        }
+        String::from_utf8(head).ok()
+    }
+
+    fn partial_resume_payload() -> Vec<u8> {
+        use std::{
+            io::Write as _,
+            net::{Shutdown, TcpListener, TcpStream},
+            sync::{
+                Arc,
+                atomic::{AtomicBool, Ordering},
+            },
+            thread::{self, JoinHandle},
+        };
+
+        use kithara_platform::time::Duration;
+
+        struct ServerGuard {
+            handle: Option<JoinHandle<()>>,
+            stop: Arc<AtomicBool>,
+            address: std::net::SocketAddr,
+        }
+
+        impl ServerGuard {
+            fn finish(&mut self) {
+                let Some(handle) = self.handle.take() else {
+                    return;
+                };
+                self.stop.store(true, Ordering::Release);
+                drop(TcpStream::connect(self.address));
+                handle.join().expect("partial resume server thread");
+            }
+        }
+
+        impl Drop for ServerGuard {
+            fn drop(&mut self) {
+                if let Some(handle) = self.handle.take() {
+                    self.stop.store(true, Ordering::Release);
+                    drop(TcpStream::connect(self.address));
+                    let _ = handle.join();
+                }
+            }
+        }
+
+        const DIGEST: &str = "bef57ec7f53a6d40beb640a780a639c83bc29ac8a9816f1fc6c5c6dcd93c4721";
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind partial resume server");
+        let address = listener
+            .local_addr()
+            .expect("partial resume server address");
+        let url = url::Url::parse(&format!("http://{address}/track")).expect("partial resume URL");
+        assert!(url.as_str().is_ascii() && url.as_str().len() <= 64);
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let signal = Arc::clone(&stop);
+        let handle = thread::spawn(move || {
+            while !signal.load(Ordering::Acquire) {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                if signal.load(Ordering::Acquire) {
+                    break;
+                }
+                let Some(head) = read_http_request_head(&mut stream) else {
+                    continue;
+                };
+                let reply = if head.to_ascii_lowercase().contains("range: bytes=3-") {
+                    b"HTTP/1.1 206 Partial Content\r\nContent-Length: 3\r\n\
+                      Content-Range: bytes 3-5/6\r\nConnection: close\r\n\r\ndef"
+                        .as_slice()
+                } else {
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nabc"
+                        .as_slice()
+                };
+                let _ = stream.write_all(reply);
+                let _ = stream.flush();
+                let _ = stream.shutdown(Shutdown::Write);
+            }
+        });
+        let mut server = ServerGuard {
+            handle: Some(handle),
+            stop,
+            address,
+        };
+
+        let bytes = crate::remote_file::fetch_verified(
+            &url,
+            DIGEST,
+            6,
+            Duration::from_secs(10),
+            Duration::from_secs(2),
+        )
+        .expect("partial resume fetch");
+        server.finish();
+        assert_eq!(bytes, b"abcdef");
+        bytes
+    }
+
+    fn field_value<'a>(record: &'a str, key: &str) -> Option<&'a str> {
+        let prefix = format!("{key}=");
+        record
+            .split_whitespace()
+            .find_map(|token| token.strip_prefix(&prefix))
+    }
+
     fn records(output: &str, kind: &str) -> Vec<String> {
         output
             .lines()
@@ -730,39 +848,112 @@ mod tests {
     fn diagnostic_records_preserve_partial_resume_with_bounded_output() {
         child_payload();
         let fetch = recorded_test(
-            "hls_hydrate::tests::remote_file_resumes_a_stalled_transfer_from_the_byte_it_reached",
-            None,
+            "generate::tests::diagnostic_records_preserve_partial_resume_with_bounded_output",
+            "partial-resume",
+            b"abcdef",
         );
         let cache = recorded_test(
             "generate::tests::diagnostic_records_preserve_partial_resume_with_bounded_output",
-            Some("reuse"),
+            "reuse",
+            b"abc",
         );
         let fetch = records(&fetch, "fetch");
         let cache = records(&cache, "cache");
-        assert_eq!(fetch.len(), 8, "{fetch:?}");
-        assert!(fetch.len() <= 9);
+        assert!(!fetch.is_empty(), "missing fetch diagnostic records");
         assert_eq!(cache.len(), 1, "{cache:?}");
         assert!(cache.len() <= 2);
-        assert!(fetch.iter().chain(&cache).map(String::len).sum::<usize>() <= 8192);
-        for fields in [
-            "phase=budget_start",
-            "timeout_ms=10000 stall_ms=200",
-            "phase=request request_sequence=1 offset=0",
-            "phase=response request_sequence=1 offset=0 status=200",
-            "phase=body request_sequence=1 offset=0 retained_bytes=3 complete=false",
-            "phase=request request_sequence=2 offset=3",
-            "phase=response request_sequence=2 offset=3 status=206",
-            "phase=body request_sequence=2 offset=3 retained_bytes=6 complete=true",
-            "phase=complete outcome=verified requests_started=2 retained_bytes=6",
-        ] {
-            assert!(
-                fetch.iter().any(|record| record.contains(fields)),
-                "missing {fields}: {fetch:?}"
-            );
-        }
         assert!(fetch.iter().all(|record| record.contains("pid=")
             && record.contains(" at=")
             && record.contains(" url=http://127.0.0.1:")));
+        assert_eq!(field_value(&fetch[0], "phase"), Some("budget_start"));
+        assert_eq!(field_value(&fetch[0], "timeout_ms"), Some("10000"));
+        assert_eq!(field_value(&fetch[0], "stall_ms"), Some("2000"));
+
+        let partial_index = fetch
+            .iter()
+            .position(|record| {
+                field_value(record, "phase") == Some("body")
+                    && field_value(record, "offset") == Some("0")
+                    && field_value(record, "retained_bytes") == Some("3")
+                    && field_value(record, "complete") == Some("false")
+            })
+            .unwrap_or_else(|| panic!("missing partial body record: {fetch:?}"));
+        let first_seq: u64 = field_value(&fetch[partial_index], "request_sequence")
+            .and_then(|value| value.parse().ok())
+            .unwrap_or_else(|| panic!("missing first request_sequence: {fetch:?}"));
+        let first_seq_text = first_seq.to_string();
+        assert!(
+            fetch[..partial_index].iter().any(|record| {
+                field_value(record, "phase") == Some("request")
+                    && field_value(record, "request_sequence") == Some(first_seq_text.as_str())
+                    && field_value(record, "offset") == Some("0")
+            }),
+            "missing initial request record for seq {first_seq}: {fetch:?}"
+        );
+        assert!(
+            fetch[..partial_index].iter().any(|record| {
+                field_value(record, "phase") == Some("response")
+                    && field_value(record, "request_sequence") == Some(first_seq_text.as_str())
+                    && field_value(record, "offset") == Some("0")
+                    && field_value(record, "status") == Some("200")
+            }),
+            "missing initial 200 response record for seq {first_seq}: {fetch:?}"
+        );
+
+        let resumed_offset = fetch[partial_index + 1..]
+            .iter()
+            .position(|record| {
+                field_value(record, "phase") == Some("body")
+                    && field_value(record, "offset") == Some("3")
+                    && field_value(record, "retained_bytes") == Some("6")
+                    && field_value(record, "complete") == Some("true")
+            })
+            .unwrap_or_else(|| panic!("missing resumed body record: {fetch:?}"));
+        let resumed_index = partial_index + 1 + resumed_offset;
+        let resume_seq: u64 = field_value(&fetch[resumed_index], "request_sequence")
+            .and_then(|value| value.parse().ok())
+            .unwrap_or_else(|| panic!("missing resume request_sequence: {fetch:?}"));
+        assert!(
+            resume_seq > first_seq,
+            "resume_seq={resume_seq} first_seq={first_seq}: {fetch:?}"
+        );
+        let resume_seq_text = resume_seq.to_string();
+        assert!(
+            fetch[partial_index + 1..resumed_index]
+                .iter()
+                .any(|record| {
+                    field_value(record, "phase") == Some("request")
+                        && field_value(record, "request_sequence") == Some(resume_seq_text.as_str())
+                        && field_value(record, "offset") == Some("3")
+                }),
+            "missing resumed request record for seq {resume_seq}: {fetch:?}"
+        );
+        assert!(
+            fetch[partial_index + 1..resumed_index]
+                .iter()
+                .any(|record| {
+                    field_value(record, "phase") == Some("response")
+                        && field_value(record, "request_sequence") == Some(resume_seq_text.as_str())
+                        && field_value(record, "offset") == Some("3")
+                        && field_value(record, "status") == Some("206")
+                }),
+            "missing resumed 206 response record for seq {resume_seq}: {fetch:?}"
+        );
+
+        let complete_record = fetch.last().expect("fetch is non-empty");
+        assert_eq!(field_value(complete_record, "phase"), Some("complete"));
+        assert_eq!(field_value(complete_record, "outcome"), Some("verified"));
+        assert_eq!(field_value(complete_record, "retained_bytes"), Some("6"));
+        let requests_started: u64 = field_value(complete_record, "requests_started")
+            .and_then(|value| value.parse().ok())
+            .unwrap_or_else(|| panic!("missing requests_started: {fetch:?}"));
+        assert!(requests_started >= 2, "{fetch:?}");
+        assert_eq!(requests_started, resume_seq, "{fetch:?}");
+        assert!(
+            fetch.len() <= 2 + 3 * usize::try_from(requests_started).expect("requests fit usize"),
+            "{fetch:?}"
+        );
+        assert!(fetch.iter().chain(&cache).map(String::len).sum::<usize>() <= 8192);
         assert!(
             cache[0].contains("phase=lookup decision=reuse refresh=false hydration_disabled=false")
         );
@@ -773,7 +964,8 @@ mod tests {
         child_payload();
         let output = recorded_test(
             "generate::tests::diagnostic_records_retain_cache_production_refresh_and_reuse",
-            Some("cache-branches"),
+            "cache-branches",
+            b"abc",
         );
         let cache = records(&output, "cache");
         assert_eq!(cache.len(), 5, "{cache:?}");
@@ -800,7 +992,8 @@ mod tests {
         child_payload();
         let output = recorded_test(
             "generate::tests::diagnostic_records_redact_success_and_failure",
-            Some("redaction"),
+            "redaction",
+            b"abc",
         );
         let fetch = records(&output, "fetch");
         assert!(!fetch.is_empty(), "normal reader must retain diagnostics");

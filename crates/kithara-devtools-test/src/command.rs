@@ -13,6 +13,7 @@ use kithara_devtools_context::{
 };
 
 use super::{
+    build_scope::{self, PlatformScan},
     draft::{DraftScope, PR_TESTS_ENV},
     inventory::{TestId, admit_expected, list_selection},
     package_build,
@@ -44,28 +45,35 @@ pub struct TestArgs {
 /// # Errors
 ///
 /// Returns an error when request parsing, configuration resolution, or test execution fails.
-pub fn run(args: &TestArgs, ctx: &Ctx) -> Result<()> {
+pub fn run(args: &TestArgs, ctx: &Ctx, scan_platform: PlatformScan) -> Result<()> {
     let request = TestRequest::parse(&args.args)?;
     let root = &ctx.root;
     let test = &ctx.config.test;
 
     let block = std::env::var(PR_TESTS_ENV).ok();
-    let plan = plan(test, root, &request, block.as_deref())?.admit(test, &request, |lane| {
-        list_selection(lane, &request.passthrough, root)
-    })?;
+    let plan = plan(test, root, &request, block.as_deref())?.admit(
+        test,
+        root,
+        &request,
+        scan_platform,
+        |lane| list_selection(lane, &request.passthrough, root),
+    )?;
     if let Some(output) = &request.selection_output {
         plan.write_selection(&root.join(output))?;
     }
     match plan {
-        Plan::Lane(lane_name) => run_lane(test, root, lane_name, &request),
+        Plan::Lane(lane_name) => run_lane(test, root, lane_name, &request, scan_platform),
         Plan::NotRequired(lane_name) => {
             println!("{lane_name}: skipped: not required");
             Ok(())
         }
-        Plan::Draft { lane, scope } => run_draft(test, root, lane, &scope, &request),
+        Plan::Draft { lane, scope } => run_draft(test, root, lane, &scope, &request, scan_platform),
         Plan::Rest { lane, scope } => {
-            let mut command =
-                rest_command(requested_lane(test, lane, &request)?, &scope, &request)?;
+            let mut command = rest_command(
+                requested_lane_for_workspace(test, root, lane, &request, scan_platform)?,
+                &scope,
+                &request,
+            )?;
             execute(test, root, lane, &mut command)
         }
     }
@@ -77,8 +85,9 @@ pub(super) fn run_draft(
     lane: &str,
     scope: &DraftScope,
     request: &TestRequest,
+    scan_platform: PlatformScan,
 ) -> Result<()> {
-    let resolved = requested_lane(test, lane, request)?;
+    let resolved = requested_lane_for_workspace(test, root, lane, request, scan_platform)?;
     let admitted = package_build::admit(resolved, scope, request, root)?;
     let mut command = draft_command(admitted, scope, request)?;
     execute(test, root, lane, &mut command)
@@ -120,7 +129,9 @@ impl Plan<'_> {
     fn admit(
         self,
         test: &TestCommandConfig,
+        root: &Path,
         request: &TestRequest,
+        scan_platform: PlatformScan,
         mut list: impl FnMut(&ResolvedLane) -> Result<BTreeSet<TestId>>,
     ) -> Result<Self> {
         let lane = match &self {
@@ -135,7 +146,7 @@ impl Plan<'_> {
         else {
             return Ok(self);
         };
-        let resolved = requested_lane(test, lane, request)?;
+        let resolved = requested_lane_for_workspace(test, root, lane, request, scan_platform)?;
         let has_required_case =
             |cases: BTreeSet<TestId>| cases.iter().any(|(_, name)| name.starts_with(prefix));
         if !has_required_case(list(&resolved)?) {
@@ -223,8 +234,9 @@ pub(super) fn run_lane(
     root: &Path,
     lane_name: &str,
     request: &TestRequest,
+    scan_platform: PlatformScan,
 ) -> Result<()> {
-    let lane = requested_lane(test, lane_name, request)?;
+    let lane = requested_lane_for_workspace(test, root, lane_name, request, scan_platform)?;
     if let Some(path) = &request.expected_tests {
         admit_expected(&lane, &request.passthrough, root, &root.join(path))?;
     }
@@ -249,6 +261,19 @@ pub(super) fn execute(
         )
     })?;
     evidence.verdict(lane_name, &test.known_flakes, status.code())
+}
+
+/// The lane as `request` asks for it, narrowed to the request's filterset and
+/// to the workspace packages and test targets that can match that selection.
+pub(super) fn requested_lane_for_workspace(
+    test: &TestCommandConfig,
+    root: &Path,
+    lane_name: &str,
+    request: &TestRequest,
+    scan_platform: PlatformScan,
+) -> Result<ResolvedLane> {
+    let lane = requested_lane(test, lane_name, request)?;
+    build_scope::narrow(lane, request, test, root, scan_platform)
 }
 
 /// The lane as `request` asks for it, narrowed to the request's filterset.
@@ -322,8 +347,36 @@ pub fn nextest_command_for_lane(
     resolve(test, &requested(test, lane_name, None)?)?.command(action, extra)
 }
 
+/// Resolve a test request (`--lane`, `--platform`, `--narrow`, toggles, and
+/// runner arguments) narrowed to the workspace packages and test targets that
+/// can match its selection, returning the narrowed lane and passthrough runner
+/// arguments.
+///
+/// # Errors
+///
+/// Returns an error when request parsing, lane/platform configuration,
+/// workspace metadata resolution, or target matching fails (including when no
+/// active test target matches the selection).
+pub fn resolve_lane_for_workspace(
+    project: &ProjectConfig,
+    root: &Path,
+    args: &[String],
+    scan_platform: PlatformScan,
+) -> Result<(ResolvedLane, Vec<String>)> {
+    let request = TestRequest::parse(args)?;
+    let test = &project.test;
+    validate_config(test)?;
+    if let Some(platform) = &request.platform {
+        platform_filter(test, platform)?;
+    }
+    let lane_name = select_lane(test, &request)?;
+    let lane = requested_lane_for_workspace(test, root, lane_name, &request, scan_platform)?;
+    Ok((lane, request.passthrough))
+}
+
 #[cfg(test)]
 mod selection_tests {
+    use kithara_devtools_arch::test_targets_for_platform;
     use kithara_devtools_context::common::project::{
         TestCargoOptions, TestCargoRunner, TestLaneConfig, TestNetBackendConfig, TestRequiredConfig,
     };
@@ -472,29 +525,32 @@ mod selection_tests {
             (&full, None, true, true, 1, Some(r#"["harness"]"#)),
         ] {
             let mut listed = 0;
-            let result =
-                plan(&test, &root, request, block)
-                    .unwrap()
-                    .admit(&test, request, |lane| {
-                        listed += 1;
-                        let TestRunner::Nextest(config) = &lane.runner else {
-                            panic!("case prefixes are selected through nextest");
-                        };
-                        let filter = config.filter.as_deref().unwrap();
-                        assert!(filter.contains("package(=kithara-net)"));
-                        if listed == 2 {
-                            assert!(filter.contains("test("));
-                        }
-                        let case = if compiled && (listed == 1 || matched) {
-                            "backend::apple::case"
-                        } else {
-                            "non_apple"
-                        };
-                        Ok(BTreeSet::from([(
-                            "kithara-net".to_owned(),
-                            case.to_owned(),
-                        )]))
-                    });
+            let result = plan(&test, &root, request, block).unwrap().admit(
+                &test,
+                &root,
+                request,
+                test_targets_for_platform,
+                |lane| {
+                    listed += 1;
+                    let TestRunner::Nextest(config) = &lane.runner else {
+                        panic!("case prefixes are selected through nextest");
+                    };
+                    let filter = config.filter.as_deref().unwrap();
+                    assert!(filter.contains("package(=kithara-net)"));
+                    if listed == 2 {
+                        assert!(filter.contains("test("));
+                    }
+                    let case = if compiled && (listed == 1 || matched) {
+                        "backend::apple::case"
+                    } else {
+                        "non_apple"
+                    };
+                    Ok(BTreeSet::from([(
+                        "kithara-net".to_owned(),
+                        case.to_owned(),
+                    )]))
+                },
+            );
             assert_eq!(listed, calls, "{block:?}");
             if let Some(selected) = selected {
                 result.unwrap().write_selection(&receipt).unwrap();
@@ -580,7 +636,7 @@ mod selection_tests {
         ] {
             let admitted = plan(&test, &root, &rest, Some(block))
                 .unwrap()
-                .admit(&test, &rest, |lane| {
+                .admit(&test, &root, &rest, test_targets_for_platform, |lane| {
                     let TestRunner::Nextest(config) = &lane.runner else {
                         panic!("case prefixes are selected through nextest");
                     };

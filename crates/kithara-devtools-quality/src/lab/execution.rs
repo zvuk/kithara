@@ -501,10 +501,8 @@ mod tests {
     /// where Cargo writes binary targets.
     fn double() -> PathBuf {
         let harness = env::current_exe().expect("current test executable");
-        let built = harness
-            .parent()
-            .and_then(Path::parent)
-            .expect("the test binary sits under a target directory")
+        let built = kithara_devtools_context::cargo::profile_dir(&harness)
+            .expect("the test binary sits under a Cargo profile directory")
             .join(double_name());
         assert!(
             built.is_file(),

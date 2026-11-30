@@ -1,3 +1,5 @@
+use std::num::NonZeroUsize;
+
 use biquad::Hertz;
 use kithara_test_utils::kithara;
 use num_traits::ToPrimitive;
@@ -10,7 +12,8 @@ fn hz(value: f64) -> Hertz<f64> {
 }
 
 fn crossover(frequencies: &[f64], rate: f64) -> Crossover {
-    Crossover::<1>::new(
+    Crossover::new(
+        NonZeroUsize::MIN,
         &frequencies.iter().copied().map(hz).collect::<Vec<_>>(),
         hz(rate),
     )
@@ -133,15 +136,15 @@ impl Scalar {
     }
 }
 
-fn sum(filter: &mut Crossover<1>, output: &mut [f32], gains: &[Vec<f32>]) -> usize {
+fn sum(filter: &mut Crossover, output: &mut [f32], gains: &[Vec<f32>]) -> usize {
     let input = output.to_vec();
-    let mut bands = vec![[vec![0.0; output.len()]]; gains.len()];
-    let frames = filter.split(&[input.as_slice()], &mut bands);
+    let mut flat = vec![0.0; gains.len().saturating_mul(output.len())];
+    let frames = filter.split(&[input.as_slice()], &mut [flat.as_mut_slice()]);
     let output = output.get_mut(..frames).expect("processed output prefix");
     output.fill(0.0);
-    for (band, gain) in bands.iter().zip(gains) {
+    for (band, gain) in flat.chunks_exact(frames).zip(gains) {
         crate::vector::mul_add(
-            band[0].get(..frames).expect("processed band prefix"),
+            band,
             gain.get(..frames).expect("processed gain prefix"),
             output,
         );
@@ -196,8 +199,11 @@ fn every_band_matches_the_scalar_state_across_splits_reset_and_retune(#[case] ch
                         .len()
                         .checked_add(1)
                         .expect("one more band than crossovers");
-                    let mut bands = vec![[vec![f32::NAN; samples.len()]]; count];
-                    assert_eq!(actual.split(&[samples], &mut bands), samples.len());
+                    let mut bands = vec![f32::NAN; count.saturating_mul(samples.len())];
+                    assert_eq!(
+                        actual.split(&[samples], &mut [bands.as_mut_slice()]),
+                        samples.len()
+                    );
                     let gains: Vec<_> = (0..count)
                         .map(|band| {
                             [0.25, -0.5, 1.25]
@@ -213,8 +219,7 @@ fn every_band_matches_the_scalar_state_across_splits_reset_and_retune(#[case] ch
                     for (frame, &sample) in samples.iter().enumerate() {
                         let mut sum = 0.0;
                         for ((band, expected), gain) in bands
-                            .iter()
-                            .map(|band| &band[0])
+                            .chunks_exact(samples.len())
                             .zip(scalar.sample(sample))
                             .zip(&gains)
                         {
@@ -238,51 +243,87 @@ fn every_band_matches_the_scalar_state_across_splits_reset_and_retune(#[case] ch
 
 #[kithara::test]
 fn short_planes_extra_planes_and_empty_calls_do_not_advance_unprocessed_state() {
-    let frequencies = [250.0, 2_500.0];
-    let mut actual = crossover(&frequencies, 48_000.0);
-    let mut reference = crossover(&frequencies, 48_000.0);
+    let two = NonZeroUsize::MIN.saturating_add(1);
+    let frequencies = [hz(250.0), hz(2_500.0)];
+    let mut actual = Crossover::new(two, &frequencies, hz(48_000.0)).expect("stereo actual");
+    let mut reference = Crossover::new(two, &frequencies, hz(48_000.0)).expect("stereo reference");
     let marker = f32::from_bits(0x7fc0_1234);
-    let input = [0.25, -0.5, 0.75, -1.0];
-    let mut short = vec![
-        [vec![marker; 6]],
-        [vec![marker; 2]],
-        [vec![marker; 5]],
-        [vec![marker; 8]],
-    ];
+    let input0 = [0.25, -0.5, 0.75, -1.0];
+    let input1 = [-0.125, 0.5, -0.25, 0.75];
+    let mut ch0 = vec![marker; 18];
+    let mut ch1 = vec![marker; 7];
+    let mut too_short = vec![marker; 2];
+    let mut extra = vec![marker; 8];
     assert_eq!(
         actual.split(
-            &[&input[..]],
-            short.get_mut(..2).expect("two required planes")
+            &[&input0[..]],
+            &mut [ch0.as_mut_slice(), ch1.as_mut_slice()]
         ),
         0
     );
-    assert_eq!(actual.split(&[&[][..]], &mut short), 0);
-    assert_eq!(actual.split(&[&input[..]], &mut short), 2);
-    let mut expected = vec![[vec![0.0; 2]]; 3];
-    reference.split(&[&input[..2]], &mut expected);
-    for (band, expected) in short
-        .iter()
-        .map(|band| &band[0])
-        .zip(expected.iter().map(|band| &band[0]))
-    {
-        let (prefix, tail) = band.split_at_checked(2).expect("two processed frames");
+    assert_eq!(
+        actual.split(&[&input0[..], &input1[..]], &mut [ch0.as_mut_slice()]),
+        0
+    );
+    assert_eq!(
+        actual.split(
+            &[&[][..], &input1[..]],
+            &mut [ch0.as_mut_slice(), ch1.as_mut_slice()]
+        ),
+        0
+    );
+    assert_eq!(
+        actual.split(
+            &[&input0[..], &input1[..]],
+            &mut [ch0.as_mut_slice(), too_short.as_mut_slice()]
+        ),
+        0
+    );
+    assert!(
+        ch0.iter()
+            .chain(&ch1)
+            .chain(&too_short)
+            .all(|x| x.to_bits() == marker.to_bits())
+    );
+    assert_eq!(
+        actual.split(
+            &[&input0[..], &input1[..], &input0[..]],
+            &mut [ch0.as_mut_slice(), ch1.as_mut_slice(), extra.as_mut_slice()]
+        ),
+        2
+    );
+    let mut expected0 = vec![0.0; 6];
+    let mut expected1 = vec![0.0; 6];
+    assert_eq!(
+        reference.split(
+            &[&input0[..2], &input1[..2]],
+            &mut [expected0.as_mut_slice(), expected1.as_mut_slice()]
+        ),
+        2
+    );
+    for (plane, expected) in [(&ch0, &expected0), (&ch1, &expected1)] {
+        let (prefix, tail) = plane.split_at_checked(6).expect("six written samples");
         assert_eq!(
             prefix.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
             expected.iter().map(|x| x.to_bits()).collect::<Vec<_>>()
         );
         assert!(tail.iter().all(|x| x.to_bits() == marker.to_bits()));
     }
-    assert!(
-        short.get(3).expect("extra plane")[0]
-            .iter()
-            .all(|x| x.to_bits() == marker.to_bits())
+    assert!(extra.iter().all(|x| x.to_bits() == marker.to_bits()));
+    too_short.clear();
+    assert_eq!(
+        actual.split(
+            &[&input0[..], &input1[..]],
+            &mut [ch0.as_mut_slice(), too_short.as_mut_slice()]
+        ),
+        0
     );
-    short.first_mut().expect("required plane")[0].clear();
-    assert_eq!(actual.split(&[&input[..]], &mut short), 0);
-    let mut actual_tail = vec![[vec![0.0; 4]]; 3];
+    let mut actual_tail = [vec![0.0; 12], vec![0.0; 12]];
     let mut expected_tail = actual_tail.clone();
-    actual.split(&[&input[..]], &mut actual_tail);
-    reference.split(&[&input[..]], &mut expected_tail);
+    let mut actual_slices = actual_tail.each_mut().map(Vec::as_mut_slice);
+    let mut expected_slices = expected_tail.each_mut().map(Vec::as_mut_slice);
+    actual.split(&[&input0[..], &input1[..]], &mut actual_slices);
+    reference.split(&[&input0[..], &input1[..]], &mut expected_slices);
     assert_eq!(actual_tail, expected_tail);
 }
 
@@ -292,7 +333,7 @@ fn strict_design_rejects_invalid_rate_frequency_order_and_nyquist() {
     for rate in [zero, hz(f64::INFINITY)] {
         for frequencies in [vec![], vec![hz(250.0)]] {
             assert!(matches!(
-                Crossover::<1>::new(&frequencies, rate),
+                Crossover::new(NonZeroUsize::MIN, &frequencies, rate),
                 Err(FilterError::Parameters)
             ));
         }
@@ -306,19 +347,23 @@ fn strict_design_rejects_invalid_rate_frequency_order_and_nyquist() {
         vec![hz(24_001.0)],
     ] {
         assert!(matches!(
-            Crossover::<1>::new(&frequencies, hz(48_000.0)),
+            Crossover::new(NonZeroUsize::MIN, &frequencies, hz(48_000.0)),
             Err(FilterError::Parameters)
         ));
     }
     for value in [0.0, -1.0, f64::NEG_INFINITY, f64::NAN] {
         assert!(Hertz::<f64>::from_hz(value).is_err());
     }
-    let mut empty = Crossover::<1>::new(&[], hz(48_000.0)).expect("empty valid design");
+    let mut empty =
+        Crossover::new(NonZeroUsize::MIN, &[], hz(48_000.0)).expect("empty valid design");
     let input = [0.25, -0.0, f32::from_bits(1)];
-    let mut bands = [[vec![f32::NAN; input.len()]]];
-    assert_eq!(empty.split(&[&input[..]], &mut bands), input.len());
+    let mut bands = vec![f32::NAN; input.len()];
     assert_eq!(
-        bands[0][0].iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+        empty.split(&[&input[..]], &mut [bands.as_mut_slice()]),
+        input.len()
+    );
+    assert_eq!(
+        bands.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
         input.map(f32::to_bits)
     );
 }
@@ -327,11 +372,13 @@ fn strict_design_rejects_invalid_rate_frequency_order_and_nyquist() {
 fn butterworth_lp_dc_gain_is_unity() {
     let mut filter = crossover(&[250.0], 44_100.0);
     let input = vec![1.0; 4096];
-    let mut bands = vec![[vec![0.0; input.len()]]; 2];
-    assert_eq!(filter.split(&[&input[..]], &mut bands), input.len());
-    let dc_gain = *bands.first().expect("low band")[0]
-        .last()
-        .expect("nonempty DC response");
+    let mut bands = vec![0.0; input.len().saturating_mul(2)];
+    assert_eq!(
+        filter.split(&[&input[..]], &mut [bands.as_mut_slice()]),
+        input.len()
+    );
+    let low = bands.chunks_exact(input.len()).next().expect("low band");
+    let dc_gain = *low.last().expect("nonempty DC response");
     assert!((dc_gain - 1.0).abs() < 0.001);
 }
 
@@ -351,34 +398,30 @@ fn coefficient_factory_errors_and_nonfinite_results_are_not_identity() {
 fn a_refused_retune_preserves_every_sections_history() {
     let mut actual = crossover(&[250.0, 2_500.0], 48_000.0);
     let mut reference = crossover(&[250.0, 2_500.0], 48_000.0);
-    let mut warm = vec![[vec![0.0; 257]]; 3];
+    let mut warm = vec![0.0; 257 * 3];
     let input = input();
     let prefix = input.get(..257).expect("warmup prefix");
-    actual.split(&[prefix], &mut warm);
-    reference.split(&[prefix], &mut warm);
+    actual.split(&[prefix], &mut [warm.as_mut_slice()]);
+    reference.split(&[prefix], &mut [warm.as_mut_slice()]);
     assert!(matches!(
         actual.update_sample_rate(hz(1_000.0)),
         Err(FilterError::Parameters)
     ));
     let tail = [0.25; 257];
-    let mut output = vec![[vec![0.0; tail.len()]]; 3];
+    let mut output = vec![0.0; tail.len().saturating_mul(3)];
     let mut expected = output.clone();
-    actual.split(&[&tail[..]], &mut output);
-    reference.split(&[&tail[..]], &mut expected);
-    for (actual, expected) in output
-        .iter()
-        .flatten()
-        .flatten()
-        .zip(expected.iter().flatten().flatten())
-    {
+    actual.split(&[&tail[..]], &mut [output.as_mut_slice()]);
+    reference.split(&[&tail[..]], &mut [expected.as_mut_slice()]);
+    for (actual, expected) in output.iter().zip(&expected) {
         assert_eq!(actual.to_bits(), expected.to_bits());
     }
 }
 
 #[kithara::test]
 fn stereo_quiet_retirement_keeps_each_mono_history() {
+    let two = NonZeroUsize::MIN.saturating_add(1);
     let frequencies = [hz(250.0), hz(2_500.0)];
-    let mut stereo = Crossover::<2>::new(&frequencies, hz(48_000.0)).expect("stereo design");
+    let mut stereo = Crossover::new(two, &frequencies, hz(48_000.0)).expect("stereo design");
     let mut mono = std::array::from_fn::<_, 2, _>(|_| crossover(&[250.0, 2_500.0], 48_000.0));
     for rate in [48_000.0, 44_100.0] {
         stereo.update_sample_rate(hz(rate)).expect("stereo retune");
@@ -392,26 +435,60 @@ fn stereo_quiet_retirement_keeps_each_mono_history() {
                 .cycle()
                 .take(frames)
                 .collect();
-            let mut actual = vec![[vec![0.0; frames], vec![0.0; frames]]; 3];
-            stereo.split(&[left.as_slice(), right.as_slice()], &mut actual);
+            let band_len = frames.saturating_mul(3);
+            let mut actual = [vec![0.0; band_len], vec![0.0; band_len]];
+            let mut actual_slices = actual.each_mut().map(Vec::as_mut_slice);
+            stereo.split(&[left.as_slice(), right.as_slice()], &mut actual_slices);
             for (channel, (mono, input)) in mono.iter_mut().zip([left, right]).enumerate() {
-                let mut expected = vec![[vec![0.0; frames]]; 3];
-                mono.split(&[input.as_slice()], &mut expected);
-                for (band, expected) in actual.iter().zip(&expected) {
-                    for (actual, expected) in band
-                        .get(channel)
-                        .expect("stereo channel")
-                        .iter()
-                        .zip(&expected[0])
-                    {
-                        assert_eq!(
-                            actual.to_bits(),
-                            expected.to_bits(),
-                            "channel{channel} frames{frames} rate{rate}"
-                        );
-                    }
+                let mut expected = vec![0.0; band_len];
+                mono.split(&[input.as_slice()], &mut [expected.as_mut_slice()]);
+                for (actual, expected) in actual
+                    .get(channel)
+                    .expect("stereo channel")
+                    .iter()
+                    .zip(&expected)
+                {
+                    assert_eq!(
+                        actual.to_bits(),
+                        expected.to_bits(),
+                        "channel{channel} frames{frames} rate{rate}"
+                    );
                 }
             }
+        }
+    }
+}
+
+#[kithara::test]
+fn routed_crossover_forms_match_entry_output() {
+    let two = NonZeroUsize::MIN.saturating_add(1);
+    let frequencies = [hz(250.0), hz(2_500.0)];
+    let rate = hz(48_000.0);
+    let left = [0.25_f32, -0.5, 0.75, -1.0, 0.125];
+    let right = [-0.125_f32, 0.5, -0.25, 0.0, 0.375];
+    let mut reference = Crossover::new(two, &frequencies, rate).expect("reference design");
+    let left_len = left.len().saturating_mul(3);
+    let right_len = right.len().saturating_mul(3);
+    let mut expected = [vec![0.0; left_len], vec![0.0; right_len]];
+    {
+        let mut slices = expected.each_mut().map(Vec::as_mut_slice);
+        assert_eq!(
+            reference.split(&[&left[..], &right[..]], &mut slices),
+            left.len()
+        );
+    }
+    let forms: Vec<_> = crate::backend::route::table::crossover::routes().collect();
+    assert_eq!(forms.len(), 3);
+    for (name, kernel) in forms {
+        let mut candidate = Crossover::new(two, &frequencies, rate).expect("route design");
+        let mut actual = [vec![0.0; left_len], vec![0.0; right_len]];
+        let written = {
+            let mut slices = actual.each_mut().map(Vec::as_mut_slice);
+            kernel(&mut candidate, &[&left[..], &right[..]], &mut slices)
+        };
+        assert_eq!(written, left.len(), "route {name}");
+        for (actual, expected) in actual.iter().flatten().zip(expected.iter().flatten()) {
+            assert_eq!(actual.to_bits(), expected.to_bits(), "route {name}");
         }
     }
 }

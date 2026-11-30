@@ -2,6 +2,7 @@ mod command;
 mod composition;
 mod device;
 mod evidence;
+mod instrumentation;
 mod native;
 mod results;
 

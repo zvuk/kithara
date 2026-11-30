@@ -37,11 +37,22 @@ struct Fingerprint {
     deps: Vec<(u64, String, bool, u64)>,
 }
 
-/// A unit's directory under a profile's `.fingerprint`, `<package>-<hash>`.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum UnitLayout {
+    /// `<profile>/.fingerprint/<package>-<hash>` + `<profile>/{build,deps,examples}/*-<hash>*`
+    Legacy,
+    /// `<profile>/build/<package>/<hash>/{fingerprint,out}` (Cargo 1.100+ unit-dir layout)
+    UnitDir,
+}
+
+/// One compiled unit inside a Cargo profile directory.
 struct UnitDir {
     profile: PathBuf,
     package: String,
     hash: String,
+    layout: UnitLayout,
+    fingerprint_dir: PathBuf,
+    unit_root: Option<PathBuf>,
 }
 
 /// One build of a unit: a fingerprint Cargo wrote in a unit's directory.
@@ -76,15 +87,19 @@ pub(crate) fn collect(dir: &Path, window: Duration) -> Result<()> {
     let mut dead: BTreeMap<&Path, BTreeSet<&str>> = BTreeMap::new();
     for (index, unit) in units.iter().enumerate() {
         if !live.contains(&index) {
-            bytes = bytes.saturating_add(remove(
-                &unit
-                    .profile
-                    .join(".fingerprint")
-                    .join(format!("{}-{}", unit.package, unit.hash)),
-            ));
-            dead.entry(unit.profile.as_path())
-                .or_default()
-                .insert(unit.hash.as_str());
+            bytes = bytes.saturating_add(remove(&unit.fingerprint_dir));
+            match unit.layout {
+                UnitLayout::Legacy => {
+                    dead.entry(unit.profile.as_path())
+                        .or_default()
+                        .insert(unit.hash.as_str());
+                }
+                UnitLayout::UnitDir => {
+                    if let Some(root) = &unit.unit_root {
+                        bytes = bytes.saturating_add(remove(root));
+                    }
+                }
+            }
         }
     }
     for (profile, hashes) in &dead {
@@ -111,7 +126,7 @@ pub(crate) fn collect(dir: &Path, window: Duration) -> Result<()> {
 /// When the directory cannot be listed.
 pub(super) fn built_after(dir: &Path, time: SystemTime) -> Result<bool> {
     for profile in profiles(dir)? {
-        for unit in entries(&profile.join(".fingerprint"))? {
+        for unit in fingerprint_dirs(&profile)? {
             for file in entries(&unit)? {
                 let written = fs::symlink_metadata(&file)
                     .and_then(|metadata| metadata.modified())
@@ -143,17 +158,82 @@ fn read_profile(profile: &Path, units: &mut Vec<UnitDir>, builds: &mut Vec<Build
             profile: profile.to_path_buf(),
             package: package.to_owned(),
             hash: hash.to_owned(),
+            layout: UnitLayout::Legacy,
+            fingerprint_dir: directory.clone(),
+            unit_root: None,
         });
-        for file in entries(&directory)? {
-            let kind = file_name(&file)?;
-            let record = directory.join(format!("{kind}.json"));
-            if kind.ends_with(".json") || !record.is_file() {
-                continue;
-            }
-            builds.extend(read_build(unit, kind, &file, &record)?);
-        }
+        read_unit_builds(unit, &directory, builds)?;
+    }
+
+    for unit_dir in unit_build_dirs(profile)? {
+        let unit = units.len();
+        units.push(UnitDir {
+            profile: profile.to_path_buf(),
+            package: unit_dir.package,
+            hash: unit_dir.hash,
+            layout: UnitLayout::UnitDir,
+            fingerprint_dir: unit_dir.fingerprint_dir.clone(),
+            unit_root: Some(unit_dir.unit_root),
+        });
+        read_unit_builds(unit, &unit_dir.fingerprint_dir, builds)?;
     }
     Ok(())
+}
+
+struct UnitBuildDir {
+    package: String,
+    hash: String,
+    unit_root: PathBuf,
+    fingerprint_dir: PathBuf,
+}
+
+fn read_unit_builds(unit: usize, fingerprint_dir: &Path, builds: &mut Vec<Build>) -> Result<()> {
+    for file in entries(fingerprint_dir)? {
+        let kind = file_name(&file)?;
+        let record = fingerprint_dir.join(format!("{kind}.json"));
+        if kind.ends_with(".json") || !record.is_file() {
+            continue;
+        }
+        builds.extend(read_build(unit, kind, &file, &record)?);
+    }
+    Ok(())
+}
+
+fn fingerprint_dirs(profile: &Path) -> Result<Vec<PathBuf>> {
+    let mut dirs = entries(&profile.join(".fingerprint"))?;
+    for unit_dir in unit_build_dirs(profile)? {
+        dirs.push(unit_dir.fingerprint_dir);
+    }
+    Ok(dirs)
+}
+
+/// Discovers Cargo 1.100+ unit directories laid out as
+/// `<profile>/build/<package>/<16 hex hash>/fingerprint/`.
+fn unit_build_dirs(profile: &Path) -> Result<Vec<UnitBuildDir>> {
+    let mut found = Vec::new();
+    for package_dir in subdirectories(&profile.join("build"))? {
+        let package = file_name(&package_dir)?.to_owned();
+        for unit_root in subdirectories(&package_dir)? {
+            let hash = file_name(&unit_root)?;
+            if !is_hash(hash, consts::UNIT_HASH_LEN) {
+                continue;
+            }
+            let fingerprint_dir = unit_root.join("fingerprint");
+            if fingerprint_dir.is_dir() {
+                found.push(UnitBuildDir {
+                    package: package.clone(),
+                    hash: hash.to_owned(),
+                    unit_root,
+                    fingerprint_dir,
+                });
+            }
+        }
+    }
+    Ok(found)
+}
+
+fn has_unit_build_dirs(profile: &Path) -> Result<bool> {
+    Ok(!unit_build_dirs(profile)?.is_empty())
 }
 
 fn read_build(unit: usize, kind: &str, file: &Path, record: &Path) -> Result<Option<Build>> {
@@ -283,17 +363,21 @@ fn file_name(path: &Path) -> Result<&str> {
 }
 
 /// Cargo's profile directories: `dir` itself, `<profile>` and
-/// `<triple or nested target>/<profile>`, each told by its `.fingerprint`.
+/// `<triple or nested target>/<profile>`, each told by its `.fingerprint` or
+/// Cargo 1.100+ unit-dir `build/<package>/<hash>/fingerprint` tree.
 fn profiles(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut candidates = vec![dir.to_path_buf()];
     for top in subdirectories(dir)? {
         candidates.extend(subdirectories(&top)?);
         candidates.push(top);
     }
-    Ok(candidates
-        .into_iter()
-        .filter(|candidate| candidate.join(".fingerprint").is_dir())
-        .collect())
+    let mut found = Vec::new();
+    for candidate in candidates {
+        if candidate.join(".fingerprint").is_dir() || has_unit_build_dirs(&candidate)? {
+            found.push(candidate);
+        }
+    }
+    Ok(found)
 }
 
 /// `dir` and each directory in it: Cargo writes `tmp` and `cargo-timings` at
@@ -416,7 +500,7 @@ mod tests {
         time::{Duration, SystemTime},
     };
 
-    use super::collect;
+    use super::{built_after, collect};
     use crate::consts;
 
     /// One build unit the way Cargo lays it out in `profile`: its fingerprint
@@ -766,6 +850,48 @@ mod tests {
             "{error:#}"
         );
         assert!(exist(&old) && exist(&new));
+    }
+
+    /// Cargo 1.100+ writes each unit under `<profile>/build/<pkg>/<hash>/{fingerprint,out}`.
+    /// Superseded units outside the retention window must be collected without
+    /// touching live units or their reachable dependencies.
+    #[test]
+    fn unit_dir_layout_collects_superseded_units_and_keeps_live_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("debug");
+        let write_unit = |package: &str, hash: &str, fingerprint: u64, built: SystemTime| {
+            let root = profile.join("build").join(package).join(hash);
+            let fp_dir = root.join("fingerprint");
+            let out_dir = root.join("out");
+            fs::create_dir_all(&fp_dir).unwrap();
+            fs::create_dir_all(&out_dir).unwrap();
+            let crate_name = package.replace('-', "_");
+            let fp_file = fp_dir.join(format!("lib-{crate_name}"));
+            fs::write(&fp_file, hex(fingerprint)).unwrap();
+            fs::write(
+                fp_dir.join(format!("lib-{crate_name}.json")),
+                r#"{"features":"[]","deps":[]}"#,
+            )
+            .unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&fp_file)
+                .unwrap()
+                .set_modified(built)
+                .unwrap();
+            let artifact = out_dir.join(format!("lib{crate_name}-{hash}.rmeta"));
+            fs::write(&artifact, b"rmeta").unwrap();
+            (root, artifact)
+        };
+
+        let (old_root, old_artifact) = write_unit("target_gc", "00000000000000c1", 11, at(0));
+        let (new_root, new_artifact) = write_unit("target_gc", "00000000000000c2", 22, at(48));
+
+        assert!(built_after(dir.path(), at(24)).unwrap());
+        collect(dir.path(), consts::GARBAGE_WINDOW).unwrap();
+
+        assert!(!old_root.exists() && !old_artifact.exists());
+        assert!(new_root.is_dir() && new_artifact.is_file());
     }
 
     /// Tests write their scratch under the target; no build reads it back.

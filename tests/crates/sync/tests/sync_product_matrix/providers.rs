@@ -31,7 +31,7 @@ impl Provider {
             }
             Self::HlsSame(_) => Some(rhythm_wav_deck_a_120bpm_48k()),
             Self::Library(names) => match names[deck % names.len()] {
-                "library_flac_song2" | "library_flac_slowtechno" => Some(
+                "library_flac_48k_zvuk_48087747" | "library_flac_48k_zvuk_158047584" => Some(
                     by_name(names[deck % names.len()])
                         .expect("declared lossless library reference"),
                 ),
@@ -57,6 +57,22 @@ impl Provider {
 
     pub(crate) const fn has_score_markers(self) -> bool {
         matches!(self, Self::Rhythm(_))
+    }
+
+    /// Whether `decks` decks load distinct fixture signals so one mixed capture
+    /// separates every deck by signal without soloing.
+    pub(crate) fn has_distinct_deck_signals(self, decks: usize) -> bool {
+        if decks <= 1 {
+            return true;
+        }
+        match self {
+            Self::Synthetic => decks <= 4,
+            Self::Mp3Distinct | Self::HlsMp3(_) => decks <= 2,
+            Self::Rhythm(names) | Self::Library(names) => {
+                decks <= names.len() && (0..decks).all(|i| !names[..i].contains(&names[i]))
+            }
+            Self::HlsSame(_) | Self::Mp3Same | Self::Sweep => false,
+        }
     }
 
     /// The beat grid deck `deck`'s track was rendered or analysed on.

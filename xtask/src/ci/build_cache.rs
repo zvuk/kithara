@@ -1967,21 +1967,57 @@ mod tests {
             );
         };
         compile("0");
+        let debug_dir = target.path().join("debug");
         let artifacts = || {
-            fs::read_dir(target.path().join("debug/deps"))
-                .unwrap()
-                .map(|entry| entry.unwrap().path())
-                .filter(|path| path.extension() == Some(OsStr::new("rmeta")))
-                .collect::<Vec<_>>()
+            let mut found = Vec::new();
+            let legacy_deps = debug_dir.join("deps");
+            if legacy_deps.is_dir() {
+                for entry in fs::read_dir(&legacy_deps).unwrap() {
+                    let path = entry.unwrap().path();
+                    if path.extension() == Some(OsStr::new("rmeta")) {
+                        found.push(path);
+                    }
+                }
+            }
+            let unit_pkg = debug_dir.join("build/target_gc");
+            if unit_pkg.is_dir() {
+                for unit in fs::read_dir(&unit_pkg).unwrap() {
+                    let out = unit.unwrap().path().join("out");
+                    if out.is_dir() {
+                        for entry in fs::read_dir(&out).unwrap() {
+                            let path = entry.unwrap().path();
+                            if path.extension() == Some(OsStr::new("rmeta")) {
+                                found.push(path);
+                            }
+                        }
+                    }
+                }
+            }
+            found
         };
         let old = artifacts();
         assert_eq!(old.len(), 1, "one fixture library was compiled");
         let old_time = SystemTime::now() - consts::GARBAGE_WINDOW * 2;
-        for unit in fs::read_dir(target.path().join("debug/.fingerprint")).unwrap() {
-            for entry in fs::read_dir(unit.unwrap().path()).unwrap() {
+        let age_dir = |dir: &Path| {
+            for entry in fs::read_dir(dir).unwrap() {
                 let path = entry.unwrap().path();
                 if path.is_file() {
                     File::open(path).unwrap().set_modified(old_time).unwrap();
+                }
+            }
+        };
+        let legacy_fp = debug_dir.join(".fingerprint");
+        if legacy_fp.is_dir() {
+            for unit in fs::read_dir(&legacy_fp).unwrap() {
+                age_dir(&unit.unwrap().path());
+            }
+        }
+        let unit_pkg = debug_dir.join("build/target_gc");
+        if unit_pkg.is_dir() {
+            for unit in fs::read_dir(&unit_pkg).unwrap() {
+                let fp = unit.unwrap().path().join("fingerprint");
+                if fp.is_dir() {
+                    age_dir(&fp);
                 }
             }
         }
