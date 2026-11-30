@@ -9,22 +9,19 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 
-/// Build the loader environment entry for a Cargo executable.
+/// Resolve the Cargo profile directory (`<target>/<profile>`) owning `executable`.
 ///
-/// `target_libdir` is its compiler's `rustc --print target-libdir` result.
-/// Existing search paths are retained.
+/// Handles both legacy (`<profile>/deps/<bin>`, `<profile>/examples/<bin>`,
+/// `<profile>/<bin>`) and Cargo 1.100+ unit-dir
+/// (`<profile>/build/<pkg>/<hash>/out/<bin>`) layouts.
 ///
 /// # Errors
-/// Returns an error for relative artifact or sysroot paths, a missing profile
-/// directory, or paths that cannot be joined into an environment variable.
-pub fn library_path(executable: &Path, target_libdir: &Path) -> Result<(&'static str, OsString)> {
+/// Returns an error when `executable` is relative or lacks a parent profile
+/// directory.
+pub fn profile_dir(executable: &Path) -> Result<&Path> {
     ensure!(
         executable.is_absolute(),
         "Cargo executable path must be absolute"
-    );
-    ensure!(
-        target_libdir.is_absolute(),
-        "rustc target library directory must be absolute"
     );
     let directory = executable.parent().context("Cargo executable directory")?;
     let profile = match directory.file_name().and_then(OsStr::to_str) {
@@ -37,6 +34,23 @@ pub fn library_path(executable: &Path, target_libdir: &Path) -> Result<(&'static
             .unwrap_or(directory),
         _ => directory,
     };
+    Ok(profile)
+}
+
+/// Build the loader environment entry for a Cargo executable.
+///
+/// `target_libdir` is its compiler's `rustc --print target-libdir` result.
+/// Existing search paths are retained.
+///
+/// # Errors
+/// Returns an error for relative artifact or sysroot paths, a missing profile
+/// directory, or paths that cannot be joined into an environment variable.
+pub fn library_path(executable: &Path, target_libdir: &Path) -> Result<(&'static str, OsString)> {
+    ensure!(
+        target_libdir.is_absolute(),
+        "rustc target library directory must be absolute"
+    );
+    let profile = profile_dir(executable)?;
     let variable = if cfg!(target_os = "macos") {
         "DYLD_FALLBACK_LIBRARY_PATH"
     } else if cfg!(windows) {
@@ -148,6 +162,22 @@ mod tests {
                 );
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn profile_dir_resolves_legacy_and_unit_dir_layouts() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let profile = root.path().join("target/test-release");
+        for relative in [
+            "fake-tool",
+            "deps/xtask-0123456789abcdef",
+            "examples/demo",
+            "build/xtask/7580ee8a71fcc33e/out/xtask-7580ee8a71fcc33e",
+        ] {
+            assert_eq!(profile_dir(&profile.join(relative))?, profile.as_path());
+        }
+        assert!(profile_dir(Path::new("relative/deps/xtask")).is_err());
         Ok(())
     }
 
