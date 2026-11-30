@@ -129,18 +129,28 @@ pub(crate) fn ios_test(
         device_name,
         &config.pins.ios_simulator_device_type,
     )?;
+    run_on_simulator(
+        simulator,
+        server,
+        tools,
+        &formatter,
+        nextest_bin.as_deref(),
+        &cancel,
+    )
+}
+
+fn run_on_simulator(
+    simulator: Simulator<'_>,
+    server: TestServer,
+    tools: &ToolsConfig,
+    formatter: &Path,
+    nextest_bin: Option<&Path>,
+    cancel: &child::Cancel,
+) -> Result<()> {
     let outcome = simulator
-        .boot(&cancel)
-        .and_then(|()| ios_swift_tests(&simulator, tools, server.url(), &formatter, &cancel))
-        .and_then(|()| {
-            ios_rust_tests(
-                &simulator,
-                tools,
-                nextest_bin.as_deref(),
-                server.url(),
-                &cancel,
-            )
-        });
+        .boot(cancel)
+        .and_then(|()| ios_swift_tests(&simulator, tools, server.url(), formatter, cancel))
+        .and_then(|()| ios_rust_tests(&simulator, tools, nextest_bin, server.url(), cancel));
     let stopped = server.stop();
     let deleted = simulator.delete();
     if stopped.is_ok() && deleted.is_ok() {
@@ -414,17 +424,22 @@ mod tests {
         collections::BTreeMap,
         fs,
         path::{Path, PathBuf},
+        thread,
+        time::Duration,
     };
 
     use kithara_devtools::common::tools::ToolsConfig;
+    use nix::{errno::Errno, sys::signal::kill, unistd::Pid};
 
     use self::consts::UUID;
-    use super::{Simulator, ios_test};
+    use super::{Simulator, ios, ios_test, run_on_simulator};
     use crate::{
+        child::Cancel,
         ci::{
             config::fixture,
             process::{Process, Recording},
         },
+        test_server::{Port, TestServer},
         testing::{install_script, signals},
     };
 
@@ -580,6 +595,207 @@ mod tests {
         assert!(rust < steps.len() - 1);
     }
 
+    const SWIFT_PASS: &str =
+        r#"{"testNodes":[{"nodeType":"Test Case","name":"swiftPass()","result":"Passed"}]}"#;
+    const SWIFT_FAIL: &str = include_str!("../../../tests/fixtures/xcresult-tests.json");
+    const RUST_FAIL: &str = r#"
+<testsuites>
+  <testsuite name="kithara-ffi" tests="1" failures="1">
+    <testcase name="platform_ios_storage_uses_the_ios_documents_directory" time="0.01">
+      <failure message="unexpected Documents root"/>
+    </testcase>
+  </testsuite>
+</testsuites>
+"#;
+
+    #[test]
+    fn a_swift_failure_keeps_its_status_and_failed_case() {
+        let (directory, error) = failed_ios_attempt("swift-failure", SWIFT_FAIL);
+        assert!(
+            error
+                .to_string()
+                .contains("iOS Swift tests failed (exit code 65)")
+        );
+        assert!(
+            fs::read_to_string(directory.path().join(ios::SWIFT_JUNIT))
+                .unwrap()
+                .contains("<failure message=")
+        );
+        assert!(!directory.path().join("rust-started").exists());
+    }
+
+    #[test]
+    fn a_swift_report_conversion_error_preserves_the_original_failure() {
+        let (_, error) = failed_ios_attempt("swift-failure", "invalid xcresult json");
+        assert!(
+            error
+                .to_string()
+                .contains("iOS Swift tests failed (exit code 65)")
+        );
+    }
+
+    #[test]
+    fn a_rust_failure_keeps_the_swift_report_and_stages_rust_junit() {
+        let (directory, error) = failed_ios_attempt("rust-failure", SWIFT_PASS);
+        assert!(
+            error
+                .to_string()
+                .contains("iOS Rust tests failed (exit code 100)")
+        );
+        assert!(directory.path().join(ios::SWIFT_JUNIT).is_file());
+        assert_eq!(
+            fs::read_to_string(
+                directory
+                    .path()
+                    .join(".ci-artifacts/junit/apple-ios-test-rust.xml")
+            )
+            .unwrap(),
+            RUST_FAIL
+        );
+    }
+
+    #[test]
+    fn an_empty_rust_selection_cannot_publish_stale_evidence() {
+        let (directory, error) = failed_ios_attempt("missing-rust-case", SWIFT_PASS);
+        assert!(
+            error
+                .to_string()
+                .contains("iOS Rust tests failed (exit code 4)")
+        );
+        assert!(!directory.path().join(ios::RUST_JUNIT).exists());
+        assert!(
+            !directory
+                .path()
+                .join(".ci-artifacts/junit/apple-ios-test-rust.xml")
+                .exists()
+        );
+    }
+
+    #[test]
+    fn an_interrupted_swift_or_rust_child_releases_the_attempt() {
+        for stage in ["cancel-swift", "cancel-rust"] {
+            let (directory, error) = failed_ios_attempt(stage, SWIFT_PASS);
+            assert!(error.to_string().contains("cancelled"), "{error:#}");
+            assert_reaped(&directory.path().join("suite.pid"));
+        }
+    }
+
+    fn failed_ios_attempt(mode: &str, swift_result: &str) -> (tempfile::TempDir, anyhow::Error) {
+        let _signals = signals();
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let bin = root.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        fs::create_dir_all(root.join("target/debug")).unwrap();
+        let (xcrun, trace) = xcrun(root);
+        install_script(&bin.join("cargo"), "#!/bin/sh\nexit 0\n");
+        install_script(
+            &root.join("target/debug/test_server"),
+            r#"#!/bin/sh
+set -eu
+printf '%s\n' "$$" > fixture-server.pid
+printf 'test server listening on http://127.0.0.1:%s/\n' "$FIXTURE_PORT"
+exec /bin/sleep 30
+"#,
+        );
+        let suite = bin.join("just");
+        install_script(
+            &suite,
+            r#"#!/bin/sh
+set -eu
+case "$1:$MODE" in
+  platform:cancel-swift|test:cancel-rust)
+    printf '%s\n' "$$" > suite.pid
+    kill -TERM "$PPID"
+    exec /bin/sleep 30
+    ;;
+esac
+if [ "$1" = platform ]; then
+    mkdir -p .ci-artifacts/ios/ios-test.xcresult
+    if [ "$MODE" = swift-failure ]; then exit 65; fi
+    exit 0
+fi
+touch rust-started
+case "$MODE" in
+    rust-failure) /bin/cp rust-result.xml target/nextest/ios/junit.xml; exit 100 ;;
+    missing-rust-case) printf 'no tests to run\n' >&2; exit 4 ;;
+esac
+exit 1
+"#,
+        );
+        fs::write(root.join("swift-result.json"), swift_result).unwrap();
+        fs::write(root.join("rust-result.xml"), RUST_FAIL).unwrap();
+        let stale = root.join(ios::RUST_JUNIT);
+        fs::create_dir_all(stale.parent().unwrap()).unwrap();
+        fs::write(stale, "stale").unwrap();
+
+        let health = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let port = health.server_addr().to_ip().unwrap().port();
+        let process = Process::new(
+            root,
+            BTreeMap::from([
+                (
+                    "PATH".into(),
+                    format!("{}:/usr/bin:/bin", bin.display()).into(),
+                ),
+                ("FIXTURE_PORT".into(), port.to_string().into()),
+                ("MODE".into(), mode.into()),
+            ]),
+        );
+        let tools: ToolsConfig = serde_json::from_value(serde_json::json!({
+            "just": {"program": suite},
+            "xcrun": {"program": xcrun}
+        }))
+        .unwrap();
+        let cancel = Cancel::install().unwrap();
+        let server = thread::scope(|scope| {
+            scope.spawn(|| {
+                let request = health
+                    .recv_timeout(Duration::from_secs(10))
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(request.url(), "/health");
+                request
+                    .respond(tiny_http::Response::from_string("ok"))
+                    .unwrap();
+            });
+            TestServer::start(
+                &process,
+                Port::Ephemeral,
+                &root.join("server.log"),
+                Some(&cancel),
+            )
+            .unwrap()
+        });
+        let simulator =
+            Simulator::create(&process, tools.program("xcrun"), "fixture", "type").unwrap();
+        let error = run_on_simulator(
+            simulator,
+            server,
+            &tools,
+            Path::new("formatter"),
+            None,
+            &cancel,
+        )
+        .unwrap_err();
+        assert_reaped(&root.join("fixture-server.pid"));
+        assert!(
+            fs::read_to_string(trace)
+                .unwrap()
+                .ends_with(&format!("simctl delete {UUID}\n"))
+        );
+        (directory, error)
+    }
+
+    fn assert_reaped(pid_file: &Path) {
+        let pid = fs::read_to_string(pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert_eq!(kill(Pid::from_raw(pid), None), Err(Errno::ESRCH));
+    }
+
     /// An `xcrun` that creates one device and answers a delete the way
     /// `simctl` does: the created device goes, an unknown name is an invalid
     /// device, and a `refused-` name is a refusal of any other kind.
@@ -591,8 +807,13 @@ mod tests {
             &format!(
                 "#!/bin/sh\n\
                  echo \"$*\" >> '{trace}'\n\
+                 case \"$1\" in\n\
+                 xcresulttool) exec /bin/cat swift-result.json ;;\n\
+                 --sdk) echo /fixture/sdk; exit 0 ;;\n\
+                 esac\n\
                  case \"$2\" in\n\
                  create) echo {UUID} ;;\n\
+                 getenv) echo 26.5 ;;\n\
                  delete) case \"$3\" in\n\
                  {UUID}) ;;\n\
                  refused-*) echo 'Unable to delete a device in use' >&2; exit 1 ;;\n\
