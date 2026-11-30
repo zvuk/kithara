@@ -9,13 +9,23 @@ use kithara::{
     stream::Stream,
 };
 use kithara_integration_tests::{
-    HlsFixtureBuilder, TestServerHelper,
+    HlsFixtureBuilder, SegmentGateHandle, TestServerHelper,
     bufpool_ext::{TestPools, pools},
     hls_fixture::create_test_downloader,
 };
 
-#[kithara::test(tokio, hang_timeout_secs(1))]
+struct ReleaseOnDrop(SegmentGateHandle);
+
+impl Drop for ReleaseOnDrop {
+    fn drop(&mut self) {
+        self.0.release();
+    }
+}
+
+#[kithara::test(tokio, timeout(Long), hang_timeout_secs(1))]
 async fn size_probe_resolves_exact_offsets() {
+    const PROBED_SEGMENT: usize = 1;
+
     let helper = TestServerHelper::new().await;
     let hls = helper
         .create_hls(
@@ -26,6 +36,10 @@ async fn size_probe_resolves_exact_offsets() {
         )
         .await
         .expect("create HLS fixture");
+    // Hold segment 1's full-body GET so background prefetch cannot resolve its
+    // exact byte length before the seek into segment 4 demands the prefix.
+    // `Range: bytes=0-0` size probes bypass the body gate.
+    let _gate = ReleaseOnDrop(helper.register_segment_gate(hls.token(), 0, PROBED_SEGMENT));
     let pools = pools();
     let store = AssetStore::builder(pools.clone())
         .backend(StorageBackend::Memory)
@@ -55,6 +69,10 @@ async fn size_probe_resolves_exact_offsets() {
     })
     .await
     .expect("blocking reader");
+    assert!(
+        helper.size_probe_count(hls.token(), 0, PROBED_SEGMENT) > 0,
+        "range size probe must run for withheld segment {PROBED_SEGMENT}"
+    );
     assert!(
         helper.total_size_probe_count(&hls) > 0,
         "range size probe must run"

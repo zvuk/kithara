@@ -564,11 +564,97 @@ kithara-stream v0.0.1 (/workspace/crates/kithara-stream)\n";
         // ships with the product; the detector stays behind features the device
         // does not enable.
         assert!(names.contains("kithara-beat"));
-        // The device computes no analysis, so the analysis crate is not part of
-        // the product.
-        assert!(!names.contains("kithara-analysis"));
         assert!(!names.contains("kithara-app"));
         assert!(!names.contains("kithara-app-tests"));
+    }
+
+    /// Features the shipped Android graph enables, per workspace package.
+    fn shipped_features(root: &Path) -> BTreeMap<String, BTreeSet<String>> {
+        let output = Command::new("cargo")
+            .current_dir(root)
+            .args([
+                "tree",
+                "-p",
+                "kithara-ffi",
+                "--target",
+                "aarch64-linux-android",
+                "--no-default-features",
+                "--features",
+                &super::super::super::device_features(crate::BuildProfile::Release)
+                    .replace("kithara-ffi/", ""),
+                "--edges",
+                "normal",
+                "--prefix",
+                "none",
+                "--format",
+                "{p}|{f}",
+                "--locked",
+            ])
+            .output()
+            .expect("cargo tree runs");
+        assert!(
+            output.status.success(),
+            "cargo tree failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let mut features: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let tree = String::from_utf8(output.stdout).expect("cargo tree prints UTF-8");
+        let workspace_prefix = format!("({}/", root.display());
+        for line in tree.lines().filter(|line| line.contains(&workspace_prefix)) {
+            let (package, enabled) = line.split_once('|').expect("line carries features");
+            let name = package
+                .split_ascii_whitespace()
+                .next()
+                .expect("line names a package");
+            features.entry(name.to_owned()).or_default().extend(
+                enabled
+                    .trim_end_matches(" (*)")
+                    .split(',')
+                    .filter(|feature| !feature.is_empty())
+                    .map(str::to_owned),
+            );
+        }
+        features
+    }
+
+    /// The device computes no analysis: whatever analysis code ships with the
+    /// player, the engines that produce it stay behind features the device does
+    /// not enable.
+    #[test]
+    fn the_android_product_compiles_no_analysis_engine() {
+        let features = shipped_features(&crate::testing::workspace::root());
+
+        for (package, engine) in [
+            (
+                "kithara-analysis",
+                &["analysis-beat", "analysis-waveform"][..],
+            ),
+            ("kithara-beat", &["nn", "dsp"]),
+            ("kithara-key", &["dsp"]),
+            ("kithara-waveform", &["dsp"]),
+        ] {
+            let enabled = features.get(package).cloned().unwrap_or_default();
+            let on: Vec<_> = engine
+                .iter()
+                .filter(|feature| enabled.contains(**feature))
+                .collect();
+            assert!(
+                on.is_empty(),
+                "the Android product enables {package} engine features {on:?}"
+            );
+        }
+    }
+
+    /// The player reads served analysis documents, so the analysis crate ships
+    /// with the Android product.
+    #[test]
+    fn the_android_product_reads_analysis() {
+        let features = shipped_features(&crate::testing::workspace::root());
+
+        assert!(
+            features.contains_key("kithara-analysis"),
+            "the player reads served analysis documents"
+        );
     }
 
     #[test]

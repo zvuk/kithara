@@ -44,7 +44,7 @@ pub(crate) fn run(args: &LintArgs, ctx: &Ctx) -> Result<()> {
     match &args.command {
         Some(LintCommand::Arch(a)) => arch::run(a, ctx),
         Some(LintCommand::Style(a)) => style::run(a, ctx),
-        Some(LintCommand::Idioms(a)) => idioms::run(a, ctx),
+        Some(LintCommand::Idioms(a)) => idioms::run(a, ctx, arch::redundant_accessor_keys),
         None => run_all(&args.crates, &args.paths, args.fix, args.allow_dirty, ctx),
     }
 }
@@ -89,7 +89,7 @@ fn run_all(
         failures.push(format!("style: {error:#}"));
     }
     println!("\n{}", bold_cyan("══ idioms ══"));
-    if let Err(error) = idioms::run(&idioms_args, ctx) {
+    if let Err(error) = idioms::run(&idioms_args, ctx, arch::redundant_accessor_keys) {
         failures.push(format!("idioms: {error:#}"));
     }
 

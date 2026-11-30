@@ -522,28 +522,32 @@ fn profile_codec_window(
 
 fn write_wav_mono_f32(path: &std::path::Path, samples: &[f32], sample_rate: u32) {
     use std::io::Write;
-    let mut file = std::fs::File::create(path).expect("create wav");
-    let n = u32::try_from(samples.len()).unwrap_or(u32::MAX);
-    let byte_rate = sample_rate * 2;
-    let data_bytes = n * 2;
-    let total = 36 + data_bytes;
-    file.write_all(b"RIFF").unwrap();
-    file.write_all(&total.to_le_bytes()).unwrap();
-    file.write_all(b"WAVE").unwrap();
-    file.write_all(b"fmt ").unwrap();
-    file.write_all(&16u32.to_le_bytes()).unwrap();
-    file.write_all(&1u16.to_le_bytes()).unwrap();
-    file.write_all(&1u16.to_le_bytes()).unwrap();
-    file.write_all(&sample_rate.to_le_bytes()).unwrap();
-    file.write_all(&byte_rate.to_le_bytes()).unwrap();
-    file.write_all(&2u16.to_le_bytes()).unwrap();
-    file.write_all(&16u16.to_le_bytes()).unwrap();
-    file.write_all(b"data").unwrap();
-    file.write_all(&data_bytes.to_le_bytes()).unwrap();
-    for &s in samples {
-        let v = num_traits::cast::<f32, i16>(s.clamp(-1.0, 1.0) * 32767.0).unwrap_or(0);
-        file.write_all(&v.to_le_bytes()).unwrap();
-    }
+    (|| -> std::io::Result<()> {
+        let mut file = std::fs::File::create(path)?;
+        let n = u32::try_from(samples.len()).unwrap_or(u32::MAX);
+        let byte_rate = sample_rate * 2;
+        let data_bytes = n * 2;
+        let total = 36 + data_bytes;
+        file.write_all(b"RIFF")?;
+        file.write_all(&total.to_le_bytes())?;
+        file.write_all(b"WAVE")?;
+        file.write_all(b"fmt ")?;
+        file.write_all(&16u32.to_le_bytes())?;
+        file.write_all(&1u16.to_le_bytes())?;
+        file.write_all(&1u16.to_le_bytes())?;
+        file.write_all(&sample_rate.to_le_bytes())?;
+        file.write_all(&byte_rate.to_le_bytes())?;
+        file.write_all(&2u16.to_le_bytes())?;
+        file.write_all(&16u16.to_le_bytes())?;
+        file.write_all(b"data")?;
+        file.write_all(&data_bytes.to_le_bytes())?;
+        for &s in samples {
+            let v = num_traits::cast::<f32, i16>(s.clamp(-1.0, 1.0) * 32767.0).unwrap_or(0);
+            file.write_all(&v.to_le_bytes())?;
+        }
+        Ok(())
+    })()
+    .expect("write wav");
 }
 
 #[kithara::test(

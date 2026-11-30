@@ -52,11 +52,23 @@ pub(crate) struct ProductHarness {
     decoder_rates: Vec<Option<(u32, u32)>>,
     /// Every rendered block as `graph_out` plays it, metronome included.
     #[cfg(not(target_os = "android"))]
-    tap: kithara_integration_tests::audio_artifact::AudioArtifactTap,
+    tap: MetronomeTap,
     #[cfg(not(target_os = "android"))]
     master_tap: kithara_integration_tests::audio_artifact::AudioArtifactTap,
-    #[cfg(not(target_os = "android"))]
-    metronome_delta_peak: f32,
+}
+
+#[cfg(not(target_os = "android"))]
+struct MetronomeTap {
+    tap: kithara_integration_tests::audio_artifact::AudioArtifactTap,
+    delta_peak: f32,
+}
+
+#[cfg(not(target_os = "android"))]
+impl Drop for MetronomeTap {
+    fn drop(&mut self) {
+        self.tap
+            .evidence_typed("metronome_output_delta_peak", &self.delta_peak);
+    }
 }
 
 #[cfg(not(target_os = "android"))]
@@ -627,8 +639,7 @@ impl ProductHarness {
             .downloader(prepared.downloader())
             .store(memory_asset_store())
             .initial_abr_mode(AbrMode::manual(0))
-            .discriminator(format!("{}-{provider:?}-{index}", case.id))
-            .maybe_beat_grid(case.gridded.then(|| prepared.beat_grid(index)));
+            .discriminator(format!("{}-{provider:?}-{index}", case.id));
             let events = deck.bus().scoped();
             decoder_receivers.push(events.subscribe::<DecoderEvent>());
             let config = config.events(events);
@@ -680,11 +691,12 @@ impl ProductHarness {
                 .map(|deck| prepared.start_seconds(deck, start))
                 .collect(),
             #[cfg(not(target_os = "android"))]
-            tap: artifact::open_tap(case, provider, audible, "output"),
+            tap: MetronomeTap {
+                tap: artifact::open_tap(case, provider, audible, "output"),
+                delta_peak: 0.0,
+            },
             #[cfg(not(target_os = "android"))]
             master_tap: artifact::open_tap(case, provider, audible, "master"),
-            #[cfg(not(target_os = "android"))]
-            metronome_delta_peak: 0.0,
             _trace: trace,
         };
         let _ = harness.render(case, block_frames).await;
@@ -856,22 +868,29 @@ impl ProductHarness {
     /// Ticks every deck from the host owner thread, as the app update loop
     /// would.
     async fn tick_all(&self, case: SyncCase) -> kithara::warp::BeatGridSnapshot {
-        use ::kithara::warp::BeatGrid;
+        let mut tick = self.ticker(case);
+        self.host.with(move |host| tick(host)).await
+    }
+
+    /// The owner-thread work of one tick: every deck ticks, then the host
+    /// grid is read.
+    fn ticker<H: ::kithara::warp::BeatGrid>(
+        &self,
+        case: SyncCase,
+    ) -> impl FnMut(&mut H) -> kithara::warp::BeatGridSnapshot + Send + 'static {
         let controls: Vec<_> = self
             .decks
             .iter()
             .map(|deck| deck.control().clone())
             .collect();
-        self.host
-            .with(move |host| {
-                for (index, control) in controls.iter().enumerate() {
-                    control
-                        .tick()
-                        .unwrap_or_else(|error| panic!("{}: tick deck {index}: {error}", case.id));
-                }
-                host.snapshot()
-            })
-            .await
+        move |host| {
+            for (index, control) in controls.iter().enumerate() {
+                control
+                    .tick()
+                    .unwrap_or_else(|error| panic!("{}: tick deck {index}: {error}", case.id));
+            }
+            host.snapshot()
+        }
     }
 
     #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
@@ -880,26 +899,24 @@ impl ProductHarness {
             "{}: rendering {frames} frames from {}",
             case.id, self.output_frames
         ));
-        let grid = self.tick_all(case).await;
         let start_frame = SessionFrame::new(
             i64::try_from(self.output_frames).expect("observed Host frame fits its session axis"),
         );
-        self.host_grids.push((start_frame, grid));
         let start = self.output_frames;
         let end = start
             .checked_add(u64::try_from(frames).expect("render frame count fits u64"))
             .expect("offline render timeline fits u64");
-        let samples = self.host.render(frames).await;
+        let (before, samples, grid) = self.host.render_observed(frames, self.ticker(case)).await;
+        self.host_grids.push((start_frame, before));
         assert_eq!(self.host.position(), end);
         hang_reset!();
-        let grid = self.tick_all(case).await;
         let end_frame = SessionFrame::new(
             i64::try_from(end).expect("observed Host frame fits its session axis"),
         );
         self.host_grids.push((end_frame, grid));
         self.output_frames = end;
         #[cfg(not(target_os = "android"))]
-        self.tap.push(&samples);
+        self.tap.tap.push(&samples);
         let master = self.master.drain();
         assert_eq!(self.master.drops(), 0, "the master tap keeps every frame");
         assert_eq!(
@@ -910,15 +927,11 @@ impl ProductHarness {
         #[cfg(not(target_os = "android"))]
         {
             self.master_tap.push(&master);
-            self.metronome_delta_peak = samples
+            self.tap.delta_peak = samples
                 .iter()
                 .zip(&master)
                 .map(|(output, master)| (output - master).abs())
-                .fold(self.metronome_delta_peak, f32::max);
-            self.tap.evidence(
-                "metronome_output_delta_peak",
-                serde_json::json!(self.metronome_delta_peak),
-            );
+                .fold(self.tap.delta_peak, f32::max);
         }
         master
     }
@@ -926,7 +939,7 @@ impl ProductHarness {
     /// Stamps a control marker on the listening artifact.
     #[cfg(not(target_os = "android"))]
     pub(crate) fn mark(&mut self, label: &str) {
-        self.tap.mark(label);
+        self.tap.tap.mark(label);
         self.master_tap.mark(label);
     }
 
@@ -975,8 +988,8 @@ impl ProductHarness {
         self.settle(case, 2).await;
     }
 
-    pub(crate) fn provider_grid(&self, deck: usize) -> ArtifactSource<BeatGridModel> {
-        ArtifactSource::Value(self.grids[deck % self.grids.len()].clone())
+    pub(crate) fn provider_grid(&self, deck: usize) -> Arc<BeatGridModel> {
+        self.grids[deck % self.grids.len()].clone()
     }
 
     pub(crate) fn start_seconds(&self, deck: usize, start: Start) -> f64 {
@@ -994,7 +1007,9 @@ impl ProductHarness {
             let seconds = stagger.mul_add(stagger_seconds, self.cues[index]);
             #[cfg(not(target_os = "android"))]
             {
-                self.tap.mark(&format!("seek deck {index} to {seconds:.9}"));
+                self.tap
+                    .tap
+                    .mark(&format!("seek deck {index} to {seconds:.9}"));
                 self.master_tap
                     .mark(&format!("seek deck {index} to {seconds:.9}"));
             }
@@ -1123,9 +1138,7 @@ impl ProductHarness {
         for (index, deck) in self.decks.iter().enumerate() {
             hang_tick!(format!("deliver_grids: deck {index}"));
             let item = deck.current().expect("selected item").id;
-            let ArtifactSource::Value(model) = self.provider_grid(index) else {
-                panic!("fixture grid must be materialized")
-            };
+            let model = self.provider_grid(index);
             let target = deck.id();
             self.host
                 .send(LinkedHostCommand::Grid {
@@ -1179,9 +1192,7 @@ impl ProductHarness {
                 "deck {deck}: selected source differs from the requested provider URI"
             ));
         }
-        let ArtifactSource::Value(grid) = self.provider_grid(deck) else {
-            panic!("physical capture has a declared source grid");
-        };
+        let grid = self.provider_grid(deck);
         let marks: Vec<_> = self
             .capture_marks
             .iter()
@@ -1218,6 +1229,84 @@ impl ProductHarness {
         reference
     }
 
+    pub(crate) async fn physical_mix_failures(
+        &mut self,
+        case: SyncCase,
+        pcm: &[f32],
+        wrong_sources: &[kithara_integration_tests::pcm_oracle::Audio],
+    ) -> Vec<String> {
+        let mut inputs = Vec::with_capacity(self.decks.len());
+        let mut items = Vec::with_capacity(self.decks.len());
+        let mut ledger_points = 0usize;
+        for (deck, selected) in self.decks.iter().enumerate() {
+            let item = selected
+                .current()
+                .expect("selected physical mix capture item")
+                .id;
+            if selected
+                .track_source(item)
+                .as_ref()
+                .and_then(TrackSource::uri)
+                != Some(self.source_uris[deck].as_str())
+            {
+                return vec![format!(
+                    "deck {deck}: selected source differs from the requested provider URI"
+                )];
+            }
+            let grid = self.provider_grid(deck);
+            let marks: Vec<_> = self
+                .capture_marks
+                .iter()
+                .filter_map(|(frame, owner, slot)| (*owner == item).then_some((*frame, *slot)))
+                .collect();
+            ledger_points += marks.len();
+            let decoded = self.decoded[deck].lock().view().clone();
+            let consumed =
+                match super::consumed::Capture::for_track(u64::from(item), case.sample_rate) {
+                    Ok(consumed) => consumed,
+                    Err(error) => return vec![format!("deck {deck}: {error}")],
+                };
+            let wrong = &wrong_sources[deck];
+            let wrong_source = kithara_integration_tests::pcm_oracle::Audio {
+                samples: wrong.samples.clone(),
+                channels: wrong.channels,
+                sample_rate: wrong.sample_rate,
+            };
+            items.push(u64::from(item));
+            inputs.push(super::control::MixDeckInput {
+                deck,
+                decoded,
+                marks,
+                consumed,
+                grid,
+                wrong_source,
+            });
+        }
+        #[cfg(not(target_os = "android"))]
+        let frames = pcm.len() / usize::from(CHANNELS);
+        let pcm = pcm.to_vec();
+        let sample_rate = case.sample_rate;
+        let result = kithara::platform::tokio::task::spawn_blocking(move || {
+            super::control::check_physical_mix(&pcm, sample_rate, &inputs)
+        })
+        .await
+        .expect("physical mix PCM reference analysis must join");
+        #[cfg(not(target_os = "android"))]
+        self.master_tap.evidence(
+            "physical_capture",
+            serde_json::json!({
+                "boundary": "postdecoder/SRC PCM through actual Warp SourceSpan to Master (Audible::Mix)",
+                "sources": self.source_uris,
+                "items": items,
+                "mix_gain": super::control::CONTROL_GAIN,
+                "frames": frames,
+                "ledger_points": ledger_points,
+                "failures": result.as_ref().err().into_iter().collect::<Vec<_>>(),
+            }),
+        );
+        result.err().into_iter().collect()
+    }
+
     pub(crate) async fn command_boundary_failures(
         &self,
         issued: SessionFrame,
@@ -1230,9 +1319,7 @@ impl ProductHarness {
 
         let host_grid = self.host.session_grid().await;
         let source_rate = self.host.spec().await.sample_rate;
-        let ArtifactSource::Value(model) = self.provider_grid(0) else {
-            panic!("command has a declared source grid");
-        };
+        let model = self.provider_grid(0);
         let deck = &self.decks[0];
         let mut failures = Vec::new();
         deck.observe(|observation| {
@@ -1490,9 +1577,7 @@ impl ProductHarness {
                 case.sample_rate,
                 "the consumed DeckPass declares the grid evaluation axis"
             );
-            let ArtifactSource::Value(model) = self.provider_grid(index) else {
-                panic!("materialized supplied source grid");
-            };
+            let model = self.provider_grid(index);
             let (capture_frame, initial) = self
                 .capture_marks
                 .iter()
@@ -1622,9 +1707,7 @@ impl ProductHarness {
         let stagger_seconds = 3.0 / 8.0 * 60.0 / case.start_bpm();
         for (index, deck) in self.decks.iter().enumerate() {
             let item = deck.current().expect("selected anchor track").id;
-            let ArtifactSource::Value(model) = self.provider_grid(index) else {
-                panic!("declared anchor source grid");
-            };
+            let model = self.provider_grid(index);
             let stagger: f64 = index.as_();
             let requested = Duration::from_secs_f64(self.cues[index] + stagger * stagger_seconds);
             let result = deck.observe(|observation| {
@@ -1825,58 +1908,86 @@ impl ProductHarness {
             ));
             #[cfg(not(target_os = "android"))]
             let mut rejected_mark_pair = None;
-            let ready: Option<Vec<_>> = self.decks.iter().map(|deck| {
-                let item = deck.current()?.id;
-                let snapshot = deck.track_snapshot(item)?;
-                if snapshot.track.pending_lane
-                    || !matches!(snapshot.track.status, kithara::play::TrackStatus::Playing { .. })
-                {
-                    return None;
-                }
-                deck.observe(|observation| {
-                    let (_, slot) = observation.consumed.iter().find(|(owner, _)| *owner == item)?;
-                    let mark = slot.mark?;
-                    let info = slot.source?;
-                    if slot.state != kithara_render::bridge::SlotState::Playing
-                        || slot.gain != 1.0
-                        || snapshot.track.mark != Some(mark)
-                        || mark.lane.segment != info.segment
+            let ready: Option<Vec<_>> = self
+                .decks
+                .iter()
+                .map(|deck| {
+                    let item = deck.current()?.id;
+                    let snapshot = deck.track_snapshot(item)?;
+                    if snapshot.track.pending_lane
+                        || !matches!(
+                            snapshot.track.status,
+                            kithara::play::TrackStatus::Playing { .. }
+                        )
                     {
-                        #[cfg(not(target_os = "android"))]
-                        if snapshot.track.mark != Some(mark) {
-                            rejected_mark_pair = Some((item, snapshot.track.mark, mark));
+                        return None;
+                    }
+                    deck.observe(|observation| {
+                        let (_, slot) = observation
+                            .consumed
+                            .iter()
+                            .find(|(owner, _)| *owner == item)?;
+                        let mark = slot.mark?;
+                        let info = slot.source?;
+                        if slot.state != kithara_render::bridge::SlotState::Playing
+                            || slot.gain != 1.0
+                            || snapshot.track.mark != Some(mark)
+                            || mark.lane.segment != info.segment
+                        {
+                            #[cfg(not(target_os = "android"))]
+                            if snapshot.track.mark != Some(mark) {
+                                rejected_mark_pair = Some((item, snapshot.track.mark, mark));
+                            }
+                            return None;
                         }
-                        return None;
-                    }
-                    let &(_, seq) = observation.starts.iter().rev().find(|(owner, _)| *owner == item)?;
-                    let slot_id = snapshot.track.slot?;
-                    let at = native_start_at(observation, item, seq, slot_id)?;
-                    let window_end = window.end_at(Some(mark.session))?;
-                    let speeds = project_speeds(observation, item);
-                    let stable_at = stable_capture_at(&speeds, at, declick, window_end)?;
-                    if i64::from(mark.session) < stable_at {
-                        return None;
-                    }
-                    let (custody_at, _) = segment_custody(observation, item, slot_id, info.segment)?;
-                    let owns_segment = custody_at <= i64::from(mark.session);
-                    owns_segment.then(|| serde_json::json!({
-                        "item": u64::from(item), "start_seq": seq.get(), "start_applied": at,
-                        "declick_frames": declick, "stable_at": stable_at,
-                        "consumed_at": i64::from(mark.session), "segment": info.segment.get(), "slot_gain": slot.gain,
-                        "timeline": observation.timeline,
-                    }))
+                        let &(_, seq) = observation
+                            .starts
+                            .iter()
+                            .rev()
+                            .find(|(owner, _)| *owner == item)?;
+                        let slot_id = snapshot.track.slot?;
+                        let at = native_start_at(observation, item, seq, slot_id)?;
+                        let window_end = window.end_at(Some(mark.session))?;
+                        let speeds = project_speeds(observation, item);
+                        let stable_at = stable_capture_at(&speeds, at, declick, window_end)?;
+                        if i64::from(mark.session) < stable_at {
+                            return None;
+                        }
+                        let (custody_at, _) =
+                            segment_custody(observation, item, slot_id, info.segment)?;
+                        let owns_segment = custody_at <= i64::from(mark.session);
+                        owns_segment.then(|| {
+                            serde_json::to_string(&ReadyDeck {
+                                item: u64::from(item),
+                                start_seq: seq.get(),
+                                start_applied: at,
+                                declick_frames: declick,
+                                stable_at,
+                                consumed_at: i64::from(mark.session),
+                                segment: info.segment.get(),
+                                slot_gain: slot.gain,
+                                timeline: &observation.timeline,
+                            })
+                            .expect("serialize ready deck evidence")
+                        })
+                    })
                 })
-            }).collect();
+                .collect();
             if let Some(ready) = ready {
+                let mut json = String::from("[");
+                for (index, item) in ready.iter().enumerate() {
+                    if index > 0 {
+                        json.push(',');
+                    }
+                    json.push_str(item);
+                }
+                json.push(']');
                 #[cfg(not(target_os = "android"))]
-                self.master_tap.evidence(event, serde_json::json!(ready));
+                self.master_tap.evidence_raw_json(event, json);
                 #[cfg(target_os = "android")]
                 eprintln!(
-                    "SYNC_CAPTURE_READY case={} provider={:?} event={event} output_frame={} decks={}",
-                    case.id,
-                    self.provider,
-                    self.output_frames,
-                    serde_json::json!(ready),
+                    "SYNC_CAPTURE_READY case={} provider={:?} event={event} output_frame={} decks={json}",
+                    case.id, self.provider, self.output_frames,
                 );
                 hang_reset!();
                 return;
@@ -2200,48 +2311,257 @@ impl ProductHarness {
                 CHANNELS,
                 case.sample_rate,
             );
-            self.master_tap.evidence(
+            self.master_tap.evidence_typed(
                 "capture_markers",
-                serde_json::json!({"beats": beats, "downbeats": downbeats}),
+                &observation_evidence::CaptureMarkers { beats, downbeats },
             );
-            let mut curves = std::collections::HashMap::new();
-            let observations: Vec<_> = self
-                .decks
-                .iter()
-                .map(|deck| {
-                    deck.observe(|observation| {
-                        verify_speed_references(observation);
-                        serde_json::json!({
-                            "deck": u64::from(deck.id()),
-                            "timeline": observation.timeline,
-                            "tracks": format!("{:?}", observation.tracks),
-                            "settled": format!("{:?}", observation.settled),
-                            "sync_requests": format!("{:?}", observation.sync_requests),
-                            "owner_inputs": observation.owner_inputs.iter().enumerate().map(|(index, input)| serde_json::json!({
-                                "index": index, "item": input.item.map(u64::from), "at": input.at.map(i64::from),
-                                "kind": format!("{:?}", input.kind), "trajectory": input.trajectory.as_ref().map(|host| format!("{host:?}")),
-                            })).collect::<Vec<_>>(),
-                            "speed_inputs": observation.speeds.iter().map(|speed| serde_json::json!({
-                                "item": u64::from(speed.item), "seq": speed.seq.get(), "at": format!("{:?}", speed.at),
-                                "curve": curve_evidence(&mut curves, &speed.curve),
-                                "input": speed.input, "host_input": speed.host_input, "planned": format!("{:?}", speed.planned),
-                                "landing": format!("{:?}", speed.landing), "consumed": format!("{:?}", speed.consumed),
-                            })).collect::<Vec<_>>(),
-                            "cue_inputs": observation.cue_curves.iter().map(|cue| serde_json::json!({
-                                "item": u64::from(cue.item), "seq": cue.seq.get(), "position_ns": cue.position.as_nanos().to_string(),
-                                "host_input": cue.host_input, "consumed": format!("{:?}", cue.consumed),
-                                "native_origin": cue.native.map(|origin| format!("{origin:?}")), "adopted_segment": cue.segment.map(SegmentId::get),
-                            })).collect::<Vec<_>>(),
-                            "capture_facts": self.capture_marks.iter().filter(|(_, item, _)| observation.tracks.iter().any(|track| track.track.item == *item))
-                                .map(|(frame, item, slot)| serde_json::json!({"frame": i64::from(*frame), "item": u64::from(*item), "slot": format!("{slot:?}")})).collect::<Vec<_>>(),
-                        })
-                    })
-                })
-                .collect();
+            let observations_json =
+                observation_evidence::serialize(&self.decks, &self.capture_marks);
             self.master_tap
-                .evidence("observations", serde_json::json!(observations));
+                .evidence_raw_json("observations", observations_json);
         }
         pcm
+    }
+}
+
+#[derive(serde::Serialize)]
+struct ReadyDeck<'a> {
+    item: u64,
+    start_seq: u64,
+    start_applied: i64,
+    declick_frames: i64,
+    stable_at: i64,
+    consumed_at: i64,
+    segment: u64,
+    slot_gain: f32,
+    timeline: &'a [serde_json::Value],
+}
+
+#[cfg(not(target_os = "android"))]
+mod observation_evidence {
+    use std::{collections::HashMap, fmt};
+
+    use kithara::signal::SegmentId;
+    use kithara_integration_tests::offline::linked::{LinkObservation, LinkedQueueHandle};
+    use kithara_render::bridge::SlotSnapshot;
+    use kithara_test_utils::bufpool::TestPools;
+    use serde::{Serialize, Serializer};
+
+    use super::{Duration, SessionFrame, TrackId, curve_evidence_key, verify_speed_references};
+
+    #[derive(Serialize)]
+    pub(super) struct CaptureMarkers {
+        pub(super) beats: Vec<usize>,
+        pub(super) downbeats: Vec<usize>,
+    }
+
+    struct DebugStr<'a>(&'a dyn fmt::Debug);
+
+    impl Serialize for DebugStr<'_> {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            serializer.collect_str(&format_args!("{:?}", self.0))
+        }
+    }
+
+    struct PositionNs(Duration);
+
+    impl Serialize for PositionNs {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            serializer.collect_str(&format_args!("{}", self.0.as_nanos()))
+        }
+    }
+
+    #[derive(Serialize)]
+    struct CurveEntry<'a> {
+        curve: usize,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        definition: Option<DebugStr<'a>>,
+    }
+
+    #[derive(Serialize)]
+    struct OwnerInputRow<'a> {
+        index: usize,
+        item: Option<u64>,
+        at: Option<i64>,
+        kind: DebugStr<'a>,
+        trajectory: Option<DebugStr<'a>>,
+    }
+
+    #[derive(Serialize)]
+    struct SpeedInputRow<'a> {
+        item: u64,
+        seq: u64,
+        at: DebugStr<'a>,
+        curve: CurveEntry<'a>,
+        input: Option<usize>,
+        host_input: Option<usize>,
+        planned: DebugStr<'a>,
+        landing: DebugStr<'a>,
+        consumed: DebugStr<'a>,
+    }
+
+    #[derive(Serialize)]
+    struct CueInputRow<'a> {
+        item: u64,
+        seq: u64,
+        position_ns: PositionNs,
+        host_input: Option<usize>,
+        consumed: DebugStr<'a>,
+        native_origin: Option<DebugStr<'a>>,
+        adopted_segment: Option<u64>,
+    }
+
+    #[derive(Serialize)]
+    struct CaptureFactRow<'a> {
+        frame: i64,
+        item: u64,
+        slot: DebugStr<'a>,
+    }
+
+    struct CaptureFacts<'a> {
+        marks: &'a [(SessionFrame, TrackId, SlotSnapshot)],
+        observation: &'a LinkObservation,
+    }
+
+    impl Serialize for CaptureFacts<'_> {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            use serde::ser::SerializeSeq;
+
+            let mut seq = serializer.serialize_seq(None)?;
+            for (frame, item, slot) in self.marks {
+                if self
+                    .observation
+                    .tracks
+                    .iter()
+                    .any(|track| track.track.item == *item)
+                {
+                    seq.serialize_element(&CaptureFactRow {
+                        frame: i64::from(*frame),
+                        item: u64::from(*item),
+                        slot: DebugStr(slot),
+                    })?;
+                }
+            }
+            seq.end()
+        }
+    }
+
+    struct OwnerInputs<'a>(&'a LinkObservation);
+
+    impl Serialize for OwnerInputs<'_> {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            use serde::ser::SerializeSeq;
+
+            let mut seq = serializer.serialize_seq(Some(self.0.owner_inputs.len()))?;
+            for (index, input) in self.0.owner_inputs.iter().enumerate() {
+                seq.serialize_element(&OwnerInputRow {
+                    index,
+                    item: input.item.map(u64::from),
+                    at: input.at.map(i64::from),
+                    kind: DebugStr(&input.kind),
+                    trajectory: input.trajectory.as_ref().map(|host| DebugStr(host)),
+                })?;
+            }
+            seq.end()
+        }
+    }
+
+    struct CueInputs<'a>(&'a LinkObservation);
+
+    impl Serialize for CueInputs<'_> {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            use serde::ser::SerializeSeq;
+
+            let mut seq = serializer.serialize_seq(Some(self.0.cue_curves.len()))?;
+            for cue in &self.0.cue_curves {
+                seq.serialize_element(&CueInputRow {
+                    item: u64::from(cue.item),
+                    seq: cue.seq.get(),
+                    position_ns: PositionNs(cue.position),
+                    host_input: cue.host_input,
+                    consumed: DebugStr(&cue.consumed),
+                    native_origin: cue.native.as_ref().map(|origin| DebugStr(origin)),
+                    adopted_segment: cue.segment.map(SegmentId::get),
+                })?;
+            }
+            seq.end()
+        }
+    }
+
+    #[derive(Serialize)]
+    struct DeckObservation<'a> {
+        deck: u64,
+        timeline: &'a [serde_json::Value],
+        tracks: DebugStr<'a>,
+        settled: DebugStr<'a>,
+        sync_requests: DebugStr<'a>,
+        owner_inputs: OwnerInputs<'a>,
+        speed_inputs: Vec<SpeedInputRow<'a>>,
+        cue_inputs: CueInputs<'a>,
+        capture_facts: CaptureFacts<'a>,
+    }
+
+    pub(super) fn serialize(
+        decks: &[LinkedQueueHandle<TestPools>],
+        marks: &[(SessionFrame, TrackId, SlotSnapshot)],
+    ) -> String {
+        let mut curves: HashMap<Vec<u64>, usize> = HashMap::new();
+        let mut json = String::from("[");
+        for (index, deck) in decks.iter().enumerate() {
+            if index > 0 {
+                json.push(',');
+            }
+            let deck_json = deck.observe(|observation| {
+                verify_speed_references(observation);
+                let speed_inputs = observation
+                    .speeds
+                    .iter()
+                    .map(|speed| {
+                        let key = curve_evidence_key(&speed.curve);
+                        let next = curves.len();
+                        let curve = match curves.entry(key) {
+                            std::collections::hash_map::Entry::Occupied(entry) => CurveEntry {
+                                curve: *entry.get(),
+                                definition: None,
+                            },
+                            std::collections::hash_map::Entry::Vacant(entry) => {
+                                entry.insert(next);
+                                CurveEntry {
+                                    curve: next,
+                                    definition: Some(DebugStr(&speed.curve)),
+                                }
+                            }
+                        };
+                        SpeedInputRow {
+                            item: u64::from(speed.item),
+                            seq: speed.seq.get(),
+                            at: DebugStr(&speed.at),
+                            curve,
+                            input: speed.input,
+                            host_input: speed.host_input,
+                            planned: DebugStr(&speed.planned),
+                            landing: DebugStr(&speed.landing),
+                            consumed: DebugStr(&speed.consumed),
+                        }
+                    })
+                    .collect();
+                let entry = DeckObservation {
+                    deck: u64::from(deck.id()),
+                    timeline: &observation.timeline,
+                    tracks: DebugStr(&observation.tracks),
+                    settled: DebugStr(&observation.settled),
+                    sync_requests: DebugStr(&observation.sync_requests),
+                    owner_inputs: OwnerInputs(observation),
+                    speed_inputs,
+                    cue_inputs: CueInputs(observation),
+                    capture_facts: CaptureFacts { marks, observation },
+                };
+                serde_json::to_string(&entry).expect("serialize observation evidence")
+            });
+            json.push_str(&deck_json);
+        }
+        json.push(']');
+        json
     }
 }
 

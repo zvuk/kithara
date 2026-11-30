@@ -19,6 +19,7 @@ pub(super) enum VerificationState {
     Testing,
     Verified,
     Rejected,
+    Cancelled,
 }
 
 /// How much of the merge a verification checks.

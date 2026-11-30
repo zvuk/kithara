@@ -366,7 +366,7 @@ mod tests {
         const ROW_BYTES: u32 = SIDE * 4;
         const CLEAR: [u8; 4] = [0, 0, 0, 255];
 
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+        let instance = crate::backends::vello_instance();
         let adapter =
             pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
                 .expect("this lane runs where a graphics device exists");

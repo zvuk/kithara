@@ -601,6 +601,7 @@ pub(super) fn health(process: &Process, host: &LinuxHost) -> Result<()> {
             unavailable.push(format!("{} ({state}, {result})", manager.service));
         }
     }
+    super::pressure::report();
     unavailable.extend(super::reach::unreachable(
         &consts::EXTERNAL_ENDPOINTS,
         consts::EXTERNAL_CONNECT_TIMEOUT,

@@ -1124,3 +1124,76 @@ async fn incoming_retired_seek_fails_only_its_slot_before_publication(route_pcm:
         ));
     }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[kithara::test(tokio)]
+async fn route_change_replacement_runs_on_named_audio_rebuild_thread(route_pcm: RoutePcm) {
+    let mut fixture = route_signal_source(&route_pcm, consts::SAMPLE_RATE).await;
+    let factory = fixture.source.factory.clone();
+    let observed = Arc::new(Mutex::new(Vec::<(Option<String>, Option<i32>)>::new()));
+    let observed_factory = Arc::clone(&observed);
+    fixture.source.factory = DecoderFactory::new(
+        move |reader, media, rate| {
+            let name = kithara_platform::thread::current()
+                .name()
+                .map(str::to_owned);
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            let nice = {
+                let stat = std::fs::read_to_string("/proc/thread-self/stat")
+                    .expect("readable thread stat");
+                let (_, fields) = stat.rsplit_once(')').expect("stat command name");
+                fields
+                    .split_whitespace()
+                    .nth(16)
+                    .and_then(|value| value.parse::<i32>().ok())
+            };
+            #[cfg(not(any(target_os = "linux", target_os = "android")))]
+            let nice = None;
+            observed_factory.lock().push((name, nice));
+            factory.create(reader, media, rate)
+        },
+        None,
+    );
+
+    let wake = PreparationWake::install(&mut fixture.source);
+    fixture
+        .source
+        .set_host_sample_rate(NonZeroU32::new(48_000).expect("host rate"));
+    wait_for_source_change(&mut fixture.source, &wake).await;
+
+    let observed = std::mem::take(&mut *observed.lock());
+    assert_eq!(observed.len(), 1, "rate change builds one replacement");
+    assert_eq!(
+        observed[0].0.as_deref(),
+        Some("kithara-audio-rebuild"),
+        "source replacement must not share the Tokio blocking pool"
+    );
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let probe = kithara_platform::tokio::task::spawn_blocking(|| {
+            kithara_platform::thread::spawn(|| {
+                let granted = kithara_platform::thread::set_current_class(
+                    kithara_platform::thread::ThreadClass::AudioFeed,
+                )
+                .is_ok();
+                let stat = std::fs::read_to_string("/proc/thread-self/stat")
+                    .expect("readable thread stat");
+                let (_, fields) = stat.rsplit_once(')').expect("stat command name");
+                let nice = fields
+                    .split_whitespace()
+                    .nth(16)
+                    .and_then(|value| value.parse::<i32>().ok())
+                    .expect("stat nice field");
+                (granted, nice)
+            })
+            .join()
+            .expect("probe thread joins")
+        })
+        .await
+        .expect("probe task joins");
+        if probe.0 {
+            assert_eq!(observed[0].1, Some(probe.1));
+        }
+    }
+}

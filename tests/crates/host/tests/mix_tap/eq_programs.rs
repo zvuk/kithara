@@ -2,21 +2,103 @@ use std::num::{NonZeroU32, NonZeroUsize};
 
 use kithara::{
     assets::AssetStore,
+    effects::eq::generate_log_spaced_bands,
     host::Tap,
     play::{
         CurveShape, DeckParameter, DeckProgram, EqBandConfig, GainDb, ParameterKnot, PlayError,
         ResourceConfig, ResourceSrc, SlotGainProgram,
     },
-    queue::{QueueError, TrackSource},
+    queue::{QueueControl, QueueError, TrackSource},
     signal::SessionFrame,
     warp::WarpConfig,
 };
 use kithara_command::When;
-use kithara_integration_tests::offline::{OfflinePlayer, OfflinePlayerOptions, asset_source};
+use kithara_integration_tests::{
+    audio_artifact::{AudioArtifactTap, artifact_label},
+    offline::{OfflinePlayer, OfflinePlayerOptions, asset_source},
+};
 use kithara_test_fixtures::assets;
 use num_traits::ToPrimitive;
 
 use super::cases::{BLOCK_FRAMES, ROOMY_CAPACITY, SAMPLE_RATE, load_source, render_effect_window};
+
+#[kithara::test(tokio, timeout(Heavy))]
+async fn multiband_eq_cut_layout_swap_and_reset_reach_audible_output() {
+    let options = OfflinePlayerOptions::builder()
+        .block_on_underrun(true)
+        .eq_layout(generate_log_spaced_bands(3))
+        .output_block_frames(NonZeroU32::new(64).expect("callback size"))
+        .build();
+    let harness = OfflinePlayer::with_sample_rate(options, SAMPLE_RATE).await;
+    let harness = load_source(
+        harness,
+        asset_source(&assets::metronome_sine_wav_half()).into(),
+    )
+    .await;
+    let second = usize::try_from(SAMPLE_RATE).expect("capture rate");
+    let mut artifact = AudioArtifactTap::from_env(&artifact_label(), SAMPLE_RATE, 2)
+        .expect("optional listening artifact");
+    let _ = render_effect_window(&harness, second).await;
+    let flat = render_effect_window(&harness, 2 * second).await;
+    if let Some(tap) = &mut artifact {
+        tap.mark("flat three-band EQ");
+        tap.push(&flat);
+    }
+    harness
+        .with_queue(|queue| queue.set_eq_gain(1, -24.0))
+        .await
+        .expect("middle-band cut");
+    let cut_transition = render_effect_window(&harness, second).await;
+    let cut = render_effect_window(&harness, 2 * second).await;
+    let energy = |pcm: &[f32]| {
+        pcm.iter()
+            .map(|sample| f64::from(*sample).powi(2))
+            .sum::<f64>()
+    };
+    assert!(energy(&flat) > 0.0);
+    assert!(energy(&cut) < energy(&flat) * 0.0625);
+    assert_eq!(harness.deck_snapshot().eq.gain(1), GainDb::checked(-24.0));
+    if let Some(tap) = &mut artifact {
+        tap.mark("middle band cut by 24 dB");
+        tap.push(&cut_transition);
+        tap.push(&cut);
+    }
+    harness
+        .with_queue(|queue| {
+            let mut bands = generate_log_spaced_bands(10);
+            for band in &mut bands {
+                band.set_gain_db(GainDb::checked(-6.0).expect("layout gain"));
+            }
+            queue.set_eq_layout(bands)
+        })
+        .await
+        .expect("ten-band layout");
+    let transition = render_effect_window(&harness, 2 * second).await;
+    assert!(transition.iter().all(|sample| sample.is_finite()));
+    assert_eq!(harness.deck_snapshot().eq.bands(), 10);
+    let gain = GainDb::checked(-6.0).expect("ten-band layout gain");
+    let linear_gain = 10.0_f64.powf(f64::from(f32::from(gain)) / 20.0);
+    let magnitude_squared = energy(&transition[2 * second..]) / energy(&flat[..2 * second]);
+    assert!((magnitude_squared - linear_gain.powi(2)).abs() < 1e-4);
+    if let Some(tap) = &mut artifact {
+        tap.mark("transition to ten bands at minus 6 dB");
+        tap.push(&transition);
+    }
+    harness
+        .with_queue(QueueControl::reset_eq)
+        .await
+        .expect("neutral EQ reset");
+    let reset_transition = render_effect_window(&harness, second).await;
+    let restored = render_effect_window(&harness, 2 * second).await;
+    assert!((energy(&restored) / energy(&flat) - 1.0).abs() < 1e-4);
+    if let Some(tap) = &mut artifact {
+        tap.mark("neutral reset");
+        tap.push(&reset_transition);
+        tap.push(&restored);
+    }
+    assert_eq!(harness.metrics().underruns(), 0);
+    harness.close().await;
+}
 
 #[kithara::test(tokio)]
 async fn public_eq_kill_uses_the_mixer_frame_and_neutral_reset() {
@@ -27,7 +109,7 @@ async fn public_eq_kill_uses_the_mixer_frame_and_neutral_reset() {
     let harness = OfflinePlayer::with_sample_rate(options, SAMPLE_RATE).await;
     let _ = harness.render(64).await;
     let layout = harness
-        .with_queue(kithara::queue::QueueControl::eq_layout)
+        .with_queue(QueueControl::eq_layout)
         .await
         .expect("layout");
     let kill_at = SessionFrame::new(i64::from(harness.deck_snapshot().at) + 64);
@@ -51,7 +133,7 @@ async fn public_eq_kill_uses_the_mixer_frame_and_neutral_reset() {
         Some(-6.0)
     );
     harness
-        .with_queue(kithara::queue::QueueControl::reset_eq)
+        .with_queue(QueueControl::reset_eq)
         .await
         .expect("revision-free reset");
     let _ = harness.render(64).await;
@@ -64,9 +146,7 @@ async fn public_eq_kill_uses_the_mixer_frame_and_neutral_reset() {
         Some(f32::from(GainDb::DEFAULT))
     );
     assert_eq!(
-        harness
-            .with_queue(kithara::queue::QueueControl::eq_layout)
-            .await,
+        harness.with_queue(QueueControl::eq_layout).await,
         Some(layout)
     );
     harness.close().await;
@@ -250,7 +330,7 @@ async fn public_deck_eq_cubic_reaches_the_host_without_second_smoothing(#[case] 
         .expect("reachable held curve");
     let _ = render_effect_window(&harness, 640).await;
     harness
-        .with_queue(kithara::queue::QueueControl::clear)
+        .with_queue(QueueControl::clear)
         .await
         .expect("clear queue");
     let stopped = render_effect_window(&harness, 1024).await;

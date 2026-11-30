@@ -198,13 +198,11 @@ fn crossover_split_reset_and_retune_never_allocate() {
     let cutoff = Hertz::from_hz(200.0).expect("positive cutoff");
     let rate = Hertz::from_hz(48_000.0).expect("positive rate");
     let retuned_rate = Hertz::from_hz(96_000.0).expect("positive rate");
-    let mut filter = Crossover::<2>::new(&[cutoff], rate).expect("valid design");
+    let mut filter = Crossover::new(TWO, &[cutoff], rate).expect("valid design");
     let input = [[0.25; 128], [-0.125; 128]];
     let input = input.each_ref().map(<[f32; 128]>::as_slice);
-    let mut output = [[[0.0; 128]; 2]; 2];
-    let mut bands = output
-        .each_mut()
-        .map(|band| band.each_mut().map(<[f32; 128]>::as_mut_slice));
+    let mut output = [[0.0; 256]; 2];
+    let mut bands = output.each_mut().map(<[f32; 256]>::as_mut_slice);
     assert_no_alloc(|| {
         assert_eq!(filter.split(&input, &mut bands), 128);
         filter.reset();
@@ -297,7 +295,7 @@ fn elementwise_kernels_and_fade_gains_never_allocate() {
         for channels in [NonZeroUsize::MIN, TWO, SIX] {
             assert_eq!(
                 kithara_dsp::crossfade_linear(&input, &mut acc, channels, 1, FRAMES),
-                FRAMES / channels.get()
+                FRAMES / channels
             );
         }
         assert_eq!(kithara_dsp::multiply_in_place(&mut acc, &input), FRAMES);

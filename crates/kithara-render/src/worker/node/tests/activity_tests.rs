@@ -6,7 +6,11 @@ use kithara_signal::{AudioChunk, AudioSpec, SegmentId};
 use kithara_test_utils::kithara;
 use kithara_worker::{Task, TickResult};
 
-use crate::mock::{chunk, node_fixture::NodeFixture};
+use crate::{
+    ServiceClass,
+    dispatcher::LaneTask,
+    mock::{chunk, node_fixture::NodeFixture},
+};
 
 fn request_seek(fixture: &mut NodeFixture) {
     fixture
@@ -141,5 +145,45 @@ async fn a_commanded_seek_reactivates_source_activity() {
     assert!(
         fixture.activity.is_playing(),
         "seek resumes the active source lifecycle"
+    );
+}
+
+#[kithara::test(tokio)]
+async fn idle_service_class_clears_source_activity_and_promotion_restores_it() {
+    let mut fixture = NodeFixture::new(2).await;
+    assert!(fixture.activity.is_playing());
+
+    fixture.node.set_priority(ServiceClass::Idle);
+    assert!(
+        !fixture.activity.is_playing(),
+        "Idle preload lane must not publish PLAYING activity"
+    );
+
+    request_seek(&mut fixture);
+    fixture.node.synchronize().expect("apply seek while idle");
+    assert!(
+        !fixture.activity.is_playing(),
+        "commanding an Idle lane must not mark it as playing"
+    );
+
+    fixture.node.set_priority(ServiceClass::Warm);
+    assert!(fixture.activity.is_playing());
+
+    fixture.node.set_priority(ServiceClass::Audible);
+    assert!(fixture.activity.is_playing());
+
+    fixture.node.set_priority(ServiceClass::Idle);
+    assert!(!fixture.activity.is_playing());
+
+    let mut ended = NodeFixture::with_steps(2, [TrackStep::Eof]).await;
+    ended.node.tick();
+    ended.node.tick();
+    ended.node.recycle();
+    assert!(!ended.activity.is_playing());
+
+    ended.node.set_priority(ServiceClass::Audible);
+    assert!(
+        !ended.activity.is_playing(),
+        "promoting a terminal node must not reactivate PLAYING"
     );
 }

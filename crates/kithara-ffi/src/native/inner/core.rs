@@ -7,7 +7,7 @@ use kithara::{
         sync::{Arc, Mutex},
         tokio::{runtime::Handle, task::spawn_blocking_on},
     },
-    play::{DeckMixerConfig, PlayWorkerConfig, ResourcePrep, TrackSettings, WarpControls},
+    play::{DeckMixerConfig, ResourcePrep, TrackSettings, WarpControls},
     queue::{QueueConfig, QueueSettings},
     warp::{Pitch, WarpConfig},
 };
@@ -18,7 +18,7 @@ use crate::{
     config::FfiPlayerConfig,
     native::session,
     observer::{FfiKeyProcessor, PlayerObserver},
-    pools::{FfiQueue, FfiQueueControl, FfiWorker},
+    pools::{FfiQueue, FfiQueueControl},
     registry::ItemRegistry,
     types::{FfiError, FfiKeyRule},
 };
@@ -78,42 +78,37 @@ impl NativeInner {
         } = config;
         let cancel = CancelToken::root();
         let pools = store.pools().clone();
-        let worker = FfiWorker::new(
-            PlayWorkerConfig::builder(pools.clone())
-                .cancel(cancel.child())
-                .runtime(Some(crate::FFI_RUNTIME.clone()))
-                .build(),
-        );
         let queue_store = store.handle().clone();
-        let warp = player_warp();
-        let track = TrackSettings::builder()
-            .controls(warp.available_controls(warp.controls()).unwrap_or_default())
-            .build();
-        let prep = ResourcePrep::builder()
-            .worker(worker)
-            .warp(warp)
-            .cancel(cancel.child())
-            .build();
-        let queue_config = QueueConfig::builder()
-            .mixer(
-                DeckMixerConfig::builder()
-                    .eq_bands(eq_band_count as usize)
-                    .build(),
-            )
-            .prep(prep)
-            .track(track)
-            .cancel(cancel.child())
-            .runtime(crate::FFI_RUNTIME.clone())
-            .store(queue_store)
-            .playback_order(playback_order.try_into()?)
-            .action_at_item_end(action_at_item_end.try_into()?)
-            .settings(
-                QueueSettings::builder()
-                    .crossfade(crossfade_settings.try_into()?)
-                    .build(),
-            )
-            .build();
-        let queue_owner = session::insert(FfiQueue::new(queue_config))?;
+        let playback_order = playback_order.try_into()?;
+        let action_at_item_end = action_at_item_end.try_into()?;
+        let crossfade = crossfade_settings.try_into()?;
+        let queue_owner = session::insert_with(|worker| {
+            let warp = player_warp();
+            let track = TrackSettings::builder()
+                .controls(warp.available_controls(warp.controls()).unwrap_or_default())
+                .build();
+            let prep = ResourcePrep::builder()
+                .worker(worker)
+                .warp(warp)
+                .cancel(cancel.child())
+                .build();
+            let queue_config = QueueConfig::builder()
+                .mixer(
+                    DeckMixerConfig::builder()
+                        .eq_bands(eq_band_count as usize)
+                        .build(),
+                )
+                .prep(prep)
+                .track(track)
+                .cancel(cancel.child())
+                .runtime(crate::FFI_RUNTIME.clone())
+                .store(queue_store)
+                .playback_order(playback_order)
+                .action_at_item_end(action_at_item_end)
+                .settings(QueueSettings::builder().crossfade(crossfade).build())
+                .build();
+            FfiQueue::new(queue_config)
+        })?;
         let queue = queue_owner.control().clone();
         let net = default_net_options();
         let downloader = Downloader::new(

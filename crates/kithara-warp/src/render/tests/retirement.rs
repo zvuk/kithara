@@ -18,6 +18,9 @@ const PRESSES: [usize; 2] = [22_050, 66_150];
 /// Output quantum the lane renders with.
 const PRESS_BUDGET: usize = 128;
 
+/// Chunk size used to render steady reference twins cleanly up to `frames`.
+const STEADY_BUDGET: usize = 4_096;
+
 /// Output frames a script plays after its last press.
 const PRESS_TAIL: usize = 22_050;
 
@@ -55,7 +58,7 @@ impl Scenario {
     fn played(&self, tone: &[f32]) -> Vec<f32> {
         let frames = self.presses.last().map_or(0, |press| press.frame) + PRESS_TAIL;
         let config = config(self.backend, self.keylock, self.speed);
-        render(&config, &self.presses, frames, tone)
+        render(&config, &self.presses, PRESS_BUDGET, frames, tone)
     }
 }
 
@@ -74,7 +77,13 @@ fn config(backend: StretchKind, keylock: bool, speed: f32) -> WarpConfig {
 /// quantum as the render lane renders it, with each press applied as a batch
 /// at its frame.
 #[kithara::hang_watchdog]
-fn render(config: &WarpConfig, presses: &[Press], frames: usize, tone: &[f32]) -> Vec<f32> {
+fn render(
+    config: &WarpConfig,
+    presses: &[Press],
+    budget: usize,
+    frames: usize,
+    tone: &[f32],
+) -> Vec<f32> {
     let mut fx = renderer(config);
     let mut source = 0;
     let mut mono = Vec::new();
@@ -99,9 +108,16 @@ fn render(config: &WarpConfig, presses: &[Press], frames: usize, tone: &[f32]) -
             }
             fx.prepare_engine_latency(spec()).expect("prepared batch");
         }
-        let due = presses.peek().map_or(PRESS_BUDGET, |press| {
-            PRESS_BUDGET.min(press.frame - mono.len())
-        });
+        let due = presses.peek().map_or_else(
+            || {
+                if budget > PRESS_BUDGET {
+                    budget.min(frames - mono.len())
+                } else {
+                    budget
+                }
+            },
+            |press| budget.min(press.frame - mono.len()),
+        );
         let output = mapped_signal(&mut fx, &mut source, due, |frame| {
             tone[usize::try_from(frame).expect("source frame fits usize") * 2 % tone.len()]
         });
@@ -116,17 +132,50 @@ fn steps(mono: &[f32]) -> impl Iterator<Item = f32> + '_ {
     mono.windows(2).map(|pair| (pair[1] - pair[0]).abs())
 }
 
+type SteadyTwins = Vec<((StretchKind, bool, u32), Vec<f32>)>;
+
+fn twin_step(
+    twins: &mut SteadyTwins,
+    backend: StretchKind,
+    keylock: bool,
+    speed: f32,
+    from: usize,
+    frames: usize,
+    tone: &[f32],
+) -> f32 {
+    let required = frames.next_multiple_of(PRESS_BUDGET);
+    let key = (backend, keylock, speed.to_bits());
+    let index = twins
+        .iter()
+        .position(|(cached, _)| *cached == key)
+        .unwrap_or_else(|| {
+            twins.push((key, Vec::new()));
+            twins.len() - 1
+        });
+    if twins[index].1.len() < required {
+        twins[index].1 = render(
+            &config(backend, keylock, speed),
+            &[],
+            STEADY_BUDGET,
+            required,
+            tone,
+        );
+    }
+    steps(&twins[index].1[from..required]).fold(0.0, f32::max)
+}
+
 /// From the step into the first press on, every step stays within the
 /// steepest steady side's step plus the gain slope of the shortest keylock
-/// fade across both sides. The sides are every keylock state and distinct
-/// speed of the script on its backend; equal sides render equal twins.
-fn assert_continuous(tone: &[f32], scenario: &Scenario) {
+/// fade across both sides. The sides are every reachable keylock state and
+/// distinct speed of the script on its backend; equal sides render equal twins.
+fn assert_continuous(tone: &[f32], scenario: &Scenario, twins: &mut SteadyTwins) {
     let mut speeds = vec![scenario.speed];
     let mut add_speed = |speed: f32| {
         if !speeds.iter().any(|side| side.to_bits() == speed.to_bits()) {
             speeds.push(speed);
         }
     };
+    let mut has_toggle = false;
     for control in scenario.presses.iter().flat_map(|press| &press.batch) {
         match *control {
             Speed(speed) => add_speed(speed),
@@ -134,27 +183,26 @@ fn assert_continuous(tone: &[f32], scenario: &Scenario) {
                 add_speed(curve.initial().to_f32().expect("initial speed fits f32"));
                 add_speed(curve.target().to_f32().expect("target speed fits f32"));
             }
-            ToggleKeylock => {}
+            ToggleKeylock => has_toggle = true,
         }
     }
-    let sides: Vec<WarpConfig> = speeds
-        .iter()
-        .flat_map(|&speed| [false, true].map(|on| config(scenario.backend, on, speed)))
-        .collect();
+    let keylocks: &[bool] = if has_toggle {
+        &[false, true]
+    } else {
+        &[scenario.keylock]
+    };
     let output = scenario.played(tone);
     let from = scenario.presses[0].frame - 1;
-    let own_step = sides
+    let own_step = speeds
         .iter()
-        .map(|side| {
-            let twin = render(side, &[], output.len(), tone);
-            steps(&twin[from..]).fold(0.0, f32::max)
-        })
+        .flat_map(|&speed| keylocks.iter().map(move |&on| (speed, on)))
+        .map(|(speed, on)| twin_step(twins, scenario.backend, on, speed, from, output.len(), tone))
         .fold(0.0, f32::max);
-    let fade = sides
+    let fade = speeds
         .iter()
-        .filter(|side| side.controls().pitch().keylock())
-        .map(|side| {
-            renderer(side)
+        .filter(|_| has_toggle || scenario.keylock)
+        .map(|&speed| {
+            renderer(&config(scenario.backend, true, speed))
                 .prepare_engine_latency(spec())
                 .expect("latency")
                 .get()
@@ -183,58 +231,59 @@ fn assert_continuous(tone: &[f32], scenario: &Scenario) {
 /// without a click: keylock toggles both ways, a press and its release
 /// inside the fade, keylock off inside a speed change's fade, and entry to
 /// and exit from keylocked unity.
-#[kithara::test(timeout(Long))]
-fn retirement_keeps_the_tone_continuous(warp_sine: Vec<f32>) {
-    let backends: Vec<_> = StretchKind::supporting(BackendCapabilities::KEYLOCK).collect();
-    assert!(!backends.is_empty(), "the build compiles a keylock backend");
-    for scenario in backends.into_iter().flat_map(retirement_scripts) {
-        assert_continuous(&warp_sine, &scenario);
+#[kithara::test]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
+fn retirement_keeps_the_tone_continuous(#[case] backend: StretchKind, warp_sine: Vec<f32>) {
+    let mut twins = SteadyTwins::new();
+    for scenario in retirement_scripts(backend) {
+        assert_continuous(&warp_sine, &scenario, &mut twins);
     }
 }
 
-#[kithara::test(timeout(Long))]
-fn tempo_gestures_keep_keylocked_tone_continuous(warp_sine: Vec<f32>) {
+#[kithara::test]
+#[case::signalsmith_unity(StretchKind::Signalsmith, 1.0; cfg(feature = "stretch-signalsmith"))]
+#[case::signalsmith_active(StretchKind::Signalsmith, 1.05; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee_unity(StretchKind::Bungee, 1.0; cfg(feature = "stretch-bungee"))]
+#[case::bungee_active(StretchKind::Bungee, 1.05; cfg(feature = "stretch-bungee"))]
+fn tempo_gestures_keep_keylocked_tone_continuous(
+    #[case] backend: StretchKind,
+    #[case] speed: f32,
+    warp_sine: Vec<f32>,
+) {
     const UPDATE_FRAMES: usize = 882;
     const TIME_CONSTANT: f64 = 2_205.0;
 
-    let backends: Vec<_> = StretchKind::supporting(BackendCapabilities::KEYLOCK).collect();
-    assert!(!backends.is_empty(), "the build compiles a keylock backend");
-    for backend in backends {
-        let fade = renderer(&config(backend, true, 1.1))
-            .prepare_engine_latency(spec())
-            .expect("native keylock latency")
-            .get();
-        assert!(
-            UPDATE_FRAMES < fade,
-            "each tempo retarget interrupts the previous fade"
-        );
-        for speed in [1.0, 1.05] {
-            let mut rate = f64::from(speed);
-            let presses = (0..12)
-                .map(|index| {
-                    let target = if index % 2 == 0 { 1.10 } else { 1.05 };
-                    let curve = ExponentialApproach::new(rate, target, TIME_CONSTANT)
-                        .expect("continuous tempo gesture");
-                    rate = curve
-                        .rate_at(UPDATE_FRAMES.to_f64().expect("update interval"))
-                        .expect("reached tempo");
-                    Press {
-                        frame: PRESSES[0] + index * UPDATE_FRAMES,
-                        batch: vec![Curve(curve)],
-                    }
-                })
-                .collect();
-            assert_continuous(
-                &warp_sine,
-                &Scenario {
-                    backend,
-                    keylock: true,
-                    speed,
-                    presses,
-                },
-            );
-        }
-    }
+    let mut twins = SteadyTwins::new();
+    let fade = renderer(&config(backend, true, 1.1))
+        .prepare_engine_latency(spec())
+        .expect("native keylock latency")
+        .get();
+    assert!(
+        UPDATE_FRAMES < fade,
+        "each tempo retarget interrupts the previous fade"
+    );
+    let mut rate = f64::from(speed);
+    let presses = (0_usize..12)
+        .map(|index| {
+            let target = if index.is_multiple_of(2) { 1.10 } else { 1.05 };
+            let curve = ExponentialApproach::new(rate, target, TIME_CONSTANT).expect("gesture");
+            rate = curve
+                .rate_at(UPDATE_FRAMES.to_f64().expect("update interval"))
+                .expect("tempo");
+            Press {
+                frame: PRESSES[0] + index * UPDATE_FRAMES,
+                batch: vec![Curve(curve)],
+            }
+        })
+        .collect();
+    let scenario = Scenario {
+        backend,
+        keylock: true,
+        speed,
+        presses,
+    };
+    assert_continuous(&warp_sine, &scenario, &mut twins);
 }
 
 #[kithara::test(native, flash(false), tracing("info"), timeout(Long))]
@@ -281,7 +330,7 @@ fn assert_tempo_level(
     let presses = (0..UPDATES)
         .map(|index| {
             let control = if approaching {
-                let target = if index % 2 == 0 { 1.10 } else { 1.05 };
+                let target = if index.is_multiple_of(2) { 1.10 } else { 1.05 };
                 let curve = ExponentialApproach::new(rate, target, time_constant)
                     .expect("continuous tempo gesture");
                 rate = curve
@@ -304,7 +353,13 @@ fn assert_tempo_level(
         presses,
     };
     let output = scenario.played(warp_sine);
-    let steady = render(&config(backend, true, speed), &[], output.len(), warp_sine);
+    let steady = render(
+        &config(backend, true, speed),
+        &[],
+        PRESS_BUDGET,
+        output.len(),
+        warp_sine,
+    );
     let reference = rms(&steady[PRESSES[0] - WINDOW * 2..PRESSES[0]]);
     assert!(
         reference > 0.3,

@@ -1,7 +1,7 @@
 use kithara::{
     link::{GridAnswer, LinkedHostCommand, SyncStatus},
     platform::sync::Arc,
-    play::{ArtifactSource, ResourceConfig, ResourceSrc},
+    play::{ResourceConfig, ResourceSrc},
     queue::QueueEvent,
 };
 use kithara_integration_tests::{
@@ -80,6 +80,7 @@ async fn same_item_catalogue_replacement_keeps_the_linked_pcm_phase(
                 .run(move || owner.replace_source(item, incoming))
                 .await
                 .expect("catalogue replacement reaches the Queue");
+            gate.wait_until_body_pending().await;
         }
         pcm.extend(rig.capture_frames(case, second, 128).await);
         if replace {
@@ -94,9 +95,7 @@ async fn same_item_catalogue_replacement_keeps_the_linked_pcm_phase(
         if let HostTempo::Ramp(bpm) = tempo {
             rig.set_tempo(case, bpm, true).await;
         }
-        let ArtifactSource::Value(model) = rig.provider_grid(0) else {
-            panic!("authored beat grid");
-        };
+        let model = rig.provider_grid(0);
         let mut delivered = false;
         let mut applied = false;
         let mut frames = 5 * second;

@@ -30,7 +30,7 @@ pub enum StorageResource {
 #[cfg(not(target_arch = "wasm32"))]
 impl From<MmapResource> for StorageResource {
     fn from(r: MmapResource) -> Self {
-        let path = r.path().map(Path::to_path_buf).unwrap_or_default();
+        let path = r.path().map_or_else(Default::default, Path::to_path_buf);
         Self::Mmap(Arc::new(AtomicChunked::passthrough(r, path)))
     }
 }

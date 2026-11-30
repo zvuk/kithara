@@ -123,8 +123,7 @@ impl Boot {
             #[cfg(feature = "masonry")]
             settings: settings.clone(),
             config_path: config_path
-                .map(|path| path.display().to_string())
-                .unwrap_or_default(),
+                .map_or_else(Default::default, |path| path.display().to_string()),
         })
     }
 }

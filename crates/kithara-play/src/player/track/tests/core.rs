@@ -3898,6 +3898,209 @@ fn a_change_at_a_frame_is_refused_as_untimed(#[case] attached: bool) {
 }
 
 #[kithara::test]
+async fn an_unconsumed_pending_speed_load_keeps_its_exact_content_entry() {
+    let mut rig = rig();
+    let mut track = track(A);
+    let position = Position::from_millis(500);
+    let origin = Position::from_millis(12);
+    let raw = Position::from_nanos(512_009_070);
+    load(&mut track, &mut rig, position);
+    let (sender, mut inbox) = lane();
+    replace_lane_sender(&mut track.lane, sender);
+    let curve = SpeedCurve::Ramp {
+        to: 2.0,
+        frames: std::num::NonZeroU64::new(128).expect("native ramp"),
+    };
+    assert!(
+        in_pass(&mut rig, frame(0), |out| track.apply(
+            TrackCommand::SetSpeed {
+                speed: curve.clone(),
+                at: When::Next,
+            },
+            out,
+        ))
+        .expect("pending load speed")
+        .is_none()
+    );
+
+    let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("native rate"));
+    let mut packets = kithara_render::mock::PacketRing::with_origin(
+        spec,
+        Position::from_secs(162) - position,
+        1,
+        origin,
+    );
+    let mut pcm = kithara_render::mock::chunk(spec, SegmentId::FIRST, 0, 22_580, &[0.5; 1024]);
+    pcm.meta.timestamp = raw;
+    pcm.meta.end_timestamp = raw + spec.duration_for(512).expect("PCM interval");
+    pcm.meta.media_origin = Some(origin);
+    pcm.meta.visible_origin = Some(position + origin);
+    packets.push(kithara_render::PcmPacket::Chunk(Box::new(pcm)));
+    let mut opened = opened_fixture(&mut rig, "pending-speed-entry").await;
+    opened.opened.pcm = Box::new(packets.receiver.take().expect("initial PCM receiver"));
+    opened.opened.playhead = packets.playhead();
+    let mut source = opened.opened.pcm.next_chunk_info().expect("first PCM");
+    assert_eq!(source.timestamp, raw);
+    assert_ne!(raw - origin, position);
+    let (receipt, requested) = open_at_position(&mut rig, opened);
+    assert_eq!(requested, position);
+    rig.with_outbox(|out| track.settle(TrackReceipt::Loaded(receipt), out))
+        .expect("initial load receipt");
+    let segment = track.segment.id;
+    assert_ne!(segment, SegmentId::FIRST);
+    inbox.drain();
+    let due = inbox
+        .next_due(LaneFrame { segment, frame: 0 }, 1)
+        .expect("pending initial speed");
+    assert!(matches!(due.commands(),
+        [LaneCommand::SetSpeed(_), LaneCommand::Segment { id, from, speed }]
+        if *id == segment && *from == raw && *speed == curve));
+    source.segment = segment;
+    due.apply(kithara_render::LaneApplied {
+        source_basis: Some(source),
+        engine_latency: FrameCount::new(0),
+        ready: Some(segment),
+    });
+    rig.with_outbox(|out| track.tick(frame(0), out))
+        .expect("initial readiness receipt");
+    assert_eq!(
+        track.snapshot().position,
+        position,
+        "readiness consumes no PCM"
+    );
+
+    let attached = answer_next(&mut rig, Ok(()));
+    assert!(matches!(
+        answer_track(&mut track, &mut rig, attached),
+        Settled::Applied { .. }
+    ));
+    let mark = SlotMark {
+        session: frame(0),
+        lane: LaneFrame { segment, frame: 0 },
+        position: raw,
+    };
+    let deck = crate::DeckSnapshot {
+        slots: vec![SlotSnapshot {
+            source: Some(source),
+            position: raw.as_secs_f64(),
+            mark: Some(mark),
+            ..SlotSnapshot::default()
+        }],
+        ..crate::DeckSnapshot::default()
+    };
+    let output = mock::output(None).get();
+    let pass = crate::DeckPass {
+        mix: DeckMixSettings::default(),
+        suspended: false,
+        now: frame(0),
+        delivery: FrameCount::new(0),
+        deck_delivery: FrameCount::new(0),
+        output: &output,
+        deck: &deck,
+        planned_tempo: &mock::planned_tempo(),
+    };
+    let stop = {
+        let mut scope = rig.deck.ring.scope(rig.deck.scope).expect("live scope");
+        let mut out = Outbox::new(&mut scope, &mut rig.deck.dispatcher).in_pass(pass);
+        track.tick(frame(0), &mut out);
+        assert_eq!(
+            track.snapshot().position,
+            position,
+            "frame zero consumes no PCM"
+        );
+        track
+            .apply(TrackCommand::Pause { at: When::Next }, &mut out)
+            .expect("initial Stop")
+            .expect("native Stop sequence")
+    };
+    let receipt = answer_next(&mut rig, Ok(()));
+    assert_eq!(receipt.seq(), stop);
+    let (outcome, mut batch) = receipt.into();
+    assert!(matches!(
+        batch.commands.as_slice(),
+        [DeckPart::Stop { slot: A, .. }]
+    ));
+    batch.commands[0] = DeckPart::Returned(Returned::Stopped {
+        slot: A,
+        resume: Some(mark),
+    });
+    let stopped = rig
+        .with_outbox(|out| {
+            track.settle(
+                TrackReceipt::Deck {
+                    seq: stop,
+                    outcome: &outcome,
+                    batch: &mut batch,
+                },
+                out,
+            )
+        })
+        .expect("initial Stop receipt");
+    assert!(matches!(stopped, Settled::Applied { .. }));
+    assert_eq!(track.snapshot().position, position);
+    assert_eq!(track.status(), TrackStatus::Paused { at: position });
+    assert_eq!(track.resume.expect("raw resume").position, raw);
+
+    for (command, expected, from) in [
+        (
+            TrackCommand::Configure(TrackSettingsChange::Speed(3.0), When::Next),
+            position,
+            raw,
+        ),
+        (
+            TrackCommand::SetHostRate {
+                rate: NonZeroU32::new(48_000).expect("host rate"),
+            },
+            position,
+            raw,
+        ),
+        (
+            TrackCommand::Seek {
+                to: Position::from_secs(8),
+            },
+            Position::from_secs(8),
+            origin + Position::from_secs(8),
+        ),
+    ] {
+        let host_rate = matches!(&command, TrackCommand::SetHostRate { .. });
+        rig.with_outbox(|out| track.apply(command, out))
+            .expect("live scope")
+            .expect("segment admission")
+            .expect("native adoption");
+        let segment = track.segment.id;
+        inbox.drain();
+        let due = inbox
+            .next_due(LaneFrame { segment, frame: 0 }, 1)
+            .expect("new segment");
+        match due.commands() {
+            [LaneCommand::Segment { from: actual, .. }] if !host_rate => assert_eq!(*actual, from),
+            [LaneCommand::SetHostRate { id, rate }] if host_rate => {
+                assert_eq!(*id, segment);
+                assert_eq!(rate.get(), 48_000);
+                assert_eq!(track.segment.origin, Some(from));
+            }
+            commands => panic!("unexpected segment commands: {commands:?}"),
+        }
+        due.apply(kithara_render::LaneApplied {
+            source_basis: None,
+            engine_latency: FrameCount::new(0),
+            ready: Some(segment),
+        });
+        rig.with_outbox(|out| track.tick(frame(0), out))
+            .expect("native readiness");
+        assert_eq!(track.snapshot().position, expected);
+        assert_eq!(
+            track.content_mark_position(SlotMark {
+                session: frame(0),
+                lane: LaneFrame { segment, frame: 0 },
+                position: from,
+            }),
+            Some(expected)
+        );
+    }
+}
+
+#[kithara::test]
 async fn a_change_before_the_load_applies_at_once_and_starts_the_lane_there() {
     let mut rig = rig();
     let mut track = track(A);

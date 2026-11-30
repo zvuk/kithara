@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ffi::OsString,
     fs::{self, OpenOptions},
     io::{ErrorKind, Write},
     path::{Path, PathBuf},
@@ -17,7 +18,7 @@ use kithara_devtools::{
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
-use super::{partial, run::PipelineKind};
+use super::{environment::process_var, partial, run::PipelineKind};
 use crate::{
     config::{AfterDraft, CiProjectConfig},
     consts,
@@ -334,9 +335,16 @@ fn stage_report(root: &Path, lane: &str, raw: &Path) -> Result<()> {
 }
 
 /// The journal lives below the shared cache root resolved for this executor,
-/// outside the trust- and platform-specific compiler caches.
+/// outside the trust- and platform-specific compiler caches, unless the
+/// executor names an explicit journal path through `KITHARA_VERDICT_JOURNAL`.
 fn journal_path(shared_root: &Path) -> PathBuf {
     shared_root.join("verdict/journal.json")
+}
+
+fn resolve_journal_path(shared_root: &Path, var: &dyn Fn(&str) -> Option<OsString>) -> PathBuf {
+    var("KITHARA_VERDICT_JOURNAL")
+        .filter(|value| !value.is_empty())
+        .map_or_else(|| journal_path(shared_root), PathBuf::from)
 }
 
 /// `main` and the nightly chain describe the default branch, so they record.
@@ -348,22 +356,28 @@ pub(crate) fn lane(
     ci: &CiProjectConfig,
     test: &TestCommandConfig,
 ) -> Result<()> {
+    lane_in(root, shared_root, kind, ci, test, &process_var)
+}
+
+pub(crate) fn lane_in(
+    root: &Path,
+    shared_root: &Path,
+    kind: PipelineKind,
+    ci: &CiProjectConfig,
+    test: &TestCommandConfig,
+    var: &dyn Fn(&str) -> Option<OsString>,
+) -> Result<()> {
     let common = Common {
         reports: root.join(consts::REPORT_DIR),
-        journal: journal_path(shared_root),
-        base: std::env::var("CI_MERGE_REQUEST_DIFF_BASE_SHA").ok(),
+        journal: resolve_journal_path(shared_root, var),
+        base: var("CI_MERGE_REQUEST_DIFF_BASE_SHA").and_then(|value| value.into_string().ok()),
     };
     let part = Part {
         follows_draft: partial::follows_draft(),
         jobs: partial::repeated_jobs()?,
     };
-    judge(
-        &common,
-        (kind, &part),
-        ci,
-        test,
-        std::env::var("CI_COMMIT_SHA").ok().as_deref(),
-    )
+    let sha = var("CI_COMMIT_SHA").and_then(|value| value.into_string().ok());
+    judge(&common, (kind, &part), ci, test, sha.as_deref())
 }
 
 /// What part of the merge's checks the run repeats.
@@ -443,6 +457,14 @@ fn check(
     let observed = observe(common, aliases, expected)?;
     let journal = JournalFile::new(common.journal.clone()).load()?;
     if journal.runs.is_empty() {
+        if observed.tests.is_empty() && observed.jobs.is_empty() {
+            warn!(
+                journal = %common.journal.display(),
+                cases = observed.cases,
+                "verdict journal has no recorded default-branch runs yet; passing with zero failures"
+            );
+            return Ok(());
+        }
         bail!(
             "the journal at {} is empty; the default branch has to record a run before a \
              regression can be told from what it already carries",
@@ -1194,6 +1216,17 @@ mod tests {
             journal_path(Path::new("/shared-cache")),
             Path::new("/shared-cache/verdict/journal.json")
         );
+        assert_eq!(
+            resolve_journal_path(Path::new("/shared-cache"), &|_| None),
+            Path::new("/shared-cache/verdict/journal.json")
+        );
+        assert_eq!(
+            resolve_journal_path(Path::new("/shared-cache"), &|name| {
+                (name == "KITHARA_VERDICT_JOURNAL")
+                    .then(|| OsString::from("/cache/fixtures/verdict/journal.json"))
+            }),
+            Path::new("/cache/fixtures/verdict/journal.json")
+        );
     }
 
     #[test]
@@ -1519,11 +1552,18 @@ mod tests {
         }
 
         #[test]
-        fn an_empty_selection_still_needs_a_baseline() {
+        fn an_unseeded_journal_passes_zero_failures_and_rejects_any_failure() {
             let (_directory, common) = fixture(&[]);
             snapshot(&common, false);
             fs::remove_file(&common.journal).unwrap();
-            assert!(check(&common, &BTreeMap::new(), LEGACY_BRANCH).is_err());
+            check(&common, &BTreeMap::new(), LEGACY_BRANCH).unwrap();
+
+            fs::write(common.reports.join("apple-test.failed"), "").unwrap();
+            let error = check(&common, &BTreeMap::new(), LEGACY_BRANCH).unwrap_err();
+            assert!(
+                error.to_string().contains("is empty"),
+                "an unseeded journal must still fail when anything fails: {error}"
+            );
         }
     }
 }

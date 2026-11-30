@@ -22,7 +22,8 @@ use super::{
     stream::NativeStream,
 };
 use crate::{
-    HostCore, HostOwner, HostSettings, consts,
+    HostCore, HostOwner, HostSettings, RealtimeOutput, consts,
+    host::RealtimeStreamConfig,
     rt::SessionOutput,
     session::{context::SessionGraph, state::DeckNode},
 };
@@ -30,7 +31,7 @@ use crate::{
 pub(crate) fn spawn<S, O>(
     root: HostRoot,
     view: RootView,
-    output_block_frames: Option<NonZeroU32>,
+    stream: RealtimeStreamConfig,
     channel_config: kithara_command::ScopedConfig,
     output: SessionOutput<S>,
     settings: Live<HostSettings, HostProtocol>,
@@ -52,17 +53,23 @@ where
     let inbox: Arc<dyn DeckInbox> = client.clone();
     spawn_named("host-deck-session", move || {
         let start = move |ctx: &mut SessionGraph, rate: u32, decks: &mut [DeckNode], _previous| {
-            start_stream_cpal(ctx, rate, output_block_frames, decks).map(|backend| {
-                SessionStream::Realtime {
-                    _backend: Box::new(backend),
+            match stream.output {
+                RealtimeOutput::Device => {
+                    start_stream_cpal(ctx, rate, stream.output_block_frames, decks)
                 }
+                RealtimeOutput::Null => {
+                    NativeStream::start_paced(ctx, rate, stream.output_block_frames)
+                }
+            }
+            .map(|backend| SessionStream::Realtime {
+                _backend: Box::new(backend),
             })
         };
         let mut state = SessionState::new(
             root,
             view,
             SessionBufferConfig {
-                max_block_frames: output_block_frames,
+                max_block_frames: stream.output_block_frames,
                 declick_frames: None,
             },
             output,

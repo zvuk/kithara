@@ -734,9 +734,31 @@ pub fn assert_oracle_load_bearing(
     sample_rate: u32,
     missing_frames: usize,
 ) {
+    let control_report = CochleaReport::measure(control, channels, sample_rate);
+    assert_oracle_load_bearing_with_report(
+        control,
+        &control_report,
+        channels,
+        sample_rate,
+        missing_frames,
+    );
+}
+
+/// Prove that the shared comparator rejects an injected dropout and clipped
+/// frame, reusing an already-measured [`CochleaReport`] for `control`.
+///
+/// # Panics
+///
+/// Panics if the control is invalid or either mutation is not detected.
+pub fn assert_oracle_load_bearing_with_report(
+    control: &[f32],
+    control_report: &CochleaReport,
+    channels: u16,
+    sample_rate: u32,
+    missing_frames: usize,
+) {
     let channel_count = usize::from(channels);
     assert!(channel_count > 0, "Cochlea oracle needs a channel");
-    let control_report = CochleaReport::measure(control, channels, sample_rate);
     assert_eq!(
         control_report.clipped_samples, 0,
         "Cochlea control must not already be clipped"
@@ -753,7 +775,7 @@ pub fn assert_oracle_load_bearing(
     gapped[gap_start * channel_count..gap_end * channel_count].fill(0.0);
     let gap_report = CochleaReport::measure(&gapped, channels, sample_rate);
     assert!(
-        continuity_failures("injected dropout", &gap_report, &control_report)
+        continuity_failures("injected dropout", &gap_report, control_report)
             .iter()
             .any(|failure| failure.contains("silent segments")),
         "Cochlea comparator accepted a {missing_frames}-frame dropout: control={control_report:?}, gapped={gap_report:?}"

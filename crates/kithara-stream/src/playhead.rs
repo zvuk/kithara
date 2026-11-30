@@ -128,9 +128,9 @@ impl Default for PlayheadState {
 impl PlayheadRead for PlayheadState {
     fn cached(&self) -> Duration {
         let ppm = self.cached_ppm.load(Ordering::Relaxed);
-        self.duration()
-            .map(|duration| duration.mul_f64(f64::from(ppm) / f64::from(Self::CACHED_FULL_PPM)))
-            .unwrap_or_default()
+        self.duration().map_or_else(Default::default, |duration| {
+            duration.mul_f64(f64::from(ppm) / f64::from(Self::CACHED_FULL_PPM))
+        })
     }
 
     fn decoded_frontier(&self) -> Duration {

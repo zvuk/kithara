@@ -1,0 +1,33 @@
+[package]
+name = "kithara-devtools-context"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version = "1.88"
+description = "Shared workspace context, configuration, locking, and JUnit primitives for devtools"
+
+[dependencies]
+kithara-config = { workspace = true }
+
+anyhow = { workspace = true }
+cargo_metadata = { workspace = true }
+clap = { workspace = true }
+derive-where = { workspace = true }
+derive_more = { workspace = true }
+fs4 = { workspace = true }
+glob = { workspace = true }
+roxmltree = { workspace = true }
+same-file = { workspace = true }
+serde = { workspace = true }
+toml = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+regex = { workspace = true }
+tempfile = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[lints]
+workspace = true

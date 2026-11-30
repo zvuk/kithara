@@ -4,12 +4,12 @@ use kithara::{
     self,
     events::TrackId,
     host::Tap,
-    play::{PlayError, Resource, SessionError},
+    play::{PlayError, SessionError},
     queue::TrackSource,
 };
-use kithara_integration_tests::{
-    bufpool_ext::TestPools,
-    offline::{OfflinePlayer, OfflinePlayerOptions, asset_source},
+use kithara_integration_tests::offline::{OfflinePlayer, OfflinePlayerOptions, asset_source};
+pub(crate) use kithara_integration_tests::offline::{
+    ROOMY_CAPACITY, load_source, play_source, playing_harness, render_blocks,
 };
 use kithara_test_fixtures::assets;
 
@@ -18,7 +18,6 @@ use crate::underrun;
 pub(super) const SAMPLE_RATE: u32 = 44_100;
 pub(super) const BLOCK_FRAMES: usize = 512;
 const BLOCKS: usize = 20;
-pub(crate) const ROOMY_CAPACITY: usize = 65_536;
 
 #[kithara::test(tokio, timeout(Long))]
 async fn deck_eq_processes_the_crossfade_sum() {
@@ -413,61 +412,6 @@ async fn deck_eq_format_change(block_on_underrun: bool) {
     harness.close().await;
 }
 
-async fn play_constant(harness: OfflinePlayer) -> OfflinePlayer {
-    play_source(
-        harness,
-        asset_source(&assets::fixed_constant_wav_cd_half_4410()).into(),
-    )
-    .await
-}
-
-/// Queues the resource `make` builds on `harness`'s player, plays it and
-/// renders the first block.
-pub(crate) async fn play_resource(
-    harness: OfflinePlayer,
-    make: impl FnOnce() -> Resource + Send + 'static,
-) -> OfflinePlayer {
-    let deck_source = harness.pcm_deck((make()).into());
-    play_source(harness, deck_source).await
-}
-
-pub(crate) async fn play_source(
-    harness: OfflinePlayer,
-    deck_source: TrackSource<TestPools>,
-) -> OfflinePlayer {
-    let harness = load_source(harness, deck_source).await;
-    harness.render(BLOCK_FRAMES).await;
-    let _ = harness.tick_and_drain().await;
-    harness
-}
-
-pub(crate) async fn load_source(
-    harness: OfflinePlayer,
-    deck_source: TrackSource<TestPools>,
-) -> OfflinePlayer {
-    let deck_id = harness
-        .with_queue(move |player| {
-            let deck_id = TrackId::allocate();
-            player
-                .append_with_id(deck_id, deck_source)
-                .expect("append PCM deck");
-            player
-                .select(deck_id, kithara::queue::Transition::None)
-                .expect("select the item");
-            player.play();
-            deck_id
-        })
-        .await;
-    kithara_integration_tests::waits::wait_for_loader_done(
-        harness.player(),
-        deck_id,
-        kithara::platform::time::Duration::from_secs(30),
-    )
-    .await
-    .expect("PCM deck loads before the first render");
-    harness
-}
-
 /// Installs, changes and clears a deck effect while the deck plays. Under the
 /// realtime sanitizer the callback must neither allocate nor free: the cleared
 /// effect leaves through the receipt.
@@ -682,21 +626,6 @@ async fn deck_fx_reverb_install_change_and_clear_during_playback() {
     );
     assert_eq!(harness.metrics().underruns(), 0);
     harness.close().await;
-}
-
-pub(crate) async fn playing_harness() -> OfflinePlayer {
-    let harness =
-        OfflinePlayer::with_sample_rate(OfflinePlayerOptions::builder().build(), SAMPLE_RATE).await;
-    play_constant(harness).await
-}
-
-pub(crate) async fn render_blocks(harness: &OfflinePlayer, blocks: usize) -> Vec<f32> {
-    let mut rendered = Vec::with_capacity(blocks * BLOCK_FRAMES * 2);
-    for _ in 0..blocks {
-        rendered.extend_from_slice(&harness.render(BLOCK_FRAMES).await);
-        let _ = harness.tick_and_drain().await;
-    }
-    rendered
 }
 
 async fn render_with_tap() -> (Vec<f32>, Vec<f32>, u64) {

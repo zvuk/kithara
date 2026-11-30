@@ -34,9 +34,11 @@ struct RationalSteps {
     whole: u128,
     rest: u128,
     denominator: u128,
+    scale: f64,
     step: u128,
     step_whole: u128,
     step_rest: u128,
+    advance: f64,
     change: i128,
 }
 
@@ -50,7 +52,7 @@ struct ApproachSteps {
 impl SourceSteps {
     pub(super) fn new(mapping: Mapping) -> Option<Self> {
         Some(Self(match mapping {
-            Mapping::Rational(rational) => State::Rational(RationalSteps::new(rational)),
+            Mapping::Rational(rational) => State::Rational(RationalSteps::new(rational)?),
             Mapping::Approach(mapping) => State::Approach(ApproachSteps {
                 mapping,
                 frame: 0,
@@ -70,6 +72,10 @@ impl SourceSteps {
 }
 
 impl RationalSteps {
+    fn u128_to_f64(value: u128) -> Option<f64> {
+        u64::try_from(value).map_or_else(|_| value.to_f64(), |small| small.to_f64())
+    }
+
     fn new(
         Rational {
             numerator,
@@ -77,25 +83,33 @@ impl RationalSteps {
             step,
             step_change,
         }: Rational,
-    ) -> Self {
+    ) -> Option<Self> {
         let denominator = denominator.get();
-        Self {
+        let scale = Self::u128_to_f64(denominator)?;
+        let advance = Self::u128_to_f64(step)? / scale;
+        Some(Self {
             whole: numerator / denominator,
             rest: numerator % denominator,
             denominator,
+            scale,
             step,
             step_whole: step / denominator,
             step_rest: step % denominator,
+            advance,
             change: step_change,
-        }
+        })
     }
 
     fn next_step(&mut self) -> Option<SourceStep> {
-        let scale = self.denominator.to_f64()?;
+        let fraction = if self.rest == 0 {
+            0.0
+        } else {
+            Self::u128_to_f64(self.rest)? / self.scale
+        };
         let item = SourceStep {
             frame: u64::try_from(self.whole).ok()?,
-            fraction: self.rest.to_f64()? / scale,
-            advance: self.step.to_f64()? / scale,
+            fraction,
+            advance: self.advance,
         };
         self.whole = self.whole.checked_add(self.step_whole)?;
         self.rest += self.step_rest;
@@ -119,6 +133,7 @@ impl RationalSteps {
         };
         self.step_whole = self.step / self.denominator;
         self.step_rest = self.step % self.denominator;
+        self.advance = Self::u128_to_f64(self.step)? / self.scale;
         Some(())
     }
 }
@@ -131,7 +146,7 @@ impl ApproachSteps {
         let current = self.current;
         let item = SourceStep {
             frame: current.source_frame()?,
-            fraction: (current.numerator % current.denominator.get()).to_f64()?
+            fraction: (current.numerator % current.denominator).to_f64()?
                 / current.denominator.get().to_f64()?,
             advance: advance.numerator.to_f64()? / advance.denominator.get().to_f64()?,
         };

@@ -36,9 +36,9 @@ mod consts {
 fn clean_temp_dir() -> TestTempDir {
     let dir = TestTempDir::new();
     let entries: Vec<_> = fs::read_dir(dir.path())
-        .unwrap()
+        .expect("read temp dir")
         .collect::<Result<Vec<_>, _>>()
-        .unwrap();
+        .expect("collect temp dir entries");
     assert!(entries.is_empty(), "Temp directory should be empty");
     dir
 }

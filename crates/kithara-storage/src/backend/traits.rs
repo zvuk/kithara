@@ -70,8 +70,9 @@ pub trait DriverIo: Send + Sync + 'static {
     /// Returns error only on a genuine backing-store read failure.
     fn read_committed(&self, offset: u64, buf: &mut [u8]) -> StorageResult<Option<usize>>;
 
-    /// Flush the final prefix and drop every handle this driver holds on its own path.
-    /// `None` flushes all pending bytes; the caller owns any later truncation.
+    /// Schedule dirty mapped bytes in the final prefix for writeback and drop
+    /// every handle this driver holds on its own path. `None` covers all mapped
+    /// bytes; the caller owns durability synchronization and any later truncation.
     ///
     /// A publisher that replaces the file underneath this driver — the
     /// atomic-chunked rename, the whole-payload atomic write — calls this
@@ -82,7 +83,7 @@ pub trait DriverIo: Send + Sync + 'static {
     ///
     /// # Errors
     ///
-    /// Returns error if pending bytes cannot be flushed before the release.
+    /// Returns error if writeback cannot be scheduled before the release.
     fn release_backing(&self, _final_len: Option<u64>) -> StorageResult<()> {
         Ok(())
     }
@@ -164,6 +165,11 @@ pub trait AvailabilityObserver: Send + Sync {
 
     /// Record that `range` has just become available.
     fn on_write(&self, range: Range<u64>);
+
+    /// Called when an active writer ends without committing (`abandon`, `fail`,
+    /// or dropping an uncommitted writer) so observers can drop uncommitted
+    /// ranges no longer backed by a live writer.
+    fn on_discard(&self) {}
 }
 
 #[cfg(test)]

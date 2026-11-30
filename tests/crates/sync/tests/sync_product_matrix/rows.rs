@@ -13,7 +13,7 @@ use super::{cases::*, harness::*, imports::*, providers::*};
 #[case::downtempo_house(source_downtempo_house_provider().await, CUE)]
 #[case::techno_breakbeat(source_techno_breakbeat_provider().await, CUE)]
 #[case::tunnel(tunnel_sources().await, TUNNEL_CUE)]
-#[case::newtechno(newtechno_sources().await, NEWTECHNO_PHRASE)]
+#[case::zvuk_176114086(zvuk_176114086_sources().await, ZVUK_176114086_PHRASE)]
 #[case::library(prepared_sources(Provider::Library(crate::providers::LIBRARY)).await, Start::bar(0))]
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
 async fn provider_tempo_controls_measure_without_sync(
@@ -29,9 +29,7 @@ async fn provider_tempo_controls_measure_without_sync(
         if matches!(prepared.provider(), Provider::HlsMp3(_)) && deck % 2 == 1 {
             continue;
         }
-        let ArtifactSource::Value(mut grid) = prepared.beat_grid(deck) else {
-            panic!("control has a known fixture grid");
-        };
+        let mut grid = prepared.beat_grid(deck);
         let native_bpm = grid.as_raw().bpm;
         #[cfg(not(target_os = "android"))]
         let mut reference = prepared.provider().control_reference(deck).map(|asset| {
@@ -159,6 +157,71 @@ async fn run(case: SyncCase, prepared: PreparedSources, start: Start) {
 }
 
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
+async fn run_mix_with_decoder(
+    case: SyncCase,
+    prepared: &PreparedSources,
+    start: Start,
+    decoder: Option<(DecoderBackend, EventDecoderBackend)>,
+    expected_samples: usize,
+) -> (Vec<Vec<f32>>, Vec<String>) {
+    let provider = prepared.provider();
+    let wrong_sources: Vec<_> = (0..case.decks)
+        .map(|deck| {
+            kithara_integration_tests::pcm_oracle::prepared(&provider.wrong_control_reference(deck))
+                .expect("independent wrong-source payload")
+        })
+        .collect();
+    hang_tick!(format!("{} {provider:?}: capturing mix", case.id));
+    let mut harness = if let Some((backend, expected)) = decoder {
+        let harness =
+            ProductHarness::new_with_decoder(case, prepared, start, Audible::Mix, backend).await;
+        harness.assert_decoder_backend(expected);
+        harness
+    } else {
+        ProductHarness::new(case, prepared, start, Audible::Mix).await
+    };
+    harness.run_operations(case).await;
+    harness.ride_tempo(case).await;
+    let pcm = harness.capture(case).await;
+    assert_eq!(
+        pcm.len(),
+        expected_samples,
+        "{} {provider:?}: mix capture must contain six complete beats",
+        case.id,
+    );
+    let mut request_failures = Vec::new();
+    request_failures.extend(
+        harness
+            .physical_mix_failures(case, &pcm, &wrong_sources)
+            .await,
+    );
+    request_failures.extend(harness.grid_binding_failures(case).await);
+    request_failures.extend(harness.grid_anchor_failures(case, None).await);
+    #[cfg(not(target_os = "android"))]
+    let direct_binding = decoder.is_none()
+        && matches!(provider, Provider::HlsMp3(_))
+        && [TEMPO_DOWN_30.id, SYNC_SEEK_PLAY.id].contains(&case.id);
+    #[cfg(not(target_os = "android"))]
+    if direct_binding {
+        request_failures.extend(harness.grid_anchor_failures(case, Some(2)).await);
+    }
+    request_failures.append(&mut harness.failures);
+    drop(harness);
+    #[cfg(not(target_os = "android"))]
+    if direct_binding {
+        request_failures.extend(synchronization_failures(
+            "supplementary PCM",
+            &[&pcm],
+            CHANNELS,
+            case.sample_rate,
+            case.final_bpm(),
+        ));
+    }
+    hang_reset!();
+    (vec![pcm], request_failures)
+}
+
+#[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
 async fn run_with_decoder(
     case: SyncCase,
     prepared: PreparedSources,
@@ -171,71 +234,79 @@ async fn run_with_decoder(
         .round()
         .as_();
     let expected_samples = expected_frames * usize::from(CHANNELS);
-    let mut tracks = Vec::with_capacity(case.decks);
-    let mut request_failures = Vec::new();
-    for audible_deck in audible_decks {
-        let wrong_source = kithara_integration_tests::pcm_oracle::prepared(
-            &provider.wrong_control_reference(audible_deck),
-        )
-        .expect("independent wrong-source payload");
-        hang_tick!(format!(
-            "{} {provider:?}: capturing deck {audible_deck}",
-            case.id
-        ));
-        let mut harness = if let Some((backend, expected)) = decoder {
-            let harness = ProductHarness::new_with_decoder(
-                case,
-                &prepared,
-                start,
-                Audible::Deck(audible_deck),
-                backend,
+    let (tracks, request_failures) = if case.decks > 1
+        && audible_decks == (0..case.decks)
+        && provider.has_distinct_deck_signals(case.decks)
+    {
+        run_mix_with_decoder(case, &prepared, start, decoder, expected_samples).await
+    } else {
+        let mut tracks = Vec::with_capacity(case.decks);
+        let mut request_failures = Vec::new();
+        for audible_deck in audible_decks {
+            let wrong_source = kithara_integration_tests::pcm_oracle::prepared(
+                &provider.wrong_control_reference(audible_deck),
             )
-            .await;
-            harness.assert_decoder_backend(expected);
-            harness
-        } else {
-            ProductHarness::new(case, &prepared, start, Audible::Deck(audible_deck)).await
-        };
-        harness.run_operations(case).await;
-        harness.ride_tempo(case).await;
-        let pcm = harness.capture(case).await;
-        assert_eq!(
-            pcm.len(),
-            expected_samples,
-            "{} {provider:?}: deck {audible_deck} capture must contain six complete beats",
-            case.id,
-        );
-        request_failures.extend(
-            harness
-                .physical_failures(case, audible_deck, &pcm, &wrong_source, None)
-                .await,
-        );
-        request_failures.extend(harness.grid_binding_failures(case).await);
-        request_failures.extend(harness.grid_anchor_failures(case, None).await);
-        #[cfg(not(target_os = "android"))]
-        let direct_binding = audible_deck == 0
-            && decoder.is_none()
-            && matches!(provider, Provider::HlsMp3(_))
-            && [TEMPO_DOWN_30.id, SYNC_SEEK_PLAY.id].contains(&case.id);
-        #[cfg(not(target_os = "android"))]
-        if direct_binding {
-            request_failures.extend(harness.grid_anchor_failures(case, Some(2)).await);
-        }
-        request_failures.append(&mut harness.failures);
-        drop(harness);
-        #[cfg(not(target_os = "android"))]
-        if direct_binding {
-            request_failures.extend(synchronization_failures(
-                "supplementary PCM",
-                &[&pcm],
-                CHANNELS,
-                case.sample_rate,
-                case.final_bpm(),
+            .expect("independent wrong-source payload");
+            hang_tick!(format!(
+                "{} {provider:?}: capturing deck {audible_deck}",
+                case.id
             ));
+            let mut harness = if let Some((backend, expected)) = decoder {
+                let harness = ProductHarness::new_with_decoder(
+                    case,
+                    &prepared,
+                    start,
+                    Audible::Deck(audible_deck),
+                    backend,
+                )
+                .await;
+                harness.assert_decoder_backend(expected);
+                harness
+            } else {
+                ProductHarness::new(case, &prepared, start, Audible::Deck(audible_deck)).await
+            };
+            harness.run_operations(case).await;
+            harness.ride_tempo(case).await;
+            let pcm = harness.capture(case).await;
+            assert_eq!(
+                pcm.len(),
+                expected_samples,
+                "{} {provider:?}: deck {audible_deck} capture must contain six complete beats",
+                case.id,
+            );
+            request_failures.extend(
+                harness
+                    .physical_failures(case, audible_deck, &pcm, &wrong_source, None)
+                    .await,
+            );
+            request_failures.extend(harness.grid_binding_failures(case).await);
+            request_failures.extend(harness.grid_anchor_failures(case, None).await);
+            #[cfg(not(target_os = "android"))]
+            let direct_binding = audible_deck == 0
+                && decoder.is_none()
+                && matches!(provider, Provider::HlsMp3(_))
+                && [TEMPO_DOWN_30.id, SYNC_SEEK_PLAY.id].contains(&case.id);
+            #[cfg(not(target_os = "android"))]
+            if direct_binding {
+                request_failures.extend(harness.grid_anchor_failures(case, Some(2)).await);
+            }
+            request_failures.append(&mut harness.failures);
+            drop(harness);
+            #[cfg(not(target_os = "android"))]
+            if direct_binding {
+                request_failures.extend(synchronization_failures(
+                    "supplementary PCM",
+                    &[&pcm],
+                    CHANNELS,
+                    case.sample_rate,
+                    case.final_bpm(),
+                ));
+            }
+            tracks.push(pcm);
+            hang_reset!();
         }
-        tracks.push(pcm);
-        hang_reset!();
-    }
+        (tracks, request_failures)
+    };
     if !request_failures.is_empty() {
         let track_slices = tracks.iter().map(Vec::as_slice).collect::<Vec<_>>();
         let label = format!("{} {provider:?}", case.id);
@@ -398,16 +469,16 @@ async fn real_media_product_rows_reach_the_pcm_oracle(
 #[case::tunnel_paused_sync_then_play(tunnel_sources().await, TUNNEL_CUE, PAUSED_SYNC.gridded())]
 #[case::tunnel_tempo_up_120hz(tunnel_sources().await, TUNNEL_CUE, TEMPO_UP_120.gridded())]
 #[case::tunnel_tempo_down_30hz(tunnel_sources().await, TUNNEL_CUE, TEMPO_DOWN_30.gridded())]
-#[case::newtechno_play_sync_seek(newtechno_sources().await, NEWTECHNO_PHRASE, PLAY_SYNC_SEEK.gridded())]
-#[case::newtechno_play_seek_sync(newtechno_sources().await, NEWTECHNO_PHRASE, PLAY_SEEK_SYNC.gridded())]
-#[case::newtechno_seek_play_sync(newtechno_sources().await, NEWTECHNO_PHRASE, SEEK_PLAY_SYNC.gridded())]
-#[case::newtechno_seek_sync_play(newtechno_sources().await, NEWTECHNO_PHRASE, SEEK_SYNC_PLAY.gridded())]
-#[case::newtechno_sync_play_seek(newtechno_sources().await, NEWTECHNO_PHRASE, SYNC_PLAY_SEEK.gridded())]
-#[case::newtechno_sync_seek_play(newtechno_sources().await, NEWTECHNO_PHRASE, SYNC_SEEK_PLAY.gridded())]
-#[case::newtechno_sequential_sync(newtechno_sources().await, NEWTECHNO_PHRASE, SEQUENTIAL_SYNC.gridded())]
-#[case::newtechno_paused_sync_then_play(newtechno_sources().await, NEWTECHNO_PHRASE, PAUSED_SYNC.gridded())]
-#[case::newtechno_tempo_up_120hz(newtechno_sources().await, NEWTECHNO_PHRASE, TEMPO_UP_120.gridded())]
-#[case::newtechno_tempo_down_30hz(newtechno_sources().await, NEWTECHNO_PHRASE, TEMPO_DOWN_30.gridded())]
+#[case::zvuk_176114086_play_sync_seek(zvuk_176114086_sources().await, ZVUK_176114086_PHRASE, PLAY_SYNC_SEEK.gridded())]
+#[case::zvuk_176114086_play_seek_sync(zvuk_176114086_sources().await, ZVUK_176114086_PHRASE, PLAY_SEEK_SYNC.gridded())]
+#[case::zvuk_176114086_seek_play_sync(zvuk_176114086_sources().await, ZVUK_176114086_PHRASE, SEEK_PLAY_SYNC.gridded())]
+#[case::zvuk_176114086_seek_sync_play(zvuk_176114086_sources().await, ZVUK_176114086_PHRASE, SEEK_SYNC_PLAY.gridded())]
+#[case::zvuk_176114086_sync_play_seek(zvuk_176114086_sources().await, ZVUK_176114086_PHRASE, SYNC_PLAY_SEEK.gridded())]
+#[case::zvuk_176114086_sync_seek_play(zvuk_176114086_sources().await, ZVUK_176114086_PHRASE, SYNC_SEEK_PLAY.gridded())]
+#[case::zvuk_176114086_sequential_sync(zvuk_176114086_sources().await, ZVUK_176114086_PHRASE, SEQUENTIAL_SYNC.gridded())]
+#[case::zvuk_176114086_paused_sync_then_play(zvuk_176114086_sources().await, ZVUK_176114086_PHRASE, PAUSED_SYNC.gridded())]
+#[case::zvuk_176114086_tempo_up_120hz(zvuk_176114086_sources().await, ZVUK_176114086_PHRASE, TEMPO_UP_120.gridded())]
+#[case::zvuk_176114086_tempo_down_30hz(zvuk_176114086_sources().await, ZVUK_176114086_PHRASE, TEMPO_DOWN_30.gridded())]
 async fn real_track_product_rows_reach_the_pcm_oracle(
     #[case] provider: PreparedSources,
     #[case] start: Start,
@@ -429,10 +500,10 @@ async fn real_track_product_rows_reach_the_pcm_oracle(
 #[case::tunnel_deck_1(tunnel_sources().await, TUNNEL_CUE, FOUR_DECK_SYNC.gridded(), 1)]
 #[case::tunnel_deck_2(tunnel_sources().await, TUNNEL_CUE, FOUR_DECK_SYNC.gridded(), 2)]
 #[case::tunnel_deck_3(tunnel_sources().await, TUNNEL_CUE, FOUR_DECK_SYNC.gridded(), 3)]
-#[case::newtechno_deck_0(newtechno_sources().await, NEWTECHNO_PHRASE, FOUR_DECK_SYNC.gridded(), 0)]
-#[case::newtechno_deck_1(newtechno_sources().await, NEWTECHNO_PHRASE, FOUR_DECK_SYNC.gridded(), 1)]
-#[case::newtechno_deck_2(newtechno_sources().await, NEWTECHNO_PHRASE, FOUR_DECK_SYNC.gridded(), 2)]
-#[case::newtechno_deck_3(newtechno_sources().await, NEWTECHNO_PHRASE, FOUR_DECK_SYNC.gridded(), 3)]
+#[case::zvuk_176114086_deck_0(zvuk_176114086_sources().await, ZVUK_176114086_PHRASE, FOUR_DECK_SYNC.gridded(), 0)]
+#[case::zvuk_176114086_deck_1(zvuk_176114086_sources().await, ZVUK_176114086_PHRASE, FOUR_DECK_SYNC.gridded(), 1)]
+#[case::zvuk_176114086_deck_2(zvuk_176114086_sources().await, ZVUK_176114086_PHRASE, FOUR_DECK_SYNC.gridded(), 2)]
+#[case::zvuk_176114086_deck_3(zvuk_176114086_sources().await, ZVUK_176114086_PHRASE, FOUR_DECK_SYNC.gridded(), 3)]
 #[case::synthetic_deck_0(source_synthetic().await, CUE, FOUR_DECK_SYNC, 0)]
 #[case::synthetic_deck_1(source_synthetic().await, CUE, FOUR_DECK_SYNC, 1)]
 #[case::synthetic_deck_2(source_synthetic().await, CUE, FOUR_DECK_SYNC, 2)]
@@ -540,8 +611,8 @@ pub(crate) async fn tunnel_sources() -> PreparedSources {
 }
 
 #[kithara::fixture]
-pub(crate) async fn newtechno_sources() -> PreparedSources {
-    prepared_sources(Provider::Library(NEWTECHNO)).await
+pub(crate) async fn zvuk_176114086_sources() -> PreparedSources {
+    prepared_sources(Provider::Library(ZVUK_176114086)).await
 }
 
 #[cfg(not(target_os = "android"))]

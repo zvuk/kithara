@@ -1,0 +1,34 @@
+[package]
+name = "kithara-devtools-arch"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version = "1.88"
+description = "Architecture layering, canonical types, and module structure lint checks for devtools"
+
+[dependencies]
+kithara-config = { workspace = true }
+kithara-devtools-context = { workspace = true }
+kithara-devtools-ratchet = { workspace = true }
+
+anyhow = { workspace = true }
+cargo_metadata = { workspace = true }
+clap = { workspace = true }
+delegate = { workspace = true }
+glob = { workspace = true }
+proc-macro2 = { workspace = true, features = ["span-locations"] }
+quote = { workspace = true }
+regex = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+syn = { workspace = true, features = ["full", "extra-traits", "visit"] }
+toml = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

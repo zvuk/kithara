@@ -81,6 +81,7 @@ android {
     defaultConfig {
         minSdk = libs.versions.minSdk.get().toInt()
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        testInstrumentationRunnerArguments["listener"] = "com.kithara.TestProgressListener"
         consumerProguardFiles("consumer-rules.pro")
     }
 

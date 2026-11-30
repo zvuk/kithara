@@ -4675,11 +4675,11 @@ fn the_host_can_build_the_toolchain_without_provisioning_services() {
     let steps = mapping_field(job, "steps").as_sequence().unwrap();
     for (command, condition) in [
         (
-            "just ci host provision",
+            "cargo run --locked -p xtask --bin xtask -- ci host provision",
             "${{ inputs.operation == 'provision' }}",
         ),
         (
-            "just ci host linux image toolchain",
+            "cargo run --locked -p xtask --bin xtask -- ci host linux image toolchain",
             "${{ inputs.operation == 'toolchain-image' }}",
         ),
     ] {
@@ -4688,5 +4688,91 @@ fn the_host_can_build_the_toolchain_without_provisioning_services() {
             .find(|step| step["run"].as_str() == Some(command))
             .expect("explicit host operation");
         assert_eq!(step["if"].as_str(), Some(condition));
+    }
+}
+
+#[test]
+fn declared_lanes_receive_zvuk_fixture_tokens_without_drm_cipher_key() {
+    const FIXTURE_TOKENS: [&str; 2] = [
+        "KITHARA_DRM_PROD_AUTH_TOKEN",
+        "KITHARA_DRM_PROD_SP_ZV_TOKEN",
+    ];
+    const FORBIDDEN_KEY: &str = "KITHARA_DRM_PROD_KEY";
+
+    for workflow_name in ["ci.yml", "run.yml", "lane.yml"] {
+        let workflow = github_workflow(workflow_name);
+        let call = mapping_field(
+            mapping_field(workflow.as_mapping().expect("workflow mapping"), "on")
+                .as_mapping()
+                .expect("on mapping"),
+            "workflow_call",
+        )
+        .as_mapping()
+        .expect("workflow_call mapping");
+        let secrets = mapping_field(call, "secrets")
+            .as_mapping()
+            .expect("workflow_call.secrets mapping");
+        assert!(
+            !secrets.contains_key(FORBIDDEN_KEY),
+            "{workflow_name} must not accept {FORBIDDEN_KEY}"
+        );
+        for token in FIXTURE_TOKENS {
+            let spec = mapping_field(secrets, token)
+                .as_mapping()
+                .unwrap_or_else(|| panic!("{workflow_name} secret `{token}` must be a mapping"));
+            assert_eq!(
+                spec.get("required").and_then(Value::as_bool),
+                Some(false),
+                "{workflow_name} secret `{token}` must be optional"
+            );
+        }
+    }
+
+    for (workflow_name, job_names) in [
+        ("ci.yml", &["lanes", "deep", "platforms", "quality"][..]),
+        (
+            "dispatch.yml",
+            &["gate", "platforms", "deep", "mutants", "quality"][..],
+        ),
+        ("run.yml", &["run", "dependent"][..]),
+    ] {
+        let workflow = github_workflow(workflow_name);
+        let jobs = workflow_jobs(&workflow);
+        for &job_name in job_names {
+            let job = workflow_job(jobs, job_name);
+            let secrets = mapping_field(job, "secrets")
+                .as_mapping()
+                .unwrap_or_else(|| panic!("{workflow_name} job `{job_name}` must map secrets"));
+            assert!(
+                !secrets.contains_key(FORBIDDEN_KEY),
+                "{workflow_name} job `{job_name}` must not forward {FORBIDDEN_KEY}"
+            );
+            for token in FIXTURE_TOKENS {
+                let expected = format!("${{{{ secrets.{token} }}}}");
+                assert_eq!(
+                    mapping_field(secrets, token).as_str(),
+                    Some(expected.as_str()),
+                    "{workflow_name} job `{job_name}` must forward {token}"
+                );
+            }
+        }
+    }
+
+    let lane = github_workflow("lane.yml");
+    let run_step = named_step(workflow_job(workflow_jobs(&lane), "run"), "Run the lane");
+    let env = mapping_field(run_step, "env")
+        .as_mapping()
+        .expect("Run the lane env mapping");
+    assert!(
+        !env.contains_key(FORBIDDEN_KEY),
+        "lane.yml must not expose {FORBIDDEN_KEY}"
+    );
+    for token in FIXTURE_TOKENS {
+        let expected = format!("${{{{ secrets.{token} }}}}");
+        assert_eq!(
+            mapping_field(env, token).as_str(),
+            Some(expected.as_str()),
+            "lane.yml Run the lane must expose {token}"
+        );
     }
 }

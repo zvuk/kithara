@@ -202,7 +202,9 @@ enum CrossfadeFlavor {
 
 impl CrossfadeFlavor {
     fn player_config(self) -> OfflinePlayerOptions {
-        let builder = OfflinePlayerOptions::builder().crossfade_duration(CROSSFADE_SECS);
+        let builder = OfflinePlayerOptions::builder()
+            .crossfade_duration(CROSSFADE_SECS)
+            .block_on_underrun(true);
         match self {
             Self::Plain => builder.build(),
             Self::Eq => builder.eq_layout(generate_log_spaced_bands(10)).build(),
@@ -538,18 +540,27 @@ async fn natural_eof_advance_with_late_variant_switch_flac(
 #[case::flac(
     SAMPLE_RATE,
     collapse_short_unknown_islands,
+    false,
     "app-layer crossfade FLAC"
 )]
 #[case::flac_resampled_48k(
     RESAMPLED_RENDER_RATE,
     collapse_resampled_noise_islands,
+    false,
     "app-layer crossfade resampled FLAC"
+)]
+#[case::flac_resampled_48k_paced(
+    RESAMPLED_RENDER_RATE,
+    collapse_resampled_noise_islands,
+    true,
+    "app-layer crossfade resampled FLAC paced"
 )]
 async fn natural_eof_advance_app_layer_crossfade_advance(
     #[future(awt)] crossfade_tracks: (TestServerHelper, [Url; 2]),
     temp_dir: TestTempDir,
     #[case] render_sample_rate: u32,
     #[case] collapse_runs: fn(&[ClassRun]) -> Vec<ClassRun>,
+    #[case] paced: bool,
     #[case] label: &str,
 ) {
     let (_server, sources) = crossfade_tracks;
@@ -557,7 +568,7 @@ async fn natural_eof_advance_app_layer_crossfade_advance(
         &sources,
         &temp_dir,
         render_sample_rate,
-        crossfade_eq_stretch_player_config(),
+        crossfade_eq_stretch_player_config(!paced),
     )
     .await;
 
@@ -565,6 +576,7 @@ async fn natural_eof_advance_app_layer_crossfade_advance(
         &setup.queue,
         &setup.harness,
         render_sample_rate,
+        paced,
     )
     .await;
     assert_provenance_headroom(&rendered, label);
@@ -598,7 +610,7 @@ async fn natural_eof_advance_app_layer_crossfade_advance_flac_resampled_48k_real
         &sources,
         &temp_dir,
         RESAMPLED_RENDER_RATE,
-        crossfade_eq_stretch_player_config(),
+        crossfade_eq_stretch_player_config(true),
     )
     .await;
 
@@ -608,6 +620,7 @@ async fn natural_eof_advance_app_layer_crossfade_advance_flac_resampled_48k_real
         RESAMPLED_RENDER_RATE,
         REAL_GEOMETRY_BLOCK_BUDGET,
         REAL_GEOMETRY_DURATION_WAIT_SECS,
+        false,
     )
     .await;
     assert_provenance_headroom(
@@ -1331,6 +1344,7 @@ struct RenderProgress {
     rendered: Vec<f32>,
     classes: Vec<FrameClass>,
     peak: f32,
+    peak_at_detection: f32,
     descending_seen_at: Option<usize>,
 }
 
@@ -1366,9 +1380,10 @@ async fn run_crossfade_flac_case(
     setup.close().await;
 }
 
-fn crossfade_eq_stretch_player_config() -> OfflinePlayerOptions {
+fn crossfade_eq_stretch_player_config(block_on_underrun: bool) -> OfflinePlayerOptions {
     OfflinePlayerOptions::builder()
         .crossfade_duration(CROSSFADE_SECS)
+        .block_on_underrun(block_on_underrun)
         .eq_layout(generate_log_spaced_bands(10))
         .warp(WarpConfig::builder().build())
         .build()
@@ -1385,8 +1400,8 @@ async fn setup_queue_with_sample_rate(
 ) -> QueueSetup {
     let harness = OfflinePlayer::with_sample_rate(
         OfflinePlayerOptions::builder()
-            .block_on_underrun(true)
             .crossfade_duration(0.0)
+            .block_on_underrun(true)
             .build(),
         render_sample_rate,
     )
@@ -1432,8 +1447,8 @@ async fn setup_queue_with_sample_rate(
 async fn setup_multivariant_flac_queue(sources: &[Url; 2], temp_dir: &TestTempDir) -> QueueSetup {
     let harness = OfflinePlayer::with_sample_rate(
         OfflinePlayerOptions::builder()
-            .block_on_underrun(true)
             .crossfade_duration(0.0)
+            .block_on_underrun(true)
             .build(),
         SAMPLE_RATE,
     )
@@ -1523,6 +1538,7 @@ async fn setup_sine_aac_queue(sources: &[Url; 2], temp_dir: &TestTempDir) -> Que
     let harness = OfflinePlayer::with_sample_rate(
         OfflinePlayerOptions::builder()
             .crossfade_duration(0.0)
+            .block_on_underrun(true)
             .build(),
         SAMPLE_RATE,
     )
@@ -1760,6 +1776,7 @@ async fn render_app_layer_crossfade_until_b_with_postroll(
     queue: &QueueControl<TestPools>,
     harness: &OfflinePlayer,
     render_sample_rate: u32,
+    paced: bool,
 ) -> (Vec<f32>, usize) {
     render_app_layer_crossfade_until_b_with_postroll_config(
         queue,
@@ -1767,6 +1784,7 @@ async fn render_app_layer_crossfade_until_b_with_postroll(
         render_sample_rate,
         CROSSFADE_BLOCK_BUDGET,
         CROSSFADE_DURATION_WAIT_SECS,
+        paced,
     )
     .await
 }
@@ -1779,7 +1797,9 @@ async fn render_app_layer_crossfade_until_b_with_postroll_config(
     render_sample_rate: u32,
     block_budget: usize,
     duration_wait_secs: f64,
+    paced: bool,
 ) -> (Vec<f32>, usize) {
+    let block_duration = paced.then(|| render_block_duration(render_sample_rate));
     let mut progress = RenderProgress::new();
     let mut expected_a_end_frame: Option<usize> = None;
     let mut auto_advanced_index: Option<usize> = None;
@@ -1803,6 +1823,9 @@ async fn render_app_layer_crossfade_until_b_with_postroll_config(
             expected_a_end_frame = Some(frames_from_secs(duration, render_sample_rate));
         }
 
+        if let Some(delay) = block_duration {
+            time::sleep(delay).await;
+        }
         if (queue.current_index(), queue.position_seconds()) != before {
             hang_reset!();
         }
@@ -1985,6 +2008,7 @@ impl RenderProgress {
             rendered: Vec::new(),
             classes: Vec::new(),
             peak: 0.0,
+            peak_at_detection: 0.0,
             descending_seen_at: None,
         }
     }
@@ -1997,6 +2021,28 @@ impl RenderProgress {
     ) {
         let mut block_left = deinterleave_left(block, usize::from(CHANNELS));
         self.peak = self.peak.max(max_abs(&block_left));
+        self.rendered.extend_from_slice(block);
+
+        if self.descending_seen_at.is_some() && self.peak > self.peak_at_detection {
+            let left_raw = deinterleave_left(&self.rendered, usize::from(CHANNELS));
+            let left = normalize_with_gain(&left_raw, self.peak);
+            self.classes = classify_windows(&left, WINDOW_FRAMES, class_tolerance);
+            self.descending_seen_at = detect_descending_from.and_then(|min_frame| {
+                first_sustained_window(
+                    &self.classes,
+                    FrameClass::Descending,
+                    min_frame,
+                    WINDOW_FRAMES,
+                )
+                .map(frame_for_window)
+            });
+            self.peak_at_detection = if self.descending_seen_at.is_some() {
+                self.peak
+            } else {
+                0.0
+            };
+            return;
+        }
 
         if self.peak > MIN_RENDER_PEAK {
             for sample in &mut block_left {
@@ -2017,9 +2063,10 @@ impl RenderProgress {
                 )
                 .map(frame_for_window)
             });
+            if self.descending_seen_at.is_some() {
+                self.peak_at_detection = self.peak;
+            }
         }
-
-        self.rendered.extend_from_slice(block);
     }
 
     fn rendered_frames(&self) -> usize {
@@ -2101,6 +2148,39 @@ fn render_progress_incremental_detection_matches_full_rescan() {
     }
 
     assert_eq!(actual.descending_seen_at, Some(7 * BLOCK_FRAMES));
+}
+
+#[kithara::test(native, flash(false))]
+fn render_progress_revalidates_descending_detection_after_peak_growth() {
+    let make_block = |index: usize, pattern: Wave, gain: f32| -> Vec<f32> {
+        (0..BLOCK_FRAMES)
+            .flat_map(|frame| {
+                let sample = f32::from(pattern.sample(index * BLOCK_FRAMES + frame, SAMPLE_RATE))
+                    / 32768.0
+                    * gain;
+                [sample, sample]
+            })
+            .collect()
+    };
+
+    let mut progress = RenderProgress::new();
+    progress.push_block(
+        &make_block(0, Wave::SawtoothDescending, 0.25),
+        ASCENDING_TOL,
+        Some(0),
+    );
+    assert_eq!(progress.descending_seen_at, Some(0));
+
+    // A later higher peak shrinks the earlier block below the descending slope threshold.
+    progress.push_block(&make_block(1, Wave::Sawtooth, 1.0), ASCENDING_TOL, Some(0));
+    assert_eq!(progress.descending_seen_at, None);
+
+    progress.push_block(
+        &make_block(2, Wave::SawtoothDescending, 1.0),
+        ASCENDING_TOL,
+        Some(0),
+    );
+    assert_eq!(progress.descending_seen_at, Some(2 * BLOCK_FRAMES));
 }
 
 struct ToneRenderProgress {

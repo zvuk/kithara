@@ -90,7 +90,11 @@ fn feed(
         .continue_value()
         .expect("prepared input");
     let end = meta.frame_offset + u64::try_from(frames).expect("fed frames");
-    (law, end, output.as_ref().map(starts).unwrap_or_default())
+    (
+        law,
+        end,
+        output.as_ref().map_or_else(Default::default, starts),
+    )
 }
 
 /// Drains a source cut to `revision` and returns the starts it emits.
@@ -118,7 +122,7 @@ fn cut(renderer: &mut WarpRenderer<TestPools>, revision: u64) -> Vec<(u128, u128
 fn expected(law: SourceSpan, end: u64) -> (Vec<(u128, u128)>, Fraction) {
     let starts = (0..law.output_frames())
         .map(|frame| fraction(law.source_ratio_at(frame).expect("law start")))
-        .take_while(|start| start.numerator / start.denominator.get() < u128::from(end))
+        .take_while(|start| start.numerator / start.denominator < u128::from(end))
         .collect::<Vec<_>>();
     let count = u64::try_from(starts.len()).expect("output count");
     assert!(count < law.output_frames(), "the law reaches past the cut");

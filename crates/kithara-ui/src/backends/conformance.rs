@@ -27,13 +27,12 @@ use vello::{
     kurbo::Affine,
     peniko::{Color as VelloColor, color::palette::css::BLACK},
     wgpu::{
-        Device, DeviceDescriptor, Extent3d, Instance, InstanceDescriptor, Queue,
-        RequestAdapterOptions, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages,
-        TextureViewDescriptor,
+        Device, DeviceDescriptor, Extent3d, Queue, RequestAdapterOptions, TextureDescriptor,
+        TextureDimension, TextureFormat, TextureUsages, TextureViewDescriptor,
     },
 };
 
-use super::{VelloBackend, read_back, replay_ordered};
+use super::{VelloBackend, read_back, replay_ordered, vello_instance};
 use crate::{
     backends::finish,
     builtin,
@@ -593,7 +592,7 @@ pub(crate) struct Rasteriser {
 
 impl Rasteriser {
     pub(crate) fn new() -> Result<Self, String> {
-        let instance = Instance::new(&InstanceDescriptor::default());
+        let instance = vello_instance();
         let adapter = block_on(instance.request_adapter(&RequestAdapterOptions::default()))
             .map_err(|error| format!("no wgpu adapter: {error}"))?;
         let (device, queue) = block_on(adapter.request_device(&DeviceDescriptor::default()))

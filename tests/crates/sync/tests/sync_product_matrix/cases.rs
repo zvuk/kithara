@@ -28,18 +28,16 @@ pub(crate) const SECONDS_PER_MINUTE: f64 = 60.0;
 pub(crate) const CUE: Start = Start::Seconds(3.25);
 
 /// The beat grid every synthetic rhythm fixture was rendered on.
-pub(crate) fn synthetic_grid() -> ArtifactSource<BeatGridModel> {
+pub(crate) fn synthetic_grid() -> Arc<BeatGridModel> {
     let model =
         serde_json::from_slice(kithara_test_fixtures::assets::synthetic_grid_default().bytes())
             .expect("prepared synthetic rhythm grid");
-    ArtifactSource::Value(Arc::new(model))
+    Arc::new(model)
 }
 
 #[kithara::test(native)]
 fn prepared_synthetic_grid_preserves_the_authored_score() {
-    let ArtifactSource::Value(model) = synthetic_grid() else {
-        panic!("synthetic grid is a prepared value");
-    };
+    let model = synthetic_grid();
     let raw = model.as_raw();
     assert_eq!(raw.schema_version, SCHEMA_VERSION);
     assert_eq!(raw.model_id, "synthetic-rhythm");
@@ -77,9 +75,7 @@ fn prepared_synthetic_grid_covers_the_complete_authored_pcm() {
         BeatGridRevision, BeatGridSnapshot, MapPoint, MapPosition,
     };
 
-    let ArtifactSource::Value(model) = synthetic_grid() else {
-        panic!("synthetic grid is a prepared value");
-    };
+    let model = synthetic_grid();
     let rate = NonZeroU32::new(48_000).expect("authored sample rate");
     let media = Duration::from_nanos(11_930_854_167) - Duration::from_nanos(23_020_833);
     assert_eq!(media, Duration::from_nanos(11_907_833_334));
@@ -469,10 +465,10 @@ pub(crate) const CROSS_STYLE: &[&str] = &[
 /// Richie Hawtin - The Tunnel, a straight-kick track with a steady grid.
 pub(crate) const TUNNEL: &[&str] = &["library_mp3_zvuk_27390231"];
 /// A straight 48 kHz techno track, the Tunnel's counterpart at the session rate.
-pub(crate) const NEWTECHNO: &[&str] = &["library_flac_newtechno"];
-/// Newtechno's grid states no bars: its detected downbeats disagree on the
+pub(crate) const ZVUK_176114086: &[&str] = &["library_flac_48k_zvuk_176114086"];
+/// Zvuk 176114086's grid states no bars: its detected downbeats disagree on the
 /// bar phase. Its second phrase, where the full groove enters, opens on
 /// analysed beat 64.
-pub(crate) const NEWTECHNO_PHRASE: Start = Start::Beat(64);
+pub(crate) const ZVUK_176114086_PHRASE: Start = Start::Beat(64);
 /// The Tunnel's fifth bar: a cue well inside the track, on its kick.
 pub(crate) const TUNNEL_CUE: Start = Start::bar(4);

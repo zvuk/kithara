@@ -11,8 +11,8 @@ use kithara_integration_tests::{
 use num_traits::AsPrimitive;
 
 use super::sync_product_matrix::{
-    Audible, BLOCK_FRAMES, CHANNELS, NEWTECHNO_PHRASE, PreparedSources, ProductHarness,
-    REAL_TRACK_FOUR_DECK_SYNC, REAL_TRACK_SYNC, SyncCase, newtechno_sources, tunnel_sources,
+    Audible, BLOCK_FRAMES, CHANNELS, PreparedSources, ProductHarness, REAL_TRACK_FOUR_DECK_SYNC,
+    REAL_TRACK_SYNC, SyncCase, ZVUK_176114086_PHRASE, tunnel_sources, zvuk_176114086_sources,
 };
 
 const CAPTURE_FRAMES: usize = 48_000 * 6;
@@ -205,11 +205,11 @@ async fn sync_listening_mix_is_not_quieter_than_a_solo_deck(
 #[case::tunnel_tempo_127(tunnel_sources().await, Start::bar(0), REAL_TRACK_SYNC, &[Some(127.0)])]
 #[case::tunnel_tempo_145(tunnel_sources().await, Start::bar(0), REAL_TRACK_SYNC, &[Some(145.0)])]
 #[case::tunnel_four_deck_host_120(tunnel_sources().await, Start::bar(0), REAL_TRACK_FOUR_DECK_SYNC, &[None])]
-#[case::newtechno_tempo_default(newtechno_sources().await, NEWTECHNO_PHRASE, REAL_TRACK_SYNC, &[None])]
-#[case::newtechno_tempo_96(newtechno_sources().await, NEWTECHNO_PHRASE, REAL_TRACK_SYNC, &[Some(96.0)])]
-#[case::newtechno_tempo_127(newtechno_sources().await, NEWTECHNO_PHRASE, REAL_TRACK_SYNC, &[Some(127.0)])]
-#[case::newtechno_tempo_145(newtechno_sources().await, NEWTECHNO_PHRASE, REAL_TRACK_SYNC, &[Some(145.0)])]
-#[case::newtechno_four_deck_host_120(newtechno_sources().await, NEWTECHNO_PHRASE, REAL_TRACK_FOUR_DECK_SYNC, &[None])]
+#[case::zvuk_176114086_tempo_default(zvuk_176114086_sources().await, ZVUK_176114086_PHRASE, REAL_TRACK_SYNC, &[None])]
+#[case::zvuk_176114086_tempo_96(zvuk_176114086_sources().await, ZVUK_176114086_PHRASE, REAL_TRACK_SYNC, &[Some(96.0)])]
+#[case::zvuk_176114086_tempo_127(zvuk_176114086_sources().await, ZVUK_176114086_PHRASE, REAL_TRACK_SYNC, &[Some(127.0)])]
+#[case::zvuk_176114086_tempo_145(zvuk_176114086_sources().await, ZVUK_176114086_PHRASE, REAL_TRACK_SYNC, &[Some(145.0)])]
+#[case::zvuk_176114086_four_deck_host_120(zvuk_176114086_sources().await, ZVUK_176114086_PHRASE, REAL_TRACK_FOUR_DECK_SYNC, &[None])]
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
 async fn record_sync_listening_wavs(
     #[case] provider: PreparedSources,

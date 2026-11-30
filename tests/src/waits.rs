@@ -394,12 +394,8 @@ pub async fn render_until_position(
     let mut last_position = player.position();
     let mut stall_ticks: u64 = 0;
     loop {
-        hang_tick!(format!(
-            "rendered {rendered}/{max_blocks} blocks; position={last_position}, target={until_position}"
-        ));
         let this = max_blocks.saturating_sub(rendered).clamp(1, BATCH);
         for _ in 0..this {
-            hang_tick!(format!("rendering a block toward {until_position}"));
             drop(player.render(block_frames).await);
         }
         rendered = rendered.saturating_add(this);
@@ -412,6 +408,9 @@ pub async fn render_until_position(
             last_position = position;
             stall_ticks = 0;
         } else {
+            hang_tick!(format!(
+                "rendered {rendered}/{max_blocks} blocks; position={last_position}, target={until_position}"
+            ));
             stall_ticks = stall_ticks.saturating_add(1);
             assert!(
                 stall_ticks <= max_stall_ticks,

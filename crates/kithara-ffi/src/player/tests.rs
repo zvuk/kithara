@@ -364,6 +364,40 @@ fn play_retries_a_failed_track_from_a_thread_without_a_runtime() {
     assert_eq!(player.item_count(), 1);
 }
 
+#[kithara::test]
+fn replacement_player_loads_after_dropping_first_player() {
+    crate::mock::offline();
+    let first = AudioPlayer::new(FfiPlayerConfig::for_test()).expect("create first player");
+    let second = AudioPlayer::new(FfiPlayerConfig::for_test()).expect("create replacement player");
+    drop(first);
+
+    let (loaded_tx, loaded_rx) = mpsc::channel();
+    second.set_observer(Arc::new(PlayerSignal {
+        matches: |event| {
+            matches!(
+                event,
+                FfiPlayerEvent::TrackStatusChanged {
+                    status: FfiTrackStatus::Loaded,
+                    ..
+                }
+            )
+        },
+        signal: loaded_tx,
+    }));
+
+    let path = assets::sine_wav_a440_100_frames()
+        .path()
+        .expect("local WAV fixture");
+    let item = test_item(path.to_str().expect("UTF-8 fixture path"));
+    second
+        .append(Arc::clone(&item))
+        .expect("replacement queue accepts the item");
+    second
+        .select(&item, FfiTransition::None)
+        .expect("replacement queue starts loading the item");
+    wait_for_player_signal(&loaded_rx);
+}
+
 #[kithara::allow_block]
 #[kithara::flash(io)]
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(2))]
