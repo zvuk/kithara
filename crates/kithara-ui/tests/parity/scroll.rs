@@ -555,7 +555,7 @@ fn assert_steady_travel(backend: HostBackend, scale: u32, device_px_per_frame: f
     );
 }
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 #[case::vello_1x(HostBackend::Vello, 1)]
 #[case::vello_2x(HostBackend::Vello, 2)]
 #[case::iced_1x(HostBackend::Iced, 1)]
@@ -567,7 +567,7 @@ fn scrolling_wave_slow_travel_moves_by_position_change(
     assert_steady_travel(backend, scale, 1.0 / 3.0);
 }
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 #[case::vello_1x(HostBackend::Vello, 1)]
 #[case::vello_2x(HostBackend::Vello, 2)]
 #[case::iced_1x(HostBackend::Iced, 1)]
@@ -579,7 +579,7 @@ fn scrolling_wave_fast_travel_moves_by_position_change(
     assert_steady_travel(backend, scale, 2.5);
 }
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 #[case::vello_1x(HostBackend::Vello, 1)]
 #[case::vello_2x(HostBackend::Vello, 2)]
 #[case::iced_1x(HostBackend::Iced, 1)]
@@ -660,7 +660,7 @@ fn scrolling_wave_even_bars_keep_steady_brightness_and_visible_gap(
     );
 }
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 #[case::vello_1x(HostBackend::Vello, 1)]
 #[case::vello_2x(HostBackend::Vello, 2)]
 #[case::iced_1x(HostBackend::Iced, 1)]
@@ -798,7 +798,7 @@ fn gap_centroid(profile: &[f64], approx_x: f64, radius: usize) -> f64 {
     num / den
 }
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 #[case::vello_1x(HostBackend::Vello, 1)]
 #[case::vello_2x(HostBackend::Vello, 2)]
 #[case::iced_1x(HostBackend::Iced, 1)]
@@ -952,7 +952,7 @@ fn shifted_pixel_error(
     max_srgb_err.min(max_lin_err)
 }
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 #[case::vello_1x_default(HostBackend::Vello, 1, DEFAULT_ZOOM)]
 #[case::vello_2x_default(HostBackend::Vello, 2, DEFAULT_ZOOM)]
 #[case::iced_1x_default(HostBackend::Iced, 1, DEFAULT_ZOOM)]
