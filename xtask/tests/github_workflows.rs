@@ -3963,11 +3963,11 @@ fn the_host_can_build_the_toolchain_without_provisioning_services() {
     let steps = mapping_field(job, "steps").as_sequence().unwrap();
     for (command, condition) in [
         (
-            "just ci host provision",
+            "cargo run --locked -p xtask --bin xtask -- ci host provision",
             "${{ inputs.operation == 'provision' }}",
         ),
         (
-            "just ci host linux image toolchain",
+            "cargo run --locked -p xtask --bin xtask -- ci host linux image toolchain",
             "${{ inputs.operation == 'toolchain-image' }}",
         ),
     ] {

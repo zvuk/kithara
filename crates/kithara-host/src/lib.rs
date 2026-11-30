@@ -18,7 +18,7 @@ pub use api::{CrossfaderBus, Tap, crossfader_gain};
 pub use error::PlayError;
 pub use host::{
     Host, HostConfig, HostOwned, HostPoster, HostSettings, HostSettingsChange, HostSettingsControl,
-    HostSettingsExec,
+    HostSettingsExec, RealtimeOutput,
 };
 pub use kithara_play::SessionSampleRate;
 pub use rt::{MetronomeConfig, MetronomeConfigChange, MetronomeConfigControl};

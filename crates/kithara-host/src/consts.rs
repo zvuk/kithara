@@ -11,14 +11,35 @@ pub(crate) const WEB_RENDER_QUANTUM: usize = 128;
 #[cfg(target_arch = "wasm32")]
 pub(crate) const WEB_OUTPUT_SAMPLES: usize = 256;
 
-/// Firewheel's existing processing limit when the device chooses its callback size.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) const SESSION_OUTPUT_MAX_BLOCK_FRAMES: NonZeroU32 =
-    NonZeroU32::new(1024).expect("nonzero graph block limit");
+mod native {
+    use super::{Duration, NonZeroU32};
 
-/// Fixed conversion scratch holds at least one frame for every nonzero CPAL u16 channel count.
+    /// Firewheel's existing processing limit when the device chooses its callback size.
+    pub(crate) const SESSION_OUTPUT_MAX_BLOCK_FRAMES: NonZeroU32 =
+        NonZeroU32::new(1024).expect("nonzero graph block limit");
+
+    /// Fixed conversion scratch holds at least one frame for every nonzero CPAL u16 channel count.
+    pub(crate) const SESSION_OUTPUT_CONVERSION_SAMPLES: usize = 65_536;
+
+    /// Default block size for device-free paced realtime output.
+    pub(crate) const PACED_OUTPUT_BLOCK_FRAMES: NonZeroU32 = match NonZeroU32::new(512) {
+        Some(value) => value,
+        None => unreachable!(),
+    };
+
+    /// Stereo interleaved channel count for device-free paced realtime output.
+    pub(crate) const PACED_OUTPUT_CHANNELS: usize = 2;
+
+    /// Maximum lag before the paced realtime loop resets its deadline to `now`.
+    pub(crate) const PACED_OUTPUT_MAX_CATCHUP_LAG: Duration = Duration::from_millis(250);
+
+    /// Thread name for the device-free paced realtime output loop.
+    pub(crate) const PACED_OUTPUT_THREAD: &str = "host-paced-output";
+}
+
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) const SESSION_OUTPUT_CONVERSION_SAMPLES: usize = 65_536;
+pub(crate) use native::*;
 
 pub(crate) const DEFAULT_SAMPLE_RATE: NonZeroU32 = match NonZeroU32::new(44_100) {
     Some(sample_rate) => sample_rate,

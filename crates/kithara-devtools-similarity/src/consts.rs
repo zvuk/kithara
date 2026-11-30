@@ -1,0 +1,3 @@
+pub(crate) const SIMILARITY_CONFIG_REL: &str = ".config/similarity.toml";
+pub(crate) const SIMILARITY_SCHEMA_VERSION: u32 = 3;
+pub(crate) const CONFIG_INSTALL_HINT: &str = "cargo install similarity-rs";

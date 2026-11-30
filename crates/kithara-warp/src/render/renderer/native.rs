@@ -98,7 +98,7 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
             self.spec.sample_rate,
             u64::try_from(output).map_err(|_| ElasticError::SampleCountOverflow)?,
         )?;
-        u64::try_from(numerator / denominator.get()).map_err(|_| ElasticError::SampleCountOverflow)
+        u64::try_from(numerator / denominator).map_err(|_| ElasticError::SampleCountOverflow)
     }
 
     pub(super) fn native_boundary_at(
@@ -275,7 +275,7 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
         let (numerator, denominator) = span
             .source_ratio_at(0)
             .ok_or(ElasticError::SampleCountOverflow)?;
-        let cue = u64::try_from(numerator / denominator.get())
+        let cue = u64::try_from(numerator / denominator)
             .map_err(|_| ElasticError::SampleCountOverflow)?;
         let lookahead_end = cue
             .checked_add(

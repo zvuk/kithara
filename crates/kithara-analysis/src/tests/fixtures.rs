@@ -101,8 +101,7 @@ pub(super) fn artifacts(snapshot: &TrackAnalysis) -> Artifacts {
             .expect("the waveform slot is configured"),
         snapshot
             .beat()
-            .map(|beat| beat.artifact().beats().to_vec())
-            .unwrap_or_default(),
+            .map_or_else(Default::default, |beat| beat.artifact().beats().to_vec()),
     )
 }
 

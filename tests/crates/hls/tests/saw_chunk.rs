@@ -95,16 +95,14 @@ pub(crate) fn check_fractional_saw(
         if frame == frames {
             break;
         }
-        let native = usize::try_from(raw.0 / raw.1.get()).map_err(|error| error.to_string())?;
+        let native = usize::try_from(raw.0 / raw.1).map_err(|error| error.to_string())?;
         if source_frames.is_some_and(|frames| native >= frames.get()) {
             return Err(format!(
                 "saw frame {frame} lies outside the source: raw={raw:?}"
             ));
         }
         let current = f64::from(wave.sample(native, span.sample_rate().get())) / 32_768.0;
-        let fraction = (raw.0 % raw.1.get())
-            .to_f64()
-            .ok_or("saw fraction overflows")?
+        let fraction = (raw.0 % raw.1).to_f64().ok_or("saw fraction overflows")?
             / raw.1.get().to_f64().ok_or("saw denominator overflows")?;
         let expected = if fraction == 0.0 {
             current

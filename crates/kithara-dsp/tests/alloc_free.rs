@@ -297,7 +297,7 @@ fn elementwise_kernels_and_fade_gains_never_allocate() {
         for channels in [NonZeroUsize::MIN, TWO, SIX] {
             assert_eq!(
                 kithara_dsp::crossfade_linear(&input, &mut acc, channels, 1, FRAMES),
-                FRAMES / channels.get()
+                FRAMES / channels
             );
         }
         assert_eq!(kithara_dsp::multiply_in_place(&mut acc, &input), FRAMES);
