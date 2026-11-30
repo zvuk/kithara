@@ -114,7 +114,7 @@ impl Regular {
             }
             previous = Some(beat.ordinal);
         }
-        let mut beats = Vec::with_capacity(len);
+        let mut beats: Vec<GridBeat> = Vec::with_capacity(len);
         for index in 0..len {
             beats.push(
                 self.beat(index)
