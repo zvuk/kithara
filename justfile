@@ -12,6 +12,9 @@ sccache := `command -v sccache >/dev/null 2>&1 && printf sccache || true`
 kache := `command -v kache >/dev/null 2>&1 && printf kache || true`
 export RUSTC_WRAPPER := env_var_or_default("RUSTC_WRAPPER", if kache == "" { sccache } else { kache })
 export KACHE_FALLBACK := if kache == "" { "" } else { sccache }
+# Seal non-hermetic -sys OUT_DIRs into canonical out-dirs/v2 locally; keep off in CI
+# so target snapshot archives never capture host symlinks.
+export KACHE_BUILD_SCRIPT_HERMETIC := env_var_or_default("KACHE_BUILD_SCRIPT_HERMETIC", if env_var_or_default("CI_JOB_ID", "") + env_var_or_default("GITHUB_RUN_ID", "") != "" { "" } else { if kache == "" { "" } else { "1" } })
 
 # cc-rs puts kache in front of a build script's C compile on its own; a CMake
 # build takes it as its compiler launcher, so the compiler CMake records stays

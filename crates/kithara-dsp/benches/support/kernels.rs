@@ -995,7 +995,10 @@ fn prepare_crossover(
         CrossoverImplementation::Entry => Some(2),
     };
     let kernel = route.map(|route| {
-        kithara_dsp::routes::crossover::forms::<2, Vec<f32>>()[route].1
+        kithara_dsp::routes::crossover::routes()
+            .nth(route)
+            .expect("crossover route")
+            .1
     });
     CrossoverPrepared {
         baseline: matches!(implementation, CrossoverImplementation::Df1)

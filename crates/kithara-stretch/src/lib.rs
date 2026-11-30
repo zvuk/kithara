@@ -14,7 +14,7 @@ mod kind;
 pub use kind::{BackendCapabilities, StretchKind};
 
 mod factory;
-pub use factory::{build_engine, build_varispeed_engine};
+pub use factory::{backend_capabilities, build_engine, build_varispeed_engine};
 
 mod backends;
 
