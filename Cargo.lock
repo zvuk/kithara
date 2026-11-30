@@ -6861,6 +6861,7 @@ dependencies = [
  "bitflags 2.13.2",
  "fieldwork",
  "proc-macro2",
+ "quote",
  "syn 3.0.6",
 ]
 

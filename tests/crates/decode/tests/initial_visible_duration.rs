@@ -386,17 +386,10 @@ async fn assert_complete_aac_presentation(asset: SignalAsset, bytes: &[u8], url:
     DecoderBackend::default()
 )]
 #[case::aac(SignalAsset::PROFILE_M4A_AAC_44100_2CH, DecoderBackend::default())]
-#[cfg_attr(
-    not(target_os = "android"),
-    case::symphonia_mp3(
+#[case::symphonia_mp3(
         SignalAsset::PROFILE_MP3_LIBMP3LAME_44100_2CH,
-        DecoderBackend::Symphonia
-    )
-)]
-#[cfg_attr(
-    not(target_os = "android"),
-    case::symphonia_aac(SignalAsset::PROFILE_M4A_AAC_44100_2CH, DecoderBackend::Symphonia)
-)]
+        DecoderBackend::Symphonia; cfg(not(android)))]
+#[case::symphonia_aac(SignalAsset::PROFILE_M4A_AAC_44100_2CH, DecoderBackend::Symphonia; cfg(not(android)))]
 async fn preloaded_original_pcm_preserves_its_origin_through_the_first_raw_seek(
     #[case] asset: SignalAsset,
     #[case] backend: DecoderBackend,

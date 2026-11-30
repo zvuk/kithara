@@ -5,7 +5,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use kithara_devtools::{Ctx, common::walker::walk_rs_files};
-use kithara_test_args::{TestArgs, TestFlags};
+use kithara_test_args::{CaseArgs, TestArgs, TestFlags};
 use syn::visit::{self, Visit};
 
 pub(super) fn check(ctx: &Ctx, packages: &[String]) -> Result<()> {
@@ -95,11 +95,40 @@ impl<'ast> Visit<'ast> for Marks {
                 Ok(args) if args.flags().contains(TestFlags::MIRI) => {
                     self.tests.push(function.sig.ident.to_string());
                 }
-                Ok(_) => {}
+                Ok(_) => self.marked_cases(function),
                 Err(error) => self.errors.push(format!("{}: {error}", function.sig.ident)),
             }
         }
         visit::visit_item_fn(self, function);
+    }
+}
+
+impl Marks {
+    fn marked_cases(&mut self, function: &syn::ItemFn) {
+        let cases = function.attrs.iter().filter(|attribute| {
+            attribute
+                .path()
+                .segments
+                .first()
+                .is_some_and(|segment| segment.ident == "case")
+        });
+        for (index, attribute) in cases.enumerate() {
+            let name = attribute.path().segments.get(1).map_or_else(
+                || format!("case_{}", index + 1),
+                |segment| segment.ident.to_string(),
+            );
+            let args = match &attribute.meta {
+                syn::Meta::List(_) => attribute.parse_args::<CaseArgs>(),
+                _ => Ok(CaseArgs::default()),
+            };
+            match args {
+                Ok(case) if case.miri() => {
+                    self.tests.push(format!("{}_{name}", function.sig.ident));
+                }
+                Ok(_) => {}
+                Err(error) => self.errors.push(format!("{}: {error}", function.sig.ident)),
+            }
+        }
     }
 }
 
@@ -130,12 +159,16 @@ mod tests {
                 async fn selected() {}
                 #[kithara::test] fn ordinary() {}
                 #[kithara::test(tokio)] async fn native() {}
+                #[kithara::test]
+                #[case::small(1; miri)]
+                #[case::large(2)]
+                fn sized(#[case] size: u8) {}
             }
         "#,
         )?;
         assert_eq!(
             marked_tests(&syntax).expect("valid attributes"),
-            ["selected"]
+            ["selected", "sized_small"]
         );
         let invalid = syn::parse_file("#[kithara::test(miri, typo)] fn broken() {}")?;
         assert!(marked_tests(&invalid).is_err());
