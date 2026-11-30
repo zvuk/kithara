@@ -412,11 +412,11 @@ async fn live_real_drm_playback_smoke(#[future(awt)] mixed_encrypted: (TestServe
         "kithara_audio=info,kithara::audio::pipeline::source=debug,kithara_hls=debug,kithara_stream=debug"
     )
 )]
-#[cfg_attr(not(target_os = "android"), case::hls_sw("HLS", DecoderBackend::Symphonia, mixed_plain().await))]
-#[cfg_attr(target_os = "android", case::hls_android("HLS", DecoderBackend::default(), mixed_plain().await))]
+#[case::hls_sw("HLS", DecoderBackend::Symphonia, mixed_plain().await; cfg(not(android)))]
+#[case::hls_android("HLS", DecoderBackend::default(), mixed_plain().await; cfg(android))]
 #[case::hls_hw(platform = apple, "HLS", DecoderBackend::Apple, mixed_plain().await)]
-#[cfg_attr(not(target_os = "android"), case::drm_sw("DRM", DecoderBackend::Symphonia, mixed_encrypted().await))]
-#[cfg_attr(target_os = "android", case::drm_android("DRM", DecoderBackend::default(), mixed_encrypted().await))]
+#[case::drm_sw("DRM", DecoderBackend::Symphonia, mixed_encrypted().await; cfg(not(android)))]
+#[case::drm_android("DRM", DecoderBackend::default(), mixed_encrypted().await; cfg(android))]
 #[case::drm_hw(platform = apple, "DRM", DecoderBackend::Apple, mixed_encrypted().await)]
 async fn live_ephemeral_revisit_sequence_regression(
     #[case] label: &str,
@@ -1021,11 +1021,11 @@ async fn live_ephemeral_small_cache_playback(
     hang_timeout_secs(3),
     tracing("kithara_audio=info,kithara_hls=info,kithara_stream=info")
 )]
-#[cfg_attr(not(target_os = "android"), case::hls_sw(false, "HLS", DecoderBackend::Symphonia, mixed_plain().await))]
-#[cfg_attr(target_os = "android", case::hls_android(false, "HLS", DecoderBackend::default(), mixed_plain().await))]
+#[case::hls_sw(false, "HLS", DecoderBackend::Symphonia, mixed_plain().await; cfg(not(android)))]
+#[case::hls_android(false, "HLS", DecoderBackend::default(), mixed_plain().await; cfg(android))]
 #[case::hls_hw(platform = apple, false, "HLS", DecoderBackend::Apple, mixed_plain().await)]
-#[cfg_attr(not(target_os = "android"), case::drm_sw(true, "DRM", DecoderBackend::Symphonia, mixed_encrypted().await))]
-#[cfg_attr(target_os = "android", case::drm_android(true, "DRM", DecoderBackend::default(), mixed_encrypted().await))]
+#[case::drm_sw(true, "DRM", DecoderBackend::Symphonia, mixed_encrypted().await; cfg(not(android)))]
+#[case::drm_android(true, "DRM", DecoderBackend::default(), mixed_encrypted().await; cfg(android))]
 #[case::drm_hw(platform = apple, true, "DRM", DecoderBackend::Apple, mixed_encrypted().await)]
 async fn live_ephemeral_small_cache_seek_stress(
     #[case] encrypted: bool,

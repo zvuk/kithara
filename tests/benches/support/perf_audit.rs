@@ -267,7 +267,7 @@ fn prepare_source_window(index: usize) -> NativeWork<impl FnMut()> {
     assert_eq!(output.frames(), expected_frames);
     let span = output.meta.source_span.expect("exact sampler mapping");
     let (numerator, denominator) = span.source_ratio_at(1).expect("fractional frame");
-    assert_ne!(numerator % denominator.get(), 0);
+    assert_ne!(numerator % denominator, 0);
     assert!(output.samples.iter().any(|value| *value != 0.0));
     let (mut renderer, mut chunk) = sampler_fixture(speed, &pcm, frames, terminal);
     NativeWork::new(move || {

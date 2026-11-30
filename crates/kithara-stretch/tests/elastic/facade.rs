@@ -1,11 +1,8 @@
 use super::*;
 
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn renders_exact_spans_at_both_declared_rate_edges(
     #[case] backend: StretchKind,
     stretch_pcm: &'static StretchPcm,
@@ -27,11 +24,8 @@ fn renders_exact_spans_at_both_declared_rate_edges(
 }
 
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn output_is_independent_of_request_partitioning(
     #[case] backend: StretchKind,
     stretch_pcm: &'static StretchPcm,
@@ -77,11 +71,8 @@ fn output_is_independent_of_request_partitioning(
 }
 
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn keeps_capabilities_stable_through_rate_changes(
     #[case] backend: StretchKind,
     stretch_pcm: &'static StretchPcm,
@@ -130,11 +121,8 @@ fn keeps_capabilities_stable_through_rate_changes(
 }
 
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn pitch_control_is_independent_of_exact_frame_advance(
     #[case] backend: StretchKind,
     stretch_pcm: &'static StretchPcm,
@@ -166,11 +154,8 @@ fn pitch_control_is_independent_of_exact_frame_advance(
 }
 
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn rejects_invalid_pitch_scales(#[case] backend: StretchKind) {
     const MIN_NATIVE_RANGE: f64 = 0.25;
     const MAX_NATIVE_RANGE: f64 = 4.0;
@@ -201,11 +186,8 @@ fn rejects_invalid_pitch_scales(#[case] backend: StretchKind) {
 }
 
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn terminal_flush_reaches_last_source_audio_at_each_rate(
     #[case] backend: StretchKind,
     stretch_pcm: &'static StretchPcm,
@@ -263,30 +245,12 @@ fn terminal_flush_reaches_last_source_audio_at_each_rate(
 }
 
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith_minimum(StretchKind::Signalsmith, 0.05)
-)]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith_unity(StretchKind::Signalsmith, 1.0)
-)]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith_maximum(StretchKind::Signalsmith, 4.0)
-)]
-#[cfg_attr(
-    feature = "stretch-bungee",
-    case::bungee_minimum(StretchKind::Bungee, 0.05)
-)]
-#[cfg_attr(
-    feature = "stretch-bungee",
-    case::bungee_unity(StretchKind::Bungee, 1.0)
-)]
-#[cfg_attr(
-    feature = "stretch-bungee",
-    case::bungee_maximum(StretchKind::Bungee, 4.0)
-)]
+#[case::signalsmith_minimum(StretchKind::Signalsmith, 0.05; cfg(feature = "stretch-signalsmith"))]
+#[case::signalsmith_unity(StretchKind::Signalsmith, 1.0; cfg(feature = "stretch-signalsmith"))]
+#[case::signalsmith_maximum(StretchKind::Signalsmith, 4.0; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee_minimum(StretchKind::Bungee, 0.05; cfg(feature = "stretch-bungee"))]
+#[case::bungee_unity(StretchKind::Bungee, 1.0; cfg(feature = "stretch-bungee"))]
+#[case::bungee_maximum(StretchKind::Bungee, 4.0; cfg(feature = "stretch-bungee"))]
 fn terminal_flush_drains_through_caller_sized_quantums(
     #[case] backend: StretchKind,
     #[case] rate: f64,
@@ -353,11 +317,8 @@ fn terminal_flush_drains_through_caller_sized_quantums(
 }
 
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn terminal_flush_reaches_each_new_rate_within_declared_latency(
     #[case] backend: StretchKind,
     stretch_pcm: &'static StretchPcm,
@@ -408,11 +369,8 @@ fn terminal_flush_reaches_each_new_rate_within_declared_latency(
 }
 
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn terminal_flush_reaches_practical_rate_edges_after_declared_latency(
     #[case] backend: StretchKind,
     stretch_pcm: &'static StretchPcm,
@@ -457,11 +415,8 @@ fn terminal_flush_reaches_practical_rate_edges_after_declared_latency(
 }
 
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn transitional_eof_preserves_every_indexed_marker(
     #[case] backend: StretchKind,
     stretch_pcm: &'static StretchPcm,
@@ -527,11 +482,8 @@ fn transitional_eof_preserves_every_indexed_marker(
 }
 
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn flush_rejects_partial_frame_storage_without_disarming_tail(
     #[case] backend: StretchKind,
     stretch_pcm: &'static StretchPcm,
@@ -567,11 +519,8 @@ fn flush_rejects_partial_frame_storage_without_disarming_tail(
 }
 
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn fresh_engine_has_no_terminal_tail(#[case] backend: StretchKind) {
     let mut engine = prepared_backend(backend, 8192, 8192);
     let mut terminal = vec![0.0; CONTROL_QUANTUM * CHANNELS];
@@ -583,11 +532,8 @@ fn fresh_engine_has_no_terminal_tail(#[case] backend: StretchKind) {
 }
 
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn reset_engine_has_no_terminal_tail(
     #[case] backend: StretchKind,
     stretch_pcm: &'static StretchPcm,
@@ -611,11 +557,8 @@ fn reset_engine_has_no_terminal_tail(
 }
 
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn reset_clears_stream_history_without_changing_capabilities(
     #[case] backend: StretchKind,
     stretch_pcm: &'static StretchPcm,
@@ -655,11 +598,8 @@ fn reset_clears_stream_history_without_changing_capabilities(
 }
 
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn preserves_tone_pitch_when_source_advance_changes(
     #[case] backend: StretchKind,
     stretch_pcm: &'static StretchPcm,
@@ -706,11 +646,8 @@ fn preserves_tone_pitch_when_source_advance_changes(
 }
 
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn rate_envelope_is_the_configured_practical_domain(#[case] backend: StretchKind) {
     let engine = prepared_backend(backend, 8192, 4096);
     let envelope = engine.capabilities().rate_envelope();
@@ -722,11 +659,8 @@ fn rate_envelope_is_the_configured_practical_domain(#[case] backend: StretchKind
 }
 
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn rejects_buffers_that_do_not_match_the_request(
     #[case] backend: StretchKind,
     stretch_pcm: &'static StretchPcm,
@@ -755,11 +689,8 @@ fn rejects_buffers_that_do_not_match_the_request(
 }
 
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn rejects_spans_beyond_the_prepared_block_limits(
     #[case] backend: StretchKind,
     stretch_pcm: &'static StretchPcm,
@@ -811,11 +742,8 @@ fn rejects_spans_beyond_the_prepared_block_limits(
 }
 
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-bungee", case::bungee(StretchKind::Bungee))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn plans_and_renders_one_block_of_continuous_source_spans(
     #[case] backend: StretchKind,
     stretch_pcm: &'static StretchPcm,

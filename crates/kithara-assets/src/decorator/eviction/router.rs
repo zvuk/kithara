@@ -57,18 +57,17 @@ impl EvictionRouter {
         let Some(root) = key.asset_root() else {
             return;
         };
-        let subscribers = self
-            .state
-            .lock()
-            .subscribers
-            .get(root)
-            .map(|subscribers| {
-                subscribers
-                    .values()
-                    .cloned()
-                    .collect::<Vec<mpsc::UnboundedSender<ResourceKey>>>()
-            })
-            .unwrap_or_default();
+        let subscribers =
+            self.state
+                .lock()
+                .subscribers
+                .get(root)
+                .map_or_else(Default::default, |subscribers| {
+                    subscribers
+                        .values()
+                        .cloned()
+                        .collect::<Vec<mpsc::UnboundedSender<ResourceKey>>>()
+                });
         for tx in subscribers {
             tx.send(key.clone()).ok();
         }

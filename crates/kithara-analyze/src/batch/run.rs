@@ -46,11 +46,11 @@ impl Batch {
             let output = output.clone();
             tasks.push(task::spawn(async move {
                 let outcome = engine.analyze(&track).await;
-                drop(permit);
                 output
                     .send((track, outcome))
                     .await
                     .map_err(|error| io::Error::other(error.to_string()))?;
+                drop(permit);
                 Ok(())
             }));
         }

@@ -5,7 +5,8 @@ mod owner;
 mod platform;
 mod settings;
 
-pub use config::HostConfig;
+pub(crate) use config::RealtimeStreamConfig;
+pub use config::{HostConfig, RealtimeOutput};
 pub use owner::{Host, HostOwned, HostPoster};
 pub use settings::{HostSettings, HostSettingsChange, HostSettingsControl, HostSettingsExec};
 

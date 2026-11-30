@@ -80,6 +80,7 @@ async fn same_item_catalogue_replacement_keeps_the_linked_pcm_phase(
                 .run(move || owner.replace_source(item, incoming))
                 .await
                 .expect("catalogue replacement reaches the Queue");
+            gate.wait_until_body_pending().await;
         }
         pcm.extend(rig.capture_frames(case, second, 128).await);
         if replace {

@@ -4,7 +4,11 @@ import Kithara
 import Testing
 
 @Suite("Integration regressions (iOS)", .serialized)
-struct IntegrationRegressionsIOS {}
+struct IntegrationRegressionsIOS {
+    init() throws {
+        try Kithara.setHostOutput(.null)
+    }
+}
 
 extension IntegrationRegressionsIOS {
     @Test("An interruption pauses playback")
