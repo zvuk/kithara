@@ -83,6 +83,12 @@ impl Waveform {
         self.buckets.iter().copied().map(Bucket::from)
     }
 
+    /// Stored band heights, left then right, each side in frequency order.
+    #[must_use]
+    pub fn quantized_buckets(&self) -> &[[u8; 8]] {
+        &self.buckets
+    }
+
     /// Append the versioned waveform encoding to caller-owned storage.
     pub fn write_to(&self, out: &mut Vec<u8>) {
         kithara_blob::write_to(self, out);
@@ -277,6 +283,10 @@ mod bytes_tests {
         let bytes = to_bytes(&wave);
         assert_eq!(bytes.len(), 20);
         assert_eq!(&bytes[12..], &[0, 64, 128, 255, 255, 128, 64, 0]);
+        assert_eq!(
+            wave.quantized_buckets(),
+            &[[0, 64, 128, 255, 255, 128, 64, 0]]
+        );
         let admitted = wave.buckets().next().expect("one bucket");
         assert!((admitted.left()[1] - 0.25).abs() <= 0.5 / 255.0);
     }
