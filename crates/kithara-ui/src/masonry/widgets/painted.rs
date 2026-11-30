@@ -256,6 +256,10 @@ where
     }
 
     fn draw_list(&mut self, bounds: Rect) -> DrawList {
+        self.draw_list_at(bounds, 1.0)
+    }
+
+    fn draw_list_at(&mut self, bounds: Rect, scale: f32) -> DrawList {
         self.repaint = false;
         let mut list = self
             .pools
@@ -276,12 +280,13 @@ where
                 self.index.visual(),
             );
         } else {
-            self.painter.draw(
+            self.painter.draw_at_scale(
                 &mut list,
                 &mut self.text,
                 &self.data,
                 bounds,
                 self.press.visual(),
+                scale,
             );
         }
         list.finish()
