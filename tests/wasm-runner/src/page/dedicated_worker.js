@@ -12,7 +12,6 @@ worker.addEventListener("message", e => {
 });
 const button = document.getElementById("kithara-run-tests");
 button.addEventListener("click", () => {
-    button.remove();
     worker.postMessage(__TESTS__);
 }, { once: true });
 window.__kithara_tests_ready = true;
