@@ -3,15 +3,14 @@ use masonry::vello::{
     AaConfig, AaSupport, RenderParams, Renderer, RendererOptions,
     peniko::Color,
     wgpu::{
-        Backends, Device, DeviceDescriptor, Extent3d, Instance, InstanceDescriptor, Queue,
-        RequestAdapterOptions, Texture, TextureDescriptor, TextureDimension, TextureFormat,
-        TextureUsages, TextureViewDescriptor,
+        Device, DeviceDescriptor, Extent3d, Queue, RequestAdapterOptions, Texture,
+        TextureDescriptor, TextureDimension, TextureFormat, TextureUsages, TextureViewDescriptor,
     },
 };
 
 use crate::{
     app::Frame,
-    backends::read_back,
+    backends::{read_back, vello_instance},
     masonry::{external::Placeholders, shader::ShaderPass, vis::VisPass},
 };
 
@@ -37,10 +36,7 @@ impl Offscreen {
     /// Fails when the machine offers no wgpu adapter or device, or when Vello
     /// cannot build its renderer.
     pub fn new(width: u32, height: u32) -> Result<Self, String> {
-        let instance = Instance::new(&InstanceDescriptor {
-            backends: Backends::PRIMARY,
-            ..InstanceDescriptor::default()
-        });
+        let instance = vello_instance();
         let adapter = block_on(instance.request_adapter(&RequestAdapterOptions::default()))
             .map_err(|error| format!("no wgpu adapter: {error}"))?;
         let (device, queue) = block_on(adapter.request_device(&DeviceDescriptor::default()))
