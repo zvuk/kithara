@@ -1,13 +1,22 @@
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
+    io::Read,
 };
 
-use hls_m3u8::{MasterPlaylist, MediaPlaylist, tags::VariantStream, types::EncryptionMethod};
+use hls_m3u8::{
+    MasterPlaylist, MediaPlaylist, MediaSegment,
+    tags::VariantStream,
+    types::{DecryptionKey, EncryptionMethod},
+};
 use kithara_drm::{DecryptContext, aes128_cbc_process_chunk};
 use kithara_platform::time::{Duration, Instant};
 use rayon::prelude::*;
-use reqwest::{StatusCode, blocking::Client, header::HeaderMap};
+use reqwest::{
+    StatusCode,
+    blocking::{Client, Response},
+    header::{CONTENT_RANGE, HeaderMap, RANGE},
+};
 use thiserror::Error;
 use url::Url;
 
@@ -22,6 +31,12 @@ type Part = (Url, Option<Cipher>);
 
 type KeyProcessor = Box<dyn Fn(Vec<u8>) -> Result<Vec<u8>, String> + Send + Sync>;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum HydrateMode {
+    Drm,
+    Plain,
+}
+
 pub(crate) struct KeyPolicy {
     pub(crate) headers: HeaderMap,
     pub(crate) processor: KeyProcessor,
@@ -29,6 +44,7 @@ pub(crate) struct KeyPolicy {
 
 pub(crate) struct Options {
     pub(crate) refresh: &'static [&'static str],
+    pub(crate) stall: Duration,
     pub(crate) timeout: Duration,
     pub(crate) headers: HeaderMap,
     pub(crate) key: Option<KeyPolicy>,
@@ -135,6 +151,14 @@ pub(crate) enum HydrateError {
         first: Kind,
         second: Kind,
     },
+    #[error("{url}: answered {status} instead of resuming at byte {offset}")]
+    Resume {
+        url: RedactedUrl,
+        offset: u64,
+        status: StatusCode,
+    },
+    #[error("one HLS resource was referenced with conflicting ciphers: {url}")]
+    ConflictingCipher { url: RedactedUrl },
     #[error("key processing failed for {url}: {reason}")]
     Key { url: RedactedUrl, reason: String },
     #[error("AES-128 key from {url} has {actual} bytes, expected 16")]
@@ -177,29 +201,76 @@ fn refresh_names(names: &[&str]) -> String {
     names.join(", ")
 }
 
-fn fetch(
-    client: &Client,
-    url: &Url,
-    headers: &HeaderMap,
+#[derive(Clone, Copy)]
+struct FetchTarget<'a> {
+    client: &'a Client,
     deadline: Deadline,
-    refresh: &[&str],
-) -> Result<Vec<u8>, HydrateError> {
-    let response = client
-        .get(url.clone())
-        .headers(headers.clone())
-        .timeout(deadline.remaining(url)?)
-        .send()
+    headers: &'a HeaderMap,
+    refresh: &'a [&'static str],
+    stall: Duration,
+}
+
+impl<'a> FetchTarget<'a> {
+    fn new(client: &'a Client, deadline: Deadline, options: &'a Options) -> Self {
+        Self {
+            client,
+            deadline,
+            headers: &options.headers,
+            refresh: options.refresh,
+            stall: options.stall,
+        }
+    }
+
+    fn with_headers(self, headers: &'a HeaderMap) -> Self {
+        Self { headers, ..self }
+    }
+}
+
+fn build_client(url: &Url, stall: Duration) -> Result<Client, HydrateError> {
+    Client::builder()
+        .timeout(stall)
+        .build()
         .map_err(|source| HydrateError::Request {
             url: RedactedUrl::new(url),
             source: source.without_url(),
-        })?;
+        })
+}
+
+fn send_once(
+    target: FetchTarget<'_>,
+    url: &Url,
+    offset: u64,
+) -> Result<Option<Response>, HydrateError> {
+    let remaining = target.deadline.remaining(url)?;
+    let mut request = target
+        .client
+        .get(url.clone())
+        .headers(target.headers.clone())
+        .timeout(target.stall.min(remaining));
+    if offset > 0 {
+        request = request.header(RANGE, format!("bytes={offset}-"));
+    }
+    let response = match request.send() {
+        Ok(response) => response,
+        Err(source) if source.is_timeout() => return Ok(None),
+        Err(source) => {
+            return Err(HydrateError::Request {
+                url: RedactedUrl::new(url),
+                source: source.without_url(),
+            });
+        }
+    };
     let status = response.status();
     if !status.is_success() {
-        return if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+        return if matches!(
+            status,
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::IM_A_TEAPOT
+        ) && !target.refresh.is_empty()
+        {
             Err(HydrateError::AuthStatus {
                 status,
                 url: RedactedUrl::new(url),
-                refresh: refresh_names(refresh),
+                refresh: refresh_names(target.refresh),
             })
         } else {
             Err(HydrateError::Status {
@@ -208,13 +279,44 @@ fn fetch(
             })
         };
     }
-    response
-        .bytes()
-        .map(Vec::from)
-        .map_err(|source| HydrateError::Request {
-            url: RedactedUrl::new(url),
-            source: source.without_url(),
-        })
+    if offset > 0 {
+        let resumes_here = response
+            .headers()
+            .get(CONTENT_RANGE)
+            .and_then(|range| range.to_str().ok())
+            .is_some_and(|range| range.starts_with(&format!("bytes {offset}-")));
+        if status != StatusCode::PARTIAL_CONTENT || !resumes_here {
+            return Err(HydrateError::Resume {
+                url: RedactedUrl::new(url),
+                offset,
+                status,
+            });
+        }
+    }
+    Ok(Some(response))
+}
+
+fn fetch(target: FetchTarget<'_>, url: &Url, resumable: bool) -> Result<Vec<u8>, HydrateError> {
+    let mut bytes = Vec::new();
+    loop {
+        let offset = if resumable { bytes.len() as u64 } else { 0 };
+        let Some(mut response) = send_once(target, url, offset)? else {
+            continue;
+        };
+        if resumable {
+            if response.read_to_end(&mut bytes).is_ok() {
+                return Ok(bytes);
+            }
+            continue;
+        }
+        return response
+            .bytes()
+            .map(Vec::from)
+            .map_err(|source| HydrateError::Request {
+                url: RedactedUrl::new(url),
+                source: source.without_url(),
+            });
+    }
 }
 
 fn resolve(base: &Url, reference: &str) -> Result<Url, HydrateError> {
@@ -242,6 +344,23 @@ fn insert_kind(
     Ok(())
 }
 
+fn record_cipher(
+    ciphers: &mut BTreeMap<Url, Cipher>,
+    url: &Url,
+    cipher: &Cipher,
+) -> Result<(), HydrateError> {
+    if let Some(previous) = ciphers.get(url) {
+        if previous != cipher {
+            return Err(HydrateError::ConflictingCipher {
+                url: RedactedUrl::new(url),
+            });
+        }
+        return Ok(());
+    }
+    ciphers.insert(url.clone(), cipher.clone());
+    Ok(())
+}
+
 fn route(url: &Url, kind: Kind) -> String {
     format!(
         "/hls/{}.{}",
@@ -266,36 +385,120 @@ fn playlist_urls(master: &MasterPlaylist<'_>, base: &Url) -> Result<Vec<Url>, Hy
     Ok(urls.into_iter().collect())
 }
 
+fn resolve_key(
+    key: &DecryptionKey<'_>,
+    base: &Url,
+    sequence: usize,
+) -> Result<Cipher, HydrateError> {
+    let iv = match key.iv.to_slice() {
+        Some(iv) => iv,
+        None => u128::try_from(sequence)
+            .map_err(|_| HydrateError::Decrypt {
+                url: RedactedUrl::new(base),
+                reason: "segment sequence number exceeds 128 bits".to_owned(),
+            })?
+            .to_be_bytes(),
+    };
+    Ok((resolve(base, key.uri())?, iv))
+}
+
+#[derive(Default)]
+struct MediaScan {
+    ciphers: BTreeMap<Url, Cipher>,
+    resources: BTreeMap<Url, Kind>,
+}
+
+fn active_aes128_key<'a, 's>(
+    segment: &'a MediaSegment<'s>,
+    base: &Url,
+    resources: &mut BTreeMap<Url, Kind>,
+) -> Result<Option<&'a DecryptionKey<'s>>, HydrateError> {
+    let mut active = None;
+    for key in segment.keys.iter().filter_map(|key| key.as_ref()) {
+        if key.method == EncryptionMethod::SampleAes {
+            return Err(HydrateError::SampleAes {
+                url: RedactedUrl::new(base),
+            });
+        }
+        if key.method == EncryptionMethod::Aes128 {
+            insert_kind(resources, &resolve(base, key.uri())?, Kind::Key)?;
+            active = Some(key);
+        }
+    }
+    Ok(active)
+}
+
+struct PlaylistCursor<'a> {
+    base: &'a Url,
+    scan: &'a mut MediaScan,
+    seen_map: Option<Url>,
+}
+
+impl PlaylistCursor<'_> {
+    fn visit_map(
+        &mut self,
+        map_uri: &str,
+        active_key: Option<&DecryptionKey<'_>>,
+    ) -> Result<(), HydrateError> {
+        let map_url = resolve(self.base, map_uri)?;
+        insert_kind(&mut self.scan.resources, &map_url, Kind::Media)?;
+        if self.seen_map.as_ref() != Some(&map_url) {
+            if let Some(key) = active_key {
+                record_cipher(
+                    &mut self.scan.ciphers,
+                    &map_url,
+                    &resolve_key(key, self.base, 0)?,
+                )?;
+            }
+            self.seen_map = Some(map_url);
+        }
+        Ok(())
+    }
+
+    fn visit_segment(&mut self, segment: &MediaSegment<'_>) -> Result<(), HydrateError> {
+        let media_url = resolve(self.base, segment.uri())?;
+        insert_kind(&mut self.scan.resources, &media_url, Kind::Media)?;
+        let active_key = active_aes128_key(segment, self.base, &mut self.scan.resources)?;
+        if let Some(map) = &segment.map {
+            self.visit_map(map.uri(), active_key)?;
+        }
+        if let Some(key) = active_key {
+            record_cipher(
+                &mut self.scan.ciphers,
+                &media_url,
+                &resolve_key(key, self.base, segment.number())?,
+            )?;
+        }
+        Ok(())
+    }
+}
+
 fn collect_media_resources(
     playlist: &MediaPlaylist<'_>,
     base: &Url,
-    resources: &mut BTreeMap<Url, Kind>,
+    scan: &mut MediaScan,
 ) -> Result<(), HydrateError> {
     if !playlist.has_end_list {
         return Err(HydrateError::NotVod {
             url: RedactedUrl::new(base),
         });
     }
+    let mut cursor = PlaylistCursor {
+        base,
+        scan,
+        seen_map: None,
+    };
     for segment in playlist.segments.values() {
-        insert_kind(resources, &resolve(base, segment.uri())?, Kind::Media)?;
-        if let Some(map) = &segment.map {
-            insert_kind(resources, &resolve(base, map.uri())?, Kind::Media)?;
-        }
-        for key in segment.keys.iter().filter_map(|key| key.as_ref()) {
-            if key.method == EncryptionMethod::SampleAes {
-                return Err(HydrateError::SampleAes {
-                    url: RedactedUrl::new(base),
-                });
-            }
-            if key.method == EncryptionMethod::Aes128 {
-                insert_kind(resources, &resolve(base, key.uri())?, Kind::Key)?;
-            }
-        }
+        cursor.visit_segment(segment)?;
     }
     Ok(())
 }
 
-fn rewrite_media(playlist: &mut MediaPlaylist<'static>, base: &Url) -> Result<(), HydrateError> {
+fn rewrite_media(
+    playlist: &mut MediaPlaylist<'static>,
+    base: &Url,
+    mode: HydrateMode,
+) -> Result<(), HydrateError> {
     for segment in playlist.segments.values_mut() {
         let media_url = resolve(base, segment.uri())?;
         segment.set_uri(route(&media_url, Kind::Media));
@@ -303,17 +506,26 @@ fn rewrite_media(playlist: &mut MediaPlaylist<'static>, base: &Url) -> Result<()
             let map_url = resolve(base, map.uri())?;
             map.set_uri(route(&map_url, Kind::Media));
         }
-        for key in segment.keys.iter_mut().filter_map(|key| key.0.as_mut()) {
-            if key.method == EncryptionMethod::Aes128 {
-                let key_url = resolve(base, key.uri())?;
-                key.set_uri(route(&key_url, Kind::Key));
+        match mode {
+            HydrateMode::Drm => {
+                for key in segment.keys.iter_mut().filter_map(|key| key.0.as_mut()) {
+                    if key.method == EncryptionMethod::Aes128 {
+                        let key_url = resolve(base, key.uri())?;
+                        key.set_uri(route(&key_url, Kind::Key));
+                    }
+                }
             }
+            HydrateMode::Plain => segment.keys.clear(),
         }
     }
     Ok(())
 }
 
-fn rewrite_master(master: &mut MasterPlaylist<'static>, base: &Url) -> Result<(), HydrateError> {
+fn rewrite_master(
+    master: &mut MasterPlaylist<'static>,
+    base: &Url,
+    mode: HydrateMode,
+) -> Result<(), HydrateError> {
     for stream in &mut master.variant_streams {
         let uri = match stream {
             VariantStream::ExtXIFrame { uri, .. } | VariantStream::ExtXStreamInf { uri, .. } => uri,
@@ -327,112 +539,100 @@ fn rewrite_master(master: &mut MasterPlaylist<'static>, base: &Url) -> Result<()
             media.set_uri(Some(route(&source, Kind::Playlist)));
         }
     }
-    for session_key in &mut master.session_keys {
-        if session_key.0.method == EncryptionMethod::SampleAes {
-            return Err(HydrateError::SampleAes {
-                url: RedactedUrl::new(base),
-            });
+    match mode {
+        HydrateMode::Drm => {
+            for session_key in &mut master.session_keys {
+                if session_key.0.method == EncryptionMethod::SampleAes {
+                    return Err(HydrateError::SampleAes {
+                        url: RedactedUrl::new(base),
+                    });
+                }
+                if session_key.0.method == EncryptionMethod::Aes128 {
+                    let source = resolve(base, session_key.0.uri())?;
+                    session_key.0.set_uri(route(&source, Kind::Key));
+                }
+            }
         }
-        if session_key.0.method == EncryptionMethod::Aes128 {
-            let source = resolve(base, session_key.0.uri())?;
-            session_key.0.set_uri(route(&source, Kind::Key));
-        }
+        HydrateMode::Plain => master.session_keys.clear(),
     }
     Ok(())
 }
 
-fn download_resource(
-    client: &Client,
+fn decrypt_bytes(
     url: &Url,
-    kind: Kind,
-    options: &Options,
-    deadline: Deadline,
+    bytes: &[u8],
+    keys: &BTreeMap<Url, [u8; 16]>,
+    (key_url, iv): &Cipher,
 ) -> Result<Vec<u8>, HydrateError> {
-    if kind != Kind::Key {
-        return fetch(client, url, &options.headers, deadline, options.refresh);
-    }
-    let Some(policy) = &options.key else {
-        let bytes = fetch(client, url, &options.headers, deadline, options.refresh)?;
-        return validate_key(url, bytes);
-    };
-    let bytes = fetch(client, url, &policy.headers, deadline, options.refresh)?;
-    let processed = (policy.processor)(bytes).map_err(|reason| HydrateError::Key {
-        reason,
+    let key = keys
+        .get(key_url)
+        .copied()
+        .ok_or_else(|| HydrateError::Decrypt {
+            url: RedactedUrl::new(url),
+            reason: "no 16-byte key".to_owned(),
+        })?;
+    let mut context = DecryptContext::new(key, *iv);
+    let mut plain = vec![0; bytes.len()];
+    let written =
+        aes128_cbc_process_chunk(bytes, &mut plain, &mut context, true).map_err(|reason| {
+            HydrateError::Decrypt {
+                url: RedactedUrl::new(url),
+                reason,
+            }
+        })?;
+    plain.truncate(written);
+    Ok(plain)
+}
+
+struct LoadedPlaylists {
+    ciphers: BTreeMap<Url, Cipher>,
+    master: MasterPlaylist<'static>,
+    playlists: Vec<(Url, MediaPlaylist<'static>)>,
+    resources: BTreeMap<Url, Kind>,
+}
+
+fn parse_playlist<T>(
+    bytes: &[u8],
+    url: &Url,
+    parse: fn(&str) -> Result<T, hls_m3u8::Error>,
+    wrap: fn(RedactedUrl, hls_m3u8::Error) -> HydrateError,
+) -> Result<T, HydrateError> {
+    let text = std::str::from_utf8(bytes).map_err(|source| HydrateError::Utf8 {
+        source,
         url: RedactedUrl::new(url),
     })?;
-    validate_key(url, processed)
+    parse(text).map_err(|source| wrap(RedactedUrl::new(url), source))
 }
 
-fn validate_key(url: &Url, bytes: Vec<u8>) -> Result<Vec<u8>, HydrateError> {
-    if bytes.len() != 16 {
-        return Err(HydrateError::KeyLength {
-            url: RedactedUrl::new(url),
-            actual: bytes.len(),
-        });
-    }
-    Ok(bytes)
-}
-
-pub(crate) fn hydrate(
-    context: &BuildContext<'_>,
+fn load_playlists(
+    target: FetchTarget<'_>,
+    pool: &rayon::ThreadPool,
     master_url: &Url,
-    options: &Options,
-) -> Result<Vec<u8>, HydrateError> {
-    const DOWNLOADS: usize = 4;
-
-    let deadline = Deadline::new(options.timeout);
-    let client = Client::builder()
-        .build()
-        .map_err(|source| HydrateError::Request {
-            url: RedactedUrl::new(master_url),
-            source: source.without_url(),
-        })?;
-    let master_bytes = fetch(
-        &client,
+) -> Result<LoadedPlaylists, HydrateError> {
+    let master_bytes = fetch(target, master_url, false)?;
+    let master = parse_playlist(
+        &master_bytes,
         master_url,
-        &options.headers,
-        deadline,
-        options.refresh,
+        |text| MasterPlaylist::try_from(text).map(MasterPlaylist::into_owned),
+        |url, source| HydrateError::Master { url, source },
     )?;
-    let master_text = std::str::from_utf8(&master_bytes).map_err(|source| HydrateError::Utf8 {
-        source,
-        url: RedactedUrl::new(master_url),
-    })?;
-    let mut master = MasterPlaylist::try_from(master_text)
-        .map_err(|source| HydrateError::Master {
-            source,
-            url: RedactedUrl::new(master_url),
-        })?
-        .into_owned();
-    let playlist_urls = playlist_urls(&master, master_url)?;
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(DOWNLOADS)
-        .build()?;
+    let urls = playlist_urls(&master, master_url)?;
     let playlist_bytes = pool.install(|| {
-        playlist_urls
-            .par_iter()
-            .map(|url| {
-                fetch(&client, url, &options.headers, deadline, options.refresh)
-                    .map(|bytes| (url.clone(), bytes))
-            })
+        urls.par_iter()
+            .map(|url| fetch(target, url, false).map(|bytes| (url.clone(), bytes)))
             .collect::<Result<Vec<_>, _>>()
     })?;
     let mut playlists = Vec::with_capacity(playlist_bytes.len());
-    let mut resources = BTreeMap::new();
+    let mut scan = MediaScan::default();
     for (url, bytes) in playlist_bytes {
-        let text = std::str::from_utf8(&bytes).map_err(|source| HydrateError::Utf8 {
-            source,
-            url: RedactedUrl::new(&url),
-        })?;
-        let playlist = text
-            .parse::<MediaPlaylist>()
-            .map_err(|source| HydrateError::MediaPlaylist {
-                source,
-                url: RedactedUrl::new(&url),
-            })?
-            .into_owned();
-        collect_media_resources(&playlist, &url, &mut resources)?;
-        insert_kind(&mut resources, &url, Kind::Playlist)?;
+        let playlist = parse_playlist(
+            &bytes,
+            &url,
+            |text| text.parse::<MediaPlaylist>().map(MediaPlaylist::into_owned),
+            |url, source| HydrateError::MediaPlaylist { url, source },
+        )?;
+        collect_media_resources(&playlist, &url, &mut scan)?;
+        insert_kind(&mut scan.resources, &url, Kind::Playlist)?;
         playlists.push((url, playlist));
     }
     for session_key in &master.session_keys {
@@ -443,39 +643,83 @@ pub(crate) fn hydrate(
         }
         if session_key.0.method == EncryptionMethod::Aes128 {
             insert_kind(
-                &mut resources,
+                &mut scan.resources,
                 &resolve(master_url, session_key.0.uri())?,
                 Kind::Key,
             )?;
         }
     }
+    Ok(LoadedPlaylists {
+        ciphers: scan.ciphers,
+        master,
+        playlists,
+        resources: scan.resources,
+    })
+}
 
-    let downloadable: Vec<_> = resources
+fn download_keys(
+    target: FetchTarget<'_>,
+    resources: &BTreeMap<Url, Kind>,
+    policy: Option<&KeyPolicy>,
+) -> Result<BTreeMap<Url, [u8; 16]>, HydrateError> {
+    resources
         .iter()
-        .filter(|(_, kind)| **kind != Kind::Playlist)
-        .map(|(url, kind)| (url.clone(), *kind))
-        .collect();
-    let downloaded = pool.install(|| {
-        downloadable
-            .par_iter()
-            .map(|(url, kind)| {
-                download_resource(&client, url, *kind, options, deadline)
-                    .map(|bytes| (url.clone(), *kind, bytes))
-            })
-            .collect::<Result<Vec<_>, _>>()
-    })?;
+        .filter(|(_, kind)| **kind == Kind::Key)
+        .map(|(url, _)| {
+            let bytes = match policy {
+                None => fetch(target, url, false)?,
+                Some(policy) => {
+                    let raw = fetch(target.with_headers(&policy.headers), url, false)?;
+                    (policy.processor)(raw).map_err(|reason| HydrateError::Key {
+                        reason,
+                        url: RedactedUrl::new(url),
+                    })?
+                }
+            };
+            let key =
+                <[u8; 16]>::try_from(bytes.as_slice()).map_err(|_| HydrateError::KeyLength {
+                    url: RedactedUrl::new(url),
+                    actual: bytes.len(),
+                })?;
+            Ok((url.clone(), key))
+        })
+        .collect()
+}
 
-    let mut manifest_resources = Vec::with_capacity(resources.len() + 1);
-    for (url, kind, bytes) in downloaded {
-        let ext = kind.extension(&url);
+fn store_hydrated(
+    context: &BuildContext<'_>,
+    mut loaded: LoadedPlaylists,
+    keys: &BTreeMap<Url, [u8; 16]>,
+    media: Vec<(Url, Vec<u8>)>,
+    master_url: &Url,
+    mode: HydrateMode,
+) -> Result<Vec<u8>, HydrateError> {
+    let mut manifest_resources = Vec::with_capacity(loaded.resources.len() + 1);
+    if mode == HydrateMode::Drm {
+        for (url, key) in keys {
+            manifest_resources.push(Resource {
+                content_type: Kind::Key.content_type(url).to_owned(),
+                file: context.store(url.as_str(), Kind::Key.extension(url), key)?,
+                route: route(url, Kind::Key),
+            });
+        }
+    }
+    for (url, bytes) in media {
+        let stored = match (mode, loaded.ciphers.get(&url)) {
+            (HydrateMode::Plain, Some(cipher)) => {
+                Cow::Owned(decrypt_bytes(&url, &bytes, keys, cipher)?)
+            }
+            _ => Cow::Borrowed(bytes.as_slice()),
+        };
+        let ext = Kind::Media.extension(&url);
         manifest_resources.push(Resource {
-            content_type: kind.content_type(&url).to_owned(),
-            file: context.store(url.as_str(), ext, &bytes)?,
-            route: route(&url, kind),
+            content_type: Kind::Media.content_type(&url).to_owned(),
+            file: context.store(url.as_str(), ext, &stored)?,
+            route: route(&url, Kind::Media),
         });
     }
-    for (url, mut playlist) in playlists {
-        rewrite_media(&mut playlist, &url)?;
+    for (url, mut playlist) in loaded.playlists {
+        rewrite_media(&mut playlist, &url, mode)?;
         let body = playlist.to_string();
         manifest_resources.push(Resource {
             content_type: Kind::Playlist.content_type(&url).to_owned(),
@@ -483,8 +727,8 @@ pub(crate) fn hydrate(
             route: route(&url, Kind::Playlist),
         });
     }
-    rewrite_master(&mut master, master_url)?;
-    let master_body = master.to_string();
+    rewrite_master(&mut loaded.master, master_url, mode)?;
+    let master_body = loaded.master.to_string();
     let master_route = "/hls/master.m3u8".to_owned();
     manifest_resources.push(Resource {
         content_type: Kind::Playlist.content_type(master_url).to_owned(),
@@ -499,6 +743,37 @@ pub(crate) fn hydrate(
     .into_bytes())
 }
 
+pub(crate) fn hydrate(
+    context: &BuildContext<'_>,
+    master_url: &Url,
+    options: &Options,
+    mode: HydrateMode,
+) -> Result<Vec<u8>, HydrateError> {
+    const DOWNLOADS: usize = 4;
+
+    let deadline = Deadline::new(options.timeout);
+    let client = build_client(master_url, options.stall)?;
+    let target = FetchTarget::new(&client, deadline, options);
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(DOWNLOADS)
+        .build()?;
+    let loaded = load_playlists(target, &pool, master_url)?;
+    let keys = download_keys(target, &loaded.resources, options.key.as_ref())?;
+    let media_urls: Vec<_> = loaded
+        .resources
+        .iter()
+        .filter(|(_, kind)| **kind == Kind::Media)
+        .map(|(url, _)| url.clone())
+        .collect();
+    let media = pool.install(|| {
+        media_urls
+            .par_iter()
+            .map(|url| fetch(target, url, true).map(|bytes| (url.clone(), bytes)))
+            .collect::<Result<Vec<_>, _>>()
+    })?;
+    store_hydrated(context, loaded, &keys, media, master_url, mode)
+}
+
 fn parts(playlist: &MediaPlaylist<'_>, base: &Url) -> Result<Vec<Part>, HydrateError> {
     let mut parts = Vec::with_capacity(playlist.segments.num_elements() + 1);
     for (index, segment) in playlist.segments.values().enumerate() {
@@ -506,21 +781,9 @@ fn parts(playlist: &MediaPlaylist<'_>, base: &Url) -> Result<Vec<Part>, HydrateE
             .keys
             .iter()
             .filter_map(|key| key.as_ref())
-            .find(|key| key.method == EncryptionMethod::Aes128);
+            .rfind(|key| key.method == EncryptionMethod::Aes128);
         let cipher = |number: usize| -> Result<Option<Cipher>, HydrateError> {
-            key.map(|key| {
-                let iv = match key.iv.to_slice() {
-                    Some(iv) => iv,
-                    None => u128::try_from(number)
-                        .map_err(|_| HydrateError::Decrypt {
-                            url: RedactedUrl::new(base),
-                            reason: "segment sequence number exceeds 128 bits".to_owned(),
-                        })?
-                        .to_be_bytes(),
-                };
-                Ok((resolve(base, key.uri())?, iv))
-            })
-            .transpose()
+            key.map(|key| resolve_key(key, base, number)).transpose()
         };
         if index == 0
             && let Some(map) = &segment.map
@@ -540,27 +803,15 @@ pub(crate) fn flatten(master_url: &Url, options: &Options) -> Result<Vec<u8>, Hy
     const DOWNLOADS: usize = 4;
 
     let deadline = Deadline::new(options.timeout);
-    let client = Client::builder()
-        .build()
-        .map_err(|source| HydrateError::Request {
-            url: RedactedUrl::new(master_url),
-            source: source.without_url(),
-        })?;
-    let master_bytes = fetch(
-        &client,
+    let client = build_client(master_url, options.stall)?;
+    let target = FetchTarget::new(&client, deadline, options);
+    let master_bytes = fetch(target, master_url, false)?;
+    let master = parse_playlist(
+        &master_bytes,
         master_url,
-        &options.headers,
-        deadline,
-        options.refresh,
+        |text| MasterPlaylist::try_from(text).map(MasterPlaylist::into_owned),
+        |url, source| HydrateError::Master { url, source },
     )?;
-    let master_text = std::str::from_utf8(&master_bytes).map_err(|source| HydrateError::Utf8 {
-        source,
-        url: RedactedUrl::new(master_url),
-    })?;
-    let master = MasterPlaylist::try_from(master_text).map_err(|source| HydrateError::Master {
-        source,
-        url: RedactedUrl::new(master_url),
-    })?;
     let widest = master
         .variant_streams
         .iter()
@@ -573,62 +824,31 @@ pub(crate) fn flatten(master_url: &Url, options: &Options) -> Result<Vec<u8>, Hy
             url: RedactedUrl::new(master_url),
         })?;
     let playlist_url = resolve(master_url, widest.1)?;
-    let bytes = fetch(
-        &client,
+    let bytes = fetch(target, &playlist_url, false)?;
+    let playlist = parse_playlist(
+        &bytes,
         &playlist_url,
-        &options.headers,
-        deadline,
-        options.refresh,
+        |text| text.parse::<MediaPlaylist>().map(MediaPlaylist::into_owned),
+        |url, source| HydrateError::MediaPlaylist { url, source },
     )?;
-    let text = std::str::from_utf8(&bytes).map_err(|source| HydrateError::Utf8 {
-        source,
-        url: RedactedUrl::new(&playlist_url),
-    })?;
-    let playlist = text
-        .parse::<MediaPlaylist>()
-        .map_err(|source| HydrateError::MediaPlaylist {
-            source,
-            url: RedactedUrl::new(&playlist_url),
-        })?;
-    let mut kinds = BTreeMap::new();
-    collect_media_resources(&playlist, &playlist_url, &mut kinds)?;
+    let mut scan = MediaScan::default();
+    collect_media_resources(&playlist, &playlist_url, &mut scan)?;
 
     let parts = parts(&playlist, &playlist_url)?;
 
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(DOWNLOADS)
         .build()?;
-    let keys = kinds
-        .iter()
-        .filter(|(_, kind)| **kind == Kind::Key)
-        .map(|(url, kind)| {
-            download_resource(&client, url, *kind, options, deadline).map(|key| (url.clone(), key))
-        })
-        .collect::<Result<BTreeMap<_, _>, _>>()?;
+    let keys = download_keys(target, &scan.resources, options.key.as_ref())?;
     let decrypted = pool.install(|| {
         parts
             .par_iter()
             .map(|(url, cipher)| {
-                let bytes = fetch(&client, url, &options.headers, deadline, options.refresh)?;
-                let Some((key_url, iv)) = cipher else {
+                let bytes = fetch(target, url, true)?;
+                let Some(cipher) = cipher else {
                     return Ok(bytes);
                 };
-                let key = keys
-                    .get(key_url)
-                    .and_then(|key| <[u8; 16]>::try_from(key.as_slice()).ok())
-                    .ok_or_else(|| HydrateError::Decrypt {
-                        url: RedactedUrl::new(url),
-                        reason: "no 16-byte key".to_owned(),
-                    })?;
-                let mut context = DecryptContext::new(key, *iv);
-                let mut plain = vec![0; bytes.len()];
-                let written = aes128_cbc_process_chunk(&bytes, &mut plain, &mut context, true)
-                    .map_err(|reason| HydrateError::Decrypt {
-                        url: RedactedUrl::new(url),
-                        reason,
-                    })?;
-                plain.truncate(written);
-                Ok(plain)
+                decrypt_bytes(url, &bytes, &keys, cipher)
             })
             .collect::<Result<Vec<_>, HydrateError>>()
     })?;
@@ -640,7 +860,7 @@ mod tests {
     use std::{
         collections::HashMap,
         io::{Read, Write},
-        net::{SocketAddr, TcpListener, TcpStream},
+        net::{Shutdown, SocketAddr, TcpListener, TcpStream},
         sync::{
             Arc,
             atomic::{AtomicBool, Ordering},
@@ -648,6 +868,11 @@ mod tests {
         thread::{self, JoinHandle},
     };
 
+    use aes::Aes128;
+    use cbc::{
+        Encryptor,
+        cipher::{BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7},
+    };
     use kithara_platform::time::Duration;
     use kithara_test_utils::kithara;
     use reqwest::header::HeaderMap;
@@ -655,7 +880,7 @@ mod tests {
     use tiny_http::{Response, Server, StatusCode as TinyStatus};
     use url::Url;
 
-    use super::{HydrateError, Options, flatten, hydrate};
+    use super::{HydrateError, HydrateMode, Options, flatten, hydrate};
     use crate::{
         context::BuildContext,
         hls_manifest::Manifest,
@@ -960,8 +1185,19 @@ mod tests {
             headers: HeaderMap::new(),
             key: None,
             refresh: &["TEST_TOKEN"],
+            stall: Duration::from_millis(200),
             timeout: Duration::from_secs(2),
         }
+    }
+
+    fn encrypt_aes128_cbc(key: [u8; 16], iv: [u8; 16], plain: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(plain.len() + 16);
+        out.extend_from_slice(plain);
+        out.resize(plain.len() + 16, 0);
+        Encryptor::<Aes128>::new((&key).into(), (&iv).into())
+            .encrypt_padded::<Pkcs7>(&mut out, plain.len())
+            .expect("one padding block reserved")
+            .to_vec()
     }
 
     #[kithara::test(native, flash(false))]
@@ -985,7 +1221,8 @@ mod tests {
         let temp = TempDir::new().expect("temporary store");
         let context = BuildContext::new(temp.path(), "bundle");
 
-        let bytes = hydrate(&context, &master_url, &options()).expect("hydrate VOD");
+        let bytes =
+            hydrate(&context, &master_url, &options(), HydrateMode::Drm).expect("hydrate VOD");
         let manifest: Manifest =
             toml::from_str(std::str::from_utf8(&bytes).expect("manifest UTF-8"))
                 .expect("manifest TOML");
@@ -1021,6 +1258,191 @@ mod tests {
     }
 
     #[kithara::test(native, flash(false))]
+    fn hydrate_plain_decrypts_init_and_segments_in_place_and_strips_keys() {
+        const KEY: [u8; 16] = *b"0123456789abcdef";
+        const EXPLICIT_IV: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+        const MASTER: &[u8] = b"#EXTM3U\n#EXT-X-SESSION-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXT-X-STREAM-INF:BANDWIDTH=64000\nv1.m3u8\n";
+        const V1: &[u8] = b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:7\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\",IV=0x00000000000000000000000000000001\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:4,\none.m4s\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXTINF:4,\ntwo.m4s\n#EXT-X-ENDLIST\n";
+
+        let init_enc: &'static [u8] =
+            Box::leak(encrypt_aes128_cbc(KEY, EXPLICIT_IV, b"init").into_boxed_slice());
+        let one_enc: &'static [u8] =
+            Box::leak(encrypt_aes128_cbc(KEY, EXPLICIT_IV, b"one").into_boxed_slice());
+        let two_enc: &'static [u8] =
+            Box::leak(encrypt_aes128_cbc(KEY, 8_u128.to_be_bytes(), b"two").into_boxed_slice());
+
+        let server = TestServer::new(
+            HashMap::from([
+                ("/master.m3u8", (200, MASTER)),
+                ("/v1.m3u8", (200, V1)),
+                ("/key.bin", (200, KEY.as_slice())),
+                ("/init.mp4", (200, init_enc)),
+                ("/one.m4s", (200, one_enc)),
+                ("/two.m4s", (200, two_enc)),
+            ]),
+            12,
+        );
+        let master_url = server.url.join("master.m3u8").expect("master URL");
+        let drm_dir = TempDir::new().expect("drm temp");
+        let plain_dir = TempDir::new().expect("plain temp");
+
+        let drm_bytes = hydrate(
+            &BuildContext::new(drm_dir.path(), "drm"),
+            &master_url,
+            &options(),
+            HydrateMode::Drm,
+        )
+        .expect("hydrate drm");
+        let plain_bytes = hydrate(
+            &BuildContext::new(plain_dir.path(), "plain"),
+            &master_url,
+            &options(),
+            HydrateMode::Plain,
+        )
+        .expect("hydrate plain");
+        drop(server.finish());
+
+        let drm: Manifest =
+            toml::from_str(std::str::from_utf8(&drm_bytes).expect("drm utf8")).expect("drm toml");
+        let plain: Manifest =
+            toml::from_str(std::str::from_utf8(&plain_bytes).expect("plain utf8"))
+                .expect("plain toml");
+
+        assert!(
+            drm.resources
+                .iter()
+                .any(|resource| resource.file.ends_with(".key")),
+            "DRM manifest must keep key file"
+        );
+        assert!(
+            plain
+                .resources
+                .iter()
+                .all(|resource| !resource.route.ends_with(".key")
+                    && !resource.file.ends_with(".key")),
+            "plain manifest must store no key files"
+        );
+        assert_eq!(plain.resources.len(), 5);
+
+        for resource in plain
+            .resources
+            .iter()
+            .filter(|resource| resource.content_type == "application/vnd.apple.mpegurl")
+        {
+            let text =
+                std::fs::read_to_string(plain_dir.path().join(&resource.file)).expect("playlist");
+            assert!(!text.contains("#EXT-X-KEY"), "{text}");
+            assert!(!text.contains("#EXT-X-SESSION-KEY"), "{text}");
+            assert!(!text.contains("key.bin"), "{text}");
+        }
+
+        let plain_mp4: Vec<_> = plain
+            .resources
+            .iter()
+            .filter(|resource| resource.content_type == "audio/mp4")
+            .map(|resource| {
+                std::fs::read(plain_dir.path().join(&resource.file)).expect("plain mp4")
+            })
+            .collect();
+        let drm_mp4: Vec<_> = drm
+            .resources
+            .iter()
+            .filter(|resource| resource.content_type == "audio/mp4")
+            .map(|resource| std::fs::read(drm_dir.path().join(&resource.file)).expect("drm mp4"))
+            .collect();
+        assert_eq!(plain_mp4.len(), 3);
+        assert_eq!(drm_mp4.len(), 3);
+        for (plain_item, drm_item) in plain_mp4.iter().zip(drm_mp4.iter()) {
+            assert_ne!(plain_item, drm_item);
+        }
+        assert!(plain_mp4.contains(&b"init".to_vec()));
+        assert!(plain_mp4.contains(&b"one".to_vec()));
+        assert!(plain_mp4.contains(&b"two".to_vec()));
+    }
+
+    #[kithara::test(native, flash(false))]
+    fn hydrate_resumes_stalled_media_segment_from_byte_offset() {
+        const MASTER: &[u8] = b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=64000\nv1.m3u8\n";
+        const V1: &[u8] =
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nseg.m4s\n#EXT-X-ENDLIST\n";
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback server");
+        let address = listener.local_addr().expect("local addr");
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_signal = Arc::clone(&stop);
+        let handle = thread::spawn(move || {
+            let mut seg_requests = Vec::new();
+            while let Ok((mut stream, _)) = listener.accept() {
+                if stop_signal.load(Ordering::Acquire) {
+                    break;
+                }
+                let Some(head) = request_head(&mut stream) else {
+                    continue;
+                };
+                let first_line = head.lines().next().unwrap_or("");
+                let lower = head.to_ascii_lowercase();
+                let response: Vec<u8> = if first_line.starts_with("GET /master.m3u8 ") {
+                    let mut reply = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        MASTER.len()
+                    )
+                    .into_bytes();
+                    reply.extend_from_slice(MASTER);
+                    reply
+                } else if first_line.starts_with("GET /v1.m3u8 ") {
+                    let mut reply = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        V1.len()
+                    )
+                    .into_bytes();
+                    reply.extend_from_slice(V1);
+                    reply
+                } else if first_line.starts_with("GET /seg.m4s ") {
+                    seg_requests.push(lower.clone());
+                    if lower.contains("range: bytes=3-") {
+                        b"HTTP/1.1 206 Partial Content\r\nContent-Length: 3\r\nContent-Range: bytes 3-5/6\r\nConnection: close\r\n\r\ndef".to_vec()
+                    } else {
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nabc"
+                            .to_vec()
+                    }
+                } else {
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_vec()
+                };
+                let _ = stream.write_all(&response);
+                let _ = stream.flush();
+                let _ = stream.shutdown(Shutdown::Write);
+            }
+            seg_requests
+        });
+
+        let master_url = Url::parse(&format!("http://{address}/master.m3u8")).expect("master URL");
+        let temp = TempDir::new().expect("temporary store");
+        let context = BuildContext::new(temp.path(), "resume");
+        let manifest_bytes = hydrate(&context, &master_url, &options(), HydrateMode::Plain)
+            .expect("resumed hydrate");
+        stop.store(true, Ordering::Release);
+        drop(TcpStream::connect(address));
+        let seg_requests = handle.join().expect("server thread");
+
+        let manifest: Manifest =
+            toml::from_str(std::str::from_utf8(&manifest_bytes).expect("utf8")).expect("toml");
+        assert_eq!(manifest.resources.len(), 3);
+        let seg = manifest
+            .resources
+            .iter()
+            .find(|resource| resource.content_type == "audio/mp4")
+            .expect("segment resource");
+        let bytes = std::fs::read(temp.path().join(&seg.file)).expect("read stored segment");
+        assert_eq!(bytes, b"abcdef");
+        assert!(
+            seg_requests
+                .iter()
+                .any(|head| head.contains("range: bytes=3-"))
+        );
+    }
+
+    #[kithara::test(native, flash(false))]
     fn auth_failure_names_the_variable_without_leaking_the_query() {
         let server = TestServer::new(
             HashMap::from([("/master.m3u8", (401, b"denied".as_slice()))]),
@@ -1033,7 +1455,8 @@ mod tests {
         let temp = TempDir::new().expect("temporary store");
         let context = BuildContext::new(temp.path(), "bundle");
 
-        let error = hydrate(&context, &master_url, &options()).expect_err("401 must fail");
+        let error = hydrate(&context, &master_url, &options(), HydrateMode::Drm)
+            .expect_err("401 must fail");
         let message = error.to_string();
         drop(server.finish());
 
@@ -1052,7 +1475,8 @@ mod tests {
         let temp = TempDir::new().expect("temporary store");
         let context = BuildContext::new(temp.path(), "bundle");
 
-        let error = hydrate(&context, &master_url, &options()).expect_err("500 must fail");
+        let error = hydrate(&context, &master_url, &options(), HydrateMode::Drm)
+            .expect_err("500 must fail");
         let message = error.to_string();
         drop(server.finish());
 
@@ -1091,7 +1515,8 @@ mod tests {
             let temp = TempDir::new().expect("temporary store");
             let context = BuildContext::new(temp.path(), "bundle");
 
-            let error = hydrate(&context, &master_url, &options()).expect_err(expected);
+            let error = hydrate(&context, &master_url, &options(), HydrateMode::Drm)
+                .expect_err(expected);
             drop(server.finish());
 
             assert!(error.to_string().contains(expected), "{error}");
