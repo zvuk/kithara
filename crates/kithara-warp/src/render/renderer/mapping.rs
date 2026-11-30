@@ -63,7 +63,7 @@ fn correction_stages(low: f64, high: f64) -> Result<usize, ElasticError> {
 
 impl<S: HasPool<f32>> WarpRenderer<S> {
     pub(in crate::render) fn projection_stages(&self) -> Result<usize, ElasticError> {
-        let (slowest, fastest) = self.trajectory.speed_bounds()?;
+        let (slowest, fastest) = self.trajectory.speed_bounds();
         let correction = |speed: f64| self.target_pitch(speed) / speed;
         correction_stages(
             correction(f64::from(fastest)),
