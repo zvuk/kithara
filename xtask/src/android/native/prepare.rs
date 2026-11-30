@@ -611,14 +611,13 @@ kithara-stream v0.0.1 (/workspace/crates/kithara-stream)\n";
         features
     }
 
+    /// The device computes no analysis: whatever analysis code ships with the
+    /// player, the engines that produce it stay behind features the device does
+    /// not enable.
     #[test]
-    fn the_android_product_reads_analysis_and_compiles_no_engine() {
+    fn the_android_product_compiles_no_analysis_engine() {
         let features = shipped_features(&crate::testing::workspace::root());
 
-        assert!(
-            features.contains_key("kithara-analysis"),
-            "the player reads served analysis documents"
-        );
         for (package, engine) in [
             (
                 "kithara-analysis",
@@ -638,6 +637,18 @@ kithara-stream v0.0.1 (/workspace/crates/kithara-stream)\n";
                 "the Android product enables {package} engine features {on:?}"
             );
         }
+    }
+
+    /// The player reads served analysis documents, so the analysis crate ships
+    /// with the Android product.
+    #[test]
+    fn the_android_product_reads_analysis() {
+        let features = shipped_features(&crate::testing::workspace::root());
+
+        assert!(
+            features.contains_key("kithara-analysis"),
+            "the player reads served analysis documents"
+        );
     }
 
     #[test]
