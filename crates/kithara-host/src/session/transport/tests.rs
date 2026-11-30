@@ -1123,6 +1123,66 @@ fn a_newer_tempo_replaces_what_it_can(
 }
 
 #[kithara::test]
+fn completed_readers_release_a_thousand_applied_tempo_steps() {
+    let mut state = owned_session();
+    assert_eq!(render(&mut state, 0), Ok(()));
+    for block in 1..=1000 {
+        begin_pass_at(&mut state, block_frame(block - 1));
+        let bpm = if block % 2 == 0 { 90.0 } else { 150.0 };
+        accepted(&mut state, bpm, at(block_frame(block)));
+        assert_eq!(render(&mut state, block_frame(block)), Ok(()));
+        assert!(matches!(answers(&mut state).as_slice(), [(_, Ok(_))]));
+    }
+    let reference = state.timeline.trajectory().clone();
+    let from = SessionFrame::new(block_frame(1001));
+    begin_pass_at(&mut state, i64::from(from));
+
+    assert!(steps(&state).is_empty(), "only the applied base remains");
+    for offset in [0, 1, 127, 512, 48_000] {
+        let frame = SessionFrame::new(i64::from(from) + offset);
+        let planned = state.timeline.trajectory();
+        let beat = reference.beat_at(frame);
+        assert_eq!(planned.beat_at(frame), beat);
+        assert_eq!(planned.frame_at(beat), reference.frame_at(beat));
+        assert_eq!(planned.tempo_at(frame), reference.tempo_at(frame));
+    }
+
+    accepted(&mut state, 110.0, at(block_frame(1003)));
+    accepted(&mut state, 130.0, at(block_frame(1005)));
+    begin_pass_at(&mut state, i64::from(from));
+    assert_eq!(steps(&state).len(), 2, "both future steps remain");
+}
+
+#[kithara::test]
+fn a_late_applied_receipt_preserves_the_current_pass_readers() {
+    let mut state = owned_session();
+    assert_eq!(render(&mut state, 0), Ok(()));
+    begin_pass_at(&mut state, 0);
+    let at = block_frame(1) + 17;
+    accepted(&mut state, 60.0, When::At(SessionFrame::new(at)));
+    let reference = state.timeline.trajectory().clone();
+
+    assert_eq!(render(&mut state, block_frame(1)), Ok(()));
+
+    for frame in [0, 17, block_frame(1), at - 1, at, at + 1] {
+        let frame = SessionFrame::new(frame);
+        let planned = state.timeline.trajectory();
+        assert_eq!(planned.beat_at(frame), reference.beat_at(frame));
+        assert_eq!(planned.tempo_at(frame), reference.tempo_at(frame));
+    }
+    assert_eq!(steps(&state), [SessionFrame::new(at)]);
+
+    begin_pass_at(&mut state, block_frame(2));
+
+    assert!(steps(&state).is_empty(), "the previous readers finished");
+    let planned = state.timeline.trajectory();
+    assert_eq!(
+        planned.anchor_at(SessionFrame::new(block_frame(2))),
+        reference.anchor_at(SessionFrame::new(block_frame(2)))
+    );
+}
+
+#[kithara::test]
 fn an_applied_tempo_stays_the_base_of_the_next_accepted_one() {
     let mut state = owned_session();
     assert_eq!(render(&mut state, 0), Ok(()));
