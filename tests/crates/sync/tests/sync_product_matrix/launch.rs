@@ -29,13 +29,11 @@ fn frame(value: usize) -> SessionFrame {
 }
 
 fn source_config(asset: &Asset) -> ResourceConfig<TestPools> {
-    ResourceConfig::for_src(
-        ResourceSrc::parse(&asset_source(asset)).expect("local PCM source"),
-    )
-    .store(memory_asset_store())
-    .maybe_preload_chunks(NonZeroUsize::new(12))
-    .maybe_audio_buffer_chunks(NonZeroUsize::new(16))
-    .build()
+    ResourceConfig::for_src(ResourceSrc::parse(&asset_source(asset)).expect("local PCM source"))
+        .store(memory_asset_store())
+        .maybe_preload_chunks(NonZeroUsize::new(12))
+        .maybe_audio_buffer_chunks(NonZeroUsize::new(16))
+        .build()
 }
 
 struct Fixture {
