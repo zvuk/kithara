@@ -72,6 +72,7 @@ where
     pub(super) fn synchronize(&mut self) -> Result<(), TrackFailureKind> {
         if self.source.service_commands()?
             && !matches!(self.terminal, Some(Err(_)))
+            && self.priority != ServiceClass::Idle
             && let Some(activity) = &mut self.activity
         {
             activity.set_playing(true);
@@ -242,6 +243,25 @@ where
             source_end: None,
         });
     }
+
+    fn is_terminal(&self) -> bool {
+        self.terminal.is_some()
+            || self
+                .pending
+                .as_ref()
+                .is_some_and(|pending| match &pending.packet {
+                    PcmPacket::Chunk(chunk) => chunk.meta.end_of_track,
+                    PcmPacket::Failed { .. } => true,
+                })
+            || self.cancel.as_ref().is_some_and(CancelToken::is_cancelled)
+    }
+
+    fn sync_activity(&mut self) {
+        let playing = self.priority != ServiceClass::Idle && !self.is_terminal();
+        if let Some(activity) = &mut self.activity {
+            activity.set_playing(playing);
+        }
+    }
 }
 
 impl<T, S> LaneTask for DecoderNode<T, S>
@@ -251,6 +271,7 @@ where
 {
     fn set_priority(&mut self, class: ServiceClass) {
         self.priority = class;
+        self.sync_activity();
     }
 
     fn poll_commands(&mut self, cx: &mut Context<'_>) -> Poll<()> {
