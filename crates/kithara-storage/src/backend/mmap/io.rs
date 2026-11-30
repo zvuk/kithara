@@ -171,9 +171,12 @@ impl DriverIo for MmapDriver {
         let mut mmap_guard = self.mmap.lock();
         #[cfg(windows)]
         if let MmapState::Active(mmap) = &*mmap_guard {
+            // Durability is owned by the caller's barrier (Barrier::Inline calls
+            // file.sync_data(); Barrier::Deferred batches it in the index).
+            // Schedule async writeback before unmapping so release never stalls on msync(MS_SYNC).
             match final_len.filter(|len| *len < mmap.len()) {
-                Some(len) => mmap.flush_range(0, len)?,
-                None => mmap.flush()?,
+                Some(len) => mmap.schedule_flush_range(0, len)?,
+                None => mmap.schedule_flush()?,
             }
         }
         #[cfg(not(windows))]

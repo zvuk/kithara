@@ -316,7 +316,7 @@ fn media_playlist(variant: &Variant, encrypted: bool, target_duration: u8) -> St
     );
     if encrypted {
         playlist.push_str(&format!(
-            "#EXT-X-KEY:METHOD=AES-128,URI={label}.key,IV=0x{}\n",
+            "#EXT-X-KEY:METHOD=AES-128,URI=\"{label}.key\",IV=0x{}\n",
             hex::encode_upper(consts::IV)
         ));
     }
@@ -401,13 +401,18 @@ fn bundle(
     .map_err(io::Error::other)
 }
 
+fn long_format() -> Vec<u8> {
+    ffmpeg_next::codec::version().to_le_bytes().to_vec()
+}
+
 #[kithara::asset(
     ext = "toml",
     content_type = "application/x-kithara-hls-bundle",
+    format = long_format,
     context
 )]
 #[case::plain(false)]
-#[case::drm(true)]
+#[case::aes128(true)]
 fn long_hls(context: &BuildContext<'_>, encrypted: bool) -> Vec<u8> {
     bundle(context, encrypted, variants(), consts::TARGET_DURATION)
         .unwrap_or_else(|error| panic!("kithara-test-fixtures: long HLS bundle failed: {error}"))
@@ -468,7 +473,7 @@ fn gapless_format() -> Vec<u8> {
     context
 )]
 #[case::plain(false)]
-#[case::drm(true)]
+#[case::aes128(true)]
 fn gapless_hls(context: &BuildContext<'_>, encrypted: bool) -> Vec<u8> {
     bundle(
         context,
@@ -497,10 +502,49 @@ fn rss_hls(context: &BuildContext<'_>, encrypted: bool) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use kithara_test_utils::tracing;
+    use kithara_test_utils::{temp_dir, tracing};
 
     use super::*;
     use crate::{registry::AssetDef, store};
+
+    #[kithara::test(native)]
+    fn long_hls_keys_follow_encoder_version() {
+        let version = ffmpeg_next::codec::version();
+        let format = version.to_le_bytes();
+        let other = (version ^ 1).to_le_bytes();
+        let mut cases = 0;
+        for def in inventory::iter::<AssetDef>
+            .into_iter()
+            .filter(|def| def.func == "long_hls")
+        {
+            let actual = def.format.expect("long HLS producer identity")();
+            assert_eq!(actual, format);
+            let key = store::formatted_asset_id(def.func, def.case, &actual);
+            assert_ne!(
+                key,
+                store::formatted_asset_id(def.func, def.case, &other),
+                "a different encoder must not reuse the media"
+            );
+            let legacy = store::asset_id(def.func, def.case);
+            assert_ne!(key, legacy);
+            let private = temp_dir();
+            store::write_entry(private.path(), &legacy, "toml", b"old manifest")
+                .expect("old parent");
+            let previous = BuildContext::new(private.path(), &legacy)
+                .store("segment.m4s", "m4s", b"old media")
+                .expect("old side file");
+            let current = BuildContext::new(private.path(), &key)
+                .store("segment.m4s", "m4s", b"current media")
+                .expect("new side file");
+            assert_ne!(previous, current);
+            assert_eq!(
+                store::read_entry(private.path(), &legacy, "toml").expect("old parent retained"),
+                b"old manifest"
+            );
+            cases += 1;
+        }
+        assert_eq!(cases, 2, "both plain and AES-128 use the producer identity");
+    }
 
     #[kithara::test(native)]
     fn gapless_format_keys_follow_actual_wire() {
@@ -529,7 +573,7 @@ mod tests {
             let key = store::formatted_asset_id(def.func, def.case, &format);
             let old_wire = match def.case {
                 "plain" => "cc0ff3ad7ed51c840d5cf9ddd921d15a",
-                "drm" => "ce58984b8e636490ccb71a00159f8bd6",
+                "aes128" => "ce58984b8e636490ccb71a00159f8bd6",
                 other => panic!("unrecorded gapless case {other}"),
             };
             assert_ne!(
