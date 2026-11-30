@@ -39,6 +39,9 @@ targets:
         basedOnDependencyAnalysis: false
     sources:
       - Sources
+      - path: Resources/MixPlaylist
+        type: folder
+        buildPhase: resources
     dependencies:
       - package: Kithara
         product: Kithara
@@ -84,6 +87,9 @@ targets:
         basedOnDependencyAnalysis: false
     sources:
       - Sources
+      - path: Resources/MixPlaylist
+        type: folder
+        buildPhase: resources
     dependencies:
       - package: Kithara
         product: Kithara
@@ -120,6 +126,9 @@ targets:
         basedOnDependencyAnalysis: false
     sources:
       - Sources
+      - path: Resources/MixPlaylist
+        type: folder
+        buildPhase: resources
     dependencies:
       - package: Kithara
         product: Kithara

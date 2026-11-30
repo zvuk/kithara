@@ -11,12 +11,13 @@ struct PlaylistEntry: Identifiable, Equatable {
     var duration: TimeInterval?
     var trackStatus: TrackStatus?
 
-    init(from item: KitharaPlayerItem) {
+    init(from item: KitharaPlayerItem, metadata: DemoPlaylist.Track? = nil) {
         self.id = item.audioId
         self.url = item.url.absoluteString
-        self.name = trackName(for: item.url.absoluteString)
-        self.subtitle = trackSubtitle(for: item.url.absoluteString)
-        self.duration = nil
+        self.name = metadata?.title ?? trackName(for: item.url.absoluteString)
+        self.subtitle = metadata?.artists.joined(separator: ", ")
+            ?? trackSubtitle(for: item.url.absoluteString)
+        self.duration = metadata?.duration
         self.trackStatus = nil
     }
 
@@ -122,30 +123,6 @@ class PlayerViewModelBase: ObservableObject {
 
     static let defaultCrossfadeSeconds: Float = 5.0
 
-    /// Bundled playlist mirroring `crates/kithara-app/app.yaml`'s
-    /// `playlist.tracks`. Order is load-bearing: XCUITest references
-    /// rows by index via `track-<index>` accessibility id.
-    static let defaultTrackURLs: [String] = [
-        "https://stream.silvercomet.top/track.mp3",
-        "https://stream.silvercomet.top/hls/master.m3u8",
-        "https://stream.silvercomet.top/drm/master.m3u8",
-        "https://cdn-edge.zvq.me/track/streamhq?id=27390231",
-        "https://cdn-edge.zvq.me/track/streamhq?id=151585912",
-        "https://cdn-edge.zvq.me/track/streamhq?id=125475417",
-        "https://cdn-edge.zvq.me/track/streamhq?id=138535169",
-        "https://cdn-edge.zvq.me/track/streamhq?id=130432502",
-        "https://cdn-edge.zvq.me/track/streamhq?id=132017169",
-        "https://ecs-stage-slicer-01.zvq.me/hls/track/176000075_1/master.m3u8",
-        "https://ecs-stage-slicer-01.zvq.me/hls/track/176000109_1/master.m3u8",
-        "https://cdn-hls-slicer.zvuk.com/drm/track/173388194_1/master.m3u8",
-        "https://cdn-hls-slicer.zvuk.com/drm/track/180082552_1/master.m3u8",
-        "https://cdn-hls-slicer.zvuk.com/drm/track/5807750_3/master.m3u8",
-        "https://cdn-hls-slicer.zvuk.com/drm/track/50984034_1/master.m3u8",
-        "https://cdn-hls-slicer.zvuk.com/drm/track/79829257_2/master.m3u8",
-        "https://cdn-hls-slicer.zvuk.com/drm/track/171515249_1/master.m3u8",
-        "https://cdn-hls-slicer.zvuk.com/drm/track/59232754_2/master.m3u8",
-    ]
-
     init() {
         volume = player.volume
         isMuted = player.isMuted
@@ -154,8 +131,13 @@ class PlayerViewModelBase: ObservableObject {
 
         bindEvents()
 
-        for url in Self.defaultTrackURLs {
-            appendTrack(url: url, autoPlay: false)
+        do {
+            let catalog = try DemoPlaylist.load()
+            for track in catalog.tracks {
+                appendTrack(url: track.url, autoPlay: false, metadata: track)
+            }
+        } catch {
+            errorMessage = "Bundled playlist could not be loaded. \(error)"
         }
     }
 
@@ -241,13 +223,15 @@ class PlayerViewModelBase: ObservableObject {
     }
 
     @discardableResult
-    func appendTrack(url: String, autoPlay: Bool) -> PlaylistEntry? {
+    func appendTrack(
+        url: String, autoPlay: Bool, metadata: DemoPlaylist.Track? = nil
+    ) -> PlaylistEntry? {
         let item = KitharaPlayerItem(url: url)
         subscribeItem(item)
 
         do {
             try player.append(item)
-            let entry = PlaylistEntry(from: item)
+            let entry = PlaylistEntry(from: item, metadata: metadata)
             playlist.append(entry)
             if autoPlay {
                 try player.selectItem(item)
