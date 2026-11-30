@@ -1,5 +1,6 @@
 use kithara_dsp::filter::FilterError;
 use kithara_test_utils::kithara;
+use num_traits::ToPrimitive;
 
 use super::*;
 use crate::{
@@ -23,6 +24,57 @@ fn an_initial_flat_layout_is_an_exact_identity_from_frame_zero(#[case] count: us
     assert_eq!(left, input);
     assert_eq!(right, input);
     assert!(eq.crossover.has_settled());
+}
+
+#[kithara::test]
+#[case(3)]
+#[case(10)]
+fn summed_crossover_bands_preserve_magnitude_at_equal_nonzero_gains(#[case] count: usize) {
+    const WARMUP_FRAMES: u32 = 4096;
+
+    let gain = GainDb::checked(-6.0).expect("nonzero test gain");
+    for rate in [44_100, 48_000] {
+        let rate = std::num::NonZeroU32::new(rate).expect("test sample rate");
+        for tone in [0, 50, 250, 1_000, 8_000, 16_000] {
+            let mut bands = generate_log_spaced_bands(count);
+            for band in &mut bands {
+                band.set_gain_db(gain);
+            }
+            let config = EqConfig::builder(pools()).build();
+            let layout = EqLayout::new(&config, &bands, rate).expect("response layout");
+            let mut eq = StereoEq::with_layout(&config, rate, Box::new(layout));
+            let input: Vec<_> = (0..WARMUP_FRAMES + rate.get() / 10)
+                .map(|frame| {
+                    if tone == 0 {
+                        return 0.125;
+                    }
+                    (0.125
+                        * (std::f64::consts::TAU * f64::from(tone) * f64::from(frame)
+                            / f64::from(rate.get()))
+                        .sin())
+                    .to_f32()
+                    .expect("bounded response tone")
+                })
+                .collect();
+            let mut left = input.clone();
+            let mut right: Vec<_> = input.iter().map(|sample| -*sample).collect();
+            eq.process(&mut left, &mut right);
+            let start = usize::try_from(WARMUP_FRAMES).expect("response warmup");
+            let energy = |samples: &[f32]| {
+                samples[start..]
+                    .iter()
+                    .map(|sample| f64::from(*sample).powi(2))
+                    .sum::<f64>()
+            };
+            for output in [&left, &right] {
+                let magnitude = (energy(output) / energy(&input)).sqrt();
+                assert!(
+                    (magnitude - f64::from(gain.linear())).abs() <= 1e-5,
+                    "LR4/AP2 sum magnitude {magnitude}, bands={count}, rate={rate}, tone={tone}"
+                );
+            }
+        }
+    }
 }
 
 fn layout(bands: usize) -> Box<EqLayout> {
@@ -62,7 +114,9 @@ fn invalid_band_frequencies_are_rejected_without_panicking() {
 #[kithara::test]
 fn a_layout_the_pool_cannot_afford_is_refused_where_it_is_built() {
     let config = EqConfig::builder(pools_with_budget(4)).build();
-    assert!(EqLayout::new(&config, &generate_log_spaced_bands(10), TEST_RATE).is_err());
+    let error = EqLayout::new(&config, &generate_log_spaced_bands(10), TEST_RATE)
+        .expect_err("layout exceeds its pool budget");
+    assert!(matches!(error, EqError::Pool(_)));
 }
 
 /// Crosses over to the waiting layout and lets the crossover settle.
