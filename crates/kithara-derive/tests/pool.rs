@@ -25,6 +25,7 @@ pub struct ProbePools {
 
 #[derive(Deserialize)]
 struct UnitFingerprint {
+    compile_kind: u64,
     deps: Vec<(u64, String, bool, u64)>,
 }
 
@@ -43,12 +44,14 @@ fn manifest(name: &str, dependencies: &str) -> String {
     )
 }
 
-fn host_profile_dir(profile_dir: &Path) -> PathBuf {
-    let parent = profile_dir.parent().expect("target directory");
-    if parent.join(".rustc_info.json").is_file() {
+fn host_profile_dir(profile_dir: &Path, compile_kind: u64) -> PathBuf {
+    if compile_kind == 0 {
         return profile_dir.to_path_buf();
     }
-    let target_root = parent.parent().expect("target root for explicit --target");
+    let target_root = profile_dir
+        .parent()
+        .and_then(Path::parent)
+        .expect("target root for explicit --target");
     let profile_name = profile_dir.file_name().expect("profile directory name");
     target_root.join(profile_name)
 }
@@ -135,7 +138,7 @@ fn derive_proc_macro_library() -> PathBuf {
         let _ = write!(target_fp, "{byte:02x}");
     }
 
-    let host_profile = host_profile_dir(layout.profile_dir());
+    let host_profile = host_profile_dir(layout.profile_dir(), unit.compile_kind);
     let matches = matching_libraries(layout, &host_profile, &target_fp);
     assert_eq!(
         matches.len(),

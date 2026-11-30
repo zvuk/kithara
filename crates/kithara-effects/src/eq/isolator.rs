@@ -1,9 +1,9 @@
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroUsize};
 
 use kithara_bufpool::{HasPool, SampleBuffer};
 use kithara_dsp::{
     fade::FadeCurve,
-    filter::Crossover,
+    filter::{Crossover, FilterError},
     mul_add, multiply_in_place,
     param::{Mix, MixDSP},
 };
@@ -29,12 +29,12 @@ enum RoutingOwner {
 /// Isolator crossover EQ over `CHANNELS` planes that share one band layout, gains and routing.
 #[non_exhaustive]
 pub struct IsolatorEq<const CHANNELS: usize = 1> {
-    filters: Crossover<CHANNELS>,
+    filters: Crossover,
     crossover_freqs: SampleBuffer,
     active_bands: usize,
     sample_rate: u32,
     output: [SampleBuffer; CHANNELS],
-    band_blocks: Vec<[SampleBuffer; CHANNELS]>,
+    band_blocks: [SampleBuffer; CHANNELS],
     gain_blocks: Vec<SampleBuffer>,
     gains: GainBank,
     bypass: MixDSP,
@@ -59,6 +59,7 @@ impl<const CHANNELS: usize> IsolatorEq<CHANNELS> {
         S: HasPool<f32>,
     {
         validate_frequencies(bands.iter().map(EqBandConfig::frequency))?;
+        let channels = NonZeroUsize::new(CHANNELS).ok_or(FilterError::Shape)?;
         let rate = NonZeroU32::new(sample_rate).unwrap_or(NonZeroU32::MIN);
         let bypass = if bands.iter().all(|band| band.gain_db() == GainDb::default()) {
             Mix::FULLY_DRY
@@ -77,7 +78,8 @@ impl<const CHANNELS: usize> IsolatorEq<CHANNELS> {
         for (frequency, pair) in crossover_freqs.iter_mut().zip(bands.windows(2)) {
             *frequency = (pair[0].frequency() * pair[1].frequency()).sqrt();
         }
-        let (filters, active_bands) = build_crossover(&crossover_freqs, rate.get())?;
+        let (filters, active_bands) = build_crossover(channels, &crossover_freqs, rate.get())?;
+        let band_len = bands.len().saturating_mul(EQ_BLOCK_FRAMES);
         Ok(Self {
             bypass: MixDSP::new(bypass, FadeCurve::Linear, config.smoothing(), rate),
             silence: MixDSP::new(silence, FadeCurve::Linear, config.smoothing(), rate),
@@ -87,10 +89,8 @@ impl<const CHANNELS: usize> IsolatorEq<CHANNELS> {
             crossover_freqs,
             active_bands,
             sample_rate: rate.get(),
-            output: channel_planes(config)?,
-            band_blocks: (0..bands.len())
-                .map(|_| channel_planes(config))
-                .collect::<Result<_, _>>()?,
+            output: channel_planes(config, EQ_BLOCK_FRAMES)?,
+            band_blocks: channel_planes(config, band_len)?,
             gain_blocks: (0..bands.len())
                 .map(|_| config.pools().get_with_len::<f32>(EQ_BLOCK_FRAMES))
                 .collect::<Result<_, _>>()?,
@@ -115,10 +115,13 @@ impl<const CHANNELS: usize> IsolatorEq<CHANNELS> {
             .iter()
             .map(|plane| plane.len())
             .fold(EQ_BLOCK_FRAMES, usize::min);
+        if frames == 0 {
+            return self.output.each_mut().map(|plane| &mut plane[..0]);
+        }
         for (output, input) in self.output.iter_mut().zip(&input) {
-            for (output, &input) in output[..frames].iter_mut().zip(*input) {
-                *output = sanitize_sample(input);
-            }
+            let dst = &mut output[..frames];
+            dst.copy_from_slice(&input[..frames]);
+            kithara_dsp::sanitize(dst);
         }
         self.gains.fill(&mut self.gain_blocks, frames);
         match self.active_bands.min(self.gains.len()) {
@@ -129,15 +132,53 @@ impl<const CHANNELS: usize> IsolatorEq<CHANNELS> {
                 }
             }
             active => {
-                let bands = &mut self.band_blocks[..active];
-                self.filters
-                    .split(&self.output.each_ref().map(|plane| &plane[..frames]), bands);
-                for (channel, output) in self.output.iter_mut().enumerate() {
+                let band_len = active.saturating_mul(frames);
+                {
+                    let input_planes = self.output.each_ref().map(|plane| &plane[..frames]);
+                    let mut band_planes = self
+                        .band_blocks
+                        .each_mut()
+                        .map(|plane| &mut plane[..band_len]);
+                    self.filters.split(&input_planes, &mut band_planes);
+                }
+                for (output, band_plane) in self.output.iter_mut().zip(&self.band_blocks) {
                     let output = &mut output[..frames];
                     output.fill(0.0);
-                    for (band, gain) in bands.iter().zip(&self.gain_blocks) {
-                        mul_add(&band[channel][..frames], &gain[..frames], output);
+                    for (band, gain) in band_plane[..band_len]
+                        .chunks_exact(frames)
+                        .zip(&self.gain_blocks)
+                    {
+                        mul_add(band, &gain[..frames], output);
                     }
+                }
+            }
+        }
+        self.apply_routing(&input, frames);
+        self.output.each_mut().map(|plane| &mut plane[..frames])
+    }
+
+    fn apply_routing(&mut self, input: &[&[f32]; CHANNELS], frames: usize) {
+        if self.bypass.has_settled() && self.silence.has_settled() {
+            if self.silence.first_gain_target() >= 0.99999 {
+                for plane in &mut self.output {
+                    plane[..frames].fill(0.0);
+                }
+                return;
+            }
+            if self.silence.second_gain_target() >= 0.99999 {
+                if self.bypass.first_gain_target() >= 0.99999 {
+                    for (plane, dry) in self.output.iter_mut().zip(input) {
+                        let dst = &mut plane[..frames];
+                        dst.copy_from_slice(&dry[..frames]);
+                        kithara_dsp::sanitize(dst);
+                    }
+                    return;
+                }
+                if self.bypass.second_gain_target() >= 0.99999 {
+                    for plane in &mut self.output {
+                        kithara_dsp::sanitize(&mut plane[..frames]);
+                    }
+                    return;
                 }
             }
         }
@@ -163,7 +204,6 @@ impl<const CHANNELS: usize> IsolatorEq<CHANNELS> {
                 plane[frame] = sanitize_sample(wet);
             }
         }
-        self.output.each_mut().map(|plane| &mut plane[..frames])
     }
 
     pub fn reset(&mut self) {
@@ -240,24 +280,26 @@ impl<const CHANNELS: usize> IsolatorEq<CHANNELS> {
     /// Panics if the previously validated crossover cannot be retuned.
     pub fn update_sample_rate(&mut self, sample_rate: u32) {
         let rate = NonZeroU32::new(sample_rate).unwrap_or(NonZeroU32::MIN);
+        if self.sample_rate == rate.get() {
+            return;
+        }
         self.bypass.update_sample_rate(rate);
         self.silence.update_sample_rate(rate);
         let sample_rate = sample_rate.as_();
         self.gains.update_sample_rate(sample_rate);
         let active_bands = active_band_count(&self.crossover_freqs, rate.get());
-        if self.sample_rate != rate.get() {
-            if self.active_bands == active_bands {
-                self.filters
-                    .update_sample_rate(hertz(f64::from(rate.get())))
-                    .unwrap_or_else(|error| panic!("validated EQ sample-rate retune: {error}"));
-                self.active_bands = active_bands;
-            } else {
-                (self.filters, self.active_bands) =
-                    build_crossover(&self.crossover_freqs, rate.get())
-                        .unwrap_or_else(|error| panic!("validated EQ crossover rebuild: {error}"));
-            }
-            self.sample_rate = rate.get();
+        if self.active_bands == active_bands {
+            self.filters
+                .update_sample_rate(hertz(f64::from(rate.get())))
+                .unwrap_or_else(|error| panic!("validated EQ sample-rate retune: {error}"));
+        } else {
+            let channels = NonZeroUsize::new(CHANNELS)
+                .unwrap_or_else(|| panic!("validated EQ channel count is non-zero"));
+            (self.filters, self.active_bands) =
+                build_crossover(channels, &self.crossover_freqs, rate.get())
+                    .unwrap_or_else(|error| panic!("validated EQ crossover rebuild: {error}"));
         }
+        self.sample_rate = rate.get();
     }
 
     delegate::delegate! {
@@ -273,15 +315,16 @@ impl<const CHANNELS: usize> IsolatorEq<CHANNELS> {
     }
 }
 
-/// One pooled EQ block per channel.
+/// One pooled EQ plane per channel with `len` samples.
 fn channel_planes<S, const CHANNELS: usize>(
     config: &EqConfig<S>,
+    len: usize,
 ) -> Result<[SampleBuffer; CHANNELS], EqError>
 where
     S: HasPool<f32>,
 {
     let planes: Vec<_> = (0..CHANNELS)
-        .map(|_| config.pools().get_with_len::<f32>(EQ_BLOCK_FRAMES))
+        .map(|_| config.pools().get_with_len::<f32>(len))
         .collect::<Result<_, _>>()?;
     Ok(planes
         .try_into()
