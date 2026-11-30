@@ -1341,6 +1341,86 @@ mod tests {
     }
 
     #[test]
+    fn serde_path_arguments_reference_their_helpers() {
+        let refs = collect_refs(
+            r#"
+            #[serde(default = "defaults::model_default", remote = "foreign::RemoteModel", crate = "serde_api")]
+            struct Record {
+                #[serde(default, deserialize_with = "super::wire::read_beats")]
+                beats: Vec<f64>,
+                #[serde(serialize_with = "wire::write_beats", skip_serializing_if = "wire::absent_beats")]
+                observed: Vec<f64>,
+                #[serde(with = "wire::beat_codec")]
+                encoded: Vec<f64>,
+                #[serde(getter = "Record::get_beats")]
+                private: Vec<f64>,
+            }
+            "#,
+            false,
+        );
+
+        for name in [
+            "model_default",
+            "RemoteModel",
+            "serde_api",
+            "read_beats",
+            "write_beats",
+            "absent_beats",
+            "beat_codec",
+            "get_beats",
+        ] {
+            assert!(refs.prod.contains(name), "serde path must reference {name}");
+        }
+    }
+
+    #[test]
+    fn serde_names_and_other_strings_do_not_reference_helpers() {
+        let refs = collect_refs(
+            r#"
+            struct Record {
+                #[serde(rename = "wire::renamed_beats", alias = "wire::alias_beats")]
+                beats: Vec<f64>,
+                #[other(deserialize_with = "wire::unrelated_helper")]
+                other: Vec<f64>,
+            }
+            fn label() {
+                let _ = "wire::literal_helper";
+            }
+            "#,
+            false,
+        );
+
+        for name in [
+            "renamed_beats",
+            "alias_beats",
+            "unrelated_helper",
+            "literal_helper",
+        ] {
+            assert!(!refs.prod.contains(name), "plain string must not reference {name}");
+        }
+    }
+
+    #[test]
+    fn serde_paths_preserve_test_and_ignored_crate_classification() {
+        let source = r#"
+            #[cfg(test)]
+            mod tests {
+                struct Record {
+                    #[serde(deserialize_with = "kithara_devtools::wire::read_test_beats")]
+                    beats: Vec<f64>,
+                }
+            }
+            "#;
+        let refs = collect_refs(source, false);
+        assert!(refs.test.contains("read_test_beats"));
+        assert!(!refs.prod.contains("read_test_beats"));
+
+        let ignored = collect_refs(source, true);
+        assert!(!ignored.test.contains("read_test_beats"));
+        assert!(!ignored.prod.contains("read_test_beats"));
+    }
+
+    #[test]
     fn item_in_cfg_gated_mod_declaration_is_gated() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
