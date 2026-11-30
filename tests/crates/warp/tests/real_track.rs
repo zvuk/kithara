@@ -76,6 +76,11 @@ const TRAJECTORIES: &[Trajectory] = &[
     },
 ];
 
+const FIXED: std::ops::Range<usize> = 0..2;
+const RISE: std::ops::Range<usize> = 2..3;
+const STEADY_AND_RISE: std::ops::Range<usize> = 0..3;
+const RIDE: std::ops::Range<usize> = 3..4;
+
 /// A downloaded library track by its fixture name.
 #[derive(Clone, Copy, Debug)]
 struct Library {
@@ -102,18 +107,6 @@ impl Track {
         let raw = analysed.as_raw();
         let first = start.beat(&analysed);
         let asset = by_name(name).unwrap_or_else(|| panic!("`{name}` is not registered"));
-        let prepared = reference::source(&asset)
-            .unwrap_or_else(|error| panic!("prepared `{name}` native input: {error}"));
-        let spec = AudioSpec::new(
-            prepared.channels,
-            NonZeroU32::new(prepared.sample_rate).expect("validated source sample rate"),
-        );
-        assert_eq!(usize::from(spec.channels), CH, "`{name}` is stereo");
-        let rate = f64::from(spec.sample_rate.get());
-        let first_frame = (first.at * rate)
-            .round()
-            .to_usize()
-            .expect("the start beat fits usize");
         let rebased: Vec<_> = raw
             .beats
             .iter()
@@ -124,30 +117,47 @@ impl Track {
                 confidence: beat.confidence,
             })
             .collect();
-        let beats = rebased
-            .iter()
-            .map(|beat| {
-                (
-                    beat.ordinal.to_f64().expect("ordinal fits f64"),
-                    beat.at * rate,
-                )
-            })
-            .collect::<Vec<_>>();
-        let needed = trajectories
-            .iter()
-            .map(|trajectory| {
-                let anchors = anchors(trajectory, spec);
-                source_end(name, &beats, last_host_beat(&anchors, trajectory, spec))
-            })
-            .max()
-            .expect("a trajectory");
-        let mut pcm = prepared.samples;
-        assert!(
-            pcm.len() >= (first_frame + needed) * CH,
-            "`{name}` ends before frame {needed}",
-        );
-        pcm.truncate((first_frame + needed) * CH);
-        pcm.drain(..first_frame * CH);
+        let mut metadata = None;
+        let prepared = reference::source_range(&asset, |header| {
+            let spec = AudioSpec::new(
+                header.channels,
+                NonZeroU32::new(header.sample_rate).expect("validated source sample rate"),
+            );
+            assert_eq!(usize::from(spec.channels), CH, "`{name}` is stereo");
+            let rate = f64::from(spec.sample_rate.get());
+            let first_frame = (first.at * rate)
+                .round()
+                .to_usize()
+                .expect("the start beat fits usize");
+            let beats = rebased
+                .iter()
+                .map(|beat| {
+                    (
+                        beat.ordinal.to_f64().expect("ordinal fits f64"),
+                        beat.at * rate,
+                    )
+                })
+                .collect::<Vec<_>>();
+            let needed = trajectories
+                .iter()
+                .map(|trajectory| {
+                    let anchors = anchors(trajectory, spec);
+                    source_end(name, &beats, last_host_beat(&anchors, trajectory, spec))
+                })
+                .max()
+                .expect("a trajectory");
+            let total_needed = u64::try_from(first_frame + needed).expect("frames fit u64");
+            assert!(
+                header.total_frames >= total_needed,
+                "`{name}` ends before frame {needed}",
+            );
+            let start_frame = u64::try_from(first_frame).expect("start frame fits u64");
+            metadata = Some((spec, beats, needed, rate));
+            Ok(start_frame..total_needed)
+        })
+        .unwrap_or_else(|error| panic!("prepared `{name}` native input: {error}"));
+        let (spec, beats, needed, rate) = metadata.expect("range selection populated");
+        let pcm = prepared.samples;
         let decoded = needed.to_f64().expect("frames fit f64");
         let model = kithara::beat::BeatGridModel::try_from(kithara::beat::RawBeatGrid {
             beats: rebased
@@ -453,22 +463,45 @@ const NEWTECHNO_PHRASE: Start = Start::Beat(64);
 const WEAK_BEAT: Start = Start::Bar { bar: 0, beat: 1 };
 
 #[kithara::test(timeout(Duration::from_secs(600)))]
-#[case::tunnel_signalsmith(TUNNEL, Start::bar(0), StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
-#[case::newtechno_signalsmith(NEWTECHNO, NEWTECHNO_PHRASE, StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
-#[case::tunnel_bungee(TUNNEL, Start::bar(0), StretchKind::Bungee; cfg(all( not(android), not(all(target_os = "windows", target_env = "msvc")) )))]
-#[case::newtechno_bungee(NEWTECHNO, NEWTECHNO_PHRASE, StretchKind::Bungee; cfg(all( not(android), not(all(target_os = "windows", target_env = "msvc")) )))]
-#[case::tunnel_glide(TUNNEL, Start::bar(0), StretchKind::Glide)]
-#[case::newtechno_glide(NEWTECHNO, NEWTECHNO_PHRASE, StretchKind::Glide)]
-#[case::tunnel_weak_beat_glide(TUNNEL, WEAK_BEAT, StretchKind::Glide)]
+#[case::tunnel_signalsmith_fixed(TUNNEL, Start::bar(0), StretchKind::Signalsmith, FIXED; cfg(feature = "stretch-signalsmith"))]
+#[case::tunnel_signalsmith_rise(TUNNEL, Start::bar(0), StretchKind::Signalsmith, RISE; cfg(feature = "stretch-signalsmith"))]
+#[case::tunnel_signalsmith_ride(TUNNEL, Start::bar(0), StretchKind::Signalsmith, RIDE; cfg(feature = "stretch-signalsmith"))]
+#[case::newtechno_signalsmith_fixed(NEWTECHNO, NEWTECHNO_PHRASE, StretchKind::Signalsmith, FIXED; cfg(feature = "stretch-signalsmith"))]
+#[case::newtechno_signalsmith_rise(NEWTECHNO, NEWTECHNO_PHRASE, StretchKind::Signalsmith, RISE; cfg(feature = "stretch-signalsmith"))]
+#[case::newtechno_signalsmith_ride(NEWTECHNO, NEWTECHNO_PHRASE, StretchKind::Signalsmith, RIDE; cfg(feature = "stretch-signalsmith"))]
+#[case::tunnel_bungee_fixed(TUNNEL, Start::bar(0), StretchKind::Bungee, FIXED; cfg(all(not(android), not(all(target_os = "windows", target_env = "msvc")))))]
+#[case::tunnel_bungee_rise(TUNNEL, Start::bar(0), StretchKind::Bungee, RISE; cfg(all(not(android), not(all(target_os = "windows", target_env = "msvc")))))]
+#[case::tunnel_bungee_ride(TUNNEL, Start::bar(0), StretchKind::Bungee, RIDE; cfg(all(not(android), not(all(target_os = "windows", target_env = "msvc")))))]
+#[case::newtechno_bungee_fixed(NEWTECHNO, NEWTECHNO_PHRASE, StretchKind::Bungee, FIXED; cfg(all(not(android), not(all(target_os = "windows", target_env = "msvc")))))]
+#[case::newtechno_bungee_rise(NEWTECHNO, NEWTECHNO_PHRASE, StretchKind::Bungee, RISE; cfg(all(not(android), not(all(target_os = "windows", target_env = "msvc")))))]
+#[case::newtechno_bungee_ride(NEWTECHNO, NEWTECHNO_PHRASE, StretchKind::Bungee, RIDE; cfg(all(not(android), not(all(target_os = "windows", target_env = "msvc")))))]
+#[case::tunnel_glide_steady_and_rise(TUNNEL, Start::bar(0), StretchKind::Glide, STEADY_AND_RISE)]
+#[case::tunnel_glide_ride(TUNNEL, Start::bar(0), StretchKind::Glide, RIDE)]
+#[case::newtechno_glide_steady_and_rise(
+    NEWTECHNO,
+    NEWTECHNO_PHRASE,
+    StretchKind::Glide,
+    STEADY_AND_RISE
+)]
+#[case::newtechno_glide_ride(NEWTECHNO, NEWTECHNO_PHRASE, StretchKind::Glide, RIDE)]
+#[case::tunnel_weak_beat_glide_steady_and_rise(
+    TUNNEL,
+    WEAK_BEAT,
+    StretchKind::Glide,
+    STEADY_AND_RISE
+)]
+#[case::tunnel_weak_beat_glide_ride(TUNNEL, WEAK_BEAT, StretchKind::Glide, RIDE)]
 fn analysed_beats_land_on_the_host_beats_they_project_to(
     #[case] library: Library,
     #[case] start: Start,
     #[case] backend: StretchKind,
+    #[case] trajectories: std::ops::Range<usize>,
 ) {
+    let trajectories = &TRAJECTORIES[trajectories];
     let name = library.name;
-    let track = Track::load(library, start, TRAJECTORIES);
+    let track = Track::load(library, start, trajectories);
     let mut failures = Vec::new();
-    for trajectory in TRAJECTORIES {
+    for trajectory in trajectories {
         let anchors = anchors(trajectory, track.spec);
         let rendered = render(&track, backend, trajectory, &anchors);
         record(&track, backend, trajectory, &rendered.samples);

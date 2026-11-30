@@ -214,7 +214,7 @@ where
 
     /// Source frames past a position that a read at it reaches.
     pub(super) fn source_reach(&self) -> Result<u64, ElasticError> {
-        let radius = if self.trajectory.speed_bounds()?.1 <= 1.0 {
+        let radius = if self.trajectory.speed_bounds().1 <= 1.0 {
             0
         } else {
             crate::consts::SOURCE_RADIUS

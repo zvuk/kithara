@@ -14,6 +14,7 @@ pub(in crate::render) struct Fraction {
 pub struct SourceTrajectory {
     pub(super) curve: SpeedCurve,
     pub(super) origin_speed: Fraction,
+    pub(super) speed_bounds: (f32, f32),
     pub(super) elapsed: u64,
     pub(super) position: Option<Phase>,
     pub(super) curve_origin: Option<(Fraction, u64)>,

@@ -27,6 +27,7 @@ pub(in crate::render) struct SourceResidency {
     mappings: VecDeque<SourceSpan>,
     pub(in crate::render) offset: usize,
     pub(in crate::render) replacement_offset: usize,
+    retained_frames: u64,
 }
 
 impl SourceResidency {
@@ -180,6 +181,7 @@ impl SourceResidency {
         self.end = None;
         self.origin = None;
         self.mappings.clear();
+        self.retained_frames = 0;
     }
 
     pub(in crate::render) fn remember_mapping(
@@ -196,22 +198,33 @@ impl SourceResidency {
             }
             self.mappings.push_back(span);
         }
-        let mut remaining =
+        self.retained_frames = self
+            .retained_frames
+            .checked_add(span.output_frames())
+            .ok_or(ElasticError::SampleCountOverflow)?;
+        let limit =
             u64::try_from(self.history_frames).map_err(|_| ElasticError::SampleCountOverflow)?;
-        let mut retained = 0;
-        for mapping in self.mappings.iter_mut().rev() {
-            if remaining == 0 {
+        if limit == 0 {
+            self.mappings.clear();
+            self.retained_frames = 0;
+            return Ok(());
+        }
+        while self.retained_frames > limit {
+            let excess = self.retained_frames - limit;
+            let Some(front) = self.mappings.front_mut() else {
+                break;
+            };
+            let frames = front.output_frames();
+            if frames <= excess {
+                self.mappings.pop_front();
+                self.retained_frames -= frames;
+            } else {
+                *front = front
+                    .for_output_range(excess..frames)
+                    .ok_or(ElasticError::SampleCountOverflow)?;
+                self.retained_frames -= excess;
                 break;
             }
-            let frames = mapping.output_frames().min(remaining);
-            *mapping = mapping
-                .for_output_range(mapping.output_frames() - frames..mapping.output_frames())
-                .ok_or(ElasticError::SampleCountOverflow)?;
-            remaining -= frames;
-            retained += 1;
-        }
-        while self.mappings.len() > retained {
-            self.mappings.pop_front();
         }
         Ok(())
     }
@@ -259,16 +272,17 @@ impl SourceResidency {
                     .and_then(|samples| WarpRenderer::<S>::prepare_buffer(pools, None, samples))
             };
             Self {
-                history_frames,
-                mappings: VecDeque::new(),
-                samples: samples(resident_frames)?,
-                replacement: samples(replacement_frames)?,
-                next_replacement: samples(replacement_frames)?,
-                replacement_offset: 0,
-                start: 0,
-                offset: 0,
                 end: None,
                 origin: None,
+                replacement: samples(replacement_frames)?,
+                next_replacement: samples(replacement_frames)?,
+                samples: samples(resident_frames)?,
+                start: 0,
+                history_frames,
+                mappings: VecDeque::new(),
+                offset: 0,
+                replacement_offset: 0,
+                retained_frames: 0,
             }
         };
         let mapping_capacity = history_frames
