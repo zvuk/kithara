@@ -2,7 +2,7 @@
 
 use std::io;
 
-pub use kithara_fixture_media::reference::AudioReference;
+pub use kithara_fixture_media::reference::{AudioReference, AudioReferenceHeader};
 
 use crate::{asset::Asset, assets::by_name};
 
@@ -29,14 +29,39 @@ pub fn source(asset: &Asset) -> io::Result<AudioReference> {
     read("source_pcm", asset)
 }
 
-fn read(prefix: &str, asset: &Asset) -> io::Result<AudioReference> {
+/// Read a bounded frame range of the build-decoded input used by whole-track
+/// analysis without reading or retaining the full PCM payload when backed by a
+/// store file.
+///
+/// # Errors
+/// Returns an error if its prepared record is absent, unavailable, out of
+/// range, or malformed.
+pub fn source_range<F>(asset: &Asset, select: F) -> io::Result<AudioReference>
+where
+    F: FnOnce(AudioReferenceHeader) -> io::Result<std::ops::Range<u64>>,
+{
+    let reference = lookup("source_pcm", asset)?;
+    if let Some(path) = reference.try_path().map_err(io::Error::other)? {
+        let mut file = std::fs::File::open(path)?;
+        AudioReference::from_reader_range(&mut file, select)
+    } else {
+        let mut cursor = io::Cursor::new(reference.try_bytes().map_err(io::Error::other)?);
+        AudioReference::from_reader_range(&mut cursor, select)
+    }
+}
+
+fn lookup(prefix: &str, asset: &Asset) -> io::Result<Asset> {
     let name = format!("{prefix}_{}", asset.entry().name);
-    let reference = by_name(&name).ok_or_else(|| {
+    by_name(&name).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::NotFound,
             format!("no prepared {prefix} PCM for {}", asset.entry().name),
         )
-    })?;
+    })
+}
+
+fn read(prefix: &str, asset: &Asset) -> io::Result<AudioReference> {
+    let reference = lookup(prefix, asset)?;
     AudioReference::from_bytes(reference.try_bytes().map_err(io::Error::other)?)
 }
 
