@@ -181,7 +181,7 @@ pub(crate) fn render_configured_grid_with_updates(
     if let Some(projection) = &plan {
         install_projection(&mut fx, projection, source.len() / CH, 0, config.speed());
     }
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(output_frames.map_or(0, |limit| limit * CH));
     let mut positions = Vec::new();
     let mut present = |out: &mut Vec<f32>, chunk: AudioChunk| {
         positions.push((out.len() / CH, chunk.meta.frame_offset));
@@ -217,6 +217,12 @@ pub(crate) fn render_configured_grid_with_updates(
         }
         let mut consumed = carried;
         while consumed < frames {
+            if output_frames.is_some_and(|limit| out.len() / CH >= limit) {
+                return Presented {
+                    samples: out,
+                    positions,
+                };
+            }
             hang_tick!();
             let source_frontier = fx.rendered_source_end().map_or(0, |frontier| frontier.0);
             let output_frontier = out.len() / CH;
