@@ -217,7 +217,7 @@ pub(crate) enum AppleCommand {
         scheme: String,
         #[arg(default_value = "generic/platform=iOS Simulator")]
         destination: String,
-        /// Use a prepared debug XCFramework.
+        /// Use a prepared debug `XCFramework`.
         #[arg(long)]
         skip_build: bool,
     },
