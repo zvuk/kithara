@@ -89,10 +89,17 @@ pub(in crate::ci::host) fn provision(provision: &Provision<'_>) -> Result<()> {
         config.host.tart_home()?.as_os_str().to_os_string(),
     );
     let process = Process::new(&std::env::current_dir()?, vars);
-    let runners = RunnerManager::new(&config, &process);
-    let services = ServiceInstaller::new(&config, &process);
+    provision_with(provision, &config, &process)
+}
+
+fn provision_with(provision: &Provision<'_>, config: &CiConfig, process: &Process) -> Result<()> {
+    let runners = RunnerManager::new(config, process);
+    let services = ServiceInstaller::new(config, process);
+    let toolchain = ToolchainInstaller::new(config, process);
     runners.enrol_control()?;
     services.replace_binary()?;
+    toolchain.install_rust()?;
+    toolchain.verify_rust(None)?;
     provision.as_root_executable(&services.replaceable_binary(), "mac", "install-services")?;
     let changed_runners = runners.configure()?;
     runners.activate_provisioned(&changed_runners)?;
@@ -242,5 +249,154 @@ mod tests {
             assert!(parse(command).is_ok(), "{command:?} must parse");
         }
         assert!(parse(&["rm"]).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn provision_installs_pinned_rust_toolchain_before_installing_services() {
+        use std::{
+            fs,
+            io::{Read as _, Write as _},
+            net::TcpListener,
+            os::unix::fs::PermissionsExt,
+        };
+
+        use reqwest::Url;
+
+        use crate::ci::process::Recording;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut request = [0_u8; 1024];
+                let _ = stream.read(&mut request);
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");
+            }
+        });
+
+        let directory = tempfile::tempdir().unwrap();
+        let mut config = crate::ci::config::fixture();
+        config.host.gitlab_url = Url::parse(&format!("http://{address}")).unwrap();
+        config.host.host_root = directory.path().join("host");
+        config.host.build_root = Some(directory.path().join("build"));
+        config.host.brew_root = directory.path().join("brew");
+        let rustup_source = config.host.brew_root.join("opt/rustup/libexec/bin/rustup");
+        fs::create_dir_all(rustup_source.parent().unwrap()).unwrap();
+        fs::write(&rustup_source, b"#!/bin/sh\n").unwrap();
+
+        let token_dir = config
+            .host
+            .host_root
+            .join("home")
+            .join(&config.host.ci_user)
+            .join(".config/kithara-ci");
+        fs::create_dir_all(&token_dir).unwrap();
+        for name in [
+            "runner-macos-control.token",
+            "runner-macos-1.token",
+            "runner-macos-2.token",
+            "runner-android.token",
+            "runner-release.token",
+        ] {
+            let path = token_dir.join(name);
+            fs::write(&path, "glrt-token\n").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+
+        let stable = config.pins.stable_toolchain.as_str();
+        let stable_triple = format!("{stable}-aarch64-apple-darwin");
+        let components = consts::MAC_STABLE_COMPONENTS
+            .iter()
+            .map(|(_, prefix)| {
+                if *prefix == "rust-src" {
+                    (*prefix).to_owned()
+                } else {
+                    format!("{prefix}-aarch64-apple-darwin")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let targets = super::super::toolchain::stable_targets().join("\n");
+        let recording = Recording::default()
+            .with_reply(&["/usr/bin/id", "-un"], &config.host.ci_user)
+            .with_reply(&["/usr/bin/id", "-u"], &config.host.ci_uid.to_string())
+            .with_reply(&["id", "-u"], &config.host.ci_uid.to_string())
+            .with_reply(&["/bin/launchctl", "print"], "state = running")
+            .with_reply(
+                &["rustup", "default"],
+                &format!("{stable_triple} (default)\n"),
+            )
+            .with_reply(
+                &["rustup", "toolchain", "list"],
+                &format!("{stable_triple} (default)\n"),
+            )
+            .with_reply(&["rustup", "component", "list"], &components)
+            .with_reply(&["rustup", "target", "list"], &targets);
+        let process = Process::recording(directory.path(), recording);
+        let config_path = directory.path().join("mac-host.toml");
+        let pins_path = directory.path().join("pins.toml");
+        let provision = Provision {
+            process: &process,
+            config: &config_path,
+            pins: &pins_path,
+        };
+
+        // Stop cleanly inside `runners.configure()` after `install-services` so
+        // the test never invokes host `launchctl` while verifying provisioning order.
+        let error = provision_with(&provision, &config, &process)
+            .expect_err("provision should stop inside runners.configure without brew xcodegen");
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("xcodegen") || message.contains("macOS"),
+            "unexpected failure before runners.configure: {message}"
+        );
+        server.join().unwrap();
+
+        let recorded = process.recorded().unwrap();
+        let steps = recorded.steps();
+        let install_default = steps
+            .iter()
+            .position(|step| step.args == ["default", stable])
+            .expect("provision must set rustup default to pinned stable_toolchain");
+        let install_android_target = steps
+            .iter()
+            .position(|step| {
+                step.args
+                    == [
+                        "target",
+                        "add",
+                        "aarch64-linux-android",
+                        "--toolchain",
+                        stable,
+                    ]
+            })
+            .expect("provision must install Android target on pinned stable_toolchain");
+        let verify_targets = steps
+            .iter()
+            .position(|step| {
+                step.program == "rustup"
+                    && step.args
+                        == [
+                            "target",
+                            "list",
+                            "--installed",
+                            "--toolchain",
+                            &stable_triple,
+                        ]
+            })
+            .expect("provision must verify installed targets using the preflight check");
+        let install_services = steps
+            .iter()
+            .position(|step| {
+                step.program == "sudo" && step.args.iter().any(|arg| arg == "install-services")
+            })
+            .expect("provision must run install-services as root");
+        assert!(
+            install_default < verify_targets
+                && install_android_target < verify_targets
+                && verify_targets < install_services,
+            "provision must install the pinned toolchain, verify it, and only then publish pins"
+        );
     }
 }
