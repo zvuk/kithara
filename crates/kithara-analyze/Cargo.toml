@@ -40,6 +40,7 @@ kithara-test-fixtures = { workspace = true, features = ["wav", "rhythm", "signal
 kithara-test-utils = { workspace = true, features = ["test", "temp-dir", "http-server"] }
 
 axum = { workspace = true }
+sha2 = { workspace = true }
 
 [lints]
 workspace = true
