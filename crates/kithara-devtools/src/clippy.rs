@@ -16,6 +16,9 @@ pub struct ClippyArgs {
     /// Keep lane packages containing Apple-specific Rust code or owning configured Apple features.
     #[arg(long, requires = "lane")]
     pub apple_cfg: bool,
+    /// Extra Cargo features for the selected packages.
+    #[arg(long, value_delimiter = ',')]
+    pub features: Vec<String>,
 }
 
 /// Arguments for the `cargo check` gate (`just check workspace`).
@@ -66,7 +69,7 @@ pub(crate) fn run(args: &ClippyArgs, ctx: &Ctx) -> Result<()> {
     } else {
         candidates
     };
-    let mut cmd = build_clippy_command(ctx, packages, cfg!(target_os = "macos"));
+    let mut cmd = build_clippy_command(ctx, packages, cfg!(target_os = "macos"), &args.features);
     for name in sccache::clippy_cleared() {
         cmd.env_remove(name);
     }
@@ -153,7 +156,12 @@ fn apple_packages(
     Ok(names)
 }
 
-fn build_clippy_command(ctx: &Ctx, packages: Option<&[String]>, is_macos: bool) -> Command {
+fn build_clippy_command(
+    ctx: &Ctx,
+    packages: Option<&[String]>,
+    is_macos: bool,
+    extra_features: &[String],
+) -> Command {
     let mut cmd = Command::new(ctx.config.tools.program("cargo"));
     cmd.current_dir(&ctx.root);
     cmd.arg("clippy");
@@ -168,8 +176,14 @@ fn build_clippy_command(ctx: &Ctx, packages: Option<&[String]>, is_macos: bool) 
         }
     }
     cmd.arg("--all-targets");
-    if is_macos && !ctx.config.clippy.macos_features.is_empty() {
-        cmd.args(["--features", &ctx.config.clippy.macos_features.join(",")]);
+    let macos_features = if is_macos {
+        ctx.config.clippy.macos_features.as_slice()
+    } else {
+        &[]
+    };
+    let features = [macos_features, extra_features].concat();
+    if !features.is_empty() {
+        cmd.args(["--features", &features.join(",")]);
     }
     cmd.args(["--", "-D", "warnings"]);
     cmd
@@ -221,7 +235,7 @@ mod tests {
     fn clippy_defaults_to_workspace_and_narrows_to_lane_packages() {
         let ctx = ctx_with_apple_lane();
         assert_eq!(
-            argv(&build_clippy_command(&ctx, None, false)),
+            argv(&build_clippy_command(&ctx, None, false, &[])),
             [
                 "clippy",
                 "--workspace",
@@ -235,7 +249,8 @@ mod tests {
             argv(&build_clippy_command(
                 &ctx,
                 Some(lane_packages(&ctx, "apple").unwrap()),
-                true
+                true,
+                &[]
             )),
             [
                 "clippy",
@@ -296,7 +311,12 @@ mod tests {
         config.clippy.macos_features = features.to_vec();
         let ctx = Ctx::new(root.path().to_path_buf(), config);
         assert_eq!(
-            argv(&build_clippy_command(&ctx, Some(&packages), true)),
+            argv(&build_clippy_command(
+                &ctx,
+                Some(&packages),
+                true,
+                &["native/inherited".to_owned()],
+            )),
             [
                 "clippy",
                 "-p",
@@ -305,7 +325,7 @@ mod tests {
                 "native",
                 "--all-targets",
                 "--features",
-                "bridge/framework",
+                "bridge/framework,native/inherited",
                 "--",
                 "-D",
                 "warnings"

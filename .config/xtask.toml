@@ -3198,6 +3198,7 @@ steps = [
     "clippy",
     "--lane=apple",
     "--apple-cfg",
+    "--features=kithara-integration-tests/analysis",
   ], label = "Apple Clippy gate" },
 ]
 role = "platforms"
