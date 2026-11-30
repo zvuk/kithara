@@ -68,8 +68,8 @@ impl Ratio {
         other: Self,
         numerator: fn(u128, u128) -> Option<u128>,
     ) -> Option<Self> {
-        let first_bits = self.denominator.get().trailing_zeros();
-        let other_bits = other.denominator.get().trailing_zeros();
+        let first_bits = self.denominator.trailing_zeros();
+        let other_bits = other.denominator.trailing_zeros();
         match first_bits.cmp(&other_bits) {
             Ordering::Equal => {
                 let combined = numerator(self.numerator, other.numerator)?;

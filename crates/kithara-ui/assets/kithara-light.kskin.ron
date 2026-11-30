@@ -31,6 +31,8 @@
         warning: "#b8860b",
         wave_low: "#c2185b",
         wave_mid: "#b8860b",
+        wave_low_mid: "#bf5d12",
+        wave_high_mid: "#4c8527",
         wave_high: "#0277bd",
         shadow: "#6b6559",
     ),
