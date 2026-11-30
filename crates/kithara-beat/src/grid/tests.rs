@@ -39,6 +39,58 @@ fn raw(beats: Vec<GridBeat>, downbeats: Vec<GridDownbeat>) -> RawBeatGrid {
     }
 }
 
+#[kithara::test(native, flash(false))]
+#[case::dense(false)]
+#[case::sparse(true)]
+fn a_rounded_grid_uses_compact_json_without_changing_any_beat(#[case] sparse: bool) {
+    let period = 60.0 / 145.1;
+    let beats: Vec<GridBeat> = (0..800_i32)
+        .filter(|index| !sparse || index % 29 != 13)
+        .map(|index| GridBeat {
+            at: ((1.234_567_891_23 + f64::from(index) * period) * 1e9).round() / 1e9,
+            ordinal: i64::from(index) - 4,
+            confidence: (index % 11 != 0).then_some(0.75),
+        })
+        .collect();
+    let downbeats = beats
+        .iter()
+        .filter(|beat| beat.ordinal.rem_euclid(4) == 0)
+        .map(|beat| GridDownbeat {
+            at: beat.at,
+            beat_ordinal: beat.ordinal,
+            confidence: beat.confidence,
+        })
+        .collect();
+    let mut document = raw(beats, downbeats);
+    document.bpm = 145.1;
+    document.duration = Some(500.0);
+    document.meter = Some(Meter {
+        beats_per_bar: NonZeroU16::new(4).expect("nonzero bar length"),
+        origin_beat_ordinal: -4,
+    });
+    let model = BeatGridModel::try_from(document).expect("rounded fixture is valid");
+    let bytes = serde_json::to_vec(&model).expect("grid serializes");
+    let encoded: serde_json::Value = serde_json::from_slice(&bytes).expect("encoded JSON");
+
+    assert!(
+        encoded["beats"]["regular"].is_object(),
+        "one exactly reproducible law must replace the repeated timestamps"
+    );
+
+    let restored: BeatGridModel = serde_json::from_slice(&bytes).expect("owning reader");
+    assert_eq!(restored, model);
+    for (before, after) in model.as_raw().beats.iter().zip(&restored.as_raw().beats) {
+        assert_eq!(before.at.to_bits(), after.at.to_bits());
+        assert_eq!(before.ordinal, after.ordinal);
+        assert_eq!(
+            before.confidence.map(f32::to_bits),
+            after.confidence.map(f32::to_bits)
+        );
+    }
+    let listed = serde_json::to_vec(&model.as_raw().beats).expect("listed control");
+    assert!(bytes.len() < listed.len());
+}
+
 fn rejects(raw: RawBeatGrid) -> BeatGridError {
     BeatGridModel::try_from(raw).expect_err("the document contradicts itself")
 }
