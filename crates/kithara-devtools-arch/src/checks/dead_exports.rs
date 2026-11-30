@@ -1396,7 +1396,10 @@ mod tests {
             "unrelated_helper",
             "literal_helper",
         ] {
-            assert!(!refs.prod.contains(name), "plain string must not reference {name}");
+            assert!(
+                !refs.prod.contains(name),
+                "plain string must not reference {name}"
+            );
         }
     }
 
