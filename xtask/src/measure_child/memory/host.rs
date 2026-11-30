@@ -49,4 +49,3 @@ pub(super) fn observe(directory: &Path, index: usize, child: Option<u32>) -> Res
     observation["artifacts"] = json!(artifacts);
     Ok(observation)
 }
-
