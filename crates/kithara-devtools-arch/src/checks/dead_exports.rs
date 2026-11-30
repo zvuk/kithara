@@ -972,6 +972,46 @@ impl RefCollector<'_> {
         }
     }
 
+    fn record_serde_paths(&mut self, attribute: &Attribute) {
+        if !attribute.path().is_ident("serde") {
+            return;
+        }
+        let Ok(arguments) =
+            attribute.parse_args_with(Punctuated::<Meta, token::Comma>::parse_terminated)
+        else {
+            return;
+        };
+        for argument in arguments {
+            let Meta::NameValue(value) = argument else {
+                continue;
+            };
+            if ![
+                "default",
+                "deserialize_with",
+                "serialize_with",
+                "with",
+                "skip_serializing_if",
+                "getter",
+                "remote",
+                "crate",
+            ]
+            .iter()
+            .any(|key| value.path.is_ident(key))
+            {
+                continue;
+            }
+            let Expr::Lit(literal) = value.value else {
+                continue;
+            };
+            let syn::Lit::Str(path) = literal.lit else {
+                continue;
+            };
+            if let Ok(path) = path.parse::<syn::Path>() {
+                self.visit_path(&path);
+            }
+        }
+    }
+
     fn record_workspace_fields(&mut self, fields: &Fields) {
         for field in fields {
             if self.type_is_workspace(&field.ty)
@@ -1091,6 +1131,7 @@ impl<'ast> Visit<'ast> for RefCollector<'_> {
         if let Meta::List(list) = &a.meta {
             self.record_tokens(&list.tokens);
         }
+        self.record_serde_paths(a);
     }
 
     fn visit_expr_method_call(&mut self, mc: &'ast syn::ExprMethodCall) {
@@ -1346,7 +1387,7 @@ mod tests {
             r#"
             #[serde(default = "defaults::model_default", remote = "foreign::RemoteModel", crate = "serde_api")]
             struct Record {
-                #[serde(default, deserialize_with = "super::wire::read_beats")]
+                #[serde(default, deserialize_with = "super::wire::read_beats::<BeatItem>")]
                 beats: Vec<f64>,
                 #[serde(serialize_with = "wire::write_beats", skip_serializing_if = "wire::absent_beats")]
                 observed: Vec<f64>,
@@ -1364,6 +1405,7 @@ mod tests {
             "RemoteModel",
             "serde_api",
             "read_beats",
+            "BeatItem",
             "write_beats",
             "absent_beats",
             "beat_codec",
