@@ -14,7 +14,7 @@ use anyhow::{Context, Result, anyhow};
 use nix::libc::{self, RUSAGE_INFO_V4, rusage_info_v4};
 use serde_json::{Value, json};
 
-mod host;
+use super::{command::wait_for_child, host};
 
 pub(super) struct Sampler {
     output: BufWriter<File>,
@@ -78,7 +78,7 @@ impl Sampler {
                 result
             });
             let status = loop {
-                if let Some(status) = super::wait_for_child(child, libc::WNOHANG)? {
+                if let Some(status) = wait_for_child(child, libc::WNOHANG)? {
                     break Ok(status);
                 }
                 if failures.recv_timeout(Duration::from_millis(1)) != Err(RecvTimeoutError::Timeout)
@@ -86,7 +86,7 @@ impl Sampler {
                     child
                         .kill()
                         .context("stop owned child after OS observer failure")?;
-                    super::wait_for_child(child, 0)?.context("reap stopped observed child")?;
+                    wait_for_child(child, 0)?.context("reap stopped observed child")?;
                     break Err(anyhow!("OS observer failed; measured child stopped"));
                 }
             };

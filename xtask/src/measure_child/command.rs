@@ -6,13 +6,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[cfg(target_os = "macos")]
-mod memory;
-
 use anyhow::{Context, Result, bail};
 use clap::Args;
 use kithara_devtools::verdict::ChildFailure;
 use nix::libc;
+
+#[cfg(target_os = "macos")]
+use super::memory;
 
 #[derive(Debug, Args)]
 pub(crate) struct MeasureChildArgs {
@@ -108,7 +108,7 @@ fn cpu_duration(time: libc::timeval) -> Result<Duration> {
         + Duration::from_micros(u64::try_from(time.tv_usec)?))
 }
 
-fn wait_for_child(
+pub(super) fn wait_for_child(
     child: &mut std::process::Child,
     options: libc::c_int,
 ) -> Result<Option<(std::process::ExitStatus, libc::rusage)>> {
