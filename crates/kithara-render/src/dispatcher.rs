@@ -242,8 +242,8 @@ where
                     });
                     let prepared = catch_unwind(AssertUnwindSafe(|| {
                         let task = &mut self.lanes[index].task;
-                        task.warm_up();
                         task.set_priority(class);
+                        task.warm_up();
                     }));
                     if prepared.is_err() {
                         tracing::error!(?lane, "render lane panicked during preparation");

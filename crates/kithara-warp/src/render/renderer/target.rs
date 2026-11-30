@@ -6,7 +6,7 @@ use kithara_platform::time::{Duration, ThreadTime, WallInstant};
 use kithara_signal::{AudioSpec, SampleCount};
 use kithara_stretch::{
     BackendCapabilities, ElasticCapabilities, ElasticConfig, ElasticEngine, ElasticError,
-    StretchKind, build_engine, build_varispeed_engine,
+    StretchKind, backend_capabilities, build_engine, build_varispeed_engine,
 };
 use num_traits::ToPrimitive;
 use tracing::warn;
@@ -108,7 +108,12 @@ where
                 .ok_or(ElasticError::SampleCountOverflow)?,
         );
         let pending = Self::prepare_buffer(pools, reusable_pending, pending_samples.get())?;
-        let scratch_samples = Self::scratch_samples(engine.as_ref(), spec)?;
+        let scratch_samples = Self::scratch_samples(
+            engine.as_ref(),
+            spec,
+            config.render_quantum_frames(),
+            source_block_frames,
+        )?;
         let scratch = Self::prepare_buffer(pools, reusable_scratch, scratch_samples.get())?;
         let activation_samples = engine
             .capabilities()
@@ -131,10 +136,10 @@ where
             .transpose()?;
         Ok(PreparedTarget {
             projection,
-            residency: Some(residency),
             activation_scratch: Some(activation_scratch),
             engine: Some(engine),
             pending_source: Some(pending),
+            residency: Some(residency),
             scratch: Some(scratch),
         })
     }
@@ -183,9 +188,8 @@ where
                 source_block_frames,
             )?;
             if !pitch_engine && kind.capabilities().contains(BackendCapabilities::KEYLOCK) {
-                let capabilities = Self::config_for(kind, config, spec, pools)
-                    .and_then(build_engine)
-                    .map(|keylock| keylock.capabilities())?;
+                let capabilities =
+                    Self::config_for(kind, config, spec, pools).and_then(backend_capabilities)?;
                 Self::accumulate_residency_bounds(&mut bounds, capabilities, source_block_frames)?;
             }
         }
@@ -313,10 +317,26 @@ where
     fn scratch_samples(
         engine: &dyn ElasticEngine,
         spec: AudioSpec,
+        render_quantum_frames: Option<NonZeroUsize>,
+        source_block_frames: NonZeroUsize,
     ) -> Result<SampleCount, ElasticError> {
         let capabilities = engine.capabilities();
-        capabilities
-            .max_output_frames()
+        let max_output_frames = capabilities.max_output_frames();
+        let frames = if capabilities
+            .functions()
+            .contains(BackendCapabilities::KEYLOCK)
+        {
+            render_quantum_frames.map_or(max_output_frames, |quantum| {
+                quantum
+                    .get()
+                    .max(capabilities.latency().second())
+                    .max(source_block_frames.get())
+                    .min(max_output_frames)
+            })
+        } else {
+            max_output_frames
+        };
+        frames
             .checked_mul(usize::from(spec.channels.max(1)))
             .map(SampleCount::new)
             .ok_or(ElasticError::SampleCountOverflow)
@@ -331,7 +351,12 @@ where
             drop(self.deferred_scratch.take());
             return;
         };
-        let required = match Self::scratch_samples(engine, self.spec) {
+        let required = match Self::scratch_samples(
+            engine,
+            self.spec,
+            self.render_quantum_frames,
+            self.source_block_frames,
+        ) {
             Ok(required) => required,
             Err(error) => {
                 warn!(%error, "time-stretch output scratch sizing failed");
@@ -339,10 +364,14 @@ where
                 return;
             }
         };
-        let mut scratch = self
-            .deferred_scratch
-            .take()
-            .unwrap_or_else(|| self.pools.get::<f32>());
+        let mut scratch = match self.deferred_scratch.take() {
+            Some(buffer) if buffer.capacity() >= required.get() => buffer,
+            other => {
+                let scratch = self.pools.get::<f32>();
+                drop(other);
+                scratch
+            }
+        };
         scratch.clear();
         if scratch.try_reserve(required.get()).is_err() {
             warn!("pool capacity exhausted while preparing time-stretch output scratch");

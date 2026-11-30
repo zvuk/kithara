@@ -1220,24 +1220,33 @@ runner.nextest.ignore_default_filter = true
 runner.nextest.filter = "package(kithara-ui) | package(kithara-ui-gallery) | package(kithara-ui-input) | package(kithara-ui-shaping) | (package(kithara-app) & test(/^gui::/))"
 
 [test.lanes.ui-perf]
-default_backend = "none"
 default_features = [
+  "kithara-app/backend-cpal",
+  "kithara-ui/capture",
   "kithara-ui/gpu",
   "kithara-ui/masonry",
   "kithara-ui-gallery/masonry",
+  "kithara-app/masonry",
 ]
-undeclared_toggles = ["flash"]
-cargo.packages = ["kithara-ui", "kithara-ui-gallery"]
+undeclared_toggles = ["flash", "no-block"]
+cargo.packages = [
+  "kithara-ui",
+  "kithara-ui-gallery",
+  "kithara-ui-input",
+  "kithara-ui-shaping",
+  "kithara-app",
+]
 cargo.profile = "test-release"
 runner.nextest.test_threads = 1
 runner.nextest.ignore_default_filter = true
-runner.nextest.filter = "binary(frame_perf_oracle) | binary(page_perf_oracle)"
+runner.nextest.filter = "binary(frame_perf_oracle) | binary(page_perf_oracle) | binary(ui_memory)"
 
 [test.lanes.ui-doc]
 default_backend = "none"
 default_features = ["kithara-ui/gpu", "kithara-ui/masonry"]
 undeclared_toggles = ["flash", "load"]
 cargo.packages = ["kithara-ui"]
+cargo.profile = "test-release"
 runner.cargo.doc = true
 
 [test.lanes.loom]
