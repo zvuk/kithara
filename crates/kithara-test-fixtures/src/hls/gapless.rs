@@ -1,12 +1,12 @@
 use std::sync::OnceLock;
 
 use super::HlsBundle;
-use crate::assets::{gapless_hls_drm, gapless_hls_plain};
+use crate::assets::{gapless_hls_aes128, gapless_hls_plain};
 
 fn load(cell: &'static OnceLock<HlsBundle>, encrypted: bool) -> &'static HlsBundle {
     cell.get_or_init(|| {
         let asset = if encrypted {
-            gapless_hls_drm()
+            gapless_hls_aes128()
         } else {
             gapless_hls_plain()
         };

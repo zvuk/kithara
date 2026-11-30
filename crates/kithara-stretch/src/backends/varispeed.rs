@@ -19,6 +19,20 @@ pub(crate) struct VarispeedElastic {
     output: SmallVec<[SampleBuffer; 8]>,
 }
 
+impl VarispeedElastic {
+    pub(crate) fn capabilities_for<S>(
+        config: &ElasticConfig<S>,
+    ) -> Result<ElasticCapabilities, ElasticError> {
+        NonZeroUsize::new(config.channels()).ok_or(ElasticError::InvalidChannelCount)?;
+        NonZeroU32::new(config.sample_rate()).ok_or(ElasticError::InvalidSampleRate)?;
+        Ok(ElasticCapabilities::new(
+            config.shape(),
+            ElasticLatency::new(0, 0),
+            BackendCapabilities::RATE,
+        ))
+    }
+}
+
 impl ElasticEngine for VarispeedElastic {
     fn capabilities(&self) -> ElasticCapabilities {
         self.capabilities
@@ -73,15 +87,12 @@ impl ElasticEngine for VarispeedElastic {
             target.shrink_to_fit();
             output.push(target);
         }
+        let capabilities = Self::capabilities_for(&config)?;
         Ok(Self {
-            capabilities: ElasticCapabilities::new(
-                config.shape(),
-                ElasticLatency::new(0, 0),
-                BackendCapabilities::RATE,
-            ),
+            capabilities,
+            resampler,
             input,
             output,
-            resampler,
         })
     }
 
