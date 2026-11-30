@@ -39,7 +39,7 @@ struct Fixture {
 
 impl Fixture {
     #[kithara::flash(io)]
-    #[kithara::hang_watchdog(ctx = String)]
+    #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
     async fn new() -> Self {
         let trace = usdt_trace::scope();
         let start_baseline = stream_starts();
@@ -149,7 +149,7 @@ impl Fixture {
     }
 
     #[kithara::flash(io)]
-    #[kithara::hang_watchdog(ctx = String)]
+    #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
     async fn play(&self, deck: usize, at: When<SessionFrame>) {
         let ticket = self.decks[deck]
             .control()
@@ -181,7 +181,7 @@ impl Fixture {
         assert_eq!(incumbent.first_frame(), Some(i64::from(frame(FIRST))));
     }
 
-    #[kithara::hang_watchdog(ctx = String)]
+    #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
     async fn capture(mut self, block: usize) -> Take {
         let axis = self.host.session_grid().await.axis();
         self.host
@@ -315,7 +315,7 @@ async fn take(block: usize, starts: [Option<usize>; 2]) -> Take {
 }
 
 #[kithara::test(native, tokio, multi_thread)]
-#[kithara::hang_watchdog]
+#[kithara_test_utils::kithara::hang_watchdog]
 #[case::blocks_128(128)]
 #[case::blocks_512(512)]
 async fn prepared_queue_play_enters_on_its_shared_output_frame(#[case] block: usize) {
@@ -329,7 +329,7 @@ async fn prepared_queue_play_enters_on_its_shared_output_frame(#[case] block: us
 }
 
 #[kithara::test(native, tokio, multi_thread)]
-#[kithara::hang_watchdog]
+#[kithara_test_utils::kithara::hang_watchdog]
 async fn prepared_queues_from_different_passes_share_their_start_frame() {
     let mut fixture = Fixture::new().await;
     fixture.warm().await;
