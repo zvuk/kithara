@@ -15,13 +15,13 @@ use kithara::{
 use kithara_integration_tests::{
     audio_artifact::{AudioArtifactTap, artifact_label},
     bufpool_ext::{TestPools, pools},
-    offline::{OfflineHostHarness, OfflinePlayer, OfflinePlayerOptions, resource_from_reader},
+    offline::{
+        OfflineHostHarness, OfflinePlayer, OfflinePlayerOptions, play_resource, render_blocks,
+        resource_from_reader,
+    },
 };
 
-use super::{
-    metronome::{assert_click_levels, beat_frame, capacity, clicks},
-    mix_tap::{play_resource, render_blocks},
-};
+use super::metronome::{assert_click_levels, beat_frame, capacity, clicks};
 
 mod consts {
     pub(super) const SAMPLE_RATE: u32 = 44_100;

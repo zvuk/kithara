@@ -5914,6 +5914,7 @@ dependencies = [
  "cochlea-score",
  "delegate",
  "derive_more",
+ "ffmpeg-next",
  "futures-lite",
  "hex",
  "hls_m3u8",
@@ -6121,10 +6122,41 @@ dependencies = [
 ]
 
 [[package]]
-name = "kithara-host-tests"
+name = "kithara-host-metronome-tests"
+version = "0.0.1-alpha5"
+dependencies = [
+ "kithara",
+ "kithara-command",
+ "kithara-config",
+ "kithara-integration-tests",
+ "kithara-test-dylib",
+ "kithara-test-fixtures",
+ "kithara-test-utils",
+ "num-traits",
+]
+
+[[package]]
+name = "kithara-host-real-media-tests"
 version = "0.0.1-alpha5"
 dependencies = [
  "cochlea-features",
+ "kithara",
+ "kithara-command",
+ "kithara-integration-tests",
+ "kithara-render",
+ "kithara-test-dylib",
+ "kithara-test-fixtures",
+ "kithara-test-utils",
+ "num-traits",
+ "serde",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "kithara-host-tests"
+version = "0.0.1-alpha5"
+dependencies = [
  "delegate",
  "futures",
  "kithara",
@@ -6137,9 +6169,7 @@ dependencies = [
  "kithara-test-utils",
  "nix 0.31.3",
  "num-traits",
- "serde",
  "tracing",
- "url",
 ]
 
 [[package]]

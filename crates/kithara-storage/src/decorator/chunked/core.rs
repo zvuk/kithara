@@ -171,16 +171,19 @@ impl<D: DriverIo> AtomicChunked<D> {
         self.inner.load().abandon();
     }
 
-    /// Commit the accumulated chunks: durably flush + atomically rename the
-    /// temp file to the canonical path + reopen the inner on the canonical
-    /// path. Rewrites in place (the writer commits without being consumed).
+    /// Commit the accumulated chunks: schedule mapped writeback + sync when
+    /// configured (`Barrier::Inline`) + atomically rename the temp file to the
+    /// canonical path + reopen the inner on the canonical path. Rewrites in
+    /// place (the writer commits without being consumed).
     ///
     /// # Errors
     /// Propagates the inner commit error and any filesystem error.
     ///
-    /// Releasing the backing flushes the final prefix without publishing a discarded snapshot.
-    /// Windows requires that release before resizing or renaming the mapped file; the factory
-    /// reopens on the canonical path.
+    /// Releasing the backing schedules writeback and drops mappings before trim or rename without
+    /// publishing a discarded snapshot; `Barrier::Inline` performs `sync_data()` before rename,
+    /// whereas `Barrier::Deferred` leaves durability to the caller's barrier. Windows requires
+    /// unmapping before resizing or renaming the mapped file; the factory reopens on the canonical
+    /// path.
     pub fn commit(&self, final_len: Option<u64>) -> StorageResult<()> {
         let Some(claim) = self.claim.lock().take() else {
             return self.inner.load().commit_in_place(final_len);
