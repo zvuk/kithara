@@ -1013,7 +1013,7 @@ impl RefCollector<'_> {
                 .iter()
                 .any(|key| value.path.is_ident(key))
             {
-                if let Ok(ty) = path.parse::<syn::Type>() {
+                if let Ok(ty) = path.parse::<Type>() {
                     self.visit_type(&ty);
                 }
             } else if let Ok(path) = path.parse::<syn::Path>() {

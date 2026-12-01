@@ -2,10 +2,11 @@ use kithara_test_utils::kithara;
 
 #[kithara::test(native)]
 fn correctly_rounded_json_is_a_workspace_dependency_contract() {
-    let manifest: toml::Value =
-        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../Cargo.toml"))
-            .parse()
-            .expect("workspace manifest");
+    let manifest: toml::Value = toml::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../Cargo.toml"
+    )))
+    .expect("workspace manifest");
     let json = &manifest["workspace"]["dependencies"]["serde_json"];
     assert!(
         json.get("features")

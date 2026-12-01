@@ -80,5 +80,5 @@ fn a_regular_document_has_one_tempo_and_an_idempotent_round_trip() {
     assert!(value["beats"]["regular"].get("period").is_none());
     let after: BeatGridModel = serde_json::from_slice(&first).expect("owning reader");
     assert_eq!(before, after);
-    assert_eq!(first, serde_json::to_vec(after).expect("canonical writer"));
+    assert_eq!(first, serde_json::to_vec(&after).expect("canonical writer"));
 }
