@@ -819,20 +819,16 @@ async fn user_sim_three_track_bounce_with_seeks(#[case] kinds: PreparedTracks) {
 // Hardware-decoder path. Production users on Mac/iOS see the
 // AudioToolbox path — repro the seek bugs on this backend too.
 #[kithara::test(tokio, multi_thread, platform = apple, timeout(Duration::from_secs(60)))]
-#[case::aac_abr_auto(track_hls_aac_lc_abr4().await, AbrMode::Auto(None); cfg(not(android)))]
-#[case::aac_drm_auto(track_hls_aac_lc_drm_abr4().await, AbrMode::Auto(None); cfg(not(android)))]
-#[case::android_aac_abr_auto(platform = android, track_hls_aac_lc_abr4().await, AbrMode::Auto(None))]
-#[case::android_aac_drm_auto(platform = android, track_hls_aac_lc_drm_abr4().await, AbrMode::Auto(None))]
+#[case::aac_abr_auto(track_hls_aac_lc_abr4().await, AbrMode::Auto(None))]
+#[case::aac_drm_auto(track_hls_aac_lc_drm_abr4().await, AbrMode::Auto(None))]
 async fn user_sim_seek_storm_apple(#[case] kind: PreparedTrack, #[case] abr: AbrMode) {
     kithara_integration_tests::apple_warmup::warm_if_apple(DecoderBackend::Apple);
     run_single_backend(kind, abr, DecoderBackend::Apple, scenarios::seek_storm()).await;
 }
 
 #[kithara::test(tokio, multi_thread, platform = apple, timeout(Duration::from_secs(120)))]
-#[case::aac_abr_auto(track_hls_aac_lc_abr4().await, AbrMode::Auto(None); cfg(not(android)))]
-#[case::aac_drm_auto(track_hls_aac_lc_drm_abr4().await, AbrMode::Auto(None); cfg(not(android)))]
-#[case::android_aac_abr_auto(platform = android, track_hls_aac_lc_abr4().await, AbrMode::Auto(None))]
-#[case::android_aac_drm_auto(platform = android, track_hls_aac_lc_drm_abr4().await, AbrMode::Auto(None))]
+#[case::aac_abr_auto(track_hls_aac_lc_abr4().await, AbrMode::Auto(None))]
+#[case::aac_drm_auto(track_hls_aac_lc_drm_abr4().await, AbrMode::Auto(None))]
 async fn user_sim_long_play_then_seek_backward_apple(
     #[case] kind: PreparedTrack,
     #[case] abr: AbrMode,

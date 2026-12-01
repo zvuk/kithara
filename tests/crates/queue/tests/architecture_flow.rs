@@ -32,8 +32,6 @@ const BLOCK_FRAMES: usize = 512;
 const RENDER_BLOCK_BUDGET: usize = 512;
 
 #[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(120)))]
-#[case::portable(; cfg(not(android)))]
-#[case::android(platform = android)]
 #[ignore = "run through just arch viz --scenario queue-playback"]
 #[serial]
 async fn queue_playback_architecture(#[future(awt)] served_mp3: (TestServerHelper, Url)) {

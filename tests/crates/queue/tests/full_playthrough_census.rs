@@ -1337,10 +1337,8 @@ async fn prepare_tracks(origins: [Origin; 3]) -> PreparedTracks {
     timeout(Duration::from_secs(180)),
     hang_timeout_secs(20)
 )]
-#[case::profile_mp3_libmp3lame_44100_1ch_gapless(SignalAsset::PROFILE_MP3_LIBMP3LAME_44100_1CH; cfg(not(android)))]
-#[case::profile_mp3_libmp3lame_11025_1ch_gapless(SignalAsset::PROFILE_MP3_LIBMP3LAME_11025_1CH; cfg(not(android)))]
-#[case::android_profile_mp3_libmp3lame_44100_1ch_gapless(platform = android, SignalAsset::PROFILE_MP3_LIBMP3LAME_44100_1CH)]
-#[case::android_profile_mp3_libmp3lame_11025_1ch_gapless(platform = android, SignalAsset::PROFILE_MP3_LIBMP3LAME_11025_1CH)]
+#[case::profile_mp3_libmp3lame_44100_1ch_gapless(SignalAsset::PROFILE_MP3_LIBMP3LAME_44100_1CH)]
+#[case::profile_mp3_libmp3lame_11025_1ch_gapless(SignalAsset::PROFILE_MP3_LIBMP3LAME_11025_1CH)]
 async fn symphonia_mpeg_uses_the_same_full_playthrough_oracles(
     #[case] asset: SignalAsset,
     temp_dir: TestTempDir,
@@ -1357,10 +1355,8 @@ async fn symphonia_mpeg_uses_the_same_full_playthrough_oracles(
     timeout(Duration::from_secs(180)),
     hang_timeout_secs(20)
 )]
-#[case::gapless(Seam::Gapless; cfg(not(android)))]
-#[case::crossfade(Seam::Crossfade; cfg(not(android)))]
-#[case::android_gapless(platform = android, Seam::Gapless)]
-#[case::android_crossfade(platform = android, Seam::Crossfade)]
+#[case::gapless(Seam::Gapless)]
+#[case::crossfade(Seam::Crossfade)]
 async fn symphonia_aac_uses_the_same_full_playthrough_oracles(
     #[case] seam: Seam,
     temp_dir: TestTempDir,
