@@ -23,7 +23,7 @@ struct FetchClients<'a> {
     deadline: Deadline,
     key: &'a TransferClient,
     public: &'a TransferClient,
-    refresh: &'a [&'static str],
+    refresh: &'static [&'static str],
 }
 
 fn fetch_anonymous(

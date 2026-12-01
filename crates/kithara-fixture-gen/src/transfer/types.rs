@@ -116,7 +116,7 @@ pub(crate) struct TransferRequest<'a> {
     pub(crate) deadline: Deadline,
     pub(crate) headers: &'a HeaderMap,
     pub(crate) observer: Option<&'a dyn TransferObserver>,
-    pub(crate) refresh: &'a [&'static str],
+    pub(crate) refresh: &'static [&'static str],
     pub(crate) resume: ResumePolicy,
     pub(crate) url: &'a Url,
 }

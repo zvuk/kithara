@@ -7,5 +7,6 @@ pub(crate) use types::{
     Deadline, RedactedUrl, ResumePolicy, TransferError, TransferObserver, TransferRequest,
 };
 use validate::{
-    TransferState, validate_initial_response, validate_resumed_response, validate_status,
+    ResumedResponse, TransferState, validate_initial_response, validate_resumed_response,
+    validate_status,
 };

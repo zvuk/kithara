@@ -19,46 +19,83 @@ impl ContentRange {
     }
 }
 
+pub(super) enum ResumedResponse {
+    Expected(Option<u64>),
+    RestartFromZero,
+}
+
 #[derive(Default)]
 pub(super) struct TransferState {
     pub(super) bytes: Vec<u8>,
     pub(super) etag: Option<String>,
     pub(super) expected_total: Option<u64>,
+    pub(super) final_url: Option<Url>,
     pub(super) last_modified: Option<String>,
     pub(super) requests_started: u64,
 }
 
+fn is_strong_etag(raw: &str) -> bool {
+    raw.strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .is_some_and(|inner| {
+            inner
+                .bytes()
+                .all(|byte| byte == b'!' || (b'#'..=b'~').contains(&byte))
+        })
+}
+
 impl TransferState {
+    fn strong_etag(&self) -> Option<&str> {
+        self.etag
+            .as_deref()
+            .map(str::trim)
+            .filter(|etag| is_strong_etag(etag))
+    }
+
     pub(super) fn can_resume(&self, policy: ResumePolicy) -> bool {
         match policy {
             ResumePolicy::None => false,
             ResumePolicy::Verified => true,
-            ResumePolicy::Validated => self.if_range_value().is_some(),
+            ResumePolicy::Validated => self.strong_etag().is_some(),
         }
     }
 
-    pub(super) fn if_range_value(&self) -> Option<&str> {
-        if let Some(etag) = &self.etag
-            && !etag.starts_with("W/")
-        {
-            return Some(etag.as_str());
+    pub(super) fn if_range_value(&self, policy: ResumePolicy) -> Option<&str> {
+        match policy {
+            ResumePolicy::None => None,
+            ResumePolicy::Validated => self.strong_etag(),
+            ResumePolicy::Verified => self.strong_etag().or_else(|| {
+                self.etag
+                    .is_none()
+                    .then_some(self.last_modified.as_deref())
+                    .flatten()
+            }),
         }
-        self.last_modified.as_deref()
     }
 
     pub(super) fn reset_body(&mut self) {
         self.bytes.clear();
         self.etag = None;
         self.expected_total = None;
+        self.final_url = None;
         self.last_modified = None;
     }
 
     fn record_initial_validators(&mut self, response: &Response) {
+        self.final_url = Some(response.url().clone());
         self.etag = single_header_string(response, ETAG);
         self.last_modified = single_header_string(response, LAST_MODIFIED);
     }
 
     fn check_validators(&self, response: &Response, url: &Url) -> Result<(), TransferError> {
+        if let Some(prev_url) = &self.final_url
+            && response.url() != prev_url
+        {
+            return Err(TransferError::Changed {
+                url: RedactedUrl::new(url),
+                reason: "redirect target URL changed across transfer".to_owned(),
+            });
+        }
         let resp_etag = single_header_string(response, ETAG);
         if let Some(prev) = &self.etag
             && resp_etag.as_deref() != Some(prev.as_str())
@@ -103,7 +140,7 @@ fn single_header_string(response: &Response, name: HeaderName) -> Option<String>
     if values.next().is_some() {
         return None;
     }
-    first.to_str().ok().map(str::to_owned)
+    first.to_str().ok().map(|value| value.trim().to_owned())
 }
 
 fn resume_error(url: &Url, offset: u64, status: StatusCode) -> TransferError {
@@ -202,7 +239,7 @@ pub(super) fn validate_initial_response(
     Ok(content_length)
 }
 
-pub(super) fn validate_resumed_response(
+fn validate_strict_resumed(
     state: &mut TransferState,
     response: &Response,
     url: &Url,
@@ -236,4 +273,28 @@ pub(super) fn validate_resumed_response(
     }
     state.expected_total = Some(range.total);
     Ok(Some(range.len()))
+}
+
+pub(super) fn validate_resumed_response(
+    state: &mut TransferState,
+    response: &Response,
+    url: &Url,
+    offset: u64,
+    policy: ResumePolicy,
+) -> Result<ResumedResponse, TransferError> {
+    if policy == ResumePolicy::Validated {
+        if response.status() == StatusCode::OK {
+            state.reset_body();
+            return validate_initial_response(state, response, url).map(ResumedResponse::Expected);
+        }
+        return match validate_strict_resumed(state, response, url, offset) {
+            Ok(expected) => Ok(ResumedResponse::Expected(expected)),
+            Err(TransferError::Changed { .. } | TransferError::Resume { .. }) => {
+                state.reset_body();
+                Ok(ResumedResponse::RestartFromZero)
+            }
+            Err(other) => Err(other),
+        };
+    }
+    validate_strict_resumed(state, response, url, offset).map(ResumedResponse::Expected)
 }

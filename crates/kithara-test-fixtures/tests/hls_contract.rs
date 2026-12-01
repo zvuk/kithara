@@ -102,21 +102,20 @@ fn assert_master_ladder(
     expected_codecs: &[&str],
 ) {
     assert_eq!(master.variant_streams.len(), expected_bandwidths.len());
-    let mut actual_bandwidths = Vec::with_capacity(master.variant_streams.len());
-    let mut actual_codecs = Vec::with_capacity(master.variant_streams.len());
+    let (mut bandwidths, mut codecs) = (Vec::new(), Vec::new());
     for stream in &master.variant_streams {
-        let (_uri, bandwidth, codecs) = variant_info(stream);
-        actual_bandwidths.push(bandwidth);
-        actual_codecs.push(codecs.expect("variant stream declares CODECS"));
+        let (_uri, bw, c) = variant_info(stream);
+        bandwidths.push(bw);
+        codecs.push(c.expect("variant stream declares CODECS"));
     }
-    assert_eq!(actual_bandwidths, expected_bandwidths);
+    assert_eq!(bandwidths, expected_bandwidths);
     assert_eq!(
-        actual_codecs.iter().map(String::as_str).collect::<Vec<_>>(),
+        codecs.iter().map(String::as_str).collect::<Vec<_>>(),
         expected_codecs
     );
     assert!(
-        actual_bandwidths.windows(2).all(|pair| pair[0] < pair[1]),
-        "bandwidth ladder must strictly increase: {actual_bandwidths:?}"
+        bandwidths.windows(2).all(|p| p[0] < p[1]),
+        "ladder: {bandwidths:?}"
     );
 }
 
@@ -367,7 +366,7 @@ fn preparation_has_no_silvercomet_or_remote_tones_assets() {
     assert!(
         assets::MANIFEST
             .iter()
-            .all(|entry| !entry.name.contains("silvercomet")),
+            .all(|e| !e.name.contains("silvercomet")),
         "manifest must not declare any silvercomet asset"
     );
     assert!(
@@ -472,23 +471,20 @@ mod tones_decode {
             .build();
         let mut decoder =
             DecoderFactory::create_from_media_info(Cursor::new(blob), &media_info, config)
-                .unwrap_or_else(|error| panic!("open tones variant `{label}`: {error}"));
-        let mut samples = Vec::new();
-        let mut channels = 2usize;
+                .unwrap_or_else(|e| panic!("open tones variant `{label}`: {e}"));
+        let (mut samples, mut channels) = (Vec::new(), 2usize);
         let sample_rate = decoder.spec().sample_rate;
         loop {
             hang_tick!();
             match decoder
                 .next_chunk()
-                .unwrap_or_else(|error| panic!("decode tones variant `{label}`: {error}"))
+                .unwrap_or_else(|e| panic!("{label}: {e}"))
             {
                 DecoderChunkOutcome::Chunk(chunk) => {
                     channels = usize::from(chunk.spec().channels);
                     samples.extend_from_slice((*chunk).as_ref());
                 }
-                DecoderChunkOutcome::Pending(_) => {
-                    panic!("unexpected Pending while decoding resident tones variant `{label}`")
-                }
+                DecoderChunkOutcome::Pending(_) => panic!("unexpected Pending for `{label}`"),
                 DecoderChunkOutcome::Eof => break,
             }
         }
@@ -499,8 +495,7 @@ mod tones_decode {
     fn generated_tones_variants_decode_with_distinct_signals() {
         const TONE_FREQS: [f64; 4] = [220.0, 330.0, 440.0, 550.0];
         let tones = tones_plain();
-        let mut min_tone_peak = f64::INFINITY;
-        let mut noise_max = 0.0_f64;
+        let (mut min_tone_peak, mut noise_max) = (f64::INFINITY, 0.0_f64);
 
         for (index, label) in TONES_LABELS.iter().enumerate() {
             let codec = if *label == "slossless" {
@@ -508,13 +503,11 @@ mod tones_decode {
             } else {
                 AudioCodec::AacLc
             };
-            let (sample_rate, left) =
-                decode_first_segment_left(tones, label, codec, Duration::from_secs(6));
-            let skip = 4_096;
-            let len = usize::try_from(sample_rate).expect("sample rate fits usize");
+            let (sr, left) = decode_first_segment_left(tones, label, codec, Duration::from_secs(6));
+            let (skip, len) = (4_096, usize::try_from(sr).expect("sample rate fits usize"));
             assert!(
                 left.len() >= skip + len,
-                "tones `{label}` decoded only {} samples",
+                "`{label}` only {} samples",
                 left.len()
             );
             let window = &left[skip..skip + len];
@@ -527,36 +520,29 @@ mod tones_decode {
             };
             assert!(
                 rms_band.contains(&measured_rms),
-                "tones `{label}` decoded RMS {measured_rms:.4} outside expected band {rms_band:?}"
+                "`{label}` RMS {measured_rms:.4}"
             );
             let bins: Vec<f64> = TONE_FREQS
                 .iter()
-                .map(|&hz| goertzel_magnitude(window, hz, sample_rate))
+                .map(|&hz| goertzel_magnitude(window, hz, sr))
                 .collect();
             if index == 0 {
                 noise_max = bins.iter().copied().fold(0.0_f64, f64::max);
-                assert!(
-                    noise_max < 250.0,
-                    "tones white-noise variant `{label}` unexpectedly concentrated at tone bins: {bins:?}"
-                );
+                assert!(noise_max < 250.0, "`{label}` noise spikes: {bins:?}");
             } else {
                 let target_idx = index - 1;
                 let target_mag = bins[target_idx];
                 min_tone_peak = min_tone_peak.min(target_mag);
                 for (bin_idx, &other) in bins.iter().enumerate() {
                     if bin_idx != target_idx {
-                        assert!(
-                            target_mag > other * 5.0,
-                            "tones `{label}` ({} Hz) failed Goertzel separation: {bins:?}",
-                            TONE_FREQS[target_idx]
-                        );
+                        assert!(target_mag > other * 5.0, "`{label}` Goertzel: {bins:?}");
                     }
                 }
             }
         }
         assert!(
             min_tone_peak > noise_max * 10.0,
-            "noise bin {noise_max:.1} was not well below minimum tone peak {min_tone_peak:.1}"
+            "{noise_max:.1} vs {min_tone_peak:.1}"
         );
     }
 }
@@ -585,23 +571,30 @@ mod remote {
     const REAL_TRACK_CODECS: [&str; 4] = ["mp4a.40.29", "mp4a.40.2", "mp4a.40.2", "fLaC"];
     const REAL_TRACK_SEGMENTS: usize = 23;
 
+    fn aes_key_16(bundle: &HlsBundle, uri: &str) -> [u8; 16] {
+        bytes(bundle, &route(uri))
+            .try_into()
+            .expect("16-byte AES key")
+    }
+
+    fn media_playlist(bundle: &HlsBundle, route_str: &str) -> MediaPlaylist<'static> {
+        text(bundle, route_str)
+            .parse::<MediaPlaylist>()
+            .unwrap_or_else(|e| panic!("parse `{route_str}`: {e}"))
+            .into_owned()
+    }
+
     fn assert_recorded_topology(bundle: &HlsBundle, encrypted: bool) {
         let master_text = text(bundle, bundle.master_route());
-        let master =
-            MasterPlaylist::try_from(master_text.as_str()).expect("parse generated master");
+        let master = MasterPlaylist::try_from(master_text.as_str()).expect("parse master");
         assert_master_ladder(&master, &REAL_TRACK_BANDWIDTHS, &REAL_TRACK_CODECS);
-        assert!(
-            master.session_keys.is_empty(),
-            "master session_keys must be empty (encrypted={encrypted})"
-        );
+        assert!(master.session_keys.is_empty(), "encrypted={encrypted}");
 
         for stream in &master.variant_streams {
             let uri = variant_uri(stream);
             let playlist_route = route(uri);
             assert_route(bundle, uri);
-            let playlist = text(bundle, &playlist_route)
-                .parse::<MediaPlaylist>()
-                .unwrap_or_else(|error| panic!("parse `{playlist_route}`: {error}"));
+            let playlist = media_playlist(bundle, &playlist_route);
             assert_eq!(playlist.playlist_type, Some(PlaylistType::Vod));
             assert_eq!(
                 playlist.target_duration,
@@ -618,7 +611,7 @@ mod remote {
                 assert_eq!(
                     segment.map.is_some(),
                     index == 0,
-                    "{playlist_route} segment {index} map placement"
+                    "{playlist_route} seg {index}"
                 );
                 if let Some(map) = &segment.map {
                     assert_route(bundle, map.uri());
@@ -626,28 +619,27 @@ mod remote {
                 assert_eq!(
                     !segment.keys().is_empty(),
                     encrypted,
-                    "{playlist_route} segment {index} key presence"
+                    "{playlist_route} seg {index}"
                 );
                 for key in segment.keys() {
                     assert_route(bundle, key.uri());
                 }
                 let actual = segment.duration.duration().as_secs_f64();
-                let expected = if index == 0 {
-                    Some((2.05, 0.15))
-                } else if index + 1 == REAL_TRACK_SEGMENTS {
-                    None
-                } else {
-                    Some((10.031, 0.05))
-                };
-                match expected {
-                    Some((target, tol)) => assert!(
-                        (actual - target).abs() < tol,
-                        "{playlist_route} segment {index} duration {actual:.3} differs from {target:.3}"
-                    ),
-                    None => assert!(
+                if index + 1 == REAL_TRACK_SEGMENTS {
+                    assert!(
                         (5.3..=5.8).contains(&actual),
-                        "{playlist_route} tail duration {actual:.3}"
-                    ),
+                        "{playlist_route} tail {actual:.3}"
+                    );
+                } else {
+                    let (target, tol) = if index == 0 {
+                        (2.05, 0.15)
+                    } else {
+                        (10.031, 0.05)
+                    };
+                    assert!(
+                        (actual - target).abs() < tol,
+                        "{playlist_route} seg {index}: {actual:.3}"
+                    );
                 }
             }
         }
@@ -659,98 +651,82 @@ mod remote {
         master
             .variant_streams
             .iter()
-            .map(|stream| {
-                let (uri, bandwidth, _) = variant_info(stream);
-                (bandwidth, route(uri))
-            })
+            .map(|stream| (variant_info(stream).1, route(variant_uri(stream))))
             .collect()
     }
 
     fn assert_drm_decrypts_to_plain(drm: &HlsBundle, plain: &HlsBundle) {
-        let key_count = drm
-            .iter()
-            .filter(|(bundle_route, _)| bundle_route.ends_with(".key"))
-            .count();
-        assert_eq!(key_count, 4, "DRM bundle must hold 4 variant keys");
+        let key_count = |b: &HlsBundle| b.iter().filter(|(r, _)| r.ends_with(".key")).count();
+        assert_eq!(key_count(drm), 4, "DRM bundle must hold 4 variant keys");
         assert_eq!(
-            plain
-                .iter()
-                .filter(|(bundle_route, _)| bundle_route.ends_with(".key"))
-                .count(),
+            key_count(plain),
             0,
             "plain bundle must hold zero key resources"
         );
 
-        let drm_variants = variant_routes_by_bandwidth(drm);
-        let plain_variants = variant_routes_by_bandwidth(plain);
+        let (drm_variants, plain_variants) = (
+            variant_routes_by_bandwidth(drm),
+            variant_routes_by_bandwidth(plain),
+        );
         assert_eq!(drm_variants.len(), plain_variants.len());
 
         for ((drm_bw, drm_route), (plain_bw, plain_route)) in
             drm_variants.iter().zip(&plain_variants)
         {
             assert_eq!(drm_bw, plain_bw);
-            let drm_playlist = text(drm, drm_route)
-                .parse::<MediaPlaylist>()
-                .expect("parse drm playlist");
-            let plain_playlist = text(plain, plain_route)
-                .parse::<MediaPlaylist>()
-                .expect("parse plain playlist");
-            let drm_segments: Vec<_> = drm_playlist.segments.values().collect();
-            let plain_segments: Vec<_> = plain_playlist.segments.values().collect();
-            assert_eq!(drm_segments.len(), REAL_TRACK_SEGMENTS);
-            assert_eq!(drm_segments.len(), plain_segments.len());
+            let drm_pl = media_playlist(drm, drm_route);
+            let plain_pl = media_playlist(plain, plain_route);
+            let drm_segs: Vec<_> = drm_pl.segments.values().collect();
+            let plain_segs: Vec<_> = plain_pl.segments.values().collect();
+            assert_eq!(drm_segs.len(), REAL_TRACK_SEGMENTS);
+            assert_eq!(drm_segs.len(), plain_segs.len());
 
-            for (index, (drm_seg, plain_seg)) in
-                drm_segments.iter().zip(&plain_segments).enumerate()
-            {
+            for (index, (drm_seg, plain_seg)) in drm_segs.iter().zip(&plain_segs).enumerate() {
                 if let Some(drm_map) = &drm_seg.map {
                     let plain_map = plain_seg.map.as_ref().expect("plain map matches drm map");
                     let map_key = drm_map
                         .keys()
                         .into_iter()
-                        .find(|key| key.method == EncryptionMethod::Aes128)
+                        .find(|k| k.method == EncryptionMethod::Aes128)
                         .expect("drm map has EXT-X-KEY");
-                    let key_bytes: [u8; 16] = bytes(drm, &route(map_key.uri()))
-                        .try_into()
-                        .expect("16-byte AES key");
                     let InitializationVector::Aes128(map_iv) = map_key.iv else {
                         panic!("encrypted map in `{drm_route}` lacks explicit IV");
                     };
-                    let drm_init_route = route(drm_map.uri());
-                    let plain_init_route = route(plain_map.uri());
-                    let drm_init = bytes(drm, &drm_init_route);
-                    let plain_init = bytes(plain, &plain_init_route);
+                    let (drm_init, plain_init) = (
+                        bytes(drm, &route(drm_map.uri())),
+                        bytes(plain, &route(plain_map.uri())),
+                    );
                     assert_ne!(drm_init, plain_init);
-                    assert_eq!(decrypt_aes128(key_bytes, map_iv, &drm_init), plain_init);
+                    assert_eq!(
+                        decrypt_aes128(aes_key_16(drm, map_key.uri()), map_iv, &drm_init),
+                        plain_init
+                    );
                     assert!(
-                        plain_init.windows(4).any(|window| window == b"ftyp"),
-                        "decrypted init `{plain_init_route}` must contain ISO BMFF ftyp box"
+                        plain_init.windows(4).any(|w| w == b"ftyp"),
+                        "init lacks ftyp"
                     );
                 }
-
                 let seg_key = drm_seg
                     .keys()
                     .into_iter()
-                    .find(|key| key.method == EncryptionMethod::Aes128)
-                    .unwrap_or_else(|| panic!("{drm_route} segment {index} lacks EXT-X-KEY"));
-                let key_bytes: [u8; 16] = bytes(drm, &route(seg_key.uri()))
-                    .try_into()
-                    .expect("16-byte AES key");
+                    .find(|k| k.method == EncryptionMethod::Aes128)
+                    .unwrap_or_else(|| panic!("{drm_route} seg {index} lacks EXT-X-KEY"));
                 let iv = seg_key.iv.to_slice().unwrap_or_else(|| {
                     u128::try_from(drm_seg.number())
-                        .expect("segment sequence fits u128")
+                        .expect("seq fits u128")
                         .to_be_bytes()
                 });
-                let drm_media = bytes(drm, &route(drm_seg.uri()));
-                let plain_media = bytes(plain, &route(plain_seg.uri()));
+                let (drm_media, plain_media) = (
+                    bytes(drm, &route(drm_seg.uri())),
+                    bytes(plain, &route(plain_seg.uri())),
+                );
                 assert_ne!(
                     drm_media, plain_media,
-                    "{drm_route} segment {index} ciphertext matched plaintext"
+                    "{drm_route} seg {index} unencrypted"
                 );
                 assert_eq!(
-                    decrypt_aes128(key_bytes, iv, &drm_media),
-                    plain_media,
-                    "{drm_route} segment {index} decrypted bytes differed from plain"
+                    decrypt_aes128(aes_key_16(drm, seg_key.uri()), iv, &drm_media),
+                    plain_media
                 );
             }
         }
@@ -761,32 +737,21 @@ mod remote {
         result: Result<&'static HlsBundle, &'static HlsBundleError>,
         expected: &str,
     ) {
+        let name = asset.entry().name;
         match result {
             Err(HlsBundleError::Asset(AssetError::Unavailable { reason, .. })) => {
-                assert_eq!(
-                    reason,
-                    expected,
-                    "recorded unavailability drifted for {}",
-                    asset.entry().name
-                );
+                assert_eq!(*reason, expected, "unavailability drifted for {name}");
                 let path = store::runtime_root()
-                    .expect("fixture runtime root")
+                    .expect("runtime root")
                     .join(asset.entry().path);
                 assert!(
                     !path.exists(),
-                    "unavailable asset {} must not write a partial manifest at {}",
-                    asset.entry().name,
+                    "{name} wrote partial manifest at {}",
                     asset.entry().path
                 );
             }
-            Ok(_) => panic!(
-                "expected unavailable {} ({expected}), got Ok",
-                asset.entry().name
-            ),
-            Err(other) => panic!(
-                "unexpected error for {} (expected Unavailable `{expected}`): {other}",
-                asset.entry().name
-            ),
+            Ok(_) => panic!("expected unavailable {name} ({expected}), got Ok"),
+            Err(other) => panic!("unexpected error for {name} (expected `{expected}`): {other}"),
         }
     }
 
@@ -806,21 +771,13 @@ mod remote {
                 assert_drm_decrypts_to_plain(drm, plain);
             }
             (Some(drm_reason), Some(plain_reason)) => {
-                assert!(
-                    plain_reason.contains(
-                        "dependency `remote_hls_bundle_zvuk_112355726_1_drm` unavailable:"
-                    ),
-                    "plain unavailability `{plain_reason}` did not propagate from DRM `{drm_reason}`"
-                );
+                let dep = "dependency `remote_hls_bundle_zvuk_112355726_1_drm` unavailable";
+                assert_eq!(plain_reason, format!("{dep}: {drm_reason}"));
                 assert_unavailable_asset(&drm_asset, zvuk_112355726_drm(), drm_reason);
                 assert_unavailable_asset(&plain_asset, zvuk_112355726_plain(), plain_reason);
             }
-            (None, Some(plain_reason)) => panic!(
-                "DRM bundle succeeded, so derived plain bundle must also succeed; recorded plain unavailability: {plain_reason}"
-            ),
-            (Some(drm_reason), None) => panic!(
-                "DRM bundle unavailable ({drm_reason}), so derived plain bundle cannot be available"
-            ),
+            (None, Some(r)) => panic!("DRM succeeded, plain unavailable: {r}"),
+            (Some(r), None) => panic!("DRM unavailable ({r}), plain cannot be available"),
         }
     }
 }
