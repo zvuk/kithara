@@ -38,9 +38,9 @@ pub(super) fn runner(root: &Path, cargo: &Path, toolchain: &str) -> Result<UnitG
             "build",
             "--locked",
             "-p",
-            "xtask",
+            env!("CARGO_PKG_NAME"),
             "--bin",
-            "xtask",
+            env!("CARGO_BIN_NAME"),
             "--unit-graph",
             "-Z",
             "unstable-options",
@@ -50,7 +50,7 @@ pub(super) fn runner(root: &Path, cargo: &Path, toolchain: &str) -> Result<UnitG
     ensure!(
         targets.len() == 1
             && targets.first().is_some_and(|target| {
-                target.name == "xtask" && target.kind == "bin" && !target.is_test
+                target.name == env!("CARGO_BIN_NAME") && target.kind == "bin" && !target.is_test
             }),
         "Cargo unit graph has no single xtask binary root"
     );

@@ -800,7 +800,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "separate per-host parity gate compiles the entire native matrix"]
+    #[ignore = "manual: just test run -p xtask --flash=off --net-backend=none --run-ignored=only -E 'test(=affected::command::tests::native_configurations_match_stable_artifacts)'"]
     fn native_configurations_match_stable_artifacts() -> Result<()> {
         let root = crate::testing::workspace::root();
         let ext = KitharaExt::load(&root)?;
