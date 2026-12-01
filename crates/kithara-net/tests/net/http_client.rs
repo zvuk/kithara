@@ -31,11 +31,54 @@ use kithara_platform::{
     CancelToken,
     sync::{Arc, Notify},
     time::{Duration, WallInstant, sleep},
+    tokio::sync::oneshot,
 };
 use kithara_test_utils::{TestHttpServer, bufpool::pools, kithara};
 use url::Url;
 
 type TestServer = TestHttpServer;
+
+struct ObservedBodyDrop(Option<oneshot::Sender<()>>);
+
+impl Drop for ObservedBodyDrop {
+    fn drop(&mut self) {
+        if let Some(dropped) = self.0.take() {
+            let _ = dropped.send(());
+        }
+    }
+}
+
+fn observed_drop_route() -> (Router, oneshot::Receiver<()>) {
+    const PREFIX_BYTES: usize = 1024 * 1024;
+    let (dropped, observed) = oneshot::channel();
+    let dropped = Arc::new(Mutex::new(Some(dropped)));
+    let router = Router::new().route(
+        "/drop-body",
+        get(move || {
+            let guard = ObservedBodyDrop(dropped.lock().unwrap().take());
+            async move {
+                let body = stream::unfold(
+                    (Some(Bytes::from(vec![b'x'; PREFIX_BYTES])), guard),
+                    |(chunk, guard)| async move {
+                        match chunk {
+                            Some(chunk) => Some((Ok::<_, std::io::Error>(chunk), (None, guard))),
+                            None => {
+                                std::future::pending::<()>().await;
+                                drop(guard);
+                                None
+                            }
+                        }
+                    },
+                );
+                Response::builder()
+                    .header(header::CONTENT_TYPE, "application/octet-stream")
+                    .body(Body::from_stream(body))
+                    .expect("held response body")
+            }
+        }),
+    );
+    (router, observed)
+}
 
 async fn test_endpoint() -> &'static str {
     "Hello, World!"
@@ -285,7 +328,10 @@ fn test_router() -> Router {
         .route("/error500", get(error_500_endpoint))
         .route("/error429", get(error_429_endpoint))
         .route("/slow-headers", get(slow_headers_endpoint))
-        .route("/slow-body", get(slow_body_endpoint))
+        .route(
+            "/slow-body",
+            get(slow_body_endpoint).post(slow_body_endpoint),
+        )
         .route("/ignore-range", get(ignore_range_endpoint))
 }
 
@@ -389,13 +435,38 @@ async fn test_get_bytes_success_cases(
 #[kithara::test(tokio, timeout(Duration::from_secs(5)), hang_timeout_secs(1))]
 #[case("/test")]
 #[case("/headers")]
+#[case::drop_after_first_chunk("/drop-body")]
 async fn test_stream_success_cases(
-    #[future] test_server: TestServer,
+    test_router: Router,
     http_client: HttpClient,
     #[case] path: &str,
 ) {
-    let test_server = test_server.await;
+    let (router, dropped) = if path == "/drop-body" {
+        let (route, dropped) = observed_drop_route();
+        (test_router.merge(route), Some(dropped))
+    } else {
+        (test_router, None)
+    };
+    let test_server = TestServer::new(router).await;
     let url = test_server.url(path);
+    if let Some(dropped) = dropped {
+        let mut dropped = std::pin::pin!(dropped);
+        let mut body = http_client.stream(url, None).await.expect("stream opens");
+        let first = body
+            .next()
+            .await
+            .expect("first chunk")
+            .expect("first bytes");
+        assert!(!first.is_empty());
+        assert!(first.iter().all(|byte| *byte == b'x'));
+        assert!(futures::poll!(dropped.as_mut()).is_pending());
+        drop(body);
+        let _real_io = kithara_platform::flash::real_io();
+        dropped
+            .await
+            .expect("server observes the unfinished body being dropped");
+        return;
+    }
     let result = test_stream_success(&http_client, url).await;
 
     assert!(result.is_ok());
@@ -534,22 +605,6 @@ async fn test_invalid_url() {
     );
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(5)), hang_timeout_secs(1))]
-async fn test_stream_cancellation(#[future] test_server: TestServer, http_client: HttpClient) {
-    let test_server = test_server.await;
-    let url = test_server.url("/slow-body");
-
-    let result = http_client.stream(url, None).await;
-    assert!(result.is_ok());
-
-    let mut stream = result.unwrap();
-    let first_chunk = stream.next().await;
-    assert!(first_chunk.is_some());
-    assert!(first_chunk.unwrap().is_ok());
-
-    drop(stream);
-}
-
 #[kithara::test(tokio)]
 async fn test_net_builder_with_custom_options() {
     let opts = NetOptions::builder()
@@ -657,6 +712,8 @@ async fn test_key_request_range_with_headers() {
 #[derive(Copy, Clone)]
 enum TimeoutOp {
     GetBytes,
+    DerivedStream,
+    PostBytes,
     Stream,
     GetRange { start: u64, end: Option<u64> },
 }
@@ -691,6 +748,27 @@ impl NetObserver for HeadArrivals {
     TimeoutOp::GetBytes,
     Err(NetError::Timeout),
     1
+)]
+#[case::body_silence_times_out_on_post_bytes(
+    "/slow-body",
+    Duration::from_millis(50),
+    TimeoutOp::PostBytes,
+    Err(NetError::Timeout),
+    1
+)]
+#[case::header_silence_times_out_on_get_bytes(
+    "/slow-headers",
+    Duration::from_millis(100),
+    TimeoutOp::GetBytes,
+    Err(NetError::Timeout),
+    0
+)]
+#[case::header_silence_times_out_on_a_derived_handle(
+    "/slow-headers",
+    Duration::from_millis(100),
+    TimeoutOp::DerivedStream,
+    Err(NetError::Timeout),
+    0
 )]
 #[case::header_silence_times_out_on_stream(
     "/slow-headers",
@@ -733,6 +811,14 @@ async fn inactivity_timeout_bounds_silence_not_total_time(
             .await
             .map(|bytes| bytes.to_vec()),
         TimeoutOp::Stream => test_stream_success(&client, url).await,
+        TimeoutOp::DerivedStream => {
+            let derived = client.with_retry_policy(RetryPolicy::builder().max_retries(0).build());
+            test_stream_success(&derived, url).await
+        }
+        TimeoutOp::PostBytes => client
+            .post_bytes(url, Bytes::from_static(b"req"), None)
+            .await
+            .map(|bytes| bytes.to_vec()),
         TimeoutOp::GetRange { start, end } => {
             test_get_range_success(&client, url, start, end).await
         }

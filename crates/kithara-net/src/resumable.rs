@@ -50,7 +50,7 @@ struct State {
     policy: RetryPolicy,
     resource: Url,
     partial: bool,
-    /// Resume re-fetches already performed, bounded by `policy.max_retries`.
+    /// Resume attempts charged against `policy.max_retries`.
     resumes: u32,
     consumed: u64,
     /// Leading bytes of the current (post-resume) body to discard before
@@ -71,46 +71,48 @@ impl State {
                 .map_or(self.partial, |_| !self.body_complete())
     }
 
-    /// Heal one transient failure: spend a unit of retry budget, back off
-    /// (virtual under flash), and re-establish from the consumed offset.
-    ///
-    /// # Errors
-    ///
-    /// Returns the terminal error to yield: the cause itself when it is fatal
-    /// (`Cancelled`, fatal status, decode), [`NetError::RetryExhausted`] when
-    /// the budget is spent, or the re-establish failure.
-    async fn resume(&mut self, cause: NetError) -> Result<(), NetError> {
+    /// Re-establish from the consumed offset, charging each attempt to the same budget.
+    async fn resume(&mut self, mut cause: NetError) -> Result<(), NetError> {
         drop(self.inner.take());
-        if cause.retryability() == Retryability::Fatal {
-            return Err(cause);
-        }
-        if self.resumes >= self.policy.max_retries {
-            if let Some(observer) = self.observer.as_ref() {
+        loop {
+            if cause.retryability() == Retryability::Fatal {
+                return Err(cause);
+            }
+            if self.resumes >= self.policy.max_retries {
+                if let Some(observer) = self.observer.as_ref() {
+                    observer
+                        .0
+                        .retry_exhausted(self.policy.max_retries, self.consumed, &cause);
+                }
+                return Err(exhausted(self.policy.max_retries, cause));
+            }
+            if let NetError::Timeout = cause
+                && let Some(observer) = self.observer.as_ref()
+            {
                 observer
                     .0
-                    .retry_exhausted(self.policy.max_retries, self.consumed, &cause);
+                    .body_stalled(self.consumed, self.expected_len, self.stall);
             }
-            return Err(exhausted(self.policy.max_retries, cause));
+            let delay = self.policy.delay_for_attempt(self.resumes);
+            self.resumes += 1;
+            tokio::select! {
+                biased;
+                () = self.cancel.cancelled() => return Err(NetError::Cancelled),
+                () = sleep(delay) => {}
+            }
+            let resumed = tokio::select! {
+                biased;
+                () = self.cancel.cancelled() => return Err(NetError::Cancelled),
+                resumed = (self.refetch)(self.consumed) => resumed,
+            };
+            match resumed {
+                Ok(resumed) => return self.accept_resumed(resumed),
+                Err(error) => cause = error,
+            }
         }
-        if let NetError::Timeout = cause
-            && let Some(observer) = self.observer.as_ref()
-        {
-            observer
-                .0
-                .body_stalled(self.consumed, self.expected_len, self.stall);
-        }
-        let delay = self.policy.delay_for_attempt(self.resumes);
-        self.resumes += 1;
-        tokio::select! {
-            biased;
-            () = self.cancel.cancelled() => return Err(NetError::Cancelled),
-            () = sleep(delay) => {}
-        }
-        let resumed = tokio::select! {
-            biased;
-            () = self.cancel.cancelled() => return Err(NetError::Cancelled),
-            resumed = (self.refetch)(self.consumed) => resumed?,
-        };
+    }
+
+    fn accept_resumed(&mut self, resumed: Resumed) -> Result<(), NetError> {
         let resumed_partial = resumed.stream.is_partial();
         let resumed_total = representation_total(resumed_partial, &resumed.stream.headers);
         if resumed_total.is_some_and(|total| total < resumed.skip) {
