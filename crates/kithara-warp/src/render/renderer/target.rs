@@ -189,7 +189,7 @@ where
             )?;
             if !pitch_engine && kind.capabilities().contains(BackendCapabilities::KEYLOCK) {
                 let capabilities =
-                    Self::config_for(kind, config, spec, pools).and_then(backend_capabilities)?;
+                    backend_capabilities(&Self::config_for(kind, config, spec, pools)?)?;
                 Self::accumulate_residency_bounds(&mut bounds, capabilities, source_block_frames)?;
             }
         }

@@ -1,7 +1,6 @@
 use kithara::{
     abr::AbrMode,
     assets::AssetStore,
-    decode::DecoderBackend,
     download::{Downloader, DownloaderConfig},
     events::TrackId,
     net::NetOptions,
@@ -21,6 +20,7 @@ use kithara::{
 use kithara_command::Seq;
 use kithara_integration_tests::{
     HlsFixtureBuilder, SegmentGateHandle, TestServerHelper,
+    bufpool_ext::TestPools,
     offline::{OfflinePlayer, OfflinePlayerOptions},
     test_defaults::packaged_content_frames,
     usdt_trace,
@@ -101,35 +101,38 @@ fn assert_active(
 /// Drive the three withheld-segment starvation windows on `harness`, one per
 /// `(segment index, gate)` in `withheld`, issuing a deck program on a window
 /// when `on_window` returns one for it, then verify recovery, pause/play and
-/// seek on the same item.
+/// seek on the same item before closing the player.
 pub(crate) async fn run_withheld_windows<F>(
-    harness: &OfflinePlayer,
-    item: TrackId,
+    harness: OfflinePlayer,
+    config: ResourceConfig<TestPools>,
     withheld: &[(usize, SegmentGateHandle)],
-    events: &mut Receiver<DeckEvent>,
-    raw: &mut Underruns,
+    setup: impl AsyncFnOnce(&OfflinePlayer),
     mut on_window: F,
 ) where
     F: FnMut(&OfflinePlayer, usize) -> Option<ProgramPlan>,
 {
+    let mut events = harness.subscribe_underruns();
     let producer = usdt_trace::scope();
+    let item = harness.load_config(config).await;
+    let mut raw = Underruns::new(&harness);
+    setup(&harness).await;
     let mut edges = Vec::new();
     let mut origin = None;
     let mut active: Option<ActiveProgram> = None;
     for (index, (segment, gate)) in withheld.iter().enumerate() {
         let expected = u64::try_from(index + 1).expect("three windows");
         starve_window(
-            harness,
+            &harness,
             item,
             (*segment, gate),
             index,
             &mut on_window,
             &mut active,
-            (events, &mut edges, &mut origin),
+            (&mut events, &mut edges, &mut origin),
         )
         .await;
-        recover_window(harness, item, gate, expected, active).await;
-        drain_edges(events, &mut edges);
+        recover_window(&harness, item, gate, expected, active).await;
+        drain_edges(&mut events, &mut edges);
         assert_eq!(
             edges
                 .iter()
@@ -146,7 +149,8 @@ pub(crate) async fn run_withheld_windows<F>(
         );
     }
     drop(producer);
-    verify_transport(harness, item, events, &mut edges, raw).await;
+    verify_transport(&harness, item, &mut events, &mut edges, &mut raw).await;
+    harness.close().await;
 }
 
 /// The endpoint and owner of the program a window issued, carried across the
@@ -157,21 +161,15 @@ struct ActiveProgram {
     owner: (Option<Seq>, Option<Seq>),
 }
 
-/// The raw source frame where the default decoder starves on the withheld
-/// packaged `segment`: the segment's first frame, less the output Symphonia's
-/// AAC decoder holds two access units behind its input until the next packet
-/// arrives.
-fn withheld_boundary(segment: usize) -> usize {
-    let frame_samples = frame_samples(AudioCodec::AacLc).expect("AAC encoder frame geometry");
-    let holdback = if DecoderBackend::default() == DecoderBackend::Symphonia {
-        2 * frame_samples
-    } else {
-        0
-    };
-    packaged_content_frames(2 * 44_100, frame_samples, 1)
-        .expect("packet-aligned starvation segment")
-        * segment
-        - holdback
+/// End of the PCM the decoder emitted before it needed the withheld input.
+fn blocked_pcm_frontier(withheld: usize) -> Option<usize> {
+    let wait = usdt_trace::last("decoder_input_pending")?;
+    if wait.field("waiting_for_input")? != 1
+        || wait.field("input_segment")? != u64::try_from(withheld).ok()?
+    {
+        return None;
+    }
+    usize::try_from(wait.field("decoded_end")?).ok()
 }
 
 fn frames_to_duration(frames: usize) -> Duration {
@@ -186,7 +184,7 @@ fn frames_to_duration(frames: usize) -> Duration {
 /// Decoded frames ahead of the slot's read cursor, and whether they run through
 /// the raw `boundary` frame. The snapshot's frontier is the port as of the last
 /// render; admissions since then come from the live usdt scope.
-fn ready_frames(slot: &SlotSnapshot, boundary: usize) -> (usize, bool) {
+fn ready_frames(slot: &SlotSnapshot, boundary: Option<usize>) -> (usize, bool) {
     let published = slot.mark.map_or(0, |_| {
         ((slot.frontier - slot.position) * 44_100.0)
             .round()
@@ -207,7 +205,7 @@ fn ready_frames(slot: &SlotSnapshot, boundary: usize) -> (usize, bool) {
         })
         .unwrap_or(0);
     let ready = published.max(admitted);
-    let through = slot.mark.is_some_and(|mark| {
+    let through = slot.mark.zip(boundary).is_some_and(|(mark, boundary)| {
         (mark.position.as_secs_f64() * 44_100.0)
             .round()
             .to_usize()
@@ -219,7 +217,7 @@ fn ready_frames(slot: &SlotSnapshot, boundary: usize) -> (usize, bool) {
 /// The next render that cannot outrun the producer: the decoded PCM ahead of
 /// the item in whole callbacks, or one callback while the item is unbound or
 /// once the decoded PCM runs through the withheld `boundary`.
-async fn next_render(harness: &OfflinePlayer, item: TrackId, boundary: usize) -> usize {
+async fn next_render(harness: &OfflinePlayer, item: TrackId, withheld: Option<usize>) -> usize {
     let mut next = CALLBACK_FRAMES;
     wait_until(
         Duration::from_secs(10),
@@ -230,7 +228,7 @@ async fn next_render(harness: &OfflinePlayer, item: TrackId, boundary: usize) ->
                 .slots
                 .iter()
                 .find(|slot| slot.binding.is_some_and(|binding| binding.item() == item))
-                .map(|slot| ready_frames(slot, boundary));
+                .map(|slot| ready_frames(slot, withheld.and_then(blocked_pcm_frontier)));
             match ready {
                 Some((frames, _)) if frames >= CALLBACK_FRAMES => {
                     next = frames - frames % CALLBACK_FRAMES;
@@ -253,11 +251,11 @@ async fn next_render(harness: &OfflinePlayer, item: TrackId, boundary: usize) ->
 }
 
 /// Render until the deck reports window `expected`'s underrun, never past the
-/// decoded PCM before the withheld `boundary`, so unpaced rendering cannot
+/// decoded PCM before the withheld input, so unpaced rendering cannot
 /// starve on producer lag.
-async fn exhaust_ready_pcm(harness: &OfflinePlayer, item: TrackId, boundary: usize, expected: u64) {
+async fn exhaust_ready_pcm(harness: &OfflinePlayer, item: TrackId, segment: usize, expected: u64) {
     for _ in 0..1024 * 512 / CALLBACK_FRAMES {
-        let frames = next_render(harness, item, boundary).await;
+        let frames = next_render(harness, item, Some(segment)).await;
         let _ = harness.render(frames).await;
         if harness.metrics().underruns() == expected {
             return;
@@ -367,7 +365,7 @@ fn require_starvation_boundary(
     let frames = |at: Duration| (at.as_secs_f64() * 44_100.0).round();
     if frames(raw) < frames(required) {
         return Err(format!(
-            "window {index} underrun precedes its withheld packaged boundary: raw={raw:?}, required={required:?}, origin={:?}",
+            "window {index} underrun precedes the decoder's frontier: raw={raw:?}, required={required:?}, origin={:?}",
             witness.origin
         ));
     }
@@ -406,11 +404,19 @@ async fn starve_window<F>(
 {
     let expected = u64::try_from(index + 1).expect("three windows");
     let (events, edges, origin) = observation;
-    let boundary = withheld_boundary(segment);
-    exhaust_ready_pcm(harness, item, boundary, expected).await;
+    exhaust_ready_pcm(harness, item, segment, expected).await;
     assert!(
         gate.requested() > 0,
         "the withheld input owns this starvation window"
+    );
+    let boundary = blocked_pcm_frontier(segment).expect("the decoder waited for the gated input");
+    let frame_samples = frame_samples(AudioCodec::AacLc).expect("AAC encoder frame geometry");
+    let segment_frames = packaged_content_frames(2 * 44_100, frame_samples, 1)
+        .expect("packet-aligned starvation segment");
+    let input_end = segment_frames * segment;
+    assert!(
+        (input_end - segment_frames + 1..=input_end).contains(&boundary),
+        "window {index} decoder frontier {boundary} must lie in the last input segment ending at {input_end}"
     );
     drain_edges(events, edges);
     source_witness(&harness.deck_snapshot(), item)
@@ -485,7 +491,7 @@ async fn recover_window(
     gate.release();
     let mut recovered = false;
     for _ in 0..256 {
-        let frames = next_render(harness, item, usize::MAX).await.min(512);
+        let frames = next_render(harness, item, None).await.min(512);
         let output = render_unpaced_window(harness, frames).await;
         if output.iter().any(|sample| sample.abs() > 0.01) {
             recovered = true;
@@ -601,7 +607,7 @@ async fn verify_seek(harness: &OfflinePlayer, item: TrackId) {
     let mut remaining = SEEK_RENDER_FRAMES;
     let mut audible = false;
     while remaining > 0 {
-        let frames = next_render(harness, item, usize::MAX).await.min(remaining);
+        let frames = next_render(harness, item, None).await.min(remaining);
         let output = render_unpaced_window(harness, frames).await;
         audible |= output.iter().any(|sample| sample.abs() > 0.01);
         remaining -= frames;
@@ -764,14 +770,7 @@ async fn a_queue_item_recovers_from_three_withheld_segments_and_keeps_its_transp
         .store(AssetStore::builder(pools).build())
         .initial_abr_mode(AbrMode::manual(0))
         .build();
-    let mut events = harness.subscribe_underruns();
-    let item = harness.load_config(config).await;
-    let mut raw = Underruns::new(&harness);
-    run_withheld_windows(&harness, item, &withheld, &mut events, &mut raw, |_, _| {
-        None
-    })
-    .await;
-    harness.close().await;
+    run_withheld_windows(harness, config, &withheld, async |_| {}, |_, _| None).await;
 }
 
 fn drain_edges(receiver: &mut Receiver<DeckEvent>, edges: &mut Vec<DeckEvent>) {

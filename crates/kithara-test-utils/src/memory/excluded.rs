@@ -14,8 +14,9 @@ static BOOTSTRAP_CLAIMED: AtomicBool = AtomicBool::new(false);
 static BOOTSTRAP_REGISTRY: ExcludedRegistry = ExcludedRegistry::new();
 static REGISTRY: ExcludedRegistry = ExcludedRegistry::new();
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum ThreadRole {
+    #[default]
     Unassigned,
     Bootstrap,
     Worker,
@@ -28,9 +29,45 @@ pub(super) enum Origin {
     Worker,
 }
 
+#[derive(Default)]
+struct ThreadState {
+    excluded: Cell<bool>,
+    role: Cell<ThreadRole>,
+}
+
+impl ThreadState {
+    fn is_bootstrap(&self) -> bool {
+        match self.role.get() {
+            ThreadRole::Unassigned => {
+                let assigned = if BOOTSTRAP_CLAIMED
+                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+                {
+                    ThreadRole::Bootstrap
+                } else {
+                    ThreadRole::Worker
+                };
+                self.role.set(assigned);
+                assigned == ThreadRole::Bootstrap
+            }
+            ThreadRole::Bootstrap => true,
+            ThreadRole::Worker => false,
+        }
+    }
+
+    fn origin(&self) -> Origin {
+        if self.excluded.get() {
+            Origin::Excluded
+        } else if self.is_bootstrap() {
+            Origin::Bootstrap
+        } else {
+            Origin::Worker
+        }
+    }
+}
+
 thread_local! {
-    static EXCLUDED: Cell<bool> = const { Cell::new(false) };
-    static THREAD_ROLE: Cell<ThreadRole> = const { Cell::new(ThreadRole::Unassigned) };
+    static THREAD_STATE: ThreadState = ThreadState::default();
 }
 
 /// Excludes this thread's allocations from heap accounting until dropped, restoring the previous state.
@@ -45,7 +82,7 @@ pub struct ThreadExclusion {
 impl Drop for ThreadExclusion {
     fn drop(&mut self) {
         let previous = self.previous;
-        let _ = EXCLUDED.try_with(|excluded| excluded.set(previous));
+        let _ = THREAD_STATE.try_with(|state| state.excluded.set(previous));
     }
 }
 
@@ -57,8 +94,8 @@ impl Drop for ThreadExclusion {
 /// thread.
 #[doc(hidden)]
 pub fn exclude_current_thread() -> ThreadExclusion {
-    let previous = EXCLUDED
-        .try_with(|excluded| excluded.replace(true))
+    let previous = THREAD_STATE
+        .try_with(|state| state.excluded.replace(true))
         .unwrap_or(false);
     ThreadExclusion { previous }
 }
@@ -86,28 +123,15 @@ where
     Ok(handle)
 }
 
-pub(super) fn is_active() -> bool {
-    EXCLUDED.try_with(Cell::get).unwrap_or(false)
+pub(super) fn current_origin() -> Origin {
+    THREAD_STATE
+        .try_with(ThreadState::origin)
+        .unwrap_or(Origin::Worker)
 }
 
 pub(super) fn is_bootstrap_thread() -> bool {
-    THREAD_ROLE
-        .try_with(|role| match role.get() {
-            ThreadRole::Unassigned => {
-                let assigned = if BOOTSTRAP_CLAIMED
-                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                    .is_ok()
-                {
-                    ThreadRole::Bootstrap
-                } else {
-                    ThreadRole::Worker
-                };
-                role.set(assigned);
-                assigned == ThreadRole::Bootstrap
-            }
-            ThreadRole::Bootstrap => true,
-            ThreadRole::Worker => false,
-        })
+    THREAD_STATE
+        .try_with(ThreadState::is_bootstrap)
         .unwrap_or(false)
 }
 

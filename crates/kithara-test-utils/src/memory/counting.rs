@@ -240,18 +240,18 @@ unsafe impl GlobalAlloc for Counting {
 
 /// Record a live allocation as excluded, bootstrap-only, or worker-visible.
 fn record_alloc(ptr: *mut u8, bytes: usize) {
-    if excluded::is_active() {
-        if !excluded::insert_excluded(ptr) {
-            COUNTERS.charge_all(bytes);
+    match excluded::current_origin() {
+        Origin::Excluded => {
+            if !excluded::insert_excluded(ptr) {
+                COUNTERS.charge_all(bytes);
+            }
         }
-        return;
-    }
-    if excluded::is_bootstrap_thread() {
-        COUNTERS.process.charge(bytes);
-        if !excluded::insert_bootstrap(ptr) {
-            COUNTERS.workers.charge(bytes);
+        Origin::Bootstrap => {
+            COUNTERS.process.charge(bytes);
+            if !excluded::insert_bootstrap(ptr) {
+                COUNTERS.workers.charge(bytes);
+            }
         }
-        return;
+        Origin::Worker => COUNTERS.charge_all(bytes),
     }
-    COUNTERS.charge_all(bytes);
 }
