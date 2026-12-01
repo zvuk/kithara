@@ -1,6 +1,6 @@
 ---
 name: quality-assessment
-description: Build and interpret repository quality assessments with just quality assess for Kithara crates or modules.
+description: Use when building or interpreting repository quality assessments with just quality assess for crates or modules.
 metadata:
   author: kithara-team
   version: "1.0.0"
