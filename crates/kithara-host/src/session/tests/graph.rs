@@ -92,7 +92,9 @@ impl<T> GraphSession<T> {
         Ok(())
     }
 
-    pub(crate) fn remove(&mut self, id: BeatGridId) -> Result<(), PlayError> {
+    /// Detaches `id`, moves an empty session to idle, and leaves its context
+    /// intact until `drop_idle_context` runs.
+    pub(crate) fn idle_last(&mut self, id: BeatGridId) -> Result<(), PlayError> {
         let index = self
             .scopes
             .iter()
@@ -115,6 +117,13 @@ impl<T> GraphSession<T> {
         if self.scopes.is_empty() {
             idle(&mut self.state)?;
             self.settle();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn remove(&mut self, id: BeatGridId) -> Result<(), PlayError> {
+        self.idle_last(id)?;
+        if self.scopes.is_empty() {
             drop_idle_context(&mut self.state)?;
         }
         Ok(())
