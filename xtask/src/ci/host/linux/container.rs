@@ -453,24 +453,21 @@ pub(crate) mod tests {
     #[test]
     fn private_cache_scopes_isolate_files_at_the_same_trust() {
         let mut host = host_fixture();
-        "network".clone_into(&mut host.runners[0].cache_scope);
-        host.runners[0].sccache_s3_env_file = "/etc/kithara-ci/cache/network.env".into();
-        host.runners[0].labels = ["self-hosted", "linux", "x64", "kithara-network"]
-            .map(String::from)
-            .into();
-        let network = &host.runners[0];
+        "private".clone_into(&mut host.runners[0].cache_scope);
+        host.runners[0].sccache_s3_env_file = "/etc/kithara-ci/cache/private.env".into();
+        let private = &host.runners[0];
         for ordinary in &host.runners[1..] {
-            assert_eq!(network.cache_trust, ordinary.cache_trust);
+            assert_eq!(private.cache_trust, ordinary.cache_trust);
             assert_ne!(
-                Container::build_slots(&host, network),
+                Container::build_slots(&host, private),
                 Container::build_slots(&host, ordinary)
             );
             assert_ne!(
-                Container::kache(&host, network),
+                Container::kache(&host, private),
                 Container::kache(&host, ordinary)
             );
             assert_ne!(
-                Container::cargo_home(&host, network),
+                Container::cargo_home(&host, private),
                 Container::cargo_home(&host, ordinary)
             );
         }

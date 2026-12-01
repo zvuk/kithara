@@ -119,12 +119,12 @@ fn value(
 fn inventory_classifies_every_native_entrypoint_and_existing_lane_owner() {
     let ext = KitharaExt::load(&root()).unwrap();
     let catalog = Catalog::load(&root(), &ext.ci).unwrap();
-    assert_eq!(ext.ci.lanes.len(), 67);
+    assert_eq!(ext.ci.lanes.len(), 68);
     assert_eq!(ext.ci.planning.residuals.len(), 8);
-    assert_eq!(catalog.bindings.len(), 122);
+    assert_eq!(catalog.bindings.len(), 121);
     assert_eq!(catalog.checks.len(), 91);
     for id in [
-        "network",
+        "live-network",
         "stress",
         "test-census",
         "windows-diagnostics",
@@ -347,7 +347,7 @@ fn manual_full_includes_dedicated_checks_but_never_publication_or_provisioning()
         .map(|check| check["definition"].as_str().unwrap())
         .collect::<BTreeSet<_>>();
     for id in [
-        "network",
+        "live-network",
         "stress",
         "test-census",
         "apple-ios-test",
@@ -446,6 +446,29 @@ fn draft_scope_uses_the_existing_harness_union_and_manual_lanes_stay_manual() {
     );
     let request = plan_request(&["deep-rtsan"]);
     assert!(resolve(&catalog, &ext.ci, request, &policy).is_ok());
+}
+
+#[test]
+fn the_live_network_lane_is_never_selected_automatically() {
+    let ext = KitharaExt::load(&root()).unwrap();
+    let catalog = Catalog::load(&root(), &ext.ci).unwrap();
+    for kind in [
+        PipelineKind::Main,
+        PipelineKind::Nightly,
+        PipelineKind::Weekly,
+    ] {
+        let mut request = plan_request(&[]);
+        request.kind = kind;
+        let policy = policy(&catalog, &request);
+        let plan = value(&catalog, &ext, request, &policy);
+        assert!(
+            !plan["checks"]
+                .as_object()
+                .unwrap()
+                .values()
+                .any(|check| check["definition"] == "live-network")
+        );
+    }
 }
 
 #[test]
