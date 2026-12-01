@@ -656,60 +656,63 @@ mod paused_preparation {
             .expect("finite source with a withheld seek segment");
         let gate = prepared.server.register_segment_gate(hls.token(), 0, 1);
         prepared.paths[0] = hls.master_url().to_string();
-        let mut harness = ProductHarness::new(PAUSED_SYNC, &prepared, CUE, Audible::Mix).await;
-        let (overrun, signal) = oneshot::channel();
-        let (released, release) = mpsc::channel();
-        let start = harness.host.position();
-        let mut outputs = OutputGroup::new();
-        outputs.push(PreparationOutput {
-            gate: gate.clone(),
-            released: release,
-            overrun: Some(overrun),
-            frames: start,
-            limit: start + u64::try_from(4 * BLOCK_FRAMES).expect("control delivery window"),
-        });
-        harness
-            .host
-            .attach_outputs(Tap::Output, outputs)
-            .await
-            .expect("observe the real output clock");
-        let release = kithara::platform::tokio::task::spawn(async move {
-            let delay = async {
-                kithara_test_utils::wait_until(LOAD_TIMEOUT, "seek segment requested", || {
-                    gate.requested() > 0
-                })
+        let pcm = {
+            let mut harness = ProductHarness::new(PAUSED_SYNC, &prepared, CUE, Audible::Mix).await;
+            let (overrun, signal) = oneshot::channel();
+            let (released, release) = mpsc::channel();
+            let start = harness.host.position();
+            let mut outputs = OutputGroup::new();
+            outputs.push(PreparationOutput {
+                gate: gate.clone(),
+                released: release,
+                overrun: Some(overrun),
+                frames: start,
+                limit: start + u64::try_from(4 * BLOCK_FRAMES).expect("control delivery window"),
+            });
+            harness
+                .host
+                .attach_outputs(Tap::Output, outputs)
                 .await
-                .expect("the seek waits on its actual media segment");
-                time::sleep(Duration::from_millis(100)).await;
+                .expect("observe the real output clock");
+            let release = kithara::platform::tokio::task::spawn(async move {
+                let delay = async {
+                    kithara_test_utils::wait_until(LOAD_TIMEOUT, "seek segment requested", || {
+                        gate.requested() > 0
+                    })
+                    .await
+                    .expect("the seek waits on its actual media segment");
+                    time::sleep(Duration::from_millis(100)).await;
+                };
+                futures::pin_mut!(signal, delay);
+                let overrun = match futures::future::select(signal, delay).await {
+                    futures::future::Either::Left((frame, _)) => {
+                        Some(frame.expect("output observer remains attached"))
+                    }
+                    futures::future::Either::Right(_) => None,
+                };
+                assert!(gate.requested() > 0, "the withheld segment is load-bearing");
+                gate.release();
+                let _ = released.send(());
+                overrun
+            });
+            hang_tick!("prepare the paused source and confirm audible PCM".to_owned());
+            harness.run_operations(PAUSED_SYNC).await;
+            let overrun = release.await.expect("the media release controller joins");
+            assert_eq!(
+                overrun, None,
+                "waiting for paused seek PCM must not render beyond its control delivery"
+            );
+            let ready = SyncCase {
+                ride: TempoRide::Hold(START_BPM),
+                ..PAUSED_SYNC
             };
-            futures::pin_mut!(signal, delay);
-            let overrun = match futures::future::select(signal, delay).await {
-                futures::future::Either::Left((frame, _)) => {
-                    Some(frame.expect("output observer remains attached"))
-                }
-                futures::future::Either::Right(_) => None,
-            };
-            assert!(gate.requested() > 0, "the withheld segment is load-bearing");
-            gate.release();
-            let _ = released.send(());
-            overrun
-        });
-        hang_tick!("prepare the paused source and confirm audible PCM".to_owned());
-        harness.run_operations(PAUSED_SYNC).await;
-        let overrun = release.await.expect("the media release controller joins");
-        assert_eq!(
-            overrun, None,
-            "waiting for paused seek PCM must not render beyond its control delivery"
-        );
-        let ready = SyncCase {
-            ride: TempoRide::Hold(START_BPM),
-            ..PAUSED_SYNC
+            harness.ride_tempo(ready).await;
+            let pcm = harness
+                .capture_frames(ready, BLOCK_FRAMES, BLOCK_FRAMES)
+                .await;
+            ProductHarness::close(harness).await;
+            pcm
         };
-        harness.ride_tempo(ready).await;
-        let pcm = harness
-            .capture_frames(ready, BLOCK_FRAMES, BLOCK_FRAMES)
-            .await;
-        harness.close().await;
         assert_eq!(pcm.len(), BLOCK_FRAMES * usize::from(CHANNELS));
         assert!(pcm.iter().any(|sample| *sample != 0.0));
     }

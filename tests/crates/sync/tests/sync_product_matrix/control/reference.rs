@@ -1723,16 +1723,8 @@ impl DecodedCapture {
             let kernel = sampling::SampleKernel::new((numerator, denominator.get()), speed)?;
             let [expected, wrong_cue] =
                 self.samples_with_wrong_cue((numerator, denominator), &kernel, expected_source)?;
-            let wrong_denominator = denominator
-                .get()
-                .checked_mul(first.1.get())
-                .and_then(|value| value.checked_mul(2))
-                .and_then(std::num::NonZeroU128::new)
-                .ok_or_else(|| "wrong-tempo negative denominator overflows".to_owned())?;
-            let wrong_numerator = numerator
-                .checked_mul(first.1.get())
-                .and_then(|value| value.checked_add(first.0.checked_mul(denominator.get())?))
-                .ok_or_else(|| "wrong-tempo negative coordinate overflows".to_owned())?;
+            let (wrong_numerator, wrong_denominator) =
+                wrong_tempo_position((numerator, denominator), first)?;
             let wrong_tempo = sampling::SampleKernel::new(
                 (wrong_numerator, wrong_denominator.get()),
                 speed * 0.5,
@@ -1796,6 +1788,23 @@ fn physical_intervals(
         return Err("commanded Jump landing has no actual source interval".to_owned());
     }
     Ok(intervals)
+}
+
+fn wrong_tempo_position(
+    (numerator, denominator): SourcePosition,
+    origin: SourcePosition,
+) -> Result<SourcePosition, String> {
+    let wrong_denominator = denominator
+        .get()
+        .checked_mul(origin.1.get())
+        .and_then(|value| value.checked_mul(2))
+        .and_then(std::num::NonZeroU128::new)
+        .ok_or_else(|| "wrong-tempo negative denominator overflows".to_owned())?;
+    let wrong_numerator = numerator
+        .checked_mul(origin.1.get())
+        .and_then(|value| value.checked_add(origin.0.checked_mul(denominator.get())?))
+        .ok_or_else(|| "wrong-tempo negative coordinate overflows".to_owned())?;
+    Ok((wrong_numerator, wrong_denominator))
 }
 
 fn beat_source_frame((numerator, denominator): SourcePosition) -> Result<f64, String> {
