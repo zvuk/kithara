@@ -605,10 +605,9 @@ async fn mixed_mp3_and_hls_keep_the_pcm_contract_on_symphonia(#[case] case: Sync
 }
 
 mod paused_preparation {
-    use futures::FutureExt;
     use kithara::{
         output::{LiveOutput, OutputGroup},
-        platform::tokio::sync::oneshot,
+        platform::{sync::mpsc, tokio::sync::oneshot},
         signal::AudioSpec,
     };
     use kithara_integration_tests::{HlsFixtureBuilder, SegmentGateHandle};
@@ -617,7 +616,7 @@ mod paused_preparation {
 
     struct PreparationOutput {
         gate: SegmentGateHandle,
-        released: oneshot::Receiver<()>,
+        released: mpsc::Receiver<()>,
         overrun: Option<oneshot::Sender<u64>>,
         frames: u64,
         limit: u64,
@@ -628,7 +627,7 @@ mod paused_preparation {
 
         fn write_stereo(&mut self, frames: usize, _left: &[f32], _right: &[f32]) {
             self.frames += u64::try_from(frames).expect("bounded output block");
-            if self.overrun.is_some() && (&mut self.released).now_or_never().is_some() {
+            if self.released.try_recv().is_ok() {
                 self.overrun = None;
             }
             if self.frames > self.limit
@@ -659,7 +658,7 @@ mod paused_preparation {
         prepared.paths[0] = hls.master_url().to_string();
         let mut harness = ProductHarness::new(PAUSED_SYNC, &prepared, CUE, Audible::Mix).await;
         let (overrun, signal) = oneshot::channel();
-        let (released, release) = oneshot::channel();
+        let (released, release) = mpsc::channel();
         let start = harness.host.position();
         let mut outputs = OutputGroup::new();
         outputs.push(PreparationOutput {
