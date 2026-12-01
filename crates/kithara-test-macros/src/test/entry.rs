@@ -157,6 +157,10 @@ impl Variant<'_> {
 fn platform_cfg(platform: TestPlatform) -> TokenStream2 {
     match platform {
         TestPlatform::Apple => quote! { any(target_os = "macos", target_os = "ios") },
+        TestPlatform::Ios | TestPlatform::Android | TestPlatform::Linux | TestPlatform::Windows => {
+            let target_os = platform.name();
+            quote! { target_os = #target_os }
+        }
     }
 }
 
@@ -545,16 +549,74 @@ mod tests {
     }
 
     #[test]
-    fn platform_rejects_unknown_names_and_non_native_modes() -> syn::Result<()> {
-        let error = syn::parse_str::<TestArgs>("platform = linux")
+    fn declared_platform_sets_the_target_os_and_name() -> syn::Result<()> {
+        for (platform, condition) in [
+            ("apple", r#"any (target_os = "macos" , target_os = "ios")"#),
+            ("ios", r#"target_os = "ios""#),
+            ("android", r#"target_os = "android""#),
+            ("linux", r#"target_os = "linux""#),
+            ("windows", r#"target_os = "windows""#),
+        ] {
+            let tests = emitted_test_sources(
+                &format!("native, platform = {platform}"),
+                "fn contract() {}",
+            )?;
+            let [(name, source)] = &tests[..] else {
+                panic!("expected one test for {platform}: {tests:?}");
+            };
+            assert_eq!(name, &format!("platform_{platform}_contract"));
+            assert!(
+                source.contains(&format!("# [cfg ({condition})]")),
+                "{source}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn named_case_overrides_the_function_platform() -> syn::Result<()> {
+        let tests = emitted_test_sources(
+            "native, platform = apple",
+            "#[case::inherited(1)]\n#[case::overridden(platform = ios, 2)]\nfn contract(#[case] value: u8) {}",
+        )?;
+        let [(inherited, apple), (overridden, ios)] = &tests[..] else {
+            panic!("expected two cases: {tests:?}");
+        };
+        assert_eq!(inherited, "platform_apple_contract_inherited");
+        assert_eq!(overridden, "platform_ios_contract_overridden");
+        assert!(apple.contains(r#"# [cfg (any (target_os = "macos" , target_os = "ios"))]"#));
+        assert!(ios.contains(r#"# [cfg (target_os = "ios")]"#));
+        assert!(!ios.contains(r#"target_os = "macos""#));
+        Ok(())
+    }
+
+    #[test]
+    fn unknown_platform_diagnostic_lists_supported_values() -> syn::Result<()> {
+        let function_error = syn::parse_str::<TestArgs>("platform = unknown_os")
             .err()
-            .map(|error| error.to_string());
-        assert!(
-            error
-                .as_deref()
-                .is_some_and(|error| error.contains("apple")),
-            "{error:?}"
-        );
+            .expect("unknown function platform must fail");
+        let case_error = generate(
+            syn::parse_str("native")?,
+            syn::parse_str("#[case(platform = unknown_os, 1)] fn contract(#[case] value: u8) {}")?,
+        )
+        .expect_err("unknown case platform must fail");
+
+        for error in [function_error, case_error] {
+            let message = error.to_string();
+            assert!(
+                message.contains("unknown platform `unknown_os`"),
+                "{message}"
+            );
+            assert!(
+                message.contains("apple, ios, android, linux, windows"),
+                "{message}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn platform_rejects_non_native_modes() -> syn::Result<()> {
         for attrs in [
             "platform = apple, wasm",
             "browser, platform = apple",
@@ -566,10 +628,6 @@ mod tests {
             );
         }
         for (attrs, source) in [
-            (
-                "native",
-                "#[case(platform = linux, 1)]\nfn contract(value: u8) {}",
-            ),
             (
                 "wasm",
                 "#[case(platform = apple, 1)]\nasync fn contract(value: u8) {}",

@@ -9,6 +9,20 @@ use crate::{
     time::Instant,
 };
 
+struct QueueState<T> {
+    items: VecDeque<T>,
+    waiters: usize,
+}
+
+impl<T> Default for QueueState<T> {
+    fn default() -> Self {
+        Self {
+            items: VecDeque::new(),
+            waiters: 0,
+        }
+    }
+}
+
 struct Chan<T> {
     /// Cleared on `Receiver` drop so a later `send` reports `SendError`.
     receiver_alive: AtomicBool,
@@ -16,7 +30,7 @@ struct Chan<T> {
     /// `recv` returns [`RecvError`], `try_recv` returns `Disconnected`.
     senders: AtomicUsize,
     cv: Condvar,
-    queue: Mutex<VecDeque<T>>,
+    queue: Mutex<QueueState<T>>,
 }
 
 pub struct Sender<T>(Arc<Chan<T>>);
@@ -41,16 +55,20 @@ impl<T> Sender<T> {
     ///
     /// Returns [`SendError`] if the receiver has been dropped.
     ///
-    /// Notifies after releasing the queue lock; since a receiver always registers its wait under
-    /// that lock before parking, this cannot land before the waiter is registered.
+    /// Notifies after releasing the queue lock; since a receiver always registers its wait and
+    /// bumps `waiters` under that lock before parking, a zero count guarantees no receiver is
+    /// parked.
     pub fn send(&self, value: T) -> Result<(), SendError<T>> {
         let mut queue = self.0.queue.lock();
         if !self.0.receiver_alive.load(Ordering::Acquire) {
             return Err(SendError(value));
         }
-        queue.push_back(value);
+        queue.items.push_back(value);
+        let has_waiter = queue.waiters > 0;
         drop(queue);
-        self.0.cv.notify_one();
+        if has_waiter {
+            self.0.cv.notify_one();
+        }
         Ok(())
     }
 }
@@ -90,13 +108,15 @@ impl<T> Receiver<T> {
         crate::no_block::forbid("mpsc::recv");
         let mut q = self.0.queue.lock();
         loop {
-            if let Some(v) = q.pop_front() {
+            if let Some(v) = q.items.pop_front() {
                 return Ok(v);
             }
             if self.0.senders.load(Ordering::Acquire) == 0 {
                 return Err(RecvError);
             }
+            q.waiters += 1;
             q = self.0.cv.wait(q);
+            q.waiters = q.waiters.saturating_sub(1);
         }
     }
 
@@ -116,7 +136,7 @@ impl<T> Receiver<T> {
         let deadline = self.0.cv.instant() + remaining;
         let mut q = self.0.queue.lock();
         loop {
-            if let Some(v) = q.pop_front() {
+            if let Some(v) = q.items.pop_front() {
                 return Ok(v);
             }
             if self.0.senders.load(Ordering::Acquire) == 0 {
@@ -125,7 +145,9 @@ impl<T> Receiver<T> {
             if self.0.cv.instant() >= deadline {
                 return Err(RecvTimeoutError::Timeout);
             }
+            q.waiters += 1;
             q = self.0.cv.wait_timeout(q, deadline);
+            q.waiters = q.waiters.saturating_sub(1);
         }
     }
 
@@ -136,7 +158,7 @@ impl<T> Receiver<T> {
     /// Returns [`TryRecvError`] if no value is available or senders are dropped.
     pub fn try_recv(&self) -> Result<T, TryRecvError> {
         let mut q = self.0.queue.lock();
-        match q.pop_front() {
+        match q.items.pop_front() {
             Some(v) => Ok(v),
             None if self.0.senders.load(Ordering::Acquire) == 0 => Err(TryRecvError::Disconnected),
             None => Err(TryRecvError::Empty),

@@ -10,7 +10,7 @@ use kithara_ui::{
     registry::{EndpointCategory, EndpointDesc, EndpointRegistry, ValueKind},
     render::{
         CustomSkin, PortalMapView, PortalTarget, ReadValue, Reads, ScalarRange, StereoLevels,
-        TableCell, TableRow, TreeRow, UiEvent, WaveBucket, WaveformView, WindowCommand,
+        TableCell, TableRow, TreeRow, UiEvent, WaveBands, WaveBucket, WaveformView, WindowCommand,
         custom::{CustomKinds, CustomWidget, Size2, SizeLimits, TextMeasurer},
     },
     source::{MemResolver, UiConfig},
@@ -80,10 +80,20 @@ impl Reads for CensusReads {
             (0..4_000_u32)
                 .map(|i| {
                     let idx = num_traits::cast::AsPrimitive::<f32>::as_(i);
+                    let side = [
+                        (idx * 0.043).sin().mul_add(0.35, 0.55),
+                        (idx * 0.113).cos().mul_add(0.30, 0.45),
+                        (idx * 0.157).sin().mul_add(0.25, 0.4),
+                        (idx * 0.237).sin().mul_add(0.25, 0.35),
+                    ]
+                    .map(|value| {
+                        num_traits::cast::AsPrimitive::<u8>::as_(
+                            (value.clamp(0.0, 1.0) * 255.0).round(),
+                        )
+                    });
                     WaveBucket {
-                        low: (idx * 0.043).sin().mul_add(0.35, 0.55).clamp(0.1, 1.0),
-                        mid: (idx * 0.113).cos().mul_add(0.30, 0.45).clamp(0.1, 1.0),
-                        high: (idx * 0.237).sin().mul_add(0.25, 0.35).clamp(0.05, 1.0),
+                        left: side,
+                        right: side,
                     }
                 })
                 .collect()
@@ -135,6 +145,7 @@ impl Reads for CensusReads {
             "library.tree" => Some(ReadValue::Tree(&TREE_ROWS)),
             "library.visible_tracks" => Some(ReadValue::Table(&TABLE_ROWS[..])),
             "deck.playback.waveform" | "demo.wave" => Some(ReadValue::Waveform(WaveformView {
+                bands: WaveBands::Four,
                 beats: &BEATS,
                 buckets: &WAVE,
                 revision: 1,

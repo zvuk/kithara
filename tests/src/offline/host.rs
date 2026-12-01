@@ -455,6 +455,25 @@ where
         self.call(move |state| render_on(state, frames)).await
     }
 
+    /// Render the next finite block with `observe` run on the owner thread
+    /// directly before and after it, all in one owner turn.
+    pub async fn render_observed<R>(
+        &self,
+        frames: usize,
+        mut observe: impl FnMut(&mut Host<S, RenderClock<O>>) -> R + MaybeSend + 'static,
+    ) -> (R, Vec<f32>, R)
+    where
+        R: MaybeSend + 'static,
+    {
+        self.call(move |state| {
+            let before = observe(&mut state.host);
+            let samples = render_on(state, frames);
+            let after = observe(&mut state.host);
+            (before, samples, after)
+        })
+        .await
+    }
+
     /// Render one callback and return its engine-thread start time beside its samples.
     pub async fn render_timed(&self, frames: usize) -> (Instant, Vec<f32>) {
         assert!(frames > 0 && frames <= self.max_block_frames.get() as usize);

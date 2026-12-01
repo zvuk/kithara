@@ -9,6 +9,16 @@ pub(crate) struct IdentityElastic {
     capabilities: ElasticCapabilities,
 }
 
+impl IdentityElastic {
+    pub(crate) fn capabilities_for<S>(config: &ElasticConfig<S>) -> ElasticCapabilities {
+        ElasticCapabilities::new(
+            config.shape(),
+            ElasticLatency::new(0, 0),
+            BackendCapabilities::empty(),
+        )
+    }
+}
+
 impl ElasticEngine for IdentityElastic {
     fn capabilities(&self) -> ElasticCapabilities {
         self.capabilities
@@ -23,11 +33,7 @@ impl ElasticEngine for IdentityElastic {
         S: HasPool<f32>,
     {
         Ok(Self {
-            capabilities: ElasticCapabilities::new(
-                config.shape(),
-                ElasticLatency::new(0, 0),
-                BackendCapabilities::empty(),
-            ),
+            capabilities: Self::capabilities_for(&config),
         })
     }
 

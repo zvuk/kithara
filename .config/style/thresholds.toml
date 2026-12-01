@@ -63,6 +63,7 @@ exclude_paths = [
   "docs/plans/**",
   "docs/specs/**",
   "docs/superpowers/**",
+  "docs/skills/openspec-*/SKILL.md",
 ]
 
 # Limits are bytes: a document costs an agent its size, not its line count.
@@ -79,6 +80,11 @@ deny = 24000
 [[doc_size.limits]]
 globs = ["**/README.md"]
 warn = 8000
+deny = 16000
+
+[[doc_size.limits]]
+globs = ["docs/skills/*/SKILL.md"]
+warn = 12000
 deny = 16000
 
 [doc_staleness]

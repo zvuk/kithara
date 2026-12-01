@@ -6,12 +6,13 @@ use super::{
     hero::{self, HeroCanvas, HeroPalette, HeroWave},
     overlay::{self, Overlay},
     strips::WaveStrips,
+    zoom_math::max_bucket,
 };
 use crate::{
     atoms::design::quad::rule,
     draw::{DrawListBuilder, Rect, Rgba},
     module::WaveStyle,
-    render::{WaveBucket, WaveformView},
+    render::{WaveBands, WaveformView},
     shaping::TextContext,
     skin::{FrameSkin, WaveSkin},
 };
@@ -22,10 +23,26 @@ pub(crate) struct WavePalette {
     pub(crate) band_high: Rgba,
     pub(crate) band_low: Rgba,
     pub(crate) band_mid: Rgba,
+    pub(crate) band_low_mid: Rgba,
+    pub(crate) band_high_mid: Rgba,
     pub(crate) grid: Rgba,
     pub(crate) label: Rgba,
     pub(crate) played: Rgba,
     pub(crate) trough: Rgba,
+}
+
+impl WavePalette {
+    pub(crate) const fn colors(&self, bands: WaveBands) -> [Rgba; 4] {
+        match bands {
+            WaveBands::Three => [self.band_low, self.band_mid, self.band_high, self.band_high],
+            WaveBands::Four => [
+                self.band_low,
+                self.band_low_mid,
+                self.band_high_mid,
+                self.band_high,
+            ],
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -150,6 +167,7 @@ impl WavePaint<'_> {
                     HeroWave {
                         beats: waveform.beats,
                         buckets: waveform.buckets,
+                        bands: waveform.bands,
                         revision: waveform.revision,
                         cues: waveform.cues,
                         downbeats: waveform.downbeats,
@@ -174,14 +192,7 @@ impl WavePaint<'_> {
                         self.palette.trough,
                     )
                 });
-                draw_bars(
-                    list,
-                    bounds,
-                    waveform.buckets,
-                    self.metrics,
-                    self.palette,
-                    played,
-                );
+                draw_bars(list, bounds, waveform, self.metrics, self.palette, played);
                 bars::draw_coverage(
                     list,
                     bounds,
@@ -199,45 +210,36 @@ impl WavePaint<'_> {
 fn draw_bars(
     list: &mut DrawListBuilder,
     bounds: Rect,
-    buckets: &[WaveBucket],
+    waveform: WaveformView<'_>,
     metrics: WaveSkin,
     palette: WavePalette,
     played: Option<Played>,
 ) {
+    let buckets = waveform.buckets;
     let step = bars::step(metrics);
     let columns = bars::columns(bounds, metrics).min(buckets.len());
     if columns == 0 {
         return;
     }
 
-    let available_height = (bounds.h - metrics.content_inset * 2.0).max(0.0);
+    let colors = palette.colors(waveform.bands);
     for column in 0..columns {
         let start = column * buckets.len() / columns;
         let end = ((column + 1) * buckets.len() / columns)
             .max(start + 1)
             .min(buckets.len());
-        let peak = buckets[start..end].iter().fold(
-            WaveBucket {
-                low: 0.0,
-                mid: 0.0,
-                high: 0.0,
-            },
-            |peak, bucket| WaveBucket {
-                low: peak.low.max(bucket.low),
-                mid: peak.mid.max(bucket.mid),
-                high: peak.high.max(bucket.high),
-            },
-        );
+        let Some(peak) = max_bucket(buckets, start..end) else {
+            continue;
+        };
         let column_x: f32 = column.as_();
         let center_x = bounds.x + metrics.content_inset + column_x * step + metrics.bar_width / 2.0;
-        let colors = [palette.band_low, palette.band_mid, palette.band_high];
         bars::draw_column(
             list,
             bounds,
             center_x,
             peak,
-            available_height,
             metrics,
+            waveform.bands,
             played.map_or(colors, |played| played.colors(center_x, colors)),
         );
     }
@@ -270,14 +272,14 @@ mod tests {
         atoms::wave::overlay::OverlayPalette,
         builtin,
         draw::{DrawCmd, DrawList, Geom, Paint, Pt},
+        render::WaveBucket,
     };
 
     #[kithara::test]
     fn hero_wave_records_waveform_semantics_and_overlay() {
         let buckets = [WaveBucket {
-            low: 0.8,
-            mid: 0.6,
-            high: 0.4,
+            left: [204, 153, 153, 102],
+            right: [204, 153, 153, 102],
         }];
         let beats = [0.25];
         let downbeats = [0.5];
@@ -291,6 +293,8 @@ mod tests {
             band_low: color(0.6),
             band_mid: color(0.7),
             band_high: color(0.8),
+            band_low_mid: color(0.65),
+            band_high_mid: color(0.75),
         };
         let cue_badge = color(0.9);
         let overlay_palette = overlay_palette();
@@ -318,6 +322,7 @@ mod tests {
             progress: 0.5,
             style: WaveStyle::Hero,
             waveform: Some(WaveformView {
+                bands: WaveBands::Three,
                 buckets: &buckets,
                 revision: 0,
                 beats: &beats,
@@ -418,9 +423,8 @@ mod tests {
     #[kithara::test]
     fn overview_styles_paint_bars_and_playhead_through_the_draw_seam() {
         let buckets = [WaveBucket {
-            low: 0.8,
-            mid: 0.6,
-            high: 0.4,
+            left: [204, 153, 153, 102],
+            right: [204, 153, 153, 102],
         }];
         let palette = WavePalette {
             coverage: coverage_palette(),
@@ -431,6 +435,8 @@ mod tests {
             band_low: color(0.6),
             band_mid: color(0.7),
             band_high: color(0.8),
+            band_low_mid: color(0.65),
+            band_high_mid: color(0.75),
         };
         let metrics = builtin::skin().wave;
         let bounds = Rect {
@@ -454,6 +460,7 @@ mod tests {
                 overlay: None,
                 progress: 0.5,
                 waveform: Some(WaveformView {
+                    bands: WaveBands::Three,
                     buckets: &buckets,
                     revision: 0,
                     beats: &[],
@@ -535,6 +542,8 @@ mod tests {
                 band_low: color(0.6),
                 band_mid: color(0.7),
                 band_high: color(0.8),
+                band_low_mid: color(0.65),
+                band_high_mid: color(0.75),
             },
             progress: 0.5,
             waveform: None,

@@ -6,7 +6,7 @@ use kithara_encode::{BytesEncodeRequest, BytesEncodeTarget, EncoderFactory};
 use kithara_test_macros as kithara;
 
 use crate::{
-    defs::signal::backfill_flac_frame_count,
+    flac::try_backfill_flac_frame_count,
     signal::{Pcm, Wave},
 };
 
@@ -43,7 +43,7 @@ fn encode_profile(
     .map_err(io::Error::other)?
     .bytes;
     if matches!(target, BytesEncodeTarget::Flac | BytesEncodeTarget::Flac24) {
-        backfill_flac_frame_count(&mut encoded, frames);
+        try_backfill_flac_frame_count(&mut encoded, frames).map_err(io::Error::other)?;
     }
     Ok(encoded)
 }

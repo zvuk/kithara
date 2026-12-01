@@ -673,11 +673,6 @@ pub(crate) const APFS_LIST: &str = "\
 |       Capacity Quota:            300000002048 B (300.0 GB) (9.6% reached)\n\
 |       Sealed:                    No\n";
 
-/// The simulator shares the host network stack, so it reaches the server
-/// over loopback. The port is fixed because Apple simulator suites are
-/// serialized on the host, so another CI lane cannot bind it concurrently.
-pub(crate) const TEST_SERVER_PORT: u16 = 3444;
-
 /// Where `ci lane` tells the job's later steps the timing reports its build wrote are: the
 /// job's own temporary copy, told only when that build wrote one.
 pub(crate) const LANE_TIMINGS_ENV: &str = "KITHARA_LANE_TIMINGS";
@@ -1138,6 +1133,15 @@ pub(crate) const MAC_CONTROL_TAG: &str = "kithara-macos-control";
 pub(crate) const MAC_CONTROL_DESCRIPTION: &str = "kithara-mac-mini-control";
 /// The `GitLab` token scope that may issue a runner registration.
 pub(crate) const CREATE_RUNNER_SCOPE: &str = "create_runner";
+/// Rustup components installed on the pinned stable toolchain and verified by
+/// Mac host preflight. Each entry pairs the `rustup component add` argument
+/// with the prefix `rustup component list --installed` reports.
+pub(crate) const MAC_STABLE_COMPONENTS: [(&str, &str); 4] = [
+    ("clippy", "clippy"),
+    ("llvm-tools-preview", "llvm-tools"),
+    ("rustfmt", "rustfmt"),
+    ("rust-src", "rust-src"),
+];
 /// How long one `GitLab` REST call made while provisioning may take.
 pub(crate) const GITLAB_API_TIMEOUT: Duration = Duration::from_secs(60);
 

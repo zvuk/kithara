@@ -375,6 +375,59 @@ fn a_beat_and_key_binary_record_has_no_waveform() {
 }
 
 #[kithara::test(native, flash(false))]
+fn an_mp3_with_codec_delay_is_complete_on_its_original_source_clock() {
+    let source = assets::signal_mp3_saw_1s().path().expect("MP3 fixture");
+    let input = records(&[json!({"id":"mp3","src":source})]);
+    let output = invoke(&["--artifacts", "waveform", "-"], &input);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let record: Value = serde_json::from_slice(&output.stdout).expect("JSON record");
+    let origin = record["source"]["media_origin_s"]
+        .as_f64()
+        .expect("known media origin");
+    assert!(origin > 0.0, "precondition: the MP3 has codec delay");
+    assert_eq!(record["status"], "complete");
+    assert_eq!(record["missing"], json!([]));
+    assert_eq!(record["coverage"][0][0], 0);
+
+    let directory = TestTempDir::new();
+    let output = invoke(
+        &[
+            "--artifacts",
+            "waveform",
+            "--format",
+            "binary",
+            "--out",
+            directory.path().to_str().expect("path"),
+            "-",
+        ],
+        &input,
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let analysis = document(&directory, "mp3");
+    assert!(analysis.is_complete(), "{:?}", analysis.missing());
+    assert!(analysis.missing().is_empty());
+    assert_eq!(
+        analysis.extent(),
+        record["source"]["extent_frames"].as_u64()
+    );
+    assert_eq!(
+        analysis
+            .media_origin()
+            .expect("known media origin")
+            .as_secs_f64(),
+        origin
+    );
+}
+
+#[kithara::test(native, flash(false))]
 fn a_missing_binary_source_writes_no_file_and_is_named_on_stderr() {
     let path = assets::sine_wav_a440_2s().path().expect("fixture");
     let directory = TestTempDir::new();

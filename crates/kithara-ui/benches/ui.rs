@@ -13,7 +13,7 @@ use kithara_ui::{
     registry::{EndpointCategory, EndpointDesc, EndpointRegistry, ValueKind},
     render::{
         Clock, ControlAction, Published, ReadValue, Reads, StereoLevels, TableCell, TableRow,
-        WaveBucket, WaveformView, tree,
+        WaveBands, WaveBucket, WaveformView, tree,
     },
     source::{Limits, MemResolver, UiConfig},
     view,
@@ -542,15 +542,22 @@ fn waveform(index: usize) -> Vec<WaveBucket> {
 }
 
 fn wave_bucket(phase: f32) -> WaveBucket {
+    let side = [
+        phase.sin().mul_add(0.34, 0.52),
+        (phase * 1.73).sin().mul_add(0.29, 0.45),
+        (phase * 2.13).sin().mul_add(0.24, 0.4),
+        (phase * 3.11).sin().mul_add(0.2, 0.34),
+    ]
+    .map(|value| (value.clamp(0.0, 1.0) * 255.0).round().as_());
     WaveBucket {
-        low: phase.sin().mul_add(0.34, 0.52).clamp(0.0, 1.0),
-        mid: (phase * 1.73).sin().mul_add(0.29, 0.45).clamp(0.0, 1.0),
-        high: (phase * 3.11).sin().mul_add(0.2, 0.34).clamp(0.0, 1.0),
+        left: side,
+        right: side,
     }
 }
 
 const fn waveform_value(waveform: &[WaveBucket]) -> ReadValue<'_> {
     ReadValue::Waveform(WaveformView {
+        bands: WaveBands::Three,
         buckets: waveform,
         revision: 0,
         beats: &[],

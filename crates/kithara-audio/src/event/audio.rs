@@ -51,16 +51,15 @@ pub enum AudioEvent {
     FormatDetected { spec: AudioSpec },
     /// Audio format changed (ABR switch).
     FormatChanged { old: AudioSpec, new: AudioSpec },
-    /// PCM output progress committed by playback sink.
+    /// Source position reached by committed PCM reads. The render output can
+    /// advance independently as it consumes the buffered PCM.
     PlaybackProgress {
         position_ms: u64,
         total_ms: Option<u64>,
         buffered_ms: Option<u64>,
     },
-    /// Decoded output became available to a non-blocking reader.
-    ///
-    /// This is a wake hint, not sink progress: committed playback position
-    /// still comes only from [`PlaybackProgress`](Self::PlaybackProgress).
+    /// Decoded output became available to a non-blocking reader. Source
+    /// progress is published when the reader commits PCM.
     OutputAvailable,
     /// Seek lifecycle diagnostics.
     SeekLifecycle {

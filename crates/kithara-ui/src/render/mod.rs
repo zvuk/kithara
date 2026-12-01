@@ -15,7 +15,7 @@ pub use document::{Clock, Ctx, PlacedMount, Snap};
 pub use event::{Carry, ControlAction, Published, UiEvent, WindowCommand, WindowEdge, WriteValue};
 pub use model::{
     Badge, PortalMapView, PortalTarget, ReadValue, Reads, ScalarRange, StereoLevels, TableCell,
-    TableRow, TableValue, TreeRow, WaveBucket, WaveformView,
+    TableRow, TableValue, TreeRow, WaveBands, WaveBucket, WaveformView,
 };
 pub use owner::InputOwner;
 pub use picture::{Pictures, Sheet, SheetError};
