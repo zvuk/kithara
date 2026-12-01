@@ -502,7 +502,7 @@ impl<T, S> LaneAudio<T, S> {
                         source,
                     });
                 }
-                packet => {
+                packet @ PcmPacket::Chunk(_) => {
                     self.pcm.recycle(packet).expect("return stale packet");
                     hang_reset!();
                 }

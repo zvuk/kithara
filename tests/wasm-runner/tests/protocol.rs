@@ -4,7 +4,7 @@
 //! lane builds them and names them in `KITHARA_WASM_RUNNER_FIXTURE_*`. A harness
 //! whose page protocol moved away from the runner's fails here first.
 
-use std::{env, process::Stdio};
+use std::env;
 
 use kithara_platform::tokio::process::Command;
 use kithara_test_utils::kithara;
@@ -51,18 +51,21 @@ async fn the_runner_reports_the_harness_outcome(
         .arg(&wasm)
         .args(args)
         .env("WASM_TEST_RUNNER_TIMEOUT_SECS", RUNNER_TIMEOUT_SECS)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
         .kill_on_drop(true)
         .output()
         .await
         .expect("the runner runs");
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert_eq!(output.status.success(), passes, "{args:?}\n{stdout}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.success(),
+        passes,
+        "{args:?}\n{stdout}\n--- stderr ---\n{stderr}"
+    );
     for report in reports {
         assert!(
             stdout.contains(report),
-            "{args:?} should report {report}\n{stdout}"
+            "{args:?} should report {report}\n{stdout}\n--- stderr ---\n{stderr}"
         );
     }
 }

@@ -3,6 +3,7 @@ use kithara::{
     audio::{AudioConfig, AudioControl, AudioRead, ReadOutcome},
     hls::{Hls, HlsConfig},
     platform::{
+        CancelToken,
         time::{Duration, Instant},
         tokio::task::spawn_blocking,
     },
@@ -15,9 +16,9 @@ use kithara_integration_tests::{
     hls_fixture::create_test_downloader,
     mixed_encrypted, mixed_plain,
     mock::LaneAudio,
-    reads::read_until_samples,
+    reads::{blocking_audio_cancel_on_drop, read_until_samples},
 };
-use kithara_test_utils::{TestTempDir, kithara as watchdog, temp_dir};
+use kithara_test_utils::{TestTempDir, cancel_token, kithara as watchdog, temp_dir};
 use tracing::info;
 use url::Url;
 
@@ -53,6 +54,7 @@ struct SeekStats {
 fn run_rapid_random_seeks(
     audio: &mut LaneAudio<Stream<Hls<TestPools>>, TestPools>,
     buf: &mut [f32],
+    cancel: &CancelToken,
 ) -> SeekStats {
     let mut stats = SeekStats::default();
     let positions_secs: Vec<f64> = vec![
@@ -62,6 +64,9 @@ fn run_rapid_random_seeks(
     ];
 
     for i in 0..200 {
+        if cancel.is_cancelled() {
+            break;
+        }
         hang_tick!();
         let pos = positions_secs[i % positions_secs.len()];
         let position = Duration::from_secs_f64(pos);
@@ -110,6 +115,7 @@ async fn stress_seek_during_abr_switch_real_decoder(
     info!(label, %url, "Opening generated stream");
 
     let pools = pools();
+    let cancel = cancel_token();
     let worker = PlayWorker::new(PlayWorkerConfig::builder(pools.clone()).build());
     let hls_config = HlsConfig::for_url(url)
         .downloader(create_test_downloader())
@@ -122,8 +128,11 @@ async fn stress_seek_during_abr_switch_real_decoder(
         )
         .pools(pools)
         .initial_abr_mode(auto(0))
+        .cancel(cancel.child())
         .build();
-    let config = AudioConfig::<Hls<TestPools>>::for_stream(hls_config).build();
+    let config = AudioConfig::<Hls<TestPools>>::for_stream(hls_config)
+        .cancel(cancel.child())
+        .build();
 
     let mut audio =
         kithara_integration_tests::mock::load_audio(&worker, (config, TrackConfig::default()))
@@ -131,12 +140,13 @@ async fn stress_seek_during_abr_switch_real_decoder(
             .expect("audio creation");
     audio = kithara_integration_tests::mock::with_blocking_reads(audio);
 
-    let result = spawn_blocking(move || {
+    let phase_cancel = cancel.clone();
+    let (audio, stats) = blocking_audio_cancel_on_drop(audio, cancel, move |audio| {
         let mut buf = vec![0f32; 4096];
         let start = Instant::now();
 
         info!("Phase 1: warmup — reading PCM samples");
-        let warmup_samples = warmup_until_first_frame(&mut audio, &mut buf);
+        let warmup_samples = warmup_until_first_frame(audio, &mut buf);
         info!(
             warmup_samples,
             elapsed_ms = start.elapsed().as_millis(),
@@ -144,39 +154,35 @@ async fn stress_seek_during_abr_switch_real_decoder(
         );
 
         info!("Phase 2: 200 rapid random seeks");
-        let SeekStats {
-            seek_count,
-            samples_after_seek,
-            seek_errors,
-            dead_seeks,
-        } = run_rapid_random_seeks(&mut audio, &mut buf);
-
-        info!(
-            seek_count,
-            samples_after_seek, seek_errors, dead_seeks, "Stress test complete"
-        );
-
-        assert!(
-            samples_after_seek > 0,
-            "Audio died after ABR switch: {} seeks, {} errors, {} dead (0 samples), \
-             0 total samples produced. Bug: seek after ABR switch kills audio.",
-            seek_count,
-            seek_errors,
-            dead_seeks,
-        );
-
-        assert_eq!(
-            dead_seeks, 0,
-            "Dead seeks: {dead_seeks}/{seek_count}. \
-             All seeks must produce audio with seek_pending retry.",
-        );
+        run_rapid_random_seeks(audio, &mut buf, &phase_cancel)
     })
     .await;
 
-    match result {
-        Ok(()) => info!(label, "Stress test passed"),
-        Err(e) => panic!("spawn_blocking failed: {e}"),
-    }
+    let SeekStats {
+        seek_count,
+        samples_after_seek,
+        seek_errors,
+        dead_seeks,
+    } = stats;
+    info!(
+        seek_count,
+        samples_after_seek, seek_errors, dead_seeks, "Stress test complete"
+    );
+    assert!(
+        samples_after_seek > 0,
+        "Audio died after ABR switch: {} seeks, {} errors, {} dead (0 samples), \
+         0 total samples produced. Bug: seek after ABR switch kills audio.",
+        seek_count,
+        seek_errors,
+        dead_seeks,
+    );
+    assert_eq!(
+        dead_seeks, 0,
+        "Dead seeks: {dead_seeks}/{seek_count}. \
+         All seeks must produce audio with seek_pending retry.",
+    );
+    drop(audio);
+    info!(label, "Stress test passed");
 }
 
 /// Repro test for production issue: repeated seeks on the exact stream.
