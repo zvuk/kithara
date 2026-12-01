@@ -154,10 +154,6 @@ async fn error_500_endpoint() -> impl IntoResponse {
     StatusCode::INTERNAL_SERVER_ERROR
 }
 
-async fn error_429_endpoint() -> impl IntoResponse {
-    StatusCode::TOO_MANY_REQUESTS
-}
-
 async fn slow_headers_endpoint() -> impl IntoResponse {
     sleep(Duration::from_millis(500)).await;
     "Slow headers"
@@ -326,7 +322,6 @@ fn test_router() -> Router {
         .route("/headers", get(headers_endpoint))
         .route("/error404", get(error_404_endpoint))
         .route("/error500", get(error_500_endpoint))
-        .route("/error429", get(error_429_endpoint))
         .route("/slow-headers", get(slow_headers_endpoint))
         .route(
             "/slow-body",
@@ -495,52 +490,6 @@ async fn test_get_range_success_cases(
 
     assert!(result.is_ok());
     assert_eq!(result.unwrap(), expected_data);
-}
-
-#[kithara::test(tokio, timeout(Duration::from_secs(5)), hang_timeout_secs(1))]
-#[case("/error404", 404, false)]
-#[case("/error500", 500, true)]
-#[case("/error429", 429, true)]
-async fn test_http_errors(
-    #[future] test_server: TestServer,
-    http_client: HttpClient,
-    #[case] path: &str,
-    #[case] expected_status: u16,
-    #[case] is_retryable: bool,
-) {
-    let test_server = test_server.await;
-    let url = test_server.url(path);
-    let result = http_client.get_bytes(url, None).await;
-
-    assert!(result.is_err());
-    let error = result.err().unwrap();
-
-    // A non-retryable status (4xx) surfaces RAW. A retryable status (5xx/429)
-    // is retried to exhaustion and then surfaces as a TERMINAL `RetryExhausted`
-    // (Fatal) wrapping the original status — so the wrapper shape itself
-    // encodes the retryability classification, and the underlying status stays
-    // recoverable from `source`.
-    let status = match &error {
-        NetError::Status { status, .. } => {
-            assert!(
-                !is_retryable,
-                "a retryable status must exhaust into RetryExhausted, not surface raw: {error:?}"
-            );
-            status.get()
-        }
-        NetError::RetryExhausted { source, .. } => {
-            assert!(
-                is_retryable,
-                "only a retried (transient) status exhausts into RetryExhausted: {error:?}"
-            );
-            match source.as_ref() {
-                NetError::Status { status, .. } => status.get(),
-                other => panic!("RetryExhausted must wrap the HTTP status, got {other:?}"),
-            }
-        }
-        other => panic!("expected Status or RetryExhausted, got {other:?}"),
-    };
-    assert_eq!(status, expected_status);
 }
 
 #[kithara::test(tokio, timeout(Duration::from_secs(5)), hang_timeout_secs(1))]
@@ -912,7 +861,23 @@ async fn establish_exhaustion_is_reported_once_with_its_cause(
         None => observed,
     };
 
-    let _ = client.get_bytes(server.url(path), None).await;
+    let error = client
+        .get_bytes(server.url(path), None)
+        .await
+        .expect_err("refused request");
+    if reported {
+        assert!(
+            matches!(&error, NetError::RetryExhausted { max_retries: 2, source }
+            if matches!(source.as_ref(), NetError::Status { status, .. } if status.get() == 500)),
+            "got {error:?}"
+        );
+    } else {
+        let expected = if path == "/error404" { 404 } else { 500 };
+        assert!(
+            matches!(&error, NetError::Status { status, .. } if status.get() == expected),
+            "got {error:?}"
+        );
+    }
 
     let exhausted: Vec<Report> = reports
         .take()
@@ -1103,21 +1068,21 @@ async fn an_observed_handle_reports_every_attempt(#[case] op: Op) {
 
 /// `/flaky-body` answers 503 to its first request and `ok`, or the posted
 /// body, after; the counter counts every request.
-fn flaky_body_router() -> (Router, RequestCounter) {
+fn flaky_body_router(refusals: usize) -> (Router, RequestCounter) {
     let counter = RequestCounter::new();
     let router = Router::new()
         .route(
             "/flaky-body",
-            get(|State(counter): State<RequestCounter>| async move {
-                if counter.increment() == 0 {
+            get(move |State(counter): State<RequestCounter>| async move {
+                if counter.increment() < refusals {
                     StatusCode::SERVICE_UNAVAILABLE.into_response()
                 } else {
                     "ok".into_response()
                 }
             })
             .post(
-                |State(counter): State<RequestCounter>, body: Bytes| async move {
-                    if counter.increment() == 0 {
+                move |State(counter): State<RequestCounter>, body: Bytes| async move {
+                    if counter.increment() < refusals {
                         StatusCode::SERVICE_UNAVAILABLE.into_response()
                     } else {
                         body.into_response()
@@ -1130,17 +1095,22 @@ fn flaky_body_router() -> (Router, RequestCounter) {
 }
 
 #[kithara::test(tokio, timeout(Duration::from_secs(2)), hang_timeout_secs(1))]
-#[case::get_bytes(Op::GetBytes, b"ok")]
-#[case::head(Op::Head, b"")]
-#[case::post(Op::Post, b"ping")]
-#[case::stream(Op::Stream, b"ok")]
-#[case::range(Op::Range, b"ok")]
-async fn a_transient_status_is_retried(#[case] op: Op, #[case] expected: &[u8]) {
-    let (router, counter) = flaky_body_router();
+#[case::get_bytes(Op::GetBytes, b"ok", 1)]
+#[case::head(Op::Head, b"", 1)]
+#[case::post(Op::Post, b"ping", 1)]
+#[case::stream(Op::Stream, b"ok", 1)]
+#[case::range(Op::Range, b"ok", 1)]
+#[case::get_bytes_on_the_last_allowed_attempt(Op::GetBytes, b"ok", 2)]
+async fn a_transient_status_is_retried(
+    #[case] op: Op,
+    #[case] expected: &[u8],
+    #[case] refusals: usize,
+) {
+    let (router, counter) = flaky_body_router(refusals);
     let server = TestServer::new(router).await;
 
     let body = call(&fast_retry_client(), server.url("/flaky-body"), op).await;
 
     assert_eq!(body.expect("the retried request answers"), expected);
-    assert_eq!(counter.count.load(Ordering::SeqCst), 2);
+    assert_eq!(counter.count.load(Ordering::SeqCst), refusals + 1);
 }

@@ -8,7 +8,7 @@ mod observe;
 mod range_response;
 mod resumable;
 mod retry;
-#[cfg(test)]
+#[cfg(all(test, not(reqwest_backend)))]
 pub(crate) use kithara_test_utils::bufpool as test_pools;
 mod traits;
 mod transport;
