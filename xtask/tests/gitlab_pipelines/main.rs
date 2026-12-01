@@ -993,7 +993,7 @@ fn only_a_merge_replaces_the_host_executable_and_a_build_slot_builds_it() {
         .unwrap_or_default();
     assert_eq!(
         script.iter().filter_map(Value::as_str).collect::<Vec<_>>(),
-        ["just ci host mac replace-binary"]
+        ["just ci host mac --pins .config/ci-pins.toml replace-binary"]
     );
 }
 

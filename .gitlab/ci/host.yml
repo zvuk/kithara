@@ -17,10 +17,10 @@ host:provision:
     - just ci host provision
 
 # The CI executable the control registration and the periodic agents run is
-# the default branch's. A merge that changes what the executable is built from
-# replaces it here, so the host runs the code that was merged instead of the
-# code of the last provisioning pass; a merge that does not spends no Mac slot
-# on it. The paths are xtask and every workspace crate it builds from.
+# the default branch's, paired with its reviewed pins. A merge that changes
+# what the executable is built from or `.config/ci-pins.toml` replaces both
+# here, so the host runs the code and pins that were merged instead of the
+# last provisioning pass; a merge that does not spends no Mac slot on it.
 host:replace-binary:
   extends: .macos-job
   stage: apple
@@ -32,6 +32,7 @@ host:replace-binary:
       changes:
         paths:
           - .cargo/**/*
+          - .config/ci-pins.toml
           - Cargo.lock
           - Cargo.toml
           - crates/kithara-config/**/*
@@ -54,4 +55,4 @@ host:replace-binary:
           - xtask/**/*
         compare_to: $KITHARA_MAIN_BEFORE_SHA
   script:
-    - just ci host mac replace-binary
+    - just ci host mac --pins .config/ci-pins.toml replace-binary

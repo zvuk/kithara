@@ -113,41 +113,61 @@ fn provision_with(provision: &Provision<'_>, config: &CiConfig, process: &Proces
     Ok(())
 }
 
+fn replace_binary_with(
+    provision: &Provision<'_>,
+    config: &CiConfig,
+    process: &Process,
+) -> Result<()> {
+    let services = ServiceInstaller::new(config, process);
+    services.replace_binary()?;
+    provision.as_root_executable(&services.replaceable_binary(), "mac", "install-services")
+}
+
 pub(crate) fn run(args: &MacArgs) -> Result<()> {
     let config = CiConfig::load(&args.config, &args.pins)?;
     config.validate_macos_layout()?;
     let root = std::env::current_dir()?;
     let process = Process::new(&root, host_vars(&config)?);
+    execute(args, &config, &process)
+}
+
+fn execute(args: &MacArgs, config: &CiConfig, process: &Process) -> Result<()> {
     match &args.command {
-        MacCommand::Bootstrap => SystemSetup::new(&config, &process).bootstrap(),
+        MacCommand::Bootstrap => SystemSetup::new(config, process).bootstrap(),
         MacCommand::Finish => {
-            SystemSetup::new(&config, &process).finish()?;
-            ServiceInstaller::new(&config, &process).install(&args.config, &args.pins)
+            SystemSetup::new(config, process).finish()?;
+            ServiceInstaller::new(config, process).install(&args.config, &args.pins)
         }
         MacCommand::InstallHostTools => {
-            ToolchainInstaller::new(&config, &process).install_host_tools()
+            ToolchainInstaller::new(config, process).install_host_tools()
         }
         MacCommand::InstallUserTools => {
-            ToolchainInstaller::new(&config, &process).install_user_tools()
+            ToolchainInstaller::new(config, process).install_user_tools()
         }
         MacCommand::InstallCache => {
-            let directory = ToolchainInstaller::new(&config, &process).install_cache()?;
-            ServiceInstaller::new(&config, &process).install_cache(&directory)
+            let directory = ToolchainInstaller::new(config, process).install_cache()?;
+            ServiceInstaller::new(config, process).install_cache(&directory)
         }
         MacCommand::InstallServices => {
-            ServiceInstaller::new(&config, &process).install(&args.config, &args.pins)
+            ServiceInstaller::new(config, process).install(&args.config, &args.pins)
         }
-        MacCommand::ReplaceBinary => ServiceInstaller::new(&config, &process).replace_binary(),
-        MacCommand::ActivateBridge => ServiceInstaller::new(&config, &process).activate_bridge(),
-        MacCommand::ConfigureRunners => RunnerManager::new(&config, &process)
-            .configure()
-            .map(|_| ()),
-        MacCommand::Activate => RunnerManager::new(&config, &process).activate(),
-        MacCommand::GuestPrepare => RunnerManager::new(&config, &process).prepare_guest(),
-        MacCommand::SmokeAndroid => RunnerManager::new(&config, &process).smoke_android(),
-        MacCommand::RunMacosRunner => RunnerManager::new(&config, &process).run_macos_runner(),
+        MacCommand::ReplaceBinary => replace_binary_with(
+            &Provision {
+                process,
+                config: &args.config,
+                pins: &args.pins,
+            },
+            config,
+            process,
+        ),
+        MacCommand::ActivateBridge => ServiceInstaller::new(config, process).activate_bridge(),
+        MacCommand::ConfigureRunners => RunnerManager::new(config, process).configure().map(|_| ()),
+        MacCommand::Activate => RunnerManager::new(config, process).activate(),
+        MacCommand::GuestPrepare => RunnerManager::new(config, process).prepare_guest(),
+        MacCommand::SmokeAndroid => RunnerManager::new(config, process).smoke_android(),
+        MacCommand::RunMacosRunner => RunnerManager::new(config, process).run_macos_runner(),
         MacCommand::RunWindowsGuest { install } => {
-            WindowsHost::new(&config, &process)?.start(if *install {
+            WindowsHost::new(config, process)?.start(if *install {
                 Boot::Install
             } else {
                 Boot::Installed
@@ -162,14 +182,14 @@ pub(crate) fn run(args: &MacArgs) -> Result<()> {
                 );
                 std::process::exit(1);
             });
-            let storage = HostStorage::new(&config, &process)?;
+            let storage = HostStorage::new(config, process)?;
             if matches!(args.command, MacCommand::Preflight) {
                 storage.preflight()
             } else {
                 storage.cleanup()
             }
         }
-        MacCommand::Health => HostStorage::new(&config, &process)?.health(),
+        MacCommand::Health => HostStorage::new(config, process)?.health(),
     }
 }
 
@@ -533,5 +553,78 @@ mod tests {
             let message = format!("{error:#}");
             assert!(message.contains("[macos_guest]"), "{message}");
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn replace_binary_reads_repo_pins_over_stale_env_and_publishes_matched_pair() {
+        use std::fs;
+
+        use crate::ci::process::Recording;
+
+        let root = crate::testing::workspace::root();
+        let directory = tempfile::tempdir().unwrap();
+        let repo_pins = root.join(".config/ci-pins.toml");
+        let stale_pins = directory.path().join("installed-pins.toml");
+        let stale_text: String = fs::read_to_string(&repo_pins)
+            .unwrap()
+            .lines()
+            .filter(|line| !line.starts_with("stable_toolchain ="))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        fs::write(&stale_pins, stale_text).unwrap();
+
+        let config_path = root.join("xtask/tests/fixtures/ci-mac-host.toml");
+        assert!(
+            CiConfig::load(&config_path, &stale_pins).is_err(),
+            "stale installed pins missing a newer required key must fail to parse"
+        );
+        let mut config = CiConfig::load(&config_path, &repo_pins)
+            .expect("repository pins matching the new schema must load");
+        config.host.host_root = directory.path().join("host");
+        config.host.build_root = Some(directory.path().join("build"));
+
+        let process = Process::recording(
+            directory.path(),
+            Recording::default().with_reply(&["id", "-u"], &config.host.ci_uid.to_string()),
+        );
+        let args = MacArgs {
+            config: PathBuf::from(consts::MAC_CONFIG_PATH),
+            pins: PathBuf::from(consts::PINS_PATH),
+            command: MacCommand::ReplaceBinary,
+        };
+        execute(&args, &config, &process).expect("replace-binary must succeed with repo pins");
+
+        let shared_binary = config
+            .host
+            .host_root
+            .join("toolchains/shared-bin/kithara-ci");
+        assert!(
+            shared_binary.is_file(),
+            "replace-binary must update shared-bin/kithara-ci"
+        );
+        let recorded = process.recorded().unwrap();
+        let install_step = recorded
+            .steps()
+            .iter()
+            .find(|step| step.program == "sudo")
+            .expect(
+                "replace-binary must publish matched binary and pins via root install-services",
+            );
+        assert_eq!(
+            install_step.args,
+            [
+                "-n",
+                shared_binary.to_str().unwrap(),
+                "ci",
+                "host",
+                "mac",
+                "--config",
+                consts::MAC_CONFIG_PATH,
+                "--pins",
+                consts::PINS_PATH,
+                "install-services",
+            ]
+        );
     }
 }
