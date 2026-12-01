@@ -1047,47 +1047,47 @@
   <require tools> cargo just
   just test mutants run-all --jobs 4 --group ui
 # deep-perf / bench
-  <require os> macos
+  <require os> linux
   <require tools> cargo just
   just perf memory
   just perf
 # deep-perf / branch
-  <require os> macos
+  <require os> linux
   <require tools> cargo just
   just perf memory
   just perf
 # deep-perf / platforms
-  <require os> macos
+  <require os> linux
   <require tools> cargo just
   just perf memory
   just perf
 # deep-perf / merge-request
-  <require os> macos
+  <require os> linux
   <require tools> cargo just
   just perf memory
   just perf
 # deep-perf / quarantine
-  <require os> macos
+  <require os> linux
   <require tools> cargo just
   just perf memory
   just perf
 # deep-perf / main
-  <require os> macos
+  <require os> linux
   <require tools> cargo just
   just perf memory
   just perf
 # deep-perf / nightly
-  <require os> macos
+  <require os> linux
   <require tools> cargo just
   just perf memory
   just perf
 # deep-perf / weekly
-  <require os> macos
+  <require os> linux
   <require tools> cargo just
   just perf memory
   just perf
 # deep-perf / release
-  <require os> macos
+  <require os> linux
   <require tools> cargo just
   just perf memory
   just perf

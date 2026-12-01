@@ -1938,3 +1938,21 @@ fn host_independent_apple_jobs_wait_for_full_kinds() {
         "portable test-utils checks run on Linux rather than duplicating on macOS"
     );
 }
+
+#[test]
+fn non_sdk_deep_jobs_run_on_the_linux_pool_while_rtsan_stays_on_mac() {
+    let config = GitlabConfig::load(&workspace_root());
+    for job in ["deep:perf", "deep:bench"] {
+        assert_eq!(
+            job_tags(&config, job),
+            vec![POOL_TAG.to_owned()],
+            "`{job}` must run on the Linux pool rather than occupying Mac slots"
+        );
+    }
+    assert!(
+        job_tags(&config, "deep:rtsan")
+            .iter()
+            .any(|tag| MAC_BUILD_TAGS.contains(&tag.as_str())),
+        "deep:rtsan must stay on macOS for Accelerate/vDSP coverage"
+    );
+}

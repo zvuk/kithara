@@ -72,11 +72,10 @@ pub(crate) struct CiHost {
     /// Size a host log is rotated at.
     #[serde(default = "default_log_limit_bytes")]
     pub(crate) log_limit_bytes: u64,
-    pub(crate) macos_guest_shared_root: PathBuf,
-    pub(crate) macos_guest_user: String,
-    /// Locally built macOS VM bundle cloned for every job.
-    pub(crate) macos_vm_bundle: PathBuf,
-    pub(crate) macos_guest_xcode_developer_dir: PathBuf,
+    /// Optional throwaway macOS VM runner settings. Native-only hosts omit this
+    /// section; guest-only commands enforce it when invoked.
+    #[serde(default)]
+    pub(crate) macos_guest: Option<MacosGuest>,
     pub(crate) gitlab_url: Url,
     pub(crate) host_root: PathBuf,
     /// Where runners check work out when checkout storage is separate from
@@ -110,6 +109,18 @@ pub(crate) struct CiHost {
     pub(crate) windows: Option<WindowsGuest>,
 }
 
+/// Throwaway macOS guest settings used only by guest-runner commands.
+/// Native-only Mac hosts omit this section entirely.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub(crate) struct MacosGuest {
+    pub(crate) shared_root: PathBuf,
+    pub(crate) user: String,
+    pub(crate) vm_bundle: PathBuf,
+    pub(crate) xcode_developer_dir: PathBuf,
+}
+
 /// The Windows guest a mac starts directly.
 ///
 /// The Linux host's guest is described to libvirt, which owns its shape from
@@ -138,8 +149,59 @@ impl CiHost {
     pub(crate) fn load(path: &Path) -> Result<Self> {
         let text = fs::read_to_string(path)
             .with_context(|| format!("reading CI host profile {}", path.display()))?;
-        let host: Self = toml::from_str(&text)
+        Self::parse_strict(&text, path)
+    }
+
+    /// Loads a host profile during provisioning, stripping top-level macOS VM
+    /// keys removed in the native-only profile layout so `install-services`
+    /// can rewrite the installed profile cleanly without a manual host edit.
+    pub(crate) fn load_for_provision(path: &Path) -> Result<Self> {
+        let text = fs::read_to_string(path)
+            .with_context(|| format!("reading CI host profile {}", path.display()))?;
+        let mut table: toml::Table = toml::from_str(&text)
             .with_context(|| format!("parsing CI host profile {}", path.display()))?;
+        let mut stripped = Vec::new();
+        for key in consts::REMOVED_MACOS_GUEST_KEYS {
+            if table.remove(key).is_some() {
+                stripped.push(key);
+            }
+        }
+        if !stripped.is_empty() {
+            tracing::warn!(
+                path = %path.display(),
+                keys = ?stripped,
+                "stripping removed top-level macOS VM fields while provisioning native-only profile"
+            );
+        }
+        let cleaned = toml::to_string(&table).context("serializing migrated CI host profile")?;
+        Self::parse_strict(&cleaned, path)
+    }
+
+    fn parse_strict(text: &str, path: &Path) -> Result<Self> {
+        let host: Self = match toml::from_str(text) {
+            Ok(host) => host,
+            Err(error) => {
+                let removed = toml::from_str::<toml::Table>(text)
+                    .ok()
+                    .map(|table| {
+                        consts::REMOVED_MACOS_GUEST_KEYS
+                            .into_iter()
+                            .filter(|key| table.contains_key(*key))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                if !removed.is_empty() {
+                    bail!(
+                        "parsing CI host profile {}: removed top-level macOS VM keys present ({:?}); \
+                         run host provisioning (`ci host provision`) to rewrite the profile for native-only mode: {error}",
+                        path.display(),
+                        removed
+                    );
+                }
+                return Err(error)
+                    .with_context(|| format!("parsing CI host profile {}", path.display()));
+            }
+        };
         host.validate()?;
         Ok(host)
     }
@@ -156,17 +218,28 @@ impl CiHost {
             ("cache_root_macos", &self.cache_root_macos),
             ("cache_root_linux", &self.cache_root_linux),
             ("cache_root_windows", &self.cache_root_windows),
-            ("macos_guest_shared_root", &self.macos_guest_shared_root),
-            ("macos_vm_bundle", &self.macos_vm_bundle),
-            (
-                "macos_guest_xcode_developer_dir",
-                &self.macos_guest_xcode_developer_dir,
-            ),
             ("host_root", &self.host_root),
             ("host_xcode_developer_dir", &self.host_xcode_developer_dir),
         ] {
             if path.as_os_str().is_empty() {
                 bail!("CI host profile {name} must not be empty");
+            }
+        }
+        if let Some(guest) = &self.macos_guest {
+            for (name, path) in [
+                ("macos_guest.shared_root", &guest.shared_root),
+                ("macos_guest.vm_bundle", &guest.vm_bundle),
+                (
+                    "macos_guest.xcode_developer_dir",
+                    &guest.xcode_developer_dir,
+                ),
+            ] {
+                if path.as_os_str().is_empty() {
+                    bail!("CI host profile {name} must not be empty");
+                }
+            }
+            if !safe_account(&guest.user) {
+                bail!("CI host profile macos_guest.user contains unsupported characters");
             }
         }
         if self.job_concurrency == 0 {
@@ -218,7 +291,6 @@ impl CiHost {
         for (name, user) in [
             ("admin_user", self.admin_user.as_str()),
             ("ci_user", self.ci_user.as_str()),
-            ("macos_guest_user", self.macos_guest_user.as_str()),
             ("sync_user", self.sync_user.as_str()),
         ] {
             if !safe_account(user) {
@@ -234,17 +306,25 @@ impl CiHost {
             ("android_home", &self.android_home),
             ("brew_root", &self.brew_root),
             ("cache_root_macos", &self.cache_root_macos),
-            ("macos_guest_shared_root", &self.macos_guest_shared_root),
-            ("macos_vm_bundle", &self.macos_vm_bundle),
-            (
-                "macos_guest_xcode_developer_dir",
-                &self.macos_guest_xcode_developer_dir,
-            ),
             ("host_root", &self.host_root),
             ("host_xcode_developer_dir", &self.host_xcode_developer_dir),
         ] {
             if !path.is_absolute() {
                 bail!("CI host profile {name} must be an absolute macOS path");
+            }
+        }
+        if let Some(guest) = &self.macos_guest {
+            for (name, path) in [
+                ("macos_guest.shared_root", &guest.shared_root),
+                ("macos_guest.vm_bundle", &guest.vm_bundle),
+                (
+                    "macos_guest.xcode_developer_dir",
+                    &guest.xcode_developer_dir,
+                ),
+            ] {
+                if !path.is_absolute() {
+                    bail!("CI host profile {name} must be an absolute macOS path");
+                }
             }
         }
         if self.host_root.parent() != Some(Path::new("/Volumes")) {
@@ -258,6 +338,13 @@ impl CiHost {
             bail!("CI host profile build_root must be an absolute macOS path");
         }
         Ok(())
+    }
+
+    pub(crate) fn require_macos_guest(&self) -> Result<&MacosGuest> {
+        self.macos_guest.as_ref().context(
+            "this command requires a [macos_guest] section in the macOS CI host profile; \
+             native-only hosts omit it",
+        )
     }
 
     pub(crate) fn gitlab_origin(&self) -> String {
@@ -299,12 +386,18 @@ impl CiHost {
     /// `tart` resolves VM names under `TART_HOME`, and the configured bundle
     /// is `<TART_HOME>/vms/<name>`. A launch agent inherits none of the
     /// shell's environment, so without this it looks in `~/.tart` and cannot
-    /// see the base image at all.
-    pub(crate) fn tart_home(&self) -> Result<&Path> {
-        self.macos_vm_bundle
+    /// see the base image at all. Native-only hosts omit `[macos_guest]` and
+    /// return `Ok(None)`.
+    pub(crate) fn tart_home(&self) -> Result<Option<&Path>> {
+        let Some(guest) = &self.macos_guest else {
+            return Ok(None);
+        };
+        guest
+            .vm_bundle
             .parent()
             .and_then(Path::parent)
-            .context("macos_vm_bundle must be <TART_HOME>/vms/<name>")
+            .map(Some)
+            .context("macos_guest.vm_bundle must be <TART_HOME>/vms/<name>")
     }
 
     /// The guest mounts this bundle instead of carrying its own Xcode, so the
@@ -814,6 +907,65 @@ mod tests {
                 "review",
                 "trusted"
             ]
+        );
+    }
+
+    #[test]
+    fn native_only_macos_profile_loads_without_vm_fields() {
+        let host = super::super::fixture().host;
+        assert!(host.macos_guest.is_none());
+        assert_eq!(host.tart_home().unwrap(), None);
+        host.validate_macos_layout().unwrap();
+    }
+
+    #[test]
+    fn guest_operations_explain_missing_macos_guest_section() {
+        let host = super::super::fixture().host;
+        let error = host
+            .require_macos_guest()
+            .expect_err("native-only profile must refuse guest-only commands");
+        assert!(format!("{error:#}").contains("[macos_guest]"), "{error:#}");
+    }
+
+    #[test]
+    fn load_for_provision_strips_removed_vm_keys_while_strict_load_rejects_them() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("mac-host.toml");
+        let source =
+            crate::testing::workspace::root().join("xtask/tests/fixtures/ci-mac-host.toml");
+        let mut text = fs::read_to_string(&source).unwrap();
+        text.push_str(
+            "\nmacos_guest_shared_root = \"/Volumes/My Shared Files\"\n\
+             macos_guest_user = \"admin\"\n\
+             macos_guest_xcode_developer_dir = \"/Volumes/kithara/Xcode.app/Contents/Developer\"\n\
+             macos_vm_bundle = \"/Volumes/KitharaCI/vm/tart/vms/kithara-macos-base\"\n",
+        );
+        fs::write(&path, &text).unwrap();
+
+        let strict_error = CiHost::load(&path)
+            .expect_err("strict load must reject removed top-level macOS VM keys");
+        let strict_message = format!("{strict_error:#}");
+        assert!(
+            strict_message.contains("ci host provision"),
+            "{strict_message}"
+        );
+        assert!(
+            strict_message.contains("macos_vm_bundle"),
+            "{strict_message}"
+        );
+
+        let migrated = CiHost::load_for_provision(&path)
+            .expect("provision load must strip removed top-level macOS VM keys");
+        assert!(migrated.macos_guest.is_none());
+        migrated.write(&path).unwrap();
+        CiHost::load(&path).expect("rewritten profile must pass strict load");
+
+        let mut with_typo = fs::read_to_string(&path).unwrap();
+        with_typo.push_str("\nunknown_typo_field = true\n");
+        fs::write(&path, with_typo).unwrap();
+        assert!(
+            CiHost::load_for_provision(&path).is_err(),
+            "provision load must still enforce deny_unknown_fields on unrecognized keys"
         );
     }
 }

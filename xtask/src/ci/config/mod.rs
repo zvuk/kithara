@@ -2,6 +2,8 @@ mod host;
 mod pins;
 mod profile;
 
+#[cfg(test)]
+pub(crate) use host::MacosGuest;
 pub(crate) use host::{
     WindowsGuest, default_build_cache_size, default_cleanup_deadline_seconds,
     default_job_room_wait_seconds, is_whole_gigabytes, parse_build_cache_size,

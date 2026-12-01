@@ -119,7 +119,7 @@ impl RunnerManager<'_> {
     }
 
     fn verify_macos_base(&self) -> Result<()> {
-        let bundle = &self.config.host.macos_vm_bundle;
+        let bundle = &self.config.host.require_macos_guest()?.vm_bundle;
         for part in ["config.json", "disk.img", "nvram.bin"] {
             let path = bundle.join(part);
             if !path.is_file() {
@@ -137,10 +137,11 @@ impl RunnerManager<'_> {
     fn base_vm_name(&self) -> Result<&str> {
         self.config
             .host
-            .macos_vm_bundle
+            .require_macos_guest()?
+            .vm_bundle
             .file_name()
             .and_then(|name| name.to_str())
-            .context("macos_vm_bundle has no VM name")
+            .context("macos_guest.vm_bundle has no VM name")
     }
 
     fn boot_job_vm(&self, tart: &str) -> Result<String> {
@@ -229,7 +230,11 @@ impl RunnerManager<'_> {
                  sudo -n install -d -m 0755 {shared}; \
                  sudo -n mount_virtiofs com.apple.virtio-fs.automount {shared}; \
                  fi",
-                self.config.host.macos_guest_shared_root.display(),
+                self.config
+                    .host
+                    .require_macos_guest()?
+                    .shared_root
+                    .display(),
             ),
             "remount guest share without spaces",
             None,
@@ -278,6 +283,7 @@ impl RunnerManager<'_> {
         label: &str,
         stdin: Option<&str>,
     ) -> Result<()> {
+        let guest = self.config.host.require_macos_guest()?;
         let mut command = self.process.command("/usr/bin/ssh");
         command
             .args([
@@ -287,7 +293,7 @@ impl RunnerManager<'_> {
                 "StrictHostKeyChecking=no",
                 "-o",
                 "UserKnownHostsFile=/dev/null",
-                &format!("{}@{address}", self.config.host.macos_guest_user),
+                &format!("{}@{address}", guest.user),
                 script,
             ])
             .stdin(if stdin.is_some() {

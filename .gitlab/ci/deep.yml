@@ -33,11 +33,22 @@ deep:rtsan:
   script:
     - just ci run deep-rtsan
 
+.deep-linux-job:
+  extends:
+    - .linux-pool-job
+    - .measured
+  stage: deep
+  interruptible: false
+  needs: []
+  rules:
+    - !reference [.linux-pool, rules]
+    - !reference [.rules-nightly, rules]
+
 deep:perf:
-  extends: .deep-job
+  extends: .deep-linux-job
   timeout: 90 minutes
   script:
-    - just ci run deep-perf
+    - just ci lane deep-perf --kind "$KITHARA_PIPELINE_KIND"
   artifacts:
     when: always
     expire_in: 30 days
@@ -46,10 +57,11 @@ deep:perf:
       - perf-results.txt
 
 deep:bench:
-  extends: .deep-job
+  extends: .deep-linux-job
   timeout: 120 minutes
   interruptible: false
   rules:
+    - !reference [.linux-pool, rules]
     - !reference [.repeated-jobs, rules]
     - if: $KITHARA_PIPELINE_KIND == "branch"
       when: manual
@@ -66,7 +78,7 @@ deep:bench:
     - if: $KITHARA_PIPELINE_KIND == "bench"
     - !reference [.rules-nightly, rules]
   script:
-    - just ci run deep-bench
+    - just ci lane deep-bench --kind "$KITHARA_PIPELINE_KIND"
   artifacts:
     when: always
     expire_in: 30 days

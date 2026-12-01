@@ -2128,9 +2128,9 @@ timeout_minutes = 120
 
 [ext.ci.lanes.deep-perf]
 semantics = { kind = "validation", acceptance = "native-exit" }
-cache_group = "macos"
-label = "deep Apple"
-os = "macos"
+cache_group = "linux"
+label = "Linux"
+os = "linux"
 tools = ["cargo", "just"]
 program = "just"
 steps = [

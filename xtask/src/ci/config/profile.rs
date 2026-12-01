@@ -21,6 +21,13 @@ impl CiConfig {
         })
     }
 
+    pub(crate) fn load_for_provision(host: &Path, pins: &Path) -> Result<Self> {
+        Ok(Self {
+            host: CiHost::load_for_provision(host)?,
+            pins: CiPins::load(pins)?,
+        })
+    }
+
     pub(crate) fn validate(&self) -> Result<()> {
         self.host.validate()?;
         self.pins.validate()

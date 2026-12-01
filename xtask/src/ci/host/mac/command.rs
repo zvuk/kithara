@@ -73,6 +73,17 @@ enum MacCommand {
     Health,
 }
 
+fn host_vars(config: &CiConfig) -> Result<BTreeMap<OsString, OsString>> {
+    let mut vars = BTreeMap::new();
+    if let Some(tart_home) = config.host.tart_home()? {
+        vars.insert(
+            OsString::from("TART_HOME"),
+            tart_home.as_os_str().to_os_string(),
+        );
+    }
+    Ok(vars)
+}
+
 /// Bring this machine up to what the current commit describes.
 ///
 /// Every step is one this host already owns and every one of them is
@@ -81,14 +92,9 @@ enum MacCommand {
 /// is issued first, so a token that may not issue it stops the pass before
 /// anything on the host has changed.
 pub(in crate::ci::host) fn provision(provision: &Provision<'_>) -> Result<()> {
-    let config = CiConfig::load(provision.config, provision.pins)?;
+    let config = CiConfig::load_for_provision(provision.config, provision.pins)?;
     config.validate_macos_layout()?;
-    let mut vars = BTreeMap::new();
-    vars.insert(
-        OsString::from("TART_HOME"),
-        config.host.tart_home()?.as_os_str().to_os_string(),
-    );
-    let process = Process::new(&std::env::current_dir()?, vars);
+    let process = Process::new(&std::env::current_dir()?, host_vars(&config)?);
     provision_with(provision, &config, &process)
 }
 
@@ -108,15 +114,14 @@ fn provision_with(provision: &Provision<'_>, config: &CiConfig, process: &Proces
 }
 
 pub(crate) fn run(args: &MacArgs) -> Result<()> {
-    let config = CiConfig::load(&args.config, &args.pins)?;
+    let config = if matches!(args.command, MacCommand::InstallServices) {
+        CiConfig::load_for_provision(&args.config, &args.pins)?
+    } else {
+        CiConfig::load(&args.config, &args.pins)?
+    };
     config.validate_macos_layout()?;
     let root = std::env::current_dir()?;
-    let mut vars = BTreeMap::new();
-    vars.insert(
-        OsString::from("TART_HOME"),
-        config.host.tart_home()?.as_os_str().to_os_string(),
-    );
-    let process = Process::new(&root, vars);
+    let process = Process::new(&root, host_vars(&config)?);
     match &args.command {
         MacCommand::Bootstrap => SystemSetup::new(&config, &process).bootstrap(),
         MacCommand::Finish => {
