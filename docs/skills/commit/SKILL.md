@@ -1,6 +1,6 @@
 ---
 name: commit
-description: Lint, stage, and commit changes with Conventional Commits via just fmt and just lint fast.
+description: Use when linting, staging, and committing changes with Conventional Commits via just fmt and lint fast.
 metadata:
   author: kithara-team
   version: "1.0.0"
