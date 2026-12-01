@@ -398,7 +398,7 @@ fn source_layer_access(process: &Process, tools: &ToolsConfig) -> Option<(PathBu
 
 /// Fill in the things a lane cannot spell for itself: where the checkout is
 /// and what a reviewed pin currently holds.
-fn resolve(value: &str, process: &Process, pins: &CiPins) -> Result<String> {
+pub(crate) fn resolve(value: &str, process: &Process, pins: &CiPins) -> Result<String> {
     let mut filled = value.replace(
         consts::ROOT_PLACEHOLDER,
         &process.root().display().to_string(),
@@ -418,7 +418,7 @@ fn resolve(value: &str, process: &Process, pins: &CiPins) -> Result<String> {
 }
 
 /// The step's own variables, resolved against the checkout and the pins.
-fn step_vars(
+pub(crate) fn step_vars(
     step: &CiLaneStep,
     process: &Process,
     pins: &CiPins,
