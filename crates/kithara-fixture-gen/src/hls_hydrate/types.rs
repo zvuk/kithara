@@ -1,7 +1,7 @@
 use kithara_platform::time::Duration;
 use reqwest::{StatusCode, header::HeaderMap};
 use thiserror::Error;
-use url::{Origin, Url};
+use url::Url;
 
 use crate::{
     store,
@@ -13,7 +13,7 @@ pub(super) type Part = (Url, Option<Cipher>);
 type KeyProcessor = Box<dyn Fn(Vec<u8>) -> Result<Vec<u8>, String> + Send + Sync>;
 
 pub(crate) struct KeyPolicy {
-    pub(crate) allowed_origin: Origin,
+    pub(crate) allowed_origin: Url,
     pub(crate) headers: HeaderMap,
     pub(crate) processor: KeyProcessor,
 }

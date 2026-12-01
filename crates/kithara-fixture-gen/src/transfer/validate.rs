@@ -1,21 +1,20 @@
 use reqwest::{
-    StatusCode,
-    blocking::Response,
+    Response, StatusCode,
     header::{CONTENT_LENGTH, CONTENT_RANGE, ETAG, HeaderName, LAST_MODIFIED},
 };
 use url::Url;
 
-use super::{RedactedUrl, TransferError};
+use super::{RedactedUrl, ResumePolicy, TransferError};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) struct ContentRange {
-    pub(super) start: u64,
-    pub(super) end: u64,
-    pub(super) total: u64,
+struct ContentRange {
+    start: u64,
+    end: u64,
+    total: u64,
 }
 
 impl ContentRange {
-    pub(super) fn len(self) -> u64 {
+    fn len(self) -> u64 {
         self.end - self.start + 1
     }
 }
@@ -30,6 +29,14 @@ pub(super) struct TransferState {
 }
 
 impl TransferState {
+    pub(super) fn can_resume(&self, policy: ResumePolicy) -> bool {
+        match policy {
+            ResumePolicy::None => false,
+            ResumePolicy::Verified => true,
+            ResumePolicy::Validated => self.if_range_value().is_some(),
+        }
+    }
+
     pub(super) fn if_range_value(&self) -> Option<&str> {
         if let Some(etag) = &self.etag
             && !etag.starts_with("W/")
@@ -47,12 +54,12 @@ impl TransferState {
     }
 
     fn record_initial_validators(&mut self, response: &Response) {
-        self.etag = header_string(response, ETAG);
-        self.last_modified = header_string(response, LAST_MODIFIED);
+        self.etag = single_header_string(response, ETAG);
+        self.last_modified = single_header_string(response, LAST_MODIFIED);
     }
 
     fn check_validators(&self, response: &Response, url: &Url) -> Result<(), TransferError> {
-        let resp_etag = header_string(response, ETAG);
+        let resp_etag = single_header_string(response, ETAG);
         if let Some(prev) = &self.etag
             && resp_etag.as_deref() != Some(prev.as_str())
         {
@@ -61,7 +68,7 @@ impl TransferState {
                 reason: "ETag changed across transfer".to_owned(),
             });
         }
-        let resp_modified = header_string(response, LAST_MODIFIED);
+        let resp_modified = single_header_string(response, LAST_MODIFIED);
         if let Some(prev) = &self.last_modified
             && resp_modified.as_deref() != Some(prev.as_str())
         {
@@ -74,25 +81,29 @@ impl TransferState {
     }
 }
 
+fn parse_ascii_u64(raw: &str) -> Option<u64> {
+    (!raw.is_empty() && raw.bytes().all(|byte| byte.is_ascii_digit()))
+        .then(|| raw.parse().ok())
+        .flatten()
+}
+
 fn parse_content_range(raw: &str) -> Option<ContentRange> {
     let spec = raw.trim().strip_prefix("bytes ")?;
     let (span, total_str) = spec.split_once('/')?;
-    if total_str == "*" || span == "*" {
-        return None;
-    }
     let (start_str, end_str) = span.split_once('-')?;
-    let start: u64 = start_str.parse().ok()?;
-    let end: u64 = end_str.parse().ok()?;
-    let total: u64 = total_str.parse().ok()?;
+    let start = parse_ascii_u64(start_str)?;
+    let end = parse_ascii_u64(end_str)?;
+    let total = parse_ascii_u64(total_str)?;
     (start <= end && end < total).then_some(ContentRange { start, end, total })
 }
 
-fn header_string(response: &Response, name: HeaderName) -> Option<String> {
-    response
-        .headers()
-        .get(name)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned)
+fn single_header_string(response: &Response, name: HeaderName) -> Option<String> {
+    let mut values = response.headers().get_all(name).iter();
+    let first = values.next()?;
+    if values.next().is_some() {
+        return None;
+    }
+    first.to_str().ok().map(str::to_owned)
 }
 
 fn resume_error(url: &Url, offset: u64, status: StatusCode) -> TransferError {
@@ -104,20 +115,24 @@ fn resume_error(url: &Url, offset: u64, status: StatusCode) -> TransferError {
 }
 
 fn parse_content_length(response: &Response, url: &Url) -> Result<Option<u64>, TransferError> {
-    let Some(raw) = response.headers().get(CONTENT_LENGTH) else {
+    let mut values = response.headers().get_all(CONTENT_LENGTH).iter();
+    let Some(raw) = values.next() else {
         return Ok(None);
     };
+    if values.next().is_some() {
+        return Err(TransferError::Changed {
+            url: RedactedUrl::new(url),
+            reason: "duplicate Content-Length header".to_owned(),
+        });
+    }
     let text = raw.to_str().map_err(|_| TransferError::Changed {
         url: RedactedUrl::new(url),
         reason: "non-ASCII Content-Length header".to_owned(),
     })?;
-    let parsed = text
-        .trim()
-        .parse::<u64>()
-        .map_err(|_| TransferError::Changed {
-            url: RedactedUrl::new(url),
-            reason: format!("invalid Content-Length `{text}`"),
-        })?;
+    let parsed = parse_ascii_u64(text.trim()).ok_or_else(|| TransferError::Changed {
+        url: RedactedUrl::new(url),
+        reason: format!("invalid Content-Length `{text}`"),
+    })?;
     Ok(Some(parsed))
 }
 
@@ -160,7 +175,8 @@ fn parse_checked_content_range(
     content_length: Option<u64>,
 ) -> Result<ContentRange, TransferError> {
     let status = response.status();
-    let Some(range) = header_string(response, CONTENT_RANGE).and_then(|s| parse_content_range(&s))
+    let Some(range) =
+        single_header_string(response, CONTENT_RANGE).and_then(|s| parse_content_range(&s))
     else {
         return Err(resume_error(url, offset, status));
     };

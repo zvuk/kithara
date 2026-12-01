@@ -9,8 +9,8 @@ use url::Url;
 use crate::{
     hls_hydrate::HydrateError,
     transfer::{
-        Deadline, RedactedUrl, TransferError, TransferObserver, TransferRequest, build_client,
-        download,
+        Deadline, RedactedUrl, ResumePolicy, TransferError, TransferObserver, TransferRequest,
+        build_client, download,
     },
 };
 
@@ -138,8 +138,7 @@ pub(crate) fn fetch_verified(
         headers: &headers,
         observer: Some(&observer),
         refresh: &[],
-        resumable: true,
-        stall,
+        resume: ResumePolicy::Verified,
         url,
     };
     let (bytes, requests_started) = match download(&request) {
@@ -197,13 +196,13 @@ pub(crate) fn fetch_verified(
     Ok(bytes)
 }
 
+/// Writes a diagnostic line; output write failures do not alter fixture results.
 fn diagnostic(url: &Url, phase: &str, fields: std::fmt::Arguments<'_>) {
-    // A diagnostic write failure must not change the fixture result.
-    let _ = writeln!(
+    drop(writeln!(
         std::io::stdout().lock(),
         "cargo:warning=fixture_fetch pid={} at={:?} url={} phase={phase} {fields}",
         std::process::id(),
         SystemTime::now(),
         RedactedUrl::new(url)
-    );
+    ));
 }

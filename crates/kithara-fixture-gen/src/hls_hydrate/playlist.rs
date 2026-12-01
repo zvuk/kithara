@@ -4,8 +4,8 @@ use std::{
 };
 
 use hls_m3u8::{
-    Decryptable, MasterPlaylist, MediaPlaylist,
-    tags::VariantStream,
+    Decryptable, MasterPlaylist, MediaPlaylist, MediaSegment,
+    tags::{ExtXMap, VariantStream},
     types::{DecryptionKey, EncryptionMethod, InitializationVector},
 };
 use url::Url;
@@ -92,51 +92,85 @@ impl PlaylistOps {
     ) -> Result<Vec<Part>, HydrateError> {
         let mut parts = Vec::with_capacity(playlist.segments.num_elements() + 1);
         let mut seen_map: Option<Url> = None;
+        let mut map_ciphers = BTreeMap::new();
         for segment in playlist.segments.values() {
-            let media_url = Self::resolve(base, segment.uri())?;
-            if segment.byte_range.is_some() {
-                return Err(HydrateError::UnsupportedPlainByteRange {
-                    url: RedactedUrl::new(&media_url),
-                });
+            let media_url = validate_media_segment(segment, base)?;
+            if let Some(map_part) =
+                check_segment_map(segment, base, &mut map_ciphers, &mut seen_map)?
+            {
+                parts.push(map_part);
             }
-            if let Some(map) = &segment.map {
-                let map_url = Self::resolve(base, map.uri())?;
-                if map.range().is_some() {
-                    return Err(HydrateError::UnsupportedPlainByteRange {
-                        url: RedactedUrl::new(&map_url),
-                    });
-                }
-                if seen_map.as_ref() != Some(&map_url) {
-                    let cipher = active_aes128_key(map.keys(), base, None)?
-                        .map(|key| resolve_map_cipher(key, base, &map_url))
-                        .transpose()?;
-                    parts.push((map_url.clone(), cipher));
-                    seen_map = Some(map_url);
-                }
-            }
-            let cipher = active_aes128_key(segment.keys(), base, None)?
-                .map(|key| resolve_segment_cipher(key, base, segment.number()))
-                .transpose()?;
+            let cipher = active_segment_cipher(segment, base)?;
             parts.push((media_url, cipher));
         }
         Ok(parts)
     }
 }
 
+fn validate_media_segment(segment: &MediaSegment<'_>, base: &Url) -> Result<Url, HydrateError> {
+    let media_url = PlaylistOps::resolve(base, segment.uri())?;
+    if segment.byte_range.is_some() {
+        return Err(HydrateError::UnsupportedPlainByteRange {
+            url: RedactedUrl::new(&media_url),
+        });
+    }
+    Ok(media_url)
+}
+
+fn resolve_map_usage(map: &ExtXMap<'_>, base: &Url) -> Result<(Url, Option<Cipher>), HydrateError> {
+    let map_url = PlaylistOps::resolve(base, map.uri())?;
+    if map.range().is_some() {
+        return Err(HydrateError::UnsupportedPlainByteRange {
+            url: RedactedUrl::new(&map_url),
+        });
+    }
+    let cipher = active_aes128_key(map.keys(), base, None)?
+        .map(|key| resolve_map_cipher(key, base, &map_url))
+        .transpose()?;
+    Ok((map_url, cipher))
+}
+
+fn check_segment_map(
+    segment: &MediaSegment<'_>,
+    base: &Url,
+    map_ciphers: &mut BTreeMap<Url, Option<Cipher>>,
+    seen_map: &mut Option<Url>,
+) -> Result<Option<Part>, HydrateError> {
+    let Some(map) = &segment.map else {
+        return Ok(None);
+    };
+    let (map_url, cipher) = resolve_map_usage(map, base)?;
+    record_cipher(map_ciphers, &map_url, cipher.clone())?;
+    if seen_map.as_ref() == Some(&map_url) {
+        return Ok(None);
+    }
+    *seen_map = Some(map_url.clone());
+    Ok(Some((map_url, cipher)))
+}
+
+fn active_segment_cipher(
+    segment: &MediaSegment<'_>,
+    base: &Url,
+) -> Result<Option<Cipher>, HydrateError> {
+    active_aes128_key(segment.keys(), base, None)?
+        .map(|key| resolve_segment_cipher(key, base, segment.number()))
+        .transpose()
+}
+
 fn record_cipher(
-    ciphers: &mut BTreeMap<Url, Cipher>,
+    ciphers: &mut BTreeMap<Url, Option<Cipher>>,
     url: &Url,
-    cipher: &Cipher,
+    cipher: Option<Cipher>,
 ) -> Result<(), HydrateError> {
     if let Some(previous) = ciphers.get(url) {
-        if previous != cipher {
+        if *previous != cipher {
             return Err(HydrateError::ConflictingCipher {
                 url: RedactedUrl::new(url),
             });
         }
         return Ok(());
     }
-    ciphers.insert(url.clone(), cipher.clone());
+    ciphers.insert(url.clone(), cipher);
     Ok(())
 }
 
@@ -189,7 +223,7 @@ pub(super) fn playlist_urls(
     Ok(urls.into_iter().collect())
 }
 
-pub(super) fn active_aes128_key<'a, 's>(
+fn active_aes128_key<'a, 's>(
     keys: Vec<&'a DecryptionKey<'s>>,
     base: &Url,
     mut resources: Option<&mut BTreeMap<Url, Kind>>,
@@ -240,44 +274,76 @@ pub(super) fn collect_drm_resources(
     Ok(())
 }
 
+fn collect_playlist_plain_ciphers(
+    base: &Url,
+    playlist: &MediaPlaylist<'_>,
+    ciphers: &mut BTreeMap<Url, Option<Cipher>>,
+) -> Result<(), HydrateError> {
+    if !playlist.has_end_list {
+        return Err(HydrateError::NotVod {
+            url: RedactedUrl::new(base),
+        });
+    }
+    for segment in playlist.segments.values() {
+        let media_url = validate_media_segment(segment, base)?;
+        if let Some(map) = &segment.map {
+            let (map_url, map_cipher) = resolve_map_usage(map, base)?;
+            record_cipher(ciphers, &map_url, map_cipher)?;
+        }
+        let cipher = active_segment_cipher(segment, base)?;
+        record_cipher(ciphers, &media_url, cipher)?;
+    }
+    Ok(())
+}
+
 pub(super) fn collect_plain_ciphers(
     playlists: &[(Url, MediaPlaylist<'static>)],
-    ciphers: &mut BTreeMap<Url, Cipher>,
-) -> Result<(), HydrateError> {
+) -> Result<BTreeMap<Url, Cipher>, HydrateError> {
+    let mut raw = BTreeMap::new();
     for (base, playlist) in playlists {
-        if !playlist.has_end_list {
-            return Err(HydrateError::NotVod {
-                url: RedactedUrl::new(base),
-            });
-        }
-        let mut seen_map: Option<Url> = None;
-        for segment in playlist.segments.values() {
-            let media_url = PlaylistOps::resolve(base, segment.uri())?;
-            if segment.byte_range.is_some() {
-                return Err(HydrateError::UnsupportedPlainByteRange {
-                    url: RedactedUrl::new(&media_url),
-                });
-            }
-            if let Some(map) = &segment.map {
-                let map_url = PlaylistOps::resolve(base, map.uri())?;
-                if map.range().is_some() {
-                    return Err(HydrateError::UnsupportedPlainByteRange {
-                        url: RedactedUrl::new(&map_url),
-                    });
-                }
-                if seen_map.as_ref() != Some(&map_url) {
-                    if let Some(key) = active_aes128_key(map.keys(), base, None)? {
-                        let cipher = resolve_map_cipher(key, base, &map_url)?;
-                        record_cipher(ciphers, &map_url, &cipher)?;
-                    }
-                    seen_map = Some(map_url);
-                }
-            }
-            if let Some(key) = active_aes128_key(segment.keys(), base, None)? {
-                let cipher = resolve_segment_cipher(key, base, segment.number())?;
-                record_cipher(ciphers, &media_url, &cipher)?;
-            }
+        collect_playlist_plain_ciphers(base, playlist, &mut raw)?;
+    }
+    Ok(raw
+        .into_iter()
+        .filter_map(|(url, cipher)| cipher.map(|value| (url, value)))
+        .collect())
+}
+
+fn collect_keys_into(
+    keys: &[&DecryptionKey<'_>],
+    base: &Url,
+    routes: &mut BTreeSet<String>,
+) -> Result<(), HydrateError> {
+    for key in keys {
+        if key.method == EncryptionMethod::Aes128 {
+            routes.insert(PlaylistOps::resolve(base, key.uri())?.path().to_owned());
         }
     }
     Ok(())
+}
+
+pub(super) fn collect_key_routes(
+    master: &MasterPlaylist<'_>,
+    master_url: &Url,
+    playlists: &[(Url, MediaPlaylist<'static>)],
+) -> Result<BTreeSet<String>, HydrateError> {
+    let mut routes = BTreeSet::new();
+    for session_key in &master.session_keys {
+        if session_key.0.method == EncryptionMethod::Aes128 {
+            routes.insert(
+                PlaylistOps::resolve(master_url, session_key.0.uri())?
+                    .path()
+                    .to_owned(),
+            );
+        }
+    }
+    for (base, playlist) in playlists {
+        for segment in playlist.segments.values() {
+            collect_keys_into(&segment.keys(), base, &mut routes)?;
+            if let Some(map) = &segment.map {
+                collect_keys_into(&map.keys(), base, &mut routes)?;
+            }
+        }
+    }
+    Ok(routes)
 }

@@ -26,7 +26,7 @@ use crate::{
     context::BuildContext,
     hls_manifest::Manifest,
     remote_file::{RemoteFileError, fetch_verified},
-    transfer::{Deadline, TransferError, TransferRequest, build_client, download},
+    transfer::{Deadline, ResumePolicy, TransferError, TransferRequest, build_client, download},
 };
 
 #[derive(Clone)]
@@ -43,14 +43,14 @@ struct LoopbackServer {
 
 impl LoopbackServer {
     fn finish(mut self) -> Vec<RecordedRequest> {
-        self.close().expect("server result")
+        self.close().expect("server handle").expect("server thread")
     }
 
-    fn close(&mut self) -> Option<Vec<RecordedRequest>> {
+    fn close(&mut self) -> Option<thread::Result<Vec<RecordedRequest>>> {
         let handle = self.handle.take()?;
         self.stop.store(true, Ordering::Release);
         drop(TcpStream::connect(self.address));
-        Some(handle.join().expect("server thread"))
+        Some(handle.join())
     }
 
     fn spawn_raw<F>(mut handler: F) -> Self
@@ -157,16 +157,14 @@ impl StallingServer {
     }
 
     fn finish(mut self) -> Vec<String> {
-        self.close()
+        self.close().expect("server handle").expect("server thread")
     }
 
-    fn close(&mut self) -> Vec<String> {
-        let Some(handle) = self.handle.take() else {
-            return Vec::new();
-        };
+    fn close(&mut self) -> Option<thread::Result<Vec<String>>> {
+        let handle = self.handle.take()?;
         self.stop.store(true, Ordering::Release);
         drop(TcpStream::connect(self.address));
-        handle.join().expect("server thread")
+        Some(handle.join())
     }
 }
 
@@ -460,7 +458,7 @@ fn hydrate_sends_account_headers_only_to_keyserver_origin() {
         stall: Duration::from_secs(2),
         timeout: Duration::from_secs(5),
         key: Some(KeyPolicy {
-            allowed_origin: keyserver_url.origin(),
+            allowed_origin: keyserver_url,
             headers: key_headers,
             processor: Box::new(Ok),
         }),
@@ -541,7 +539,7 @@ fn hydrate_rejects_keyserver_redirect_without_following() {
         stall: Duration::from_secs(2),
         timeout: Duration::from_secs(5),
         key: Some(KeyPolicy {
-            allowed_origin: keyserver_url.origin(),
+            allowed_origin: keyserver_url,
             headers,
             processor: Box::new(Ok),
         }),
@@ -572,10 +570,14 @@ fn hydrate_rejects_keyserver_redirect_without_following() {
 
 #[kithara::test(native, flash(false))]
 fn hydrate_rejects_key_url_with_wrong_origin_or_http_downgrade() {
-    let allowed = Url::parse("https://zvuk.com").expect("origin URL").origin();
+    let allowed = Url::parse("https://zvuk.com").expect("origin URL");
     for key_uri in [
         "http://zvuk.com/keyserver/api/v1/key",
         "https://attacker.invalid/keyserver/api/v1/key",
+        "https://user:pass@zvuk.com/keyserver/api/v1/key",
+        "https://user@zvuk.com/keyserver/api/v1/key",
+        "blob:https://zvuk.com/keyserver/api/v1/key",
+        "https://zvuk.com:8443/keyserver/api/v1/key",
     ] {
         let v1: &'static [u8] = Box::leak(
             format!(
@@ -652,8 +654,7 @@ fn transfer_assembles_multiple_partial_206_ranges_and_rejects_incomplete_tail() 
         headers: &HeaderMap::new(),
         observer: None,
         refresh: &[],
-        resumable: true,
-        stall: Duration::from_millis(200),
+        resume: ResumePolicy::Verified,
         url: &url,
     })
     .expect("multi-part 206 resume");
@@ -684,8 +685,7 @@ fn transfer_assembles_multiple_partial_206_ranges_and_rejects_incomplete_tail() 
         headers: &HeaderMap::new(),
         observer: None,
         refresh: &[],
-        resumable: true,
-        stall: Duration::from_millis(200),
+        resume: ResumePolicy::Verified,
         url: &url,
     })
     .expect_err("truncated 5-of-6 body must never succeed");
@@ -721,8 +721,7 @@ fn transfer_rejects_changed_etag_or_total_across_resume() {
         headers: &HeaderMap::new(),
         observer: None,
         refresh: &[],
-        resumable: true,
-        stall: Duration::from_millis(200),
+        resume: ResumePolicy::Verified,
         url: &url,
     })
     .expect_err("changed ETag must fail");
@@ -750,8 +749,7 @@ fn transfer_rejects_changed_etag_or_total_across_resume() {
         headers: &HeaderMap::new(),
         observer: None,
         refresh: &[],
-        resumable: true,
-        stall: Duration::from_millis(200),
+        resume: ResumePolicy::Verified,
         url: &url,
     })
     .expect_err("changed Content-Range total must fail");
@@ -778,8 +776,7 @@ fn transfer_completes_slow_progressing_non_resumable_body_longer_than_stall() {
         headers: &HeaderMap::new(),
         observer: None,
         refresh: &[],
-        resumable: false,
-        stall: Duration::from_millis(120),
+        resume: ResumePolicy::None,
         url: &url,
     })
     .expect("slow progressing non-resumable transfer must finish within overall deadline");
@@ -1157,17 +1154,20 @@ fn hydrate_resumes_stalled_media_segment_from_byte_offset() {
         "/master.m3u8" => write_http_response(stream, "200 OK", "", MASTER),
         "/v1.m3u8" => write_http_response(stream, "200 OK", "", V1),
         "/seg.m4s" if lower.contains("range: bytes=3-") => {
+            assert!(
+                lower.contains("if-range: \"seg-v1\""),
+                "missing If-Range on HLS resume: {lower}"
+            );
             write_http_response(
                 stream,
                 "206 Partial Content",
-                "Content-Range: bytes 3-5/6\r\n",
+                "ETag: \"seg-v1\"\r\nContent-Range: bytes 3-5/6\r\n",
                 b"def",
             );
         }
         "/seg.m4s" => {
-            // Keep socket open without closing so reqwest waits for the
-            // stall timeout rather than observing an early EOF.
-            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nabc");
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\nETag: \"seg-v1\"\r\nContent-Length: 6\r\n\r\nabc");
             let _ = stream.flush();
         }
         _ => write_http_response(stream, "404 Not Found", "", b""),
@@ -1190,9 +1190,336 @@ fn hydrate_resumes_stalled_media_segment_from_byte_offset() {
         .expect("segment resource");
     let bytes = std::fs::read(temp.path().join(&seg.file)).expect("read stored segment");
     assert_eq!(bytes, b"abcdef");
+    assert!(reqs.iter().any(|req| req.path == "/seg.m4s"
+        && req.headers.contains("range: bytes=3-")
+        && req.headers.contains("if-range: \"seg-v1\"")));
+}
+
+#[kithara::test(native, flash(false))]
+fn hydrate_restarts_stalled_media_segment_without_validator_instead_of_splicing() {
+    const MASTER: &[u8] = b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=64000\nv1.m3u8\n";
+    const V1: &[u8] = b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nseg.m4s\n#EXT-X-ENDLIST\n";
+
+    let mut seg_attempts = 0usize;
+    let server = LoopbackServer::spawn_raw(move |stream, path, lower| match path {
+        "/master.m3u8" => write_http_response(stream, "200 OK", "", MASTER),
+        "/v1.m3u8" => write_http_response(stream, "200 OK", "", V1),
+        "/seg.m4s" => {
+            assert!(
+                !lower.contains("range:"),
+                "unvalidated media must restart without Range: {lower}"
+            );
+            seg_attempts += 1;
+            if seg_attempts == 1 {
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nabc");
+                let _ = stream.flush();
+            } else {
+                write_http_response(stream, "200 OK", "", b"ABCDEF");
+            }
+        }
+        _ => write_http_response(stream, "404 Not Found", "", b""),
+    });
+
+    let master_url =
+        Url::parse(&format!("http://{}/master.m3u8", server.address)).expect("master URL");
+    let temp = TempDir::new().expect("temporary store");
+    let manifest_bytes = hydrate(
+        &BuildContext::new(temp.path(), "noval"),
+        &master_url,
+        &options(),
+    )
+    .expect("restarted hydrate without validator");
+    let reqs = server.finish();
+
+    let seg_reqs: Vec<_> = reqs.iter().filter(|req| req.path == "/seg.m4s").collect();
+    assert_eq!(seg_reqs.len(), 2);
+    assert!(seg_reqs.iter().all(|req| !req.headers.contains("range:")));
+
+    let manifest: Manifest =
+        toml::from_str(std::str::from_utf8(&manifest_bytes).expect("utf8")).expect("toml");
+    let seg = manifest
+        .resources
+        .iter()
+        .find(|resource| resource.content_type == "audio/mp4")
+        .expect("segment resource");
+    let bytes = std::fs::read(temp.path().join(&seg.file)).expect("read restarted segment");
+    assert_eq!(bytes, b"ABCDEF");
+}
+
+#[kithara::test(native, flash(false))]
+fn transfer_rejects_chunked_body_truncated_before_final_chunk() {
+    let server = LoopbackServer::spawn_raw(|stream, _, _| {
+        let _ = stream
+            .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n6\r\nabcdef\r\n");
+        let _ = stream.flush();
+        let _ = stream.shutdown(std::net::Shutdown::Both);
+    });
+    let url = Url::parse(&format!("http://{}/chunked", server.address)).expect("URL");
+    let client = build_client(&url, Duration::from_millis(500), true).expect("client");
+    let error = download(&TransferRequest {
+        client: &client,
+        deadline: Deadline::new(Duration::from_secs(3)),
+        headers: &HeaderMap::new(),
+        observer: None,
+        refresh: &[],
+        resume: ResumePolicy::None,
+        url: &url,
+    })
+    .expect_err("truncated chunked body without 0-chunk terminator must fail");
+    let _ = server.finish();
+    assert!(matches!(error, TransferError::Request { .. }), "{error}");
+}
+
+#[kithara::test(native, flash(false))]
+fn transfer_retries_stalled_non_resumable_body_and_honors_overall_deadline() {
+    let mut attempts = 0usize;
+    let retry_server = LoopbackServer::spawn_raw(move |stream, _, _| {
+        attempts += 1;
+        if attempts == 1 {
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nabc");
+            let _ = stream.flush();
+        } else {
+            write_http_response(stream, "200 OK", "", b"ABCDEF");
+        }
+    });
+    let retry_url = Url::parse(&format!("http://{}/retry", retry_server.address)).expect("URL");
+    let retry_client =
+        build_client(&retry_url, Duration::from_millis(120), true).expect("retry client");
+    let (bytes, requests) = download(&TransferRequest {
+        client: &retry_client,
+        deadline: Deadline::new(Duration::from_secs(3)),
+        headers: &HeaderMap::new(),
+        observer: None,
+        refresh: &[],
+        resume: ResumePolicy::None,
+        url: &retry_url,
+    })
+    .expect("stalled non-resumable body must be retried cleanly");
+    let _ = retry_server.finish();
+    assert_eq!(bytes, b"ABCDEF");
+    assert_eq!(requests, 2);
+
+    let trickle_server = LoopbackServer::spawn_raw(|stream, _, _| {
+        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 64\r\n\r\n");
+        let _ = stream.flush();
+        for _ in 0..12 {
+            kithara_platform::thread::sleep(Duration::from_millis(60));
+            if stream.write_all(b"abcd").is_err() {
+                break;
+            }
+            let _ = stream.flush();
+        }
+    });
+    let trickle_url =
+        Url::parse(&format!("http://{}/trickle", trickle_server.address)).expect("URL");
+    let trickle_client =
+        build_client(&trickle_url, Duration::from_secs(5), true).expect("trickle client");
+    let started = kithara_platform::time::Instant::now();
+    let error = download(&TransferRequest {
+        client: &trickle_client,
+        deadline: Deadline::new(Duration::from_millis(180)),
+        headers: &HeaderMap::new(),
+        observer: None,
+        refresh: &[],
+        resume: ResumePolicy::None,
+        url: &trickle_url,
+    })
+    .expect_err("slow trickling stream must fail at overall deadline");
+    let elapsed = started.elapsed();
+    let _ = trickle_server.finish();
+    assert!(matches!(error, TransferError::Timeout { .. }), "{error}");
     assert!(
-        reqs.iter()
-            .any(|req| req.path == "/seg.m4s" && req.headers.contains("range: bytes=3-"))
+        elapsed < Duration::from_secs(3),
+        "overall deadline waited for per-read stall timeout: {elapsed:?}"
+    );
+}
+
+#[kithara::test(native, flash(false))]
+fn transfer_rejects_signed_or_duplicate_content_range_headers() {
+    for bad_headers in [
+        "ETag: \"v1\"\r\nContent-Range: bytes +3-+5/+6\r\n",
+        "ETag: \"v1\"\r\nContent-Range: bytes 3-5/6\r\nContent-Range: bytes 3-5/6\r\n",
+    ] {
+        let server = LoopbackServer::spawn_raw(move |stream, _, lower| {
+            if lower.contains("range: bytes=3-") {
+                write_http_response(stream, "206 Partial Content", bad_headers, b"def");
+            } else {
+                let _ = stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nETag: \"v1\"\r\nContent-Length: 6\r\n\r\nabc");
+                let _ = stream.flush();
+            }
+        });
+        let url = Url::parse(&format!("http://{}/cr", server.address)).expect("URL");
+        let client = build_client(&url, Duration::from_millis(200), true).expect("client");
+        let error = download(&TransferRequest {
+            client: &client,
+            deadline: Deadline::new(Duration::from_secs(3)),
+            headers: &HeaderMap::new(),
+            observer: None,
+            refresh: &[],
+            resume: ResumePolicy::Verified,
+            url: &url,
+        })
+        .expect_err("invalid Content-Range must be rejected");
+        let _ = server.finish();
+        assert!(matches!(error, TransferError::Resume { .. }), "{error}");
+    }
+}
+
+#[kithara::test(native, flash(false))]
+fn decrypt_bundle_and_flatten_reject_repeated_map_missing_iv_or_conflicting_key() {
+    const K1: [u8; 16] = *b"0123456789abcdef";
+    const K2: [u8; 16] = *b"fedcba9876543210";
+    const MASTER: &[u8] = b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=64000\nv1.m3u8\n";
+    const MISSING_IV_SECOND_MAP: &[u8] =
+        b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:1\n\
+        #EXT-X-KEY:METHOD=AES-128,URI=\"k1.bin\",IV=0x00000000000000000000000000000001\n\
+        #EXT-X-MAP:URI=\"init.mp4\"\n\
+        #EXTINF:4,\none.m4s\n\
+        #EXT-X-KEY:METHOD=AES-128,URI=\"k2.bin\"\n\
+        #EXT-X-MAP:URI=\"init.mp4\"\n\
+        #EXTINF:4,\ntwo.m4s\n#EXT-X-ENDLIST\n";
+    const CONFLICTING_SECOND_MAP: &[u8] =
+        b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:1\n\
+        #EXT-X-KEY:METHOD=AES-128,URI=\"k1.bin\",IV=0x00000000000000000000000000000001\n\
+        #EXT-X-MAP:URI=\"init.mp4\"\n\
+        #EXTINF:4,\none.m4s\n\
+        #EXT-X-KEY:METHOD=AES-128,URI=\"k2.bin\",IV=0x00000000000000000000000000000002\n\
+        #EXT-X-MAP:URI=\"init.mp4\"\n\
+        #EXTINF:4,\ntwo.m4s\n#EXT-X-ENDLIST\n";
+
+    let server_missing = TestServer::new(
+        HashMap::from([
+            ("/master.m3u8", (200, MASTER)),
+            ("/v1.m3u8", (200, MISSING_IV_SECOND_MAP)),
+            ("/k1.bin", (200, K1.as_slice())),
+            ("/k2.bin", (200, K2.as_slice())),
+            ("/init.mp4", (200, b"init".as_slice())),
+            ("/one.m4s", (200, b"one".as_slice())),
+            ("/two.m4s", (200, b"two".as_slice())),
+        ]),
+        9,
+    );
+    let url_missing = server_missing.url.join("master.m3u8").expect("master");
+    let drm_dir = TempDir::new().expect("drm temp");
+    let drm_missing = hydrate(
+        &BuildContext::new(drm_dir.path(), "drm"),
+        &url_missing,
+        &options(),
+    )
+    .expect("hydrate repeated map");
+    let flat_missing = flatten(&url_missing, &options())
+        .expect_err("flatten must fail on second EXT-X-MAP missing explicit IV");
+    drop(server_missing.finish());
+    assert!(matches!(flat_missing, HydrateError::MissingMapIv { .. }));
+
+    let plain_missing = TempDir::new().expect("plain missing temp");
+    let decrypt_missing = decrypt_bundle(
+        &BuildContext::new(plain_missing.path(), "plain"),
+        &drm_missing,
+    )
+    .expect_err("decrypt_bundle must check repeated EXT-X-MAP explicit IV");
+    assert!(matches!(decrypt_missing, HydrateError::MissingMapIv { .. }));
+    assert_eq!(
+        std::fs::read_dir(plain_missing.path())
+            .expect("dir")
+            .count(),
+        0
+    );
+
+    let server_conflict = TestServer::new(
+        HashMap::from([
+            ("/master.m3u8", (200, MASTER)),
+            ("/v1.m3u8", (200, CONFLICTING_SECOND_MAP)),
+            ("/k1.bin", (200, K1.as_slice())),
+            ("/k2.bin", (200, K2.as_slice())),
+            ("/init.mp4", (200, b"init".as_slice())),
+            ("/one.m4s", (200, b"one".as_slice())),
+            ("/two.m4s", (200, b"two".as_slice())),
+        ]),
+        9,
+    );
+    let url_conflict = server_conflict.url.join("master.m3u8").expect("master");
+    let drm_conflict_dir = TempDir::new().expect("drm conflict temp");
+    let drm_conflict = hydrate(
+        &BuildContext::new(drm_conflict_dir.path(), "drm"),
+        &url_conflict,
+        &options(),
+    )
+    .expect("hydrate conflicting map");
+    let flat_conflict = flatten(&url_conflict, &options())
+        .expect_err("flatten must fail on repeated EXT-X-MAP with different cipher");
+    drop(server_conflict.finish());
+    assert!(matches!(
+        flat_conflict,
+        HydrateError::ConflictingCipher { .. }
+    ));
+
+    let plain_conflict = TempDir::new().expect("plain conflict temp");
+    let decrypt_conflict = decrypt_bundle(
+        &BuildContext::new(plain_conflict.path(), "plain"),
+        &drm_conflict,
+    )
+    .expect_err("decrypt_bundle must fail on repeated EXT-X-MAP with different cipher");
+    assert!(matches!(
+        decrypt_conflict,
+        HydrateError::ConflictingCipher { .. }
+    ));
+    assert_eq!(
+        std::fs::read_dir(plain_conflict.path())
+            .expect("dir")
+            .count(),
+        0
+    );
+}
+
+#[kithara::test(native, flash(false))]
+fn decrypt_bundle_preserves_media_segment_named_dot_key() {
+    const KEY: [u8; 16] = *b"0123456789abcdef";
+    const IV: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+    const MASTER: &[u8] = b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=64000\nv1.m3u8\n";
+    const V1: &[u8] = b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:1\n\
+        #EXT-X-KEY:METHOD=AES-128,URI=\"enc.key\",IV=0x00000000000000000000000000000001\n\
+        #EXTINF:4,\nseg.key\n#EXT-X-ENDLIST\n";
+
+    let enc_seg: &'static [u8] =
+        Box::leak(encrypt_aes128_cbc(KEY, IV, b"payload-in-dot-key").into_boxed_slice());
+    let server = TestServer::new(
+        HashMap::from([
+            ("/master.m3u8", (200, MASTER)),
+            ("/v1.m3u8", (200, V1)),
+            ("/enc.key", (200, KEY.as_slice())),
+            ("/seg.key", (200, enc_seg)),
+        ]),
+        4,
+    );
+    let master_url = server.url.join("master.m3u8").expect("master");
+    let store_dir = TempDir::new().expect("temp store");
+    let drm_bytes = hydrate(
+        &BuildContext::new(store_dir.path(), "drm"),
+        &master_url,
+        &options(),
+    )
+    .expect("hydrate drm");
+    drop(server.finish());
+
+    let plain_bytes = decrypt_bundle(&BuildContext::new(store_dir.path(), "plain"), &drm_bytes)
+        .expect("decrypt media segment named seg.key");
+    let drm: Manifest =
+        toml::from_str(std::str::from_utf8(&drm_bytes).expect("utf8")).expect("drm manifest");
+    let plain: Manifest =
+        toml::from_str(std::str::from_utf8(&plain_bytes).expect("utf8")).expect("plain manifest");
+    assert_eq!(drm.resources.len(), 4);
+    assert_eq!(plain.resources.len(), 3);
+
+    let media = plain
+        .resources
+        .iter()
+        .find(|resource| resource.content_type != "application/vnd.apple.mpegurl")
+        .expect("decrypted media named .key must be kept");
+    assert_eq!(
+        std::fs::read(store_dir.path().join(&media.file)).expect("read decrypted seg.key"),
+        b"payload-in-dot-key"
     );
 }
 

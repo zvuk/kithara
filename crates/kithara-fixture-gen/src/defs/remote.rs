@@ -82,7 +82,7 @@ fn options_with<F: FnMut(&str) -> Option<String>>(
     )?;
     header_with(&mut key_headers, "x-sp-zv", consts::SP_ZV_ENV, &mut env_var)?;
     key_headers.insert("x-encrypted-key", HeaderValue::from_static(consts::SEED));
-    let allowed_origin = Url::parse(consts::KEYSERVER_ORIGIN)?.origin();
+    let allowed_origin = Url::parse(consts::KEYSERVER_ORIGIN)?;
     let cipher = UniqueBinaryCipher::new(&format!("{cipher_key}{}", consts::SEED));
     let processor =
         Box::new(move |bytes: Vec<u8>| Ok(cipher.decrypt(&Bytes::from(bytes)).to_vec()));
@@ -102,6 +102,14 @@ fn options(timeout: Duration) -> Result<Options, RemoteError> {
     options_with(timeout, |name| std::env::var(name).ok())
 }
 
+fn hls_bundle_format() -> Vec<u8> {
+    b"remote-hls-bundle-v2".to_vec()
+}
+
+fn hls_plain_format() -> Vec<u8> {
+    b"remote-hls-plain-v2".to_vec()
+}
+
 #[kithara::asset(
     ext = "toml",
     content_type = "application/x-kithara-hls-bundle",
@@ -110,6 +118,7 @@ fn options(timeout: Duration) -> Result<Options, RemoteError> {
         "KITHARA_DRM_PROD_KEY",
         "KITHARA_DRM_PROD_SP_ZV_TOKEN"
     ],
+    format = hls_bundle_format,
     optional
 )]
 #[case::gapless_172833120_3(consts::MASTER, consts::TIMEOUT)]
@@ -127,6 +136,7 @@ fn remote_hls_bundle(
 #[kithara::asset(
     ext = "toml",
     content_type = "application/x-kithara-hls-bundle",
+    format = hls_plain_format,
     depends_on = ["remote_hls_bundle_{case}_drm"],
     optional
 )]
@@ -170,7 +180,9 @@ mod tests {
     #[case::cipher_key(consts::CIPHER_ENV)]
     #[case::auth_token(consts::AUTH_ENV)]
     #[case::sp_zv_token(consts::SP_ZV_ENV)]
-    fn missing_keyserver_credential_reports_variable_without_partial_bundle(missing: &'static str) {
+    fn missing_keyserver_credential_reports_variable_without_partial_bundle(
+        #[case] missing: &'static str,
+    ) {
         let vars = HashMap::from([
             (consts::CIPHER_ENV, "cipher-key"),
             (consts::AUTH_ENV, "auth-token"),
@@ -203,12 +215,11 @@ mod tests {
         })
         .expect("valid credentials build options");
         let policy = opts.key.expect("key policy");
-        assert_eq!(
-            policy.allowed_origin,
-            Url::parse(consts::KEYSERVER_ORIGIN)
-                .expect("origin URL")
-                .origin()
-        );
+        assert_eq!(policy.allowed_origin.scheme(), "https");
+        assert_eq!(policy.allowed_origin.host_str(), Some("zvuk.com"));
+        assert_eq!(policy.allowed_origin.port_or_known_default(), Some(443));
+        assert!(policy.allowed_origin.username().is_empty());
+        assert!(policy.allowed_origin.password().is_none());
         assert_eq!(
             policy
                 .headers

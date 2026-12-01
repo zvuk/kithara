@@ -1,17 +1,33 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use hls_m3u8::{MasterPlaylist, MediaPlaylist};
 use kithara_drm::{DecryptContext, aes128_cbc_process_chunk};
 use url::Url;
 
 use super::{
-    Cipher, HydrateError, PlaylistOps, collect_plain_ciphers, playlist_urls, render_media_playlist,
+    Cipher, HydrateError, PlaylistOps, collect_key_routes, collect_plain_ciphers, playlist_urls,
+    render_media_playlist,
 };
 use crate::{
     context::BuildContext,
     hls_manifest::{Manifest, Resource},
     transfer::RedactedUrl,
 };
+
+struct LoadedDrmBundle {
+    master: MasterPlaylist<'static>,
+    master_content_type: String,
+    master_route: String,
+    playlists: Vec<(Url, MediaPlaylist<'static>)>,
+    resources: Vec<Resource>,
+}
+
+struct PreparedMedia {
+    content_type: String,
+    ext: String,
+    plain: Vec<u8>,
+    route: String,
+}
 
 pub(super) fn decrypt_bytes(
     url: &Url,
@@ -72,38 +88,36 @@ fn load_drm_keys(
     Ok(keys)
 }
 
-/// Derives an unencrypted HLS bundle from an already-hydrated DRM bundle
-/// without issuing network requests.
-pub(crate) fn decrypt_bundle(
-    context: &BuildContext<'_>,
-    drm_manifest_bytes: &[u8],
-) -> Result<Vec<u8>, HydrateError> {
-    let origin = Url::parse("https://bundle.local").map_err(|source| HydrateError::Decrypt {
-        url: RedactedUrl::label("bundle://local"),
-        reason: source.to_string(),
-    })?;
+fn parse_drm_manifest(drm_manifest_bytes: &[u8]) -> Result<Manifest, HydrateError> {
     let drm_text =
         std::str::from_utf8(drm_manifest_bytes).map_err(|source| HydrateError::Utf8 {
             url: RedactedUrl::label("bundle://manifest.toml"),
             source,
         })?;
-    let drm: Manifest = toml::from_str(drm_text)?;
+    Ok(toml::from_str(drm_text)?)
+}
+
+fn load_drm_playlists(
+    context: &BuildContext<'_>,
+    origin: &Url,
+    drm_manifest_bytes: &[u8],
+) -> Result<LoadedDrmBundle, HydrateError> {
+    let drm = parse_drm_manifest(drm_manifest_bytes)?;
     let by_route: BTreeMap<&str, &Resource> = drm
         .resources
         .iter()
         .map(|resource| (resource.route.as_str(), resource))
         .collect();
-
     let master_res = bundle_resource(&by_route, &drm.master)?;
-    let master_url = PlaylistOps::resolve(&origin, &drm.master)?;
+    let master_content_type = master_res.content_type.clone();
+    let master_url = PlaylistOps::resolve(origin, &drm.master)?;
     let master_bytes = context.read(&master_res.file)?;
-    let mut master = PlaylistOps::parse_playlist(
+    let master = PlaylistOps::parse_playlist(
         &master_bytes,
         &master_url,
         |text| MasterPlaylist::try_from(text).map(MasterPlaylist::into_owned),
         |url, source| HydrateError::Master { url, source },
     )?;
-
     let variant_urls = playlist_urls(&master, &master_url)?;
     let mut playlists = Vec::with_capacity(variant_urls.len());
     for variant_url in variant_urls {
@@ -117,40 +131,79 @@ pub(crate) fn decrypt_bundle(
         )?;
         playlists.push((variant_url, playlist));
     }
+    Ok(LoadedDrmBundle {
+        master,
+        master_content_type,
+        master_route: drm.master,
+        playlists,
+        resources: drm.resources,
+    })
+}
 
-    let mut ciphers = BTreeMap::new();
-    collect_plain_ciphers(&playlists, &mut ciphers)?;
-    let keys = load_drm_keys(context, &by_route, &ciphers)?;
+fn collect_excluded_routes(
+    drm_master: &str,
+    master: &MasterPlaylist<'_>,
+    master_url: &Url,
+    playlists: &[(Url, MediaPlaylist<'static>)],
+) -> Result<BTreeSet<String>, HydrateError> {
+    let mut excluded = collect_key_routes(master, master_url, playlists)?;
+    excluded.insert(drm_master.to_owned());
+    for (variant_url, _) in playlists {
+        excluded.insert(variant_url.path().to_owned());
+    }
+    Ok(excluded)
+}
 
-    let mut prepared_media = Vec::new();
-    for resource in &drm.resources {
-        if resource.content_type == "application/vnd.apple.mpegurl"
-            || resource.route.ends_with(".key")
-        {
+fn prepare_plain_media(
+    context: &BuildContext<'_>,
+    origin: &Url,
+    resources: &[Resource],
+    excluded_routes: &BTreeSet<String>,
+    ciphers: &BTreeMap<Url, Cipher>,
+    keys: &BTreeMap<Url, [u8; 16]>,
+) -> Result<Vec<PreparedMedia>, HydrateError> {
+    let mut prepared = Vec::new();
+    for resource in resources {
+        if excluded_routes.contains(resource.route.as_str()) {
             continue;
         }
-        let media_url = PlaylistOps::resolve(&origin, &resource.route)?;
+        let media_url = PlaylistOps::resolve(origin, &resource.route)?;
         let raw = context.read(&resource.file)?;
         let plain = match ciphers.get(&media_url) {
-            Some(cipher) => decrypt_bytes(&media_url, &raw, &keys, cipher)?,
+            Some(cipher) => decrypt_bytes(&media_url, &raw, keys, cipher)?,
             None => raw,
         };
         let ext = resource
             .route
             .rsplit_once('.')
-            .map_or("bin", |(_, suffix)| suffix);
-        prepared_media.push((resource, ext, plain));
-    }
-
-    let mut manifest_resources = Vec::with_capacity(prepared_media.len() + playlists.len() + 1);
-    for (resource, ext, plain) in prepared_media {
-        manifest_resources.push(Resource {
+            .map_or("bin", |(_, suffix)| suffix)
+            .to_owned();
+        prepared.push(PreparedMedia {
             content_type: resource.content_type.clone(),
-            file: context.store_content(&resource.route, ext, &plain)?,
+            ext,
+            plain,
             route: resource.route.clone(),
         });
     }
-    for (variant_url, playlist) in &playlists {
+    Ok(prepared)
+}
+
+fn write_plain_bundle(
+    context: &BuildContext<'_>,
+    mut bundle: LoadedDrmBundle,
+    prepared_media: Vec<PreparedMedia>,
+) -> Result<Vec<u8>, HydrateError> {
+    let mut manifest_resources =
+        Vec::with_capacity(prepared_media.len() + bundle.playlists.len() + 1);
+    for media in prepared_media {
+        let file = context.store_content(&media.route, &media.ext, &media.plain)?;
+        manifest_resources.push(Resource {
+            content_type: media.content_type,
+            file,
+            route: media.route,
+        });
+    }
+    for (variant_url, playlist) in &bundle.playlists {
         let body = render_media_playlist(playlist, None)?;
         let route_key = variant_url.path().to_owned();
         manifest_resources.push(Resource {
@@ -159,17 +212,53 @@ pub(crate) fn decrypt_bundle(
             route: route_key,
         });
     }
-    master.session_keys.clear();
-    let master_body = master.to_string();
+    bundle.master.session_keys.clear();
+    let master_body = bundle.master.to_string();
     manifest_resources.push(Resource {
-        content_type: master_res.content_type.clone(),
-        file: context.store_content(&drm.master, "m3u8", master_body.as_bytes())?,
-        route: drm.master.clone(),
+        content_type: bundle.master_content_type,
+        file: context.store_content(&bundle.master_route, "m3u8", master_body.as_bytes())?,
+        route: bundle.master_route.clone(),
     });
     manifest_resources.sort_by(|left, right| left.route.cmp(&right.route));
     Ok(toml::to_string(&Manifest {
-        master: drm.master,
+        master: bundle.master_route,
         resources: manifest_resources,
     })?
     .into_bytes())
+}
+
+/// Derives an unencrypted HLS bundle from an already-hydrated DRM bundle
+/// without issuing network requests.
+pub(crate) fn decrypt_bundle(
+    context: &BuildContext<'_>,
+    drm_manifest_bytes: &[u8],
+) -> Result<Vec<u8>, HydrateError> {
+    let origin = Url::parse("https://bundle.local").map_err(|source| HydrateError::Decrypt {
+        url: RedactedUrl::label("bundle://local"),
+        reason: source.to_string(),
+    })?;
+    let bundle = load_drm_playlists(context, &origin, drm_manifest_bytes)?;
+    let by_route: BTreeMap<&str, &Resource> = bundle
+        .resources
+        .iter()
+        .map(|resource| (resource.route.as_str(), resource))
+        .collect();
+    let ciphers = collect_plain_ciphers(&bundle.playlists)?;
+    let keys = load_drm_keys(context, &by_route, &ciphers)?;
+    let master_url = PlaylistOps::resolve(&origin, &bundle.master_route)?;
+    let excluded = collect_excluded_routes(
+        &bundle.master_route,
+        &bundle.master,
+        &master_url,
+        &bundle.playlists,
+    )?;
+    let prepared = prepare_plain_media(
+        context,
+        &origin,
+        &bundle.resources,
+        &excluded,
+        &ciphers,
+        &keys,
+    )?;
+    write_plain_bundle(context, bundle, prepared)
 }

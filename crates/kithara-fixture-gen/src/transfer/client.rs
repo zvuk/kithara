@@ -1,139 +1,343 @@
-use std::io::{self, ErrorKind, Read};
+use std::{
+    io, mem,
+    sync::mpsc,
+    thread::{self, JoinHandle},
+};
 
-use kithara_platform::time::Duration;
+use kithara_platform::{
+    sync::{Arc, Notify},
+    time::Duration,
+    tokio::{
+        runtime::{Builder, Handle},
+        task,
+    },
+};
 use reqwest::{
-    blocking::{Client, Response},
-    header::{HeaderValue, IF_RANGE, RANGE},
+    Client, Error, Response, StatusCode,
+    header::{HeaderMap, HeaderValue, IF_RANGE, RANGE},
     redirect::Policy,
 };
 use url::Url;
 
 use super::{
-    RedactedUrl, TransferError, TransferObserver, TransferRequest, TransferState,
+    Deadline, RedactedUrl, TransferError, TransferObserver, TransferRequest, TransferState,
     validate_initial_response, validate_resumed_response, validate_status,
 };
-
-const READ_CHUNK_BYTES: usize = 16 * 1024;
 
 struct NoopObserver;
 impl TransferObserver for NoopObserver {}
 
-struct BodyRead {
+pub(crate) struct TransferClient {
+    client: Client,
+    handle: Handle,
+    stop: Arc<Notify>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Drop for TransferClient {
+    fn drop(&mut self) {
+        self.stop.notify_one();
+        if let Some(thread) = self.thread.take() {
+            drop(thread.join());
+        }
+    }
+}
+
+struct AttemptParams {
+    client: Client,
+    deadline: Deadline,
+    headers: HeaderMap,
+    offset: u64,
+    refresh: &'static [&'static str],
+    remaining: Duration,
+    url: Url,
+    validator: Option<String>,
+}
+
+enum AttemptOutcome {
+    Body {
+        status: StatusCode,
+        eof_clean: bool,
+        read_this_response: u64,
+        body_error: Option<Error>,
+    },
+    ResponseTimeout,
+    BudgetExpired {
+        status: Option<StatusCode>,
+    },
+    Fatal {
+        status: Option<StatusCode>,
+        error: TransferError,
+    },
+}
+
+struct BodyChunkResult {
+    body_error: Option<Error>,
     eof_clean: bool,
-    io_error: Option<io::Error>,
     read_this_response: u64,
 }
 
+enum ChunkRead {
+    Done(BodyChunkResult),
+    BudgetExpired,
+    Fatal(TransferError),
+}
+
+/// Builds an HTTP client bound to a dedicated single-thread runtime enforcing
+/// per-read idle timeouts (`stall`) independently from total transfer deadlines.
 pub(crate) fn build_client(
     url: &Url,
     stall: Duration,
     allow_redirects: bool,
-) -> Result<Client, TransferError> {
-    let mut builder = Client::builder().timeout(stall);
+) -> Result<TransferClient, TransferError> {
+    let mut builder = Client::builder().connect_timeout(stall).read_timeout(stall);
     if !allow_redirects {
         builder = builder.redirect(Policy::none());
     }
-    builder.build().map_err(|source| TransferError::Request {
+    let client = builder.build().map_err(|source| TransferError::Request {
         url: RedactedUrl::new(url),
         source: source.without_url(),
+    })?;
+    let stop = Arc::new(Notify::default());
+    let stop_worker = Arc::clone(&stop);
+    let (ready_tx, ready_rx) = mpsc::sync_channel::<io::Result<Handle>>(1);
+    let thread = thread::Builder::new()
+        .name("fixture-http".to_owned())
+        .spawn(
+            move || match Builder::new_current_thread().enable_all().build() {
+                Ok(runtime) => {
+                    let handle = runtime.handle().clone();
+                    drop(ready_tx.send(Ok(handle)));
+                    runtime.block_on(stop_worker.notified());
+                }
+                Err(error) => drop(ready_tx.send(Err(error))),
+            },
+        )
+        .map_err(|source| TransferError::Body {
+            url: RedactedUrl::new(url),
+            source,
+        })?;
+    let handle = ready_rx
+        .recv()
+        .map_err(|source| TransferError::Body {
+            url: RedactedUrl::new(url),
+            source: io::Error::other(source),
+        })?
+        .map_err(|source| TransferError::Body {
+            url: RedactedUrl::new(url),
+            source,
+        })?;
+    Ok(TransferClient {
+        client,
+        handle,
+        stop,
+        thread: Some(thread),
     })
 }
 
-fn read_body_chunked(
+async fn read_body_chunks(
     response: &mut Response,
     state: &mut TransferState,
-    req: &TransferRequest<'_>,
-    expected_response_len: Option<u64>,
-) -> Result<BodyRead, TransferError> {
-    let noop = NoopObserver;
-    let observer = req.observer.unwrap_or(&noop);
-    let mut chunk = [0_u8; READ_CHUNK_BYTES];
+    url: &Url,
+    deadline: Deadline,
+    expected_part: Option<u64>,
+) -> ChunkRead {
     let mut read_this_response = 0_u64;
     loop {
-        match response.read(&mut chunk) {
-            Ok(0) => {
-                return Ok(BodyRead {
+        let next = match response.chunk().await {
+            Ok(Some(chunk)) => chunk,
+            Ok(None) => {
+                return ChunkRead::Done(BodyChunkResult {
+                    body_error: None,
                     eof_clean: true,
-                    io_error: None,
                     read_this_response,
                 });
             }
-            Ok(n) => {
-                let n_u64 = n as u64;
-                read_this_response += n_u64;
-                let exceeds_part =
-                    expected_response_len.is_some_and(|len| read_this_response > len);
-                let exceeds_total = state
-                    .expected_total
-                    .is_some_and(|total| (state.bytes.len() as u64) + n_u64 > total);
-                if exceeds_part || exceeds_total {
-                    return Err(TransferError::Changed {
-                        url: RedactedUrl::new(req.url),
-                        reason: "response body exceeded declared byte length".to_owned(),
-                    });
-                }
-                state.bytes.extend_from_slice(&chunk[..n]);
-                req.deadline.remaining(req.url).inspect_err(|_| {
-                    observer.on_budget_expired(state.requests_started, state.bytes.len() as u64);
-                })?;
-            }
-            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
             Err(error) => {
-                return Ok(BodyRead {
+                return ChunkRead::Done(BodyChunkResult {
+                    body_error: Some(error),
                     eof_clean: false,
-                    io_error: Some(error),
                     read_this_response,
                 });
             }
+        };
+        let len_u64 = next.len() as u64;
+        read_this_response += len_u64;
+        let exceeds_part = expected_part.is_some_and(|len| read_this_response > len);
+        let exceeds_total = state
+            .expected_total
+            .is_some_and(|total| (state.bytes.len() as u64) + len_u64 > total);
+        if exceeds_part || exceeds_total {
+            return ChunkRead::Fatal(TransferError::Changed {
+                url: RedactedUrl::new(url),
+                reason: "response body exceeded declared byte length".to_owned(),
+            });
+        }
+        state.bytes.extend_from_slice(&next);
+        if deadline.remaining(url).is_err() {
+            return ChunkRead::BudgetExpired;
         }
     }
 }
 
-fn send_request(
-    req: &TransferRequest<'_>,
-    state: &mut TransferState,
-    offset: u64,
-) -> Result<Option<Response>, TransferError> {
-    let noop = NoopObserver;
-    let observer = req.observer.unwrap_or(&noop);
-    let remaining = req.deadline.remaining(req.url).inspect_err(|_| {
-        observer.on_budget_expired(state.requests_started, offset);
-    })?;
-    state.requests_started += 1;
-    observer.on_request(state.requests_started, offset, remaining);
-
-    let mut request = req.client.get(req.url.clone()).headers(req.headers.clone());
-    // Set an explicit per-request deadline only once remaining budget drops
-    // below `stall`; otherwise keep reqwest's blocking client timeout as a
-    // pure per-read idle stall bound so healthy slow streams finish cleanly.
-    if remaining < req.stall {
-        request = request.timeout(remaining);
-    }
-    if offset > 0 {
-        request = request.header(RANGE, format!("bytes={offset}-"));
-        if let Some(validator) = state.if_range_value()
-            && let Ok(header) = HeaderValue::from_str(validator)
+async fn send_attempt(params: &AttemptParams) -> Result<Response, AttemptOutcome> {
+    let mut request = params
+        .client
+        .get(params.url.clone())
+        .headers(params.headers.clone())
+        .timeout(params.remaining);
+    if params.offset > 0 {
+        request = request.header(RANGE, format!("bytes={}-", params.offset));
+        if let Some(value) = &params.validator
+            && let Ok(header) = HeaderValue::from_str(value)
         {
             request = request.header(IF_RANGE, header);
         }
     }
-
-    let response = match request.send() {
-        Ok(response) => response,
-        Err(source) if source.is_timeout() => {
-            observer.on_response_timeout(state.requests_started, offset);
-            return Ok(None);
+    request.send().await.map_err(|source| {
+        if source.is_timeout() {
+            AttemptOutcome::ResponseTimeout
+        } else {
+            AttemptOutcome::Fatal {
+                status: None,
+                error: TransferError::Request {
+                    url: RedactedUrl::new(&params.url),
+                    source: source.without_url(),
+                },
+            }
         }
-        Err(source) => {
-            return Err(TransferError::Request {
-                url: RedactedUrl::new(req.url),
-                source: source.without_url(),
-            });
+    })
+}
+
+async fn run_attempt(
+    params: &AttemptParams,
+    mut state: TransferState,
+) -> (TransferState, AttemptOutcome) {
+    let mut response = match send_attempt(params).await {
+        Ok(response) => response,
+        Err(outcome) => return (state, outcome),
+    };
+    let status = response.status();
+    if let Err(error) = validate_status(&response, &params.url, params.refresh) {
+        return (
+            state,
+            AttemptOutcome::Fatal {
+                status: Some(status),
+                error,
+            },
+        );
+    }
+    let validated = if params.offset == 0 {
+        validate_initial_response(&mut state, &response, &params.url)
+    } else {
+        validate_resumed_response(&mut state, &response, &params.url, params.offset)
+    };
+    let expected_part = match validated {
+        Ok(expected) => expected,
+        Err(error) => {
+            return (
+                state,
+                AttemptOutcome::Fatal {
+                    status: Some(status),
+                    error,
+                },
+            );
         }
     };
-    observer.on_response_status(state.requests_started, offset, response.status());
-    validate_status(&response, req.url, req.refresh)?;
-    Ok(Some(response))
+    let outcome = match read_body_chunks(
+        &mut response,
+        &mut state,
+        &params.url,
+        params.deadline,
+        expected_part,
+    )
+    .await
+    {
+        ChunkRead::Done(body) => AttemptOutcome::Body {
+            status,
+            eof_clean: body.eof_clean,
+            read_this_response: body.read_this_response,
+            body_error: body.body_error,
+        },
+        ChunkRead::BudgetExpired => AttemptOutcome::BudgetExpired {
+            status: Some(status),
+        },
+        ChunkRead::Fatal(error) => AttemptOutcome::Fatal {
+            status: Some(status),
+            error,
+        },
+    };
+    (state, outcome)
+}
+
+fn execute_attempt(
+    req: &TransferRequest<'_>,
+    state: TransferState,
+    offset: u64,
+    remaining: Duration,
+) -> Result<(TransferState, AttemptOutcome), TransferError> {
+    let params = AttemptParams {
+        client: req.client.client.clone(),
+        deadline: req.deadline,
+        headers: req.headers.clone(),
+        offset,
+        refresh: req.refresh,
+        remaining,
+        url: req.url.clone(),
+        validator: state.if_range_value().map(str::to_owned),
+    };
+    let (done_tx, done_rx) = mpsc::sync_channel(1);
+    drop(task::spawn_on(&req.client.handle, async move {
+        let res = run_attempt(&params, state).await;
+        drop(done_tx.send(res));
+    }));
+    done_rx.recv().map_err(|source| TransferError::Body {
+        url: RedactedUrl::new(req.url),
+        source: io::Error::other(source),
+    })
+}
+
+fn incomplete_error(
+    req: &TransferRequest<'_>,
+    state: &TransferState,
+    body_error: Option<Error>,
+) -> TransferError {
+    match body_error {
+        Some(source) => TransferError::Request {
+            url: RedactedUrl::new(req.url),
+            source: source.without_url(),
+        },
+        None => TransferError::Truncated {
+            url: RedactedUrl::new(req.url),
+            expected: state.expected_total.unwrap_or(0),
+            received: state.bytes.len() as u64,
+        },
+    }
+}
+
+fn handle_incomplete_body(
+    req: &TransferRequest<'_>,
+    state: &mut TransferState,
+    eof_clean: bool,
+    read_this_response: u64,
+    reached_total: bool,
+    body_error: Option<Error>,
+) -> Result<(), TransferError> {
+    let can_resume = state.can_resume(req.resume);
+    let timed_out = body_error.as_ref().is_some_and(Error::is_timeout);
+    if timed_out {
+        if !can_resume || reached_total {
+            state.reset_body();
+        }
+        return Ok(());
+    }
+    if reached_total {
+        return Err(incomplete_error(req, state, body_error));
+    }
+    if can_resume && (!eof_clean || read_this_response > 0) {
+        return Ok(());
+    }
+    Err(incomplete_error(req, state, body_error))
 }
 
 pub(crate) fn download(req: &TransferRequest<'_>) -> Result<(Vec<u8>, u64), TransferError> {
@@ -151,57 +355,64 @@ fn download_loop(
     state: &mut TransferState,
 ) -> Result<(Vec<u8>, u64), TransferError> {
     loop {
-        let offset = if req.resumable {
+        let offset = if state.can_resume(req.resume) {
             state.bytes.len() as u64
         } else {
             0
         };
-        let Some(mut response) = send_request(req, state, offset)? else {
-            continue;
-        };
-        let expected_part = if offset == 0 {
-            validate_initial_response(state, &response, req.url)?
-        } else {
-            validate_resumed_response(state, &response, req.url, offset)?
-        };
-        let body = read_body_chunked(&mut response, state, req, expected_part)?;
-        let reached_total = state
-            .expected_total
-            .map_or(body.eof_clean, |total| (state.bytes.len() as u64) == total);
-        let complete = body.eof_clean && reached_total;
-        observer.on_body(state.requests_started, offset, state.bytes.len(), complete);
+        let remaining = req.deadline.remaining(req.url).inspect_err(|_| {
+            observer.on_budget_expired(state.requests_started, offset);
+        })?;
+        state.requests_started += 1;
+        observer.on_request(state.requests_started, offset, remaining);
 
-        if reached_total {
-            return Ok((std::mem::take(&mut state.bytes), state.requests_started));
-        }
-        if req.resumable {
-            if body.eof_clean && body.read_this_response == 0 {
-                return Err(TransferError::Truncated {
+        let moved_state = mem::take(state);
+        let (next_state, outcome) = execute_attempt(req, moved_state, offset, remaining)?;
+        *state = next_state;
+
+        match outcome {
+            AttemptOutcome::ResponseTimeout => {
+                observer.on_response_timeout(state.requests_started, offset);
+            }
+            AttemptOutcome::BudgetExpired { status } => {
+                if let Some(status) = status {
+                    observer.on_response_status(state.requests_started, offset, status);
+                }
+                observer.on_budget_expired(state.requests_started, state.bytes.len() as u64);
+                return Err(TransferError::Timeout {
                     url: RedactedUrl::new(req.url),
-                    expected: state.expected_total.unwrap_or(0),
-                    received: state.bytes.len() as u64,
                 });
             }
-            continue;
+            AttemptOutcome::Fatal { status, error } => {
+                if let Some(status) = status {
+                    observer.on_response_status(state.requests_started, offset, status);
+                }
+                return Err(error);
+            }
+            AttemptOutcome::Body {
+                status,
+                eof_clean,
+                read_this_response,
+                body_error,
+            } => {
+                observer.on_response_status(state.requests_started, offset, status);
+                let reached_total = state
+                    .expected_total
+                    .map_or(eof_clean, |total| (state.bytes.len() as u64) == total);
+                let complete = eof_clean && reached_total;
+                observer.on_body(state.requests_started, offset, state.bytes.len(), complete);
+                if complete {
+                    return Ok((mem::take(&mut state.bytes), state.requests_started));
+                }
+                handle_incomplete_body(
+                    req,
+                    state,
+                    eof_clean,
+                    read_this_response,
+                    reached_total,
+                    body_error,
+                )?;
+            }
         }
-        if body
-            .io_error
-            .as_ref()
-            .is_some_and(|error| error.kind() == ErrorKind::TimedOut)
-        {
-            state.reset_body();
-            continue;
-        }
-        return match body.io_error {
-            Some(source) => Err(TransferError::Body {
-                url: RedactedUrl::new(req.url),
-                source,
-            }),
-            None => Err(TransferError::Truncated {
-                url: RedactedUrl::new(req.url),
-                expected: state.expected_total.unwrap_or(0),
-                received: state.bytes.len() as u64,
-            }),
-        };
     }
 }

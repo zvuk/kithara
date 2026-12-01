@@ -1,9 +1,11 @@
 use std::io;
 
 use kithara_platform::time::{Duration, Instant};
-use reqwest::{StatusCode, blocking::Client, header::HeaderMap};
+use reqwest::{StatusCode, header::HeaderMap};
 use thiserror::Error;
 use url::Url;
+
+use super::TransferClient;
 
 #[derive(Clone, Debug, derive_more::Display)]
 #[display("{_0}")]
@@ -43,6 +45,13 @@ impl Deadline {
                 url: RedactedUrl::new(url),
             })
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ResumePolicy {
+    None,
+    Verified,
+    Validated,
 }
 
 #[derive(Debug, Error)]
@@ -103,12 +112,11 @@ pub(crate) trait TransferObserver {
 }
 
 pub(crate) struct TransferRequest<'a> {
-    pub(crate) client: &'a Client,
+    pub(crate) client: &'a TransferClient,
     pub(crate) deadline: Deadline,
     pub(crate) headers: &'a HeaderMap,
     pub(crate) observer: Option<&'a dyn TransferObserver>,
     pub(crate) refresh: &'a [&'static str],
-    pub(crate) resumable: bool,
-    pub(crate) stall: Duration,
+    pub(crate) resume: ResumePolicy,
     pub(crate) url: &'a Url,
 }

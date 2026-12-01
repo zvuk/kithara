@@ -10,7 +10,7 @@ pub(crate) use decrypt::decrypt_bundle;
 use decrypt::decrypt_bytes;
 pub(crate) use fetch::{flatten, hydrate};
 use playlist::{
-    PlaylistOps, active_aes128_key, collect_drm_resources, collect_plain_ciphers, playlist_urls,
+    PlaylistOps, collect_drm_resources, collect_key_routes, collect_plain_ciphers, playlist_urls,
 };
 use render::render_media_playlist;
 use types::{Cipher, Kind, Part, route};

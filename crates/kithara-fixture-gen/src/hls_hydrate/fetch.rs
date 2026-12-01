@@ -1,9 +1,8 @@
 use std::collections::BTreeMap;
 
 use hls_m3u8::{MasterPlaylist, MediaPlaylist, tags::VariantStream, types::EncryptionMethod};
-use kithara_platform::time::Duration;
 use rayon::prelude::*;
-use reqwest::{blocking::Client, header::HeaderMap};
+use reqwest::header::HeaderMap;
 use url::Url;
 
 use super::{
@@ -13,22 +12,24 @@ use super::{
 use crate::{
     context::BuildContext,
     hls_manifest::{Manifest, Resource},
-    transfer::{Deadline, RedactedUrl, TransferRequest, build_client, download},
+    transfer::{
+        Deadline, RedactedUrl, ResumePolicy, TransferClient, TransferRequest, build_client,
+        download,
+    },
 };
 
 #[derive(Clone, Copy)]
 struct FetchClients<'a> {
     deadline: Deadline,
-    key: &'a Client,
-    public: &'a Client,
+    key: &'a TransferClient,
+    public: &'a TransferClient,
     refresh: &'a [&'static str],
-    stall: Duration,
 }
 
 fn fetch_anonymous(
     clients: FetchClients<'_>,
     url: &Url,
-    resumable: bool,
+    resume: ResumePolicy,
 ) -> Result<Vec<u8>, HydrateError> {
     let headers = HeaderMap::new();
     let request = TransferRequest {
@@ -37,12 +38,22 @@ fn fetch_anonymous(
         headers: &headers,
         observer: None,
         refresh: clients.refresh,
-        resumable,
-        stall: clients.stall,
+        resume,
         url,
     };
     let (bytes, _) = download(&request)?;
     Ok(bytes)
+}
+
+fn key_url_allowed(url: &Url, allowed: &Url) -> bool {
+    matches!(url.scheme(), "https" | "http")
+        && url.scheme() == allowed.scheme()
+        && url.host_str().is_some()
+        && url.host_str() == allowed.host_str()
+        && url.port_or_known_default().is_some()
+        && url.port_or_known_default() == allowed.port_or_known_default()
+        && url.username().is_empty()
+        && url.password().is_none()
 }
 
 fn fetch_key(
@@ -52,10 +63,10 @@ fn fetch_key(
 ) -> Result<Vec<u8>, HydrateError> {
     let headers = match policy {
         Some(policy) => {
-            if url.origin() != policy.allowed_origin {
+            if !key_url_allowed(url, &policy.allowed_origin) {
                 return Err(HydrateError::KeyOrigin {
                     url: RedactedUrl::new(url),
-                    expected: policy.allowed_origin.ascii_serialization(),
+                    expected: policy.allowed_origin.origin().ascii_serialization(),
                 });
             }
             &policy.headers
@@ -68,8 +79,7 @@ fn fetch_key(
         headers,
         observer: None,
         refresh: clients.refresh,
-        resumable: false,
-        stall: clients.stall,
+        resume: ResumePolicy::None,
         url,
     };
     let (raw, _) = download(&request)?;
@@ -93,7 +103,7 @@ fn load_playlists(
     pool: &rayon::ThreadPool,
     master_url: &Url,
 ) -> Result<LoadedPlaylists, HydrateError> {
-    let master_bytes = fetch_anonymous(clients, master_url, false)?;
+    let master_bytes = fetch_anonymous(clients, master_url, ResumePolicy::None)?;
     let master = PlaylistOps::parse_playlist(
         &master_bytes,
         master_url,
@@ -103,7 +113,9 @@ fn load_playlists(
     let urls = playlist_urls(&master, master_url)?;
     let playlist_bytes = pool.install(|| {
         urls.par_iter()
-            .map(|url| fetch_anonymous(clients, url, false).map(|bytes| (url.clone(), bytes)))
+            .map(|url| {
+                fetch_anonymous(clients, url, ResumePolicy::None).map(|bytes| (url.clone(), bytes))
+            })
             .collect::<Result<Vec<_>, _>>()
     })?;
     let mut playlists = Vec::with_capacity(playlist_bytes.len());
@@ -210,7 +222,7 @@ fn store_drm_bundle(
 fn prepare_clients(
     master_url: &Url,
     options: &Options,
-) -> Result<(Client, Client, Deadline), HydrateError> {
+) -> Result<(TransferClient, TransferClient, Deadline), HydrateError> {
     let deadline = Deadline::new(options.timeout);
     let public = build_client(master_url, options.stall, true)?;
     let key = build_client(master_url, options.stall, false)?;
@@ -236,7 +248,6 @@ pub(crate) fn hydrate(
         key: &key,
         public: &public,
         refresh: options.refresh,
-        stall: options.stall,
     };
     let pool = download_pool()?;
     let loaded = load_playlists(clients, &pool, master_url)?;
@@ -250,7 +261,10 @@ pub(crate) fn hydrate(
     let media = pool.install(|| {
         media_urls
             .par_iter()
-            .map(|url| fetch_anonymous(clients, url, true).map(|bytes| (url.clone(), bytes)))
+            .map(|url| {
+                fetch_anonymous(clients, url, ResumePolicy::Validated)
+                    .map(|bytes| (url.clone(), bytes))
+            })
             .collect::<Result<Vec<_>, _>>()
     })?;
     store_drm_bundle(context, loaded, &keys, media, master_url)
@@ -266,9 +280,8 @@ pub(crate) fn flatten(master_url: &Url, options: &Options) -> Result<Vec<u8>, Hy
         key: &key,
         public: &public,
         refresh: options.refresh,
-        stall: options.stall,
     };
-    let master_bytes = fetch_anonymous(clients, master_url, false)?;
+    let master_bytes = fetch_anonymous(clients, master_url, ResumePolicy::None)?;
     let master = PlaylistOps::parse_playlist(
         &master_bytes,
         master_url,
@@ -287,7 +300,7 @@ pub(crate) fn flatten(master_url: &Url, options: &Options) -> Result<Vec<u8>, Hy
             url: RedactedUrl::new(master_url),
         })?;
     let playlist_url = PlaylistOps::resolve(master_url, widest.1)?;
-    let bytes = fetch_anonymous(clients, &playlist_url, false)?;
+    let bytes = fetch_anonymous(clients, &playlist_url, ResumePolicy::None)?;
     let playlist = PlaylistOps::parse_playlist(
         &bytes,
         &playlist_url,
@@ -304,7 +317,7 @@ pub(crate) fn flatten(master_url: &Url, options: &Options) -> Result<Vec<u8>, Hy
         parts
             .par_iter()
             .map(|(url, cipher)| {
-                let bytes = fetch_anonymous(clients, url, true)?;
+                let bytes = fetch_anonymous(clients, url, ResumePolicy::Validated)?;
                 let Some(cipher) = cipher else {
                     return Ok(bytes);
                 };

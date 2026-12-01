@@ -2,7 +2,9 @@
 
 use std::fmt::Write as _;
 
-use hls_m3u8::{MasterPlaylist, MediaPlaylist, tags::VariantStream, types::PlaylistType};
+use hls_m3u8::{
+    Decryptable, MasterPlaylist, MediaPlaylist, tags::VariantStream, types::PlaylistType,
+};
 use kithara_drm::{DecryptContext, aes128_cbc_process_chunk};
 use kithara_platform::time::Duration;
 #[cfg(all(test, target_os = "android"))]
@@ -150,7 +152,7 @@ fn assert_bundle_with_labels(
                 maps += 1;
                 assert_route(bundle, map.uri());
             }
-            for key in segment.keys.iter().filter_map(|key| key.as_ref()) {
+            for key in segment.keys() {
                 keys += 1;
                 assert_route(bundle, key.uri());
             }
@@ -238,7 +240,7 @@ fn assert_long_golden(bundle: &HlsBundle, encrypted: bool) {
                 "{playlist_route} segment {index} map placement"
             );
             assert_eq!(
-                segment.keys.iter().any(|key| key.as_ref().is_some()),
+                !segment.keys().is_empty(),
                 encrypted,
                 "{playlist_route} segment {index} key presence"
             );
@@ -622,11 +624,11 @@ mod remote {
                     assert_route(bundle, map.uri());
                 }
                 assert_eq!(
-                    segment.keys.iter().any(|key| key.as_ref().is_some()),
+                    !segment.keys().is_empty(),
                     encrypted,
                     "{playlist_route} segment {index} key presence"
                 );
-                for key in segment.keys.iter().filter_map(|key| key.as_ref()) {
+                for key in segment.keys() {
                     assert_route(bundle, key.uri());
                 }
                 let actual = segment.duration.duration().as_secs_f64();
@@ -754,20 +756,13 @@ mod remote {
         }
     }
 
-    fn assert_real_track_asset(
+    fn assert_unavailable_asset(
         asset: &Asset,
         result: Result<&'static HlsBundle, &'static HlsBundleError>,
-        encrypted: bool,
-    ) -> Option<&'static HlsBundle> {
-        match (asset.entry().unavailable, result) {
-            (None, Ok(bundle)) => {
-                assert_recorded_topology(bundle, encrypted);
-                Some(bundle)
-            }
-            (
-                Some(expected),
-                Err(HlsBundleError::Asset(AssetError::Unavailable { reason, .. })),
-            ) => {
+        expected: &str,
+    ) {
+        match result {
+            Err(HlsBundleError::Asset(AssetError::Unavailable { reason, .. })) => {
                 assert_eq!(
                     reason,
                     expected,
@@ -783,30 +778,49 @@ mod remote {
                     asset.entry().name,
                     asset.entry().path
                 );
-                None
             }
-            (recorded, actual) => panic!(
-                "unexpected bundle state for {} (recorded unavailable={recorded:?}): {}",
-                asset.entry().name,
-                actual.map_or_else(ToString::to_string, |_| "Ok".to_owned()),
+            Ok(_) => panic!(
+                "expected unavailable {} ({expected}), got Ok",
+                asset.entry().name
+            ),
+            Err(other) => panic!(
+                "unexpected error for {} (expected Unavailable `{expected}`): {other}",
+                asset.entry().name
             ),
         }
     }
 
     #[kithara::test(native, flash(false))]
     fn hydrated_zvuk_112355726_bundles_match_recorded_topology_and_decrypt_to_plain() {
-        let drm = assert_real_track_asset(
-            &assets::remote_hls_bundle_zvuk_112355726_1_drm(),
-            zvuk_112355726_drm(),
-            true,
-        );
-        let plain = assert_real_track_asset(
-            &assets::remote_hls_plain_zvuk_112355726_1(),
-            zvuk_112355726_plain(),
-            false,
-        );
-        if let (Some(drm), Some(plain)) = (drm, plain) {
-            assert_drm_decrypts_to_plain(drm, plain);
+        let drm_asset = assets::remote_hls_bundle_zvuk_112355726_1_drm();
+        let plain_asset = assets::remote_hls_plain_zvuk_112355726_1();
+        match (
+            drm_asset.entry().unavailable,
+            plain_asset.entry().unavailable,
+        ) {
+            (None, None) => {
+                let drm = zvuk_112355726_drm().expect("DRM bundle must be available");
+                let plain = zvuk_112355726_plain().expect("plain bundle must be available");
+                assert_recorded_topology(drm, true);
+                assert_recorded_topology(plain, false);
+                assert_drm_decrypts_to_plain(drm, plain);
+            }
+            (Some(drm_reason), Some(plain_reason)) => {
+                assert!(
+                    plain_reason.contains(
+                        "dependency `remote_hls_bundle_zvuk_112355726_1_drm` unavailable:"
+                    ),
+                    "plain unavailability `{plain_reason}` did not propagate from DRM `{drm_reason}`"
+                );
+                assert_unavailable_asset(&drm_asset, zvuk_112355726_drm(), drm_reason);
+                assert_unavailable_asset(&plain_asset, zvuk_112355726_plain(), plain_reason);
+            }
+            (None, Some(plain_reason)) => panic!(
+                "DRM bundle succeeded, so derived plain bundle must also succeed; recorded plain unavailability: {plain_reason}"
+            ),
+            (Some(drm_reason), None) => panic!(
+                "DRM bundle unavailable ({drm_reason}), so derived plain bundle cannot be available"
+            ),
         }
     }
 }
