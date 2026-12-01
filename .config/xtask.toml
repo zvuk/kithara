@@ -613,6 +613,37 @@ RUST_LOG = "warn,flash::hang=debug,kithara_platform::no_block=debug,kithara_queu
 KITHARA_HANG_DUMP_DIR = "hang"
 KITHARA_NO_BLOCK_LOG = "no-block.log"
 
+[affected."tests/bin/wasm_test_runner/**"]
+configurations = ["web-chromium", "web-firefox", "apple-safari"]
+
+[affected."tests/wasm-runner-fixture/**"]
+configurations = ["web-chromium", "web-firefox", "apple-safari"]
+
+[affected."Cargo.lock"]
+packages = [
+  "kithara-devtools",
+  "kithara-devtools-test",
+  "kithara-wasm-test-runner",
+  "xtask",
+]
+
+[affected."**/Cargo.toml"]
+packages = ["kithara-devtools", "kithara-devtools-arch", "xtask"]
+
+[affected."justfile"]
+packages = ["kithara-devtools", "xtask"]
+
+[affected.".config/just/**"]
+packages = ["kithara-devtools", "xtask"]
+
+[affected.".config/xtask.toml"]
+packages = [
+  "kithara-devtools",
+  "kithara-devtools-context",
+  "kithara-devtools-test",
+  "xtask",
+]
+
 [test]
 default_lane = "workspace"
 default_backend = "wreq"
@@ -1448,7 +1479,7 @@ flash = false
 backend = "apple"
 
 [ext.xtask.cache]
-extra_inputs = ["docker/ci.Dockerfile"]
+extra_inputs = [".config/ci-pins.toml", "docker/ci.Dockerfile"]
 keep_generations = 2
 generation_grace_secs = 3600
 
@@ -4029,6 +4060,7 @@ semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
   "ios-simulator",
 ], reports = [
   "apple-ios-test-junit",
+  "apple-ios-test-rust-junit",
 ] }
 sources = [".gitlab/ci/apple.yml", "xtask/src/ci/run.rs"]
 needs = ["apple-xcframework"]

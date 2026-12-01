@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, path::Path};
 
 use serde_json::{Value, json};
 
@@ -65,6 +65,46 @@ fn a_dependency_feature_profile_or_edge_change_invalidates_its_roots() {
         baseline,
         parsed(&unrelated).selected_roots(&packages).unwrap()
     );
+}
+
+#[test]
+fn an_affected_unit_reaches_only_its_dependent_roots() {
+    let graph = parsed(&graph());
+    let targets = graph.affected_targets(|_, path, _| path == Path::new("/shared/lib.rs"));
+    assert_eq!(targets.len(), 1);
+    assert_eq!(targets.first().unwrap().package, "required");
+}
+
+#[test]
+fn graph_digests_do_not_change_with_the_checkout_path() {
+    let base = tempfile::tempdir().unwrap();
+    let head = tempfile::tempdir().unwrap();
+    let at = |root: &Path| {
+        let mut value = graph();
+        for index in 0..3 {
+            let unit = &mut value["units"][index];
+            let package = unit["pkg_id"].as_str().unwrap().to_owned();
+            let path = root.join(&package);
+            let url = url::Url::from_directory_path(&path).unwrap();
+            unit["pkg_id"] = json!(format!("path+{}#0.1.0", url.as_str().trim_end_matches('/')));
+            unit["target"]["src_path"] = json!(path.join("lib.rs"));
+        }
+        value
+    };
+    let old = parsed(&at(base.path()));
+    let mut new = at(head.path());
+    assert!(
+        parsed(&new)
+            .changed_targets(head.path(), &old, base.path())
+            .unwrap()
+            .is_empty()
+    );
+    new["units"][1]["features"] = json!(["extra"]);
+    let affected = parsed(&new)
+        .changed_targets(head.path(), &old, base.path())
+        .unwrap();
+    assert_eq!(affected.len(), 1);
+    assert_eq!(affected.first().unwrap().name, "required");
 }
 
 #[test]

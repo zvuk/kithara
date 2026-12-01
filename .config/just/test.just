@@ -18,6 +18,10 @@ run *ARGS:
 census *ARGS:
     just _xtask test-census "$@"
 
+[positional-arguments]
+affected *ARGS:
+    just _xtask affected "$@"
+
 all:
     just test
     just test run --lane=doc
