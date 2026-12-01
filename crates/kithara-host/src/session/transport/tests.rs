@@ -1171,7 +1171,10 @@ fn repeated_tempo_preserves_the_active_approach_before_and_after_its_receipt(
     #[case] initial: f64,
     #[case] repeated: f64,
 ) {
-    assert_eq!(tempo(initial).beats_per_second(), tempo(repeated).beats_per_second());
+    assert_eq!(
+        tempo(initial).beats_per_second(),
+        tempo(repeated).beats_per_second()
+    );
     let mut state = owned_session();
     assert_eq!(render(&mut state, 0), Ok(()));
     begin_pass_at(&mut state, 0);

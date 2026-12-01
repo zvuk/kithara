@@ -632,7 +632,9 @@ mod paused_preparation {
                 return;
             }
             self.frames += u64::try_from(frames).expect("bounded output block");
-            if self.frames > self.limit && let Some(overrun) = self.overrun.take() {
+            if self.frames > self.limit
+                && let Some(overrun) = self.overrun.take()
+            {
                 let _ = overrun.send(Some(self.frames));
             }
         }
@@ -705,10 +707,9 @@ mod paused_preparation {
                 .await
                 .expect("observe the real output clock");
             let preparation_item = harness.decks[0].current().expect("gated seek item").id;
-            let preparation_seek = u64::try_from(
-                harness.decks[0].observe(|observation| observation.seeks.len()),
-            )
-            .expect("bounded seek observation history");
+            let preparation_seek =
+                u64::try_from(harness.decks[0].observe(|observation| observation.seeks.len()))
+                    .expect("bounded seek observation history");
             let release = kithara::platform::tokio::task::spawn(async move {
                 let deadline = Instant::now() + LOAD_TIMEOUT;
                 kithara_test_utils::wait_until(LOAD_TIMEOUT, "seek segment requested", || {
@@ -746,8 +747,12 @@ mod paused_preparation {
                 };
                 assert!(gate.requested() > 0, "the withheld segment is load-bearing");
                 gate.release();
-                released.send(()).expect("the output observer remains attached");
-                report.await.expect("the output observer closes its preparation report")
+                released
+                    .send(())
+                    .expect("the output observer remains attached");
+                report
+                    .await
+                    .expect("the output observer closes its preparation report")
             });
             hang_tick!("prepare the paused source and confirm audible PCM".to_owned());
             harness.run_operations(PAUSED_SYNC).await;
