@@ -70,9 +70,6 @@ fn generate(args: TestArgs, func: ItemFn) -> syn::Result<TokenStream2> {
     // platform time calls then use the same mode in the body and its callees.
 
     let mut tests = TokenStream2::new();
-    if args.flags().contains(TestFlags::WASM_ONLY) {
-        tests.extend(make_dedicated_worker_config());
-    }
     let variant = Variant {
         func: &func,
         params: &params,
@@ -276,8 +273,7 @@ pub(crate) struct GenCtx<'a> {
 }
 
 /// wasm-only: `cfg(wasm32)` + `wasm_bindgen_test`, no native counterpart.
-/// The caller emits the `run_in_dedicated_worker` config once per function
-/// so the runner uses a browser Web Worker (required by wasm-bindgen-rayon).
+/// Each enabled variant carries its dedicated-worker configuration.
 fn generate_wasm_only(ctx: &GenCtx<'_>) -> TokenStream2 {
     let name = ctx.fn_name;
     let preamble = make_preamble(ctx.params, ctx.case_values);
@@ -293,9 +289,11 @@ fn generate_wasm_only(ctx: &GenCtx<'_>) -> TokenStream2 {
     let wrapped = finalize_body(&with_timeout, ctx.args, name, true);
     let serial_guard = make_wasm_serial_guard(ctx.args);
     let remaining_attrs = ctx.remaining_attrs;
+    let worker_config = make_dedicated_worker_config(remaining_attrs);
     let vis = ctx.vis;
     let ret_type = ctx.ret_type;
     quote! {
+        #worker_config
         #(#remaining_attrs)*
         #[cfg(target_arch = "wasm32")]
         #[wasm_bindgen_test::wasm_bindgen_test]
@@ -843,6 +841,68 @@ mod tests {
         let tests = emitted_test_sources("native, flash(true)", "fn contract() {}")?;
         assert!(!tests[0].1.contains("cfg (feature = \"flash\")"));
         Ok(())
+    }
+
+    #[test]
+    fn worker_configuration_requires_an_enabled_wasm_case() -> syn::Result<()> {
+        for mode in ["wasm", "browser", "native, browser", "tokio, browser"] {
+            let file = syn::parse2::<syn::File>(generate(
+                syn::parse_str(&format!("{mode}, feature = \"extra\""))?,
+                syn::parse_str(
+                    "#[case::first(feature = \"first\", 1)] \
+                     #[case::second(feature = \"second\", 2)] \
+                     fn contract(#[case] value: u8) {}",
+                )?,
+            )?)?;
+            for features in [
+                &[][..],
+                &["first", "second"][..],
+                &["extra"][..],
+                &["extra", "first"][..],
+                &["extra", "second"][..],
+                &["extra", "first", "second"][..],
+            ] {
+                let mut enabled = 0;
+                for item in &file.items {
+                    let syn::Item::Const(config) = item else {
+                        continue;
+                    };
+                    let mut included = true;
+                    for attr in config
+                        .attrs
+                        .iter()
+                        .filter(|attr| attr.path().is_ident("cfg"))
+                    {
+                        included &= test_cfg_matches(&attr.parse_args()?, "wasm32", features)?;
+                    }
+                    enabled += usize::from(included);
+                }
+                let expected = if features.contains(&"extra") {
+                    usize::from(features.contains(&"first")) + usize::from(features.contains(&"second"))
+                } else {
+                    0
+                };
+                assert_eq!(enabled, expected, "{mode}, {features:?}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_function_platforms_are_rejected_before_mode_validation() {
+        for args in [
+            "platform = android, platform = apple",
+            "platform = default, platform = android",
+            "wasm, platform = all, platform = default",
+        ] {
+            let error = syn::parse_str::<TestArgs>(args)
+                .err()
+                .expect("repeated platform");
+            assert!(
+                error.to_string().contains("platform is repeated"),
+                "{args}: {error}"
+            );
+        }
     }
 
     #[test]

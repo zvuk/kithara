@@ -45,6 +45,17 @@ impl Parse for CaseArgs {
 }
 
 impl CaseArgs {
+    /// Read declaration prefixes without interpreting a macro template's input values.
+    ///
+    /// # Errors
+    /// Rejects invalid or repeated platform and feature declarations.
+    pub fn parse_declaration(input: ParseStream<'_>) -> syn::Result<Self> {
+        let mut args = Self::default();
+        args.parse_prefixes(input)?;
+        let _ = input.parse::<TokenStream>()?;
+        Ok(args)
+    }
+
     fn parse_prefixes(&mut self, input: ParseStream<'_>) -> syn::Result<()> {
         while input
             .fork()

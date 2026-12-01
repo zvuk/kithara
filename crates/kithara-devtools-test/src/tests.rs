@@ -267,9 +267,9 @@ pub(super) fn synthetic_project() -> ProjectConfig {
             lanes,
             net_backends,
             platforms: BTreeMap::from([(
-                "demo-os".to_owned(),
+                "android".to_owned(),
                 kithara_devtools_context::common::project::TestPlatformConfig {
-                    filter: "test(/(^|::)platform_demo_os_/)".to_owned(),
+                    filter: "test(/(^|::)platform_android_/)".to_owned(),
                 },
             )]),
             required: kithara_devtools_context::common::project::TestRequiredConfig::default(),
@@ -1502,7 +1502,7 @@ fn a_narrowed_request_runs_only_what_every_filterset_selects() {
 #[test]
 fn a_platform_restricted_request_runs_only_the_declared_tests() {
     let project = synthetic_project();
-    let request = request_of(&["--platform=demo-os", "--narrow=test(seek)", "-E", "test(a)"])
+    let request = request_of(&["--platform=android", "--narrow=test(seek)", "-E", "test(a)"])
         .expect("parse request");
 
     let filtered = args_of(&lane_command(&project.test, "loom", &request).expect("command"));
@@ -1511,13 +1511,13 @@ fn a_platform_restricted_request_runs_only_the_declared_tests() {
     assert_eq!(
         filtersets(&filtered),
         [
-            "(((test(loom_model_)) & ((test(/(^|::)platform_demo_os_/)))) & ((test(seek)))) & ((test(a)))"
+            "(((test(loom_model_)) & ((test(/(^|::)platform_android_/)))) & ((test(seek)))) & ((test(a)))"
         ],
         "{filtered:?}"
     );
     assert_eq!(
         filtersets(&unfiltered),
-        ["((test(/(^|::)platform_demo_os_/)) & ((test(seek)))) & ((test(a)))"],
+        ["((test(/(^|::)platform_android_/)) & ((test(seek)))) & ((test(a)))"],
         "{unfiltered:?}"
     );
     assert!(
@@ -1539,7 +1539,7 @@ fn an_unknown_platform_is_refused_with_the_known_ones() {
         lane_command(&project.test, "workspace", &request).expect_err("an unknown platform");
     let message = format!("{error:#}");
     assert!(
-        message.contains("`plan9`") && message.contains("demo-os"),
+        message.contains("`plan9`") && message.contains("android"),
         "{message}"
     );
     for args in [
@@ -1634,7 +1634,7 @@ fn narrowing_workspace() -> (TempDir, ProjectConfig) {
     fs::write(root.join("demo-net/src/outer/nested.rs"), "mod leaf;\n").expect("net nested");
     fs::write(
         root.join("demo-net/src/outer/nested/leaf.rs"),
-        "#[kithara::test(platform = demo_os)]\nfn net_platform_contract() {}\n",
+        "#[kithara::test(platform = android)]\nfn net_platform_contract() {}\n",
     )
     .expect("net leaf");
     fs::write(
@@ -1653,16 +1653,16 @@ fn narrowing_workspace() -> (TempDir, ProjectConfig) {
     .expect("support manifest");
     fs::write(
         root.join("demo-support/src/lib.rs"),
-        "// platform = demo_os\npub const MARKER: &str = \"platform = demo_os\";\n",
+        "// platform = android\npub const MARKER: &str = \"platform = android\";\n",
     )
     .expect("support lib");
 
     let mut project = synthetic_project();
     project.test.features.clear();
     project.test.platforms.insert(
-        "mobile-sim".to_owned(),
+        "ios".to_owned(),
         kithara_devtools_context::common::project::TestPlatformConfig {
-            filter: "test(/(^|::)platform_mobile_sim_/)".to_owned(),
+            filter: "test(/(^|::)platform_ios_/)".to_owned(),
         },
     );
     project.test.net_backends.insert(
@@ -1741,15 +1741,15 @@ fn write_narrowing_suite(root: &Path) {
         "#[kithara::test]\nfn portable_case() {}\n\
          #[kithara::test]\n\
          #[case::portable(0)]\n\
-         #[case::native(platform = demo_os, 1)]\n\
-         #[case::sim(platform = mobile_sim, 2)]\n\
+         #[case::native(platform = android, 1)]\n\
+         #[case::sim(platform = ios, 2)]\n\
          fn mixed_contract() {}\n",
     )
     .expect("suite cases");
     fs::write(root.join("demo-suite/custom_dir/entry.rs"), "mod sub;\n").expect("custom entry");
     fs::write(
         root.join("demo-suite/custom_dir/sub.rs"),
-        "#[kithara::test(platform = mobile_sim)]\nfn sim_custom_contract() {}\n",
+        "#[kithara::test(platform = ios)]\nfn sim_custom_contract() {}\n",
     )
     .expect("custom sub");
     fs::write(
@@ -1759,7 +1759,7 @@ fn write_narrowing_suite(root: &Path) {
     .expect("other test");
     fs::write(
         root.join("demo-suite/tests/gated.rs"),
-        "#[kithara::test(platform = demo_os)]\nfn gated_contract() {}\n",
+        "#[kithara::test(platform = android)]\nfn gated_contract() {}\n",
     )
     .expect("gated test");
 }
@@ -1804,7 +1804,7 @@ fn narrow_package_restricts_build_to_that_package_and_projects_facade_features()
 #[test]
 fn platform_restriction_narrows_build_to_declaring_packages_and_targets() {
     let (temp, project) = narrowing_workspace();
-    let request = request_of(&["--lane=platform-lane", "--platform=demo-os", "--flash=on"])
+    let request = request_of(&["--lane=platform-lane", "--platform=android", "--flash=on"])
         .expect("parse request");
 
     let lane = requested_lane_for_workspace(
@@ -1826,7 +1826,7 @@ fn platform_restriction_narrows_build_to_declaring_packages_and_targets() {
     assert_eq!(lane.cargo.tests, ["suite"]);
     assert_eq!(
         filtersets(&args),
-        ["test(/(^|::)platform_demo_os_/)"],
+        ["test(/(^|::)platform_android_/)"],
         "mixed binary keeps exact platform filter: {args:?}"
     );
     assert!(
@@ -1852,7 +1852,7 @@ fn arbitrary_configured_platform_selects_mixed_and_custom_path_targets() {
         temp.path(),
         &[
             "--lane=platform-lane",
-            "--platform=mobile-sim",
+            "--platform=ios",
             "--flash=off",
             "--target",
             "aarch64-apple-ios-sim",
@@ -1860,7 +1860,7 @@ fn arbitrary_configured_platform_selects_mixed_and_custom_path_targets() {
         .map(str::to_owned),
         test_targets_for_platform,
     )
-    .expect("narrowed mobile-sim lane");
+    .expect("narrowed ios lane");
     let args = args_of(
         &lane
             .command(NextestAction::Run, &passthrough)
@@ -1870,7 +1870,7 @@ fn arbitrary_configured_platform_selects_mixed_and_custom_path_targets() {
     assert_eq!(lane.cargo.packages, ["demo-suite"]);
     assert!(!lane.cargo.lib, "{args:?}");
     assert_eq!(lane.cargo.tests, ["custom_suite", "suite"]);
-    assert_eq!(filtersets(&args), ["test(/(^|::)platform_mobile_sim_/)"]);
+    assert_eq!(filtersets(&args), ["test(/(^|::)platform_ios_/)"]);
     assert!(
         args.windows(2)
             .any(|pair| pair == ["--target", "aarch64-apple-ios-sim"]),
@@ -1883,7 +1883,7 @@ fn lane_filter_platform_and_narrow_intersect_packages_and_targets() {
     let (temp, project) = narrowing_workspace();
     let by_narrow = request_of(&[
         "--lane=platform-lane",
-        "--platform=demo-os",
+        "--platform=android",
         "--narrow=package(=demo-suite)",
         "--flash=off",
     ])
@@ -1902,7 +1902,7 @@ fn lane_filter_platform_and_narrow_intersect_packages_and_targets() {
 
     let by_lane_filter = request_of(&[
         "--lane=filtered-lane",
-        "--platform=mobile-sim",
+        "--platform=ios",
         "--flash=off",
     ])
     .expect("parse filtered-lane request");
@@ -1924,7 +1924,7 @@ fn empty_platform_or_narrow_selection_fails_without_building_the_whole_lane() {
     let (temp, project) = narrowing_workspace();
 
     let empty_platform =
-        request_of(&["--lane=support-only", "--platform=demo-os"]).expect("parse platform request");
+        request_of(&["--lane=support-only", "--platform=android"]).expect("parse platform request");
     let platform_error = requested_lane_for_workspace(
         &project.test,
         temp.path(),
@@ -1934,7 +1934,7 @@ fn empty_platform_or_narrow_selection_fails_without_building_the_whole_lane() {
     )
     .expect_err("no platform tests in demo-support");
     assert!(
-        format!("{platform_error:#}").contains("matches no test targets for platform `demo-os`"),
+        format!("{platform_error:#}").contains("matches no test targets for platform `android`"),
         "{platform_error:#}"
     );
 
@@ -1976,7 +1976,7 @@ fn an_inactive_same_named_target_cannot_expand_a_platform_build() {
     .expect("pkg-a manifest");
     fs::write(
         root.join("pkg-a/tests/suite.rs"),
-        "#[kithara::test(platform = demo_os)]\nfn a_contract() {}\n",
+        "#[kithara::test(platform = android)]\nfn a_contract() {}\n",
     )
     .expect("pkg-a suite");
     fs::write(root.join("pkg-a/tests/unused.rs"), "").expect("pkg-a unused");
@@ -1991,14 +1991,14 @@ fn an_inactive_same_named_target_cannot_expand_a_platform_build() {
     .expect("pkg-b manifest");
     fs::write(
         root.join("pkg-b/src/lib.rs"),
-        "#[kithara::test(platform = demo_os)]\nfn b_contract() {}\n",
+        "#[kithara::test(platform = android)]\nfn b_contract() {}\n",
     )
     .expect("pkg-b lib");
     fs::write(root.join("pkg-b/tests/suite.rs"), "").expect("pkg-b suite");
 
     let mut project = synthetic_project();
     project.test.features.clear();
-    let request = request_of(&["--platform=demo-os", "--flash=off"]).expect("parse request");
+    let request = request_of(&["--platform=android", "--flash=off"]).expect("parse request");
     let error = requested_lane_for_workspace(
         &project.test,
         root,

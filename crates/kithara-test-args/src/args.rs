@@ -213,6 +213,9 @@ impl Parse for TestArgs {
                     args.set_soft_fail_patterns(parse_soft_fail(input, &ident)?);
                 }
                 "platform" => {
+                    if !args.platform.is_empty() {
+                        return Err(Error::new(ident.span(), "platform is repeated"));
+                    }
                     args.set_platform(parse_platform(input)?);
                 }
                 "feature" => {
