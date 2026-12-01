@@ -139,7 +139,9 @@ let pools = AppPools::builder(OverallBudget(64 * 1024 * 1024))
     .samples(config())
     .build()
     .expect("pool fits");
-assert!(pools.get::<u8>().capacity() > 0);
+let mut bytes = pools.get::<u8>();
+bytes.try_extend_from_slice(b"pcm").expect("within budget");
+assert_eq!(&bytes[..], b"pcm");
 ```
 
 `kithara-bufpool` re-exports the derive beside `PoolSlot`. The expansion names

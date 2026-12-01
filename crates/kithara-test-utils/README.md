@@ -32,21 +32,16 @@ With `test` enabled, browser suites can install `test::OutputStartupProbe` befor
 constructing an output and await `snapshot()` before checking startup readiness. Collection is
 bounded to 100ms and restores the observed browser hooks, including on timeout.
 
-For trait mocks:
+For trait mocks; the generated `ServiceMock` exists only under `cfg(test)` or
+the consumer's `mock` feature:
 
 ```rust
-use kithara_test_utils::{
-    kithara,
-    mock::{MockFn as _, Unimock, matching},
-};
+use kithara_test_utils::kithara;
 
 #[kithara::mock]
 trait Service {
     fn get(&self) -> u64;
 }
-
-let svc = Unimock::new(ServiceMock::get.next_call(matching!()).returns(7));
-assert_eq!(svc.get(), 7);
 ```
 
 Probe sites compile to no-ops unless the emitting crate's `usdt` feature is

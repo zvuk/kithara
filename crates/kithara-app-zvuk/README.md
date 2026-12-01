@@ -32,6 +32,7 @@ use kithara_net::{ByteStream, Headers, Net, NetError, RangeSpec};
 use kithara_platform::{CancelScope, tokio::runtime::Builder};
 use url::Url;
 
+#[derive(Clone)]
 struct OfflineNet;
 
 #[async_trait::async_trait]
@@ -47,9 +48,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(Source::FACTORY.id, "zvuk");
     let rt = Builder::new_current_thread().enable_all().build()?;
     let scope = CancelScope::new(None);
-    let client = Client::with_transports(OfflineNet, OfflineNet, &Config::default());
+    let config: Config = serde_json::from_str(r#"{"user_agent": "example"}"#)?;
+    let client = Client::with_transports(OfflineNet, OfflineNet, &config);
     let secrets = Secrets::new(keyring_core::mock::Store::new());
-    let reg = Source::registered(client, secrets, Arc::new(|_| Ok(())), rt.handle(), scope.token(), None)?;
+    let reg = Source::registered()
+        .client(client)
+        .secrets(secrets)
+        .open(Arc::new(|_: &Url| Ok(())))
+        .runtime(rt.handle())
+        .cancel(scope.token())
+        .call()?;
     assert_eq!(reg.page().id, "zvuk");
     assert!(!reg.page().endpoints.is_empty());
     assert!(reg.fills().count() >= 1);
