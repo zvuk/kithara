@@ -1,6 +1,9 @@
 #![forbid(unsafe_code)]
 
-use std::ops::Range;
+use std::{
+    ops::Range,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use delegate::delegate;
 use kithara_abr::{AbrHandle, AbrState};
@@ -70,6 +73,8 @@ where
     activity: Activity,
     activity_writer: Mutex<Option<ActivityWriter>>,
     signal: SizeSignal,
+    /// Version of the inputs to the resident plans' next dispatch.
+    dispatch_generation: AtomicU64,
 }
 
 impl<S> HlsCoord<S>
@@ -122,7 +127,16 @@ where
             emit: env.emit,
             sessions: SessionSlots::new(active_session),
             signal: env.signal,
+            dispatch_generation: AtomicU64::default(),
         }
+    }
+
+    pub(crate) fn dispatch_generation(&self) -> u64 {
+        self.dispatch_generation.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn dispatch_inputs_changed(&self) {
+        self.dispatch_generation.fetch_add(1, Ordering::Release);
     }
 
     pub(crate) fn activity(&self) -> Activity {
@@ -700,12 +714,177 @@ pub(super) mod tests {
             .await
             .expect("one segment command");
         assert_eq!(commands.len(), 1);
-        let acquire = usdt::last("segment_resource_acquired").expect("segment acquisition probe");
-        assert_eq!(acquire.field("acquired"), Some(1));
-        assert_ne!(
-            acquire.thread, runtime_thread,
-            "segment acquisition ran on the async runtime thread"
+        let acquisitions = usdt::events_of("segment_resource_acquired");
+        assert!(!acquisitions.is_empty(), "segment acquisition probe");
+        assert!(
+            acquisitions
+                .iter()
+                .any(|event| event.field("acquired") == Some(1))
         );
+        for acquire in acquisitions {
+            assert_ne!(
+                acquire.thread, runtime_thread,
+                "segment acquisition ran on the async runtime thread"
+            );
+        }
+    }
+
+    #[kithara::test(tokio, native, flash(false), timeout(Duration::from_secs(5)))]
+    async fn two_idle_hls_peers_do_not_rescan_on_shared_downloader_polls() {
+        use axum::{Router, routing::get};
+        use kithara_download::FetchCmd;
+        use kithara_test_utils::{TestHttpServer, test::usdt};
+
+        let server =
+            TestHttpServer::new(Router::new().route("/wake", get(|| async { "wake" }))).await;
+        let (first, _, _, _, first_slots) = switch_coord_slots(AbrReason::ManualOverride, 1, 1);
+        let (second, _, _, _, second_slots) = switch_coord_slots(AbrReason::ManualOverride, 1, 1);
+        assert!(first_slots[0].mark_loaded());
+        assert!(second_slots[0].mark_loaded());
+        let downloader = first.config.downloader.clone();
+        let scope = usdt::scope();
+        let handles =
+            [first, second].map(|coord| downloader.register(activate_test_peer(coord), None));
+
+        // Each idle batch checks its active plan twice. Imperative requests
+        // drive the same registry without changing either HLS plan.
+        scope
+            .wait_for(|events| events.iter().filter(|e| e.probe == "dispatch_from").count() >= 4)
+            .await;
+        for handle in &handles {
+            handle
+                .execute(FetchCmd::get(server.url("/wake")).build())
+                .await
+                .expect("unrelated registry work completed");
+        }
+        assert_eq!(usdt::count("dispatch_from"), 4, "idle peers rescanned");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn single_blocking_worker_test(future: impl Future<Output = ()>) {
+        kithara_platform::tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()
+            .expect("test runtime")
+            .block_on(future);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn occupy_blocking_worker() -> (
+        std::sync::mpsc::Sender<()>,
+        kithara_platform::tokio::task::JoinHandle<()>,
+    ) {
+        let (entered, started) = kithara_platform::tokio::sync::oneshot::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        let worker = kithara_platform::tokio::task::spawn_sync(move || {
+            let _ = entered.send(());
+            let _ = released.recv();
+        });
+        started.await.expect("blocking worker occupied");
+        (release, worker)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn activate_test_peer(
+        coord: Arc<TestHlsCoord>,
+    ) -> Arc<crate::peer::HlsPeer<crate::test_pools::TestPools>> {
+        let peer = Arc::new(crate::peer::HlsPeer::new(
+            coord.activity(),
+            AbrMode::manual(0),
+            coord.cancel.clone(),
+        ));
+        let (_evict, eviction_rx) = kithara_platform::tokio::sync::mpsc::unbounded_channel();
+        peer.activate(coord, eviction_rx);
+        peer
+    }
+
+    #[kithara::test(native, flash(false), timeout(Duration::from_secs(5)))]
+    #[case::capacity_exhausted(false)]
+    #[case::track_cancelled(true)]
+    fn pending_acquisition_has_one_owner(#[case] cancel_track: bool) {
+        use std::{
+            future::poll_fn,
+            task::{Context, Waker},
+        };
+
+        use kithara_download::Peer;
+        use kithara_platform::tokio::task::spawn_sync;
+        use kithara_test_utils::test::usdt;
+
+        single_blocking_worker_test(async {
+            let (coord, _, _, _, slots) = switch_coord_slots(AbrReason::ManualOverride, 1, 1);
+            let peer = activate_test_peer(Arc::clone(&coord));
+            let (release, occupied) = occupy_blocking_worker().await;
+            let _scope = usdt::scope();
+            assert!(
+                peer.poll_next(&mut Context::from_waker(Waker::noop()), 1)
+                    .is_pending()
+            );
+
+            if cancel_track {
+                coord.cancel.cancel();
+                peer.teardown();
+            }
+            release.send(()).expect("release blocking worker");
+            occupied.await.expect("worker released");
+            if cancel_track {
+                spawn_sync(|| {}).await.expect("acquisition queue drained");
+                assert_eq!(usdt::count("dispatch_from"), 0, "teardown dispatched work");
+                assert!(!slots[0].is_downloading(), "teardown left a claim");
+            } else {
+                let batch = poll_fn(|cx| peer.poll_next(cx, 0))
+                    .await
+                    .expect("the downloader owns the acquired batch");
+                assert_eq!(batch.len(), 1);
+            }
+        });
+    }
+
+    #[kithara::test(native, flash(false), timeout(Duration::from_secs(5)))]
+    fn settlement_is_observed_across_an_empty_acquisition() {
+        use std::{
+            future::poll_fn,
+            task::{Context, Poll, Waker},
+        };
+
+        use kithara_download::Peer;
+        use kithara_test_utils::test::usdt;
+
+        single_blocking_worker_test(async {
+            let (coord, _, _, _, slots) = switch_coord_slots(AbrReason::ManualOverride, 1, 1);
+            let peer = activate_test_peer(coord);
+            let _scope = usdt::scope();
+            let mut command = poll_fn(|cx| peer.poll_next(cx, 1))
+                .await
+                .expect("initial segment batch")
+                .pop()
+                .expect("segment command");
+            command.take_writer().expect("segment writer")(&[0x5c; 8]).expect("segment bytes");
+            let initial_dispatches = usdt::count("dispatch_from");
+            let (release, occupied) = occupy_blocking_worker().await;
+            assert!(
+                peer.poll_next(&mut Context::from_waker(Waker::noop()), 1)
+                    .is_pending()
+            );
+
+            command.take_on_complete().expect("segment settlement")(8, None, None);
+            assert!(slots[0].is_loaded(), "settlement published the slot");
+            release.send(()).expect("release blocking worker");
+            occupied.await.expect("worker released");
+
+            poll_fn(|cx| {
+                assert!(peer.poll_next(cx, 1).is_pending());
+                // Two active-plan probes in the empty scan and at least one
+                // in the rescan for the settlement that arrived meanwhile.
+                if usdt::count("dispatch_from") >= initial_dispatches + 3 {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            })
+            .await;
+        });
     }
 
     /// The switch fixture's coordinator, bus, plan context, ABR state, and the

@@ -203,7 +203,7 @@ impl Downloader {
         loop {
             let progress = tokio::select! {
                 biased;
-                () = inner.cancel.cancelled() => return,
+                () = inner.cancel.cancelled() => break,
                 p = registry.tick(&inner, &mut register_rx) => p,
             };
 
@@ -217,6 +217,7 @@ impl Downloader {
                 FetchProgress::Idle => {}
             }
         }
+        registry.shutdown().await;
     }
 
     #[cfg(not(target_arch = "wasm32"))]

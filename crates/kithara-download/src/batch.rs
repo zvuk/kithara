@@ -12,7 +12,7 @@ use kithara_test_utils::kithara;
 
 use super::{
     downloader::DownloaderInner,
-    peer::{InternalCmd, SlotEntry},
+    peer::{InternalCmd, ResponseTarget, SlotEntry},
     request::{
         Cancellation, DeliveryContext, RequestContext, deliver, deliver_cancelled,
         publish_cancelled,
@@ -28,6 +28,33 @@ pub(super) struct BatchGroup {
 pub(super) struct BatchResult {
     pub(super) pending: Vec<SlotEntry>,
     pub(super) dispatched: usize,
+}
+
+#[derive(Default)]
+pub(super) struct CancelledBatch(Vec<SlotEntry>);
+
+impl CancelledBatch {
+    pub(super) const fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(super) fn push(&mut self, entry: SlotEntry) {
+        if matches!(&entry.cmd.response, ResponseTarget::Streaming) {
+            self.0.push(entry);
+        } else {
+            deliver_cancelled_with_event(entry.cmd, &entry.peer_cancel);
+        }
+    }
+
+    pub(super) fn spawn(self) -> Option<task::JoinHandle<()>> {
+        (!self.is_empty()).then(|| {
+            task::spawn_sync(move || {
+                for SlotEntry { cmd, peer_cancel } in self.0 {
+                    deliver_cancelled_with_event(cmd, &peer_cancel);
+                }
+            })
+        })
+    }
 }
 
 impl FromIterator<SlotEntry> for BatchGroup {
@@ -54,7 +81,11 @@ impl BatchGroup {
             .first()
             .map_or(0, |entry| entry.cmd.request_id.get())
     )]
-    pub(super) fn process(self, inner: &DownloaderInner) -> BatchResult {
+    pub(super) fn process(
+        self,
+        inner: &DownloaderInner,
+        cancelled: &mut CancelledBatch,
+    ) -> BatchResult {
         let capacity = inner
             .config
             .max_concurrent
@@ -63,7 +94,7 @@ impl BatchGroup {
         let mut pending: Vec<SlotEntry> = Vec::new();
         for SlotEntry { cmd, peer_cancel } in self.entries {
             if cmd.cancel.is_cancelled() {
-                deliver_cancelled_with_event(cmd, &peer_cancel);
+                cancelled.push(SlotEntry { cmd, peer_cancel });
             } else if dispatched < capacity {
                 spawn_fetch(inner, cmd, peer_cancel);
                 dispatched += 1;
@@ -191,9 +222,8 @@ where
 /// already cancelled — the classifier takes care of that) on the
 /// command's bus.
 ///
-/// Public to siblings (used by [`Registry::reschedule`] when a peer
-/// went away) and by [`BatchGroup::process`] for early-cancel paths.
-pub(super) fn deliver_cancelled_with_event(internal: InternalCmd, peer_cancel: &CancelToken) {
+/// Streaming commands reach this only from the blocking pool.
+fn deliver_cancelled_with_event(internal: InternalCmd, peer_cancel: &CancelToken) {
     let request_id = internal.request_id;
     let bus = internal.bus.clone();
     let epoch_cancel = internal.cmd.cancel.clone();

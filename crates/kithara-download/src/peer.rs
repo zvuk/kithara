@@ -53,8 +53,9 @@ pub trait Peer: Abr {
     /// [`FetchCmd`]s. Each command carries its own `writer` and
     /// `on_complete` closures — the Downloader calls them directly.
     ///
-    /// `budget` bounds new commands by the downloader's available capacity.
-    /// At zero, reconcile reader demand and cancellation without issuing work.
+    /// `budget` bounds new acquisitions. A pending acquisition may hand off its
+    /// batch even if capacity has since dropped. The downloader queues that
+    /// batch and checks capacity again before starting requests.
     ///
     /// Returns `Ready(None)` when the peer has no more work (stream
     /// ended). Returns `Pending` when waiting (throttle, idle).

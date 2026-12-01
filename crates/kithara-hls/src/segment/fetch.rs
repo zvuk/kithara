@@ -324,18 +324,14 @@ where
         let signal = self.signal.clone();
         self.settle_inner(bytes_written, err);
         signal.fire();
+        signal.wake_peer();
     }
 
     /// A cancelled fetch still owns its slot, since eviction never takes one from its claim, so it
     /// settles it. The work returns to the plan unstamped, since stamping would fail the next
     /// writer's first `write_at`.
     fn settle_cancelled(self, bytes_written: u64) {
-        let Self {
-            handle,
-            writer,
-            signal,
-            ..
-        } = self;
+        let Self { handle, writer, .. } = self;
         debug!(
             target: "kithara_hls::settle",
             planned = ?handle.planned(),
@@ -347,10 +343,8 @@ where
         let variant = handle.variant();
         writer.abandon();
         handle.into_missing();
-        if let Some(variant) = variant
-            && variant.requeue_planned(planned, plan_revision)
-        {
-            signal.wake_peer();
+        if let Some(variant) = variant {
+            let _ = variant.requeue_planned(planned, plan_revision);
         }
     }
 
@@ -360,7 +354,6 @@ where
             handle,
             writer,
             bus,
-            signal,
             ..
         } = self;
         debug!(target: "kithara_hls::settle", err = %e, "fail-path");
@@ -383,7 +376,6 @@ where
             if let Some(variant) = variant {
                 let _ = variant.requeue_planned(planned, plan_revision);
             }
-            signal.wake_peer();
         }
     }
 

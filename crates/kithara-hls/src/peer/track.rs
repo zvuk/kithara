@@ -98,11 +98,11 @@ where
             variant_changed && demand_segment.is_some() && coord.active().served_from() == 0;
         if aligned_rescue {
             coord.active().rebuild_with_decoder_probe(ctx, resolved);
-            self.dispatch.wake();
+            coord.dispatch_inputs_changed();
         } else if discontinuous_advance {
             let active = coord.active();
             active.rebuild(ctx, active.seek_readahead_start_segment(resolved));
-            self.dispatch.wake();
+            coord.dispatch_inputs_changed();
         }
         resolved
     }

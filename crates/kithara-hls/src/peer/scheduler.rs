@@ -13,19 +13,21 @@ use kithara_platform::{
 
 use crate::{stream::HlsCoord, variant::PlanCtx};
 
+type AcquiredBatch = (SessionTurns, Vec<FetchCmd>);
+
+struct Acquisition {
+    generation: u64,
+    task: JoinHandle<AcquiredBatch>,
+}
+
 #[derive(Default)]
 pub(super) struct Dispatch {
     turns: SessionTurns,
-    acquisition: Option<JoinHandle<(SessionTurns, Vec<FetchCmd>)>>,
-    commands: Vec<FetchCmd>,
-    rescan: bool,
+    acquisition: Option<Acquisition>,
+    quiet_at: Option<u64>,
 }
 
 impl Dispatch {
-    pub(super) fn wake(&mut self) {
-        self.rescan = true;
-    }
-
     pub(super) fn poll<S>(
         &mut self,
         cx: &mut Context<'_>,
@@ -36,46 +38,58 @@ impl Dispatch {
     where
         S: HasPool<u8> + Send + Sync + 'static,
     {
-        let was_acquiring = self.acquisition.is_some();
-        ready!(self.collect(cx));
-        // The join wakes this poll even when no work was found. Rescan only
-        // if demand changed since the job started.
-        if budget == 0 || (was_acquiring && self.commands.is_empty() && !self.rescan) {
+        // The registry owns the priority queue even if capacity fell while
+        // acquisition was running. Capacity limits only new acquisitions here.
+        if let Some(batch) = ready!(self.collect(cx)) {
+            return Poll::Ready(Some(batch));
+        }
+        let generation = coord.dispatch_generation();
+        if budget == 0 || self.quiet_at == Some(generation) {
             return Poll::Pending;
         }
-        if self.commands.is_empty() {
-            self.rescan = false;
-            let mut turns = mem::take(&mut self.turns);
-            self.acquisition = Some(spawn_sync(move || {
-                let commands = turns.dispatch(&coord, &ctx, budget);
-                (turns, commands)
-            }));
-            ready!(self.collect(cx));
+
+        let mut turns = mem::take(&mut self.turns);
+        let owner = Arc::clone(&coord);
+        let task = spawn_sync(move || {
+            let commands = if owner.cancel.is_cancelled() {
+                Vec::new()
+            } else {
+                turns.dispatch(&owner, &ctx, budget)
+            };
+            if owner.cancel.is_cancelled() {
+                drop(commands);
+                return (turns, Vec::new());
+            }
+            (turns, commands)
+        });
+        self.acquisition = Some(Acquisition { generation, task });
+        if let Some(batch) = ready!(self.collect(cx)) {
+            return Poll::Ready(Some(batch));
         }
-        if self.commands.is_empty() {
-            return Poll::Pending;
+        if coord.dispatch_generation() != generation {
+            cx.waker().wake_by_ref();
         }
-        let count = budget.min(self.commands.len());
-        Poll::Ready(Some(self.commands.drain(..count).collect()))
+        Poll::Pending
     }
 
-    fn collect(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+    fn collect(&mut self, cx: &mut Context<'_>) -> Poll<Option<Vec<FetchCmd>>> {
         let Some(acquisition) = &mut self.acquisition else {
-            return Poll::Ready(());
+            return Poll::Ready(None);
         };
-        let result = ready!(Pin::new(acquisition).poll(cx));
+        let result = ready!(Pin::new(&mut acquisition.task).poll(cx));
+        let generation = acquisition.generation;
         self.acquisition = None;
         match result {
             Ok((turns, commands)) => {
                 self.turns = turns;
-                self.commands = commands;
+                if !commands.is_empty() {
+                    return Poll::Ready(Some(commands));
+                }
             }
-            Err(error) => {
-                self.rescan = false;
-                tracing::error!(%error, "HLS acquisition task failed");
-            }
+            Err(error) => tracing::error!(%error, "HLS acquisition task failed"),
         }
-        Poll::Ready(())
+        self.quiet_at = Some(generation);
+        Poll::Ready(None)
     }
 }
 

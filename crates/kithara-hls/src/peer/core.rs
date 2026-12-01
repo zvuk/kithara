@@ -160,7 +160,7 @@ where
             .lock()
             .as_mut()
             .and_then(|state| {
-                state.dispatch.wake();
+                state.coord.dispatch_inputs_changed();
                 state.waker.clone()
             })
             .or_else(|| self.pending_waker.lock().clone());
@@ -256,7 +256,7 @@ where
 
         if let Some(state) = self.state.lock().as_mut() {
             if plan_changed {
-                state.dispatch.wake();
+                state.coord.dispatch_inputs_changed();
             }
             state.dispatch.poll(cx, outcome.coord, outcome.ctx, budget)
         } else {

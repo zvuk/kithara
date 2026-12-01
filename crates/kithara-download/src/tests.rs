@@ -505,6 +505,55 @@ async fn a_cancelled_queued_fetch_settles_without_capacity() {
     ));
 }
 
+#[kithara::test(tokio, timeout(Duration::from_secs(5)))]
+#[case::epoch_cancelled(false)]
+#[case::downloader_stopped(true)]
+async fn queued_streaming_cancellation_completes_off_the_async_runtime_thread(
+    #[case] shutdown: bool,
+) {
+    let runtime_thread = thread::current().id();
+    let cancel = CancelToken::never();
+    let epoch = CancelToken::never();
+    let (complete, completed) = kithara_platform::tokio::sync::oneshot::channel();
+    let mut command = FetchCmd::head(Url::parse("http://example.test/queued").expect("test URL"))
+        .writer(Box::new(|_| Ok(())))
+        .on_complete(Box::new(move |bytes, _, error| {
+            complete
+                .send((thread::current().id(), bytes, error.cloned()))
+                .ok();
+        }))
+        .build();
+    command.cancel = Some(epoch.clone());
+    let peer = Arc::new(QueuedPeer {
+        cancel: CancelToken::never(),
+        cmds: Mutex::new(Some(vec![command])),
+        yielded: Notify::default(),
+    });
+    let downloader = Downloader::new(DownloaderConfig {
+        cancel: Some(cancel.clone()),
+        max_concurrent: 0,
+        ..test_config()
+    });
+    let _handle = downloader.register(peer.clone(), None);
+    peer.yielded.notified().await;
+
+    let _wake = if shutdown {
+        cancel.cancel();
+        None
+    } else {
+        epoch.cancel();
+        Some(downloader.register(Arc::new(MockPeer::new()), None))
+    };
+
+    let (completion_thread, bytes, error) = completed.await.expect("cancelled completion");
+    assert_eq!(bytes, 0);
+    assert!(matches!(error, Some(FetchError::Cancelled)));
+    assert_ne!(
+        completion_thread, runtime_thread,
+        "queued cancellation ran on the async runtime thread"
+    );
+}
+
 /// A downloader with no parent cancel is shut down by its last handle: the loop
 /// must not keep itself alive, or it strands every command it still queues and
 /// keeps its client and ABR controller for the life of the runtime.

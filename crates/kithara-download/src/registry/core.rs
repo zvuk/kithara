@@ -1,5 +1,6 @@
 use std::{
     future::{Future, pending, poll_fn},
+    mem,
     sync::atomic::Ordering,
     task::Poll,
 };
@@ -7,7 +8,7 @@ use std::{
 use kithara_platform::{
     time::{Instant, sleep},
     tokio,
-    tokio::sync::mpsc,
+    tokio::{sync::mpsc, task::JoinHandle},
 };
 use kithara_test_utils::kithara;
 
@@ -16,7 +17,7 @@ use super::{
     slots::Slots,
 };
 use crate::{
-    batch::BatchGroup,
+    batch::{BatchGroup, CancelledBatch},
     downloader::{DownloaderInner, RegisteredPeerEntry},
 };
 
@@ -45,18 +46,42 @@ pub(crate) enum FetchProgress {
 pub(crate) struct Registry {
     peers: Peers,
     slots: Slots,
+    cancelled: CancelledBatch,
+    // Keep ownership across the downloader's cancellation select.
+    settling_cancellations: Option<JoinHandle<()>>,
 }
 
 impl Registry {
     fn reschedule(&mut self) {
-        self.slots.reschedule(|peer| self.peers.priority(peer));
+        self.slots
+            .reschedule(|peer| self.peers.priority(peer), &mut self.cancelled);
     }
 
-    fn process_batch(&mut self, batch: BatchGroup, inner: &DownloaderInner) -> usize {
-        let result = batch.process(inner);
+    async fn process_batch(&mut self, batch: BatchGroup, inner: &DownloaderInner) -> usize {
+        let result = batch.process(inner, &mut self.cancelled);
         self.slots
             .requeue_pending(result.pending, |peer| self.peers.priority(peer));
+        self.finish_cancellations().await;
         result.dispatched
+    }
+
+    async fn finish_cancellations(&mut self) {
+        if self.settling_cancellations.is_none() {
+            self.settling_cancellations = mem::take(&mut self.cancelled).spawn();
+        }
+        if let Some(task) = &mut self.settling_cancellations {
+            let result = task.await;
+            self.settling_cancellations = None;
+            if let Err(error) = result {
+                tracing::error!(%error, "queued streaming cancellation failed");
+            }
+        }
+    }
+
+    pub(crate) async fn shutdown(&mut self) {
+        self.finish_cancellations().await;
+        self.slots.cancel_all(&mut self.cancelled);
+        self.finish_cancellations().await;
     }
 
     /// Poll registrations and ABR readiness inside `poll_fn`, then process urgent and throttled demand.
@@ -98,7 +123,11 @@ impl Registry {
             aggregate.peer_batches += stats.peer_batches;
             self.reschedule();
             let capacity = inner.inflight.load(Ordering::Relaxed) < inner.config.max_concurrent;
-            if deadline_elapsed || aggregate.abr_ticked || (self.slots.has_work() && capacity) {
+            if deadline_elapsed
+                || aggregate.abr_ticked
+                || !self.cancelled.is_empty()
+                || (self.slots.has_work() && capacity)
+            {
                 Poll::Ready(())
             } else {
                 Poll::Pending
@@ -106,6 +135,7 @@ impl Registry {
         })
         .await;
 
+        self.finish_cancellations().await;
         if aggregate.abr_ticked && !self.slots.has_work() {
             return FetchProgress::Advanced;
         }
@@ -114,7 +144,7 @@ impl Registry {
 
         let urgent_batch = self.slots.take(0..2);
         if !urgent_batch.is_empty() {
-            dispatched += self.process_batch(urgent_batch, inner);
+            dispatched += self.process_batch(urgent_batch, inner).await;
             return classify_progress(
                 inflight_enter,
                 inner.inflight.load(Ordering::Relaxed),
@@ -140,7 +170,7 @@ impl Registry {
 
         let demand_batch = self.slots.take(2..4);
         if !demand_batch.is_empty() {
-            dispatched += self.process_batch(demand_batch, inner);
+            dispatched += self.process_batch(demand_batch, inner).await;
         }
 
         classify_progress(
@@ -163,7 +193,8 @@ impl Registry {
 /// cancellation from the dropped oneshot.
 impl Drop for Registry {
     fn drop(&mut self) {
-        self.slots.cancel_all();
+        self.slots.cancel_all(&mut self.cancelled);
+        drop(mem::take(&mut self.cancelled).spawn());
     }
 }
 
