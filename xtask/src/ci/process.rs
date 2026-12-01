@@ -135,6 +135,14 @@ impl Process {
         }
     }
 
+    pub(crate) fn with_toolchain(mut self, toolchain: &str) -> Self {
+        self.vars.insert(
+            OsString::from("RUSTUP_TOOLCHAIN"),
+            OsString::from(toolchain),
+        );
+        self
+    }
+
     pub(crate) fn recorded(self) -> Option<Recording> {
         match self.mode {
             Mode::Run => None,

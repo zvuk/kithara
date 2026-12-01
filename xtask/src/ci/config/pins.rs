@@ -107,6 +107,8 @@ pub(crate) struct CiPins {
     pub(crate) uv_version: String,
     pub(crate) windows_eval_iso_sha256: String,
     pub(crate) windows_eval_iso_url: String,
+    pub(crate) xcbeautify_macos_universal_sha256: String,
+    pub(crate) xcbeautify_version: String,
     /// Serialised last: TOML requires tables after plain values.
     pub(crate) cargo_tools: BTreeMap<String, String>,
 }
@@ -232,6 +234,7 @@ impl CiPins {
             ("stable_toolchain", self.stable_toolchain.as_str()),
             ("uv_version", self.uv_version.as_str()),
             ("windows_eval_iso_url", self.windows_eval_iso_url.as_str()),
+            ("xcbeautify_version", self.xcbeautify_version.as_str()),
         ] {
             if value.trim().is_empty() {
                 bail!("CI pin {name} must not be empty");
@@ -260,6 +263,10 @@ impl CiPins {
 
     fn validate_hashes(&self) -> Result<()> {
         for (name, digest) in [
+            (
+                "xcbeautify_macos_universal_sha256",
+                self.xcbeautify_macos_universal_sha256.as_str(),
+            ),
             (
                 "binaryen_linux_amd64_sha256",
                 self.binaryen_linux_amd64_sha256.as_str(),

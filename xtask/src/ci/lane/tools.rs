@@ -56,31 +56,12 @@ pub(super) fn prepare(
     let version = pins.cargo_tool_version(name)?;
     Version::parse(version)
         .with_context(|| format!("{label} pin must be an exact semantic version"))?;
-    let cache = process
-        .cargo_home()
-        .with_context(|| format!("CI {label} needs the executor's Cargo home"))?
-        .join(format!("kithara-{label}"))
-        .join(CacheTrust::read(&|name| process.environment_var(name))?.as_str())
-        .join(format!("{}-{}", env::consts::OS, env::consts::ARCH));
+    let cache = cache_directory(process, label)?;
     let root = cache.join(version);
     let bin = root.join("bin");
     let executable = bin.join(format!("{name}{}", env::consts::EXE_SUFFIX));
-    fs::create_dir_all(&cache).with_context(|| format!("create the pinned {label} cache"))?;
     let installed = {
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(cache.join(format!("{version}.lock")))?;
-        let holder = format!("{label} {version}, pid {}", std::process::id());
-        let _lock = FileLock::exclusive(
-            file,
-            &Wait {
-                subject: &format!("pinned {label} installation"),
-                holder: &holder,
-            },
-        )?;
+        let _lock = lock_installation(&cache, label, version)?;
         let installed = !present(&executable)?;
         if installed {
             let temp = process
@@ -122,7 +103,35 @@ pub(super) fn prepare(
     Ok(Some(bin))
 }
 
-fn present(executable: &Path) -> Result<bool> {
+pub(super) fn cache_directory(process: &Process, label: &str) -> Result<PathBuf> {
+    Ok(process
+        .cargo_home()
+        .with_context(|| format!("CI {label} needs the executor's Cargo home"))?
+        .join(format!("kithara-{label}"))
+        .join(CacheTrust::read(&|name| process.environment_var(name))?.as_str())
+        .join(format!("{}-{}", env::consts::OS, env::consts::ARCH)))
+}
+
+pub(super) fn lock_installation(cache: &Path, label: &str, key: &str) -> Result<FileLock> {
+    fs::create_dir_all(cache).with_context(|| format!("create the pinned {label} cache"))?;
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(cache.join(format!("{key}.lock")))?;
+    let holder = format!("{label} {key}, pid {}", std::process::id());
+    FileLock::exclusive(
+        file,
+        &Wait {
+            subject: &format!("pinned {label} installation"),
+            holder: &holder,
+        },
+    )
+    .with_context(|| format!("lock pinned {label} installation"))
+}
+
+pub(super) fn present(executable: &Path) -> Result<bool> {
     match fs::symlink_metadata(executable) {
         Ok(metadata) if metadata.is_file() => Ok(true),
         Ok(_) => bail!(

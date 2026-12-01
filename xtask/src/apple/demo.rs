@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, env, fs, process::Command};
+use std::{collections::BTreeMap, env, fs, path::Path, process::Command};
 
 use anyhow::{Context, Result, bail};
 use kithara_devtools::{Ctx, common::tools::ToolsConfig};
@@ -6,7 +6,7 @@ use regex::Regex;
 use serde::Deserialize;
 
 use super::{AppleCommand, require_local_framework};
-use crate::ci::process::Process;
+use crate::{ci::process::Process, consts};
 
 pub(super) fn run(command: AppleCommand, ctx: &Ctx) -> Result<()> {
     execute(
@@ -41,23 +41,36 @@ fn execute(command: AppleCommand, process: &Process, tools: &ToolsConfig) -> Res
             let destination = ios_destination(process, tools)?;
             let server = test_server(process)?;
             prepare(skip_build, process, tools)?;
-            let bundle = process.root().join("target/xcresult/ios-test.xcresult");
-            if bundle.exists() {
-                fs::remove_dir_all(&bundle).context("remove previous iOS result bundle")?;
+            let formatter = process
+                .environment_path("KITHARA_IOS_XCBEAUTIFY")
+                .filter(|path| !path.as_os_str().is_empty());
+            let owned_results = process
+                .environment_path("KITHARA_IOS_RESULT_DIR")
+                .filter(|path| !path.as_os_str().is_empty());
+            let results = owned_results
+                .as_deref()
+                .unwrap_or_else(|| Path::new("target/xcresult"));
+            let bundle = results.join(consts::IOS_RESULT_BUNDLE);
+            let absolute_bundle = process.root().join(&bundle);
+            if absolute_bundle.exists() {
+                fs::remove_dir_all(&absolute_bundle)
+                    .context("remove previous iOS result bundle")?;
             }
-            fs::create_dir_all(process.root().join("target/xcresult"))?;
-            process.run_command(
-                xcodebuild(process, tools, "KitharaDemoUnitTests_iOS", &destination)
-                    .args([
-                        "test",
-                        "-resultBundlePath",
-                        "target/xcresult/ios-test.xcresult",
-                        "ARCHS=arm64",
-                        "SWIFT_ENABLE_EXPLICIT_MODULES=NO",
-                    ])
-                    .env("TEST_RUNNER_KITHARA_TEST_SERVER_URL", server),
-                "test iOS unit suite",
-            )
+            fs::create_dir_all(process.root().join(results))?;
+            let mut command = xcodebuild(process, tools, "KitharaDemoUnitTests_iOS", &destination);
+            command
+                .args(["test", "-resultBundlePath"])
+                .arg(bundle)
+                .args(["ARCHS=arm64", "SWIFT_ENABLE_EXPLICIT_MODULES=NO"])
+                .env("TEST_RUNNER_KITHARA_TEST_SERVER_URL", server);
+            if owned_results.is_some() {
+                command.args(["-parallel-testing-enabled", "NO"]);
+            }
+            if let Some(formatter) = formatter {
+                let raw = absolute_bundle.with_extension("log");
+                command = formatted_xcodebuild(process, &command, &formatter, &raw);
+            }
+            process.run_command(&mut command, "test iOS unit suite")
         }
         AppleCommand::IntegrationRegressions { name } => {
             integration_regressions(name.as_deref(), process, tools)
@@ -96,6 +109,48 @@ fn execute(command: AppleCommand, process: &Process, tools: &ToolsConfig) -> Res
         }
         _ => bail!("Apple build commands must use their build owner"),
     }
+}
+
+fn formatted_xcodebuild(
+    process: &Process,
+    xcodebuild: &Command,
+    formatter: &Path,
+    raw: &Path,
+) -> Command {
+    let mut command = process.command("/bin/bash");
+    command
+        .arg("-c")
+        .arg(
+            r#"
+raw=$1
+formatter=$2
+shift 2
+"$@" 2>&1 | /usr/bin/tee "$raw" | {
+    "$formatter" --is-ci
+    status=$?
+    /bin/cat >/dev/null
+    exit "$status"
+}
+statuses=("${PIPESTATUS[@]}")
+for status in "${statuses[@]}"; do
+    if (( status != 0 )); then
+        exit "$status"
+    fi
+done
+"#,
+        )
+        .arg("xcodebuild-log")
+        .arg(raw)
+        .arg(formatter)
+        .arg(xcodebuild.get_program())
+        .args(xcodebuild.get_args())
+        .envs(
+            xcodebuild
+                .get_envs()
+                .filter_map(|(key, value)| value.map(|value| (key, value))),
+        )
+        .env("NSUnbufferedIO", "YES");
+    command
 }
 
 fn prepare(skip_build: bool, process: &Process, tools: &ToolsConfig) -> Result<()> {
@@ -365,7 +420,7 @@ mod tests {
     #[test]
     fn simulator_override_bypasses_inventory_and_preserves_destination() {
         let process = Process::new(
-            std::path::Path::new("."),
+            Path::new("."),
             BTreeMap::from([(
                 "KITHARA_IOS_DESTINATION".into(),
                 "platform=iOS Simulator,id=owned".into(),
@@ -420,7 +475,7 @@ mod tests {
         assert!(Cli::try_parse_from(["apple", "unknown"]).is_err());
     }
 
-    fn project(root: &std::path::Path) {
+    fn project(root: &Path) {
         let demo = root.join("apple/Examples/KitharaDemo");
         fs::create_dir_all(demo.join("UnitTests")).unwrap();
         fs::write(
@@ -511,6 +566,26 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn the_swift_log_pipeline_keeps_raw_diagnostics_and_the_xcode_status() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let process = Process::new(root, BTreeMap::new());
+        let formatter = root.join("formatter");
+        crate::testing::install_script(&formatter, "#!/bin/sh\nexit 3\n");
+        let raw = root.join("raw.log");
+
+        let mut xcodebuild = process.command("/bin/sh");
+        xcodebuild.args(["-c", "echo stdout; echo stderr >&2; exit 65"]);
+        let outcome = formatted_xcodebuild(&process, &xcodebuild, &formatter, &raw)
+            .status()
+            .unwrap();
+
+        assert_eq!(outcome.code(), Some(65));
+        assert_eq!(fs::read_to_string(raw).unwrap(), "stdout\nstderr\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn xcode_recipes_keep_derived_data_in_each_job_checkout() {
         let directory = tempfile::tempdir().unwrap();
         let base = directory.path().canonicalize().unwrap();
@@ -559,7 +634,7 @@ exit "${PROBE_XCODE_STATUS:-0}"
             project(&root);
             fs::create_dir_all(root.join("apple/KitharaFFIInternal.xcframework")).unwrap();
             fs::write(root.join("revision"), revision).unwrap();
-            let vars = BTreeMap::from([
+            let mut vars = BTreeMap::from([
                 ("TMPDIR".into(), root.clone().into_os_string()),
                 ("SDKROOT".into(), "inherited-ios-sdk".into()),
                 (
@@ -570,7 +645,14 @@ exit "${PROBE_XCODE_STATUS:-0}"
                     "KITHARA_TEST_SERVER_URL".into(),
                     "http://127.0.0.1:1".into(),
                 ),
+                ("KITHARA_IOS_XCBEAUTIFY".into(), "".into()),
             ]);
+            let result_dir = if revision == "branch-b" {
+                vars.insert("KITHARA_IOS_RESULT_DIR".into(), "fixture-results".into());
+                "fixture-results"
+            } else {
+                "target/xcresult"
+            };
             let process = Process::new(&root, vars.clone());
             let spec = root.join("apple/Examples/KitharaDemo/project.yml");
             let original = fs::read(&spec).unwrap();
@@ -599,7 +681,13 @@ exit "${PROBE_XCODE_STATUS:-0}"
                 format!("{}\n", derived.display()).repeat(6)
             );
             let commands = fs::read_to_string(root.join("xcode-commands")).unwrap();
-            assert!(commands.contains("-resultBundlePath target/xcresult/ios-test.xcresult ARCHS=arm64 SWIFT_ENABLE_EXPLICIT_MODULES=NO"));
+            assert!(commands.contains(&format!(
+                "-resultBundlePath {result_dir}/ios-test.xcresult ARCHS=arm64 SWIFT_ENABLE_EXPLICIT_MODULES=NO"
+            )));
+            assert_eq!(
+                commands.contains("-parallel-testing-enabled NO"),
+                revision == "branch-b"
+            );
             assert!(commands.contains(
                 "-only-testing:KitharaDemoUnitTests_iOS/IntegrationRegressionsIOS/regression()"
             ));

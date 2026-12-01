@@ -2052,8 +2052,13 @@ fn flatten_job_rules<'a>(
         match rule {
             Value::Mapping(mapping) => flattened.push(mapping),
             Value::Tagged(reference) => {
-                let target = reference.value.as_sequence().unwrap();
-                let target_owner = target[0].as_str().unwrap();
+                let target = reference
+                    .value
+                    .as_sequence()
+                    .expect("GitLab reference target is a sequence");
+                let target_owner = target[0]
+                    .as_str()
+                    .expect("GitLab reference owner is a string");
                 flattened.extend(flatten_job_rules(config, target_owner, stack));
             }
             _ => panic!("`{owner}` has an invalid rule"),

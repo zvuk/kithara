@@ -238,7 +238,7 @@ pub(super) fn selects_packages(args: &[String]) -> bool {
 }
 
 /// The caller's cargo arguments, and the ones after `--` for the test binary.
-fn split_at_separator(args: &[String]) -> (&[String], &[String]) {
+pub(super) fn split_at_separator(args: &[String]) -> (&[String], &[String]) {
     args.iter()
         .position(|arg| arg == "--")
         .map_or((args, &[][..]), |index| {

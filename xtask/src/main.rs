@@ -1,6 +1,7 @@
 use clap::{Parser, Subcommand};
 use kithara_devtools::{CoreCommand, Ctx, lint::LintCommand, stress::StressCommand};
 
+mod affected;
 mod agent_hook;
 mod android;
 mod apple;
@@ -43,7 +44,11 @@ enum BuildProfile {
 }
 
 #[derive(Debug, Parser)]
-#[command(name = "xtask", about = "Workspace automation tasks for kithara")]
+#[command(
+    name = "xtask",
+    about = "Workspace automation tasks for kithara",
+    version = concat!(env!("CARGO_PKG_VERSION"), " (", env!("KITHARA_XTASK_RUSTC_VERSION"), ")")
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -70,6 +75,8 @@ enum Command {
     Ci(CiArgs),
     /// Verify test utilities outside workspace feature unification.
     TestUtils,
+    /// Explain which test builds and targets a change can affect.
+    Affected(affected::AffectedArgs),
     /// Run or validate the declared Miri selection.
     Miri(miri::MiriArgs),
     /// Measure one native child without changing its execution environment.
@@ -149,6 +156,7 @@ fn work() -> anyhow::Result<()> {
         Command::Wasm { command } => wasm::run(command, &ctx),
         Command::Ci(ref args) => ci::run(args, &ctx),
         Command::TestUtils => test_utils::run(&ctx),
+        Command::Affected(ref args) => affected::run(args, &ctx),
         Command::Miri(ref args) => miri::run(args, &ctx),
         #[cfg(unix)]
         Command::MeasureChild(ref args) => measure_child::run(args),

@@ -159,7 +159,7 @@ fn run_in(args: &LaneArgs, ctx: &Ctx, var: &dyn Fn(&str) -> Option<OsString>) ->
     if let Some(report) = &report {
         vars.extend(report.env());
     }
-    let process = Process::new(&ctx.root, vars);
+    let process = Process::new(&ctx.root, vars).with_toolchain(&pins.stable_toolchain);
     let result = crate::ci::run::journalled(&process, &args.lane, || {
         let result = (|| {
             if let Some(kache) = &kache {

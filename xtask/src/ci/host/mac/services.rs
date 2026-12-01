@@ -30,7 +30,7 @@ impl<'a> ServiceInstaller<'a> {
         self.require_root()?;
         self.ensure_sync_user()?;
         self.ensure_layout()?;
-        self.validate_inputs(config_path, pins_path)?;
+        Self::validate_inputs(config_path, pins_path)?;
         self.install_binary()?;
         self.install_host_config()?;
         self.install_maintenance_agents()?;
@@ -294,7 +294,7 @@ impl<'a> ServiceInstaller<'a> {
         }
     }
 
-    fn validate_inputs(&self, config_path: &Path, pins_path: &Path) -> Result<()> {
+    fn validate_inputs(config_path: &Path, pins_path: &Path) -> Result<()> {
         for (label, path) in [
             ("CI host profile", config_path),
             ("CI build pins", pins_path),
