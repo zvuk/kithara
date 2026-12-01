@@ -45,8 +45,9 @@ mod hls_timeline {
         tokio,
         timeout(Duration::from_secs(10)),
         hang_timeout_secs(1),
-        tracing("kithara_decode=debug,kithara_hls=debug,kithara_stream=debug")
-    , platform = all)]
+        tracing("kithara_decode=debug,kithara_hls=debug,kithara_stream=debug"),
+        platform = all,
+    )]
     async fn test_hls_timeline_segment_tracking(#[future(awt)] timeline_server: CreatedHls) {
         let server = timeline_server;
         let url = server.master_url();

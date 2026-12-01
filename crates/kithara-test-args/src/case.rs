@@ -6,7 +6,10 @@ use syn::{
     punctuated::Punctuated,
 };
 
-use crate::{PlatformSelector, platform::parse_platform};
+use crate::{
+    PlatformEntry,
+    platform::{parse_feature, parse_platform},
+};
 
 /// Values and options of one `#[case(values; options)]` row.
 ///
@@ -20,7 +23,8 @@ use crate::{PlatformSelector, platform::parse_platform};
 #[derive(Default, fieldwork::Fieldwork)]
 #[fieldwork(get)]
 pub struct CaseArgs {
-    platform: Vec<PlatformSelector>,
+    platform: Vec<PlatformEntry>,
+    feature: Option<LitStr>,
     values: Vec<Expr>,
     cfg: Option<TokenStream>,
     ignore: Option<(TokenStream, LitStr)>,
@@ -31,7 +35,7 @@ pub struct CaseArgs {
 impl Parse for CaseArgs {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
         let mut args = Self::default();
-        args.parse_platform_prefix(input)?;
+        args.parse_prefixes(input)?;
         args.parse_values(input)?;
         if input.parse::<Option<Token![;]>>()?.is_some() {
             args.parse_options(input)?;
@@ -41,15 +45,25 @@ impl Parse for CaseArgs {
 }
 
 impl CaseArgs {
-    fn parse_platform_prefix(&mut self, input: ParseStream<'_>) -> syn::Result<()> {
-        if input
+    fn parse_prefixes(&mut self, input: ParseStream<'_>) -> syn::Result<()> {
+        while input
             .fork()
             .parse::<Ident>()
-            .is_ok_and(|ident| ident == "platform")
+            .is_ok_and(|ident| ident == "platform" || ident == "feature")
             && input.peek2(Token![=])
         {
-            input.parse::<Ident>()?;
-            self.platform = parse_platform(input)?;
+            let key: Ident = input.parse()?;
+            if key == "platform" {
+                if !self.platform.is_empty() {
+                    return Err(Error::new(key.span(), "platform is repeated"));
+                }
+                self.platform = parse_platform(input)?;
+            } else {
+                let name = parse_feature(input)?;
+                if self.feature.replace(name).is_some() {
+                    return Err(Error::new(key.span(), "feature is repeated"));
+                }
+            }
             if !input.is_empty() && !input.peek(Token![;]) {
                 input.parse::<Token![,]>()?;
             }

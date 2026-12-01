@@ -94,8 +94,9 @@ async fn loaded_filter_source(source: String) -> (OfflinePlayer, Underruns) {
     tokio,
     tracing(
         "warn,kithara_render_probe=trace,kithara_worker_probe=trace,kithara_test::host_rate_telemetry=info"
-    )
-, platform = all)]
+    ),
+    platform = all,
+)]
 #[case::inside_callback(0)]
 #[case::callback_edge(47)]
 async fn public_knob_turns_programs_and_takeover_reach_the_host(#[case] phase: u64) {

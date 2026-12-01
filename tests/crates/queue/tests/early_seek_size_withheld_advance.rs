@@ -171,8 +171,9 @@ enum Trigger {
     serial,
     timeout(Duration::from_secs(60)),
     hang_timeout_secs(1),
-    tracing("kithara_hls=debug,kithara_stream=debug,kithara_audio=debug,kithara_queue=debug")
-, platform = all)]
+    tracing("kithara_hls=debug,kithara_stream=debug,kithara_audio=debug,kithara_queue=debug"),
+    platform = all,
+)]
 #[case::size_withheld(GateMode { withhold_head: true, withhold_body: false })]
 #[case::size_and_body_withheld(GateMode { withhold_head: true, withhold_body: true })]
 async fn immediate_seek(

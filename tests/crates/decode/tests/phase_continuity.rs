@@ -599,8 +599,9 @@ async fn listening_sources() -> [ServedSignal; 4] {
     serial,
     timeout(Duration::from_secs(30)),
     hang_timeout_secs(1),
-    tracing("kithara_audio=debug,kithara_decode=debug,kithara_stream=debug")
-, platform = all)]
+    tracing("kithara_audio=debug,kithara_decode=debug,kithara_stream=debug"),
+    platform = all,
+)]
 #[ignore = "diagnostic: writes /tmp/aac_dump/*.wav for offline listening; run with --run-ignored"]
 async fn dump_aac_for_listening(
     listening_reference: Vec<f32>,
@@ -670,8 +671,9 @@ async fn dump_aac_for_listening(
     serial,
     timeout(Duration::from_secs(30)),
     hang_timeout_secs(1),
-    tracing("kithara_audio=debug,kithara_decode=debug,kithara_stream=debug")
-, platform = all)]
+    tracing("kithara_audio=debug,kithara_decode=debug,kithara_stream=debug"),
+    platform = all,
+)]
 #[case::aac_128k(signal_aac_sine440_60_s_128_k().await)]
 #[case::aac_192k(signal_aac_sine440_60_s_192_k().await)]
 #[case::aac_256k(signal_aac_sine440_60_s_256_k().await)]

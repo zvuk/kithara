@@ -369,11 +369,10 @@ async fn test_head_success(client: &HttpClient, url: Url) -> Result<Headers, Net
     client.head(url, None).await
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(5)), hang_timeout_secs(1))]
-#[case("/test", b"Hello, World!"; cfg(not(all(android, feature = "client-host"))))]
-#[case("/headers", b"Headers received"; cfg(not(all(android, feature = "client-host"))))]
-#[case::android_1(platform = android, "/test", b"Hello, World!"; cfg(feature = "client-host"))]
-#[case::android_2(platform = android, "/headers", b"Headers received"; cfg(feature = "client-host"))]
+#[kithara::test(tokio, timeout(Duration::from_secs(5)), hang_timeout_secs(1), platform = [default, android(feature = "client-host")])]
+#[case("/test", b"Hello, World!")]
+#[case("/headers", b"Headers received")]
+
 async fn test_get_bytes_success_cases(
     #[future] test_server: TestServer,
     http_client: HttpClient,
@@ -388,11 +387,10 @@ async fn test_get_bytes_success_cases(
     assert_eq!(result.unwrap(), Bytes::from(expected_data));
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(5)), hang_timeout_secs(1))]
-#[case("/test"; cfg(not(all(android, feature = "client-host"))))]
-#[case("/headers"; cfg(not(all(android, feature = "client-host"))))]
-#[case::android_1(platform = android, "/test"; cfg(feature = "client-host"))]
-#[case::android_2(platform = android, "/headers"; cfg(feature = "client-host"))]
+#[kithara::test(tokio, timeout(Duration::from_secs(5)), hang_timeout_secs(1), platform = [default, android(feature = "client-host")])]
+#[case("/test")]
+#[case("/headers")]
+
 async fn test_stream_success_cases(
     #[future] test_server: TestServer,
     http_client: HttpClient,
@@ -411,13 +409,11 @@ async fn test_stream_success_cases(
     assert_eq!(result.unwrap(), expected);
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(5)), hang_timeout_secs(1))]
-#[case(7, Some(11), b"World"; cfg(not(all(android, feature = "client-host"))))]
-#[case(0, Some(4), b"Hello"; cfg(not(all(android, feature = "client-host"))))]
-#[case(7, None, b"World!"; cfg(not(all(android, feature = "client-host"))))]
-#[case::android_1(platform = android, 7, Some(11), b"World"; cfg(feature = "client-host"))]
-#[case::android_2(platform = android, 0, Some(4), b"Hello"; cfg(feature = "client-host"))]
-#[case::android_3(platform = android, 7, None, b"World!"; cfg(feature = "client-host"))]
+#[kithara::test(tokio, timeout(Duration::from_secs(5)), hang_timeout_secs(1), platform = [default, android(feature = "client-host")])]
+#[case(7, Some(11), b"World")]
+#[case(0, Some(4), b"Hello")]
+#[case(7, None, b"World!")]
+
 async fn test_get_range_success_cases(
     #[future] test_server: TestServer,
     http_client: HttpClient,
@@ -433,13 +429,11 @@ async fn test_get_range_success_cases(
     assert_eq!(result.unwrap(), expected_data);
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(5)), hang_timeout_secs(1))]
-#[case("/error404", 404, false; cfg(not(all(android, feature = "client-host"))))]
-#[case("/error500", 500, true; cfg(not(all(android, feature = "client-host"))))]
-#[case("/error429", 429, true; cfg(not(all(android, feature = "client-host"))))]
-#[case::android_1(platform = android, "/error404", 404, false; cfg(feature = "client-host"))]
-#[case::android_2(platform = android, "/error500", 500, true; cfg(feature = "client-host"))]
-#[case::android_3(platform = android, "/error429", 429, true; cfg(feature = "client-host"))]
+#[kithara::test(tokio, timeout(Duration::from_secs(5)), hang_timeout_secs(1), platform = [default, android(feature = "client-host")])]
+#[case("/error404", 404, false)]
+#[case("/error500", 500, true)]
+#[case("/error429", 429, true)]
+
 async fn test_http_errors(
     #[future] test_server: TestServer,
     http_client: HttpClient,
@@ -482,9 +476,8 @@ async fn test_http_errors(
     assert_eq!(status, expected_status);
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(5)), hang_timeout_secs(1))]
-#[case::portable(; cfg(not(all(android, feature = "client-host"))))]
-#[case::android(platform = android; cfg(feature = "client-host"))]
+#[kithara::test(tokio, timeout(Duration::from_secs(5)), hang_timeout_secs(1), platform = [default, android(feature = "client-host")])]
+
 async fn test_head_success_case(#[future] test_server: TestServer, http_client: HttpClient) {
     let test_server = test_server.await;
     let url = test_server.url("/head-length");
@@ -496,9 +489,8 @@ async fn test_head_success_case(#[future] test_server: TestServer, http_client: 
     assert_eq!(headers.get("content-type"), Some("text/plain"));
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(5)), hang_timeout_secs(1))]
-#[case::portable(; cfg(not(all(android, feature = "client-host"))))]
-#[case::android(platform = android; cfg(feature = "client-host"))]
+#[kithara::test(tokio, timeout(Duration::from_secs(5)), hang_timeout_secs(1), platform = [default, android(feature = "client-host")])]
+
 async fn test_range_on_non_range_supporting_server(
     #[future] test_server: TestServer,
     http_client: HttpClient,
@@ -521,9 +513,8 @@ async fn test_range_on_non_range_supporting_server(
     assert_eq!(collected, b"Full response ignoring range");
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(1)), hang_timeout_secs(1))]
-#[case::portable(; cfg(not(all(android, feature = "client-host"))))]
-#[case::android(platform = android; cfg(feature = "client-host"))]
+#[kithara::test(tokio, timeout(Duration::from_secs(1)), hang_timeout_secs(1), platform = [default, android(feature = "client-host")])]
+
 async fn test_invalid_url() {
     let url = Url::parse("http://192.0.2.1:9999/invalid").unwrap();
 
@@ -550,9 +541,8 @@ async fn test_invalid_url() {
     );
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(5)), hang_timeout_secs(1))]
-#[case::portable(; cfg(not(all(android, feature = "client-host"))))]
-#[case::android(platform = android; cfg(feature = "client-host"))]
+#[kithara::test(tokio, timeout(Duration::from_secs(5)), hang_timeout_secs(1), platform = [default, android(feature = "client-host")])]
+
 async fn test_stream_cancellation(#[future] test_server: TestServer, http_client: HttpClient) {
     let test_server = test_server.await;
     let url = test_server.url("/slow-body");
@@ -568,9 +558,8 @@ async fn test_stream_cancellation(#[future] test_server: TestServer, http_client
     drop(stream);
 }
 
-#[kithara::test(tokio)]
-#[case::portable(; cfg(not(all(android, feature = "client-host"))))]
-#[case::android(platform = android; cfg(feature = "client-host"))]
+#[kithara::test(tokio, platform = [default, android(feature = "client-host")])]
+
 async fn test_net_builder_with_custom_options() {
     let opts = NetOptions::builder()
         .inactivity_timeout(Duration::from_millis(100))
@@ -592,19 +581,14 @@ async fn test_net_builder_with_custom_options() {
     assert!(result.is_ok(), "HttpClient with custom options should work");
 }
 
-#[kithara::test(tokio)]
-#[case::headers_passthrough("/key-with-auth", Some("secret-key-token"), 0xab; cfg(not(all(android, feature = "client-host"))))]
+#[kithara::test(tokio, platform = [default, android(feature = "client-host")])]
+#[case::headers_passthrough("/key-with-auth", Some("secret-key-token"), 0xab)]
 #[case::query_params_passthrough(
     "/key-with-params?drm_id=test123&version=1.0&extra=ignored",
     None,
     0xfe
-; cfg(not(all(android, feature = "client-host"))))]
-#[case::android_headers_passthrough(platform = android, "/key-with-auth", Some("secret-key-token"), 0xab; cfg(feature = "client-host"))]
-#[case::android_query_params_passthrough(platform = android,
-    "/key-with-params?drm_id=test123&version=1.0&extra=ignored",
-    None,
-    0xfe
-; cfg(feature = "client-host"))]
+)]
+
 async fn test_key_request_passthrough(
     #[case] path: &str,
     #[case] bearer: Option<&str>,
@@ -625,35 +609,22 @@ async fn test_key_request_passthrough(
     assert_eq!(collected[0], expected_first_byte);
 }
 
-#[kithara::test(tokio)]
-#[case::missing_auth_header("/key-with-auth", None, 401, "missing auth header"; cfg(not(all(android, feature = "client-host"))))]
-#[case::wrong_auth_header("/key-with-auth", Some("wrong-token"), 401, "wrong auth header"; cfg(not(all(android, feature = "client-host"))))]
+#[kithara::test(tokio, platform = [default, android(feature = "client-host")])]
+#[case::missing_auth_header("/key-with-auth", None, 401, "missing auth header")]
+#[case::wrong_auth_header("/key-with-auth", Some("wrong-token"), 401, "wrong auth header")]
 #[case::missing_required_query(
     "/key-with-params?drm_id=test123",
     None,
     400,
     "missing required query params"
-; cfg(not(all(android, feature = "client-host"))))]
+)]
 #[case::wrong_query_params(
     "/key-with-params?drm_id=wrong&version=1.0",
     None,
     400,
     "wrong query params"
-; cfg(not(all(android, feature = "client-host"))))]
-#[case::android_missing_auth_header(platform = android, "/key-with-auth", None, 401, "missing auth header"; cfg(feature = "client-host"))]
-#[case::android_wrong_auth_header(platform = android, "/key-with-auth", Some("wrong-token"), 401, "wrong auth header"; cfg(feature = "client-host"))]
-#[case::android_missing_required_query(platform = android,
-    "/key-with-params?drm_id=test123",
-    None,
-    400,
-    "missing required query params"
-; cfg(feature = "client-host"))]
-#[case::android_wrong_query_params(platform = android,
-    "/key-with-params?drm_id=wrong&version=1.0",
-    None,
-    400,
-    "wrong query params"
-; cfg(feature = "client-host"))]
+)]
+
 async fn test_key_request_rejects_bad_credentials(
     #[case] path: &str,
     #[case] bearer: Option<&str>,
@@ -669,9 +640,8 @@ async fn test_key_request_rejects_bad_credentials(
     assert_http_status(result.map(|_| "stream"), expected_status, context);
 }
 
-#[kithara::test(tokio)]
-#[case::portable(; cfg(not(all(android, feature = "client-host"))))]
-#[case::android(platform = android; cfg(feature = "client-host"))]
+#[kithara::test(tokio, platform = [default, android(feature = "client-host")])]
+
 async fn test_key_request_range_with_headers() {
     let server = key_test_server().await;
     let client = HttpClient::new(NetOptions::default(), pools(), CancelToken::never());
@@ -712,77 +682,37 @@ impl NetObserver for HeadArrivals {
     }
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(2)), hang_timeout_secs(1))]
-#[case::slow_alive_stream_completes(
-    "/slow-body",
+#[kithara::test(tokio, timeout(Duration::from_secs(2)), hang_timeout_secs(1), platform = [default, android(feature = "client-host")])]
+#[case::slow_alive_stream_completes("/slow-body",
     Duration::from_millis(400),
     TimeoutOp::Stream,
     Ok(&b"Hello, World!"[..]),
-    1
-; cfg(not(all(android, feature = "client-host"))))]
-#[case::slow_alive_whole_body_completes(
-    "/slow-body",
+    1)]
+#[case::slow_alive_whole_body_completes("/slow-body",
     Duration::from_millis(400),
     TimeoutOp::GetBytes,
     Ok(&b"Hello, World!"[..]),
-    1
-; cfg(not(all(android, feature = "client-host"))))]
+    1)]
 #[case::body_silence_times_out_on_get_bytes(
     "/slow-body",
     Duration::from_millis(50),
     TimeoutOp::GetBytes,
     Err(NetError::Timeout),
     1
-; cfg(not(all(android, feature = "client-host"))))]
+)]
 #[case::header_silence_times_out_on_stream(
     "/slow-headers",
     Duration::from_millis(100),
     TimeoutOp::Stream,
     Err(NetError::Timeout),
     0
-; cfg(not(all(android, feature = "client-host"))))]
-#[case::header_silence_times_out_on_range(
-    "/slow-headers",
+)]
+#[case::header_silence_times_out_on_range("/slow-headers",
     Duration::from_millis(100),
     TimeoutOp::GetRange { start: 0, end: Some(10) },
     Err(NetError::Timeout),
-    0
-; cfg(not(all(android, feature = "client-host"))))]
-#[case::android_slow_alive_stream_completes(platform = android,
-    "/slow-body",
-    Duration::from_millis(400),
-    TimeoutOp::Stream,
-    Ok(&b"Hello, World!"[..]),
-    1
-; cfg(feature = "client-host"))]
-#[case::android_slow_alive_whole_body_completes(platform = android,
-    "/slow-body",
-    Duration::from_millis(400),
-    TimeoutOp::GetBytes,
-    Ok(&b"Hello, World!"[..]),
-    1
-; cfg(feature = "client-host"))]
-#[case::android_body_silence_times_out_on_get_bytes(platform = android,
-    "/slow-body",
-    Duration::from_millis(50),
-    TimeoutOp::GetBytes,
-    Err(NetError::Timeout),
-    1
-; cfg(feature = "client-host"))]
-#[case::android_header_silence_times_out_on_stream(platform = android,
-    "/slow-headers",
-    Duration::from_millis(100),
-    TimeoutOp::Stream,
-    Err(NetError::Timeout),
-    0
-; cfg(feature = "client-host"))]
-#[case::android_header_silence_times_out_on_range(platform = android,
-    "/slow-headers",
-    Duration::from_millis(100),
-    TimeoutOp::GetRange { start: 0, end: Some(10) },
-    Err(NetError::Timeout),
-    0
-; cfg(feature = "client-host"))]
+    0)]
+
 async fn inactivity_timeout_bounds_silence_not_total_time(
     #[case] path: &str,
     #[case] inactivity: Duration,
@@ -846,10 +776,10 @@ impl NetObserver for BackoffStarted {
     tokio,
     flash(false),
     timeout(Duration::from_secs(2)),
-    hang_timeout_secs(1)
+    hang_timeout_secs(1),
+    platform = [default, android(feature = "client-host")],
 )]
-#[case::portable(; cfg(not(all(android, feature = "client-host"))))]
-#[case::android(platform = android; cfg(feature = "client-host"))]
+
 async fn cancel_during_backoff_ends_the_call_without_the_delay() {
     let server = TestServer::new(test_router()).await;
     let cancel = CancelToken::root();
@@ -882,15 +812,12 @@ async fn cancel_during_backoff_ends_the_call_without_the_delay() {
     }
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(2)), hang_timeout_secs(1))]
-#[case::budget_spent(2, None, "/error500", true; cfg(not(all(android, feature = "client-host"))))]
-#[case::no_budget(0, None, "/error500", false; cfg(not(all(android, feature = "client-host"))))]
-#[case::fatal_cause(2, None, "/error404", false; cfg(not(all(android, feature = "client-host"))))]
-#[case::policy_after_observer(0, Some(2), "/error500", true; cfg(not(all(android, feature = "client-host"))))]
-#[case::android_budget_spent(platform = android, 2, None, "/error500", true; cfg(feature = "client-host"))]
-#[case::android_no_budget(platform = android, 0, None, "/error500", false; cfg(feature = "client-host"))]
-#[case::android_fatal_cause(platform = android, 2, None, "/error404", false; cfg(feature = "client-host"))]
-#[case::android_policy_after_observer(platform = android, 0, Some(2), "/error500", true; cfg(feature = "client-host"))]
+#[kithara::test(tokio, timeout(Duration::from_secs(2)), hang_timeout_secs(1), platform = [default, android(feature = "client-host")])]
+#[case::budget_spent(2, None, "/error500", true)]
+#[case::no_budget(0, None, "/error500", false)]
+#[case::fatal_cause(2, None, "/error404", false)]
+#[case::policy_after_observer(0, Some(2), "/error500", true)]
+
 async fn establish_exhaustion_is_reported_once_with_its_cause(
     #[case] max_retries: u32,
     #[case] then_max_retries: Option<u32>,
@@ -1024,15 +951,12 @@ async fn call(client: &HttpClient, url: Url, op: Op) -> Result<Vec<u8>, NetError
     }
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(2)), hang_timeout_secs(1))]
-#[case::get_bytes(Op::GetBytes; cfg(not(all(android, feature = "client-host"))))]
-#[case::stream(Op::Stream; cfg(not(all(android, feature = "client-host"))))]
-#[case::range(Op::Range; cfg(not(all(android, feature = "client-host"))))]
-#[case::head(Op::Head; cfg(not(all(android, feature = "client-host"))))]
-#[case::android_get_bytes(platform = android, Op::GetBytes; cfg(feature = "client-host"))]
-#[case::android_stream(platform = android, Op::Stream; cfg(feature = "client-host"))]
-#[case::android_range(platform = android, Op::Range; cfg(feature = "client-host"))]
-#[case::android_head(platform = android, Op::Head; cfg(feature = "client-host"))]
+#[kithara::test(tokio, timeout(Duration::from_secs(2)), hang_timeout_secs(1), platform = [default, android(feature = "client-host")])]
+#[case::get_bytes(Op::GetBytes)]
+#[case::stream(Op::Stream)]
+#[case::range(Op::Range)]
+#[case::head(Op::Head)]
+
 async fn an_observed_handle_reports_every_attempt(#[case] op: Op) {
     let server = TestServer::new(test_router()).await;
     let client = fast_retry_client();
@@ -1130,17 +1054,13 @@ fn flaky_body_router() -> (Router, RequestCounter) {
     (router, counter)
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(2)), hang_timeout_secs(1))]
-#[case::get_bytes(Op::GetBytes, b"ok"; cfg(not(all(android, feature = "client-host"))))]
-#[case::head(Op::Head, b""; cfg(not(all(android, feature = "client-host"))))]
-#[case::post(Op::Post, b"ping"; cfg(not(all(android, feature = "client-host"))))]
-#[case::stream(Op::Stream, b"ok"; cfg(not(all(android, feature = "client-host"))))]
-#[case::range(Op::Range, b"ok"; cfg(not(all(android, feature = "client-host"))))]
-#[case::android_get_bytes(platform = android, Op::GetBytes, b"ok"; cfg(feature = "client-host"))]
-#[case::android_head(platform = android, Op::Head, b""; cfg(feature = "client-host"))]
-#[case::android_post(platform = android, Op::Post, b"ping"; cfg(feature = "client-host"))]
-#[case::android_stream(platform = android, Op::Stream, b"ok"; cfg(feature = "client-host"))]
-#[case::android_range(platform = android, Op::Range, b"ok"; cfg(feature = "client-host"))]
+#[kithara::test(tokio, timeout(Duration::from_secs(2)), hang_timeout_secs(1), platform = [default, android(feature = "client-host")])]
+#[case::get_bytes(Op::GetBytes, b"ok")]
+#[case::head(Op::Head, b"")]
+#[case::post(Op::Post, b"ping")]
+#[case::stream(Op::Stream, b"ok")]
+#[case::range(Op::Range, b"ok")]
+
 async fn a_transient_status_is_retried(#[case] op: Op, #[case] expected: &[u8]) {
     let (router, counter) = flaky_body_router();
     let server = TestServer::new(router).await;

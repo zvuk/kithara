@@ -1105,8 +1105,9 @@ async fn run_census(prepared: PreparedTracks, seam: Seam, temp_dir: &TestTempDir
     native,
     tokio,
     timeout(Duration::from_secs(180)),
-    hang_timeout_secs(20)
-, platform = all)]
+    hang_timeout_secs(20),
+    platform = all,
+)]
 #[case::gapless_hls(HLS_QUEUE, Seam::Gapless)]
 #[case::crossfaded_hls(HLS_QUEUE, Seam::Crossfade)]
 #[case::gapless_local(LOCAL_QUEUE, Seam::Gapless)]
@@ -1132,8 +1133,9 @@ async fn a_queue_plays_every_track_end_to_end(
     native,
     tokio,
     timeout(Duration::from_secs(180)),
-    hang_timeout_secs(20)
-, platform = all)]
+    hang_timeout_secs(20),
+    platform = all,
+)]
 #[case::gapless(MPEG_QUEUE, Seam::Gapless)]
 #[case::crossfaded(MPEG_QUEUE, Seam::Crossfade)]
 #[case::profile_flac_flac_192000_2ch_16bit_gapless([Origin::RemoteSignal(SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_16BIT); 3], Seam::Gapless)]

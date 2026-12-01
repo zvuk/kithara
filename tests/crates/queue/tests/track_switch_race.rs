@@ -770,8 +770,7 @@ fn drain_event_backlog(rx: &mut EventReceiver<TestEvent>) {
     }
 }
 
-#[cfg(feature = "flash")]
-#[kithara::test(tokio, timeout(Duration::from_secs(10)), platform = all)]
+#[kithara::test(tokio, timeout(Duration::from_secs(10)), platform = all, feature = "flash")]
 async fn an_idle_queue_event_wait_uses_virtual_time() {
     let bus = EventBus::new(16);
     let mut events = bus.subscribe::<TestEvent>();

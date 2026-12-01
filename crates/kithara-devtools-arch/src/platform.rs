@@ -5,6 +5,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+use kithara_test_args::{DEFAULT_TEST_PLATFORMS, PlatformSelector, default_platforms};
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use syn::{
     Attribute, Expr, ItemFn, ItemMod, Lit, LitStr, Macro, Meta,
@@ -44,6 +45,7 @@ enum SourceQuery<'a> {
 }
 
 fn matching_targets(roots: &[&Path], query: SourceQuery<'_>) -> Result<BTreeSet<PathBuf>> {
+    default_platforms().context("invalid default test platforms")?;
     let mut cache = PlatformScanCache::default();
     let mut matching = BTreeSet::new();
     for &root in roots {
@@ -152,14 +154,18 @@ impl<'ast> Visit<'ast> for FilePlatformVisitor<'_> {
         if !self.matched {
             self.matched = match self.query {
                 SourceQuery::Test { ident, prefix } => {
-                    attrs_declare_platform(&node.attrs, ident)
+                    attrs_declare_platform(&node.attrs, ident, true)
                         || (attrs_have_test_marker(&node.attrs)
                             && (node.sig.ident.to_string().starts_with(prefix)
-                                || node.sig.ident.to_string().starts_with("platform_all_")))
+                                || node
+                                    .sig
+                                    .ident
+                                    .to_string()
+                                    .starts_with(PlatformSelector::ALL_PREFIX)))
                 }
                 SourceQuery::AppleCfg => {
-                    attrs_declare_platform(&node.attrs, "apple")
-                        || attrs_declare_platform(&node.attrs, "ios")
+                    attrs_declare_platform(&node.attrs, "apple", false)
+                        || attrs_declare_platform(&node.attrs, "ios", false)
                 }
             };
         }
@@ -224,12 +230,22 @@ impl<'ast> Visit<'ast> for FilePlatformVisitor<'_> {
         if !self.matched {
             self.matched = match self.query {
                 SourceQuery::Test { ident, prefix } => {
-                    tokens_declare_platform(node.tokens.clone(), ident, prefix)
+                    tokens_declare_platform(node.tokens.clone(), ident, prefix, true)
                 }
                 SourceQuery::AppleCfg => {
                     apple_cfg::in_tokens(node.tokens.clone())
-                        || tokens_declare_platform(node.tokens.clone(), "apple", "platform_apple_")
-                        || tokens_declare_platform(node.tokens.clone(), "ios", "platform_ios_")
+                        || tokens_declare_platform(
+                            node.tokens.clone(),
+                            "apple",
+                            "platform_apple_",
+                            false,
+                        )
+                        || tokens_declare_platform(
+                            node.tokens.clone(),
+                            "ios",
+                            "platform_ios_",
+                            false,
+                        )
                 }
             };
         }
@@ -276,14 +292,14 @@ fn attrs_have_test_marker(attrs: &[Attribute]) -> bool {
     })
 }
 
-fn attrs_declare_platform(attrs: &[Attribute], platform_ident: &str) -> bool {
+fn attrs_declare_platform(attrs: &[Attribute], platform_ident: &str, include_shared: bool) -> bool {
     let default = attrs.iter().find_map(|attr| {
         let is_test = attr
             .path()
             .segments
             .last()
             .is_some_and(|segment| segment.ident == "test");
-        is_test.then(|| attr_platform(attr)).flatten()
+        is_test.then(|| attr_platform(attr).unwrap_or_else(default_platform_names))
     });
     let mut cases = attrs
         .iter()
@@ -295,20 +311,33 @@ fn attrs_declare_platform(attrs: &[Attribute], platform_ident: &str) -> bool {
         })
         .peekable();
     if cases.peek().is_none() {
-        return default.is_some_and(|names| {
-            names
-                .iter()
-                .any(|name| name == platform_ident || name == "all")
-        });
+        return default
+            .is_some_and(|names| names_match_platform(&names, platform_ident, include_shared));
     }
     cases.any(|case| {
         let declared = attr_platform(case);
-        declared.as_ref().or(default.as_ref()).is_some_and(|names| {
-            names
-                .iter()
-                .any(|name| name == platform_ident || name == "all")
-        })
+        declared
+            .as_ref()
+            .or(default.as_ref())
+            .is_some_and(|names| names_match_platform(names, platform_ident, include_shared))
     })
+}
+
+fn names_match_platform(names: &[String], platform: &str, include_shared: bool) -> bool {
+    names
+        .iter()
+        .any(|name| name == platform || (include_shared && name == PlatformSelector::ALL_NAME))
+}
+
+fn default_platform_names() -> Vec<String> {
+    DEFAULT_TEST_PLATFORMS
+        .iter()
+        .filter_map(|selector| match selector {
+            PlatformSelector::All => Some(PlatformSelector::ALL_NAME.to_owned()),
+            PlatformSelector::Only(platform) => Some(platform.name().to_owned()),
+            PlatformSelector::Default | PlatformSelector::Not(_) => None,
+        })
+        .collect()
 }
 
 fn attr_platform(attr: &Attribute) -> Option<Vec<String>> {
@@ -326,15 +355,25 @@ fn platform_kv(tokens: TokenStream) -> Option<Vec<String>> {
             && eq.as_char() == '='
         {
             return match value {
-                TokenTree::Ident(name) if name != "not" => Some(vec![name.to_string()]),
+                TokenTree::Ident(name) if name == PlatformSelector::DEFAULT_NAME => {
+                    Some(default_platform_names())
+                }
+                TokenTree::Ident(name) if name != PlatformSelector::NOT_NAME => {
+                    Some(vec![name.to_string()])
+                }
                 TokenTree::Ident(_) => Some(Vec::new()),
                 TokenTree::Group(group) if group.delimiter() == Delimiter::Bracket => Some(
                     group
                         .stream()
                         .into_iter()
-                        .filter_map(|token| match token {
-                            TokenTree::Ident(name) if name != "not" => Some(name.to_string()),
-                            _ => None,
+                        .flat_map(|token| match token {
+                            TokenTree::Ident(name) if name == PlatformSelector::DEFAULT_NAME => {
+                                default_platform_names()
+                            }
+                            TokenTree::Ident(name) if name != PlatformSelector::NOT_NAME => {
+                                vec![name.to_string()]
+                            }
+                            _ => Vec::new(),
                         })
                         .collect(),
                 ),
@@ -349,13 +388,15 @@ fn tokens_declare_platform(
     tokens: TokenStream,
     platform_ident: &str,
     platform_prefix: &str,
+    include_shared: bool,
 ) -> bool {
     let items: Vec<TokenTree> = tokens.into_iter().collect();
     for (index, item) in items.iter().enumerate() {
         match item {
             TokenTree::Ident(ident)
                 if ident.to_string().starts_with(platform_prefix)
-                    || ident.to_string().starts_with("platform_all_") =>
+                    || (include_shared
+                        && ident.to_string().starts_with(PlatformSelector::ALL_PREFIX)) =>
             {
                 return true;
             }
@@ -365,13 +406,18 @@ fn tokens_declare_platform(
                         items.get(index + 1),
                         Some(TokenTree::Group(group))
                             if group.delimiter() == Delimiter::Bracket
-                                && bracket_attr_declares_platform(group.stream(), platform_ident)
+                                && bracket_attr_declares_platform(group.stream(), platform_ident, include_shared)
                     ) =>
             {
                 return true;
             }
             TokenTree::Group(group)
-                if tokens_declare_platform(group.stream(), platform_ident, platform_prefix) =>
+                if tokens_declare_platform(
+                    group.stream(),
+                    platform_ident,
+                    platform_prefix,
+                    include_shared,
+                ) =>
             {
                 return true;
             }
@@ -381,7 +427,11 @@ fn tokens_declare_platform(
     false
 }
 
-fn bracket_attr_declares_platform(tokens: TokenStream, platform_ident: &str) -> bool {
+fn bracket_attr_declares_platform(
+    tokens: TokenStream,
+    platform_ident: &str,
+    include_shared: bool,
+) -> bool {
     let items: Vec<TokenTree> = tokens.into_iter().collect();
     let Some(TokenTree::Group(args)) = items.last() else {
         return false;
@@ -399,16 +449,84 @@ fn bracket_attr_declares_platform(tokens: TokenStream, platform_ident: &str) -> 
     let is_test = path_idents.last().is_some_and(|ident| ident == "test");
     let is_case = path_idents.first().is_some_and(|ident| ident == "case");
     (is_test || is_case)
-        && platform_kv(args.stream()).is_some_and(|names| {
-            names
-                .iter()
-                .any(|name| name == platform_ident || name == "all")
-        })
+        && platform_kv(args.stream())
+            .is_some_and(|names| names_match_platform(&names, platform_ident, include_shared))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_contracts_do_not_make_a_target_apple_specific() {
+        let root = tempfile::tempdir().unwrap();
+        let all = root.path().join("all.rs");
+        let apple = root.path().join("apple.rs");
+        let ios = root.path().join("ios.rs");
+        fs::write(&all, "#[kithara::test(platform = all)] fn shared() {}").unwrap();
+        fs::write(
+            &apple,
+            "#[kithara::test(platform = apple)] fn framework() {}",
+        )
+        .unwrap();
+        fs::write(&ios, "#[kithara::test(platform = ios)] fn documents() {}").unwrap();
+        assert_eq!(
+            apple_cfg_targets(&[&all, &apple, &ios]).unwrap(),
+            BTreeSet::from([apple.clone(), ios])
+        );
+        assert_eq!(
+            test_targets_for_platform(&[&all, &apple], "apple").unwrap(),
+            BTreeSet::from([all, apple])
+        );
+    }
+
+    #[test]
+    fn default_declarations_and_omissions_share_discovery() {
+        let root = tempfile::tempdir().unwrap();
+        let implicit = root.path().join("implicit.rs");
+        let explicit = root.path().join("explicit.rs");
+        fs::write(&implicit, "#[kithara::test] fn portable() {}").unwrap();
+        fs::write(
+            &explicit,
+            "#[kithara::test(platform = default)] fn portable() {}",
+        )
+        .unwrap();
+        for platform in kithara_test_args::TestPlatform::ALL {
+            assert_eq!(
+                test_targets_for_platform(&[&implicit], platform.name())
+                    .unwrap()
+                    .is_empty(),
+                test_targets_for_platform(&[&explicit], platform.name())
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        fs::write(
+            &explicit,
+            "#[kithara::test(platform = android)] #[case(platform = default, 1)] fn portable() {}",
+        )
+        .unwrap();
+        assert!(
+            test_targets_for_platform(&[&explicit], "android")
+                .unwrap()
+                .is_empty()
+        );
+        fs::write(
+            &explicit,
+            "#[kithara::test(platform = [default, android(feature = \"client-host\")])] fn shared() {}",
+        )
+        .unwrap();
+        assert_eq!(
+            test_targets_for_platform(&[&explicit], "android").unwrap(),
+            BTreeSet::from([explicit.clone()])
+        );
+        assert!(
+            test_targets_for_platform(&[&explicit], "apple")
+                .unwrap()
+                .is_empty()
+        );
+        assert!(apple_cfg_targets(&[&explicit]).unwrap().is_empty());
+    }
 
     #[test]
     fn platform_lists_select_positive_entries_and_respect_case_overrides() {

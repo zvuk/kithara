@@ -62,8 +62,9 @@ const TONE_SCAN_WINDOW: usize = BLOCK_FRAMES as usize;
     tokio,
     timeout(Duration::from_secs(30)),
     hang_timeout_secs(1),
-    tracing("kithara_audio=debug,kithara_decode=debug,kithara_play=debug,kithara_stream=debug")
-, platform = all)]
+    tracing("kithara_audio=debug,kithara_decode=debug,kithara_play=debug,kithara_stream=debug"),
+    platform = all,
+)]
 async fn seamless_queue_advance_gapless_when_crossfade_is_zero(
     #[future(awt)] gapless_sources: (TestServerHelper, [Url; 2]),
 ) {
@@ -148,8 +149,9 @@ async fn seamless_queue_advance_gapless_when_crossfade_is_zero(
     tokio,
     timeout(Duration::from_secs(30)),
     hang_timeout_secs(1),
-    tracing("kithara_play=info")
-, platform = all)]
+    tracing("kithara_play=info"),
+    platform = all,
+)]
 async fn seamless_queue_advance_overlaps_tracks_when_crossfade_is_non_zero(
     #[future(awt)] crossfade_sources: (TestServerHelper, [Url; 2]),
 ) {

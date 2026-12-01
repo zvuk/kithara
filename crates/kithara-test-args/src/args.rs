@@ -4,7 +4,10 @@ use syn::{
     parse::{Parse, ParseStream},
 };
 
-use crate::{PlatformSelector, platform::parse_platform};
+use crate::{
+    PlatformEntry, PlatformSelector,
+    platform::{parse_feature, parse_platform},
+};
 
 bitflags::bitflags! {
     /// Execution modes and explicit boolean settings of a test attribute.
@@ -36,7 +39,9 @@ pub struct TestArgs {
     tracing_filter: Option<String>,
     soft_fail_patterns: Vec<String>,
     /// The target variants emitted for each case unless that case overrides them.
-    platform: Vec<PlatformSelector>,
+    platform: Vec<PlatformEntry>,
+    /// Cargo feature required for every case emitted by this function.
+    feature: Option<syn::LitStr>,
 }
 
 impl TestArgs {
@@ -100,14 +105,17 @@ impl TestArgs {
         Ok(())
     }
 
-    /// A declared platform is a native target: it needs a native entry and
-    /// cannot share a test with a loom model.
+    /// Concrete and all-platform declarations need a native entry.
+    /// Defaults retain the configured target modes; exclusions can also gate WASM.
     ///
     /// # Errors
     ///
     /// Returns an error naming the conflicting mode.
     pub fn validate_platform(&self, platform: PlatformSelector) -> syn::Result<()> {
-        let native_only = matches!(platform, PlatformSelector::Only(_));
+        if platform == PlatformSelector::Default {
+            return Ok(());
+        }
+        let native_only = matches!(platform, PlatformSelector::All | PlatformSelector::Only(_));
         let browser_only = self.flags.contains(TestFlags::BROWSER)
             && !self
                 .flags
@@ -133,7 +141,7 @@ impl TestArgs {
     fn validate(&mut self) -> syn::Result<()> {
         self.validate_exclusive_modes()?;
         for platform in &self.platform {
-            self.validate_platform(*platform)?;
+            self.validate_platform(platform.selector)?;
         }
 
         if self.flags.contains(TestFlags::LOOM) && !self.soft_fail_patterns.is_empty() {
@@ -206,6 +214,12 @@ impl Parse for TestArgs {
                 }
                 "platform" => {
                     args.set_platform(parse_platform(input)?);
+                }
+                "feature" => {
+                    if args.feature.is_some() {
+                        return Err(Error::new(ident.span(), "feature is repeated"));
+                    }
+                    args.set_feature(Some(parse_feature(input)?));
                 }
                 "tracing" => {
                     let content;

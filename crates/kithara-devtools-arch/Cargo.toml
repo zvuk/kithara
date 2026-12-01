@@ -12,6 +12,7 @@ description = "Architecture layering, canonical types, and module structure lint
 kithara-config = { workspace = true }
 kithara-devtools-context = { workspace = true }
 kithara-devtools-ratchet = { workspace = true }
+kithara-test-args = { workspace = true }
 
 anyhow = { workspace = true }
 cargo_metadata = { workspace = true }

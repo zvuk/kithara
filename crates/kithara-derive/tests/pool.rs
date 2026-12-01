@@ -263,8 +263,8 @@ fn assert_compile_failures(probes: &[(&str, &str, &str)]) {
     }
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[kithara::test(native)]
-#[case::host(; cfg(not(any(android, target_os = "ios"))))]
 fn pool_owner_manifests_fail_to_compile() {
     assert_compile_failures(&[
         (

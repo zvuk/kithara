@@ -127,7 +127,7 @@ fn test_duration_available(tone_wav: &'static [u8]) {
     assert!(dur.as_secs_f64() > 0.9 && dur.as_secs_f64() < 1.1);
 }
 
-#[kithara::test(platform = all)]
+#[kithara::test(platform = default)]
 #[case(Vec::new())]
 #[case([0xDE, 0xAD, 0xBE, 0xEF].repeat(100))]
 fn test_invalid_input_fails(#[case] data: Vec<u8>) {

@@ -37,7 +37,11 @@ pub(crate) fn case_names(fn_name: &Ident, cases: &[Case]) -> syn::Result<Vec<Str
             ));
         }
         let args = &case.args;
-        if args.cfg().is_some() || args.ignore().is_some() || args.miri() {
+        if args.feature().is_some()
+            || args.cfg().is_some()
+            || args.ignore().is_some()
+            || args.miri()
+        {
             return Err(Error::new(
                 fn_name.span(),
                 format!("asset case `{name}` takes values only, not test options"),

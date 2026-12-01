@@ -199,8 +199,9 @@ async fn mp3_track_ends_rather_than_fails(
     native,
     tokio,
     timeout(Duration::from_secs(180)),
-    hang_timeout_secs(30)
-, platform = all)]
+    hang_timeout_secs(30),
+    platform = all,
+)]
 #[case::without_a_crossfade(NO_CROSSFADE_SECS, 0)]
 #[case::with_a_crossfade(CROSSFADE_SECS, 1)]
 async fn a_streamed_mp3_ends_its_track(

@@ -1,13 +1,62 @@
 use std::{fmt, str::FromStr};
 
+use proc_macro2::Span;
 use syn::{
-    Error, Ident, Token,
+    Error, Ident, LitStr, Token,
     parse::{Parse, ParseStream},
 };
+
+use self::TestPlatform::{Apple, Ios};
+
+/// A platform selector and its optional feature availability requirement.
+#[derive(Clone)]
+pub struct PlatformEntry {
+    /// Target selector and runner namespace.
+    pub selector: PlatformSelector,
+    /// Cargo feature required only for this entry to match.
+    pub feature: Option<LitStr>,
+}
+
+impl Parse for PlatformEntry {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        let selector = input.parse()?;
+        let feature = if input.peek(syn::token::Paren) {
+            if !matches!(selector, PlatformSelector::Only(_)) {
+                return Err(input.error("only a concrete platform can have a feature qualifier"));
+            }
+            let content;
+            syn::parenthesized!(content in input);
+            let key: Ident = content.parse()?;
+            if key != "feature" {
+                return Err(Error::new(key.span(), "expected feature"));
+            }
+            let name = parse_feature(&content)?;
+            content.parse::<Option<Token![,]>>()?;
+            if !content.is_empty() {
+                return Err(content.error("unexpected platform qualifier"));
+            }
+            Some(name)
+        } else {
+            None
+        };
+        Ok(Self { selector, feature })
+    }
+}
+
+pub(crate) fn parse_feature(input: ParseStream<'_>) -> syn::Result<LitStr> {
+    input.parse::<Token![=]>()?;
+    let name: LitStr = input.parse()?;
+    if name.value().is_empty() {
+        return Err(Error::new(name.span(), "feature name cannot be empty"));
+    }
+    Ok(name)
+}
 
 /// A platform included in, or excluded from, a test's execution targets.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PlatformSelector {
+    /// Use the shared default selection.
+    Default,
     /// Execute once on every target and join every platform's test selection.
     All,
     /// Execute on this platform and expose its runner prefix.
@@ -17,11 +66,19 @@ pub enum PlatformSelector {
 }
 
 impl PlatformSelector {
-    fn overlaps(self, other: Self) -> bool {
-        use TestPlatform::{Apple, Ios};
+    /// Keyword for the shared default selection.
+    pub const DEFAULT_NAME: &str = "default";
+    /// Keyword for every platform's shared contracts.
+    pub const ALL_NAME: &str = "all";
+    /// Test-name prefix for every platform's shared contracts.
+    pub const ALL_PREFIX: &str = "platform_all_";
+    /// Keyword for an excluded platform.
+    pub const NOT_NAME: &str = "not";
 
+    fn overlaps(self, other: Self) -> bool {
         match (self, other) {
             (Self::All, _) | (_, Self::All) | (Self::Not(_), Self::Not(_)) => true,
+            (Self::Default, _) | (_, Self::Default) => false,
             (Self::Only(left), Self::Only(right)) => {
                 left == right || matches!((left, right), (Apple, Ios) | (Ios, Apple))
             }
@@ -36,9 +93,10 @@ impl PlatformSelector {
 impl fmt::Display for PlatformSelector {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::All => f.write_str("all"),
+            Self::Default => f.write_str(Self::DEFAULT_NAME),
+            Self::All => f.write_str(Self::ALL_NAME),
             Self::Only(platform) => platform.fmt(f),
-            Self::Not(platform) => write!(f, "not({platform})"),
+            Self::Not(platform) => write!(f, "{}({platform})", Self::NOT_NAME),
         }
     }
 }
@@ -46,10 +104,13 @@ impl fmt::Display for PlatformSelector {
 impl Parse for PlatformSelector {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
         let name: Ident = input.parse()?;
-        if name == "all" {
+        if name == Self::DEFAULT_NAME {
+            return Ok(Self::Default);
+        }
+        if name == Self::ALL_NAME {
             return Ok(Self::All);
         }
-        if name != "not" {
+        if name != Self::NOT_NAME {
             return parse_name(&name).map(Self::Only);
         }
         let content;
@@ -69,33 +130,62 @@ fn parse_name(name: &Ident) -> syn::Result<TestPlatform> {
         .map_err(|message: String| Error::new(name.span(), message))
 }
 
+/// Platform requirements used by omitted and explicit `platform = default`.
+/// An empty selection preserves ordinary portable tests without an OS requirement.
+pub const DEFAULT_TEST_PLATFORMS: &[PlatformSelector] = &[];
+
+/// The validated shared default selection.
+///
+/// # Errors
+/// Rejects recursive, repeated or overlapping default selectors.
+pub fn default_platforms() -> syn::Result<&'static [PlatformSelector]> {
+    if DEFAULT_TEST_PLATFORMS.contains(&PlatformSelector::Default) {
+        return Err(Error::new(
+            Span::call_site(),
+            "default cannot refer to itself",
+        ));
+    }
+    validate_selectors(DEFAULT_TEST_PLATFORMS, Span::call_site())?;
+    Ok(DEFAULT_TEST_PLATFORMS)
+}
+
 /// Reads one selector or a non-empty list after `platform`.
-pub(crate) fn parse_platform(input: ParseStream<'_>) -> syn::Result<Vec<PlatformSelector>> {
+pub(crate) fn parse_platform(input: ParseStream<'_>) -> syn::Result<Vec<PlatformEntry>> {
     input.parse::<Token![=]>()?;
     if !input.peek(syn::token::Bracket) {
         return Ok(vec![input.parse()?]);
     }
     let content;
     syn::bracketed!(content in input);
-    let mut selectors = Vec::new();
-    for selector in content.parse_terminated(PlatformSelector::parse, Token![,])? {
-        if selectors.contains(&selector) {
-            return Err(content.error(format!("platform selector `{selector}` is repeated")));
-        }
-        if selectors
-            .iter()
-            .any(|previous: &PlatformSelector| previous.overlaps(selector))
-        {
-            return Err(
-                content.error("platform selectors overlap; each target must run a case once")
-            );
-        }
-        selectors.push(selector);
-    }
-    if selectors.is_empty() {
+    let entries: Vec<PlatformEntry> = content
+        .parse_terminated(PlatformEntry::parse, Token![,])?
+        .into_iter()
+        .collect();
+    if entries.is_empty() {
         return Err(content.error("platform list cannot be empty"));
     }
-    Ok(selectors)
+    let selectors: Vec<PlatformSelector> = entries.iter().map(|entry| entry.selector).collect();
+    validate_selectors(&selectors, content.span())?;
+    Ok(entries)
+}
+
+fn validate_selectors(selectors: &[PlatformSelector], span: Span) -> syn::Result<()> {
+    for (index, selector) in selectors.iter().enumerate() {
+        let previous = &selectors[..index];
+        if previous.contains(selector) {
+            return Err(Error::new(
+                span,
+                format!("platform selector `{selector}` is repeated"),
+            ));
+        }
+        if previous.iter().any(|previous| previous.overlaps(*selector)) {
+            return Err(Error::new(
+                span,
+                "platform selectors overlap; each target must run a case once",
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// A target platform a test, or one of its cases, requires.

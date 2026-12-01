@@ -139,7 +139,7 @@ fn spec_properties(#[case] ext: &str, tone_wav: &'static [u8], tone_mp3: &'stati
     assert_spec(decoder.spec(), ext);
 }
 
-#[kithara::test(platform = all)]
+#[kithara::test(platform = default)]
 #[case::invalid(vec![0u8; 100])]
 #[case::empty(vec![])]
 fn invalid_data_fails(#[case] data: Vec<u8>) {
