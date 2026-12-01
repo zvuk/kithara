@@ -167,6 +167,10 @@ pub(crate) struct CiLaneConfig {
     /// branch. The client's credentials select the bucket on either host.
     #[serde(default)]
     pub(crate) publishes_sources: bool,
+    /// Whether this lane runs only for ready pull requests (`merge-request`)
+    /// and stays off draft branch pushes (`branch`).
+    #[serde(default)]
+    pub(crate) ready_only: bool,
     pub(crate) timeout_minutes: u32,
     /// Whether the lane reads the history of the commit it checks out, as a
     /// comparison against an earlier revision does. Without it the lane runs
@@ -475,6 +479,26 @@ impl CiProjectConfig {
                     && lane.kinds_github.iter().any(|listed| listed == *kind)
             }) {
                 bail!("ext.ci.lanes.{name} runs review kind `{kind}` on both providers");
+            }
+            if lane.ready_only {
+                let has_merge_request = lane
+                    .kinds_github
+                    .iter()
+                    .chain(&lane.kinds_gitlab)
+                    .any(|kind| kind == "merge-request");
+                if !has_merge_request {
+                    bail!(
+                        "ext.ci.lanes.{name} sets ready_only but does not schedule `merge-request`"
+                    );
+                }
+                if lane
+                    .kinds_github
+                    .iter()
+                    .chain(&lane.kinds_gitlab)
+                    .any(|kind| kind == "branch")
+                {
+                    bail!("ext.ci.lanes.{name} sets ready_only and must not schedule `branch`");
+                }
             }
             if lane.timeout_minutes == 0 {
                 bail!("ext.ci.lanes.{name} must declare a non-zero timeout_minutes");
@@ -1822,6 +1846,93 @@ timeout_minutes = 30
         assert_eq!(
             error.to_string(),
             "ext.ci.lanes.suite runs review kind `quarantine` on both providers"
+        );
+    }
+
+    #[test]
+    fn ready_only_requires_merge_request_without_branch() {
+        let valid_ctx = ctx_from_config(
+            r#"
+[ext.ci]
+pins = "ci-pins.toml"
+
+[ext.ci.lanes.doc]
+cache_group = "linux"
+label = "Linux"
+os = "linux"
+program = "just"
+steps = [{ args = ["test"], label = "doc" }]
+role = "gate"
+ready_only = true
+kinds_gitlab = []
+kinds_github = ["main", "merge-request", "nightly"]
+timeout_minutes = 30
+"#,
+        );
+        KitharaExt::from_ctx(&valid_ctx)
+            .expect("parse valid ready_only config")
+            .ci
+            .validate()
+            .expect("valid ready_only config");
+
+        let branch_ctx = ctx_from_config(
+            r#"
+[ext.ci]
+pins = "ci-pins.toml"
+
+[ext.ci.lanes.doc]
+cache_group = "linux"
+label = "Linux"
+os = "linux"
+program = "just"
+steps = [{ args = ["test"], label = "doc" }]
+role = "gate"
+ready_only = true
+kinds_gitlab = []
+kinds_github = ["branch", "merge-request"]
+timeout_minutes = 30
+"#,
+        );
+        let branch_err = KitharaExt::from_ctx(&branch_ctx)
+            .expect("parse ready_only with branch")
+            .ci
+            .validate()
+            .expect_err("ready_only lane must not schedule branch");
+        assert!(
+            branch_err
+                .to_string()
+                .contains("must not schedule `branch`"),
+            "{branch_err}"
+        );
+
+        let missing_mr_ctx = ctx_from_config(
+            r#"
+[ext.ci]
+pins = "ci-pins.toml"
+
+[ext.ci.lanes.doc]
+cache_group = "linux"
+label = "Linux"
+os = "linux"
+program = "just"
+steps = [{ args = ["test"], label = "doc" }]
+role = "gate"
+ready_only = true
+kinds_gitlab = []
+kinds_github = ["main"]
+timeout_minutes = 30
+"#,
+        );
+        let missing_mr_err = KitharaExt::from_ctx(&missing_mr_ctx)
+            .expect("parse ready_only without merge-request")
+            .ci
+            .validate()
+            .expect_err("ready_only lane must schedule merge-request");
+        assert!(
+            missing_mr_err
+                .to_string()
+                .contains("does not schedule `merge-request`"),
+            "{missing_mr_err}"
         );
     }
 }

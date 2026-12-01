@@ -9,16 +9,17 @@ just test run --lane=warp
 ```
 
 ```rust
-# #[cfg(all(feature = "mock", feature = "playback"))]
-# fn _check() {
-#     let _ = kithara_warp_tests::mock::source_pcm;
-# }
-use std::num::NonZeroU32;
+use kithara::warp::{Pitch, PitchStep};
 
-use kithara::signal::AudioSpec;
+let vinyl = Pitch::default();
+assert!((vinyl.factor(1.5) - 1.5).abs() < 1e-6);
 
-let spec = AudioSpec::new(2, NonZeroU32::new(48_000).expect("non-zero rate"));
-assert_eq!(spec.channels, 2);
+let held = Pitch::HELD;
+assert!((held.factor(1.5) - 1.0).abs() < 1e-6);
+
+let raised = held.step(PitchStep::Up);
+assert!(raised.factor(1.0) > 1.0);
+assert!(!raised.step(PitchStep::ToggleKeylock).keylock());
 ```
 
 The `warp` binary exercises public DSP contracts. `warp_playback` contains the

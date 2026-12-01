@@ -32,3 +32,7 @@ pub use schema::HasPool;
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]
 mod readme {}
+
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/guides/performance/allocation.md")]
+mod guide_perf_allocation {}

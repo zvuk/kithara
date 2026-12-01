@@ -1,6 +1,8 @@
 //! Offline render through the product graph, measured the same way on the
 //! browser and on native.
-use futures::channel::oneshot;
+use std::panic::AssertUnwindSafe;
+
+use futures::{FutureExt, channel::oneshot};
 use kithara::{
     assets::{AssetStore, StorageBackend},
     host::{HostConfig, HostSettings, Tap},
@@ -32,6 +34,36 @@ const SILENCE_THRESHOLD: f32 = 0.001;
 const MIN_RMS: f32 = 0.55;
 const MAX_RMS: f32 = 0.75;
 
+struct OfflineWorkerGuard(Option<OfflineWorker>);
+
+impl OfflineWorkerGuard {
+    fn new(worker: OfflineWorker) -> Self {
+        Self(Some(worker))
+    }
+
+    fn worker(&self) -> &OfflineWorker {
+        self.0
+            .as_ref()
+            .expect("offline worker guard stays active until finish")
+    }
+
+    async fn finish(mut self) {
+        if let Some(worker) = self.0.take() {
+            worker.close().await;
+        }
+    }
+}
+
+async fn with_worker<R>(worker: OfflineWorker, work: impl AsyncFnOnce(&OfflineWorker) -> R) -> R {
+    let guard = OfflineWorkerGuard::new(worker);
+    let outcome = AssertUnwindSafe(work(guard.worker())).catch_unwind().await;
+    guard.finish().await;
+    match outcome {
+        Ok(value) => value,
+        Err(payload) => std::panic::resume_unwind(payload),
+    }
+}
+
 #[kithara::test(
     tokio,
     browser,
@@ -58,19 +90,21 @@ async fn offline_worker_construction_waits_for_its_player() {
         "construction waits for its gated player"
     );
     let worker = construction.await;
-    assert_eq!(
-        completion.try_recv().expect("construction completion"),
-        Some(()),
-        "the player is built before its owner returns"
-    );
-    let position = worker.call(async |player| player.position()).await;
-    worker.close().await;
+    let position = with_worker(worker, async move |worker| {
+        assert_eq!(
+            completion.try_recv().expect("construction completion"),
+            Some(()),
+            "the player is built before its owner returns"
+        );
+        worker.call(async |player| player.position()).await
+    })
+    .await;
     assert_eq!(position, 0.0);
 }
 
 /// One offline player on the fixture sine, playing with no fade. Everything
 /// that waits on the fixture bytes is opened on the harness thread.
-async fn playing_worker() -> OfflineWorker {
+async fn with_playing_worker<R>(work: impl AsyncFnOnce(&OfflineWorker) -> R) -> R {
     let server = TestServerHelper::new().await;
     let url = server.signal(SignalAsset::MP3_SINE440_60S);
     let region = pools();
@@ -82,25 +116,28 @@ async fn playing_worker() -> OfflineWorker {
         )
         .build();
     let worker = OfflineWorker::new(async move || OfflinePlayer::new(host).await).await;
-    worker
-        .call(async move |player| {
-            let config: ResourceConfig<TestPools> = ResourceConfig::for_src(
-                ResourceSrc::parse(url.as_str())
-                    .expect("the fixture URL parses as a resource source"),
-            )
-            .downloader(create_test_downloader())
-            .store(
-                AssetStore::builder(region)
-                    .backend(StorageBackend::Memory)
-                    .build(),
-            )
-            .build();
+    with_worker(worker, async move |worker| {
+        worker
+            .call(async move |player| {
+                let config: ResourceConfig<TestPools> = ResourceConfig::for_src(
+                    ResourceSrc::parse(url.as_str())
+                        .expect("the fixture URL parses as a resource source"),
+                )
+                .downloader(create_test_downloader())
+                .store(
+                    AssetStore::builder(region)
+                        .backend(StorageBackend::Memory)
+                        .build(),
+                )
+                .build();
 
-            player.set_fade_duration(0.0).await;
-            player.load_and_fadein(config).await;
-        })
-        .await;
-    worker
+                player.set_fade_duration(0.0).await;
+                player.load_and_fadein(config).await;
+            })
+            .await;
+        work(worker).await
+    })
+    .await
 }
 
 async fn render_blocks(worker: &OfflineWorker, blocks: usize) -> Vec<f32> {
@@ -124,16 +161,17 @@ fn filled_block(before: &SlotSnapshot, after: &SlotSnapshot) -> bool {
 }
 
 /// Blocks whose consumed lane cursor advanced over every rendered frame.
-async fn render_filled_blocks(worker: &OfflineWorker, blocks: usize) -> Vec<f32> {
+async fn render_filled_blocks(worker: &OfflineWorker, blocks: usize) -> Result<Vec<f32>, String> {
     let wanted = blocks * BLOCK_FRAMES * CHANNELS;
     let mut filled = Vec::with_capacity(wanted);
     let mut renders = 0usize;
     while filled.len() < wanted {
-        assert!(
-            renders < DELIVERY_ATTEMPTS,
-            "the graph filled {} of {blocks} blocks across {renders} renders",
-            filled.len() / (BLOCK_FRAMES * CHANNELS)
-        );
+        if renders >= DELIVERY_ATTEMPTS {
+            return Err(format!(
+                "the graph filled {} of {blocks} blocks across {renders} renders",
+                filled.len() / (BLOCK_FRAMES * CHANNELS)
+            ));
+        }
         renders += 1;
         let (block, complete) = worker
             .call(async move |player| {
@@ -152,7 +190,7 @@ async fn render_filled_blocks(worker: &OfflineWorker, blocks: usize) -> Vec<f32>
             filled.extend_from_slice(&block);
         }
     }
-    filled
+    Ok(filled)
 }
 
 /// The offline render carries the fixture's signal, read off complete PCM blocks.
@@ -164,10 +202,12 @@ async fn render_filled_blocks(worker: &OfflineWorker, blocks: usize) -> Vec<f32>
     hang_timeout_secs(1)
 )]
 async fn offline_render_carries_fixture_signal() {
-    let worker = playing_worker().await;
-    let _warmup = render_blocks(&worker, WARMUP_BLOCKS).await;
-    let measured = render_filled_blocks(&worker, MEASURE_BLOCKS).await;
-    worker.close().await;
+    let measured = with_playing_worker(async move |worker| {
+        let _warmup = render_blocks(worker, WARMUP_BLOCKS).await;
+        render_filled_blocks(worker, MEASURE_BLOCKS).await
+    })
+    .await
+    .expect("filled render blocks");
 
     assert_eq!(measured.len(), MEASURE_BLOCKS * BLOCK_FRAMES * CHANNELS);
     let level = rms(&measured);
@@ -192,18 +232,20 @@ async fn offline_render_carries_fixture_signal() {
     hang_timeout_secs(1)
 )]
 async fn offline_mix_tap_mirrors_render() {
-    let worker = playing_worker().await;
-    let _warmup = render_blocks(&worker, WARMUP_BLOCKS).await;
-    let mut tap = worker
-        .call(async move |player| player.host().attach_tap(Tap::Master, TAP_CAPACITY).await)
-        .await
-        .expect("enable the mix tap");
+    let (rendered, tapped, drops) = with_playing_worker(async move |worker| {
+        let _warmup = render_blocks(worker, WARMUP_BLOCKS).await;
+        let mut tap = worker
+            .call(async move |player| player.host().attach_tap(Tap::Master, TAP_CAPACITY).await)
+            .await
+            .expect("enable the mix tap");
 
-    let rendered = render_blocks(&worker, MEASURE_BLOCKS).await;
-    let tapped = tap.drain();
-    let drops = tap.drops();
-    drop(tap);
-    worker.close().await;
+        let rendered = render_blocks(worker, MEASURE_BLOCKS).await;
+        let tapped = tap.drain();
+        let drops = tap.drops();
+        drop(tap);
+        (rendered, tapped, drops)
+    })
+    .await;
 
     assert_eq!(tapped, rendered, "the tap carries what the sink received");
     assert_eq!(drops, 0);

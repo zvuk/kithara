@@ -9,7 +9,7 @@ The browser lanes build them with `--no-run` and pass their paths to the
 
 ## Usage
 
-```rust
+```rust,no_run
 pub(crate) fn is_cross_origin_isolated() -> Option<bool> {
     js_sys::Reflect::get(&js_sys::global(), &"crossOriginIsolated".into())
         .ok()

@@ -225,6 +225,6 @@ pub mod mock {
     };
 }
 
-#[cfg(doctest)]
+#[cfg(all(doctest, feature = "queue"))]
 #[doc = include_str!("../README.md")]
 mod readme {}

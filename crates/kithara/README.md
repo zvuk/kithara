@@ -72,6 +72,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     kithara::platform::tokio::signal::ctrl_c().await?;
     Ok(())
 }
+
+# let _ = run();
 ```
 
 ## Features

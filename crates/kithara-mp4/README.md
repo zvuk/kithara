@@ -56,14 +56,51 @@ if let Some(layout) = Fmp4Layout::read(&source, total) {
 A media segment carries no `moov`, so it has no layout to read; `read_samples` walks its `(moof, mdat)` pairs instead and enumerates the individual samples a decoder feeds its codec.
 
 ```rust
+# use std::io;
 # use kithara_mp4::ReadAt;
-# fn demo<S: ReadAt>(segment: &S, total: u64, track_id: u32) -> Result<(), kithara_mp4::Mp4Error> {
-for sample in kithara_mp4::read_samples(segment, total, track_id)? {
-    let _access_unit = sample.byte_range;
-    let _pts = sample.decode_ticks;
-}
-# Ok(())
+#
+# fn mp4_box(tag: [u8; 4], payload: &[u8]) -> Vec<u8> {
+#     let len = u32::try_from(payload.len() + 8).expect("fits u32");
+#     [len.to_be_bytes().as_slice(), &tag, payload].concat()
 # }
+# fn full_box(tag: [u8; 4], ver: u8, flags: u32, payload: &[u8]) -> Vec<u8> {
+#     mp4_box(tag, &[&[ver], &flags.to_be_bytes()[1..], payload].concat())
+# }
+# struct Mem(Vec<u8>);
+# impl ReadAt for Mem {
+#     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
+#         let start = usize::try_from(offset).map_err(io::Error::other)?;
+#         let n = self.0.get(start..).map_or(0, |tail| tail.len().min(buf.len()));
+#         if n > 0 { buf[..n].copy_from_slice(&self.0[start..start + n]); }
+#         Ok(n)
+#     }
+# }
+# let mfhd = full_box(*b"mfhd", 0, 0, &1u32.to_be_bytes());
+# let tfhd = full_box(
+#     *b"tfhd",
+#     0,
+#     0x02_0018,
+#     &[1u32.to_be_bytes(), 1024u32.to_be_bytes(), 4u32.to_be_bytes()].concat(),
+# );
+# let tfdt = full_box(*b"tfdt", 1, 0, &0u64.to_be_bytes());
+# let build_moof = |offset: i32| {
+#     let trun = full_box(*b"trun", 0, 0x01, &[1u32.to_be_bytes(), offset.to_be_bytes()].concat());
+#     let traf = mp4_box(*b"traf", &[tfhd.as_slice(), &tfdt, &trun].concat());
+#     mp4_box(*b"moof", &[mfhd.as_slice(), &traf].concat())
+# };
+# let probe = build_moof(0);
+# let mut raw = build_moof(i32::try_from(probe.len() + 8)?);
+# raw.extend_from_slice(&mp4_box(*b"mdat", &[1, 2, 3, 4]));
+# let segment = Mem(raw);
+# let total = u64::try_from(segment.0.len())?;
+# let track_id = 1;
+let samples = kithara_mp4::read_samples(&segment, total, track_id)?;
+assert_eq!(samples.len(), 1);
+for sample in samples {
+    assert_eq!(sample.decode_ticks, 0);
+    assert_eq!(sample.byte_range.end - sample.byte_range.start, 4);
+}
+# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 `Fmp4Layout::read` returns `None` for anything it cannot index: bytes that do not parse as mp4, a classic non-fragmented file with no `moof` chain, a track whose timescale is unavailable, or a malformed fragment.

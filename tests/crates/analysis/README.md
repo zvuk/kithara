@@ -14,8 +14,13 @@ use kithara::{
 
 #[kithara::test(native)]
 fn readme_analysis_example() {
-    let demand = AnalysisDemand::default();
+    let demand = AnalysisDemand::WAVEFORM | AnalysisDemand::BEAT;
+    assert!(demand.waveform());
+    assert!(demand.beat());
+    assert!(!demand.key());
+
     let beat: BeatAnalysisConfig<NoResamplerBackend> = BeatAnalysisConfig::default();
-    let _ = (demand, beat);
+    assert!(beat.target_rate > 0 && beat.block_frames > 0);
+    assert!(beat.cache_tag().is_some_and(|tag| !tag.is_empty()));
 }
 ```

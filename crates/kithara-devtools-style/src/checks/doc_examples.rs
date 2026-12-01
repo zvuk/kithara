@@ -15,6 +15,7 @@ use syn::{Attribute, Expr, ExprLit, ExprMacro, Item, Lit, Meta, visit::Visit};
 
 use super::{
     Check, Context,
+    doc_examples_rust::{attr_selects_doctest, rust_fence_issue},
     doc_staleness::{
         CodeFence, fenced_blocks, is_ignored_rust_fence, is_rust_fence, is_shell_fence,
     },
@@ -126,10 +127,14 @@ fn evaluate(
             continue;
         };
         let fences = fenced_blocks(&src);
-        let has_rust = fences.iter().any(|fence| is_rust_fence(fence.info));
-        if !has_rust {
+        let rust_fences: Vec<&CodeFence<'_>> = fences
+            .iter()
+            .filter(|fence| is_rust_fence(fence.info))
+            .collect();
+        if rust_fences.is_empty() {
             continue;
         }
+        check_rust_fences_quality(&rel, &rust_fences, &mut violations);
         let has_carrier = index.bindings.get(&canon).is_some_and(|list| {
             list.iter()
                 .any(|b| matches!(b.kind, BindingKind::DoctestCarrier))
@@ -212,16 +217,17 @@ fn check_package_readme(
         .iter()
         .any(|fence| has_meaningful_shell(&fence.body));
     if has_shell_command {
-        let bound_by_test = bindings
-            .iter()
-            .any(|binding| matches!(binding.kind, BindingKind::TestFn));
+        let bound_by_test = bindings.iter().any(|binding| {
+            matches!(binding.kind, BindingKind::TestFn)
+                && binding.package.as_deref() == Some(pkg.name.as_str())
+        });
         if !bound_by_test {
             violations.push(Violation::deny(
                 consts::ID,
                 format!("{readme_rel}:unbound-example"),
                 format!(
-                    "{readme_rel} documents CLI usage for `{}` with no #[doc = include_str!(...)] test binding",
-                    pkg.name
+                    "{readme_rel} documents CLI usage for `{}` with no #[doc = include_str!(...)] test binding in `{}`",
+                    pkg.name, pkg.name
                 ),
             ));
         }
@@ -247,10 +253,8 @@ fn check_rust_package_readme(
     bindings: &[Binding],
     violations: &mut Vec<Violation>,
 ) {
-    let has_meaningful = rust_fences
-        .iter()
-        .any(|fence| !is_ignored_rust_fence(fence.info) && has_meaningful_rust(&fence.body));
-    if !has_meaningful {
+    let meaningful = check_rust_fences_quality(readme_rel, rust_fences, violations);
+    if meaningful == 0 && !rust_fences.iter().any(|f| !is_ignored_rust_fence(f.info)) {
         violations.push(Violation::deny(
             consts::ID,
             format!("{readme_rel}:no-usage-example"),
@@ -349,15 +353,44 @@ fn package_has_lib(pkg: &Package) -> bool {
     })
 }
 
-fn has_meaningful_rust(body: &str) -> bool {
-    body.lines().any(|line| {
-        let trimmed = line.trim();
-        let trimmed = trimmed.strip_prefix("# ").unwrap_or(trimmed).trim();
-        !trimmed.is_empty()
-            && !trimmed.starts_with("//")
-            && !trimmed.starts_with("use ")
-            && !trimmed.starts_with("extern crate ")
-    })
+fn check_rust_fences_quality(
+    rel: &str,
+    rust_fences: &[&CodeFence<'_>],
+    violations: &mut Vec<Violation>,
+) -> usize {
+    let mut reported_ignored = false;
+    let mut reported_trivial = false;
+    let mut meaningful = 0usize;
+
+    for fence in rust_fences {
+        if is_ignored_rust_fence(fence.info) {
+            if !reported_ignored {
+                reported_ignored = true;
+                violations.push(Violation::deny(
+                    consts::ID,
+                    format!("{rel}:ignored-rust-example"),
+                    format!("{rel} contains an ignored Rust example (`rust,ignore`)"),
+                ));
+            }
+            continue;
+        }
+        if let Some(reason) = rust_fence_issue(&fence.body, fence.info) {
+            if !reported_trivial {
+                reported_trivial = true;
+                violations.push(Violation::deny(
+                    consts::ID,
+                    format!("{rel}:trivial-rust-example"),
+                    format!(
+                        "{rel} contains a non-executable or tautological Rust example: {reason}"
+                    ),
+                ));
+            }
+        } else {
+            meaningful += 1;
+        }
+    }
+
+    meaningful
 }
 
 fn has_meaningful_shell(body: &str) -> bool {
@@ -480,7 +513,7 @@ struct IncludeVisitor<'a> {
 
 impl<'a> IncludeVisitor<'a> {
     fn inspect_attrs(&mut self, attrs: &[Attribute], item_kind: &ItemBindingHint) {
-        let is_doctest = attrs.iter().any(is_cfg_doctest_attr);
+        let is_doctest = attrs.iter().any(attr_selects_doctest);
         let is_test_fn = attrs.iter().any(is_test_attr);
         for literal in doc_include_literals(attrs) {
             let kind = if is_doctest {
@@ -539,31 +572,6 @@ fn resolve_external_mod(source_file: &Path, mod_name: &str) -> Option<PathBuf> {
     let stem = source_file.file_stem()?.to_str()?;
     let under_stem = dir.join(stem).join(format!("{mod_name}.rs"));
     under_stem.is_file().then_some(under_stem)
-}
-
-fn is_cfg_doctest_attr(attr: &Attribute) -> bool {
-    if !attr.path().is_ident("cfg") {
-        return false;
-    }
-    let Meta::List(list) = &attr.meta else {
-        return false;
-    };
-    tokens_contain_ident(list.tokens.clone(), "doctest")
-}
-
-fn tokens_contain_ident(tokens: proc_macro2::TokenStream, needle: &str) -> bool {
-    for tree in tokens {
-        match tree {
-            proc_macro2::TokenTree::Ident(ident) if ident == needle => return true,
-            proc_macro2::TokenTree::Group(group)
-                if tokens_contain_ident(group.stream(), needle) =>
-            {
-                return true;
-            }
-            _ => {}
-        }
-    }
-    false
 }
 
 fn is_test_attr(attr: &Attribute) -> bool {
@@ -811,7 +819,7 @@ mod tests {
         );
         fx.write(
             "docs/guides/perf.md",
-            "# Perf\n\n```rust,no_run\nlet _ = 1 + 1;\n```\n",
+            "# Perf\n\n```rust,no_run\nlet _ = std::env::current_dir();\n```\n",
         );
 
         let violations = fx.run(&["crates/demo/README.md", "docs/guides/perf.md"]);
@@ -820,5 +828,153 @@ mod tests {
             violations[0].key,
             "docs/guides/perf.md:unbound-rust-example"
         );
+    }
+
+    #[test]
+    fn denies_rust_ignore_in_readme_and_guide() {
+        let fx = Fixture::new(&["crates/demo"]);
+        fx.write("crates/demo/Cargo.toml", &lib_manifest("demo"));
+        fx.write(
+            "crates/demo/src/lib.rs",
+            "#[cfg(doctest)]\n#[doc = include_str!(\"../README.md\")]\nmod readme {}\n#[cfg(doctest)]\n#[doc = include_str!(\"../../docs/guides/perf.md\")]\nmod guide {}\n",
+        );
+        fx.write(
+            "crates/demo/README.md",
+            "# demo\n\n```rust,ignore\nlet x = 1 + 1;\nassert_eq!(x, 2);\n```\n",
+        );
+        fx.write(
+            "docs/guides/perf.md",
+            "# Perf\n\n```rust,ignore\nlet x = 1 + 1;\nassert_eq!(x, 2);\n```\n",
+        );
+
+        let violations = fx.run(&["crates/demo/README.md", "docs/guides/perf.md"]);
+        let keys: Vec<&str> = violations.iter().map(|v| v.key.as_str()).collect();
+        assert!(
+            keys.contains(&"crates/demo/README.md:ignored-rust-example"),
+            "{violations:?}"
+        );
+        assert!(
+            keys.contains(&"docs/guides/perf.md:ignored-rust-example"),
+            "{violations:?}"
+        );
+    }
+
+    #[test]
+    fn cli_contract_binding_must_live_in_owning_package() {
+        let fx = Fixture::new(&["crates/tool", "crates/other"]);
+        fx.write("crates/tool/Cargo.toml", &lib_manifest("tool"));
+        fx.write("crates/tool/src/lib.rs", "");
+        fx.write(
+            "crates/tool/README.md",
+            "# tool\n\n```sh\ntool --help\n```\n",
+        );
+        fx.write("crates/other/Cargo.toml", &lib_manifest("other"));
+        fx.write(
+            "crates/other/src/lib.rs",
+            "pub fn ok() -> u32 { 1 }\n#[cfg(doctest)]\n#[doc = include_str!(\"../README.md\")]\nmod readme {}\n",
+        );
+        fx.write(
+            "crates/other/README.md",
+            "# other\n\n```rust\nassert_eq!(other::ok(), 1);\n```\n",
+        );
+        fx.write(
+            "crates/other/tests/contract.rs",
+            "#[doc = include_str!(\"../../tool/README.md\")]\n#[test]\nfn binds_other() {}\n",
+        );
+
+        let foreign = fx.run(&["crates/tool/README.md"]);
+        assert_eq!(foreign.len(), 1);
+        assert_eq!(foreign[0].key, "crates/tool/README.md:unbound-example");
+
+        fx.write(
+            "crates/tool/tests/contract.rs",
+            "#[doc = include_str!(\"../README.md\")]\n#[test]\nfn binds_self() {}\n",
+        );
+        let owned = fx.run(&["crates/tool/README.md"]);
+        assert!(owned.is_empty(), "{owned:?}");
+    }
+
+    #[test]
+    fn rejects_negated_or_any_cfg_doctest_carriers() {
+        for attr in ["#[cfg(not(doctest))]", "#[cfg(any(test, doctest))]"] {
+            let fx = Fixture::new(&["crates/demo"]);
+            fx.write("crates/demo/Cargo.toml", &lib_manifest("demo"));
+            fx.write(
+                "crates/demo/src/lib.rs",
+                &format!("{attr}\n#[doc = include_str!(\"../README.md\")]\nmod readme {{}}\n"),
+            );
+            fx.write(
+                "crates/demo/README.md",
+                "# demo\n\n```rust\nlet x = 1 + 1;\nassert_eq!(x, 2);\n```\n",
+            );
+            let violations = fx.run(&["crates/demo/README.md"]);
+            assert_eq!(violations.len(), 1, "{attr}: {violations:?}");
+            assert_eq!(
+                violations[0].key,
+                "crates/demo/README.md:unbound-rust-example"
+            );
+        }
+
+        let fx = Fixture::new(&["crates/demo"]);
+        fx.write("crates/demo/Cargo.toml", &lib_manifest("demo"));
+        fx.write(
+            "crates/demo/src/lib.rs",
+            "#[cfg(all(not(target_arch = \"wasm32\"), doctest, feature = \"dsp\"))]\n#[doc = include_str!(\"../README.md\")]\nmod readme {}\n",
+        );
+        fx.write(
+            "crates/demo/README.md",
+            "# demo\n\n```rust\nlet x = 1 + 1;\nassert_eq!(x, 2);\n```\n",
+        );
+        let violations = fx.run(&["crates/demo/README.md"]);
+        assert!(violations.is_empty(), "{violations:?}");
+    }
+
+    #[test]
+    fn rejects_tautologies_empty_fns_and_uncalled_runnable_helpers() {
+        for bad in [
+            "assert_eq!(1, 1);",
+            "assert_ne!(Foo::A, Foo::A);",
+            "assert!(true);",
+            "assert!(matches!(Mode::Auto(None), Mode::Auto(None)));",
+            "fn empty() {}",
+            "#[test]\nfn empty_test() {}",
+            "fn uncalled_helper() {\n    let x = 1 + 1;\n    assert_eq!(x, 2);\n}",
+        ] {
+            let fx = Fixture::new(&["crates/demo"]);
+            fx.write("crates/demo/Cargo.toml", &lib_manifest("demo"));
+            fx.write(
+                "crates/demo/src/lib.rs",
+                "#[cfg(doctest)]\n#[doc = include_str!(\"../README.md\")]\nmod readme {}\n",
+            );
+            fx.write(
+                "crates/demo/README.md",
+                &format!("# demo\n\n```rust\n{bad}\n```\n"),
+            );
+            let violations = fx.run(&["crates/demo/README.md"]);
+            assert!(
+                violations
+                    .iter()
+                    .any(|v| v.key == "crates/demo/README.md:trivial-rust-example"),
+                "expected trivial violation for:\n{bad}\ngot: {violations:?}"
+            );
+        }
+
+        for good in [
+            "fn helper() -> i32 { 2 }\nassert_eq!(helper(), 2);",
+            "#[kithara::test(native)]\nfn demo_test() {\n    let x = compute();\n    assert_eq!(x, 42);\n}",
+        ] {
+            let fx = Fixture::new(&["crates/demo"]);
+            fx.write("crates/demo/Cargo.toml", &lib_manifest("demo"));
+            fx.write(
+                "crates/demo/src/lib.rs",
+                "#[cfg(doctest)]\n#[doc = include_str!(\"../README.md\")]\nmod readme {}\n",
+            );
+            fx.write(
+                "crates/demo/README.md",
+                &format!("# demo\n\n```rust\n{good}\n```\n"),
+            );
+            let violations = fx.run(&["crates/demo/README.md"]);
+            assert!(violations.is_empty(), "{good}: {violations:?}");
+        }
     }
 }

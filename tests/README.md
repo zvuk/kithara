@@ -32,9 +32,26 @@ This file carries what they cannot — which lane builds a suite.
 ## Helper library usage
 
 ```rust
-use kithara_integration_tests::fixture_protocol::DataMode;
+use kithara_integration_tests::{
+    hls_url::{HlsSpec, encode_hls_spec, hls_master_path, hls_segment_path},
+    join_server_url,
+};
+use url::Url;
 
-assert!(matches!(DataMode::TestPattern, DataMode::TestPattern));
+let spec = HlsSpec::default();
+let encoded = encode_hls_spec(&spec);
+let master = hls_master_path(&spec);
+let segment = hls_segment_path(&spec, 0, 1);
+
+assert!(!encoded.is_empty());
+assert!(master.starts_with("/stream/") && master.ends_with(".m3u8"));
+assert!(segment.ends_with("/seg/v0_1.m4s"));
+
+let base = Url::parse("http://127.0.0.1:3444").expect("valid server URL");
+assert_eq!(
+    join_server_url(&base, &master).as_str(),
+    format!("http://127.0.0.1:3444{master}")
+);
 ```
 
 ## Which suite runs where

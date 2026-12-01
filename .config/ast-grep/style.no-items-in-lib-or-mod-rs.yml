@@ -50,13 +50,25 @@ rule:
                   regex: '^\{\s*\}$'
               - follows:
                   kind: attribute_item
-                  regex: 'cfg\(doctest\)|cfg\(all\([^)]*\bdoctest\b'
+                  any:
+                    - pattern: '#[cfg(doctest)]'
+                    - all:
+                        - pattern: '#[cfg(all($$$))]'
+                        - has:
+                            kind: attribute
+                            has:
+                              kind: token_tree
+                              has:
+                                kind: token_tree
+                                has:
+                                  kind: identifier
+                                  regex: '^doctest$'
                   stopBy:
                     not:
                       kind: attribute_item
               - follows:
                   kind: attribute_item
-                  regex: 'doc\s*=\s*include_str!\s*\('
+                  pattern: '#[doc = include_str!($PATH)]'
                   stopBy:
                     not:
                       kind: attribute_item

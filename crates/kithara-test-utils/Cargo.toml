@@ -12,6 +12,9 @@ categories = ["development-tools::testing"]
 default-features = false
 features = ["test", "subscriber"]
 
+[package.metadata.kithara.doc-tests]
+features = ["mock"]
+
 [features]
 default = ["hang", "test"]
 test = ["kithara-test-macros/test"]

@@ -6,78 +6,44 @@
 
 **Reference param over a smart-pointer type.** `ptr_arg=deny` keeps this clean.
 
-```rust,no_run
-# mod bad {
-# use std::path::PathBuf;
+```text
 // bad
-fn open(s: &String, b: &Vec<u8>, p: &PathBuf) { /* ... */ }
-# }
-# mod good {
-# use std::path::Path;
+fn open(s: &String, b: &Vec<u8>, p: &PathBuf) { ... }
 // good
-fn open(s: &str, b: &[u8], p: &Path) { /* ... */ }
-# }
+fn open(s: &str, b: &[u8], p: &Path) { ... }
 ```
 
 *tier: warm | detector: clippy `ptr_arg` (deny) | already-enforced*
 
 **By-value param the body only reads.**
 
-```rust,no_run
-# struct DecodeConfig { gain: f32 }
-# mod bad {
-# use super::DecodeConfig;
+```text
 // bad
 fn score(cfg: DecodeConfig) -> f32 { cfg.gain * 2.0 }
-# }
-# mod good {
-# use super::DecodeConfig;
 // good
 fn score(cfg: &DecodeConfig) -> f32 { cfg.gain * 2.0 }   // take by value only to move/store/consume
-# }
-# fn main() {}
 ```
 
 *tier: warm | detector: clippy `needless_pass_by_value` (warn) | already-enforced*
 
 **`&mut` that never mutates.**
 
-```rust,no_run
-# struct RingCons;
-# impl RingCons { fn len(&self) -> usize { 0 } }
-# mod bad {
-# use super::RingCons;
+```text
 // bad
 fn depth(buf: &mut RingCons) -> usize { buf.len() }
-# }
-# mod good {
-# use super::RingCons;
 // good
 fn depth(buf: &RingCons) -> usize { buf.len() }
-# }
-# fn main() {}
 ```
 
 *tier: warm | detector: opt-in `just lint audit-clippy` (`needless_pass_by_ref_mut`) | preventive*
 
 **Allocate an owned return to satisfy the borrow checker.**
 
-```rust,no_run
-# mod bad {
-# struct Codec { name: String }
-# impl Codec {
+```text
 // bad
 fn codec_name(&self) -> String { self.name.to_string() }
-# }
-# }
-# mod good {
-# struct Codec { name: String }
-# impl Codec {
 // good
 fn codec_name(&self) -> &str { &self.name }          // Cow<'_, str> when sometimes-owned
-# }
-# }
-# fn main() {}
 ```
 
 Allocate only for genuinely new data; hand back a borrow otherwise.
@@ -85,19 +51,11 @@ Allocate only for genuinely new data; hand back a borrow otherwise.
 
 **`&T` for a small `Copy` type.**
 
-```rust,no_run
-# #[derive(Clone, Copy)] struct SegmentIdx(u32);
-# mod bad {
-# use super::SegmentIdx;
+```text
 // bad
-fn seek(pos: &u64, idx: &SegmentIdx) { /* ... */ }
-# }
-# mod good {
-# use super::SegmentIdx;
+fn seek(pos: &u64, idx: &SegmentIdx) { ... }
 // good
-fn seek(pos: u64, idx: SegmentIdx) { /* ... */ }
-# }
-# fn main() {}
+fn seek(pos: u64, idx: SegmentIdx) { ... }
 ```
 
 *tier: warm | detector: clippy `trivially_copy_pass_by_ref` (warn) | already-enforced*
@@ -106,32 +64,25 @@ fn seek(pos: u64, idx: SegmentIdx) { /* ... */ }
 
 **Unfused adapters (`map().flatten()`, `filter().map()`).**
 
-```rust,no_run
-# struct Seg { key: String }
-# fn load_keys(_: &Seg) -> [u32; 1] { [0] }
-# fn demo(segs: &[Seg]) {
+```text
 // bad
-let _ = segs.iter().map(|s| s.key.parse::<u32>().ok()) // -> Iterator<Option<T>>
-    .filter(Option::is_some).map(Option::unwrap);
-let _ = segs.iter().map(load_keys).flatten();
+segs.iter().map(|s| s.key.parse().ok())        // -> Iterator<Option<T>>
+    .filter(Option::is_some).map(Option::unwrap)
+segs.iter().map(load_keys).flatten()
 // good
-let _ = segs.iter().filter_map(|s| s.key.parse::<u32>().ok());
-let _ = segs.iter().flat_map(load_keys);
-# }
+segs.iter().filter_map(|s| s.key.parse().ok())
+segs.iter().flat_map(load_keys)
 ```
 
 *tier: warm | detector: clippy `manual_filter_map`/`map_flatten`/`flat_map_option` | already-enforced*
 
 **Clone before you narrow.**
 
-```rust,no_run
-# #[derive(Clone)] struct Frame { voiced: bool }
-# fn demo(frames: &[Frame]) {
+```text
 // bad
-let _ = frames.iter().cloned().filter(|f| f.voiced).take(8);
+frames.iter().cloned().filter(|f| f.voiced).take(8)
 // good
-let _ = frames.iter().filter(|f| f.voiced).take(8).cloned();   // clone only the survivors
-# }
+frames.iter().filter(|f| f.voiced).take(8).cloned()   // clone only the survivors
 ```
 
 *tier: hot | detector: opt-in `just lint audit-clippy` (`iter_overeager_cloned`) | preventive*
@@ -165,13 +116,12 @@ Watch for: `v.sort(); &v[..k]` - use `v.select_nth_unstable_by(k, cmp)`. Not cur
 **`for ... { out.push(x) }` over an iterator.**
 
 ```rust
-# struct Seg { idx: usize }
-# let segs = [Seg { idx: 0 }, Seg { idx: 1 }];
+# let segs = [(0_usize, "init"), (1, "media")];
 // bad
 let mut out = Vec::new();
-for s in segs.iter() { out.push(s.idx); }
+for s in segs.iter() { out.push(s.0); }
 // good
-let out: Vec<_> = segs.iter().map(|s| s.idx).collect();   // or out.extend(segs.iter().map(|s| s.idx))
+let out: Vec<_> = segs.iter().map(|s| s.0).collect();   // or out.extend(segs.iter().map(|s| s.0))
 # assert_eq!(out, vec![0, 1]);
 ```
 
@@ -185,20 +135,13 @@ Watch for: `for i in 0..slice.len() { slice[i] }` - use `.iter().enumerate()` / 
 
 **Linear membership scan in a loop (O(n|m))**
 
-```rust,no_run
-# use std::collections::HashSet;
-# struct Flush { non_durable: Vec<usize> }
-# fn live_keys() -> impl Iterator<Item = usize> { [1, 2].into_iter() }
-# impl Flush {
-# fn prune(&mut self) {
+```text
 // bad: retain re-scans a Vec for every key (kithara-assets flush/core.rs:155)
 let alive: Vec<usize> = live_keys().collect();
 self.non_durable.retain(|k| alive.contains(k));
 // good: build the set once, membership is O(1)
 let alive: HashSet<usize> = live_keys().collect();
 self.non_durable.retain(|k| alive.contains(k));
-# }
-# }
 ```
 
 Most kithara membership already uses `&HashSet` (assets LRU/pin); the flush retain is the live exception.
@@ -230,8 +173,9 @@ map.entry(k).or_insert_with(make);
 let mut out: Vec<_> = map.iter().collect();
 out.sort_by_key(|(k, _)| *k);
 // good: BTreeMap yields keys in order for free
-for (k, v) in &ordered { /* ... */ }
+let ordered_keys: Vec<_> = ordered.keys().copied().collect();
 # assert_eq!(out, vec![(&1, &10), (&2, &20)]);
+# assert_eq!(ordered_keys, vec![1, 2]);
 ```
 
 Only switch when you *repeatedly* iterate in key order; a one-shot sort of a small Vec (abr candidates) is fine, don't over-rotate to BTreeMap.

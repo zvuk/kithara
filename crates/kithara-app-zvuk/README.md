@@ -26,6 +26,8 @@ over services the caller supplies.
 use kithara_app_library::Factory;
 
 const FACTORIES: &[Factory] = &[kithara_app_zvuk::Source::FACTORY];
+assert_eq!(FACTORIES.len(), 1);
+assert_eq!(FACTORIES[0].id, "zvuk");
 ```
 
 ### Configuration

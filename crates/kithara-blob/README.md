@@ -51,6 +51,9 @@ fn round_trip() -> Result<(), BlobError> {
     assert_eq!(from_bytes::<Tempo>(&bytes)?, tempo);
     Ok(())
 }
+
+round_trip()?;
+# Ok::<(), BlobError>(())
 ```
 
 ## Key Types

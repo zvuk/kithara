@@ -105,6 +105,9 @@ enum PlaybackEvent {
 enum ObserverEvent {
     Playback(PlaybackEvent),
 }
+
+let event = ObserverEvent::from(PlaybackEvent::Started);
+assert!(matches!(event, ObserverEvent::Playback(PlaybackEvent::Started)));
 ```
 
 Both expansions require a direct `kithara-events` dependency. `EventSet` emits

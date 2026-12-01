@@ -26,6 +26,6 @@ pub use estimator::KeyEstimator;
 pub use grid::KeyResume;
 pub use key::{KeyEstimate, Mode, MusicalKey, PitchClass};
 
-#[cfg(doctest)]
+#[cfg(all(doctest, feature = "dsp"))]
 #[doc = include_str!("../README.md")]
 mod readme {}

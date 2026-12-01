@@ -489,15 +489,23 @@ fn both_hosts_restore_lint_builds_after_local_eviction() {
 fn a_ready_pull_request_schedules_exactly_the_lanes_a_branch_push_does() {
     let config = xtask_config();
     for (name, lane) in ci_lanes(&config) {
-        if name == "linux-doc" {
-            continue;
-        }
+        let ready_only = lane
+            .get("ready_only")
+            .and_then(toml::Value::as_bool)
+            .unwrap_or(false);
         let kinds = github_membership(lane);
-        assert_eq!(
-            kinds.contains(&"branch"),
-            kinds.contains(&"merge-request"),
-            "lane `{name}` runs on GitHub for one of a branch push and a ready pull request but not the other: {kinds:?}"
-        );
+        if ready_only {
+            assert!(
+                kinds.contains(&"merge-request") && !kinds.contains(&"branch"),
+                "lane `{name}` marks ready_only so it must run on `merge-request` and stay off `branch`: {kinds:?}"
+            );
+        } else {
+            assert_eq!(
+                kinds.contains(&"branch"),
+                kinds.contains(&"merge-request"),
+                "lane `{name}` runs on GitHub for one of a branch push and a ready pull request but not the other: {kinds:?}"
+            );
+        }
     }
 }
 
@@ -506,6 +514,10 @@ fn linux_doc_is_a_gate_in_full_scope_and_absent_from_branch() {
     let config = xtask_config();
     let lane = &ci_lanes(&config)["linux-doc"];
     assert_eq!(lane["role"].as_str(), Some("gate"));
+    assert_eq!(
+        lane.get("ready_only").and_then(toml::Value::as_bool),
+        Some(true)
+    );
     let kinds = github_membership(lane);
     assert_eq!(kinds, vec!["main", "merge-request", "nightly"]);
     assert!(

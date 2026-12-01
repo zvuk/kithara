@@ -14,6 +14,9 @@ exclude = ["tests/**"]
 default-features = true
 features = ["dsp"]
 
+[package.metadata.kithara.doc-tests]
+features = ["dsp"]
+
 [features]
 default = []
 # The estimator. The key model and its document are available without it.

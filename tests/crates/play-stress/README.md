@@ -7,11 +7,16 @@ Run this package's tests with `just test run --lane=play --narrow='package(kitha
 ## Usage
 
 ```rust
-use kithara::play::ResourceSrc;
+use kithara_integration_tests::bufpool_ext::{pools_with_budget, sample_buffer};
 
 #[kithara::test(native)]
 fn readme_play_stress_example() {
-    let src = ResourceSrc::parse("https://example.test/stress.flac").expect("valid URL");
-    assert!(matches!(src, ResourceSrc::Url(_)));
+    let pools = pools_with_budget(1024 * 1024);
+    {
+        let samples = sample_buffer(&pools, &[0.25_f32, -0.5, 0.75]);
+        assert_eq!(samples.as_ref(), &[0.25_f32, -0.5, 0.75]);
+    }
+    let reused = sample_buffer(&pools, &[1.0_f32, -1.0]);
+    assert_eq!(reused.len(), 2);
 }
 ```

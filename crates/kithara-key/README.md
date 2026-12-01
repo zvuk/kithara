@@ -24,10 +24,10 @@ it stopped.
 ## Usage
 
 ```rust
-use std::num::NonZeroUsize;
+use std::{f32::consts::TAU, num::NonZeroUsize};
 
 use kithara_bufpool::{OverallBudget, Pool, PoolConfig, PoolSlot};
-use kithara_key::KeyEstimator;
+use kithara_key::{KeyEstimator, Mode, MusicalKey, PitchClass};
 
 #[derive(Pool)]
 struct KeyPools {
@@ -39,14 +39,34 @@ let pools = KeyPools::builder(OverallBudget(16 * 1024 * 1024))
     .build()?;
 let sample_rate = 44_100;
 let channels = NonZeroUsize::new(2).expect("stereo");
-let total_frames = 4_096_u64;
-let interleaved = vec![0.0_f32; usize::try_from(total_frames)? * channels.get()];
+let total_frames = 88_200_u64;
+let notes = [60_i32, 64, 67];
+let partials = [1.0_f32, 0.5, 0.33, 0.25];
+let mut interleaved = Vec::with_capacity(usize::try_from(total_frames)? * channels.get());
+for frame in 0..usize::try_from(total_frames)? {
+    let t = frame as f32 / sample_rate as f32;
+    let sample = notes.iter().fold(0.0_f32, |acc, &midi| {
+        let freq = 440.0 * 2.0_f32.powf((midi - 69) as f32 / 12.0);
+        let note_sum = partials.iter().enumerate().fold(0.0_f32, |s, (idx, &amp)| {
+            s + amp * (TAU * freq * (idx as f32 + 1.0) * t).sin()
+        });
+        acc + note_sum
+    }) * 0.1;
+    interleaved.extend([sample, sample]);
+}
 let first_frame = 0_u64;
 
 let mut estimator = KeyEstimator::new(sample_rate, &pools)?;
 estimator.push(&pools, &interleaved, channels, first_frame)?;
 estimator.set_end(total_frames)?;
-assert!(estimator.estimate().is_none());
+let estimate = estimator.estimate().expect("tonal chord yields a key estimate");
+assert_eq!(
+    estimate.key(),
+    MusicalKey {
+        tonic: PitchClass::C,
+        mode: Mode::Major,
+    }
+);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 

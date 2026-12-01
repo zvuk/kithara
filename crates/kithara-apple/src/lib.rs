@@ -7,6 +7,10 @@ pub mod foundation;
 #[cfg(all(feature = "metal", any(target_os = "macos", target_os = "ios")))]
 pub mod metal;
 
-#[cfg(all(doctest, any(target_os = "macos", target_os = "ios")))]
+#[cfg(all(
+    doctest,
+    feature = "accelerate",
+    any(target_os = "macos", target_os = "ios")
+))]
 #[doc = include_str!("../README.md")]
 mod readme {}

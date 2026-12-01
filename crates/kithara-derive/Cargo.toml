@@ -11,6 +11,9 @@ categories = ["config", "development-tools"]
 [package.metadata.docs.rs]
 all-features = true
 
+[package.metadata.kithara.doc-tests]
+features = ["event", "patch", "pool", "ranged"]
+
 [lib]
 proc-macro = true
 

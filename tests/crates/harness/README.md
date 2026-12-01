@@ -10,12 +10,15 @@ flash rewriting and timeout enforcement.
 ## Usage
 
 ```rust
-use kithara::platform::CancelToken;
+use kithara::platform::CancelScope;
 
 #[kithara::test(native)]
 fn readme_harness_example() {
-    let token = CancelToken::root();
-    let child = token.child();
+    let scope = CancelScope::new(None);
+    let child = scope.token().child();
     assert!(!child.is_cancelled());
+
+    scope.cancel();
+    assert!(child.is_cancelled());
 }
 ```

@@ -1255,7 +1255,6 @@ runner.nextest.filter = "binary(frame_perf_oracle) | binary(page_perf_oracle) | 
 
 [test.lanes.ui-doc]
 default_backend = "none"
-default_features = ["kithara-ui/gpu", "kithara-ui/masonry"]
 undeclared_toggles = ["flash", "load"]
 cargo.packages = ["kithara-ui"]
 cargo.profile = "test-release"
@@ -1276,7 +1275,6 @@ undeclared_toggles = ["load"]
 # push, for a second set of artefacts nothing else reads. Naming the same
 # profile makes the doc lane reuse what the suite before it just built.
 [test.lanes.doc]
-default_features = ["kithara/queue", "kithara-key/dsp"]
 cargo.workspace = true
 cargo.exclude = ["kithara-fuzz", "kithara-ui"]
 cargo.profile = "test-release"
@@ -1285,7 +1283,6 @@ default_flash = false
 
 [test.lanes.apple-doc]
 default_backend = "none"
-default_features = ["kithara-apple/accelerate"]
 undeclared_toggles = ["flash", "no-block", "load"]
 cargo.packages = ["kithara-apple"]
 cargo.profile = "test-release"
@@ -2513,6 +2510,7 @@ steps = [
   ], label = "Linux doc lane", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
 ]
 role = "gate"
+ready_only = true
 kinds_gitlab = []
 kinds_github = ["main", "merge-request", "nightly"]
 timeout_minutes = 180

@@ -49,6 +49,6 @@ pub use mp3::{Mp3Shape, headerless_bitrate_change, without_xing_frame};
 pub use signal_asset::SignalAsset;
 mod consts;
 
-#[cfg(doctest)]
+#[cfg(all(doctest, feature = "encoded"))]
 #[doc = include_str!("../README.md")]
 mod readme {}

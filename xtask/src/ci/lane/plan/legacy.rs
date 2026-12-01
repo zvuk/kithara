@@ -88,9 +88,11 @@ fn capture(
                 .chain(selection.dependent.iter().map(|entry| &entry.lane))
             {
                 let mut lane = serde_json::to_value(&config.lanes[id])?;
-                lane.as_object_mut()
-                    .context("serialized lane is an object")?
-                    .remove("semantics");
+                let object = lane
+                    .as_object_mut()
+                    .context("serialized lane is an object")?;
+                object.remove("semantics");
+                object.remove("ready_only");
                 lane["steps"] = commands(&config.lanes[id], kind.name());
                 contracts.insert(id.clone(), lane);
             }

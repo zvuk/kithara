@@ -1,7 +1,24 @@
-use kithara::play::ResourceSrc;
+use kithara::play::{ResourceSrc, SourceType};
 
 #[kithara::test(native)]
 fn readme_play_resource_example() {
-    let src = ResourceSrc::parse("https://example.test/resource.mp3").expect("valid URL");
-    assert!(matches!(src, ResourceSrc::Url(_)));
+    let hls = ResourceSrc::parse("https://example.test/master.m3u8").expect("valid HLS URL");
+    assert!(matches!(
+        SourceType::detect(&hls).expect("detect HLS"),
+        SourceType::HlsStream(_)
+    ));
+
+    let remote = ResourceSrc::parse("https://example.test/track.mp3").expect("valid MP3 URL");
+    assert!(matches!(
+        SourceType::detect(&remote).expect("detect remote"),
+        SourceType::RemoteFile(_)
+    ));
+
+    let abs_path = std::env::temp_dir().join("track.flac");
+    let local = ResourceSrc::parse(abs_path.to_string_lossy().as_ref()).expect("valid local path");
+    assert!(matches!(
+        SourceType::detect(&local).expect("detect local"),
+        SourceType::LocalFile(_)
+    ));
+    assert!(ResourceSrc::parse("relative/track.mp3").is_err());
 }

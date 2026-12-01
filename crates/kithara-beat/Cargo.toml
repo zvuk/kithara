@@ -15,6 +15,9 @@ exclude = ["tests/**"]
 # expansion names it; no source line in this crate spells the crate out.
 ignored = ["kithara-workspace-hack", "unimock"]
 
+[package.metadata.kithara.doc-tests]
+features = ["nn"]
+
 [features]
 default = []
 nn = ["dep:rten", "dep:rten-tensor"]

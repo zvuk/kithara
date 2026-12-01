@@ -15,6 +15,7 @@ use kithara_devtools_context::{
 use nextest_filtering::{
     CompiledExpr, Filterset, FiltersetKind, FiltersetLeaf, KnownGroups, ParseContext,
 };
+use serde::Deserialize;
 use toml::Value;
 
 use super::features::{EnabledFeatures, enabled_features, project_features};
@@ -26,6 +27,91 @@ use crate::{
 /// Scan supplied Rust target roots for declarations matching a configured platform.
 pub type PlatformScan = fn(&[&Path], &str) -> Result<BTreeSet<PathBuf>>;
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DocTestsMetadata {
+    #[serde(default)]
+    features: Vec<String>,
+}
+
+fn apply_doc_test_metadata(
+    mut lane: ResolvedLane,
+    passthrough: &[String],
+    root: &Path,
+) -> Result<ResolvedLane> {
+    let (metadata, _) = load_metadata(&lane, root, false)?;
+    let orig_packages = original_packages(&lane, &metadata);
+    let caller_packages = caller_package_names(passthrough);
+    let selected_packages: Vec<&Package> = if caller_packages.is_empty() {
+        orig_packages
+    } else {
+        let workspace_packages = metadata.workspace_packages();
+        let selected: Vec<&Package> = caller_packages
+            .iter()
+            .filter_map(|name| {
+                workspace_packages
+                    .iter()
+                    .copied()
+                    .find(|pkg| pkg.name == name)
+            })
+            .collect();
+        if selected.len() != caller_packages.len() {
+            return Ok(lane);
+        }
+        let selected_names: BTreeSet<String> =
+            selected.iter().map(|pkg| pkg.name.to_string()).collect();
+        lane.features = project_features(&metadata, &selected, &selected_names, &lane.features);
+        selected
+    };
+
+    let mut features: BTreeSet<String> = lane.features.iter().cloned().collect();
+    for pkg in selected_packages {
+        let Some(raw) = pkg.metadata.pointer("/kithara/doc-tests") else {
+            continue;
+        };
+        let doc_tests: DocTestsMetadata =
+            serde_json::from_value(raw.clone()).with_context(|| {
+                format!(
+                    "invalid [package.metadata.kithara.doc-tests] in `{}`",
+                    pkg.name
+                )
+            })?;
+        for feat in doc_tests.features {
+            if !pkg.features.contains_key(&feat) {
+                bail!(
+                    "package `{}` [package.metadata.kithara.doc-tests] names unknown feature `{feat}`",
+                    pkg.name
+                );
+            }
+            features.insert(format!("{}/{feat}", pkg.name));
+        }
+    }
+    lane.features = features.into_iter().collect();
+    Ok(lane)
+}
+
+fn caller_package_names(args: &[String]) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--" {
+            break;
+        }
+        if matches!(arg.as_str(), "-p" | "--package") {
+            if let Some(pkg) = iter.next() {
+                names.push(pkg.clone());
+            }
+        } else if let Some(pkg) = arg.strip_prefix("--package=") {
+            names.push(pkg.to_owned());
+        } else if let Some(pkg) = arg.strip_prefix("-p")
+            && !pkg.is_empty()
+        {
+            names.push(pkg.to_owned());
+        }
+    }
+    names
+}
+
 /// Narrow a resolved nextest lane's Cargo package, target, and feature
 /// selection to match its filterset and platform. Explicit Cargo selectors
 /// continue to set the build scope when supplied.
@@ -36,8 +122,12 @@ pub(crate) fn narrow(
     root: &Path,
     scan_platform: PlatformScan,
 ) -> Result<ResolvedLane> {
-    let TestRunner::Nextest(nextest) = &lane.runner else {
-        return Ok(lane);
+    let nextest = match &lane.runner {
+        TestRunner::Nextest(nextest) => nextest,
+        TestRunner::Cargo(cargo) if cargo.doc => {
+            return apply_doc_test_metadata(lane, &request.passthrough, root);
+        }
+        TestRunner::Cargo(_) => return Ok(lane),
     };
     if request.narrow.is_none() && request.platform.is_none() {
         return Ok(lane);

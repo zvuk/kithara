@@ -8,10 +8,15 @@ this crate and import it so the linker sees the dylib.
 ## Usage
 
 ```rust
-use std::num::NonZeroU32;
+use kithara_test_dylib::{
+    kithara_integration_tests::hls_url::{HlsSpec, hls_master_path},
+    kithara_test_utils::Xorshift64,
+};
 
-use kithara_test_dylib::kithara::signal::AudioSpec;
+let mut first = Xorshift64::new(7);
+let mut second = Xorshift64::new(7);
+assert_eq!(first.next_u64(), second.next_u64());
 
-let spec = AudioSpec::new(2, NonZeroU32::new(48_000).expect("non-zero rate"));
-assert_eq!(spec.channels, 2);
+let path = hls_master_path(&HlsSpec::default());
+assert!(path.starts_with("/stream/") && path.ends_with(".m3u8"));
 ```

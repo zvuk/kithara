@@ -65,6 +65,6 @@ pub mod kithara {
 }
 mod consts;
 
-#[cfg(doctest)]
+#[cfg(all(doctest, feature = "mock"))]
 #[doc = include_str!("../README.md")]
 mod readme {}

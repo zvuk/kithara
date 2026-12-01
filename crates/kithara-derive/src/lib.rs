@@ -72,6 +72,12 @@ vocabulary_derives!();
 #[cfg(feature = "event")]
 event_derives!();
 
-#[cfg(doctest)]
+#[cfg(all(
+    doctest,
+    feature = "event",
+    feature = "patch",
+    feature = "pool",
+    feature = "ranged"
+))]
 #[doc = include_str!("../README.md")]
 mod readme {}

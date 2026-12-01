@@ -31,6 +31,14 @@ pub struct Settings {
     #[config(skip = "owned runtime resource", get(ref))]
     resource: String,
 }
+
+let settings = Settings::builder()
+    .retries(3)
+    .resource("audio".to_owned())
+    .build();
+assert_eq!(settings.retries(), 3);
+assert_eq!(settings.resource().as_str(), "audio");
+assert_eq!(settings.values().retries, 3);
 ```
 
 ### `#[config(...)]` options

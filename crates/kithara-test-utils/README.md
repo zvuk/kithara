@@ -23,7 +23,8 @@ use kithara_test_utils::kithara;
 
 #[kithara::test(tokio, timeout(std::time::Duration::from_secs(10)))]
 async fn smoke() {
-    // An explicit timeout also applies with default features disabled.
+    let mut prng = kithara_test_utils::Xorshift64::new(42);
+    assert_ne!(prng.next_u64(), 42);
 }
 ```
 
@@ -34,12 +35,18 @@ bounded to 100ms and restores the observed browser hooks, including on timeout.
 For trait mocks:
 
 ```rust
-use kithara_test_utils::kithara;
+use kithara_test_utils::{
+    kithara,
+    mock::{MockFn as _, Unimock, matching},
+};
 
 #[kithara::mock]
 trait Service {
     fn get(&self) -> u64;
 }
+
+let svc = Unimock::new(ServiceMock::get.next_call(matching!()).returns(7));
+assert_eq!(svc.get(), 7);
 ```
 
 Probe sites compile to no-ops unless the emitting crate's `usdt` feature is

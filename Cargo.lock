@@ -7318,6 +7318,7 @@ dependencies = [
  "itertools 0.13.0",
  "jni",
  "js-sys",
+ "kithara-test-utils",
  "libc",
  "linux-raw-sys 0.12.1",
  "log",

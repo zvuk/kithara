@@ -10,20 +10,40 @@ unboundedly, touch the allocator, or call the OS. Cross the boundary with a
 wait-free SPSC ring for PCM and commands, and with atomics or `ArcSwap` for the
 state the callback reads.
 
-```rust,no_run
-# use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-# use kithara_test_utils::kithara;
-# struct Cons;
-# impl Cons { fn pop(&mut self) -> Option<f32> { None } }
-# struct Shared { playing: AtomicBool }
-# struct Processor { cons: Cons, shared: Shared }
-# impl Processor {
-#[kithara::rtsan_forbid_blocking]
-fn process(&mut self, out: &mut [f32]) {
-    while let Some(frame) = self.cons.pop() { /* preallocated slots */ }
-    if self.shared.playing.load(Relaxed) { /* atomic, no lock */ }
+```rust
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
+use kithara_test_utils::kithara;
+use ringbuf::{
+    HeapCons, HeapRb,
+    traits::{Consumer as _, Producer as _, Split as _},
+};
+
+struct Shared {
+    playing: AtomicBool,
 }
-# }
+
+struct Processor {
+    cons: HeapCons<f32>,
+    shared: Shared,
+}
+
+impl Processor {
+    #[kithara::rtsan_forbid_blocking]
+    fn process(&mut self, out: &mut [f32]) {
+        for slot in out.iter_mut() {
+            *slot = self.cons.try_pop().unwrap_or(0.0); // preallocated ring slots
+        }
+        if self.shared.playing.load(Relaxed) { /* atomic, no lock */ }
+    }
+}
+
+# let (mut prod, cons) = HeapRb::new(8).split();
+# assert!(prod.try_push(0.5).is_ok());
+# let mut processor = Processor { cons, shared: Shared { playing: AtomicBool::new(true) } };
+# let mut out = [0.0_f32; 2];
+# processor.process(&mut out);
+# assert_eq!(out, [0.5, 0.0]);
 ```
 
 - **No blocking primitive** (I1). No lock guard, no `.await`, no channel `recv()`

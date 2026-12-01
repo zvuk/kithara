@@ -58,6 +58,9 @@ fn build() -> Result<(), PoolError> {
     let _bytes = pools.get::<u8>();
     Ok(())
 }
+
+build()?;
+# Ok::<(), PoolError>(())
 ```
 
 ## Key Types
