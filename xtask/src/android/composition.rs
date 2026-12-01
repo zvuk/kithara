@@ -81,7 +81,7 @@ pub(super) fn verify(
     target: &str,
     inventory: &Command,
     evidence: &Path,
-) -> Result<()> {
+) -> Result<Features> {
     let parity = evidence.join("artifact-parity.json");
     if parity.exists() {
         std::fs::remove_file(&parity)?;
@@ -126,7 +126,8 @@ pub(super) fn verify(
         evidence.join("component-composition.json"),
         serde_json::to_vec_pretty(&actual)?,
     )?;
-    compare_component_backends(&expected, &actual)
+    compare_component_backends(&expected, &actual)?;
+    Ok(actual)
 }
 
 fn component_command(root: &Path, inventory: &Command) -> Result<Command> {

@@ -370,6 +370,14 @@ mod tests {
         assert!(snap.cpu_ticks.is_some());
     }
 
+    #[kithara::test(native, platform = android)]
+    fn live_android_snapshot_reports_cpu_stat_unavailable() {
+        match snapshot() {
+            HostSnapshot::Available(snap) => assert!(snap.cpu_ticks.is_none()),
+            HostSnapshot::Unavailable { reason } => assert_eq!(reason, UNAVAILABLE_REASON),
+        }
+    }
+
     #[test]
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
     fn live_non_linux_snapshot_reports_unavailable_explicitly() {

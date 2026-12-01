@@ -33,6 +33,8 @@ macro_rules! color_roles {
             warning => Warning,
             wave_low => WaveLow,
             wave_mid => WaveMid,
+            wave_low_mid => WaveLowMid,
+            wave_high_mid => WaveHighMid,
             wave_high => WaveHigh,
             shadow => Shadow,
             key_1m => Key1m,
@@ -163,7 +165,7 @@ mod tests {
             .map(|(role, _)| role)
             .collect();
 
-        assert_eq!(roles.len(), 51);
+        assert_eq!(roles.len(), 53);
         for role in &roles {
             assert_eq!(roles.iter().filter(|other| *other == role).count(), 1);
         }

@@ -15,7 +15,8 @@ use kithara_integration_tests::{
     event::TestEvent,
     kithara,
     offline::{
-        AppQueueFixture, app_track_source, assert_playhead_tracks_renderer, insecure_app_queue,
+        AppQueueFixture, app_track_source, assert_playhead_tracks_renderer, live_app_queue,
+        prod_document,
     },
     waits::{wait_for_loader_done_event, wait_for_position_at_least, wait_for_position_near},
 };
@@ -46,7 +47,9 @@ mod test_statics {
 }
 
 async fn shared_test_ctx() -> &'static AppQueueFixture {
-    test_statics::TEST_CTX.get_or_init(insecure_app_queue).await
+    test_statics::TEST_CTX
+        .get_or_init(|| live_app_queue(prod_document()))
+        .await
 }
 
 fn loader_phase(queue: &QueueControl<AppPools>, item: TrackId) -> Option<&'static str> {

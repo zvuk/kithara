@@ -1,4 +1,5 @@
 use super::*;
+use crate::mock::pcm_fixture::{PcmFixture, chunk as fixture_chunk};
 
 #[kithara::test]
 fn eof_during_a_crossfade_answers_the_transition_batch_once() {
@@ -1006,12 +1007,94 @@ async fn a_full_event_ring_counts_its_overflows(constant_half: &'static [u8]) {
 }
 
 #[kithara::test(native, tokio)]
+async fn waiting_for_seek_pcm_does_not_open_an_underrun() {
+    const SOUGHT_FRAMES: usize = BLOCK / 2;
+    let mut fixture = PcmFixture::new(8, false).await;
+    fixture
+        .push(PcmPacket::Chunk(Box::new(fixture_chunk(
+            SegmentId::FIRST,
+            &[LEVEL; 2 * BLOCK],
+        ))))
+        .expect("old segment PCM with a declick tail");
+    let item = kithara_events::TrackId::allocate();
+    let (mut mixer, mut ends) = mixer();
+    send(
+        &mut ends,
+        When::Next,
+        vec![
+            DeckPart::Attach {
+                slot: A,
+                item_id: item,
+                pcm: Box::new(fixture.receiver.take().expect("receiver")),
+                segment: SegmentId::FIRST,
+            },
+            DeckPart::Start {
+                slot: A,
+                fade: Fade::Declick,
+            },
+        ],
+    );
+    render(&mut mixer, 0);
+    drop(receipts(&mut ends));
+
+    let segment = SegmentId::FIRST.next();
+    send(
+        &mut ends,
+        When::Next,
+        vec![DeckPart::Adopt { slot: A, segment }],
+    );
+    let tail = render(&mut mixer, BLOCK);
+    assert!(tail.iter().any(|sample| *sample > 0.01));
+    let track = mixer.track(A).expect("the track stays seated");
+    assert!(track.mark(frame_at(2 * BLOCK)).is_none());
+    let events = ends.events.drain().collect::<Vec<_>>();
+    assert!(
+        events.is_empty(),
+        "the seek is awaiting its first PCM: {events:?}"
+    );
+    assert_eq!(ends.deck.snapshot.read().metrics.underruns(), 0);
+
+    fixture
+        .push(PcmPacket::Chunk(Box::new(fixture_chunk(
+            segment,
+            &[LEVEL; SOUGHT_FRAMES],
+        ))))
+        .expect("first PCM of the sought segment");
+    let sought = render(&mut mixer, 2 * BLOCK);
+    assert!(sought.iter().any(|sample| *sample > 0.01));
+    let mark = mixer
+        .track(A)
+        .and_then(|track| track.mark(frame_at(3 * BLOCK)))
+        .expect("the sought segment has played");
+    assert_eq!(mark.lane.segment, segment);
+    assert!(matches!(
+        ends.events.drain().collect::<Vec<_>>().as_slice(),
+        [DeckEvent::UnderrunStarted { slot, item: owner, at, .. },
+         DeckEvent::UnderrunEnded { slot: ended_slot, item: ended_owner, at: ended_at, frames, recovered: true, .. },
+         DeckEvent::UnderrunStarted { slot: next_slot, item: next_owner, at: next_at, .. }]
+            if *slot == A && *owner == item && *at == frame_at(BLOCK)
+                && *ended_slot == A && *ended_owner == item && *ended_at == frame_at(2 * BLOCK)
+                && usize::try_from(*frames).expect("frame count") == BLOCK
+                && *next_slot == A && *next_owner == item && *next_at == frame_at(2 * BLOCK + SOUGHT_FRAMES)
+    ));
+    assert_eq!(ends.deck.snapshot.read().metrics.underruns(), 2);
+    send(&mut ends, When::Next, vec![DeckPart::Detach { slot: A }]);
+    render(&mut mixer, 3 * BLOCK);
+    assert!(matches!(
+        ends.events.drain().collect::<Vec<_>>().as_slice(),
+        [DeckEvent::UnderrunEnded { slot, item: owner, at, frames, recovered: false, .. }]
+            if *slot == A && *owner == item && *at == frame_at(3 * BLOCK)
+                && usize::try_from(*frames).expect("frame count") == BLOCK - SOUGHT_FRAMES
+    ));
+}
+
+#[kithara::test(native, tokio)]
 #[case::pause(DeckPart::Stop { slot: A, fade: Fade::Declick })]
 #[case::seek(DeckPart::Adopt { slot: A, segment: SegmentId::FIRST.next() })]
 #[case::detach(DeckPart::Detach { slot: A })]
 async fn a_transport_reset_finishes_the_active_underrun_once(#[case] reset: DeckPart) {
-    let mut fixture = crate::mock::pcm_fixture::PcmFixture::new(8, false).await;
-    let mut prepared = crate::mock::pcm_fixture::chunk(SegmentId::FIRST, &[0.25; BLOCK]);
+    let mut fixture = PcmFixture::new(8, false).await;
+    let mut prepared = fixture_chunk(SegmentId::FIRST, &[0.25; BLOCK]);
     prepared.meta.media_origin = Some(Duration::ZERO);
     fixture
         .push(PcmPacket::Chunk(Box::new(prepared)))
@@ -1063,16 +1146,14 @@ async fn a_transport_reset_finishes_the_active_underrun_once(#[case] reset: Deck
     assert_eq!(
         events
             .iter()
-            .filter(|event| matches!(event, DeckEvent::UnderrunEnded { .. }))
+            .filter(|event| {
+                matches!(
+                    event,
+                    DeckEvent::UnderrunStarted { .. } | DeckEvent::UnderrunEnded { .. }
+                )
+            })
             .count(),
         1
-    );
-    assert_eq!(
-        events
-            .iter()
-            .filter(|event| matches!(event, DeckEvent::UnderrunStarted { .. }))
-            .count(),
-        usize::from(seeking)
     );
     if seeking {
         let pending = mixer.deck.tracks.at(A).expect("adopted track");
@@ -1082,14 +1163,16 @@ async fn a_transport_reset_finishes_the_active_underrun_once(#[case] reset: Deck
             "old geometry is not published for the adopted segment"
         );
         assert!(pending.mark(frame_at(2 * BLOCK)).is_none());
-        assert!(matches!(events.last(),
-            Some(DeckEvent::UnderrunStarted { item: actual, position: Some(actual_position), .. })
-                if *actual == item && *actual_position == position));
         send(&mut ends, When::Next, vec![DeckPart::Detach { slot: A }]);
         render(&mut mixer, 3 * BLOCK);
-        assert!(matches!(ends.events.drain().collect::<Vec<_>>().as_slice(),
-            [DeckEvent::UnderrunEnded { item: actual, position: Some(actual_position), frames, recovered: false, .. }]
-                if *actual == item && *actual_position == position && usize::try_from(*frames).expect("frame count") == BLOCK));
+        assert!(matches!(
+            ends.events.drain().collect::<Vec<_>>().as_slice(),
+            [DeckEvent::UnderrunStarted { slot, item: owner, at, .. },
+             DeckEvent::UnderrunEnded { slot: ended_slot, item: ended_owner, at: ended_at, frames, recovered: false, .. }]
+                if *slot == A && *owner == item && *at == frame_at(2 * BLOCK)
+                    && *ended_slot == A && *ended_owner == item && *ended_at == frame_at(3 * BLOCK)
+                    && usize::try_from(*frames).expect("frame count") == BLOCK
+        ));
     }
 }
 

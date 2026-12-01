@@ -14,7 +14,8 @@ use kithara_ui::{
     ids::SourceUri,
     registry::{EndpointCategory, EndpointDesc, MapEndpoints, ValueKind},
     render::{
-        Clock, DEFAULT_ZOOM, ReadValue, Reads, Skin, UiEvent, WaveBucket, WaveformView, Zoom, tree,
+        Clock, DEFAULT_ZOOM, ReadValue, Reads, Skin, UiEvent, WaveBands, WaveBucket, WaveformView,
+        Zoom, tree,
     },
     shaping::FontPolicy,
     source::UiConfig,
@@ -22,6 +23,9 @@ use kithara_ui::{
 };
 use num_traits::cast::AsPrimitive;
 use vello::peniko::color::palette::css::BLACK;
+
+#[path = "stereo.rs"]
+mod stereo;
 
 const WIDTH: u32 = 320;
 const HEIGHT: u32 = 160;
@@ -58,6 +62,7 @@ enum HostBackend {
 
 struct ScrollApp {
     skin: Skin,
+    bands: Cell<WaveBands>,
     buckets: Vec<WaveBucket>,
     beats: Vec<f32>,
     downbeats: Vec<f32>,
@@ -86,6 +91,7 @@ impl ScrollApp {
         .unwrap_or_else(|error| panic!("scroll test skin must resolve: {error}"));
         Self {
             skin,
+            bands: Cell::new(WaveBands::Three),
             buckets,
             beats,
             downbeats,
@@ -107,6 +113,7 @@ impl Reads for ScrollApp {
         let endpoint = endpoint.split_once('@').map_or(endpoint, |(id, _)| id);
         match endpoint {
             "deck.playback.waveform" => Some(ReadValue::Waveform(WaveformView {
+                bands: self.bands.get(),
                 buckets: &self.buckets,
                 revision: 1,
                 beats: &self.beats,
@@ -328,10 +335,16 @@ fn varied_buckets() -> Vec<WaveBucket> {
                 + (t * 1.91).cos().mul_add(0.2, 0.0)
                 + (t * 0.29).sin().mul_add(0.15, 0.0);
             let low = env.clamp(0.30, 1.0);
-            WaveBucket {
+            let side = [
                 low,
-                mid: (low * 0.65).clamp(0.15, 0.95),
-                high: (low * 0.35).clamp(0.10, 0.85),
+                (low * 0.65).clamp(0.15, 0.95),
+                (low * 0.65).clamp(0.15, 0.95),
+                (low * 0.35).clamp(0.10, 0.85),
+            ]
+            .map(|value| (value * 255.0).round().as_());
+            WaveBucket {
+                left: side,
+                right: side,
             }
         })
         .collect()
@@ -340,9 +353,8 @@ fn varied_buckets() -> Vec<WaveBucket> {
 fn even_full_buckets() -> Vec<WaveBucket> {
     vec![
         WaveBucket {
-            low: 1.0,
-            mid: 0.65,
-            high: 0.35,
+            left: [255, 166, 166, 89],
+            right: [255, 166, 166, 89]
         };
         BUCKET_COUNT
     ]
@@ -351,9 +363,8 @@ fn even_full_buckets() -> Vec<WaveBucket> {
 fn short_uniform_buckets() -> Vec<WaveBucket> {
     vec![
         WaveBucket {
-            low: 0.4,
-            mid: 0.25,
-            high: 0.15,
+            left: [102, 64, 64, 38],
+            right: [102, 64, 64, 38]
         };
         BUCKET_COUNT
     ]
