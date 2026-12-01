@@ -5,6 +5,7 @@ use kithara_config::ConfigOwner;
 use kithara_play::{
     HostedDeck, PlayError, RouteChangeReason, RouteDescription, SessionEvent, StreamShape,
 };
+use kithara_test_utils::kithara;
 use tracing::{debug, trace, warn};
 
 use super::{
@@ -301,6 +302,7 @@ pub(super) fn restart_stream<T, S>(state: &mut SessionState<T, S>) -> Result<(),
 /// runs faster than [`consts::MAX_SAMPLE_RATE`]: the output chain holds its
 /// lookahead for no faster rate, so that stream stops before the session counts
 /// on it.
+#[kithara::probe(sample_rate = sample_rate)]
 pub(super) fn start_stream<T>(
     start: &mut StartStreamFn<T>,
     ctx: &mut SessionGraph,

@@ -479,7 +479,7 @@ impl TransportState {
             match change {
                 HostSettingsChange::Tempo(tempo) => {
                     continuity?;
-                    if tempo == staged.settings.tempo() {
+                    if tempo.beats_per_second() == staged.settings.tempo().beats_per_second() {
                         continue;
                     }
                     staged.settings.apply_change(change);
