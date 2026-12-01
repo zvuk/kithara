@@ -7,9 +7,9 @@ use kithara::{
     queue::ItemEvent,
 };
 use kithara_integration_tests::{
-    CreatedHls, TestServerHelper,
+    CreatedHls, SegmentGateHandle, TestServerHelper,
     audio_artifact::{AudioArtifactSet, audio_artifact_path},
-    fixture_protocol::DelayRule,
+    fixture_protocol::{DelayRule, eval_delay},
 };
 use kithara_render::bridge::DeckSnapshot;
 
@@ -282,6 +282,35 @@ fn cold_target_fixture(target: usize) -> HlsFixtureBuilder {
         variant: Some(target),
         delay_ms: COLD_TARGET_SEGMENT_DELAY_MS,
     }])
+}
+
+fn observe_cold_target(
+    transition: Transition,
+    server: &TestServerHelper,
+    source: &CreatedHls,
+) -> Vec<SegmentGateHandle> {
+    let spec = source.spec();
+    (0..spec.segments_per_variant)
+        .map(|segment| {
+            assert_eq!(
+                eval_delay(&spec.delay_rules, transition.to, segment),
+                COLD_TARGET_SEGMENT_DELAY_MS,
+                "{} target variant {} segment {segment} must be delayed",
+                transition.label,
+                transition.to,
+            );
+            assert_eq!(
+                eval_delay(&spec.delay_rules, transition.from, segment),
+                0,
+                "{} source variant {} segment {segment} must remain available",
+                transition.label,
+                transition.from,
+            );
+            let request = server.register_segment_gate(source.token(), transition.to, segment);
+            request.release();
+            request
+        })
+        .collect()
 }
 
 #[kithara::flash(true)]
@@ -650,6 +679,25 @@ async fn capture_paced_switch(mut prepared: PreparedPlayer, transition: Transiti
     result
 }
 
+async fn capture_paced_cold_switch(
+    prepared: PreparedPlayer,
+    transition: Transition,
+    requests: Vec<SegmentGateHandle>,
+) -> Render {
+    assert!(
+        requests.iter().all(|request| request.requested() == 0),
+        "{} target was already fetched before the switch",
+        transition.label,
+    );
+    let render = capture_paced_switch(prepared, transition).await;
+    assert!(
+        requests.iter().any(|request| request.requested() > 0),
+        "{} switch must request a delayed target segment",
+        transition.label,
+    );
+    render
+}
+
 /// The capture frames a variant transition owns, read from the product's own
 /// events: it opens on the block after which the decoder parked its playing
 /// generation for the transition (or, when it never had to park, swapped the
@@ -776,56 +824,52 @@ async fn target_rebuild_keeps_player_output_continuous(
         "kithara_audio=debug,kithara_decode=debug,kithara_hls=debug,kithara_play=debug,kithara_audio::pipeline::decode::transition=trace,kithara_audio::pipeline::source::variant=trace"
     )
 )]
-#[case::symphonia_pair_0(DecoderBackend::Symphonia, 0..2; cfg(not(android)))]
-#[case::symphonia_pair_1(DecoderBackend::Symphonia, 2..4; cfg(not(android)))]
-#[case::symphonia_pair_2(DecoderBackend::Symphonia, 4..6; cfg(not(android)))]
-#[case::android_pair_0(DecoderBackend::default(), 0..2; cfg(android))]
-#[case::android_pair_1(DecoderBackend::default(), 2..4; cfg(android))]
-#[case::android_pair_2(DecoderBackend::default(), 4..6; cfg(android))]
-#[case::apple_pair_0(platform = apple, DecoderBackend::Apple, 0..2)]
-#[case::apple_pair_1(platform = apple, DecoderBackend::Apple, 2..4)]
-#[case::apple_pair_2(platform = apple, DecoderBackend::Apple, 4..6)]
+#[case::symphonia_pair_0(DecoderBackend::Symphonia, cold_sources(0..2).await; cfg(not(android)))]
+#[case::symphonia_pair_1(DecoderBackend::Symphonia, cold_sources(2..4).await; cfg(not(android)))]
+#[case::symphonia_pair_2(DecoderBackend::Symphonia, cold_sources(4..6).await; cfg(not(android)))]
+#[case::android_pair_0(DecoderBackend::default(), cold_sources(0..2).await; cfg(android))]
+#[case::android_pair_1(DecoderBackend::default(), cold_sources(2..4).await; cfg(android))]
+#[case::android_pair_2(DecoderBackend::default(), cold_sources(4..6).await; cfg(android))]
+#[case::apple_pair_0(platform = apple, DecoderBackend::Apple, cold_sources(0..2).await)]
+#[case::apple_pair_1(platform = apple, DecoderBackend::Apple, cold_sources(2..4).await)]
+#[case::apple_pair_2(platform = apple, DecoderBackend::Apple, cold_sources(4..6).await)]
 async fn cold_target_variant_switch_keeps_playback_uninterrupted(
     #[case] backend: DecoderBackend,
-    #[case] transitions: Range<usize>,
-    #[future(awt)] cold_sources: Vec<(TestServerHelper, CreatedHls)>,
+    #[case] sources: [(Transition, TestServerHelper, CreatedHls); 2],
 ) {
     let _refill_scope = kithara_test_utils::test::usdt::scope();
-    let sources: Vec<(Transition, url::Url)> = TRANSITIONS[transitions]
-        .iter()
-        .copied()
-        .zip(&cold_sources)
-        .map(|(transition, (_server, created))| (transition, created.master_url()))
-        .collect();
+    let [
+        (first, first_server, first_source),
+        (second, second_server, second_source),
+    ] = sources;
+    let first_requests = observe_cold_target(first, &first_server, &first_source);
+    let second_requests = observe_cold_target(second, &second_server, &second_source);
+    let first_url = first_source.master_url();
+    let second_url = second_source.master_url();
+    let (first_control, second_control, first_switch, second_switch) = join!(
+        prepare_paced_player(&first_url, first.from, backend, first.label),
+        prepare_paced_player(&second_url, second.from, backend, second.label),
+        prepare_paced_player(&first_url, first.from, backend, first.label),
+        prepare_paced_player(&second_url, second.from, backend, second.label),
+    );
+    let (first_control, second_control, first_switched, second_switched) = join!(
+        capture_paced_control(first_control, first),
+        capture_paced_control(second_control, second),
+        capture_paced_cold_switch(first_switch, first, first_requests),
+        capture_paced_cold_switch(second_switch, second, second_requests),
+    );
     let mut failures = Vec::new();
-    for [(first, first_url), (second, second_url)] in sources.as_chunks::<2>().0 {
-        let (first_control, second_control, first_switch, second_switch) = join!(
-            prepare_paced_player(first_url, first.from, backend, first.label),
-            prepare_paced_player(second_url, second.from, backend, second.label),
-            prepare_paced_player(first_url, first.from, backend, first.label),
-            prepare_paced_player(second_url, second.from, backend, second.label),
-        );
-        let (first_control, second_control, first_switched, second_switched) = join!(
-            capture_paced_control(first_control, *first),
-            capture_paced_control(second_control, *second),
-            capture_paced_switch(first_switch, *first),
-            capture_paced_switch(second_switch, *second),
-        );
-        for (transition, control, switched) in [
-            (first, first_control, first_switched),
-            (second, second_control, second_switched),
-        ] {
-            let window = switched
-                .transition
-                .clone()
-                .expect("a switched capture records its transition window");
-            failures.extend(cold_switch_failures(
-                *transition,
-                window,
-                &control,
-                &switched,
-            ));
-        }
+    for (transition, control, switched) in [
+        (first, first_control, first_switched),
+        (second, second_control, second_switched),
+    ] {
+        let window = switched
+            .transition
+            .clone()
+            .expect("a switched capture records its transition window");
+        failures.extend(cold_switch_failures(
+            transition, window, &control, &switched,
+        ));
     }
     if !failures.is_empty() {
         let (events, overflowed) = kithara_test_utils::test::usdt::recorded();
@@ -1094,21 +1138,26 @@ async fn target_source() -> (TestServerHelper, CreatedHls) {
     rebuild_source(TARGET_SEGMENT_DELAY_MS).await
 }
 
-#[kithara::fixture]
-async fn cold_sources() -> Vec<(TestServerHelper, CreatedHls)> {
-    let mut sources = Vec::new();
-    for transition in TRANSITIONS {
-        let server = TestServerHelper::new().await;
-        let created = server
-            .create_hls(cold_target_fixture(transition.to))
-            .await
-            .unwrap_or_else(|error| {
-                panic!(
-                    "create cold-target fixture for {}: {error:?}",
-                    transition.label
-                )
-            });
-        sources.push((server, created));
-    }
-    sources
+async fn cold_sources(
+    transitions: Range<usize>,
+) -> [(Transition, TestServerHelper, CreatedHls); 2] {
+    let &[first, second] = &TRANSITIONS[transitions] else {
+        panic!("one case covers exactly two cold transitions");
+    };
+    let (first, second) = join!(cold_source(first), cold_source(second));
+    [first, second]
+}
+
+async fn cold_source(transition: Transition) -> (Transition, TestServerHelper, CreatedHls) {
+    let server = TestServerHelper::new().await;
+    let created = server
+        .create_hls(cold_target_fixture(transition.to))
+        .await
+        .unwrap_or_else(|error| {
+            panic!(
+                "create cold-target fixture for {}: {error:?}",
+                transition.label
+            )
+        });
+    (transition, server, created)
 }

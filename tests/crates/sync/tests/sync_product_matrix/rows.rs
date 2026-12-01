@@ -494,7 +494,7 @@ async fn four_deck_product_mix_reaches_the_pcm_oracle(
     #[case] provider: PreparedSources,
     #[case] case: SyncCase,
 ) {
-    run_with_decoder(case, provider, CUE, None, 0..4).await;
+    run_with_decoder(case, provider, CUE, None, 0..case.decks).await;
 }
 
 #[kithara::test(native, tokio, multi_thread, serial, timeout(Long))]
