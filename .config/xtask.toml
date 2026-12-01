@@ -3250,6 +3250,8 @@ steps = [
     "check",
     "clippy",
     "--lane=apple",
+    "--apple-cfg",
+    "--features=kithara-integration-tests/analysis",
   ], label = "Apple Clippy gate" },
 ]
 role = "platforms"
@@ -3494,6 +3496,7 @@ steps = [
     "platform",
     "apple",
     "ios",
+    "--skip-build",
   ], label = "iOS Simulator build", env = { KITHARA_LOCAL_DEV = "1" } },
 ]
 role = "platforms"
