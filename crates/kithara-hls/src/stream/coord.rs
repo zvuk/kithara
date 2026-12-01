@@ -560,11 +560,20 @@ pub(super) mod tests {
         v0_segments: u32,
         v1_segments: u32,
     ) -> SwitchCoordSlots {
+        switch_coord_with_backend(reason, v0_segments, v1_segments, StorageBackend::Memory)
+    }
+
+    fn switch_coord_with_backend(
+        reason: AbrReason,
+        v0_segments: u32,
+        v1_segments: u32,
+        backend: StorageBackend,
+    ) -> SwitchCoordSlots {
         let bus = EventBus::new(8);
         let cancel = CancelToken::never();
         let store = Arc::new(
             AssetStore::builder(crate::test_pools::pools())
-                .backend(StorageBackend::Memory)
+                .backend(backend)
                 .cancel(cancel.clone())
                 .build(),
         );
@@ -657,6 +666,46 @@ pub(super) mod tests {
             variants,
         ));
         (coord, bus, ctx, abr_state, v0_slots)
+    }
+
+    #[kithara::test(tokio, native, timeout(Duration::from_secs(5)))]
+    async fn segment_acquisition_runs_off_the_async_runtime_thread() {
+        use std::future::poll_fn;
+
+        use kithara_download::Peer;
+        use kithara_platform::{thread, tokio::sync::mpsc::unbounded_channel};
+        use kithara_test_utils::test::usdt;
+
+        let runtime_thread = thread::current().id();
+        let dir = tempfile::tempdir().expect("disk asset directory");
+        let (coord, _, _, _, _) = switch_coord_with_backend(
+            AbrReason::ManualOverride,
+            1,
+            1,
+            StorageBackend::Disk {
+                root: dir.path().into(),
+            },
+        );
+        let activity = ActivityWriter::new();
+        let peer = Arc::new(crate::peer::HlsPeer::new(
+            activity.reader(),
+            AbrMode::default(),
+            coord.cancel.clone(),
+        ));
+        let (_evict, eviction_rx) = unbounded_channel();
+        peer.activate(coord, eviction_rx);
+        let _scope = usdt::scope();
+
+        let commands = poll_fn(|cx| peer.poll_next(cx, 1))
+            .await
+            .expect("one segment command");
+        assert_eq!(commands.len(), 1);
+        let acquire = usdt::last("segment_resource_acquired").expect("segment acquisition probe");
+        assert_eq!(acquire.field("acquired"), Some(1));
+        assert_ne!(
+            acquire.thread, runtime_thread,
+            "segment acquisition ran on the async runtime thread"
+        );
     }
 
     /// The switch fixture's coordinator, bus, plan context, ABR state, and the

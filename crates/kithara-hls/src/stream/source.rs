@@ -427,8 +427,16 @@ mod tests {
         });
         let waker = Waker::from(Arc::clone(&observer));
         let opening_commands =
-            kithara_download::Peer::poll_next(peer.as_ref(), &mut Context::from_waker(&waker), 3);
-        assert!(matches!(&opening_commands, Poll::Ready(Some(commands)) if !commands.is_empty()));
+            poll_fn(|cx| kithara_download::Peer::poll_next(peer.as_ref(), cx, 3)).await;
+        assert!(
+            opening_commands
+                .as_ref()
+                .is_some_and(|cmds| !cmds.is_empty())
+        );
+        assert!(
+            kithara_download::Peer::poll_next(peer.as_ref(), &mut Context::from_waker(&waker), 0)
+                .is_pending()
+        );
 
         observer.measuring.store(true, Ordering::Release);
         fixture.wake.arm();
@@ -460,10 +468,16 @@ mod tests {
         });
         let waker = Waker::from(Arc::clone(&forwarded));
         let opening_commands =
-            kithara_download::Peer::poll_next(peer.as_ref(), &mut Context::from_waker(&waker), 3);
+            poll_fn(|cx| kithara_download::Peer::poll_next(peer.as_ref(), cx, 3)).await;
         assert!(
-            matches!(&opening_commands, Poll::Ready(Some(commands)) if !commands.is_empty()),
+            opening_commands
+                .as_ref()
+                .is_some_and(|cmds| !cmds.is_empty()),
             "the registered peer must retain its active fetch claims through measurement"
+        );
+        assert!(
+            kithara_download::Peer::poll_next(peer.as_ref(), &mut Context::from_waker(&waker), 0)
+                .is_pending()
         );
         assert_eq!(forwarded.forwarded.load(Ordering::SeqCst), 0);
 

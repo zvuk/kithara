@@ -266,7 +266,9 @@ where
         cancel: CancelToken,
     ) -> Option<FetchCmd> {
         let resource_handle = entry.resource(&self.segments.scope);
-        let resource = match resource_handle.acquire(entry.content()) {
+        let acquired = resource_handle.acquire(entry.content());
+        kithara::probe_event!(segment_resource_acquired, acquired = acquired.is_ok());
+        let resource = match acquired {
             Ok(r) => {
                 entry.state().clear_acquire_failures();
                 r

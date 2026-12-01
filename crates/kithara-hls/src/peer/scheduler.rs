@@ -1,9 +1,83 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::{
+    mem,
+    pin::Pin,
+    task::{Context, Poll, ready},
+};
 
 use kithara_bufpool::HasPool;
 use kithara_download::FetchCmd;
+use kithara_platform::{
+    sync::Arc,
+    tokio::task::{JoinHandle, spawn_sync},
+};
 
 use crate::{stream::HlsCoord, variant::PlanCtx};
+
+#[derive(Default)]
+pub(super) struct Dispatch {
+    turns: SessionTurns,
+    acquisition: Option<JoinHandle<(SessionTurns, Vec<FetchCmd>)>>,
+    commands: Vec<FetchCmd>,
+    rescan: bool,
+}
+
+impl Dispatch {
+    pub(super) fn wake(&mut self) {
+        self.rescan = true;
+    }
+
+    pub(super) fn poll<S>(
+        &mut self,
+        cx: &mut Context<'_>,
+        coord: Arc<HlsCoord<S>>,
+        ctx: PlanCtx<S>,
+        budget: usize,
+    ) -> Poll<Option<Vec<FetchCmd>>>
+    where
+        S: HasPool<u8> + Send + Sync + 'static,
+    {
+        let was_acquiring = self.acquisition.is_some();
+        ready!(self.collect(cx));
+        // The join wakes this poll even when no work was found. Rescan only
+        // if demand changed since the job started.
+        if budget == 0 || (was_acquiring && self.commands.is_empty() && !self.rescan) {
+            return Poll::Pending;
+        }
+        if self.commands.is_empty() {
+            self.rescan = false;
+            let mut turns = mem::take(&mut self.turns);
+            self.acquisition = Some(spawn_sync(move || {
+                let commands = turns.dispatch(&coord, &ctx, budget);
+                (turns, commands)
+            }));
+            ready!(self.collect(cx));
+        }
+        if self.commands.is_empty() {
+            return Poll::Pending;
+        }
+        let count = budget.min(self.commands.len());
+        Poll::Ready(Some(self.commands.drain(..count).collect()))
+    }
+
+    fn collect(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+        let Some(acquisition) = &mut self.acquisition else {
+            return Poll::Ready(());
+        };
+        let result = ready!(Pin::new(acquisition).poll(cx));
+        self.acquisition = None;
+        match result {
+            Ok((turns, commands)) => {
+                self.turns = turns;
+                self.commands = commands;
+            }
+            Err(error) => {
+                self.rescan = false;
+                tracing::error!(%error, "HLS acquisition task failed");
+            }
+        }
+        Poll::Ready(())
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum SessionSlot {
@@ -21,35 +95,24 @@ impl SessionSlot {
 }
 
 #[derive(Default)]
-pub(super) struct SessionTurns {
-    incoming: AtomicBool,
+struct SessionTurns {
+    incoming: bool,
 }
 
 impl SessionTurns {
-    fn next(&self, has_incoming: bool) -> SessionSlot {
-        if !has_incoming {
-            self.incoming.store(false, Ordering::Relaxed);
-            return SessionSlot::Active;
-        }
-        if self.incoming.fetch_xor(true, Ordering::Relaxed) {
+    fn next(&mut self, has_incoming: bool) -> SessionSlot {
+        let incoming = self.incoming && has_incoming;
+        self.incoming = has_incoming && !self.incoming;
+        if incoming {
             SessionSlot::Incoming
         } else {
             SessionSlot::Active
         }
     }
 
-    fn reset(&self) {
-        self.incoming.store(false, Ordering::Relaxed);
-    }
-
     /// Serve both resident sessions within one poll's budget. A one-command
     /// budget alternates; a larger budget serves active, incoming, then active.
-    pub(super) fn dispatch<S>(
-        &self,
-        coord: &HlsCoord<S>,
-        ctx: &PlanCtx<S>,
-        budget: usize,
-    ) -> Vec<FetchCmd>
+    fn dispatch<S>(&mut self, coord: &HlsCoord<S>, ctx: &PlanCtx<S>, budget: usize) -> Vec<FetchCmd>
     where
         S: HasPool<u8> + Send + Sync + 'static,
     {
@@ -64,7 +127,7 @@ impl SessionTurns {
             }
             return cmds;
         }
-        self.reset();
+        self.incoming = false;
         let active_budget = if has_incoming && prefetch_budget > 1 {
             prefetch_budget - 1
         } else {
@@ -113,7 +176,7 @@ mod tests {
 
     #[kithara::test]
     fn one_slot_scheduler_alternates_active_and_incoming() {
-        let turns = SessionTurns::default();
+        let mut turns = SessionTurns::default();
 
         assert_eq!(turns.next(true), SessionSlot::Active);
         assert_eq!(turns.next(true), SessionSlot::Incoming);
@@ -123,7 +186,7 @@ mod tests {
 
     #[kithara::test]
     fn one_slot_scheduler_resets_when_no_incoming_session_exists() {
-        let turns = SessionTurns::default();
+        let mut turns = SessionTurns::default();
         assert_eq!(turns.next(true), SessionSlot::Active);
         assert_eq!(turns.next(true), SessionSlot::Incoming);
 
