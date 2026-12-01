@@ -63,7 +63,9 @@ async fn offline_worker_construction_waits_for_its_player() {
         Some(()),
         "the player is built before its owner returns"
     );
-    assert_eq!(worker.call(async |player| player.position()).await, 0.0);
+    let position = worker.call(async |player| player.position()).await;
+    worker.close().await;
+    assert_eq!(position, 0.0);
 }
 
 /// One offline player on the fixture sine, playing with no fade. Everything
@@ -165,6 +167,7 @@ async fn offline_render_carries_fixture_signal() {
     let worker = playing_worker().await;
     let _warmup = render_blocks(&worker, WARMUP_BLOCKS).await;
     let measured = render_filled_blocks(&worker, MEASURE_BLOCKS).await;
+    worker.close().await;
 
     assert_eq!(measured.len(), MEASURE_BLOCKS * BLOCK_FRAMES * CHANNELS);
     let level = rms(&measured);
@@ -198,9 +201,12 @@ async fn offline_mix_tap_mirrors_render() {
 
     let rendered = render_blocks(&worker, MEASURE_BLOCKS).await;
     let tapped = tap.drain();
+    let drops = tap.drops();
+    drop(tap);
+    worker.close().await;
 
     assert_eq!(tapped, rendered, "the tap carries what the sink received");
-    assert_eq!(tap.drops(), 0);
+    assert_eq!(drops, 0);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
