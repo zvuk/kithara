@@ -1181,20 +1181,21 @@ fn repeated_tempo_preserves_the_active_approach_before_and_after_its_receipt(
     accepted(&mut state, initial, at(block_frame(1)));
     assert_eq!(render(&mut state, block_frame(1)), Ok(()));
     let anchor = transport(&mut state).anchor();
-    let frame = SessionFrame::new(block_frame(2));
+    let frame = SessionFrame::new(block_frame(3));
     assert_ne!(anchor.tempo_at(frame), anchor.target_beats_per_second());
 
     begin_pass_at(&mut state, block_frame(2));
     let seq = accepted(&mut state, repeated, When::At(frame));
     assert_eq!(state.timeline.trajectory().anchor_at(frame), anchor);
     publish(&mut state);
+    assert_eq!(process(&mut state, block_frame(2)), Ok(()));
     assert_eq!(process(&mut state, i64::from(frame)), Ok(()));
     assert_eq!(transport(&mut state).anchor(), anchor);
     assert_eq!(state.timeline.trajectory().anchor_at(frame), anchor);
 
     settle_root_receipts(&mut state);
     assert_eq!(state.timeline.trajectory().anchor_at(frame), anchor);
-    assert_eq!(answer_of(&answers(&mut state), seq), Some(&Ok(frame)));
+    assert!(matches!(answer_of(&answers(&mut state), seq), Some(Ok(at)) if *at == frame));
 }
 
 #[kithara::test]

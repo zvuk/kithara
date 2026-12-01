@@ -647,7 +647,7 @@ mod paused_preparation {
         #[case] blocks: usize,
         #[case] expected: Option<usize>,
     ) {
-        let (overrun, mut signal) = oneshot::channel();
+        let (overrun, signal) = oneshot::channel();
         let (released, release) = mpsc::channel();
         let mut output = PreparationOutput {
             released: release,
@@ -661,9 +661,9 @@ mod paused_preparation {
         }
         released.send(()).expect("close the preparation window");
         output.write_stereo(BLOCK_FRAMES, &samples, &samples);
-        let report = signal
-            .try_recv()
-            .expect("final output report")
+        let report = futures::FutureExt::now_or_never(signal)
+            .expect("final output report is ready")
+            .expect("output observer remains attached")
             .map(|frames| usize::try_from(frames).expect("bounded output window"));
         assert_eq!(report, expected);
     }
