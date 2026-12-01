@@ -18,7 +18,7 @@ mod worker;
 
 #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
 pub use app::{
-    AppQueueFixture, LazyAppQueueFixture, app_drm, app_queue, app_track_source, insecure_app_queue,
+    AppQueueFixture, LazyAppQueueFixture, app_drm, app_queue, app_track_source, live_app_queue,
     prod_document,
 };
 #[cfg(not(target_arch = "wasm32"))]

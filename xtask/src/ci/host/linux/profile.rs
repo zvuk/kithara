@@ -293,7 +293,6 @@ impl LinuxHost {
         }
         let mut seen = BTreeSet::new();
         let mut scopes = BTreeMap::new();
-        let mut credential_roles = BTreeMap::new();
         let mut gitlab_tokens = BTreeSet::new();
         for runner in &self.runners {
             runner.validate()?;
@@ -337,12 +336,6 @@ impl LinuxHost {
                     "Linux CI cache scope {} binds different credentials or trust levels",
                     runner.cache_scope
                 );
-            }
-            if let Some(network) =
-                credential_roles.insert(&runner.sccache_s3_env_file, runner.is_network())
-                && network != runner.is_network()
-            {
-                bail!("Network cache credentials cannot be shared with ordinary runners");
             }
         }
         Ok(())
@@ -444,12 +437,6 @@ impl WindowsGuest {
 }
 
 impl LinuxRunner {
-    fn is_network(&self) -> bool {
-        self.labels
-            .iter()
-            .any(|label| label.eq_ignore_ascii_case("kithara-network"))
-    }
-
     fn validate(&self) -> Result<()> {
         scope_bucket(&self.cache_scope)
             .with_context(|| format!("Linux CI runner {} has an invalid cache scope", self.name))?;
@@ -470,19 +457,6 @@ impl LinuxRunner {
         }
         if self.labels.is_empty() || self.labels.iter().any(|label| !safe_label(label)) {
             bail!("Linux CI runner {} has an unusable label", self.name);
-        }
-        if self.is_network()
-            && self.labels.iter().any(|label| {
-                !matches!(
-                    label.to_ascii_lowercase().as_str(),
-                    "self-hosted" | "linux" | "x64" | "kithara-network"
-                )
-            })
-        {
-            bail!(
-                "Network runner {} advertises ordinary workflow labels",
-                self.name
-            );
         }
         if self.devices.iter().any(|device| !device.is_absolute()) {
             bail!("Linux CI runner {} names a relative device", self.name);
@@ -802,34 +776,6 @@ pub(crate) mod tests {
         let mut host = host_fixture();
         "../network".clone_into(&mut host.runners[0].cache_scope);
         assert!(host.validate().is_err());
-    }
-
-    #[test]
-    fn network_runners_cannot_share_credentials_or_labels_with_general_jobs() {
-        let mut host = host_fixture();
-        "network".clone_into(&mut host.runners[0].cache_scope);
-        host.runners[0].sccache_s3_env_file = "/etc/kithara-ci/cache/network.env".into();
-        host.runners[0].labels = ["self-hosted", "linux", "x64", "Kithara-Network"]
-            .map(String::from)
-            .into();
-        host.validate()
-            .expect("the private Network runner is valid");
-
-        host.runners[0].labels.push("kithara".into());
-        assert!(
-            host.validate()
-                .expect_err("no ordinary jobs")
-                .to_string()
-                .contains("ordinary workflow labels")
-        );
-        assert_eq!(host.runners[0].labels.pop().as_deref(), Some("kithara"));
-        host.runners[0].sccache_s3_env_file = host.runners[1].sccache_s3_env_file.clone();
-        assert!(
-            host.validate()
-                .expect_err("no shared credentials")
-                .to_string()
-                .contains("credentials cannot be shared")
-        );
     }
 
     /// The point of the split: one machine, two repositories, and each runner

@@ -801,12 +801,6 @@ fn independent_roles_and_branches_do_not_share_admission() {
             assert!(job.get("concurrency").is_none(), "{name:?}");
         }
     }
-    let network = github_workflow("network.yml");
-    let group = mapping_field(workflow_concurrency(&network), "group")
-        .as_str()
-        .expect("network concurrency names a group");
-    assert!(group.starts_with("network-"), "{group}");
-    assert!(group.contains("github.ref"), "{group}");
 }
 
 // The three lanes are separate so a red one names which playback path broke,
@@ -1636,7 +1630,7 @@ fn the_dispatcher_has_one_cron_per_cadence() {
     // nightly, and a week's run also spent the fleet's hours on the repeated
     // run that is declared nightly-only.
     let cadence_expression = cadence_expression(cadence);
-    for name in ["network", "windows", "ui"] {
+    for name in ["windows", "ui"] {
         let condition = mapping_field(workflow_job(jobs, name), "if")
             .as_str()
             .expect("a nightly-only workflow states the cadence it runs in");

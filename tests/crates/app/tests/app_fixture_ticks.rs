@@ -1,15 +1,18 @@
 #![cfg(not(target_os = "android"))]
 #![cfg(not(target_arch = "wasm32"))]
 
-use std::fs;
+use std::{
+    fs,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 use axum::{Router, http::HeaderMap, routing::get};
 use kithara::{
     abr::AbrMode,
     decode::DecoderBackend,
     download::{Downloader, DownloaderConfig},
-    net::{HttpClient, NetOptions},
-    platform::{time::Duration, tokio::task::spawn_blocking},
+    net::{HttpClient, NetError, NetOptions},
+    platform::{sync::Arc, time::Duration, tokio::task::spawn_blocking},
     queue::Transition,
 };
 use kithara_app::{catalog::Catalog, document::Config};
@@ -18,7 +21,7 @@ use kithara_integration_tests::{
     HlsFixtureBuilder, TestServerHelper,
     fixture_protocol::PcmPattern,
     kithara,
-    offline::{AppQueueFixture, LOCAL_LOAD_DEADLINE, app_queue, app_track_source},
+    offline::{AppQueueFixture, LOCAL_LOAD_DEADLINE, app_queue, app_track_source, live_app_queue},
     served_mp3,
     waits::wait_for_position_at_least,
 };
@@ -269,4 +272,55 @@ async fn wait_source(fixture: &AppQueueFixture, source: &Url) {
     )
     .await
     .expect("the selected source is accepted");
+}
+
+enum AppQueueTransport {
+    Offline,
+    Live,
+}
+
+#[kithara::test(tokio)]
+#[case::offline(AppQueueTransport::Offline)]
+#[case::live(AppQueueTransport::Live)]
+async fn app_queue_reaches_the_transport_its_caller_names(#[case] transport: AppQueueTransport) {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let server_hits = Arc::clone(&hits);
+    let server = TestHttpServer::new(Router::new().route(
+        "/ping",
+        get(move || {
+            let hits = Arc::clone(&server_hits);
+            async move {
+                hits.fetch_add(1, Ordering::SeqCst);
+                "ok"
+            }
+        }),
+    ))
+    .await;
+    let document = local_document().await;
+    let fixture = match transport {
+        AppQueueTransport::Offline => app_queue(document).await,
+        AppQueueTransport::Live => live_app_queue(document).await,
+    };
+    let result = fixture
+        .config
+        .net
+        .get_bytes(server.url("/ping"), None)
+        .await;
+    fixture.close().await;
+
+    match transport {
+        AppQueueTransport::Offline => {
+            let err = result.expect_err("offline fixture must refuse a foreign server");
+            assert!(
+                matches!(err, NetError::Refused(_)),
+                "unexpected offline refusal: {err}"
+            );
+            assert_eq!(hits.load(Ordering::SeqCst), 0);
+        }
+        AppQueueTransport::Live => {
+            let bytes = result.expect("live fixture must reach the server");
+            assert_eq!(bytes, "ok");
+            assert_eq!(hits.load(Ordering::SeqCst), 1);
+        }
+    }
 }

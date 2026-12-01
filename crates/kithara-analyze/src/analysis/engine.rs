@@ -6,6 +6,8 @@ use kithara::{
         AnalyzerBuilder,
     },
     assets::{AssetStore, StorageBackend},
+    audio::AudioDecoderConfig,
+    decode::GaplessMode,
     download::{Downloader, DownloaderConfig},
     net::{HttpClient, NetOptions},
     platform::{
@@ -63,6 +65,11 @@ impl Engine {
     async fn open(&self, track: &Track) -> Result<Resource, OpenError> {
         let src = input::source(&track.src).map_err(OpenError)?;
         let config = ResourceConfig::<AnalyzePools>::for_src(src)
+            .decoder(
+                AudioDecoderConfig::builder()
+                    .gapless_mode(GaplessMode::Disabled)
+                    .build(),
+            )
             .store(self.store.clone())
             .downloader(self.downloader.clone())
             .cancel(self.cancel.child())
