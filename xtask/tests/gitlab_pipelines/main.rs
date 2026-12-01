@@ -660,12 +660,21 @@ fn bench_pipeline_is_admitted_only_on_the_native_default_branch() {
     let rules = dispatch["dispatch:bench"]["rules"].as_sequence().unwrap();
     assert_eq!(rules.len(), 1);
     assert_exact_rule(rules[0].as_mapping().unwrap(), expected, None);
-    assert!(
-        dispatch["workflow"]["rules"]
-            .as_sequence()
-            .unwrap()
-            .iter()
-            .any(|rule| rule.get("if").and_then(Value::as_str) == Some(expected))
+    let workflow = &dispatch["workflow"];
+    let admission = workflow["rules"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .find(|rule| rule.get("if").and_then(Value::as_str) == Some(expected))
+        .expect("the workflow admits benchmark requests");
+    assert_eq!(
+        workflow["auto_cancel"]["on_new_commit"].as_str(),
+        Some("interruptible")
+    );
+    assert_eq!(
+        admission["auto_cancel"]["on_new_commit"].as_str(),
+        Some("none"),
+        "a queued benchmark must survive unrelated controller commits"
     );
     assert_eq!(
         dispatch["dispatch:bench"]["variables"]["KITHARA_PIPELINE_KIND"].as_str(),
