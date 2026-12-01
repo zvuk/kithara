@@ -16,25 +16,6 @@ use tracing::warn;
 
 use crate::{child, ci::process::Process, consts};
 
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum Port {
-    /// Apple simulator suites are serialized on the host, so a fixed port is
-    /// free there and keeps the URL knowable in advance.
-    Fixed(u16),
-    /// An Android run shares its host with whatever else the executor is doing,
-    /// where a chosen number is a collision waiting for the next job.
-    Ephemeral,
-}
-
-impl Port {
-    const fn requested(self) -> u16 {
-        match self {
-            Self::Fixed(port) => port,
-            Self::Ephemeral => 0,
-        }
-    }
-}
-
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
 pub(crate) struct TestServer {
@@ -50,7 +31,6 @@ impl TestServer {
     /// the child writes.
     pub(crate) fn start(
         process: &Process,
-        port: Port,
         log: &Path,
         cancel: Option<&child::Cancel>,
     ) -> Result<Self> {
@@ -80,7 +60,7 @@ impl TestServer {
         let binary = process.target_dir().join("debug/test_server");
         let mut command = process.command(&binary);
         command
-            .env("TEST_SERVER_PORT", port.requested().to_string())
+            .env("TEST_SERVER_PORT", "0")
             .stdout(Stdio::piped())
             .stderr(Stdio::from(log_file));
         child::check(cancel)?;
@@ -89,7 +69,7 @@ impl TestServer {
             return Ok(Self {
                 child: None,
                 drain: None,
-                url: recorded_url(port),
+                url: "http://127.0.0.1:<assigned at run time>".to_owned(),
             });
         };
 
@@ -104,7 +84,7 @@ impl TestServer {
             let stdout = stdout.context("fixture server stdout was not captured")?;
             let (announced, drain) = drain_stdout(stdout, log)?;
             server.drain = Some(drain);
-            server.url = server.await_bound_url(&announced, port, cancel)?;
+            server.url = server.await_bound_url(&announced, cancel)?;
             server.await_health(cancel)
         })();
         if let Err(error) = started {
@@ -127,7 +107,6 @@ impl TestServer {
     fn await_bound_url(
         &mut self,
         announced: &Receiver<String>,
-        port: Port,
         cancel: Option<&child::Cancel>,
     ) -> Result<String> {
         let deadline = Instant::now() + consts::READY;
@@ -136,13 +115,6 @@ impl TestServer {
             match announced.recv_timeout(consts::TEST_SERVER_POLL) {
                 Ok(line) => {
                     let bound = bound_port(&line)?;
-                    if let Port::Fixed(expected) = port
-                        && bound != expected
-                    {
-                        bail!(
-                            "the hermetic test server was asked for port {expected} and bound {bound}"
-                        );
-                    }
                     return Ok(format!("http://127.0.0.1:{bound}"));
                 }
                 Err(RecvTimeoutError::Disconnected) => {
@@ -273,16 +245,6 @@ fn bound_port(line: &str) -> Result<u16> {
         .with_context(|| format!("`{address}` carries no numeric port"))
 }
 
-/// What a recorded run reports, where no child ever answers. A fixed port is
-/// known without asking; an OS-assigned one is not, and the recording says so
-/// rather than inventing a number a reader could mistake for a real one.
-fn recorded_url(port: Port) -> String {
-    match port {
-        Port::Fixed(port) => format!("http://127.0.0.1:{port}"),
-        Port::Ephemeral => "http://127.0.0.1:<assigned at run time>".to_owned(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -298,8 +260,8 @@ mod tests {
     #[test]
     fn bound_port_reads_an_address_without_a_trailing_slash() {
         assert_eq!(
-            bound_port("test server listening on http://127.0.0.1:3444").unwrap(),
-            3_444
+            bound_port("test server listening on http://127.0.0.1:45015").unwrap(),
+            45_015
         );
     }
 
@@ -313,8 +275,42 @@ mod tests {
         assert!(bound_port("test server listening on unix:/tmp/socket").is_err());
     }
 
+    #[cfg(unix)]
     #[test]
-    fn recorded_fixed_port_keeps_the_url_a_lane_would_pass() {
-        assert_eq!(recorded_url(Port::Fixed(3444)), "http://127.0.0.1:3444");
+    fn two_live_servers_report_distinct_bound_urls() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        std::fs::write(
+            root.join("Cargo.toml"),
+            r#"[package]
+name = "kithara-integration-tests"
+version = "0.0.0"
+edition = "2024"
+
+[[bin]]
+name = "test_server"
+path = "server.rs"
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("server.rs"),
+            include_str!("../tests/fixtures/test-server.rs"),
+        )
+        .unwrap();
+        let process = Process::new(
+            root,
+            [(
+                "CARGO_TARGET_DIR".into(),
+                root.join("target").into_os_string(),
+            )]
+            .into(),
+        );
+
+        let first = TestServer::start(&process, &root.join("first.log"), None).unwrap();
+        let second = TestServer::start(&process, &root.join("second.log"), None).unwrap();
+        assert_ne!(first.url(), second.url());
+        second.stop().unwrap();
+        first.stop().unwrap();
     }
 }

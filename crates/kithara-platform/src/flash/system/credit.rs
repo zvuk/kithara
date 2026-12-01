@@ -8,7 +8,7 @@ use std::{
     },
 };
 
-use super::{Core, FLASH, FlashInner, SyncHolder, WaiterId, sched::WakeBatch};
+use super::{Core, FLASH, FlashInner, SyncHolder, SyncHolderState, WaiterId, sched::WakeBatch};
 use crate::{
     backend::thread::current,
     common::thread_id::ACTIVE_NAMED_THREADS,
@@ -18,19 +18,23 @@ use crate::{
         join::{Join, hand_over},
     },
     sync::Arc,
+    system::lock::Mutex,
 };
+
+#[cfg(not(feature = "loom"))]
+thread_local! {
+    static SYNC_HOLDER_SLOT: std::cell::RefCell<Option<(usize, Arc<SyncHolder>)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn current_thread_name() -> Option<Box<str>> {
+    std::thread::current().name().map(Box::from)
+}
 
 /// `ThreadKey` of the calling OS thread — the key under which it appears in the
 /// engine's sync-holder dump map (matches `park_timeout`'s keying).
 pub(super) fn current_thread_key() -> ThreadKey {
     ThreadKey::of(current().id())
-}
-
-/// The calling OS thread's name for the sync-holder dump (`spawn_named` pacers
-/// are always named; pool/main threads may be anonymous). Pure introspection —
-/// no engine interaction.
-fn current_thread_name() -> Option<String> {
-    std::thread::current().name().map(str::to_owned)
 }
 
 /// True when the calling OS thread is inside an async-task poll (a runtime
@@ -462,7 +466,7 @@ impl FlashInner {
                     );
                     s.registry.active -= 1;
                     ctx::set_credit(Credit::Parked);
-                    s.registry.active_sync_holders.remove(&current_thread_key());
+                    self.sync_holder_parked();
                 }
                 Credit::Parked => {
                     debug_assert!(false, "a thread cannot enter two wrapped waits at once");
@@ -495,12 +499,13 @@ impl FlashInner {
         if was != Credit::Running {
             return false;
         }
-        let mut s = self.core.lock();
+        #[cfg(not(feature = "loom"))]
+        let _ = SYNC_HOLDER_SLOT.try_with(|slot| *slot.borrow_mut() = None);
+        self.sync_holders.lock().remove(&current_thread_key());
         debug_assert!(
-            s.registry.active > 0,
+            self.core.lock().registry.active > 0,
             "exiting running participant must be counted"
         );
-        s.registry.active_sync_holders.remove(&current_thread_key());
         true
     }
 
@@ -565,24 +570,81 @@ impl FlashInner {
         self.sync_holder_running(Location::caller());
     }
 
+    /// Mark the calling dedicated pacer parked in its diagnostic slot without
+    /// touching `self.sync_holders` (called while `self.core` is held).
+    fn sync_holder_parked(&self) {
+        #[cfg(not(feature = "loom"))]
+        {
+            let engine_id = std::ptr::from_ref(self) as usize;
+            let _ = SYNC_HOLDER_SLOT.try_with(|cell| {
+                if let Some((id, holder)) = cell.borrow().as_ref()
+                    && *id == engine_id
+                {
+                    holder.state.lock().running = false;
+                }
+            });
+        }
+        #[cfg(feature = "loom")]
+        {
+            if let Some(holder) = self.sync_holders.lock().get(&current_thread_key()).cloned() {
+                holder.state.lock().running = false;
+            }
+        }
+    }
+
     /// Record (or refresh) the calling dedicated pacer thread as a `Running`
-    /// sync `active` holder in the diagnostic dump map. Called when it claims its
-    /// slot ([`mark_dedicated`], which passes the spawn site) and each time it
-    /// resumes `Running` from a wait (dedicated
-    /// [`resume_after_wait`](FlashInner::resume_after_wait), which passes the
-    /// wait site). Keyed by the thread; named by it. Diagnostic only — it does
-    /// not touch `active`.
+    /// sync `active` holder in the diagnostic dump map. Updates a per-thread
+    /// slot without locking `self.core`.
     pub(in crate::flash) fn sync_holder_running(&self, resumed_from: &'static Location<'static>) {
-        let key = current_thread_key();
-        let name = current_thread_name();
         let resumed_at_real_ns = self.clock.real_now_nanos();
-        self.core.lock().registry.active_sync_holders.insert(
-            key,
-            SyncHolder {
-                resumed_from,
-                name,
-                resumed_at_real_ns,
-            },
-        );
+        #[cfg(not(feature = "loom"))]
+        {
+            let engine_id = std::ptr::from_ref(self) as usize;
+            let updated = SYNC_HOLDER_SLOT
+                .try_with(|cell| {
+                    if let Some((id, holder)) = cell.borrow().as_ref()
+                        && *id == engine_id
+                        && Arc::strong_count(holder) > 1
+                    {
+                        let mut state = holder.state.lock();
+                        state.running = true;
+                        state.resumed_from = resumed_from;
+                        state.resumed_at_real_ns = resumed_at_real_ns;
+                        drop(state);
+                        return true;
+                    }
+                    false
+                })
+                .unwrap_or(false);
+            if updated {
+                return;
+            }
+            let holder = Arc::new(SyncHolder {
+                name: current_thread_name(),
+                state: Mutex::new(SyncHolderState {
+                    running: true,
+                    resumed_from,
+                    resumed_at_real_ns,
+                }),
+            });
+            self.sync_holders
+                .lock()
+                .insert(current_thread_key(), Arc::clone(&holder));
+            let _ =
+                SYNC_HOLDER_SLOT.try_with(|cell| *cell.borrow_mut() = Some((engine_id, holder)));
+        }
+        #[cfg(feature = "loom")]
+        {
+            let key = current_thread_key();
+            let holder = Arc::new(SyncHolder {
+                name: current_thread_name(),
+                state: Mutex::new(SyncHolderState {
+                    running: true,
+                    resumed_from,
+                    resumed_at_real_ns,
+                }),
+            });
+            self.sync_holders.lock().insert(key, holder);
+        }
     }
 }

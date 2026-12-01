@@ -18,6 +18,10 @@ run *ARGS:
 census *ARGS:
     just _xtask test-census "$@"
 
+[positional-arguments]
+affected *ARGS:
+    just _xtask affected "$@"
+
 all:
     just test
     just test run --lane=doc
@@ -76,10 +80,10 @@ audio-artifacts OUTPUT:
 # assert is that a run did the thing it claims to measure, so the numbers stay
 # a report and the censuses become a gate.
 #
-# The memory budget runs last, in its own binary and on one thread: the graphics
-# device counts bytes for the whole process, so a reading taken while another
-# test draws is a reading of that test. One thread is what makes each stage a
-# difference this test alone caused.
+# The memory budget runs in that lane too, in its own binary and on its one
+# thread: the graphics device counts bytes for the whole process, so a reading
+# taken while another test draws is a reading of that test. One thread is what
+# makes each stage a difference this test alone caused.
 #
 # The last step builds the gallery's suite with the toolkit's default features
 # - iced alone, no retained host - and runs it there. Everything above is one
@@ -96,7 +100,6 @@ ui:
     just test run --lane=ui-perf
     just test parity --dir "$dir"
     cargo test -p kithara-ui-gallery --test gallery --profile test-release
-    cargo test -p kithara-ui-gallery --test ui_memory --features kithara-ui-gallery/masonry --profile test-release -- --test-threads=1
 
 # The picture parity programme on its own. `just test ui` runs it after the UI
 # lanes; run it alone to re-check a drawing change without paying for the

@@ -10,7 +10,7 @@ use kithara::ui::{
     registry::ValueKind,
     render::{
         PortalMapView, PortalTarget, ReadValue, Reads, ScalarRange, Scope, Skin, StereoLevels,
-        TableCell, TableRow, TreeRow, UiEvent, WaveBucket, WaveformView,
+        TableCell, TableRow, TreeRow, UiEvent, WaveBands, WaveBucket, WaveformView,
     },
 };
 use kithara_app_library::Registration;
@@ -102,44 +102,36 @@ impl Reads for Fixture {
         ];
         const WAVE: [WaveBucket; 8] = [
             WaveBucket {
-                high: 0.3,
-                low: -0.2,
-                mid: 0.05,
+                left: [0, 13, 13, 77],
+                right: [0, 13, 13, 77],
             },
             WaveBucket {
-                high: 0.6,
-                low: -0.4,
-                mid: 0.1,
+                left: [0, 26, 26, 153],
+                right: [0, 26, 26, 153],
             },
             WaveBucket {
-                high: 0.4,
-                low: -0.3,
-                mid: 0.0,
+                left: [0, 0, 0, 102],
+                right: [0, 0, 0, 102],
             },
             WaveBucket {
-                high: 0.8,
-                low: -0.7,
-                mid: 0.08,
+                left: [0, 20, 20, 204],
+                right: [0, 20, 20, 204],
             },
             WaveBucket {
-                high: 0.5,
-                low: -0.4,
-                mid: -0.04,
+                left: [0, 0, 0, 128],
+                right: [0, 0, 0, 128],
             },
             WaveBucket {
-                high: 0.7,
-                low: -0.5,
-                mid: 0.03,
+                left: [0, 8, 8, 179],
+                right: [0, 8, 8, 179],
             },
             WaveBucket {
-                high: 0.35,
-                low: -0.25,
-                mid: 0.0,
+                left: [0, 0, 0, 89],
+                right: [0, 0, 0, 89],
             },
             WaveBucket {
-                high: 0.55,
-                low: -0.45,
-                mid: 0.05,
+                left: [0, 13, 13, 140],
+                right: [0, 13, 13, 140],
             },
         ];
 
@@ -154,6 +146,7 @@ impl Reads for Fixture {
             ValueKind::Stereo => ReadValue::Stereo(Self::LEVELS),
             ValueKind::Text => ReadValue::Text(text(base)),
             ValueKind::Waveform => ReadValue::Waveform(WaveformView {
+                bands: WaveBands::Three,
                 buckets: &WAVE,
                 revision: 0,
                 beats: &[],

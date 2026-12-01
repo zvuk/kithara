@@ -201,6 +201,12 @@ where
                 Some(match self.demuxer.next_frame_prepared()? {
                     DemuxOutcome::Frame(frame) => frame,
                     DemuxOutcome::Pending(reason) => {
+                        kithara::probe_event!(
+                            decoder_input_pending,
+                            input_segment = packet.segment_index,
+                            decoded_end = self.frame_offset,
+                            waiting_for_input = matches!(reason, PendingReason::NotReady(_))
+                        );
                         return Ok(DecoderChunkOutcome::Pending(reason));
                     }
                     DemuxOutcome::Eof => {

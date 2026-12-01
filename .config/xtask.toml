@@ -612,6 +612,37 @@ RUST_LOG = "warn,flash::hang=debug,kithara_platform::no_block=debug,kithara_queu
 KITHARA_HANG_DUMP_DIR = "hang"
 KITHARA_NO_BLOCK_LOG = "no-block.log"
 
+[affected."tests/bin/wasm_test_runner/**"]
+configurations = ["web-chromium", "web-firefox", "apple-safari"]
+
+[affected."tests/wasm-runner-fixture/**"]
+configurations = ["web-chromium", "web-firefox", "apple-safari"]
+
+[affected."Cargo.lock"]
+packages = [
+  "kithara-devtools",
+  "kithara-devtools-test",
+  "kithara-wasm-test-runner",
+  "xtask",
+]
+
+[affected."**/Cargo.toml"]
+packages = ["kithara-devtools", "kithara-devtools-arch", "xtask"]
+
+[affected."justfile"]
+packages = ["kithara-devtools", "xtask"]
+
+[affected.".config/just/**"]
+packages = ["kithara-devtools", "xtask"]
+
+[affected.".config/xtask.toml"]
+packages = [
+  "kithara-devtools",
+  "kithara-devtools-context",
+  "kithara-devtools-test",
+  "xtask",
+]
+
 [test]
 default_lane = "workspace"
 default_backend = "wreq"
@@ -675,6 +706,18 @@ features = ["kithara-test-utils/load"]
 # The test attribute prefixes each declared test with `platform_<name>_`.
 [test.platforms.apple]
 filter = "test(/(^|::)platform_apple_/)"
+
+[test.platforms.android]
+filter = "test(/(^|::)platform_android_/)"
+
+[test.platforms.ios]
+filter = "test(/(^|::)platform_ios_/)"
+
+[test.platforms.linux]
+filter = "test(/(^|::)platform_linux_/)"
+
+[test.platforms.windows]
+filter = "test(/(^|::)platform_windows_/)"
 
 [test.net_backends.none]
 features = []
@@ -1219,24 +1262,33 @@ runner.nextest.ignore_default_filter = true
 runner.nextest.filter = "package(kithara-ui) | package(kithara-ui-gallery) | package(kithara-ui-input) | package(kithara-ui-shaping) | (package(kithara-app) & test(/^gui::/))"
 
 [test.lanes.ui-perf]
-default_backend = "none"
 default_features = [
+  "kithara-app/backend-cpal",
+  "kithara-ui/capture",
   "kithara-ui/gpu",
   "kithara-ui/masonry",
   "kithara-ui-gallery/masonry",
+  "kithara-app/masonry",
 ]
-undeclared_toggles = ["flash"]
-cargo.packages = ["kithara-ui", "kithara-ui-gallery"]
+undeclared_toggles = ["flash", "no-block"]
+cargo.packages = [
+  "kithara-ui",
+  "kithara-ui-gallery",
+  "kithara-ui-input",
+  "kithara-ui-shaping",
+  "kithara-app",
+]
 cargo.profile = "test-release"
 runner.nextest.test_threads = 1
 runner.nextest.ignore_default_filter = true
-runner.nextest.filter = "binary(frame_perf_oracle) | binary(page_perf_oracle)"
+runner.nextest.filter = "binary(frame_perf_oracle) | binary(page_perf_oracle) | binary(ui_memory)"
 
 [test.lanes.ui-doc]
 default_backend = "none"
 default_features = ["kithara-ui/gpu", "kithara-ui/masonry"]
 undeclared_toggles = ["flash", "load"]
 cargo.packages = ["kithara-ui"]
+cargo.profile = "test-release"
 runner.cargo.doc = true
 
 [test.lanes.loom]
@@ -1419,7 +1471,7 @@ flash = false
 backend = "apple"
 
 [ext.xtask.cache]
-extra_inputs = ["docker/ci.Dockerfile"]
+extra_inputs = [".config/ci-pins.toml", "docker/ci.Dockerfile"]
 keep_generations = 2
 generation_grace_secs = 3600
 
@@ -2143,6 +2195,28 @@ kinds_github = ["nightly", "bench"]
 timeout_minutes = 120
 artifact = { name = "bench-results", path = "bench-results.txt\nbench-results/", when = "always" }
 
+[ext.ci.lanes.live-network]
+semantics = { kind = "validation", acceptance = "native-exit", automatic_kinds = [
+], capabilities = [
+  "network-drm",
+] }
+cache_group = "macos"
+label = "deep Apple"
+os = "macos"
+tools = ["cargo", "just"]
+program = "just"
+steps = [
+  { args = [
+    "test",
+    "run",
+    "--lane=network",
+  ], label = "live network suite", env = { KITHARA_DRM_REQUIRE = "1", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
+]
+role = "deep"
+kinds_gitlab = ["main"]
+kinds_github = []
+timeout_minutes = 180
+
 # A shader that stopped reading what Rust writes it looks identical from the
 # outside until a frame is rendered and read back, so this is the one suite
 # that needs an attached graphics device rather than a software rasterizer.
@@ -2705,6 +2779,26 @@ kinds_gitlab = [
 kinds_github = ["main"]
 timeout_minutes = 60
 
+[ext.ci.lanes.skills]
+semantics = { kind = "validation", acceptance = "native-exit" }
+cache_group = "host"
+label = "skills"
+os = "linux"
+tools = ["just"]
+program = "just"
+publishes_sources = true
+path_globs = ["docs/skills/**/*"]
+steps = [
+  { args = [
+    "lint",
+    "skills",
+  ], label = "agent skills Tier 1 validation" },
+]
+role = "gate"
+kinds_gitlab = ["branch", "quarantine", "main"]
+kinds_github = []
+timeout_minutes = 15
+
 [ext.ci.lanes.linux-arch]
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -3176,6 +3270,8 @@ steps = [
     "check",
     "clippy",
     "--lane=apple",
+    "--apple-cfg",
+    "--features=kithara-integration-tests/analysis",
   ], label = "Apple Clippy gate" },
 ]
 role = "platforms"
@@ -3415,6 +3511,7 @@ steps = [
     "platform",
     "apple",
     "ios",
+    "--skip-build",
   ], label = "iOS Simulator build", env = { KITHARA_LOCAL_DEV = "1" } },
 ]
 role = "platforms"
@@ -3949,6 +4046,7 @@ semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
   "ios-simulator",
 ], reports = [
   "apple-ios-test-junit",
+  "apple-ios-test-rust-junit",
 ] }
 sources = [".gitlab/ci/apple.yml", "xtask/src/ci/run.rs"]
 needs = ["apple-xcframework"]
@@ -4135,19 +4233,6 @@ semantics = { kind = "provisioning", acceptance = "native-exit" }
 sources = [".gitlab/ci/host.yml", "xtask/src/ci/host/mac/services.rs"]
 timeout_minutes = 30
 
-[ext.ci.planning.dedicated.network]
-owner = ".config/just/test.just"
-platforms = ["linux", "macos"]
-kinds = ["nightly"]
-semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
-  "network-drm",
-], reports = [
-  "network-junit",
-] }
-sources = [".config/just/test.just", ".github/workflows/network.yml"]
-parameters = ["filter", "backend"]
-timeout_minutes = 180
-
 [ext.ci.planning.dedicated.stress]
 owner = "crates/kithara-devtools-stress/src/command.rs"
 platforms = ["linux", "macos"]
@@ -4255,7 +4340,6 @@ timeout_minutes = 180
 ".github/workflows/dispatch.yml::deep" = ["catalog:deep"]
 ".github/workflows/dispatch.yml::gate" = ["catalog:gate"]
 ".github/workflows/dispatch.yml::mutants" = ["catalog:mutants"]
-".github/workflows/dispatch.yml::network" = ["network"]
 ".github/workflows/dispatch.yml::platforms" = ["catalog:platforms"]
 ".github/workflows/dispatch.yml::quality" = ["catalog:quality"]
 ".github/workflows/dispatch.yml::stress" = ["stress"]
@@ -4263,7 +4347,6 @@ timeout_minutes = 180
 ".github/workflows/dispatch.yml::windows" = ["windows"]
 ".github/workflows/host.yml::provision" = ["host-provision"]
 ".github/workflows/lane.yml::run" = ["ci-execute"]
-".github/workflows/network.yml::network" = ["network"]
 ".github/workflows/report.yml::report" = ["ci-report"]
 ".github/workflows/run.yml::dependent" = ["catalog:all"]
 ".github/workflows/run.yml::run" = ["catalog:all"]
@@ -4309,6 +4392,7 @@ timeout_minutes = 180
 ".gitlab/ci/deep.yml::deps:semver" = ["deps-semver"]
 ".gitlab/ci/deep.yml::deps:shear" = ["deps-shear"]
 ".gitlab/ci/deep.yml::deps:unused" = ["deps-unused"]
+".gitlab/ci/deep.yml::live:network" = ["live-network"]
 ".gitlab/ci/host.yml::host:provision" = ["host-provision"]
 ".gitlab/ci/host.yml::host:replace-binary" = ["host-replace-binary"]
 ".gitlab/ci/linux.yml::linux:arch" = ["linux-arch"]
@@ -4341,6 +4425,7 @@ timeout_minutes = 180
 ]
 ".gitlab/ci/linux.yml::linux:lint" = ["linux-lint"]
 ".gitlab/ci/linux.yml::linux:loom" = ["linux-loom"]
+".gitlab/ci/linux.yml::linux:skills" = ["skills"]
 ".gitlab/ci/linux.yml::linux:msrv" = ["linux-msrv"]
 ".gitlab/ci/linux.yml::linux:net-host" = ["linux-net-host"]
 ".gitlab/ci/linux.yml::linux:perf-memory" = ["linux-perf-memory"]

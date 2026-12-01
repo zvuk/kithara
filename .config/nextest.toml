@@ -92,6 +92,21 @@ report-skipped = "ignored"
 # owns its one-hour process deadline and preserves partial libtest results.
 # Nextest reports slow batches without killing an already-passed first test.
 [profile.android]
+# The pool compile-fail test needs a host compiler. Remove this filter when
+# ART selects the platform_android_ tests.
+default-filter = """
+not (
+    binary_id(=kithara-platform::flash_attr)
+    + binary_id(=kithara-platform::flash_spawn)
+    + binary_id(=kithara-integration-tests)
+    + package(kithara-ui)
+    + package(kithara-ui-gallery)
+    + package(kithara-ui-input)
+    + package(kithara-ui-shaping)
+    + (package(kithara-app) & test(/^gui::/))
+    + (binary_id(=kithara-derive::pool) & test(=pool_owner_manifests_fail_to_compile))
+)
+"""
 test-threads = 1
 retries = 0
 fail-fast = false
@@ -99,6 +114,15 @@ slow-timeout = { period = "600s" }
 leak-timeout = { period = "2s", result = "fail" }
 
 [profile.android.junit]
+path = "junit.xml"
+store-failure-output = true
+
+[profile.ios]
+test-threads = 1
+retries = 0
+fail-fast = false
+
+[profile.ios.junit]
 path = "junit.xml"
 store-failure-output = true
 
