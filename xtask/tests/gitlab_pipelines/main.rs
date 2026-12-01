@@ -2304,11 +2304,13 @@ fn deep_linux_pool_and_profile_matrix_preserves_coverage_and_refuses_invalid_com
         }
     }
 
-    assert_eq!(
-        config.definition("host:replace-binary")["resource_group"].as_str(),
-        Some("kithara-host-mac-replace-binary"),
-        "host:replace-binary must serialize concurrent main rollouts via resource_group"
-    );
+    for job in ["host:provision", "host:replace-binary"] {
+        assert_eq!(
+            config.definition(job)["resource_group"].as_str(),
+            Some("kithara-host-mac-mutation"),
+            "{job} must share resource_group to serialize concurrent Mac host mutations"
+        );
+    }
 }
 
 #[test]

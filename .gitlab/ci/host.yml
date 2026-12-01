@@ -9,6 +9,7 @@
 host:provision:
   extends: .macos-job
   stage: apple
+  resource_group: kithara-host-mac-mutation
   timeout: 180 minutes
   needs: []
   rules:
@@ -24,7 +25,7 @@ host:provision:
 host:replace-binary:
   extends: .macos-job
   stage: apple
-  resource_group: kithara-host-mac-replace-binary
+  resource_group: kithara-host-mac-mutation
   timeout: 30 minutes
   interruptible: false
   needs: []
