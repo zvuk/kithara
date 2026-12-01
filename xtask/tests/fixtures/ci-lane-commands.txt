@@ -3698,6 +3698,69 @@
   <require tools> cargo just sccache kache
   just platform wasm
     RUSTUP_TOOLCHAIN=1.100.0
+# live-network / bench
+  <require os> macos
+  <require tools> cargo just
+  just test run --lane=network
+    KITHARA_DRM_REQUIRE=1
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
+# live-network / branch
+  <require os> macos
+  <require tools> cargo just
+  just test run --draft --lane=network
+    KITHARA_DRM_REQUIRE=1
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
+# live-network / platforms
+  <require os> macos
+  <require tools> cargo just
+  just test run --lane=network
+    KITHARA_DRM_REQUIRE=1
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
+# live-network / merge-request
+  <require os> macos
+  <require tools> cargo just
+  just test run --lane=network
+    KITHARA_DRM_REQUIRE=1
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
+# live-network / quarantine
+  <require os> macos
+  <require tools> cargo just
+  just test run --lane=network
+    KITHARA_DRM_REQUIRE=1
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
+# live-network / main
+  <require os> macos
+  <require tools> cargo just
+  just test run --lane=network
+    KITHARA_DRM_REQUIRE=1
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
+# live-network / nightly
+  <require os> macos
+  <require tools> cargo just
+  just test run --lane=network
+    KITHARA_DRM_REQUIRE=1
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
+# live-network / weekly
+  <require os> macos
+  <require tools> cargo just
+  just test run --lane=network
+    KITHARA_DRM_REQUIRE=1
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
+# live-network / release
+  <require os> macos
+  <require tools> cargo just
+  just test run --lane=network
+    KITHARA_DRM_REQUIRE=1
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-architecture / bench
   <require os> linux
   <require tools> cargo just
