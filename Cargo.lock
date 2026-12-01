@@ -5114,6 +5114,7 @@ version = "0.0.1-alpha5"
 dependencies = [
  "criterion",
  "kithara-beat",
+ "kithara-test-utils",
  "metabench",
  "serde_json",
  "toml 1.1.7+spec-1.1.0",

@@ -138,6 +138,7 @@ lockbud_exclude = [
   "kithara-analysis-tests",
   "kithara-app-tests",
   "kithara-audio-tests",
+  "kithara-beat-wire-tests",
   "kithara-broadcast-tests",
   "kithara-decode-gapless-tests",
   "kithara-decode-seek-tests",

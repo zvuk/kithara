@@ -8,15 +8,20 @@ publish = false
 
 [features]
 default = []
-nn = ["kithara-beat/nn"]
 dsp = ["kithara-beat/dsp"]
+flash = ["kithara-test-utils/flash"]
+nn = ["kithara-beat/nn"]
+no-block = ["kithara-test-utils/no-block"]
 
 [dependencies]
-kithara-beat = { workspace = true, default-features = false }
+kithara-beat = { workspace = true }
+
 serde_json = { workspace = true }
 toml = { workspace = true }
 
 [dev-dependencies]
+kithara-test-utils = { workspace = true, features = ["test"] }
+
 criterion = { workspace = true }
 metabench = { workspace = true }
 
@@ -25,5 +30,5 @@ workspace = true
 
 [[bench]]
 name = "grid"
-path = "../../../../crates/kithara-beat/benches/grid.rs"
+path = "../../../crates/kithara-beat/benches/grid.rs"
 harness = false

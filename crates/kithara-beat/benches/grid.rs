@@ -1,9 +1,10 @@
 #![forbid(unsafe_code)]
 
-use std::{mem::size_of_val, time::Duration};
+use std::mem::size_of_val;
 
 use criterion::{Criterion, Throughput};
 use kithara_beat::BeatGridModel;
+use kithara_test_utils::kithara_platform::time::Duration;
 
 mod consts {
     pub(super) const FIXTURE: &str = include_str!("fixtures/rounded_grid.json");

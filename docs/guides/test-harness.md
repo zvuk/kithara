@@ -46,6 +46,14 @@ intersected with the lane, `--narrow`, and `--draft` selection.
 `[test.platforms]` in `.config/xtask.toml` defines these filtersets. Mac review
 CI uses `--lane=apple --platform=apple`.
 
+### Clock evidence in performance runs
+
+`just perf suite matrix` retains native test clock receipts in its per-run JUnit.
+`just perf suite slow` reports the number of samples and maximum wall time for
+each observed clock mode, with maximum clock elapsed time in `slow.json`.
+Tests without an unambiguous receipt are reported as unmeasured. The
+`slow --check` threshold still applies to the complete declared selection.
+
 ### Package-split census
 
 Generate complete nextest JSON inventories at the base and candidate revisions
