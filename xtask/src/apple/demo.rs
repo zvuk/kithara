@@ -49,7 +49,7 @@ fn execute(command: AppleCommand, process: &Process, tools: &ToolsConfig) -> Res
                 .filter(|path| !path.as_os_str().is_empty());
             let results = owned_results
                 .as_deref()
-                .unwrap_or(Path::new("target/xcresult"));
+                .unwrap_or_else(|| Path::new("target/xcresult"));
             let bundle = results.join(consts::IOS_RESULT_BUNDLE);
             let absolute_bundle = process.root().join(&bundle);
             if absolute_bundle.exists() {
