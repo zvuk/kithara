@@ -994,6 +994,9 @@ impl RefCollector<'_> {
                 "getter",
                 "remote",
                 "crate",
+                "from",
+                "try_from",
+                "into",
             ]
             .iter()
             .any(|key| value.path.is_ident(key))
@@ -1006,7 +1009,14 @@ impl RefCollector<'_> {
             let syn::Lit::Str(path) = literal.lit else {
                 continue;
             };
-            if let Ok(path) = path.parse::<syn::Path>() {
+            if ["from", "try_from", "into"]
+                .iter()
+                .any(|key| value.path.is_ident(key))
+            {
+                if let Ok(ty) = path.parse::<syn::Type>() {
+                    self.visit_type(&ty);
+                }
+            } else if let Ok(path) = path.parse::<syn::Path>() {
                 self.visit_path(&path);
             }
         }
@@ -1396,6 +1406,12 @@ mod tests {
                 #[serde(getter = "Record::get_beats")]
                 private: Vec<f64>,
             }
+            #[serde(from = "wire::SourceModel")]
+            struct Imported;
+            #[serde(try_from = "wire::CheckedModel")]
+            struct Checked;
+            #[serde(into = "wire::TargetModel")]
+            struct Exported;
             "#,
             false,
         );
@@ -1410,6 +1426,9 @@ mod tests {
             "absent_beats",
             "beat_codec",
             "get_beats",
+            "SourceModel",
+            "CheckedModel",
+            "TargetModel",
         ] {
             assert!(refs.prod.contains(name), "serde path must reference {name}");
         }

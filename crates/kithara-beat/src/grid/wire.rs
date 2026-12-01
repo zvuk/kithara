@@ -1,10 +1,32 @@
-use std::{borrow::Cow, num::NonZeroU16};
+use std::borrow::Cow;
 
+use kithara_sync::Meter;
 use num_traits::ToPrimitive;
-use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error, ser::SerializeStruct};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
 
-use super::{GridBeat, RawBeatGrid};
+use super::{BeatGridState, GridBeat, GridDownbeat, RawBeatGrid};
 use crate::consts;
+
+mod ordinals;
+use ordinals::Ordinals;
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename = "RawBeatGrid")]
+struct Document<'grid> {
+    state: BeatGridState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    duration: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    meter: Option<Meter>,
+    model_id: Cow<'grid, str>,
+    #[serde(default)]
+    beats: WireBeats<'grid>,
+    #[serde(default)]
+    downbeats: Cow<'grid, [GridDownbeat]>,
+    bpm: f64,
+    schema_version: u32,
+    revision: u64,
+}
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -13,90 +35,82 @@ enum WireBeats<'grid> {
     Regular(Regular),
 }
 
+impl Default for WireBeats<'_> {
+    fn default() -> Self {
+        Self::Points(Cow::Borrowed(&[]))
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Regular {
     phase: f64,
-    period: f64,
     ordinals: Ordinals,
     confidence: Vec<Option<f32>>,
 }
 
-#[derive(Deserialize, Serialize)]
-#[serde(untagged)]
-enum Ordinals {
-    Counted { first: i64, count: NonZeroU16 },
-    Listed(Vec<i64>),
-}
-
 impl Serialize for RawBeatGrid {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let fields = 7 + usize::from(self.duration.is_some()) + usize::from(self.meter.is_some());
-        let mut document = serializer.serialize_struct("RawBeatGrid", fields)?;
-        document.serialize_field("state", &self.state)?;
-        if let Some(duration) = self.duration {
-            document.serialize_field("duration", &duration)?;
+        Document {
+            state: self.state,
+            duration: self.duration,
+            meter: self.meter,
+            model_id: Cow::Borrowed(&self.model_id),
+            beats: Regular::encode(self).map_or_else(
+                || WireBeats::Points(Cow::Borrowed(&self.beats)),
+                WireBeats::Regular,
+            ),
+            downbeats: Cow::Borrowed(&self.downbeats),
+            bpm: self.bpm,
+            schema_version: self.schema_version,
+            revision: self.revision,
         }
-        if let Some(meter) = self.meter {
-            document.serialize_field("meter", &meter)?;
-        }
-        document.serialize_field("model_id", &self.model_id)?;
-        let beats = Regular::encode(self).map_or_else(
-            || WireBeats::Points(Cow::Borrowed(&self.beats)),
-            WireBeats::Regular,
-        );
-        document.serialize_field("beats", &beats)?;
-        document.serialize_field("downbeats", &self.downbeats)?;
-        document.serialize_field("bpm", &self.bpm)?;
-        document.serialize_field("schema_version", &self.schema_version)?;
-        document.serialize_field("revision", &self.revision)?;
-        document.end()
+        .serialize(serializer)
     }
 }
 
-pub(super) fn deserialize_beats<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Vec<GridBeat>, D::Error> {
-    match WireBeats::deserialize(deserializer)? {
-        WireBeats::Points(points) => Ok(points.into_owned()),
-        WireBeats::Regular(regular) => regular.decode(),
+impl<'de> Deserialize<'de> for RawBeatGrid {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let document = Document::deserialize(deserializer)?;
+        let beats = match document.beats {
+            WireBeats::Points(points) => points.into_owned(),
+            WireBeats::Regular(regular) => regular.decode(document.bpm)?,
+        };
+        Ok(Self {
+            state: document.state,
+            duration: document.duration,
+            meter: document.meter,
+            model_id: document.model_id.into_owned(),
+            beats,
+            downbeats: document.downbeats.into_owned(),
+            bpm: document.bpm,
+            schema_version: document.schema_version,
+            revision: document.revision,
+        })
     }
 }
 
 impl Regular {
     fn encode(raw: &RawBeatGrid) -> Option<Self> {
-        if raw.beats.len() < consts::MIN_REGULAR_BEATS || !raw.bpm.is_finite() || raw.bpm <= 0.0 {
+        if raw.beats.len() < consts::MIN_REGULAR_BEATS {
             return None;
         }
-        let count = NonZeroU16::new(u16::try_from(raw.beats.len()).ok()?)?;
+        let period = period(raw.bpm)?;
         let first = raw.beats.first()?.ordinal;
-        let period = 60.0 / raw.bpm;
-        if !period.is_finite() || period <= 0.0 {
-            return None;
-        }
         let phase = phase(&raw.beats, first, period)?;
-        let dense = raw
-            .beats
-            .windows(2)
-            .all(|pair| pair[0].ordinal.checked_add(1) == Some(pair[1].ordinal));
-        let ordinals = if dense {
-            Ordinals::Counted { first, count }
-        } else {
-            Ordinals::Listed(raw.beats.iter().map(|beat| beat.ordinal).collect())
-        };
+        let ordinals = Ordinals::encode(&raw.beats, first);
         Some(Self {
             phase,
-            period,
             ordinals,
             confidence: raw.beats.iter().map(|beat| beat.confidence).collect(),
         })
     }
 
-    fn decode<E: Error>(self) -> Result<Vec<GridBeat>, E> {
-        if !self.phase.is_finite() || !self.period.is_finite() || self.period <= 0.0 {
-            return Err(E::custom(
-                "regular timing requires a finite phase and positive period",
-            ));
+    fn decode<E: Error>(self, bpm: f64) -> Result<Vec<GridBeat>, E> {
+        let period = period(bpm)
+            .ok_or_else(|| E::custom("regular timing requires a finite positive document bpm"))?;
+        if !self.phase.is_finite() {
+            return Err(E::custom("regular timing requires a finite phase"));
         }
         let len = self.ordinals.len();
         if len == 0 || self.confidence.len() != len {
@@ -104,57 +118,41 @@ impl Regular {
                 "regular confidence length must equal the beat count",
             ));
         }
-        let mut previous = None;
-        for index in 0..len {
-            let beat = self
-                .beat(index)
-                .ok_or_else(|| E::custom("regular timing arithmetic is not representable"))?;
-            if previous.is_some_and(|ordinal| ordinal >= beat.ordinal) {
-                return Err(E::custom("regular ordinals must increase"));
-            }
-            previous = Some(beat.ordinal);
+        let first = self.ordinals.validate::<E>()?;
+        let last = self
+            .ordinals
+            .at(len - 1)
+            .and_then(|ordinal| offset(ordinal, first))
+            .ok_or_else(|| E::custom("regular ordinal arithmetic is not representable"))?;
+        if !rounded(self.phase, period, 0.0).is_finite()
+            || !rounded(self.phase, period, last).is_finite()
+        {
+            return Err(E::custom("regular timing arithmetic is not representable"));
         }
         let mut beats: Vec<GridBeat> = Vec::with_capacity(len);
-        for index in 0..len {
-            beats.push(
-                self.beat(index)
-                    .ok_or_else(|| E::custom("regular timing arithmetic is not representable"))?,
-            );
+        for (index, confidence) in self.confidence.into_iter().enumerate() {
+            let ordinal = self
+                .ordinals
+                .at(index)
+                .ok_or_else(|| E::custom("regular ordinal arithmetic is not representable"))?;
+            let distance = offset(ordinal, first)
+                .ok_or_else(|| E::custom("regular ordinal arithmetic is not representable"))?;
+            beats.push(GridBeat {
+                at: rounded(self.phase, period, distance),
+                ordinal,
+                confidence,
+            });
         }
         Ok(beats)
     }
-
-    fn beat(&self, index: usize) -> Option<GridBeat> {
-        let ordinal = self.ordinals.at(index)?;
-        let first = self.ordinals.at(0)?;
-        let at = rounded(self.phase, self.period, offset(ordinal, first)?);
-        at.is_finite().then_some(GridBeat {
-            at,
-            ordinal,
-            confidence: *self.confidence.get(index)?,
-        })
-    }
 }
 
-impl Ordinals {
-    fn len(&self) -> usize {
-        match self {
-            Self::Counted { count, .. } => usize::from(count.get()),
-            Self::Listed(ordinals) => ordinals.len(),
-        }
+fn period(bpm: f64) -> Option<f64> {
+    if !bpm.is_finite() || bpm <= 0.0 {
+        return None;
     }
-
-    fn at(&self, index: usize) -> Option<i64> {
-        match self {
-            Self::Counted { first, count } => {
-                if index >= usize::from(count.get()) {
-                    return None;
-                }
-                first.checked_add(index.to_i64()?)
-            }
-            Self::Listed(ordinals) => ordinals.get(index).copied(),
-        }
-    }
+    let period = 60.0 / bpm;
+    (period.is_finite() && period > 0.0).then_some(period)
 }
 
 fn offset(ordinal: i64, first: i64) -> Option<f64> {
@@ -164,7 +162,12 @@ fn offset(ordinal: i64, first: i64) -> Option<f64> {
 }
 
 fn rounded(phase: f64, period: f64, offset: f64) -> f64 {
-    ((phase + offset * period) * consts::NANOS_PER_SECOND).round() / consts::NANOS_PER_SECOND
+    let nanos = ((phase + offset * period) * consts::NANOS_PER_SECOND).round();
+    if nanos == 0.0 {
+        0.0
+    } else {
+        nanos / consts::NANOS_PER_SECOND
+    }
 }
 
 fn phase(beats: &[GridBeat], first: i64, period: f64) -> Option<f64> {

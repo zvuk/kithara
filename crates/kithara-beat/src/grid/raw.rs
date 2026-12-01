@@ -38,19 +38,16 @@ pub struct GridDownbeat {
 ///
 /// Reading a [`BeatGridModel`](super::BeatGridModel) goes through this, so no
 /// deserialization reaches a validated grid without the checks.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+/// JSON readers must correctly round floating-point numbers.
+#[derive(Clone, Debug, PartialEq)]
 pub struct RawBeatGrid {
     pub state: BeatGridState,
     /// Media seconds the track is known to run for; absent where the length is
     /// not known, which is a different answer from zero.
-    #[serde(default)]
     pub duration: Option<f64>,
-    #[serde(default)]
     pub meter: Option<Meter>,
     pub model_id: String,
-    #[serde(default, deserialize_with = "super::wire::deserialize_beats")]
     pub beats: Vec<GridBeat>,
-    #[serde(default)]
     pub downbeats: Vec<GridDownbeat>,
     pub bpm: f64,
     pub schema_version: u32,

@@ -7,7 +7,7 @@ use kithara_test_macros as kithara;
 use num_traits::AsPrimitive;
 
 #[kithara::asset(
-    ext = "json", content_type = "application/json", embed, format = synthetic_grid
+    ext = "json", content_type = "application/json", embed, format = grid_format
 )]
 #[case::default()]
 fn synthetic_grid() -> Vec<u8> {
@@ -44,7 +44,7 @@ fn synthetic_grid() -> Vec<u8> {
 }
 
 #[kithara::asset(
-    ext = "json", content_type = "application/json", embed, format = synthetic_grid
+    ext = "json", content_type = "application/json", embed, format = grid_format
 )]
 #[case::default()]
 fn ryabina_listening_grid() -> Vec<u8> {
@@ -83,4 +83,10 @@ fn ryabina_listening_grid() -> Vec<u8> {
     })
     .expect("the manual listening score is coherent");
     serde_json::to_vec(&model).expect("manual listening score serializes")
+}
+
+fn grid_format() -> Vec<u8> {
+    let mut bytes = synthetic_grid();
+    bytes.extend_from_slice(&ryabina_listening_grid());
+    bytes
 }

@@ -60,7 +60,7 @@ kithara-stream = { workspace = true, features = ["client-reqwest", "tls-rustls"]
 # `AudioCodec` for the fMP4 sample entries.
 kithara-stream = { workspace = true, default-features = false, optional = true }
 
-serde_json = { workspace = true, features = ["float_roundtrip"], optional = true }
+serde_json = { workspace = true, optional = true }
 
 [build-dependencies]
 kithara-effects = { workspace = true }

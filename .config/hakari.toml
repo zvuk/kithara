@@ -52,6 +52,7 @@ workspace-members = [
   "kithara-apple",
   "kithara-app-tests",
   "kithara-audio-tests",
+  "kithara-beat-wire-tests",
   "kithara-broadcast-tests",
   "kithara-bufpool",
   "kithara-config",

@@ -1,0 +1,29 @@
+[package]
+name = "kithara-beat-wire-tests"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+default = []
+nn = ["kithara-beat/nn"]
+dsp = ["kithara-beat/dsp"]
+
+[dependencies]
+kithara-beat = { workspace = true, default-features = false }
+serde_json = { workspace = true }
+toml = { workspace = true }
+
+[dev-dependencies]
+criterion = { workspace = true }
+metabench = { workspace = true }
+
+[lints]
+workspace = true
+
+[[bench]]
+name = "grid"
+path = "../../../../crates/kithara-beat/benches/grid.rs"
+harness = false

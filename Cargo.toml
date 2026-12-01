@@ -84,6 +84,7 @@ members = [
     "tests/crates/analysis",
     "tests/crates/app",
     "tests/crates/audio",
+    "tests/crates/beat-wire",
     "tests/crates/broadcast",
     "tests/crates/core",
     "tests/crates/decode",
@@ -180,6 +181,7 @@ default-members = [
     "tests/crates/analysis",
     "tests/crates/app",
     "tests/crates/audio",
+    "tests/crates/beat-wire",
     "tests/crates/broadcast",
     "tests/crates/core",
     "tests/crates/decode",
@@ -592,7 +594,7 @@ rustfft = "6.4"
 same-file = "1.0.6"
 send_wrapper = "0.6"
 serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
 # `serde_yml` is unsound and unmaintained (RUSTSEC-2025-0068). This is the
 # maintained continuation of `serde_yaml`, which `serde_yml` itself forked.
 serde_yaml_ng = { package = "yaml_serde", version = "0.10.7" }
