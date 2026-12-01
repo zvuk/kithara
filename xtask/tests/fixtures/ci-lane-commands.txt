@@ -158,13 +158,13 @@
   /usr/bin/xcodebuild -checkFirstLaunchStatus
   cargo build -p kithara-integration-tests --bin test_server
   <root>/target/debug/test_server
-    TEST_SERVER_PORT=3444
+    TEST_SERVER_PORT=0
   xcrun simctl delete kithara-apple-ios-test
   xcrun simctl create kithara-apple-ios-test com.apple.CoreSimulator.SimDeviceType.iPhone-17
   just platform apple test --skip-build
     KITHARA_IOS_DESTINATION=platform=iOS Simulator,id=<simulator>
     KITHARA_LOCAL_DEV=1
-    KITHARA_TEST_SERVER_URL=http://127.0.0.1:3444
+    KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
   xcrun simctl delete <simulator>
   xcrun xcresulttool get test-results tests --path <root>/target/xcresult/ios-test.xcresult --format json
 # apple-ios-test / branch
@@ -174,13 +174,13 @@
   /usr/bin/xcodebuild -checkFirstLaunchStatus
   cargo build -p kithara-integration-tests --bin test_server
   <root>/target/debug/test_server
-    TEST_SERVER_PORT=3444
+    TEST_SERVER_PORT=0
   xcrun simctl delete kithara-apple-ios-test
   xcrun simctl create kithara-apple-ios-test com.apple.CoreSimulator.SimDeviceType.iPhone-17
   just platform apple test --skip-build
     KITHARA_IOS_DESTINATION=platform=iOS Simulator,id=<simulator>
     KITHARA_LOCAL_DEV=1
-    KITHARA_TEST_SERVER_URL=http://127.0.0.1:3444
+    KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
   xcrun simctl delete <simulator>
   xcrun xcresulttool get test-results tests --path <root>/target/xcresult/ios-test.xcresult --format json
 # apple-ios-test / platforms
@@ -190,13 +190,13 @@
   /usr/bin/xcodebuild -checkFirstLaunchStatus
   cargo build -p kithara-integration-tests --bin test_server
   <root>/target/debug/test_server
-    TEST_SERVER_PORT=3444
+    TEST_SERVER_PORT=0
   xcrun simctl delete kithara-apple-ios-test
   xcrun simctl create kithara-apple-ios-test com.apple.CoreSimulator.SimDeviceType.iPhone-17
   just platform apple test --skip-build
     KITHARA_IOS_DESTINATION=platform=iOS Simulator,id=<simulator>
     KITHARA_LOCAL_DEV=1
-    KITHARA_TEST_SERVER_URL=http://127.0.0.1:3444
+    KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
   xcrun simctl delete <simulator>
   xcrun xcresulttool get test-results tests --path <root>/target/xcresult/ios-test.xcresult --format json
 # apple-ios-test / merge-request
@@ -206,13 +206,13 @@
   /usr/bin/xcodebuild -checkFirstLaunchStatus
   cargo build -p kithara-integration-tests --bin test_server
   <root>/target/debug/test_server
-    TEST_SERVER_PORT=3444
+    TEST_SERVER_PORT=0
   xcrun simctl delete kithara-apple-ios-test
   xcrun simctl create kithara-apple-ios-test com.apple.CoreSimulator.SimDeviceType.iPhone-17
   just platform apple test --skip-build
     KITHARA_IOS_DESTINATION=platform=iOS Simulator,id=<simulator>
     KITHARA_LOCAL_DEV=1
-    KITHARA_TEST_SERVER_URL=http://127.0.0.1:3444
+    KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
   xcrun simctl delete <simulator>
   xcrun xcresulttool get test-results tests --path <root>/target/xcresult/ios-test.xcresult --format json
 # apple-ios-test / quarantine
@@ -222,13 +222,13 @@
   /usr/bin/xcodebuild -checkFirstLaunchStatus
   cargo build -p kithara-integration-tests --bin test_server
   <root>/target/debug/test_server
-    TEST_SERVER_PORT=3444
+    TEST_SERVER_PORT=0
   xcrun simctl delete kithara-apple-ios-test
   xcrun simctl create kithara-apple-ios-test com.apple.CoreSimulator.SimDeviceType.iPhone-17
   just platform apple test --skip-build
     KITHARA_IOS_DESTINATION=platform=iOS Simulator,id=<simulator>
     KITHARA_LOCAL_DEV=1
-    KITHARA_TEST_SERVER_URL=http://127.0.0.1:3444
+    KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
   xcrun simctl delete <simulator>
   xcrun xcresulttool get test-results tests --path <root>/target/xcresult/ios-test.xcresult --format json
 # apple-ios-test / main
@@ -238,13 +238,13 @@
   /usr/bin/xcodebuild -checkFirstLaunchStatus
   cargo build -p kithara-integration-tests --bin test_server
   <root>/target/debug/test_server
-    TEST_SERVER_PORT=3444
+    TEST_SERVER_PORT=0
   xcrun simctl delete kithara-apple-ios-test
   xcrun simctl create kithara-apple-ios-test com.apple.CoreSimulator.SimDeviceType.iPhone-17
   just platform apple test --skip-build
     KITHARA_IOS_DESTINATION=platform=iOS Simulator,id=<simulator>
     KITHARA_LOCAL_DEV=1
-    KITHARA_TEST_SERVER_URL=http://127.0.0.1:3444
+    KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
   xcrun simctl delete <simulator>
   xcrun xcresulttool get test-results tests --path <root>/target/xcresult/ios-test.xcresult --format json
 # apple-ios-test / nightly
@@ -254,13 +254,13 @@
   /usr/bin/xcodebuild -checkFirstLaunchStatus
   cargo build -p kithara-integration-tests --bin test_server
   <root>/target/debug/test_server
-    TEST_SERVER_PORT=3444
+    TEST_SERVER_PORT=0
   xcrun simctl delete kithara-apple-ios-test
   xcrun simctl create kithara-apple-ios-test com.apple.CoreSimulator.SimDeviceType.iPhone-17
   just platform apple test --skip-build
     KITHARA_IOS_DESTINATION=platform=iOS Simulator,id=<simulator>
     KITHARA_LOCAL_DEV=1
-    KITHARA_TEST_SERVER_URL=http://127.0.0.1:3444
+    KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
   xcrun simctl delete <simulator>
   xcrun xcresulttool get test-results tests --path <root>/target/xcresult/ios-test.xcresult --format json
 # apple-ios-test / weekly
@@ -270,13 +270,13 @@
   /usr/bin/xcodebuild -checkFirstLaunchStatus
   cargo build -p kithara-integration-tests --bin test_server
   <root>/target/debug/test_server
-    TEST_SERVER_PORT=3444
+    TEST_SERVER_PORT=0
   xcrun simctl delete kithara-apple-ios-test
   xcrun simctl create kithara-apple-ios-test com.apple.CoreSimulator.SimDeviceType.iPhone-17
   just platform apple test --skip-build
     KITHARA_IOS_DESTINATION=platform=iOS Simulator,id=<simulator>
     KITHARA_LOCAL_DEV=1
-    KITHARA_TEST_SERVER_URL=http://127.0.0.1:3444
+    KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
   xcrun simctl delete <simulator>
   xcrun xcresulttool get test-results tests --path <root>/target/xcresult/ios-test.xcresult --format json
 # apple-ios-test / release
@@ -286,13 +286,13 @@
   /usr/bin/xcodebuild -checkFirstLaunchStatus
   cargo build -p kithara-integration-tests --bin test_server
   <root>/target/debug/test_server
-    TEST_SERVER_PORT=3444
+    TEST_SERVER_PORT=0
   xcrun simctl delete kithara-apple-ios-test
   xcrun simctl create kithara-apple-ios-test com.apple.CoreSimulator.SimDeviceType.iPhone-17
   just platform apple test --skip-build
     KITHARA_IOS_DESTINATION=platform=iOS Simulator,id=<simulator>
     KITHARA_LOCAL_DEV=1
-    KITHARA_TEST_SERVER_URL=http://127.0.0.1:3444
+    KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
   xcrun simctl delete <simulator>
   xcrun xcresulttool get test-results tests --path <root>/target/xcresult/ios-test.xcresult --format json
 # apple-lint / bench

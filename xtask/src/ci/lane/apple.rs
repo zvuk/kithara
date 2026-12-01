@@ -9,7 +9,7 @@ use crate::{
     child,
     ci::{config::CiConfig, process::Process, xcresult},
     consts,
-    test_server::{Port, TestServer},
+    test_server::TestServer,
 };
 
 /// The two Apple lanes a parameter cannot describe. Both hold something open
@@ -80,7 +80,6 @@ pub(crate) fn ios_test(
     let cancel = child::Cancel::install()?;
     let server = TestServer::start(
         process,
-        Port::Fixed(consts::TEST_SERVER_PORT),
         &process.root().join("target/xcresult/test-server.log"),
         Some(&cancel),
     )?;
@@ -336,7 +335,7 @@ mod tests {
     }
 
     #[test]
-    fn ios_lane_keeps_its_fixed_server_and_deletes_its_device_before_returning() {
+    fn ios_lane_uses_the_bound_server_url_and_deletes_its_device() {
         let _signals = signals();
         let directory = tempfile::tempdir().unwrap();
         let config = fixture();
@@ -358,10 +357,7 @@ mod tests {
             .iter()
             .position(|step| step.env.contains_key("TEST_SERVER_PORT"))
             .unwrap();
-        assert_eq!(
-            steps[server].env["TEST_SERVER_PORT"],
-            crate::consts::TEST_SERVER_PORT.to_string()
-        );
+        assert_eq!(steps[server].env["TEST_SERVER_PORT"], "0");
         let suite = steps
             .iter()
             .position(|step| step.args == ["platform", "apple", "test", "--skip-build"])
@@ -373,7 +369,7 @@ mod tests {
         );
         assert_eq!(
             steps[suite].env["KITHARA_TEST_SERVER_URL"],
-            format!("http://127.0.0.1:{}", crate::consts::TEST_SERVER_PORT)
+            "http://127.0.0.1:<assigned at run time>"
         );
         let last = steps.last().unwrap();
         assert_eq!(last.program, "xcrun");
