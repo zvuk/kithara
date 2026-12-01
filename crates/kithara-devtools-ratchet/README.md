@@ -37,8 +37,8 @@ fn main() -> Result<()> {
     assert!(!improved.has_failures());
     assert_eq!(improved.improvements.len(), 1);
 
-    let added = Violation::deny("no_unwrap", "crates/demo/src/lib.rs:24:open", "use ? instead");
-    let regressed = baseline.diff(&[added]);
+    let added = [Violation::deny("no_unwrap", "crates/demo/src/lib.rs:24:open", "use ? instead")];
+    let regressed = baseline.diff(&added);
     assert!(regressed.has_failures());
     assert_eq!(regressed.new_violations.len(), 1);
     Ok(())

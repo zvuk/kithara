@@ -34,16 +34,25 @@ impl Processor {
         for slot in out.iter_mut() {
             *slot = self.cons.try_pop().unwrap_or(0.0); // preallocated ring slots
         }
-        if self.shared.playing.load(Relaxed) { /* atomic, no lock */ }
+        if self.shared.playing.load(Relaxed) {
+            // Atomic read only; no locks or allocations.
+        }
     }
 }
 
-# let (mut prod, cons) = HeapRb::new(8).split();
-# assert!(prod.try_push(0.5).is_ok());
-# let mut processor = Processor { cons, shared: Shared { playing: AtomicBool::new(true) } };
-# let mut out = [0.0_f32; 2];
-# processor.process(&mut out);
-# assert_eq!(out, [0.5, 0.0]);
+fn main() {
+    let (mut prod, cons) = HeapRb::new(8).split();
+    assert!(prod.try_push(0.5).is_ok());
+    let mut processor = Processor {
+        cons,
+        shared: Shared {
+            playing: AtomicBool::new(true),
+        },
+    };
+    let mut out = [0.0_f32; 2];
+    processor.process(&mut out);
+    assert_eq!(out, [0.5, 0.0]);
+}
 ```
 
 - **No blocking primitive** (I1). No lock guard, no `.await`, no channel `recv()`

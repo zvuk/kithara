@@ -57,13 +57,12 @@ let (key, seg) = try_join!(load_key(u1), load_seg(u2))?;   // or try_join_all(fu
 **Write-lock where a read-lock suffices**
 
 ```rust
-# use kithara_platform::sync::RwLock;
-# let state = RwLock::new(vec![1_u8, 2, 3]);
-// bad
-let n = state.write().len();
-// good
-let n = state.read().len();
-# assert_eq!(n, 3);
+use kithara_platform::sync::RwLock;
+
+let state = RwLock::new(vec![1_u8, 2, 3]);
+// Avoid state.write().len() when only reading; take a shared read guard.
+let len = state.read().len();
+assert_eq!(len, 3);
 ```
 
 *tier: warm | detector: clippy `readonly_write_lock` (default warn) | preventive*
@@ -145,16 +144,13 @@ One spawn per network fetch stays fine - that is bounded IO concurrency, not per
 **Unbounded channel without backpressure** (L11 folds here)
 
 ```rust
-# use kithara_platform::tokio::sync::mpsc;
-# let cap = 16;
-// bad: unbounded producer, no backpressure
-let (tx, _rx) = mpsc::unbounded_channel::<u64>();
-# drop(tx);
-// good: bounded to the buffering target -> send().await throttles the producer
-let (tx, mut rx) = mpsc::channel::<u64>(cap);
-// pick by intent: watch=latest-state, mpsc=queue, oneshot=RPC reply, broadcast=fan-out
-# assert!(tx.try_send(7).is_ok());
-# assert_eq!(rx.try_recv(), Ok(7));
+use kithara_platform::tokio::sync::mpsc;
+
+// Bounded to the buffering target: send().await throttles the producer.
+// Pick by intent: watch = latest-state, mpsc = queue, oneshot = RPC reply, broadcast = fan-out.
+let (tx, mut rx) = mpsc::channel::<u64>(16);
+assert!(tx.try_send(7).is_ok());
+assert_eq!(rx.try_recv(), Ok(7));
 ```
 
 Reserve `unbounded_channel` for provably rate-limited producers and justify it in a comment; at the RT edge use a fixed-capacity SPSC ring.

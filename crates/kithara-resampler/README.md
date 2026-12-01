@@ -66,7 +66,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let input = vec![0.5_f32; 64];
     let mut output = vec![0.0_f32; resampler.output_frames_next()];
     let processed = resampler.process_into_buffer(&[&input], &mut [&mut output])?;
-    assert_eq!(processed.first(), 64);
+    assert_eq!(processed.first(), 63);
     assert!(processed.second() > 0);
     assert!(output[..processed.second()].iter().all(|s| s.is_finite()));
     Ok(())

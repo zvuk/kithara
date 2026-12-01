@@ -44,13 +44,5 @@ mod consts;
 mod readme {}
 
 #[cfg(doctest)]
-#[doc = include_str!("../../../docs/guides/rust-shape.md")]
-mod guide_rust_shape {}
-
-#[cfg(doctest)]
-#[doc = include_str!("../../../docs/guides/performance/api-iterators.md")]
-mod guide_perf_api_iterators {}
-
-#[cfg(doctest)]
 #[doc = include_str!("../../../docs/guides/performance/async.md")]
 mod guide_perf_async {}

@@ -36,7 +36,7 @@ impl Task for CountTask {
             let _ = self.1.send(3);
             return TickResult::Done;
         }
-        TickResult::Yield
+        TickResult::Progress
     }
 }
 

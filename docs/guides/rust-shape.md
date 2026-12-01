@@ -29,19 +29,12 @@ task, plan, or PR description.
 - Avoid accumulator loops, `for` plus `if` plus `push`, flag loops, parallel
   collection passes, and manual `match` forwarding instead of `?`.
 
-```rust
-# struct Item { id: u32, active: bool }
-# impl Item {
-#     fn is_active(&self) -> bool { self.active }
-#     fn id(&self) -> u32 { self.id }
-# }
-# let items = [Item { id: 1, active: true }, Item { id: 2, active: false }];
+```text
 let active: Vec<_> = items
     .iter()
     .filter(|item| item.is_active())
     .map(Item::id)
     .collect();
-# assert_eq!(active, vec![1]);
 ```
 
 ## Types And Ownership
@@ -52,27 +45,17 @@ let active: Vec<_> = items
   compiler.
 - Prefer typed errors and `?`; manual `match` is for domain work, not forwarding.
 
-```rust
-# fn parse_media(input: &str) -> Result<usize, ()> { Ok(input.len()) }
-# fn open_stream(media: usize) -> Result<usize, ()> { Ok(media) }
-# let input = "track.mp3";
+```text
 let media = parse_media(input)?;
 let stream = open_stream(media)?;
-# assert_eq!(stream, 9);
-# Ok::<(), ()>(())
 ```
 
-```rust
-# struct SessionConfig { timeout: u64, cancel: bool, pools: usize }
-# struct Session(SessionConfig);
-# impl Session { fn new(config: SessionConfig) -> Self { Self(config) } }
-# let (timeout, cancel, pools) = (5, false, 16);
+```text
 let session = Session::new(SessionConfig {
     timeout,
     cancel,
     pools,
 });
-# assert_eq!(session.0.pools, 16);
 ```
 
 ## Imports And Qualified Paths

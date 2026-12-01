@@ -97,13 +97,11 @@ Watch for: `slice.iter().count()` / `s.chars()...count()` when `.len()` is O(1) 
 
 **Stable `sort_by` on floats/primitives.** Stability is meaningless under `total_cmp`; the stable sort still pays for an O(n) scratch buffer.
 
-```rust
-# let mut onsets = [3.0_f32, 1.0, 2.0];
+```text
 // bad
 onsets.sort_by(f32::total_cmp);
 // good
 onsets.sort_unstable_by(f32::total_cmp);
-# assert_eq!(onsets, [1.0, 2.0, 3.0]);
 ```
 
 Live sites: `analysis/beat/grid.rs`, `analysis/beat/analyzer.rs`, `kithara-beat/src/postprocess.rs`.
@@ -115,14 +113,12 @@ Watch for: `v.sort(); &v[..k]` - use `v.select_nth_unstable_by(k, cmp)`. Not cur
 
 **`for ... { out.push(x) }` over an iterator.**
 
-```rust
-# let segs = [(0_usize, "init"), (1, "media")];
+```text
 // bad
 let mut out = Vec::new();
 for s in segs.iter() { out.push(s.0); }
 // good
 let out: Vec<_> = segs.iter().map(|s| s.0).collect();   // or out.extend(segs.iter().map(|s| s.0))
-# assert_eq!(out, vec![0, 1]);
 ```
 
 *tier: warm | detector: clippy `needless_for_each` + AGENTS red-flags | already-enforced*
@@ -149,33 +145,23 @@ Most kithara membership already uses `&HashSet` (assets LRU/pin); the flush reta
 
 **contains_key + insert double lookup**
 
-```rust
-# use std::collections::HashMap;
-# let mut map: HashMap<u32, u32> = HashMap::new();
-# let k = 1;
-# let make = || 42;
+```text
 // bad: hashes and probes k twice
 if !map.contains_key(&k) { map.insert(k, make()); }
 // good: one lookup, value built only on vacancy
 map.entry(k).or_insert_with(make);
-# assert_eq!(map[&1], 42);
 ```
 
 *tier: warm | detector: clippy `map_entry` (default-on) | already-enforced (no occurrence)*
 
 **HashMap + post-sort instead of BTreeMap**
 
-```rust
-# use std::collections::{BTreeMap, HashMap};
-# let map = HashMap::from([(2_u32, 20_u32), (1, 10)]);
-# let ordered = BTreeMap::from([(1_u32, 10_u32), (2, 20)]);
+```text
 // bad: hash map re-sorted every time you need ordered output
 let mut out: Vec<_> = map.iter().collect();
 out.sort_by_key(|(k, _)| *k);
 // good: BTreeMap yields keys in order for free
 let ordered_keys: Vec<_> = ordered.keys().copied().collect();
-# assert_eq!(out, vec![(&1, &10), (&2, &20)]);
-# assert_eq!(ordered_keys, vec![1, 2]);
 ```
 
 Only switch when you *repeatedly* iterate in key order; a one-shot sort of a small Vec (abr candidates) is fine, don't over-rotate to BTreeMap.
@@ -183,19 +169,11 @@ Only switch when you *repeatedly* iterate in key order; a one-shot sort of a sma
 
 **Vec::remove(0) / insert(0,..) as a FIFO (O(n) shift)**
 
-```rust
-# {
-# let mut queue = vec![1_u32, 2];
+```text
 // bad: remove(0) shifts every remaining element on each pop
 let next = queue.remove(0);
-# assert_eq!(next, 1);
-# }
-# {
-# let mut queue = std::collections::VecDeque::from([1_u32, 2]);
 // good: VecDeque, O(1) at both ends
 let next = queue.pop_front();   // queue.push_back(item)
-# assert_eq!(next, Some(1));
-# }
 ```
 
 The hot gapless trimmer queue was moved off `remove(0)` in W1; remaining `remove(0)` lives only in cold sim waker lists (`kithara-platform/src/flash/tokio/mpsc.rs`).

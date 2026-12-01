@@ -74,7 +74,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let prepared = offline.prepare(store.try_get_mut::<DeckInbox>().expect("inbox"), SessionFrame::new(0), 128, rate)?;
     offline.begin_render(prepared)?;
-    assert_eq!(offline.end_render(), Err(OfflineDeckError::MissingMixer));
+    assert!(matches!(offline.end_render(), Err(OfflineDeckError::MissingMixer)));
     let (mut left, mut right) = ([1.0_f32; 128], [1.0_f32; 128]);
     let mut extra = ProcExtra { logger, store, scratch_buffers: ConstSequentialBuffer::<f32, NUM_SCRATCH_BUFFERS>::new(128), declick_values: DeclickValues::new(block) };
     let info = ProcInfo {

@@ -17,18 +17,26 @@ struct AudioPools {
     samples: PoolSlot<f32>,
 }
 
-# fn decode(samples: &[f32]) { assert!(!samples.is_empty()); }
-# fn demo(frames: usize, channels: usize, packets: &[&[f32]]) -> Result<(), PoolError> {
-let pools = AudioPools::builder(OverallBudget(1024 * 1024))
-    .samples(PoolConfig::builder().max_buffers(8).initial_capacity(128).build())
-    .build()?;
-let mut buf = pools.get::<f32>();       // guard recycles on drop
-buf.ensure_len(frames * channels)?;
-for packet in packets { buf.clear(); buf.try_extend_from_slice(packet)?; decode(&buf); }
-# Ok(())
-# }
-# demo(4, 2, &[&[0.25, -0.25], &[0.5, -0.5]])?;
-# Ok::<(), PoolError>(())
+fn main() -> Result<(), PoolError> {
+    let pools = AudioPools::builder(OverallBudget(1024 * 1024))
+        .samples(
+            PoolConfig::builder()
+                .max_buffers(8)
+                .initial_capacity(128)
+                .build(),
+        )
+        .build()?;
+    let mut buf = pools.get::<f32>(); // guard recycles on drop
+    buf.ensure_len(4 * 2)?;
+    let mut total_samples = 0;
+    for packet in [&[0.25_f32, -0.25][..], &[0.5, -0.5][..]] {
+        buf.clear();
+        buf.try_extend_from_slice(packet)?;
+        total_samples += buf.len();
+    }
+    assert_eq!(total_samples, 4);
+    Ok(())
+}
 ```
 
 - The region is injected from the composition root; a component never builds one.
