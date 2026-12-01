@@ -232,8 +232,9 @@ fn hosted_engine_claims(ui: &CompiledUi) -> Vec<(&str, &'static str)> {
 
 #[kithara::test]
 fn documents_compile_against_the_registry() {
+    let package = test_fixture::package(None).unwrap();
     for layout in LAYOUTS {
-        compile_ui(layout).unwrap();
+        compile_package(&package, layout).unwrap();
     }
 }
 
