@@ -18,7 +18,6 @@ struct DemoPlaylistLoading {
             "title": "Track",
             "artists": ["Artist"],
             "url": "https://example.test/42.mp3",
-            "duration": 12,
             "analysis": ["path": "grid.analysis"],
         ]
         let data = try JSONSerialization.data(withJSONObject: ["tracks": [track, track]])

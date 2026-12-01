@@ -10,7 +10,6 @@ struct DemoPlaylist {
         let title: String
         let artists: [String]
         let url: String
-        let duration: TimeInterval
         let analysis: Analysis
     }
 

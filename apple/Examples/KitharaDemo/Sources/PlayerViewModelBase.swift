@@ -17,7 +17,7 @@ struct PlaylistEntry: Identifiable, Equatable {
         self.name = metadata?.title ?? trackName(for: item.url.absoluteString)
         self.subtitle = metadata?.artists.joined(separator: ", ")
             ?? trackSubtitle(for: item.url.absoluteString)
-        self.duration = metadata?.duration
+        self.duration = nil
         self.trackStatus = nil
     }
 
