@@ -17,6 +17,8 @@ mod reference;
 mod registry;
 #[cfg(feature = "library")]
 mod remote_file;
+#[cfg(feature = "remote")]
+mod transfer;
 
 pub use generate::generate;
 #[cfg(feature = "packaged")]
