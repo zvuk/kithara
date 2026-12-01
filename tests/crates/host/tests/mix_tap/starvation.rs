@@ -246,7 +246,19 @@ async fn next_render(harness: &OfflinePlayer, item: TrackId, withheld: Option<us
         },
     )
     .await
-    .unwrap_or_else(|error| panic!("withheld segment producer readiness: {error}"));
+    .unwrap_or_else(|error| {
+        let snapshot = harness.deck_snapshot();
+        let slot = snapshot
+            .slots
+            .iter()
+            .find(|slot| slot.binding.is_some_and(|binding| binding.item() == item));
+        panic!(
+            "withheld segment producer readiness: {error}; withheld={withheld:?}; \
+             pending={:?}; admitted={:?}; slot={slot:?}",
+            usdt_trace::last("decoder_input_pending"),
+            usdt_trace::last("chunk_admitted"),
+        );
+    });
     next
 }
 
