@@ -578,13 +578,27 @@ async fn verify_transport(
 }
 
 async fn verify_seek(harness: &OfflinePlayer, item: TrackId) {
-    let previous = source_witness(&harness.deck_snapshot(), item).expect("pre-seek source");
-    let trace = usdt_trace::scope();
-    harness.seek(0.5).await;
-    // Adopt runs in a callback, which can free lane space for the new PCM.
-    let _ = harness.render(CALLBACK_FRAMES).await;
+    const SEEK_RENDER_FRAMES: usize = 4096;
 
-    let mut remaining = 4096;
+    let before = source_witness(&harness.deck_snapshot(), item).expect("pre-seek source witness");
+    let segment = before.segment.next();
+    let index = usize::from(before.slot.get());
+    let _producer = usdt_trace::scope();
+    harness.seek(0.5).await;
+
+    let mut adopted = false;
+    for _ in 0..SEEK_RENDER_FRAMES / CALLBACK_FRAMES {
+        let _ = harness.render(CALLBACK_FRAMES).await;
+        adopted = harness.deck_snapshot().slots[index]
+            .binding
+            .is_some_and(|binding| binding.item() == item && binding.segment() == segment);
+        if adopted {
+            break;
+        }
+    }
+    assert!(adopted, "the renderer must adopt seek segment {segment:?}");
+
+    let mut remaining = SEEK_RENDER_FRAMES;
     let mut audible = false;
     while remaining > 0 {
         let frames = next_render(harness, item, usize::MAX).await.min(remaining);
@@ -592,17 +606,24 @@ async fn verify_seek(harness: &OfflinePlayer, item: TrackId) {
         audible |= output.iter().any(|sample| sample.abs() > 0.01);
         remaining -= frames;
     }
-    drop(trace);
-
-    let sought = source_witness(&harness.deck_snapshot(), item).expect("post-seek source");
+    let rendered_frames = u64::try_from(SEEK_RENDER_FRAMES).expect("seek sample window");
+    let snapshot = harness.deck_snapshot();
+    let witness = source_witness(&snapshot, item).expect("post-seek source witness");
+    assert_eq!(witness.segment, segment);
+    assert_eq!(witness.attachment, before.attachment);
     assert!(
-        sought.segment > previous.segment,
-        "the mixer adopted the seek"
+        snapshot.slots[index]
+            .mark
+            .is_some_and(|mark| mark.lane.frame >= rendered_frames)
     );
-    let position = sought.raw_position.saturating_sub(sought.origin);
+    let position = witness
+        .raw_position
+        .checked_sub(witness.origin)
+        .expect("seek PCM follows media zero")
+        .as_secs_f64();
     assert!(
-        audible && (0.49..0.75).contains(&position.as_secs_f64()),
-        "the sought segment is audible around 0.5 s: {position:?}"
+        audible && (0.49..0.75).contains(&position),
+        "the sought segment is audible around 0.5 s: {position}"
     );
     assert!(
         (0.49..0.75).contains(&harness.position()),
