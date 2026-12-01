@@ -26,8 +26,9 @@ use crate::{
 pub type FrontendError = Box<dyn Error + Send + Sync>;
 
 pub(crate) fn immediate(boot: Boot) -> Result<(), FrontendError> {
+    fonts::load_once()?;
     let boot = Mutex::new(Some(boot));
-    let daemon = iced::daemon(
+    iced::daemon(
         move || {
             let boot = boot
                 .lock()
@@ -42,11 +43,8 @@ pub(crate) fn immediate(boot: Boot) -> Result<(), FrontendError> {
     .theme(Kithara::theme)
     .style(Kithara::style)
     .subscription(Kithara::subscription)
-    .default_font(fonts::SANS);
-    fonts::FONT_BYTES
-        .iter()
-        .fold(daemon, |daemon, bytes| daemon.font(*bytes))
-        .run()?;
+    .default_font(fonts::SANS)
+    .run()?;
     Ok(())
 }
 

@@ -185,7 +185,9 @@ impl Source for ScriptSource {
         let outcome = self.reads.pop_front().unwrap_or(ReadOutcome::Eof);
         match outcome {
             ReadOutcome::Bytes(count) => {
-                let start = offset as usize;
+                let Ok(start) = usize::try_from(offset) else {
+                    return Ok(ReadOutcome::Eof);
+                };
                 let end = start.saturating_add(count.get()).min(self.data.len());
                 let copied = end.saturating_sub(start).min(buf.len());
                 let Some(nz) = std::num::NonZeroUsize::new(copied) else {
@@ -233,10 +235,9 @@ fuzz_target!(|input: Input| {
         WaitStep::Interrupted => WaitOutcome::Interrupted,
     });
     let reads = input.reads.into_iter().map(|r| match r {
-        ReadStep::Data(n) => match std::num::NonZeroUsize::new(usize::from(n)) {
-            Some(nz) => ReadOutcome::Bytes(nz),
-            None => ReadOutcome::Eof,
-        },
+        ReadStep::Data(n) => {
+            std::num::NonZeroUsize::new(usize::from(n)).map_or(ReadOutcome::Eof, ReadOutcome::Bytes)
+        }
         ReadStep::Retry => ReadOutcome::Pending(kithara::stream::PendingReason::Retry),
         ReadStep::VariantChange => {
             ReadOutcome::Pending(kithara::stream::PendingReason::VariantChange)
@@ -253,13 +254,11 @@ fuzz_target!(|input: Input| {
         reads: reads.collect(),
         waits: waits.collect(),
     };
-    let runtime = match Builder::new_current_thread().enable_all().build() {
-        Ok(runtime) => runtime,
-        Err(_) => return,
+    let Ok(runtime) = Builder::new_current_thread().enable_all().build() else {
+        return;
     };
-    let mut stream = match runtime.block_on(Stream::<DummyType>::new(source)) {
-        Ok(stream) => stream,
-        Err(_) => return,
+    let Ok(mut stream) = runtime.block_on(Stream::<DummyType>::new(source)) else {
+        return;
     };
 
     for op in input.ops {

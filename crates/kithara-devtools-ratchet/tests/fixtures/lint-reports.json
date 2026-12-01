@@ -1,0 +1,30 @@
+{
+  "empty": {
+    "arch": "OK: 0 check(s) passed: .\n",
+    "idioms": "OK: no idioms checks registered yet.\n",
+    "json": "{\n  \"checks_run\": [],\n  \"deny\": 0,\n  \"warn\": 0,\n  \"new\": 0,\n  \"regressions\": 0,\n  \"improvements\": 0,\n  \"violations\": [\n  ]\n}\n",
+    "markdown": "# Architectural Audit\n\n- checks run: 0\n- deny violations: 0\n- warn violations: 0\n- new (since baseline): 0\n- regressions: 0\n- improvements: 0\n\n",
+    "style": "OK: no style checks registered yet.\n"
+  },
+  "improvements": {
+    "arch": "\n✨ ratchet improvements ................................ 1 entries\n─────────────────────────────────────────────────────────────────────\n  ▸ removed/gone.rs: 2 → 0\nsummary: 0 deny, 0 warn, 0 regression(s), 0 new across 2 check(s).\n",
+    "idioms": "\n✨ ratchet improvements ................................ 1 entries\n─────────────────────────────────────────────────────────────────────\n  ▸ removed/gone.rs: 2 → 0\nsummary: 0 deny, 0 warn, 0 regression(s), 0 new across 2 check(s).\n",
+    "json": "{\n  \"checks_run\": [\"zeta\",\"alpha\"],\n  \"deny\": 0,\n  \"warn\": 0,\n  \"new\": 0,\n  \"regressions\": 0,\n  \"improvements\": 1,\n  \"violations\": [\n  ]\n}\n",
+    "markdown": "# Architectural Audit\n\n- checks run: 2\n- deny violations: 0\n- warn violations: 0\n- new (since baseline): 0\n- regressions: 0\n- improvements: 1\n\n## Ratchet improvements\n\n| check | key | from | to |\n| --- | --- | ---: | ---: |\n| removed | `gone.rs` | 2 | 0 |\n\n",
+    "style": "\n✨ ratchet improvements ................................ 1 entries\n─────────────────────────────────────────────────────────────────────\n  ▸ removed/gone.rs: 2 → 0\nsummary: 0 deny, 0 warn, 0 regression(s), 0 new across 2 check(s).\n"
+  },
+  "success": {
+    "arch": "OK: 2 check(s) passed: zeta, alpha.\n",
+    "idioms": "OK: 2 idioms check(s) passed: zeta, alpha.\n",
+    "json": "{\n  \"checks_run\": [\"zeta\",\"alpha\"],\n  \"deny\": 0,\n  \"warn\": 0,\n  \"new\": 0,\n  \"regressions\": 0,\n  \"improvements\": 0,\n  \"violations\": [\n  ]\n}\n",
+    "markdown": "# Architectural Audit\n\n- checks run: 2\n- deny violations: 0\n- warn violations: 0\n- new (since baseline): 0\n- regressions: 0\n- improvements: 0\n\n",
+    "style": "OK: 2 style check(s) passed: zeta, alpha.\n"
+  },
+  "violations": {
+    "arch": "🛑 alpha ............................................. 3 deny + 1 warn\n─────────────────────────────────────────────────────────────────────\n  ▸ DENY b.rs ×2\n      repeated deny\n  ▸ DENY z.rs\n      new deny\n  ▸ a.rs\n      warn follows denies\n\n⚠️  zeta .................................................... ×1 warn\n─────────────────────────────────────────────────────────────────────\n  ▸ c.rs\n      last check\nsummary: 3 deny, 2 warn, 1 regression(s), 1 new across 2 check(s).\n",
+    "idioms": "🛑 alpha ............................................. 3 deny + 1 warn\n─────────────────────────────────────────────────────────────────────\n  ▸ DENY b.rs ×2\n      repeated deny\n  ▸ DENY z.rs\n      new deny\n  ▸ a.rs\n      warn follows denies\n\n⚠️  zeta .................................................... ×1 warn\n─────────────────────────────────────────────────────────────────────\n  ▸ c.rs\n      last check\nsummary: 3 deny, 2 warn, 1 regression(s), 1 new across 2 check(s).\n",
+    "json": "{\n  \"checks_run\": [\"zeta\",\"alpha\"],\n  \"deny\": 3,\n  \"warn\": 2,\n  \"new\": 1,\n  \"regressions\": 1,\n  \"improvements\": 0,\n  \"violations\": [\n    { \"check\": \"zeta\", \"severity\": \"warn\", \"key\": \"c.rs\", \"message\": \"last check\" },\n    { \"check\": \"alpha\", \"severity\": \"deny\", \"key\": \"z.rs\", \"message\": \"new deny\" },\n    { \"check\": \"alpha\", \"severity\": \"warn\", \"key\": \"a.rs\", \"message\": \"warn follows denies\" },\n    { \"check\": \"alpha\", \"severity\": \"deny\", \"key\": \"b.rs\", \"message\": \"repeated deny\" },\n    { \"check\": \"alpha\", \"severity\": \"deny\", \"key\": \"b.rs\", \"message\": \"repeated deny\" }\n  ]\n}\n",
+    "markdown": "# Architectural Audit\n\n- checks run: 2\n- deny violations: 3\n- warn violations: 2\n- new (since baseline): 1\n- regressions: 1\n- improvements: 0\n\n## alpha\n\n| severity | key | message |\n| --- | --- | --- |\n| DENY | `z.rs` | new deny |\n| WARN | `a.rs` | warn follows denies |\n| DENY | `b.rs` ×2 | repeated deny |\n\n## zeta\n\n| severity | key | message |\n| --- | --- | --- |\n| WARN | `c.rs` | last check |\n\n",
+    "style": "🛑 alpha ............................................. 3 deny + 1 warn\n─────────────────────────────────────────────────────────────────────\n  ▸ DENY b.rs ×2\n      repeated deny\n  ▸ DENY z.rs\n      new deny\n  ▸ a.rs\n      warn follows denies\n\n⚠️  zeta .................................................... ×1 warn\n─────────────────────────────────────────────────────────────────────\n  ▸ c.rs\n      last check\nsummary: 3 deny, 2 warn, 1 regression(s), 1 new across 2 check(s).\n"
+  }
+}

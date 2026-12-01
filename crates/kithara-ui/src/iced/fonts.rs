@@ -48,7 +48,6 @@ pub const fn display(weight: FontWeight) -> Font {
 ///
 /// # Errors
 /// Returns an error if the global font system lock is poisoned.
-#[cfg(any(test, feature = "mock", feature = "capture"))]
 pub fn load_once() -> Result<(), String> {
     static LOADED: std::sync::Once = std::sync::Once::new();
     let mut fonts = iced::advanced::graphics::text::font_system()

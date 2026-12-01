@@ -202,6 +202,7 @@ fn main_merge() -> BTreeMap<&'static str, &'static str> {
 fn a_merge_replaces_the_executable_only_when_it_changes_its_code() {
     let config = GitlabConfig::load(&workspace_root());
     for code in [
+        ".config/ci-pins.toml",
         "xtask/src/ci/verdict.rs",
         "crates/kithara-devtools/src/lib.rs",
         "Cargo.lock",

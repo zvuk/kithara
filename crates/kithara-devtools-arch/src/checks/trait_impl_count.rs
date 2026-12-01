@@ -2,10 +2,11 @@ use std::collections::BTreeMap;
 
 use anyhow::Result;
 use kithara_devtools_ratchet::{
+    parse::self_ty_name,
     violation::Violation,
     walker::{relative_to, workspace_rs_files_scoped},
 };
-use syn::{Item, ItemImpl, Type};
+use syn::{Item, ItemImpl};
 
 use super::{Check, Context};
 
@@ -78,7 +79,7 @@ fn count_trait_impls(items: &[Item], local_types: &mut BTreeMap<String, usize>) 
     for item in items {
         match item {
             Item::Impl(im) if is_trait_impl(im) => {
-                if let Some(name) = self_ty_name(im)
+                if let Some(name) = self_ty_name(&im.self_ty)
                     && let Some(c) = local_types.get_mut(&name)
                 {
                     *c += 1;
@@ -96,11 +97,4 @@ fn count_trait_impls(items: &[Item], local_types: &mut BTreeMap<String, usize>) 
 
 const fn is_trait_impl(im: &ItemImpl) -> bool {
     im.trait_.is_some()
-}
-
-fn self_ty_name(im: &ItemImpl) -> Option<String> {
-    match im.self_ty.as_ref() {
-        Type::Path(p) => p.path.segments.last().map(|s| s.ident.to_string()),
-        _ => None,
-    }
 }

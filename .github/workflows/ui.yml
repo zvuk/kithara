@@ -33,7 +33,7 @@ jobs:
         env:
           NEXTEST_RETRIES: "0"
         run: |
-          KITHARA_HANG_DUMP_DIR=$(mktemp -d "${TMPDIR:?}/kithara-ui-hang.XXXXXX")
+          KITHARA_HANG_DUMP_DIR=$(mktemp -d "${RUNNER_TEMP:?}/kithara-ui-hang.XXXXXX")
           export KITHARA_HANG_DUMP_DIR
           printf 'KITHARA_HANG_DUMP_DIR=%s\n' "$KITHARA_HANG_DUMP_DIR" >> "$GITHUB_ENV"
           just ci lane deep-ui --kind nightly
