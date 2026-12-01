@@ -258,7 +258,7 @@ where
             if plan_changed {
                 state.coord.dispatch_inputs_changed();
             }
-            state.dispatch.poll(cx, outcome.coord, outcome.ctx, budget)
+            state.dispatch.poll(cx, &outcome.coord, outcome.ctx, budget)
         } else {
             Poll::Ready(None)
         }

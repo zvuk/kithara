@@ -31,7 +31,7 @@ impl Dispatch {
     pub(super) fn poll<S>(
         &mut self,
         cx: &mut Context<'_>,
-        coord: Arc<HlsCoord<S>>,
+        coord: &Arc<HlsCoord<S>>,
         ctx: PlanCtx<S>,
         budget: usize,
     ) -> Poll<Option<Vec<FetchCmd>>>
@@ -49,7 +49,7 @@ impl Dispatch {
         }
 
         let mut turns = mem::take(&mut self.turns);
-        let owner = Arc::clone(&coord);
+        let owner = Arc::clone(coord);
         let task = spawn_sync(move || {
             let commands = if owner.cancel.is_cancelled() {
                 Vec::new()
