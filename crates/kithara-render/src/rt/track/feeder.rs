@@ -27,6 +27,7 @@ pub struct PlayerResource {
     /// Last observed source timing; media zero survives a same-track seek.
     observed: Option<AudioChunkInfo>,
     mapped: bool,
+    #[field(get, vis = "pub(super)", copy)]
     awaiting_segment: bool,
     pub(super) eof: bool,
     pub(super) failed: Option<FailureSource>,

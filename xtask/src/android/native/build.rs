@@ -1,12 +1,16 @@
 use std::{
-    collections::BTreeMap,
-    env, fs,
+    collections::{BTreeMap, BTreeSet},
+    env,
+    ffi::OsStr,
+    fs,
+    io::BufReader,
     path::{Path, PathBuf},
     process::Command,
     time::Duration,
 };
 
 use anyhow::{Context, Result, bail};
+use cargo_metadata::{Message, camino::Utf8PathBuf};
 use kithara_devtools::{
     common::project::ProjectConfig,
     lock::FileLock,
@@ -54,13 +58,6 @@ pub(super) fn prepare(
         "x86_64" => "x86_64-linux-android",
         _ => bail!("Android native test ABI {abi} is not supported"),
     };
-    let Configured {
-        ndk,
-        toolchain,
-        cargo_target,
-        environment,
-        lease: cache_lease,
-    } = configure(root, &evidence, &abi, target, cancel)?;
     let android = KitharaExt::load(root)?.android;
     let packages = super::android_product_packages(root, target, &android.ffi_crate)?;
     let extra = super::art_nextest_list_extra(target, &packages);
@@ -74,28 +71,38 @@ pub(super) fn prepare(
             "packages": super::command_packages(&command)?,
         }))?,
     )?;
-    command
-        .current_dir(root)
-        .envs(&environment)
-        .env_remove("FFMPEG_DIR")
-        .env("RUSTFLAGS", "-C prefer-dynamic")
-        .env("CARGO_TARGET_DIR", &cargo_target);
-    crate::android::composition::verify(root, target, &command, &evidence)?;
-    logged(
-        &mut command,
-        &evidence.join("binaries.json"),
-        &evidence.join("build.log"),
+    let cargo_profile = command
+        .get_args()
+        .skip_while(|argument| *argument != "--cargo-profile")
+        .nth(1)
+        .unwrap_or_else(|| OsStr::new("test"));
+    let composition = crate::android::composition::verify(root, target, &command, &evidence)?;
+    let context_features = composition
+        .get("ndk-context")
+        .context("Android component graph is missing ndk-context")?;
+    let Configured {
+        ndk,
+        toolchain,
+        cargo_target,
+        environment,
+        lease: cache_lease,
+    } = configure(
+        root,
+        &evidence,
+        &abi,
+        target,
+        cargo_profile,
+        context_features,
         cancel,
     )?;
+    configure_build_command(&mut command, root, &environment, &cargo_target);
+    let list = evidence.join("binaries.json");
+    logged(&mut command, &list, &evidence.join("build.log"), cancel)?;
+    let inventory: BinaryList = serde_json::from_slice(&fs::read(&list)?)?;
     let libraries = evidence.join("jniLibs").join(&abi);
     fs::create_dir_all(&libraries)?;
-    let binaries = package_libraries(
-        &evidence.join("binaries.json"),
-        &libraries,
-        &toolchain,
-        cancel,
-    )?;
-    retain_packaged_binaries(&evidence.join("binaries.json"), &binaries)?;
+    let binaries = package_libraries(&list, &inventory, &libraries, &toolchain, cancel)?;
+    retain_packaged_binaries(&list, &binaries)?;
     fs::copy(
         toolchain
             .join("sysroot/usr/lib")
@@ -103,7 +110,13 @@ pub(super) fn prepare(
             .join("libc++_shared.so"),
         libraries.join("libc++_shared.so"),
     )?;
-    stage_shared(&binaries, target, &libraries, &toolchain, cancel)?;
+    stage_shared(
+        &inventory.rust_build_meta,
+        target,
+        &libraries,
+        &toolchain,
+        cancel,
+    )?;
     refuse_oversized_jni_libs(&libraries)?;
     let binaries = loaded_images(binaries, &toolchain.join("bin"), &libraries, cancel)?;
     let home = install(root, &evidence, &ndk, device, cancel)?;
@@ -152,6 +165,7 @@ pub(super) fn prepare(
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case")]
 struct BinaryList {
+    rust_build_meta: BuildMetadata,
     rust_binaries: BTreeMap<String, Binary>,
 }
 
@@ -160,6 +174,39 @@ struct BinaryList {
 struct Binary {
     binary_path: PathBuf,
     build_platform: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+struct BuildMetadata {
+    target_directory: PathBuf,
+    non_test_binaries: BTreeMap<String, Vec<NonTestBinary>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+struct NonTestBinary {
+    path: PathBuf,
+    kind: String,
+    build_platform: String,
+}
+
+impl BuildMetadata {
+    fn shared_graphs(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        self.non_test_binaries
+            .values()
+            .flatten()
+            .filter(|binary| {
+                binary.kind == "dylib"
+                    && binary.build_platform == "target"
+                    && binary
+                        .path
+                        .file_name()
+                        .and_then(OsStr::to_str)
+                        .is_some_and(is_shared_graph_library)
+            })
+            .map(|binary| self.target_directory.join(&binary.path))
+    }
 }
 
 pub(crate) fn is_shared_graph_library(name: &str) -> bool {
@@ -220,7 +267,7 @@ fn refuse_oversized_staging(entries: &[(String, u64)]) -> Result<()> {
 /// the standard library and to the crate carrying the shared graph. Android
 /// resolves both out of the directory the installer populates.
 fn stage_shared(
-    binaries: &BTreeMap<PathBuf, String>,
+    metadata: &BuildMetadata,
     target: &str,
     libraries: &Path,
     toolchain: &Path,
@@ -232,37 +279,25 @@ fn stage_shared(
             .output()?
             .stdout,
     )?;
-    let mut sources = vec![
-        PathBuf::from(sysroot.trim())
-            .join("lib/rustlib")
-            .join(target)
-            .join("lib"),
-    ];
-    let built = binaries
-        .keys()
-        .next()
-        .and_then(|binary| binary.parent())
-        .context("locating the directory nextest built the test images in")?;
-    sources.push(built.to_path_buf());
-    for source in sources {
-        for entry in fs::read_dir(&source)
-            .with_context(|| format!("reading {} for shared libraries", source.display()))?
-        {
-            let entry = entry?;
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if !name.ends_with(".so") {
-                continue;
-            }
-            if !name.starts_with("libstd-") && !name.starts_with("libkithara_test_dylib") {
-                continue;
-            }
-            let staged = libraries.join(name.as_ref());
-            fs::copy(entry.path(), &staged)?;
-            if is_shared_graph_library(&name) {
-                strip_unneeded(toolchain, &staged, cancel)?;
-            }
+    let stdlib = Path::new(sysroot.trim())
+        .join("lib/rustlib")
+        .join(target)
+        .join("lib");
+    for entry in fs::read_dir(&stdlib)
+        .with_context(|| format!("reading {} for shared standard libraries", stdlib.display()))?
+    {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with("libstd-") && name.ends_with(".so") {
+            fs::copy(entry.path(), libraries.join(name.as_ref()))?;
         }
+    }
+    for graph in metadata.shared_graphs() {
+        let name = graph.file_name().context("shared graph library filename")?;
+        let staged = libraries.join(name);
+        fs::copy(&graph, &staged).with_context(|| format!("staging {}", graph.display()))?;
+        strip_unneeded(toolchain, &staged, cancel)?;
     }
     Ok(())
 }
@@ -306,9 +341,9 @@ pub(super) fn retain_packaged_inventory(
     Ok(())
 }
 
-fn device_test_images(inventory: BinaryList) -> Result<Vec<PathBuf>> {
+fn device_test_images(inventory: &BinaryList) -> Result<Vec<PathBuf>> {
     let mut images = Vec::new();
-    for (id, binary) in inventory.rust_binaries {
+    for (id, binary) in &inventory.rust_binaries {
         match binary.build_platform.as_str() {
             "host" => continue,
             "target" => {}
@@ -319,18 +354,18 @@ fn device_test_images(inventory: BinaryList) -> Result<Vec<PathBuf>> {
         if id == "kithara-integration-tests" {
             continue;
         }
-        images.push(binary.binary_path);
+        images.push(binary.binary_path.clone());
     }
     Ok(images)
 }
 
 fn package_libraries(
     list: &Path,
+    inventory: &BinaryList,
     libraries: &Path,
     toolchain: &Path,
     cancel: &child::Cancel,
 ) -> Result<BTreeMap<PathBuf, String>> {
-    let inventory: BinaryList = serde_json::from_slice(&fs::read(list)?)?;
     let mut binaries = BTreeMap::new();
     let mut sizes = Vec::new();
     for image in device_test_images(inventory)? {
@@ -417,11 +452,27 @@ struct Configured {
     environment: BTreeMap<String, String>,
 }
 
+fn configure_build_command(
+    command: &mut Command,
+    root: &Path,
+    environment: &BTreeMap<String, String>,
+    cargo_target: &Path,
+) {
+    command
+        .current_dir(root)
+        .envs(environment)
+        .env_remove("FFMPEG_DIR")
+        .env("RUSTFLAGS", "-C prefer-dynamic")
+        .env("CARGO_TARGET_DIR", cargo_target);
+}
+
 fn configure(
     root: &Path,
     evidence: &Path,
     abi: &str,
     target: &str,
+    cargo_profile: &OsStr,
+    context_features: &BTreeSet<String>,
     cancel: &child::Cancel,
 ) -> Result<Configured> {
     let extension = KitharaExt::load(root)?;
@@ -478,15 +529,6 @@ fn configure(
         &evidence.join("bridge.log"),
         cancel,
     )?;
-    let link = link::Config {
-        compiler,
-        target: target.into(),
-        source: source.join("native/bootstrap.rs"),
-        bridge,
-        objects: cache.join("objects"),
-    };
-    let link_path = cache.join(format!("link-{target}.json"));
-    fs::write(&link_path, serde_json::to_vec_pretty(&link)?)?;
     let output = child::output(
         Command::new("cargo")
             .current_dir(root)
@@ -510,6 +552,7 @@ fn configure(
         format!("CARGO_TARGET_{target_key}_LINKER"),
         linker.display().to_string(),
     );
+    let link_path = cache.join(format!("link-{target}.json"));
     environment.insert(
         "KITHARA_ANDROID_LINK_CONFIG".into(),
         link_path.display().to_string(),
@@ -518,6 +561,36 @@ fn configure(
         "KITHARA_ANDROID_XTASK".into(),
         env::current_exe()?.display().to_string(),
     );
+    let report = evidence.join("ndk-context.jsonl");
+    let mut context = Command::new("cargo");
+    context
+        .args([
+            "build",
+            "--locked",
+            "--package",
+            "ndk-context",
+            "--message-format=json",
+            "--target",
+            target,
+            "--profile",
+        ])
+        .arg(cargo_profile);
+    configure_build_command(&mut context, root, &environment, &cargo_target);
+    logged(
+        &mut context,
+        &report,
+        &evidence.join("ndk-context.log"),
+        cancel,
+    )?;
+    let link = link::Config {
+        compiler,
+        target: target.into(),
+        source: source.join("native/bootstrap.rs"),
+        bridge,
+        objects: cache.join("objects"),
+        ndk_context: context_archive(&report, context_features)?,
+    };
+    fs::write(link_path, serde_json::to_vec_pretty(&link)?)?;
     Ok(Configured {
         lease,
         ndk,
@@ -525,6 +598,37 @@ fn configure(
         cargo_target,
         environment,
     })
+}
+
+fn context_archive(report: &Path, features: &BTreeSet<String>) -> Result<PathBuf> {
+    let mut archives = Vec::new();
+    for message in Message::parse_stream(BufReader::new(fs::File::open(report)?)) {
+        if let Message::CompilerArtifact(artifact) = message?
+            && artifact.target.name == "ndk_context"
+        {
+            if artifact.features.len() != features.len()
+                || artifact
+                    .features
+                    .iter()
+                    .any(|feature| !features.contains(feature))
+            {
+                bail!("ndk-context archive features differ from the Android component graph");
+            }
+            archives.extend(
+                artifact
+                    .filenames
+                    .into_iter()
+                    .filter(|path| path.extension() == Some("rlib"))
+                    .map(Utf8PathBuf::into_std_path_buf),
+            );
+        }
+    }
+    match archives.as_slice() {
+        [path] if path.is_file() => Ok(path.clone()),
+        [path] => bail!("Cargo's ndk-context archive is missing: {}", path.display()),
+        [] => bail!("Cargo reported no ndk-context archive"),
+        _ => bail!("Cargo reported multiple ndk-context archives"),
+    }
 }
 
 fn install(
@@ -598,13 +702,16 @@ mod tests {
     }
 
     fn inventory(entries: &str) -> BinaryList {
-        serde_json::from_str(&format!(r#"{{"rust-binaries": {{{entries}}}}}"#))
-            .expect("nextest inventory is valid JSON")
+        serde_json::from_str(&format!(
+            r#"{{"rust-build-meta": {{"target-directory":"/target","non-test-binaries":{{}}}},
+                "rust-binaries": {{{entries}}}}}"#
+        ))
+        .expect("nextest inventory is valid JSON")
     }
 
     #[test]
     fn staging_takes_every_target_platform_test_image() {
-        let images = device_test_images(inventory(&format!(
+        let images = device_test_images(&inventory(&format!(
             "{ASSETS_LIB}, {ASSETS_TEST}, {MACROS_PROC}, {DEVTOOLS_LIB}",
             ASSETS_LIB = consts::ASSETS_LIB,
             ASSETS_TEST = consts::ASSETS_TEST,
@@ -619,13 +726,45 @@ mod tests {
 
     #[test]
     fn staging_leaves_out_the_integration_helper_library() {
-        let images = device_test_images(inventory(&format!(
+        let images = device_test_images(&inventory(&format!(
             "{INTEGRATION_LIB}, {ASSETS_TEST}",
             ASSETS_TEST = consts::ASSETS_TEST,
             INTEGRATION_LIB = consts::INTEGRATION_LIB
         )))
         .expect("the inventory names known build platforms");
         assert_eq!(images, vec![PathBuf::from("/deps/crash_recovery-2")]);
+    }
+
+    #[test]
+    fn staging_uses_nextest_dylib_path_in_both_cargo_layouts() -> Result<()> {
+        let graph_path = "aarch64-linux-android/test-release/libkithara_test_dylib.so";
+        for binary_path in [
+            "/target/aarch64-linux-android/test-release/deps/availability-1234",
+            "/target/aarch64-linux-android/test-release/build/kithara-assets/1234/out/availability-1234",
+        ] {
+            let inventory: BinaryList = serde_json::from_value(serde_json::json!({
+                "rust-build-meta": {
+                    "target-directory": "/target",
+                    "non-test-binaries": {
+                        "kithara-test-dylib": [
+                            {"path": graph_path, "kind": "dylib", "build-platform": "target"},
+                            {"path": "test-release/libkithara_test_dylib.dylib", "kind": "dylib", "build-platform": "host"}
+                        ]
+                    }
+                },
+                "rust-binaries": {
+                    "availability": { "binary-path": binary_path, "build-platform": "target" }
+                }
+            }))?;
+            assert_eq!(
+                inventory
+                    .rust_build_meta
+                    .shared_graphs()
+                    .collect::<Vec<_>>(),
+                [Path::new("/target").join(graph_path)]
+            );
+        }
+        Ok(())
     }
 
     fn staged_entries(count: u64) -> Vec<(String, u64)> {

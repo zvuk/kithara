@@ -381,7 +381,10 @@ fn append_pcm_float(bytes: &[u8], out: &mut SampleBuffer) -> DecodeResult<()> {
 
 #[cfg(test)]
 mod tests {
-    use kithara_test_fixtures::assets::{he_aac_implicit_declared, he_aac_implicit_undeclared};
+    use kithara_test_fixtures::{
+        assets::{he_aac_implicit_declared, he_aac_implicit_undeclared},
+        unit_fixtures::{aac_init, aac_segment},
+    };
     use kithara_test_utils::kithara;
 
     use super::*;
@@ -390,6 +393,67 @@ mod tests {
         fmp4::parsing::{parse_init, parse_segment_frames},
         test_pools::pools,
     };
+
+    #[kithara::test(native, platform = android)]
+    fn aac_lc_eos_emits_the_complete_packet_span(aac_init: Vec<u8>, aac_segment: Vec<u8>) {
+        let region = pools();
+        let init = parse_init(&aac_init, &region).expect("AAC-LC init");
+        assert_eq!(init.codec, AudioCodec::AacLc);
+        let packets = parse_segment_frames(&init, &aac_segment).expect("AAC-LC packets");
+        assert!(!packets.is_empty());
+        let track = TrackInfo {
+            codec: init.codec,
+            sample_rate: init.sample_rate,
+            channels: init.channels,
+            extra_data: init.config.as_ref().to_vec(),
+            duration: None,
+            gapless: init.gapless,
+        };
+        let mut codec = AndroidCodec::open_with_config(&track).expect("MediaCodec open");
+        let mut output = region.get::<f32>();
+        let mut frames = 0;
+        for packet in &packets {
+            let frame = Frame {
+                data: &aac_segment[packet.offset..packet.offset + packet.size],
+                pts: init.time_at(packet.decode_time),
+                duration: init.time_at(u64::from(packet.duration)),
+                packet_desc: &[],
+            };
+            frames += u64::from(
+                codec
+                    .decode_frame(frame, PacketMetadata::default(), &mut output)
+                    .expect("decode AAC-LC input")
+                    .frames,
+            );
+        }
+        let span = init.time_at(
+            packets
+                .iter()
+                .map(|packet| u64::from(packet.duration))
+                .sum(),
+        );
+        let expected = codec.spec().frame_at(span).expect("AAC-LC packet span");
+        assert!(frames <= expected, "PCM cannot exceed the packet span");
+        for _ in 0..packets.len() + 1 {
+            let eos = Frame {
+                data: &[],
+                pts: Duration::ZERO,
+                duration: Duration::ZERO,
+                packet_desc: &[],
+            };
+            frames += u64::from(
+                codec
+                    .decode_frame(eos, PacketMetadata::default(), &mut output)
+                    .expect("drain AAC-LC output")
+                    .frames,
+            );
+            if matches!(codec.drain, DrainState::Finished) {
+                break;
+            }
+        }
+        assert!(matches!(codec.drain, DrainState::Finished), "native EOS");
+        assert_eq!(frames, expected, "EOS must deliver every AAC-LC packet");
+    }
 
     #[kithara::test]
     #[case::declared(true)]

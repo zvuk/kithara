@@ -96,6 +96,48 @@ impl BungeeElastic {
         Ok(())
     }
 
+    pub(crate) fn prepare_from_config<S>(config: &ElasticConfig<S>) -> Result<Self, ElasticError>
+    where
+        S: HasPool<f32>,
+    {
+        let mut core = StreamCore::new(config, config.max_source_frames())?;
+        let latency = Self::latency(&mut core, config)?;
+        let maximum_warm_source = config.rate_envelope().max_source_frames_per_output()
+            * latency
+                .second()
+                .to_f64()
+                .ok_or(ElasticError::SampleCountOverflow)?;
+        let maximum_warm_source = maximum_warm_source
+            .ceil()
+            .to_usize()
+            .ok_or(ElasticError::SampleCountOverflow)?;
+        let prime_context = latency
+            .first()
+            .checked_add(latency.first())
+            .and_then(|frames| frames.checked_add(maximum_warm_source))
+            .ok_or(ElasticError::SampleCountOverflow)?;
+        let retained = core.max_input_frames().max(prime_context);
+        let input_capacity = config
+            .max_source_frames()
+            .checked_add(retained)
+            .ok_or(ElasticError::SampleCountOverflow)?;
+        core.prepare_input_capacity(input_capacity)?;
+        let capabilities = ElasticCapabilities::new(
+            config.shape(),
+            latency,
+            crate::BackendCapabilities::RATE.union(crate::BackendCapabilities::KEYLOCK),
+        );
+        Ok(Self {
+            core,
+            capabilities,
+            last_request: None,
+            pitch: 1.0,
+            rate_age_frames: 0,
+            tail_armed: false,
+            tail_remaining: None,
+        })
+    }
+
     fn record_request(&mut self, request: ElasticRequest) -> Result<(), ElasticError> {
         let latency_frames = self.capabilities.latency().second();
         let same_rate = self.last_request.map(|previous| {
@@ -182,42 +224,7 @@ impl ElasticEngine for BungeeElastic {
     where
         S: HasPool<f32>,
     {
-        let mut core = StreamCore::new(&config, config.max_source_frames())?;
-        let latency = Self::latency(&mut core, &config)?;
-        let maximum_warm_source = config.rate_envelope().max_source_frames_per_output()
-            * latency
-                .second()
-                .to_f64()
-                .ok_or(ElasticError::SampleCountOverflow)?;
-        let maximum_warm_source = maximum_warm_source
-            .ceil()
-            .to_usize()
-            .ok_or(ElasticError::SampleCountOverflow)?;
-        let prime_context = latency
-            .first()
-            .checked_add(latency.first())
-            .and_then(|frames| frames.checked_add(maximum_warm_source))
-            .ok_or(ElasticError::SampleCountOverflow)?;
-        let retained = core.max_input_frames().max(prime_context);
-        let input_capacity = config
-            .max_source_frames()
-            .checked_add(retained)
-            .ok_or(ElasticError::SampleCountOverflow)?;
-        core.prepare_input_capacity(input_capacity)?;
-        let capabilities = ElasticCapabilities::new(
-            config.shape(),
-            latency,
-            crate::BackendCapabilities::RATE.union(crate::BackendCapabilities::KEYLOCK),
-        );
-        Ok(Self {
-            core,
-            capabilities,
-            last_request: None,
-            pitch: 1.0,
-            rate_age_frames: 0,
-            tail_armed: false,
-            tail_remaining: None,
-        })
+        Self::prepare_from_config(&config)
     }
 
     fn prime(

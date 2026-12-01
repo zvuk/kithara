@@ -15,10 +15,7 @@ use kithara_integration_tests::{
 use kithara_test_utils::cancel_token;
 
 use super::{fixture::*, *};
-use crate::{
-    mix_tap::{ProgramPlan, run_withheld_windows},
-    underrun::Underruns,
-};
+use crate::mix_tap::{ProgramPlan, run_withheld_windows};
 
 /// A program moving `parameter` from `from` at the next withheld window to
 /// `to` [`SEGMENT`] frames later, issued while the deck's input is still
@@ -92,32 +89,30 @@ async fn false_mode(
         .store(AssetStore::builder(pools).build())
         .initial_abr_mode(AbrMode::manual(0))
         .build();
-    let mut events = harness.subscribe_underruns();
-    let item = harness.load_config(config).await;
-    let mut raw = Underruns::new(&harness);
-    if let Some((effect, mix)) = install {
-        harness
-            .with_queue(move |queue| {
-                queue.fx(
-                    When::Next,
-                    vec![
-                        DeckFxChange::Install {
-                            unit: 0,
-                            effect: effect(),
-                        },
-                        DeckFxChange::Mix {
-                            unit: 0,
-                            value: mix,
-                        },
-                        DeckFxChange::Power { unit: 0, on: true },
-                    ],
-                )
-            })
-            .await
-            .expect("the deck installs the effect on unit 0");
-    }
-    run_withheld_windows(&harness, item, &withheld, &mut events, &mut raw, on_window).await;
-    harness.close().await;
+    let setup = async move |harness: &OfflinePlayer| {
+        if let Some((effect, mix)) = install {
+            harness
+                .with_queue(move |queue| {
+                    queue.fx(
+                        When::Next,
+                        vec![
+                            DeckFxChange::Install {
+                                unit: 0,
+                                effect: effect(),
+                            },
+                            DeckFxChange::Mix {
+                                unit: 0,
+                                value: mix,
+                            },
+                            DeckFxChange::Power { unit: 0, on: true },
+                        ],
+                    )
+                })
+                .await
+                .expect("the deck installs the effect on unit 0");
+        }
+    };
+    run_withheld_windows(harness, config, &withheld, setup, on_window).await;
 }
 
 #[kithara::test(tokio, multi_thread, timeout(Long))]
