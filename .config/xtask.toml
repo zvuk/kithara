@@ -618,6 +618,31 @@ configurations = ["web-chromium", "web-firefox", "apple-safari"]
 [affected."tests/wasm-runner-fixture/**"]
 configurations = ["web-chromium", "web-firefox", "apple-safari"]
 
+[affected."Cargo.lock"]
+packages = [
+  "kithara-devtools",
+  "kithara-devtools-test",
+  "kithara-wasm-test-runner",
+  "xtask",
+]
+
+[affected."**/Cargo.toml"]
+packages = ["kithara-devtools", "kithara-devtools-arch", "xtask"]
+
+[affected."justfile"]
+packages = ["kithara-devtools", "xtask"]
+
+[affected.".config/just/**"]
+packages = ["kithara-devtools", "xtask"]
+
+[affected.".config/xtask.toml"]
+packages = [
+  "kithara-devtools",
+  "kithara-devtools-context",
+  "kithara-devtools-test",
+  "xtask",
+]
+
 [test]
 default_lane = "workspace"
 default_backend = "wreq"

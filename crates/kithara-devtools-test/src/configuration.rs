@@ -69,9 +69,9 @@ impl Configuration {
                 .iter()
                 .position(|arg| arg == "--")
                 .unwrap_or(args.len());
-            let mut runner_args = without_target_flags(&args[..at]);
+            let mut runner_args = without_narrowing_flags(&args[..at]);
             runner_args.extend(targets.iter().cloned());
-            runner_args.push("--no-tests=pass".to_owned());
+            runner_args.push("--no-tests=fail".to_owned());
             runner_args.extend_from_slice(&args[at..]);
             args = runner_args;
             lane.cargo.lib = false;
@@ -100,7 +100,7 @@ impl Configuration {
         let arguments = if targets.is_empty() {
             self.cargo_args.as_slice()
         } else {
-            options = without_target_flags(&self.cargo_args);
+            options = without_narrowing_flags(&self.cargo_args);
             &options
         };
         let mut command = cargo_test_command(&self.lane, root, cargo);
@@ -109,7 +109,7 @@ impl Configuration {
     }
 }
 
-fn without_target_flags(args: &[String]) -> Vec<String> {
+fn without_narrowing_flags(args: &[String]) -> Vec<String> {
     let mut kept = Vec::new();
     let mut args = args.iter();
     while let Some(arg) = args.next() {
@@ -117,7 +117,7 @@ fn without_target_flags(args: &[String]) -> Vec<String> {
             .split_once('=')
             .map_or((arg.as_str(), false), |(name, _)| (name, true));
         match name {
-            "--bin" | "--test" | "--example" | "--bench" => {
+            "--bin" | "--test" | "--example" | "--bench" | "--no-tests" => {
                 if !inline {
                     args.next();
                 }
@@ -300,6 +300,9 @@ mod tests {
             "--test",
             "first",
             "--test=second",
+            "--no-tests",
+            "pass",
+            "--no-tests=warn",
             "--all-targets",
             "--features",
             "test-mode",
@@ -310,7 +313,7 @@ mod tests {
         ]
         .map(str::to_owned);
         assert_eq!(
-            without_target_flags(&args),
+            without_narrowing_flags(&args),
             [
                 "--workspace",
                 "--exclude",
@@ -370,9 +373,9 @@ mod tests {
             runner_args: Vec::new(),
             cargo_args,
         };
-        let graph_cargo = pinned_cargo(nightly, query.lane()).unwrap();
+        let graph_cargo = pinned_cargo(nightly, &query.lane().env).unwrap();
         let graph = query.graph(root, &graph_cargo, &[]).unwrap();
-        let native_cargo = pinned_cargo(stable, query.lane()).unwrap();
+        let native_cargo = pinned_cargo(stable, &query.lane().env).unwrap();
         let artifact = query
             .cargo_build(root, &native_cargo, &[])
             .arg("--message-format=json")

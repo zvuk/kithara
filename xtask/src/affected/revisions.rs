@@ -85,6 +85,9 @@ pub(super) fn changes(
             &required_git(root, &["ls-files", "--others", "--exclude-standard", "-z"])?,
         );
     }
+    if !local && paths.is_empty() {
+        return Ok(Comparison::Full(format!("empty CI diff from {base}")));
+    }
     Ok(Comparison::Changes { base, paths })
 }
 
@@ -237,8 +240,24 @@ mod tests {
             local,
             BTreeSet::from(["new.rs".into(), "staged.rs".into(), "untracked.rs".into()])
         );
+        assert!(full(path, BaseSource::GithubBranch, Some("HEAD")).contains("empty CI diff"));
+    }
+
+    #[test]
+    fn an_empty_ci_diff_runs_full_but_an_empty_local_diff_does_not() {
+        let repo = Repo::new();
+        let head = command(repo.path(), &["rev-parse", "HEAD"]);
+        let head = head.trim_end();
+        for source in [
+            BaseSource::GithubBranch,
+            BaseSource::GitlabBranch,
+            BaseSource::GitlabMergeRequest(Some(head)),
+            BaseSource::GitlabQuarantine(Some(head)),
+        ] {
+            assert!(full(repo.path(), source, Some(head)).contains("empty CI diff"));
+        }
         assert!(
-            paths(path, BaseSource::GithubBranch, Some("HEAD"))
+            paths(repo.path(), BaseSource::Local, Some(head))
                 .1
                 .is_empty()
         );

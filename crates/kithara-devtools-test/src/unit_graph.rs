@@ -13,7 +13,7 @@ use url::Url;
 
 use super::ResolvedLane;
 
-/// A version-checked Cargo unit graph for a single test build.
+/// A version-checked Cargo unit graph for one build command.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UnitGraph {
@@ -77,11 +77,15 @@ impl UnitGraph {
         ))
     }
 
-    pub(super) fn from_command(mut command: Command) -> Result<Self> {
-        let output = command.output().context("resolve Cargo test unit graph")?;
+    /// Runs a rendered Cargo unit-graph command and checks its output.
+    ///
+    /// # Errors
+    /// Returns Cargo diagnostics on failure or rejects a malformed graph.
+    pub fn from_command(mut command: Command) -> Result<Self> {
+        let output = command.output().context("resolve Cargo unit graph")?;
         if !output.status.success() {
             return Err(ChildFailure::captured(
-                "resolve Cargo test unit graph".to_owned(),
+                "resolve Cargo unit graph".to_owned(),
                 output.status.code(),
                 String::from_utf8_lossy(&output.stderr).into_owned(),
             ));
@@ -477,10 +481,10 @@ pub(super) fn cargo_test_command(lane: &ResolvedLane, root: &Path, cargo: &Path)
 ///
 /// # Errors
 /// Returns an error with the Rustup diagnostics when the pin is unavailable.
-pub fn pinned_cargo(nightly: &str, lane: &ResolvedLane) -> Result<PathBuf> {
+pub fn pinned_cargo(toolchain: &str, environment: &BTreeMap<String, String>) -> Result<PathBuf> {
     let output = Command::new("rustup")
-        .args(["which", "--toolchain", nightly, "cargo"])
-        .envs(&lane.env)
+        .args(["which", "--toolchain", toolchain, "cargo"])
+        .envs(environment)
         .output()
         .context("locate pinned graph Cargo")?;
     if !output.status.success() {

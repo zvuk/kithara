@@ -6,12 +6,11 @@ use std::{
     },
     fs,
     io::{Seek as _, Write as _},
-    path::{Path, PathBuf},
+    path::Path,
     process::{Command, Stdio},
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use cargo_metadata::Metadata;
 use clap::{Args, ValueEnum};
 use kithara_devtools::{
     Ctx,
@@ -25,6 +24,7 @@ use tempfile::TempDir;
 use super::{
     attribution::{self, Attribution, NamedInput, Workspace},
     catalog::{self, Entry, Invocation, configurations},
+    graphs,
     revisions::{self, BaseSource, Comparison},
 };
 use crate::{
@@ -225,10 +225,7 @@ fn plan_changes(
     named: &BTreeMap<String, NamedInput>,
 ) -> Result<Vec<Planned>> {
     if let Some(path) = paths.iter().find(|path| attribution::global(path)) {
-        return Ok(catalog
-            .into_values()
-            .map(|entry| Planned::full(entry, format!("global input changed: {path}")))
-            .collect());
+        return Ok(full_plan(catalog, &format!("global input changed: {path}")));
     }
     let changed_graph = paths.iter().find(|path| attribution::graph_input(path));
     let changed_render = paths.iter().find(|path| attribution::rendered_input(path));
@@ -254,17 +251,48 @@ fn plan_changes(
             Ok::<_, anyhow::Error>((just_environment(root)?, just_environment(base.path())?))
         })
         .transpose()?;
-    let (workspace, mut graphs) = load_graphs(root, pins, &catalog)?;
+    let toolchain = &pins.nightly_toolchain;
+    let cargo = pinned_cargo(toolchain, &BTreeMap::new())?;
+    let mut workspace = graphs::workspace(root, &cargo, toolchain)?;
+    let runner = graphs::runner(root, &cargo, toolchain)?;
+    workspace.index_graph(&runner, &BTreeMap::new())?;
+    let graph_base = changed_graph
+        .zip(snapshot.as_ref())
+        .map(|(path, snapshot)| {
+            Ok::<_, anyhow::Error>((
+                path,
+                snapshot.path(),
+                graphs::workspace(snapshot.path(), &cargo, toolchain)?,
+            ))
+        })
+        .transpose()?;
+    if let Some((path, base_root, base_workspace)) = &graph_base {
+        let base_runner = graphs::runner(base_root, &cargo, toolchain)?;
+        base_workspace.validate_graph(&base_runner)?;
+        if !runner
+            .changed_targets(workspace.root(), &base_runner, base_workspace.root())?
+            .is_empty()
+        {
+            return Ok(full_plan(
+                catalog,
+                &format!("runner build graph changed: {path}"),
+            ));
+        }
+    }
+    let mut graphs = graphs::configurations(root, &cargo, &catalog, &mut workspace)?;
     let attribution = workspace.attribute(paths, named)?;
     let inputs = match attribution {
         Attribution::Full(reason) => {
-            return Ok(catalog
-                .into_values()
-                .map(|entry| Planned::full(entry, reason.clone()))
-                .collect());
+            return Ok(full_plan(catalog, &reason));
         }
         Attribution::Changes(inputs) => inputs,
     };
+    if let Some(path) = graphs::runner_source(&runner, &inputs) {
+        return Ok(full_plan(
+            catalog,
+            &format!("runner source changed: {path}"),
+        ));
+    }
 
     let mut entries = Vec::new();
     for (id, mut entry) in catalog {
@@ -273,27 +301,20 @@ fn plan_changes(
             continue;
         }
         let baseline = base_catalog.get(&id);
-        if let (Some(path), Some(snapshot)) = (changed_render, &snapshot) {
-            let changed = if let Some(baseline) = baseline {
-                logical_command(&entry, root)? != logical_command(baseline, snapshot.path())?
-            } else {
-                true
-            };
-            if changed
-                || match &just_environment {
-                    Some((head, base)) => {
-                        just_environment_changed(head, base, &entry)
-                            || recipe_changed(root, snapshot.path(), &entry)?
-                    }
-                    None => false,
-                }
-            {
-                entries.push(Planned::full(
-                    entry,
-                    format!("rendered command changed: {path}"),
-                ));
-                continue;
-            }
+        if let (Some(path), Some(snapshot)) = (changed_render, &snapshot)
+            && render_changed(
+                root,
+                snapshot.path(),
+                &entry,
+                baseline,
+                just_environment.as_ref(),
+            )?
+        {
+            entries.push(Planned::full(
+                entry,
+                format!("rendered command changed: {path}"),
+            ));
+            continue;
         }
         if let Some(path) = inputs.configuration(&id).or_else(|| {
             id.split_once('/')
@@ -305,21 +326,13 @@ fn plan_changes(
             ));
             continue;
         }
-        let Some((query, (graph, cargo))) = entry.test.as_ref().zip(graphs.remove(&id)) else {
+        let Some((query, graph)) = entry.test.as_ref().zip(graphs.remove(&id)) else {
             entries.push(Planned::full(entry, "native test entrypoint"));
             continue;
         };
-        let mut reason = None;
-        let mut selected = graph.affected_targets(|package, source, _| {
-            let matched = inputs.unit(workspace.name(package), source, &query.lane().env);
-            if let Some(path) = matched {
-                reason.get_or_insert_with(|| path.to_owned());
-            }
-            matched.is_some()
-        });
-        if let Some(path) = changed_graph
-            && let Some(snapshot) = &snapshot
-        {
+        let (mut selected, mut reason) =
+            graphs::affected_tests(&graph, &workspace, &inputs, &query.lane().env);
+        if let Some((path, base_root, base_workspace)) = &graph_base {
             let Some(base_query) = baseline.and_then(|baseline| baseline.test.as_ref()) else {
                 entries.push(Planned::full(
                     entry,
@@ -327,10 +340,12 @@ fn plan_changes(
                 ));
                 continue;
             };
-            let base_graph = base_query.graph(snapshot.path(), &cargo, &[])?;
-            let changed = graph.changed_targets(root, &base_graph, snapshot.path())?;
+            let base_graph = base_query.graph(base_root, &cargo, &[])?;
+            base_workspace.validate_graph(&base_graph)?;
+            let changed =
+                graph.changed_targets(workspace.root(), &base_graph, base_workspace.root())?;
             if !changed.is_empty() {
-                reason.get_or_insert_with(|| path.clone());
+                reason.get_or_insert_with(|| (*path).clone());
                 selected.extend(changed);
             }
         }
@@ -360,6 +375,13 @@ fn plan_changes(
     Ok(entries)
 }
 
+fn full_plan(catalog: BTreeMap<String, Entry>, reason: &str) -> Vec<Planned> {
+    catalog
+        .into_values()
+        .map(|entry| Planned::full(entry, reason))
+        .collect()
+}
+
 fn plan_selected(
     root: &Path,
     workspace: &Workspace,
@@ -383,7 +405,12 @@ fn plan_selected(
     }
     let (flags, filter) = narrowing(workspace, selected)?;
     let narrowed = query.graph(root, cargo, &flags)?;
-    if narrowed.targets() != *selected || !narrowed.changed_targets(root, graph, root)?.is_empty() {
+    workspace.validate_graph(&narrowed)?;
+    if narrowed.targets() != *selected
+        || !narrowed
+            .changed_targets(workspace.root(), graph, workspace.root())?
+            .is_empty()
+    {
         return Ok(Planned::full(
             entry,
             format!("target flags would change the build: {reason}"),
@@ -407,39 +434,6 @@ fn plan_selected(
         targets,
         full_target_count: Some(graph.targets().len()),
     })
-}
-
-type ConfigurationGraphs = BTreeMap<String, (UnitGraph, PathBuf)>;
-
-fn load_graphs(
-    root: &Path,
-    pins: &CiPins,
-    catalog: &BTreeMap<String, Entry>,
-) -> Result<(Workspace, ConfigurationGraphs)> {
-    let metadata: Metadata = serde_json::from_slice(&checked(
-        Command::new("cargo")
-            .current_dir(root)
-            .env("RUSTUP_TOOLCHAIN", &pins.stable_toolchain)
-            .args(["metadata", "--no-deps", "--locked", "--format-version=1"]),
-        "read affected workspace metadata",
-    )?)?;
-    let mut workspace = Workspace::new(&metadata)?;
-    let mut graphs = BTreeMap::new();
-    for (name, entry) in catalog {
-        if let Some(query) = entry
-            .test
-            .as_ref()
-            .filter(|_| entry.native_graph_reason.is_none())
-        {
-            let cargo = pinned_cargo(&pins.nightly_toolchain, query.lane())?;
-            let graph = query.graph(root, &cargo, &[])?;
-            for (package, source) in graph.inputs() {
-                workspace.index(package, source, &query.lane().env)?;
-            }
-            graphs.insert(name.clone(), (graph, cargo));
-        }
-    }
-    Ok((workspace, graphs))
 }
 
 fn narrowing(
@@ -560,6 +554,25 @@ fn logical_command(entry: &Entry, root: &Path) -> Result<Invocation> {
     Ok(command.portable(root))
 }
 
+fn render_changed(
+    root: &Path,
+    base_root: &Path,
+    entry: &Entry,
+    baseline: Option<&Entry>,
+    just_environment: Option<&(serde_json::Value, serde_json::Value)>,
+) -> Result<bool> {
+    let Some(baseline) = baseline else {
+        return Ok(true);
+    };
+    if logical_command(entry, root)? != logical_command(baseline, base_root)? {
+        return Ok(true);
+    }
+    let Some((head, base)) = just_environment else {
+        return Ok(false);
+    };
+    Ok(just_environment_changed(head, base, entry) || recipe_changed(root, base_root, entry)?)
+}
+
 fn extract(root: &Path, base: &str) -> Result<TempDir> {
     let directory = tempfile::tempdir().context("create base source snapshot")?;
     let archive = tempfile::tempfile().context("create base archive")?;
@@ -604,7 +617,7 @@ fn publish(root: &Path, plan: &Plan) -> Result<()> {
     let mut temporary = tempfile::NamedTempFile::new_in(&target)?;
     serde_json::to_writer_pretty(&mut temporary, plan)?;
     temporary.write_all(b"\n")?;
-    let output: PathBuf = target.join("affected-plan.json");
+    let output = target.join("affected-plan.json");
     temporary.persist(&output)?;
     for entry in &plan.entries {
         tracing::info!(configuration = %entry.configuration, decision = match entry.decision {Decision::Full => "full", Decision::Selected => "selected", Decision::Skip => "skip"}, reason = %entry.reason);
@@ -614,7 +627,12 @@ fn publish(root: &Path, plan: &Plan) -> Result<()> {
 }
 
 #[cfg(test)]
+#[path = "command_plan_tests.rs"]
+mod plan_tests;
+
+#[cfg(test)]
 mod tests {
+
     use super::*;
 
     #[test]
@@ -722,7 +740,7 @@ mod tests {
                     "-E" | "--filterset" | "--test" | "--bench" | "--example" | "--bin" => {
                         args.next();
                     }
-                    "--lib" | "--no-tests=pass" => {}
+                    "--lib" | "--no-tests=fail" => {}
                     _ => kept.push(arg.as_str()),
                 }
             }
@@ -762,7 +780,7 @@ mod tests {
                     narrowed
                         .args
                         .iter()
-                        .filter(|arg| *arg == "--no-tests=pass")
+                        .filter(|arg| *arg == "--no-tests=fail")
                         .count(),
                     1,
                     "{id}"
@@ -782,7 +800,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "builds every graph-compatible configuration on the native CI host"]
+    #[ignore = "separate per-host parity gate compiles the entire native matrix"]
     fn native_configurations_match_stable_artifacts() -> Result<()> {
         let root = crate::testing::workspace::root();
         let ext = KitharaExt::load(&root)?;
@@ -801,14 +819,14 @@ mod tests {
                 }
                 let name = format!("{} / {}", kind.name(), entry.name);
                 let compare = || -> Result<()> {
-                    let nightly = pinned_cargo(&pins.nightly_toolchain, query.lane())?;
+                    let nightly = pinned_cargo(&pins.nightly_toolchain, &query.lane().env)?;
                     let graph = query.graph(&root, &nightly, &[])?;
                     let pin = query
                         .lane()
                         .env
                         .get("RUSTUP_TOOLCHAIN")
                         .context("native Cargo pin is missing")?;
-                    let stable = pinned_cargo(pin, query.lane())?;
+                    let stable = pinned_cargo(pin, &query.lane().env)?;
                     let artifact = checked(
                         query
                             .cargo_build(&root, &stable, &[])

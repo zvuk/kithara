@@ -178,7 +178,7 @@ fn graph_cargo(lane: &ResolvedLane) -> Result<Option<PathBuf>> {
         );
         return Ok(None);
     }
-    pinned_cargo(&nightly, lane).map(Some)
+    pinned_cargo(&nightly, &lane.env).map(Some)
 }
 
 fn compile(lane: &ResolvedLane, graph: &UnitGraph, root: &Path) -> Result<()> {

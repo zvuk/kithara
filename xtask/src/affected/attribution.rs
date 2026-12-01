@@ -1,11 +1,12 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::{Path, PathBuf},
+    path::{Path as FsPath, PathBuf},
 };
 
 use anyhow::{Context, Result, ensure};
 use cargo_metadata::Metadata;
 use glob::Pattern;
+use kithara_devtools::test::UnitGraph;
 use serde::Deserialize;
 
 use super::module_inputs;
@@ -19,7 +20,10 @@ pub(super) struct NamedInput {
     pub(super) configurations: BTreeSet<String>,
 }
 
+#[derive(fieldwork::Fieldwork)]
+#[fieldwork(opt_in, get)]
 pub(super) struct Workspace {
+    #[field(get, vis = "pub(super)")]
     root: PathBuf,
     members: BTreeMap<String, Member>,
     modules: BTreeMap<BTreeMap<String, String>, UnitPaths<PathBuf>>,
@@ -69,10 +73,10 @@ impl Workspace {
     }
 
     /// Index the module trees of Cargo units actually used by this configuration.
-    pub(super) fn index(
+    fn index(
         &mut self,
         package: &str,
-        source: &Path,
+        source: &FsPath,
         env: &BTreeMap<String, String>,
     ) -> Result<()> {
         if !source.starts_with(&self.root) {
@@ -91,6 +95,29 @@ impl Workspace {
         }
         let paths = module_inputs::inputs(&self.root, source, &env)?;
         modules.insert(source.to_owned(), paths);
+        Ok(())
+    }
+
+    pub(super) fn validate_graph(&self, graph: &UnitGraph) -> Result<()> {
+        for (package, source) in graph.inputs() {
+            ensure!(
+                !package.starts_with("path+file:") || self.members.contains_key(package),
+                "Cargo unit for {} belongs to {package}, outside workspace metadata",
+                source.display(),
+            );
+        }
+        Ok(())
+    }
+
+    pub(super) fn index_graph(
+        &mut self,
+        graph: &UnitGraph,
+        environment: &BTreeMap<String, String>,
+    ) -> Result<()> {
+        self.validate_graph(graph)?;
+        for (package, source) in graph.inputs() {
+            self.index(package, source, environment)?;
+        }
         Ok(())
     }
 
@@ -127,17 +154,6 @@ impl Workspace {
             if global(path) {
                 return Ok(Attribution::Full(format!("global input changed: {path}")));
             }
-            let absolute = self.root.join(path);
-            if rendered_input(path)
-                || matches!(path.as_str(), "Cargo.toml" | "Cargo.lock")
-                || (graph_input(path)
-                    && self
-                        .members
-                        .values()
-                        .any(|member| member.directory.join("Cargo.toml") == absolute))
-            {
-                continue;
-            }
             let mut attributed = false;
             for (_, owner) in rules.iter().filter(|(pattern, _)| pattern.matches(path)) {
                 attributed = true;
@@ -156,6 +172,7 @@ impl Workspace {
                         .insert(path.clone());
                 }
             }
+            let absolute = self.root.join(path);
             for (env, modules) in &self.modules {
                 for source in modules
                     .iter()
@@ -170,6 +187,16 @@ impl Workspace {
                         .or_default()
                         .insert(path.clone());
                 }
+            }
+            if rendered_input(path)
+                || matches!(path.as_str(), "Cargo.toml" | "Cargo.lock")
+                || (graph_input(path)
+                    && self
+                        .members
+                        .values()
+                        .any(|member| member.directory.join("Cargo.toml") == absolute))
+            {
+                continue;
             }
             if let Some(member) = self
                 .members
@@ -202,13 +229,21 @@ impl Inputs {
     pub(super) fn unit(
         &self,
         package: Option<&str>,
-        source: &Path,
+        source: &FsPath,
         env: &BTreeMap<String, String>,
     ) -> Option<&str> {
+        self.compiled(source, env).or_else(|| {
+            package
+                .and_then(|package| self.package_paths.get(package))?
+                .first()
+                .map(String::as_str)
+        })
+    }
+
+    pub(super) fn compiled(&self, source: &FsPath, env: &BTreeMap<String, String>) -> Option<&str> {
         self.unit_paths
-            .get(env)
-            .and_then(|sources| sources.get(source))
-            .or_else(|| package.and_then(|package| self.package_paths.get(package)))?
+            .get(env)?
+            .get(source)?
             .first()
             .map(String::as_str)
     }
@@ -216,7 +251,7 @@ impl Inputs {
 
 pub(super) fn graph_input(path: &str) -> bool {
     path == "Cargo.lock"
-        || Path::new(path)
+        || FsPath::new(path)
             .file_name()
             .is_some_and(|name| name == "Cargo.toml")
 }
@@ -233,10 +268,6 @@ pub(super) fn global(path: &str) -> bool {
             | ".gitlab-ci.yml"
             | "rust-toolchain.toml"
             | "rust-toolchain"
-            | "xtask/src/ci/lane/declared.rs"
-            | "xtask/src/config.rs"
-            | "crates/kithara-devtools-test/src/command.rs"
-            | "crates/kithara-devtools-test/src/resolve.rs"
     ) || [".cargo/", ".github/workflows/", ".gitlab/"]
         .iter()
         .any(|prefix| path.starts_with(prefix))
