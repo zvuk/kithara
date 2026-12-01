@@ -18,7 +18,8 @@ pub type WriterFn = Box<dyn FnMut(&[u8]) -> io::Result<()> + Send>;
 /// first byte already sees a populated coord.
 pub type OnResponseFn = Box<dyn FnOnce(&Headers) + Send>;
 
-/// Per-command completion handler. Called when the fetch completes.
+/// Per-command completion handler. Started after the fetch completes and awaited before releasing
+/// its in-flight slot. On native, the handler runs on the blocking pool.
 ///
 /// Receives `(bytes_written, response_headers, error)`. Headers are
 /// `Some` once the HTTP response made it past validation (so `Content-Type`,

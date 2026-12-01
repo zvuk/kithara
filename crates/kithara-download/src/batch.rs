@@ -133,9 +133,9 @@ fn spawn_fetch(inner: &DownloaderInner, internal: InternalCmd, peer_cancel: Canc
                     },
                 },
             )
-            .await;
+            .await
         };
-        with_soft_timeout(
+        let complete = with_soft_timeout(
             fetch,
             soft_timeout,
             slow_bus.as_ref(),
@@ -143,6 +143,11 @@ fn spawn_fetch(inner: &DownloaderInner, internal: InternalCmd, peer_cancel: Canc
             on_slow_cb,
         )
         .await;
+        if let Some(complete) = complete
+            && let Err(error) = task::spawn_sync(complete).await
+        {
+            tracing::error!(?request_id, %error, "streaming completion failed");
+        }
         inflight.fetch_sub(1, Ordering::Relaxed);
         fetch_waker.wake();
     });

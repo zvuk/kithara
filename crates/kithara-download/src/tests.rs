@@ -23,6 +23,7 @@ use kithara_net::{Headers as ResponseHeaders, HttpClient, NetError as FetchError
 use kithara_platform::{
     CancelToken,
     sync::{Arc, Mutex, Notify},
+    thread,
     time::{self, Duration, Instant, WallInstant},
     tokio::task::{spawn as tokio_spawn, yield_now},
 };
@@ -581,6 +582,39 @@ async fn run_real_time_ahead(by: Duration) {
     // The first real read anchors the engine's real clock.
     let _anchor = Instant::now();
     time::sleep(by).await;
+}
+
+#[kithara::test(tokio, timeout(Duration::from_secs(5)))]
+async fn streaming_completion_runs_off_the_async_runtime_thread() {
+    let runtime_thread = thread::current().id();
+    let app = Router::new().route("/segment", get(|| async { "segment" }));
+    let server = TestHttpServer::new(app).await;
+    let (complete, completed) = kithara_platform::tokio::sync::oneshot::channel();
+    let command = FetchCmd::get(server.url("/segment"))
+        .writer(Box::new(|_| Ok(())))
+        .on_complete(Box::new(move |bytes, _, error| {
+            complete
+                .send((thread::current().id(), bytes, error.cloned()))
+                .ok();
+        }))
+        .build();
+    let downloader = Downloader::new(test_config());
+    let _peer = downloader.register(
+        Arc::new(QueuedPeer {
+            cancel: CancelToken::never(),
+            cmds: Mutex::new(Some(vec![command])),
+            yielded: Notify::default(),
+        }),
+        None,
+    );
+
+    let (completion_thread, bytes, error) = completed.await.expect("streaming completion");
+    assert!(error.is_none(), "streaming request failed: {error:?}");
+    assert_eq!(bytes, 7);
+    assert_ne!(
+        completion_thread, runtime_thread,
+        "streaming completion ran on the async runtime thread"
+    );
 }
 
 #[kithara::test(tokio, timeout(Duration::from_secs(5)))]
