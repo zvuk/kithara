@@ -92,7 +92,7 @@ fn host_vars(config: &CiConfig) -> Result<BTreeMap<OsString, OsString>> {
 /// is issued first, so a token that may not issue it stops the pass before
 /// anything on the host has changed.
 pub(in crate::ci::host) fn provision(provision: &Provision<'_>) -> Result<()> {
-    let config = CiConfig::load_for_provision(provision.config, provision.pins)?;
+    let config = CiConfig::load(provision.config, provision.pins)?;
     config.validate_macos_layout()?;
     let process = Process::new(&std::env::current_dir()?, host_vars(&config)?);
     provision_with(provision, &config, &process)
@@ -114,11 +114,7 @@ fn provision_with(provision: &Provision<'_>, config: &CiConfig, process: &Proces
 }
 
 pub(crate) fn run(args: &MacArgs) -> Result<()> {
-    let config = if matches!(args.command, MacCommand::InstallServices) {
-        CiConfig::load_for_provision(&args.config, &args.pins)?
-    } else {
-        CiConfig::load(&args.config, &args.pins)?
-    };
+    let config = CiConfig::load(&args.config, &args.pins)?;
     config.validate_macos_layout()?;
     let root = std::env::current_dir()?;
     let process = Process::new(&root, host_vars(&config)?);

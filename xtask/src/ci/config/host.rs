@@ -146,16 +146,10 @@ pub(crate) struct WindowsGuest {
 }
 
 impl CiHost {
+    /// Loads a host profile, stripping the four top-level macOS VM keys
+    /// removed in the native-only layout until host provisioning rewrites
+    /// the installed profile on disk.
     pub(crate) fn load(path: &Path) -> Result<Self> {
-        let text = fs::read_to_string(path)
-            .with_context(|| format!("reading CI host profile {}", path.display()))?;
-        Self::parse_strict(&text, path)
-    }
-
-    /// Loads a host profile during provisioning, stripping top-level macOS VM
-    /// keys removed in the native-only profile layout so `install-services`
-    /// can rewrite the installed profile cleanly without a manual host edit.
-    pub(crate) fn load_for_provision(path: &Path) -> Result<Self> {
         let text = fs::read_to_string(path)
             .with_context(|| format!("reading CI host profile {}", path.display()))?;
         let mut table: toml::Table = toml::from_str(&text)
@@ -170,38 +164,12 @@ impl CiHost {
             tracing::warn!(
                 path = %path.display(),
                 keys = ?stripped,
-                "stripping removed top-level macOS VM fields while provisioning native-only profile"
+                "ignoring removed top-level macOS VM fields until host provisioning rewrites profile"
             );
         }
-        let cleaned = toml::to_string(&table).context("serializing migrated CI host profile")?;
-        Self::parse_strict(&cleaned, path)
-    }
-
-    fn parse_strict(text: &str, path: &Path) -> Result<Self> {
-        let host: Self = match toml::from_str(text) {
-            Ok(host) => host,
-            Err(error) => {
-                let removed = toml::from_str::<toml::Table>(text)
-                    .ok()
-                    .map(|table| {
-                        consts::REMOVED_MACOS_GUEST_KEYS
-                            .into_iter()
-                            .filter(|key| table.contains_key(*key))
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default();
-                if !removed.is_empty() {
-                    bail!(
-                        "parsing CI host profile {}: removed top-level macOS VM keys present ({:?}); \
-                         run host provisioning (`ci host provision`) to rewrite the profile for native-only mode: {error}",
-                        path.display(),
-                        removed
-                    );
-                }
-                return Err(error)
-                    .with_context(|| format!("parsing CI host profile {}", path.display()));
-            }
-        };
+        let cleaned = toml::to_string(&table).context("serializing cleaned CI host profile")?;
+        let host: Self = toml::from_str(&cleaned)
+            .with_context(|| format!("parsing CI host profile {}", path.display()))?;
         host.validate()?;
         Ok(host)
     }
@@ -928,7 +896,7 @@ mod tests {
     }
 
     #[test]
-    fn load_for_provision_strips_removed_vm_keys_while_strict_load_rejects_them() {
+    fn load_strips_removed_vm_keys_while_still_rejecting_unknown_fields() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("mac-host.toml");
         let source =
@@ -942,30 +910,25 @@ mod tests {
         );
         fs::write(&path, &text).unwrap();
 
-        let strict_error = CiHost::load(&path)
-            .expect_err("strict load must reject removed top-level macOS VM keys");
-        let strict_message = format!("{strict_error:#}");
-        assert!(
-            strict_message.contains("ci host provision"),
-            "{strict_message}"
-        );
-        assert!(
-            strict_message.contains("macos_vm_bundle"),
-            "{strict_message}"
-        );
-
-        let migrated = CiHost::load_for_provision(&path)
-            .expect("provision load must strip removed top-level macOS VM keys");
+        let migrated =
+            CiHost::load(&path).expect("load must tolerate removed top-level macOS VM keys");
         assert!(migrated.macos_guest.is_none());
         migrated.write(&path).unwrap();
-        CiHost::load(&path).expect("rewritten profile must pass strict load");
+        let rewritten = fs::read_to_string(&path).unwrap();
+        for key in consts::REMOVED_MACOS_GUEST_KEYS {
+            assert!(
+                !rewritten.contains(key),
+                "rewritten profile must omit removed key `{key}`"
+            );
+        }
+        CiHost::load(&path).expect("rewritten profile must load cleanly");
 
-        let mut with_typo = fs::read_to_string(&path).unwrap();
+        let mut with_typo = rewritten;
         with_typo.push_str("\nunknown_typo_field = true\n");
         fs::write(&path, with_typo).unwrap();
         assert!(
-            CiHost::load_for_provision(&path).is_err(),
-            "provision load must still enforce deny_unknown_fields on unrecognized keys"
+            CiHost::load(&path).is_err(),
+            "load must still enforce deny_unknown_fields on unrecognized keys"
         );
     }
 }
