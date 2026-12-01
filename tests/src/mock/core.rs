@@ -9,7 +9,7 @@ use kithara::{
     abr::AbrHandle,
     audio::{
         Audio, AudioConfig, AudioControl, AudioRead, AudioReadError, AudioSession, ChunkOutcome,
-        FailureSource, PendingReason, ReadOutcome, ResamplerBackend, SeekOutcome, TrackFailureKind,
+        FailureSource, PendingReason, ReadOutcome, ResamplerBackend, SeekOutcome,
     },
     bufpool::HasPool,
     decode::{DecodeError, TrackMetadata},
@@ -178,7 +178,7 @@ pub struct LaneAudio<T, S> {
     committed_segment: Option<SegmentId>,
     chunk: Option<Box<AudioChunk>>,
     offset: usize,
-    failure: Option<TrackFailureKind>,
+    failure: Option<FailureSource>,
     eof: bool,
     marker: PhantomData<fn() -> T>,
 }
@@ -333,10 +333,10 @@ pub fn with_blocking_reads<T, S>(mut audio: LaneAudio<T, S>) -> LaneAudio<T, S> 
 impl<T, S> LaneAudio<T, S> {
     #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
     fn service(&mut self) {
-        while self.pcm.peek().is_some_and(|packet| match packet {
-            PcmPacket::Chunk(chunk) => chunk.meta.segment != self.segment,
-            PcmPacket::Failed { segment, .. } => *segment != self.segment,
-        }) {
+        while matches!(
+            self.pcm.peek(),
+            Some(PcmPacket::Chunk(chunk)) if chunk.meta.segment != self.segment
+        ) {
             hang_tick!(format!("discarding PCM before segment {:?}", self.segment));
             let packet = self.pcm.pop().expect("peeked stale packet");
             self.pcm.recycle(packet).expect("recycle stale packet");
@@ -431,17 +431,20 @@ impl<T, S> LaneAudio<T, S> {
 
     #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
     fn pull(&mut self) -> Result<ChunkOutcome, AudioReadError> {
-        if !self.block_on_underrun && !self.current_segment_ready() {
+        self.service();
+        if let Some(source) = self.failure {
+            return Err(AudioReadError::Stream {
+                what: "read test lane",
+                source,
+            });
+        }
+        if !self.block_on_underrun
+            && self.ready != Some(self.segment)
+            && !matches!(self.pcm.peek(), Some(PcmPacket::Failed { .. }))
+        {
             return Ok(ChunkOutcome::Pending {
                 reason: PendingReason::Buffering,
                 position: self.pcm.position(),
-            });
-        }
-        self.service();
-        if let Some(failure) = self.failure {
-            return Err(AudioReadError::Stream {
-                what: "read test lane",
-                source: FailureSource::Producer { failure },
             });
         }
         if self.eof {
@@ -485,11 +488,18 @@ impl<T, S> LaneAudio<T, S> {
                     }
                     return Ok(ChunkOutcome::Chunk(chunk));
                 }
-                PcmPacket::Failed { segment, failure } if segment == self.segment => {
-                    self.failure = Some(failure);
+                PcmPacket::Failed { failure, .. } => {
+                    let source = if self.segment != SegmentId::FIRST
+                        && self.committed_segment != Some(self.segment)
+                    {
+                        FailureSource::ProducerAfterSeek { failure }
+                    } else {
+                        FailureSource::Producer { failure }
+                    };
+                    self.failure = Some(source);
                     return Err(AudioReadError::Stream {
                         what: "read test lane",
-                        source: FailureSource::Producer { failure },
+                        source,
                     });
                 }
                 packet => {
@@ -723,7 +733,6 @@ impl<T, S> AudioControl for LaneAudio<T, S> {
         self.segment = segment;
         self.ready = None;
         self.eof = false;
-        self.failure = None;
         if let Some(chunk) = self.chunk.take() {
             self.pcm
                 .recycle(PcmPacket::Chunk(chunk))
@@ -755,6 +764,65 @@ impl<T, S> AudioControl for LaneAudio<T, S> {
         }
         self.offset = 0;
         self.eof = false;
-        self.failure = None;
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use kithara::{audio::TrackFailureKind, play::PlayWorkerConfig};
+    use kithara_render::mock::PacketRing;
+
+    use super::*;
+    use crate::bufpool_ext::pools;
+
+    #[kithara_test_utils::kithara::test(native, tokio)]
+    async fn stale_source_failure_remains_terminal_after_seek_with_an_open_producer() {
+        let worker = PlayWorker::new(PlayWorkerConfig::builder(pools()).build());
+        let (sender, _inbox) = worker.lane_channel();
+        let spec = AudioSpec::new(2, NonZeroU32::new(48_000).expect("sample rate"));
+        let mut ring = PacketRing::new(spec, Duration::from_secs(1), 4);
+        let mut audio = LaneAudio::<(), _> {
+            worker,
+            release: Box::new(|| {}),
+            block_on_underrun: false,
+            sender,
+            pcm: ring.receiver.take().expect("PCM consumer"),
+            playhead: ring.playhead(),
+            metadata: TrackMetadata::default(),
+            abr: None,
+            bus: EventBus::default(),
+            segment: SegmentId::FIRST,
+            speed: SpeedCurve::Constant(1.0),
+            ready: Some(SegmentId::FIRST),
+            committed_segment: None,
+            chunk: None,
+            offset: 0,
+            failure: None,
+            eof: false,
+            marker: PhantomData,
+        };
+        ring.push(PcmPacket::Failed {
+            segment: SegmentId::FIRST,
+            failure: TrackFailureKind::SourceCancelled,
+        });
+        audio
+            .seek(Duration::from_millis(10))
+            .expect("seek is admitted");
+        for _ in 0..2 {
+            let result = audio.pull();
+            assert!(
+                matches!(
+                    &result,
+                    Err(AudioReadError::Stream {
+                        source: FailureSource::ProducerAfterSeek {
+                            failure: TrackFailureKind::SourceCancelled,
+                        },
+                        ..
+                    })
+                ),
+                "a stale terminal failure must survive a seek: {result:?}"
+            );
+        }
+        assert!(!audio.pcm.is_closed(), "the producer remains open");
     }
 }
