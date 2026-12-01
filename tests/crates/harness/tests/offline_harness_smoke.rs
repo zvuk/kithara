@@ -156,7 +156,9 @@ async fn audible_frames_until_end(harness: &OfflinePlayer) -> usize {
         if ended {
             return audible;
         }
-        time::sleep(Duration::from_millis(1).min(__hang_detector.remaining())).await;
+        if progress == 0 {
+            time::sleep(Duration::from_millis(1).min(__hang_detector.remaining())).await;
+        }
     }
     panic!("the source never played to its end within {DRAIN_BLOCK_BUDGET} blocks");
 }
