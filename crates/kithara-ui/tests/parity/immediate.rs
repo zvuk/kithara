@@ -273,7 +273,7 @@ impl<'a, A: App> Immediate<'a, A> {
     /// Mounts the document, registering the toolkit's own faces with the font
     /// system this host shapes through the way a window does on the way up.
     pub(crate) fn mount(app: A, ui: &'a CompiledUi, skin: &'a Skin, size: (u32, u32)) -> Self {
-        load_once();
+        load_once().expect("load toolkit fonts");
         Self {
             app,
             skin,

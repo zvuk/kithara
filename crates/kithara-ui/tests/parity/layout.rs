@@ -183,7 +183,7 @@ impl Reads for FixtureReads {
 }
 
 fn headless_renderer() -> iced::Renderer {
-    load_once();
+    load_once().expect("load toolkit fonts");
 
     FallbackRenderer::Secondary(TinySkiaRenderer::new(SANS, Pixels(14.0)))
 }

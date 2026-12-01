@@ -310,7 +310,7 @@ mod tests {
     }
 
     fn headless_renderer() -> Renderer {
-        fonts::load_once();
+        fonts::load_once().expect("load toolkit fonts");
 
         FallbackRenderer::Secondary(TinySkiaRenderer::new(fonts::SANS, Pixels(14.0)))
     }

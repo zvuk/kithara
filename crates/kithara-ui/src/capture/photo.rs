@@ -37,10 +37,9 @@ impl Photographer {
     /// texture rather than into a surface.
     ///
     /// # Errors
-    /// Fails when the machine offers no wgpu adapter or device, which is a
-    /// machine without a graphics device rather than a defect.
+    /// Returns an error for a poisoned font lock or an unavailable wgpu device.
     pub fn new() -> Result<Self, String> {
-        load_once();
+        load_once()?;
 
         let instance = Instance::new(&InstanceDescriptor {
             backends: Backends::PRIMARY,

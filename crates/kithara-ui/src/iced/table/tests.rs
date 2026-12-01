@@ -147,7 +147,7 @@ fn leaf_icon_action_captures_its_payload_without_selecting_or_dragging_the_row()
 }
 
 fn headless_renderer() -> Renderer {
-    load_once();
+    load_once().expect("load toolkit fonts");
 
     FallbackRenderer::Secondary(TinySkiaRenderer::new(SANS, Pixels(14.0)))
 }

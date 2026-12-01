@@ -45,14 +45,19 @@ pub const fn display(weight: FontWeight) -> Font {
 
 /// Registers the embedded toolkit fonts with iced's global font system once
 /// per process.
-pub fn load_once() {
+///
+/// # Errors
+/// Returns an error if the global font system lock is poisoned.
+#[cfg(any(test, feature = "mock", feature = "capture"))]
+pub fn load_once() -> Result<(), String> {
     static LOADED: std::sync::Once = std::sync::Once::new();
+    let mut fonts = iced::advanced::graphics::text::font_system()
+        .write()
+        .map_err(|error| format!("iced font system lock: {error}"))?;
     LOADED.call_once(|| {
-        let mut fonts = iced::advanced::graphics::text::font_system()
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         for bytes in FONT_BYTES {
             fonts.load_font(std::borrow::Cow::Borrowed(bytes));
         }
     });
+    Ok(())
 }

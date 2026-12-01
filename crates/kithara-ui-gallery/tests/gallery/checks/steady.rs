@@ -315,7 +315,7 @@ mod immediate {
     /// A renderer with the gallery's own faces registered, drawing into a
     /// texture rather than into a surface.
     fn renderer() -> iced::Renderer {
-        load_once();
+        load_once().expect("load toolkit fonts");
         FallbackRenderer::Primary(WgpuRenderer::new(
             shared_engine().clone(),
             SANS,

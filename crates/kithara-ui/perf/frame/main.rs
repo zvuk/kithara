@@ -315,7 +315,7 @@ fn shared_backend(host: Host) -> &'static Backend {
 }
 
 fn prepare_frame(index: usize) -> FrameWork {
-    load_once();
+    load_once().expect("load toolkit fonts");
     let host = if index < consts::SCENARIOS.len() {
         Host::Immediate
     } else {

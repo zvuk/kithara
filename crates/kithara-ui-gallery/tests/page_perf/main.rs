@@ -512,7 +512,7 @@ fn page_driver(
 }
 
 fn prepare_gallery(index: usize) -> GalleryWork {
-    load_once();
+    load_once().expect("load toolkit fonts");
     let (page_index, host, run, fenced) = gallery_case(index);
     let page = &consts::PAGES[page_index];
     let fixture = Rc::new(Fixture::default());

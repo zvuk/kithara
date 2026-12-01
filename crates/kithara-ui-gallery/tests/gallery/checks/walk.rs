@@ -161,7 +161,7 @@ pub(super) mod immediate {
 
     /// A renderer with the gallery's own faces registered, drawing into memory.
     pub(in crate::checks) fn renderer() -> iced::Renderer {
-        load_once();
+        load_once().expect("load toolkit fonts");
 
         FallbackRenderer::Secondary(TinySkiaRenderer::new(SANS, Pixels(14.0)))
     }
