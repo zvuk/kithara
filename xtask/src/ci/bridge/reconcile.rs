@@ -10,8 +10,8 @@ use tracing::{info, warn};
 
 use super::{
     api::{Github, Gitlab, Run},
-    checks,
-    command::BridgeConfig,
+    checks::{self, GitlabTarget},
+    command::{BridgeConfig, TrustedAuthors},
     git::{GitRepo, Judged},
     intersection::{self, Workspace},
     ledger::{DefaultBranchStatus, Latest, Ledger, LedgerEntry},
@@ -208,13 +208,31 @@ impl Bridge {
         )
     }
 
+    fn resolve_trusted_authors(&self) -> Result<TrustedAuthors> {
+        TrustedAuthors::resolve(&self.config.trusted_authors, |key| {
+            self.gitlab.project_variable(key)
+        })
+    }
+
     fn verify_open_pulls(&self, base_sha: &str) -> Result<()> {
         let ledger = Ledger::new(&self.config.state_dir)?;
         let pulls = self.github.open_pull_requests()?;
+        let trusted = if pulls.is_empty() {
+            TrustedAuthors::default()
+        } else {
+            self.resolve_trusted_authors()?
+        };
         let mut workspace = None;
         let live = judge_each(
             &pulls,
-            |pull| self.base_for(&ledger, &mut workspace, pull, base_sha),
+            |pull| {
+                if trusted.contains(&pull.author) {
+                    self.base_for(&ledger, &mut workspace, pull, base_sha)
+                        .map(Some)
+                } else {
+                    Ok(None)
+                }
+            },
             |pull, verified_base| self.judge_pull(&ledger, pull, verified_base, base_sha),
             |pull, error| {
                 warn!(
@@ -247,31 +265,51 @@ impl Bridge {
         &self,
         ledger: &Ledger,
         pull: &PullRequest,
-        verified_base: String,
+        verified_base: Option<String>,
         base_sha: &str,
-    ) -> Result<LiveVerification> {
+    ) -> Result<Option<LiveVerification>> {
         let source = checks::SourceCi::observe(&self.github, pull);
+        let (target, scope, live) = if let Some(verified_base) = verified_base {
+            if let Err(error) =
+                self.verify_pull(ledger, pull, &verified_base, base_sha, source.failed())
+            {
+                warn!(
+                    pull_number = pull.number,
+                    head_sha = %pull.head_sha,
+                    base_sha = %verified_base,
+                    %error,
+                    "GitLab verification tick failed without changing its verdict"
+                );
+            }
+            let entry = ledger.get(&pull.head_sha, &verified_base)?;
+            let scope = entry.as_ref().map_or(pull.scope, |entry| entry.scope);
+            let target = ledger
+                .answering_pipeline(&pull.head_sha, &verified_base)?
+                .map_or(GitlabTarget::Pending, GitlabTarget::Pipeline);
+            (
+                target,
+                scope,
+                Some(LiveVerification {
+                    head_sha: pull.head_sha.clone(),
+                    base_sha: verified_base,
+                    scope,
+                }),
+            )
+        } else {
+            if let Err(error) = self.report_untrusted_pull(pull, base_sha) {
+                warn!(
+                    pull_number = pull.number,
+                    head_sha = %pull.head_sha,
+                    author = %pull.author,
+                    %error,
+                    "GitLab untrusted-author status tick failed"
+                );
+            }
+            (GitlabTarget::Untrusted, pull.scope, None)
+        };
         if let Err(error) =
-            self.verify_pull(ledger, pull, &verified_base, base_sha, source.failed())
+            checks::report_pull(&self.github, &self.gitlab, pull, source, target, scope)
         {
-            warn!(
-                pull_number = pull.number,
-                head_sha = %pull.head_sha,
-                base_sha = %verified_base,
-                %error,
-                "GitLab verification tick failed without changing its verdict"
-            );
-        }
-        let entry = ledger.get(&pull.head_sha, &verified_base)?;
-        let scope = entry.as_ref().map_or(pull.scope, |entry| entry.scope);
-        if let Err(error) = checks::report_pull(
-            &self.github,
-            &self.gitlab,
-            pull,
-            source,
-            ledger.answering_pipeline(&pull.head_sha, &verified_base)?,
-            scope,
-        ) {
             warn!(
                 pull_number = pull.number,
                 head_sha = %pull.head_sha,
@@ -279,11 +317,7 @@ impl Bridge {
                 "pull-request job statuses could not be published"
             );
         }
-        Ok(LiveVerification {
-            head_sha: pull.head_sha.clone(),
-            base_sha: verified_base,
-            scope,
-        })
+        Ok(live)
     }
 
     /// The base this tick judges `pull` against. When weighing a moved base
@@ -302,13 +336,6 @@ impl Bridge {
         }
     }
 
-    fn is_trusted(&self, pull: &PullRequest) -> bool {
-        self.config
-            .trusted_authors
-            .iter()
-            .any(|author| author == &pull.author)
-    }
-
     fn moved_base(
         &self,
         ledger: &Ledger,
@@ -319,7 +346,6 @@ impl Bridge {
     ) -> Result<String> {
         let from = latest.base.clone();
         let branch = &self.config.github_branch;
-        let trusted = self.is_trusted(pull);
         let (reach, moved) =
             if latest.state == VerificationState::Verified && latest.scope == Scope::Full {
                 (MoveReach::Disjoint, None)
@@ -334,7 +360,7 @@ impl Bridge {
                 self.repo
                     .fetch_pull_head(&self.github, pull.number, &pull.head_sha)?;
                 Ok(matches!(
-                    self.repo.judged_commit(current, &pull.head_sha, !trusted)?,
+                    self.repo.judged_commit(current, &pull.head_sha)?,
                     Judged::Commit(_)
                 ))
             },
@@ -449,6 +475,24 @@ impl Bridge {
         Ok((!jobs.is_empty()).then_some(jobs))
     }
 
+    fn report_review_size(&self, pull: &PullRequest, target_sha: &str) -> Result<()> {
+        let review_lines = self
+            .repo
+            .fetch_pull_head(&self.github, pull.number, &pull.head_sha)
+            .and_then(|()| self.repo.review_size(target_sha, &pull.head_sha));
+        self.github
+            .report_check_status(&pull.head_sha, &checks::review_size(&review_lines))?;
+        review_lines.map(|_| ())
+    }
+
+    fn report_untrusted_pull(&self, pull: &PullRequest, target_sha: &str) -> Result<()> {
+        require_sha("GitHub pull request", &pull.head_sha)?;
+        self.report_review_size(pull, target_sha)?;
+        report_untrusted_author(pull, |sha, state, detail, url| {
+            self.github.report_status(sha, state, detail, url)
+        })
+    }
+
     fn verify_pull(
         &self,
         ledger: &Ledger,
@@ -458,41 +502,10 @@ impl Bridge {
         source_failed: bool,
     ) -> Result<()> {
         require_sha("GitHub pull request", &pull.head_sha)?;
-        let review_lines = self
-            .repo
-            .fetch_pull_head(&self.github, pull.number, &pull.head_sha)
-            .and_then(|()| self.repo.review_size(target_sha, &pull.head_sha));
-        self.github
-            .report_check_status(&pull.head_sha, &checks::review_size(&review_lines))?;
-        review_lines?;
-        // A trusted author answers for the CI configuration the same way they
-        // answer for the code, so their pull request is never rejected for
-        // touching it. For everyone else the rule stands, and a contributor who
-        // cannot open a GitLab merge request is not the one it is aimed at —
-        // see the follow-up in `model`.
-        let trusted = self.is_trusted(pull);
-        let changed_controls = if trusted {
-            Vec::new()
-        } else {
-            self.repo
-                .weakening_control_paths(base_sha, &pull.head_sha)?
-        };
-        if ledger.turns_ready(&pull.head_sha, base_sha, pull.scope)? {
-            dispatch_ready(pull, |repository, branch| {
-                self.github.dispatch_ci(repository, branch)
-            })?;
-        }
-        let entry = ledger.reserve(&pull.head_sha, base_sha, pull.scope)?;
-        if reject_control_changes(
-            pull.number,
-            &pull.head_sha,
-            &entry,
-            &changed_controls,
-            |sha, state, detail, url| self.github.report_status(sha, state, detail, url),
-            |attempt, detail| ledger.reject(&pull.head_sha, base_sha, attempt, detail),
-        )? {
-            return Ok(());
-        }
+        self.report_review_size(pull, target_sha)?;
+        let entry = admit_pull(ledger, pull, base_sha, |repository, branch| {
+            self.github.dispatch_ci(repository, branch)
+        })?;
         if entry.state != VerificationState::Testing && entry.pipeline_id.is_none() {
             return Ok(());
         }
@@ -522,7 +535,7 @@ impl Bridge {
             return Ok(());
         }
         let Some(pipeline_id) = entry.pipeline_id else {
-            return self.start_pull(ledger, pull, base_sha, &entry, &attempt, trusted);
+            return self.start_pull(ledger, pull, base_sha, &entry, &attempt);
         };
 
         if !entry.announced {
@@ -562,7 +575,6 @@ impl Bridge {
         base_sha: &str,
         entry: &LedgerEntry,
         attempt: &VerificationAttempt<'_>,
-        trusted: bool,
     ) -> Result<()> {
         let pr_tests = match (entry.scope, &pull.tests) {
             (Scope::Full, _) => None,
@@ -575,12 +587,7 @@ impl Bridge {
             }
         };
         let reference = quarantine_ref(&pull.head_sha, base_sha, entry.attempt, entry.scope);
-        // The base is merged in either way; trust decides only whether the
-        // pull request keeps its own CI configuration on top of it.
-        let judged = match self
-            .repo
-            .judged_commit(base_sha, &pull.head_sha, !trusted)?
-        {
+        let judged = match self.repo.judged_commit(base_sha, &pull.head_sha)? {
             Judged::Commit(judged) => judged,
             Judged::Conflict => {
                 return reject_unmergeable(
@@ -904,17 +911,21 @@ fn moved_base(
 /// ledger or API error prevents resolving one pull request on this tick, it is
 /// logged without overwriting its GitHub status, and what is live is then
 /// unknown so no verification branch is swept (`None`).
-fn judge_each<P>(
+fn judge_each<P, B>(
     pulls: &[P],
-    mut base_for: impl FnMut(&P) -> Result<String>,
-    mut judge: impl FnMut(&P, String) -> Result<LiveVerification>,
+    mut base_for: impl FnMut(&P) -> Result<B>,
+    mut judge: impl FnMut(&P, B) -> Result<Option<LiveVerification>>,
     mut on_error: impl FnMut(&P, &anyhow::Error),
 ) -> Result<Option<Vec<LiveVerification>>> {
     let mut live = Vec::with_capacity(pulls.len());
     let mut complete = true;
     for pull in pulls {
         match base_for(pull) {
-            Ok(base) => live.push(judge(pull, base)?),
+            Ok(base) => {
+                if let Some(verified) = judge(pull, base)? {
+                    live.push(verified);
+                }
+            }
             Err(error) => {
                 complete = false;
                 on_error(pull, &error);
@@ -1090,34 +1101,27 @@ fn reject_unmergeable(
     reject(entry.attempt, detail)
 }
 
-fn reject_control_changes(
-    pull_number: u64,
-    head_sha: &str,
-    entry: &LedgerEntry,
-    paths: &[String],
+fn report_untrusted_author(
+    pull: &PullRequest,
     report: impl FnOnce(&str, &str, &str, Option<&str>) -> Result<()>,
-    reject: impl FnOnce(u64, String) -> Result<()>,
-) -> Result<bool> {
-    if paths.is_empty() {
-        return Ok(false);
-    }
-    if entry.state == VerificationState::Rejected {
-        return Ok(true);
-    }
-
+) -> Result<()> {
     let detail = format!(
-        "GitHub PR #{pull_number} weakens the trusted CI judge in {}: an entry that already existed was changed or removed. Port these changes through a reviewed GitLab merge request",
-        paths.join(", ")
+        "GitLab verification skipped: author '{}' is not in trusted_authors",
+        pull.author
     );
-    report(head_sha, "failure", &detail, None)?;
-    if entry.state == VerificationState::Verified {
-        bail!(
-            "verification {head_sha} attempt {} was already verified before its protected control-path change was rejected",
-            entry.attempt
-        );
+    report(&pull.head_sha, "pending", &detail, None)
+}
+
+fn admit_pull(
+    ledger: &Ledger,
+    pull: &PullRequest,
+    base_sha: &str,
+    dispatch: impl FnOnce(&str, &str) -> Result<()>,
+) -> Result<LedgerEntry> {
+    if ledger.turns_ready(&pull.head_sha, base_sha, pull.scope)? {
+        dispatch_ready(pull, dispatch)?;
     }
-    reject(entry.attempt, detail)?;
-    Ok(true)
+    ledger.reserve(&pull.head_sha, base_sha, pull.scope)
 }
 
 /// Keep a head whose GitHub CI failed off the GitLab hosts.
@@ -1309,9 +1313,8 @@ mod tests {
         config
     }
 
-    #[test]
-    fn a_draft_that_turns_ready_dispatches_its_head_branch_once() {
-        let pull = PullRequest {
+    fn ready_pull() -> PullRequest {
+        PullRequest {
             number: 7,
             head_sha: "a".repeat(40),
             head_repository: Some("fork/kithara".into()),
@@ -1319,7 +1322,12 @@ mod tests {
             scope: Scope::Full,
             author: "fork".into(),
             tests: Ok(None),
-        };
+        }
+    }
+
+    #[test]
+    fn a_draft_that_turns_ready_dispatches_its_head_branch_once() {
+        let pull = ready_pull();
         let mut dispatched = Vec::new();
 
         dispatch_ready(&pull, |repository, branch| {
@@ -2544,61 +2552,120 @@ mod tests {
     }
 
     #[test]
-    fn control_path_changes_post_failure_and_reject_without_a_pipeline() {
+    fn untrusted_author_reports_pending_without_touching_ledger_or_dispatch() {
         let directory = tempfile::tempdir().unwrap();
         let ledger = Ledger::new(directory.path()).unwrap();
-        let entry = ledger.reserve("head", "base", Scope::Full).unwrap();
-        let actions = RefCell::new(Vec::new());
+        let pull = ready_pull();
+        let mut reported = Vec::new();
 
-        let handled = reject_control_changes(
-            427,
-            "head",
-            &entry,
-            &[".gitlab-ci.yml".into()],
-            |sha, state, _, _| {
-                actions
-                    .borrow_mut()
-                    .push(VerificationAction::Report(sha.into(), state.into()));
-                Ok(())
-            },
-            |attempt, detail| {
-                actions
-                    .borrow_mut()
-                    .push(VerificationAction::Reject(attempt));
-                ledger.reject("head", "base", attempt, detail)
-            },
-        )
+        report_untrusted_author(&pull, |sha, state, detail, url| {
+            reported.push((
+                sha.to_owned(),
+                state.to_owned(),
+                detail.to_owned(),
+                url.map(str::to_owned),
+            ));
+            Ok(())
+        })
         .unwrap();
 
-        assert!(handled);
-        assert_eq!(
-            *actions.borrow(),
-            [
-                VerificationAction::Report("head".into(), "failure".into()),
-                VerificationAction::Reject(1),
-            ]
-        );
-        let rejected = ledger.get("head", "base").unwrap().unwrap();
-        assert_eq!(rejected.state, VerificationState::Rejected);
-        assert_eq!(rejected.pipeline_id, None);
+        assert_eq!(reported.len(), 1);
+        assert_eq!(reported[0].0, pull.head_sha);
+        assert_eq!(reported[0].1, "pending");
+        assert!(reported[0].2.contains("fork"));
+        assert!(reported[0].2.contains("trusted_authors"));
+        assert_eq!(reported[0].3, None);
+        assert!(ledger.get(&pull.head_sha, "base").unwrap().is_none());
+
+        let entry = admit_pull(&ledger, &pull, "base", |_, _| Ok(())).unwrap();
+        assert_eq!(entry.scope, Scope::Full);
+        assert_eq!(entry.state, VerificationState::Testing);
     }
 
     #[test]
-    fn product_only_changes_continue_to_quarantine() {
+    fn judge_each_omits_untrusted_pulls_from_live_set_while_sweeping() {
+        let errors = RefCell::new(Vec::new());
+        let live = judge_each(
+            &["trusted", "untrusted"],
+            |author| Ok((*author == "trusted").then(|| consts::CURRENT_BASE.to_owned())),
+            |author, base| {
+                Ok(base.map(|base_sha| LiveVerification {
+                    head_sha: (*author).to_owned(),
+                    base_sha,
+                    scope: Scope::Full,
+                }))
+            },
+            |author, error| errors.borrow_mut().push((*author, error.to_string())),
+        )
+        .unwrap()
+        .unwrap();
+
+        assert!(errors.into_inner().is_empty());
+        assert_eq!(
+            live,
+            [LiveVerification {
+                head_sha: "trusted".into(),
+                base_sha: consts::CURRENT_BASE.into(),
+                scope: Scope::Full,
+            }]
+        );
+    }
+
+    #[test]
+    fn admitted_ready_pulls_dispatch_before_reserving_the_full_scope() {
         let directory = tempfile::tempdir().unwrap();
         let ledger = Ledger::new(directory.path()).unwrap();
-        let entry = ledger.reserve("head", "base", Scope::Full).unwrap();
+        let pull = ready_pull();
+        ledger
+            .reserve(&pull.head_sha, "base", Scope::Draft)
+            .unwrap();
+        let dispatched = RefCell::new(Vec::new());
 
+        let admitted = admit_pull(&ledger, &pull, "base", |repository, branch| {
+            assert_eq!(
+                ledger.get(&pull.head_sha, "base").unwrap().unwrap().scope,
+                Scope::Draft
+            );
+            dispatched
+                .borrow_mut()
+                .push((repository.to_owned(), branch.to_owned()));
+            Ok(())
+        })
+        .unwrap();
+
+        assert_eq!(admitted.scope, Scope::Full);
+        assert_eq!(
+            *dispatched.borrow(),
+            [("fork/kithara".to_owned(), "feature".to_owned())]
+        );
+        let second = admit_pull(&ledger, &pull, "base", |_, _| {
+            panic!("the full reservation already dispatched")
+        })
+        .unwrap();
+        assert_eq!(second.scope, Scope::Full);
+    }
+
+    #[test]
+    fn a_failed_ready_dispatch_preserves_the_draft_reservation() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let pull = ready_pull();
+        ledger
+            .reserve(&pull.head_sha, "base", Scope::Draft)
+            .unwrap();
+
+        let admitted = admit_pull(&ledger, &pull, "base", |_, _| {
+            Err(anyhow::anyhow!("source dispatch failed"))
+        });
+        assert!(admitted.is_err());
+        assert_eq!(
+            ledger.get(&pull.head_sha, "base").unwrap().unwrap().scope,
+            Scope::Draft
+        );
         assert!(
-            !reject_control_changes(
-                427,
-                "head",
-                &entry,
-                &[],
-                |_, _, _, _| panic!("product-only changes must not report a policy failure"),
-                |_, _| panic!("product-only changes must not be rejected"),
-            )
-            .unwrap()
+            ledger
+                .turns_ready(&pull.head_sha, "base", pull.scope)
+                .unwrap()
         );
     }
 
@@ -3038,11 +3105,11 @@ mod tests {
             },
             |head, base| {
                 judged.borrow_mut().push((*head, base.clone()));
-                Ok(LiveVerification {
+                Ok(Some(LiveVerification {
                     head_sha: (*head).to_owned(),
                     base_sha: base,
                     scope: Scope::Full,
-                })
+                }))
             },
             |head, error| errors.borrow_mut().push((*head, error.to_string())),
         )
@@ -3080,11 +3147,11 @@ mod tests {
             },
             |head, base| {
                 judged.borrow_mut().push(*head);
-                Ok(LiveVerification {
+                Ok(Some(LiveVerification {
                     head_sha: (*head).to_owned(),
                     base_sha: base,
                     scope: Scope::Full,
-                })
+                }))
             },
             |head, error| errors.borrow_mut().push((*head, error.to_string())),
         )

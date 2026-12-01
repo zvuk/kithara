@@ -327,6 +327,14 @@ impl Gitlab {
         Ok(())
     }
 
+    pub(in crate::ci::bridge) fn project_variable(&self, key: &str) -> Result<Option<String>> {
+        let url = self.project_url(&format!("variables/{key}"))?;
+        let response =
+            self.api
+                .request_optional(&Method::GET, &url, ("PRIVATE-TOKEN", &self.token), None)?;
+        parse_project_variable(response, key)
+    }
+
     pub(in crate::ci::bridge) fn git_header(&self) -> String {
         let basic = STANDARD.encode(format!("{}:{}", self.config.gitlab_username, self.token));
         format!("Authorization: Basic {basic}")
@@ -496,6 +504,18 @@ pub(super) fn string_field(value: &Value, path: &[&str], label: &str) -> Result<
         .as_str()
         .map(str::to_string)
         .with_context(|| format!("{label} is not a string"))
+}
+
+fn parse_project_variable(response: Option<Value>, key: &str) -> Result<Option<String>> {
+    response
+        .map(|value| {
+            string_field(
+                &value,
+                &["value"],
+                &format!("GitLab project variable {key}"),
+            )
+        })
+        .transpose()
 }
 
 #[cfg(test)]
@@ -876,5 +896,61 @@ mod tests {
         verification_variables(&variables, "head", "base").unwrap();
         assert!(verification_variables(&variables, "other", "base").is_err());
         assert!(verification_variables(&json!([]), "head", "base").is_err());
+    }
+
+    #[test]
+    fn project_variable_parsing_handles_missing_valid_and_malformed_responses() {
+        assert_eq!(
+            parse_project_variable(None, "TRUSTED_AUTHOR_LIST").unwrap(),
+            None
+        );
+        assert_eq!(
+            parse_project_variable(
+                Some(json!({"key": "TRUSTED_AUTHOR_LIST", "value": "alice, bob"})),
+                "TRUSTED_AUTHOR_LIST"
+            )
+            .unwrap(),
+            Some("alice, bob".to_owned())
+        );
+        assert!(
+            parse_project_variable(
+                Some(json!({"key": "TRUSTED_AUTHOR_LIST"})),
+                "TRUSTED_AUTHOR_LIST"
+            )
+            .is_err()
+        );
+        assert!(
+            parse_project_variable(
+                Some(json!({"key": "TRUSTED_AUTHOR_LIST", "value": 42})),
+                "TRUSTED_AUTHOR_LIST"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn project_variable_url_targets_project_variables_endpoint() {
+        let directory = tempfile::tempdir().unwrap();
+        let token = directory.path().join("gitlab.token");
+        fs::write(&token, "token\n").unwrap();
+        let config = BridgeConfig {
+            github_repo: "owner/repo".into(),
+            github_token_file: token.clone(),
+            gitlab_url: "https://gitlab.example/".parse().unwrap(),
+            gitlab_project_id: 42,
+            gitlab_project_path: "group/repo".into(),
+            gitlab_username: "sync".into(),
+            gitlab_token_file: token,
+            github_branch: "main".into(),
+            gitlab_branch: "develop".into(),
+            state_dir: directory.path().to_path_buf(),
+            trusted_authors: Vec::new(),
+        };
+        let gitlab = Gitlab::new(&config).unwrap();
+        let url = gitlab.project_url("variables/TRUSTED_AUTHOR_LIST").unwrap();
+        assert_eq!(
+            url.as_str(),
+            "https://gitlab.example/api/v4/projects/42/variables/TRUSTED_AUTHOR_LIST"
+        );
     }
 }

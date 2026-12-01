@@ -19,6 +19,13 @@ pub(super) struct Snapshot {
     pub(super) target_url: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::ci::bridge) enum GitlabTarget {
+    Untrusted,
+    Pending,
+    Pipeline(u64),
+}
+
 /// What GitHub CI reports on a pull request's head, read once a tick for both
 /// the verification and the checks it publishes.
 pub(in crate::ci::bridge) struct SourceCi(Result<Snapshot>);
@@ -45,7 +52,7 @@ pub(in crate::ci::bridge) fn report_pull(
     gitlab: &Gitlab,
     pull: &PullRequest,
     source: SourceCi,
-    pipeline_id: Option<u64>,
+    gitlab_target: GitlabTarget,
     scope: Scope,
 ) -> Result<()> {
     let latest = match github.latest_statuses(&pull.head_sha) {
@@ -74,7 +81,7 @@ pub(in crate::ci::bridge) fn report_pull(
         (
             "GitLab / ",
             "GitLab / pipeline",
-            gitlab::observe(gitlab, pipeline_id, scope),
+            gitlab::observe(gitlab, gitlab_target, scope),
         ),
     ];
     let mut statuses = Vec::new();

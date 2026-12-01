@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 
-use super::projection::{Snapshot, check, job_contexts};
+use super::projection::{GitlabTarget, Snapshot, check, job_contexts};
 use crate::ci::bridge::{
     api::Gitlab,
     model::{CheckStatus, PipelineObservation, Scope, dispatcher, pipeline_observation},
@@ -13,9 +13,18 @@ struct Pipeline {
     child: Option<Value>,
 }
 
-pub(super) fn observe(gitlab: &Gitlab, pipeline_id: Option<u64>, scope: Scope) -> Result<Snapshot> {
-    let Some(id) = pipeline_id else {
-        return Ok(pending(None, "Waiting for a GitLab verification pipeline"));
+pub(super) fn observe(gitlab: &Gitlab, target: GitlabTarget, scope: Scope) -> Result<Snapshot> {
+    let id = match target {
+        GitlabTarget::Untrusted => {
+            return Ok(pending(
+                None,
+                "GitLab verification skipped: author is not in trusted_authors",
+            ));
+        }
+        GitlabTarget::Pending => {
+            return Ok(pending(None, "Waiting for a GitLab verification pipeline"));
+        }
+        GitlabTarget::Pipeline(id) => id,
     };
     observe_current_pipeline(
         scope,
@@ -396,5 +405,46 @@ mod tests {
                 "{child}"
             );
         }
+    }
+
+    #[test]
+    fn untrusted_and_pending_targets_report_pending_without_api_calls() {
+        let directory = tempfile::tempdir().unwrap();
+        let token = directory.path().join("gitlab.token");
+        std::fs::write(&token, "token\n").unwrap();
+        let config = crate::ci::bridge::command::BridgeConfig {
+            github_repo: "owner/repo".into(),
+            github_token_file: token.clone(),
+            gitlab_url: "https://gitlab.example/".parse().unwrap(),
+            gitlab_project_id: 1,
+            gitlab_project_path: "group/repo".into(),
+            gitlab_username: "sync".into(),
+            gitlab_token_file: token,
+            github_branch: "main".into(),
+            gitlab_branch: "develop".into(),
+            state_dir: directory.path().to_path_buf(),
+            trusted_authors: Vec::new(),
+        };
+        let gitlab = Gitlab::new(&config).unwrap();
+
+        let untrusted = observe(&gitlab, GitlabTarget::Untrusted, Scope::Full).unwrap();
+        assert!(!untrusted.complete);
+        assert_eq!(untrusted.statuses[0].context, "GitLab / pipeline");
+        assert_eq!(untrusted.statuses[0].state, "pending");
+        assert!(
+            untrusted.statuses[0]
+                .description
+                .contains("trusted_authors")
+        );
+
+        let pending_run = observe(&gitlab, GitlabTarget::Pending, Scope::Full).unwrap();
+        assert!(!pending_run.complete);
+        assert_eq!(pending_run.statuses[0].context, "GitLab / pipeline");
+        assert_eq!(pending_run.statuses[0].state, "pending");
+        assert!(
+            pending_run.statuses[0]
+                .description
+                .contains("Waiting for a GitLab verification pipeline")
+        );
     }
 }

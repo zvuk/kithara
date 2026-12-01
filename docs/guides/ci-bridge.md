@@ -86,23 +86,22 @@ its matching trusted target policy and activate its bridge. Policy changes use
 the normal target-branch review path. Keep the size requirement in place and
 report rollout as incomplete until the required statuses are produced again.
 
-For authors outside `trusted_authors`, the bridge uses `CONTROL_PATHS` in
-`xtask/src/consts.rs` for both admission and restoration. This inventory covers
-Cargo execution configuration, the split test and lint tooling, the browser
-runner and their lint policy. A weakening change is rejected before GitLab
-dispatch. An admitted change runs with protected content and file presence
-restored from its recorded base. Product changes outside that inventory remain
-in the merged judged tree. Trusted authors keep the merged control changes.
-Mixed Cargo configuration follows this whole-file policy too.
+GitLab verification runs only for pull requests whose author resolves from
+`trusted_authors` in `<host_root>/services/bridge/config.toml`. Entries may be
+literal GitHub logins or `$VAR_NAME` references read from GitLab CI/CD project
+variables on each tick (comma- or whitespace-separated). A missing GitLab
+variable expands to empty, while GitLab API errors fail closed before updating
+statuses or sweeping quarantine branches.
 
-A control-inventory update takes effect when the bridge executable is replaced
-through the reviewed binary procedure above. Record its source revision and
-checksum together with a fresh untrusted verification's head, recorded base,
-judged commit and tree, and GitLab parent and child pipeline identities. Compare
-protected file content and presence in that judged tree with its recorded base.
-Keep previous verification results attributed to the bridge revision that
-produced them. Repository fixtures establish the restoration contract, while
-the installed artifact and fresh verification establish host acceptance.
+Pull requests from authors outside the resolved list are never pushed to GitLab
+and never dispatch source CI. They report `pending` on
+`kithara/gitlab-verification` and `GitLab / pipeline` explaining that the
+author is not in `trusted_authors`, while `kithara/pr-size` and mirrored source
+checks (`GitHub /`, `kithara/github-ci`) continue to report. Updating a
+referenced GitLab variable takes effect on the next bridge tick without
+redeploying the binary, and removing an author cancels and deletes any live
+quarantine branch of theirs on the next tick. Replacing the bridge executable
+itself still uses the reviewed binary procedure above.
 
 The trusted target must contain the required positive review-limit setting
 before activating an executable that reads it. A candidate PR's setting does

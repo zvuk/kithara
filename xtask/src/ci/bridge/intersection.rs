@@ -4,6 +4,19 @@ use anyhow::Result;
 
 use crate::{config::CiLaneConfig, consts};
 
+fn covers(entry: &str, path: &str) -> bool {
+    entry
+        .strip_suffix('/')
+        .map_or(path == entry, |dir| path.starts_with(entry) || path == dir)
+}
+
+fn is_global_ci_input(path: &str) -> bool {
+    consts::GLOBAL_CI_INPUTS
+        .iter()
+        .any(|entry| covers(entry, path))
+        || path.starts_with("crates/kithara-devtools-")
+}
+
 /// What the default branch builds and checks, read from one of its commits.
 pub(super) struct Workspace {
     pub(super) members: Vec<Member>,
@@ -30,9 +43,9 @@ pub(super) struct Member {
 ///
 /// A move of the CI configuration or of a workspace-wide build input reaches
 /// everything. So does a manifest the pull request changes: its dependency
-/// edges are not in `members`, and reading them would run cargo on content
-/// nobody trusted yet. A pull request's other paths outside every member reach
-/// nothing, because no member builds them.
+/// edges are not in `members`, and reading them would run cargo on the pull
+/// request tree directly. A pull request's other paths outside every member
+/// reach nothing, because no member builds them.
 pub(super) fn reaches(main_changed: &[String], pr_changed: &[String], members: &[Member]) -> bool {
     let input = |path: &str| {
         consts::WORKSPACE_INPUTS
@@ -41,11 +54,7 @@ pub(super) fn reaches(main_changed: &[String], pr_changed: &[String], members: &
     };
     let mut main = BTreeSet::new();
     for path in main_changed {
-        if input(path)
-            || consts::CONTROL_PATHS
-                .iter()
-                .any(|entry| covers(entry, path))
-        {
+        if input(path) || is_global_ci_input(path) {
             return true;
         }
         main.extend(owner(path, members));
@@ -75,13 +84,6 @@ pub(super) fn touches(job: &str, moved: &[String], workspace: &Workspace) -> Res
         }
     }
     Ok(false)
-}
-
-/// Whether `entry` names `path` itself or, ending in `/`, a directory above it.
-fn covers(entry: &str, path: &str) -> bool {
-    entry
-        .strip_suffix('/')
-        .map_or(path == entry, |dir| path.starts_with(entry) || path == dir)
 }
 
 /// The member whose manifest directory is the deepest one holding `path`.
@@ -184,12 +186,14 @@ mod tests {
     }
 
     #[test]
-    fn a_control_path_or_a_workspace_input_in_the_move_reaches_everything() {
+    fn a_ci_or_workspace_input_in_the_move_reaches_everything() {
         for moved in [
             ".gitlab/ci/apple.yml",
             "xtask/src/main.rs",
+            "crates/kithara-devtools-test/src/lib.rs",
             "Cargo.lock",
             ".cargo/config.toml",
+            "deny.toml",
         ] {
             assert!(
                 reaches(

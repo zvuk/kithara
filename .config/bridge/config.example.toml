@@ -12,15 +12,13 @@ gitlab_url = "https://gitlab.example.com"
 gitlab_username = "kithara-sync"
 state_dir = "/path/to/bridge-state"
 
-# GitHub logins whose pull requests may change the CI control paths directly.
-# Everyone else keeps the rule, so a contributor without GitLab access is never
-# asked to port a change through a merge request they cannot open.
+# GitHub logins whose pull requests are verified on GitLab.
 #
-# Listing an author does not change which CI configuration their pull requests
-# run: the default branch's control paths are still restored unless the pull
-# request changes them itself. That restoration is also what keeps a branch
-# older than the host runnable.
+# Entries may be literal GitHub logins or `$VAR_NAME` references read from
+# GitLab CI/CD project variables on each tick (comma/whitespace-separated;
+# missing variables resolve to empty, and API errors fail closed).
 #
-# Deliberately here and not in the repository: a list a pull request can edit is
-# a list that adds its own author.
-# trusted_authors = ["gerasim13"]
+# Pull requests from authors outside this resolved list are not pushed to
+# GitLab and never dispatch workflows; their source CI checks still mirror to
+# `GitHub /` and `kithara/github-ci`, and `kithara/pr-size` continues to report.
+# trusted_authors = ["gerasim13", "$TRUSTED_AUTHOR_LIST"]

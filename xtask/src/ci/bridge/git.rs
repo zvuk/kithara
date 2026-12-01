@@ -1,7 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::Write,
     num::NonZeroU64,
     path::{Path, PathBuf},
     process::{Command, Output},
@@ -9,12 +8,10 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use glob::Pattern;
-use tempfile::NamedTempFile;
 
 use super::{
     api::{Github, Gitlab},
     command::BridgeConfig,
-    control::{ControlChange, classify},
     intersection::{Member, Workspace},
 };
 use crate::{config::KitharaExt, consts};
@@ -177,30 +174,16 @@ impl GitRepo {
         added_lines(&numstat)
     }
 
-    /// What the pull request itself changed, measured from where it forked.
-    ///
-    /// `--merge-base` and not a plain two-dot diff: a branch that has not
-    /// caught up with the default branch differs from it by everything merged
-    /// since, so a two-dot diff reads those merges as the branch deleting them.
-    /// Every open pull request would be accused of rewriting the judge the
-    /// moment anything lands, and the accusation would name files its author
-    /// never opened.
-    pub(super) fn changed_control_paths(&self, base: &str, head: &str) -> Result<Vec<String>> {
-        self.diff_names(
-            &["--merge-base", base, head],
-            consts::CONTROL_PATHS
-                .iter()
-                .map(|path| path.trim_end_matches('/')),
-        )
-    }
-
     /// What the default branch changed from `from` to `to`.
     pub(super) fn moved_paths(&self, from: &str, to: &str) -> Result<Vec<String>> {
         self.diff_names(&[from, to], [])
     }
 
-    /// What `head` changed since it forked from `base`, for the reason
-    /// [`Self::changed_control_paths`] gives.
+    /// What `head` changed since it forked from `base`.
+    ///
+    /// `--merge-base` and not a plain two-dot diff: a branch that has not
+    /// caught up with the default branch differs from it by everything merged
+    /// since.
     pub(super) fn pull_paths(&self, base: &str, head: &str) -> Result<Vec<String>> {
         self.diff_names(&["--merge-base", base, head], [])
     }
@@ -356,25 +339,7 @@ impl GitRepo {
             .collect())
     }
 
-    /// The subset of [`Self::changed_control_paths`] that does not survive the
-    /// additive test: an entry the judge already had was edited or removed.
-    /// Adding a lane beside the existing ones is not one of those, so it no
-    /// longer costs the author a separate merge request.
-    pub(super) fn weakening_control_paths(&self, base: &str, head: &str) -> Result<Vec<String>> {
-        let mut weakening = Vec::new();
-        for path in self.changed_control_paths(base, head)? {
-            let before = self.file_at(base, &path)?;
-            let after = self.file_at(head, &path)?;
-            if classify(&path, before.as_deref(), after.as_deref()) == ControlChange::Weakening {
-                weakening.push(path);
-            }
-        }
-        Ok(weakening)
-    }
-
-    /// Content of `path` at `reference`, or `None` when it is absent there.
-    /// Non-UTF-8 content reads as absent on purpose: the classifier cannot
-    /// judge bytes it cannot compare, and the caller treats that as weakening.
+    /// Content of `path` at `reference`, or `None` when it is absent or non-UTF-8.
     fn file_at(&self, reference: &str, path: &str) -> Result<Option<String>> {
         if !self.exists_at(reference, path)? {
             return Ok(None);
@@ -393,16 +358,7 @@ impl GitRepo {
     /// before a single test, and neither failure says anything about the pull
     /// request. Merging answers it: what the branch changed survives, what it
     /// never touched comes from the base.
-    ///
-    /// `restore_controls` then takes the CI configuration back from the base,
-    /// for authors who may not change what judges them. A trusted author keeps
-    /// their own — a change to the judge has nowhere else to be tested.
-    pub(super) fn judged_commit(
-        &self,
-        base: &str,
-        head: &str,
-        restore_controls: bool,
-    ) -> Result<Judged> {
+    pub(super) fn judged_commit(&self, base: &str, head: &str) -> Result<Judged> {
         let tree = self.root.join("quarantine-worktree");
         self.discard_worktree(&tree)?;
         self.run(
@@ -416,87 +372,16 @@ impl GitRepo {
             ],
             None,
         )?;
-        let judged = self.judge_in(&tree, base, head, restore_controls);
+        let judged = Self::judge_in(&tree, base);
         self.discard_worktree(&tree)?;
         judged
     }
 
-    fn judge_in(
-        &self,
-        tree: &Path,
-        base: &str,
-        head: &str,
-        restore_controls: bool,
-    ) -> Result<Judged> {
+    fn judge_in(tree: &Path, base: &str) -> Result<Judged> {
         if !merge_base_into(tree, base)? {
             return Ok(Judged::Conflict);
         }
-        if restore_controls {
-            self.restore_control_paths(tree, base)?;
-        }
-        Self::commit_worktree(tree, head).map(Judged::Commit)
-    }
-
-    fn restore_control_paths(&self, tree: &Path, base: &str) -> Result<()> {
-        let head = head_of(tree)?;
-        let paths = self.changed_control_paths(base, &head)?;
-        if paths.is_empty() {
-            return Ok(());
-        }
-        let mut pathspec =
-            NamedTempFile::new_in(&self.root).context("creating trusted control pathspec")?;
-        for path in paths {
-            write!(pathspec, "{path}\0").context("writing trusted control pathspec")?;
-        }
-        let pathspec_arg = format!("--pathspec-from-file={}", path_text(pathspec.path())?);
-        git_in(
-            tree,
-            &[
-                "--literal-pathspecs",
-                "restore",
-                "--source",
-                base,
-                "--staged",
-                "--worktree",
-                "--no-overlay",
-                "--pathspec-file-nul",
-                &pathspec_arg,
-            ],
-        )?;
-        Ok(())
-    }
-
-    fn commit_worktree(tree: &Path, head: &str) -> Result<String> {
-        git_in(tree, &["add", "--all"])?;
-        if git_in(
-            tree,
-            &["diff", "--ignore-submodules=none", "--cached", "--quiet"],
-        )
-        .is_ok()
-        {
-            // Nothing was restored, but a merge may still have moved the tree,
-            // so the answer is where the worktree stands — not the head it
-            // started from.
-            return head_of(tree);
-        }
-        let message = format!("quarantine: {head} judged with trusted CI");
-        git_in_with_date(
-            tree,
-            &[
-                "-c",
-                "user.name=kithara-bridge",
-                "-c",
-                "user.email=kithara-bridge@localhost",
-                "-c",
-                "diff.ignoreSubmodules=none",
-                "commit",
-                "--no-gpg-sign",
-                "--quiet",
-                "--message",
-                &message,
-            ],
-        )?;
-        head_of(tree)
+        head_of(tree).map(Judged::Commit)
     }
 
     fn discard_worktree(&self, tree: &Path) -> Result<()> {
@@ -515,7 +400,7 @@ impl GitRepo {
             .current_dir(&self.root)
             .args(["cat-file", "-e", &format!("{reference}:{path}")])
             .output()
-            .context("running git cat-file for a control path")?;
+            .context("running git cat-file")?;
         Ok(output.status.success())
     }
 
@@ -862,27 +747,12 @@ fn merge_base_into(tree: &Path, base: &str) -> Result<bool> {
     }
 }
 
-fn git_in_with_date(tree: &Path, args: &[&str]) -> Result<Vec<u8>> {
-    let output = Command::new("git")
-        .current_dir(tree)
-        .env("GIT_AUTHOR_DATE", consts::EPOCH)
-        .env("GIT_COMMITTER_DATE", consts::EPOCH)
-        .args(args)
-        .output()
-        .with_context(|| format!("running git {}", args.first().unwrap_or(&"<unknown>")))?;
-    checked(
-        output,
-        &format!("git {}", args.first().unwrap_or(&"<unknown>")),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use reqwest::Url;
     use tempfile::TempDir;
 
     use super::*;
-    use crate::ci::previous_layout::previous_layout;
 
     fn git(dir: &Path, args: &[&str]) {
         let output = Command::new("git")
@@ -993,8 +863,8 @@ mod tests {
         .unwrap()
     }
 
-    fn judged(repo: &GitRepo, base: &str, head: &str, restore_controls: bool) -> String {
-        match repo.judged_commit(base, head, restore_controls).unwrap() {
+    fn judged(repo: &GitRepo, base: &str, head: &str) -> String {
+        match repo.judged_commit(base, head).unwrap() {
             Judged::Commit(sha) => sha,
             Judged::Conflict => panic!("these branches merge"),
         }
@@ -1182,228 +1052,27 @@ mod tests {
     }
 
     #[test]
-    fn judged_commit_combines_product_head_with_trusted_base_controls() {
+    fn a_trusted_head_keeps_all_of_its_changes() {
         let (_state, repo, base, _product, head, _additive) = repository();
-        let judged = judged(&repo, &base, &head, true);
+        let judged = judged(&repo, &base, &head);
 
         assert_eq!(blob(&repo, &judged, "src.rs"), "product\n");
-        assert_eq!(blob(&repo, &judged, ".gitlab-ci.yml"), "trusted\n");
-        assert_eq!(blob(&repo, &judged, "xtask/src/main.rs"), "// trusted\n");
-    }
-
-    #[test]
-    fn untrusted_judgement_restores_the_complete_control_tree() {
-        let (state, repo, base, _product, _head, _additive) = repository();
-        let work = state.path().join("work");
-        fs::write(work.join("xtask/[added].rs"), "untrusted addition\n").unwrap();
-        fs::write(work.join(".config/nextest.toml"), "untrusted profile\n").unwrap();
-        fs::write(work.join(".gitlab"), "untrusted directory replacement\n").unwrap();
-        fs::remove_file(work.join("xtask/src/main.rs")).unwrap();
-        let head = commit_review(&repo, &work);
-        assert!(repo.exists_at(&head, ".gitlab").unwrap());
-        assert!(
-            repo.changed_control_paths(&base, &head)
-                .unwrap()
-                .contains(&"xtask/[added].rs".to_owned())
-        );
-
-        let restored = judged(&repo, &base, &head, true);
-        assert_eq!(
-            repo.changed_control_paths(&base, &restored).unwrap(),
-            Vec::<String>::new(),
-            "untrusted additions and deletions cannot change the trusted control tree"
-        );
-        assert_eq!(blob(&repo, &restored, "src.rs"), "product\n");
-        assert!(!repo.exists_at(&restored, ".gitlab").unwrap());
-
-        let trusted = judged(&repo, &base, &head, false);
-        assert_eq!(
-            blob(&repo, &trusted, "xtask/[added].rs"),
-            "untrusted addition\n"
-        );
-        assert_eq!(
-            blob(&repo, &trusted, ".config/nextest.toml"),
-            "untrusted profile\n"
-        );
-        assert_eq!(blob(&repo, &trusted, "src.rs"), "product\n");
-        assert_eq!(
-            blob(&repo, &trusted, ".gitlab"),
-            "untrusted directory replacement\n"
-        );
-    }
-
-    fn judge_control_repository() -> (TempDir, GitRepo, String, String, Vec<&'static str>) {
-        let state = TempDir::new().unwrap();
-        let repo = GitRepo::new(state.path(), &config(state.path())).unwrap();
-        let work = state.path().join("work");
-        fs::create_dir_all(&work).unwrap();
-        git(&work, &["init", "--quiet", "--initial-branch=main"]);
-        git(&work, &["config", "user.email", "t@e.st"]);
-        git(&work, &["config", "user.name", "test"]);
-        git(&work, &["config", "commit.gpgsign", "false"]);
-        let mut paths = vec![
-            ".cargo/config.toml",
-            "crates/kithara-devtools/src/command.rs",
-            "crates/kithara-devtools-test/src/command.rs",
-        ];
-        paths.sort_unstable();
-        for path in &paths {
-            let file = work.join(path);
-            fs::create_dir_all(file.parent().unwrap()).unwrap();
-            fs::write(file, "enabled = true\n").unwrap();
-        }
-        let cargo = work.join(".cargo/config.toml");
-        let runner = "[target.wasm32-unknown-unknown]\nrunner = 'trusted-runner'\n";
-        fs::write(&cargo, runner).unwrap();
-        fs::write(work.join("src.rs"), "base product\n").unwrap();
-        let base = commit_review(&repo, &work);
-        for path in &paths {
-            fs::write(work.join(path), "enabled = false\n").unwrap();
-        }
-        fs::write(
-            cargo,
-            "[target.wasm32-unknown-unknown]\nrunner = 'changed-runner'\n\n[target.aarch64-apple-darwin]\nrunner = 'added-runner'\n",
-        )
-        .unwrap();
-        fs::remove_file(work.join("crates/kithara-devtools-test/src/command.rs")).unwrap();
-        fs::write(work.join(".cargo/[added].toml"), "enabled = false\n").unwrap();
-        fs::write(work.join("src.rs"), "updated product\n").unwrap();
-        fs::create_dir_all(work.join("tests/product")).unwrap();
-        fs::write(work.join("tests/product/case.rs"), "product test\n").unwrap();
-        let head = commit_review(&repo, &work);
-        (state, repo, base, head, paths)
-    }
-
-    #[test]
-    fn judge_control_inventory_covers_execution_and_lint_owners() {
-        let (state, repo, _base, base, _paths) = judge_control_repository();
-        let work = state.path().join("work");
-        let mut paths = vec![
-            ".cargo/config.toml",
-            ".config/arch/thresholds.toml",
-            ".config/ast-grep/check.yml",
-            ".config/hakari.toml",
-            ".config/idioms/thresholds.toml",
-            ".config/similarity.toml",
-            ".config/style/baseline.toml",
-            ".config/tomlfmt.toml",
-            ".config/typos.toml",
-            "clippy.toml",
-            "crates/kithara-devtools/src/command.rs",
-            "crates/kithara-devtools-arch/src/command.rs",
-            "crates/kithara-devtools-context/src/junit.rs",
-            "crates/kithara-devtools-idioms/src/command.rs",
-            "crates/kithara-devtools-quality/src/command.rs",
-            "crates/kithara-devtools-ratchet/src/command.rs",
-            "crates/kithara-devtools-similarity/src/command.rs",
-            "crates/kithara-devtools-style/src/command.rs",
-            "crates/kithara-devtools-test/src/command.rs",
-            "crates/kithara-ffi/.cargo/config.toml",
-            "rustfmt.toml",
-            "sgconfig.yml",
-            "tests/wasm-runner/src/main.rs",
-        ];
-        paths.sort_unstable();
-        for path in &paths {
-            let file = work.join(path);
-            fs::create_dir_all(file.parent().unwrap()).unwrap();
-            fs::write(file, "control input\n").unwrap();
-        }
-        fs::create_dir_all(work.join("crates/kithara-play/src")).unwrap();
-        fs::write(work.join("crates/kithara-play/src/lib.rs"), "product\n").unwrap();
-        let head = commit_review(&repo, &work);
-        assert_eq!(repo.changed_control_paths(&base, &head).unwrap(), paths);
-    }
-
-    #[test]
-    fn judge_execution_inputs_are_classified_before_dispatch() {
-        let (_state, repo, base, head, paths) = judge_control_repository();
-        assert_eq!(repo.weakening_control_paths(&base, &head).unwrap(), paths);
-        let mut changed = paths;
-        changed.push(".cargo/[added].toml");
-        changed.sort_unstable();
-        assert_eq!(repo.changed_control_paths(&base, &head).unwrap(), changed);
-    }
-
-    #[test]
-    fn judge_execution_inputs_use_recorded_base_content_and_presence() {
-        let (_state, repo, base, head, _paths) = judge_control_repository();
-        let restored = judged(&repo, &base, &head, true);
-        assert_eq!(
-            repo.moved_paths(&base, &restored).unwrap(),
-            ["src.rs", "tests/product/case.rs"]
-        );
-        assert_eq!(blob(&repo, &restored, "src.rs"), "updated product\n");
-        assert_eq!(
-            blob(&repo, &restored, "tests/product/case.rs"),
-            "product test\n"
-        );
-    }
-
-    #[test]
-    fn ignored_submodules_cannot_hide_control_gitlinks() {
-        let (state, repo, base, product, _head, _additive) = repository();
-        let work = state.path().join("work");
-        git(
-            &work,
-            &[
-                "update-index",
-                "--add",
-                "--cacheinfo",
-                &format!("160000,{base},ci/link"),
-            ],
-        );
-        git(&work, &["commit", "--quiet", "-m", "trusted gitlink"]);
-        let trusted_base = head_of(&work).unwrap();
-        git(
-            &work,
-            &[
-                "update-index",
-                "--cacheinfo",
-                &format!("160000,{product},ci/link"),
-            ],
-        );
-        git(&work, &["commit", "--quiet", "-m", "changed gitlink"]);
-        let head = head_of(&work).unwrap();
-        repo.run(&["fetch", "--no-tags", work.to_str().unwrap(), &head], None)
-            .unwrap();
-        git(&repo.root, &["config", "diff.ignoreSubmodules", "all"]);
-
-        let restored = judged(&repo, &trusted_base, &head, true);
-        let oid = repo
-            .run(&["rev-parse", &format!("{restored}:ci/link")], None)
-            .unwrap();
-        assert_eq!(
-            String::from_utf8(oid).unwrap().trim(),
-            base,
-            "the trusted gitlink OID must survive porcelain diff preferences"
-        );
-    }
-
-    /// A trusted author's change to the judge is what their run has to exercise,
-    /// so it survives — while everything they did not touch still comes from the
-    /// base.
-    #[test]
-    fn a_trusted_head_keeps_its_own_controls() {
-        let (_state, repo, base, _product, head, _additive) = repository();
-        let judged = judged(&repo, &base, &head, false);
-
         assert_eq!(blob(&repo, &judged, ".gitlab-ci.yml"), "from patch\n");
         assert_eq!(blob(&repo, &judged, "xtask/src/main.rs"), "// from patch\n");
     }
 
     #[test]
     fn judged_commit_is_deterministic_for_the_exact_key() {
-        let (_state, repo, base, _product, head, _additive) = repository();
+        let (_state, repo, _base, _product, head, additive) = repository();
         assert_eq!(
-            judged(&repo, &base, &head, true),
-            judged(&repo, &base, &head, true)
+            judged(&repo, &head, &additive),
+            judged(&repo, &head, &additive)
         );
     }
 
     #[test]
     fn judged_commit_does_not_inherit_interactive_signing() {
-        let (state, repo, base, _product, head, _additive) = repository();
+        let (state, repo, _base, _product, head, additive) = repository();
         let signer = crate::testing::install_double(&state.path().join("tools"), "gpg");
         git(&repo.root, &["config", "commit.gpgsign", "true"]);
         git(&repo.root, &["config", "gpg.format", "openpgp"]);
@@ -1412,21 +1081,15 @@ mod tests {
             &["config", "gpg.program", signer.to_str().unwrap()],
         );
         assert_eq!(
-            judged(&repo, &base, &head, true),
-            judged(&repo, &base, &head, true)
+            judged(&repo, &head, &additive),
+            judged(&repo, &head, &additive)
         );
     }
 
     #[test]
-    fn product_only_head_has_no_control_changes_and_needs_no_overlay_commit() {
+    fn head_containing_base_needs_no_merge_commit() {
         let (_state, repo, base, product, _head, _additive) = repository();
-
-        assert!(
-            repo.changed_control_paths(&base, &product)
-                .unwrap()
-                .is_empty()
-        );
-        assert_eq!(judged(&repo, &base, &product, true), product);
+        assert_eq!(judged(&repo, &base, &product), product);
     }
 
     /// The failure this replaced: a branch cut before the host moved on. Judged
@@ -1435,7 +1098,7 @@ mod tests {
     #[test]
     fn a_branch_behind_the_base_is_judged_with_the_base_merged_in() {
         let (_state, repo, _base, _product, head, additive) = repository();
-        let judged = judged(&repo, &head, &additive, false);
+        let judged = judged(&repo, &head, &additive);
 
         assert_eq!(
             blob(&repo, &judged, ".gitlab-ci.yml"),
@@ -1477,107 +1140,8 @@ mod tests {
             ],
         );
         assert_eq!(
-            repo.judged_commit(&head, &conflicting, false).unwrap(),
+            repo.judged_commit(&head, &conflicting).unwrap(),
             Judged::Conflict
-        );
-    }
-
-    /// The judge runs every compile through the checkout's compiler wrapper,
-    /// so a pull request that edits it chooses how the judge compiles. Each
-    /// layout a deployed host serves names its own; `production/main`'s is
-    /// served until this branch merges.
-    #[test]
-    fn the_compiler_wrapper_is_judged_from_the_base() {
-        let (state, repo, _base, _product, _head, _additive) = repository();
-        let work = state.path().join("work");
-        let path = previous_layout().repository.rustc_wrapper;
-        let path = path.to_str().expect("the wrapper path is text");
-        let wrapper = work.join(path);
-        fs::create_dir_all(wrapper.parent().unwrap()).unwrap();
-        fs::write(&wrapper, "trusted\n").unwrap();
-        git(&work, &["add", "--all"]);
-        git(&work, &["commit", "--quiet", "-m", "wrapper"]);
-        let trusted = String::from_utf8(git_in(&work, &["rev-parse", "HEAD"]).unwrap())
-            .unwrap()
-            .trim()
-            .to_owned();
-        git(&work, &["checkout", "--quiet", "-b", "wrapper-edit"]);
-        fs::write(&wrapper, "from patch\n").unwrap();
-        git(&work, &["add", "--all"]);
-        git(&work, &["commit", "--quiet", "-m", "wrapper edit"]);
-        let edited = String::from_utf8(git_in(&work, &["rev-parse", "HEAD"]).unwrap())
-            .unwrap()
-            .trim()
-            .to_owned();
-        git(
-            &work,
-            &[
-                "push",
-                "--quiet",
-                repo.root.to_str().unwrap(),
-                "main",
-                "wrapper-edit",
-            ],
-        );
-
-        let judged = judged(&repo, &trusted, &edited, true);
-
-        assert_eq!(blob(&repo, &judged, path), "trusted\n");
-    }
-
-    #[test]
-    fn control_path_changes_are_detected_before_judging() {
-        let (_state, repo, base, _product, head, _additive) = repository();
-        let paths = repo.changed_control_paths(&base, &head).unwrap();
-
-        assert_eq!(paths, [".gitlab-ci.yml", "xtask/src/main.rs"]);
-    }
-
-    /// The shape a pull request has when it adds a lane: the control file
-    /// changed, but every lane that already judged is still there, unedited.
-    /// Such a change no longer costs its author a separate merge request.
-    #[test]
-    fn a_lane_added_beside_the_others_does_not_weaken_the_judge() {
-        let (_state, repo, base, _product, _head, additive) = repository();
-
-        assert_eq!(
-            repo.changed_control_paths(&base, &additive).unwrap(),
-            [".config/xtask.toml"]
-        );
-        assert!(
-            repo.weakening_control_paths(&base, &additive)
-                .unwrap()
-                .is_empty()
-        );
-    }
-
-    /// `additive` forked before the control rewrite that later landed on the
-    /// default branch, so it differs from that branch by the rewrite as well as
-    /// by its own lane. Only the lane is its doing, and only the lane may be
-    /// held against it — otherwise every open pull request is accused of
-    /// rewriting the judge the moment anything merges.
-    #[test]
-    fn a_branch_behind_the_default_is_judged_by_what_it_changed() {
-        let (_state, repo, _base, _product, head, additive) = repository();
-
-        assert_eq!(
-            repo.changed_control_paths(&head, &additive).unwrap(),
-            [".config/xtask.toml"]
-        );
-        assert!(
-            repo.weakening_control_paths(&head, &additive)
-                .unwrap()
-                .is_empty()
-        );
-    }
-
-    #[test]
-    fn rewriting_a_control_file_weakens_the_judge() {
-        let (_state, repo, base, _product, head, _additive) = repository();
-
-        assert_eq!(
-            repo.weakening_control_paths(&base, &head).unwrap(),
-            [".gitlab-ci.yml", "xtask/src/main.rs"]
         );
     }
 
