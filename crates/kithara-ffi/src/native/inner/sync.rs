@@ -77,13 +77,10 @@ impl AudioPlayer {
 #[cfg(test)]
 mod tests {
     use ::kithara::{
-        platform::{
-            sync::Arc,
-            time::{Duration, timeout},
-        },
+        platform::{sync::Arc, time::Duration},
         queue::TrackStatus,
     };
-    use kithara_test_utils::kithara;
+    use kithara_test_utils::{kithara, wait_until_blocking};
 
     use super::*;
     use crate::{
@@ -125,13 +122,13 @@ mod tests {
         assert!(player.crossfade_gains(f32::NAN).is_err());
     }
 
-    #[kithara::test(tokio)]
+    #[kithara::test]
     #[case::invalid_json(FfiBeatGridSource::Json { value: "{}".to_owned() })]
     #[case::relative_file(FfiBeatGridSource::File { path: "relative.json".to_owned(), format: FfiBeatGridFormat::BeatGridJson })]
     #[case::invalid_url(FfiBeatGridSource::Url { url: ":invalid".to_owned(), format: FfiBeatGridFormat::BeatGridJson, headers: std::collections::HashMap::new() })]
     #[case::unsupported_scheme(FfiBeatGridSource::Url { url: "file:///grid.json".to_owned(), format: FfiBeatGridFormat::BeatGridJson, headers: std::collections::HashMap::new() })]
     #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(2), ctx = String)]
-    async fn a_refused_grid_keeps_its_occurrence_and_does_not_fail_the_audio(
+    fn a_refused_grid_keeps_its_occurrence_and_does_not_fail_the_audio(
         #[case] source: FfiBeatGridSource,
     ) {
         crate::mock::offline();
@@ -144,27 +141,19 @@ mod tests {
             ..FfiItemConfig::for_test(&file.to_string_lossy())
         });
         let id = item.track_id();
-        let mut state = player.inner.sync.clone();
         player.append(Arc::clone(&item)).expect("audio insertion");
-        loop {
-            hang_tick!(format!("waiting for grid refusal: {:?}", *state.borrow()));
-            let refused = state
-                .borrow_and_update()
-                .tracks
-                .iter()
-                .any(|track| track.item == id && track.reason.is_some());
-            if refused {
-                hang_reset!();
-                break;
-            }
-            let mut remaining = Duration::ZERO;
-            hang_park!(|budget| remaining = budget);
-            timeout(remaining, state.changed())
-                .await
-                .expect("grid refusal arrives within the watchdog budget")
-                .expect("live queue publishes its grid answer");
-            hang_reset!();
-        }
+        hang_tick!(format!("waiting for grid refusal: {id:?}"));
+        hang_park!(|budget| {
+            wait_until_blocking(budget, "prepared-grid refusal", || {
+                player
+                    .sync_snapshot()
+                    .tracks
+                    .iter()
+                    .any(|track| track.item == id && track.reason.is_some())
+            })
+            .expect("grid refusal arrives within the watchdog budget");
+        });
+        hang_reset!();
         assert!(!matches!(
             player
                 .inner
