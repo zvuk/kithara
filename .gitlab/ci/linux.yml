@@ -20,6 +20,27 @@ linux:lint:
   script:
     - just ci lane linux-lint --kind "$KITHARA_PIPELINE_KIND"
 
+linux:skills:
+  extends: .linux-lane
+  timeout: 15 minutes
+  rules:
+    - !reference [.linux-pool, rules]
+    - !reference [.reused-from-draft, rules]
+    - !reference [.repeated-jobs, rules]
+    - if: '$KITHARA_PIPELINE_KIND == "main"'
+      when: on_success
+    - if: '$KITHARA_QUARANTINE_BASE_SHA == null'
+      when: never
+    - if: '$KITHARA_PIPELINE_KIND == "quarantine"'
+      changes: &skill-inputs
+        paths:
+          - docs/skills/**/*
+        compare_to: $KITHARA_QUARANTINE_BASE_SHA
+    - if: '$KITHARA_PIPELINE_KIND == "branch"'
+      changes: *skill-inputs
+  script:
+    - just ci lane skills --kind "$KITHARA_PIPELINE_KIND"
+
 linux:tooling:
   extends: .linux-lane
   timeout: 180 minutes

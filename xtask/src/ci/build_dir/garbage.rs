@@ -128,9 +128,15 @@ pub(super) fn built_after(dir: &Path, time: SystemTime) -> Result<bool> {
     for profile in profiles(dir)? {
         for unit in fingerprint_dirs(&profile)? {
             for file in entries(&unit)? {
-                let written = fs::symlink_metadata(&file)
-                    .and_then(|metadata| metadata.modified())
-                    .with_context(|| format!("reading {}", file.display()))?;
+                let written = match fs::symlink_metadata(&file) {
+                    Ok(metadata) => metadata
+                        .modified()
+                        .with_context(|| format!("reading {}", file.display()))?,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                    Err(error) => {
+                        return Err(error).with_context(|| format!("reading {}", file.display()));
+                    }
+                };
                 if written > time {
                     return Ok(true);
                 }
@@ -237,8 +243,9 @@ fn has_unit_build_dirs(profile: &Path) -> Result<bool> {
 }
 
 fn read_build(unit: usize, kind: &str, file: &Path, record: &Path) -> Result<Option<Build>> {
-    let fingerprint =
-        fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))?;
+    let Some(fingerprint) = read_optional_string(file)? else {
+        return Ok(None);
+    };
     // Cargo clears the hash before rebuilding, leaving the previous JSON until success.
     if fingerprint.is_empty() {
         return Ok(None);
@@ -247,13 +254,21 @@ fn read_build(unit: usize, kind: &str, file: &Path, record: &Path) -> Result<Opt
     if !is_hash(&fingerprint, 16) {
         bail!(unknown(file, "a fingerprint of 16 hex digits"));
     }
-    let text =
-        fs::read_to_string(record).with_context(|| format!("reading {}", record.display()))?;
+    let Some(text) = read_optional_string(record)? else {
+        return Ok(None);
+    };
     let parsed: Fingerprint = serde_json::from_str(&text)
         .with_context(|| unknown(record, "a fingerprint record Cargo writes"))?;
-    let built = fs::metadata(file)
-        .and_then(|metadata| metadata.modified())
-        .with_context(|| format!("reading when {} was built", file.display()))?;
+    let built = match fs::metadata(file) {
+        Ok(metadata) => metadata
+            .modified()
+            .with_context(|| format!("reading when {} was built", file.display()))?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(error)
+                .with_context(|| format!("reading when {} was built", file.display()));
+        }
+    };
     Ok(Some(Build {
         unit,
         kind: kind.to_owned(),
@@ -266,6 +281,14 @@ fn read_build(unit: usize, kind: &str, file: &Path, record: &Path) -> Result<Opt
             .collect(),
         built,
     }))
+}
+
+fn read_optional_string(path: &Path) -> Result<Option<String>> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error).with_context(|| format!("reading {}", path.display())),
+    }
 }
 
 /// The units some build still asks for: the newest build of each unit kind,
@@ -365,10 +388,19 @@ fn file_name(path: &Path) -> Result<&str> {
 /// Cargo's profile directories: `dir` itself, `<profile>` and
 /// `<triple or nested target>/<profile>`, each told by its `.fingerprint` or
 /// Cargo 1.100+ unit-dir `build/<package>/<hash>/fingerprint` tree.
+/// Directories renamed with [`consts::EVICTING_PREFIX`] belong to the evictor
+/// and are skipped so concurrent removal never fails a scan.
 fn profiles(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut candidates = vec![dir.to_path_buf()];
-    for top in subdirectories(dir)? {
-        candidates.extend(subdirectories(&top)?);
+    for top in root_subdirectories(dir)? {
+        if is_evicting(&top) {
+            continue;
+        }
+        for nested in subdirectories(&top)? {
+            if !is_evicting(&nested) {
+                candidates.push(nested);
+            }
+        }
         candidates.push(top);
     }
     let mut found = Vec::new();
@@ -383,9 +415,19 @@ fn profiles(dir: &Path) -> Result<Vec<PathBuf>> {
 /// `dir` and each directory in it: Cargo writes `tmp` and `cargo-timings` at
 /// the top of a target directory, and a lane may nest one target in another.
 pub(super) fn targets(dir: &Path) -> Result<Vec<PathBuf>> {
-    let mut targets = subdirectories(dir)?;
+    let mut targets: Vec<PathBuf> = root_subdirectories(dir)?
+        .into_iter()
+        .filter(|path| !is_evicting(path))
+        .collect();
     targets.push(dir.to_path_buf());
     Ok(targets)
+}
+
+fn is_evicting(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| {
+        name.as_encoded_bytes()
+            .starts_with(consts::EVICTING_PREFIX.as_bytes())
+    })
 }
 
 /// The files and directories Cargo names after a unit in `profile`, each with
@@ -449,8 +491,11 @@ fn removed(path: &Path) -> Result<u64> {
 fn size(dir: &Path) -> Result<u64> {
     let mut bytes = 0_u64;
     for path in entries(dir)? {
-        let metadata =
-            fs::symlink_metadata(&path).with_context(|| format!("reading {}", path.display()))?;
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error).with_context(|| format!("reading {}", path.display())),
+        };
         let held = if metadata.is_dir() {
             size(&path)?
         } else {
@@ -461,33 +506,50 @@ fn size(dir: &Path) -> Result<u64> {
     Ok(bytes)
 }
 
+fn root_subdirectories(dir: &Path) -> Result<Vec<PathBuf>> {
+    filter_directories(root_entries(dir)?)
+}
+
 fn subdirectories(dir: &Path) -> Result<Vec<PathBuf>> {
+    filter_directories(entries(dir)?)
+}
+
+fn filter_directories(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
     let mut found = Vec::new();
-    for path in entries(dir)? {
-        if fs::symlink_metadata(&path)
-            .with_context(|| format!("reading {}", path.display()))?
-            .is_dir()
-        {
-            found.push(path);
+    for path in paths {
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_dir() => found.push(path),
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error).with_context(|| format!("reading {}", path.display())),
         }
     }
     Ok(found)
 }
 
-/// The paths in a directory; none when it does not exist.
+fn root_entries(dir: &Path) -> Result<Vec<PathBuf>> {
+    let listing = fs::read_dir(dir).with_context(|| format!("listing {}", dir.display()))?;
+    collect_entries(dir, listing)
+}
+
+/// The paths in a child directory; none when it does not exist.
 fn entries(dir: &Path) -> Result<Vec<PathBuf>> {
     let listing = match fs::read_dir(dir) {
         Ok(listing) => listing,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error).with_context(|| format!("listing {}", dir.display())),
     };
+    collect_entries(dir, listing)
+}
+
+fn collect_entries(dir: &Path, listing: fs::ReadDir) -> Result<Vec<PathBuf>> {
     let mut paths = Vec::new();
     for entry in listing {
-        paths.push(
-            entry
-                .with_context(|| format!("listing {}", dir.display()))?
-                .path(),
-        );
+        match entry {
+            Ok(entry) => paths.push(entry.path()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error).with_context(|| format!("listing {}", dir.display())),
+        }
     }
     Ok(paths)
 }
@@ -500,7 +562,7 @@ mod tests {
         time::{Duration, SystemTime},
     };
 
-    use super::{built_after, collect};
+    use super::{built_after, collect, filter_directories, profiles, read_build};
     use crate::consts;
 
     /// One build unit the way Cargo lays it out in `profile`: its fingerprint
@@ -903,5 +965,70 @@ mod tests {
         collect(dir.path(), consts::GARBAGE_WINDOW).unwrap();
 
         assert!(!dir.path().join("tmp").exists());
+    }
+
+    #[test]
+    fn profiles_skips_directories_under_eviction() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("debug");
+        Unit {
+            package: "kithara-stream",
+            hash: "00000000000000b1",
+            fingerprint: 12,
+            features: "[]",
+            deps: &[],
+            built: at(48),
+        }
+        .write(&profile);
+
+        let evicting_fp = dir
+            .path()
+            .join(format!("{}x", consts::EVICTING_PREFIX))
+            .join("debug/build/icu_collections/c6de22f6cb7ea110/fingerprint");
+        fs::create_dir_all(&evicting_fp).unwrap();
+        let evicting_json = evicting_fp.join("a.json");
+        fs::write(&evicting_json, "not-valid-json").unwrap();
+        fs::write(evicting_fp.join("a"), "not-a-hash").unwrap();
+
+        assert_eq!(profiles(dir.path()).unwrap(), vec![profile]);
+        collect(dir.path(), consts::GARBAGE_WINDOW).unwrap();
+        assert!(evicting_json.is_file());
+        assert!(profiles(&dir.path().join("missing-root")).is_err());
+    }
+
+    #[test]
+    fn scan_ignores_entries_removed_between_readdir_and_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let fp_dir = dir.path().join("fp");
+        fs::create_dir_all(&fp_dir).unwrap();
+        let hash_file = fp_dir.join("lib-kithara_stream");
+        let record = fp_dir.join("lib-kithara_stream.json");
+        fs::write(&hash_file, hex(12)).unwrap();
+        fs::write(&record, r#"{"features":"[]","deps":[]}"#).unwrap();
+
+        // Record removed between readdir/is_file check and read_to_string.
+        fs::remove_file(&record).unwrap();
+        assert!(
+            read_build(0, "lib-kithara_stream", &hash_file, &record)
+                .unwrap()
+                .is_none()
+        );
+
+        // Hash file removed between readdir and read_to_string.
+        fs::remove_file(&hash_file).unwrap();
+        assert!(
+            read_build(0, "lib-kithara_stream", &hash_file, &record)
+                .unwrap()
+                .is_none()
+        );
+
+        // Child directory removed between readdir and symlink_metadata.
+        let kept = dir.path().join("kept");
+        let vanished = dir.path().join("vanished");
+        fs::create_dir_all(&kept).unwrap();
+        assert_eq!(
+            filter_directories(vec![kept.clone(), vanished]).unwrap(),
+            vec![kept]
+        );
     }
 }

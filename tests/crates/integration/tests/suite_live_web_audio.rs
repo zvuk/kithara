@@ -178,13 +178,11 @@ async fn finish_worker(
     while js_sys::Date::now() < deadline {
         hang_tick!();
         wasm::tick_and_poll(receiver);
-        match done.try_recv() {
-            Ok(()) | Err(mpsc::TryRecvError::Disconnected) => {
-                hang_reset!();
-                return;
-            }
-            Err(mpsc::TryRecvError::Empty) => sleep(PUMP_INTERVAL).await,
+        if !matches!(done.try_recv(), Err(mpsc::TryRecvError::Empty)) {
+            hang_reset!();
+            return;
         }
+        sleep(PUMP_INTERVAL).await;
     }
     panic!("the Worker did not finish cleaning up before the deadline");
 }

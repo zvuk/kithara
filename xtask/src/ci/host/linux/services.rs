@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     fmt::Write as _,
     path::{Path, PathBuf},
 };
@@ -34,7 +35,7 @@ pub(super) fn install(
 ) -> Result<()> {
     super::system::require_linux()?;
     super::system::require_devices(host)?;
-    require_pinned_images(process, host, pins)?;
+    let image_ids = require_pinned_images(process, host, pins)?;
     let cores = std::thread::available_parallelism()
         .context("reading this machine's core count")?
         .get();
@@ -71,16 +72,7 @@ pub(super) fn install(
         install_renewal_timer(root, &deployment)?;
     }
     process.run("systemctl", &["daemon-reload"], "reload systemd")?;
-    for runner in &host.runners {
-        if !matches!(runner.target, RunnerTarget::Github { .. }) {
-            continue;
-        }
-        process.run(
-            "systemctl",
-            &["enable", "--now", &runner.service()],
-            "enable runner service",
-        )?;
-    }
+    activate_github_runners(process, host, pins, &image_ids)?;
     if let Some(manager) = &host.gitlab {
         process.run(
             "systemctl",
@@ -106,6 +98,72 @@ pub(super) fn install(
         )?;
     }
     Ok(())
+}
+
+fn activate_github_runners(
+    process: &Process,
+    host: &LinuxHost,
+    pins: &CiPins,
+    image_ids: &BTreeMap<String, String>,
+) -> Result<()> {
+    for runner in &host.runners {
+        if !matches!(runner.target, RunnerTarget::Github { .. }) {
+            continue;
+        }
+        process.run(
+            "systemctl",
+            &["enable", "--now", &runner.service()],
+            "enable runner service",
+        )?;
+        let tag = super::container::image(runner, pins)?;
+        if let Some(expected_image) = image_ids.get(&tag) {
+            restart_if_stale_image(process, runner, expected_image)?;
+        }
+    }
+    Ok(())
+}
+
+/// Restart an already-running ephemeral runner container whose image digest no
+/// longer matches its floating tag. `systemctl enable --now` leaves active
+/// services untouched, which otherwise strands idle runners on the previous
+/// image until a job lands on them.
+fn restart_if_stale_image(
+    process: &Process,
+    runner: &LinuxRunner,
+    expected_image: &str,
+) -> Result<()> {
+    if expected_image.is_empty() {
+        return Ok(());
+    }
+    let container_name = super::container::name(runner);
+    let Ok(running_image) = process.capture(
+        "docker",
+        &[
+            "container",
+            "inspect",
+            "--format",
+            "{{.Image}}",
+            &container_name,
+        ],
+        "read running runner container image",
+    ) else {
+        return Ok(());
+    };
+    if running_image.is_empty() || running_image == expected_image {
+        return Ok(());
+    }
+    info!(
+        service = runner.service(),
+        container = %container_name,
+        running_image = %running_image,
+        expected_image,
+        "restarting runner service onto updated image"
+    );
+    process.run(
+        "systemctl",
+        &["restart", &runner.service()],
+        "restart runner service onto updated image",
+    )
 }
 
 /// The toolchain and runner image of every flavour this profile uses, each
@@ -175,19 +233,25 @@ fn installed_images(host: &LinuxHost, pins: &CiPins) -> Result<Vec<String>> {
 /// and is a missing build. The pins move with the repository and the images are
 /// built by hand here, so the two drift apart on their own; this is where the
 /// drift becomes a sentence instead of a symptom.
-fn require_pinned_images(process: &Process, host: &LinuxHost, pins: &CiPins) -> Result<()> {
-    let missing: Vec<String> = required_images(host, pins)?
-        .into_iter()
-        .filter(|image| {
-            process
-                .capture(
-                    "docker",
-                    &["image", "inspect", "--format", "{{.Id}}", image.as_str()],
-                    "look for a pinned runner image",
-                )
-                .is_err()
-        })
-        .collect();
+fn require_pinned_images(
+    process: &Process,
+    host: &LinuxHost,
+    pins: &CiPins,
+) -> Result<BTreeMap<String, String>> {
+    let mut image_ids = BTreeMap::new();
+    let mut missing = Vec::new();
+    for image in required_images(host, pins)? {
+        match process.capture(
+            "docker",
+            &["image", "inspect", "--format", "{{.Id}}", image.as_str()],
+            "look for a pinned runner image",
+        ) {
+            Ok(id) => {
+                image_ids.insert(image, id);
+            }
+            Err(_) => missing.push(image),
+        }
+    }
     if !missing.is_empty() {
         bail!(
             "this machine has no image for {}; the pins name it but nothing built it here. \
@@ -226,7 +290,7 @@ fn require_pinned_images(process: &Process, host: &LinuxHost, pins: &CiPins) -> 
             }
         }
     }
-    Ok(())
+    Ok(image_ids)
 }
 
 /// The host keeps every image generation it has ever built, and nothing else
@@ -532,10 +596,10 @@ fn unit(
 
     writeln!(
         unit,
-        "\nExecStopPost=-/usr/bin/docker rm -f kithara-ci-{name}\n\n\
+        "\nExecStopPost=-/usr/bin/docker rm -f {container_name}\n\n\
          [Install]\n\
          WantedBy=multi-user.target",
-        name = runner.name,
+        container_name = job.name,
     )?;
     Ok(unit)
 }
@@ -1115,5 +1179,114 @@ mod tests {
             assert!(unit.contains("--ulimit nice=40:40"), "{unit}");
             assert!(!unit.contains("docker.sock"), "{unit}");
         }
+    }
+
+    #[test]
+    fn activate_github_runners_restarts_only_containers_running_stale_images() {
+        let host = host_fixture();
+        let pins = &fixture().pins;
+        let plain_tag = floating_tag(&pins.linux_runner_image).expect("plain floating tag");
+        let android_tag =
+            floating_tag(&pins.linux_android_runner_image).expect("android floating tag");
+
+        let fresh_plain = host.runner("kithara-ci-octocat").expect("fresh plain");
+        let stale_plain = host.runner("kithara-ci-hubot").expect("stale plain");
+        let stale_android = host
+            .runner("kithara-ci-octocat-android")
+            .expect("stale android");
+        let fresh_plain_container = super::super::container::name(fresh_plain);
+        let stale_plain_container = super::super::container::name(stale_plain);
+        let stale_android_container = super::super::container::name(stale_android);
+
+        let recording = Recording::default()
+            .with_reply(
+                &[
+                    "docker", "image", "inspect", "--format", "{{.Id}}", &plain_tag,
+                ],
+                "sha256:new-plain",
+            )
+            .with_reply(
+                &[
+                    "docker",
+                    "image",
+                    "inspect",
+                    "--format",
+                    "{{.Id}}",
+                    &android_tag,
+                ],
+                "sha256:new-android",
+            )
+            .with_reply(
+                &[
+                    "docker",
+                    "container",
+                    "inspect",
+                    "--format",
+                    "{{.Image}}",
+                    &fresh_plain_container,
+                ],
+                "sha256:new-plain",
+            )
+            .with_reply(
+                &[
+                    "docker",
+                    "container",
+                    "inspect",
+                    "--format",
+                    "{{.Image}}",
+                    &stale_plain_container,
+                ],
+                "sha256:old-plain",
+            )
+            .with_reply(
+                &[
+                    "docker",
+                    "container",
+                    "inspect",
+                    "--format",
+                    "{{.Image}}",
+                    &stale_android_container,
+                ],
+                "sha256:old-android",
+            );
+        let process = Process::recording(Path::new("/"), recording);
+
+        let image_ids =
+            require_pinned_images(&process, &host, pins).expect("pinned images resolved");
+        activate_github_runners(&process, &host, pins, &image_ids)
+            .expect("github runners activated");
+
+        let steps = process.recorded().expect("recording").steps().to_vec();
+        let enabled: Vec<&str> = steps
+            .iter()
+            .filter(|step| {
+                step.program == "systemctl"
+                    && step.args.first().map(String::as_str) == Some("enable")
+            })
+            .filter_map(|step| step.args.get(2).map(String::as_str))
+            .collect();
+        let restarted: std::collections::BTreeSet<String> = steps
+            .iter()
+            .filter(|step| {
+                step.program == "systemctl"
+                    && step.args.first().map(String::as_str) == Some("restart")
+            })
+            .filter_map(|step| step.args.get(1).cloned())
+            .collect();
+
+        for runner in &host.runners {
+            if matches!(runner.target, RunnerTarget::Github { .. }) {
+                assert!(
+                    enabled.contains(&runner.service().as_str()),
+                    "missing enable for {}: {enabled:?}",
+                    runner.service()
+                );
+            }
+        }
+        assert_eq!(
+            restarted,
+            std::collections::BTreeSet::from([stale_plain.service(), stale_android.service()]),
+            "only stale running containers should be restarted"
+        );
     }
 }
