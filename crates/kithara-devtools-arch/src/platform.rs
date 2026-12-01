@@ -12,6 +12,8 @@ use syn::{
     visit::{self, Visit},
 };
 
+use super::apple_cfg;
+
 /// Find the supplied Rust target roots declaring a test for the requested platform.
 ///
 /// # Errors
@@ -19,10 +21,33 @@ use syn::{
 pub fn test_targets_for_platform(roots: &[&Path], platform: &str) -> Result<BTreeSet<PathBuf>> {
     let ident = platform.replace('-', "_");
     let prefix = format!("platform_{ident}_");
+    matching_targets(
+        roots,
+        SourceQuery::Test {
+            ident: &ident,
+            prefix: &prefix,
+        },
+    )
+}
+
+/// Find Cargo target roots with Apple-specific source predicates.
+/// # Errors
+/// Returns an error when a reachable Rust source cannot be read or parsed.
+pub fn apple_cfg_targets(roots: &[&Path]) -> Result<BTreeSet<PathBuf>> {
+    matching_targets(roots, SourceQuery::AppleCfg)
+}
+
+#[derive(Clone, Copy)]
+enum SourceQuery<'a> {
+    Test { ident: &'a str, prefix: &'a str },
+    AppleCfg,
+}
+
+fn matching_targets(roots: &[&Path], query: SourceQuery<'_>) -> Result<BTreeSet<PathBuf>> {
     let mut cache = PlatformScanCache::default();
     let mut matching = BTreeSet::new();
     for &root in roots {
-        if cache.target_declares_platform(root, &ident, &prefix)? {
+        if cache.target_matches(root, query)? {
             matching.insert(root.to_path_buf());
         }
     }
@@ -36,16 +61,11 @@ struct PlatformScanCache {
 
 struct CachedFile {
     children: Vec<(PathBuf, bool)>,
-    declares_platform: bool,
+    matched: bool,
 }
 
 impl PlatformScanCache {
-    fn target_declares_platform(
-        &mut self,
-        root_src: &Path,
-        platform_ident: &str,
-        platform_prefix: &str,
-    ) -> Result<bool> {
+    fn target_matches(&mut self, root_src: &Path, query: SourceQuery<'_>) -> Result<bool> {
         let mut visited: BTreeSet<PathBuf> = BTreeSet::new();
         let mut pending: Vec<(PathBuf, bool)> = vec![(root_src.to_path_buf(), true)];
 
@@ -57,11 +77,11 @@ impl PlatformScanCache {
             }
             let key = (canonical.clone(), is_root);
             if !self.files.contains_key(&key) {
-                let scanned = scan_rust_file(&canonical, is_root, platform_ident, platform_prefix)?;
+                let scanned = scan_rust_file(&canonical, is_root, query)?;
                 self.files.insert(key.clone(), scanned);
             }
             let cached = &self.files[&key];
-            if cached.declares_platform {
+            if cached.matched {
                 return Ok(true);
             }
             pending.extend(cached.children.iter().cloned());
@@ -70,12 +90,7 @@ impl PlatformScanCache {
     }
 }
 
-fn scan_rust_file(
-    path: &Path,
-    is_root: bool,
-    platform_ident: &str,
-    platform_prefix: &str,
-) -> Result<CachedFile> {
+fn scan_rust_file(path: &Path, is_root: bool, query: SourceQuery<'_>) -> Result<CachedFile> {
     let source =
         fs::read_to_string(path).with_context(|| format!("read Rust source {}", path.display()))?;
     let ast = syn::parse_file(&source)
@@ -89,28 +104,26 @@ fn scan_rust_file(
     let mut visitor = FilePlatformVisitor {
         base_dir,
         file_stem,
-        platform_ident,
-        platform_prefix,
+        query,
         is_root,
         inline_dirs: Vec::new(),
         children: Vec::new(),
-        declares_platform: false,
+        matched: false,
     };
     visitor.visit_file(&ast);
     Ok(CachedFile {
         children: visitor.children,
-        declares_platform: visitor.declares_platform,
+        matched: visitor.matched,
     })
 }
 
 struct FilePlatformVisitor<'a> {
-    platform_ident: &'a str,
-    platform_prefix: &'a str,
+    query: SourceQuery<'a>,
     base_dir: PathBuf,
     file_stem: String,
     children: Vec<(PathBuf, bool)>,
     inline_dirs: Vec<PathBuf>,
-    declares_platform: bool,
+    matched: bool,
     is_root: bool,
 }
 
@@ -136,14 +149,26 @@ impl FilePlatformVisitor<'_> {
 
 impl<'ast> Visit<'ast> for FilePlatformVisitor<'_> {
     fn visit_item_fn(&mut self, node: &'ast ItemFn) {
-        if !self.declares_platform
-            && (attrs_declare_platform(&node.attrs, self.platform_ident)
-                || (attrs_have_test_marker(&node.attrs)
-                    && node.sig.ident.to_string().starts_with(self.platform_prefix)))
-        {
-            self.declares_platform = true;
+        if !self.matched {
+            self.matched = match self.query {
+                SourceQuery::Test { ident, prefix } => {
+                    attrs_declare_platform(&node.attrs, ident)
+                        || (attrs_have_test_marker(&node.attrs)
+                            && node.sig.ident.to_string().starts_with(prefix))
+                }
+                SourceQuery::AppleCfg => {
+                    attrs_declare_platform(&node.attrs, "apple")
+                        || attrs_declare_platform(&node.attrs, "ios")
+                }
+            };
         }
         visit::visit_item_fn(self, node);
+    }
+
+    fn visit_attribute(&mut self, node: &'ast Attribute) {
+        if matches!(self.query, SourceQuery::AppleCfg) {
+            self.matched |= apple_cfg::in_meta(&node.meta);
+        }
     }
 
     fn visit_item_mod(&mut self, node: &'ast ItemMod) {
@@ -158,6 +183,7 @@ impl<'ast> Visit<'ast> for FilePlatformVisitor<'_> {
             self.inline_dirs.pop();
             return;
         }
+        visit::visit_item_mod(self, node);
         if !explicit_paths.is_empty() {
             let dir = self.path_attr_dir();
             for rel in explicit_paths {
@@ -194,14 +220,17 @@ impl<'ast> Visit<'ast> for FilePlatformVisitor<'_> {
                 self.children.push((candidate, self.is_root));
             }
         }
-        if !self.declares_platform
-            && tokens_declare_platform(
-                node.tokens.clone(),
-                self.platform_ident,
-                self.platform_prefix,
-            )
-        {
-            self.declares_platform = true;
+        if !self.matched {
+            self.matched = match self.query {
+                SourceQuery::Test { ident, prefix } => {
+                    tokens_declare_platform(node.tokens.clone(), ident, prefix)
+                }
+                SourceQuery::AppleCfg => {
+                    apple_cfg::in_tokens(node.tokens.clone())
+                        || tokens_declare_platform(node.tokens.clone(), "apple", "platform_apple_")
+                        || tokens_declare_platform(node.tokens.clone(), "ios", "platform_ios_")
+                }
+            };
         }
         visit::visit_macro(self, node);
     }
@@ -345,4 +374,41 @@ fn bracket_attr_declares_platform(tokens: TokenStream, platform_ident: &str) -> 
     let is_test = path_idents.last().is_some_and(|ident| ident == "test");
     let is_case = path_idents.first().is_some_and(|ident| ident == "case");
     (is_test || is_case) && platform_kv(args.stream()).as_deref() == Some(platform_ident)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apple_cfg_follows_target_modules_and_macro_conditions() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let platform = root.join("platform.rs");
+        let dynamic = root.join("dynamic.rs");
+        let portable = root.join("portable.rs");
+        fs::write(&platform, "#[path = \"custom.rs\"] mod implementation;").unwrap();
+        fs::write(
+            root.join("custom.rs"),
+            "#[cfg(target_os = \"ios\")] fn ios() {}",
+        )
+        .unwrap();
+        fs::write(
+            &dynamic,
+            r#"cfg_if! { if #[cfg(target_vendor = "apple")] { fn apple() {} } }"#,
+        )
+        .unwrap();
+        fs::write(
+            &portable,
+            r##"const EXAMPLE: &str = r#"#[cfg(target_os = "macos")]"#;
+                #[cfg(target_os = "linux")] fn linux() {}
+                fn portable() -> bool { cfg!(target_os = "macos") }"##,
+        )
+        .unwrap();
+
+        assert_eq!(
+            apple_cfg_targets(&[&platform, &dynamic, &portable]).unwrap(),
+            BTreeSet::from([dynamic, platform])
+        );
+    }
 }

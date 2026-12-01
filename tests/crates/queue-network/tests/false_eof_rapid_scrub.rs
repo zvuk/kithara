@@ -19,7 +19,7 @@ use kithara_app::pools::AppPools;
 use kithara_integration_tests::{
     event::TestEvent,
     kithara,
-    offline::{AppQueueFixture, app_track_source, insecure_app_queue},
+    offline::{AppQueueFixture, app_track_source, live_app_queue, prod_document},
     usdt_trace::scope,
     waits::wait_for_loader_done_event,
 };
@@ -59,7 +59,7 @@ const OUTCOME_BUDGET: Duration = Duration::from_secs(45);
 const MIN_POST_SEEK_GROWTH_SECS: f64 = 1.0;
 
 async fn build_ctx() -> AppQueueFixture {
-    insecure_app_queue().await
+    live_app_queue(prod_document()).await
 }
 
 struct DecodedChunks {

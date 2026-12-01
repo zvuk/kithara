@@ -1,4 +1,4 @@
 mod command;
 mod demo;
 
-pub(crate) use command::{AppleCommand, copy_dir_all, run};
+pub(crate) use command::{AppleCommand, copy_dir_all, require_local_framework, run};
