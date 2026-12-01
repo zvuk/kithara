@@ -78,6 +78,7 @@ pub struct LinkObservation {
     pub loads: Vec<(TrackId, Seq)>,
     pub cues: Vec<(TrackId, Seq)>,
     pub starts: Vec<(TrackId, Seq)>,
+    pub play_requests: Vec<(TrackId, When<SessionFrame>)>,
     pub commands: Vec<(TrackId, Seq)>,
     pub seeks: Vec<(TrackId, LinkReceiptOrigin, Seq)>,
     pub seek_applied: Vec<(TrackId, Seq, bool)>,
@@ -616,6 +617,10 @@ impl Player for ObservedTrack {
                 _ => None,
             }
         });
+        let play = match &command {
+            TrackCommand::Play { at } => Some(*at),
+            _ => None,
+        };
         let result = self.inner.apply(command, out);
         if let Some(mut entry) = traced {
             let admission =
@@ -658,6 +663,12 @@ impl Player for ObservedTrack {
             observation.timeline.push(admission);
         }
         let seq = result?;
+        if let Some(at) = play {
+            self.observation
+                .lock()
+                .play_requests
+                .push((self.inner.snapshot().item, at));
+        }
         self.record_native_seek(seq, native, seek_origin);
         if let Some(seq) = seq
             && let Some(origin) = seek_origin
