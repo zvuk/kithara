@@ -162,7 +162,7 @@ where
             return Err(ArtifactLoadError::Cancelled { kind: T::KIND });
         }
         match &request.src {
-            ResourceSrc::Path(path) => checked(read_file::<T>(path.clone()).await?, check),
+            ResourceSrc::Path(path) => checked(decode(read_file::<T>(path.clone()).await?)?, check),
             ResourceSrc::Url(url) => {
                 self.read_stored(url, request.headers.as_ref(), cancel, check)
                     .await
@@ -237,8 +237,8 @@ where
         let read = task::spawn_blocking(move || stored_bytes::<T, _>(&reader, &stored_url))
             .await
             .map_err(|_| ArtifactLoadError::Cancelled { kind: T::KIND })?;
-        let rejected = match read.and_then(|bytes| checked::<T, F>(bytes, check)) {
-            Ok(document) => return Ok(document),
+        let rejected = match read.and_then(decode::<T>) {
+            Ok(document) => return checked(document, check),
             Err(
                 error @ (ArtifactLoadError::Decode { .. } | ArtifactLoadError::TooLarge { .. }),
             ) => error,
@@ -372,7 +372,7 @@ where
         writer.fail(error.to_string());
         return Err(fetch_failure::<T>(url, error));
     }
-    match checked::<T, F>(bytes, check) {
+    match decode::<T>(bytes).and_then(|document| checked(document, check)) {
         Ok(_) if cancel.is_cancelled() => {
             writer.fail("the read was cancelled".to_owned());
             Err(ArtifactLoadError::Cancelled { kind: T::KIND })
@@ -398,10 +398,9 @@ fn decode<T: ArtifactDocument>(bytes: Vec<u8>) -> Result<T, ArtifactLoadError> {
 }
 
 fn checked<T: ArtifactDocument, F: FnOnce(&T) -> Result<(), String>>(
-    bytes: Vec<u8>,
+    document: T,
     check: F,
 ) -> Result<T, ArtifactLoadError> {
-    let document = decode(bytes)?;
     check(&document).map_err(|reason| ArtifactLoadError::Decode {
         kind: T::KIND,
         reason,

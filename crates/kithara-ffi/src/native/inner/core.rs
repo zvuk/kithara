@@ -83,6 +83,7 @@ impl NativeInner {
         let playback_order = playback_order.try_into()?;
         let action_at_item_end = action_at_item_end.try_into()?;
         let crossfade = crossfade_settings.try_into()?;
+        let items = Arc::new(Mutex::new(ItemRegistry::default()));
         let queue_owner = session::insert_with(|worker, settings| {
             let warp = player_warp();
             let track = TrackSettings::builder()
@@ -108,7 +109,7 @@ impl NativeInner {
                 .action_at_item_end(action_at_item_end)
                 .settings(QueueSettings::builder().crossfade(crossfade).build())
                 .build();
-            PreparedQueue::new(FfiQueue::new(queue_config))
+            PreparedQueue::new(FfiQueue::new(queue_config), Arc::clone(&items))
         })?;
         let queue = queue_owner.control().queue.clone();
         let sync = queue_owner.control().sync.clone();
@@ -127,7 +128,7 @@ impl NativeInner {
             shutdown: cancel,
             observer: Mutex::default(),
             event_bridge: Mutex::default(),
-            items: Arc::new(Mutex::default()),
+            items,
         };
         inner.setup_network(auth_token);
         Ok(inner)

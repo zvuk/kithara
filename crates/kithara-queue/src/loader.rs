@@ -112,15 +112,12 @@ where
         let runtime = self.runtime.as_ref().ok_or(QueueError::NoRuntime)?;
         let postbox = self.postbox.clone();
         drop(spawn_on(runtime, async move {
-            let grid = match &read.source {
-                Ok(source) => read
-                    .config
-                    .artifact_fetch()
-                    .beat_grid(source, &read.token)
-                    .await
-                    .map_err(|error| error.to_string()),
-                Err(reason) => Err(reason.clone()),
-            };
+            let grid = read
+                .config
+                .artifact_fetch()
+                .beat_grid(&read.source, &read.token)
+                .await
+                .map_err(|error| error.to_string());
             if read.token.is_cancelled() {
                 return;
             }

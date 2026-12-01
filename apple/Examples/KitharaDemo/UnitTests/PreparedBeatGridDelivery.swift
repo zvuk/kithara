@@ -36,10 +36,7 @@ extension IntegrationRegressionsIOS {
         defer { observation.cancel() }
         for item in items { try player.append(item) }
         player.play()
-        let deadline = ContinuousClock.now.advanced(by: .seconds(20))
-        while ContinuousClock.now < deadline, capture.synchronized.count < 3 || player.currentAudioItem?.uuid != 603 {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        try #require(await contractFact { capture.synchronized.count == 3 && player.currentAudioItem?.uuid == 603 })
         #expect(capture.synchronized == Set([601, 602, 603]))
         #expect(player.currentAudioItem?.uuid == 603)
         #expect(player.synchronization.requested)

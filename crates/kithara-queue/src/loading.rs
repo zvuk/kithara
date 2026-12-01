@@ -46,7 +46,7 @@ where
     pub(crate) number: u64,
     pub(crate) token: CancelToken,
     pub(crate) config: ResourceConfig<S>,
-    pub(crate) source: Result<BeatGridSource, String>,
+    pub(crate) source: BeatGridSource,
 }
 
 /// One read of a track's analysis document, as the queue hands it to the

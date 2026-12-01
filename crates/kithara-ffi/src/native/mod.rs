@@ -1,7 +1,7 @@
 #[cfg(target_os = "android")]
 pub(crate) mod android;
 pub mod asset;
-mod beat_grid;
+pub(crate) mod beat_grid;
 pub(crate) mod bridge;
 pub mod cipher;
 pub mod config;

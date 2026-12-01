@@ -636,11 +636,6 @@ fileprivate struct FfiConverterData: FfiConverterRustBuffer {
 public protocol AudioPlayerProtocol: AnyObject, Sendable {
 
     /**
-     * Whether the queue's renderer currently holds pitch against speed.
-     */
-    func keyLock()  -> Bool
-
-    /**
      * The Host's confirmed tempo target in BPM.
      *
      * # Errors
@@ -1076,17 +1071,6 @@ public convenience init(config: FfiPlayerConfig)throws  {
 
 
 
-
-    /**
-     * Whether the queue's renderer currently holds pitch against speed.
-     */
-open func keyLock() -> Bool  {
-    return try!  FfiConverterBool.lift(try! rustCall() {
-    uniffi_kithara_ffi_fn_method_audioplayer_key_lock(
-            self.uniffiCloneHandle(),$0
-    )
-})
-}
 
     /**
      * The Host's confirmed tempo target in BPM.
@@ -10476,9 +10460,6 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_kithara_ffi_checksum_method_ffioutputmeter_release() != 14396) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_kithara_ffi_checksum_method_audioplayer_key_lock() != 54240) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_kithara_ffi_checksum_method_audioplayer_session_tempo() != 12607) {

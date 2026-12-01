@@ -103,7 +103,7 @@ where
         }
     }
 
-    pub(crate) fn beat_grid(&self) -> Option<&Result<BeatGridSource, String>> {
+    pub(crate) fn beat_grid(&self) -> Option<&BeatGridSource> {
         match self {
             Self::Config(config) => config.beat_grid(),
             Self::Uri(_) => None,
@@ -393,7 +393,7 @@ where
         self.events.push(QueueEvent::TrackBeatGridChanged { id });
     }
 
-    pub(crate) fn beat_grid_request(&self, id: TrackId) -> Option<Result<BeatGridSource, String>> {
+    pub(crate) fn beat_grid_request(&self, id: TrackId) -> Option<BeatGridSource> {
         self.find(id)?.source.beat_grid().cloned()
     }
 
@@ -774,7 +774,7 @@ mod tests {
         let config =
             ResourceConfig::for_src(ResourceSrc::parse("https://x/a.mp3").expect("source URL"))
                 .store(AssetStore::builder(pools()).build())
-                .beat_grid(Ok(BeatGridSource::Json("{}".to_owned())))
+                .beat_grid(BeatGridSource::Json("{}".to_owned()))
                 .build();
         tracks.record_mut(id).expect("queued occurrence").source = config.into();
         let master = CancelToken::never();

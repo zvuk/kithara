@@ -2,7 +2,10 @@ use std::task::Waker;
 
 use kithara::{
     link::{GridAnswer, GridRefusal, LinkedPlayer, SyncStatus, TempoTrajectory},
-    platform::tokio::sync::watch,
+    platform::{
+        sync::{Arc, Mutex},
+        tokio::sync::watch,
+    },
     play::{
         DeckControl, DeckMixerConfig, DeckPass, HostedDeck, Outbox, PlayError, PlayWorker, Player,
         ResourcePrep, Track, TrackReceipt,
@@ -13,12 +16,14 @@ use kithara_signal::{FrameCount, SessionFrame};
 
 use crate::{
     pools::{FfiPools, FfiQueue, FfiQueueControl},
+    registry::ItemRegistry,
     types::{FfiSyncSnapshot, FfiSyncStatus, FfiTrackSync},
 };
 
 /// Native surface projection of the linked queue; the queue retains all playback state.
 pub(crate) struct PreparedQueue {
     queue: FfiQueue,
+    items: Arc<Mutex<ItemRegistry>>,
     delivered: Vec<(kithara::events::TrackId, Option<Seq>)>,
     state: watch::Sender<FfiSyncSnapshot>,
 }
@@ -29,10 +34,11 @@ pub(crate) struct PreparedQueueControl {
 }
 
 impl PreparedQueue {
-    pub(crate) fn new(queue: FfiQueue) -> Self {
+    pub(crate) fn new(queue: FfiQueue, items: Arc<Mutex<ItemRegistry>>) -> Self {
         let (state, _) = watch::channel(FfiSyncSnapshot::default());
         Self {
             queue,
+            items,
             delivered: Vec::new(),
             state,
         }
@@ -45,6 +51,7 @@ impl PreparedQueue {
                 .any(|track| track.snapshot().track.item == *id)
         });
         let control = self.queue.control();
+        let items = &self.items;
         for track in self.queue.tracks_mut() {
             let id = track.snapshot().track.item;
             let request = track.source_request();
@@ -58,15 +65,25 @@ impl PreparedQueue {
             let Some(entry) = control.track(id) else {
                 continue;
             };
-            let model = match entry.beat_grid() {
-                Some(Ok(model)) => Ok((**model).clone()),
-                Some(Err(reason)) => Err(GridRefusal {
-                    reason: reason.clone(),
-                }),
-                None if entry.beat_grid_requested => continue,
-                None => Err(GridRefusal {
-                    reason: "this item has no prepared beat grid".to_owned(),
-                }),
+            let refusal = items
+                .lock()
+                .get(&id)
+                .and_then(|item| item.beat_grid().err());
+            let model = if let Some(reason) = refusal {
+                Err(GridRefusal {
+                    reason: reason.to_string(),
+                })
+            } else {
+                match entry.beat_grid() {
+                    Some(Ok(model)) => Ok((**model).clone()),
+                    Some(Err(reason)) => Err(GridRefusal {
+                        reason: reason.clone(),
+                    }),
+                    None if entry.beat_grid_requested => continue,
+                    None => Err(GridRefusal {
+                        reason: "this item has no prepared beat grid".to_owned(),
+                    }),
+                }
             };
             LinkedPlayer::grid(track, GridAnswer { item: id, model }, out);
             self.delivered.retain(|(item, _)| *item != id);
@@ -88,13 +105,21 @@ impl PreparedQueue {
                     SyncStatus::Unsyncable => FfiSyncStatus::Unsyncable,
                     SyncStatus::Correcting { .. } => FfiSyncStatus::Correcting,
                 };
-                let reason = control.track(snapshot.track.item).and_then(|entry| {
-                    entry
-                        .beat_grid()
-                        .as_ref()
-                        .and_then(|grid| grid.as_ref().err())
-                        .cloned()
-                });
+                let refusal = self
+                    .items
+                    .lock()
+                    .get(&snapshot.track.item)
+                    .and_then(|item| item.beat_grid().err());
+                let reason = match refusal {
+                    Some(error) => Some(error.to_string()),
+                    None => control.track(snapshot.track.item).and_then(|entry| {
+                        entry
+                            .beat_grid()
+                            .as_ref()
+                            .and_then(|grid| grid.as_ref().err())
+                            .cloned()
+                    }),
+                };
                 FfiTrackSync {
                     item: snapshot.track.item,
                     status,

@@ -80,7 +80,7 @@ where
     pub(crate) analysis: Option<ArtifactRequest>,
     /// Prepared synchronization geometry, read independently of audio decoding.
     #[config(skip = "read as the track's prepared beat grid")]
-    pub(crate) beat_grid: Option<Result<BeatGridSource, String>>,
+    pub(crate) beat_grid: Option<BeatGridSource>,
     /// Unified event bus for streaming, decode, and audio events.
     #[config(skip = "transferred to the event bus", builder(name = events))]
     pub(crate) bus: Option<EventBus>,

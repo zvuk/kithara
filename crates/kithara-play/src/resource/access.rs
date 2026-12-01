@@ -33,7 +33,7 @@ where
 
     /// Prepared synchronization input belonging to this source.
     #[must_use]
-    pub const fn beat_grid(&self) -> Option<&Result<BeatGridSource, String>> {
+    pub const fn beat_grid(&self) -> Option<&BeatGridSource> {
         self.beat_grid.as_ref()
     }
 

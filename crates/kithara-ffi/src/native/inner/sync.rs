@@ -52,14 +52,6 @@ impl AudioPlayer {
         session::with_active(|host| host.set_tempo(tempo)).map_err(Into::into)
     }
 
-    /// Whether the queue's renderer currently holds pitch against speed.
-    pub fn key_lock(&self) -> bool {
-        self.inner
-            .queue
-            .applied_controls()
-            .is_some_and(|controls| controls.pitch().keylock())
-    }
-
     /// Sets pitch holding for current and later tracks through the queue.
     ///
     /// # Errors
@@ -84,14 +76,20 @@ impl AudioPlayer {
 
 #[cfg(test)]
 mod tests {
-    use ::kithara::{platform::sync::Arc, queue::TrackStatus};
+    use ::kithara::{
+        platform::{
+            sync::Arc,
+            time::{Duration, timeout},
+        },
+        queue::TrackStatus,
+    };
     use kithara_test_utils::kithara;
 
     use super::*;
     use crate::{
         config::FfiPlayerConfig,
         item::AudioPlayerItem,
-        types::{FfiBeatGridSource, FfiItemConfig, FfiSyncStatus},
+        types::{FfiBeatGridFormat, FfiBeatGridSource, FfiItemConfig, FfiSyncStatus},
     };
 
     #[kithara::test]
@@ -109,7 +107,7 @@ mod tests {
         player.set_sync(false).expect("opt out");
         assert!(!player.sync_snapshot().requested);
         assert!(
-            !player.key_lock(),
+            player.sync_snapshot().key_lock.is_none(),
             "without a track no renderer has applied pitch holding"
         );
         let original = player.session_tempo().expect("Host tempo");
@@ -128,34 +126,44 @@ mod tests {
     }
 
     #[kithara::test(tokio)]
-    async fn a_refused_grid_keeps_its_occurrence_and_does_not_fail_the_audio() {
+    #[case::invalid_json(FfiBeatGridSource::Json { value: "{}".to_owned() })]
+    #[case::relative_file(FfiBeatGridSource::File { path: "relative.json".to_owned(), format: FfiBeatGridFormat::BeatGridJson })]
+    #[case::invalid_url(FfiBeatGridSource::Url { url: ":invalid".to_owned(), format: FfiBeatGridFormat::BeatGridJson, headers: std::collections::HashMap::new() })]
+    #[case::unsupported_scheme(FfiBeatGridSource::Url { url: "file:///grid.json".to_owned(), format: FfiBeatGridFormat::BeatGridJson, headers: std::collections::HashMap::new() })]
+    #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(2), ctx = String)]
+    async fn a_refused_grid_keeps_its_occurrence_and_does_not_fail_the_audio(
+        #[case] source: FfiBeatGridSource,
+    ) {
         crate::mock::offline();
         let player = AudioPlayer::new(FfiPlayerConfig::for_test()).expect("SDK player");
         let file = kithara_test_fixtures::assets::fixed_constant_wav_cd_half_4096()
             .path()
             .expect("short WAV");
         let item = AudioPlayerItem::new(FfiItemConfig {
-            beat_grid: Some(FfiBeatGridSource::Json {
-                value: "{}".to_owned(),
-            }),
+            beat_grid: Some(source),
             ..FfiItemConfig::for_test(&file.to_string_lossy())
         });
         let id = item.track_id();
         let mut state = player.inner.sync.clone();
         player.append(Arc::clone(&item)).expect("audio insertion");
         loop {
+            hang_tick!(format!("waiting for grid refusal: {:?}", *state.borrow()));
             let refused = state
                 .borrow_and_update()
                 .tracks
                 .iter()
                 .any(|track| track.item == id && track.reason.is_some());
             if refused {
+                hang_reset!();
                 break;
             }
-            state
-                .changed()
+            let mut remaining = Duration::ZERO;
+            hang_park!(|budget| remaining = budget);
+            timeout(remaining, state.changed())
                 .await
+                .expect("grid refusal arrives within the watchdog budget")
                 .expect("live queue publishes its grid answer");
+            hang_reset!();
         }
         assert!(!matches!(
             player

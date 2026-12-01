@@ -198,6 +198,39 @@ async fn foreign_prepared_analysis_is_refused_before_it_is_cached() {
 }
 
 #[kithara::test(native, tokio)]
+async fn a_foreign_token_does_not_evict_a_valid_cached_analysis() {
+    let mut bytes = Vec::new();
+    prepared_analysis()
+        .write_to(&mut bytes)
+        .expect("encode fixture");
+    let served = Served::new(bytes).await;
+    let config = track(audio(), memory_store());
+    let source = |token: &str| BeatGridSource::Analysis {
+        request: request(served.url()),
+        token: token.into(),
+    };
+    let expected = config
+        .artifact_fetch()
+        .beat_grid(&source("prepared"), &CancelToken::never())
+        .await
+        .expect("valid document is stored");
+    assert!(matches!(
+        config
+            .artifact_fetch()
+            .beat_grid(&source("foreign"), &CancelToken::never())
+            .await,
+        Err(ArtifactLoadError::Decode { .. })
+    ));
+    let retained = config
+        .artifact_fetch()
+        .beat_grid(&source("prepared"), &CancelToken::never())
+        .await
+        .expect("the original recording still reads");
+    assert_eq!(retained, expected);
+    assert_eq!(served.requests.count(), 1, "valid URL bytes remain cached");
+}
+
+#[kithara::test(native, tokio)]
 async fn inline_grid_never_interprets_a_string_as_an_address() {
     let config = ResourceConfig::<TestPools>::for_src(audio())
         .store(memory_store())

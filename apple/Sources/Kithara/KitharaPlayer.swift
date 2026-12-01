@@ -136,7 +136,7 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
     public func setSessionTempo(_ beatsPerMinute: Double) throws { try _inner.setSessionTempo(beatsPerMinute: beatsPerMinute) }
 
     /// Applied pitch-holding setting of this queue's renderer.
-    public var keyLock: Bool { _inner.keyLock() }
+    public var keyLock: Bool { _inner.syncSnapshot().keyLock ?? false }
 
     /// Changes pitch holding for current and later items.
     public func setKeyLock(_ enabled: Bool) throws { try _inner.setKeyLock(enabled: enabled) }
@@ -240,7 +240,13 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
     /// Current queue item visible to iOS-style clients, or `nil` when
     /// the queue is empty.
     public var currentAudioItem: KitharaPlayerItem? {
-        _currentItemSubject.value
+        _knownItems.withLock { registry in
+            if let current = _inner.currentItem() {
+                registry.initialCurrent = nil
+                return registry.items[current.queueId()]
+            }
+            return registry.initialCurrent.flatMap { registry.items[$0] }
+        }
     }
 
     // MARK: - Ducking
@@ -607,22 +613,25 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
     private struct ItemRegistry {
         var items: [KitharaFFI.TrackId: KitharaPlayerItem] = [:]
         var representations: [KitharaFFI.TrackId: AnyObject] = [:]
+        // Owns preselection only until Rust publishes its first current item.
+        var initialCurrent: KitharaFFI.TrackId?
     }
     private let _knownItems = LockedValue(ItemRegistry())
+    private let _currentItemDelivery = DispatchQueue(label: "com.kithara.current-item")
 
     private func syncCurrentItem(with event: FfiPlayerEvent) {
-        guard case let .currentItemChanged(itemId) = event else { return }
-        publishCurrentItem(itemId.flatMap { id in _knownItems.withLock { $0.items[id] } })
+        guard case .currentItemChanged = event else { return }
+        publishCurrentItem()
     }
 
-    private func publishCurrentItem(_ item: KitharaPlayerItem?) {
-        if _currentItemSubject.value?.ffiTrackId != item?.ffiTrackId {
-            _currentItemSubject.send(item)
+    private func publishCurrentItem() {
+        _currentItemDelivery.async { [weak self] in
+            guard let self else { return }
+            let item = self.currentAudioItem
+            if self._currentItemSubject.value?.ffiTrackId != item?.ffiTrackId {
+                self._currentItemSubject.send(item)
+            }
         }
-    }
-
-    private func publishQueueHeadAsCurrent() {
-        publishCurrentItem(items().first)
     }
 
     private func publishCommandError(_ error: KitharaError, itemId: TrackId?) {
@@ -635,10 +644,8 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
     /// preserving identity and active event publishers. Mirrors the iOS
     /// Player queue as a function, not a property.
     public func items() -> [KitharaPlayerItem] {
-        let ffiItems = _inner.items()
-        return ffiItems.compactMap { ffiItem in
-            let id = ffiItem.queueId()
-            return _knownItems.withLock { $0.items[id] }
+        _knownItems.withLock { registry in
+            _inner.items().compactMap { registry.items[$0.queueId()] }
         }
     }
 
@@ -677,18 +684,8 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
     ///     ``append(_:)`` for AVQueuePlayer-style append.
     /// - Throws: ``KitharaError`` if `after` is not in the queue.
     public func insert(_ item: KitharaPlayerItem, after: KitharaPlayerItem? = nil) throws {
-        let wasEmpty = itemCount == 0
-        _ = _knownItems.withLock { $0.items.updateValue(item, forKey: item.ffiTrackId) }
-        do {
+        try register(item, representation: nil) {
             try _inner.insert(item: item._inner, after: after?._inner)
-            if wasEmpty {
-                publishCurrentItem(item)
-            }
-        } catch let ffiError as FfiError {
-            _ = _knownItems.withLock { $0.items.removeValue(forKey: item.ffiTrackId) }
-            let error = KitharaError(ffi: ffiError)
-            publishCommandError(error, itemId: item.audioId)
-            throw error
         }
     }
 
@@ -700,12 +697,8 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
         representing representation: T,
         after: KitharaPlayerItem? = nil
     ) throws {
-        _ = _knownItems.withLock { $0.representations.updateValue(representation, forKey: item.ffiTrackId) }
-        do {
-            try insert(item, after: after)
-        } catch {
-            _ = _knownItems.withLock { $0.representations.removeValue(forKey: item.ffiTrackId) }
-            throw error
+        try register(item, representation: representation) {
+            try _inner.insert(item: item._inner, after: after?._inner)
         }
     }
 
@@ -713,15 +706,31 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
     /// Counterpart of ``insert(_:after:)``, which inserts at the head
     /// when `after == nil` per the iOS protocol contract.
     public func append(_ item: KitharaPlayerItem) throws {
-        let wasEmpty = itemCount == 0
-        _ = _knownItems.withLock { $0.items.updateValue(item, forKey: item.ffiTrackId) }
+        try register(item, representation: nil) { try _inner.append(item: item._inner) }
+    }
+
+    private func register(
+        _ item: KitharaPlayerItem,
+        representation: AnyObject?,
+        adding: () throws -> Void
+    ) throws {
+        var previous: (KitharaPlayerItem?, AnyObject?) = (nil, nil)
+        defer { withExtendedLifetime(previous) {} }
         do {
-            try _inner.append(item: item._inner)
-            if wasEmpty {
-                publishCurrentItem(item)
+            try _knownItems.withLock { registry in
+                let wasEmpty = _inner.itemCount() == 0
+                previous = (registry.items.updateValue(item, forKey: item.ffiTrackId), registry.representations[item.ffiTrackId])
+                if let representation { registry.representations[item.ffiTrackId] = representation }
+                do { try adding() }
+                catch {
+                    registry.items[item.ffiTrackId] = previous.0
+                    registry.representations[item.ffiTrackId] = previous.1
+                    throw error
+                }
+                if wasEmpty { registry.initialCurrent = item.ffiTrackId }
             }
+            publishCurrentItem()
         } catch let ffiError as FfiError {
-            _ = _knownItems.withLock { $0.items.removeValue(forKey: item.ffiTrackId) }
             let error = KitharaError(ffi: ffiError)
             publishCommandError(error, itemId: item.audioId)
             throw error
@@ -733,14 +742,17 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
     /// - Parameter item: The item to remove.
     /// - Throws: ``KitharaError`` if the item is not in the queue.
     public func remove(_ item: KitharaPlayerItem) throws {
+        var retired: (KitharaPlayerItem?, AnyObject?) = (nil, nil)
+        defer { withExtendedLifetime(retired) {} }
         do {
-            try _inner.remove(item: item._inner)
-            _ = _knownItems.withLock {
-                ($0.items.removeValue(forKey: item.ffiTrackId), $0.representations.removeValue(forKey: item.ffiTrackId))
+            try _knownItems.withLock { registry in
+                try _inner.remove(item: item._inner)
+                retired = (registry.items.removeValue(forKey: item.ffiTrackId), registry.representations.removeValue(forKey: item.ffiTrackId))
+                if registry.initialCurrent == item.ffiTrackId {
+                    registry.initialCurrent = _inner.items().first?.queueId()
+                }
             }
-            if _currentItemSubject.value?.ffiTrackId == item.ffiTrackId {
-                publishQueueHeadAsCurrent()
-            }
+            publishCurrentItem()
         } catch let ffiError as FfiError {
             let error = KitharaError(ffi: ffiError)
             publishCommandError(error, itemId: item.audioId)
@@ -750,13 +762,14 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
 
     /// Remove all items from the queue.
     public func removeAllItems() {
-        _inner.removeAllItems()
-        _ = _knownItems.withLock { registry in
+        let retired = _knownItems.withLock { registry in
+            _inner.removeAllItems()
             let retired = registry
             registry = ItemRegistry()
             return retired
         }
-        publishCurrentItem(nil)
+        withExtendedLifetime(retired) {}
+        publishCurrentItem()
     }
 
     /// Number of items currently in the queue.
@@ -771,25 +784,21 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
     /// must already have a loaded resource (``KitharaPlayerItem/load()``
     /// finished).
     public func replaceItem(at index: Int, with item: KitharaPlayerItem) throws {
-        let oldItems = items()
-        let replacesCurrent = oldItems.indices.contains(index)
-            && oldItems[index].ffiTrackId == _currentItemSubject.value?.ffiTrackId
-        let oldItemId = oldItems.indices.contains(index) ? oldItems[index].ffiTrackId : nil
-        let oldRepresentation = oldItemId.flatMap { id in _knownItems.withLock { $0.representations[id] } }
-        _ = _knownItems.withLock { $0.items.updateValue(item, forKey: item.ffiTrackId) }
-        if let oldItemId {
-            _ = _knownItems.withLock { $0.representations.removeValue(forKey: oldItemId) }
-        }
+        var retired: (KitharaPlayerItem?, AnyObject?) = (nil, nil)
+        defer { withExtendedLifetime(retired) {} }
         do {
-            try _inner.replaceItem(index: UInt32(index), item: item._inner)
-            if replacesCurrent {
-                publishCurrentItem(item)
+            try _knownItems.withLock { registry in
+                let oldItems = _inner.items()
+                let oldId = oldItems.indices.contains(index) ? oldItems[index].queueId() : nil
+                try _inner.replaceItem(index: UInt32(index), item: item._inner)
+                if let oldId {
+                    retired = (registry.items.removeValue(forKey: oldId), registry.representations.removeValue(forKey: oldId))
+                    if registry.initialCurrent == oldId { registry.initialCurrent = item.ffiTrackId }
+                }
+                registry.items[item.ffiTrackId] = item
             }
+            publishCurrentItem()
         } catch let ffiError as FfiError {
-            _ = _knownItems.withLock { $0.items.removeValue(forKey: item.ffiTrackId) }
-            if let oldItemId, let oldRepresentation {
-                _ = _knownItems.withLock { $0.representations.updateValue(oldRepresentation, forKey: oldItemId) }
-            }
             let error = KitharaError(ffi: ffiError)
             publishCommandError(error, itemId: item.audioId)
             throw error

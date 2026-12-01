@@ -112,9 +112,7 @@ impl ResourceFactory {
             reason: e.to_string(),
         })?;
         let config = FfiResourceConfig::for_src(src)
-            .maybe_beat_grid(item.beat_grid().map(|source| {
-                crate::native::beat_grid::source(source, item.audio_id().to_string())
-            }))
+            .maybe_beat_grid(item.beat_grid().ok().flatten().cloned())
             .maybe_headers(self.merged_headers(item))
             .events(scoped.clone())
             .downloader(self.downloader.clone())

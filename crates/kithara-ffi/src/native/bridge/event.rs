@@ -7,7 +7,7 @@ use kithara::{
         time::Duration,
         tokio::{self, sync::watch},
     },
-    play::{PlayerEvent, TimeControlStatus},
+    play::PlayerEvent,
     queue::{ItemEvent, QueueEvent},
 };
 use kithara_config::Configure;
@@ -162,24 +162,13 @@ impl Router {
         }
     }
 
-    /// Forward player-level signals (`ItemDidPlayToEnd`, `ItemDidFail`,
-    /// `TimeControlStatusChanged → WaitingToPlay`) to the corresponding
-    /// item-level observer, mapping them onto
-    /// [`FfiItemEvent::DidReachEnd`] / [`FfiItemEvent::DidFail`] /
-    /// [`FfiItemEvent::DidStall`].
+    /// Forward item-addressed completion and failure to the item's observer.
     fn route_player_event_to_item(&self, event: &PlayerEvent) {
         let target = match event {
             PlayerEvent::ItemDidPlayToEnd { item } | PlayerEvent::ItemDidFail { item, .. } => {
                 Some(item.id())
             }
-            PlayerEvent::TimeControlStatusChanged {
-                status: TimeControlStatus::WaitingToPlay,
-                ..
-            } => *self.current.lock(),
-            PlayerEvent::TimeControlStatusChanged {
-                status: TimeControlStatus::Paused | TimeControlStatus::Playing,
-                ..
-            }
+            PlayerEvent::TimeControlStatusChanged { .. }
             | PlayerEvent::StatusChanged { .. }
             | PlayerEvent::RateChanged { .. }
             | PlayerEvent::PlaybackStarted { .. }
@@ -198,8 +187,8 @@ impl Router {
                 item.settle_failed(Self::ITEM_DID_FAIL);
                 FfiItemEvent::DidFail
             }
-            PlayerEvent::TimeControlStatusChanged { .. } => FfiItemEvent::DidStall,
-            PlayerEvent::StatusChanged { .. }
+            PlayerEvent::TimeControlStatusChanged { .. }
+            | PlayerEvent::StatusChanged { .. }
             | PlayerEvent::RateChanged { .. }
             | PlayerEvent::PlaybackStarted { .. }
             | PlayerEvent::VolumeChanged { .. }
@@ -331,7 +320,8 @@ mod tests {
             tokio::{self, sync::broadcast, task::spawn_blocking},
         },
         play::{
-            ItemRole, PlayWorkerConfig, PlaybackFault, ResourcePrep, TrackRef, TrackSettingsChange,
+            ItemRole, PlayWorkerConfig, PlaybackFault, ResourcePrep, TimeControlStatus, TrackRef,
+            TrackSettingsChange,
         },
         queue::{AdvanceReason, QueueConfig, QueueEvent, QueueRepeatMode, TrackStatus, Transition},
     };
@@ -461,6 +451,42 @@ mod tests {
             [FfiItemEvent::UnderrunEnded { position_ms: 740 }]
         ));
         assert!(successor_observer.take_events().is_empty());
+    }
+
+    #[kithara::test]
+    #[case::transport_first(true)]
+    #[case::renderer_first(false)]
+    fn one_renderer_stall_is_not_duplicated_by_transport_waiting(#[case] transport_first: bool) {
+        let items = Arc::new(Mutex::new(ItemRegistry::default()));
+        let (item, observer) = register_observed_item(&items);
+        let router = routed_to(&items, Some(item.track_id()));
+        let transport = QueueBusEvent::Player(PlayerEvent::TimeControlStatusChanged {
+            status: TimeControlStatus::WaitingToPlay,
+            reason: None,
+        });
+        let renderer = QueueBusEvent::Item(ItemEvent::PlaybackStalled {
+            id: item.track_id(),
+            position: Duration::from_millis(730),
+        });
+        if transport_first {
+            router.dispatch(&transport);
+            router.dispatch(&renderer);
+        } else {
+            router.dispatch(&renderer);
+            router.dispatch(&transport);
+        }
+        let events = observer.take_events();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(
+                    event,
+                    FfiItemEvent::DidStall | FfiItemEvent::UnderrunStarted { .. }
+                ))
+                .count(),
+            1,
+            "one physical stall produces one public stall notification"
+        );
     }
 
     #[kithara::test]
@@ -791,7 +817,7 @@ mod tests {
     }
 
     #[kithara::test]
-    fn event_without_item_identity_routes_to_last_current() {
+    fn transport_waiting_alone_does_not_report_a_renderer_stall() {
         let items = Arc::new(Mutex::new(ItemRegistry::default()));
         let (_previous, previous_observer) = register_observed_item(&items);
         let (current, current_observer) = register_observed_item(&items);
@@ -803,10 +829,7 @@ mod tests {
         });
 
         assert!(previous_observer.take_events().is_empty());
-        assert!(matches!(
-            current_observer.take_events().as_slice(),
-            [FfiItemEvent::DidStall]
-        ));
+        assert!(current_observer.take_events().is_empty());
     }
 
     /// The queue can settle a track before the protocol bridge delivers its

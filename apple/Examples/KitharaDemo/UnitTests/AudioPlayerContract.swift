@@ -17,8 +17,10 @@ extension IntegrationRegressionsIOS {
         let head = contractItem(backend, url: url, uuid: 3)
         player.insert(first, after: nil)
         player.insert(second, after: first)
+        let current = try #require(player.currentAudioItem?.uuid)
         player.insert(head, after: nil)
         #expect(player.items().map(\.uuid) == [3, 1, 2])
+        #expect(player.currentAudioItem?.uuid == current)
         #expect(first.audioId == second.audioId)
         #expect(first.uuid != second.uuid)
         player.remove(head)
@@ -34,6 +36,26 @@ extension IntegrationRegressionsIOS {
         #expect(player.currentAudioItem == nil)
         #expect(player.currentTime == 0)
         #expect(player.playingRate == 1.5)
+    }
+
+    @MainActor
+    @Test("Inserting among occurrences before current preserves playback selection", arguments: DemoBackend.allCases)
+    func insertingBeforeCurrentPreservesSelection(backend: DemoBackend) async throws {
+        let player = contractPlayer(backend)
+        defer { player.stop() }
+        let url = try TestServerFixture.signal("signal_mp3_track_sine440_187s.mp3")
+        let items = (1...5).map { contractItem(backend, url: url, uuid: Int64($0)) }
+        player.insert(items[0], after: nil)
+        player.insert(items[1], after: items[0])
+        let current = try #require(player.currentAudioItem?.uuid)
+        player.insert(items[2], after: nil)
+        player.insert(items[3], after: nil)
+        player.insert(items[4], after: items[2])
+        #expect(player.items().map(\.uuid) == [4, 3, 5, 1, 2])
+        #expect(player.currentAudioItem?.uuid == current)
+        player.remove(items[2])
+        #expect(player.items().map(\.uuid) == [4, 5, 1, 2])
+        #expect(player.currentAudioItem?.uuid == current)
     }
 
     @MainActor
@@ -128,6 +150,11 @@ extension IntegrationRegressionsIOS {
             try await TestServerFixture.setNetwork(.unavailable)
             let notified = await contractFact { facts.stalled > 0 && (backend == .avPlayer || !facts.underruns.isEmpty) }
             try #require(notified, "stall notifications: \(facts.stalled), native starts: \(facts.underruns), time: \(player.currentTime)")
+            let stalledAt = player.currentTime
+            try await TestServerFixture.setNetwork(.online)
+            try #require(await contractFact { player.currentTime > stalledAt + 0.1 }, "playback recovered from the observed stall")
+            #expect(facts.stalled == 1, "one starvation produces one public stall")
+            if backend == .kithara { #expect(facts.underruns.count == 1) }
             #expect(player.currentAudioItem?.uuid == item.uuid)
         }
     }
@@ -200,6 +227,62 @@ extension IntegrationRegressionsIOS {
     }
 
     @MainActor
+    @Test("Outgoing retirement does not depend on SYNC/current callback order", arguments: [true, false])
+    func handoverObservationsRetireOutgoingInEitherOrder(observationFirst: Bool) async throws {
+        let model = PlayerViewModelCombine(loadPlaylist: false)
+        defer { model.stop() }
+        let url = try TestServerFixture.signal("signal_mp3_track_sine440_187s.mp3").absoluteString
+        let first = try #require(model.appendTrack(url: url, autoPlay: false))
+        let second = try #require(model.appendTrack(url: url, autoPlay: false))
+        model.setSync(false)
+        model.togglePlayPause()
+        let native = try #require(model.kithara)
+        try #require(await contractFact { native.currentTime > 0.1 && (native.items().last?.durationSec ?? 0) > 0 })
+        model.clearBindings()
+        model.handlePlayerEvent(.crossfadeStarted(settings: try CrossfadeSettings(duration: 0)))
+        try native.next(transition: .cut)
+        try #require(await contractFact {
+            let state = native.synchronization
+            return native.currentAudioItem?.uuid == second.id
+                && state.tracks.contains(where: { $0.uuid == second.id })
+                && !state.tracks.contains(where: { $0.uuid == first.id })
+        })
+        let observation = PlayerEvent.synchronizationChanged(native.synchronization)
+        let current = PlayerEvent.currentItemChanged(itemId: second.audioId)
+        for event in observationFirst ? [observation, current] : [current, observation] {
+            model.handlePlayerEvent(event)
+        }
+        #expect(model.currentTrackId == second.id)
+        #expect(model.outgoingTrackId == nil)
+        #expect(model.player.items().map(\.uuid) == [second.id])
+    }
+
+    @MainActor
+    @Test("Ready before duration retains the pending restore position")
+    func readyBeforeDurationRetainsThePendingRestore() async throws {
+        let model = PlayerViewModelCombine(loadPlaylist: false)
+        defer { model.stop() }
+        let url = try TestServerFixture.signal("signal_mp3_track_sine440_187s.mp3").absoluteString
+        let first = try #require(model.appendTrack(url: url, autoPlay: false))
+        model.setSync(false)
+        model.togglePlayPause()
+        try #require(await contractFact { model.currentTime > 0.75 && model.canSeek })
+        model.player.pause()
+        let retained = model.player.currentTime
+        model.setBackend(.avPlayer)
+        model.setBackend(.kithara)
+        model.clearBindings()
+        try #require(await contractFact { model.player.currentAudioItem?.uuid == first.id && (model.player.currentAudioItem?.durationSec ?? 0) > 0 })
+        let item = try #require(model.player.currentAudioItem)
+        model.duration = nil
+        #expect(!model.canSeek)
+        model.handleItemEvent(.statusChanged(status: .readyToPlay), item: item)
+        model.handleItemEvent(.durationChanged(seconds: item.durationSec), item: item)
+        try #require(await contractFact { abs(model.player.currentTime - retained) < 0.15 })
+        #expect(!model.isPlaying)
+    }
+
+    @MainActor
     @Test("Backend switching preserves occurrences and ignores a retired seek")
     func switchingDemoBackendRetiresOldCallbacks() async throws {
         let model = PlayerViewModelCombine(loadPlaylist: false)
@@ -262,7 +345,7 @@ private final class ContractFacts {
 }
 
 @MainActor
-private func contractFact(_ predicate: () -> Bool) async -> Bool {
+func contractFact(_ predicate: () -> Bool) async -> Bool {
     let deadline = ContinuousClock.now.advanced(by: .seconds(20))
     while ContinuousClock.now < deadline {
         if predicate() { return true }

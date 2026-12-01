@@ -11,6 +11,7 @@ final class AVAudioItem: AudioPlayerItemProtocol {
     let uuid: Int64
     let url: URL
     private let events = PassthroughSubject<ItemEvent, Never>()
+    private(set) var hasReachedEnd = false
     private var observations: [NSKeyValueObservation] = []
     private var notifications: [NSObjectProtocol] = []
 
@@ -30,7 +31,11 @@ final class AVAudioItem: AudioPlayerItemProtocol {
                 Task { @MainActor in self?.rangesChanged() }
             },
         ]
-        observe(.AVPlayerItemDidPlayToEndTime) { $0.events.send(.didReachEnd) }
+        observe(.AVPlayerItemDidPlayToEndTime) { item in
+            guard !item.hasReachedEnd else { return }
+            item.hasReachedEnd = true
+            item.events.send(.didReachEnd)
+        }
         observe(.AVPlayerItemPlaybackStalled) { $0.events.send(.didStall) }
         observe(.AVPlayerItemFailedToPlayToEndTime) { $0.reportError() }
         observe(.AVPlayerItemNewAccessLogEntry) { item in
@@ -39,6 +44,8 @@ final class AVAudioItem: AudioPlayerItemProtocol {
             item.events.send(.variantApplied(variant: .init(name: nil, index: 0, bandwidthBps: bits)))
         }
     }
+
+    func prepareForQueue() { hasReachedEnd = false }
 
     private func observe(_ name: Notification.Name, action: @escaping @MainActor (AVAudioItem) -> Void) {
         notifications.append(NotificationCenter.default.addObserver(forName: name, object: native, queue: .main) { [weak self] _ in

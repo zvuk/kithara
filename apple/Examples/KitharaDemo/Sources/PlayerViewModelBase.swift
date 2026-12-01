@@ -255,13 +255,13 @@ class PlayerViewModelBase: ObservableObject {
             currentVariantLabel = nil
             abrIsAuto = true
             selectedVariantIndex = nil
+            retireOutgoingIfObserved()
             prepareNext(prune: outgoingTrackId == nil)
+            if let currentTrackId { restorePositionIfPossible(for: currentTrackId) }
         case .synchronizationChanged(let value):
             synchronization = value
             keyLockApplied = kithara?.keyLock ?? false
-            if let outgoing = outgoingTrackId, let current = currentTrackId,
-               value.tracks.contains(where: { $0.uuid == current }), !value.tracks.contains(where: { $0.uuid == outgoing }) {
-                outgoingTrackId = nil
+            if retireOutgoingIfObserved() {
                 prepareNext(prune: true)
             }
         case .sessionTempoChanged(let beats): appliedTempo = beats
@@ -280,6 +280,29 @@ class PlayerViewModelBase: ObservableObject {
         }
     }
 
+    @discardableResult
+    private func retireOutgoingIfObserved() -> Bool {
+        guard let outgoing = outgoingTrackId, let current = currentTrackId,
+              outgoing != current, let state = synchronization,
+              state.tracks.contains(where: { $0.uuid == current }),
+              !state.tracks.contains(where: { $0.uuid == outgoing }) else { return false }
+        outgoingTrackId = nil
+        return true
+    }
+
+    private func restorePositionIfPossible(for id: Int64) {
+        guard let saved = restore, saved.id == id, id == currentTrackId, canSeek else { return }
+        restore = nil
+        let revision = generation
+        player.seek(to: min(saved.seconds, duration ?? saved.seconds), tolerance: nil) { [weak self] success in
+            Task { @MainActor in
+                guard let self, self.generation == revision else { return }
+                self.currentTime = self.player.currentTime
+                if !success { self.errorMessage = "The saved position could not be restored" }
+            }
+        }
+    }
+
     func handleItemEvent(_ event: ItemEvent, item: any AudioPlayerItemProtocol) {
         let id = item.uuid
         guard let index = playlist.firstIndex(where: { $0.id == id }) else { return }
@@ -287,6 +310,9 @@ class PlayerViewModelBase: ObservableObject {
         case .durationChanged(let seconds):
             playlist[index].duration = seconds
             if id == currentTrackId { duration = seconds }
+            restorePositionIfPossible(for: id)
+        case .loadedRangesChanged:
+            restorePositionIfPossible(for: id)
         case .variantsDiscovered(let ladder):
             variants[id] = ladder.map { (index: $0.index, label: $0.name ?? "\($0.bandwidthBps / 1000) kbps") }
             if id == currentTrackId { discoveredVariants = variants[id] ?? [] }
@@ -301,18 +327,7 @@ class PlayerViewModelBase: ObservableObject {
             playlist[index].trackStatus = .loaded
         case .statusChanged(.readyToPlay):
             playlist[index].trackStatus = .loaded
-            if let saved = restore, saved.id == id {
-                restore = nil
-                guard canSeek else { currentTime = player.currentTime; return }
-                let revision = generation
-                player.seek(to: min(saved.seconds, duration ?? saved.seconds), tolerance: nil) { [weak self] success in
-                    Task { @MainActor in
-                        guard let self, self.generation == revision else { return }
-                        self.currentTime = self.player.currentTime
-                        if !success { self.errorMessage = "The saved position could not be restored" }
-                    }
-                }
-            }
+            restorePositionIfPossible(for: id)
         default: break
         }
     }

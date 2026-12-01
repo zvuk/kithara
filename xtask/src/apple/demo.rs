@@ -81,9 +81,10 @@ fn execute(command: AppleCommand, process: &Process, tools: &ToolsConfig) -> Res
             }
             process.run_command(&mut command, "test iOS unit suite")
         }
-        AppleCommand::IntegrationRegressions { name } => {
-            integration_regressions(name.as_deref(), process, tools)
-        }
+        AppleCommand::IntegrationRegressions {
+            name,
+            skip_framework,
+        } => integration_regressions(name.as_deref(), skip_framework, process, tools),
         AppleCommand::Doc { hosting_base } => {
             process.run(
                 tools.program("just"),
@@ -344,6 +345,7 @@ fn test_server(process: &Process) -> Result<std::ffi::OsString> {
 
 fn integration_regressions(
     name: Option<&str>,
+    skip_framework: bool,
     process: &Process,
     tools: &ToolsConfig,
 ) -> Result<()> {
@@ -360,10 +362,10 @@ fn integration_regressions(
                 known.join("\n")
             );
         }
-        selection.push_str(&format!("/{name}()"));
+        selection.push_str(&format!("/{name}"));
         filename = format!("kithara-integration-regressions-{name}.log");
     }
-    prepare(false, process, tools)?;
+    prepare(skip_framework, process, tools)?;
     prepare_derived_data(process)?;
     process.run_command(
         xcodebuild(process, tools, "KitharaDemoUnitTests_iOS", &destination).args([
@@ -397,23 +399,56 @@ fn integration_regressions(
 }
 
 fn regression_names(process: &Process) -> Result<Vec<String>> {
-    let pattern = Regex::new(r"@Test\([^\n]*\n[^\n]*func ([A-Za-z0-9]+)")?;
+    let pattern = Regex::new(r"@Test\([^\n]*\n[^\n]*func ([A-Za-z0-9_]+)\(")?;
     let mut names = Vec::new();
     for path in
         super::command::swift_files(&process.root().join("apple/Examples/KitharaDemo/UnitTests"))?
     {
         let source = fs::read_to_string(path)?;
         if source.contains("IntegrationRegressionsIOS") {
-            names.extend(
-                pattern
-                    .captures_iter(&source)
-                    .map(|capture| capture[1].to_owned()),
-            );
+            for capture in pattern.captures_iter(&source) {
+                let parameters = &source[capture.get(0).context("test declaration")?.end()..];
+                names.push(regression_identifier(&capture[1], parameters)?);
+            }
         }
     }
     names.sort();
     names.dedup();
     Ok(names)
+}
+
+fn regression_identifier(name: &str, parameters: &str) -> Result<String> {
+    let label = Regex::new(r"^\s*([A-Za-z_][A-Za-z0-9_]*)(?:\s+[A-Za-z_][A-Za-z0-9_]*)?\s*:")?;
+    let mut groups = Vec::new();
+    let mut start = 0;
+    let mut labels = String::new();
+    for (index, token) in parameters.char_indices() {
+        if groups.is_empty() && matches!(token, ',' | ')') {
+            let parameter = parameters[start..index].trim();
+            if !parameter.is_empty() {
+                let capture = label.captures(parameter).with_context(|| {
+                    format!("unsupported test parameter in {name}: {parameter}")
+                })?;
+                labels.push_str(&capture[1]);
+                labels.push(':');
+            }
+            if token == ')' {
+                return Ok(format!("{name}({labels})"));
+            }
+            start = index + 1;
+        } else {
+            match token {
+                '(' => groups.push(')'),
+                '[' => groups.push(']'),
+                '<' => groups.push('>'),
+                ')' | ']' | '>' if groups.last() == Some(&token) => {
+                    groups.pop();
+                }
+                _ => {}
+            }
+        }
+    }
+    bail!("test declaration {name} has no closing parenthesis")
 }
 
 #[derive(Deserialize)]
@@ -487,6 +522,37 @@ fn select_destination(json: &str) -> Result<String> {
 mod tests {
     use super::*;
     use crate::ci::process::Recording;
+
+    #[test]
+    fn full_regression_identifiers_preserve_external_parameter_labels() {
+        for (parameters, expected) in [
+            (") async throws {", "case()"),
+            ("backend: DemoBackend) async throws {", "case(backend:)"),
+            ("_ backend: DemoBackend) async {", "case(_:)"),
+            (
+                "source value: [String: (Int, Double)], callback: (Int, Int) -> Void) {",
+                "case(source:callback:)",
+            ),
+        ] {
+            assert_eq!(regression_identifier("case", parameters).unwrap(), expected);
+        }
+        assert!(regression_identifier("case", "backend: DemoBackend").is_err());
+    }
+
+    #[test]
+    fn regression_discovery_keeps_parameterized_identifiers() {
+        let root = tempfile::tempdir().unwrap();
+        project(root.path());
+        fs::write(
+            root.path().join("apple/Examples/KitharaDemo/UnitTests/Parameterized.swift"),
+            "extension IntegrationRegressionsIOS {\n@Test(\"queue\", arguments: backends)\nfunc audioPlayerQueueContract(backend: DemoBackend) async {}\n}\n",
+        ).unwrap();
+        let process = Process::recording(root.path(), Recording::default());
+        assert_eq!(
+            regression_names(&process).unwrap(),
+            ["audioPlayerQueueContract(backend:)", "regression()"]
+        );
+    }
 
     #[test]
     fn simulator_selection_keeps_booted_then_phone_then_name_priority() {
@@ -633,7 +699,7 @@ mod tests {
             ]),
         );
         assert!(
-            integration_regressions(Some("../../invalid"), &process, &tools)
+            integration_regressions(Some("../../invalid"), false, &process, &tools)
                 .unwrap_err()
                 .to_string()
                 .contains("unknown integration regression test")
@@ -779,9 +845,13 @@ exit "${PROBE_XCODE_STATUS:-0}"
                     skip_build: true,
                 },
                 AppleCommand::Test { skip_build: true },
-                AppleCommand::IntegrationRegressions { name: None },
                 AppleCommand::IntegrationRegressions {
-                    name: Some("regression".into()),
+                    name: None,
+                    skip_framework: false,
+                },
+                AppleCommand::IntegrationRegressions {
+                    name: Some("regression()".into()),
+                    skip_framework: false,
                 },
             ] {
                 execute(command, &process, &tools).unwrap();
