@@ -29,7 +29,7 @@ fn frame(value: usize) -> SessionFrame {
 }
 
 fn source_config(asset: &Asset) -> ResourceConfig<TestPools> {
-    ResourceConfig::for_src(ResourceSrc::parse(&asset_source(asset)).expect("local PCM source"))
+    ResourceConfig::for_src(ResourceSrc::parse(asset_source(asset)).expect("local PCM source"))
         .store(memory_asset_store())
         .maybe_preload_chunks(NonZeroUsize::new(12))
         .maybe_audio_buffer_chunks(NonZeroUsize::new(16))
@@ -301,8 +301,8 @@ fn coordinates(capture: &Capture, range: std::ops::Range<usize>) -> Vec<u128> {
                 .source
                 .source_ratio_at(u64::try_from(at - start).expect("span offset"))
                 .expect("consumed source position");
-            assert_eq!(numerator % denominator.get(), 0, "unity-speed PCM fixture");
-            positions.push(numerator / denominator.get());
+            assert_eq!(numerator % denominator, 0, "unity-speed PCM fixture");
+            positions.push(numerator / denominator);
         }
     }
     assert_eq!(positions.len(), range.len());
@@ -320,8 +320,10 @@ fn first_difference(control: &Take, actual: &Take) -> Option<usize> {
     assert_eq!(actual.samples.len(), control.samples.len());
     control
         .samples
-        .chunks_exact(2)
-        .zip(actual.samples.chunks_exact(2))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .zip(actual.samples.as_chunks::<2>().0)
         .position(|(control, actual)| {
             control
                 .iter()
@@ -359,12 +361,14 @@ async fn prepared_queue_play_enters_on_its_shared_output_frame(#[case] block: us
 #[kithara::test(native, tokio, multi_thread)]
 #[kithara_test_utils::kithara::hang_watchdog]
 async fn prepared_queues_from_different_passes_share_their_start_frame() {
-    let mut fixture = Fixture::new(3).await;
-    fixture.warm().await;
-    fixture.play(1, When::At(frame(START))).await;
-    fixture.host.run(|| ()).await;
-    fixture.play(2, When::At(frame(START))).await;
-    let actual = fixture.capture(512).await;
+    let actual = {
+        let mut fixture = Fixture::new(3).await;
+        fixture.warm().await;
+        fixture.play(1, When::At(frame(START))).await;
+        fixture.host.run(|| ()).await;
+        fixture.play(2, When::At(frame(START))).await;
+        fixture.capture(512).await
+    };
     assert_eq!(actual.onsets, [Some(START), Some(START)]);
     let first_only = take(512, 3, [Some(START), None]).await;
     let second_only = take(512, 3, [None, Some(START)]).await;
@@ -376,22 +380,24 @@ async fn prepared_queues_from_different_passes_share_their_start_frame() {
 #[kithara_test_utils::kithara::hang_watchdog]
 async fn loading_candidates_and_a_distant_append_preserve_the_sounding_queue() {
     let control = take(512, 1, [None, None]).await;
-    let mut fixture = Fixture::new(1).await;
-    fixture.warm().await;
-    let next = fixture
-        .append_candidate(assets::fixed_constant_wav_cd_three_tenths_1323000())
-        .await;
-    let distant = fixture
-        .append_candidate(assets::fixed_constant_wav_cd_tenth_1323000())
-        .await;
-    let order: Vec<_> = fixture.decks[0]
-        .control()
-        .tracks()
-        .iter()
-        .map(|entry| entry.id)
-        .collect();
-    assert_eq!(order, [fixture.items[0], next, distant]);
-    let actual = fixture.capture(512).await;
+    let actual = {
+        let mut fixture = Fixture::new(1).await;
+        fixture.warm().await;
+        let next = fixture
+            .append_candidate(assets::fixed_constant_wav_cd_three_tenths_1323000())
+            .await;
+        let distant = fixture
+            .append_candidate(assets::fixed_constant_wav_cd_tenth_1323000())
+            .await;
+        let order: Vec<_> = fixture.decks[0]
+            .control()
+            .tracks()
+            .iter()
+            .map(|entry| entry.id)
+            .collect();
+        assert_eq!(order, [fixture.items[0], next, distant]);
+        fixture.capture(512).await
+    };
     assert_eq!(first_difference(&control, &actual), None);
     assert_eq!(
         actual.onsets,
