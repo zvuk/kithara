@@ -92,14 +92,14 @@ impl BatchGroup {
             .saturating_sub(inner.inflight.load(Ordering::Relaxed));
         let mut dispatched = 0;
         let mut pending: Vec<SlotEntry> = Vec::new();
-        for SlotEntry { cmd, peer_cancel } in self.entries {
-            if cmd.cancel.is_cancelled() {
-                cancelled.push(SlotEntry { cmd, peer_cancel });
+        for entry in self.entries {
+            if entry.cmd.cancel.is_cancelled() {
+                cancelled.push(entry);
             } else if dispatched < capacity {
-                spawn_fetch(inner, cmd, peer_cancel);
+                spawn_fetch(inner, entry.cmd, entry.peer_cancel);
                 dispatched += 1;
             } else {
-                pending.push(SlotEntry { peer_cancel, cmd });
+                pending.push(entry);
             }
         }
         BatchResult {
