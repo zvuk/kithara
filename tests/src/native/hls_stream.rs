@@ -1,4 +1,4 @@
-use std::{collections::HashMap, io, sync::RwLock};
+use std::{borrow::Cow, collections::HashMap, io, sync::RwLock};
 
 use aes::Aes128;
 use cbc::{
@@ -163,26 +163,25 @@ impl GeneratedHls {
             .unwrap_or(0)
     }
 
-    pub(crate) fn segment_len(
+    pub(crate) fn segment_head_lengths(
         &self,
         variant: usize,
         segment: usize,
-        use_head_override: bool,
-    ) -> Option<usize> {
-        self.segment_plaintext(variant, segment).map(|plaintext| {
-            if use_head_override {
-                self.spec
-                    .head_reported_segment_size
-                    .unwrap_or(plaintext.len())
-            } else if self.spec.encryption.is_some() {
-                plaintext.len() + (16 - plaintext.len() % 16)
-            } else {
-                plaintext.len()
-            }
-        })
+    ) -> Option<(usize, usize)> {
+        let plaintext_len = self.segment_plaintext(variant, segment)?.len();
+        let wire_len = if self.spec.encryption.is_some() {
+            padded_segment_len(plaintext_len)
+        } else {
+            plaintext_len
+        };
+        let advertised_len = self
+            .spec
+            .head_reported_segment_size
+            .unwrap_or(plaintext_len);
+        Some((wire_len, advertised_len))
     }
 
-    fn segment_plaintext(&self, variant: usize, segment: usize) -> Option<Vec<u8>> {
+    fn segment_plaintext(&self, variant: usize, segment: usize) -> Option<Cow<'_, [u8]>> {
         if variant >= self.spec.variant_count {
             return None;
         }
@@ -194,20 +193,22 @@ impl GeneratedHls {
                 }
                 let start = segment.checked_mul(self.spec.segment_size)?;
                 match data_mode {
-                    MaterializedDataMode::TestPattern => {
-                        Some(generate_segment(variant, segment, self.spec.segment_size))
-                    }
+                    MaterializedDataMode::TestPattern => Some(Cow::Owned(generate_segment(
+                        variant,
+                        segment,
+                        self.spec.segment_size,
+                    ))),
                     MaterializedDataMode::AbrBinary => {
-                        Some(generate_abr_binary_segment(variant, segment))
+                        Some(Cow::Owned(generate_abr_binary_segment(variant, segment)))
                     }
                     MaterializedDataMode::SharedBytes(bytes) => {
                         let end = (start + self.spec.segment_size).min(bytes.len());
-                        Some(bytes.get(start..end).unwrap_or(&[]).to_vec())
+                        Some(Cow::Borrowed(bytes.get(start..end).unwrap_or(&[])))
                     }
                     MaterializedDataMode::PerVariantBytes(per_variant) => {
                         let bytes = per_variant.get(variant)?;
                         let end = (start + self.spec.segment_size).min(bytes.len());
-                        Some(bytes.get(start..end).unwrap_or(&[]).to_vec())
+                        Some(Cow::Borrowed(bytes.get(start..end).unwrap_or(&[])))
                     }
                 }
             }
@@ -215,7 +216,7 @@ impl GeneratedHls {
                 .get(variant)?
                 .media_segments
                 .get(segment)
-                .map(|segment| segment.as_slice().to_vec()),
+                .map(|segment| Cow::Borrowed(segment.as_slice())),
         }
     }
 }
@@ -559,13 +560,16 @@ fn derive_iv(enc: &ResolvedEncryption, sequence: usize) -> [u8; 16] {
 
 fn encrypt_aes128_cbc(data: &[u8], key: &[u8; 16], iv: &[u8; 16]) -> Vec<u8> {
     let encryptor = Encryptor::<Aes128>::new(key.into(), iv.into());
-    let padded_len = data.len() + (16 - data.len() % 16);
-    let mut buf = vec![0u8; padded_len];
+    let mut buf = vec![0u8; padded_segment_len(data.len())];
     buf[..data.len()].copy_from_slice(data);
-    let ciphertext = encryptor
+    encryptor
         .encrypt_padded::<Pkcs7>(&mut buf, data.len())
         .expect("encrypt_padded");
-    ciphertext.to_vec()
+    buf
+}
+
+fn padded_segment_len(plaintext_len: usize) -> usize {
+    plaintext_len + (16 - plaintext_len % 16)
 }
 
 #[cfg(test)]

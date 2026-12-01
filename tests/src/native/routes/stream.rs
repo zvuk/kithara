@@ -12,9 +12,7 @@ use crate::{
     fixture_protocol::{HlsRouteKind, HttpErrorRule},
     hls_spec::HlsSpecError,
     hls_stream::GeneratedHls,
-    native::routes::range::{
-        build_range_response, build_range_response_with_len, parse_range_header,
-    },
+    native::routes::range::{build_head_range_response, build_range_response, parse_range_header},
     test_server_state::TestServerState,
     token_store::is_token,
 };
@@ -166,47 +164,30 @@ async fn serve_media_segment(
                         .await;
                 }
             }
-            fixture.segment_bytes(variant, segment).map_or_else(
-                || StatusCode::NOT_FOUND.into_response(),
-                |bytes| match method {
-                    SegmentMethod::Get => build_range_response(
-                        &bytes,
-                        headers,
-                        true,
-                        true,
-                        fixture.segment_content_type(),
-                    ),
-                    SegmentMethod::Head => {
-                        // Size/HEAD withhold gate: report Content-Length: 0 so the
-                        // up-front size-estimation pass learns a zero size for this
-                        // segment (models "seek before its size is known"). HEAD is
-                        // counted but never parked — parking it would block stream
-                        // construction, since estimation HEADs every segment
-                        // synchronously at creation.
-                        let head_withheld = state
+            let content_type = fixture.segment_content_type();
+            match method {
+                SegmentMethod::Get => fixture.segment_bytes(variant, segment).map_or_else(
+                    || StatusCode::NOT_FOUND.into_response(),
+                    |bytes| build_range_response(&bytes, headers, true, true, content_type),
+                ),
+                SegmentMethod::Head => {
+                    let Some((total, advertised_len)) =
+                        fixture.segment_head_lengths(variant, segment)
+                    else {
+                        return StatusCode::NOT_FOUND.into_response();
+                    };
+                    // Report zero for a withheld size probe without parking stream construction.
+                    let withheld =
+                        state
                             .segment_gate(hls_spec, variant, segment)
                             .is_some_and(|gate| {
                                 gate.mark_head_requested();
                                 gate.head_is_withheld()
                             });
-                        let override_len = if head_withheld {
-                            0
-                        } else {
-                            fixture
-                                .segment_len(variant, segment, true)
-                                .unwrap_or(bytes.len())
-                        };
-                        build_range_response_with_len(
-                            &bytes,
-                            headers,
-                            false,
-                            true,
-                            Some(override_len),
-                            fixture.segment_content_type(),
-                        )
-                    }
-                },
-            )
+                    let advertised_len = if withheld { 0 } else { advertised_len };
+                    build_head_range_response(total, headers, advertised_len, content_type)
+                }
+            }
         }
         Err(error) => (StatusCode::BAD_REQUEST, error.to_string()).into_response(),
     }

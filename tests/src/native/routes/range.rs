@@ -22,25 +22,40 @@ pub(crate) fn build_range_response(
     accept_ranges: bool,
     content_type: Option<&'static str>,
 ) -> Response<Body> {
-    build_range_response_with_len(
-        data,
+    build_range_response_inner(
+        include_body.then_some(data),
+        data.len(),
         headers,
-        include_body,
         accept_ranges,
         None,
         content_type,
     )
 }
 
-pub(crate) fn build_range_response_with_len(
-    data: &[u8],
+pub(crate) fn build_head_range_response(
+    total: usize,
     headers: &HeaderMap,
-    include_body: bool,
+    advertised_len: usize,
+    content_type: Option<&'static str>,
+) -> Response<Body> {
+    build_range_response_inner(
+        None,
+        total,
+        headers,
+        true,
+        Some(advertised_len),
+        content_type,
+    )
+}
+
+fn build_range_response_inner(
+    data: Option<&[u8]>,
+    total: usize,
+    headers: &HeaderMap,
     accept_ranges: bool,
     content_length_override: Option<usize>,
     content_type: Option<&'static str>,
 ) -> Response<Body> {
-    let total = data.len();
     let range = parse_range_header(headers);
     if let Some((start, end_opt)) = range {
         if start >= total as u64 {
@@ -60,11 +75,7 @@ pub(crate) fn build_range_response_with_len(
         }
         let start = start as usize;
         let end = end as usize;
-        let content_len = if include_body {
-            end - start
-        } else {
-            content_length_override.unwrap_or(end - start)
-        };
+        let content_len = content_length_override.unwrap_or(end - start);
         let mut builder = Response::builder()
             .status(if start == 0 && end == total {
                 StatusCode::OK
@@ -84,11 +95,7 @@ pub(crate) fn build_range_response_with_len(
                 format!("bytes {}-{}/{}", start, end.saturating_sub(1), total),
             );
         }
-        let body = if include_body {
-            Body::from(data[start..end].to_vec())
-        } else {
-            Body::empty()
-        };
+        let body = data.map_or_else(Body::empty, |data| Body::from(data[start..end].to_vec()));
         return builder.body(body).expect("range response");
     }
 
@@ -102,10 +109,6 @@ pub(crate) fn build_range_response_with_len(
     if accept_ranges {
         builder = builder.header(header::ACCEPT_RANGES, "bytes");
     }
-    let body = if include_body {
-        Body::from(data.to_vec())
-    } else {
-        Body::empty()
-    };
+    let body = data.map_or_else(Body::empty, |data| Body::from(data.to_vec()));
     builder.body(body).expect("range response")
 }
