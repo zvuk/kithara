@@ -6,7 +6,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use clap::Args;
-use kithara_devtools::Ctx;
+use kithara_devtools::{Ctx, common::project::TestCommandConfig};
 use tracing::info;
 
 use crate::consts;
@@ -24,6 +24,7 @@ pub(crate) struct ParityArgs {
 /// Fails when a set cannot be photographed, when a page differs by more than
 /// its budget allows, or when a page is missing from one of the two sets.
 pub(crate) fn run(args: &ParityArgs, ctx: &Ctx) -> Result<()> {
+    let profile = ui_profile(&ctx.config.test)?;
     let dir = rooted(&ctx.root, &args.dir);
     for set in consts::SETS {
         let path = dir.join(set);
@@ -32,13 +33,6 @@ pub(crate) fn run(args: &ParityArgs, ctx: &Ctx) -> Result<()> {
         }
     }
 
-    let profile = ctx
-        .config
-        .test
-        .lanes
-        .get("ui")
-        .and_then(|lane| lane.cargo.profile.as_deref())
-        .context("UI parity requires the UI test lane's Cargo profile")?;
     let gallery = Gallery {
         root: &ctx.root,
         profile,
@@ -70,6 +64,13 @@ pub(crate) fn run(args: &ParityArgs, ctx: &Ctx) -> Result<()> {
         ],
         &ctx.root.join(consts::STUDIO_BUDGET),
     )
+}
+
+fn ui_profile(test: &TestCommandConfig) -> Result<&str> {
+    test.lanes
+        .get("ui")
+        .and_then(|lane| lane.cargo.profile.as_deref())
+        .context("UI parity requires the UI test lane's Cargo profile")
 }
 
 fn rooted(root: &Path, path: &Path) -> PathBuf {
@@ -178,7 +179,22 @@ fn finish(mut command: Command, what: &str) -> Result<()> {
 mod tests {
     use std::{ffi::OsStr, path::Path};
 
-    use super::{Gallery, rooted, studio_command};
+    use kithara_devtools::common::project::{TestCommandConfig, TestLaneConfig};
+
+    use super::{Gallery, rooted, studio_command, ui_profile};
+
+    #[test]
+    fn parity_requires_a_configured_ui_cargo_profile() {
+        let test = TestCommandConfig {
+            lanes: [("ui".to_owned(), TestLaneConfig::default())].into(),
+            ..TestCommandConfig::default()
+        };
+        let error = ui_profile(&test).expect_err("the UI lane has no Cargo profile");
+        assert_eq!(
+            error.to_string(),
+            "UI parity requires the UI test lane's Cargo profile"
+        );
+    }
 
     #[test]
     fn a_relative_folder_is_taken_from_the_workspace_root() {

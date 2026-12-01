@@ -40,7 +40,7 @@ use crate::{
         DrawList, DrawListBuilder, FillRule, LineCap, LineJoin, Paint, Path, Pen, Pt, Rect, Rgba,
         Stop, Stops, Verb, replay,
     },
-    iced::fonts::SANS,
+    iced::fonts::{SANS, load_once},
 };
 
 /// The one fixture both backends are asked to paint.
@@ -540,12 +540,14 @@ fn headless_iced_engine() -> Engine {
 }
 
 fn through_iced(list: &DrawList) -> Vec<u8> {
-    static ENGINE: LazyLock<Engine> = LazyLock::new(headless_iced_engine);
+    static ENGINE: LazyLock<Mutex<Engine>> = LazyLock::new(|| Mutex::new(headless_iced_engine()));
 
+    load_once().expect("load toolkit fonts");
     let skin = builtin::skin();
     let surface = Size::new(f32::from(consts::SURFACE.0), f32::from(consts::SURFACE.1));
+    let engine = ENGINE.lock().expect("conformance iced engine lock");
     let mut renderer: iced::Renderer =
-        FallbackRenderer::Primary(WgpuRenderer::new(ENGINE.clone(), SANS, Pixels(14.0)));
+        FallbackRenderer::Primary(WgpuRenderer::new(engine.clone(), SANS, Pixels(14.0)));
     let mut frame = Frame::new(&renderer, surface);
     replay_ordered(list, &mut frame, skin.text_resources.as_ref());
     let geometry = finish(frame.into_geometry());
@@ -558,13 +560,16 @@ fn through_iced(list: &DrawList) -> Vec<u8> {
     let FallbackRenderer::Primary(wgpu) = &mut renderer else {
         panic!("iced must draw through wgpu in conformance")
     };
-    wgpu.screenshot(
+    let pixels = wgpu.screenshot(
         &Viewport::with_physical_size(
             Size::new(u32::from(consts::SURFACE.0), u32::from(consts::SURFACE.1)),
             1.0,
         ),
         Color::from_rgb(0.0, 0.0, 0.0),
-    )
+    );
+    drop(renderer);
+    drop(engine);
+    pixels
 }
 
 /// A wgpu device with no surface, and one scene rasterised through it.

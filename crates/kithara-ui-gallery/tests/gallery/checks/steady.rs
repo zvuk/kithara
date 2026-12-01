@@ -197,7 +197,10 @@ fn moves(page: Shot) -> bool {
 
 /// The immediate host, which is the one the gallery's own window runs.
 mod immediate {
-    use std::{mem, sync::LazyLock};
+    use std::{
+        mem,
+        sync::{LazyLock, Mutex},
+    };
 
     use futures_lite::future::block_on;
     use iced::{
@@ -237,12 +240,15 @@ mod immediate {
         let theme = crate::app::theme(gallery.skin());
         let base = theme.base();
         let logical = Size::from(crate::cli::WINDOW);
-        let mut renderer = renderer();
+        load_once().expect("load toolkit fonts");
+        let engine = shared_engine().lock().expect("gallery iced engine lock");
+        let mut renderer: iced::Renderer =
+            FallbackRenderer::Primary(WgpuRenderer::new(engine.clone(), SANS, Pixels(14.0)));
         let mut cache = Cache::default();
         let (width, height) = physical();
         let viewport = Viewport::with_physical_size(Size::new(width, height), 1.0);
 
-        (0..draws)
+        let pictures = (0..draws)
             .map(|draw| {
                 if draw > 0 {
                     run(&mut gallery, between);
@@ -274,7 +280,11 @@ mod immediate {
                 };
                 Picture::Pixels(wgpu.screenshot(&viewport, base.background_color))
             })
-            .collect()
+            .collect();
+        drop(renderer);
+        // Engine clones share the primitive storage and atlas across submissions.
+        drop(engine);
+        pictures
     }
 
     /// The gallery's own clock is run by the message its subscription sends,
@@ -290,8 +300,8 @@ mod immediate {
         }
     }
 
-    fn shared_engine() -> &'static Engine {
-        static ENGINE: LazyLock<Engine> = LazyLock::new(|| {
+    fn shared_engine() -> &'static Mutex<Engine> {
+        static ENGINE: LazyLock<Mutex<Engine>> = LazyLock::new(|| {
             let instance = Instance::new(&InstanceDescriptor {
                 backends: Backends::PRIMARY,
                 ..InstanceDescriptor::default()
@@ -300,27 +310,16 @@ mod immediate {
                 .unwrap_or_else(|error| panic!("no wgpu adapter: {error}"));
             let (device, queue) = block_on(adapter.request_device(&DeviceDescriptor::default()))
                 .unwrap_or_else(|error| panic!("no wgpu device: {error}"));
-            Engine::new(
+            Mutex::new(Engine::new(
                 &adapter,
                 device,
                 queue,
                 TextureFormat::Rgba8UnormSrgb,
                 None,
                 Shell::headless(),
-            )
+            ))
         });
         &ENGINE
-    }
-
-    /// A renderer with the gallery's own faces registered, drawing into a
-    /// texture rather than into a surface.
-    fn renderer() -> iced::Renderer {
-        load_once().expect("load toolkit fonts");
-        FallbackRenderer::Primary(WgpuRenderer::new(
-            shared_engine().clone(),
-            SANS,
-            Pixels(14.0),
-        ))
     }
 }
 
