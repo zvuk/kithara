@@ -65,15 +65,15 @@ where
         }
     }
 
+    fn inner_committed(&self) -> bool {
+        matches!(self.inner.status(), ResourceStatus::Committed { .. })
+    }
+
     fn inner_terminal(&self) -> bool {
         matches!(
             self.inner.status(),
             ResourceStatus::Failed(_) | ResourceStatus::Cancelled
         )
-    }
-
-    fn inner_committed(&self) -> bool {
-        matches!(self.inner.status(), ResourceStatus::Committed { .. })
     }
 
     fn is_readable(&self) -> bool {

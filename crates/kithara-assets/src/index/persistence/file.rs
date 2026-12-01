@@ -69,6 +69,10 @@ impl IndexFile {
         Ok(())
     }
 
+    fn report_io_error(&self, operation: &'static str, error: &Error) {
+        tracing::error!(operation, path = %self.path.display(), error = ?error, "asset index I/O failed");
+    }
+
     /// Replace the snapshot with `bytes`. `durable` forces them onto the
     /// medium before the rename names them.
     pub(crate) fn write(&self, bytes: &[u8], durable: bool) -> AssetsResult<()> {
@@ -91,10 +95,6 @@ impl IndexFile {
             .map_err(|error| error.error)
             .inspect_err(|error| self.report_io_error("persist", error))?;
         Ok(())
-    }
-
-    fn report_io_error(&self, operation: &'static str, error: &Error) {
-        tracing::error!(operation, path = %self.path.display(), error = ?error, "asset index I/O failed");
     }
 }
 

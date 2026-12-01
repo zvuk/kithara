@@ -3,7 +3,7 @@
 use std::{
     collections::{BTreeMap, HashMap},
     fs::{File, OpenOptions},
-    io::{self, ErrorKind},
+    io::{self, Error, ErrorKind},
     path::{Path, PathBuf},
 };
 
@@ -23,6 +23,12 @@ use crate::{
 };
 
 impl AvailabilityIndex {
+    /// Bind this aggregate to a [`FlushHub`] for coordinated flushing.
+    /// Called once per `AssetStore` build; subsequent calls are no-ops.
+    pub(crate) fn attach_to(&self, hub: &Arc<FlushHub>) {
+        self.inner.attach_to(hub);
+    }
+
     /// Enable disk persistence rooted at `path`. Hydrates the in-memory
     /// aggregate from the existing on-disk snapshot (if any). Idempotent.
     ///
@@ -34,12 +40,6 @@ impl AvailabilityIndex {
             tracing::debug!("read existing availability.bin failed: {e}");
         }
         self.inner.persist_to(file, InnerIndex::write_manifest);
-    }
-
-    /// Bind this aggregate to a [`FlushHub`] for coordinated flushing.
-    /// Called once per `AssetStore` build; subsequent calls are no-ops.
-    pub(crate) fn attach_to(&self, hub: &Arc<FlushHub>) {
-        self.inner.attach_to(hub);
     }
 
     /// Force a synchronous flush. Routes through [`FlushHub::flush_now`]
@@ -173,7 +173,7 @@ fn sync_selected_file(
             && record.ranges.iter().all(|(_, end)| *end <= synced_len)
     });
     if synced != canonical || synced_len != canonical_len || !extent_matches {
-        return Err(io::Error::other(format!(
+        return Err(Error::other(format!(
             "availability file changed during durability barrier: {}",
             path.display()
         )));

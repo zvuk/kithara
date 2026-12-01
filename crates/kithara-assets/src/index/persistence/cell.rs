@@ -49,16 +49,12 @@ impl<S> IndexCell<S> {
         }
     }
 
-    pub(crate) fn is_persisted(&self) -> bool {
-        self.target.get().is_some()
-    }
-
     pub(crate) fn hub(&self) -> Option<&Arc<FlushHub>> {
         self.hub.get()
     }
 
-    pub(crate) fn publication_guard(&self) -> MutexGuard<'_, ()> {
-        self.publication.guard()
+    pub(crate) fn is_persisted(&self) -> bool {
+        self.target.get().is_some()
     }
 
     /// Records a change for the next flush and wakes the hub, if bound.
@@ -67,6 +63,10 @@ impl<S> IndexCell<S> {
         if let Some(hub) = self.hub.get() {
             hub.signal();
         }
+    }
+
+    pub(crate) fn publication_guard(&self) -> MutexGuard<'_, ()> {
+        self.publication.guard()
     }
 }
 
@@ -89,10 +89,6 @@ impl<S: IndexState> IndexCell<S> {
 /// under the source's publication lock, before snapshotting, and preserves a
 /// change that lands during the write.
 impl<S: IndexState> Flushable for IndexCell<S> {
-    fn publication(&self) -> &PublicationState {
-        &self.publication
-    }
-
     fn flush(&self) -> AssetsResult<()> {
         self.write(false)
     }
@@ -103,5 +99,9 @@ impl<S: IndexState> Flushable for IndexCell<S> {
 
     fn name(&self) -> &'static str {
         S::NAME
+    }
+
+    fn publication(&self) -> &PublicationState {
+        &self.publication
     }
 }
