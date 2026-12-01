@@ -468,6 +468,11 @@ fn execute(ctx: &Ctx, request: &Request, measure: bool, input: Option<&str>) -> 
         "benchmark filter must not be a command option"
     );
     let mut log = Log(File::create(ctx.root.join("bench-results.txt"))?);
+    let host = host_identity();
+    log.line(&format!(
+        "==> host={} os={} arch={}",
+        host.host, host.os, host.arch
+    ))?;
     if let Some((_, digest)) = &preflight {
         log.line(&format!("preflight declaration SHA-256 {digest}"))?;
     }
@@ -556,6 +561,7 @@ fn execute(ctx: &Ctx, request: &Request, measure: bool, input: Option<&str>) -> 
     let parent = ctx.root.join("bench-results");
     fs::create_dir_all(&parent)?;
     let results = Builder::new().prefix("bench-").tempdir_in(parent)?.keep();
+    fs::write(results.join("host.json"), serde_json::to_vec_pretty(&host)?)?;
     let data = results.join("criterion");
     fs::create_dir_all(&data)?;
     let samples = std::env::var("BENCH_SAMPLE_SIZE").unwrap_or_else(|_| "20".into());
@@ -639,6 +645,35 @@ fn run_allocation(
         }
     }
     log.line(&format!("Allocation results: {}", results.display()))
+}
+
+#[derive(serde::Serialize)]
+struct HostIdentity {
+    arch: &'static str,
+    host: String,
+    os: &'static str,
+}
+
+fn host_identity() -> HostIdentity {
+    let host = Command::new("hostname")
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty())
+        .or_else(|| {
+            std::env::var("HOSTNAME")
+                .or_else(|_| std::env::var("COMPUTERNAME"))
+                .ok()
+                .filter(|name| !name.is_empty())
+        })
+        .unwrap_or_else(|| "unknown".to_owned());
+    HostIdentity {
+        arch: std::env::consts::ARCH,
+        host,
+        os: std::env::consts::OS,
+    }
 }
 
 fn selection_difference(base: &BTreeSet<String>, head: &BTreeSet<String>) -> String {

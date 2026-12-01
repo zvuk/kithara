@@ -486,8 +486,9 @@ fn prepare_curve(
     shape: CurveShape,
     implementation: CurveImplementation,
 ) -> CurvePrepared {
-    let values = (0..frames as u32)
-        .map(|frame| f64::from(frame) / f64::from(frames as u32 - 1))
+    let frames = u32::try_from(frames).expect("frame count fits u32");
+    let values = (0..frames)
+        .map(|frame| f64::from(frame) / f64::from(frames - 1))
         .collect();
     CurvePrepared {
         shape,
@@ -1304,20 +1305,24 @@ enum SpectrumImplementation {
     Realfft,
 }
 
+struct SpectrumFftPrepared {
+    fft: Fft,
+    frame: Vec<f32>,
+    bins: kithara_dsp::spectrum::Spectrum,
+}
+
+struct SpectrumRealfftPrepared {
+    reference: RealToComplexEven<f32>,
+    frame: Vec<f32>,
+    window: Vec<f32>,
+    input: Vec<f32>,
+    output: Vec<realfft::num_complex::Complex<f32>>,
+    scratch: Vec<realfft::num_complex::Complex<f32>>,
+}
+
 enum SpectrumPrepared {
-    Fft {
-        fft: Fft,
-        frame: Vec<f32>,
-        bins: kithara_dsp::spectrum::Spectrum,
-    },
-    Realfft {
-        reference: RealToComplexEven<f32>,
-        frame: Vec<f32>,
-        window: Vec<f32>,
-        input: Vec<f32>,
-        output: Vec<realfft::num_complex::Complex<f32>>,
-        scratch: Vec<realfft::num_complex::Complex<f32>>,
-    },
+    Fft(Box<SpectrumFftPrepared>),
+    Realfft(Box<SpectrumRealfftPrepared>),
 }
 
 fn prepare_spectrum(len: usize, implementation: SpectrumImplementation) -> SpectrumPrepared {
@@ -1327,19 +1332,19 @@ fn prepare_spectrum(len: usize, implementation: SpectrumImplementation) -> Spect
         SpectrumImplementation::Fft => {
             let fft = Fft::new(FftLen::new(len).expect("FFT length")).expect("FFT");
             let bins = fft.spectrum(&region).expect("planes");
-            SpectrumPrepared::Fft { fft, frame, bins }
+            SpectrumPrepared::Fft(Box::new(SpectrumFftPrepared { fft, frame, bins }))
         }
         SpectrumImplementation::Realfft => {
             let reference: RealToComplexEven<f32> =
                 RealToComplexEven::new(len, &mut rustfft::FftPlanner::new());
-            SpectrumPrepared::Realfft {
+            SpectrumPrepared::Realfft(Box::new(SpectrumRealfftPrepared {
                 input: reference.make_input_vec(),
                 output: reference.make_output_vec(),
                 scratch: reference.make_scratch_vec(),
                 window: hann(len),
                 reference,
                 frame,
-            }
+            }))
         }
     }
 }
@@ -1351,41 +1356,34 @@ fn prepare_spectrum(len: usize, implementation: SpectrumImplementation) -> Spect
 #[bench::case_realfft_3072(args = (3072_usize, SpectrumImplementation::Realfft))]
 #[bench::case_fft_4096(args = (4096_usize, SpectrumImplementation::Fft))]
 #[bench::case_realfft_4096(args = (4096_usize, SpectrumImplementation::Realfft))]
-fn native_spectrum(prepared: SpectrumPrepared) -> SpectrumPrepared {
-    match prepared {
-        SpectrumPrepared::Fft {
-            fft,
-            frame,
-            mut bins,
-        } => {
-            fft.forward(std::hint::black_box(&frame), &mut bins)
+fn native_spectrum(mut prepared: SpectrumPrepared) -> SpectrumPrepared {
+    match &mut prepared {
+        SpectrumPrepared::Fft(fft_case) => {
+            fft_case
+                .fft
+                .forward(std::hint::black_box(&fft_case.frame), &mut fft_case.bins)
                 .expect("forward");
-            SpectrumPrepared::Fft { fft, frame, bins }
         }
-        SpectrumPrepared::Realfft {
-            reference,
-            frame,
-            window,
-            mut input,
-            mut output,
-            mut scratch,
-        } => {
-            for ((slot, sample), weight) in input.iter_mut().zip(&frame).zip(&window) {
+        SpectrumPrepared::Realfft(realfft_case) => {
+            for ((slot, sample), weight) in realfft_case
+                .input
+                .iter_mut()
+                .zip(&realfft_case.frame)
+                .zip(&realfft_case.window)
+            {
                 *slot = sample * weight;
             }
-            reference
-                .process_with_scratch(&mut input, &mut output, &mut scratch)
+            realfft_case
+                .reference
+                .process_with_scratch(
+                    &mut realfft_case.input,
+                    &mut realfft_case.output,
+                    &mut realfft_case.scratch,
+                )
                 .expect("realfft");
-            SpectrumPrepared::Realfft {
-                reference,
-                frame,
-                window,
-                input,
-                output,
-                scratch,
-            }
         }
     }
+    prepared
 }
 
 struct PredictionPrepared {

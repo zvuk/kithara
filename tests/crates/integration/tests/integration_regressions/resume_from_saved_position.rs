@@ -6,7 +6,7 @@ use kithara::{
     download::{Downloader, DownloaderConfig},
     events::TrackId,
     host::HostConfig,
-    net::{HttpClient, NetOptions},
+    net::NetOptions,
     platform::{CancelToken, time::Duration},
     play::{ResourceConfig, ResourceSrc},
     queue::{Queue, QueueConfig, TrackSource, Transition},
@@ -40,9 +40,9 @@ async fn new_queue(pools: &Pools, store: AssetStore<TestPools>) -> OfflineQueue<
     .expect("create product offline queue")
 }
 
-fn new_downloader(pools: Pools) -> Downloader {
+fn new_downloader(_pools: Pools) -> Downloader {
     Downloader::new(
-        DownloaderConfig::for_client(kithara_integration_tests::TestServerHelper::shared_client(
+        DownloaderConfig::for_client(TestServerHelper::shared_client(
             NetOptions::default(),
             CancelToken::never(),
         ))

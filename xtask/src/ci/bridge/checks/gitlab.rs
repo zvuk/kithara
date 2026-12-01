@@ -310,7 +310,7 @@ mod tests {
 
     #[test]
     fn optional_manual_jobs_do_not_hold_a_completed_pipeline_pending() {
-        for name in ["deep:rtsan", "deep:bench"] {
+        for name in ["deep:rtsan", "deep:bench", "deep:bench-macos"] {
             for (allowed, expected) in [(true, "success"), (false, "pending")] {
                 let observed = observe_current_pipeline(
                     Scope::Full,

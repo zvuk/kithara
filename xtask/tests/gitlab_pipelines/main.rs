@@ -617,7 +617,7 @@ fn merge_request_dispatch_is_admitted_without_duplicate_push_pipelines() {
 #[test]
 fn bench_preview_is_optional_and_outside_the_verdict() {
     let config = GitlabConfig::load(&workspace_root());
-    for name in ["deep:rtsan", "deep:bench"] {
+    for name in ["deep:rtsan", "deep:bench", "deep:bench-macos"] {
         let rules = config
             .definition(name)
             .get("rules")
@@ -646,11 +646,13 @@ fn bench_preview_is_optional_and_outside_the_verdict() {
         .get("needs")
         .and_then(Value::as_sequence)
         .unwrap();
-    assert!(
-        !needs
-            .iter()
-            .any(|need| need.get("job").and_then(Value::as_str) == Some("deep:bench"))
-    );
+    for name in ["deep:bench", "deep:bench-macos"] {
+        assert!(
+            !needs
+                .iter()
+                .any(|need| need.get("job").and_then(Value::as_str) == Some(name))
+        );
+    }
 }
 
 #[test]
@@ -1949,7 +1951,7 @@ fn host_independent_apple_jobs_wait_for_full_kinds() {
 }
 
 #[test]
-fn non_sdk_deep_jobs_run_on_the_linux_pool_while_rtsan_stays_on_mac() {
+fn non_sdk_deep_jobs_run_on_the_linux_pool_while_apple_deep_routes_stay_on_mac() {
     let config = GitlabConfig::load(&workspace_root());
     for job in ["deep:perf", "deep:bench"] {
         assert_eq!(
@@ -1957,11 +1959,171 @@ fn non_sdk_deep_jobs_run_on_the_linux_pool_while_rtsan_stays_on_mac() {
             vec![POOL_TAG.to_owned()],
             "`{job}` must run on the Linux pool rather than occupying Mac slots"
         );
+        let paths: Vec<String> = config
+            .effective_value(job, "artifacts")
+            .and_then(|artifacts| artifacts.get("paths").cloned())
+            .and_then(|paths| {
+                paths.as_sequence().map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+            })
+            .unwrap_or_default();
+        assert!(
+            paths.iter().any(|path| path == "bench-results.txt")
+                && paths.iter().any(|path| path == "bench-results/"),
+            "`{job}` must publish the actual bench-results artifacts, found {paths:?}"
+        );
+    }
+    for job in ["deep:rtsan", "deep:bench-macos"] {
+        assert!(
+            job_tags(&config, job)
+                .iter()
+                .any(|tag| MAC_BUILD_TAGS.contains(&tag.as_str())),
+            "`{job}` must stay on macOS for Apple SDK/Accelerate/AudioConverter coverage"
+        );
+    }
+    for job in ["deep:bench", "deep:bench-macos"] {
+        let script = config.definition(job)["script"]
+            .as_sequence()
+            .expect("script sequence");
+        assert!(
+            script.iter().filter_map(Value::as_str).any(|line| {
+                line == r#"if [ -z "${BENCH_PREFLIGHT:-}" ]; then export RUN_BENCHMARKS="${RUN_BENCHMARKS:-1}"; fi"#
+            }),
+            "`{job}` must enable RUN_BENCHMARKS=1 unless BENCH_PREFLIGHT is set"
+        );
     }
     assert!(
-        job_tags(&config, "deep:rtsan")
-            .iter()
-            .any(|tag| MAC_BUILD_TAGS.contains(&tag.as_str())),
-        "deep:rtsan must stay on macOS for Accelerate/vDSP coverage"
+        !config
+            .admitted_kinds("deep:bench-macos")
+            .contains("nightly"),
+        "macOS benchmark route is explicit/manual so nightly stays on Linux"
     );
+    let linux_rules = config.definition("deep:bench")["rules"]
+        .as_sequence()
+        .unwrap();
+    assert!(
+        linux_rules
+            .iter()
+            .filter_map(Value::as_mapping)
+            .any(|rule| {
+                rule.get("if").and_then(Value::as_str)
+                    == Some("$KITHARA_PIPELINE_KIND == \"bench\" && $BENCH_HOST == \"macos\"")
+                    && rule.get("when").and_then(Value::as_str) == Some("never")
+            })
+    );
+    let macos_rules = config.definition("deep:bench-macos")["rules"]
+        .as_sequence()
+        .unwrap();
+    assert!(
+        macos_rules
+            .iter()
+            .filter_map(Value::as_mapping)
+            .any(|rule| {
+                rule.get("if").and_then(Value::as_str)
+                    == Some("$KITHARA_PIPELINE_KIND == \"bench\" && $BENCH_HOST != \"macos\"")
+                    && rule.get("when").and_then(Value::as_str) == Some("never")
+            })
+    );
+}
+
+#[test]
+fn deep_linux_pool_and_profile_matrix_preserves_coverage_and_refuses_disabled_bench_pool() {
+    let config = GitlabConfig::load(&workspace_root());
+    let lanes = lane_catalog(&workspace_root());
+    for lane in ["deep-perf", "deep-bench"] {
+        let github_kinds: Vec<&str> = lanes[lane]["kinds_github"]
+            .as_array()
+            .expect("kinds_github array")
+            .iter()
+            .filter_map(toml::Value::as_str)
+            .collect();
+        assert!(
+            github_kinds.contains(&"nightly"),
+            "`{lane}` must keep GitHub nightly coverage when the GitLab Linux pool is disabled"
+        );
+    }
+
+    let pool_switch = config.definition(".linux-pool")["rules"]
+        .as_sequence()
+        .expect(".linux-pool rules");
+    assert_exact_rule(
+        pool_switch[0].as_mapping().unwrap(),
+        "$KITHARA_LINUX_POOL == \"off\" || $KITHARA_CI_PROFILE == \"github-only\"",
+        Some("never"),
+    );
+
+    let refusal_rules = config.definition("deep:bench-unavailable")["rules"]
+        .as_sequence()
+        .expect("deep:bench-unavailable rules");
+    assert_eq!(refusal_rules.len(), 1);
+    assert_exact_rule(
+        refusal_rules[0].as_mapping().unwrap(),
+        "$KITHARA_PIPELINE_KIND == \"bench\" && $BENCH_HOST != \"macos\" && ($KITHARA_LINUX_POOL == \"off\" || $KITHARA_CI_PROFILE == \"github-only\")",
+        None,
+    );
+
+    for (profile, pool, host, expect_gitlab_perf, expect_github_perf, expect_bench_job) in [
+        ("split", "on", "", true, true, "deep:bench"),
+        ("split", "off", "", false, true, "deep:bench-unavailable"),
+        ("gitlab-only", "on", "", true, false, "deep:bench"),
+        (
+            "gitlab-only",
+            "off",
+            "",
+            false,
+            false,
+            "deep:bench-unavailable",
+        ),
+        (
+            "github-only",
+            "on",
+            "",
+            false,
+            true,
+            "deep:bench-unavailable",
+        ),
+        (
+            "github-only",
+            "off",
+            "",
+            false,
+            true,
+            "deep:bench-unavailable",
+        ),
+        ("split", "off", "macos", false, true, "deep:bench-macos"),
+    ] {
+        let linux_pool_enabled = pool != "off" && profile != "github-only";
+        let gitlab_perf =
+            linux_pool_enabled && config.admitted_kinds("deep:perf").contains("nightly");
+        let github_perf = profile != "gitlab-only"
+            && lanes["deep-perf"]["kinds_github"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|kind| kind.as_str() == Some("nightly"));
+        assert_eq!(
+            gitlab_perf, expect_gitlab_perf,
+            "profile={profile} pool={pool} gitlab deep:perf"
+        );
+        assert_eq!(
+            github_perf, expect_github_perf,
+            "profile={profile} pool={pool} github deep-perf"
+        );
+        let bench_job = if host == "macos" {
+            "deep:bench-macos"
+        } else if linux_pool_enabled {
+            "deep:bench"
+        } else {
+            "deep:bench-unavailable"
+        };
+        assert_eq!(
+            bench_job, expect_bench_job,
+            "profile={profile} pool={pool} host={host}"
+        );
+    }
 }

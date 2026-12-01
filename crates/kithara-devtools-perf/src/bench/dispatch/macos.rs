@@ -166,8 +166,8 @@ fn manual_job(jobs: &Value, controller: Option<&str>) -> Result<u64> {
         .as_array()
         .context("native manual jobs")?
         .iter()
-        .find(|job| job["name"] == "deep:bench" && job["status"] == "manual")
-        .context("native review has no unplayed deep:bench job; use its current pipeline")?;
+        .find(|job| job["name"] == "deep:bench-macos" && job["status"] == "manual")
+        .context("native review has no unplayed deep:bench-macos job; use its current pipeline")?;
     ensure!(
         job["allow_failure"] == true,
         "preview benchmark must be an optional manual job"
@@ -187,6 +187,7 @@ fn variables(request: &Request, input: Option<&str>) -> Vec<Value> {
         .into_iter()
         .map(|(key, value)| json!({"key":key,"value":value}))
         .collect();
+    values.push(json!({"key":"BENCH_HOST","value":"macos"}));
     values.push(input.map_or_else(
         || json!({"key":"RUN_BENCHMARKS","value":"1"}),
         |raw| json!({"key":"BENCH_PREFLIGHT","value":raw}),
@@ -272,8 +273,12 @@ mod tests {
 
     #[test]
     fn bench_preview_plays_one_optional_job_without_another_pipeline() {
-        let jobs = json!([{"id":17,"name":"deep:bench","status":"manual","allow_failure":true}]);
+        let jobs = json!([
+            {"id":16,"name":"deep:bench","status":"manual","allow_failure":true},
+            {"id":17,"name":"deep:bench-macos","status":"manual","allow_failure":true}
+        ]);
         let job = manual_job(&jobs, None).unwrap();
+        assert_eq!(job, 17);
         let variables = vec![json!({"key":"BENCH_FILTER","value":"group/(a|b)$; $(false)"})];
         let (path, body) = Controller::ManualJob(job).submission(&variables);
         assert_eq!(path, "/jobs/17/play");
@@ -281,10 +286,15 @@ mod tests {
         let (path, body) = Controller::DefaultBranch("develop".into()).submission(&variables);
         assert_eq!(path, "/pipeline");
         assert_eq!(body, json!({"ref":"develop","variables":variables}));
-        for (status, allowed) in [("success", true), ("failed", true), ("manual", false)] {
+        for (name, status, allowed) in [
+            ("deep:bench", "manual", true),
+            ("deep:bench-macos", "success", true),
+            ("deep:bench-macos", "failed", true),
+            ("deep:bench-macos", "manual", false),
+        ] {
             assert!(
                 manual_job(
-                    &json!([{"id":17,"name":"deep:bench","status":status,"allow_failure":allowed}]),
+                    &json!([{"id":17,"name":name,"status":status,"allow_failure":allowed}]),
                     None
                 )
                 .is_err()
@@ -307,7 +317,7 @@ mod tests {
             r#"{"key":"BENCH_FILTER","value":"group/(a|b)$; $(false)"},"#,
             r#"{"key":"BENCH_REF","value":"head"},{"key":"BENCH_BASE_REF","value":"base"},"#,
             r#"{"key":"BENCH_MODE","value":"timing"},{"key":"BENCH_ALLOCATOR_POLICY","value":"system"},"#,
-            r#"{"key":"RUN_BENCHMARKS","value":"1"}]"#,
+            r#"{"key":"BENCH_HOST","value":"macos"},{"key":"RUN_BENCHMARKS","value":"1"}]"#,
         );
         for (controller, path, body) in [
             (
@@ -376,7 +386,7 @@ case "${0##*/}:${2-}:${4-}" in
             different) pipeline='{"sha":"foreign"}' ;;
             *) pipeline='{"sha":"pinned"}' ;;
         esac
-        printf '[{"id":17,"name":"deep:bench","status":"manual","allow_failure":true,"pipeline":%s}]\n' "$pipeline"
+        printf '[{"id":17,"name":"deep:bench-macos","status":"manual","allow_failure":true,"pipeline":%s}]\n' "$pipeline"
         ;;
     glab:--hostname:projects/1/jobs/17/play)
         cat > submitted.json
@@ -443,6 +453,7 @@ esac
                 {"key":"BENCH_BASE_REF", "value":request.base},
                 {"key":"BENCH_MODE", "value":"timing"},
                 {"key":"BENCH_ALLOCATOR_POLICY", "value":"system"},
+                {"key":"BENCH_HOST", "value":"macos"},
                 {"key":"BENCH_PREFLIGHT", "value":raw},
             ]})
         );

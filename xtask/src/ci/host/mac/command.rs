@@ -517,4 +517,21 @@ mod tests {
             "provision must not publish pins via install-services when verify_rust fails"
         );
     }
+
+    #[test]
+    fn guest_commands_reject_native_only_profile_through_command_run() {
+        let root = crate::testing::workspace::root();
+        let config = root.join("xtask/tests/fixtures/ci-mac-host.toml");
+        let pins = root.join(".config/ci-pins.toml");
+        for command in [MacCommand::GuestPrepare, MacCommand::RunMacosRunner] {
+            let args = MacArgs {
+                config: config.clone(),
+                pins: pins.clone(),
+                command,
+            };
+            let error = run(&args).expect_err("native-only profile must refuse guest commands");
+            let message = format!("{error:#}");
+            assert!(message.contains("[macos_guest]"), "{message}");
+        }
+    }
 }

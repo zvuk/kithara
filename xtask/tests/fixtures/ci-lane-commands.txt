@@ -830,6 +830,42 @@
   <require os> linux macos
   <require tools> cargo just
   just perf bench ci
+# deep-bench-macos / bench
+  <require os> macos
+  <require tools> cargo just
+  just perf bench ci
+# deep-bench-macos / branch
+  <require os> macos
+  <require tools> cargo just
+  just perf bench ci
+# deep-bench-macos / platforms
+  <require os> macos
+  <require tools> cargo just
+  just perf bench ci
+# deep-bench-macos / merge-request
+  <require os> macos
+  <require tools> cargo just
+  just perf bench ci
+# deep-bench-macos / quarantine
+  <require os> macos
+  <require tools> cargo just
+  just perf bench ci
+# deep-bench-macos / main
+  <require os> macos
+  <require tools> cargo just
+  just perf bench ci
+# deep-bench-macos / nightly
+  <require os> macos
+  <require tools> cargo just
+  just perf bench ci
+# deep-bench-macos / weekly
+  <require os> macos
+  <require tools> cargo just
+  just perf bench ci
+# deep-bench-macos / release
+  <require os> macos
+  <require tools> cargo just
+  just perf bench ci
 # deep-fuzz / bench
   <require os> linux
   <require tools> cargo cargo-fuzz just

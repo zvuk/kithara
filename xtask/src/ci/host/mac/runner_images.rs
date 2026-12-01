@@ -95,6 +95,7 @@ impl RunnerManager<'_> {
     /// and the Rust toolchain are mounted from the host, so the image itself
     /// stays a plain macOS install.
     pub(super) fn run_macos_runner(&self) -> Result<()> {
+        self.config.host.require_macos_guest()?;
         require_macos()?;
         self.require_ci_user()?;
         self.verify_macos_base()?;

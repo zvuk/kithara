@@ -397,6 +397,8 @@ fn bench_builds_precede_measurements_and_head_only_needs_no_critcmp() {
             "run:head\n"
         );
         let log = fs::read_to_string(ctx.root.join("bench-results.txt")).unwrap();
+        assert!(log.contains(&format!("os={}", std::env::consts::OS)));
+        assert!(log.contains(&format!("arch={}", std::env::consts::ARCH)));
         assert!(!log.contains("missing-benchmark-comparison-tool"));
         assert!(log.contains(&format!("{:?}", filter)));
         assert_builds_before_measurements(&log, 1);
@@ -448,6 +450,11 @@ fn bench_allocation_mode_retains_raw_and_canonical_case_results() {
         .unwrap()
         .unwrap()
         .path();
+    let host: Value =
+        serde_json::from_slice(&fs::read(results.join("host.json")).unwrap()).unwrap();
+    assert_eq!(host["os"], std::env::consts::OS);
+    assert_eq!(host["arch"], std::env::consts::ARCH);
+    assert!(host["host"].as_str().is_some_and(|name| !name.is_empty()));
     let raw: Value =
         serde_json::from_slice(&fs::read(results.join("kernel-head-allocation.json")).unwrap())
             .unwrap();

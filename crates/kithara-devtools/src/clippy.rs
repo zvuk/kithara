@@ -1,7 +1,7 @@
-use std::{collections::BTreeSet, path::Path, process::Command};
+use std::{collections::BTreeSet, fs, path::Path, process::Command};
 
 use anyhow::{Context, Result, bail};
-use cargo_metadata::{Metadata, MetadataCommand, Package};
+use cargo_metadata::{Metadata, MetadataCommand, Package, Target, TargetKind};
 use clap::Args;
 use tracing::info;
 
@@ -39,45 +39,49 @@ pub struct CheckArgs {
 /// The gate lints every target, not only the libraries and binaries Cargo picks
 /// by default: `#[cfg(test)]` modules, integration tests, benches and examples
 /// compile only under their own targets, and the lint policy holds them to the
-/// same standard. Targets gated behind non-default `required-features` are
-/// checked in a follow-up `cargo check` pass derived from `cargo metadata`.
+/// same standard. Native targets gated behind non-default `required-features`
+/// are linted in follow-up `cargo clippy` passes derived from `cargo metadata`;
+/// `#![cfg(target_arch = "wasm32")]` targets are explicitly deferred to the
+/// `wasm32-unknown-unknown` target lanes (`linux-wasm` / `web-chromium`).
 ///
 /// Native product features come from the selected project's configuration.
 ///
 /// # Errors
 ///
-/// Returns an error when the lane is unknown, Clippy or the required-features
-/// check cannot be started, or either child reports an error.
+/// Returns an error when the lane is unknown, Clippy cannot be started, or any
+/// Clippy pass reports a lint or compile error.
 pub(crate) fn run(args: &ClippyArgs, ctx: &Ctx) -> Result<()> {
     let mut plan = build_clippy_plan(ctx, args, cfg!(target_os = "macos"))?;
+    run_clippy_command(&mut plan.clippy, "clippy")?;
+    if !plan.deferred_wasm_targets.is_empty() {
+        info!(
+            targets = ?plan.deferred_wasm_targets,
+            "deferring wasm32-only required-features targets to wasm target lanes"
+        );
+    }
+    for cmd in &mut plan.required_features_clippy {
+        run_clippy_command(cmd, "clippy required-features")?;
+    }
+    Ok(())
+}
+
+fn run_clippy_command(cmd: &mut Command, label: &str) -> Result<()> {
     for name in sccache::clippy_cleared() {
-        plan.clippy.env_remove(name);
+        cmd.env_remove(name);
     }
-    let status = plan
-        .clippy
+    let status = cmd
         .status()
-        .context("failed to run `cargo clippy`")?;
+        .with_context(|| format!("failed to run `{label}`"))?;
     if !status.success() {
-        return Err(ChildFailure::inherited("clippy".to_owned(), status.code()));
-    }
-    if let Some(mut check) = plan.required_features_check {
-        info!("checking targets with required-features");
-        let status = check
-            .status()
-            .context("failed to run `cargo check` for required-features targets")?;
-        if !status.success() {
-            return Err(ChildFailure::inherited(
-                "clippy required-features check".to_owned(),
-                status.code(),
-            ));
-        }
+        return Err(ChildFailure::inherited(label.to_owned(), status.code()));
     }
     Ok(())
 }
 
 struct ClippyPlan {
     clippy: Command,
-    required_features_check: Option<Command>,
+    deferred_wasm_targets: Vec<String>,
+    required_features_clippy: Vec<Command>,
 }
 
 /// Run `cargo check` across the whole workspace or a single configured lane's
@@ -201,53 +205,106 @@ fn enabled_package_features<'a>(
     enabled
 }
 
-fn required_features_check_command(
+fn target_selector_flag(target: &Target) -> Option<&'static str> {
+    if target.kind.contains(&TargetKind::Bin) {
+        Some("--bin")
+    } else if target.kind.contains(&TargetKind::Test) {
+        Some("--test")
+    } else if target.kind.contains(&TargetKind::Bench) {
+        Some("--bench")
+    } else if target.kind.contains(&TargetKind::Example) {
+        Some("--example")
+    } else {
+        None
+    }
+}
+
+fn is_wasm32_only_target(target: &Target) -> bool {
+    let Ok(source) = fs::read_to_string(target.src_path.as_std_path()) else {
+        return false;
+    };
+    for line in source.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with("//") {
+            continue;
+        }
+        if !trimmed.starts_with("#![") {
+            break;
+        }
+        let compact: String = trimmed.chars().filter(|ch| !ch.is_whitespace()).collect();
+        if compact == "#![cfg(target_arch=\"wasm32\")]" {
+            return true;
+        }
+    }
+    false
+}
+
+fn required_features_clippy_commands(
     ctx: &Ctx,
     metadata: &Metadata,
     selected_packages: Option<&[String]>,
     extra_features: &[&str],
-) -> Option<Command> {
-    let mut packages = BTreeSet::new();
-    let mut features = BTreeSet::new();
-    for package in metadata.workspace_packages() {
-        if let Some(selected) = selected_packages
-            && !selected.iter().any(|name| name == package.name.as_str())
-        {
-            continue;
-        }
+) -> (Vec<Command>, Vec<String>) {
+    let mut workspace_packages: Vec<&Package> = metadata
+        .workspace_packages()
+        .into_iter()
+        .filter(|package| {
+            selected_packages
+                .is_none_or(|selected| selected.iter().any(|name| name == package.name.as_str()))
+        })
+        .collect();
+    workspace_packages.sort_by(|left, right| left.name.cmp(&right.name));
+
+    let mut commands = Vec::new();
+    let mut deferred_wasm_targets = Vec::new();
+    for package in workspace_packages {
         let enabled = enabled_package_features(package, extra_features);
-        let missing: BTreeSet<&str> = package
-            .targets
-            .iter()
-            .flat_map(|target| target.required_features.iter().map(String::as_str))
-            .filter(|feature| !enabled.contains(*feature))
-            .collect();
-        if missing.is_empty() {
+        let mut missing_features = BTreeSet::new();
+        let mut selectors: Vec<(&'static str, &str)> = Vec::new();
+        for target in &package.targets {
+            let target_missing: Vec<&str> = target
+                .required_features
+                .iter()
+                .map(String::as_str)
+                .filter(|feature| !enabled.contains(*feature))
+                .collect();
+            if target_missing.is_empty() {
+                continue;
+            }
+            if !cfg!(target_arch = "wasm32") && is_wasm32_only_target(target) {
+                deferred_wasm_targets.push(format!("{}:{}", package.name, target.name));
+                continue;
+            }
+            let Some(flag) = target_selector_flag(target) else {
+                continue;
+            };
+            selectors.push((flag, target.name.as_str()));
+            missing_features.extend(target_missing);
+        }
+        if selectors.is_empty() {
             continue;
         }
-        packages.insert(package.name.as_str());
-        for feature in missing {
-            features.insert(format!("{}/{feature}", package.name));
+        let mut package_features = BTreeSet::new();
+        for feature in missing_features {
+            package_features.insert(feature.to_owned());
         }
         for &extra in extra_features {
             if let Some(name) = package_feature_name(package, extra) {
-                features.insert(format!("{}/{name}", package.name));
+                package_features.insert(name.to_owned());
             }
         }
+        let mut cmd = Command::new(ctx.config.tools.program("cargo"));
+        cmd.current_dir(&ctx.root);
+        cmd.args(["clippy", "-p", package.name.as_str()]);
+        let joined: Vec<String> = package_features.into_iter().collect();
+        cmd.args(["--features", &joined.join(",")]);
+        for (flag, name) in selectors {
+            cmd.args([flag, name]);
+        }
+        cmd.args(["--", "-D", "warnings"]);
+        commands.push(cmd);
     }
-    if packages.is_empty() {
-        return None;
-    }
-    let mut cmd = Command::new(ctx.config.tools.program("cargo"));
-    cmd.current_dir(&ctx.root);
-    cmd.arg("check");
-    for package in packages {
-        cmd.args(["-p", package]);
-    }
-    cmd.arg("--all-targets");
-    let joined: Vec<String> = features.into_iter().collect();
-    cmd.args(["--features", &joined.join(",")]);
-    Some(cmd)
+    (commands, deferred_wasm_targets)
 }
 
 fn build_clippy_plan(ctx: &Ctx, args: &ClippyArgs, is_macos: bool) -> Result<ClippyPlan> {
@@ -305,11 +362,12 @@ fn build_clippy_plan(ctx: &Ctx, args: &ClippyArgs, is_macos: bool) -> Result<Cli
         clippy.args(["--features", &features.join(",")]);
     }
     clippy.args(["--", "-D", "warnings"]);
-    let required_features_check =
-        required_features_check_command(ctx, &metadata, packages, &features);
+    let (required_features_clippy, deferred_wasm_targets) =
+        required_features_clippy_commands(ctx, &metadata, packages, &features);
     Ok(ClippyPlan {
         clippy,
-        required_features_check,
+        deferred_wasm_targets,
+        required_features_clippy,
     })
 }
 
@@ -370,7 +428,8 @@ mod tests {
                 "warnings"
             ]
         );
-        assert!(plan.required_features_check.is_none());
+        assert!(plan.required_features_clippy.is_empty());
+        assert!(plan.deferred_wasm_targets.is_empty());
     }
 
     fn clippy_workspace() -> (tempfile::TempDir, Ctx) {
@@ -443,7 +502,7 @@ mod tests {
                 "warnings",
             ]
         );
-        assert!(plan.required_features_check.is_none());
+        assert!(plan.required_features_clippy.is_empty());
 
         let plan = build_clippy_plan(&ctx, &ClippyArgs::default(), true).unwrap();
         assert_eq!(
@@ -459,7 +518,7 @@ mod tests {
                 "warnings",
             ]
         );
-        assert!(plan.required_features_check.is_none());
+        assert!(plan.required_features_clippy.is_empty());
     }
 
     #[test]
@@ -487,11 +546,11 @@ mod tests {
                 "warnings"
             ]
         );
-        assert!(plan.required_features_check.is_none());
+        assert!(plan.required_features_clippy.is_empty());
     }
 
     #[test]
-    fn required_features_targets_are_checked_with_missing_features_only() {
+    fn required_features_targets_are_linted_with_missing_features_and_wasm_targets_deferred() {
         let root = tempfile::tempdir().unwrap();
         std::fs::write(
             root.path().join("Cargo.toml"),
@@ -502,15 +561,22 @@ mod tests {
         let gated = root.path().join("gated");
         std::fs::create_dir_all(gated.join("src")).unwrap();
         std::fs::create_dir_all(gated.join("benches")).unwrap();
+        std::fs::create_dir_all(gated.join("tests")).unwrap();
         std::fs::write(
             gated.join("Cargo.toml"),
             "[package]\nname = \"gated\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\
-             [features]\nbench-a = []\nbench-b = []\n\
-             [[bench]]\nname = \"perf\"\npath = \"benches/perf.rs\"\nrequired-features = [\"bench-a\", \"bench-b\"]\n",
+             [features]\nbench-a = []\nbench-b = []\nwasm = []\n\
+             [[bench]]\nname = \"perf\"\npath = \"benches/perf.rs\"\nrequired-features = [\"bench-a\", \"bench-b\"]\n\
+             [[test]]\nname = \"web_only\"\npath = \"tests/web_only.rs\"\nrequired-features = [\"wasm\"]\n",
         )
         .unwrap();
         std::fs::write(gated.join("src/lib.rs"), "").unwrap();
         std::fs::write(gated.join("benches/perf.rs"), "fn main() {}").unwrap();
+        std::fs::write(
+            gated.join("tests/web_only.rs"),
+            "#![cfg(target_arch = \"wasm32\")]\nfn only_on_wasm() {}\n",
+        )
+        .unwrap();
 
         let already_default = root.path().join("already-default");
         std::fs::create_dir_all(already_default.join("src")).unwrap();
@@ -549,42 +615,58 @@ mod tests {
         let ctx = Ctx::new(root.path().to_path_buf(), config);
 
         let linux = build_clippy_plan(&ctx, &ClippyArgs::default(), false).unwrap();
+        let linux_argvs: Vec<Vec<String>> =
+            linux.required_features_clippy.iter().map(argv).collect();
         assert_eq!(
-            argv(
-                linux
-                    .required_features_check
-                    .as_ref()
-                    .expect("missing required-features must schedule a check pass")
-            ),
-            [
-                "check",
-                "-p",
-                "bridge",
-                "-p",
-                "gated",
-                "--all-targets",
-                "--features",
-                "bridge/framework,gated/bench-a,gated/bench-b",
+            linux_argvs,
+            vec![
+                vec![
+                    "clippy",
+                    "-p",
+                    "bridge",
+                    "--features",
+                    "framework",
+                    "--test",
+                    "bridge_test",
+                    "--",
+                    "-D",
+                    "warnings",
+                ],
+                vec![
+                    "clippy",
+                    "-p",
+                    "gated",
+                    "--features",
+                    "bench-a,bench-b",
+                    "--bench",
+                    "perf",
+                    "--",
+                    "-D",
+                    "warnings",
+                ],
             ]
         );
+        assert_eq!(linux.deferred_wasm_targets, vec!["gated:web_only"]);
 
         let macos = build_clippy_plan(&ctx, &ClippyArgs::default(), true).unwrap();
+        let macos_argvs: Vec<Vec<String>> =
+            macos.required_features_clippy.iter().map(argv).collect();
         assert_eq!(
-            argv(
-                macos
-                    .required_features_check
-                    .as_ref()
-                    .expect("gated bench remains missing on macOS")
-            ),
-            [
-                "check",
+            macos_argvs,
+            vec![vec![
+                "clippy",
                 "-p",
                 "gated",
-                "--all-targets",
                 "--features",
-                "gated/bench-a,gated/bench-b",
-            ]
+                "bench-a,bench-b",
+                "--bench",
+                "perf",
+                "--",
+                "-D",
+                "warnings",
+            ]]
         );
+        assert_eq!(macos.deferred_wasm_targets, vec!["gated:web_only"]);
 
         let scoped = build_clippy_plan(
             &ctx,
@@ -595,7 +677,72 @@ mod tests {
             false,
         )
         .unwrap();
-        assert!(scoped.required_features_check.is_none());
+        assert!(scoped.required_features_clippy.is_empty());
+        assert!(scoped.deferred_wasm_targets.is_empty());
+    }
+
+    #[test]
+    fn required_features_clippy_fails_on_error_and_lint_behind_feature_gate() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join("Cargo.toml"),
+            "[workspace]\nresolver = \"3\"\nmembers = [\"gated\"]\n",
+        )
+        .unwrap();
+        let gated = root.path().join("gated");
+        std::fs::create_dir_all(gated.join("src")).unwrap();
+        std::fs::create_dir_all(gated.join("benches")).unwrap();
+        std::fs::create_dir_all(gated.join("tests")).unwrap();
+        std::fs::write(
+            gated.join("Cargo.toml"),
+            "[package]\nname = \"gated\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\
+             [features]\ngated-bench = []\nwasm = []\n\
+             [[bench]]\nname = \"perf\"\npath = \"benches/perf.rs\"\nharness = false\nrequired-features = [\"gated-bench\"]\n\
+             [[test]]\nname = \"web_only\"\npath = \"tests/web_only.rs\"\nrequired-features = [\"wasm\"]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            gated.join("src/lib.rs"),
+            "pub struct Bucket { pub left: u8 }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            gated.join("tests/web_only.rs"),
+            "#![cfg(target_arch = \"wasm32\")]\ncompile_error!(\"wasm only\");\n",
+        )
+        .unwrap();
+
+        let ctx = Ctx::new(root.path().to_path_buf(), ProjectConfig::default());
+
+        // Compile error behind required-features must fail the gate.
+        std::fs::write(
+            gated.join("benches/perf.rs"),
+            "fn main() { let b = gated::Bucket { left: 1 }; let _ = b.missing; }\n",
+        )
+        .unwrap();
+        assert!(
+            run(&ClippyArgs::default(), &ctx).is_err(),
+            "compile error behind required-features must fail clippy gate"
+        );
+
+        // Clippy lint behind required-features must also fail the gate under -D warnings.
+        std::fs::write(
+            gated.join("benches/perf.rs"),
+            "fn main() { let b = gated::Bucket { left: 1 }; let _ = b.left == b.left; }\n",
+        )
+        .unwrap();
+        assert!(
+            run(&ClippyArgs::default(), &ctx).is_err(),
+            "clippy lint behind required-features must fail clippy gate"
+        );
+
+        // Clean gated target passes while wasm32-only target stays explicitly deferred.
+        std::fs::write(
+            gated.join("benches/perf.rs"),
+            "fn main() { let b = gated::Bucket { left: 1 }; assert_eq!(b.left, 1); }\n",
+        )
+        .unwrap();
+        run(&ClippyArgs::default(), &ctx).expect("clean required-features target must pass");
     }
 
     #[test]
