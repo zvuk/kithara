@@ -1,4 +1,4 @@
-use std::{fmt, path::PathBuf};
+use std::path::PathBuf;
 
 use kithara::{
     net::Headers,
@@ -8,30 +8,15 @@ use url::Url;
 
 use crate::types::{FfiBeatGridFormat, FfiBeatGridSource};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, derive_more::Display, derive_more::Error, Eq, PartialEq)]
 pub(crate) enum GridSourceError {
+    #[display("a beat-grid file needs an absolute path")]
     RelativePath,
+    #[display("a beat-grid API needs a valid absolute URL")]
     InvalidUrl,
+    #[display("a beat-grid API needs an HTTP(S) URL")]
     UnsupportedScheme,
 }
-
-impl AsRef<str> for GridSourceError {
-    fn as_ref(&self) -> &str {
-        match self {
-            Self::RelativePath => "a beat-grid file needs an absolute path",
-            Self::InvalidUrl => "a beat-grid API needs a valid absolute URL",
-            Self::UnsupportedScheme => "a beat-grid API needs an HTTP(S) URL",
-        }
-    }
-}
-
-impl fmt::Display for GridSourceError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.as_ref())
-    }
-}
-
-impl std::error::Error for GridSourceError {}
 
 pub(crate) fn source(
     input: FfiBeatGridSource,

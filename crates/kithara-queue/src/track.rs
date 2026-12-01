@@ -393,8 +393,16 @@ where
         self.events.push(QueueEvent::TrackBeatGridChanged { id });
     }
 
-    pub(crate) fn beat_grid_request(&self, id: TrackId) -> Option<BeatGridSource> {
-        self.find(id)?.source.beat_grid().cloned()
+    delegate::delegate! {
+        to self {
+            /// The analysis document `id`'s source requests now.
+            #[expr($.and_then(|record| record.source.analysis().cloned()))]
+            #[call(find)]
+            pub(crate) fn analysis_request(&self, id: TrackId) -> Option<ArtifactRequest>;
+            #[expr($?.source.beat_grid().cloned())]
+            #[call(find)]
+            pub(crate) fn beat_grid_request(&self, id: TrackId) -> Option<BeatGridSource>;
+        }
     }
 
     /// Place the cover a load read for `id` and record
@@ -409,15 +417,6 @@ where
         };
         record.metadata.artwork = Some(cover);
         self.events.push(QueueEvent::TrackMetadataChanged { id });
-    }
-
-    delegate::delegate! {
-        to self {
-            /// The analysis document `id`'s source requests now.
-            #[expr($.and_then(|record| record.source.analysis().cloned()))]
-            #[call(find)]
-            pub(crate) fn analysis_request(&self, id: TrackId) -> Option<ArtifactRequest>;
-        }
     }
 }
 

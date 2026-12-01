@@ -162,6 +162,7 @@ impl HostedDeck<FfiPools> for PreparedQueue {
             fn release(&mut self);
         }
     }
+
     fn drain(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
         HostedDeck::drain(&mut self.queue, pass, out);
         self.deliver(out);
