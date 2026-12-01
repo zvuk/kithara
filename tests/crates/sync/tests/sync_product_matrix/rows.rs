@@ -656,7 +656,8 @@ mod paused_preparation {
             .expect("finite source with a withheld seek segment");
         let gate = prepared.server.register_segment_gate(hls.token(), 0, 1);
         prepared.paths[0] = hls.master_url().to_string();
-        let pcm = {
+        let pcm;
+        {
             let mut harness = ProductHarness::new(PAUSED_SYNC, &prepared, CUE, Audible::Mix).await;
             let (overrun, signal) = oneshot::channel();
             let (released, release) = mpsc::channel();
@@ -707,12 +708,11 @@ mod paused_preparation {
                 ..PAUSED_SYNC
             };
             harness.ride_tempo(ready).await;
-            let pcm = harness
+            pcm = harness
                 .capture_frames(ready, BLOCK_FRAMES, BLOCK_FRAMES)
                 .await;
             ProductHarness::close(harness).await;
-            pcm
-        };
+        }
         assert_eq!(pcm.len(), BLOCK_FRAMES * usize::from(CHANNELS));
         assert!(pcm.iter().any(|sample| *sample != 0.0));
     }
