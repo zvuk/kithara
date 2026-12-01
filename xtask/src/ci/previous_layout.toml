@@ -23,12 +23,7 @@ SCCACHE_BASEDIRS = "/runner/_work/kithara/kithara"
 # `<cache_root>/bootstrap/<trust>`.
 [linux.named]
 cache_root = "/cache/lanes/.kithara-ci"
-paths = [
-  "/cache/fixtures",
-  "/cache/lanes/.kithara-ci",
-  "/cache/target",
-  "/cache/target/lane-network",
-]
+paths = ["/cache/fixtures", "/cache/lanes/.kithara-ci", "/cache/target"]
 
 # The directories main's Mac jobs write under the host's cache root, each of
 # which main's cleanup keeps.

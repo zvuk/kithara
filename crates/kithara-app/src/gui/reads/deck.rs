@@ -3,7 +3,7 @@ use kithara::{
     effects::GainDb,
     ui::{
         builtin::{MAJOR_KEY_COLORS, MINOR_KEY_COLORS},
-        render::{Node, ReadValue, Scope, WaveformView},
+        render::{Node, ReadValue, Scope, WaveBands, WaveformView},
         skin::ColorRole,
     },
 };
@@ -72,6 +72,7 @@ impl_child_node!(DeckNode<'a>, |this, segment, _scope| {
         "playback" => Box::new(PlaybackNode {
             shown: this.shown,
             cache: this.cache,
+            eq_mode: this.eq_mode,
         }),
         "track" => Box::new(TrackNode {
             shown: this.shown,
@@ -103,6 +104,7 @@ impl_child_node!(DeckNode<'a>, |this, segment, _scope| {
 struct PlaybackNode<'a> {
     cache: &'a DeckCache,
     shown: &'a DeckSnapshot,
+    eq_mode: EqMode,
 }
 
 impl PlaybackNode<'_> {
@@ -120,6 +122,10 @@ impl_child_node!(PlaybackNode<'a>, |this, segment, _scope| {
     let value = match segment {
         "waveform" => ReadValue::Waveform(WaveformView {
             buckets: &this.cache.wave,
+            bands: match this.eq_mode {
+                EqMode::ThreeBand => WaveBands::Three,
+                EqMode::FourBand => WaveBands::Four,
+            },
             revision: this.cache.wave_revision,
             beats: &this.shown.analysis.beats,
             downbeats: &this.shown.analysis.downbeats,

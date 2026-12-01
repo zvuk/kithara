@@ -117,7 +117,7 @@ pub(crate) fn supervise(
     supervise_observed(child, cancel, timeout, || Ok(()))
 }
 
-fn supervise_observed(
+pub(crate) fn supervise_observed(
     child: &mut Child,
     cancel: Option<&Cancel>,
     timeout: Option<Duration>,

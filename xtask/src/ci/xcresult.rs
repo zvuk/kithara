@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, fmt::Write as _, fs, path::Path};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 
 use super::process::Process;
@@ -55,6 +55,10 @@ fn junit(results: &Value) -> Result<String> {
     for node in nodes {
         collect(node, "xcodebuild", &mut suites);
     }
+    ensure!(
+        suites.values().flatten().any(|case| !case.skipped),
+        "iOS Swift tests produced no executed cases"
+    );
 
     let total: usize = suites.values().map(Vec::len).sum();
     let failed: usize = suites
@@ -177,6 +181,13 @@ mod tests {
         let report = junit(&fixture()).unwrap();
         assert!(report.contains("<testsuites tests=\"3\" failures=\"1\""));
         assert_eq!(report.matches("<testcase ").count(), 3);
+    }
+
+    #[test]
+    fn a_bundle_without_executed_cases_does_not_satisfy_the_suite() {
+        let empty = serde_json::json!({"testNodes": []});
+        let error = junit(&empty).unwrap_err();
+        assert!(error.to_string().contains("no executed cases"));
     }
 
     #[test]

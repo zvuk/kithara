@@ -127,6 +127,9 @@ their shared stages, and each xtask command shape is validated in the
   report.
 - `docs/skills/quality-assessment/SKILL.md` owns source-aware synthesis and
   deep-report behavior.
+- `just lint skills` runs deterministic offline Tier 1 `skillevaluator validate <dir> --tiers 1 --no-llm`
+  per Kithara-owned skill directory (excluding vendor `generatedBy` skills) using
+  the compatible scanner versions pinned in `.config/ci-pins.toml`.
 
 ## Similarity Analysis
 

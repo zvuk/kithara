@@ -1,5 +1,6 @@
 use std::{collections::BTreeMap, fs, path::Path, process::Command};
 
+use kithara_devtools_arch::test_targets_for_platform;
 use kithara_devtools_context::Ctx;
 
 use super::{
@@ -130,8 +131,15 @@ fn a_package_only_draft_runs_its_test_without_compiling_an_optional_broken_packa
     );
     let request = TestRequest::parse(&["--draft".to_owned()]).unwrap();
     let scope = DraftScope::load(test, root, None).unwrap();
-    run_draft(test, root, "workspace", &scope, &request)
-        .expect("a proved package-only Draft must not build the optional package");
+    run_draft(
+        test,
+        root,
+        "workspace",
+        &scope,
+        &request,
+        test_targets_for_platform,
+    )
+    .expect("a proved package-only Draft must not build the optional package");
     let junit = fs::read_to_string(target.join("nextest/default/junit.xml")).unwrap();
     let cases = kithara_devtools_context::junit::parse_junit(&junit).unwrap();
     assert_eq!(cases.len(), 1);
@@ -365,7 +373,15 @@ fn removing_a_primary_dependency_keeps_its_full_build_environment() {
         candidate.cargo.workspace,
         "CARGO_PRIMARY_PACKAGE must remain equal to the full build"
     );
-    run_draft(test, root, "workspace", &scope, &request).unwrap();
+    run_draft(
+        test,
+        root,
+        "workspace",
+        &scope,
+        &request,
+        test_targets_for_platform,
+    )
+    .unwrap();
 }
 
 #[test]
@@ -395,7 +411,15 @@ fn losing_every_feature_gated_root_retains_the_full_build() {
     let full = requested_lane(test, "workspace", &request).unwrap();
     let candidate = admit(full, &scope, &request, root).unwrap();
     assert!(candidate.cargo.workspace);
-    run_draft(test, root, "workspace", &scope, &request).unwrap();
+    run_draft(
+        test,
+        root,
+        "workspace",
+        &scope,
+        &request,
+        test_targets_for_platform,
+    )
+    .unwrap();
     let junit = fs::read_to_string(root.join("target/nextest/default/junit.xml")).unwrap();
     assert!(
         kithara_devtools_context::junit::parse_junit(&junit)

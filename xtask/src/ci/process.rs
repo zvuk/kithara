@@ -36,6 +36,9 @@ pub(crate) struct Recording {
     /// reads a tool's version and compares it to a pin needs an answer to get
     /// past that check, and one tool asked two questions needs two answers.
     replies: Vec<(Vec<String>, String)>,
+    /// Environment variables exposed through [`Process::environment_var`] for
+    /// this recording, overriding any ambient values from the test process.
+    env: BTreeMap<OsString, OsString>,
 }
 
 impl Recording {
@@ -44,6 +47,12 @@ impl Recording {
             prefix.iter().map(|part| (*part).to_owned()).collect(),
             reply.to_owned(),
         ));
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_env(mut self, name: &str, value: &str) -> Self {
+        self.env.insert(OsString::from(name), OsString::from(value));
         self
     }
 }
@@ -107,13 +116,22 @@ impl Process {
     /// A process that captures what a lane asks for instead of running it.
     /// Requirement checks answer yes: the point is the shape of the work, and a
     /// machine that lacks the executor's toolchain still has to record it.
-    pub(crate) fn recording(root: &FsPath, recording: Recording) -> Self {
+    pub(crate) fn recording(root: &FsPath, mut recording: Recording) -> Self {
+        let vars = std::mem::take(&mut recording.env);
         Self {
             root: root.to_path_buf(),
-            vars: BTreeMap::new(),
+            vars,
             mode: Mode::Record(Mutex::new(recording)),
             journal: Mutex::new(Journal::default()),
         }
+    }
+
+    pub(crate) fn with_toolchain(mut self, toolchain: &str) -> Self {
+        self.vars.insert(
+            OsString::from("RUSTUP_TOOLCHAIN"),
+            OsString::from(toolchain),
+        );
+        self
     }
 
     pub(crate) fn recorded(self) -> Option<Recording> {

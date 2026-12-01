@@ -264,11 +264,14 @@ Get-Verified -Url $settings.rustup_url `
 & "$root\downloads\rustup-init.exe" `
     -y --no-modify-path --profile minimal `
     --default-toolchain $settings.stable_toolchain
+if ($LASTEXITCODE -ne 0) { throw "could not install the stable Rust toolchain" }
 $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
 [Environment]::SetEnvironmentVariable(
     'PATH',
     "$env:USERPROFILE\.cargo\bin;" + [Environment]::GetEnvironmentVariable('PATH', 'Machine'),
     'Machine')
+& rustup toolchain install $settings.nightly_toolchain --profile minimal
+if ($LASTEXITCODE -ne 0) { throw "could not install the nightly Rust toolchain" }
 
 . 'E:\cache.ps1'
 foreach ($tool in $settings.cargo_tools.PSObject.Properties) {

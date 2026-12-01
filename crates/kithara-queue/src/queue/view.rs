@@ -427,6 +427,8 @@ where
         self.view.read().deck.mix
     }
 
+    /// Current queue transport position, in seconds. Held and pending seeks
+    /// report their target; otherwise the position comes from confirmed render.
     #[must_use]
     pub fn position_seconds(&self) -> Option<f64> {
         let snapshot = self.view.read();

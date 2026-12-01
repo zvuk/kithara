@@ -26,17 +26,17 @@ macro_rules! dispatch_backend {
 /// Returns [`ElasticError`] when the config cannot prepare the selected
 /// engine.
 pub fn backend_capabilities<S>(
-    config: ElasticConfig<S>,
+    config: &ElasticConfig<S>,
 ) -> Result<ElasticCapabilities, ElasticError>
 where
     S: HasPool<f32>,
 {
     dispatch_backend!(
         config.backend(),
-        backends::SignalsmithElastic::capabilities_for(&config),
-        backends::BungeeElastic::prepare(config).map(|engine| engine.capabilities()),
-        backends::VarispeedElastic::capabilities_for(&config),
-        Ok(backends::IdentityElastic::capabilities_for(&config)),
+        backends::SignalsmithElastic::capabilities_for(config),
+        backends::BungeeElastic::prepare_from_config(config).map(|engine| engine.capabilities()),
+        backends::VarispeedElastic::capabilities_for(config),
+        Ok(backends::IdentityElastic::capabilities_for(config)),
     )
 }
 
@@ -108,7 +108,7 @@ mod tests {
         };
         for &kind in StretchKind::all() {
             assert_eq!(
-                backend_capabilities(cfg(kind)).expect("capabilities"),
+                backend_capabilities(&cfg(kind)).expect("capabilities"),
                 build_engine(cfg(kind)).expect("engine").capabilities(),
             );
         }

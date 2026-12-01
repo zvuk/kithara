@@ -106,6 +106,8 @@ impl Wave {
                 band_low: skin.rgba(skin.wave.band_low_color),
                 band_mid: skin.rgba(skin.wave.band_mid_color),
                 band_high: skin.rgba(skin.wave.band_high_color),
+                band_low_mid: skin.rgba(skin.wave.band_low_mid_color),
+                band_high_mid: skin.rgba(skin.wave.band_high_mid_color),
             },
         }
     }
@@ -139,6 +141,7 @@ impl Wave {
             style: self.style,
             waveform: data.waveform.as_ref().map(|waveform| WaveformView {
                 buckets: &waveform.buckets,
+                bands: waveform.bands,
                 revision: waveform.revision,
                 beats: &waveform.beats,
                 downbeats: &waveform.downbeats,
@@ -326,7 +329,7 @@ pub(crate) mod tests {
         builtin,
         draw::{DrawCmd, DrawListBuilder, Geom, Image, ImageId, Paint, Pt, Rgba},
         ids::SourceUri,
-        render::{ReadValue, Reads, WaveBucket, WaveformView},
+        render::{ReadValue, Reads, WaveBands, WaveBucket, WaveformView},
         shaping::TextContext,
         skin::parse_skin_over,
     };
@@ -377,6 +380,7 @@ pub(crate) mod tests {
             let endpoint = endpoint.split_once('@').map_or(endpoint, |(id, _)| id);
             match endpoint {
                 "deck.playback.waveform" => Some(ReadValue::Waveform(WaveformView {
+                    bands: WaveBands::Three,
                     buckets: &self.buckets,
                     revision: 0,
                     beats: &[0.25],
@@ -400,14 +404,12 @@ pub(crate) mod tests {
         WaveReads {
             buckets: [
                 WaveBucket {
-                    low: 0.25,
-                    mid: 0.5,
-                    high: 0.75,
+                    left: [64, 128, 128, 191],
+                    right: [64, 128, 128, 191],
                 },
                 WaveBucket {
-                    low: 0.75,
-                    mid: 0.5,
-                    high: 0.25,
+                    left: [191, 128, 128, 64],
+                    right: [191, 128, 128, 64],
                 },
             ],
         }

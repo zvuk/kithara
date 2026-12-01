@@ -173,18 +173,6 @@ jobs:
       KITHARA_DRM_PROD_AUTH_TOKEN: ${{ secrets.KITHARA_DRM_PROD_AUTH_TOKEN }}
       KITHARA_DRM_PROD_SP_ZV_TOKEN: ${{ secrets.KITHARA_DRM_PROD_SP_ZV_TOKEN }}
 
-  # The one Linux lane the fan-out cannot carry: it needs build-time secrets,
-  # and one executor serves every declared lane.
-  network:
-    if: >-
-      vars.KITHARA_RUNNER_LABELS != ''
-      && (inputs.kind || (github.event.schedule == '17 8 * * 6' && 'weekly' || github.event.schedule == '17 3 1 * *' && 'monthly' || 'nightly')) == 'nightly'
-      && (inputs.only || '') == ''
-    uses: ./.github/workflows/network.yml
-    # A called workflow starts with no secrets of its own, so the keys its
-    # build bakes in arrive empty unless the caller hands them over.
-    secrets: inherit
-
   # Three machines the Linux fan-out cannot reach: each has a runner pool of
   # its own, named by a variable of its own, so each stays a workflow of its
   # own until the catalog can name a pool.
