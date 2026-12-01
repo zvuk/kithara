@@ -745,6 +745,23 @@ impl ProductHarness {
         harness
     }
 
+    pub(crate) async fn close(self) {
+        let Self {
+            decks,
+            host,
+            worker,
+            _trace: trace,
+            ..
+        } = self;
+        host.run(move || {
+            drop(decks);
+            drop(worker);
+        })
+        .await;
+        host.close().await;
+        drop(trace);
+    }
+
     #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
     pub(crate) async fn add_seated_deck(&mut self, case: SyncCase) -> usize {
         let index = self.decks.len();

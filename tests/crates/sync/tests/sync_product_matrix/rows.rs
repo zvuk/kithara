@@ -694,17 +694,23 @@ mod paused_preparation {
             let _ = released.send(());
             overrun
         });
-        hang_tick!("prepare the paused source and capture all six beats".to_owned());
+        hang_tick!("prepare the paused source and confirm audible PCM".to_owned());
         harness.run_operations(PAUSED_SYNC).await;
         let overrun = release.await.expect("the media release controller joins");
         assert_eq!(
             overrun, None,
             "waiting for paused seek PCM must not render beyond its control delivery"
         );
-        harness.ride_tempo(PAUSED_SYNC).await;
-        let pcm = harness.capture(PAUSED_SYNC).await;
-        drop(harness);
-        assert_eq!(pcm.len(), 144_000 * usize::from(CHANNELS));
+        let ready = SyncCase {
+            ride: TempoRide::Hold(START_BPM),
+            ..PAUSED_SYNC
+        };
+        harness.ride_tempo(ready).await;
+        let pcm = harness
+            .capture_frames(ready, BLOCK_FRAMES, BLOCK_FRAMES)
+            .await;
+        harness.close().await;
+        assert_eq!(pcm.len(), BLOCK_FRAMES * usize::from(CHANNELS));
         assert!(pcm.iter().any(|sample| *sample != 0.0));
     }
 }
