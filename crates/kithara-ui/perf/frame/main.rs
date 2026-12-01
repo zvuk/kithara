@@ -5,15 +5,11 @@ mod immediate;
 mod retained;
 mod scenarios;
 
-use std::{borrow::Cow, rc::Rc, sync::LazyLock};
+use std::{rc::Rc, sync::LazyLock};
 
 use criterion::{BenchmarkId, Criterion};
 use futures_lite::future::block_on;
-use iced::{
-    Pixels, Theme,
-    advanced::graphics::{Shell, text::font_system},
-    theme::Palette,
-};
+use iced::{Pixels, Theme, advanced::graphics::Shell, theme::Palette};
 use iced_renderer::fallback::Renderer as FallbackRenderer;
 use iced_tiny_skia::Renderer as TinySkiaRenderer;
 use iced_wgpu::{
@@ -32,7 +28,7 @@ use kithara_ui::{
     interact::{Input, MOUSE, PointerInput, PointerPhase},
     render::{
         Skin,
-        fonts::{FONT_BYTES, SANS},
+        fonts::{SANS, load_once},
     },
     shaping::FontPolicy,
 };
@@ -188,18 +184,6 @@ fn theme(skin: &Skin) -> Theme {
     )
 }
 
-fn load_fonts() {
-    static LOADED: LazyLock<()> = LazyLock::new(|| {
-        let mut fonts = font_system()
-            .write()
-            .expect("iced font system lock must not be poisoned");
-        for bytes in FONT_BYTES {
-            fonts.load_font(Cow::Borrowed(bytes));
-        }
-    });
-    LazyLock::force(&LOADED);
-}
-
 fn missing_from_table() -> Vec<&'static str> {
     ControlSpec::KINDS
         .iter()
@@ -331,7 +315,7 @@ fn shared_backend(host: Host) -> &'static Backend {
 }
 
 fn prepare_frame(index: usize) -> FrameWork {
-    load_fonts();
+    load_once().expect("load toolkit fonts");
     let host = if index < consts::SCENARIOS.len() {
         Host::Immediate
     } else {
