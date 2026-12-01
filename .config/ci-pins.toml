@@ -85,6 +85,8 @@ uv_linux_arm64_sha256 = "14590f644805a6234ffe071154340669e38137f38e60aa962969011
 uv_version = "0.13.10"
 windows_eval_iso_sha256 = "755a90d43e826a74b9e1932a34788b898e028272439b777e5593dee8d53622ae"
 windows_eval_iso_url = "https://software-static.download.prss.microsoft.com/dbazure/888969d5-f34g-4e03-ac9d-1f9786c66749/26100.1742.240906-0331.ge_release_svc_refresh_CLIENTENTERPRISEEVAL_OEMRET_x64FRE_en-us.iso"
+xcbeautify_macos_universal_sha256 = "87fdbe786f71d7b2ee28c5c1ca97087587292f2c5c6f9e721cf02db8b2a3c241"
+xcbeautify_version = "3.2.1"
 
 [cargo_tools]
 ast-grep = "0.45.0"

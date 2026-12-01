@@ -1,6 +1,7 @@
 mod build_scope;
 mod census;
 mod command;
+mod configuration;
 mod consts;
 mod draft;
 mod inventory;
@@ -32,7 +33,9 @@ pub use command::{
     NextestAction, TestArgs, nextest_command_for_lane, resolve_lane_for_workspace, run,
     selection_receipt, selects_any_lane,
 };
+pub use configuration::Configuration;
 pub use draft::{PR_TESTS_ENV, validate_pr_tests};
 pub use inventory::{TestId, inventory_args, parse_inventory, validate_inventory_case_count};
 pub use resolve::{LaneChoice, ResolvedLane, resolve};
 pub use selection::{LaneToggles, toggled};
+pub use unit_graph::{GraphTarget, UnitGraph, pinned_cargo};

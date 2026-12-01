@@ -254,6 +254,7 @@ pub(super) fn synthetic_project() -> ProjectConfig {
         },
     );
     ProjectConfig {
+        affected: toml::Table::default(),
         ast_grep: kithara_devtools_context::common::project::AstGrepConfig::default(),
         architecture: kithara_devtools_context::common::project::ArchitectureConfig::default(),
         project: ProjectIdentity {
