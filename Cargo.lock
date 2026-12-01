@@ -5321,6 +5321,7 @@ name = "kithara-derive"
 version = "0.0.1-alpha5"
 dependencies = [
  "kithara-config",
+ "kithara-devtools-context",
  "kithara-test-dylib",
  "kithara-test-utils",
  "proc-macro-crate",
@@ -5359,6 +5360,7 @@ dependencies = [
  "syn 3.0.6",
  "tempfile",
  "toml 1.1.7+spec-1.1.0",
+ "tracing",
  "tracing-subscriber",
  "yaml_serde",
 ]
@@ -5561,6 +5563,7 @@ dependencies = [
  "clap",
  "guppy",
  "hex",
+ "kithara-devtools-arch",
  "kithara-devtools-context",
  "nextest-filtering",
  "serde",
@@ -5569,6 +5572,7 @@ dependencies = [
  "tempfile",
  "toml 1.1.7+spec-1.1.0",
  "tracing",
+ "url",
  "which",
 ]
 
@@ -6410,9 +6414,9 @@ dependencies = [
  "futures",
  "hex",
  "kithara-abr",
+ "kithara-analysis",
  "kithara-assets",
  "kithara-audio",
- "kithara-beat",
  "kithara-bufpool",
  "kithara-command",
  "kithara-config",
@@ -6425,7 +6429,6 @@ dependencies = [
  "kithara-events",
  "kithara-file",
  "kithara-hls",
- "kithara-key",
  "kithara-net",
  "kithara-platform",
  "kithara-play",
@@ -6438,12 +6441,10 @@ dependencies = [
  "kithara-test-macros",
  "kithara-test-utils",
  "kithara-warp",
- "kithara-waveform",
  "kithara-worker",
  "kithara-workspace-hack",
  "num-traits",
  "serde",
- "serde_json",
  "sha2 0.11.1",
  "thiserror 2.0.21",
  "tracing",
@@ -6532,6 +6533,7 @@ version = "0.0.1-alpha5"
 dependencies = [
  "arc-swap",
  "async-trait",
+ "axum",
  "bytes",
  "delegate",
  "derive-where",
@@ -6540,6 +6542,7 @@ dependencies = [
  "getrandom 0.4.3",
  "http",
  "kithara-abr",
+ "kithara-analysis",
  "kithara-assets",
  "kithara-audio",
  "kithara-bufpool",
@@ -6561,7 +6564,6 @@ dependencies = [
  "kithara-test-fixtures",
  "kithara-test-utils",
  "kithara-warp",
- "kithara-waveform",
  "kithara-worker",
  "kithara-workspace-hack",
  "num-traits",
@@ -6881,6 +6883,7 @@ dependencies = [
  "kithara-test-utils",
  "num-traits",
  "ringbuf",
+ "serde",
  "serde_json",
 ]
 

@@ -306,9 +306,7 @@ impl DeclaredSource {
 
 #[kithara::test]
 fn declared_source_prepares_only_immutable_matching_geometry() {
-    let ArtifactSource::Value(model) = synthetic_grid() else {
-        panic!("declared synthetic source");
-    };
+    let model = synthetic_grid();
     let rate = NonZeroU32::new(48_000).expect("source rate");
     let mut declared = DeclaredSource::new(Arc::clone(&model));
     let fresh = SourceGeometry::new(Arc::clone(&model), rate, None).expect("fresh source geometry");
@@ -2894,9 +2892,7 @@ fn queue_forward_law_checks_large_spans_across_analytic_boundaries() {
     let curve = ExponentialApproach::new(1.0, 1.0, 0.0).expect("constant source law");
     let span = SourceSpan::approaching(0, NonZeroU128::MIN, curve, 0, rate, frames)
         .expect("large exact source map");
-    let ArtifactSource::Value(model) = synthetic_grid() else {
-        panic!("declared source grid");
-    };
+    let model = synthetic_grid();
     let law = QueueLaw {
         anchor: SelectedBinding {
             media: Duration::ZERO,
@@ -3664,9 +3660,7 @@ async fn supplied_grids_bind_consumed_pcm_marks_to_the_host(
 #[kithara::test(native)]
 fn binding_speed_preserves_the_local_law_when_a_frame_ends_at_a_rounded_beat() {
     let rate = NonZeroU32::new(48_000).expect("sample rate");
-    let ArtifactSource::Value(model) = synthetic_grid() else {
-        panic!("declared source grid");
-    };
+    let model = synthetic_grid();
     let mut raw = model.as_raw().clone();
     raw.duration = None;
     raw.meter = None;
@@ -3727,9 +3721,7 @@ fn binding_speed_preserves_the_local_law_when_a_frame_ends_at_a_rounded_beat() {
 #[kithara::test(native)]
 fn ordinary_source_spans_preserve_beat_sides_at_rounded_seams() {
     let rate = NonZeroU32::new(48_000).expect("source rate");
-    let ArtifactSource::Value(model) = synthetic_grid() else {
-        panic!("declared source grid");
-    };
+    let model = synthetic_grid();
     let mut raw = model.as_raw().clone();
     raw.duration = None;
     raw.beats = [(74, 31.96), (75, 32.38), (76, 32.8)]
@@ -3839,9 +3831,7 @@ fn direct_grid_binding_rejects_a_frame_a_beat_and_a_missing_origin() {
         anchor,
         None,
     );
-    let ArtifactSource::Value(model) = synthetic_grid() else {
-        panic!("declared source grid");
-    };
+    let model = synthetic_grid();
     assert_eq!(
         model
             .as_raw()
@@ -3985,7 +3975,10 @@ fn direct_grid_binding_rejects_a_frame_a_beat_and_a_missing_origin() {
             .expect("slope crossing in second half")
     );
 
-    let model = with_beats_at(&analysed_grid("library_flac_song2"), &[32.82, 33.3, 33.76]);
+    let model = with_beats_at(
+        &analysed_grid("library_flac_48k_zvuk_48087747"),
+        &[33.14, 33.62, 34.08],
+    );
     let anchor = SessionAnchor::new(
         SessionFrame::new(0),
         SessionBeat::default(),
@@ -4000,7 +3993,7 @@ fn direct_grid_binding_rejects_a_frame_a_beat_and_a_missing_origin() {
         anchor,
         None,
     );
-    let numerator = 6_865_075_725_926_399_u128;
+    let numerator = 6_931_046_423_592_959_u128;
     let denominator = 1_u128 << 32;
     for (at, numerator, denominator, speed) in [
         (
@@ -4022,8 +4015,8 @@ fn direct_grid_binding_rejects_a_frame_a_beat_and_a_missing_origin() {
         .expect("actual nonuniform consumed boundary");
         let position = span.position_at(0).expect("actual consumed mark");
         if at == 432_000 {
-            assert_eq!(span.seconds_at(0), Some(33.3));
-            assert_eq!(position, Duration::from_nanos(33_299_999_999));
+            assert_eq!(span.seconds_at(0), Some(33.62));
+            assert_eq!(position, Duration::from_nanos(33_619_999_999));
         }
         let lane_frame = u64::try_from(at - 115_200).expect("actual lane frame");
         let consumed = SlotSnapshot {
@@ -4100,8 +4093,8 @@ fn direct_grid_binding_rejects_a_frame_a_beat_and_a_missing_origin() {
 fn direct_grid_binding_checks_the_declared_crossing_cell() {
     let rate = NonZeroU32::new(48_000).expect("source and Host rate");
     let model = with_beats_at(
-        &analysed_grid("library_flac_newtechno"),
-        &[27.64, 28.04, 28.5],
+        &analysed_grid("library_flac_48k_zvuk_176114086"),
+        &[29.26, 29.66, 30.12],
     );
     let cell: Vec<_> = model
         .as_raw()
@@ -4110,7 +4103,7 @@ fn direct_grid_binding_checks_the_declared_crossing_cell() {
         .filter(|beat| (63..=65).contains(&beat.ordinal))
         .map(|beat| (beat.ordinal, beat.at))
         .collect();
-    assert_eq!(cell, [(63, 27.64), (64, 28.04), (65, 28.5)]);
+    assert_eq!(cell, [(63, 29.26), (64, 29.66), (65, 30.12)]);
     let at = SessionFrame::new(2_127_986);
     let host = SessionAnchor::new(
         at,
@@ -4127,7 +4120,7 @@ fn direct_grid_binding_checks_the_declared_crossing_cell() {
         None,
     );
     let span = SourceSpan::approaching(
-        5_780_681_237_936_773,
+        6_114_657_894_644_668,
         NonZeroU128::new(1_u128 << 32).expect("physical source phase"),
         ExponentialApproach::new(0.8799999998245767, 0.8799999998245767, 0.0)
             .expect("actually consumed crossing cell"),
@@ -4158,7 +4151,7 @@ fn direct_grid_binding_checks_the_declared_crossing_cell() {
         ..SlotSnapshot::default()
     };
     let reference = Some(SelectedBinding {
-        media: Duration::from_secs_f64(28.04 - 0.4 / 72_000.0),
+        media: Duration::from_secs_f64(29.66 - 0.4 / 72_000.0),
         source_beat: 64.0 - 1.0 / 72_000.0,
         host_beat: 74.0 - 1.0 / 72_000.0,
         frame: at,
@@ -4204,9 +4197,7 @@ fn direct_grid_binding_checks_the_declared_crossing_cell() {
         );
     }
 
-    let ArtifactSource::Value(model) = synthetic_grid() else {
-        panic!("declared source grid");
-    };
+    let model = synthetic_grid();
     let mut raw = model.as_raw().clone();
     raw.beats = [0.0, 0.5, 0.75]
         .into_iter()
@@ -4348,9 +4339,7 @@ fn direct_grid_anchor_rejects_a_whole_bar_and_a_wrong_selected_cue() {
         host_anchor,
         None,
     );
-    let ArtifactSource::Value(model) = synthetic_grid() else {
-        panic!("declared source grid");
-    };
+    let model = synthetic_grid();
     assert_eq!(
         model
             .as_raw()
@@ -5020,9 +5009,7 @@ fn confirmed_targets_and_consumed_laws_have_separate_clocks() {
         .is_err()
     );
 
-    let ArtifactSource::Value(model) = synthetic_grid() else {
-        panic!("declared source grid");
-    };
+    let model = synthetic_grid();
     let geometry =
         SourceGeometry::new(Arc::clone(&model), rate, None).expect("declared source geometry");
     let host = TempoTrajectory::new(

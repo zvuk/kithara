@@ -132,6 +132,382 @@ fn a_nested_just_hands_build_scripts_the_same_pkg_config_path() {
 }
 
 #[cfg(unix)]
+fn find_executable(name: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
+    std::env::split_paths(path)
+        .map(|dir| dir.join(name))
+        .find(|candidate| candidate.is_file())
+}
+
+#[cfg(unix)]
+fn path_without_executable(name: &str, scratch: &std::path::Path) -> std::ffi::OsString {
+    use std::os::unix::fs::symlink;
+
+    let original = std::env::var_os("PATH").unwrap_or_default();
+    let mut kept = Vec::new();
+    for (index, dir) in std::env::split_paths(&original).enumerate() {
+        if !dir.join(name).exists() {
+            kept.push(dir);
+            continue;
+        }
+        let filtered = scratch.join(format!("path-{index}"));
+        fs::create_dir_all(&filtered).expect("create filtered PATH directory");
+        if let Ok(entries) = fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                if entry.file_name() != name {
+                    let _ = symlink(entry.path(), filtered.join(entry.file_name()));
+                }
+            }
+        }
+        kept.push(filtered);
+    }
+    std::env::join_paths(kept).expect("join filtered PATH entries")
+}
+
+#[cfg(unix)]
+fn evaluate_just_var(
+    root: &std::path::Path,
+    just_bin: &std::path::Path,
+    var: &str,
+    path: &std::ffi::OsStr,
+    extra_env: &[(&str, &str)],
+) -> String {
+    let mut command = std::process::Command::new(just_bin);
+    command
+        .arg("--justfile")
+        .arg(root.join("justfile"))
+        .arg("--working-directory")
+        .arg(root)
+        .args(["--evaluate", var])
+        .env("PATH", path)
+        .env_remove("KACHE_BUILD_SCRIPT_HERMETIC")
+        .env_remove("CI_JOB_ID")
+        .env_remove("GITHUB_RUN_ID");
+    for (key, value) in extra_env {
+        command.env(key, value);
+    }
+    let output = command.output().expect("just evaluates variable");
+    assert!(
+        output.status.success(),
+        "just --evaluate {var} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).expect("evaluated value is UTF-8")
+}
+
+#[cfg(unix)]
+#[test]
+fn local_just_enables_hermetic_build_scripts_and_ci_leaves_it_off() {
+    use std::{env, os::unix::fs::PermissionsExt};
+
+    let root = workspace_root();
+    let host_path = env::var_os("PATH").unwrap_or_default();
+    let just_bin = find_executable("just", &host_path).expect("just binary on PATH");
+    let scratch = tempfile::tempdir().expect("temporary PATH fixture");
+    let stub_bin = scratch.path().join("with-kache");
+    fs::create_dir_all(&stub_bin).expect("create stub bin directory");
+    let kache_stub = stub_bin.join("kache");
+    fs::write(&kache_stub, "#!/bin/sh\nexit 0\n").expect("write kache stub");
+    fs::set_permissions(&kache_stub, fs::Permissions::from_mode(0o755))
+        .expect("mark kache stub executable");
+
+    let path_without_kache = path_without_executable("kache", scratch.path());
+    let mut entries = vec![stub_bin];
+    entries.extend(env::split_paths(&path_without_kache));
+    let path_with_kache = env::join_paths(entries).expect("join PATH with stub kache");
+
+    assert_eq!(
+        evaluate_just_var(
+            &root,
+            &just_bin,
+            "KACHE_BUILD_SCRIPT_HERMETIC",
+            &path_with_kache,
+            &[]
+        ),
+        "1"
+    );
+    assert_eq!(
+        evaluate_just_var(
+            &root,
+            &just_bin,
+            "KACHE_BUILD_SCRIPT_HERMETIC",
+            &path_with_kache,
+            &[("CI_JOB_ID", "123")],
+        ),
+        ""
+    );
+    assert_eq!(
+        evaluate_just_var(
+            &root,
+            &just_bin,
+            "KACHE_BUILD_SCRIPT_HERMETIC",
+            &path_with_kache,
+            &[("GITHUB_RUN_ID", "456")],
+        ),
+        ""
+    );
+    assert_eq!(
+        evaluate_just_var(
+            &root,
+            &just_bin,
+            "KACHE_BUILD_SCRIPT_HERMETIC",
+            &path_with_kache,
+            &[("KACHE_BUILD_SCRIPT_HERMETIC", "0")],
+        ),
+        "0"
+    );
+    assert_eq!(
+        evaluate_just_var(
+            &root,
+            &just_bin,
+            "KACHE_BUILD_SCRIPT_HERMETIC",
+            &path_without_kache,
+            &[],
+        ),
+        ""
+    );
+}
+
+#[cfg(unix)]
+struct IsolatedKacheDaemon {
+    kache_bin: PathBuf,
+    env: Vec<(&'static str, String)>,
+}
+
+#[cfg(unix)]
+impl Drop for IsolatedKacheDaemon {
+    fn drop(&mut self) {
+        use std::process::{Command, Stdio};
+
+        let mut command = Command::new(&self.kache_bin);
+        command
+            .args(["daemon", "stop"])
+            .env_remove("KACHE_SOCKET_PATH")
+            .env_remove("RUSTC_WORKSPACE_WRAPPER")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        for (key, value) in &self.env {
+            command.env(key, value);
+        }
+        let _ = command.status();
+    }
+}
+
+#[cfg(unix)]
+fn count_tree_matches(dir: &std::path::Path, suffix: &str) -> usize {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .map(|entry| {
+            let path = entry.path();
+            if path.is_dir() {
+                count_tree_matches(&path, suffix)
+            } else if path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.ends_with(suffix))
+            {
+                1
+            } else {
+                0
+            }
+        })
+        .sum()
+}
+
+#[cfg(unix)]
+fn build_script_out_dir(cargo_stdout: &[u8], package: &str) -> PathBuf {
+    String::from_utf8_lossy(cargo_stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|message| {
+            message["reason"] == "build-script-executed"
+                && message["package_id"]
+                    .as_str()
+                    .is_some_and(|id| id.contains(package))
+        })
+        .and_then(|message| message["out_dir"].as_str().map(PathBuf::from))
+        .unwrap_or_else(|| panic!("Cargo reported no {package} build-script OUT_DIR"))
+}
+
+#[cfg(unix)]
+fn write_hermetic_probe_package(pkg: &std::path::Path, counter: &std::path::Path) {
+    fs::create_dir_all(pkg.join("src")).expect("create probe src");
+    fs::write(
+        pkg.join("Cargo.toml"),
+        "[package]\nname = \"hermetic-probe\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
+    )
+    .expect("write probe manifest");
+    fs::write(
+        pkg.join("src/lib.rs"),
+        "include!(concat!(env!(\"OUT_DIR\"), \"/generated.rs\"));\n\npub fn probe() -> (&'static str, &'static str) {\n    (TOOL, RAW_OUT)\n}\n",
+    )
+    .expect("write probe lib.rs");
+    let build_rs = format!(
+        r#"use std::{{env, fs::{{self, OpenOptions}}, io::Write, path::PathBuf}};
+
+const COUNTER_PATH: &str = {counter:?};
+
+fn main() {{
+    println!("cargo::rerun-if-changed=build.rs");
+    let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
+    let mut log = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(COUNTER_PATH)
+        .expect("open execution counter");
+    writeln!(log, "ran").expect("record build script run");
+    let generated = format!(
+        "pub const TOOL: &str = \"/usr/bin/cc\";\npub const RAW_OUT: &str = {{:?}};\n",
+        out_dir.display().to_string()
+    );
+    fs::write(out_dir.join("generated.rs"), generated).expect("write generated.rs");
+}}
+"#,
+        counter = counter.display().to_string(),
+    );
+    fs::write(pkg.join("build.rs"), build_rs).expect("write probe build.rs");
+}
+
+#[cfg(unix)]
+#[test]
+fn kache_hermetic_mode_reuses_out_dir_embedding_build_script_across_target_dirs() {
+    use std::{
+        env,
+        process::{Command, Stdio},
+    };
+
+    let root = workspace_root();
+    let host_path = env::var_os("PATH").unwrap_or_default();
+    let just_bin = find_executable("just", &host_path).expect("just binary on PATH");
+    let kache_bin = find_executable("kache", &host_path).expect("kache binary on PATH");
+    let hermetic = evaluate_just_var(
+        &root,
+        &just_bin,
+        "KACHE_BUILD_SCRIPT_HERMETIC",
+        &host_path,
+        &[],
+    );
+    assert_eq!(
+        hermetic, "1",
+        "local justfile must enable hermetic build scripts"
+    );
+
+    let scratch = tempfile::tempdir().expect("isolated kache test workspace");
+    let pkg = scratch.path().join("pkg");
+    let store = scratch.path().join("store");
+    let runtime = scratch.path().join("runtime");
+    let empty_cfg = scratch.path().join("kache.toml");
+    let counter = scratch.path().join("counter.log");
+    fs::create_dir_all(&store).expect("create isolated store");
+    fs::create_dir_all(&runtime).expect("create isolated runtime");
+    fs::write(&empty_cfg, "").expect("create empty kache config");
+    write_hermetic_probe_package(&pkg, &counter);
+
+    let kache_env = vec![
+        ("KACHE_CACHE_DIR", store.display().to_string()),
+        ("KACHE_RUNTIME_DIR", runtime.display().to_string()),
+        ("KACHE_CONFIG", empty_cfg.display().to_string()),
+        ("KACHE_HOST_CONFIG", empty_cfg.display().to_string()),
+        ("KACHE_LOCAL_ONLY", "1".to_owned()),
+        ("KACHE_PREFETCH_ENABLED", "false".to_owned()),
+        ("KACHE_FALLBACK", String::new()),
+        ("KACHE_BUILD_SCRIPT_HERMETIC", hermetic),
+        ("RUSTC_WRAPPER", kache_bin.display().to_string()),
+    ];
+    let _daemon = IsolatedKacheDaemon {
+        kache_bin: kache_bin.clone(),
+        env: kache_env.clone(),
+    };
+    let mut start = Command::new(&kache_bin);
+    start
+        .args(["daemon", "start"])
+        .env_remove("KACHE_SOCKET_PATH")
+        .env_remove("RUSTC_WORKSPACE_WRAPPER")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    for (key, value) in &kache_env {
+        start.env(key, value);
+    }
+    assert!(
+        start
+            .status()
+            .expect("start isolated kache daemon")
+            .success(),
+        "isolated kache daemon failed to start"
+    );
+
+    let run_probe = |label: &str| {
+        let target_dir = scratch.path().join(label);
+        let mut cmd = Command::new("cargo");
+        cmd.args(["check", "--offline", "--message-format=json"])
+            .current_dir(&pkg)
+            .env("CARGO_TARGET_DIR", &target_dir)
+            .env_remove("CARGO_INCREMENTAL")
+            .env_remove("KACHE_SOCKET_PATH")
+            .env_remove("RUSTC_WORKSPACE_WRAPPER");
+        for (key, value) in &kache_env {
+            cmd.env(key, value);
+        }
+        let output = cmd.output().expect("run cargo check with kache");
+        assert!(
+            output.status.success(),
+            "cargo check in {label} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let runs = fs::read_to_string(&counter)
+            .expect("read execution counter")
+            .lines()
+            .count();
+        (build_script_out_dir(&output.stdout, "hermetic-probe"), runs)
+    };
+
+    let (_t1, runs_t1) = run_probe("t1");
+    let (_t2, runs_t2) = run_probe("t2");
+    let (out_t3, runs_t3) = run_probe("t3");
+
+    assert!(runs_t1 >= 1, "first build must execute build.rs once");
+    assert_eq!(
+        runs_t3, runs_t2,
+        "third target dir must hit sealed hermetic OUT_DIR without running build.rs (t1={runs_t1}, t2={runs_t2}, t3={runs_t3})"
+    );
+    let out_v2 = store.join("out-dirs/v2");
+    let sealed_dirs = fs::read_dir(&out_v2)
+        .expect("out-dirs/v2 directory exists")
+        .flatten()
+        .filter(|entry| entry.path().is_dir())
+        .count();
+    assert!(
+        sealed_dirs >= 1,
+        "expected at least one sealed out-dirs/v2 entry"
+    );
+    assert_eq!(
+        count_tree_matches(&out_v2, ".refused"),
+        0,
+        "unexpected .refused markers"
+    );
+    assert!(
+        fs::symlink_metadata(&out_t3)
+            .expect("t3 out dir metadata")
+            .file_type()
+            .is_symlink(),
+        "expected symlinked OUT_DIR at {}",
+        out_t3.display()
+    );
+    let canonical_out = fs::canonicalize(&out_t3).expect("canonical t3 OUT_DIR");
+    let canonical_v2 = fs::canonicalize(&out_v2).expect("canonical out-dirs/v2");
+    assert!(
+        canonical_out.starts_with(&canonical_v2),
+        "{} should point inside {}",
+        canonical_out.display(),
+        canonical_v2.display()
+    );
+}
+
+#[cfg(unix)]
 #[test]
 fn rustc_wrapper_comes_from_kache_environment_not_ci_run_id() {
     use std::{env, process::Command};

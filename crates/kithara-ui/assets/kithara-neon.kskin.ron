@@ -43,6 +43,8 @@
         warning: "#ffd23f",
         wave_low: "#ff2d95",
         wave_mid: "#ffe14d",
+        wave_low_mid: "#ff9d3d",
+        wave_high_mid: "#b0ef5b",
         wave_high: "#00e5ff",
         shadow: "#000000",
     ),

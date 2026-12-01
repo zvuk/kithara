@@ -304,7 +304,7 @@ mod analysed {
         builtin,
         draw::{DrawBuffers, Rect},
         module::WaveStyle,
-        render::{ReadValue, Reads, WaveBucket, WaveformView},
+        render::{ReadValue, Reads, WaveBands, WaveBucket, WaveformView},
     };
 
     struct NoReads;
@@ -336,19 +336,18 @@ mod analysed {
         let empty = wave.draw_list(bounds);
         let buckets = [
             WaveBucket {
-                low: 0.25,
-                mid: 0.5,
-                high: 0.75,
+                left: [64, 128, 128, 191],
+                right: [64, 128, 128, 191],
             },
             WaveBucket {
-                low: 0.75,
-                mid: 0.5,
-                high: 0.25,
+                left: [191, 128, 128, 64],
+                right: [191, 128, 128, 64],
             },
         ];
 
         assert!(
             wave.set_read(&ReadValue::Waveform(WaveformView {
+                bands: WaveBands::Three,
                 buckets: &buckets,
                 revision: 0,
                 beats: &[],

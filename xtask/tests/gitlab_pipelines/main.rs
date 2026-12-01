@@ -1282,6 +1282,45 @@ fn the_apple_sanitizer_is_offered_to_review_pipelines_without_blocking_them() {
     }
 }
 
+#[test]
+fn the_live_network_lane_is_manual_on_main_only_and_never_blocks_it() {
+    let config = GitlabConfig::load(&workspace_root());
+    assert_eq!(
+        config.rules_owner("live:network").as_deref(),
+        Some("live:network")
+    );
+    assert_eq!(
+        config.effective_value("live:network", "allow_failure"),
+        None
+    );
+    assert_eq!(
+        config.effective_value("live:network", "interruptible"),
+        Some(Value::Bool(false))
+    );
+
+    let main = config
+        .decision_for_kind("live:network", "main")
+        .expect("a default-branch pipeline offers the live network lane");
+    assert_eq!(main.when.as_deref(), Some("manual"));
+    assert_eq!(main.allow_failure, Some(true));
+
+    for kind in [
+        "bench",
+        "branch",
+        "platforms",
+        MERGE_REQUEST_KIND,
+        "quarantine",
+        "nightly",
+        "weekly",
+        "release",
+    ] {
+        assert!(
+            config.decision_for_kind("live:network", kind).is_none(),
+            "a {kind} pipeline must not offer live:network"
+        );
+    }
+}
+
 // Membership is declared once, in the catalog. A GitLab job that admits a kind
 // its lane does not name is the two drifting apart, and the drift shows up as a
 // lane running on a pipeline nobody chose.

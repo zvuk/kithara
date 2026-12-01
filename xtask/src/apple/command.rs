@@ -4,7 +4,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use cargo_metadata::{Message, MetadataCommand};
 use kithara_devtools::{Ctx, common::tools::ToolsConfig};
 use plist::{Dictionary as PlistDictionary, Value as PlistValue};
@@ -67,12 +67,24 @@ struct FrameworkInfoPlist {
 }
 
 /// Load the single-framework spec from `[workspace.metadata.apple]`.
-fn load_spec(metadata: &cargo_metadata::Metadata) -> Result<SingleFrameworkSpec> {
-    let value = metadata
-        .workspace_metadata
-        .get("apple")
+fn load_spec(root: &FsPath) -> Result<SingleFrameworkSpec> {
+    let path = root.join(consts::CARGO_MANIFEST);
+    let manifest = fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
+    let manifest: toml::Value =
+        toml::from_str(&manifest).with_context(|| format!("parse {}", path.display()))?;
+    let value = manifest
+        .get("workspace")
+        .and_then(|workspace| workspace.get("metadata"))
+        .and_then(|metadata| metadata.get("apple"))
         .context("missing [workspace.metadata.apple] table in the workspace Cargo.toml")?;
-    serde_json::from_value(value.clone()).context("invalid [workspace.metadata.apple] table")
+    value
+        .clone()
+        .try_into()
+        .context("invalid [workspace.metadata.apple] table")
+}
+
+pub(crate) fn ios_deployment_target(root: &FsPath) -> Result<String> {
+    Ok(load_spec(root)?.deployment_target)
 }
 
 /// Recursively copy `src` directory to `dst`.
@@ -217,6 +229,9 @@ pub(crate) enum AppleCommand {
         scheme: String,
         #[arg(default_value = "generic/platform=iOS Simulator")]
         destination: String,
+        /// Use a prepared debug `XCFramework`.
+        #[arg(long)]
+        skip_build: bool,
     },
     /// Run the iOS unit suite against the hermetic test server.
     Test {
@@ -262,6 +277,16 @@ pub(crate) fn run(cmd: AppleCommand, ctx: &Ctx) -> Result<()> {
         | AppleCommand::Doc { .. } => demo::run(cmd, ctx),
         AppleCommand::Release => run_release(&ext.release, &ext.apple, tools),
     }
+}
+
+pub(crate) fn require_local_framework(root: &FsPath) -> Result<()> {
+    let path = root.join("apple/KitharaFFIInternal.xcframework");
+    ensure!(
+        path.is_dir(),
+        "{} is missing; prepare the debug XCFramework",
+        path.display()
+    );
+    Ok(())
 }
 
 /// Run `nm` on every slice's static lib and fail if any software-backend
@@ -366,8 +391,8 @@ fn run_build(
     let metadata = MetadataCommand::new()
         .exec()
         .context("failed to read cargo metadata")?;
-    let deployment_target = load_spec(&metadata)?.deployment_target;
     let root = metadata.workspace_root.as_std_path();
+    let deployment_target = ios_deployment_target(root)?;
     let crate_dir = root.join("crates/kithara-ffi");
     let apple_dir = root.join("apple");
     let mut hakari_guard = if matches!(profile, crate::BuildProfile::Release) {
@@ -585,8 +610,7 @@ fn normalize_generated_swift(src: &str) -> String {
 /// `signalsmith-stretch` runs `bindgen`, which derives clang's target from
 /// cargo's `TARGET`. For the simulator slice that yields `arm64-apple-ios-sim`,
 /// but libclang wants `-simulator`; pin a valid simulator triple and sysroot.
-fn set_simulator_bindgen_args(cmd: &mut Command, tools: &ToolsConfig) -> Result<()> {
-    let sim_sdk = sdk_path("iphonesimulator", tools)?;
+pub(crate) fn set_simulator_bindgen_args(cmd: &mut Command, sim_sdk: &FsPath) -> Result<()> {
     let sim_sdk = sim_sdk
         .to_str()
         .context("iphonesimulator SDK path is not UTF-8")?;
@@ -801,7 +825,7 @@ fn build_slice_staticlib(
     cmd.args(["--", "--print", "native-static-libs"]);
     cmd.current_dir(crate_dir);
     cmd.env("IPHONEOS_DEPLOYMENT_TARGET", deployment_target);
-    set_simulator_bindgen_args(&mut cmd, tools)?;
+    set_simulator_bindgen_args(&mut cmd, &sdk_path("iphonesimulator", tools)?)?;
 
     let output = cmd
         .stderr(Stdio::inherit())
@@ -1051,8 +1075,8 @@ fn run_single(profile: crate::BuildProfile, tools: &ToolsConfig) -> Result<()> {
     let metadata = MetadataCommand::new()
         .exec()
         .context("failed to read cargo metadata")?;
-    let spec = load_spec(&metadata)?;
     let root = metadata.workspace_root.as_std_path().to_path_buf();
+    let spec = load_spec(&root)?;
     let apple_dir = root.join("apple");
     let internal = apple_dir.join("KitharaFFIInternal.xcframework");
 

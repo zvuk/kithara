@@ -13,6 +13,22 @@ pub(super) fn default_backend() -> StorageBackend {
     StorageBackend::default()
 }
 
+#[cfg(all(test, target_os = "ios"))]
+mod ios_tests {
+    #[kithara::test(native, platform = ios)]
+    fn storage_uses_the_ios_documents_directory() {
+        let kithara::assets::StorageBackend::Disk { root } = super::default_backend() else {
+            panic!("iOS storage must use a disk backend");
+        };
+        assert!(
+            root.ends_with("Documents/Files/Kithara"),
+            "{}",
+            root.display()
+        );
+        assert!(root.is_dir(), "{}", root.display());
+    }
+}
+
 #[cfg(all(test, not(target_os = "ios")))]
 mod tests {
     use super::*;

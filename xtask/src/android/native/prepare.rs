@@ -639,6 +639,18 @@ kithara-stream v0.0.1 (/workspace/crates/kithara-stream)\n";
         }
     }
 
+    /// The player reads served analysis documents, so the analysis crate ships
+    /// with the Android product.
+    #[test]
+    fn the_android_product_reads_analysis() {
+        let features = shipped_features(&crate::testing::workspace::root());
+
+        assert!(
+            features.contains_key("kithara-analysis"),
+            "the player reads served analysis documents"
+        );
+    }
+
     #[test]
     fn package_selection_evidence_reads_all_cargo_spellings() {
         let mut command = Command::new("cargo");

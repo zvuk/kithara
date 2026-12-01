@@ -624,48 +624,58 @@ fn render_gesture(
 }
 
 #[kithara::test]
-#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
-#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
+#[case::signalsmith_110(StretchKind::Signalsmith, 1.10; cfg(feature = "stretch-signalsmith"))]
+#[case::signalsmith_190(StretchKind::Signalsmith, 1.90; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee_110(StretchKind::Bungee, 1.10; cfg(feature = "stretch-bungee"))]
+#[case::bungee_190(StretchKind::Bungee, 1.90; cfg(feature = "stretch-bungee"))]
 fn native_tempo_gestures_keep_physical_kicks_and_pitch_on_the_accepted_curve(
     #[case] backend: StretchKind,
+    #[case] high: f64,
 ) {
     let (source, source_onsets) = physical_source();
-    for high in [1.10, 1.90] {
-        let steps = gesture_steps(high);
+    let steps = gesture_steps(high);
+    #[cfg(not(target_arch = "wasm32"))]
+    let (whole, split) = std::thread::scope(|scope| {
+        let split = scope.spawn(|| render_gesture(backend, &steps, 257, &source));
         let whole = render_gesture(backend, &steps, 512, &source);
-        let split = render_gesture(backend, &steps, 257, &source);
-        assert_eq!(
-            split, whole,
-            "{backend:?}, high={high}: gesture partitions must preserve PCM"
+        (whole, split.join().expect("split gesture render"))
+    });
+    #[cfg(target_arch = "wasm32")]
+    let (whole, split) = (
+        render_gesture(backend, &steps, 512, &source),
+        render_gesture(backend, &steps, 257, &source),
+    );
+    assert_eq!(
+        split, whole,
+        "{backend:?}, high={high}: gesture partitions must preserve PCM"
+    );
+    let kicks = deinterleave_left(&whole, 2);
+    for (index, &source) in source_onsets.iter().enumerate() {
+        let expected = gesture_output_at(source, |frame| gesture_source_at(&steps, frame));
+        let actual = kick_onset(&kicks, expected);
+        assert!(
+            (actual - expected).abs() <= ONSET_TOLERANCE,
+            "{backend:?}, high={high}, kick {index}: {actual} vs {expected}"
         );
-        let kicks = deinterleave_left(&whole, 2);
-        for (index, &source) in source_onsets.iter().enumerate() {
-            let expected = gesture_output_at(source, |frame| gesture_source_at(&steps, frame));
-            let actual = kick_onset(&kicks, expected);
-            assert!(
-                (actual - expected).abs() <= ONSET_TOLERANCE,
-                "{backend:?}, high={high}, kick {index}: {actual} vs {expected}"
-            );
-        }
-        let tone: Vec<_> = whole
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|frame| frame[1])
-            .collect();
-        for first in [48_000, 96_000, 144_000] {
-            let end = first + PITCH_WINDOW;
-            let rate = (gesture_source_at(&steps, end.to_f64().expect("pitch end"))
-                - gesture_source_at(&steps, first.to_f64().expect("pitch start")))
-                / PITCH_WINDOW.to_f64().expect("pitch window");
-            let samples = &tone[first..end];
-            let held = goertzel_magnitude(samples, TONE_HZ, SAMPLE_RATE);
-            let shifted = goertzel_magnitude(samples, TONE_HZ * rate, SAMPLE_RATE);
-            assert!(
-                held > shifted * 8.0,
-                "{backend:?}, high={high}, output {first}: held={held}, shifted={shifted}"
-            );
-        }
+    }
+    let tone: Vec<_> = whole
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|frame| frame[1])
+        .collect();
+    for first in [48_000, 96_000, 144_000] {
+        let end = first + PITCH_WINDOW;
+        let rate = (gesture_source_at(&steps, end.to_f64().expect("pitch end"))
+            - gesture_source_at(&steps, first.to_f64().expect("pitch start")))
+            / PITCH_WINDOW.to_f64().expect("pitch window");
+        let samples = &tone[first..end];
+        let held = goertzel_magnitude(samples, TONE_HZ, SAMPLE_RATE);
+        let shifted = goertzel_magnitude(samples, TONE_HZ * rate, SAMPLE_RATE);
+        assert!(
+            held > shifted * 8.0,
+            "{backend:?}, high={high}, output {first}: held={held}, shifted={shifted}"
+        );
     }
 }
 

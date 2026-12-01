@@ -520,7 +520,7 @@ fn execute(args: &RunArgs, ctx: &Ctx) -> Result<()> {
     if let Some(report) = &report {
         vars.extend(report.env());
     }
-    let process = Process::new(&ctx.root, vars);
+    let process = Process::new(&ctx.root, vars).with_toolchain(&ci_config.pins.stable_toolchain);
     // sccache is a daemon, and a running one keeps the cache directory it was
     // started with — a client inherits the server's configuration, not its
     // own. An executor that outlives a job therefore carries the previous
@@ -606,7 +606,8 @@ fn report_lane(
     swiftpm_cache: &Path,
     lanes: &BTreeMap<String, CiLaneConfig>,
 ) -> Result<()> {
-    let process = Process::recording(root, executor_replies(&project.tools));
+    let process = Process::recording(root, executor_replies(&project.tools))
+        .with_toolchain(&ci_config.pins.stable_toolchain);
     let outcome = command_lane(
         lane,
         kind,
@@ -638,6 +639,15 @@ fn executor_replies(tools: &ToolsConfig) -> Recording {
             "Xcode 99.1\nBuild version 99A1",
         )
         .with_reply(&[tools.program("xcrun"), "simctl", "create"], "<simulator>")
+        .with_reply(
+            &[
+                tools.program("xcrun"),
+                "--sdk",
+                "iphonesimulator",
+                "--show-sdk-path",
+            ],
+            "<ios-sdk>",
+        )
 }
 
 /// Every lane that resolves to commands on the executor.
@@ -809,14 +819,21 @@ mod tests {
     /// executor keeps that directory between jobs on purpose, so there the
     /// bundle is always present and the recorded answer never matched.
     fn checkout() -> TempDir {
-        tempfile::tempdir().expect("create a resolution checkout")
+        let checkout = tempfile::tempdir().expect("create a resolution checkout");
+        fs::copy(
+            crate::testing::workspace::root().join("Cargo.toml"),
+            checkout.path().join("Cargo.toml"),
+        )
+        .expect("copy the workspace manifest into the resolution checkout");
+        checkout
     }
 
-    /// The same checkout once a simulator run has left its result bundle, which
-    /// is the state the conversion step exists for.
-    fn checkout_after_a_simulator_run() -> TempDir {
+    /// A checkout with the producer artifact and the simulator result bundle.
+    fn checkout_with_apple_artifacts() -> TempDir {
         let checkout = checkout();
-        fs::create_dir_all(checkout.path().join("target/xcresult/ios-test.xcresult"))
+        fs::create_dir_all(checkout.path().join("apple/KitharaFFIInternal.xcframework"))
+            .expect("install the producer framework");
+        fs::create_dir_all(checkout.path().join(".ci-artifacts/ios/ios-test.xcresult"))
             .expect("leave a result bundle behind");
         checkout
     }
@@ -1075,14 +1092,6 @@ mod tests {
     }
 
     #[test]
-    fn platform_runs_use_the_default_branch_apple_lint_gate() {
-        let (args, label) = gate("apple-lint", PipelineKind::Platforms);
-
-        assert_eq!(args, ["check", "clippy", "--lane=apple"]);
-        assert_eq!(label, "Apple Clippy gate");
-    }
-
-    #[test]
     fn apple_lint_scope() {
         for kind in [
             PipelineKind::Branch,
@@ -1093,10 +1102,18 @@ mod tests {
             PipelineKind::Nightly,
             PipelineKind::Release,
         ] {
+            let (args, label) = gate("apple-lint", kind);
             assert_eq!(
-                gate("apple-lint", kind).0,
-                ["check", "clippy", "--lane=apple"]
+                args,
+                [
+                    "check",
+                    "clippy",
+                    "--lane=apple",
+                    "--apple-cfg",
+                    "--features=kithara-integration-tests/analysis",
+                ]
             );
+            assert_eq!(label, "Apple Clippy gate");
         }
         for kind in [
             PipelineKind::Main,
@@ -1144,7 +1161,7 @@ mod tests {
             &crate::testing::workspace::root(),
         )
         .expect("the project config loads");
-        let checkout = checkout_after_a_simulator_run();
+        let checkout = checkout_with_apple_artifacts();
         let root = checkout.path();
         let mut report = String::new();
 
@@ -1161,9 +1178,10 @@ mod tests {
                     // real results is pinned where that conversion lives.
                     .with_reply(
                         &[project.tools.program("xcrun"), "xcresulttool"],
-                        r#"{"testNodes":[]}"#,
+                        include_str!("../../tests/fixtures/xcresult-tests.json"),
                     );
-                let process = Process::recording(root, recording);
+                let process = Process::recording(root, recording)
+                    .with_toolchain(&ci_config.pins.stable_toolchain);
                 let outcome = command_lane(
                     &lane,
                     *kind,
@@ -1179,6 +1197,16 @@ mod tests {
                     report.push_str(&format!("  refused: {error}\n"));
                 }
                 for step in steps.steps() {
+                    if !step.program.starts_with("<require ") {
+                        let toolchain = step.env.get("RUSTUP_TOOLCHAIN");
+                        assert!(
+                            toolchain == Some(&ci_config.pins.stable_toolchain)
+                                || (matches!(name.as_str(), "apple-msrv" | "linux-msrv")
+                                    && toolchain == Some(&ci_config.pins.msrv_toolchain)),
+                            "{name} / {kind_name}: {} has no lane toolchain pin: {toolchain:?}",
+                            step.label
+                        );
+                    }
                     report.push_str(&format!("  {}", step.program));
                     if !step.args.is_empty() {
                         report.push_str(&format!(" {}", step.args.join(" ")));
@@ -1543,21 +1571,35 @@ mod tests {
                 .expect("nextest configuration is readable"),
         )
         .expect("nextest configuration is TOML");
-        assert_eq!(
-            nextest["profile"]["ci"]["junit"]["path"].as_str(),
-            Some("junit.xml")
-        );
+        for profile in ["ci", "ios"] {
+            assert_eq!(
+                nextest["profile"][profile]["junit"]["path"].as_str(),
+                Some("junit.xml")
+            );
+        }
 
         let mut reports = Vec::new();
         for name in ["apple.yml", "windows.yml"] {
             let pipeline = fs::read_to_string(root.join(".gitlab/ci").join(name))
                 .expect("pipeline definition is readable");
-            reports.extend(
-                pipeline
-                    .lines()
-                    .filter_map(|line| line.trim().strip_prefix("junit: "))
-                    .map(str::to_owned),
-            );
+            let pipeline: serde_yaml_ng::Value =
+                serde_yaml_ng::from_str(&pipeline).expect("pipeline definition is YAML");
+            for job in pipeline
+                .as_mapping()
+                .expect("pipeline is a mapping")
+                .values()
+            {
+                let junit = &job["artifacts"]["reports"]["junit"];
+                if let Some(report) = junit.as_str() {
+                    reports.push(report.to_owned());
+                } else if let Some(paths) = junit.as_sequence() {
+                    reports.extend(
+                        paths.iter().map(|report| {
+                            report.as_str().expect("JUnit path is a string").to_owned()
+                        }),
+                    );
+                }
+            }
         }
         assert!(
             !reports.is_empty(),
@@ -1567,6 +1609,7 @@ mod tests {
         assert_eq!(
             reports,
             [
+                ".ci-artifacts/junit/apple-ios-test-rust.xml",
                 ".ci-artifacts/junit/apple-ios-test.xml",
                 ".ci-artifacts/junit/apple-net-units.xml",
                 ".ci-artifacts/junit/apple-swift-test.xml",

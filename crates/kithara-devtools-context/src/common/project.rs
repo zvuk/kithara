@@ -33,6 +33,8 @@ pub fn load_optional_config<T: Default + DeserializeOwned>(path: &Path, label: &
 #[serde(default, deny_unknown_fields)]
 #[config(builder(none), fields(nested))]
 pub struct ProjectConfig {
+    #[config(value)]
+    pub affected: Table,
     pub architecture: ArchitectureConfig,
     #[serde(rename = "ast-grep")]
     pub ast_grep: AstGrepConfig,
