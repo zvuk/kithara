@@ -397,6 +397,34 @@ where
         self.find(id)?.source.beat_grid().cloned()
     }
 
+    /// Place the cover a load read for `id` and record
+    /// [`QueueEvent::TrackMetadataChanged`], unless that load's token `load`
+    /// is cancelled: a superseded load's cover is dropped.
+    pub(crate) fn place_cover(&mut self, id: TrackId, load: &CancelToken, cover: Arc<Vec<u8>>) {
+        if load.is_cancelled() {
+            return;
+        }
+        let Some(record) = self.record_mut(id) else {
+            return;
+        };
+        record.metadata.artwork = Some(cover);
+        self.events.push(QueueEvent::TrackMetadataChanged { id });
+    }
+
+    delegate::delegate! {
+        to self {
+            /// The analysis document `id`'s source requests now.
+            #[expr($.and_then(|record| record.source.analysis().cloned()))]
+            #[call(find)]
+            pub(crate) fn analysis_request(&self, id: TrackId) -> Option<ArtifactRequest>;
+        }
+    }
+}
+
+impl<S> Tracks<S>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
     /// Attach decoded-audio observation to this track's decoder, or retain it
     /// for the next load when loading has not started yet.
     #[cfg(test)]
@@ -418,10 +446,6 @@ where
             #[expr($.map(|record| &record.status))]
             #[call(find)]
             pub(crate) fn status(&self, id: TrackId) -> Option<&TrackStatus>;
-            /// The analysis document `id`'s source requests now.
-            #[expr($.and_then(|record| record.source.analysis().cloned()))]
-            #[call(find)]
-            pub(crate) fn analysis_request(&self, id: TrackId) -> Option<ArtifactRequest>;
         }
     }
 
@@ -577,20 +601,6 @@ where
 
     fn find(&self, id: TrackId) -> Option<&TrackRecord<S>> {
         self.records.iter().find(|record| record.id == id)
-    }
-
-    /// Place the cover a load read for `id` and record
-    /// [`QueueEvent::TrackMetadataChanged`], unless that load's token `load`
-    /// is cancelled: a superseded load's cover is dropped.
-    pub(crate) fn place_cover(&mut self, id: TrackId, load: &CancelToken, cover: Arc<Vec<u8>>) {
-        if load.is_cancelled() {
-            return;
-        }
-        let Some(record) = self.record_mut(id) else {
-            return;
-        };
-        record.metadata.artwork = Some(cover);
-        self.events.push(QueueEvent::TrackMetadataChanged { id });
     }
 
     fn record_mut(&mut self, id: TrackId) -> Option<&mut TrackRecord<S>> {

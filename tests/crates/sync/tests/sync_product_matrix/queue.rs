@@ -1173,7 +1173,7 @@ fn a_pending_cue_allows_the_consumer_turn_that_releases_its_producer() {
         probe = "lane_source_ready", item = u64::from(item),
         lane_seq = initial.get(), segment = old_segment.get());
     let before = TrackSnapshot {
-        controls: Default::default(),
+        controls: WarpControls::default(),
         output: kithara::play::SlotOutputSnapshot::default(),
         item,
         slot: Some(Slot::new(0)),

@@ -109,13 +109,10 @@ impl PreparedQueue {
                 .map(|controls| controls.pitch().keylock()),
             tracks,
         };
-        self.state.send_if_modified(|previous| {
-            if previous == &snapshot {
-                return false;
-            }
-            *previous = snapshot;
-            true
-        });
+        let changed = *self.state.borrow() != snapshot;
+        if changed {
+            drop(self.state.send_replace(snapshot));
+        }
     }
 }
 

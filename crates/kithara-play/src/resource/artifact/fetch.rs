@@ -148,7 +148,7 @@ where
     ///
     /// # Errors
     /// Returns read, decode or validation errors; rejected documents are not retained.
-    pub async fn read_checked<T, F>(
+    pub(super) async fn read_checked<T, F>(
         &self,
         request: &ArtifactRequest,
         cancel: &CancelToken,
