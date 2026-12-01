@@ -3,10 +3,11 @@ use std::collections::{BTreeMap, HashSet};
 use anyhow::Result;
 use kithara_devtools_ratchet::{
     exclude::attrs_have_cfg_test,
+    parse::self_ty_name,
     violation::Violation,
     walker::{relative_to, workspace_rs_files_scoped},
 };
-use syn::{Block, Expr, Fields, ImplItem, Item, ItemImpl, ItemStruct, Stmt, Type};
+use syn::{Block, Expr, Fields, ImplItem, Item, ItemImpl, ItemStruct, Stmt};
 
 use super::{Check, Context};
 
@@ -151,7 +152,7 @@ fn collect(
             Item::Impl(im) if attrs_have_cfg_test(&im.attrs) => {}
             Item::Impl(im) if trait_name(im).is_some_and(|t| std_traits.contains(t.as_str())) => {}
             Item::Impl(im) => {
-                if let Some(name) = self_ty_name(im) {
+                if let Some(name) = self_ty_name(&im.self_ty) {
                     let n = im
                         .items
                         .iter()
@@ -206,13 +207,6 @@ fn count_fields(s: &ItemStruct) -> usize {
         Fields::Named(n) => n.named.len(),
         Fields::Unnamed(u) => u.unnamed.len(),
         Fields::Unit => 0,
-    }
-}
-
-fn self_ty_name(im: &ItemImpl) -> Option<String> {
-    match im.self_ty.as_ref() {
-        Type::Path(p) => p.path.segments.last().map(|s| s.ident.to_string()),
-        _ => None,
     }
 }
 
