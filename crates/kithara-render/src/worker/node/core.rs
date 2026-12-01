@@ -244,6 +244,35 @@ where
         });
     }
 
+    fn source_blocked(&mut self, reason: WaitingReason) -> TickResult {
+        tracing::trace!(
+            target: "render_refill",
+            probe = "source_blocked",
+            reason = ?reason,
+            segment = self.source.cursor().segment.get(),
+            lane_frame = self.source.cursor().frame,
+            forward_full = self.port.is_full(),
+        );
+        if self.port.is_full() {
+            return TickResult::Backpressured;
+        }
+        kithara::probe_event!(
+            render_input_pending,
+            segment = self.source.cursor().segment.get(),
+            output_segment = self.last_output.segment.get(),
+            source_end = self.last_output.source_span.map(SourceSpan::end)
+        );
+        if reason != WaitingReason::OperationPending {
+            self.source.upstream_parked();
+        }
+        match reason {
+            WaitingReason::WaitingDemand => TickResult::UpstreamPending,
+            WaitingReason::Waiting
+            | WaitingReason::WaitingMetadata
+            | WaitingReason::OperationPending => TickResult::Waiting,
+        }
+    }
+
     fn is_terminal(&self) -> bool {
         self.terminal.is_some()
             || self
@@ -392,28 +421,7 @@ where
                 self.terminal = None;
                 return TickResult::Progress;
             }
-            TrackStep::Blocked(reason) => {
-                tracing::trace!(
-                    target: "render_refill",
-                    probe = "source_blocked",
-                    reason = ?reason,
-                    segment = self.source.cursor().segment.get(),
-                    lane_frame = self.source.cursor().frame,
-                    forward_full = self.port.is_full(),
-                );
-                if self.port.is_full() {
-                    return TickResult::Backpressured;
-                }
-                if reason != WaitingReason::OperationPending {
-                    self.source.upstream_parked();
-                }
-                return match reason {
-                    WaitingReason::WaitingDemand => TickResult::UpstreamPending,
-                    WaitingReason::Waiting
-                    | WaitingReason::WaitingMetadata
-                    | WaitingReason::OperationPending => TickResult::Waiting,
-                };
-            }
+            TrackStep::Blocked(reason) => return self.source_blocked(reason),
         }
         self.admit()
     }
