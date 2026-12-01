@@ -357,7 +357,7 @@ fn frames_for_duration_rounded(sample_rate: u32, duration: Duration) -> u64 {
     tracing("kithara_audio=debug,kithara_decode=debug,kithara_stream=debug")
 )]
 #[case::mp3_symphonia(local_mp3_sine440_60_s_320_k(), DecoderBackend::Symphonia; cfg(not(android)))]
-#[case::mp3_android(local_mp3_sine440_60_s_320_k(), DecoderBackend::default(); cfg(android))]
+#[case::mp3_android(platform = android, local_mp3_sine440_60_s_320_k(), DecoderBackend::default())]
 #[case::mp3_apple(platform = apple, local_mp3_sine440_60_s_320_k(), DecoderBackend::Apple)]
 async fn phase_continuity_file_local_socket_free(
     #[case] asset: (SignalAsset, TestTempDir, PathBuf),
@@ -601,6 +601,8 @@ async fn listening_sources() -> [ServedSignal; 4] {
     hang_timeout_secs(1),
     tracing("kithara_audio=debug,kithara_decode=debug,kithara_stream=debug")
 )]
+#[case::portable(; cfg(not(android)))]
+#[case::android(platform = android)]
 #[ignore = "diagnostic: writes /tmp/aac_dump/*.wav for offline listening; run with --run-ignored"]
 async fn dump_aac_for_listening(
     listening_reference: Vec<f32>,
@@ -672,18 +674,30 @@ async fn dump_aac_for_listening(
     hang_timeout_secs(1),
     tracing("kithara_audio=debug,kithara_decode=debug,kithara_stream=debug")
 )]
-#[case::aac_128k(signal_aac_sine440_60_s_128_k().await)]
-#[case::aac_192k(signal_aac_sine440_60_s_192_k().await)]
-#[case::aac_256k(signal_aac_sine440_60_s_256_k().await)]
-#[case::aac_320k(signal_aac_sine440_60_s_320_k().await)]
-#[case::m4a_128k(signal_m4_a_sine440_60_s_128_k().await)]
-#[case::m4a_192k(signal_m4_a_sine440_60_s_192_k().await)]
-#[case::m4a_256k(signal_m4_a_sine440_60_s_256_k().await)]
-#[case::m4a_320k(signal_m4_a_sine440_60_s_320_k().await)]
-#[case::mp3_128k(signal_mp3_sine440_60_s_128_k().await)]
-#[case::mp3_192k(signal_mp3_sine440_60_s_192_k().await)]
-#[case::mp3_256k(signal_mp3_sine440_60_s_256_k().await)]
-#[case::mp3_320k(signal_mp3_sine440_60_s_320_k().await)]
+#[case::aac_128k(signal_aac_sine440_60_s_128_k().await; cfg(not(android)))]
+#[case::aac_192k(signal_aac_sine440_60_s_192_k().await; cfg(not(android)))]
+#[case::aac_256k(signal_aac_sine440_60_s_256_k().await; cfg(not(android)))]
+#[case::aac_320k(signal_aac_sine440_60_s_320_k().await; cfg(not(android)))]
+#[case::m4a_128k(signal_m4_a_sine440_60_s_128_k().await; cfg(not(android)))]
+#[case::m4a_192k(signal_m4_a_sine440_60_s_192_k().await; cfg(not(android)))]
+#[case::m4a_256k(signal_m4_a_sine440_60_s_256_k().await; cfg(not(android)))]
+#[case::m4a_320k(signal_m4_a_sine440_60_s_320_k().await; cfg(not(android)))]
+#[case::mp3_128k(signal_mp3_sine440_60_s_128_k().await; cfg(not(android)))]
+#[case::mp3_192k(signal_mp3_sine440_60_s_192_k().await; cfg(not(android)))]
+#[case::mp3_256k(signal_mp3_sine440_60_s_256_k().await; cfg(not(android)))]
+#[case::mp3_320k(signal_mp3_sine440_60_s_320_k().await; cfg(not(android)))]
+#[case::android_aac_128k(platform = android, signal_aac_sine440_60_s_128_k().await)]
+#[case::android_aac_192k(platform = android, signal_aac_sine440_60_s_192_k().await)]
+#[case::android_aac_256k(platform = android, signal_aac_sine440_60_s_256_k().await)]
+#[case::android_aac_320k(platform = android, signal_aac_sine440_60_s_320_k().await)]
+#[case::android_m4a_128k(platform = android, signal_m4_a_sine440_60_s_128_k().await)]
+#[case::android_m4a_192k(platform = android, signal_m4_a_sine440_60_s_192_k().await)]
+#[case::android_m4a_256k(platform = android, signal_m4_a_sine440_60_s_256_k().await)]
+#[case::android_m4a_320k(platform = android, signal_m4_a_sine440_60_s_320_k().await)]
+#[case::android_mp3_128k(platform = android, signal_mp3_sine440_60_s_128_k().await)]
+#[case::android_mp3_192k(platform = android, signal_mp3_sine440_60_s_192_k().await)]
+#[case::android_mp3_256k(platform = android, signal_mp3_sine440_60_s_256_k().await)]
+#[case::android_mp3_320k(platform = android, signal_mp3_sine440_60_s_320_k().await)]
 async fn bit_rate_e2e_does_not_hang(#[case] source: ServedSignal) {
     let (asset, _helper, url) = source;
 
@@ -779,26 +793,26 @@ async fn run_codec_compare(asset_a: ServedSignal, asset_b: ServedSignal, backend
     signal_aac_sine440_60_s_320_k().await,
     signal_wav_sine440_60_s().await,
     DecoderBackend::Symphonia; cfg(not(android)))]
-#[case::aac_320k_vs_wav_symphonia_product_android(
+#[case::aac_320k_vs_wav_symphonia_product_android(platform = android,
     signal_aac_sine440_60_s_320_k().await,
     signal_wav_sine440_60_s().await,
-    DecoderBackend::default(); cfg(android))]
+    DecoderBackend::default())]
 #[case::m4a_320k_vs_wav_symphonia(
     signal_m4_a_sine440_60_s_320_k().await,
     signal_wav_sine440_60_s().await,
     DecoderBackend::Symphonia; cfg(not(android)))]
-#[case::m4a_320k_vs_wav_symphonia_product_android(
+#[case::m4a_320k_vs_wav_symphonia_product_android(platform = android,
     signal_m4_a_sine440_60_s_320_k().await,
     signal_wav_sine440_60_s().await,
-    DecoderBackend::default(); cfg(android))]
+    DecoderBackend::default())]
 #[case::mp3_320k_vs_wav_symphonia(
     signal_mp3_sine440_60_s_320_k().await,
     signal_wav_sine440_60_s().await,
     DecoderBackend::Symphonia; cfg(not(android)))]
-#[case::mp3_320k_vs_wav_symphonia_product_android(
+#[case::mp3_320k_vs_wav_symphonia_product_android(platform = android,
     signal_mp3_sine440_60_s_320_k().await,
     signal_wav_sine440_60_s().await,
-    DecoderBackend::default(); cfg(android))]
+    DecoderBackend::default())]
 #[case::mp3_vs_wav_apple(platform = apple, signal_mp3_sine440_60_s().await,
         signal_wav_sine440_60_s().await,
         DecoderBackend::Apple
@@ -827,22 +841,22 @@ async fn run_codec_compare(asset_a: ServedSignal, asset_b: ServedSignal, backend
         signal_wav_sine440_60_s().await,
         DecoderBackend::Apple
     )]
-#[case::mp3_vs_wav_android(
+#[case::mp3_vs_wav_android(platform = android,
         signal_mp3_sine440_60_s().await,
         signal_wav_sine440_60_s().await,
-        DecoderBackend::Android; cfg(android))]
-#[case::aac_vs_wav_android(
+        DecoderBackend::Android)]
+#[case::aac_vs_wav_android(platform = android,
         signal_aac_sine440_60_s().await,
         signal_wav_sine440_60_s().await,
-        DecoderBackend::Android; cfg(android))]
-#[case::m4a_vs_wav_android(
+        DecoderBackend::Android)]
+#[case::m4a_vs_wav_android(platform = android,
         signal_m4_a_sine440_60_s().await,
         signal_wav_sine440_60_s().await,
-        DecoderBackend::Android; cfg(android))]
-#[case::flac_vs_wav_android(
+        DecoderBackend::Android)]
+#[case::flac_vs_wav_android(platform = android,
         signal_flac_sine440_60_s().await,
         signal_wav_sine440_60_s().await,
-        DecoderBackend::Android; cfg(android))]
+        DecoderBackend::Android)]
 async fn codec_distortion_profile(
     #[case] codec: ServedSignal,
     #[case] reference: ServedSignal,
@@ -875,11 +889,11 @@ async fn codec_distortion_profile(
     DecoderBackend::Symphonia,
     true,
     10; cfg(not(android)))]
-#[case::mp3_symphonia_eph_10seek_product_android(
+#[case::mp3_symphonia_eph_10seek_product_android(platform = android,
     signal_mp3_sine440_60_s_320_k().await,
     DecoderBackend::default(),
     true,
-    10; cfg(android))]
+    10)]
 #[case::m4a_apple_eph_e2e(platform = apple, signal_m4_a_sine440_60_s_320_k().await, DecoderBackend::Apple, true, 0)]
 #[case::m4a_apple_eph_10seek(platform = apple, signal_m4_a_sine440_60_s_320_k().await, DecoderBackend::Apple, true, 10)]
 #[case::m4a_symphonia_eph_e2e(
@@ -895,14 +909,14 @@ async fn codec_distortion_profile(
     DecoderBackend::Symphonia,
     true,
     0; cfg(not(android)))]
-#[case::aac_symphonia_eph_e2e_product_android(
+#[case::aac_symphonia_eph_e2e_product_android(platform = android,
     signal_aac_sine440_60_s_320_k().await,
     DecoderBackend::default(),
     true,
-    0; cfg(android))]
-#[case::mp3_android_eph_e2e(signal_mp3_sine440_60_s_320_k().await, DecoderBackend::Android, true, 0; cfg(android))]
-#[case::m4a_android_eph_e2e(signal_m4_a_sine440_60_s_320_k().await, DecoderBackend::Android, true, 0; cfg(android))]
-#[case::flac_android_eph_e2e(signal_flac_sine440_60_s().await, DecoderBackend::Android, true, 0; cfg(android))]
+    0)]
+#[case::mp3_android_eph_e2e(platform = android, signal_mp3_sine440_60_s_320_k().await, DecoderBackend::Android, true, 0)]
+#[case::m4a_android_eph_e2e(platform = android, signal_m4_a_sine440_60_s_320_k().await, DecoderBackend::Android, true, 0)]
+#[case::flac_android_eph_e2e(platform = android, signal_flac_sine440_60_s().await, DecoderBackend::Android, true, 0)]
 #[case::mp3_apple_eph_10seek_headerless(platform = apple, headerless_mp3().await, DecoderBackend::Apple, true, 10)]
 async fn phase_continuity_file(
     #[case] asset: ServedSignal,
@@ -1016,7 +1030,7 @@ fn first_signal_window_phase(
     tracing("kithara_audio=debug,kithara_decode=debug,kithara_stream=debug")
 )]
 #[case::aac_symphonia(DecoderBackend::Symphonia; cfg(not(android)))]
-#[case::aac_android(DecoderBackend::default(); cfg(android))]
+#[case::aac_android(platform = android, DecoderBackend::default())]
 #[case::aac_apple(platform = apple, DecoderBackend::Apple)]
 async fn seek_to_zero_decoder_warmup_is_deterministic(
     #[case] backend: DecoderBackend,

@@ -578,13 +578,13 @@ fn resume_after_eof(audio: &mut HlsAudio, buf: &mut [f32], total_secs: f64) {
     100,
     Some(110),
     wav_hundred().await; cfg(not(android)))]
-#[case::wav_android_ephemeral(
+#[case::wav_android_ephemeral(platform = android,
     true,
     DecoderBackend::default(),
     SeekAudioFixture::WavFileLike,
     100,
     Some(110),
-    wav_hundred().await; cfg(android))]
+    wav_hundred().await)]
 #[case::wav_symphonia_mmap(
     false,
     DecoderBackend::Symphonia,
@@ -592,13 +592,13 @@ fn resume_after_eof(audio: &mut HlsAudio, buf: &mut [f32], total_secs: f64) {
     100,
     None,
     wav_hundred().await; cfg(not(android)))]
-#[case::wav_android_mmap(
+#[case::wav_android_mmap(platform = android,
     false,
     DecoderBackend::default(),
     SeekAudioFixture::WavFileLike,
     100,
     None,
-    wav_hundred().await; cfg(android))]
+    wav_hundred().await)]
 #[case::wav_symphonia_full_cache(
     false,
     DecoderBackend::Symphonia,
@@ -606,13 +606,13 @@ fn resume_after_eof(audio: &mut HlsAudio, buf: &mut [f32], total_secs: f64) {
     48,
     Some(56),
     wav_forty_eight().await; cfg(not(android)))]
-#[case::wav_android_full_cache(
+#[case::wav_android_full_cache(platform = android,
     false,
     DecoderBackend::default(),
     SeekAudioFixture::WavFileLike,
     48,
     Some(56),
-    wav_forty_eight().await; cfg(android))]
+    wav_forty_eight().await)]
 #[case::flac_fmp4_symphonia_ephemeral(
     true,
     DecoderBackend::Symphonia,
@@ -620,13 +620,13 @@ fn resume_after_eof(audio: &mut HlsAudio, buf: &mut [f32], total_secs: f64) {
     100,
     Some(110),
     flac_hundred().await; cfg(not(android)))]
-#[case::flac_fmp4_android_ephemeral(
+#[case::flac_fmp4_android_ephemeral(platform = android,
     true,
     DecoderBackend::default(),
     SeekAudioFixture::FlacFmp4,
     100,
     Some(110),
-    flac_hundred().await; cfg(android))]
+    flac_hundred().await)]
 #[case::flac_fmp4_symphonia_mmap(
     false,
     DecoderBackend::Symphonia,
@@ -634,13 +634,13 @@ fn resume_after_eof(audio: &mut HlsAudio, buf: &mut [f32], total_secs: f64) {
     100,
     None,
     flac_hundred().await; cfg(not(android)))]
-#[case::flac_fmp4_android_mmap(
+#[case::flac_fmp4_android_mmap(platform = android,
     false,
     DecoderBackend::default(),
     SeekAudioFixture::FlacFmp4,
     100,
     None,
-    flac_hundred().await; cfg(android))]
+    flac_hundred().await)]
 #[case::wav_apple_mmap(platform = apple, false,
         DecoderBackend::Apple,
         SeekAudioFixture::WavFileLike,

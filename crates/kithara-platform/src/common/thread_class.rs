@@ -146,6 +146,8 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "android"))]
     #[kithara::test(native)]
+    #[case::linux(platform = linux)]
+    #[case::android(platform = android)]
     fn an_audio_feed_thread_runs_at_the_nice_value_the_os_granted() {
         let (answer, nice) = on_fresh_thread(ThreadClass::AudioFeed, nice);
 

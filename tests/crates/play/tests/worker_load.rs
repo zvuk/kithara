@@ -550,8 +550,6 @@ async fn a_nonzero_initial_media_load_reaches_its_raw_source_target_without_reop
 
 #[cfg(not(target_os = "android"))]
 #[kithara::test(native, tokio, timeout(Duration::from_secs(30)))]
-#[case::portable(; cfg(not(android)))]
-#[case::android(platform = android)]
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
 async fn a_nonzero_initial_hls_load_returns_while_its_segment_is_pending_and_admits_only_real_pcm()
 {

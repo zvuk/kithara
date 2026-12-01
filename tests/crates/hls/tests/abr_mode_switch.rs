@@ -863,8 +863,9 @@ async fn wait_v0_fully_cached(collector: &EventCollector, segment_count: usize) 
     hang_timeout_secs(5),
     tracing("kithara_abr=debug,kithara_hls=debug,kithara_audio=debug")
 )]
-#[case::platform_default(DecoderBackend::default())]
+#[case::platform_default(DecoderBackend::default(); cfg(not(android)))]
 #[case::software(DecoderBackend::Symphonia; cfg(not(any(android, target_os = "linux"))))]
+#[case::android_platform_default(platform = android, DecoderBackend::default())]
 async fn vod_manual_switch_affects_future_segments(
     #[future(awt)] manual_thirty_gated: (CreatedHls, SegmentGateHandle),
     #[case] backend: DecoderBackend,
@@ -1401,8 +1402,9 @@ async fn multi_track_shared_abr_with_cache(#[future(awt)] shared_tracks: (Create
     hang_timeout_secs(5),
     tracing("kithara_abr=debug,kithara_hls=debug,kithara_audio=debug")
 )]
-#[case::platform_default(DecoderBackend::default())]
+#[case::platform_default(DecoderBackend::default(); cfg(not(android)))]
 #[case::software(DecoderBackend::Symphonia; cfg(not(any(android, target_os = "linux"))))]
+#[case::android_platform_default(platform = android, DecoderBackend::default())]
 async fn abr_switch_must_not_redownload_covered_segments(
     #[future(awt)] manual_thirty_gated: (CreatedHls, SegmentGateHandle),
     #[case] backend: DecoderBackend,

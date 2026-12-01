@@ -1015,6 +1015,8 @@ fn cold_switch_failures(
 }
 
 #[kithara::test(tokio, multi_thread, native, serial)]
+#[case::portable(; cfg(not(android)))]
+#[case::android(platform = android)]
 async fn device_capture_exposes_a_starved_producer_as_missing_pcm() {
     let trace = kithara_test_utils::test::usdt::scope();
     let server = TestServerHelper::new().await;
