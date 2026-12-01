@@ -91,9 +91,9 @@ fn capture_real_stereo_deck_in_both_eq_modes() {
         PathBuf::from(env::var_os("KITHARA_STEREO_CAPTURE").expect("capture output directory"));
     fs::create_dir_all(&dir).expect("create capture output directory");
     let buckets = real_buckets(&dir);
-    let compiled = ui::compile_ui(DeckLayout::Single).unwrap();
-    let geometry = studio();
     let package = fixture::package().unwrap();
+    let compiled = ui::compile_package(&package, DeckLayout::Single).unwrap();
+    let geometry = studio();
     let mut reads = TrackReads {
         base: Fixture::new(DeckLayout::Single, package).unwrap(),
         waveform: WaveformView {
