@@ -35,6 +35,20 @@ fn capture_length(case: SyncCase) -> usize {
         .as_()
 }
 
+fn capture_packet_remaining(slot: &SlotSnapshot) -> u64 {
+    assert_eq!(slot.state, kithara_render::bridge::SlotState::Playing);
+    let mark = slot.mark.expect("capture has a consumed lane mark");
+    let info = slot.source.expect("capture has consumed source metadata");
+    assert_eq!(mark.lane.segment, info.segment);
+    let span = info.source_span.expect("capture has an exact source span");
+    mark.lane
+        .frame
+        .checked_sub(info.lane_frame)
+        .and_then(|offset| span.output_frames().checked_sub(offset))
+        .expect("capture mark lies within its consumed source span")
+        .max(1)
+}
+
 enum SeekProgress {
     Ready,
     Preparing,
@@ -1222,25 +1236,25 @@ impl ProductHarness {
                         }) {
                             return true;
                         }
-                        let ready = preparing.iter().all(|&(index, _)| {
+                        preparing.iter().all(|&(index, _)| {
                             let deck = &self.decks[index];
                             let pending = deck
                                 .track_snapshot(requests[index].item)
                                 .is_none_or(|snapshot| snapshot.track.pending_lane);
                             if pending {
+                                kithara_test_utils::tracing::info!(
+                                    target: "kithara_sync_probe",
+                                    probe = "paused_seek_preparation_observed",
+                                    item = u64::from(requests[index].item),
+                                    seek = u64::try_from(requests[index].seeks)
+                                        .expect("bounded seek observation history")
+                                );
                                 let _ticket = deck
                                     .post(kithara::queue::QueueCommand::Tick)
                                     .expect("refresh paused preparation without rendering PCM");
                             }
                             !pending
-                        });
-                        if !ready {
-                            kithara_test_utils::tracing::info!(
-                                target: "kithara_sync_probe",
-                                probe = "paused_seek_preparation_observed"
-                            );
-                        }
-                        ready
+                        })
                     },
                 )
                 .await
@@ -2365,16 +2379,29 @@ impl ProductHarness {
         assert!(block_frames > 0, "capture block contains frames");
         self.tick_all(case).await;
         let paced = matches!(mode, CaptureMode::Paced);
+        let requires_playing = matches!(mode, CaptureMode::Playing | CaptureMode::SourceBoundaries);
         let capture_kind = if paced { "paced" } else { "product" };
         let observed_frame = SessionFrame::new(
             i64::try_from(self.output_frames).expect("actual capture frame fits session axis"),
         );
-        self.capture_marks = self
-            .decks
-            .iter()
-            .flat_map(|deck| deck.observe(|observation| observation.consumed.clone()))
-            .map(|(item, slot)| (observed_frame, item, slot))
-            .collect();
+        self.capture_marks.clear();
+        for deck in &self.decks {
+            let item = deck.current().expect("capture has its selected item").id;
+            let (snapshot, slot) = deck
+                .read_snapshot()
+                .await
+                .into_iter()
+                .find(|(snapshot, _)| snapshot.track.item == item)
+                .expect("capture has its selected source snapshot");
+            if requires_playing || slot.state == kithara_render::bridge::SlotState::Playing {
+                capture_packet_remaining(&slot);
+                assert_eq!(
+                    snapshot.track.mark, slot.mark,
+                    "capture starts from one fresh Player and consumed mark"
+                );
+            }
+            self.capture_marks.push((observed_frame, item, slot));
+        }
         #[cfg(not(target_os = "android"))]
         self.mark("capture start");
         let mut pcm = Vec::with_capacity(capture_frames * usize::from(CHANNELS));
@@ -2427,16 +2454,7 @@ impl ProductHarness {
                                 .iter()
                                 .find(|(owner, _)| *owner == item)
                                 .expect("capture has the selected consumed source");
-                            assert_eq!(slot.state, kithara_render::bridge::SlotState::Playing);
-                            let mark = slot.mark.expect("capture has a consumed lane mark");
-                            let info = slot.source.expect("capture has consumed source metadata");
-                            assert_eq!(mark.lane.segment, info.segment);
-                            let span = info.source_span.expect("capture has an exact source span");
-                            info.lane_frame
-                                .checked_add(span.output_frames())
-                                .and_then(|end| end.checked_sub(mark.lane.frame))
-                                .expect("capture mark lies within its consumed source span")
-                                .max(1)
+                            capture_packet_remaining(slot)
                         })
                     })
                     .min()
@@ -2471,6 +2489,19 @@ impl ProductHarness {
                 .current()
                 .expect("capture retains its selected Playing item")
                 .id;
+            let (snapshot, slot) = deck
+                .read_snapshot()
+                .await
+                .into_iter()
+                .find(|(snapshot, _)| snapshot.track.item == item)
+                .expect("capture retains its selected source snapshot");
+            if requires_playing || slot.state == kithara_render::bridge::SlotState::Playing {
+                capture_packet_remaining(&slot);
+                assert_eq!(
+                    snapshot.track.mark, slot.mark,
+                    "capture ends with one fresh Player and consumed mark"
+                );
+            }
             let marks = deck.observe(|observation| {
                 observation
                     .capture
@@ -2490,21 +2521,9 @@ impl ProductHarness {
                 "capture retains its final native consumed frame"
             );
             for (_, _, slot) in &marks {
-                if matches!(mode, CaptureMode::Fixed | CaptureMode::Paced) {
-                    continue;
+                if requires_playing || slot.state == kithara_render::bridge::SlotState::Playing {
+                    capture_packet_remaining(slot);
                 }
-                assert_eq!(slot.state, kithara_render::bridge::SlotState::Playing);
-                let mark = slot.mark.expect("capture has a consumed lane mark");
-                let info = slot.source.expect("capture has consumed source metadata");
-                assert_eq!(mark.lane.segment, info.segment);
-                let span = info.source_span.expect("capture has an exact source span");
-                assert!(
-                    mark.lane
-                        .frame
-                        .checked_sub(info.lane_frame)
-                        .is_some_and(|offset| offset <= span.output_frames()),
-                    "capture mark lies within its consumed source span"
-                );
             }
             self.capture_marks.extend(marks);
         }

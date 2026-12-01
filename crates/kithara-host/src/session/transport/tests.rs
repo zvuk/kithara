@@ -1165,6 +1165,53 @@ fn same_frame_tempo_receipts_remain_replaceable_across_owner_passes() {
 }
 
 #[kithara::test]
+#[case::same_target(60.0, 60.0)]
+#[case::same_law_target(62.0, 62.0_f64.next_up())]
+fn repeated_tempo_preserves_the_active_approach_before_and_after_its_receipt(
+    #[case] initial: f64,
+    #[case] repeated: f64,
+) {
+    assert_eq!(tempo(initial).beats_per_second(), tempo(repeated).beats_per_second());
+    let mut state = owned_session();
+    assert_eq!(render(&mut state, 0), Ok(()));
+    begin_pass_at(&mut state, 0);
+    accepted(&mut state, initial, at(block_frame(1)));
+    assert_eq!(render(&mut state, block_frame(1)), Ok(()));
+    let anchor = transport(&mut state).anchor();
+    let frame = SessionFrame::new(block_frame(2));
+    assert_ne!(anchor.tempo_at(frame), anchor.target_beats_per_second());
+
+    begin_pass_at(&mut state, block_frame(2));
+    let seq = accepted(&mut state, repeated, When::At(frame));
+    assert_eq!(state.timeline.trajectory().anchor_at(frame), anchor);
+    publish(&mut state);
+    assert_eq!(process(&mut state, i64::from(frame)), Ok(()));
+    assert_eq!(transport(&mut state).anchor(), anchor);
+    assert_eq!(state.timeline.trajectory().anchor_at(frame), anchor);
+
+    settle_root_receipts(&mut state);
+    assert_eq!(state.timeline.trajectory().anchor_at(frame), anchor);
+    assert_eq!(answer_of(&answers(&mut state), seq), Some(&Ok(frame)));
+}
+
+#[kithara::test]
+fn accepted_tempo_no_ops_are_evaluated_in_execution_order() {
+    let mut state = owned_session();
+    assert_eq!(render(&mut state, 0), Ok(()));
+    begin_pass_at(&mut state, 0);
+    accepted(&mut state, 120.0, at(block_frame(3)));
+    accepted(&mut state, 60.0, at(block_frame(1)));
+    let reference = state.timeline.trajectory().clone();
+    assert_eq!(target(&state, block_frame(1)), 1.0);
+    assert_eq!(target(&state, block_frame(3)), 2.0);
+    for block in 1..=3 {
+        assert_eq!(render(&mut state, block_frame(block)), Ok(()));
+        let frame = SessionFrame::new(block_frame(block));
+        assert_eq!(transport(&mut state).anchor(), reference.anchor_at(frame));
+    }
+}
+
+#[kithara::test]
 #[case::alternating(150.0, 90.0)]
 #[case::unchanged(120.0, 120.0)]
 fn completed_readers_release_a_thousand_applied_tempo_steps(

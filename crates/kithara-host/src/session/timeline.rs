@@ -343,10 +343,7 @@ impl SessionTimeline {
     pub(crate) fn settle(&mut self, batch: Seq, applied: bool) -> Option<Accepted> {
         let index = self.entries.iter().position(|entry| entry.batch == batch)?;
         let entry = self.entries.remove(index);
-        if applied
-            && let Some((frame, tempo)) = entry.step(self.axis)
-            && self.applied.anchor_at(frame).target_beats_per_second() != tempo.beats_per_second()
-        {
+        if applied && let Some((frame, tempo)) = entry.step(self.axis) {
             put_step(&mut self.applied, frame, tempo);
         }
         self.replan();
@@ -366,10 +363,15 @@ impl SessionTimeline {
     /// every accepted tempo in flight on the current axis.
     fn replan(&mut self) {
         let mut map = self.applied.clone();
-        for entry in self.entries.iter().filter(|entry| !entry.superseded) {
-            if let Some((frame, tempo)) = entry.step(self.axis) {
-                put_step(&mut map, frame, tempo);
-            }
+        let mut steps: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|entry| !entry.superseded)
+            .filter_map(|entry| entry.step(self.axis))
+            .collect();
+        steps.sort_by_key(|(frame, _)| *frame);
+        for (frame, tempo) in steps {
+            put_step(&mut map, frame, tempo);
         }
         self.trajectory = map;
     }
@@ -379,6 +381,9 @@ impl SessionTimeline {
 /// or before the map's anchor is one the anchor the transport confirmed
 /// already carries.
 fn put_step(map: &mut TempoTrajectory, frame: SessionFrame, tempo: Tempo) {
+    if map.anchor_at(frame).target_beats_per_second() == tempo.beats_per_second() {
+        return;
+    }
     map.withdraw(frame);
     match map.push(frame, tempo) {
         Ok(()) | Err(TrajectoryError::BeforeAnchor { .. }) => {}

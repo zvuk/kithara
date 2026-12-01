@@ -610,14 +610,13 @@ mod paused_preparation {
         platform::{sync::mpsc, tokio::sync::oneshot},
         signal::AudioSpec,
     };
-    use kithara_integration_tests::{HlsFixtureBuilder, SegmentGateHandle};
+    use kithara_integration_tests::HlsFixtureBuilder;
 
     use super::*;
 
     struct PreparationOutput {
-        gate: SegmentGateHandle,
         released: mpsc::Receiver<()>,
-        overrun: Option<oneshot::Sender<u64>>,
+        overrun: Option<oneshot::Sender<Option<u64>>>,
         frames: u64,
         limit: u64,
     }
@@ -626,17 +625,45 @@ mod paused_preparation {
         fn reconfigure(&mut self, _spec: AudioSpec) {}
 
         fn write_stereo(&mut self, frames: usize, _left: &[f32], _right: &[f32]) {
-            self.frames += u64::try_from(frames).expect("bounded output block");
             if self.released.try_recv().is_ok() {
-                self.overrun = None;
+                if let Some(overrun) = self.overrun.take() {
+                    let _ = overrun.send(None);
+                }
+                return;
             }
-            if self.frames > self.limit
-                && self.gate.requested() > 0
-                && let Some(overrun) = self.overrun.take()
-            {
-                let _ = overrun.send(self.frames);
+            self.frames += u64::try_from(frames).expect("bounded output block");
+            if self.frames > self.limit && let Some(overrun) = self.overrun.take() {
+                let _ = overrun.send(Some(self.frames));
             }
         }
+    }
+
+    #[kithara::test]
+    #[case::at_the_limit(4, None)]
+    #[case::overrun_before_release(5, Some(5 * BLOCK_FRAMES))]
+    fn preparation_output_reports_the_complete_window(
+        #[case] blocks: usize,
+        #[case] expected: Option<usize>,
+    ) {
+        let (overrun, mut signal) = oneshot::channel();
+        let (released, release) = mpsc::channel();
+        let mut output = PreparationOutput {
+            released: release,
+            overrun: Some(overrun),
+            frames: 0,
+            limit: u64::try_from(4 * BLOCK_FRAMES).expect("control delivery window"),
+        };
+        let samples = [0.0; BLOCK_FRAMES];
+        for _ in 0..blocks {
+            output.write_stereo(BLOCK_FRAMES, &samples, &samples);
+        }
+        released.send(()).expect("close the preparation window");
+        output.write_stereo(BLOCK_FRAMES, &samples, &samples);
+        let report = signal
+            .try_recv()
+            .expect("final output report")
+            .map(|frames| usize::try_from(frames).expect("bounded output window"));
+        assert_eq!(report, expected);
     }
 
     #[kithara::test(native, tokio, multi_thread, serial)]
@@ -656,8 +683,9 @@ mod paused_preparation {
             .expect("finite source with a withheld seek segment");
         let gate = prepared.server.register_segment_gate(hls.token(), 0, 1);
         prepared.paths[0] = hls.master_url().to_string();
-        let beat_frames: usize =
-            (f64::from(PAUSED_SYNC.sample_rate) * 60.0 / START_BPM).ceil().as_();
+        let beat_frames: usize = (f64::from(PAUSED_SYNC.sample_rate) * 60.0 / START_BPM)
+            .ceil()
+            .as_();
         let capture_frames = beat_frames + BLOCK_FRAMES;
         let (pcm, closing) = {
             let mut harness = ProductHarness::new(PAUSED_SYNC, &prepared, CUE, Audible::Mix).await;
@@ -666,7 +694,6 @@ mod paused_preparation {
             let start = harness.host.position();
             let mut outputs = OutputGroup::new();
             outputs.push(PreparationOutput {
-                gate: gate.clone(),
                 released: release,
                 overrun: Some(overrun),
                 frames: start,
@@ -677,45 +704,63 @@ mod paused_preparation {
                 .attach_outputs(Tap::Output, outputs)
                 .await
                 .expect("observe the real output clock");
-            let preparation_before = usdt_trace::count("paused_seek_preparation_observed");
+            let preparation_item = harness.decks[0].current().expect("gated seek item").id;
+            let preparation_seek = u64::try_from(
+                harness.decks[0].observe(|observation| observation.seeks.len()),
+            )
+            .expect("bounded seek observation history");
             let release = kithara::platform::tokio::task::spawn(async move {
+                let deadline = Instant::now() + LOAD_TIMEOUT;
+                kithara_test_utils::wait_until(LOAD_TIMEOUT, "seek segment requested", || {
+                    gate.requested() > 0
+                })
+                .await
+                .expect("the seek waits on its actual media segment");
+                let observations = || {
+                    usdt_trace::events_of("paused_seek_preparation_observed")
+                        .iter()
+                        .filter(|event| {
+                            event.field("item") == Some(u64::from(preparation_item))
+                                && event.field("seek") == Some(preparation_seek)
+                        })
+                        .count()
+                };
+                let preparation_before = observations();
                 let preparation = async {
                     kithara_test_utils::wait_until(
-                        LOAD_TIMEOUT,
+                        deadline.saturating_duration_since(Instant::now()),
                         "gated source remains pending across preparation observations",
-                        || {
-                            gate.requested() > 0
-                                && usdt_trace::count("paused_seek_preparation_observed")
-                                    >= preparation_before + 2
-                        },
+                        || observations() >= preparation_before + 2,
                     )
                     .await
                     .expect("the seek waits for its source without running output");
                 };
                 futures::pin_mut!(signal, preparation);
-                let overrun = match futures::future::select(signal, preparation).await {
-                    futures::future::Either::Left((frame, _)) => {
-                        Some(frame.expect("output observer remains attached"))
+                let report = match futures::future::select(signal, preparation).await {
+                    futures::future::Either::Left((report, _)) => {
+                        futures::future::Either::Left(futures::future::ready(report))
                     }
-                    futures::future::Either::Right(_) => None,
+                    futures::future::Either::Right((_, signal)) => {
+                        futures::future::Either::Right(signal)
+                    }
                 };
                 assert!(gate.requested() > 0, "the withheld segment is load-bearing");
                 gate.release();
-                let _ = released.send(());
-                overrun
+                released.send(()).expect("the output observer remains attached");
+                report.await.expect("the output observer closes its preparation report")
             });
             hang_tick!("prepare the paused source and confirm audible PCM".to_owned());
             harness.run_operations(PAUSED_SYNC).await;
-            let overrun = release.await.expect("the media release controller joins");
-            assert_eq!(
-                overrun, None,
-                "waiting for paused seek PCM must not render beyond its control delivery"
-            );
             let ready = SyncCase {
                 ride: TempoRide::Hold(START_BPM),
                 ..PAUSED_SYNC
             };
             harness.ride_tempo(ready).await;
+            let overrun = release.await.expect("the media release controller joins");
+            assert_eq!(
+                overrun, None,
+                "waiting for paused seek PCM must not render beyond its control delivery"
+            );
             let pcm = harness
                 .capture_frames(ready, capture_frames, capture_frames)
                 .await;

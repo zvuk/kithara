@@ -177,6 +177,15 @@ async fn same_item_catalogue_replacement_keeps_the_linked_pcm_phase(
         drop(rig);
         captures.push(pcm);
     }
+    let held = 2 * second * usize::from(CHANNELS)..3 * second * usize::from(CHANNELS);
+    let difference = captures[1][held.clone()]
+        .iter()
+        .zip(&captures[0][held])
+        .position(|(actual, expected)| actual != expected);
+    assert_eq!(
+        difference, None,
+        "every PCM sample stays unchanged while the replacement source is held"
+    );
     let frames = (positions[1] - positions[0]).abs() * f64::from(case.sample_rate);
     let stems: Vec<_> = captures.iter().map(Vec::as_slice).collect();
     let failures = if let HostTempo::Track = tempo {
