@@ -4,7 +4,7 @@ use kithara::{
     },
     decode::DecoderBackend,
     events::TrackId,
-    play::{DeckMixSettingsChange, Settled},
+    play::{DeckMixSettingsChange, Settled, TrackSnapshot},
     signal::SegmentId,
     warp::BeatGrid,
 };
@@ -32,6 +32,82 @@ fn capture_length(case: SyncCase) -> usize {
     (f64::from(case.sample_rate) * 60.0 / case.ride.final_bpm() * 6.0)
         .round()
         .as_()
+}
+
+enum SeekProgress {
+    Ready,
+    Preparing,
+    Render,
+}
+
+struct SeekRequest {
+    item: TrackId,
+    seeks: usize,
+    placements: usize,
+    before: Option<SegmentId>,
+}
+
+impl SeekRequest {
+    fn progress(
+        &self,
+        track: &TrackSnapshot,
+        slot: &SlotSnapshot,
+        observation: &LinkObservation,
+        declick: i64,
+    ) -> SeekProgress {
+        let sounding = slot.mark.zip(slot.source).and_then(|(mark, source)| {
+            (slot.state == kithara_render::bridge::SlotState::Playing
+                && track.mark == Some(mark)
+                && source.segment == mark.lane.segment
+                && matches!(track.status, kithara::play::TrackStatus::Playing { .. }))
+            .then_some(mark)
+        });
+        if let Some(placement) = observation.placements[self.placements..]
+            .iter()
+            .find(|placement| placement.item == self.item)
+        {
+            let ready = !track.pending_lane
+                && observation
+                    .placement_applied
+                    .contains(&(self.item, placement.seq, true))
+                && sounding.is_some_and(|mark| {
+                    placement
+                        .before
+                        .mark
+                        .is_some_and(|before| before.lane.segment == mark.lane.segment)
+                        && i64::from(mark.session) >= i64::from(placement.at) + declick
+                });
+            return if ready {
+                SeekProgress::Ready
+            } else {
+                SeekProgress::Render
+            };
+        }
+        let Some(&(_, origin, seq)) = observation.seeks[self.seeks..]
+            .iter()
+            .find(|(owner, _, _)| *owner == self.item)
+        else {
+            return SeekProgress::Render;
+        };
+        let applied = match origin {
+            LinkReceiptOrigin::Lane => observation.seek_applied.contains(&(self.item, seq, true)),
+            LinkReceiptOrigin::Deck => observation.placement_receipts.iter().any(|(owner, origin, receipt)| {
+                *owner == self.item && *origin == LinkReceiptOrigin::Deck
+                    && matches!(receipt, Settled::Applied { seq: answered, .. } if *answered == seq)
+            }),
+        };
+        let playing = matches!(track.status, kithara::play::TrackStatus::Playing { .. });
+        if track.pending_lane && !playing && (origin == LinkReceiptOrigin::Lane || applied) {
+            SeekProgress::Preparing
+        } else if !track.pending_lane
+            && applied
+            && (!playing || sounding.is_some_and(|mark| Some(mark.lane.segment) != self.before))
+        {
+            SeekProgress::Ready
+        } else {
+            SeekProgress::Render
+        }
+    }
 }
 
 pub(crate) struct ProductHarness {
@@ -1040,15 +1116,22 @@ impl ProductHarness {
                     .mark(&format!("seek deck {index} to {seconds:.9}"));
             }
             let item = deck.current().expect("selected seek item").id;
-            let before = deck.track_snapshot(item).expect("seek track").track.mark;
+            let before = deck
+                .read_snapshot()
+                .await
+                .into_iter()
+                .find(|(snapshot, _)| snapshot.track.item == item)
+                .expect("seek track and its consumed slot")
+                .1
+                .mark;
             let (seeks, placements) =
                 deck.observe(|observation| (observation.seeks.len(), observation.placements.len()));
-            requests.push((
+            requests.push(SeekRequest {
                 item,
                 seeks,
                 placements,
-                before.map(|mark| mark.lane.segment),
-            ));
+                before: before.map(|mark| mark.lane.segment),
+            });
             let control = deck.control().clone();
             self.host
                 .run(move || control.seek(seconds))
@@ -1060,11 +1143,7 @@ impl ProductHarness {
     }
 
     #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
-    async fn wait_seeks(
-        &mut self,
-        case: SyncCase,
-        requests: &[(TrackId, usize, usize, Option<SegmentId>)],
-    ) {
+    async fn wait_seeks(&mut self, case: SyncCase, requests: &[SeekRequest]) {
         let deadline = Instant::now() + LOAD_TIMEOUT;
         let rate = NonZeroU32::new(case.sample_rate).expect("seek sample rate");
         let declick = i64::try_from(linked_mixer().declick_frames(rate).get())
@@ -1074,52 +1153,35 @@ impl ProductHarness {
                 "{}: waiting for applied Seek at {}",
                 case.id, self.output_frames
             ));
-            let ready = self.decks.iter().zip(requests).all(|(deck, &(item, seeks, placements, before))| {
-                if deck.current().map(|entry| entry.id) != Some(item) {
-                    return false;
-                }
-                let Some(snapshot) = deck.track_snapshot(item) else {
-                    return false;
-                };
-                if snapshot.track.pending_lane {
-                    return false;
-                }
-                deck.observe(|observation| {
-                    let consumed = observation.consumed.iter().find(|(owner, _)| *owner == item)
-                        .map(|(_, slot)| slot);
-                    let sounding = consumed.and_then(|slot| {
-                        let mark = slot.mark?;
-                        let source = slot.source?;
-                        (slot.state == kithara_render::bridge::SlotState::Playing
-                            && snapshot.track.mark == Some(mark)
-                            && source.segment == mark.lane.segment
-                            && matches!(snapshot.track.status, kithara::play::TrackStatus::Playing { .. }))
-                            .then_some(mark)
+            self.tick_all(case).await;
+            let mut ready = true;
+            let mut needs_output = false;
+            let mut preparing = Vec::new();
+            for (index, (deck, request)) in self.decks.iter().zip(requests).enumerate() {
+                let pair = deck
+                    .read_snapshot()
+                    .await
+                    .into_iter()
+                    .find(|(snapshot, _)| snapshot.track.item == request.item);
+                let progress = pair
+                    .filter(|_| deck.current().map(|entry| entry.id) == Some(request.item))
+                    .map_or(SeekProgress::Render, |(snapshot, slot)| {
+                        deck.observe(|observation| {
+                            request.progress(&snapshot.track, &slot, observation, declick)
+                        })
                     });
-                    if let Some(placement) = observation.placements[placements..].iter()
-                        .find(|placement| placement.item == item)
-                    {
-                        return observation.placement_applied.contains(&(item, placement.seq, true))
-                            && sounding.is_some_and(|mark| {
-                                placement.before.mark.is_some_and(|before| before.lane.segment == mark.lane.segment)
-                                    && i64::from(mark.session) >= i64::from(placement.at) + declick
-                            });
+                match progress {
+                    SeekProgress::Ready => {}
+                    SeekProgress::Preparing => {
+                        ready = false;
+                        preparing.push(index);
                     }
-                    let Some(&(_, origin, seq)) = observation.seeks[seeks..].iter()
-                        .find(|(owner, _, _)| *owner == item) else {
-                            return false;
-                        };
-                    let applied = match origin {
-                        LinkReceiptOrigin::Lane => observation.seek_applied.contains(&(item, seq, true)),
-                        LinkReceiptOrigin::Deck => observation.placement_receipts.iter().any(|(owner, origin, receipt)| {
-                            *owner == item && *origin == LinkReceiptOrigin::Deck
-                                && matches!(receipt, Settled::Applied { seq: answered, .. } if *answered == seq)
-                        }),
-                    };
-                    applied && (!matches!(snapshot.track.status, kithara::play::TrackStatus::Playing { .. })
-                        || sounding.is_some_and(|mark| Some(mark.lane.segment) != before))
-                })
-            });
+                    SeekProgress::Render => {
+                        ready = false;
+                        needs_output = true;
+                    }
+                }
+            }
             if ready {
                 #[cfg(not(target_os = "android"))]
                 self.mark("seeks_applied");
@@ -1131,7 +1193,31 @@ impl ProductHarness {
                 "{}: Seek did not complete",
                 case.id
             );
-            let _ = self.render(case, self.block_frames.min(128)).await;
+            if needs_output {
+                let _ = self.render(case, self.block_frames.min(128)).await;
+            } else {
+                let _real_io = kithara::platform::flash::real_io();
+                kithara_test_utils::wait_until(
+                    deadline.saturating_duration_since(Instant::now()),
+                    "adopted paused seek preparation",
+                    || {
+                        preparing.iter().all(|&index| {
+                            let deck = &self.decks[index];
+                            let pending = deck
+                                .track_snapshot(requests[index].item)
+                                .is_none_or(|snapshot| snapshot.track.pending_lane);
+                            if pending {
+                                let _ticket = deck
+                                    .post(kithara::queue::QueueCommand::Tick)
+                                    .expect("refresh paused preparation without rendering PCM");
+                            }
+                            !pending
+                        })
+                    },
+                )
+                .await
+                .expect("the adopted paused seek becomes ready");
+            }
             hang_reset!();
         }
     }
