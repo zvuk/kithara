@@ -45,6 +45,8 @@ pub(super) fn copy_data(data: &NSData, buffers: &ByteBuffers) -> Result<Bytes, N
 pub(super) fn error_from_nserror(error: &NSError) -> NetError {
     const URL_ERROR_CANCELLED: NSInteger = -999;
     const URL_ERROR_TIMED_OUT: NSInteger = -1001;
+    const URL_ERROR_CANNOT_DECODE_RAW_DATA: NSInteger = -1015;
+    const URL_ERROR_CANNOT_DECODE_CONTENT_DATA: NSInteger = -1016;
 
     if error.code() == URL_ERROR_CANCELLED {
         return NetError::Cancelled;
@@ -52,12 +54,21 @@ pub(super) fn error_from_nserror(error: &NSError) -> NetError {
     if error.code() == URL_ERROR_TIMED_OUT {
         return NetError::Timeout;
     }
-    NetError::Network(format!(
-        "{} (domain={}, code={})",
+    let domain = error.domain().to_string();
+    let detail = format!(
+        "{} (domain={domain}, code={})",
         error.localizedDescription(),
-        error.domain(),
         error.code()
-    ))
+    );
+    if domain == "NSURLErrorDomain"
+        && matches!(
+            error.code(),
+            URL_ERROR_CANNOT_DECODE_RAW_DATA | URL_ERROR_CANNOT_DECODE_CONTENT_DATA
+        )
+    {
+        return NetError::Decode(format!("HTTP content-encoding decoding failed: {detail}"));
+    }
+    NetError::Network(detail)
 }
 
 fn headers_from_response_parts(

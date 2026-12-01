@@ -17,10 +17,8 @@ use futures::{StreamExt, stream};
 use kithara_net::{
     Compression, Headers, HttpClient, NetError, NetOptions, RangeSpec, RetryPolicy, Retryability,
 };
-#[cfg(not(feature = "client-host"))]
-use kithara_platform::sync::Mutex;
 use kithara_platform::{
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, Instant, WallInstant},
 };
 use kithara_test_utils::{TestHttpServer, bufpool::pools, cancel_token, kithara};
@@ -36,6 +34,12 @@ mod consts {
     pub(super) const WALL_BUDGET: Duration = Duration::from_secs(1);
     pub(super) const FAST_BASE_DELAY: Duration = Duration::from_millis(1);
     pub(super) const FAST_MAX_DELAY: Duration = Duration::from_millis(10);
+    pub(super) const BROTLI_PLAYLIST: &[u8] = &[
+        0x0f, 0x16, 0x80, 0x23, 0x45, 0x58, 0x54, 0x4d, 0x33, 0x55, 0x0a, 0x23, 0x45, 0x58, 0x54,
+        0x2d, 0x58, 0x2d, 0x53, 0x54, 0x52, 0x45, 0x41, 0x4d, 0x2d, 0x49, 0x4e, 0x46, 0x3a, 0x42,
+        0x41, 0x4e, 0x44, 0x57, 0x49, 0x44, 0x54, 0x48, 0x3d, 0x31, 0x0a, 0x61, 0x2e, 0x6d, 0x33,
+        0x75, 0x38, 0x0a, 0x03,
+    ];
 }
 
 fn fast_policy(max_retries: u32) -> RetryPolicy {
@@ -578,12 +582,7 @@ async fn cancelling_during_a_refused_resume_backoff_ends_the_body() {
 #[case]
 async fn native_content_coding_policy_is_authoritative_per_request() {
     const PLAYLIST: &[u8] = b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\na.m3u8\n";
-    const BROTLI_PLAYLIST: &[u8] = &[
-        0x0f, 0x16, 0x80, 0x23, 0x45, 0x58, 0x54, 0x4d, 0x33, 0x55, 0x0a, 0x23, 0x45, 0x58, 0x54,
-        0x2d, 0x58, 0x2d, 0x53, 0x54, 0x52, 0x45, 0x41, 0x4d, 0x2d, 0x49, 0x4e, 0x46, 0x3a, 0x42,
-        0x41, 0x4e, 0x44, 0x57, 0x49, 0x44, 0x54, 0x48, 0x3d, 0x31, 0x0a, 0x61, 0x2e, 0x6d, 0x33,
-        0x75, 0x38, 0x0a, 0x03,
-    ];
+
     const GZIP_PLAYLIST: &[u8] = &[
         0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x53, 0x76, 0x8d, 0x08, 0xf1,
         0x35, 0x0e, 0xe5, 0x52, 0x06, 0xd2, 0xba, 0x11, 0xba, 0xc1, 0x21, 0x41, 0xae, 0x8e, 0xbe,
@@ -611,7 +610,7 @@ async fn native_content_coding_policy_is_authoritative_per_request() {
                 {
                     AxumResponse::builder()
                         .header(CONTENT_ENCODING, "br")
-                        .body(Body::from(BROTLI_PLAYLIST))
+                        .body(Body::from(consts::BROTLI_PLAYLIST))
                         .expect("brotli response")
                 } else if accept_encoding
                     .split(',')
@@ -683,15 +682,21 @@ async fn native_content_coding_policy_is_authoritative_per_request() {
 }
 
 #[kithara::test(tokio, timeout(Duration::from_secs(2)))]
-#[case]
-async fn native_rejects_an_undecoded_content_encoding() {
+#[case(b"encoded")]
+#[case::valid_body(consts::BROTLI_PLAYLIST)]
+async fn native_rejects_an_undecoded_content_encoding(#[case] encoded: &'static [u8]) {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&requests);
     let app = Router::new().route(
         "/encoded",
-        get(|| async {
-            AxumResponse::builder()
-                .header(CONTENT_ENCODING, "br")
-                .body(Body::from(Bytes::from_static(b"encoded")))
-                .expect("encoded response")
+        get(move |headers: HeaderMap| {
+            seen.lock().push(headers);
+            async move {
+                AxumResponse::builder()
+                    .header(CONTENT_ENCODING, "br")
+                    .body(Body::from(Bytes::from_static(encoded)))
+                    .expect("encoded response")
+            }
         }),
     );
     let server = TestHttpServer::new(app).await;
@@ -705,7 +710,12 @@ async fn native_rejects_an_undecoded_content_encoding() {
         panic!("encoded bytes must not reach a byte-addressed stream");
     };
 
-    assert!(matches!(error, NetError::Decode(detail) if detail.contains("content-encoding")));
+    assert!(
+        matches!(&error, NetError::Decode(detail) if detail.contains("content-encoding")),
+        "undecoded content-encoding returned {error:?}; requests: {:?}",
+        requests.lock().as_slice()
+    );
+    assert_eq!(requests.lock().len(), 1, "decoding failures are terminal");
 }
 
 #[kithara::test(tokio, timeout(Duration::from_secs(2)))]
@@ -724,6 +734,7 @@ async fn native_ignored_range_resume_continues_after_discovering_total() {
                             stream::iter([Ok::<_, std::io::Error>(Bytes::from_static(b"abc"))])
                                 .chain(stream::pending());
                         AxumResponse::builder()
+                            .header("content-type", "application/octet-stream")
                             .body(Body::from_stream(body))
                             .expect("stalled chunked response")
                     }
@@ -741,7 +752,11 @@ async fn native_ignored_range_resume_continues_after_discovering_total() {
                         .expect("final capped response"),
                     _ => AxumResponse::builder()
                         .status(StatusCode::BAD_REQUEST)
-                        .body(Body::empty())
+                        .body(Body::from(format!(
+                            "unexpected request {attempt}, range {:?}, accept-encoding {:?}, headers {headers:?}",
+                            headers.get("range"),
+                            headers.get("accept-encoding")
+                        )))
                         .expect("unexpected range"),
                 }
             }
