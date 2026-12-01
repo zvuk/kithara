@@ -161,15 +161,28 @@ struct ActiveProgram {
     owner: (Option<Seq>, Option<Seq>),
 }
 
-/// End of the PCM the decoder emitted before it needed the withheld input.
-fn blocked_pcm_frontier(withheld: usize) -> Option<usize> {
+/// End of the admitted PCM after rendering blocks on the withheld input.
+fn blocked_pcm_frontier(withheld: usize, segment: SegmentId) -> Option<usize> {
     let wait = usdt_trace::last("decoder_input_pending")?;
     if wait.field("waiting_for_input")? != 1
         || wait.field("input_segment")? != u64::try_from(withheld).ok()?
     {
         return None;
     }
-    usize::try_from(wait.field("decoded_end")?).ok()
+    let rendered = usdt_trace::last("render_input_pending")?;
+    let admitted = usdt_trace::last("chunk_admitted")?;
+    if rendered.wall_time < admitted.wall_time
+        || rendered.field("segment")? != segment.get()
+        || rendered.field("output_segment")? != segment.get()
+        || admitted.field("segment")? != segment.get()
+    {
+        return None;
+    }
+    let end = rendered.field("source_end")?;
+    if end > wait.field("decoded_end")? {
+        return None;
+    }
+    usize::try_from(end).ok()
 }
 
 fn frames_to_duration(frames: usize) -> Duration {
@@ -181,7 +194,7 @@ fn frames_to_duration(frames: usize) -> Duration {
     )
 }
 
-/// Decoded frames ahead of the slot's read cursor, and whether they run through
+/// Admitted frames ahead of the slot's read cursor, and whether they run through
 /// the raw `boundary` frame. The snapshot's frontier is the port as of the last
 /// render; admissions since then come from the live usdt scope.
 fn ready_frames(slot: &SlotSnapshot, boundary: Option<usize>) -> (usize, bool) {
@@ -216,7 +229,7 @@ fn ready_frames(slot: &SlotSnapshot, boundary: Option<usize>) -> (usize, bool) {
 
 /// The next render that cannot outrun the producer: the decoded PCM ahead of
 /// the item in whole callbacks, or one callback while the item is unbound or
-/// once the decoded PCM runs through the withheld `boundary`.
+/// once the admitted PCM runs through the withheld `boundary`.
 async fn next_render(harness: &OfflinePlayer, item: TrackId, withheld: Option<usize>) -> usize {
     let mut next = CALLBACK_FRAMES;
     wait_until(
@@ -228,7 +241,11 @@ async fn next_render(harness: &OfflinePlayer, item: TrackId, withheld: Option<us
                 .slots
                 .iter()
                 .find(|slot| slot.binding.is_some_and(|binding| binding.item() == item))
-                .map(|slot| ready_frames(slot, withheld.and_then(blocked_pcm_frontier)));
+                .map(|slot| {
+                    let boundary = withheld
+                        .and_then(|input| blocked_pcm_frontier(input, slot.binding?.segment()));
+                    ready_frames(slot, boundary)
+                });
             match ready {
                 Some((frames, _)) if frames >= CALLBACK_FRAMES => {
                     next = frames - frames % CALLBACK_FRAMES;
@@ -246,12 +263,19 @@ async fn next_render(harness: &OfflinePlayer, item: TrackId, withheld: Option<us
         },
     )
     .await
-    .unwrap_or_else(|error| panic!("withheld segment producer readiness: {error}"));
+    .unwrap_or_else(|error| {
+        panic!(
+            "withheld segment producer readiness: {error}; withheld={withheld:?}; \
+             decoded={:?}; rendered={:?}",
+            usdt_trace::last("decoder_input_pending"),
+            usdt_trace::last("render_input_pending"),
+        )
+    });
     next
 }
 
 /// Render until the deck reports window `expected`'s underrun, never past the
-/// decoded PCM before the withheld input, so unpaced rendering cannot
+/// rendered PCM before the withheld input, so unpaced rendering cannot
 /// starve on producer lag.
 async fn exhaust_ready_pcm(harness: &OfflinePlayer, item: TrackId, segment: usize, expected: u64) {
     for _ in 0..1024 * 512 / CALLBACK_FRAMES {
@@ -365,7 +389,7 @@ fn require_starvation_boundary(
     let frames = |at: Duration| (at.as_secs_f64() * 44_100.0).round();
     if frames(raw) < frames(required) {
         return Err(format!(
-            "window {index} underrun precedes the decoder's frontier: raw={raw:?}, required={required:?}, origin={:?}",
+            "window {index} underrun precedes the rendered frontier: raw={raw:?}, required={required:?}, origin={:?}",
             witness.origin
         ));
     }
@@ -409,29 +433,28 @@ async fn starve_window<F>(
         gate.requested() > 0,
         "the withheld input owns this starvation window"
     );
-    let boundary = blocked_pcm_frontier(segment).expect("the decoder waited for the gated input");
+    let witness = source_witness(&harness.deck_snapshot(), item).expect("starved source witness");
+    let boundary = blocked_pcm_frontier(segment, witness.segment)
+        .expect("the renderer waited for the gated input");
     let frame_samples = frame_samples(AudioCodec::AacLc).expect("AAC encoder frame geometry");
     let segment_frames = packaged_content_frames(2 * 44_100, frame_samples, 1)
         .expect("packet-aligned starvation segment");
     let input_end = segment_frames * segment;
     assert!(
         (input_end - segment_frames + 1..=input_end).contains(&boundary),
-        "window {index} decoder frontier {boundary} must lie in the last input segment ending at {input_end}"
+        "window {index} rendered frontier {boundary} must lie in the last input segment ending at {input_end}"
     );
     drain_edges(events, edges);
-    source_witness(&harness.deck_snapshot(), item)
-        .and_then(|witness| {
-            require_starvation_boundary(
-                edges,
-                witness,
-                origin,
-                item,
-                expected,
-                index,
-                frames_to_duration(boundary),
-            )
-        })
-        .unwrap_or_else(|error| panic!("gate-owned starvation precondition: {error}"));
+    require_starvation_boundary(
+        edges,
+        witness,
+        origin,
+        item,
+        expected,
+        index,
+        frames_to_duration(boundary),
+    )
+    .unwrap_or_else(|error| panic!("gate-owned starvation precondition: {error}"));
     let waits = || {
         (
             usdt_trace::count("pcm_wait_started"),
