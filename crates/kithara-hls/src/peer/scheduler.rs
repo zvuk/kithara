@@ -6,18 +6,29 @@ use std::{
 
 use kithara_bufpool::HasPool;
 use kithara_download::FetchCmd;
-use kithara_platform::{
-    sync::Arc,
-    tokio::task::{JoinHandle, spawn_sync},
-};
+use kithara_platform::{sync::Arc, tokio::sync::oneshot};
 
 use crate::{stream::HlsCoord, variant::PlanCtx};
 
-type AcquiredBatch = (SessionTurns, Vec<FetchCmd>);
+struct AcquiredBatch {
+    turns: SessionTurns,
+    commands: Vec<FetchCmd>,
+    io: kithara_download::Downloader,
+}
+
+impl Drop for AcquiredBatch {
+    // Uncollected commands retain resource writers after their receiver is dropped.
+    fn drop(&mut self) {
+        if !self.commands.is_empty() {
+            let commands = mem::take(&mut self.commands);
+            drop(self.io.run_io(move || drop(commands)));
+        }
+    }
+}
 
 struct Acquisition {
     generation: u64,
-    task: JoinHandle<AcquiredBatch>,
+    task: oneshot::Receiver<AcquiredBatch>,
 }
 
 #[derive(Default)]
@@ -50,17 +61,22 @@ impl Dispatch {
 
         let mut turns = mem::take(&mut self.turns);
         let owner = Arc::clone(coord);
-        let task = spawn_sync(move || {
-            let commands = if owner.cancel.is_cancelled() {
+        let io = coord.config.downloader.clone();
+        kithara_test_utils::kithara::probe_event!(acquisition_queued);
+        let task = coord.config.downloader.run_io(move || {
+            let mut commands = if owner.cancel.is_cancelled() {
                 Vec::new()
             } else {
                 turns.dispatch(&owner, &ctx, budget)
             };
             if owner.cancel.is_cancelled() {
-                drop(commands);
-                return (turns, Vec::new());
+                commands.clear();
             }
-            (turns, commands)
+            AcquiredBatch {
+                turns,
+                commands,
+                io,
+            }
         });
         self.acquisition = Some(Acquisition { generation, task });
         if let Some(batch) = ready!(self.collect(cx)) {
@@ -79,11 +95,12 @@ impl Dispatch {
         let result = ready!(Pin::new(&mut acquisition.task).poll(cx));
         let generation = acquisition.generation;
         self.acquisition = None;
+        kithara_test_utils::kithara::probe_event!(acquisition_collected);
         match result {
-            Ok((turns, commands)) => {
-                self.turns = turns;
-                if !commands.is_empty() {
-                    return Poll::Ready(Some(commands));
+            Ok(mut acquired) => {
+                self.turns = mem::take(&mut acquired.turns);
+                if !acquired.commands.is_empty() {
+                    return Poll::Ready(Some(mem::take(&mut acquired.commands)));
                 }
             }
             Err(error) => tracing::error!(%error, "HLS acquisition task failed"),

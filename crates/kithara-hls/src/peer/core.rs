@@ -243,7 +243,10 @@ where
     fn poll_next(&self, cx: &mut Context<'_>, budget: usize) -> Poll<Option<Vec<FetchCmd>>> {
         let outcome = match self.poll_state_phase(cx) {
             PollPhase::NotActivated => return Poll::Pending,
-            PollPhase::Terminated => return Poll::Ready(None),
+            PollPhase::Terminated => {
+                self.teardown();
+                return Poll::Ready(None);
+            }
             PollPhase::Continue(o) => *o,
         };
 

@@ -82,6 +82,7 @@ pub(super) struct DownloaderInner {
     pub(super) inflight: Arc<AtomicUsize>,
     pub(super) cancel: CancelToken,
     pub(super) config: super::config::DownloaderConfig,
+    pub(super) io: crate::io::IoWorker,
     /// Receiver — taken once by [`ensure_spawned`](Downloader::ensure_spawned).
     pub(super) register_rx: Mutex<Option<mpsc::UnboundedReceiver<RegisteredPeerEntry>>>,
     /// Sender for registering new peers (cold path).
@@ -122,12 +123,17 @@ impl Downloader {
         let mut abr_settings = std::mem::take(&mut config.abr_settings);
         abr_settings.cancel = Some(cancel.clone());
         let abr = AbrController::new(abr_settings);
+        #[cfg(not(target_arch = "wasm32"))]
+        let io = crate::io::IoWorker::new(config.runtime.clone());
+        #[cfg(target_arch = "wasm32")]
+        let io = crate::io::IoWorker;
         Self {
             _owner: Arc::new(LoopOwner {
                 cancel: cancel.clone(),
             }),
             inner: Arc::new(DownloaderInner {
                 config,
+                io,
                 abr,
                 cancel,
                 inflight: Arc::new(AtomicUsize::new(0)),
@@ -150,6 +156,17 @@ impl Downloader {
 
     pub(super) fn next_request_id(&self) -> RequestId {
         self.inner.next_request_id()
+    }
+
+    /// Queue a transfer's synchronous resource work independently of blocking readers.
+    /// Native operations share this downloader's I/O thread and complete in submission order.
+    #[track_caller]
+    pub fn run_io<F, R>(&self, work: F) -> tokio::sync::oneshot::Receiver<R>
+    where
+        F: FnOnce() -> R + kithara_platform::maybe_send::MaybeSend + 'static,
+        R: kithara_platform::maybe_send::MaybeSend + 'static,
+    {
+        self.inner.io.submit(work)
     }
 
     /// Register a peer and return its [`PeerHandle`].
@@ -198,7 +215,7 @@ impl Downloader {
         inner: Arc<DownloaderInner>,
         mut register_rx: mpsc::UnboundedReceiver<RegisteredPeerEntry>,
     ) {
-        let mut registry = Registry::default();
+        let mut registry = Registry::new(inner.io.clone());
 
         loop {
             let progress = tokio::select! {

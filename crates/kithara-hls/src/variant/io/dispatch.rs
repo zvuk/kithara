@@ -80,11 +80,13 @@ where
         self: &Arc<Self>,
         ctx: &PlanCtx<S>,
         budget: usize,
-        position: u64,
+        position: impl Fn() -> u64,
         construction_segment_end: Option<u32>,
         audible: bool,
         tokens: DispatchTokens<'_>,
     ) -> Vec<FetchCmd> {
+        let current_position = position;
+        let position = current_position();
         let DispatchTokens {
             metadata,
             fetch: cancel,
@@ -117,17 +119,13 @@ where
         let prefetch_base = position
             .max(self.prefetch_anchor())
             .max(wait_end.unwrap_or_default().saturating_sub(1));
+        let byte_window = ctx
+            .config
+            .look_ahead_bytes
+            .unwrap_or(consts::DEFAULT_LOOK_AHEAD_BYTES);
         let prefetch_byte_cap = construction_segment_end
             .is_none()
-            .then(|| {
-                Some(
-                    prefetch_base.saturating_add(
-                        ctx.config
-                            .look_ahead_bytes
-                            .unwrap_or(consts::DEFAULT_LOOK_AHEAD_BYTES),
-                    ),
-                )
-            })
+            .then(|| Some(prefetch_base.saturating_add(byte_window)))
             .flatten();
         let prefetch_segment_cap = construction_segment_end
             .is_none()
@@ -151,10 +149,7 @@ where
                                 .map(|descriptor| descriptor.byte_range.start)
                             && seg_off > cap
                         {
-                            resume_at = ctx
-                                .config
-                                .look_ahead_bytes
-                                .map(|window| seg_off.saturating_sub(window));
+                            resume_at = Some(seg_off.saturating_sub(byte_window));
                             break;
                         }
                         if let Some(cap) = prefetch_segment_cap
@@ -229,6 +224,9 @@ where
             }
         }
         self.defer_prefetch_until(resume_at.unwrap_or(consts::NO_PREFETCH_DEFERRAL));
+        if self.take_prefetch_resume_at(current_position()) {
+            ctx.signal.wake_peer();
+        }
         out
     }
 

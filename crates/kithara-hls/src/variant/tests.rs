@@ -554,6 +554,62 @@ async fn dispatch_windows_follow_seek_alias_after_prefix_growth(
 }
 
 #[kithara::test(tokio)]
+#[case::unchanged_cursor(false)]
+#[case::advanced_during_dispatch(true)]
+async fn default_byte_window_publishes_its_resume_threshold(#[case] advanced: bool) {
+    use std::cell::Cell;
+
+    use kithara_stream::{DeferredWake, mock::CountingWorkerWake};
+    use kithara_test_utils::mock::CallCounter;
+
+    let mut ctx = test_ctx(4);
+    Arc::get_mut(&mut ctx.config)
+        .expect("unshared test config")
+        .look_ahead_bytes = advanced.then_some(consts::DEFAULT_LOOK_AHEAD_BYTES);
+    let size = consts::DEFAULT_LOOK_AHEAD_BYTES + 100;
+    let variant = VariantParts {
+        init: None,
+        segments: (0..3)
+            .map(|idx| make_placeholder_seg(idx, size, &ctx.scope))
+            .collect(),
+        codec: Some(AudioCodec::Flac),
+        container: Some(ContainerFormat::Fmp4),
+    }
+    .into_variant(0, &ctx);
+    variant.rebuild(&ctx, 0);
+    let wakes = CallCounter::default();
+    ctx.signal.set_peer_wake(
+        Arc::new(DeferredWake::default()),
+        Arc::new(CountingWorkerWake::new(wakes.clone())),
+    );
+    let sampled = Cell::new(false);
+    let cancel = CancelToken::never();
+    let lookahead = Mutex::default();
+    let commands = variant.dispatch_from(
+        &ctx,
+        4,
+        || {
+            if sampled.replace(true) && advanced {
+                100
+            } else {
+                0
+            }
+        },
+        None,
+        true,
+        DispatchTokens {
+            metadata: cancel.clone(),
+            fetch: cancel,
+            lookahead: &lookahead,
+        },
+    );
+    assert_eq!(commands.len(), 1);
+    assert_eq!(wakes.get(), usize::from(advanced));
+    assert!(!variant.take_prefetch_resume_at(99));
+    assert_eq!(variant.take_prefetch_resume_at(100), !advanced);
+}
+
+#[kithara::test(tokio)]
 async fn segment_aware_byte_seek_retires_stale_time_alias() {
     let ctx = test_ctx(3);
     let variant = VariantParts {
@@ -3265,7 +3321,7 @@ async fn lookahead_registry_releases_completed_fetches_across_seeks() {
         let mut commands = variant.dispatch_from(
             &ctx,
             4,
-            u64::from(segment) * 100,
+            || u64::from(segment) * 100,
             None,
             true,
             DispatchTokens {
@@ -3771,11 +3827,11 @@ async fn an_eviction_that_overtakes_the_settle_keeps_the_segment_owed() {
     );
 }
 
-/// Eviction leaves an in-flight slot to its claim, so a cancelled fetch must settle
-/// it itself: bytes another writer committed meanwhile make it loaded, not a
-/// `Downloading` slot with no fetch behind it.
+/// A joined segment retains its claim until the shared writer publishes readiness.
 #[kithara::test(tokio)]
 async fn a_fetch_deferred_on_a_live_writer_loads_once_it_commits() {
+    use kithara_platform::{sync::WaitGate, tokio::task::spawn_sync};
+
     let ctx = test_ctx(1);
     let v = make_var(0, 0, &[64], &ctx);
     let root = CancelToken::root();
@@ -3792,13 +3848,22 @@ async fn a_fetch_deferred_on_a_live_writer_loads_once_it_commits() {
     push_planned(&v, 0);
 
     assert!(session.dispatch(&ctx, 1).is_empty());
-    assert!(!v.segments()[0].state().is_downloading());
+    assert!(v.segments()[0].state().is_downloading());
 
+    let ready = ctx.signal.ready_gate();
+    let since = ready.current();
     writer.write_at(0, &[7; 64]).expect("write segment");
     writer.commit(Some(64)).expect("commit segment");
-    assert!(session.dispatch(&ctx, 1).is_empty());
+    assert!(
+        spawn_sync(move || ready.wait_timeout(since, Duration::from_secs(1)))
+            .await
+            .expect("shared writer readiness")
+    );
 
     assert!(v.segments()[0].state().is_loaded());
+    let mut bytes = [0; 64];
+    assert!(matches!(v.read_at(0, &mut bytes), Ok(ReadOutcome::Bytes(count)) if count.get() == 64));
+    assert_eq!(bytes, [7; 64]);
 }
 
 fn disk_ctx(root: &std::path::Path) -> PlanCtx {

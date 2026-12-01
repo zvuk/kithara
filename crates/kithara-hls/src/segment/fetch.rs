@@ -219,6 +219,7 @@ where
         }
         self.slot.mark_missing();
         let requeued = self.return_to_plan();
+        kithara_test_utils::kithara::probe_event!(segment_claim_released);
         debug!(
             target: "kithara_hls::settle",
             planned = ?self.planned,
@@ -439,7 +440,14 @@ where
         let offset = Arc::new(AtomicU64::new(0));
         Box::new(move |chunk: &[u8]| {
             let pos = offset.fetch_add(chunk.len() as u64, Ordering::Relaxed);
-            raw.write_at(pos, chunk).map_err(IoError::other)
+            let written = raw.write_at(pos, chunk).map_err(IoError::other);
+            kithara_test_utils::kithara::probe_event!(
+                segment_body_written,
+                offset = pos,
+                bytes = chunk.len(),
+                succeeded = written.is_ok()
+            );
+            written
         })
     }
 }

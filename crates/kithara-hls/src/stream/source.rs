@@ -558,7 +558,7 @@ mod tests {
         let opening = fixture.variant.dispatch_from(
             &fixture.ctx,
             8,
-            fixture.source.position(),
+            || fixture.source.position(),
             None,
             true,
             DispatchTokens {
@@ -586,7 +586,7 @@ mod tests {
         let after_consumption = fixture.variant.dispatch_from(
             &fixture.ctx,
             8,
-            fixture.source.position(),
+            || fixture.source.position(),
             None,
             true,
             DispatchTokens {
