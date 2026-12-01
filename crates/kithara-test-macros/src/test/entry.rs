@@ -878,7 +878,8 @@ mod tests {
                     enabled += usize::from(included);
                 }
                 let expected = if features.contains(&"extra") {
-                    usize::from(features.contains(&"first")) + usize::from(features.contains(&"second"))
+                    usize::from(features.contains(&"first"))
+                        + usize::from(features.contains(&"second"))
                 } else {
                     0
                 };

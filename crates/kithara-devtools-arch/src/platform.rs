@@ -511,7 +511,11 @@ mod tests {
             "#[kithara::test(platform = not(android))] fn contract() {}",
         )
         .unwrap();
-        fs::write(&overridden, "#[kithara::test(platform = android)] #[case(platform = not(android), 1)] fn contract() {}").unwrap();
+        fs::write(
+            &overridden,
+            "#[kithara::test(platform = android)] #[case(platform = not(android), 1)] fn contract() {}",
+        )
+        .unwrap();
         fs::write(
             &all,
             "#[kithara::test(platform = all)] #[case(1)] fn contract() {}",
