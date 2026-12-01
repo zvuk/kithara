@@ -39,7 +39,7 @@ pub(super) fn raw(beats: Vec<GridBeat>, downbeats: Vec<GridDownbeat>) -> RawBeat
     }
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 #[case::dense(false)]
 #[case::sparse(true)]
 fn a_rounded_grid_uses_compact_json_without_changing_any_beat(#[case] sparse: bool) {
@@ -96,7 +96,7 @@ fn rejects(raw: RawBeatGrid) -> BeatGridError {
 }
 
 /// The published example is the contract, field for field.
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn the_documented_example_parses_into_the_grid_it_shows() {
     let document = r#"{
       "schema_version": 2,
@@ -141,7 +141,7 @@ fn the_documented_example_parses_into_the_grid_it_shows() {
 }
 
 /// A server document reaches a validated grid only through the checks.
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn a_document_that_contradicts_itself_never_deserializes_into_a_grid() {
     let document = r#"{
       "schema_version": 2, "model_id": "track-42", "revision": 0,
@@ -155,7 +155,7 @@ fn a_document_that_contradicts_itself_never_deserializes_into_a_grid() {
     );
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn a_grid_round_trips_through_its_own_serialization() {
     let model = BeatGridModel::try_from(raw(
         vec![beat(0), beat(1), beat(60)],
@@ -173,7 +173,7 @@ fn a_grid_round_trips_through_its_own_serialization() {
     );
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn an_unknown_length_is_absent_rather_than_zero() {
     let mut document = raw(vec![beat(0), beat(1)], Vec::new());
     document.duration = None;
@@ -189,7 +189,7 @@ fn an_unknown_length_is_absent_rather_than_zero() {
 }
 
 /// BPM alone is a capability, and the smallest one a producer can publish.
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn a_tempo_with_no_markers_is_a_grid() {
     let mut document = raw(Vec::new(), Vec::new());
     document.duration = None;
@@ -201,7 +201,7 @@ fn a_tempo_with_no_markers_is_a_grid() {
 }
 
 /// A grid that begins or ends mid-track keeps the ordinals of its own beats.
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn islands_keep_their_ordinals_across_the_gap_between_them() {
     let model = BeatGridModel::try_from(raw(
         vec![beat(-4), beat(-3), beat(80), beat(81)],
@@ -221,7 +221,7 @@ fn islands_keep_their_ordinals_across_the_gap_between_them() {
     );
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn a_tempo_no_detector_could_have_measured_is_refused() {
     for bpm in [0.0, -120.0, f64::NAN, f64::INFINITY] {
         let mut document = raw(Vec::new(), Vec::new());
@@ -233,7 +233,7 @@ fn a_tempo_no_detector_could_have_measured_is_refused() {
     }
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn a_marker_outside_the_media_timeline_is_refused() {
     for at in [f64::NAN, f64::INFINITY, -0.5] {
         let mut mark = beat(1);
@@ -255,7 +255,7 @@ fn a_marker_outside_the_media_timeline_is_refused() {
     ));
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn a_confidence_no_detector_could_have_reported_is_refused() {
     for confidence in [-0.1, 1.5, f32::NAN] {
         let mut mark = beat(0);
@@ -270,7 +270,7 @@ fn a_confidence_no_detector_could_have_reported_is_refused() {
     }
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn markers_that_do_not_advance_are_refused() {
     let repeated_time = vec![
         beat(0),
@@ -297,7 +297,7 @@ fn markers_that_do_not_advance_are_refused() {
     ));
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn a_downbeat_that_names_no_beat_of_this_grid_is_refused() {
     assert!(
         matches!(
@@ -320,7 +320,7 @@ fn a_downbeat_that_names_no_beat_of_this_grid_is_refused() {
     );
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn a_meter_that_disagrees_with_the_bar_lines_is_refused() {
     let mut document = raw(
         vec![beat(0), beat(1), beat(2), beat(3), beat(4)],
@@ -340,7 +340,7 @@ fn a_meter_that_disagrees_with_the_bar_lines_is_refused() {
     ));
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn a_document_from_another_schema_is_refused() {
     let mut document = raw(Vec::new(), Vec::new());
     document.schema_version = SCHEMA_VERSION + 1;

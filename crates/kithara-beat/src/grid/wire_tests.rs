@@ -57,7 +57,7 @@ fn round_trip(document: RawBeatGrid) -> (BeatGridModel, Value) {
     (after, encoded)
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn counted_timing_keeps_meter_downbeats_and_missing_confidence() {
     let input: RawBeatGrid = serde_json::from_value(regular_document()).expect("regular wire");
     let (model, encoded) = round_trip(input);
@@ -70,7 +70,7 @@ fn counted_timing_keeps_meter_downbeats_and_missing_confidence() {
     assert_eq!(encoded["beats"]["regular"]["ordinals"]["count"], 8);
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn regular_confidence_is_required_even_when_every_entry_is_absent() {
     let mut input = regular_document();
     input["beats"]["regular"]["confidence"] = json!(vec![None::<f32>; 8]);
@@ -97,7 +97,7 @@ fn regular_confidence_is_required_even_when_every_entry_is_absent() {
     assert!(serde_json::from_value::<RawBeatGrid>(input).is_err());
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn malformed_laws_counts_and_ordinal_arithmetic_are_rejected() {
     for (path, value) in [
         ("/beats/regular/ordinals/count", json!(0)),
@@ -136,7 +136,7 @@ fn malformed_laws_counts_and_ordinal_arithmetic_are_rejected() {
     assert!(error.to_string().contains("confidence length"));
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn decoded_regular_timing_still_passes_common_domain_validation() {
     for (path, value) in [
         ("/beats/regular/confidence/1", json!(1.5)),
@@ -161,7 +161,7 @@ fn decoded_regular_timing_still_passes_common_domain_validation() {
     ));
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn counted_ordinals_preserve_large_origins_and_the_count_limit() {
     for first in [i64::MIN, -4, 0, i64::MAX - 7] {
         let mut document = regular_document();
@@ -185,7 +185,7 @@ fn counted_ordinals_preserve_large_origins_and_the_count_limit() {
     assert_eq!(model.as_raw().beats.len(), usize::from(u16::MAX));
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn arbitrary_subnanosecond_times_stay_explicit_and_exact() {
     let start = 0.123_456_789_123_456_78_f64;
     let beats = (0..8_i32)
@@ -199,7 +199,7 @@ fn arbitrary_subnanosecond_times_stay_explicit_and_exact() {
     assert!(encoded["beats"]["points"].is_array());
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn a_native_grid_excerpt_keeps_every_published_bit() {
     let fixture = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -215,7 +215,7 @@ fn a_native_grid_excerpt_keeps_every_published_bit() {
     assert!(encoded["beats"]["regular"].is_object());
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn explicit_transport_preserves_every_finite_time_scale() {
     let times = [
         -0.0,
@@ -241,7 +241,7 @@ fn explicit_transport_preserves_every_finite_time_scale() {
     assert!(encoded["beats"]["points"].is_array());
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn nonuniform_native_intervals_and_seams_do_not_change_after_transport() {
     let beats = (0..32_i32)
         .map(|index| GridBeat {
