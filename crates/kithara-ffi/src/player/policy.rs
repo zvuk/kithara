@@ -1,14 +1,33 @@
+use kithara::play::CrossfadeSettings;
+
 use super::AudioPlayer;
-use crate::types::{FfiActionAtItemEnd, FfiCrossfadeSettings, FfiError, FfiPlaybackOrder};
+use crate::types::{
+    FfiActionAtItemEnd, FfiCrossfadeGains, FfiCrossfadeSettings, FfiError, FfiPlaybackOrder,
+    FfiTransition,
+};
 
 #[cfg_attr(all(feature = "uniffi", not(target_arch = "wasm32")), uniffi::export)]
 impl AudioPlayer {
-    /// Advance to the next item, or do nothing at queue exhaustion.
+    /// Samples the queue's accepted profile with the renderer's gain law.
+    ///
+    /// # Errors
+    /// Returns an invalid normalized progress or profile.
+    pub fn crossfade_gains(&self, progress: f32) -> Result<FfiCrossfadeGains, FfiError> {
+        if !progress.is_finite() || !(0.0..=1.0).contains(&progress) {
+            return Err(FfiError::InvalidArgument {
+                reason: "crossfade progress must be finite and in 0...1".to_owned(),
+            });
+        }
+        let settings = CrossfadeSettings::try_from(self.inner.crossfade_settings())?;
+        let (outgoing, incoming) = settings.gains(progress);
+        Ok(FfiCrossfadeGains { outgoing, incoming })
+    }
+    /// Advance with the queue owner's transition, or do nothing at queue exhaustion.
     ///
     /// # Errors
     /// Returns an error when queue navigation fails.
-    pub fn advance_to_next_item(&self) -> Result<(), FfiError> {
-        self.inner.advance_to_next_item()
+    pub fn next(&self, transition: FfiTransition) -> Result<(), FfiError> {
+        self.inner.next(transition)
     }
 
     /// Return to the previous item in navigation history.

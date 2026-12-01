@@ -2,19 +2,10 @@ import Foundation
 
 struct DemoPlaylist {
     struct Track: Decodable {
-        struct Analysis: Decodable {
-            let path: String
-        }
-
         let id: String
         let title: String
-        let artists: [String]
         let url: String
-        let analysis: Analysis
-    }
-
-    private struct Manifest: Decodable {
-        let tracks: [Track]
+        let analysis: String
     }
 
     let tracks: [Track]
@@ -30,8 +21,8 @@ struct DemoPlaylist {
     }
 
     static func load(from url: URL) throws -> DemoPlaylist {
-        let manifest = try JSONDecoder().decode(Manifest.self, from: Data(contentsOf: url))
-        let playlist = DemoPlaylist(tracks: manifest.tracks, directory: url.deletingLastPathComponent())
+        let tracks = try JSONDecoder().decode([Track].self, from: Data(contentsOf: url))
+        let playlist = DemoPlaylist(tracks: tracks, directory: url.deletingLastPathComponent())
         for track in playlist.tracks {
             let path = playlist.analysisURL(for: track).path
             guard FileManager.default.fileExists(atPath: path) else {
@@ -45,6 +36,6 @@ struct DemoPlaylist {
     }
 
     func analysisURL(for track: Track) -> URL {
-        directory.appendingPathComponent(track.analysis.path)
+        directory.appendingPathComponent(track.analysis)
     }
 }

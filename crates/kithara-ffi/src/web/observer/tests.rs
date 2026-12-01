@@ -246,6 +246,7 @@ fn caller_item(url: &str) -> Arc<AudioPlayerItem> {
     AudioPlayerItem::new(FfiItemConfig {
         url: url.to_owned(),
         abr_mode: None,
+        beat_grid: None,
         headers: None,
         audio_id: None,
         uuid_i64: None,

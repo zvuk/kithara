@@ -166,6 +166,7 @@ impl Player for PlayerImpl {
             item: self.item,
             slot: self.seat.slot(),
             status: self.status,
+            controls: self.settings.config().controls(),
             speed: self
                 .consumed_speed()
                 .unwrap_or_else(|_| self.settings.config().speed()),

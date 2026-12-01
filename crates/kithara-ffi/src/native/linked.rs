@@ -1,0 +1,196 @@
+use std::task::Waker;
+
+use kithara::{
+    link::{GridAnswer, GridRefusal, LinkedPlayer, SyncStatus, TempoTrajectory},
+    platform::tokio::sync::watch,
+    play::{
+        DeckControl, DeckMixerConfig, DeckPass, HostedDeck, Outbox, PlayError, PlayWorker, Player,
+        ResourcePrep, Track, TrackReceipt,
+    },
+};
+use kithara_command::Seq;
+use kithara_signal::{FrameCount, SessionFrame};
+
+use crate::{
+    pools::{FfiPools, FfiQueue, FfiQueueControl},
+    types::{FfiSyncSnapshot, FfiSyncStatus, FfiTrackSync},
+};
+
+/// Native surface projection of the linked queue; the queue retains all playback state.
+pub(crate) struct PreparedQueue {
+    queue: FfiQueue,
+    delivered: Vec<(kithara::events::TrackId, Option<Seq>)>,
+    state: watch::Sender<FfiSyncSnapshot>,
+}
+
+pub(crate) struct PreparedQueueControl {
+    pub(crate) queue: FfiQueueControl,
+    pub(crate) sync: watch::Receiver<FfiSyncSnapshot>,
+}
+
+impl PreparedQueue {
+    pub(crate) fn new(queue: FfiQueue) -> Self {
+        let (state, _) = watch::channel(FfiSyncSnapshot::default());
+        Self {
+            queue,
+            delivered: Vec::new(),
+            state,
+        }
+    }
+
+    fn deliver(&mut self, out: &mut Outbox<'_>) {
+        self.delivered.retain(|(id, _)| {
+            self.queue
+                .tracks_active()
+                .any(|track| track.snapshot().track.item == *id)
+        });
+        let control = self.queue.control();
+        for track in self.queue.tracks_mut() {
+            let id = track.snapshot().track.item;
+            let request = track.source_request();
+            if self
+                .delivered
+                .iter()
+                .any(|(item, sent)| *item == id && (request.is_none() || *sent == request))
+            {
+                continue;
+            }
+            let Some(entry) = control.track(id) else {
+                continue;
+            };
+            let model = match entry.beat_grid() {
+                Some(Ok(model)) => Ok((**model).clone()),
+                Some(Err(reason)) => Err(GridRefusal {
+                    reason: reason.clone(),
+                }),
+                None if entry.beat_grid_requested => continue,
+                None => Err(GridRefusal {
+                    reason: "this item has no prepared beat grid".to_owned(),
+                }),
+            };
+            LinkedPlayer::grid(track, GridAnswer { item: id, model }, out);
+            self.delivered.retain(|(item, _)| *item != id);
+            self.delivered.push((id, request));
+        }
+    }
+
+    fn publish(&self) {
+        let control = self.queue.control();
+        let tracks = self
+            .queue
+            .tracks_active()
+            .map(|track| {
+                let snapshot = track.snapshot();
+                let status = match snapshot.sync {
+                    SyncStatus::Off => FfiSyncStatus::Off,
+                    SyncStatus::On => FfiSyncStatus::On,
+                    SyncStatus::WaitingForGrid { .. } => FfiSyncStatus::WaitingForGrid,
+                    SyncStatus::Unsyncable => FfiSyncStatus::Unsyncable,
+                    SyncStatus::Correcting { .. } => FfiSyncStatus::Correcting,
+                };
+                let reason = control.track(snapshot.track.item).and_then(|entry| {
+                    entry
+                        .beat_grid()
+                        .as_ref()
+                        .and_then(|grid| grid.as_ref().err())
+                        .cloned()
+                });
+                FfiTrackSync {
+                    item: snapshot.track.item,
+                    status,
+                    reason,
+                }
+            })
+            .collect();
+        let snapshot = FfiSyncSnapshot {
+            requested: LinkedPlayer::synced(&self.queue),
+            key_lock: control
+                .applied_controls()
+                .map(|controls| controls.pitch().keylock()),
+            tracks,
+        };
+        self.state.send_if_modified(|previous| {
+            if previous == &snapshot {
+                return false;
+            }
+            *previous = snapshot;
+            true
+        });
+    }
+}
+
+impl DeckControl for PreparedQueue {
+    type Control = PreparedQueueControl;
+    fn control(&self) -> Self::Control {
+        PreparedQueueControl {
+            queue: self.queue.control(),
+            sync: self.state.subscribe(),
+        }
+    }
+}
+
+impl HostedDeck<FfiPools> for PreparedQueue {
+    delegate::delegate! {
+        to self.queue {
+            fn worker(&self) -> Option<&PlayWorker<FfiPools>>;
+            fn resource_prep(&self) -> Option<&ResourcePrep<FfiPools>>;
+            fn mixer_config(&self) -> DeckMixerConfig;
+            fn close(&mut self, out: &mut Outbox<'_>) -> Result<(), PlayError>;
+            fn hold(&mut self, waker: Waker);
+            fn release(&mut self);
+        }
+    }
+    fn drain(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
+        HostedDeck::drain(&mut self.queue, pass, out);
+        self.deliver(out);
+        self.publish();
+    }
+    fn settle(&mut self, receipt: TrackReceipt<'_>, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
+        HostedDeck::settle(&mut self.queue, receipt, pass, out);
+        self.deliver(out);
+        self.publish();
+    }
+    fn tick(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
+        HostedDeck::tick(&mut self.queue, pass, out);
+        self.deliver(out);
+        self.publish();
+    }
+}
+
+impl kithara::link::LinkedDeck<FfiPools> for PreparedQueue {
+    fn sync(&mut self, on: bool, out: &mut Outbox<'_>) -> Result<Option<Seq>, PlayError> {
+        let result = LinkedPlayer::sync(&mut self.queue, on, out);
+        if result.is_ok() {
+            self.delivered.clear();
+            self.deliver(out);
+            self.publish();
+        }
+        result
+    }
+    fn retime(
+        &mut self,
+        trajectory: &TempoTrajectory,
+        frames: &[SessionFrame],
+        out: &mut Outbox<'_>,
+    ) {
+        LinkedPlayer::retime(&mut self.queue, trajectory, frames, out);
+    }
+    fn grid(&mut self, answer: GridAnswer, out: &mut Outbox<'_>) {
+        LinkedPlayer::grid(&mut self.queue, answer, out);
+    }
+    fn synced(&self) -> bool {
+        LinkedPlayer::synced(&self.queue)
+    }
+    fn lead(&self, delivery: FrameCount) -> Option<FrameCount> {
+        LinkedPlayer::lead(&self.queue, delivery)
+    }
+    fn lane_room(&self) -> usize {
+        LinkedPlayer::lane_room(&self.queue)
+    }
+    fn scope_parts(&self) -> usize {
+        LinkedPlayer::scope_parts(&self.queue)
+    }
+    fn realign(&mut self, trajectory: &TempoTrajectory, at: SessionFrame, out: &mut Outbox<'_>) {
+        LinkedPlayer::realign(&mut self.queue, trajectory, at, out);
+    }
+}

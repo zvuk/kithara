@@ -1,0 +1,272 @@
+@testable import KitharaDemo
+import Combine
+import Foundation
+import Kithara
+import RxSwift
+import Testing
+
+extension IntegrationRegressionsIOS {
+    @MainActor
+    @Test("Both adapters preserve occurrence identity, queue order and reset", arguments: DemoBackend.allCases)
+    func audioPlayerQueueContract(backend: DemoBackend) async throws {
+        let player = contractPlayer(backend)
+        defer { player.stop() }
+        let url = try TestServerFixture.signal("signal_mp3_track_sine440_187s.mp3")
+        let first = contractItem(backend, url: url, uuid: 1)
+        let second = contractItem(backend, url: url, uuid: 2)
+        let head = contractItem(backend, url: url, uuid: 3)
+        player.insert(first, after: nil)
+        player.insert(second, after: first)
+        player.insert(head, after: nil)
+        #expect(player.items().map(\.uuid) == [3, 1, 2])
+        #expect(first.audioId == second.audioId)
+        #expect(first.uuid != second.uuid)
+        player.remove(head)
+        #expect(player.items().map(\.uuid) == [1, 2])
+        player.volume = 0.4
+        try #require(await contractFact { abs(player.volume - 0.4) < 0.001 })
+        player.playingRate = 1.5
+        try #require(await contractFact { player.playingRate == 1.5 })
+        player.pause()
+        #expect(player.playingRate == 1.5)
+        player.stop()
+        #expect(player.items().isEmpty)
+        #expect(player.currentAudioItem == nil)
+        #expect(player.currentTime == 0)
+        #expect(player.playingRate == 1.5)
+    }
+
+    @MainActor
+    @Test("Both adapters report readiness, progress, pause and one seek completion", arguments: DemoBackend.allCases)
+    func audioPlayerPlaybackContract(backend: DemoBackend) async throws {
+        let player = contractPlayer(backend)
+        defer { player.stop() }
+        let item = contractItem(backend, url: try TestServerFixture.signal("signal_mp3_track_sine440_187s.mp3"), uuid: 10)
+        let facts = ContractFacts()
+        let bag = DisposeBag()
+        item.rxReadyToPlay.observe(on: MainScheduler.instance).subscribe(onNext: { facts.ready += 1 }).disposed(by: bag)
+        item.rxBufferLoadedRanges.observe(on: MainScheduler.instance).subscribe(onNext: { facts.ranges = $0 }).disposed(by: bag)
+        player.rxCurrentAudioItem.observe(on: MainScheduler.instance).subscribe(onNext: { facts.current = $0?.uuid }).disposed(by: bag)
+        player.rxRate.observe(on: MainScheduler.instance).subscribe(onNext: { facts.rate = $0 }).disposed(by: bag)
+        player.insert(item, after: nil)
+        player.play()
+        try #require(await contractFact { facts.ready > 0 && facts.current == 10 && player.currentTime > 0.1 })
+        #expect(item.durationSec > 1)
+        try #require(await contractFact { !facts.ranges.isEmpty })
+        #expect(item.isPlayable(progress: PlaybackProgress(value: 0, time: facts.ranges[0].start, duration: item.durationSec), and: facts.ranges))
+        item.load().subscribe(onNext: { facts.playable = $0.isPlayable }).disposed(by: bag)
+        try #require(await contractFact { facts.playable })
+        player.pause()
+        try #require(await contractFact { facts.rate == 0 })
+        player.playingRate = 1.25
+        try #require(await contractFact { player.playingRate == 1.25 })
+        player.seek(to: 2, tolerance: 0) { success in
+            Task { @MainActor in facts.completions += 1; facts.seekSucceeded = success }
+        }
+        try #require(await contractFact { facts.completions == 1 })
+        #expect(facts.seekSucceeded)
+        try #require(await contractFact { abs(player.currentTime - 2) < 0.15 })
+        player.removeAllItems()
+        #expect(player.currentTime == 0)
+        #expect(facts.completions == 1)
+    }
+
+    @MainActor
+    @Test("Both adapters let their queue advance once at natural end", arguments: DemoBackend.allCases)
+    func audioPlayerEndContract(backend: DemoBackend) async throws {
+        let player = contractPlayer(backend)
+        defer { player.stop() }
+        let first = contractItem(backend, url: try TestServerFixture.signal("signal_wav_silence_1s.wav"), uuid: 20)
+        let next = contractItem(backend, url: try TestServerFixture.signal("signal_mp3_track_sine440_187s.mp3"), uuid: 21)
+        let facts = ContractFacts()
+        let bag = DisposeBag()
+        first.rxDidReachEnd.observe(on: MainScheduler.instance).subscribe(onNext: { facts.ended += 1 }).disposed(by: bag)
+        player.rxCurrentAudioItem.observe(on: MainScheduler.instance).subscribe(onNext: { facts.current = $0?.uuid }).disposed(by: bag)
+        player.insert(first, after: nil)
+        player.insert(next, after: first)
+        player.play()
+        try #require(await contractFact { facts.current == 21 && player.currentTime > 0.1 && facts.ended == 1 })
+        #expect(player.currentAudioItem?.uuid == 21)
+        #expect(facts.ended == 1)
+    }
+
+    @MainActor
+    @Test("Both adapters attribute a network failure to the recording", arguments: DemoBackend.allCases)
+    func audioPlayerErrorContract(backend: DemoBackend) async throws {
+        let fixture = try await TestServerFixture.registerBehavior(.init(content: .status(code: 403), delivery: .normal))
+        let player = contractPlayer(backend)
+        defer { player.stop() }
+        let item = contractItem(backend, url: fixture.childURL("refused.mp3"), uuid: 30)
+        let facts = ContractFacts()
+        let bag = DisposeBag()
+        player.rxError.observe(on: MainScheduler.instance).subscribe(onNext: { facts.failure = $0 }).disposed(by: bag)
+        player.insert(item, after: nil)
+        player.play()
+        try #require(await contractFact { facts.failure != nil })
+        #expect(facts.failure?.audioId == item.audioId)
+        #expect(facts.failure?.message.isEmpty == false)
+    }
+
+    @MainActor
+    @Test("Both adapters report a buffer stall after established playback", arguments: DemoBackend.allCases)
+    func audioPlayerStallContract(backend: DemoBackend) async throws {
+        try await TestServerFixture.withRestoredNetwork {
+            let source = try await TestServerFixture.pacedHlsMasterURL()
+            let player = contractPlayer(backend)
+            defer { player.stop() }
+            let item = contractItem(backend, url: source, uuid: 40)
+            let facts = ContractFacts()
+            let bag = DisposeBag()
+            player.insert(item, after: nil)
+            player.play()
+            try #require(await contractFact { player.currentTime > 0.1 }, "the track played before starving")
+            let observation = item.eventPublisher.receive(on: DispatchQueue.main).sink { event in
+                if case .underrunStarted(let position) = event { facts.underruns.append(position) }
+            }
+            defer { observation.cancel() }
+            item.rxDidStall.observe(on: MainScheduler.instance).subscribe(onNext: { facts.stalled += 1 }).disposed(by: bag)
+            try await TestServerFixture.setNetwork(.unavailable)
+            let notified = await contractFact { facts.stalled > 0 && (backend == .avPlayer || !facts.underruns.isEmpty) }
+            try #require(notified, "stall notifications: \(facts.stalled), native starts: \(facts.underruns), time: \(player.currentTime)")
+            #expect(player.currentAudioItem?.uuid == item.uuid)
+        }
+    }
+
+    @MainActor
+    @Test("Both adapters publish the applied HLS bitrate", arguments: DemoBackend.allCases)
+    func audioPlayerBitrateContract(backend: DemoBackend) async throws {
+        let source = try await TestServerFixture.pacedHlsMasterURL(chunk: 65_536, delayMilliseconds: 1)
+        let player = contractPlayer(backend)
+        defer { player.stop() }
+        let item = contractItem(backend, url: source, uuid: 50)
+        let facts = ContractFacts()
+        let bag = DisposeBag()
+        item.rxBitrate.observe(on: MainScheduler.instance).subscribe(onNext: { facts.bitrate = $0 }).disposed(by: bag)
+        player.insert(item, after: nil)
+        player.play()
+        try #require(await contractFact { facts.bitrate > 0 && player.currentTime > 0.1 })
+        #expect(player.currentAudioItem?.uuid == item.uuid)
+    }
+
+    @MainActor
+    @Test("Default Next cuts and explicit Crossfade fades while SYNC is off")
+    func nextTransitionIsExplicitAndIndependentOfSync() async throws {
+        let player = KitharaPlayer(config: .init(store: AssetStore(), crossfadeSettings: try CrossfadeSettings(duration: 0.5)))
+        defer { player.stop() }
+        let source = try TestServerFixture.signal("signal_mp3_track_sine440_187s.mp3").absoluteString
+        let items = (101...103).map { KitharaPlayerItem(url: source, audioId: $0, uuid: Int64($0)) }
+        let facts = ContractFacts()
+        let subscription = player.eventPublisher.receive(on: DispatchQueue.main).sink { event in
+            switch event {
+            case .crossfadeStarted: facts.crossfades += 1
+            case .currentItemChanged(let id): if let id { facts.crossfadesAtItem[id] = facts.crossfades }
+            default: break
+            }
+        }
+        defer { subscription.cancel() }
+        #expect(!player.synchronization.requested)
+        for item in items { try player.append(item) }
+        player.play()
+        try #require(await contractFact { player.currentTime > 0.1 && items[1].durationSec > 0 })
+        try player.next()
+        try #require(await contractFact { facts.crossfadesAtItem[102] != nil && player.currentTime > 0.1 })
+        #expect(facts.crossfadesAtItem[102] == 0)
+        try player.next(transition: .crossfade)
+        try #require(await contractFact { facts.crossfadesAtItem[103] != nil && player.currentTime > 0.1 })
+        #expect(facts.crossfadesAtItem[103] == 1)
+        #expect(!player.synchronization.requested)
+    }
+
+    @MainActor
+    @Test("Rapid backend changes retain the confirmed seekable position")
+    func backendSwitchingPreservesTheConfirmedSeekablePosition() async throws {
+        let model = PlayerViewModelCombine(loadPlaylist: false)
+        defer { model.stop() }
+        let url = try TestServerFixture.signal("signal_mp3_track_sine440_187s.mp3").absoluteString
+        let first = try #require(model.appendTrack(url: url, autoPlay: false))
+        let second = try #require(model.appendTrack(url: url, autoPlay: false))
+        model.setSync(false)
+        model.togglePlayPause()
+        try #require(await contractFact { model.currentTime > 0.75 && model.canSeek })
+        model.player.pause()
+        let retained = model.player.currentTime
+        model.setBackend(.avPlayer)
+        model.setBackend(.kithara)
+        let restored = await contractFact { model.canSeek && abs(model.player.currentTime - retained) < 0.15 }
+        try #require(restored, "saved: \(retained), actual: \(model.player.currentTime), error: \(model.errorMessage ?? "none")")
+        #expect(model.playlist.map(\.id) == [first.id, second.id])
+        #expect(model.player.items().map(\.uuid) == [first.id, second.id])
+        #expect(!model.isPlaying)
+    }
+
+    @MainActor
+    @Test("Backend switching preserves occurrences and ignores a retired seek")
+    func switchingDemoBackendRetiresOldCallbacks() async throws {
+        let model = PlayerViewModelCombine(loadPlaylist: false)
+        defer { model.stop() }
+        let url = try TestServerFixture.signal("signal_mp3_track_sine440_187s.mp3").absoluteString
+        let first = try #require(model.appendTrack(url: url, autoPlay: false))
+        let second = try #require(model.appendTrack(url: url, autoPlay: false))
+        model.setSync(false)
+        model.togglePlayPause()
+        try #require(await contractFact { model.currentTime > 0.1 && model.canSeek })
+        model.onSeekStarted()
+        model.onSeekEnded(2)
+        model.setBackend(.avPlayer)
+        model.setBackend(.kithara)
+        try #require(await contractFact { model.player.currentAudioItem?.uuid == first.id && model.canSeek })
+        #expect(model.playlist.map(\.id) == [first.id, second.id])
+        #expect(!model.isPlaying)
+        #expect(!model.isSeeking)
+        #expect(model.player.items().map(\.uuid) == [first.id, second.id])
+        model.setBackend(.avPlayer)
+        model.setSync(true)
+        model.setTempo(150)
+        #expect(!model.supportsDJ)
+        #expect(model.appliedTempo == nil)
+    }
+}
+
+@MainActor
+private func contractPlayer(_ backend: DemoBackend) -> any AudioPlayerProtocol {
+    switch backend {
+    case .kithara: return KitharaAudioPlayer(player: KitharaPlayer(config: .init(store: AssetStore())))
+    case .avPlayer: return AVQueuePlayerAdapter()
+    }
+}
+
+@MainActor
+private func contractItem(_ backend: DemoBackend, url: URL, uuid: Int64) -> any AudioPlayerItemProtocol {
+    switch backend {
+    case .kithara: return KitharaAudioItem(KitharaPlayerItem(url: url.absoluteString, audioId: 42, uuid: uuid))
+    case .avPlayer: return AVAudioItem(url: url, audioId: 42, uuid: uuid)
+    }
+}
+
+@MainActor
+private final class ContractFacts {
+    var ready = 0
+    var current: Int64?
+    var rate: Float = 0
+    var ranges: [ItemLoadedRange] = []
+    var playable = false
+    var completions = 0
+    var seekSucceeded = false
+    var ended = 0
+    var failure: PlayerFailure?
+    var stalled = 0
+    var underruns: [UInt64] = []
+    var bitrate: Int32 = 0
+    var crossfades = 0
+    var crossfadesAtItem: [TrackId: Int] = [:]
+}
+
+@MainActor
+private func contractFact(_ predicate: () -> Bool) async -> Bool {
+    let deadline = ContinuousClock.now.advanced(by: .seconds(20))
+    while ContinuousClock.now < deadline {
+        if predicate() { return true }
+        try? await Task.sleep(for: .milliseconds(20))
+    }
+    return predicate()
+}

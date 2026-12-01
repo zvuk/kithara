@@ -71,7 +71,7 @@ extension IntegrationRegressionsIOS {
             )
         }
 
-        try player.selectItem(first, transition: .none)
+        try player.selectItem(first, transition: .cut)
         try await waitForPublicNextPlayback(
             of: first,
             player: player,

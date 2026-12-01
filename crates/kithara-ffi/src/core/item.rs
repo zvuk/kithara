@@ -26,6 +26,10 @@ mod native {
     use crate::types::FfiAbrMode;
 
     impl AudioPlayerItem {
+        pub(crate) fn beat_grid(&self) -> Option<&crate::types::FfiBeatGridSource> {
+            self.config.beat_grid.as_ref()
+        }
+
         pub(crate) const fn abr_mode(&self) -> Option<FfiAbrMode> {
             self.config.abr_mode
         }
@@ -77,12 +81,14 @@ impl ItemView {
 
     /// Folds the state an event carries into the view before observers
     /// see the event.
-    pub(crate) fn absorb(&mut self, event: &FfiItemEvent) {
+    pub(crate) fn absorb(&mut self, event: &FfiItemEvent) -> bool {
+        let pending = matches!(self.loading, LoadingState::Pending);
         match event {
             FfiItemEvent::DurationChanged { seconds } => self.resolve_duration(*seconds),
             FfiItemEvent::LoadedRangesChanged { ranges } => self.loaded_ranges.clone_from(ranges),
             _ => {}
         }
+        pending && self.is_ready()
     }
 
     /// Resolved duration in seconds; `None` while pending, failed, or
@@ -150,6 +156,21 @@ impl ItemView {
             LoadingState::Failed => FfiItemStatus::Failed,
         }
     }
+}
+
+/// Settles an item event before publishing its readiness transition and payload.
+pub(crate) fn deliver_item_event(
+    state: &Mutex<ItemView>,
+    observer: &dyn ItemObserver,
+    event: FfiItemEvent,
+) {
+    let became_ready = state.lock().absorb(&event);
+    if became_ready {
+        observer.on_event(FfiItemEvent::StatusChanged {
+            status: FfiItemStatus::ReadyToPlay,
+        });
+    }
+    observer.on_event(event);
 }
 
 /// Terminal failure delivered once: whichever source settles the item
@@ -405,8 +426,7 @@ impl AudioPlayerItem {
     /// The one entry for item events on every platform: folds `event`
     /// into item state, then delivers it to every registered observer.
     pub(crate) fn deliver(&self, event: FfiItemEvent) {
-        self.state.lock().absorb(&event);
-        self.observers.on_event(event);
+        deliver_item_event(&self.state, self.observers.as_ref(), event);
     }
 
     /// The observer set as one trait object, for bridges that own their
@@ -497,6 +517,54 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
+    struct RecordingObserver(Mutex<Vec<FfiItemEvent>>);
+
+    impl ItemObserver for RecordingObserver {
+        fn on_event(&self, event: FfiItemEvent) {
+            self.0.lock().push(event);
+        }
+    }
+
+    #[kithara::test]
+    #[case::duration_before_loaded(true)]
+    #[case::loaded_before_duration(false)]
+    fn either_readiness_delivery_order_announces_ready_exactly_once(#[case] duration_first: bool) {
+        let item = item_for("https://example.com/a.mp3");
+        let observer = Arc::new(RecordingObserver::default());
+        item.add_observer(Arc::clone(&observer) as Arc<dyn ItemObserver>);
+        if duration_first {
+            item.deliver(FfiItemEvent::DurationChanged { seconds: 42.0 });
+            item.apply_track_status(&FfiTrackStatus::Loaded);
+        } else {
+            item.apply_track_status(&FfiTrackStatus::Loaded);
+            item.deliver(FfiItemEvent::DurationChanged { seconds: 42.0 });
+        }
+        assert_eq!(item.state().status, FfiItemStatus::ReadyToPlay);
+        assert_eq!(item.state().duration_seconds, Some(42.0));
+        let events = observer.0.lock();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(
+                    event,
+                    FfiItemEvent::StatusChanged {
+                        status: FfiItemStatus::ReadyToPlay
+                    }
+                ))
+                .count(),
+            1,
+            "the Pending-to-Ready transition is announced in either causal order"
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, FfiItemEvent::DurationChanged { seconds: 42.0 }))
+                .count(),
+            1
+        );
+    }
+
     #[kithara::test]
     fn every_registered_observer_sees_the_event_until_it_unsubscribes() {
         let item = item_for("https://example.com/a.mp3");
@@ -506,13 +574,13 @@ mod tests {
         item.add_observer(Arc::clone(&second) as Arc<dyn ItemObserver>);
 
         item.deliver(FfiItemEvent::DurationChanged { seconds: 1.0 });
-        assert_eq!(first.seen().len(), 1);
-        assert_eq!(second.seen().len(), 1);
+        assert_eq!(first.seen().len(), 2);
+        assert_eq!(second.seen().len(), 2);
 
         item.remove_observer(first_id);
         item.deliver(FfiItemEvent::DurationChanged { seconds: 2.0 });
-        assert_eq!(first.seen().len(), 1);
-        assert_eq!(second.seen().len(), 2);
+        assert_eq!(first.seen().len(), 2);
+        assert_eq!(second.seen().len(), 3);
     }
 
     #[kithara::test]

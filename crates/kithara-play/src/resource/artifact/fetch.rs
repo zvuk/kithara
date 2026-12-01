@@ -141,26 +141,45 @@ where
     where
         T: ArtifactDocument + Send + 'static,
     {
+        self.read_checked(request, cancel, |_| Ok(())).await
+    }
+
+    /// Validates caller-specific document identity before committing a download.
+    ///
+    /// # Errors
+    /// Returns read, decode or validation errors; rejected documents are not retained.
+    pub async fn read_checked<T, F>(
+        &self,
+        request: &ArtifactRequest,
+        cancel: &CancelToken,
+        check: F,
+    ) -> Result<T, ArtifactLoadError>
+    where
+        T: ArtifactDocument + Send + 'static,
+        F: FnOnce(&T) -> Result<(), String> + Send + 'static,
+    {
         if cancel.is_cancelled() {
             return Err(ArtifactLoadError::Cancelled { kind: T::KIND });
         }
         match &request.src {
-            ResourceSrc::Path(path) => decode(read_file::<T>(path.clone()).await?),
+            ResourceSrc::Path(path) => checked(read_file::<T>(path.clone()).await?, check),
             ResourceSrc::Url(url) => {
-                self.read_stored(url, request.headers.as_ref(), cancel)
+                self.read_stored(url, request.headers.as_ref(), cancel, check)
                     .await
             }
         }
     }
 
-    async fn read_stored<T>(
+    async fn read_stored<T, F>(
         &self,
         url: &Url,
         headers: Option<&Headers>,
         cancel: &CancelToken,
+        check: F,
     ) -> Result<T, ArtifactLoadError>
     where
         T: ArtifactDocument + Send + 'static,
+        F: FnOnce(&T) -> Result<(), String> + Send + 'static,
     {
         check_scheme::<T>(url)?;
         let store = self.config.store();
@@ -174,10 +193,10 @@ where
                 .map_err(|error| fetch_failure::<T>(url, error))?
             {
                 AcquisitionResult::Ready(reader) => {
-                    return self.take_stored(reader, &key, url).await;
+                    return self.take_stored(reader, &key, url, check).await;
                 }
                 AcquisitionResult::Pending(writer) => {
-                    return self.fill(writer, url, headers, cancel).await;
+                    return self.fill(writer, url, headers, cancel, check).await;
                 }
                 AcquisitionResult::Joined(reader) => {
                     // Another read is downloading this document. Its writer is
@@ -203,20 +222,22 @@ where
 
     /// Read the stored document. One past the cap, or one that does not read,
     /// is removed from the store, so the next read downloads it again.
-    async fn take_stored<T>(
+    async fn take_stored<T, F>(
         &self,
         reader: AssetReader<S>,
         key: &ResourceKey,
         url: &Url,
+        check: F,
     ) -> Result<T, ArtifactLoadError>
     where
         T: ArtifactDocument + Send + 'static,
+        F: FnOnce(&T) -> Result<(), String> + Send + 'static,
     {
         let stored_url = url.clone();
         let read = task::spawn_blocking(move || stored_bytes::<T, _>(&reader, &stored_url))
             .await
             .map_err(|_| ArtifactLoadError::Cancelled { kind: T::KIND })?;
-        let rejected = match read.and_then(decode::<T>) {
+        let rejected = match read.and_then(|bytes| checked::<T, F>(bytes, check)) {
             Ok(document) => return Ok(document),
             Err(
                 error @ (ArtifactLoadError::Decode { .. } | ArtifactLoadError::TooLarge { .. }),
@@ -231,21 +252,23 @@ where
 
     /// Download the document into `writer` and commit it only once it reads
     /// and `cancel` has not fired; any other end fails the writer.
-    async fn fill<T>(
+    async fn fill<T, F>(
         &self,
         writer: AssetWriter<S>,
         url: &Url,
         headers: Option<&Headers>,
         cancel: &CancelToken,
+        check: F,
     ) -> Result<T, ArtifactLoadError>
     where
         T: ArtifactDocument + Send + 'static,
+        F: FnOnce(&T) -> Result<(), String> + Send + 'static,
     {
         let downloaded = self
             .download::<T>(url, headers.cloned(), Some(cancel))
             .await;
         let (url, cancel) = (url.clone(), cancel.clone());
-        task::spawn_blocking(move || settle(writer, downloaded, &url, &cancel))
+        task::spawn_blocking(move || settle(writer, downloaded, &url, &cancel, check))
             .await
             .map_err(|_| ArtifactLoadError::Cancelled { kind: T::KIND })?
     }
@@ -325,15 +348,17 @@ where
 
 /// Store a downloaded document only once it reads and `cancel` has not
 /// fired; fail the writer otherwise.
-fn settle<T, S>(
+fn settle<T, S, F>(
     writer: AssetWriter<S>,
     downloaded: Result<Vec<u8>, ArtifactLoadError>,
     url: &Url,
     cancel: &CancelToken,
+    check: F,
 ) -> Result<T, ArtifactLoadError>
 where
     T: ArtifactDocument,
     S: HasPool<u8> + Send + Sync + 'static,
+    F: FnOnce(&T) -> Result<(), String>,
 {
     let bytes = match downloaded {
         Ok(bytes) => bytes,
@@ -347,7 +372,7 @@ where
         writer.fail(error.to_string());
         return Err(fetch_failure::<T>(url, error));
     }
-    match decode::<T>(bytes) {
+    match checked::<T, F>(bytes, check) {
         Ok(_) if cancel.is_cancelled() => {
             writer.fail("the read was cancelled".to_owned());
             Err(ArtifactLoadError::Cancelled { kind: T::KIND })
@@ -370,6 +395,18 @@ fn decode<T: ArtifactDocument>(bytes: Vec<u8>) -> Result<T, ArtifactLoadError> {
         reason,
         kind: T::KIND,
     })
+}
+
+fn checked<T: ArtifactDocument, F: FnOnce(&T) -> Result<(), String>>(
+    bytes: Vec<u8>,
+    check: F,
+) -> Result<T, ArtifactLoadError> {
+    let document = decode(bytes)?;
+    check(&document).map_err(|reason| ArtifactLoadError::Decode {
+        kind: T::KIND,
+        reason,
+    })?;
+    Ok(document)
 }
 
 fn check_scheme<T: ArtifactDocument>(url: &Url) -> Result<(), ArtifactLoadError> {

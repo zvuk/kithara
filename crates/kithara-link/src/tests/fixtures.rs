@@ -720,6 +720,7 @@ impl Rig {
 pub(super) fn ordinary() -> (ScriptedTrack, Control) {
     let control = Control(Arc::new(Mutex::new(Script {
         snapshot: TrackSnapshot {
+            controls: Default::default(),
             output: kithara_play::SlotOutputSnapshot::default(),
             item: TrackId::allocate(),
             slot: Some(Slot::new(0)),

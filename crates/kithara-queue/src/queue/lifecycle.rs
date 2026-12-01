@@ -46,6 +46,7 @@ where
         self.navigation.insert(id, self.current);
         self.announce(QueueEvent::TrackAdded { id, index });
         self.read_analysis(id);
+        self.read_beat_grid(id);
     }
 
     pub(super) fn arm_initial_load(
@@ -421,9 +422,13 @@ where
     /// state the track has.
     pub(super) fn commit_staged_source(&mut self, id: TrackId, duration: Option<Duration>) -> bool {
         let request = self.tracks.analysis_request(id);
+        let grid = self.tracks.beat_grid_request(id);
         let changed = self.tracks.commit_source(id, duration);
         if changed && self.tracks.analysis_request(id) != request {
             self.read_analysis(id);
+        }
+        if changed && self.tracks.beat_grid_request(id) != grid {
+            self.read_beat_grid(id);
         }
         changed
     }
@@ -444,6 +449,22 @@ where
         if let Err(error) = started {
             warn!(?id, %error, "the track's analysis document cannot be read");
             self.tracks.place_analysis(id, number, None);
+        }
+    }
+
+    fn read_beat_grid(&mut self, id: TrackId) {
+        let Some(read) = self.tracks.begin_beat_grid(id, &self.shutdown) else {
+            return;
+        };
+        let number = read.number;
+        let started = self
+            .loader
+            .as_ref()
+            .ok_or(QueueError::NoRuntime)
+            .and_then(|loader| loader.read_beat_grid(read));
+        if let Err(error) = started {
+            self.tracks
+                .place_beat_grid(id, number, Err(error.to_string()));
         }
     }
 }

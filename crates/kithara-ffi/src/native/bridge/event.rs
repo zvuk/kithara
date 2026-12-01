@@ -5,10 +5,12 @@ use kithara::{
         sync::{Arc, Mutex},
         thread::{JoinHandle, sleep, spawn},
         time::Duration,
+        tokio::{self, sync::watch},
     },
     play::{PlayerEvent, TimeControlStatus},
     queue::{ItemEvent, QueueEvent},
 };
+use kithara_config::Configure;
 
 use super::pump::spawn_event_pump;
 use crate::{
@@ -16,7 +18,7 @@ use crate::{
     observer::PlayerObserver,
     pools::FfiQueueControl,
     registry::ItemRegistry,
-    types::{FfiItemEvent, FfiPlayerEvent, FfiTimeRange, FfiTrackStatus},
+    types::{FfiItemEvent, FfiPlayerEvent, FfiSyncSnapshot, FfiTimeRange, FfiTrackStatus},
 };
 
 /// Where queue and player signals go: the player observer, the item
@@ -215,6 +217,23 @@ pub(crate) struct EventBridge {
 }
 
 impl EventBridge {
+    pub(crate) fn observe_sync(
+        &self,
+        mut state: watch::Receiver<FfiSyncSnapshot>,
+        observer: Arc<dyn PlayerObserver>,
+    ) {
+        let cancel = self.cancel.clone();
+        drop(tokio::task::spawn_on(&crate::FFI_RUNTIME, async move {
+            loop {
+                let snapshot = state.borrow_and_update().clone();
+                observer.on_event(FfiPlayerEvent::SynchronizationChanged { state: snapshot });
+                tokio::select! {
+                    () = cancel.cancelled() => break,
+                    changed = state.changed() => if changed.is_err() { break; },
+                }
+            }
+        }));
+    }
     /// Polling interval for time/duration updates (~10 Hz).
     const TIME_POLL_INTERVAL_MS: u64 = 100;
 
@@ -259,6 +278,7 @@ impl EventBridge {
             let mut last_time: Option<f64> = None;
             let mut last_duration: Option<f64> = None;
             let mut last_buffered: Option<f64> = None;
+            let mut last_tempo: Option<f64> = None;
 
             while !cancel.is_cancelled() {
                 sleep(interval);
@@ -270,6 +290,18 @@ impl EventBridge {
                     FfiPlayerEvent::DurationChanged { seconds }
                 });
                 router.emit_loaded_ranges(view.buffered, &mut last_buffered);
+                let tempo = crate::native::session::with_active(|host| {
+                    Ok(f64::from(host.settings().tempo()))
+                })
+                .ok();
+                if tempo != last_tempo {
+                    last_tempo = tempo;
+                    if let Some(beats_per_minute) = tempo {
+                        router
+                            .observer
+                            .on_event(FfiPlayerEvent::SessionTempoChanged { beats_per_minute });
+                    }
+                }
             }
         })
     }
@@ -1072,9 +1104,13 @@ mod tests {
                 .build(),
         );
         let prep = ResourcePrep::builder().worker(worker).build();
-        let mut host = FfiHost::new(HostConfig::offline(pools).build()).expect("offline FFI Host");
+        let mut host = pools::host(HostConfig::offline(pools).build()).expect("offline FFI Host");
         let owner = host
-            .insert(FfiQueue::new(QueueConfig::builder().prep(prep).build()))
+            .insert(FfiQueue::new(
+                QueueConfig::with_factory(pools::factory(host.settings()))
+                    .prep(prep)
+                    .build(),
+            ))
             .expect("INVARIANT: the FFI test Host accepts its allocated Queue");
         let queue = owner.control().clone();
         let mut events = queue.subscribe();
@@ -1147,9 +1183,14 @@ mod tests {
         // The FFI surface calls the session from the caller's thread, never
         // from a runtime worker.
         let owner = completed(spawn_blocking(move || {
-            crate::native::session::insert_with(|worker| {
+            crate::native::session::insert_with(|worker, settings| {
                 let prep = ResourcePrep::builder().worker(worker).build();
-                FfiQueue::new(QueueConfig::builder().prep(prep).store(queue_store).build())
+                FfiQueue::new(
+                    QueueConfig::with_factory(pools::factory(settings))
+                        .prep(prep)
+                        .store(queue_store)
+                        .build(),
+                )
             })
         }))
         .await

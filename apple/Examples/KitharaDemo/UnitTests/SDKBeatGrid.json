@@ -1,0 +1,27 @@
+{
+  "beats": [
+    {
+      "at": 0.0,
+      "ordinal": 0
+    },
+    {
+      "at": 0.25,
+      "ordinal": 1
+    },
+    {
+      "at": 0.5,
+      "ordinal": 2
+    },
+    {
+      "at": 0.75,
+      "ordinal": 3
+    }
+  ],
+  "bpm": 240.0,
+  "downbeats": [],
+  "duration": 1.0,
+  "model_id": "swift-delivery-fixture",
+  "revision": 1,
+  "schema_version": 1,
+  "state": "final"
+}

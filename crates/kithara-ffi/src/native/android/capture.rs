@@ -19,12 +19,11 @@ use kithara::{
     queue::{QueueConfig, QueueEvent, QueueSettings, TrackStatus},
     signal::AudioSpec,
 };
+use kithara_config::Configure;
 use thiserror::Error;
 use tracing::info;
 
-use crate::pools::{
-    FfiHost, FfiQueue, FfiResourceConfig, FfiStore, FfiWorker, build as build_pools,
-};
+use crate::pools::{FfiQueue, FfiResourceConfig, FfiStore, FfiWorker, build as build_pools};
 
 #[derive(Debug, Error)]
 pub(super) enum CaptureError {
@@ -90,7 +89,7 @@ fn render(input: &Path, output: &Path, seconds: u32) -> Result<(), CaptureError>
             .runtime(Some(crate::FFI_RUNTIME.clone()))
             .build(),
     );
-    let mut host = FfiHost::new(
+    let mut host = crate::pools::host(
         HostConfig::offline(pools)
             .settings(
                 HostSettings::builder()
@@ -101,7 +100,7 @@ fn render(input: &Path, output: &Path, seconds: u32) -> Result<(), CaptureError>
     )
     .map_err(|err| CaptureError::step("offline-host", err))?;
     let queue = FfiQueue::new(
-        QueueConfig::builder()
+        QueueConfig::with_factory(crate::pools::factory(host.settings()))
             .prep(
                 ResourcePrep::builder()
                     .worker(worker)

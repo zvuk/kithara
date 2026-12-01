@@ -38,6 +38,7 @@ impl TrackFactory for SnapshotFactory {
     fn track(&self, config: PlayerConfig) -> Result<Self::Track, PlayError> {
         Ok(SnapshotTrack(
             TrackSnapshot {
+                controls: Default::default(),
                 output: kithara_play::SlotOutputSnapshot::default(),
                 item: config.item,
                 slot: config.slot,

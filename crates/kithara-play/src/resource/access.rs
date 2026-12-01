@@ -8,7 +8,9 @@ use kithara_file::File;
 use kithara_hls::Hls;
 use kithara_platform::CancelToken;
 
-use super::{ArtifactFetch, ArtifactRequest, ResourceConfig, ResourceSrc, SourceType};
+use super::{
+    ArtifactFetch, ArtifactRequest, BeatGridSource, ResourceConfig, ResourceSrc, SourceType,
+};
 
 impl<S, B: Default> ResourceConfig<S, B>
 where
@@ -27,6 +29,12 @@ where
     #[must_use]
     pub const fn analysis(&self) -> Option<&ArtifactRequest> {
         self.analysis.as_ref()
+    }
+
+    /// Prepared synchronization input belonging to this source.
+    #[must_use]
+    pub const fn beat_grid(&self) -> Option<&Result<BeatGridSource, String>> {
+        self.beat_grid.as_ref()
     }
 
     /// Where this track's encoded cover image is read from, when it has one.

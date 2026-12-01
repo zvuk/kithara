@@ -636,6 +636,48 @@ fileprivate struct FfiConverterData: FfiConverterRustBuffer {
 public protocol AudioPlayerProtocol: AnyObject, Sendable {
 
     /**
+     * Whether the queue's renderer currently holds pitch against speed.
+     */
+    func keyLock()  -> Bool
+
+    /**
+     * The Host's confirmed tempo target in BPM.
+     *
+     * # Errors
+     * Returns a retired session.
+     */
+    func sessionTempo() throws  -> Double
+
+    /**
+     * Sets pitch holding for current and later tracks through the queue.
+     *
+     * # Errors
+     * Returns unsupported renderer controls or the queue's refusal.
+     */
+    func setKeyLock(enabled: Bool) throws
+
+    /**
+     * Changes the shared Host tempo through the existing transport owner.
+     *
+     * # Errors
+     * Refuses an invalid tempo or a rejected Host command.
+     */
+    func setSessionTempo(beatsPerMinute: Double) throws
+
+    /**
+     * Requests alignment on this queue, preserving other queues' policies.
+     *
+     * # Errors
+     * Returns the linked owner's refusal or a retired session.
+     */
+    func setSync(enabled: Bool) throws
+
+    /**
+     * Applied per-occurrence states, independently of the enable request.
+     */
+    func syncSnapshot()  -> FfiSyncSnapshot
+
+    /**
      * Notify the native player that the platform audio route changed.
      *
      * This does not change queue state. If playback is active, the
@@ -888,12 +930,20 @@ public protocol AudioPlayerProtocol: AnyObject, Sendable {
     func volume()  -> Float
 
     /**
-     * Advance to the next item, or do nothing at queue exhaustion.
+     * Samples the queue's accepted profile with the renderer's gain law.
+     *
+     * # Errors
+     * Returns an invalid normalized progress or profile.
+     */
+    func crossfadeGains(progress: Float) throws  -> FfiCrossfadeGains
+
+    /**
+     * Advance with the queue owner's transition, or do nothing at queue exhaustion.
      *
      * # Errors
      * Returns an error when queue navigation fails.
      */
-    func advanceToNextItem() throws
+    func next(transition: FfiTransition) throws
 
     /**
      * Return to the previous item in navigation history.
@@ -928,7 +978,7 @@ public protocol AudioPlayerProtocol: AnyObject, Sendable {
     func setPlaybackOrder(order: FfiPlaybackOrder) throws
 
     /**
-     * Selects `item` with an immediate cut for `FfiTransition::None`, or the
+     * Selects `item` with an immediate cut for `FfiTransition::Cut`, or the
      * configured crossfade duration for `FfiTransition::Crossfade`.
      * The current playing or paused state is preserved.
      *
@@ -1026,6 +1076,84 @@ public convenience init(config: FfiPlayerConfig)throws  {
 
 
 
+
+    /**
+     * Whether the queue's renderer currently holds pitch against speed.
+     */
+open func keyLock() -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+    uniffi_kithara_ffi_fn_method_audioplayer_key_lock(
+            self.uniffiCloneHandle(),$0
+    )
+})
+}
+
+    /**
+     * The Host's confirmed tempo target in BPM.
+     *
+     * # Errors
+     * Returns a retired session.
+     */
+open func sessionTempo()throws  -> Double  {
+    return try  FfiConverterDouble.lift(try rustCallWithError(FfiConverterTypeFfiError_lift) {
+    uniffi_kithara_ffi_fn_method_audioplayer_session_tempo(
+            self.uniffiCloneHandle(),$0
+    )
+})
+}
+
+    /**
+     * Sets pitch holding for current and later tracks through the queue.
+     *
+     * # Errors
+     * Returns unsupported renderer controls or the queue's refusal.
+     */
+open func setKeyLock(enabled: Bool)throws   {try rustCallWithError(FfiConverterTypeFfiError_lift) {
+    uniffi_kithara_ffi_fn_method_audioplayer_set_key_lock(
+            self.uniffiCloneHandle(),
+        FfiConverterBool.lower(enabled),$0
+    )
+}
+}
+
+    /**
+     * Changes the shared Host tempo through the existing transport owner.
+     *
+     * # Errors
+     * Refuses an invalid tempo or a rejected Host command.
+     */
+open func setSessionTempo(beatsPerMinute: Double)throws   {try rustCallWithError(FfiConverterTypeFfiError_lift) {
+    uniffi_kithara_ffi_fn_method_audioplayer_set_session_tempo(
+            self.uniffiCloneHandle(),
+        FfiConverterDouble.lower(beatsPerMinute),$0
+    )
+}
+}
+
+    /**
+     * Requests alignment on this queue, preserving other queues' policies.
+     *
+     * # Errors
+     * Returns the linked owner's refusal or a retired session.
+     */
+open func setSync(enabled: Bool)throws   {try rustCallWithError(FfiConverterTypeFfiError_lift) {
+    uniffi_kithara_ffi_fn_method_audioplayer_set_sync(
+            self.uniffiCloneHandle(),
+        FfiConverterBool.lower(enabled),$0
+    )
+}
+}
+
+    /**
+     * Applied per-occurrence states, independently of the enable request.
+     */
+open func syncSnapshot() -> FfiSyncSnapshot  {
+    return try!  FfiConverterTypeFfiSyncSnapshot_lift(try! rustCall() {
+    uniffi_kithara_ffi_fn_method_audioplayer_sync_snapshot(
+            self.uniffiCloneHandle(),$0
+    )
+})
+}
 
     /**
      * Notify the native player that the platform audio route changed.
@@ -1516,14 +1644,30 @@ open func volume() -> Float  {
 }
 
     /**
-     * Advance to the next item, or do nothing at queue exhaustion.
+     * Samples the queue's accepted profile with the renderer's gain law.
+     *
+     * # Errors
+     * Returns an invalid normalized progress or profile.
+     */
+open func crossfadeGains(progress: Float)throws  -> FfiCrossfadeGains  {
+    return try  FfiConverterTypeFfiCrossfadeGains_lift(try rustCallWithError(FfiConverterTypeFfiError_lift) {
+    uniffi_kithara_ffi_fn_method_audioplayer_crossfade_gains(
+            self.uniffiCloneHandle(),
+        FfiConverterFloat.lower(progress),$0
+    )
+})
+}
+
+    /**
+     * Advance with the queue owner's transition, or do nothing at queue exhaustion.
      *
      * # Errors
      * Returns an error when queue navigation fails.
      */
-open func advanceToNextItem()throws   {try rustCallWithError(FfiConverterTypeFfiError_lift) {
-    uniffi_kithara_ffi_fn_method_audioplayer_advance_to_next_item(
-            self.uniffiCloneHandle(),$0
+open func next(transition: FfiTransition)throws   {try rustCallWithError(FfiConverterTypeFfiError_lift) {
+    uniffi_kithara_ffi_fn_method_audioplayer_next(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeFfiTransition_lower(transition),$0
     )
 }
 }
@@ -1584,7 +1728,7 @@ open func setPlaybackOrder(order: FfiPlaybackOrder)throws   {try rustCallWithErr
 }
 
     /**
-     * Selects `item` with an immediate cut for `FfiTransition::None`, or the
+     * Selects `item` with an immediate cut for `FfiTransition::Cut`, or the
      * configured crossfade duration for `FfiTransition::Crossfade`.
      * The current playing or paused state is preserved.
      *
@@ -4027,6 +4171,63 @@ public func FfiConverterTypeFfiCacheIdentityRule_lower(_ value: FfiCacheIdentity
 }
 
 
+/**
+ * The outgoing and incoming amplitudes at one point of the owner's gain law.
+ */
+public struct FfiCrossfadeGains: Equatable, Hashable {
+    public let outgoing: Float
+    public let incoming: Float
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(outgoing: Float, incoming: Float) {
+        self.outgoing = outgoing
+        self.incoming = incoming
+    }
+
+
+
+
+}
+
+#if compiler(>=6)
+extension FfiCrossfadeGains: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFfiCrossfadeGains: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FfiCrossfadeGains {
+        return
+            try FfiCrossfadeGains(
+                outgoing: FfiConverterFloat.read(from: &buf),
+                incoming: FfiConverterFloat.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: FfiCrossfadeGains, into buf: inout [UInt8]) {
+        FfiConverterFloat.write(value.outgoing, into: &buf)
+        FfiConverterFloat.write(value.incoming, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiCrossfadeGains_lift(_ buf: RustBuffer) throws -> FfiCrossfadeGains {
+    return try FfiConverterTypeFfiCrossfadeGains.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiCrossfadeGains_lower(_ value: FfiCrossfadeGains) -> RustBuffer {
+    return FfiConverterTypeFfiCrossfadeGains.lower(value)
+}
+
+
 public struct FfiCrossfadeSettings: Equatable, Hashable {
     public let duration: Float
     public let curve: FfiCrossfadeCurve
@@ -4095,6 +4296,7 @@ public func FfiConverterTypeFfiCrossfadeSettings_lower(_ value: FfiCrossfadeSett
  */
 public struct FfiItemConfig: Equatable, Hashable {
     public let abrMode: FfiAbrMode?
+    public let beatGrid: FfiBeatGridSource?
     /**
      * Optional caller-facing content id. When absent, the item exposes
      * its internally allocated queue id as `audioId` for the standalone
@@ -4135,7 +4337,7 @@ public struct FfiItemConfig: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(abrMode: FfiAbrMode?,
+    public init(abrMode: FfiAbrMode?, beatGrid: FfiBeatGridSource?,
         /**
          * Optional caller-facing content id. When absent, the item exposes
          * its internally allocated queue id as `audioId` for the standalone
@@ -4167,6 +4369,7 @@ public struct FfiItemConfig: Equatable, Hashable {
          * means no cap.
          */preferredPeakBitrateExpensive: Double) {
         self.abrMode = abrMode
+        self.beatGrid = beatGrid
         self.audioId = audioId
         self.headers = headers
         self.uuidI64 = uuidI64
@@ -4193,6 +4396,7 @@ public struct FfiConverterTypeFfiItemConfig: FfiConverterRustBuffer {
         return
             try FfiItemConfig(
                 abrMode: FfiConverterOptionTypeFfiAbrMode.read(from: &buf),
+                beatGrid: FfiConverterOptionTypeFfiBeatGridSource.read(from: &buf),
                 audioId: FfiConverterOptionTypeTrackId.read(from: &buf),
                 headers: FfiConverterOptionDictionaryStringString.read(from: &buf),
                 uuidI64: FfiConverterOptionInt64.read(from: &buf),
@@ -4205,6 +4409,7 @@ public struct FfiConverterTypeFfiItemConfig: FfiConverterRustBuffer {
 
     public static func write(_ value: FfiItemConfig, into buf: inout [UInt8]) {
         FfiConverterOptionTypeFfiAbrMode.write(value.abrMode, into: &buf)
+        FfiConverterOptionTypeFfiBeatGridSource.write(value.beatGrid, into: &buf)
         FfiConverterOptionTypeTrackId.write(value.audioId, into: &buf)
         FfiConverterOptionDictionaryStringString.write(value.headers, into: &buf)
         FfiConverterOptionInt64.write(value.uuidI64, into: &buf)
@@ -4782,6 +4987,67 @@ public func FfiConverterTypeFfiPlayerSnapshot_lower(_ value: FfiPlayerSnapshot) 
 
 
 /**
+ * The linked deck's intent and actual track states from one owner pass.
+ */
+public struct FfiSyncSnapshot: Equatable, Hashable {
+    public let requested: Bool
+    public let keyLock: Bool?
+    public let tracks: [FfiTrackSync]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(requested: Bool, keyLock: Bool?, tracks: [FfiTrackSync]) {
+        self.requested = requested
+        self.keyLock = keyLock
+        self.tracks = tracks
+    }
+
+
+
+
+}
+
+#if compiler(>=6)
+extension FfiSyncSnapshot: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFfiSyncSnapshot: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FfiSyncSnapshot {
+        return
+            try FfiSyncSnapshot(
+                requested: FfiConverterBool.read(from: &buf),
+                keyLock: FfiConverterOptionBool.read(from: &buf),
+                tracks: FfiConverterSequenceTypeFfiTrackSync.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: FfiSyncSnapshot, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.requested, into: &buf)
+        FfiConverterOptionBool.write(value.keyLock, into: &buf)
+        FfiConverterSequenceTypeFfiTrackSync.write(value.tracks, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiSyncSnapshot_lift(_ buf: RustBuffer) throws -> FfiSyncSnapshot {
+    return try FfiConverterTypeFfiSyncSnapshot.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiSyncSnapshot_lower(_ value: FfiSyncSnapshot) -> RustBuffer {
+    return FfiConverterTypeFfiSyncSnapshot.lower(value)
+}
+
+
+/**
  * FFI-friendly time range (seconds-based).
  */
 public struct FfiTimeRange: Equatable, Hashable {
@@ -4835,6 +5101,67 @@ public func FfiConverterTypeFfiTimeRange_lift(_ buf: RustBuffer) throws -> FfiTi
 #endif
 public func FfiConverterTypeFfiTimeRange_lower(_ value: FfiTimeRange) -> RustBuffer {
     return FfiConverterTypeFfiTimeRange.lower(value)
+}
+
+
+/**
+ * Synchronization of one physical queue occurrence.
+ */
+public struct FfiTrackSync: Equatable, Hashable {
+    public let item: TrackId
+    public let status: FfiSyncStatus
+    public let reason: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(item: TrackId, status: FfiSyncStatus, reason: String?) {
+        self.item = item
+        self.status = status
+        self.reason = reason
+    }
+
+
+
+
+}
+
+#if compiler(>=6)
+extension FfiTrackSync: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFfiTrackSync: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FfiTrackSync {
+        return
+            try FfiTrackSync(
+                item: FfiConverterTypeTrackId.read(from: &buf),
+                status: FfiConverterTypeFfiSyncStatus.read(from: &buf),
+                reason: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: FfiTrackSync, into buf: inout [UInt8]) {
+        FfiConverterTypeTrackId.write(value.item, into: &buf)
+        FfiConverterTypeFfiSyncStatus.write(value.status, into: &buf)
+        FfiConverterOptionString.write(value.reason, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiTrackSync_lift(_ buf: RustBuffer) throws -> FfiTrackSync {
+    return try FfiConverterTypeFfiTrackSync.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiTrackSync_lower(_ value: FfiTrackSync) -> RustBuffer {
+    return FfiConverterTypeFfiTrackSync.lower(value)
 }
 
 
@@ -5565,6 +5892,165 @@ public func FfiConverterTypeFfiAudioCodecKind_lift(_ buf: RustBuffer) throws -> 
 #endif
 public func FfiConverterTypeFfiAudioCodecKind_lower(_ value: FfiAudioCodecKind) -> RustBuffer {
     return FfiConverterTypeFfiAudioCodecKind.lower(value)
+}
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * Encoding of an external prepared synchronization document.
+ */
+
+public enum FfiBeatGridFormat: Equatable, Hashable {
+
+    case trackAnalysisBinary
+    case beatGridJson
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension FfiBeatGridFormat: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFfiBeatGridFormat: FfiConverterRustBuffer {
+    typealias SwiftType = FfiBeatGridFormat
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FfiBeatGridFormat {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .trackAnalysisBinary
+
+        case 2: return .beatGridJson
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: FfiBeatGridFormat, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .trackAnalysisBinary:
+            writeInt(&buf, Int32(1))
+
+
+        case .beatGridJson:
+            writeInt(&buf, Int32(2))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiBeatGridFormat_lift(_ buf: RustBuffer) throws -> FfiBeatGridFormat {
+    return try FfiConverterTypeFfiBeatGridFormat.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiBeatGridFormat_lower(_ value: FfiBeatGridFormat) -> RustBuffer {
+    return FfiConverterTypeFfiBeatGridFormat.lower(value)
+}
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * A prepared grid supplied independently of the audio credentials.
+ */
+
+public enum FfiBeatGridSource: Equatable, Hashable {
+
+    case file(path: String, format: FfiBeatGridFormat
+    )
+    case url(url: String, format: FfiBeatGridFormat, headers: [String: String]
+    )
+    case json(value: String
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension FfiBeatGridSource: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFfiBeatGridSource: FfiConverterRustBuffer {
+    typealias SwiftType = FfiBeatGridSource
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FfiBeatGridSource {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .file(path: try FfiConverterString.read(from: &buf), format: try FfiConverterTypeFfiBeatGridFormat.read(from: &buf)
+        )
+
+        case 2: return .url(url: try FfiConverterString.read(from: &buf), format: try FfiConverterTypeFfiBeatGridFormat.read(from: &buf), headers: try FfiConverterDictionaryStringString.read(from: &buf)
+        )
+
+        case 3: return .json(value: try FfiConverterString.read(from: &buf)
+        )
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: FfiBeatGridSource, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case let .file(path,format):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(path, into: &buf)
+            FfiConverterTypeFfiBeatGridFormat.write(format, into: &buf)
+
+
+        case let .url(url,format,headers):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(url, into: &buf)
+            FfiConverterTypeFfiBeatGridFormat.write(format, into: &buf)
+            FfiConverterDictionaryStringString.write(headers, into: &buf)
+
+
+        case let .json(value):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(value, into: &buf)
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiBeatGridSource_lift(_ buf: RustBuffer) throws -> FfiBeatGridSource {
+    return try FfiConverterTypeFfiBeatGridSource.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiBeatGridSource_lower(_ value: FfiBeatGridSource) -> RustBuffer {
+    return FfiConverterTypeFfiBeatGridSource.lower(value)
 }
 
 
@@ -7688,6 +8174,10 @@ public func FfiConverterTypeFfiPlaybackResamplerKind_lower(_ value: FfiPlaybackR
 
 public enum FfiPlayerEvent: Equatable, Hashable {
 
+    case synchronizationChanged(state: FfiSyncSnapshot
+    )
+    case sessionTempoChanged(beatsPerMinute: Double
+    )
     case timeChanged(seconds: Double
     )
     case rateChanged(rate: Float
@@ -7797,106 +8287,112 @@ public struct FfiConverterTypeFfiPlayerEvent: FfiConverterRustBuffer {
         let variant: Int32 = try readInt(&buf)
         switch variant {
 
-        case 1: return .timeChanged(seconds: try FfiConverterDouble.read(from: &buf)
+        case 1: return .synchronizationChanged(state: try FfiConverterTypeFfiSyncSnapshot.read(from: &buf)
         )
 
-        case 2: return .rateChanged(rate: try FfiConverterFloat.read(from: &buf)
+        case 2: return .sessionTempoChanged(beatsPerMinute: try FfiConverterDouble.read(from: &buf)
         )
 
-        case 3: return .currentItemChanged(itemId: try FfiConverterOptionTypeTrackId.read(from: &buf)
+        case 3: return .timeChanged(seconds: try FfiConverterDouble.read(from: &buf)
         )
 
-        case 4: return .statusChanged(status: try FfiConverterTypeFfiPlayerStatus.read(from: &buf)
+        case 4: return .rateChanged(rate: try FfiConverterFloat.read(from: &buf)
         )
 
-        case 5: return .timeControlStatusChanged(status: try FfiConverterTypeFfiTimeControlStatus.read(from: &buf)
+        case 5: return .currentItemChanged(itemId: try FfiConverterOptionTypeTrackId.read(from: &buf)
         )
 
-        case 6: return .error(error: try FfiConverterString.read(from: &buf)
+        case 6: return .statusChanged(status: try FfiConverterTypeFfiPlayerStatus.read(from: &buf)
         )
 
-        case 7: return .durationChanged(seconds: try FfiConverterDouble.read(from: &buf)
+        case 7: return .timeControlStatusChanged(status: try FfiConverterTypeFfiTimeControlStatus.read(from: &buf)
         )
 
-        case 8: return .bufferedDurationChanged(seconds: try FfiConverterDouble.read(from: &buf)
+        case 8: return .error(error: try FfiConverterString.read(from: &buf)
         )
 
-        case 9: return .volumeChanged(volume: try FfiConverterFloat.read(from: &buf)
+        case 9: return .durationChanged(seconds: try FfiConverterDouble.read(from: &buf)
         )
 
-        case 10: return .muteChanged(muted: try FfiConverterBool.read(from: &buf)
+        case 10: return .bufferedDurationChanged(seconds: try FfiConverterDouble.read(from: &buf)
         )
 
-        case 11: return .itemDidPlayToEnd
-
-        case 12: return .itemDidFail(itemId: try FfiConverterOptionTypeTrackId.read(from: &buf)
+        case 11: return .volumeChanged(volume: try FfiConverterFloat.read(from: &buf)
         )
 
-        case 13: return .trackStatusChanged(itemId: try FfiConverterTypeTrackId.read(from: &buf), status: try FfiConverterTypeFfiTrackStatus.read(from: &buf)
+        case 12: return .muteChanged(muted: try FfiConverterBool.read(from: &buf)
         )
 
-        case 14: return .queueEnded
+        case 13: return .itemDidPlayToEnd
 
-        case 15: return .crossfadeStarted(settings: try FfiConverterTypeFfiCrossfadeSettings.read(from: &buf)
+        case 14: return .itemDidFail(itemId: try FfiConverterOptionTypeTrackId.read(from: &buf)
         )
 
-        case 16: return .crossfadeSettingsChanged(settings: try FfiConverterTypeFfiCrossfadeSettings.read(from: &buf)
+        case 15: return .trackStatusChanged(itemId: try FfiConverterTypeTrackId.read(from: &buf), status: try FfiConverterTypeFfiTrackStatus.read(from: &buf)
         )
 
-        case 17: return .playbackOrderChanged(order: try FfiConverterTypeFfiPlaybackOrder.read(from: &buf)
+        case 16: return .queueEnded
+
+        case 17: return .crossfadeStarted(settings: try FfiConverterTypeFfiCrossfadeSettings.read(from: &buf)
         )
 
-        case 18: return .actionAtItemEndChanged(action: try FfiConverterTypeFfiActionAtItemEnd.read(from: &buf)
+        case 18: return .crossfadeSettingsChanged(settings: try FfiConverterTypeFfiCrossfadeSettings.read(from: &buf)
         )
 
-        case 19: return .trackAdded(itemId: try FfiConverterTypeTrackId.read(from: &buf), index: try FfiConverterUInt64.read(from: &buf)
+        case 19: return .playbackOrderChanged(order: try FfiConverterTypeFfiPlaybackOrder.read(from: &buf)
         )
 
-        case 20: return .trackRemoved(itemId: try FfiConverterTypeTrackId.read(from: &buf)
+        case 20: return .actionAtItemEndChanged(action: try FfiConverterTypeFfiActionAtItemEnd.read(from: &buf)
         )
 
-        case 21: return .trackLoadFailed(itemId: try FfiConverterTypeTrackId.read(from: &buf), reason: try FfiConverterString.read(from: &buf), autoSkipped: try FfiConverterBool.read(from: &buf)
+        case 21: return .trackAdded(itemId: try FfiConverterTypeTrackId.read(from: &buf), index: try FfiConverterUInt64.read(from: &buf)
         )
 
-        case 22: return .repeatModeChanged(mode: try FfiConverterTypeFfiRepeatMode.read(from: &buf)
+        case 22: return .trackRemoved(itemId: try FfiConverterTypeTrackId.read(from: &buf)
         )
 
-        case 23: return .nextTrackReady(itemId: try FfiConverterTypeTrackId.read(from: &buf), index: try FfiConverterUInt64.read(from: &buf)
+        case 23: return .trackLoadFailed(itemId: try FfiConverterTypeTrackId.read(from: &buf), reason: try FfiConverterString.read(from: &buf), autoSkipped: try FfiConverterBool.read(from: &buf)
         )
 
-        case 24: return .currentItemAdvanced(itemId: try FfiConverterOptionTypeTrackId.read(from: &buf), reason: try FfiConverterTypeFfiAdvanceReason.read(from: &buf)
+        case 24: return .repeatModeChanged(mode: try FfiConverterTypeFfiRepeatMode.read(from: &buf)
         )
 
-        case 25: return .engineStarted
-
-        case 26: return .engineStopped
-
-        case 27: return .crossfadeCompleted
-
-        case 28: return .crossfadeCancelled
-
-        case 29: return .masterVolumeChanged(volume: try FfiConverterFloat.read(from: &buf)
+        case 25: return .nextTrackReady(itemId: try FfiConverterTypeTrackId.read(from: &buf), index: try FfiConverterUInt64.read(from: &buf)
         )
 
-        case 30: return .audioRouteChanged(reason: try FfiConverterTypeFfiRouteChangeReason.read(from: &buf)
+        case 26: return .currentItemAdvanced(itemId: try FfiConverterOptionTypeTrackId.read(from: &buf), reason: try FfiConverterTypeFfiAdvanceReason.read(from: &buf)
         )
 
-        case 31: return .djBpmDetected(slot: try FfiConverterUInt64.read(from: &buf), bpm: try FfiConverterDouble.read(from: &buf), confidence: try FfiConverterOptionFloat.read(from: &buf), firstBeatOffsetSeconds: try FfiConverterDouble.read(from: &buf)
+        case 27: return .engineStarted
+
+        case 28: return .engineStopped
+
+        case 29: return .crossfadeCompleted
+
+        case 30: return .crossfadeCancelled
+
+        case 31: return .masterVolumeChanged(volume: try FfiConverterFloat.read(from: &buf)
         )
 
-        case 32: return .djKeylockChanged(on: try FfiConverterBool.read(from: &buf)
+        case 32: return .audioRouteChanged(reason: try FfiConverterTypeFfiRouteChangeReason.read(from: &buf)
         )
 
-        case 33: return .djStretchBackendChanged(kind: try FfiConverterTypeFfiStretchBackendKind.read(from: &buf)
+        case 33: return .djBpmDetected(slot: try FfiConverterUInt64.read(from: &buf), bpm: try FfiConverterDouble.read(from: &buf), confidence: try FfiConverterOptionFloat.read(from: &buf), firstBeatOffsetSeconds: try FfiConverterDouble.read(from: &buf)
         )
 
-        case 34: return .assetCommitted(assetRoot: try FfiConverterString.read(from: &buf), relPath: try FfiConverterString.read(from: &buf), finalLen: try FfiConverterOptionUInt64.read(from: &buf)
+        case 34: return .djKeylockChanged(on: try FfiConverterBool.read(from: &buf)
         )
 
-        case 35: return .assetFailed(assetRoot: try FfiConverterString.read(from: &buf), relPath: try FfiConverterString.read(from: &buf), reason: try FfiConverterString.read(from: &buf)
+        case 35: return .djStretchBackendChanged(kind: try FfiConverterTypeFfiStretchBackendKind.read(from: &buf)
         )
 
-        case 36: return .assetEvicted(assetRoot: try FfiConverterString.read(from: &buf), reason: try FfiConverterTypeFfiEvictReason.read(from: &buf)
+        case 36: return .assetCommitted(assetRoot: try FfiConverterString.read(from: &buf), relPath: try FfiConverterString.read(from: &buf), finalLen: try FfiConverterOptionUInt64.read(from: &buf)
+        )
+
+        case 37: return .assetFailed(assetRoot: try FfiConverterString.read(from: &buf), relPath: try FfiConverterString.read(from: &buf), reason: try FfiConverterString.read(from: &buf)
+        )
+
+        case 38: return .assetEvicted(assetRoot: try FfiConverterString.read(from: &buf), reason: try FfiConverterTypeFfiEvictReason.read(from: &buf)
         )
 
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -7907,158 +8403,168 @@ public struct FfiConverterTypeFfiPlayerEvent: FfiConverterRustBuffer {
         switch value {
 
 
-        case let .timeChanged(seconds):
+        case let .synchronizationChanged(state):
             writeInt(&buf, Int32(1))
+            FfiConverterTypeFfiSyncSnapshot.write(state, into: &buf)
+
+
+        case let .sessionTempoChanged(beatsPerMinute):
+            writeInt(&buf, Int32(2))
+            FfiConverterDouble.write(beatsPerMinute, into: &buf)
+
+
+        case let .timeChanged(seconds):
+            writeInt(&buf, Int32(3))
             FfiConverterDouble.write(seconds, into: &buf)
 
 
         case let .rateChanged(rate):
-            writeInt(&buf, Int32(2))
+            writeInt(&buf, Int32(4))
             FfiConverterFloat.write(rate, into: &buf)
 
 
         case let .currentItemChanged(itemId):
-            writeInt(&buf, Int32(3))
+            writeInt(&buf, Int32(5))
             FfiConverterOptionTypeTrackId.write(itemId, into: &buf)
 
 
         case let .statusChanged(status):
-            writeInt(&buf, Int32(4))
+            writeInt(&buf, Int32(6))
             FfiConverterTypeFfiPlayerStatus.write(status, into: &buf)
 
 
         case let .timeControlStatusChanged(status):
-            writeInt(&buf, Int32(5))
+            writeInt(&buf, Int32(7))
             FfiConverterTypeFfiTimeControlStatus.write(status, into: &buf)
 
 
         case let .error(error):
-            writeInt(&buf, Int32(6))
+            writeInt(&buf, Int32(8))
             FfiConverterString.write(error, into: &buf)
 
 
         case let .durationChanged(seconds):
-            writeInt(&buf, Int32(7))
+            writeInt(&buf, Int32(9))
             FfiConverterDouble.write(seconds, into: &buf)
 
 
         case let .bufferedDurationChanged(seconds):
-            writeInt(&buf, Int32(8))
+            writeInt(&buf, Int32(10))
             FfiConverterDouble.write(seconds, into: &buf)
 
 
         case let .volumeChanged(volume):
-            writeInt(&buf, Int32(9))
+            writeInt(&buf, Int32(11))
             FfiConverterFloat.write(volume, into: &buf)
 
 
         case let .muteChanged(muted):
-            writeInt(&buf, Int32(10))
+            writeInt(&buf, Int32(12))
             FfiConverterBool.write(muted, into: &buf)
 
 
         case .itemDidPlayToEnd:
-            writeInt(&buf, Int32(11))
+            writeInt(&buf, Int32(13))
 
 
         case let .itemDidFail(itemId):
-            writeInt(&buf, Int32(12))
+            writeInt(&buf, Int32(14))
             FfiConverterOptionTypeTrackId.write(itemId, into: &buf)
 
 
         case let .trackStatusChanged(itemId,status):
-            writeInt(&buf, Int32(13))
+            writeInt(&buf, Int32(15))
             FfiConverterTypeTrackId.write(itemId, into: &buf)
             FfiConverterTypeFfiTrackStatus.write(status, into: &buf)
 
 
         case .queueEnded:
-            writeInt(&buf, Int32(14))
+            writeInt(&buf, Int32(16))
 
 
         case let .crossfadeStarted(settings):
-            writeInt(&buf, Int32(15))
+            writeInt(&buf, Int32(17))
             FfiConverterTypeFfiCrossfadeSettings.write(settings, into: &buf)
 
 
         case let .crossfadeSettingsChanged(settings):
-            writeInt(&buf, Int32(16))
+            writeInt(&buf, Int32(18))
             FfiConverterTypeFfiCrossfadeSettings.write(settings, into: &buf)
 
 
         case let .playbackOrderChanged(order):
-            writeInt(&buf, Int32(17))
+            writeInt(&buf, Int32(19))
             FfiConverterTypeFfiPlaybackOrder.write(order, into: &buf)
 
 
         case let .actionAtItemEndChanged(action):
-            writeInt(&buf, Int32(18))
+            writeInt(&buf, Int32(20))
             FfiConverterTypeFfiActionAtItemEnd.write(action, into: &buf)
 
 
         case let .trackAdded(itemId,index):
-            writeInt(&buf, Int32(19))
+            writeInt(&buf, Int32(21))
             FfiConverterTypeTrackId.write(itemId, into: &buf)
             FfiConverterUInt64.write(index, into: &buf)
 
 
         case let .trackRemoved(itemId):
-            writeInt(&buf, Int32(20))
+            writeInt(&buf, Int32(22))
             FfiConverterTypeTrackId.write(itemId, into: &buf)
 
 
         case let .trackLoadFailed(itemId,reason,autoSkipped):
-            writeInt(&buf, Int32(21))
+            writeInt(&buf, Int32(23))
             FfiConverterTypeTrackId.write(itemId, into: &buf)
             FfiConverterString.write(reason, into: &buf)
             FfiConverterBool.write(autoSkipped, into: &buf)
 
 
         case let .repeatModeChanged(mode):
-            writeInt(&buf, Int32(22))
+            writeInt(&buf, Int32(24))
             FfiConverterTypeFfiRepeatMode.write(mode, into: &buf)
 
 
         case let .nextTrackReady(itemId,index):
-            writeInt(&buf, Int32(23))
+            writeInt(&buf, Int32(25))
             FfiConverterTypeTrackId.write(itemId, into: &buf)
             FfiConverterUInt64.write(index, into: &buf)
 
 
         case let .currentItemAdvanced(itemId,reason):
-            writeInt(&buf, Int32(24))
+            writeInt(&buf, Int32(26))
             FfiConverterOptionTypeTrackId.write(itemId, into: &buf)
             FfiConverterTypeFfiAdvanceReason.write(reason, into: &buf)
 
 
         case .engineStarted:
-            writeInt(&buf, Int32(25))
-
-
-        case .engineStopped:
-            writeInt(&buf, Int32(26))
-
-
-        case .crossfadeCompleted:
             writeInt(&buf, Int32(27))
 
 
-        case .crossfadeCancelled:
+        case .engineStopped:
             writeInt(&buf, Int32(28))
 
 
-        case let .masterVolumeChanged(volume):
+        case .crossfadeCompleted:
             writeInt(&buf, Int32(29))
+
+
+        case .crossfadeCancelled:
+            writeInt(&buf, Int32(30))
+
+
+        case let .masterVolumeChanged(volume):
+            writeInt(&buf, Int32(31))
             FfiConverterFloat.write(volume, into: &buf)
 
 
         case let .audioRouteChanged(reason):
-            writeInt(&buf, Int32(30))
+            writeInt(&buf, Int32(32))
             FfiConverterTypeFfiRouteChangeReason.write(reason, into: &buf)
 
 
         case let .djBpmDetected(slot,bpm,confidence,firstBeatOffsetSeconds):
-            writeInt(&buf, Int32(31))
+            writeInt(&buf, Int32(33))
             FfiConverterUInt64.write(slot, into: &buf)
             FfiConverterDouble.write(bpm, into: &buf)
             FfiConverterOptionFloat.write(confidence, into: &buf)
@@ -8066,31 +8572,31 @@ public struct FfiConverterTypeFfiPlayerEvent: FfiConverterRustBuffer {
 
 
         case let .djKeylockChanged(on):
-            writeInt(&buf, Int32(32))
+            writeInt(&buf, Int32(34))
             FfiConverterBool.write(on, into: &buf)
 
 
         case let .djStretchBackendChanged(kind):
-            writeInt(&buf, Int32(33))
+            writeInt(&buf, Int32(35))
             FfiConverterTypeFfiStretchBackendKind.write(kind, into: &buf)
 
 
         case let .assetCommitted(assetRoot,relPath,finalLen):
-            writeInt(&buf, Int32(34))
+            writeInt(&buf, Int32(36))
             FfiConverterString.write(assetRoot, into: &buf)
             FfiConverterString.write(relPath, into: &buf)
             FfiConverterOptionUInt64.write(finalLen, into: &buf)
 
 
         case let .assetFailed(assetRoot,relPath,reason):
-            writeInt(&buf, Int32(35))
+            writeInt(&buf, Int32(37))
             FfiConverterString.write(assetRoot, into: &buf)
             FfiConverterString.write(relPath, into: &buf)
             FfiConverterString.write(reason, into: &buf)
 
 
         case let .assetEvicted(assetRoot,reason):
-            writeInt(&buf, Int32(36))
+            writeInt(&buf, Int32(38))
             FfiConverterString.write(assetRoot, into: &buf)
             FfiConverterTypeFfiEvictReason.write(reason, into: &buf)
 
@@ -8622,6 +9128,97 @@ public func FfiConverterTypeFfiStretchBackendKind_lower(_ value: FfiStretchBacke
 // Note that we don't yet support `indirect` for enums.
 // See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
 /**
+ * Applied synchronization state reported by the linked owner.
+ */
+
+public enum FfiSyncStatus: Equatable, Hashable {
+
+    case off
+    case on
+    case waitingForGrid
+    case unsyncable
+    case correcting
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension FfiSyncStatus: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFfiSyncStatus: FfiConverterRustBuffer {
+    typealias SwiftType = FfiSyncStatus
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FfiSyncStatus {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .off
+
+        case 2: return .on
+
+        case 3: return .waitingForGrid
+
+        case 4: return .unsyncable
+
+        case 5: return .correcting
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: FfiSyncStatus, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .off:
+            writeInt(&buf, Int32(1))
+
+
+        case .on:
+            writeInt(&buf, Int32(2))
+
+
+        case .waitingForGrid:
+            writeInt(&buf, Int32(3))
+
+
+        case .unsyncable:
+            writeInt(&buf, Int32(4))
+
+
+        case .correcting:
+            writeInt(&buf, Int32(5))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiSyncStatus_lift(_ buf: RustBuffer) throws -> FfiSyncStatus {
+    return try FfiConverterTypeFfiSyncStatus.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiSyncStatus_lower(_ value: FfiSyncStatus) -> RustBuffer {
+    return FfiConverterTypeFfiSyncStatus.lower(value)
+}
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
  * FFI-friendly mirror of [`TimeControlStatus`].
  */
 
@@ -9008,7 +9605,7 @@ public func FfiConverterTypeFfiTrackStatus_lower(_ value: FfiTrackStatus) -> Rus
 /**
  * Transition style for a track switch.
  *
- * Mirrors [`kithara::queue::Transition`]. Use [`FfiTransition::None`]
+ * Mirrors [`kithara::queue::Transition`]. Use [`FfiTransition::Cut`]
  * for immediate cuts (`AVQueuePlayer` user-initiated-selection idiom),
  * [`FfiTransition::Crossfade`] to use the player's configured
  * duration (typical for auto-advance and Next/Prev buttons), or
@@ -9017,7 +9614,7 @@ public func FfiConverterTypeFfiTrackStatus_lower(_ value: FfiTrackStatus) -> Rus
 
 public enum FfiTransition: Equatable, Hashable {
 
-    case none
+    case cut
     case crossfade
     case crossfadeWith(settings: FfiCrossfadeSettings
     )
@@ -9042,7 +9639,7 @@ public struct FfiConverterTypeFfiTransition: FfiConverterRustBuffer {
         let variant: Int32 = try readInt(&buf)
         switch variant {
 
-        case 1: return .none
+        case 1: return .cut
 
         case 2: return .crossfade
 
@@ -9057,7 +9654,7 @@ public struct FfiConverterTypeFfiTransition: FfiConverterRustBuffer {
         switch value {
 
 
-        case .none:
+        case .cut:
             writeInt(&buf, Int32(1))
 
 
@@ -9236,6 +9833,30 @@ fileprivate struct FfiConverterOptionDouble: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionBool: FfiConverterRustBuffer {
+    typealias SwiftType = Bool?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterBool.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterBool.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionString: FfiConverterRustBuffer {
     typealias SwiftType = String?
 
@@ -9348,6 +9969,30 @@ fileprivate struct FfiConverterOptionTypeFfiAudioCodecKind: FfiConverterRustBuff
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeFfiAudioCodecKind.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeFfiBeatGridSource: FfiConverterRustBuffer {
+    typealias SwiftType = FfiBeatGridSource?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeFfiBeatGridSource.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeFfiBeatGridSource.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -9545,6 +10190,31 @@ fileprivate struct FfiConverterSequenceTypeFfiTimeRange: FfiConverterRustBuffer 
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeFfiTimeRange.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeFfiTrackSync: FfiConverterRustBuffer {
+    typealias SwiftType = [FfiTrackSync]
+
+    public static func write(_ value: [FfiTrackSync], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeFfiTrackSync.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [FfiTrackSync] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [FfiTrackSync]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeFfiTrackSync.read(from: &buf))
         }
         return seq
     }
@@ -9808,6 +10478,24 @@ private let initializationResult: InitializationResult = {
     if (uniffi_kithara_ffi_checksum_method_ffioutputmeter_release() != 14396) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_kithara_ffi_checksum_method_audioplayer_key_lock() != 54240) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_kithara_ffi_checksum_method_audioplayer_session_tempo() != 12607) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_kithara_ffi_checksum_method_audioplayer_set_key_lock() != 14258) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_kithara_ffi_checksum_method_audioplayer_set_session_tempo() != 9385) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_kithara_ffi_checksum_method_audioplayer_set_sync() != 38858) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_kithara_ffi_checksum_method_audioplayer_sync_snapshot() != 7374) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_kithara_ffi_checksum_method_audioplayer_notify_audio_route_changed() != 36814) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -9925,7 +10613,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_kithara_ffi_checksum_method_audioplayer_volume() != 3417) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_kithara_ffi_checksum_method_audioplayer_advance_to_next_item() != 37535) {
+    if (uniffi_kithara_ffi_checksum_method_audioplayer_crossfade_gains() != 42623) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_kithara_ffi_checksum_method_audioplayer_next() != 39192) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_kithara_ffi_checksum_method_audioplayer_return_to_previous_item() != 24092) {
@@ -9940,7 +10631,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_kithara_ffi_checksum_method_audioplayer_set_playback_order() != 38063) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_kithara_ffi_checksum_method_audioplayer_select() != 6525) {
+    if (uniffi_kithara_ffi_checksum_method_audioplayer_select() != 19762) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_kithara_ffi_checksum_method_audioplayer_notify_interruption() != 4019) {

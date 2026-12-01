@@ -16,11 +16,10 @@ struct DemoPlaylistLoading {
         let track: [String: Any] = [
             "id": "42",
             "title": "Track",
-            "artists": ["Artist"],
             "url": "https://example.test/42.mp3",
-            "analysis": ["path": "grid.analysis"],
+            "analysis": "grid.analysis",
         ]
-        let data = try JSONSerialization.data(withJSONObject: ["tracks": [track, track]])
+        let data = try JSONSerialization.data(withJSONObject: [track, track])
         try data.write(to: original.appendingPathComponent("playlist.json"))
         try files.moveItem(at: original, to: relocated)
 

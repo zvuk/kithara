@@ -310,6 +310,21 @@ enum TestServerFixture {
         )
     }
 
+    static func withRestoredNetwork(
+        isolation: isolated (any Actor)? = #isolation,
+        _ operation: () async throws -> Void
+    ) async throws {
+        try await setNetwork(.online)
+        do {
+            try await operation()
+        } catch {
+            let operationError = error
+            try await setNetwork(.online)
+            throw operationError
+        }
+        try await setNetwork(.online)
+    }
+
     static func registerBehavior(_ behavior: Behavior) async throws -> BehaviorHandle {
         let data = try await post(
             behavior,
