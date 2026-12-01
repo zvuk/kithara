@@ -41,13 +41,16 @@ fn execute(command: AppleCommand, process: &Process, tools: &ToolsConfig) -> Res
             let destination = ios_destination(process, tools)?;
             let server = test_server(process)?;
             prepare(skip_build, process, tools)?;
-            let formatter = process.environment_path("KITHARA_IOS_XCBEAUTIFY");
-            let results = if formatter.is_some() {
-                consts::IOS_ARTIFACTS_DIR
-            } else {
-                "target/xcresult"
-            };
-            let bundle = Path::new(results).join(consts::IOS_RESULT_BUNDLE);
+            let formatter = process
+                .environment_path("KITHARA_IOS_XCBEAUTIFY")
+                .filter(|path| !path.as_os_str().is_empty());
+            let owned_results = process
+                .environment_path("KITHARA_IOS_RESULT_DIR")
+                .filter(|path| !path.as_os_str().is_empty());
+            let results = owned_results
+                .as_deref()
+                .unwrap_or(Path::new("target/xcresult"));
+            let bundle = results.join(consts::IOS_RESULT_BUNDLE);
             let absolute_bundle = process.root().join(&bundle);
             if absolute_bundle.exists() {
                 fs::remove_dir_all(&absolute_bundle)
@@ -60,8 +63,10 @@ fn execute(command: AppleCommand, process: &Process, tools: &ToolsConfig) -> Res
                 .arg(bundle)
                 .args(["ARCHS=arm64", "SWIFT_ENABLE_EXPLICIT_MODULES=NO"])
                 .env("TEST_RUNNER_KITHARA_TEST_SERVER_URL", server);
-            if let Some(formatter) = formatter {
+            if owned_results.is_some() {
                 command.args(["-parallel-testing-enabled", "NO"]);
+            }
+            if let Some(formatter) = formatter {
                 let raw = absolute_bundle.with_extension("log");
                 command = formatted_xcodebuild(process, &command, &formatter, &raw);
             }
@@ -629,7 +634,7 @@ exit "${PROBE_XCODE_STATUS:-0}"
             project(&root);
             fs::create_dir_all(root.join("apple/KitharaFFIInternal.xcframework")).unwrap();
             fs::write(root.join("revision"), revision).unwrap();
-            let vars = BTreeMap::from([
+            let mut vars = BTreeMap::from([
                 ("TMPDIR".into(), root.clone().into_os_string()),
                 ("SDKROOT".into(), "inherited-ios-sdk".into()),
                 (
@@ -640,7 +645,14 @@ exit "${PROBE_XCODE_STATUS:-0}"
                     "KITHARA_TEST_SERVER_URL".into(),
                     "http://127.0.0.1:1".into(),
                 ),
+                ("KITHARA_IOS_XCBEAUTIFY".into(), "".into()),
             ]);
+            let result_dir = if revision == "branch-b" {
+                vars.insert("KITHARA_IOS_RESULT_DIR".into(), "fixture-results".into());
+                "fixture-results"
+            } else {
+                "target/xcresult"
+            };
             let process = Process::new(&root, vars.clone());
             let spec = root.join("apple/Examples/KitharaDemo/project.yml");
             let original = fs::read(&spec).unwrap();
@@ -669,7 +681,13 @@ exit "${PROBE_XCODE_STATUS:-0}"
                 format!("{}\n", derived.display()).repeat(6)
             );
             let commands = fs::read_to_string(root.join("xcode-commands")).unwrap();
-            assert!(commands.contains("-resultBundlePath target/xcresult/ios-test.xcresult ARCHS=arm64 SWIFT_ENABLE_EXPLICIT_MODULES=NO"));
+            assert!(commands.contains(&format!(
+                "-resultBundlePath {result_dir}/ios-test.xcresult ARCHS=arm64 SWIFT_ENABLE_EXPLICIT_MODULES=NO"
+            )));
+            assert_eq!(
+                commands.contains("-parallel-testing-enabled NO"),
+                revision == "branch-b"
+            );
             assert!(commands.contains(
                 "-only-testing:KitharaDemoUnitTests_iOS/IntegrationRegressionsIOS/regression()"
             ));

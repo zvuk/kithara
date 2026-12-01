@@ -1,18 +1,19 @@
 use std::{
     fs,
     io::ErrorKind,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Output},
+    time::Instant,
 };
 
 use anyhow::{Context, Result, ensure};
-use kithara_devtools::{common::tools::ToolsConfig, verdict::ChildFailure};
+use kithara_devtools::{common::tools::ToolsConfig, junit::parse_junit, verdict::ChildFailure};
 use sha2::{Digest, Sha256};
 use tracing::{info, warn};
 
-use super::nextest;
+use super::{nextest, tools as job_tools};
 use crate::{
-    apple::{require_local_framework, set_simulator_bindgen_args},
+    apple::{ios_deployment_target, require_local_framework, set_simulator_bindgen_args},
     child,
     ci::{config::CiConfig, process::Process, verdict, xcresult},
     consts,
@@ -92,21 +93,7 @@ pub(crate) fn ios_test(
     }
     preflight(process, tools)?;
     let cancel = child::Cancel::install()?;
-    let formatter_dir = (!process.is_recording())
-        .then(tempfile::tempdir)
-        .transpose()?;
-    let formatter = if let Some(dir) = &formatter_dir {
-        install_formatter(process, config, dir.path(), &cancel)?;
-        let executable = dir.path().join("release/xcbeautify");
-        ensure!(
-            executable.is_file(),
-            "xcbeautify {} archive has no release/xcbeautify",
-            config.pins.xcbeautify_version
-        );
-        executable
-    } else {
-        "<xcbeautify>".into()
-    };
+    let formatter = prepare_formatter(process, config, &cancel)?;
     let nextest_bin = nextest::prepare(process, &config.pins, tools.program("cargo"))?;
     let server = TestServer::start(process, &artifacts.join("test-server.log"), Some(&cancel))?;
     let simulator = Simulator::create(
@@ -158,6 +145,7 @@ fn ios_swift_tests(
     let mut command = process.command(tools.program("just"));
     command
         .env("KITHARA_IOS_DESTINATION", simulator.destination())
+        .env("KITHARA_IOS_RESULT_DIR", consts::IOS_ARTIFACTS_DIR)
         .env("KITHARA_IOS_XCBEAUTIFY", formatter)
         .env("KITHARA_LOCAL_DEV", "1")
         .env("KITHARA_TEST_SERVER_URL", server_url)
@@ -209,8 +197,9 @@ fn ios_rust_tests(
     command
         .env(
             "CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER",
-            format!("/usr/bin/xcrun simctl spawn {}", simulator.uuid),
+            format!("{} simctl spawn {}", simulator.xcrun, simulator.uuid),
         )
+        .env("IPHONEOS_DEPLOYMENT_TARGET", ios_deployment_target(process.root())?)
         .env("SIMCTL_CHILD_KITHARA_TEST_SERVER_URL", server_url)
         // Cargo builds macOS host dependencies alongside the simulator target.
         .env_remove("SDKROOT")
@@ -231,19 +220,24 @@ fn ios_rust_tests(
         nextest::prepend(&mut command, bin)?;
     }
     let report = process.root().join(consts::IOS_RUST_JUNIT);
-    let mut run = || {
-        run_owned(process, &mut command, "iOS Rust tests", cancel)?;
-        ensure!(
-            process.is_recording() || report.is_file(),
-            "iOS Rust tests produced no JUnit"
-        );
-        Ok(())
-    };
     if process.is_recording() {
-        run()
-    } else {
-        verdict::with_report(process.root(), consts::IOS_RUST_REPORT, &report, run)
+        return run_owned(process, &mut command, "iOS Rust tests", cancel);
     }
+    verdict::with_report(process.root(), consts::IOS_RUST_REPORT, &report, || {
+        run_owned(process, &mut command, "iOS Rust tests", cancel)?;
+        let xml = fs::read_to_string(&report)
+            .with_context(|| format!("read iOS Rust JUnit at {}", report.display()))?;
+        let cases = parse_junit(&xml).context("invalid iOS Rust JUnit")?;
+        ensure!(!cases.is_empty(), "iOS Rust JUnit has no executed cases");
+        if let Some(case) = cases.iter().find(|case| case.failing()) {
+            anyhow::bail!(
+                "iOS Rust JUnit reports a failure in {} {}",
+                case.suite,
+                case.name
+            );
+        }
+        Ok(())
+    })
 }
 
 fn run_owned(
@@ -262,6 +256,53 @@ fn run_owned(
         }
     }
     Ok(())
+}
+
+fn prepare_formatter(
+    process: &Process,
+    config: &CiConfig,
+    cancel: &child::Cancel,
+) -> Result<PathBuf> {
+    if process.is_recording() {
+        return Ok("<xcbeautify>".into());
+    }
+    let started = Instant::now();
+    let version = &config.pins.xcbeautify_version;
+    let digest = &config.pins.xcbeautify_macos_universal_sha256;
+    let version_key = cargo_metadata::semver::Version::parse(version)
+        .context("xcbeautify pin must be an exact semantic version")?;
+    let key = format!("{version_key}-{digest}");
+    let cache = job_tools::cache_directory(process, "xcbeautify")?;
+    let root = cache.join(&key);
+    let executable = root.join("xcbeautify");
+    let installed = {
+        let _lock = job_tools::lock_installation(&cache, "xcbeautify", &key)?;
+        child::check(Some(cancel))?;
+        let installed = !job_tools::present(&executable)?;
+        if installed {
+            let temp = tempfile::tempdir_in(&cache)?;
+            install_formatter(process, config, temp.path(), cancel)?;
+            let release = temp.path().join("release");
+            ensure!(
+                job_tools::present(&release.join("xcbeautify"))?,
+                "xcbeautify {version} archive has no release/xcbeautify"
+            );
+            fs::create_dir_all(&root)?;
+            fs::rename(release.join("xcbeautify"), &executable)
+                .context("publish pinned xcbeautify")?;
+        }
+        installed
+    };
+    process.note_cache(
+        "xcbeautify tool",
+        if installed { "installed" } else { "reused" },
+        format!(
+            "{version} at {} in {:.1} s",
+            executable.display(),
+            started.elapsed().as_secs_f64()
+        ),
+    );
+    Ok(executable)
 }
 
 fn install_formatter(
@@ -285,7 +326,7 @@ fn install_formatter(
                 "--show-error",
                 "--location",
                 "--max-time",
-                "120",
+                consts::XCBEAUTIFY_DOWNLOAD_TIMEOUT_SECS,
                 "--output",
             ])
             .arg(&archive)
@@ -405,14 +446,13 @@ mod tests {
         fs,
         path::{Path, PathBuf},
         thread,
-        time::Duration,
     };
 
     use anyhow::{Context, Result};
     use kithara_devtools::common::tools::ToolsConfig;
     use nix::{errno::Errno, sys::signal::kill, unistd::Pid};
 
-    use self::consts::UUID;
+    use self::consts::{SERVER_READY_TIMEOUT, UUID};
     use super::{Simulator, ios_test, run_on_simulator};
     use crate::{
         child::Cancel,
@@ -426,8 +466,19 @@ mod tests {
     };
 
     mod consts {
+        use std::time::Duration;
+
+        pub(super) const SERVER_READY_TIMEOUT: Duration = Duration::from_secs(10);
         pub(super) const UUID: &str = "5F1C0B6E-0000-4000-8000-000000000001";
     }
+
+    const APPLE_MANIFEST: &str = r#"
+[workspace.metadata.apple]
+framework-name = "Fixture"
+bundle-id = "test.fixture"
+short-version = "1.0"
+deployment-target = "17.3"
+"#;
 
     #[test]
     fn an_initialized_xcode_is_not_rejected_for_its_version() {
@@ -543,6 +594,7 @@ mod tests {
     fn ios_lane_uses_the_bound_server_url_and_deletes_its_device() {
         let _signals = signals();
         let directory = tempfile::tempdir().unwrap();
+        fs::write(directory.path().join("Cargo.toml"), APPLE_MANIFEST).unwrap();
         let config = fixture();
         let process = Process::recording(
             directory.path(),
@@ -581,8 +633,9 @@ mod tests {
         assert!(steps[rust].args.iter().any(|arg| arg == "--no-tests=fail"));
         assert_eq!(
             steps[rust].env["CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER"],
-            format!("/usr/bin/xcrun simctl spawn {UUID}")
+            format!("xcrun simctl spawn {UUID}")
         );
+        assert_eq!(steps[rust].env["IPHONEOS_DEPLOYMENT_TARGET"], "17.3");
         assert_eq!(
             steps[rust].env["SIMCTL_CHILD_KITHARA_TEST_SERVER_URL"],
             steps[suite].env["KITHARA_TEST_SERVER_URL"]
@@ -592,6 +645,10 @@ mod tests {
         assert_eq!(
             steps[suite].env["KITHARA_IOS_DESTINATION"],
             format!("platform=iOS Simulator,id={UUID}")
+        );
+        assert_eq!(
+            steps[suite].env["KITHARA_IOS_RESULT_DIR"],
+            crate::consts::IOS_ARTIFACTS_DIR
         );
         assert_eq!(
             steps[suite].env["KITHARA_TEST_SERVER_URL"],
@@ -609,7 +666,7 @@ mod tests {
     const RUST_FAIL: &str = r#"
 <testsuites>
   <testsuite name="kithara-ffi" tests="1" failures="1">
-    <testcase name="platform_ios_storage_uses_the_ios_documents_directory" time="0.01">
+    <testcase classname="kithara-ffi" name="platform_ios_storage_uses_the_ios_documents_directory" time="0.01">
       <failure message="unexpected Documents root"/>
     </testcase>
   </testsuite>
@@ -617,8 +674,36 @@ mod tests {
 "#;
 
     #[test]
+    fn a_successful_rust_exit_requires_executed_passing_cases() -> Result<()> {
+        let skipped = r#"<testsuites><testsuite><testcase classname="ffi" name="storage">
+            <skipped/>
+        </testcase></testsuite></testsuites>"#;
+        for (report, diagnostic) in [
+            ("<testsuites/>", "no executed cases"),
+            ("<testsuites>", "parse junit xml"),
+            (skipped, "no executed cases"),
+            (
+                RUST_FAIL,
+                "platform_ios_storage_uses_the_ios_documents_directory",
+            ),
+        ] {
+            let (directory, error) = failed_ios_attempt("rust-success", SWIFT_PASS, report)?;
+            assert!(format!("{error:#}").contains(diagnostic), "{error:#}");
+            assert_eq!(
+                fs::read_to_string(
+                    directory
+                        .path()
+                        .join(".ci-artifacts/junit/apple-ios-test-rust.xml")
+                )?,
+                report
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn a_swift_failure_keeps_its_status_and_failed_case() -> Result<()> {
-        let (directory, error) = failed_ios_attempt("swift-failure", SWIFT_FAIL)?;
+        let (directory, error) = failed_ios_attempt("swift-failure", SWIFT_FAIL, RUST_FAIL)?;
         assert!(
             error
                 .to_string()
@@ -634,7 +719,7 @@ mod tests {
 
     #[test]
     fn a_swift_report_conversion_error_preserves_the_original_failure() -> Result<()> {
-        let (_, error) = failed_ios_attempt("swift-failure", "invalid xcresult json")?;
+        let (_, error) = failed_ios_attempt("swift-failure", "invalid xcresult json", RUST_FAIL)?;
         assert!(
             error
                 .to_string()
@@ -645,7 +730,7 @@ mod tests {
 
     #[test]
     fn a_rust_failure_keeps_the_swift_report_and_stages_rust_junit() -> Result<()> {
-        let (directory, error) = failed_ios_attempt("rust-failure", SWIFT_PASS)?;
+        let (directory, error) = failed_ios_attempt("rust-failure", SWIFT_PASS, RUST_FAIL)?;
         assert!(
             error
                 .to_string()
@@ -665,7 +750,7 @@ mod tests {
 
     #[test]
     fn an_empty_rust_selection_cannot_publish_stale_evidence() -> Result<()> {
-        let (directory, error) = failed_ios_attempt("missing-rust-case", SWIFT_PASS)?;
+        let (directory, error) = failed_ios_attempt("missing-rust-case", SWIFT_PASS, RUST_FAIL)?;
         assert!(
             error
                 .to_string()
@@ -684,20 +769,53 @@ mod tests {
     #[test]
     fn an_interrupted_swift_or_rust_child_releases_the_attempt() -> Result<()> {
         for stage in ["cancel-swift", "cancel-rust"] {
-            let (directory, error) = failed_ios_attempt(stage, SWIFT_PASS)?;
+            let (directory, error) = failed_ios_attempt(stage, SWIFT_PASS, RUST_FAIL)?;
             assert!(error.to_string().contains("cancelled"), "{error:#}");
             assert_reaped(&directory.path().join("suite.pid"))?;
         }
         Ok(())
     }
 
+    #[test]
+    fn a_cached_formatter_is_reused_without_downloading() -> Result<()> {
+        let _signals = signals();
+        let directory = tempfile::tempdir()?;
+        let process = Process::new(
+            directory.path(),
+            BTreeMap::from([
+                (
+                    "CARGO_HOME".into(),
+                    directory.path().join("cargo").into_os_string(),
+                ),
+                ("KITHARA_CACHE_TRUST".into(), "review".into()),
+            ]),
+        );
+        let config = fixture();
+        let cache = super::job_tools::cache_directory(&process, "xcbeautify")?;
+        let root = cache.join(format!(
+            "{}-{}",
+            config.pins.xcbeautify_version, config.pins.xcbeautify_macos_universal_sha256
+        ));
+        fs::create_dir_all(&root)?;
+        let formatter = root.join("xcbeautify");
+        install_script(&formatter, "#!/bin/sh\nexit 0\n");
+        let cancel = Cancel::install()?;
+        assert_eq!(
+            super::prepare_formatter(&process, &config, &cancel)?,
+            formatter
+        );
+        Ok(())
+    }
+
     fn failed_ios_attempt(
         mode: &str,
         swift_result: &str,
+        rust_result: &str,
     ) -> Result<(tempfile::TempDir, anyhow::Error)> {
         let _signals = signals();
         let directory = tempfile::tempdir()?;
         let root = directory.path();
+        fs::write(root.join("Cargo.toml"), APPLE_MANIFEST)?;
         let bin = root.join("bin");
         fs::create_dir_all(&bin)?;
         fs::create_dir_all(root.join("target/debug"))?;
@@ -720,6 +838,8 @@ set -eu
 if [ "$1" = test ]; then
     test "${SDKROOT+x}" != x
     test "$BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim" = '--target=arm64-apple-ios-simulator -isysroot /fixture/sdk'
+    test "$IPHONEOS_DEPLOYMENT_TARGET" = 17.3
+    test "$CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER" = "$FIXTURE_XCRUN simctl spawn $FIXTURE_UUID"
 fi
 case "$1:$MODE" in
   platform:cancel-swift|test:cancel-rust)
@@ -729,12 +849,13 @@ case "$1:$MODE" in
     ;;
 esac
 if [ "$1" = platform ]; then
-    mkdir -p .ci-artifacts/ios/ios-test.xcresult
+    mkdir -p "$KITHARA_IOS_RESULT_DIR/ios-test.xcresult"
     if [ "$MODE" = swift-failure ]; then exit 65; fi
     exit 0
 fi
 touch rust-started
 case "$MODE" in
+    rust-success) /bin/cp rust-result.xml target/nextest/ios/junit.xml; exit 0 ;;
     rust-failure) /bin/cp rust-result.xml target/nextest/ios/junit.xml; exit 100 ;;
     missing-rust-case) printf 'no tests to run\n' >&2; exit 4 ;;
 esac
@@ -742,7 +863,7 @@ exit 1
 "#,
         );
         fs::write(root.join("swift-result.json"), swift_result)?;
-        fs::write(root.join("rust-result.xml"), RUST_FAIL)?;
+        fs::write(root.join("rust-result.xml"), rust_result)?;
         let stale = root.join(IOS_RUST_JUNIT);
         fs::create_dir_all(
             stale
@@ -765,6 +886,8 @@ exit 1
                     format!("{}:/usr/bin:/bin", bin.display()).into(),
                 ),
                 ("FIXTURE_PORT".into(), port.to_string().into()),
+                ("FIXTURE_UUID".into(), UUID.into()),
+                ("FIXTURE_XCRUN".into(), xcrun.clone().into_os_string()),
                 ("MODE".into(), mode.into()),
                 ("SDKROOT".into(), "/fixture/inherited-sdk".into()),
             ]),
@@ -777,7 +900,7 @@ exit 1
         let server = thread::scope(|scope| -> Result<_> {
             let reply = scope.spawn(|| -> Result<()> {
                 let request = health
-                    .recv_timeout(Duration::from_secs(10))?
+                    .recv_timeout(SERVER_READY_TIMEOUT)?
                     .context("fixture server readiness request")?;
                 assert_eq!(request.url(), "/health");
                 request.respond(tiny_http::Response::from_string("ok"))?;

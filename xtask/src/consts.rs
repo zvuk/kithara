@@ -842,6 +842,7 @@ pub(crate) const IOS_RESULT_BUNDLE: &str = "ios-test.xcresult";
 pub(crate) const IOS_SWIFT_JUNIT: &str = "target/xcresult/ios-test.junit.xml";
 pub(crate) const IOS_RUST_JUNIT: &str = "target/nextest/ios/junit.xml";
 pub(crate) const IOS_RUST_REPORT: &str = "apple-ios-test-rust";
+pub(crate) const XCBEAUTIFY_DOWNLOAD_TIMEOUT_SECS: &str = "120";
 
 /// The pipeline kinds a lane may name. Kept beside the cache groups, which the
 /// catalog already validates by name for the same reason: the executor's enum

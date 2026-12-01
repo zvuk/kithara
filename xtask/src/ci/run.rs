@@ -818,7 +818,13 @@ mod tests {
     /// executor keeps that directory between jobs on purpose, so there the
     /// bundle is always present and the recorded answer never matched.
     fn checkout() -> TempDir {
-        tempfile::tempdir().expect("create a resolution checkout")
+        let checkout = tempfile::tempdir().expect("create a resolution checkout");
+        fs::copy(
+            crate::testing::workspace::root().join("Cargo.toml"),
+            checkout.path().join("Cargo.toml"),
+        )
+        .expect("copy the workspace manifest into the resolution checkout");
+        checkout
     }
 
     /// A checkout with the producer artifact and the simulator result bundle.

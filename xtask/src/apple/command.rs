@@ -67,12 +67,24 @@ struct FrameworkInfoPlist {
 }
 
 /// Load the single-framework spec from `[workspace.metadata.apple]`.
-fn load_spec(metadata: &cargo_metadata::Metadata) -> Result<SingleFrameworkSpec> {
-    let value = metadata
-        .workspace_metadata
-        .get("apple")
+fn load_spec(root: &FsPath) -> Result<SingleFrameworkSpec> {
+    let path = root.join(consts::CARGO_MANIFEST);
+    let manifest = fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
+    let manifest: toml::Value =
+        toml::from_str(&manifest).with_context(|| format!("parse {}", path.display()))?;
+    let value = manifest
+        .get("workspace")
+        .and_then(|workspace| workspace.get("metadata"))
+        .and_then(|metadata| metadata.get("apple"))
         .context("missing [workspace.metadata.apple] table in the workspace Cargo.toml")?;
-    serde_json::from_value(value.clone()).context("invalid [workspace.metadata.apple] table")
+    value
+        .clone()
+        .try_into()
+        .context("invalid [workspace.metadata.apple] table")
+}
+
+pub(crate) fn ios_deployment_target(root: &FsPath) -> Result<String> {
+    Ok(load_spec(root)?.deployment_target)
 }
 
 /// Recursively copy `src` directory to `dst`.
@@ -379,8 +391,8 @@ fn run_build(
     let metadata = MetadataCommand::new()
         .exec()
         .context("failed to read cargo metadata")?;
-    let deployment_target = load_spec(&metadata)?.deployment_target;
     let root = metadata.workspace_root.as_std_path();
+    let deployment_target = ios_deployment_target(root)?;
     let crate_dir = root.join("crates/kithara-ffi");
     let apple_dir = root.join("apple");
     let mut hakari_guard = if matches!(profile, crate::BuildProfile::Release) {
@@ -1063,8 +1075,8 @@ fn run_single(profile: crate::BuildProfile, tools: &ToolsConfig) -> Result<()> {
     let metadata = MetadataCommand::new()
         .exec()
         .context("failed to read cargo metadata")?;
-    let spec = load_spec(&metadata)?;
     let root = metadata.workspace_root.as_std_path().to_path_buf();
+    let spec = load_spec(&root)?;
     let apple_dir = root.join("apple");
     let internal = apple_dir.join("KitharaFFIInternal.xcframework");
 
