@@ -90,6 +90,40 @@ pub fn print_check_block<I, L>(
     }
 }
 
+/// Print findings and their summary, or the namespace's success message.
+/// An unnamed namespace reports zero checks instead of a no-check message.
+pub fn print_report(
+    report: &Report,
+    ran: &[&'static str],
+    diff: &RatchetDiff<'_>,
+    namespace: Option<&str>,
+) {
+    if ran.is_empty()
+        && let Some(namespace) = namespace
+    {
+        println!("OK: no {namespace} checks registered yet.");
+        return;
+    }
+    if report.violations.is_empty() && diff.improvements.is_empty() {
+        let label = namespace.map_or_else(String::new, |name| format!("{name} "));
+        println!(
+            "OK: {} {label}check(s) passed: {}.",
+            ran.len(),
+            ran.join(", ")
+        );
+        return;
+    }
+    print_grouped(report, diff);
+    println!(
+        "summary: {deny} deny, {warn} warn, {regr} regression(s), {new} new across {n} check(s).",
+        deny = report.deny_count(),
+        warn = report.warn_count(),
+        regr = diff.regressions.len(),
+        new = diff.new_violations.len(),
+        n = ran.len(),
+    );
+}
+
 /// Render a report grouped by `check`. Each check appears as a block
 /// with header, optional rule description (when an explanation is
 /// attached to any of its violations), then per-location lines with the
