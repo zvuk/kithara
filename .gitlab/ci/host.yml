@@ -24,6 +24,7 @@ host:provision:
 host:replace-binary:
   extends: .macos-job
   stage: apple
+  resource_group: kithara-host-mac-replace-binary
   timeout: 30 minutes
   interruptible: false
   needs: []

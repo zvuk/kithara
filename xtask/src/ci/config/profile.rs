@@ -180,8 +180,8 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let host = directory.path().join("mac-host.toml");
         let pins = directory.path().join("pins.toml");
-        config.host.write(&host).unwrap();
-        config.pins.write_staged(&pins, |_| Ok(())).unwrap();
+        config.host.stage(&host).unwrap().persist().unwrap();
+        config.pins.stage(&pins).unwrap().persist().unwrap();
 
         let installed = CiConfig::load(&host, &pins).unwrap();
         assert_eq!(installed.host.host_root, config.host.host_root);

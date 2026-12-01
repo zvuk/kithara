@@ -39,24 +39,17 @@ mod consts {
     pub(super) const RSS_SOURCE: &str = "proc-smaps-rollup";
     #[cfg(not(target_os = "linux"))]
     pub(super) const RSS_SOURCE: &str = "memory-stats-physical-mem";
-    /// Share of a drain that counts as warmup. Linux (`/proc/self/smaps_rollup`)
-    /// and macOS (`memory_stats`) keep separate baseline constants because their
-    /// RSS counters come from different OS accounting sources.
-    #[cfg(target_os = "linux")]
+    /// Share of a drain that counts as warmup. Measured 2026-08-31: RSS climbs
+    /// from 43.7 MB to 47.0 MB and then stays flat, so a quarter of the drain
+    /// clears the ramp as long as the ladder below is long enough.
     pub(super) const WARMUP_SHARE: usize = 4;
-    #[cfg(not(target_os = "linux"))]
-    pub(super) const WARMUP_SHARE: usize = 4;
-    #[cfg(target_os = "linux")]
+    /// Reads it took RSS to reach its plateau, measured 2026-08-31: 257, or
+    /// about 12 s of audio. The ramp is a fixed startup cost - pools, decoder,
+    /// first prefetch - and does not grow with the stream, so the warmup share
+    /// has to clear it or warmup gets read off the ramp and every drain looks
+    /// like a leak.
     pub(super) const SETTLE_READS: usize = 257;
-    #[cfg(not(target_os = "linux"))]
-    pub(super) const SETTLE_READS: usize = 257;
-    #[cfg(target_os = "linux")]
     pub(super) const RSS_BUDGET_MB: usize = 30;
-    #[cfg(not(target_os = "linux"))]
-    pub(super) const RSS_BUDGET_MB: usize = 30;
-    #[cfg(target_os = "linux")]
-    pub(super) const LEAK_TOLERANCE_MB: usize = 5;
-    #[cfg(not(target_os = "linux"))]
     pub(super) const LEAK_TOLERANCE_MB: usize = 5;
 }
 

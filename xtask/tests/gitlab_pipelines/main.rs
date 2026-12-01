@@ -2068,6 +2068,13 @@ fn flatten_job_rules<'a>(
     flattened
 }
 
+fn is_gitlab_var(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
 fn eval_gitlab_if(expr: &str, env: &std::collections::BTreeMap<&str, &str>) -> bool {
     let expr = expr.trim();
     if expr.is_empty() {
@@ -2118,18 +2125,38 @@ fn eval_gitlab_if(expr: &str, env: &std::collections::BTreeMap<&str, &str>) -> b
             index += 1;
         }
     }
+    if expr.contains("=~") || expr.contains("!~") {
+        panic!("unsupported GitLab rule operator in expression: {expr}");
+    }
     if let Some((lhs, rhs)) = expr.split_once("==") {
-        let var = lhs.trim().trim_start_matches('$');
+        let var = lhs.trim().strip_prefix('$').unwrap_or_else(|| {
+            panic!("unsupported GitLab rule LHS in expression: {expr}");
+        });
+        assert!(
+            is_gitlab_var(var),
+            "unsupported GitLab variable in expression: {expr}"
+        );
         let lit = rhs.trim().trim_matches('"');
         return env.get(var).copied().unwrap_or("") == lit;
     }
     if let Some((lhs, rhs)) = expr.split_once("!=") {
-        let var = lhs.trim().trim_start_matches('$');
+        let var = lhs.trim().strip_prefix('$').unwrap_or_else(|| {
+            panic!("unsupported GitLab rule LHS in expression: {expr}");
+        });
+        assert!(
+            is_gitlab_var(var),
+            "unsupported GitLab variable in expression: {expr}"
+        );
         let lit = rhs.trim().trim_matches('"');
         return env.get(var).copied().unwrap_or("") != lit;
     }
     if let Some(var) = expr.strip_prefix('$') {
-        return !env.get(var.trim()).copied().unwrap_or("").is_empty();
+        let var = var.trim();
+        assert!(
+            is_gitlab_var(var),
+            "unsupported GitLab rule expression: {expr}"
+        );
+        return !env.get(var).copied().unwrap_or("").is_empty();
     }
     panic!("unsupported GitLab rule expression: {expr}");
 }
@@ -2275,5 +2302,25 @@ fn deep_linux_pool_and_profile_matrix_preserves_coverage_and_refuses_invalid_com
                 "{surface}: target={target:?} preflight={preflight:?}"
             );
         }
+    }
+
+    assert_eq!(
+        config.definition("host:replace-binary")["resource_group"].as_str(),
+        Some("kithara-host-mac-replace-binary"),
+        "host:replace-binary must serialize concurrent main rollouts via resource_group"
+    );
+}
+
+#[test]
+fn gitlab_rule_evaluator_panics_on_unsupported_regex_operators() {
+    use std::{collections::BTreeMap, panic};
+
+    let env = BTreeMap::from([("A", "foo"), ("B", "bar")]);
+    for expr in ["$A =~ /foo/", "$A !~ $B"] {
+        let caught = panic::catch_unwind(|| eval_gitlab_if(expr, &env));
+        assert!(
+            caught.is_err(),
+            "eval_gitlab_if must panic on unsupported operator in `{expr}`"
+        );
     }
 }

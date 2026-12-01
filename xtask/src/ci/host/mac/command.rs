@@ -636,7 +636,10 @@ mod tests {
             "replace-binary must update shared-bin/kithara-ci"
         );
         assert!(
-            !shared_binary.with_extension("previous").exists(),
+            fs::read_dir(shared_binary.parent().unwrap())
+                .unwrap()
+                .filter_map(Result::ok)
+                .all(|entry| !entry.file_name().to_string_lossy().contains(".previous")),
             "backup executable must be cleaned up after install-services succeeds"
         );
         let recorded = process.recorded().unwrap();
@@ -796,7 +799,10 @@ mod tests {
             "shared-bin/kithara-ci must be restored to the previous binary on install-services failure"
         );
         assert!(
-            !shared_binary.with_extension("previous").exists(),
+            fs::read_dir(shared_binary.parent().unwrap())
+                .unwrap()
+                .filter_map(Result::ok)
+                .all(|entry| !entry.file_name().to_string_lossy().contains(".previous")),
             "backup file must not remain after rollback"
         );
     }

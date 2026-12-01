@@ -402,7 +402,8 @@ mod tests {
         git(&root, &["init", "-q"]);
         fixture()
             .pins
-            .write_staged(&root.join("ci-pins.toml"), |_| Ok(()))
+            .stage(&root.join("ci-pins.toml"))
+            .and_then(crate::ci::config::StagedToml::persist)
             .expect("write fixture pins into the temporary workspace");
 
         // The fixture runs here, so it names here: a lane refuses a machine

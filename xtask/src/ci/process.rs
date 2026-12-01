@@ -39,8 +39,6 @@ pub(crate) struct Recording {
     /// Environment variables exposed through [`Process::environment_var`] for
     /// this recording, overriding any ambient values from the test process.
     env: BTreeMap<OsString, OsString>,
-    #[cfg(test)]
-    failures: Vec<(String, String)>,
 }
 
 impl Recording {
@@ -55,13 +53,6 @@ impl Recording {
     #[cfg(test)]
     pub(crate) fn with_env(mut self, name: &str, value: &str) -> Self {
         self.env.insert(OsString::from(name), OsString::from(value));
-        self
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_failure(mut self, label: &str, arg_contains: &str) -> Self {
-        self.failures
-            .push((label.to_owned(), arg_contains.to_owned()));
         self
     }
 }
@@ -234,28 +225,8 @@ impl Process {
         self.run_command(&mut command, label)
     }
 
-    #[cfg(test)]
-    fn matches_recorded_failure(&self, step: &Step) -> bool {
-        let Mode::Record(recording) = &self.mode else {
-            return false;
-        };
-        let Ok(recording) = recording.lock() else {
-            return false;
-        };
-        recording.failures.iter().any(|(label, arg_contains)| {
-            step.label == *label
-                && (arg_contains.is_empty()
-                    || step.args.iter().any(|arg| arg.contains(arg_contains)))
-        })
-    }
-
     pub(crate) fn run_command(&self, command: &mut Command, label: &str) -> Result<()> {
-        let step = Step::of(command, label, &self.root);
-        if self.record(step.clone()) {
-            #[cfg(test)]
-            if self.matches_recorded_failure(&step) {
-                bail!("recorded failure for `{label}`");
-            }
+        if self.record(Step::of(command, label, &self.root)) {
             return Ok(());
         }
         info!(step = label, root = %self.root.display(), "starting");
@@ -884,21 +855,5 @@ mod tests {
             .expect("a child failure");
         assert!(failure.to_string().contains("last"), "{failure}");
         assert!(!failure.to_string().contains("first"), "{failure}");
-    }
-
-    #[test]
-    fn recorded_failure_rejects_matching_step_and_allows_others() {
-        let process = Process::recording(
-            FsPath::new("."),
-            Recording::default().with_failure("install service file", "pins.toml"),
-        );
-
-        process
-            .run("install", &["other.toml"], "install service file")
-            .unwrap();
-        let error = process
-            .run("install", &["shared-bin/pins.toml"], "install service file")
-            .unwrap_err();
-        assert!(error.to_string().contains("install service file"));
     }
 }

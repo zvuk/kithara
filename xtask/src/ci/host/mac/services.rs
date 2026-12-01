@@ -1,13 +1,17 @@
 use std::{
-    fs,
+    fs, io,
     path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, bail};
-use tracing::{info, warn};
+use tracing::info;
 
 use crate::{
-    ci::{bridge, config::CiConfig, process::Process},
+    ci::{
+        bridge,
+        config::{CiConfig, StagedToml},
+        process::Process,
+    },
     consts,
 };
 
@@ -32,10 +36,9 @@ impl<'a> ServiceInstaller<'a> {
         self.ensure_layout()?;
         Self::validate_inputs(config_path, pins_path)?;
         self.install_binary()?;
-        self.install_host_config()?;
         self.install_maintenance_agents()?;
         self.stage_bridge_agent()?;
-        self.install_pins()?;
+        self.publish_config_and_pins()?;
         info!(
             binary = %self.installed_binary().display(),
             "root-owned CI services installed"
@@ -59,52 +62,40 @@ impl<'a> ServiceInstaller<'a> {
     }
 
     /// Replace the shared CI executable and run `publish` to install its
-    /// matching pins and services. If `publish` fails, restore the previous
-    /// shared executable atomically so agents never see a newer binary paired
-    /// with older installed pins.
+    /// matching host config, pins, and services. If `publish` fails, restore
+    /// the previous shared executable atomically and surface any rollback
+    /// failure in the returned error. On the success path there is a brief
+    /// window between updating the shared executable and `publish` committing
+    /// the matching host config and pins; `CiHost::load` tolerates removed
+    /// legacy keys during that transition.
     pub(super) fn replace_binary_with_rollback<F>(&self, publish: F) -> Result<()>
     where
         F: FnOnce(&Path) -> Result<()>,
     {
         require_macos()?;
         let target = self.replaceable_binary();
-        let backup = target.with_extension("previous");
-        let had_previous = target.is_file();
-        if had_previous {
-            let _ = fs::remove_file(&backup);
-            fs::hard_link(&target, &backup).with_context(|| {
-                format!(
-                    "preserving previous CI executable {} at {}",
-                    target.display(),
-                    backup.display()
-                )
-            })?;
-        }
+        let backup = backup_existing_file(&target)?;
         if let Err(error) = self.replace_binary() {
-            if had_previous {
-                let _ = fs::remove_file(&backup);
+            if let Some(backup) = backup
+                && let Err(cleanup) = remove_file_if_exists(&backup)
+            {
+                return Err(error.context(format!(
+                    "cleanup of backup {} also failed: {cleanup:#}",
+                    backup.display()
+                )));
             }
             return Err(error);
         }
         match publish(&target) {
             Ok(()) => {
-                if had_previous {
-                    let _ = fs::remove_file(&backup);
+                if let Some(backup) = backup {
+                    remove_file_if_exists(&backup)?;
                 }
                 Ok(())
             }
             Err(error) => {
-                if had_previous {
-                    if let Err(rollback) = fs::rename(&backup, &target) {
-                        warn!(
-                            %rollback,
-                            backup = %backup.display(),
-                            target = %target.display(),
-                            "failed to restore previous CI executable after install-services error"
-                        );
-                    }
-                } else {
-                    let _ = fs::remove_file(&target);
+                if let Err(rollback) = rollback_file(&target, backup.as_deref()) {
+                    return Err(anyhow::anyhow!("{error:#}; {rollback:#}"));
                 }
                 Err(error)
             }
@@ -306,54 +297,84 @@ impl<'a> ServiceInstaller<'a> {
         Ok(())
     }
 
-    fn install_host_config(&self) -> Result<()> {
-        let host = self.installed_config();
-        self.config.host.write(&host)?;
+    fn stage_config_and_pins(&self) -> Result<Vec<StagedToml>> {
         let shared = self.config.host.host_root.join("toolchains/shared-bin");
-        self.process.run(
-            "/usr/sbin/chown",
-            &["root:wheel", path_text(&host)?],
-            "set installed CI config ownership",
-        )?;
-        self.process.run(
-            "/bin/chmod",
-            &["0644", path_text(&host)?],
-            "set installed CI config permissions",
-        )?;
-        self.install_file(
-            &host,
-            &shared.join(Self::HOST_CONFIG_NAME),
-            "0644",
-            &self.config.host.ci_user,
-        )?;
-        self.install_directory(Path::new(consts::LANE_CONFIG_DIR), "0755", "root")?;
-        self.install_file(&host, Path::new(consts::MAC_CONFIG_PATH), "0644", "root")
+        let ci_owner = format!("{}:staff", self.config.host.ci_user);
+        let staged_entries = vec![
+            (
+                self.config.host.stage(&self.installed_config())?,
+                "root:wheel",
+                "set installed CI config ownership",
+                "set installed CI config permissions",
+            ),
+            (
+                self.config
+                    .host
+                    .stage(&shared.join(Self::HOST_CONFIG_NAME))?,
+                ci_owner.as_str(),
+                "set shared CI config ownership",
+                "set shared CI config permissions",
+            ),
+            (
+                self.config.pins.stage(&self.installed_pins())?,
+                "root:wheel",
+                "set installed CI pins ownership",
+                "set installed CI pins permissions",
+            ),
+            (
+                self.config.pins.stage(&shared.join(Self::PINS_NAME))?,
+                ci_owner.as_str(),
+                "set shared CI pins ownership",
+                "set shared CI pins permissions",
+            ),
+        ];
+
+        for (staged, owner, chown_step, chmod_step) in &staged_entries {
+            let staged_path = path_text(staged.path())?;
+            self.process
+                .run("/usr/sbin/chown", &[owner, staged_path], chown_step)?;
+            self.process
+                .run("/bin/chmod", &["0644", staged_path], chmod_step)?;
+        }
+
+        Ok(staged_entries
+            .into_iter()
+            .map(|(file, _, _, _)| file)
+            .collect())
     }
 
-    /// Publish `services/pins.toml` as the final operation of root service
-    /// installation via an atomic same-directory rename so any failure earlier
-    /// in `install` leaves the previous pins untouched for binary rollback.
-    fn install_pins(&self) -> Result<()> {
-        let pins = self.installed_pins();
-        let shared = self.config.host.host_root.join("toolchains/shared-bin");
-        self.config.pins.write_staged(&pins, |staged| {
+    /// Stage and publish all host-config and pins files together as the final
+    /// operation of root service installation. Every file is staged and
+    /// permissioned before any live target is touched; if any persist or the
+    /// final `/etc/kithara-ci/mac-host.toml` move fails, every already-committed
+    /// file under `host_root` is rolled back from its same-directory backup so
+    /// binary rollback sees a consistent previous tuple.
+    fn publish_config_and_pins(&self) -> Result<()> {
+        let files = self.stage_config_and_pins()?;
+        let lane_config = Path::new(consts::MAC_CONFIG_PATH);
+        let lane_staged = staged_path_for(lane_config)?;
+        self.install_directory(Path::new(consts::LANE_CONFIG_DIR), "0755", "root")?;
+        self.install_file(files[0].path(), &lane_staged, "0644", "root")?;
+
+        let lane_staged_text = path_text(&lane_staged)?.to_owned();
+        let lane_config_text = path_text(lane_config)?;
+        let outcome = commit_staged_files(files, || {
             self.process.run(
-                "/usr/sbin/chown",
-                &["root:wheel", path_text(staged)?],
-                "set installed CI config ownership",
-            )?;
-            self.process.run(
-                "/bin/chmod",
-                &["0644", path_text(staged)?],
-                "set installed CI config permissions",
-            )?;
-            self.install_file(
-                staged,
-                &shared.join(Self::PINS_NAME),
-                "0644",
-                &self.config.host.ci_user,
+                "/bin/mv",
+                &["-f", &lane_staged_text, lane_config_text],
+                "publish lane CI host config",
             )
-        })
+        });
+        if let Err(error) = outcome {
+            if let Err(cleanup) = remove_file_if_exists(&lane_staged) {
+                return Err(anyhow::anyhow!(
+                    "{error:#}; cleanup of staged lane config {} also failed: {cleanup:#}",
+                    lane_staged.display()
+                ));
+            }
+            return Err(error);
+        }
+        Ok(())
     }
 
     fn install_maintenance_agents(&self) -> Result<()> {
@@ -597,20 +618,156 @@ fn same_path(left: &Path, right: &Path) -> bool {
         )
 }
 
+fn sibling_path(target: &Path, role: &str) -> Result<PathBuf> {
+    let parent = target
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .with_context(|| format!("path has no parent directory: {}", target.display()))?;
+    let name = target
+        .file_name()
+        .and_then(|name| name.to_str())
+        .with_context(|| format!("path has no UTF-8 file name: {}", target.display()))?;
+    Ok(parent.join(format!(".{name}.{role}.{}", std::process::id())))
+}
+
+fn backup_path_for(target: &Path) -> Result<PathBuf> {
+    sibling_path(target, "previous")
+}
+
+fn staged_path_for(target: &Path) -> Result<PathBuf> {
+    sibling_path(target, "staged")
+}
+
+fn remove_file_if_exists(path: &Path) -> Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error).with_context(|| format!("removing {}", path.display())),
+    }
+}
+
+fn backup_existing_file(target: &Path) -> Result<Option<PathBuf>> {
+    if !target.is_file() {
+        return Ok(None);
+    }
+    let backup = backup_path_for(target)?;
+    remove_file_if_exists(&backup)?;
+    fs::hard_link(target, &backup).with_context(|| {
+        format!(
+            "preserving previous {} at {}",
+            target.display(),
+            backup.display()
+        )
+    })?;
+    Ok(Some(backup))
+}
+
+fn rollback_file(target: &Path, backup: Option<&Path>) -> Result<()> {
+    backup.map_or_else(
+        || {
+            remove_file_if_exists(target).with_context(|| {
+                format!(
+                    "rollback failed removing newly installed {}",
+                    target.display()
+                )
+            })
+        },
+        |backup| {
+            fs::rename(backup, target).with_context(|| {
+                format!(
+                    "rollback failed restoring {} to {}",
+                    backup.display(),
+                    target.display()
+                )
+            })
+        },
+    )
+}
+
+fn rollback_committed(
+    committed: Vec<(PathBuf, Option<PathBuf>)>,
+    error: anyhow::Error,
+) -> anyhow::Error {
+    let mut rollback_errors = Vec::new();
+    for (target, backup) in committed.into_iter().rev() {
+        if let Err(rollback) = rollback_file(&target, backup.as_deref()) {
+            rollback_errors.push(format!("{rollback:#}"));
+        }
+    }
+    if rollback_errors.is_empty() {
+        return error;
+    }
+    anyhow::anyhow!("{error:#}; {}", rollback_errors.join("; "))
+}
+
+fn persist_with_backup(entry: StagedToml) -> Result<(PathBuf, Option<PathBuf>)> {
+    let target = entry.target.clone();
+    let backup = backup_existing_file(&target)?;
+    match entry.persist() {
+        Ok(()) => Ok((target, backup)),
+        Err(error) => {
+            if let Some(backup) = backup
+                && let Err(cleanup) = remove_file_if_exists(&backup)
+            {
+                return Err(anyhow::anyhow!(
+                    "{error:#}; cleanup of backup {} failed: {cleanup:#}",
+                    backup.display()
+                ));
+            }
+            Err(error)
+        }
+    }
+}
+
+fn commit_staged_files<F>(staged: Vec<StagedToml>, finalize: F) -> Result<()>
+where
+    F: FnOnce() -> Result<()>,
+{
+    let mut committed = Vec::with_capacity(staged.len());
+    for entry in staged {
+        match persist_with_backup(entry) {
+            Ok(record) => committed.push(record),
+            Err(error) => return Err(rollback_committed(committed, error)),
+        }
+    }
+    if let Err(error) = finalize() {
+        return Err(rollback_committed(committed, error));
+    }
+    for (_, backup) in committed {
+        if let Some(backup) = backup {
+            remove_file_if_exists(&backup)?;
+        }
+    }
+    Ok(())
+}
+
 /// Swaps `target` for a copy of `source` in one rename, so a process already
 /// running the old file keeps it and the next one starts the new file.
 fn replace_executable(source: &Path, target: &Path) -> Result<()> {
-    let staged = target.with_extension("staged");
+    let staged = staged_path_for(target)?;
+    remove_file_if_exists(&staged)?;
     fs::copy(source, &staged)
         .with_context(|| format!("copying {} to {}", source.display(), staged.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
+    let outcome = (|| -> Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
 
-        fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))
-            .with_context(|| format!("making {} executable", staged.display()))?;
+            fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))
+                .with_context(|| format!("making {} executable", staged.display()))?;
+        }
+        fs::rename(&staged, target).with_context(|| format!("replacing {}", target.display()))
+    })();
+    if let Err(error) = outcome {
+        if let Err(cleanup) = remove_file_if_exists(&staged) {
+            return Err(anyhow::anyhow!(
+                "{error:#}; cleanup of staged executable {} also failed: {cleanup:#}",
+                staged.display()
+            ));
+        }
+        return Err(error);
     }
-    fs::rename(&staged, target).with_context(|| format!("replacing {}", target.display()))
+    Ok(())
 }
 
 pub(super) fn xml(value: &str) -> String {
@@ -809,53 +966,54 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn replace_binary_keeps_matched_pair_on_every_install_step_failure() {
+    fn replace_binary_rolls_back_binary_pins_and_host_config_on_install_failure() {
         use crate::ci::config::CiPins;
 
-        let cases = [
-            (
-                "install_binary",
-                "install service file",
-                "services/bin/kithara-ci",
-            ),
-            (
-                "install_host_config",
-                "install service file",
-                "mac-host.toml",
-            ),
-            (
-                "install_maintenance_agents",
-                "set launch agent ownership",
-                "cleanup.plist",
-            ),
-            (
-                "stage_bridge_agent",
-                "set bridge service ownership",
-                "bridge.plist.pending",
-            ),
-            (
-                "install_pins",
-                "install service file",
-                "shared-bin/pins.toml",
-            ),
-        ];
+        let legacy_host_toml = |root: &Path, build: &Path| {
+            let mut base = fixture().host;
+            base.host_root = root.to_path_buf();
+            base.build_root = Some(build.to_path_buf());
+            base.macos_guest = None;
+            let mut text = toml::to_string_pretty(&base).unwrap();
+            text.push_str(
+                "macos_guest_shared_root = \"/Volumes/KitharaCI/shared\"\n\
+                 macos_guest_user = \"admin\"\n\
+                 macos_guest_xcode_developer_dir = \"/Applications/Xcode.app/Contents/Developer\"\n\
+                 macos_vm_bundle = \"/Volumes/KitharaCI/vm/macos.tart\"\n",
+            );
+            text
+        };
 
-        for (step_name, failure_label, failure_arg) in cases {
+        for case in [
+            "install_maintenance_agents",
+            "stage_bridge_agent",
+            "publish_shared_pins_after_host_config",
+        ] {
             let directory = tempfile::tempdir().unwrap();
+            let host_root = directory.path().join("host");
+            let build_root = directory.path().join("build");
             let mut old_config = fixture();
-            old_config.host.host_root = directory.path().join("host");
-            old_config.host.build_root = Some(directory.path().join("build"));
+            old_config.host.host_root = host_root.clone();
+            old_config.host.build_root = Some(build_root.clone());
             old_config.pins.stable_toolchain = "1.89.0".into();
 
             let mut new_config = old_config.clone();
+            new_config.host.macos_guest = None;
             new_config.pins.stable_toolchain = "1.99.0".into();
 
             let config_path = directory.path().join("mac-host.toml");
             let pins_path = directory.path().join("ci-pins.toml");
-            new_config.host.write(&config_path).unwrap();
+            new_config
+                .host
+                .stage(&config_path)
+                .unwrap()
+                .persist()
+                .unwrap();
             new_config
                 .pins
-                .write_staged(&pins_path, |_| Ok(()))
+                .stage(&pins_path)
+                .unwrap()
+                .persist()
                 .unwrap();
 
             let recording = Recording::default()
@@ -863,55 +1021,174 @@ mod tests {
                 .with_reply(
                     &["/usr/bin/id", "-u", &new_config.host.sync_user],
                     &new_config.host.sync_uid.to_string(),
-                )
-                .with_failure(failure_label, failure_arg);
+                );
             let process = Process::recording(directory.path(), recording);
             let services = ServiceInstaller::new(&new_config, &process);
 
+            let shared_dir = host_root.join("toolchains/shared-bin");
             let shared_binary = services.replaceable_binary();
-            fs::create_dir_all(shared_binary.parent().unwrap()).unwrap();
+            fs::create_dir_all(&shared_dir).unwrap();
             fs::write(&shared_binary, b"previous-binary").unwrap();
 
+            let installed_config = services.installed_config();
+            let shared_config = shared_dir.join(ServiceInstaller::HOST_CONFIG_NAME);
             let installed_pins = services.installed_pins();
-            fs::create_dir_all(installed_pins.parent().unwrap()).unwrap();
-            fs::create_dir_all(services.agent_root()).unwrap();
-            fs::create_dir_all(services.service_root().join("bridge")).unwrap();
+            let shared_pins = shared_dir.join(ServiceInstaller::PINS_NAME);
+            fs::create_dir_all(services.service_root()).unwrap();
+
+            let old_host_text = legacy_host_toml(&host_root, &build_root);
+            fs::write(&installed_config, &old_host_text).unwrap();
+            fs::write(&shared_config, &old_host_text).unwrap();
             old_config
                 .pins
-                .write_staged(&installed_pins, |_| Ok(()))
+                .stage(&installed_pins)
+                .unwrap()
+                .persist()
                 .unwrap();
+            if case != "publish_shared_pins_after_host_config" {
+                old_config
+                    .pins
+                    .stage(&shared_pins)
+                    .unwrap()
+                    .persist()
+                    .unwrap();
+            }
+
+            match case {
+                "install_maintenance_agents" => {
+                    // Omit agent_root so writing cleanup plist fails with ENOENT.
+                }
+                "stage_bridge_agent" => {
+                    fs::create_dir_all(services.agent_root()).unwrap();
+                    // Omit services/bridge so writing pending bridge plist fails with ENOENT.
+                }
+                "publish_shared_pins_after_host_config" => {
+                    fs::create_dir_all(services.agent_root()).unwrap();
+                    fs::create_dir_all(services.service_root().join("bridge")).unwrap();
+                    // Make shared-bin/pins.toml a non-empty directory so persist fails with
+                    // EISDIR/ENOTEMPTY after host configs and services/pins.toml were committed.
+                    fs::create_dir_all(shared_pins.join("blocker")).unwrap();
+                }
+                _ => unreachable!(),
+            }
 
             let outcome = services
                 .replace_binary_with_rollback(|_| services.install(&config_path, &pins_path));
             assert!(
                 outcome.is_err(),
-                "{step_name}: install failure must surface as error"
+                "{case}: install failure must surface as error"
             );
             assert!(
                 fs::read(&shared_binary).unwrap() == b"previous-binary",
-                "{step_name}: shared-bin/kithara-ci must roll back to the previous binary"
+                "{case}: shared-bin/kithara-ci must roll back to the previous binary"
             );
-            assert!(
-                !shared_binary.with_extension("previous").exists(),
-                "{step_name}: rollback backup must be removed"
+            let actual_host = fs::read_to_string(&installed_config).unwrap();
+            assert_eq!(
+                actual_host, old_host_text,
+                "{case}: services/mac-host.toml must stay on the legacy schema matching the rolled-back binary"
             );
-            let reader_pins = CiPins::load(&installed_pins).unwrap_or_else(|error| {
-                panic!("{step_name}: reader must parse pins.toml: {error:#}")
-            });
+            let actual_shared_host = fs::read_to_string(&shared_config).unwrap();
+            assert_eq!(
+                actual_shared_host, old_host_text,
+                "{case}: shared-bin/mac-host.toml must stay on the legacy schema matching the rolled-back binary"
+            );
+            let reader_pins = CiPins::load(&installed_pins)
+                .unwrap_or_else(|error| panic!("{case}: reader must parse pins.toml: {error:#}"));
             assert_eq!(
                 reader_pins.stable_toolchain, "1.89.0",
-                "{step_name}: pins.toml must stay on the previous version matching the rolled-back binary"
+                "{case}: services/pins.toml must stay on the previous version matching the rolled-back binary"
             );
-            let temp_leftovers: Vec<_> = fs::read_dir(services.service_root())
-                .unwrap()
-                .filter_map(Result::ok)
-                .map(|entry| entry.file_name().to_string_lossy().into_owned())
-                .filter(|name| name.contains(".tmp"))
-                .collect();
-            assert!(
-                temp_leftovers.is_empty(),
-                "{step_name}: staged pin temp files left behind: {temp_leftovers:?}"
-            );
+            if case != "publish_shared_pins_after_host_config" {
+                let guest_pins = CiPins::load(&shared_pins).unwrap_or_else(|error| {
+                    panic!("{case}: reader must parse shared-bin/pins.toml: {error:#}")
+                });
+                assert_eq!(
+                    guest_pins.stable_toolchain, "1.89.0",
+                    "{case}: shared-bin/pins.toml must match services/pins.toml"
+                );
+            }
+            for dir in [services.service_root(), shared_dir] {
+                let leftovers: Vec<_> = fs::read_dir(&dir)
+                    .unwrap()
+                    .filter_map(Result::ok)
+                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                    .filter(|name| name.contains(".tmp") || name.contains(".previous"))
+                    .collect();
+                assert!(
+                    leftovers.is_empty(),
+                    "{case}: temp/backup files left behind in {}: {leftovers:?}",
+                    dir.display()
+                );
+            }
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn replace_binary_surfaces_rollback_error_when_restore_fails() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut config = fixture();
+        config.host.host_root = directory.path().join("host");
+        let process = Process::recording(directory.path(), Recording::default());
+        let services = ServiceInstaller::new(&config, &process);
+
+        let shared_binary = services.replaceable_binary();
+        fs::create_dir_all(shared_binary.parent().unwrap()).unwrap();
+        fs::write(&shared_binary, b"previous-binary").unwrap();
+
+        let error = services
+            .replace_binary_with_rollback(|target| {
+                // Force rollback rename to fail with EISDIR by replacing the target with a
+                // non-empty directory before publish returns its own error.
+                fs::remove_file(target).unwrap();
+                fs::create_dir_all(target.join("block-rollback")).unwrap();
+                bail!("simulated install-services failure")
+            })
+            .expect_err("failed publish with failed rollback must return error");
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("simulated install-services failure"),
+            "must preserve original publish error: {message}"
+        );
+        assert!(
+            message.contains("rollback"),
+            "must surface rollback failure in returned error: {message}"
+        );
+    }
+
+    #[test]
+    fn commit_staged_files_rolls_back_all_targets_and_surfaces_rollback_errors() {
+        use crate::ci::config::stage_toml;
+
+        let directory = tempfile::tempdir().unwrap();
+        let first = directory.path().join("mac-host.toml");
+        let second = directory.path().join("pins.toml");
+        fs::write(&first, "legacy = true\n").unwrap();
+        fs::write(&second, "version = \"old\"\n").unwrap();
+
+        let staged = vec![
+            stage_toml(&first, "CI host profile", "legacy = false\n").unwrap(),
+            stage_toml(&second, "CI pins", "version = \"new\"\n").unwrap(),
+        ];
+        let error = commit_staged_files(staged, || bail!("lane config mv failed"))
+            .expect_err("finalize error must roll back committed files");
+        assert!(format!("{error:#}").contains("lane config mv failed"));
+        assert_eq!(fs::read_to_string(&first).unwrap(), "legacy = true\n");
+        assert_eq!(fs::read_to_string(&second).unwrap(), "version = \"old\"\n");
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 2);
+
+        let staged = vec![
+            stage_toml(&first, "CI host profile", "legacy = false\n").unwrap(),
+            stage_toml(&second, "CI pins", "version = \"new\"\n").unwrap(),
+        ];
+        let error = commit_staged_files(staged, || {
+            fs::remove_file(&first).unwrap();
+            fs::create_dir_all(first.join("block-rollback")).unwrap();
+            bail!("lane config mv failed")
+        })
+        .expect_err("rollback error must surface alongside finalize error");
+        let message = format!("{error:#}");
+        assert!(message.contains("lane config mv failed"), "{message}");
+        assert!(message.contains("rollback"), "{message}");
     }
 }

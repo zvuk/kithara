@@ -174,9 +174,9 @@ impl CiHost {
         Ok(host)
     }
 
-    pub(crate) fn write(&self, path: &Path) -> Result<()> {
+    pub(crate) fn stage(&self, path: &Path) -> Result<super::StagedToml> {
         let text = toml::to_string_pretty(self).context("serializing CI host profile")?;
-        fs::write(path, text).with_context(|| format!("writing CI host profile {}", path.display()))
+        super::stage_toml(path, "CI host profile", &text)
     }
 
     pub(crate) fn validate(&self) -> Result<()> {
@@ -566,7 +566,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("host.toml");
         let host = super::super::fixture().host;
-        host.write(&path).unwrap();
+        host.stage(&path).unwrap().persist().unwrap();
         let text = fs::read_to_string(&path).unwrap();
         let without: String = text
             .lines()
@@ -588,7 +588,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("host.toml");
         let host = super::super::fixture().host;
-        host.write(&path).unwrap();
+        host.stage(&path).unwrap().persist().unwrap();
         let text = fs::read_to_string(&path).unwrap();
         let without: String = text
             .lines()
@@ -620,7 +620,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("host.toml");
         let host = super::super::fixture().host;
-        host.write(&path).unwrap();
+        host.stage(&path).unwrap().persist().unwrap();
         let text = fs::read_to_string(&path).unwrap();
         let without: String = text
             .lines()
@@ -655,7 +655,12 @@ mod tests {
     fn ci_host_load_accepts_a_profile_with_no_windows_guest() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("host.toml");
-        super::super::fixture().host.write(&path).unwrap();
+        super::super::fixture()
+            .host
+            .stage(&path)
+            .unwrap()
+            .persist()
+            .unwrap();
 
         assert!(CiHost::load(&path).unwrap().windows.is_none());
     }
@@ -670,7 +675,7 @@ mod tests {
             memory_mib: 8192,
             data_disk_gib: 80,
         });
-        host.write(&path).unwrap();
+        host.stage(&path).unwrap().persist().unwrap();
 
         assert_eq!(
             CiHost::load(&path).unwrap().windows.unwrap().data_disk_gib,
@@ -684,7 +689,7 @@ mod tests {
         let path = directory.path().join("host.toml");
         let mut host = super::super::fixture().host;
         host.build_cache_size = "25GiB".to_owned();
-        host.write(&path).unwrap();
+        host.stage(&path).unwrap().persist().unwrap();
 
         let error = CiHost::load(&path).unwrap_err();
 
@@ -843,7 +848,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("ci-host.toml");
         let host = super::super::fixture().host;
-        host.write(&path).unwrap();
+        host.stage(&path).unwrap().persist().unwrap();
         let mut emitted: toml::Table = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         for key in [
             "always_on_agents",
@@ -913,7 +918,7 @@ mod tests {
         let migrated =
             CiHost::load(&path).expect("load must tolerate removed top-level macOS VM keys");
         assert!(migrated.macos_guest.is_none());
-        migrated.write(&path).unwrap();
+        migrated.stage(&path).unwrap().persist().unwrap();
         let rewritten = fs::read_to_string(&path).unwrap();
         for key in consts::REMOVED_MACOS_GUEST_KEYS {
             assert!(

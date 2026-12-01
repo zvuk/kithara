@@ -1,6 +1,7 @@
 mod host;
 mod pins;
 mod profile;
+mod staged;
 
 #[cfg(test)]
 pub(crate) use host::MacosGuest;
@@ -12,3 +13,4 @@ pub(crate) use pins::CiPins;
 pub(crate) use profile::CiConfig;
 #[cfg(test)]
 pub(crate) use profile::fixture;
+pub(crate) use staged::{StagedToml, stage_toml};
