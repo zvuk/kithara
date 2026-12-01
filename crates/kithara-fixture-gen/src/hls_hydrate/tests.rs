@@ -536,15 +536,18 @@ fn transfer_rejects_changed_etag_or_total_across_resume(
 #[kithara::test(native, flash(false))]
 fn transfer_completes_slow_progressing_non_resumable_body_longer_than_stall() {
     let srv = LoopbackServer::spawn_raw(|s, _, _| {
-        write_stall(s, "", 16, b"");
-        for chunk in [b"aaaa", b"bbbb", b"cccc", b"dddd"] {
-            kithara_platform::thread::sleep(Duration::from_millis(70));
+        write_stall(s, "", 28, b"");
+        for chunk in [
+            b"aaaa", b"bbbb", b"cccc", b"dddd", b"eeee", b"ffff", b"gggg",
+        ] {
+            kithara_platform::thread::sleep(Duration::from_millis(75));
             let _ = (s.write_all(chunk), s.flush());
         }
     });
-    let (bytes, reqs) = transfer(&srv.url("slow"), ResumePolicy::None).expect("slow");
+    let (bytes, reqs) =
+        transfer_timed(&srv.url("slow"), 400, 5_000, ResumePolicy::None).expect("slow");
     let _ = srv.finish();
-    assert_eq!((bytes, reqs), (b"aaaabbbbccccdddd".to_vec(), 1));
+    assert_eq!((bytes, reqs), (b"aaaabbbbccccddddeeeeffffgggg".to_vec(), 1));
 }
 
 #[kithara::test(native, flash(false))]
@@ -647,9 +650,16 @@ fn hydrate_drm_preserves_multi_byterange_segments_sharing_uri_and_decrypt_bundle
     let (drm_dir, drm_bytes) = hydrate_ok("drm", &srv.url("master.m3u8"), &opts());
     drop(srv.finish());
 
-    let pls = all_playlists(drm_dir.path(), &manifest(&drm_bytes));
-    assert_eq!(pls.len(), 2);
-    assert!(pls.iter().any(|p| p.contains(":4@0") && p.contains(":4@4")));
+    let drm = manifest(&drm_bytes);
+    let variants: Vec<_> = drm
+        .resources
+        .iter()
+        .filter(|r| r.content_type == "application/vnd.apple.mpegurl" && r.route != drm.master)
+        .map(|r| std::fs::read_to_string(drm_dir.path().join(&r.file)).expect("variant"))
+        .collect();
+    assert_eq!(variants.len(), 1);
+    assert!(variants[0].contains("#EXT-X-BYTERANGE:4@0"));
+    assert!(variants[0].contains("#EXT-X-BYTERANGE:4@4"));
 
     let err = decrypt_err_unchanged(drm_dir.path(), &drm_bytes);
     assert!(
@@ -759,17 +769,36 @@ enum SegResumeMode {
 }
 
 #[kithara::test(native, flash(false))]
-#[case::strong_etag("ETag: \"seg-v1\"\r\n", SegResumeMode::StrongEtag, b"abcdef")]
-#[case::no_validator("", SegResumeMode::NoValidator, b"ABCDEF")]
-#[case::weak_etag("ETag: W/\"v1\"\r\n", SegResumeMode::NoValidator, b"ABCDEF")]
-#[case::unquoted_etag("ETag: v1\r\n", SegResumeMode::NoValidator, b"ABCDEF")]
+#[case::strong_etag(
+    "ETag: \"seg-v1\"\r\n",
+    "\"seg-v1\"",
+    SegResumeMode::StrongEtag,
+    b"abcdef"
+)]
+#[case::strong_etag_omitted_last_modified(
+    "ETag: \"seg-v1\"\r\nLast-Modified: Wed, 21 Oct 2015 07:28:00 GMT\r\n",
+    "\"seg-v1\"",
+    SegResumeMode::StrongEtag,
+    b"abcdef"
+)]
+#[case::obs_text_etag(
+    "ETag: \"seg-\u{00e9}\"\r\n",
+    "\"seg-\u{00e9}\"",
+    SegResumeMode::StrongEtag,
+    b"abcdef"
+)]
+#[case::no_validator("", "", SegResumeMode::NoValidator, b"ABCDEF")]
+#[case::weak_etag("ETag: W/\"v1\"\r\n", "", SegResumeMode::NoValidator, b"ABCDEF")]
+#[case::unquoted_etag("ETag: v1\r\n", "", SegResumeMode::NoValidator, b"ABCDEF")]
 #[case::last_modified(
     "Last-Modified: Wed, 21 Oct 2015 07:28:00 GMT\r\n",
+    "",
     SegResumeMode::NoValidator,
     b"ABCDEF"
 )]
 fn hydrate_media_resume_requires_strong_etag(
     #[case] init_hdr: &'static str,
+    #[case] expected_etag: &'static str,
     #[case] mode: SegResumeMode,
     #[case] expected: &'static [u8],
 ) {
@@ -778,10 +807,13 @@ fn hydrate_media_resume_requires_strong_etag(
         "/master.m3u8" => write_http(s, "200 OK", "", MASTER_V1),
         "/v1.m3u8" => write_http(s, "200 OK", "", V1_PLAIN),
         "/seg.m4s" if mode == SegResumeMode::StrongEtag && lower.contains("range: bytes=3-") => {
-            assert!(lower.contains("if-range: \"seg-v1\""), "{lower}");
+            assert!(
+                lower.contains(&format!("if-range: {expected_etag}")),
+                "{lower}"
+            );
             write_206(
                 s,
-                "ETag: \"seg-v1\"\r\nContent-Range: bytes 3-5/6\r\n",
+                &format!("ETag: {expected_etag}\r\nContent-Range: bytes 3-5/6\r\n"),
                 b"def",
             );
         }
@@ -813,11 +845,13 @@ fn hydrate_media_resume_requires_strong_etag(
 enum IncompatibleResume {
     Fresh200,
     ChangedEtag206,
+    Overflow206,
 }
 
 #[kithara::test(native, flash(false))]
 #[case::fresh_200(IncompatibleResume::Fresh200, 2)]
 #[case::changed_etag_206(IncompatibleResume::ChangedEtag206, 3)]
+#[case::overflow_206(IncompatibleResume::Overflow206, 3)]
 fn validated_resume_handles_200_and_restarts_incompatible_206(
     #[case] mode: IncompatibleResume,
     #[case] expected_requests: u64,
@@ -832,6 +866,15 @@ fn validated_resume_handles_200_and_restarts_incompatible_206(
                 }
                 IncompatibleResume::ChangedEtag206 => {
                     write_206(s, "ETag: \"v2\"\r\nContent-Range: bytes 3-5/6\r\n", b"old");
+                }
+                IncompatibleResume::Overflow206 => {
+                    let _ = s.write_all(
+                        b"HTTP/1.1 206 Partial Content\r\n\
+                          ETag: \"v1\"\r\nContent-Range: bytes 3-5/6\r\n\
+                          Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n\
+                          4\r\ndefg\r\n0\r\n\r\n",
+                    );
+                    let _ = s.flush();
                 }
             }
         } else if attempts == 1 {
@@ -1032,8 +1075,31 @@ fn status_failures_redact_query_and_scope_credential_hints(
 ) {
     let srv = LoopbackServer::serve(vec![("/master.m3u8", status, b"err".to_vec())]);
     let url = srv.url("master.m3u8?token=must-not-leak");
-    let msg = hydrate_err("bundle", &url, &opts()).to_string();
+    let err = hydrate_err("bundle", &url, &opts());
     drop(srv.finish());
+    match hint {
+        CredentialHint::Named => assert!(
+            matches!(
+                err,
+                HydrateError::AuthStatus {
+                    status: StatusCode::UNAUTHORIZED,
+                    ..
+                }
+            ),
+            "{err}"
+        ),
+        CredentialHint::Omitted => assert!(
+            matches!(
+                err,
+                HydrateError::Status {
+                    status: StatusCode::INTERNAL_SERVER_ERROR,
+                    ..
+                }
+            ),
+            "{err}"
+        ),
+    }
+    let msg = err.to_string();
     assert!(
         !msg.contains("must-not-leak") && msg.contains(expected),
         "{msg}"

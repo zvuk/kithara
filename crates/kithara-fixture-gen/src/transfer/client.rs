@@ -52,7 +52,7 @@ struct AttemptParams {
     policy: ResumePolicy,
     refresh: &'static [&'static str],
     url: Url,
-    validator: Option<String>,
+    validator: Option<HeaderValue>,
 }
 
 enum AttemptOutcome {
@@ -188,8 +188,12 @@ async fn read_body_chunks(
     }
 }
 
-async fn send_attempt(params: &AttemptParams) -> Result<Response, AttemptOutcome> {
+async fn send_attempt(
+    params: &AttemptParams,
+    started_tx: &mpsc::SyncSender<Option<Duration>>,
+) -> Result<Response, AttemptOutcome> {
     let Ok(remaining) = params.deadline.remaining(&params.url) else {
+        let _ = started_tx.send(None);
         return Err(AttemptOutcome::BudgetExpired { status: None });
     };
     let mut request = params
@@ -199,12 +203,11 @@ async fn send_attempt(params: &AttemptParams) -> Result<Response, AttemptOutcome
         .timeout(remaining);
     if params.offset > 0 {
         request = request.header(RANGE, format!("bytes={}-", params.offset));
-        if let Some(value) = &params.validator
-            && let Ok(header) = HeaderValue::from_str(value)
-        {
-            request = request.header(IF_RANGE, header);
+        if let Some(value) = &params.validator {
+            request = request.header(IF_RANGE, value.clone());
         }
     }
+    let _ = started_tx.send(Some(remaining));
     request.send().await.map_err(|source| {
         if source.is_timeout() {
             AttemptOutcome::ResponseTimeout
@@ -253,8 +256,9 @@ fn prepare_attempt_response(
 async fn run_attempt(
     params: &AttemptParams,
     mut state: TransferState,
+    started_tx: mpsc::SyncSender<Option<Duration>>,
 ) -> (TransferState, AttemptOutcome) {
-    let mut response = match send_attempt(params).await {
+    let mut response = match send_attempt(params, &started_tx).await {
         Ok(response) => response,
         Err(outcome) => return (state, outcome),
     };
@@ -281,6 +285,14 @@ async fn run_attempt(
         ChunkRead::BudgetExpired => AttemptOutcome::BudgetExpired {
             status: Some(status),
         },
+        ChunkRead::Fatal(_)
+            if params.policy == ResumePolicy::Validated
+                && params.offset > 0
+                && status == StatusCode::PARTIAL_CONTENT =>
+        {
+            state.reset_body();
+            AttemptOutcome::Restart { status }
+        }
         ChunkRead::Fatal(error) => AttemptOutcome::Fatal {
             status: Some(status),
             error,
@@ -291,9 +303,10 @@ async fn run_attempt(
 
 fn execute_attempt(
     req: &TransferRequest<'_>,
-    state: TransferState,
+    observer: &dyn TransferObserver,
+    state: &mut TransferState,
     offset: u64,
-) -> Result<(TransferState, AttemptOutcome), TransferError> {
+) -> Result<AttemptOutcome, TransferError> {
     let params = AttemptParams {
         client: req.client.client.clone(),
         deadline: req.deadline,
@@ -302,17 +315,28 @@ fn execute_attempt(
         policy: req.resume,
         refresh: req.refresh,
         url: req.url.clone(),
-        validator: state.if_range_value(req.resume).map(str::to_owned),
+        validator: state.if_range_value(req.resume),
     };
+    let prior_requests = state.requests_started;
+    let moved_state = mem::take(state);
+    state.requests_started = prior_requests;
+    let (started_tx, started_rx) = mpsc::sync_channel(1);
     let (done_tx, done_rx) = mpsc::sync_channel(1);
     drop(task::spawn_on(&req.client.handle, async move {
-        let res = run_attempt(&params, state).await;
+        let res = run_attempt(&params, moved_state, started_tx).await;
         drop(done_tx.send(res));
     }));
-    done_rx.recv().map_err(|source| TransferError::Body {
+    if let Ok(Some(remaining)) = started_rx.recv() {
+        state.requests_started = prior_requests + 1;
+        observer.on_request(state.requests_started, offset, remaining);
+    }
+    let (mut next_state, outcome) = done_rx.recv().map_err(|source| TransferError::Body {
         url: RedactedUrl::new(req.url),
         source: io::Error::other(source),
-    })
+    })?;
+    next_state.requests_started = state.requests_started;
+    *state = next_state;
+    Ok(outcome)
 }
 
 fn incomplete_error(
@@ -384,15 +408,11 @@ fn download_loop(
         } else {
             0
         };
-        let remaining = req.deadline.remaining(req.url).inspect_err(|_| {
+        let _ = req.deadline.remaining(req.url).inspect_err(|_| {
             observer.on_budget_expired(state.requests_started, offset);
         })?;
-        state.requests_started += 1;
-        observer.on_request(state.requests_started, offset, remaining);
 
-        let moved_state = mem::take(state);
-        let (next_state, outcome) = execute_attempt(req, moved_state, offset)?;
-        *state = next_state;
+        let outcome = execute_attempt(req, observer, state, offset)?;
 
         match outcome {
             AttemptOutcome::ResponseTimeout => {

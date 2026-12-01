@@ -1,6 +1,6 @@
 use reqwest::{
     Response, StatusCode,
-    header::{CONTENT_LENGTH, CONTENT_RANGE, ETAG, HeaderName, LAST_MODIFIED},
+    header::{CONTENT_LENGTH, CONTENT_RANGE, ETAG, HeaderName, HeaderValue, LAST_MODIFIED},
 };
 use url::Url;
 
@@ -27,29 +27,28 @@ pub(super) enum ResumedResponse {
 #[derive(Default)]
 pub(super) struct TransferState {
     pub(super) bytes: Vec<u8>,
-    pub(super) etag: Option<String>,
+    pub(super) etag: Option<HeaderValue>,
     pub(super) expected_total: Option<u64>,
     pub(super) final_url: Option<Url>,
-    pub(super) last_modified: Option<String>,
+    pub(super) last_modified: Option<HeaderValue>,
     pub(super) requests_started: u64,
 }
 
-fn is_strong_etag(raw: &str) -> bool {
-    raw.strip_prefix('"')
-        .and_then(|rest| rest.strip_suffix('"'))
+fn is_strong_etag(raw: &[u8]) -> bool {
+    raw.strip_prefix(b"\"")
+        .and_then(|rest| rest.strip_suffix(b"\""))
         .is_some_and(|inner| {
             inner
-                .bytes()
-                .all(|byte| byte == b'!' || (b'#'..=b'~').contains(&byte))
+                .iter()
+                .all(|&byte| byte == b'!' || (b'#'..=b'~').contains(&byte) || byte >= 0x80)
         })
 }
 
 impl TransferState {
-    fn strong_etag(&self) -> Option<&str> {
+    fn strong_etag(&self) -> Option<&HeaderValue> {
         self.etag
-            .as_deref()
-            .map(str::trim)
-            .filter(|etag| is_strong_etag(etag))
+            .as_ref()
+            .filter(|etag| is_strong_etag(etag.as_bytes()))
     }
 
     pub(super) fn can_resume(&self, policy: ResumePolicy) -> bool {
@@ -60,16 +59,19 @@ impl TransferState {
         }
     }
 
-    pub(super) fn if_range_value(&self, policy: ResumePolicy) -> Option<&str> {
+    pub(super) fn if_range_value(&self, policy: ResumePolicy) -> Option<HeaderValue> {
         match policy {
             ResumePolicy::None => None,
-            ResumePolicy::Validated => self.strong_etag(),
-            ResumePolicy::Verified => self.strong_etag().or_else(|| {
-                self.etag
-                    .is_none()
-                    .then_some(self.last_modified.as_deref())
-                    .flatten()
-            }),
+            ResumePolicy::Validated => self.strong_etag().cloned(),
+            ResumePolicy::Verified => self
+                .strong_etag()
+                .or_else(|| {
+                    self.etag
+                        .is_none()
+                        .then_some(self.last_modified.as_ref())
+                        .flatten()
+                })
+                .cloned(),
         }
     }
 
@@ -83,11 +85,16 @@ impl TransferState {
 
     fn record_initial_validators(&mut self, response: &Response) {
         self.final_url = Some(response.url().clone());
-        self.etag = single_header_string(response, ETAG);
-        self.last_modified = single_header_string(response, LAST_MODIFIED);
+        self.etag = single_header_value(response, ETAG);
+        self.last_modified = single_header_value(response, LAST_MODIFIED);
     }
 
-    fn check_validators(&self, response: &Response, url: &Url) -> Result<(), TransferError> {
+    fn check_validators(
+        &self,
+        response: &Response,
+        url: &Url,
+        policy: ResumePolicy,
+    ) -> Result<(), TransferError> {
         if let Some(prev_url) = &self.final_url
             && response.url() != prev_url
         {
@@ -96,23 +103,25 @@ impl TransferState {
                 reason: "redirect target URL changed across transfer".to_owned(),
             });
         }
-        let resp_etag = single_header_string(response, ETAG);
+        let resp_etag = single_header_value(response, ETAG);
         if let Some(prev) = &self.etag
-            && resp_etag.as_deref() != Some(prev.as_str())
+            && resp_etag.as_ref() != Some(prev)
         {
             return Err(TransferError::Changed {
                 url: RedactedUrl::new(url),
                 reason: "ETag changed across transfer".to_owned(),
             });
         }
-        let resp_modified = single_header_string(response, LAST_MODIFIED);
-        if let Some(prev) = &self.last_modified
-            && resp_modified.as_deref() != Some(prev.as_str())
-        {
-            return Err(TransferError::Changed {
-                url: RedactedUrl::new(url),
-                reason: "Last-Modified changed across transfer".to_owned(),
-            });
+        if policy != ResumePolicy::Validated && self.strong_etag().is_none() {
+            let resp_modified = single_header_value(response, LAST_MODIFIED);
+            if let Some(prev) = &self.last_modified
+                && resp_modified.as_ref() != Some(prev)
+            {
+                return Err(TransferError::Changed {
+                    url: RedactedUrl::new(url),
+                    reason: "Last-Modified changed across transfer".to_owned(),
+                });
+            }
         }
         Ok(())
     }
@@ -134,13 +143,23 @@ fn parse_content_range(raw: &str) -> Option<ContentRange> {
     (start <= end && end < total).then_some(ContentRange { start, end, total })
 }
 
-fn single_header_string(response: &Response, name: HeaderName) -> Option<String> {
+fn trim_ows(mut bytes: &[u8]) -> &[u8] {
+    while let Some((b' ' | b'\t', rest)) = bytes.split_first() {
+        bytes = rest;
+    }
+    while let Some((b' ' | b'\t', rest)) = bytes.split_last() {
+        bytes = rest;
+    }
+    bytes
+}
+
+fn single_header_value(response: &Response, name: HeaderName) -> Option<HeaderValue> {
     let mut values = response.headers().get_all(name).iter();
     let first = values.next()?;
     if values.next().is_some() {
         return None;
     }
-    first.to_str().ok().map(|value| value.trim().to_owned())
+    HeaderValue::from_bytes(trim_ows(first.as_bytes())).ok()
 }
 
 fn resume_error(url: &Url, offset: u64, status: StatusCode) -> TransferError {
@@ -212,8 +231,8 @@ fn parse_checked_content_range(
     content_length: Option<u64>,
 ) -> Result<ContentRange, TransferError> {
     let status = response.status();
-    let Some(range) =
-        single_header_string(response, CONTENT_RANGE).and_then(|s| parse_content_range(&s))
+    let Some(range) = single_header_value(response, CONTENT_RANGE)
+        .and_then(|value| value.to_str().ok().and_then(parse_content_range))
     else {
         return Err(resume_error(url, offset, status));
     };
@@ -244,8 +263,9 @@ fn validate_strict_resumed(
     response: &Response,
     url: &Url,
     offset: u64,
+    policy: ResumePolicy,
 ) -> Result<Option<u64>, TransferError> {
-    state.check_validators(response, url)?;
+    state.check_validators(response, url, policy)?;
     let content_length = parse_content_length(response, url)?;
     let status = response.status();
     if status == StatusCode::OK {
@@ -287,7 +307,7 @@ pub(super) fn validate_resumed_response(
             state.reset_body();
             return validate_initial_response(state, response, url).map(ResumedResponse::Expected);
         }
-        return match validate_strict_resumed(state, response, url, offset) {
+        return match validate_strict_resumed(state, response, url, offset, policy) {
             Ok(expected) => Ok(ResumedResponse::Expected(expected)),
             Err(TransferError::Changed { .. } | TransferError::Resume { .. }) => {
                 state.reset_body();
@@ -296,5 +316,5 @@ pub(super) fn validate_resumed_response(
             Err(other) => Err(other),
         };
     }
-    validate_strict_resumed(state, response, url, offset).map(ResumedResponse::Expected)
+    validate_strict_resumed(state, response, url, offset, policy).map(ResumedResponse::Expected)
 }
