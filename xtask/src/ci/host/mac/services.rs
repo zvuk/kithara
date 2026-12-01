@@ -45,6 +45,7 @@ impl<'a> ServiceInstaller<'a> {
     /// from, so they run the default branch's code rather than the code of the
     /// last provisioning pass.
     pub(super) fn replace_binary(&self) -> Result<()> {
+        require_macos()?;
         let source = std::env::current_exe().context("resolving current CI executable")?;
         let target = self.replaceable_binary();
         if let Some(parent) = target.parent() {

@@ -131,7 +131,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  just platform apple ios
+  just platform apple ios --skip-build
     KITHARA_LOCAL_DEV=1
     RUSTUP_TOOLCHAIN=1.100.0
 # apple-ios / branch
@@ -141,7 +141,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  just platform apple ios
+  just platform apple ios --skip-build
     KITHARA_LOCAL_DEV=1
     RUSTUP_TOOLCHAIN=1.100.0
 # apple-ios / platforms
@@ -151,7 +151,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  just platform apple ios
+  just platform apple ios --skip-build
     KITHARA_LOCAL_DEV=1
     RUSTUP_TOOLCHAIN=1.100.0
 # apple-ios / merge-request
@@ -161,7 +161,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  just platform apple ios
+  just platform apple ios --skip-build
     KITHARA_LOCAL_DEV=1
     RUSTUP_TOOLCHAIN=1.100.0
 # apple-ios / quarantine
@@ -171,7 +171,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  just platform apple ios
+  just platform apple ios --skip-build
     KITHARA_LOCAL_DEV=1
     RUSTUP_TOOLCHAIN=1.100.0
 # apple-ios / main
@@ -181,7 +181,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  just platform apple ios
+  just platform apple ios --skip-build
     KITHARA_LOCAL_DEV=1
     RUSTUP_TOOLCHAIN=1.100.0
 # apple-ios / nightly
@@ -191,7 +191,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  just platform apple ios
+  just platform apple ios --skip-build
     KITHARA_LOCAL_DEV=1
     RUSTUP_TOOLCHAIN=1.100.0
 # apple-ios / weekly
@@ -201,7 +201,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  just platform apple ios
+  just platform apple ios --skip-build
     KITHARA_LOCAL_DEV=1
     RUSTUP_TOOLCHAIN=1.100.0
 # apple-ios / release
@@ -211,7 +211,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  just platform apple ios
+  just platform apple ios --skip-build
     KITHARA_LOCAL_DEV=1
     RUSTUP_TOOLCHAIN=1.100.0
 # apple-ios-test / bench
@@ -225,7 +225,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   <root>/target/debug/test_server
     RUSTUP_TOOLCHAIN=1.100.0
-    TEST_SERVER_PORT=3444
+    TEST_SERVER_PORT=0
   xcrun simctl delete kithara-apple-ios-test
     RUSTUP_TOOLCHAIN=1.100.0
   xcrun simctl create kithara-apple-ios-test com.apple.CoreSimulator.SimDeviceType.iPhone-17
@@ -233,7 +233,7 @@
   just platform apple test --skip-build
     KITHARA_IOS_DESTINATION=platform=iOS Simulator,id=<simulator>
     KITHARA_LOCAL_DEV=1
-    KITHARA_TEST_SERVER_URL=http://127.0.0.1:3444
+    KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
     RUSTUP_TOOLCHAIN=1.100.0
   xcrun simctl delete <simulator>
     RUSTUP_TOOLCHAIN=1.100.0
@@ -250,7 +250,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   <root>/target/debug/test_server
     RUSTUP_TOOLCHAIN=1.100.0
-    TEST_SERVER_PORT=3444
+    TEST_SERVER_PORT=0
   xcrun simctl delete kithara-apple-ios-test
     RUSTUP_TOOLCHAIN=1.100.0
   xcrun simctl create kithara-apple-ios-test com.apple.CoreSimulator.SimDeviceType.iPhone-17
@@ -258,7 +258,7 @@
   just platform apple test --skip-build
     KITHARA_IOS_DESTINATION=platform=iOS Simulator,id=<simulator>
     KITHARA_LOCAL_DEV=1
-    KITHARA_TEST_SERVER_URL=http://127.0.0.1:3444
+    KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
     RUSTUP_TOOLCHAIN=1.100.0
   xcrun simctl delete <simulator>
     RUSTUP_TOOLCHAIN=1.100.0
@@ -275,7 +275,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   <root>/target/debug/test_server
     RUSTUP_TOOLCHAIN=1.100.0
-    TEST_SERVER_PORT=3444
+    TEST_SERVER_PORT=0
   xcrun simctl delete kithara-apple-ios-test
     RUSTUP_TOOLCHAIN=1.100.0
   xcrun simctl create kithara-apple-ios-test com.apple.CoreSimulator.SimDeviceType.iPhone-17
@@ -283,7 +283,7 @@
   just platform apple test --skip-build
     KITHARA_IOS_DESTINATION=platform=iOS Simulator,id=<simulator>
     KITHARA_LOCAL_DEV=1
-    KITHARA_TEST_SERVER_URL=http://127.0.0.1:3444
+    KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
     RUSTUP_TOOLCHAIN=1.100.0
   xcrun simctl delete <simulator>
     RUSTUP_TOOLCHAIN=1.100.0
@@ -300,7 +300,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   <root>/target/debug/test_server
     RUSTUP_TOOLCHAIN=1.100.0
-    TEST_SERVER_PORT=3444
+    TEST_SERVER_PORT=0
   xcrun simctl delete kithara-apple-ios-test
     RUSTUP_TOOLCHAIN=1.100.0
   xcrun simctl create kithara-apple-ios-test com.apple.CoreSimulator.SimDeviceType.iPhone-17
@@ -308,7 +308,7 @@
   just platform apple test --skip-build
     KITHARA_IOS_DESTINATION=platform=iOS Simulator,id=<simulator>
     KITHARA_LOCAL_DEV=1
-    KITHARA_TEST_SERVER_URL=http://127.0.0.1:3444
+    KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
     RUSTUP_TOOLCHAIN=1.100.0
   xcrun simctl delete <simulator>
     RUSTUP_TOOLCHAIN=1.100.0
@@ -325,7 +325,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   <root>/target/debug/test_server
     RUSTUP_TOOLCHAIN=1.100.0
-    TEST_SERVER_PORT=3444
+    TEST_SERVER_PORT=0
   xcrun simctl delete kithara-apple-ios-test
     RUSTUP_TOOLCHAIN=1.100.0
   xcrun simctl create kithara-apple-ios-test com.apple.CoreSimulator.SimDeviceType.iPhone-17
@@ -333,7 +333,7 @@
   just platform apple test --skip-build
     KITHARA_IOS_DESTINATION=platform=iOS Simulator,id=<simulator>
     KITHARA_LOCAL_DEV=1
-    KITHARA_TEST_SERVER_URL=http://127.0.0.1:3444
+    KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
     RUSTUP_TOOLCHAIN=1.100.0
   xcrun simctl delete <simulator>
     RUSTUP_TOOLCHAIN=1.100.0
@@ -350,7 +350,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   <root>/target/debug/test_server
     RUSTUP_TOOLCHAIN=1.100.0
-    TEST_SERVER_PORT=3444
+    TEST_SERVER_PORT=0
   xcrun simctl delete kithara-apple-ios-test
     RUSTUP_TOOLCHAIN=1.100.0
   xcrun simctl create kithara-apple-ios-test com.apple.CoreSimulator.SimDeviceType.iPhone-17
@@ -358,7 +358,7 @@
   just platform apple test --skip-build
     KITHARA_IOS_DESTINATION=platform=iOS Simulator,id=<simulator>
     KITHARA_LOCAL_DEV=1
-    KITHARA_TEST_SERVER_URL=http://127.0.0.1:3444
+    KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
     RUSTUP_TOOLCHAIN=1.100.0
   xcrun simctl delete <simulator>
     RUSTUP_TOOLCHAIN=1.100.0
@@ -375,7 +375,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   <root>/target/debug/test_server
     RUSTUP_TOOLCHAIN=1.100.0
-    TEST_SERVER_PORT=3444
+    TEST_SERVER_PORT=0
   xcrun simctl delete kithara-apple-ios-test
     RUSTUP_TOOLCHAIN=1.100.0
   xcrun simctl create kithara-apple-ios-test com.apple.CoreSimulator.SimDeviceType.iPhone-17
@@ -383,7 +383,7 @@
   just platform apple test --skip-build
     KITHARA_IOS_DESTINATION=platform=iOS Simulator,id=<simulator>
     KITHARA_LOCAL_DEV=1
-    KITHARA_TEST_SERVER_URL=http://127.0.0.1:3444
+    KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
     RUSTUP_TOOLCHAIN=1.100.0
   xcrun simctl delete <simulator>
     RUSTUP_TOOLCHAIN=1.100.0
@@ -400,7 +400,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   <root>/target/debug/test_server
     RUSTUP_TOOLCHAIN=1.100.0
-    TEST_SERVER_PORT=3444
+    TEST_SERVER_PORT=0
   xcrun simctl delete kithara-apple-ios-test
     RUSTUP_TOOLCHAIN=1.100.0
   xcrun simctl create kithara-apple-ios-test com.apple.CoreSimulator.SimDeviceType.iPhone-17
@@ -408,7 +408,7 @@
   just platform apple test --skip-build
     KITHARA_IOS_DESTINATION=platform=iOS Simulator,id=<simulator>
     KITHARA_LOCAL_DEV=1
-    KITHARA_TEST_SERVER_URL=http://127.0.0.1:3444
+    KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
     RUSTUP_TOOLCHAIN=1.100.0
   xcrun simctl delete <simulator>
     RUSTUP_TOOLCHAIN=1.100.0
@@ -425,7 +425,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   <root>/target/debug/test_server
     RUSTUP_TOOLCHAIN=1.100.0
-    TEST_SERVER_PORT=3444
+    TEST_SERVER_PORT=0
   xcrun simctl delete kithara-apple-ios-test
     RUSTUP_TOOLCHAIN=1.100.0
   xcrun simctl create kithara-apple-ios-test com.apple.CoreSimulator.SimDeviceType.iPhone-17
@@ -433,7 +433,7 @@
   just platform apple test --skip-build
     KITHARA_IOS_DESTINATION=platform=iOS Simulator,id=<simulator>
     KITHARA_LOCAL_DEV=1
-    KITHARA_TEST_SERVER_URL=http://127.0.0.1:3444
+    KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
     RUSTUP_TOOLCHAIN=1.100.0
   xcrun simctl delete <simulator>
     RUSTUP_TOOLCHAIN=1.100.0
@@ -446,7 +446,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  just check clippy --lane=apple
+  just check clippy --lane=apple --apple-cfg --features=kithara-integration-tests/analysis
     RUSTUP_TOOLCHAIN=1.100.0
 # apple-lint / branch
   <require os> macos
@@ -455,7 +455,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  just check clippy --lane=apple
+  just check clippy --lane=apple --apple-cfg --features=kithara-integration-tests/analysis
     RUSTUP_TOOLCHAIN=1.100.0
 # apple-lint / platforms
   <require os> macos
@@ -464,7 +464,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  just check clippy --lane=apple
+  just check clippy --lane=apple --apple-cfg --features=kithara-integration-tests/analysis
     RUSTUP_TOOLCHAIN=1.100.0
 # apple-lint / merge-request
   <require os> macos
@@ -473,7 +473,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  just check clippy --lane=apple
+  just check clippy --lane=apple --apple-cfg --features=kithara-integration-tests/analysis
     RUSTUP_TOOLCHAIN=1.100.0
 # apple-lint / quarantine
   <require os> macos
@@ -482,7 +482,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  just check clippy --lane=apple
+  just check clippy --lane=apple --apple-cfg --features=kithara-integration-tests/analysis
     RUSTUP_TOOLCHAIN=1.100.0
 # apple-lint / main
   <require os> macos
@@ -491,7 +491,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  just check clippy --lane=apple
+  just check clippy --lane=apple --apple-cfg --features=kithara-integration-tests/analysis
     RUSTUP_TOOLCHAIN=1.100.0
 # apple-lint / nightly
   <require os> macos
@@ -500,7 +500,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  just check clippy --lane=apple
+  just check clippy --lane=apple --apple-cfg --features=kithara-integration-tests/analysis
     RUSTUP_TOOLCHAIN=1.100.0
 # apple-lint / weekly
   <require os> macos
@@ -509,7 +509,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  just check clippy --lane=apple
+  just check clippy --lane=apple --apple-cfg --features=kithara-integration-tests/analysis
     RUSTUP_TOOLCHAIN=1.100.0
 # apple-lint / release
   <require os> macos
@@ -518,7 +518,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  just check clippy --lane=apple
+  just check clippy --lane=apple --apple-cfg --features=kithara-integration-tests/analysis
     RUSTUP_TOOLCHAIN=1.100.0
 # apple-msrv / bench
   <require os> macos
@@ -743,8 +743,6 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  just platform apple xcframework --profile debug
-    RUSTUP_TOOLCHAIN=1.100.0
   swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml
     KITHARA_LOCAL_DEV=1
     RUSTUP_TOOLCHAIN=1.100.0
@@ -754,8 +752,6 @@
   /usr/bin/xcodebuild -version
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-    RUSTUP_TOOLCHAIN=1.100.0
-  just platform apple xcframework --profile debug
     RUSTUP_TOOLCHAIN=1.100.0
   swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml
     KITHARA_LOCAL_DEV=1
@@ -767,8 +763,6 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  just platform apple xcframework --profile debug
-    RUSTUP_TOOLCHAIN=1.100.0
   swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml
     KITHARA_LOCAL_DEV=1
     RUSTUP_TOOLCHAIN=1.100.0
@@ -778,8 +772,6 @@
   /usr/bin/xcodebuild -version
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-    RUSTUP_TOOLCHAIN=1.100.0
-  just platform apple xcframework --profile debug
     RUSTUP_TOOLCHAIN=1.100.0
   swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml
     KITHARA_LOCAL_DEV=1
@@ -791,8 +783,6 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  just platform apple xcframework --profile debug
-    RUSTUP_TOOLCHAIN=1.100.0
   swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml
     KITHARA_LOCAL_DEV=1
     RUSTUP_TOOLCHAIN=1.100.0
@@ -802,8 +792,6 @@
   /usr/bin/xcodebuild -version
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-    RUSTUP_TOOLCHAIN=1.100.0
-  just platform apple xcframework --profile debug
     RUSTUP_TOOLCHAIN=1.100.0
   swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml
     KITHARA_LOCAL_DEV=1
@@ -815,8 +803,6 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  just platform apple xcframework --profile debug
-    RUSTUP_TOOLCHAIN=1.100.0
   swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml
     KITHARA_LOCAL_DEV=1
     RUSTUP_TOOLCHAIN=1.100.0
@@ -827,8 +813,6 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  just platform apple xcframework --profile debug
-    RUSTUP_TOOLCHAIN=1.100.0
   swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml
     KITHARA_LOCAL_DEV=1
     RUSTUP_TOOLCHAIN=1.100.0
@@ -838,8 +822,6 @@
   /usr/bin/xcodebuild -version
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-    RUSTUP_TOOLCHAIN=1.100.0
-  just platform apple xcframework --profile debug
     RUSTUP_TOOLCHAIN=1.100.0
   swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml
     KITHARA_LOCAL_DEV=1
@@ -4193,6 +4175,51 @@
   refused: ReleaseXcframework produces artifacts and is not a command lane
 # release-xcframework / release
   refused: ReleaseXcframework produces artifacts and is not a command lane
+# skills / bench
+  <require os> linux
+  <require tools> just
+  just lint skills
+    RUSTUP_TOOLCHAIN=1.100.0
+# skills / branch
+  <require os> linux
+  <require tools> just
+  just lint skills
+    RUSTUP_TOOLCHAIN=1.100.0
+# skills / platforms
+  <require os> linux
+  <require tools> just
+  just lint skills
+    RUSTUP_TOOLCHAIN=1.100.0
+# skills / merge-request
+  <require os> linux
+  <require tools> just
+  just lint skills
+    RUSTUP_TOOLCHAIN=1.100.0
+# skills / quarantine
+  <require os> linux
+  <require tools> just
+  just lint skills
+    RUSTUP_TOOLCHAIN=1.100.0
+# skills / main
+  <require os> linux
+  <require tools> just
+  just lint skills
+    RUSTUP_TOOLCHAIN=1.100.0
+# skills / nightly
+  <require os> linux
+  <require tools> just
+  just lint skills
+    RUSTUP_TOOLCHAIN=1.100.0
+# skills / weekly
+  <require os> linux
+  <require tools> just
+  just lint skills
+    RUSTUP_TOOLCHAIN=1.100.0
+# skills / release
+  <require os> linux
+  <require tools> just
+  just lint skills
+    RUSTUP_TOOLCHAIN=1.100.0
 # verdict / bench
   refused: Verdict produces artifacts and is not a command lane
 # verdict / branch

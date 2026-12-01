@@ -2754,6 +2754,26 @@ kinds_gitlab = [
 kinds_github = ["main"]
 timeout_minutes = 60
 
+[ext.ci.lanes.skills]
+semantics = { kind = "validation", acceptance = "native-exit" }
+cache_group = "host"
+label = "skills"
+os = "linux"
+tools = ["just"]
+program = "just"
+publishes_sources = true
+path_globs = ["docs/skills/**/*"]
+steps = [
+  { args = [
+    "lint",
+    "skills",
+  ], label = "agent skills Tier 1 validation" },
+]
+role = "gate"
+kinds_gitlab = ["branch", "quarantine", "main"]
+kinds_github = []
+timeout_minutes = 15
+
 [ext.ci.lanes.linux-arch]
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -3225,6 +3245,8 @@ steps = [
     "check",
     "clippy",
     "--lane=apple",
+    "--apple-cfg",
+    "--features=kithara-integration-tests/analysis",
   ], label = "Apple Clippy gate" },
 ]
 role = "platforms"
@@ -3464,6 +3486,7 @@ steps = [
     "platform",
     "apple",
     "ios",
+    "--skip-build",
   ], label = "iOS Simulator build", env = { KITHARA_LOCAL_DEV = "1" } },
 ]
 role = "platforms"
@@ -4376,6 +4399,7 @@ timeout_minutes = 180
 ]
 ".gitlab/ci/linux.yml::linux:lint" = ["linux-lint"]
 ".gitlab/ci/linux.yml::linux:loom" = ["linux-loom"]
+".gitlab/ci/linux.yml::linux:skills" = ["skills"]
 ".gitlab/ci/linux.yml::linux:msrv" = ["linux-msrv"]
 ".gitlab/ci/linux.yml::linux:net-host" = ["linux-net-host"]
 ".gitlab/ci/linux.yml::linux:perf-memory" = ["linux-perf-memory"]

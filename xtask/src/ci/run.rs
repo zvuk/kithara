@@ -813,10 +813,11 @@ mod tests {
         tempfile::tempdir().expect("create a resolution checkout")
     }
 
-    /// The same checkout once a simulator run has left its result bundle, which
-    /// is the state the conversion step exists for.
-    fn checkout_after_a_simulator_run() -> TempDir {
+    /// A checkout with the producer artifact and the simulator result bundle.
+    fn checkout_with_apple_artifacts() -> TempDir {
         let checkout = checkout();
+        fs::create_dir_all(checkout.path().join("apple/KitharaFFIInternal.xcframework"))
+            .expect("install the producer framework");
         fs::create_dir_all(checkout.path().join("target/xcresult/ios-test.xcresult"))
             .expect("leave a result bundle behind");
         checkout
@@ -1076,14 +1077,6 @@ mod tests {
     }
 
     #[test]
-    fn platform_runs_use_the_default_branch_apple_lint_gate() {
-        let (args, label) = gate("apple-lint", PipelineKind::Platforms);
-
-        assert_eq!(args, ["check", "clippy", "--lane=apple"]);
-        assert_eq!(label, "Apple Clippy gate");
-    }
-
-    #[test]
     fn apple_lint_scope() {
         for kind in [
             PipelineKind::Branch,
@@ -1094,10 +1087,18 @@ mod tests {
             PipelineKind::Nightly,
             PipelineKind::Release,
         ] {
+            let (args, label) = gate("apple-lint", kind);
             assert_eq!(
-                gate("apple-lint", kind).0,
-                ["check", "clippy", "--lane=apple"]
+                args,
+                [
+                    "check",
+                    "clippy",
+                    "--lane=apple",
+                    "--apple-cfg",
+                    "--features=kithara-integration-tests/analysis",
+                ]
             );
+            assert_eq!(label, "Apple Clippy gate");
         }
         for kind in [
             PipelineKind::Main,
@@ -1145,7 +1146,7 @@ mod tests {
             &crate::testing::workspace::root(),
         )
         .expect("the project config loads");
-        let checkout = checkout_after_a_simulator_run();
+        let checkout = checkout_with_apple_artifacts();
         let root = checkout.path();
         let mut report = String::new();
 

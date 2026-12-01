@@ -20,6 +20,7 @@ pub(super) struct Config {
     pub(super) source: PathBuf,
     pub(super) bridge: PathBuf,
     pub(super) objects: PathBuf,
+    pub(super) ndk_context: PathBuf,
 }
 
 pub(crate) fn run(args: &[OsString]) -> Result<()> {
@@ -27,7 +28,10 @@ pub(crate) fn run(args: &[OsString]) -> Result<()> {
         .context("Android linker configuration is missing")?;
     let config: Config = serde_json::from_slice(&fs::read(path)?)?;
     let test = args.iter().any(|arg| archive(arg, "libtest-"));
-    let context = test.then(|| context_metadata(args)).transpose()?.flatten();
+    let context = test
+        .then(|| context_metadata(args, &config.ndk_context))
+        .transpose()?
+        .flatten();
     let mut command = Command::new(&config.compiler);
     if let Some(context) = context {
         let object = bootstrap(&config, &context)?;
@@ -57,15 +61,11 @@ fn shared_graph(arg: &std::ffi::OsStr) -> bool {
     })
 }
 
-fn context_metadata(args: &[OsString]) -> Result<Option<PathBuf>> {
+fn context_metadata(args: &[OsString], graph_context: &Path) -> Result<Option<PathBuf>> {
     let graphs: Vec<_> = args.iter().filter(|arg| shared_graph(arg)).collect();
     match graphs.as_slice() {
-        [graph] => {
-            // rustc will not compile against the dylib as crate ndk_context; the
-            // sibling rlib is that crate from the same graph. Linking it would
-            // define a second ANDROID_CONTEXT inside the test image.
-            context_archive(Path::new(graph)).map(Some)
-        }
+        // The archive supplies metadata. The shared graph owns the process context.
+        [_] => Ok(Some(graph_context.to_path_buf())),
         [] => {
             let archives: Vec<_> = args
                 .iter()
@@ -78,26 +78,6 @@ fn context_metadata(args: &[OsString]) -> Result<Option<PathBuf>> {
             }
         }
         _ => bail!("test link contains multiple shared graph libraries"),
-    }
-}
-
-fn context_archive(graph: &Path) -> Result<PathBuf> {
-    let dir = graph
-        .parent()
-        .context("shared graph library has no parent directory")?;
-    let mut archives = Vec::new();
-    for entry in fs::read_dir(dir)
-        .with_context(|| format!("reading {} for ndk-context metadata", dir.display()))?
-    {
-        let path = entry?.path();
-        if archive(path.as_os_str(), "libndk_context-") {
-            archives.push(path);
-        }
-    }
-    match archives.as_slice() {
-        [path] => Ok(path.clone()),
-        [] => bail!("ndk-context archive missing next to {}", graph.display()),
-        _ => bail!("multiple ndk-context archives next to {}", graph.display()),
     }
 }
 
@@ -182,31 +162,53 @@ mod tests {
     }
 
     #[test]
-    fn ndk_context_metadata_is_the_archive_next_to_the_shared_graph() {
+    fn shared_graph_uses_cargos_ndk_context_in_flat_deps() {
         let dir = tempfile::tempdir().unwrap();
         let graph = dir.path().join("libkithara_test_dylib.so");
+        let context = dir.path().join("libndk_context-abcd.rlib");
         fs::write(&graph, []).unwrap();
-        fs::write(dir.path().join("libndk_context-abcd.rlib"), []).unwrap();
+        fs::write(&context, []).unwrap();
         assert_eq!(
-            context_archive(&graph).unwrap(),
-            dir.path().join("libndk_context-abcd.rlib")
-        );
-        assert_eq!(
-            context_metadata(&[graph.into()]).unwrap().as_deref(),
-            Some(dir.path().join("libndk_context-abcd.rlib").as_path())
+            context_metadata(&[graph.into()], &context).unwrap(),
+            Some(context)
         );
     }
 
     #[test]
+    fn shared_graph_uses_ndk_context_from_a_separate_cargo_unit() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let graph = dir
+            .path()
+            .join("build/kithara-test-dylib/1234/out/libkithara_test_dylib.so");
+        let context = dir
+            .path()
+            .join("build/ndk-context/abcd/out/libndk_context-abcd.rlib");
+        for artifact in [&graph, &context] {
+            fs::create_dir_all(artifact.parent().context("artifact directory")?)?;
+            fs::write(artifact, [])?;
+        }
+        assert_eq!(context_metadata(&[graph.into()], &context)?, Some(context));
+        Ok(())
+    }
+
+    #[test]
     fn test_images_without_ndk_context_skip_the_rust_bootstrap() {
+        let graph_context = Path::new("/cargo/libndk_context.rlib");
         assert_eq!(
-            context_metadata(&[OsString::from("/sysroot/lib/libtest-abcd.rlib")]).unwrap(),
+            context_metadata(
+                &[OsString::from("/sysroot/lib/libtest-abcd.rlib")],
+                graph_context
+            )
+            .unwrap(),
             None
         );
         assert_eq!(
-            context_metadata(&[OsString::from("/deps/libndk_context-abcd.rlib")])
-                .unwrap()
-                .as_deref(),
+            context_metadata(
+                &[OsString::from("/deps/libndk_context-abcd.rlib")],
+                graph_context
+            )
+            .unwrap()
+            .as_deref(),
             Some(Path::new("/deps/libndk_context-abcd.rlib"))
         );
     }
