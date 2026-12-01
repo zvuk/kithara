@@ -41,10 +41,7 @@ fn last_loud(c: &mut Criterion) {
             for (name, search) in implementations {
                 assert_eq!(search(&samples, 1e-6), expected);
                 group.bench_function(
-                    BenchmarkId::new(
-                        "case",
-                        canonical_id(format!("{}_{}", format!("{shape}/{name}"), size)),
-                    ),
+                    BenchmarkId::new("case", canonical_id(format!("{shape}/{name}_{size}"))),
                     |b| {
                         b.iter(|| {
                             std::hint::black_box(search(
@@ -132,7 +129,7 @@ fn svf_fixed(c: &mut Criterion) {
                 group.bench_function(
                     BenchmarkId::new(
                         "case",
-                        canonical_id(format!("{}_{}", format!("2ch_{response:?}/{mode}"), frames)),
+                        canonical_id(format!("2ch_{response:?}/{mode}_{frames}")),
                     ),
                     |b| {
                         b.iter_batched_ref(
@@ -181,7 +178,7 @@ fn svf_fixed(c: &mut Criterion) {
             group.bench_function(
                 BenchmarkId::new(
                     "case",
-                    canonical_id(format!("{}_{}", format!("2ch_{response:?}/scalar"), frames)),
+                    canonical_id(format!("2ch_{response:?}/scalar_{frames}")),
                 ),
                 |b| {
                     b.iter_batched_ref(
@@ -229,11 +226,7 @@ fn kernels(c: &mut Criterion) {
             group.bench_with_input(
                 BenchmarkId::new(
                     "case",
-                    canonical_id(format!(
-                        "{}_{}",
-                        format!("fi_interleave_{channels}ch"),
-                        frames
-                    )),
+                    canonical_id(format!("fi_interleave_{channels}ch_{frames}")),
                 ),
                 &frames,
                 |b, _| {
@@ -250,11 +243,7 @@ fn kernels(c: &mut Criterion) {
             group.bench_with_input(
                 BenchmarkId::new(
                     "case",
-                    canonical_id(format!(
-                        "{}_{}",
-                        format!("fi_deinterleave_{channels}ch"),
-                        frames
-                    )),
+                    canonical_id(format!("fi_deinterleave_{channels}ch_{frames}")),
                 ),
                 &frames,
                 |b, _| {
@@ -271,7 +260,7 @@ fn kernels(c: &mut Criterion) {
             group.bench_with_input(
                 BenchmarkId::new(
                     "case",
-                    canonical_id(format!("{}_{}", format!("interleave_{channels}ch"), frames)),
+                    canonical_id(format!("interleave_{channels}ch_{frames}")),
                 ),
                 &frames,
                 |b, _| {
@@ -289,11 +278,7 @@ fn kernels(c: &mut Criterion) {
             group.bench_with_input(
                 BenchmarkId::new(
                     "case",
-                    canonical_id(format!(
-                        "{}_{}",
-                        format!("deinterleave_{channels}ch"),
-                        frames
-                    )),
+                    canonical_id(format!("deinterleave_{channels}ch_{frames}")),
                 ),
                 &frames,
                 |b, _| {
@@ -410,7 +395,7 @@ fn curve(c: &mut Criterion) {
                 .chain(linear.filter(|_| name == "linear"))
             {
                 group.bench_with_input(
-                    BenchmarkId::new("case", canonical_id(format!("{}_{}", form, frames))),
+                    BenchmarkId::new("case", canonical_id(format!("{form}_{frames}"))),
                     &positions,
                     |b, positions| {
                         b.iter_batched_ref(
@@ -419,7 +404,7 @@ fn curve(c: &mut Criterion) {
                                 kernel(
                                     std::hint::black_box(values),
                                     std::hint::black_box([0.75, 0.25]),
-                                )
+                                );
                             },
                             BatchSize::SmallInput,
                         );
@@ -650,10 +635,7 @@ fn downmix(c: &mut Criterion) {
         for channels in [consts::TWO, consts::SIX] {
             let interleaved = tone(channels.get() * frames);
             group.bench_with_input(
-                BenchmarkId::new(
-                    "case",
-                    canonical_id(format!("{}_{}", format!("{channels}ch"), frames)),
-                ),
+                BenchmarkId::new("case", canonical_id(format!("{channels}ch_{frames}"))),
                 &frames,
                 |b, _| {
                     b.iter(|| {
@@ -795,10 +777,7 @@ fn biquad(c: &mut Criterion) {
             }
             let mut planes = vec![vec![0.25_f32; FRAMES]; channels];
             group.bench_with_input(
-                BenchmarkId::new(
-                    "case",
-                    canonical_id(format!("{}_{}", format!("{channels}ch"), sections)),
-                ),
+                BenchmarkId::new("case", canonical_id(format!("{channels}ch_{sections}"))),
                 &sections,
                 |b, _| {
                     b.iter(|| {
@@ -846,10 +825,7 @@ fn svf(c: &mut Criterion) {
             assert!(probe.iter().flatten().any(|sample| *sample != 0.0));
             filter.reset();
             group.bench_with_input(
-                BenchmarkId::new(
-                    "case",
-                    canonical_id(format!("{}_{}", format!("2ch_{response:?}"), frames)),
-                ),
+                BenchmarkId::new("case", canonical_id(format!("2ch_{response:?}_{frames}"))),
                 &frames,
                 |b, &frames| {
                     b.iter_batched_ref(
@@ -927,10 +903,7 @@ fn interp(c: &mut Criterion) {
             Interpolation::Watte,
         ] {
             group.bench_with_input(
-                BenchmarkId::new(
-                    "case",
-                    canonical_id(format!("{}_{}", format!("{method:?}"), ratio)),
-                ),
+                BenchmarkId::new("case", canonical_id(format!("{method:?}_{ratio}"))),
                 &ratio,
                 |b, _| {
                     b.iter(|| {
@@ -1039,10 +1012,7 @@ fn crossfade(c: &mut Criterion) {
                 u64::try_from(frames).expect("frame count"),
             ));
             group.bench_function(
-                BenchmarkId::new(
-                    "case",
-                    canonical_id(format!("{}_{}", format!("{channels}ch"), shape)),
-                ),
+                BenchmarkId::new("case", canonical_id(format!("{channels}ch_{shape}"))),
                 |b| {
                     b.iter_batched_ref(
                         || vec![input_sample; old.len()],

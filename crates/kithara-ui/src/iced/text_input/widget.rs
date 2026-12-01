@@ -314,14 +314,9 @@ impl TextInputState {
 
 #[cfg(test)]
 mod tests {
-    use std::borrow::Cow;
-
     use iced::{
         Pixels, Point,
-        advanced::{
-            InputMethod as IcedInputMethod, graphics::text::font_system, input_method,
-            layout::Limits, widget::Tree,
-        },
+        advanced::{InputMethod as IcedInputMethod, input_method, layout::Limits, widget::Tree},
         keyboard::{
             self, Location, Modifiers,
             key::{Code, Physical},
@@ -338,20 +333,14 @@ mod tests {
         builtin,
         hosts::event::control_event,
         iced::{
-            fonts::{FONT_BYTES, SANS},
+            fonts::{SANS, load_once},
             text_input::ClipboardText,
         },
         render::ControlAction,
     };
 
     fn renderer() -> Renderer {
-        let mut fonts = font_system()
-            .write()
-            .unwrap_or_else(|error| panic!("iced font system lock must be available: {error}"));
-        for bytes in FONT_BYTES {
-            fonts.load_font(Cow::Borrowed(bytes));
-        }
-        drop(fonts);
+        load_once().expect("load toolkit fonts");
         FallbackRenderer::Secondary(TinySkiaRenderer::new(SANS, Pixels(14.0)))
     }
 

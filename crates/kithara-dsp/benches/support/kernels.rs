@@ -486,8 +486,9 @@ fn prepare_curve(
     shape: CurveShape,
     implementation: CurveImplementation,
 ) -> CurvePrepared {
-    let values = (0..frames as u32)
-        .map(|frame| f64::from(frame) / f64::from(frames as u32 - 1))
+    let frames = u32::try_from(frames).expect("frame count fits u32");
+    let values = (0..frames)
+        .map(|frame| f64::from(frame) / f64::from(frames - 1))
         .collect();
     CurvePrepared {
         shape,

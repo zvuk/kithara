@@ -42,10 +42,10 @@ impl<'a> Arbitrary<'a> for Input {
 fuzz_target!(|input: Input| {
     let raw = String::from_utf8_lossy(&input.raw);
     let src = if input.remote {
-        match Url::parse(raw.as_ref()) {
-            Ok(url) => FileSrc::Remote(url),
-            Err(_) => FileSrc::Local(PathBuf::from("/tmp/fuzz_audio.bin")),
-        }
+        Url::parse(raw.as_ref()).map_or_else(
+            |_| FileSrc::Local(PathBuf::from("/tmp/fuzz_audio.bin")),
+            FileSrc::Remote,
+        )
     } else {
         FileSrc::Local(PathBuf::from(raw.as_ref()))
     };

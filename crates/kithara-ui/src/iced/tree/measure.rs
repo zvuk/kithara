@@ -766,11 +766,9 @@ impl<'a> From<Measured<'a>> for Element<'a, Published> {
 
 #[cfg(test)]
 mod tests {
-    use std::borrow::Cow;
-
     use iced::{
         Pixels,
-        advanced::{graphics::text::font_system, layout::Limits, widget::tree::Tag},
+        advanced::{layout::Limits, widget::tree::Tag},
         widget::{Space, container},
     };
     use iced_renderer::fallback::Renderer as FallbackRenderer;
@@ -783,7 +781,7 @@ mod tests {
         Tree, widget,
     };
     use crate::{
-        iced::fonts::{FONT_BYTES, SANS},
+        iced::fonts::{SANS, load_once},
         size::SizeSpec,
     };
 
@@ -792,13 +790,7 @@ mod tests {
     }
 
     fn renderer() -> Renderer {
-        let mut fonts = font_system()
-            .write()
-            .expect("iced font system lock must not be poisoned");
-        for bytes in FONT_BYTES {
-            fonts.load_font(Cow::Borrowed(bytes));
-        }
-        drop(fonts);
+        load_once().expect("load toolkit fonts");
 
         FallbackRenderer::Secondary(TinySkiaRenderer::new(SANS, Pixels(14.0)))
     }

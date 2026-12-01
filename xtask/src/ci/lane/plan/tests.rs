@@ -119,10 +119,10 @@ fn value(
 fn inventory_classifies_every_native_entrypoint_and_existing_lane_owner() {
     let ext = KitharaExt::load(&root()).unwrap();
     let catalog = Catalog::load(&root(), &ext.ci).unwrap();
-    assert_eq!(ext.ci.lanes.len(), 68);
+    assert_eq!(ext.ci.lanes.len(), 69);
     assert_eq!(ext.ci.planning.residuals.len(), 8);
-    assert_eq!(catalog.bindings.len(), 121);
-    assert_eq!(catalog.checks.len(), 91);
+    assert_eq!(catalog.bindings.len(), 124);
+    assert_eq!(catalog.checks.len(), 94);
     for id in [
         "live-network",
         "stress",
