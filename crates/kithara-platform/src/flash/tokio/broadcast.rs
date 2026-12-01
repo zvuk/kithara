@@ -76,6 +76,9 @@ struct Shared {
 struct Gate {
     /// Off-flash real wakers for parked receivers; drained on each signal.
     wakers: Vec<Waker>,
+    /// Number of receivers that parked on the flash engine since the last
+    /// broadcast signal. Reset when all waiters are signalled.
+    engine_waiters: usize,
     /// Set by the last sender's drop so a receiver re-checking before the inner
     /// tokio sender finishes dropping still resolves `Closed`.
     closed: bool,
@@ -88,9 +91,14 @@ impl Shared {
         let mut gate = self.gate.lock();
         gate.closed = true;
         let drained = std::mem::take(&mut gate.wakers);
+        let wake_engine = std::mem::replace(&mut gate.engine_waiters, 0) > 0;
         drop(gate);
         match self.backend {
-            Backend::Engine(cvid) => system::signal_channel(cvid, true),
+            Backend::Engine(cvid) => {
+                if wake_engine {
+                    system::signal_channel(cvid, true);
+                }
+            }
             Backend::Native => {
                 trace_native_from_ambient("broadcast", "close");
                 for waker in drained {
@@ -105,9 +113,14 @@ impl Shared {
     fn signal(&self) {
         let mut gate = self.gate.lock();
         let drained = std::mem::take(&mut gate.wakers);
+        let wake_engine = std::mem::replace(&mut gate.engine_waiters, 0) > 0;
         drop(gate);
         match self.backend {
-            Backend::Engine(cvid) => system::signal_channel(cvid, true),
+            Backend::Engine(cvid) => {
+                if wake_engine {
+                    system::signal_channel(cvid, true);
+                }
+            }
             Backend::Native => {
                 trace_native_from_ambient("broadcast", "send");
                 for waker in drained {
@@ -288,6 +301,7 @@ impl<T: Clone> Future for Recv<'_, T> {
                     Backend::Engine(cvid) => {
                         let (handle, adv) =
                             system::register_channel_async(cvid, cx.waker().clone());
+                        gate.engine_waiters += 1;
                         rx.pending = Some(Parked::Engine(handle));
                         drop(gate);
                         adv.fire();

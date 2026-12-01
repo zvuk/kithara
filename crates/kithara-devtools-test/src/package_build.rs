@@ -10,7 +10,10 @@ use kithara_devtools_context::{common::project::TestRunner, verdict::ChildFailur
 use tracing::info;
 
 use super::{
-    draft::DraftScope, request::TestRequest, resolve::ResolvedLane, unit_graph::UnitGraph,
+    draft::DraftScope,
+    request::TestRequest,
+    resolve::ResolvedLane,
+    unit_graph::{UnitGraph, pinned_cargo},
 };
 
 pub(super) fn admit(
@@ -68,7 +71,7 @@ pub(super) fn admit(
     let Some(cargo) = graph_cargo(&lane)? else {
         return Ok(lane);
     };
-    let full = graph(&lane, root, &cargo)?;
+    let full = UnitGraph::load(&lane, root, &cargo)?;
     let ids = metadata
         .workspace_packages()
         .into_iter()
@@ -102,7 +105,7 @@ pub(super) fn admit(
     candidate.cargo.workspace = false;
     candidate.cargo.exclude.clear();
     candidate.cargo.packages = packages.into_iter().collect();
-    let narrowed = graph(&candidate, root, &cargo)?;
+    let narrowed = UnitGraph::load(&candidate, root, &cargo)?;
     if !narrowed.has_selected_roots(&ids) || narrowed.all_roots()? != expected {
         info!(
             lane = lane.lane,
@@ -175,20 +178,7 @@ fn graph_cargo(lane: &ResolvedLane) -> Result<Option<PathBuf>> {
         );
         return Ok(None);
     }
-    let output = Command::new("rustup")
-        .args(["which", "--toolchain", &nightly, "cargo"])
-        .envs(&lane.env)
-        .output()
-        .context("locate pinned graph Cargo")?;
-    if !output.status.success() {
-        return Err(ChildFailure::captured(
-            "locate pinned graph Cargo".to_owned(),
-            output.status.code(),
-            String::from_utf8_lossy(&output.stderr).into_owned(),
-        ));
-    }
-    let cargo = String::from_utf8(output.stdout).context("graph Cargo path is not UTF-8")?;
-    Ok(Some(PathBuf::from(cargo.trim())))
+    pinned_cargo(&nightly, &lane.env).map(Some)
 }
 
 fn compile(lane: &ResolvedLane, graph: &UnitGraph, root: &Path) -> Result<()> {
@@ -208,34 +198,6 @@ fn compile(lane: &ResolvedLane, graph: &UnitGraph, root: &Path) -> Result<()> {
         ));
     }
     graph.verify_artifacts(&output.stdout)
-}
-
-fn graph(lane: &ResolvedLane, root: &Path, cargo: &Path) -> Result<UnitGraph> {
-    // An absolute nightly Cargo keeps the lane's native RUSTUP_TOOLCHAIN for rustc.
-    let mut command = Command::new(cargo);
-    command
-        .envs(&lane.env)
-        .env_remove("RUSTC_WRAPPER")
-        .env_remove("RUSTC_WORKSPACE_WRAPPER")
-        .args([
-            "test",
-            "--no-run",
-            "--unit-graph",
-            "-Z",
-            "unstable-options",
-            "--locked",
-        ])
-        .args(lane.cargo_args("--profile", false))
-        .current_dir(root);
-    let output = command.output().context("resolve Draft Cargo unit graph")?;
-    if !output.status.success() {
-        return Err(ChildFailure::captured(
-            "resolve Draft Cargo unit graph".to_owned(),
-            output.status.code(),
-            String::from_utf8_lossy(&output.stderr).into_owned(),
-        ));
-    }
-    UnitGraph::parse(&output.stdout)
 }
 
 fn native_cargo(lane: &ResolvedLane) -> Result<Command> {

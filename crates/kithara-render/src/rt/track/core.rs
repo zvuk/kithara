@@ -36,6 +36,7 @@ pub struct PlayerTrack {
     pub(super) gate: TrackGate,
     pub(super) state: SlotState,
     pub(super) gap: u32,
+    pub(super) deferred_gap_start: Option<(SessionFrame, Option<Duration>)>,
     /// Lane frames dropped to pay the current dropout under session time.
     pub(super) paid: u32,
     pub(super) clock: TrackClock,
@@ -67,6 +68,7 @@ impl PlayerTrack {
             gate: TrackGate::new(false, declick, sample_rate),
             state: SlotState::Stopped,
             gap: 0,
+            deferred_gap_start: None,
             paid: 0,
             clock: TrackClock::Media,
             output: SlotOutput::default(),
@@ -259,6 +261,7 @@ impl PlayerTrack {
 
     pub(super) const fn clear_gap(&mut self) {
         self.gap = 0;
+        self.deferred_gap_start = None;
         self.paid = 0;
     }
 

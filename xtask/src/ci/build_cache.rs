@@ -1315,24 +1315,24 @@ mod tests {
         assert!(root.path().join("review-lane-lint-1.lock").is_file());
     }
 
-    /// A build no lease names, the network lane's or a bootstrap of xtask, is
+    /// A build no lease names, an unleased lane's or a bootstrap of xtask, is
     /// held by Cargo itself while it runs: its lock sits in each profile it
     /// builds, with or without a target triple.
     #[test]
     fn a_build_cargo_is_running_in_survives_the_budget() {
         let root = tempfile::tempdir().unwrap();
-        let network = build_dir(root.path(), "lane-network", 4096);
+        let unleased = build_dir(root.path(), "lane-unleased", 4096);
         let bootstrap = root.path().join("target-macos-aarch64-local");
         let triple = bootstrap.join("aarch64-apple-darwin/debug");
         fs::create_dir_all(&triple).unwrap();
         let idle = build_dir(root.path(), "lane-idle", 4096);
-        let _network = locked(&network.join("debug/.cargo-lock"));
+        let _unleased = locked(&unleased.join("debug/.cargo-lock"));
         let _bootstrap = locked(&triple.join(".cargo-lock"));
         drop(locked(&idle.join("debug/.cargo-lock")));
 
         enforce_budget(&[root.path().to_path_buf()], 0).unwrap();
 
-        assert!(network.exists(), "a build Cargo runs in was evicted");
+        assert!(unleased.exists(), "a build Cargo runs in was evicted");
         assert!(
             bootstrap.exists(),
             "a triple build Cargo runs in was evicted"
@@ -1967,21 +1967,57 @@ mod tests {
             );
         };
         compile("0");
+        let debug_dir = target.path().join("debug");
         let artifacts = || {
-            fs::read_dir(target.path().join("debug/deps"))
-                .unwrap()
-                .map(|entry| entry.unwrap().path())
-                .filter(|path| path.extension() == Some(OsStr::new("rmeta")))
-                .collect::<Vec<_>>()
+            let mut found = Vec::new();
+            let legacy_deps = debug_dir.join("deps");
+            if legacy_deps.is_dir() {
+                for entry in fs::read_dir(&legacy_deps).unwrap() {
+                    let path = entry.unwrap().path();
+                    if path.extension() == Some(OsStr::new("rmeta")) {
+                        found.push(path);
+                    }
+                }
+            }
+            let unit_pkg = debug_dir.join("build/target_gc");
+            if unit_pkg.is_dir() {
+                for unit in fs::read_dir(&unit_pkg).unwrap() {
+                    let out = unit.unwrap().path().join("out");
+                    if out.is_dir() {
+                        for entry in fs::read_dir(&out).unwrap() {
+                            let path = entry.unwrap().path();
+                            if path.extension() == Some(OsStr::new("rmeta")) {
+                                found.push(path);
+                            }
+                        }
+                    }
+                }
+            }
+            found
         };
         let old = artifacts();
         assert_eq!(old.len(), 1, "one fixture library was compiled");
         let old_time = SystemTime::now() - consts::GARBAGE_WINDOW * 2;
-        for unit in fs::read_dir(target.path().join("debug/.fingerprint")).unwrap() {
-            for entry in fs::read_dir(unit.unwrap().path()).unwrap() {
+        let age_dir = |dir: &Path| {
+            for entry in fs::read_dir(dir).unwrap() {
                 let path = entry.unwrap().path();
                 if path.is_file() {
                     File::open(path).unwrap().set_modified(old_time).unwrap();
+                }
+            }
+        };
+        let legacy_fp = debug_dir.join(".fingerprint");
+        if legacy_fp.is_dir() {
+            for unit in fs::read_dir(&legacy_fp).unwrap() {
+                age_dir(&unit.unwrap().path());
+            }
+        }
+        let unit_pkg = debug_dir.join("build/target_gc");
+        if unit_pkg.is_dir() {
+            for unit in fs::read_dir(&unit_pkg).unwrap() {
+                let fp = unit.unwrap().path().join("fingerprint");
+                if fp.is_dir() {
+                    age_dir(&fp);
                 }
             }
         }

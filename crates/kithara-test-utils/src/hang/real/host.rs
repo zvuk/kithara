@@ -221,6 +221,7 @@ fn clamp(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kithara;
 
     fn write(path: &Path, content: &str) {
         if let Some(parent) = path.parent() {
@@ -361,13 +362,20 @@ mod tests {
         assert_eq!(value["reason"], UNAVAILABLE_REASON);
     }
 
-    #[test]
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[kithara::test(native, platform = linux)]
     fn live_linux_snapshot_captures_cpu_stat() {
         let HostSnapshot::Available(snap) = snapshot() else {
             panic!("Linux has /proc/stat");
         };
         assert!(snap.cpu_ticks.is_some());
+    }
+
+    #[kithara::test(native, platform = android)]
+    fn live_android_snapshot_reports_cpu_stat_unavailable() {
+        match snapshot() {
+            HostSnapshot::Available(snap) => assert!(snap.cpu_ticks.is_none()),
+            HostSnapshot::Unavailable { reason } => assert_eq!(reason, UNAVAILABLE_REASON),
+        }
     }
 
     #[test]
