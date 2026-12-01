@@ -45,6 +45,7 @@ impl<'a> ServiceInstaller<'a> {
     /// from, so they run the default branch's code rather than the code of the
     /// last provisioning pass.
     pub(super) fn replace_binary(&self) -> Result<()> {
+        require_macos()?;
         let source = std::env::current_exe().context("resolving current CI executable")?;
         let target = self.replaceable_binary();
         if let Some(parent) = target.parent() {
@@ -517,15 +518,17 @@ fn same_path(left: &Path, right: &Path) -> bool {
 
 /// Swaps `target` for a copy of `source` in one rename, so a process already
 /// running the old file keeps it and the next one starts the new file.
-#[cfg(unix)]
 fn replace_executable(source: &Path, target: &Path) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-
     let staged = target.with_extension("staged");
     fs::copy(source, &staged)
         .with_context(|| format!("copying {} to {}", source.display(), staged.display()))?;
-    fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))
-        .with_context(|| format!("making {} executable", staged.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))
+            .with_context(|| format!("making {} executable", staged.display()))?;
+    }
     fs::rename(&staged, target).with_context(|| format!("replacing {}", target.display()))
 }
 
@@ -604,6 +607,7 @@ mod tests {
 
     /// A control job already running the old executable keeps it; the next
     /// one starts the new executable, never a half-written file.
+    #[cfg(unix)]
     #[test]
     fn replacing_the_binary_leaves_running_copies_whole() -> Result<()> {
         use std::{io::Read as _, os::unix::fs::PermissionsExt};
