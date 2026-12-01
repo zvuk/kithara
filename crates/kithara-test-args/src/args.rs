@@ -173,77 +173,92 @@ impl TestArgs {
 
         Ok(())
     }
+    fn parse_parameter(&mut self, ident: &Ident, input: ParseStream<'_>) -> syn::Result<()> {
+        match ident.to_string().as_str() {
+            "timeout" => {
+                let content;
+                syn::parenthesized!(content in input);
+                self.set_timeout(Some(content.parse()?));
+            }
+            "flash" => {
+                let content;
+                syn::parenthesized!(content in input);
+                let lit: syn::LitBool = content.parse()?;
+                self.flags.insert(TestFlags::FLASH_EXPLICIT);
+                self.flags.set(TestFlags::FLASH_ENABLED, lit.value);
+            }
+            "hang_timeout_secs" => {
+                let content;
+                syn::parenthesized!(content in input);
+                let secs: syn::LitInt = content.parse()?;
+                self.set_hang_timeout_secs(Some(secs.base10_parse()?));
+            }
+            "soft_fail" => {
+                self.set_soft_fail_patterns(parse_soft_fail(input, ident)?);
+            }
+            "tracing" => {
+                let content;
+                syn::parenthesized!(content in input);
+                let value: syn::LitStr = content.parse()?;
+                self.set_tracing_filter(Some(value.value()));
+            }
+            other => {
+                return Err(Error::new(
+                    ident.span(),
+                    format!("unknown argument: {other}"),
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Parse for TestArgs {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
         let mut args = Self::default();
-
         while !input.is_empty() {
             let ident: Ident = input.parse()?;
-            match ident.to_string().as_str() {
-                "tokio" => args.flags.insert(TestFlags::TOKIO),
-                "wasm" => args.flags.insert(TestFlags::WASM_ONLY),
-                "native" => args.flags.insert(TestFlags::NATIVE_ONLY),
-                "browser" => args.flags.insert(TestFlags::BROWSER),
-                "loom" => args.flags.insert(TestFlags::LOOM),
-                "miri" => args.flags.insert(TestFlags::MIRI),
-                "serial" => args.flags.insert(TestFlags::SERIAL),
-                "selenium" => args.flags.insert(TestFlags::SELENIUM),
-                "multi_thread" => args.flags.insert(TestFlags::MULTI_THREAD),
-                "timeout" => {
-                    let content;
-                    syn::parenthesized!(content in input);
-                    args.set_timeout(Some(content.parse()?));
-                }
-                "flash" => {
-                    let content;
-                    syn::parenthesized!(content in input);
-                    let lit: syn::LitBool = content.parse()?;
-                    args.flags.insert(TestFlags::FLASH_EXPLICIT);
-                    args.flags.set(TestFlags::FLASH_ENABLED, lit.value);
-                }
-                "hang_timeout_secs" => {
-                    let content;
-                    syn::parenthesized!(content in input);
-                    let secs: syn::LitInt = content.parse()?;
-                    args.set_hang_timeout_secs(Some(secs.base10_parse()?));
-                }
-                "soft_fail" => {
-                    args.set_soft_fail_patterns(parse_soft_fail(input, &ident)?);
-                }
-                "platform" => {
-                    if !args.platform.is_empty() {
-                        return Err(Error::new(ident.span(), "platform is repeated"));
+            let name = ident.to_string();
+            if let Some(flag) = mode_flag(&name) {
+                args.flags.insert(flag);
+            } else {
+                match name.as_str() {
+                    "platform" => {
+                        if !args.platform.is_empty() {
+                            return Err(Error::new(ident.span(), "platform is repeated"));
+                        }
+                        args.set_platform(parse_platform(input)?);
                     }
-                    args.set_platform(parse_platform(input)?);
-                }
-                "feature" => {
-                    if args.feature.is_some() {
-                        return Err(Error::new(ident.span(), "feature is repeated"));
+                    "feature" => {
+                        if args.feature.is_some() {
+                            return Err(Error::new(ident.span(), "feature is repeated"));
+                        }
+                        args.set_feature(Some(parse_feature(input)?));
                     }
-                    args.set_feature(Some(parse_feature(input)?));
-                }
-                "tracing" => {
-                    let content;
-                    syn::parenthesized!(content in input);
-                    let value: syn::LitStr = content.parse()?;
-                    args.set_tracing_filter(Some(value.value()));
-                }
-                other => {
-                    return Err(Error::new(
-                        ident.span(),
-                        format!("unknown argument: {other}"),
-                    ));
+                    _ => args.parse_parameter(&ident, input)?,
                 }
             }
             if !input.is_empty() {
                 input.parse::<Token![,]>()?;
             }
         }
-
         args.validate()?;
         Ok(args)
+    }
+}
+
+fn mode_flag(name: &str) -> Option<TestFlags> {
+    match name {
+        "tokio" => Some(TestFlags::TOKIO),
+        "wasm" => Some(TestFlags::WASM_ONLY),
+        "native" => Some(TestFlags::NATIVE_ONLY),
+        "browser" => Some(TestFlags::BROWSER),
+        "loom" => Some(TestFlags::LOOM),
+        "miri" => Some(TestFlags::MIRI),
+        "serial" => Some(TestFlags::SERIAL),
+        "selenium" => Some(TestFlags::SELENIUM),
+        "multi_thread" => Some(TestFlags::MULTI_THREAD),
+        _ => None,
     }
 }
 

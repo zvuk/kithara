@@ -107,10 +107,12 @@ fn generate(args: TestArgs, func: ItemFn) -> syn::Result<TokenStream2> {
     Ok(tests)
 }
 
+type PlatformVariant = (Option<PlatformSelector>, Option<Attribute>);
+
 fn platform_variants(
     args: &TestArgs,
     platforms: &[PlatformEntry],
-) -> syn::Result<Vec<(Option<PlatformSelector>, Option<Attribute>)>> {
+) -> syn::Result<Vec<PlatformVariant>> {
     for platform in platforms {
         args.validate_platform(platform.selector)?;
     }
@@ -123,7 +125,7 @@ fn platform_variants(
     } else {
         platforms
     };
-    let mut variants: Vec<(Option<PlatformSelector>, Option<Attribute>)> = Vec::new();
+    let mut variants: Vec<PlatformVariant> = Vec::new();
     for selector in selectors {
         if selector.selector != PlatformSelector::Default {
             let guard = selector
@@ -774,7 +776,7 @@ mod tests {
                 }
                 Ok(all)
             }
-            _ => panic!("unexpected cfg predicate"),
+            Meta::Path(_) => panic!("unexpected cfg predicate"),
         }
     }
 
