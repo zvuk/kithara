@@ -60,13 +60,12 @@ fn observed_drop_route() -> (Router, oneshot::Receiver<()>) {
                 let body = stream::unfold(
                     (Some(Bytes::from(vec![b'x'; PREFIX_BYTES])), guard),
                     |(chunk, guard)| async move {
-                        match chunk {
-                            Some(chunk) => Some((Ok::<_, std::io::Error>(chunk), (None, guard))),
-                            None => {
-                                std::future::pending::<()>().await;
-                                drop(guard);
-                                None
-                            }
+                        if let Some(chunk) = chunk {
+                            Some((Ok::<_, std::io::Error>(chunk), (None, guard)))
+                        } else {
+                            std::future::pending::<()>().await;
+                            drop(guard);
+                            None
                         }
                     },
                 );
