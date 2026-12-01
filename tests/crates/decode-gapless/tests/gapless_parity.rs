@@ -25,9 +25,7 @@ use crate::gapless_common::{
 
 type TestDecoderConfig = DecoderConfig<NoResamplerBackend, TestPools>;
 
-#[kithara::test(native, tokio, timeout(Duration::from_secs(20)), hang_timeout_secs(1))]
-#[case::portable(; cfg(not(android)))]
-#[case::android(platform = android)]
+#[kithara::test(native, tokio, timeout(Duration::from_secs(20)), hang_timeout_secs(1), platform = all)]
 async fn generated_aac_elst_visible_frames_match_generated_timing_across_factory_paths(
     #[future(awt)] gapless_aac: (TestServerHelper, GaplessFixture),
 ) {
@@ -243,11 +241,9 @@ async fn fetch_bytes(client: &Client, url: String) -> Vec<u8> {
         .to_vec()
 }
 
-#[kithara::test(native, tokio, timeout(Duration::from_secs(20)), hang_timeout_secs(1))]
-#[case::mp3(SignalAsset::MP3_SINE1K_48K_1S, 48_000, gapless_mp3().await; cfg(not(android)))]
-#[case::flac(SignalAsset::FLAC_SINE1K_48K_1S, 48_000, gapless_flac().await; cfg(not(android)))]
-#[case::android_mp3(platform = android, SignalAsset::MP3_SINE1K_48K_1S, 48_000, gapless_mp3().await)]
-#[case::android_flac(platform = android, SignalAsset::FLAC_SINE1K_48K_1S, 48_000, gapless_flac().await)]
+#[kithara::test(native, tokio, timeout(Duration::from_secs(20)), hang_timeout_secs(1), platform = all)]
+#[case::mp3(SignalAsset::MP3_SINE1K_48K_1S, 48_000, gapless_mp3().await)]
+#[case::flac(SignalAsset::FLAC_SINE1K_48K_1S, 48_000, gapless_flac().await)]
 async fn generated_encoded_signal_visible_frames_match_requested_signal_frames(
     #[case] asset: SignalAsset,
     #[case] expected_frames: usize,

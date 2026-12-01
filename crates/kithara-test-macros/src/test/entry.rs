@@ -3,7 +3,7 @@
     reason = "proc_macro parse_macro_input! produces owned values"
 )]
 
-use kithara_test_args::{TestArgs, TestFlags, TestPlatform};
+use kithara_test_args::{PlatformSelector, TestArgs, TestFlags, TestPlatform};
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::{format_ident, quote};
@@ -73,46 +73,71 @@ fn generate(args: TestArgs, func: ItemFn) -> syn::Result<TokenStream2> {
         params: &params,
     };
     if cases.is_empty() {
-        let mut attributes = attributes;
-        let name = resolve_platform(&args, &func.sig.ident, args.platform(), &mut attributes)?;
-        tests.extend(variant.emit(&args, attributes, &name, None, false));
+        for platform in platform_variants(args.platform()) {
+            let mut attributes = attributes.clone();
+            let name = resolve_platform(&args, &func.sig.ident, platform, &mut attributes)?;
+            tests.extend(variant.emit(&args, attributes, &name, None, false));
+        }
     } else {
         for case in &cases {
-            let mut case_attributes = attributes.clone();
-            let base_name = resolve_platform(
-                &args,
-                &func.sig.ident,
-                case.args.platform().or_else(|| args.platform()),
-                &mut case_attributes,
-            )?;
-            case_attributes.extend(case.attributes());
-            let name = case_ident(&base_name, case);
-            tests.extend(variant.emit(
-                &args,
-                case_attributes,
-                &name,
-                Some(case.args.values()),
-                case.args.miri(),
-            ));
+            let platforms = if case.args.platform().is_empty() {
+                args.platform()
+            } else {
+                case.args.platform()
+            };
+            for platform in platform_variants(platforms) {
+                let mut case_attributes = attributes.clone();
+                let base_name =
+                    resolve_platform(&args, &func.sig.ident, platform, &mut case_attributes)?;
+                case_attributes.extend(case.attributes());
+                let name = case_ident(&base_name, case);
+                tests.extend(variant.emit(
+                    &args,
+                    case_attributes,
+                    &name,
+                    Some(case.args.values()),
+                    case.args.miri(),
+                ));
+            }
         }
     }
     Ok(tests)
 }
 
+fn platform_variants(platforms: &[PlatformSelector]) -> Vec<Option<PlatformSelector>> {
+    if platforms.is_empty() {
+        vec![None]
+    } else {
+        platforms.iter().copied().map(Some).collect()
+    }
+}
+
 fn resolve_platform(
     args: &TestArgs,
     fn_name: &Ident,
-    platform: Option<TestPlatform>,
+    platform: Option<PlatformSelector>,
     attributes: &mut Vec<Attribute>,
 ) -> syn::Result<Ident> {
     let Some(platform) = platform else {
         return Ok(fn_name.clone());
     };
     args.validate_platform(platform)?;
+    let (platform, excluded) = match platform {
+        PlatformSelector::All => return Ok(format_ident!("platform_all_{}", fn_name)),
+        PlatformSelector::Only(platform) => (platform, false),
+        PlatformSelector::Not(platform) => (platform, true),
+    };
     let condition = platform_cfg(platform);
+    let condition = if excluded {
+        quote!(not(#condition))
+    } else {
+        condition
+    };
     attributes.push(parse_quote!(#[cfg(#condition)]));
+    let prefix = if excluded { "platform_not" } else { "platform" };
     Ok(format_ident!(
-        "platform_{}_{}",
+        "{}_{}_{}",
+        prefix,
         platform.name(),
         fn_name,
         span = fn_name.span()
@@ -571,6 +596,103 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    #[test]
+    fn platform_lists_expand_shared_cases_without_a_platform_case_axis() -> syn::Result<()> {
+        let tests = emitted_test_sources(
+            "native, platform = [linux, android]",
+            "#[case::short(16)] #[case::regular(1000)] fn contract(#[case] frames: u32) {}",
+        )?;
+        let names: Vec<_> = tests.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "platform_linux_contract_short",
+                "platform_android_contract_short",
+                "platform_linux_contract_regular",
+                "platform_android_contract_regular",
+            ]
+        );
+        assert!(tests[0].1.contains(r#"# [cfg (target_os = "linux")]"#));
+        assert!(tests[1].1.contains(r#"# [cfg (target_os = "android")]"#));
+        Ok(())
+    }
+
+    #[test]
+    fn all_platforms_emit_each_case_once_without_restricting_the_target() -> syn::Result<()> {
+        let tests = emitted_test_sources(
+            "native, platform = all",
+            "#[case::short(16)] #[case::regular(1000)] fn contract(#[case] frames: u32) {}",
+        )?;
+        let names: Vec<_> = tests.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "platform_all_contract_short",
+                "platform_all_contract_regular"
+            ]
+        );
+        assert!(
+            tests
+                .iter()
+                .all(|(_, source)| !source.contains("target_os"))
+        );
+        let tests = emitted_test_sources(
+            "native",
+            "#[case(platform = all, 16)] fn contract(#[case] frames: u32) {}",
+        )?;
+        assert_eq!(tests.len(), 1);
+        assert_eq!(tests[0].0, "platform_all_contract_case_1");
+        Ok(())
+    }
+
+    #[test]
+    fn case_platform_list_overrides_the_function_selection() -> syn::Result<()> {
+        let tests = emitted_test_sources(
+            "native, platform = android",
+            "#[case::host(platform = not(android), 1)] #[case::os(platform = [linux, android], 2)] fn contract(#[case] value: u8) {}",
+        )?;
+        let names: Vec<_> = tests.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "platform_not_android_contract_host",
+                "platform_linux_contract_os",
+                "platform_android_contract_os"
+            ]
+        );
+        assert!(
+            tests[0]
+                .1
+                .contains(r#"# [cfg (not (target_os = "android"))]"#)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn platform_lists_reject_empty_duplicate_and_malformed_selectors() {
+        for value in [
+            "[]",
+            "[android, android]",
+            "[all, android]",
+            "[apple, ios]",
+            "[not(android), linux]",
+            "[not(android), not(ios)]",
+            "not()",
+            "not(android, ios)",
+            "[android, not(unknown_os)]",
+        ] {
+            assert!(
+                syn::parse_str::<TestArgs>(&format!("platform = {value}")).is_err(),
+                "{value}"
+            );
+            assert!(
+                syn::parse_str::<kithara_test_args::CaseArgs>(&format!("platform = {value}"))
+                    .is_err(),
+                "{value}"
+            );
+        }
     }
 
     #[test]

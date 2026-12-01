@@ -454,12 +454,10 @@ async fn audio_server(
     timeout(Duration::from_secs(60)),
     hang_timeout_secs(5),
     tracing("kithara_audio=debug,kithara_decode=debug,kithara_hls=debug,kithara_stream=debug")
-)]
-#[case::ephemeral(true; cfg(not(android)))]
+, platform = all)]
+#[case::ephemeral(true)]
 #[cfg(not(target_arch = "wasm32"))]
-#[case::mmap(false; cfg(not(android)))]
-#[case::android_ephemeral(platform = android, true)]
-#[case::android_mmap(platform = android, false)]
+#[case::mmap(false)]
 async fn stress_seek_lifecycle_with_zero_reset(
     #[future(awt)] audio_server: CreatedHls,
     #[case] ephemeral: bool,

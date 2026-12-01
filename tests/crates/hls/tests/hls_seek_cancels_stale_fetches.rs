@@ -104,7 +104,7 @@ struct PostSeekObservation {
     timeout(Duration::from_secs(60)),
     tracing("kithara_hls=debug,kithara_queue=debug,kithara_stream=debug")
 )]
-#[case::symphonia(DecoderBackend::Symphonia; cfg(not(android)))]
+#[case::symphonia(platform = not(android), DecoderBackend::Symphonia)]
 #[case::android(platform = android, DecoderBackend::default())]
 #[case::apple(platform = apple, DecoderBackend::Apple)]
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(3))]

@@ -91,7 +91,7 @@ async fn wait_for_position_at_least(
     multi_thread,
     timeout(Duration::from_secs(360))
 )]
-#[case::symphonia(DecoderBackend::Symphonia; cfg(not(android)))]
+#[case::symphonia(platform = not(android), DecoderBackend::Symphonia)]
 #[case::apple(platform = apple, DecoderBackend::Apple)]
 #[case::android(platform = android, DecoderBackend::Android)]
 async fn cpal_cold_seek_silvercomet_hls(#[case] backend: DecoderBackend) {

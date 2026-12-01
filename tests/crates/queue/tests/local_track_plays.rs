@@ -182,21 +182,19 @@ fn assert_monotonic_nondecreasing(samples: &[f64], label: &str) {
 }
 
 #[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(120)))]
-#[case::mp3_symphonia(local_mp3().await, 42, DecoderBackend::Symphonia, AbrMode::Auto(None); cfg(not(android)))]
+#[case::mp3_symphonia(platform = not(android), local_mp3().await, 42, DecoderBackend::Symphonia, AbrMode::Auto(None))]
 #[case::mp3_apple(platform = apple, local_mp3().await, 42, DecoderBackend::Apple, AbrMode::Auto(None))]
 #[case::mp3_android(platform = android, local_mp3().await, 42, DecoderBackend::Android, AbrMode::Auto(None))]
-#[case::hls_aac_symphonia(
-    local_hls().await,
+#[case::hls_aac_symphonia(platform = not(android), local_hls().await,
     42,
     DecoderBackend::Symphonia,
-    AbrMode::Auto(None); cfg(not(android)))]
+    AbrMode::Auto(None))]
 #[case::hls_aac_apple(platform = apple, local_hls().await, 42, DecoderBackend::Apple, AbrMode::Auto(None))]
 #[case::hls_aac_android(platform = android, local_hls().await, 42, DecoderBackend::Android, AbrMode::Auto(None))]
-#[case::hls_aes_symphonia(
-    local_encrypted_hls().await,
+#[case::hls_aes_symphonia(platform = not(android), local_encrypted_hls().await,
     42,
     DecoderBackend::Symphonia,
-    AbrMode::Auto(None); cfg(not(android)))]
+    AbrMode::Auto(None))]
 #[case::hls_aes_apple(platform = apple, local_encrypted_hls().await,
         42,
         DecoderBackend::Apple,
@@ -474,7 +472,7 @@ fn playlist_snapshot(queue: &QueueControl<TestPools>, ids: &[TrackId]) -> String
 /// Consumed` (the loader flips straight to `Consumed` when a
 /// `pending_select` was queued for the same track).
 #[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(45)))]
-#[case::symphonia(DecoderBackend::Symphonia; cfg(not(android)))]
+#[case::symphonia(platform = not(android), DecoderBackend::Symphonia)]
 #[case::apple(platform = apple, DecoderBackend::Apple)]
 #[case::android(platform = android, DecoderBackend::Android)]
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]

@@ -11,9 +11,7 @@ use num_traits::AsPrimitive;
 
 use crate::common::test_defaults::SawWav;
 
-#[kithara::test(timeout(Duration::from_secs(30)), hang_timeout_secs(1))]
-#[case::portable(; cfg(not(android)))]
-#[case::android(platform = android)]
+#[kithara::test(timeout(Duration::from_secs(30)), hang_timeout_secs(1), platform = all)]
 fn stress_seeks_preserve_timeline_integrity(stress_wav: &'static [u8]) {
     const SEEK_ITERATIONS: usize = 200;
     const CHUNKS_PER_BURST: usize = 5;

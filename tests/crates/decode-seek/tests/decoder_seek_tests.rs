@@ -109,7 +109,7 @@ async fn next_chunk(audio: &mut LaneAudio<Stream<File<TestPools>>, TestPools>, s
 
 /// Decoder<Stream<File>> reads encoded samples (no seek, just read).
 #[kithara::test(tokio, browser, timeout(Duration::from_secs(10)), hang_timeout_secs(1))]
-#[case(SignalAsset::MP3_TRACK_SINE440_187S; cfg(not(android)))]
+#[case(platform = all, SignalAsset::MP3_TRACK_SINE440_187S)]
 #[case(SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_16BIT; cfg(all(not(wasm), not(android))))]
 #[case(SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_24BIT; cfg(all(not(wasm), not(android))))]
 #[case(SignalAsset::PROFILE_FLAC_FLAC_22050_1CH_16BIT; cfg(all(not(wasm), not(android))))]
@@ -142,7 +142,6 @@ async fn next_chunk(audio: &mut LaneAudio<Stream<File<TestPools>>, TestPools>, s
 #[case(SignalAsset::PROFILE_TAGGED_FLAC_ID3; cfg(all(not(wasm), not(android))))]
 #[case(SignalAsset::PROFILE_TAGGED_MP3_ID3; cfg(all(not(wasm), not(android))))]
 #[case(SignalAsset::PROFILE_TAGGED_WAVE_MP3_ID3; cfg(all(not(wasm), not(android))))]
-#[case::android_1(platform = android, SignalAsset::MP3_TRACK_SINE440_187S)]
 #[case::android_2(platform = android, SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_16BIT)]
 #[case::android_3(platform = android, SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_24BIT)]
 #[case::android_4(platform = android, SignalAsset::PROFILE_FLAC_FLAC_22050_1CH_16BIT)]
@@ -192,8 +191,8 @@ async fn decoder_file_reads_samples(#[case] asset: SignalAsset, temp_dir: TestTe
 /// to 0 again. The backward-seek case (which needs a warmup prelude) is a
 /// separate test.
 #[kithara::test(tokio, browser, timeout(Duration::from_secs(10)), hang_timeout_secs(1))]
-#[case(SignalAsset::MP3_TRACK_SINE440_187S, Duration::from_secs(0); cfg(not(android)))]
-#[case(SignalAsset::MP3_TRACK_SINE440_187S, Duration::from_secs(2); cfg(not(android)))]
+#[case(platform = all, SignalAsset::MP3_TRACK_SINE440_187S, Duration::from_secs(0))]
+#[case(platform = all, SignalAsset::MP3_TRACK_SINE440_187S, Duration::from_secs(2))]
 #[case(
         SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_16BIT,
         Duration::from_secs(0); cfg(all(not(wasm), not(android))))]
@@ -294,8 +293,6 @@ async fn decoder_file_reads_samples(#[case] asset: SignalAsset, temp_dir: TestTe
 #[case(SignalAsset::PROFILE_TAGGED_MP3_ID3, Duration::from_secs(2); cfg(all(not(wasm), not(android))))]
 #[case(SignalAsset::PROFILE_TAGGED_WAVE_MP3_ID3, Duration::from_secs(0); cfg(all(not(wasm), not(android))))]
 #[case(SignalAsset::PROFILE_TAGGED_WAVE_MP3_ID3, Duration::from_secs(2); cfg(all(not(wasm), not(android))))]
-#[case::android_1(platform = android, SignalAsset::MP3_TRACK_SINE440_187S, Duration::from_secs(0))]
-#[case::android_2(platform = android, SignalAsset::MP3_TRACK_SINE440_187S, Duration::from_secs(2))]
 #[case::android_3(platform = android, SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_16BIT, Duration::from_secs(0))]
 #[case::android_4(platform = android, SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_16BIT, Duration::from_secs(2))]
 #[case::android_5(platform = android, SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_24BIT, Duration::from_secs(0))]
@@ -388,7 +385,7 @@ async fn decoder_file_single_seek(
 
 /// Decoder<Stream<File>> can seek backward to the beginning after a warmup.
 #[kithara::test(tokio, browser, timeout(Duration::from_secs(10)), hang_timeout_secs(1))]
-#[case(SignalAsset::MP3_TRACK_SINE440_187S; cfg(not(android)))]
+#[case(platform = all, SignalAsset::MP3_TRACK_SINE440_187S)]
 #[case(SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_16BIT; cfg(all(not(wasm), not(android))))]
 #[case(SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_24BIT; cfg(all(not(wasm), not(android))))]
 #[case(SignalAsset::PROFILE_FLAC_FLAC_22050_1CH_16BIT; cfg(all(not(wasm), not(android))))]
@@ -420,7 +417,6 @@ async fn decoder_file_single_seek(
 #[case(SignalAsset::PROFILE_TAGGED_FLAC_ID3; cfg(all(not(wasm), not(android))))]
 #[case(SignalAsset::PROFILE_TAGGED_MP3_ID3; cfg(all(not(wasm), not(android))))]
 #[case(SignalAsset::PROFILE_TAGGED_WAVE_MP3_ID3; cfg(all(not(wasm), not(android))))]
-#[case::android_1(platform = android, SignalAsset::MP3_TRACK_SINE440_187S)]
 #[case::android_2(platform = android, SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_16BIT)]
 #[case::android_3(platform = android, SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_24BIT)]
 #[case::android_4(platform = android, SignalAsset::PROFILE_FLAC_FLAC_22050_1CH_16BIT)]
@@ -473,7 +469,7 @@ async fn decoder_file_seek_backward(#[case] asset: SignalAsset, temp_dir: TestTe
 
 /// Decoder<Stream<File>> multiple seeks in sequence.
 #[kithara::test(tokio, browser, timeout(Duration::from_secs(10)), hang_timeout_secs(1))]
-#[case(SignalAsset::MP3_TRACK_SINE440_187S, DecoderBackend::default(); cfg(not(android)))]
+#[case(platform = all, SignalAsset::MP3_TRACK_SINE440_187S, DecoderBackend::default())]
 #[case(SignalAsset::MP3_TRACK_SINE440_187S, DecoderBackend::Symphonia; cfg(all(not(wasm), not(android))))]
 #[case(platform = apple, SignalAsset::MP3_TRACK_SINE440_187S, DecoderBackend::Apple)]
 #[case(
@@ -681,7 +677,6 @@ async fn decoder_file_seek_backward(#[case] asset: SignalAsset, temp_dir: TestTe
 #[case(SignalAsset::PROFILE_TAGGED_WAVE_MP3_ID3, DecoderBackend::default(); cfg(all(not(wasm), not(android))))]
 #[case(SignalAsset::PROFILE_TAGGED_WAVE_MP3_ID3, DecoderBackend::Symphonia; cfg(all(not(wasm), not(android))))]
 #[case(platform = apple, SignalAsset::PROFILE_TAGGED_WAVE_MP3_ID3, DecoderBackend::Apple)]
-#[case::android_1(platform = android, SignalAsset::MP3_TRACK_SINE440_187S, DecoderBackend::default())]
 #[case::android_4(platform = android, SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_16BIT, DecoderBackend::default())]
 #[case::android_7(platform = android, SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_24BIT, DecoderBackend::default())]
 #[case::android_10(platform = android, SignalAsset::PROFILE_FLAC_FLAC_22050_1CH_16BIT, DecoderBackend::default())]
@@ -777,7 +772,7 @@ async fn read_to_eof(audio: &mut LaneAudio<Stream<File<TestPools>>, TestPools>) 
 
 /// Decoder<Stream<File>> events are emitted on seek.
 #[kithara::test(tokio, browser, timeout(Duration::from_secs(10)), hang_timeout_secs(1))]
-#[case(SignalAsset::MP3_TRACK_SINE440_187S; cfg(not(android)))]
+#[case(platform = all, SignalAsset::MP3_TRACK_SINE440_187S)]
 #[case(SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_16BIT; cfg(all(not(wasm), not(android))))]
 #[case(SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_24BIT; cfg(all(not(wasm), not(android))))]
 #[case(SignalAsset::PROFILE_FLAC_FLAC_22050_1CH_16BIT; cfg(all(not(wasm), not(android))))]
@@ -810,7 +805,6 @@ async fn read_to_eof(audio: &mut LaneAudio<Stream<File<TestPools>>, TestPools>) 
 #[case(SignalAsset::PROFILE_TAGGED_FLAC_ID3; cfg(all(not(wasm), not(android))))]
 #[case(SignalAsset::PROFILE_TAGGED_MP3_ID3; cfg(all(not(wasm), not(android))))]
 #[case(SignalAsset::PROFILE_TAGGED_WAVE_MP3_ID3; cfg(all(not(wasm), not(android))))]
-#[case::android_1(platform = android, SignalAsset::MP3_TRACK_SINE440_187S)]
 #[case::android_2(platform = android, SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_16BIT)]
 #[case::android_3(platform = android, SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_24BIT)]
 #[case::android_4(platform = android, SignalAsset::PROFILE_FLAC_FLAC_22050_1CH_16BIT)]
@@ -990,18 +984,12 @@ async fn read_until_decoded(
         SignalAsset::PROFILE_WAV_PCM_S16LE_44100_2CH_16BIT,
         DecoderBackend::Symphonia,
         NonZeroU32::new(48_000); cfg(all(not(wasm), not(android))))]
-#[case(
-    SignalAsset::MP3_SAW_6S,
+#[case(platform = all, SignalAsset::MP3_SAW_6S,
     DecoderBackend::default(),
-    NonZeroU32::new(48_000)
-; cfg(not(android)))]
-#[case(
-    SignalAsset::PROFILE_WAV_PCM_S16LE_44100_2CH_16BIT,
+    NonZeroU32::new(48_000))]
+#[case(platform = all, SignalAsset::PROFILE_WAV_PCM_S16LE_44100_2CH_16BIT,
     DecoderBackend::default(),
-    NonZeroU32::new(48_000)
-; cfg(not(android)))]
-#[case::android_5(platform = android, SignalAsset::MP3_SAW_6S, DecoderBackend::default(), NonZeroU32::new(48_000))]
-#[case::android_6(platform = android, SignalAsset::PROFILE_WAV_PCM_S16LE_44100_2CH_16BIT, DecoderBackend::default(), NonZeroU32::new(48_000))]
+    NonZeroU32::new(48_000))]
 async fn a_seek_onto_a_decoded_chunk_start_never_reuses_its_identity_for_other_pcm(
     #[case] asset: SignalAsset,
     #[case] backend: DecoderBackend,

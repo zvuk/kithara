@@ -705,9 +705,9 @@ fn cochlea_silent_buckets(samples: &[f32]) -> usize {
         "kithara_audio=debug,kithara_decode=debug,kithara_hls=debug,kithara_play=debug,render_refill=trace"
     )
 )]
-#[case::delayed_symphonia(DecoderBackend::Symphonia, TARGET_SEGMENT_DELAY_MS, "delayed target rebuild" , target_source().await; cfg(not(android)))]
+#[case::delayed_symphonia(platform = not(android), DecoderBackend::Symphonia, TARGET_SEGMENT_DELAY_MS, "delayed target rebuild" , target_source().await)]
 #[case::delayed_android(platform = android, DecoderBackend::default(), TARGET_SEGMENT_DELAY_MS, "delayed target rebuild" , target_source().await)]
-#[case::slow_symphonia(DecoderBackend::Symphonia, SLOW_TARGET_SEGMENT_DELAY_MS, "manual AAC-to-FLAC switch" , slow_source().await; cfg(not(android)))]
+#[case::slow_symphonia(platform = not(android), DecoderBackend::Symphonia, SLOW_TARGET_SEGMENT_DELAY_MS, "manual AAC-to-FLAC switch" , slow_source().await)]
 #[case::slow_android(platform = android, DecoderBackend::default(), SLOW_TARGET_SEGMENT_DELAY_MS, "manual AAC-to-FLAC switch" , slow_source().await)]
 #[case::delayed_apple(platform = apple, DecoderBackend::Apple,
         TARGET_SEGMENT_DELAY_MS,
@@ -776,7 +776,7 @@ async fn target_rebuild_keeps_player_output_continuous(
         "kithara_audio=debug,kithara_decode=debug,kithara_hls=debug,kithara_play=debug,kithara_audio::pipeline::decode::transition=trace,kithara_audio::pipeline::source::variant=trace"
     )
 )]
-#[case::symphonia(DecoderBackend::Symphonia; cfg(not(android)))]
+#[case::symphonia(platform = not(android), DecoderBackend::Symphonia)]
 #[case::android(platform = android, DecoderBackend::default())]
 #[case::apple(platform = apple, DecoderBackend::Apple)]
 async fn cold_target_variant_switch_keeps_playback_uninterrupted(
@@ -875,7 +875,7 @@ async fn cold_target_variant_switch_keeps_playback_uninterrupted(
     timeout(Duration::from_secs(30)),
     hang_timeout_secs(3)
 )]
-#[case::symphonia(DecoderBackend::Symphonia; cfg(not(android)))]
+#[case::symphonia(platform = not(android), DecoderBackend::Symphonia)]
 #[case::android(platform = android, DecoderBackend::default())]
 #[case::apple(platform = apple, DecoderBackend::Apple)]
 async fn aac_lane_packets_carry_the_render_quantum(
@@ -1014,9 +1014,7 @@ fn cold_switch_failures(
     failures
 }
 
-#[kithara::test(tokio, multi_thread, native, serial)]
-#[case::portable(; cfg(not(android)))]
-#[case::android(platform = android)]
+#[kithara::test(tokio, multi_thread, native, serial, platform = all)]
 async fn device_capture_exposes_a_starved_producer_as_missing_pcm() {
     let trace = kithara_test_utils::test::usdt::scope();
     let server = TestServerHelper::new().await;

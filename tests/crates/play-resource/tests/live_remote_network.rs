@@ -58,25 +58,25 @@ fn asset_store(temp_dir: &TestTempDir, ephemeral: bool, pools: Pools) -> AssetSt
     timeout(Duration::from_secs(30)),
     hang_timeout_secs(10)
 )]
-#[case::silvercomet_mp3_symphonia("https://stream.silvercomet.top/track.mp3", DecoderBackend::Symphonia; cfg(not(android)))]
+#[case::silvercomet_mp3_symphonia(platform = not(android), "https://stream.silvercomet.top/track.mp3", DecoderBackend::Symphonia)]
 #[case::silvercomet_mp3_apple(platform = apple, "https://stream.silvercomet.top/track.mp3", DecoderBackend::Apple)]
 #[case::silvercomet_mp3_android(platform = android, "https://stream.silvercomet.top/track.mp3", DecoderBackend::Android)]
-#[case::silvercomet_hls_symphonia("https://stream.silvercomet.top/hls/master.m3u8", DecoderBackend::Symphonia; cfg(not(android)))]
+#[case::silvercomet_hls_symphonia(platform = not(android), "https://stream.silvercomet.top/hls/master.m3u8", DecoderBackend::Symphonia)]
 #[case::silvercomet_hls_apple(platform = apple, "https://stream.silvercomet.top/hls/master.m3u8",
         DecoderBackend::Apple
     )]
 #[case::silvercomet_hls_android(platform = android, "https://stream.silvercomet.top/hls/master.m3u8", DecoderBackend::Android)]
-#[case::zvuk_27390231_symphonia("https://cdn-edge.zvq.me/track/streamhq?id=27390231", DecoderBackend::Symphonia; cfg(not(android)))]
+#[case::zvuk_27390231_symphonia(platform = not(android), "https://cdn-edge.zvq.me/track/streamhq?id=27390231", DecoderBackend::Symphonia)]
 #[case::zvuk_27390231_apple(platform = apple, "https://cdn-edge.zvq.me/track/streamhq?id=27390231",
         DecoderBackend::Apple
     )]
 #[case::zvuk_27390231_android(platform = android, "https://cdn-edge.zvq.me/track/streamhq?id=27390231", DecoderBackend::Android)]
-#[case::zvuk_151585912_symphonia("https://cdn-edge.zvq.me/track/streamhq?id=151585912", DecoderBackend::Symphonia; cfg(not(android)))]
+#[case::zvuk_151585912_symphonia(platform = not(android), "https://cdn-edge.zvq.me/track/streamhq?id=151585912", DecoderBackend::Symphonia)]
 #[case::zvuk_151585912_apple(platform = apple, "https://cdn-edge.zvq.me/track/streamhq?id=151585912",
         DecoderBackend::Apple
     )]
 #[case::zvuk_151585912_android(platform = android, "https://cdn-edge.zvq.me/track/streamhq?id=151585912", DecoderBackend::Android)]
-#[case::zvuk_125475417_symphonia("https://cdn-edge.zvq.me/track/streamhq?id=125475417", DecoderBackend::Symphonia; cfg(not(android)))]
+#[case::zvuk_125475417_symphonia(platform = not(android), "https://cdn-edge.zvq.me/track/streamhq?id=125475417", DecoderBackend::Symphonia)]
 #[case::zvuk_125475417_apple(platform = apple, "https://cdn-edge.zvq.me/track/streamhq?id=125475417",
         DecoderBackend::Apple
     )]
@@ -173,10 +173,10 @@ async fn live_remote_resource_decodes_with_duration(
     timeout(Duration::from_secs(30)),
     hang_timeout_secs(10)
 )]
-#[case::silvercomet_mp3_symphonia("https://stream.silvercomet.top/track.mp3", DecoderBackend::Symphonia; cfg(not(android)))]
+#[case::silvercomet_mp3_symphonia(platform = not(android), "https://stream.silvercomet.top/track.mp3", DecoderBackend::Symphonia)]
 #[case::silvercomet_mp3_apple(platform = apple, "https://stream.silvercomet.top/track.mp3", DecoderBackend::Apple)]
 #[case::silvercomet_mp3_android(platform = android, "https://stream.silvercomet.top/track.mp3", DecoderBackend::Android)]
-#[case::zvuk_125475417_symphonia("https://cdn-edge.zvq.me/track/streamhq?id=125475417", DecoderBackend::Symphonia; cfg(not(android)))]
+#[case::zvuk_125475417_symphonia(platform = not(android), "https://cdn-edge.zvq.me/track/streamhq?id=125475417", DecoderBackend::Symphonia)]
 #[case::zvuk_125475417_apple(platform = apple, "https://cdn-edge.zvq.me/track/streamhq?id=125475417",
         DecoderBackend::Apple
     )]

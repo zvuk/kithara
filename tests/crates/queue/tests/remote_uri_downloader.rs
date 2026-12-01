@@ -19,8 +19,7 @@ use kithara_test_fixtures::SignalAsset;
 
 #[kithara::test(tokio, timeout(Duration::from_secs(2)))]
 #[case::absent(false)]
-#[case::present(true; cfg(not(android)))]
-#[case::android_present(platform = android, true)]
+#[case::present(platform = all, true)]
 async fn a_remote_uri_track_takes_the_queue_downloader(#[case] present: bool) {
     let server = TestServerHelper::new().await;
     let url = server.signal(SignalAsset::MP3_SINE1K_48K_1S);
@@ -39,9 +38,7 @@ async fn a_remote_uri_track_takes_the_queue_downloader(#[case] present: bool) {
     }
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(2)))]
-#[case::portable(; cfg(not(android)))]
-#[case::android(platform = android)]
+#[kithara::test(tokio, timeout(Duration::from_secs(2)), platform = all)]
 async fn a_caller_built_config_keeps_its_downloader() {
     let server = TestServerHelper::new().await;
     let url = server.signal(SignalAsset::MP3_SINE1K_48K_1S);

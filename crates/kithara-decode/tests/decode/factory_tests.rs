@@ -17,11 +17,9 @@ use kithara_test_utils::{
 
 type TestDecoderConfig = DecoderConfig<NoResamplerBackend, TestPools>;
 
-#[kithara::test]
-#[case::without_hint(None; cfg(not(android_backend)))]
-#[case::mp3_hint(Some("mp3"); cfg(not(android_backend)))]
-#[case::android_without_hint(platform = android, None; cfg(android_backend))]
-#[case::android_mp3_hint(platform = android, Some("mp3"); cfg(android_backend))]
+#[kithara::test(platform = all)]
+#[case::without_hint(None)]
+#[case::mp3_hint(Some("mp3"))]
 fn create_with_probe_uses_hint(#[case] hint: Option<&str>, tone_mp3: &'static [u8]) {
     let mut decoder = DecoderFactory::create_with_probe(
         Cursor::new(tone_mp3.to_vec()),
@@ -40,9 +38,7 @@ fn create_with_probe_uses_hint(#[case] hint: Option<&str>, tone_mp3: &'static [u
     assert!(chunk.samples.iter().all(|sample| sample.is_finite()));
 }
 
-#[kithara::test]
-#[case::portable(; cfg(not(android_backend)))]
-#[case::android(platform = android; cfg(android_backend))]
+#[kithara::test(platform = all)]
 fn create_from_media_info_surfaces_error_without_native_probe_fallback(tone_mp3: &'static [u8]) {
     let media_info = MediaInfo::builder()
         .maybe_codec(Some(AudioCodec::AacLc))

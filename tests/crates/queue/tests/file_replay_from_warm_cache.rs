@@ -166,13 +166,10 @@ async fn play_one_session(url: &Url, cache_path: &Path, min_play_secs: f64, labe
 /// `hls` exercises the HLS branch in the same restart shape so we catch
 /// any regression in `track_replay_after_switch.rs`-adjacent code paths
 /// when the cold-replay fix lands.
-#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(180)))]
-#[case::mp3_with_extension(mp3_with_extension().await; cfg(not(android)))]
-#[case::mp3_no_extension(mp3_no_extension().await; cfg(not(android)))]
-#[case::hls(hls().await; cfg(not(android)))]
-#[case::android_mp3_with_extension(platform = android, mp3_with_extension().await)]
-#[case::android_mp3_no_extension(platform = android, mp3_no_extension().await)]
-#[case::android_hls(platform = android, hls().await)]
+#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(180)), platform = all)]
+#[case::mp3_with_extension(mp3_with_extension().await)]
+#[case::mp3_no_extension(mp3_no_extension().await)]
+#[case::hls(hls().await)]
 async fn file_replay_from_warm_cache(#[case] source: (TestServerHelper, Url)) {
     let (_helper, url) = source;
 

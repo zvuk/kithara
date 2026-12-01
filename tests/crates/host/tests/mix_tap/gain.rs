@@ -17,9 +17,7 @@ use crate::underrun;
 
 const CALLBACK_FRAMES: usize = 64;
 
-#[kithara::test(tokio, tracing("render_refill=trace"))]
-#[case::portable(; cfg(not(android)))]
-#[case::android(platform = android)]
+#[kithara::test(tokio, tracing("render_refill=trace"), platform = all)]
 async fn public_queue_output_cubic_reaches_the_host_at_exact_frames() {
     let options = OfflinePlayerOptions::builder()
         .block_on_underrun(true)

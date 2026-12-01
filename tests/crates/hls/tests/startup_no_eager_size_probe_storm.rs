@@ -63,12 +63,10 @@ impl StartupFixture {
 /// Startup must not issue eager size probes for either file-like WAV or
 /// segment-aware fMP4. Exact sizes are resolved only when a seek/read path
 /// actually needs them.
-#[kithara::test(tokio, native, serial, timeout(Duration::from_secs(30)))]
-#[case::wav_file_like(StartupFixture::WavFileLike, wav_startup().await; cfg(not(android)))]
-#[case::flac_fmp4(StartupFixture::FlacFmp4, flac_startup().await; cfg(not(android)))]
+#[kithara::test(tokio, native, serial, timeout(Duration::from_secs(30)), platform = all)]
+#[case::wav_file_like(StartupFixture::WavFileLike, wav_startup().await)]
+#[case::flac_fmp4(StartupFixture::FlacFmp4, flac_startup().await)]
 #[cfg(not(target_arch = "wasm32"))]
-#[case::android_wav_file_like(platform = android, StartupFixture::WavFileLike, wav_startup().await)]
-#[case::android_flac_fmp4(platform = android, StartupFixture::FlacFmp4, flac_startup().await)]
 async fn startup_issues_no_eager_size_probe_storm(
     #[case] fixture: StartupFixture,
     #[case] prepared: (TestServerHelper, CreatedHls),

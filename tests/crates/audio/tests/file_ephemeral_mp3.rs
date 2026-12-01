@@ -103,13 +103,13 @@ async fn seek_and_read(
 }
 
 #[kithara::test(tokio)]
-#[case::sw_ext_hint(Some("audio.mp3"), Some("mp3"), DecoderBackend::Symphonia; cfg(not(android)))]
+#[case::sw_ext_hint(platform = not(android), Some("audio.mp3"), Some("mp3"), DecoderBackend::Symphonia)]
 #[case::sw_ext_hint_android(platform = android, Some("audio.mp3"), Some("mp3"), DecoderBackend::default())]
-#[case::sw_ext(Some("audio.mp3"), None, DecoderBackend::Symphonia; cfg(not(android)))]
+#[case::sw_ext(platform = not(android), Some("audio.mp3"), None, DecoderBackend::Symphonia)]
 #[case::sw_ext_android(platform = android, Some("audio.mp3"), None, DecoderBackend::default())]
-#[case::sw_no_ext_hint(None, Some("mp3"), DecoderBackend::Symphonia; cfg(not(android)))]
+#[case::sw_no_ext_hint(platform = not(android), None, Some("mp3"), DecoderBackend::Symphonia)]
 #[case::sw_no_ext_hint_android(platform = android, None, Some("mp3"), DecoderBackend::default())]
-#[case::sw_no_ext(None, None, DecoderBackend::Symphonia; cfg(not(android)))]
+#[case::sw_no_ext(platform = not(android), None, None, DecoderBackend::Symphonia)]
 #[case::sw_no_ext_android(platform = android, None, None, DecoderBackend::default())]
 #[case::hw_ext_hint(platform = apple, Some("audio.mp3"), Some("mp3"), DecoderBackend::Apple)]
 #[case::hw_no_ext(platform = apple, None, None, DecoderBackend::Apple)]
@@ -189,7 +189,7 @@ async fn audio_file_mp3_decodes_with_duration(
 /// The body is throttled so the reader meets the download frontier an
 /// in-memory server would otherwise hide.
 #[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(120)))]
-#[case::symphonia(DecoderBackend::Symphonia; cfg(not(android)))]
+#[case::symphonia(platform = not(android), DecoderBackend::Symphonia)]
 #[case::android(platform = android, DecoderBackend::default())]
 #[case::apple(platform = apple, DecoderBackend::Apple)]
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1))]
@@ -255,7 +255,7 @@ async fn streamed_mp3_plays_to_the_length_it_was_built_to(
 /// them ends the track near 35 s, and a seek to 45 s would land on that false
 /// end instead of the audio the file holds.
 #[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(30)))]
-#[case::symphonia(DecoderBackend::Symphonia; cfg(not(android)))]
+#[case::symphonia(platform = not(android), DecoderBackend::Symphonia)]
 #[case::android(platform = android, DecoderBackend::default())]
 #[case::apple(platform = apple, DecoderBackend::Apple)]
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1))]

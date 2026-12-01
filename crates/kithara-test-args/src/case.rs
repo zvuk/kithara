@@ -6,12 +6,13 @@ use syn::{
     punctuated::Punctuated,
 };
 
-use crate::{TestPlatform, args::parse_platform};
+use crate::{PlatformSelector, platform::parse_platform};
 
 /// Values and options of one `#[case(values; options)]` row.
 ///
-/// An optional leading `platform = <name>` pins the case to one target
-/// platform. Options after `;`: `cfg(<predicate>)` compiles the case only
+/// An optional leading `platform = <selector>` or `platform = [<selectors>]`
+/// selects target variants for this case. A selector is a platform name or
+/// `not(<name>)`. Options after `;`: `cfg(<predicate>)` compiles the case only
 /// where the predicate holds, `ignore(<predicate>, "<reason>")` ignores it
 /// there, and `miri` selects the case for Miri. Predicates are `cfg` predicates where `apple`,
 /// `android`, `wasm` and `flash` name the platform targets and the crate's
@@ -19,8 +20,7 @@ use crate::{TestPlatform, args::parse_platform};
 #[derive(Default, fieldwork::Fieldwork)]
 #[fieldwork(get)]
 pub struct CaseArgs {
-    #[field(get(copy))]
-    platform: Option<TestPlatform>,
+    platform: Vec<PlatformSelector>,
     values: Vec<Expr>,
     cfg: Option<TokenStream>,
     ignore: Option<(TokenStream, LitStr)>,
@@ -49,7 +49,7 @@ impl CaseArgs {
             && input.peek2(Token![=])
         {
             input.parse::<Ident>()?;
-            self.platform = Some(parse_platform(input)?);
+            self.platform = parse_platform(input)?;
             if !input.is_empty() && !input.peek(Token![;]) {
                 input.parse::<Token![,]>()?;
             }

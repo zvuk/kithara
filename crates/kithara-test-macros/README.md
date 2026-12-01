@@ -75,6 +75,22 @@ is unchanged. `#[future]` injects an unpolled async fixture;
 until test teardown. See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-test-macros) for per-flag semantics and the
 Flash/Loom debugging rules.
 
+`platform = all` declares a shared contract for every platform lane and emits
+each case once on the current target. `platform = [linux, android]` declares
+target-specific variants from the same cases. `platform = not(android)` excludes
+Android. A case may override the function's selection with its own leading
+`platform = ...` argument. Positive selections use `platform_<name>_` test names;
+`all` uses `platform_all_`, and exclusions use `platform_not_<name>_`.
+
+```rust
+#[kithara::test(tokio, platform = all)]
+#[case::short(16)]
+#[case::regular(1000)]
+async fn default_decoder_reads(#[case] frames: usize) {
+    // shared contract
+}
+```
+
 ### `#[kithara::probe(...)]` arguments
 
 A bare `#[kithara::probe]` is a marker probe (cheap auto-fields only); parenthesized forms record parameter idents, computed `name = expr` values, an opt-in `caller`, or `probe_return`, up to the 6-arg USDT ceiling. See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-test-macros) for the full argument contract.

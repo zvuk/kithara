@@ -27,22 +27,15 @@ use kithara_integration_tests::{
 use kithara_test_fixtures::SignalAsset;
 use kithara_test_utils::kithara;
 
-#[kithara::test(native, tokio, timeout(Duration::from_secs(10)), hang_timeout_secs(1))]
+#[kithara::test(native, tokio, timeout(Duration::from_secs(10)), hang_timeout_secs(1), platform = all)]
 #[kithara::hang_watchdog(ctx = String)]
-#[case(SignalAsset::PROFILE_MP3_LIBMP3LAME_11025_1CH; cfg(not(android)))]
-#[case(SignalAsset::PROFILE_MP3_LIBMP3LAME_22050_1CH; cfg(not(android)))]
-#[case(SignalAsset::PROFILE_MP3_LIBMP3LAME_44100_1CH; cfg(not(android)))]
-#[case(SignalAsset::PROFILE_MP3_LIBMP3LAME_44100_2CH; cfg(not(android)))]
-#[case(SignalAsset::PROFILE_M4A_AAC_44100_2CH; cfg(not(android)))]
-#[case(SignalAsset::PROFILE_TAGGED_MP3_ID3; cfg(not(android)))]
-#[case(SignalAsset::PROFILE_TAGGED_WAVE_MP3_ID3; cfg(not(android)))]
-#[case::android_1(platform = android, SignalAsset::PROFILE_MP3_LIBMP3LAME_11025_1CH)]
-#[case::android_2(platform = android, SignalAsset::PROFILE_MP3_LIBMP3LAME_22050_1CH)]
-#[case::android_3(platform = android, SignalAsset::PROFILE_MP3_LIBMP3LAME_44100_1CH)]
-#[case::android_4(platform = android, SignalAsset::PROFILE_MP3_LIBMP3LAME_44100_2CH)]
-#[case::android_5(platform = android, SignalAsset::PROFILE_M4A_AAC_44100_2CH)]
-#[case::android_6(platform = android, SignalAsset::PROFILE_TAGGED_MP3_ID3)]
-#[case::android_7(platform = android, SignalAsset::PROFILE_TAGGED_WAVE_MP3_ID3)]
+#[case(SignalAsset::PROFILE_MP3_LIBMP3LAME_11025_1CH)]
+#[case(SignalAsset::PROFILE_MP3_LIBMP3LAME_22050_1CH)]
+#[case(SignalAsset::PROFILE_MP3_LIBMP3LAME_44100_1CH)]
+#[case(SignalAsset::PROFILE_MP3_LIBMP3LAME_44100_2CH)]
+#[case(SignalAsset::PROFILE_M4A_AAC_44100_2CH)]
+#[case(SignalAsset::PROFILE_TAGGED_MP3_ID3)]
+#[case(SignalAsset::PROFILE_TAGGED_WAVE_MP3_ID3)]
 async fn initial_visible_duration_matches_the_built_ruler_before_eof(#[case] asset: SignalAsset) {
     let server = TestServerHelper::new().await;
     let url = server.signal(asset);
@@ -388,17 +381,12 @@ async fn assert_complete_aac_presentation(asset: SignalAsset, bytes: &[u8], url:
 
 #[kithara::test(native, tokio, timeout(Duration::from_secs(10)), hang_timeout_secs(1))]
 #[kithara::hang_watchdog(ctx = String)]
-#[case::mp3(
-    SignalAsset::PROFILE_MP3_LIBMP3LAME_44100_2CH,
-    DecoderBackend::default()
-; cfg(not(android)))]
-#[case::aac(SignalAsset::PROFILE_M4A_AAC_44100_2CH, DecoderBackend::default(); cfg(not(android)))]
-#[case::symphonia_mp3(
-        SignalAsset::PROFILE_MP3_LIBMP3LAME_44100_2CH,
-        DecoderBackend::Symphonia; cfg(not(android)))]
-#[case::symphonia_aac(SignalAsset::PROFILE_M4A_AAC_44100_2CH, DecoderBackend::Symphonia; cfg(not(android)))]
-#[case::android_mp3(platform = android, SignalAsset::PROFILE_MP3_LIBMP3LAME_44100_2CH, DecoderBackend::default())]
-#[case::android_aac(platform = android, SignalAsset::PROFILE_M4A_AAC_44100_2CH, DecoderBackend::default())]
+#[case::mp3(platform = all, SignalAsset::PROFILE_MP3_LIBMP3LAME_44100_2CH,
+    DecoderBackend::default())]
+#[case::aac(platform = all, SignalAsset::PROFILE_M4A_AAC_44100_2CH, DecoderBackend::default())]
+#[case::symphonia_mp3(platform = not(android), SignalAsset::PROFILE_MP3_LIBMP3LAME_44100_2CH,
+        DecoderBackend::Symphonia)]
+#[case::symphonia_aac(platform = not(android), SignalAsset::PROFILE_M4A_AAC_44100_2CH, DecoderBackend::Symphonia)]
 async fn preloaded_original_pcm_preserves_its_origin_through_the_first_raw_seek(
     #[case] asset: SignalAsset,
     #[case] backend: DecoderBackend,

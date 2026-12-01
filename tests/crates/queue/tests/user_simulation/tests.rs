@@ -178,126 +178,80 @@ async fn run_multi(kinds: PreparedTracks, actions: Vec<Action>) {
     multi_thread,
     timeout(Duration::from_secs(60)),
     tracing("warn,kithara_integration_tests::user_sim::harness=debug")
-)]
-#[case::mp3_file(track_mp3_file().await, AbrMode::Auto(None); cfg(not(android)))]
-#[case::mp3_streamhq(track_mp3_stream_hq().await, AbrMode::Auto(None); cfg(not(android)))]
-#[case::aac_abr_auto(track_hls_aac_lc_abr4().await, AbrMode::Auto(None); cfg(not(android)))]
-#[case::aac_abr_manual0(track_hls_aac_lc_abr4().await, AbrMode::manual(0); cfg(not(android)))]
-#[case::aac_abr_manual_top(track_hls_aac_lc_abr4().await, AbrMode::manual(3); cfg(not(android)))]
-#[case::mixed_codec_auto(track_hls_mixed_codec_abr4().await, AbrMode::Auto(None); cfg(not(android)))]
-#[case::mixed_codec_manual_flac(track_hls_mixed_codec_abr4().await, AbrMode::manual(3); cfg(not(android)))]
-#[case::aac_drm_auto(track_hls_aac_lc_drm_abr4().await, AbrMode::Auto(None); cfg(not(android)))]
-#[case::aac_drm_manual0(track_hls_aac_lc_drm_abr4().await, AbrMode::manual(0); cfg(not(android)))]
-#[case::aac_drm_manual_top(track_hls_aac_lc_drm_abr4().await, AbrMode::manual(3); cfg(not(android)))]
-#[case::android_mp3_file(platform = android, track_mp3_file().await, AbrMode::Auto(None))]
-#[case::android_mp3_streamhq(platform = android, track_mp3_stream_hq().await, AbrMode::Auto(None))]
-#[case::android_aac_abr_auto(platform = android, track_hls_aac_lc_abr4().await, AbrMode::Auto(None))]
-#[case::android_aac_abr_manual0(platform = android, track_hls_aac_lc_abr4().await, AbrMode::manual(0))]
-#[case::android_aac_abr_manual_top(platform = android, track_hls_aac_lc_abr4().await, AbrMode::manual(3))]
-#[case::android_mixed_codec_auto(platform = android, track_hls_mixed_codec_abr4().await, AbrMode::Auto(None))]
-#[case::android_mixed_codec_manual_flac(platform = android, track_hls_mixed_codec_abr4().await, AbrMode::manual(3))]
-#[case::android_aac_drm_auto(platform = android, track_hls_aac_lc_drm_abr4().await, AbrMode::Auto(None))]
-#[case::android_aac_drm_manual0(platform = android, track_hls_aac_lc_drm_abr4().await, AbrMode::manual(0))]
-#[case::android_aac_drm_manual_top(platform = android, track_hls_aac_lc_drm_abr4().await, AbrMode::manual(3))]
+, platform = all)]
+#[case::mp3_file(track_mp3_file().await, AbrMode::Auto(None))]
+#[case::mp3_streamhq(track_mp3_stream_hq().await, AbrMode::Auto(None))]
+#[case::aac_abr_auto(track_hls_aac_lc_abr4().await, AbrMode::Auto(None))]
+#[case::aac_abr_manual0(track_hls_aac_lc_abr4().await, AbrMode::manual(0))]
+#[case::aac_abr_manual_top(track_hls_aac_lc_abr4().await, AbrMode::manual(3))]
+#[case::mixed_codec_auto(track_hls_mixed_codec_abr4().await, AbrMode::Auto(None))]
+#[case::mixed_codec_manual_flac(track_hls_mixed_codec_abr4().await, AbrMode::manual(3))]
+#[case::aac_drm_auto(track_hls_aac_lc_drm_abr4().await, AbrMode::Auto(None))]
+#[case::aac_drm_manual0(track_hls_aac_lc_drm_abr4().await, AbrMode::manual(0))]
+#[case::aac_drm_manual_top(track_hls_aac_lc_drm_abr4().await, AbrMode::manual(3))]
 async fn user_sim_seek_forward_unbuffered_repro(#[case] kind: PreparedTrack, #[case] abr: AbrMode) {
     run_single(kind, abr, scenarios::seek_forward_unbuffered_repro()).await;
 }
 
 /// Bug #6 — backward seek causes silent hang. `RenderFor` watchdog in
 /// the harness panics on stuck position.
-#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(60)))]
-#[case::mp3_file(track_mp3_file().await, AbrMode::Auto(None); cfg(not(android)))]
-#[case::mp3_streamhq(track_mp3_stream_hq().await, AbrMode::Auto(None); cfg(not(android)))]
-#[case::aac_abr_auto(track_hls_aac_lc_abr4().await, AbrMode::Auto(None); cfg(not(android)))]
-#[case::aac_abr_manual0(track_hls_aac_lc_abr4().await, AbrMode::manual(0); cfg(not(android)))]
-#[case::aac_abr_manual_top(track_hls_aac_lc_abr4().await, AbrMode::manual(3); cfg(not(android)))]
-#[case::mixed_codec_auto(track_hls_mixed_codec_abr4().await, AbrMode::Auto(None); cfg(not(android)))]
-#[case::mixed_codec_manual_flac(track_hls_mixed_codec_abr4().await, AbrMode::manual(3); cfg(not(android)))]
-#[case::aac_drm_auto(track_hls_aac_lc_drm_abr4().await, AbrMode::Auto(None); cfg(not(android)))]
-#[case::aac_drm_manual0(track_hls_aac_lc_drm_abr4().await, AbrMode::manual(0); cfg(not(android)))]
-#[case::aac_drm_manual_top(track_hls_aac_lc_drm_abr4().await, AbrMode::manual(3); cfg(not(android)))]
-#[case::android_mp3_file(platform = android, track_mp3_file().await, AbrMode::Auto(None))]
-#[case::android_mp3_streamhq(platform = android, track_mp3_stream_hq().await, AbrMode::Auto(None))]
-#[case::android_aac_abr_auto(platform = android, track_hls_aac_lc_abr4().await, AbrMode::Auto(None))]
-#[case::android_aac_abr_manual0(platform = android, track_hls_aac_lc_abr4().await, AbrMode::manual(0))]
-#[case::android_aac_abr_manual_top(platform = android, track_hls_aac_lc_abr4().await, AbrMode::manual(3))]
-#[case::android_mixed_codec_auto(platform = android, track_hls_mixed_codec_abr4().await, AbrMode::Auto(None))]
-#[case::android_mixed_codec_manual_flac(platform = android, track_hls_mixed_codec_abr4().await, AbrMode::manual(3))]
-#[case::android_aac_drm_auto(platform = android, track_hls_aac_lc_drm_abr4().await, AbrMode::Auto(None))]
-#[case::android_aac_drm_manual0(platform = android, track_hls_aac_lc_drm_abr4().await, AbrMode::manual(0))]
-#[case::android_aac_drm_manual_top(platform = android, track_hls_aac_lc_drm_abr4().await, AbrMode::manual(3))]
+#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(60)), platform = all)]
+#[case::mp3_file(track_mp3_file().await, AbrMode::Auto(None))]
+#[case::mp3_streamhq(track_mp3_stream_hq().await, AbrMode::Auto(None))]
+#[case::aac_abr_auto(track_hls_aac_lc_abr4().await, AbrMode::Auto(None))]
+#[case::aac_abr_manual0(track_hls_aac_lc_abr4().await, AbrMode::manual(0))]
+#[case::aac_abr_manual_top(track_hls_aac_lc_abr4().await, AbrMode::manual(3))]
+#[case::mixed_codec_auto(track_hls_mixed_codec_abr4().await, AbrMode::Auto(None))]
+#[case::mixed_codec_manual_flac(track_hls_mixed_codec_abr4().await, AbrMode::manual(3))]
+#[case::aac_drm_auto(track_hls_aac_lc_drm_abr4().await, AbrMode::Auto(None))]
+#[case::aac_drm_manual0(track_hls_aac_lc_drm_abr4().await, AbrMode::manual(0))]
+#[case::aac_drm_manual_top(track_hls_aac_lc_drm_abr4().await, AbrMode::manual(3))]
 async fn user_sim_seek_backward_repro(#[case] kind: PreparedTrack, #[case] abr: AbrMode) {
     run_single(kind, abr, scenarios::seek_backward_repro()).await;
 }
 
 /// Bug #7 — seek to 95-99 % crashes the decoder thread. With the
 /// 64 s fixture, 97 % = 62.08 s leaves ~2 s before EOF.
-#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(60)))]
-#[case::mp3_file(track_mp3_file().await, AbrMode::Auto(None); cfg(not(android)))]
-#[case::mp3_streamhq(track_mp3_stream_hq().await, AbrMode::Auto(None); cfg(not(android)))]
-#[case::aac_abr_auto(track_hls_aac_lc_abr4().await, AbrMode::Auto(None); cfg(not(android)))]
-#[case::aac_abr_manual0(track_hls_aac_lc_abr4().await, AbrMode::manual(0); cfg(not(android)))]
-#[case::aac_abr_manual_top(track_hls_aac_lc_abr4().await, AbrMode::manual(3); cfg(not(android)))]
-#[case::mixed_codec_auto(track_hls_mixed_codec_abr4().await, AbrMode::Auto(None); cfg(not(android)))]
-#[case::mixed_codec_manual_flac(track_hls_mixed_codec_abr4().await, AbrMode::manual(3); cfg(not(android)))]
-#[case::aac_drm_auto(track_hls_aac_lc_drm_abr4().await, AbrMode::Auto(None); cfg(not(android)))]
-#[case::aac_drm_manual0(track_hls_aac_lc_drm_abr4().await, AbrMode::manual(0); cfg(not(android)))]
-#[case::aac_drm_manual_top(track_hls_aac_lc_drm_abr4().await, AbrMode::manual(3); cfg(not(android)))]
-#[case::android_mp3_file(platform = android, track_mp3_file().await, AbrMode::Auto(None))]
-#[case::android_mp3_streamhq(platform = android, track_mp3_stream_hq().await, AbrMode::Auto(None))]
-#[case::android_aac_abr_auto(platform = android, track_hls_aac_lc_abr4().await, AbrMode::Auto(None))]
-#[case::android_aac_abr_manual0(platform = android, track_hls_aac_lc_abr4().await, AbrMode::manual(0))]
-#[case::android_aac_abr_manual_top(platform = android, track_hls_aac_lc_abr4().await, AbrMode::manual(3))]
-#[case::android_mixed_codec_auto(platform = android, track_hls_mixed_codec_abr4().await, AbrMode::Auto(None))]
-#[case::android_mixed_codec_manual_flac(platform = android, track_hls_mixed_codec_abr4().await, AbrMode::manual(3))]
-#[case::android_aac_drm_auto(platform = android, track_hls_aac_lc_drm_abr4().await, AbrMode::Auto(None))]
-#[case::android_aac_drm_manual0(platform = android, track_hls_aac_lc_drm_abr4().await, AbrMode::manual(0))]
-#[case::android_aac_drm_manual_top(platform = android, track_hls_aac_lc_drm_abr4().await, AbrMode::manual(3))]
+#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(60)), platform = all)]
+#[case::mp3_file(track_mp3_file().await, AbrMode::Auto(None))]
+#[case::mp3_streamhq(track_mp3_stream_hq().await, AbrMode::Auto(None))]
+#[case::aac_abr_auto(track_hls_aac_lc_abr4().await, AbrMode::Auto(None))]
+#[case::aac_abr_manual0(track_hls_aac_lc_abr4().await, AbrMode::manual(0))]
+#[case::aac_abr_manual_top(track_hls_aac_lc_abr4().await, AbrMode::manual(3))]
+#[case::mixed_codec_auto(track_hls_mixed_codec_abr4().await, AbrMode::Auto(None))]
+#[case::mixed_codec_manual_flac(track_hls_mixed_codec_abr4().await, AbrMode::manual(3))]
+#[case::aac_drm_auto(track_hls_aac_lc_drm_abr4().await, AbrMode::Auto(None))]
+#[case::aac_drm_manual0(track_hls_aac_lc_drm_abr4().await, AbrMode::manual(0))]
+#[case::aac_drm_manual_top(track_hls_aac_lc_drm_abr4().await, AbrMode::manual(3))]
 async fn user_sim_seek_near_end_repro(#[case] kind: PreparedTrack, #[case] abr: AbrMode) {
     run_single(kind, abr, scenarios::seek_near_end_repro()).await;
 }
 
 /// Production symptom: long playback → backward seek → silent hang
 /// or false-EOF.
-#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(90)))]
-#[case::mp3_file(track_mp3_file().await, AbrMode::Auto(None); cfg(not(android)))]
-#[case::aac_abr_auto(track_hls_aac_lc_abr4().await, AbrMode::Auto(None); cfg(not(android)))]
-#[case::aac_abr_manual0(track_hls_aac_lc_abr4().await, AbrMode::manual(0); cfg(not(android)))]
-#[case::aac_abr_manual_top(track_hls_aac_lc_abr4().await, AbrMode::manual(3); cfg(not(android)))]
-#[case::mixed_codec_auto(track_hls_mixed_codec_abr4().await, AbrMode::Auto(None); cfg(not(android)))]
-#[case::aac_drm_auto(track_hls_aac_lc_drm_abr4().await, AbrMode::Auto(None); cfg(not(android)))]
-#[case::aac_drm_manual0(track_hls_aac_lc_drm_abr4().await, AbrMode::manual(0); cfg(not(android)))]
-#[case::aac_drm_manual_top(track_hls_aac_lc_drm_abr4().await, AbrMode::manual(3); cfg(not(android)))]
-#[case::android_mp3_file(platform = android, track_mp3_file().await, AbrMode::Auto(None))]
-#[case::android_aac_abr_auto(platform = android, track_hls_aac_lc_abr4().await, AbrMode::Auto(None))]
-#[case::android_aac_abr_manual0(platform = android, track_hls_aac_lc_abr4().await, AbrMode::manual(0))]
-#[case::android_aac_abr_manual_top(platform = android, track_hls_aac_lc_abr4().await, AbrMode::manual(3))]
-#[case::android_mixed_codec_auto(platform = android, track_hls_mixed_codec_abr4().await, AbrMode::Auto(None))]
-#[case::android_aac_drm_auto(platform = android, track_hls_aac_lc_drm_abr4().await, AbrMode::Auto(None))]
-#[case::android_aac_drm_manual0(platform = android, track_hls_aac_lc_drm_abr4().await, AbrMode::manual(0))]
-#[case::android_aac_drm_manual_top(platform = android, track_hls_aac_lc_drm_abr4().await, AbrMode::manual(3))]
+#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(90)), platform = all)]
+#[case::mp3_file(track_mp3_file().await, AbrMode::Auto(None))]
+#[case::aac_abr_auto(track_hls_aac_lc_abr4().await, AbrMode::Auto(None))]
+#[case::aac_abr_manual0(track_hls_aac_lc_abr4().await, AbrMode::manual(0))]
+#[case::aac_abr_manual_top(track_hls_aac_lc_abr4().await, AbrMode::manual(3))]
+#[case::mixed_codec_auto(track_hls_mixed_codec_abr4().await, AbrMode::Auto(None))]
+#[case::aac_drm_auto(track_hls_aac_lc_drm_abr4().await, AbrMode::Auto(None))]
+#[case::aac_drm_manual0(track_hls_aac_lc_drm_abr4().await, AbrMode::manual(0))]
+#[case::aac_drm_manual_top(track_hls_aac_lc_drm_abr4().await, AbrMode::manual(3))]
 async fn user_sim_seek_backward_after_long_play(#[case] kind: PreparedTrack, #[case] abr: AbrMode) {
     run_single(kind, abr, scenarios::seek_backward_after_long_play_repro()).await;
 }
 
 /// Pinpoint: play to natural EOF, then seek backward.
-#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(90)))]
-#[case::mp3_file(track_mp3_file().await, AbrMode::Auto(None); cfg(not(android)))]
-#[case::aac_abr_auto(track_hls_aac_lc_abr4().await, AbrMode::Auto(None); cfg(not(android)))]
-#[case::aac_abr_manual0(track_hls_aac_lc_abr4().await, AbrMode::manual(0); cfg(not(android)))]
-#[case::aac_abr_manual_top(track_hls_aac_lc_abr4().await, AbrMode::manual(3); cfg(not(android)))]
-#[case::mixed_codec_auto(track_hls_mixed_codec_abr4().await, AbrMode::Auto(None); cfg(not(android)))]
-#[case::aac_drm_auto(track_hls_aac_lc_drm_abr4().await, AbrMode::Auto(None); cfg(not(android)))]
-#[case::aac_drm_manual0(track_hls_aac_lc_drm_abr4().await, AbrMode::manual(0); cfg(not(android)))]
-#[case::aac_drm_manual_top(track_hls_aac_lc_drm_abr4().await, AbrMode::manual(3); cfg(not(android)))]
-#[case::android_mp3_file(platform = android, track_mp3_file().await, AbrMode::Auto(None))]
-#[case::android_aac_abr_auto(platform = android, track_hls_aac_lc_abr4().await, AbrMode::Auto(None))]
-#[case::android_aac_abr_manual0(platform = android, track_hls_aac_lc_abr4().await, AbrMode::manual(0))]
-#[case::android_aac_abr_manual_top(platform = android, track_hls_aac_lc_abr4().await, AbrMode::manual(3))]
-#[case::android_mixed_codec_auto(platform = android, track_hls_mixed_codec_abr4().await, AbrMode::Auto(None))]
-#[case::android_aac_drm_auto(platform = android, track_hls_aac_lc_drm_abr4().await, AbrMode::Auto(None))]
-#[case::android_aac_drm_manual0(platform = android, track_hls_aac_lc_drm_abr4().await, AbrMode::manual(0))]
-#[case::android_aac_drm_manual_top(platform = android, track_hls_aac_lc_drm_abr4().await, AbrMode::manual(3))]
+#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(90)), platform = all)]
+#[case::mp3_file(track_mp3_file().await, AbrMode::Auto(None))]
+#[case::aac_abr_auto(track_hls_aac_lc_abr4().await, AbrMode::Auto(None))]
+#[case::aac_abr_manual0(track_hls_aac_lc_abr4().await, AbrMode::manual(0))]
+#[case::aac_abr_manual_top(track_hls_aac_lc_abr4().await, AbrMode::manual(3))]
+#[case::mixed_codec_auto(track_hls_mixed_codec_abr4().await, AbrMode::Auto(None))]
+#[case::aac_drm_auto(track_hls_aac_lc_drm_abr4().await, AbrMode::Auto(None))]
+#[case::aac_drm_manual0(track_hls_aac_lc_drm_abr4().await, AbrMode::manual(0))]
+#[case::aac_drm_manual_top(track_hls_aac_lc_drm_abr4().await, AbrMode::manual(3))]
 async fn user_sim_seek_backward_after_natural_eof(
     #[case] kind: PreparedTrack,
     #[case] abr: AbrMode,
@@ -314,69 +268,44 @@ async fn user_sim_seek_backward_after_natural_eof(
 
 /// Scripted scenario from the plan: 90 % → 10 % → 50 %. Each ABR
 /// mode separately because Auto changes variant during the trajectory.
-#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(120)))]
-#[case::mp3_file(track_mp3_file().await, AbrMode::Auto(None); cfg(not(android)))]
-#[case::aac_abr_auto(track_hls_aac_lc_abr4().await, AbrMode::Auto(None); cfg(not(android)))]
-#[case::aac_abr_manual0(track_hls_aac_lc_abr4().await, AbrMode::manual(0); cfg(not(android)))]
-#[case::aac_abr_manual_top(track_hls_aac_lc_abr4().await, AbrMode::manual(3); cfg(not(android)))]
-#[case::mixed_codec_auto(track_hls_mixed_codec_abr4().await, AbrMode::Auto(None); cfg(not(android)))]
-#[case::mixed_codec_manual_flac(track_hls_mixed_codec_abr4().await, AbrMode::manual(3); cfg(not(android)))]
-#[case::aac_drm_auto(track_hls_aac_lc_drm_abr4().await, AbrMode::Auto(None); cfg(not(android)))]
-#[case::aac_drm_manual0(track_hls_aac_lc_drm_abr4().await, AbrMode::manual(0); cfg(not(android)))]
-#[case::aac_drm_manual_top(track_hls_aac_lc_drm_abr4().await, AbrMode::manual(3); cfg(not(android)))]
-#[case::android_mp3_file(platform = android, track_mp3_file().await, AbrMode::Auto(None))]
-#[case::android_aac_abr_auto(platform = android, track_hls_aac_lc_abr4().await, AbrMode::Auto(None))]
-#[case::android_aac_abr_manual0(platform = android, track_hls_aac_lc_abr4().await, AbrMode::manual(0))]
-#[case::android_aac_abr_manual_top(platform = android, track_hls_aac_lc_abr4().await, AbrMode::manual(3))]
-#[case::android_mixed_codec_auto(platform = android, track_hls_mixed_codec_abr4().await, AbrMode::Auto(None))]
-#[case::android_mixed_codec_manual_flac(platform = android, track_hls_mixed_codec_abr4().await, AbrMode::manual(3))]
-#[case::android_aac_drm_auto(platform = android, track_hls_aac_lc_drm_abr4().await, AbrMode::Auto(None))]
-#[case::android_aac_drm_manual0(platform = android, track_hls_aac_lc_drm_abr4().await, AbrMode::manual(0))]
-#[case::android_aac_drm_manual_top(platform = android, track_hls_aac_lc_drm_abr4().await, AbrMode::manual(3))]
+#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(120)), platform = all)]
+#[case::mp3_file(track_mp3_file().await, AbrMode::Auto(None))]
+#[case::aac_abr_auto(track_hls_aac_lc_abr4().await, AbrMode::Auto(None))]
+#[case::aac_abr_manual0(track_hls_aac_lc_abr4().await, AbrMode::manual(0))]
+#[case::aac_abr_manual_top(track_hls_aac_lc_abr4().await, AbrMode::manual(3))]
+#[case::mixed_codec_auto(track_hls_mixed_codec_abr4().await, AbrMode::Auto(None))]
+#[case::mixed_codec_manual_flac(track_hls_mixed_codec_abr4().await, AbrMode::manual(3))]
+#[case::aac_drm_auto(track_hls_aac_lc_drm_abr4().await, AbrMode::Auto(None))]
+#[case::aac_drm_manual0(track_hls_aac_lc_drm_abr4().await, AbrMode::manual(0))]
+#[case::aac_drm_manual_top(track_hls_aac_lc_drm_abr4().await, AbrMode::manual(3))]
 async fn user_sim_scripted_forward_back_end(#[case] kind: PreparedTrack, #[case] abr: AbrMode) {
     run_single(kind, abr, scenarios::scripted_forward_back_end()).await;
 }
 
 // ─── Seeded random fuzz ──────────────────────────────────────────────────────
 
-#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(240)))]
-#[case::mp3_file(track_mp3_file().await, AbrMode::Auto(None); cfg(not(android)))]
-#[case::aac_abr_auto(track_hls_aac_lc_abr4().await, AbrMode::Auto(None); cfg(not(android)))]
-#[case::aac_abr_manual0(track_hls_aac_lc_abr4().await, AbrMode::manual(0); cfg(not(android)))]
-#[case::aac_abr_manual_top(track_hls_aac_lc_abr4().await, AbrMode::manual(3); cfg(not(android)))]
-#[case::mixed_codec_auto(track_hls_mixed_codec_abr4().await, AbrMode::Auto(None); cfg(not(android)))]
-#[case::aac_drm_auto(track_hls_aac_lc_drm_abr4().await, AbrMode::Auto(None); cfg(not(android)))]
-#[case::aac_drm_manual0(track_hls_aac_lc_drm_abr4().await, AbrMode::manual(0); cfg(not(android)))]
-#[case::aac_drm_manual_top(track_hls_aac_lc_drm_abr4().await, AbrMode::manual(3); cfg(not(android)))]
-#[case::android_mp3_file(platform = android, track_mp3_file().await, AbrMode::Auto(None))]
-#[case::android_aac_abr_auto(platform = android, track_hls_aac_lc_abr4().await, AbrMode::Auto(None))]
-#[case::android_aac_abr_manual0(platform = android, track_hls_aac_lc_abr4().await, AbrMode::manual(0))]
-#[case::android_aac_abr_manual_top(platform = android, track_hls_aac_lc_abr4().await, AbrMode::manual(3))]
-#[case::android_mixed_codec_auto(platform = android, track_hls_mixed_codec_abr4().await, AbrMode::Auto(None))]
-#[case::android_aac_drm_auto(platform = android, track_hls_aac_lc_drm_abr4().await, AbrMode::Auto(None))]
-#[case::android_aac_drm_manual0(platform = android, track_hls_aac_lc_drm_abr4().await, AbrMode::manual(0))]
-#[case::android_aac_drm_manual_top(platform = android, track_hls_aac_lc_drm_abr4().await, AbrMode::manual(3))]
+#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(240)), platform = all)]
+#[case::mp3_file(track_mp3_file().await, AbrMode::Auto(None))]
+#[case::aac_abr_auto(track_hls_aac_lc_abr4().await, AbrMode::Auto(None))]
+#[case::aac_abr_manual0(track_hls_aac_lc_abr4().await, AbrMode::manual(0))]
+#[case::aac_abr_manual_top(track_hls_aac_lc_abr4().await, AbrMode::manual(3))]
+#[case::mixed_codec_auto(track_hls_mixed_codec_abr4().await, AbrMode::Auto(None))]
+#[case::aac_drm_auto(track_hls_aac_lc_drm_abr4().await, AbrMode::Auto(None))]
+#[case::aac_drm_manual0(track_hls_aac_lc_drm_abr4().await, AbrMode::manual(0))]
+#[case::aac_drm_manual_top(track_hls_aac_lc_drm_abr4().await, AbrMode::manual(3))]
 async fn user_sim_random_seed_42(#[case] kind: PreparedTrack, #[case] abr: AbrMode) {
     run_single(kind, abr, scenarios::random_seed(42, 12)).await;
 }
 
-#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(240)))]
-#[case::mp3_file(track_mp3_file().await, AbrMode::Auto(None); cfg(not(android)))]
-#[case::aac_abr_auto(track_hls_aac_lc_abr4().await, AbrMode::Auto(None); cfg(not(android)))]
-#[case::aac_abr_manual0(track_hls_aac_lc_abr4().await, AbrMode::manual(0); cfg(not(android)))]
-#[case::aac_abr_manual_top(track_hls_aac_lc_abr4().await, AbrMode::manual(3); cfg(not(android)))]
-#[case::mixed_codec_auto(track_hls_mixed_codec_abr4().await, AbrMode::Auto(None); cfg(not(android)))]
-#[case::aac_drm_auto(track_hls_aac_lc_drm_abr4().await, AbrMode::Auto(None); cfg(not(android)))]
-#[case::aac_drm_manual0(track_hls_aac_lc_drm_abr4().await, AbrMode::manual(0); cfg(not(android)))]
-#[case::aac_drm_manual_top(track_hls_aac_lc_drm_abr4().await, AbrMode::manual(3); cfg(not(android)))]
-#[case::android_mp3_file(platform = android, track_mp3_file().await, AbrMode::Auto(None))]
-#[case::android_aac_abr_auto(platform = android, track_hls_aac_lc_abr4().await, AbrMode::Auto(None))]
-#[case::android_aac_abr_manual0(platform = android, track_hls_aac_lc_abr4().await, AbrMode::manual(0))]
-#[case::android_aac_abr_manual_top(platform = android, track_hls_aac_lc_abr4().await, AbrMode::manual(3))]
-#[case::android_mixed_codec_auto(platform = android, track_hls_mixed_codec_abr4().await, AbrMode::Auto(None))]
-#[case::android_aac_drm_auto(platform = android, track_hls_aac_lc_drm_abr4().await, AbrMode::Auto(None))]
-#[case::android_aac_drm_manual0(platform = android, track_hls_aac_lc_drm_abr4().await, AbrMode::manual(0))]
-#[case::android_aac_drm_manual_top(platform = android, track_hls_aac_lc_drm_abr4().await, AbrMode::manual(3))]
+#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(240)), platform = all)]
+#[case::mp3_file(track_mp3_file().await, AbrMode::Auto(None))]
+#[case::aac_abr_auto(track_hls_aac_lc_abr4().await, AbrMode::Auto(None))]
+#[case::aac_abr_manual0(track_hls_aac_lc_abr4().await, AbrMode::manual(0))]
+#[case::aac_abr_manual_top(track_hls_aac_lc_abr4().await, AbrMode::manual(3))]
+#[case::mixed_codec_auto(track_hls_mixed_codec_abr4().await, AbrMode::Auto(None))]
+#[case::aac_drm_auto(track_hls_aac_lc_drm_abr4().await, AbrMode::Auto(None))]
+#[case::aac_drm_manual0(track_hls_aac_lc_drm_abr4().await, AbrMode::manual(0))]
+#[case::aac_drm_manual_top(track_hls_aac_lc_drm_abr4().await, AbrMode::manual(3))]
 async fn user_sim_random_seed_1337(#[case] kind: PreparedTrack, #[case] abr: AbrMode) {
     run_single(kind, abr, scenarios::random_seed(1337, 12)).await;
 }
@@ -385,33 +314,23 @@ async fn user_sim_random_seed_1337(#[case] kind: PreparedTrack, #[case] abr: Abr
 
 /// 30 s playback then backward seek — the production manual repro.
 /// HLS + DRM matrix; ABR Auto since that's the default users hit.
-#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(120)))]
-#[case::aac_abr_auto(track_hls_aac_lc_abr4().await, AbrMode::Auto(None); cfg(not(android)))]
-#[case::aac_abr_manual_top(track_hls_aac_lc_abr4().await, AbrMode::manual(3); cfg(not(android)))]
-#[case::mixed_codec_auto(track_hls_mixed_codec_abr4().await, AbrMode::Auto(None); cfg(not(android)))]
-#[case::aac_drm_auto(track_hls_aac_lc_drm_abr4().await, AbrMode::Auto(None); cfg(not(android)))]
-#[case::aac_drm_manual_top(track_hls_aac_lc_drm_abr4().await, AbrMode::manual(3); cfg(not(android)))]
-#[case::android_aac_abr_auto(platform = android, track_hls_aac_lc_abr4().await, AbrMode::Auto(None))]
-#[case::android_aac_abr_manual_top(platform = android, track_hls_aac_lc_abr4().await, AbrMode::manual(3))]
-#[case::android_mixed_codec_auto(platform = android, track_hls_mixed_codec_abr4().await, AbrMode::Auto(None))]
-#[case::android_aac_drm_auto(platform = android, track_hls_aac_lc_drm_abr4().await, AbrMode::Auto(None))]
-#[case::android_aac_drm_manual_top(platform = android, track_hls_aac_lc_drm_abr4().await, AbrMode::manual(3))]
+#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(120)), platform = all)]
+#[case::aac_abr_auto(track_hls_aac_lc_abr4().await, AbrMode::Auto(None))]
+#[case::aac_abr_manual_top(track_hls_aac_lc_abr4().await, AbrMode::manual(3))]
+#[case::mixed_codec_auto(track_hls_mixed_codec_abr4().await, AbrMode::Auto(None))]
+#[case::aac_drm_auto(track_hls_aac_lc_drm_abr4().await, AbrMode::Auto(None))]
+#[case::aac_drm_manual_top(track_hls_aac_lc_drm_abr4().await, AbrMode::manual(3))]
 async fn user_sim_long_play_then_seek_backward(#[case] kind: PreparedTrack, #[case] abr: AbrMode) {
     run_single(kind, abr, scenarios::long_play_then_seek_backward()).await;
 }
 
 /// 30 s playback then forward seek — Bug #5 path on long playback.
-#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(120)))]
-#[case::aac_abr_auto(track_hls_aac_lc_abr4().await, AbrMode::Auto(None); cfg(not(android)))]
-#[case::aac_abr_manual_top(track_hls_aac_lc_abr4().await, AbrMode::manual(3); cfg(not(android)))]
-#[case::mixed_codec_auto(track_hls_mixed_codec_abr4().await, AbrMode::Auto(None); cfg(not(android)))]
-#[case::aac_drm_auto(track_hls_aac_lc_drm_abr4().await, AbrMode::Auto(None); cfg(not(android)))]
-#[case::aac_drm_manual_top(track_hls_aac_lc_drm_abr4().await, AbrMode::manual(3); cfg(not(android)))]
-#[case::android_aac_abr_auto(platform = android, track_hls_aac_lc_abr4().await, AbrMode::Auto(None))]
-#[case::android_aac_abr_manual_top(platform = android, track_hls_aac_lc_abr4().await, AbrMode::manual(3))]
-#[case::android_mixed_codec_auto(platform = android, track_hls_mixed_codec_abr4().await, AbrMode::Auto(None))]
-#[case::android_aac_drm_auto(platform = android, track_hls_aac_lc_drm_abr4().await, AbrMode::Auto(None))]
-#[case::android_aac_drm_manual_top(platform = android, track_hls_aac_lc_drm_abr4().await, AbrMode::manual(3))]
+#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(120)), platform = all)]
+#[case::aac_abr_auto(track_hls_aac_lc_abr4().await, AbrMode::Auto(None))]
+#[case::aac_abr_manual_top(track_hls_aac_lc_abr4().await, AbrMode::manual(3))]
+#[case::mixed_codec_auto(track_hls_mixed_codec_abr4().await, AbrMode::Auto(None))]
+#[case::aac_drm_auto(track_hls_aac_lc_drm_abr4().await, AbrMode::Auto(None))]
+#[case::aac_drm_manual_top(track_hls_aac_lc_drm_abr4().await, AbrMode::manual(3))]
 async fn user_sim_long_play_then_seek_forward(#[case] kind: PreparedTrack, #[case] abr: AbrMode) {
     run_single(kind, abr, scenarios::long_play_then_seek_forward()).await;
 }
@@ -426,17 +345,12 @@ async fn user_sim_long_play_then_seek_forward(#[case] kind: PreparedTrack, #[cas
 /// This test loads a multi-variant HLS DRM track (matching the
 /// production playlist shape) and seeks the moment status flips to
 /// `Loaded`, exactly like the prod UI does.
-#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(60)))]
-#[case::aac_drm(track_hls_aac_lc_drm_abr4().await, 0.50; cfg(not(android)))]
-#[case::aac_drm_low(track_hls_aac_lc_drm_abr4().await, 0.20; cfg(not(android)))]
-#[case::aac_drm_high(track_hls_aac_lc_drm_abr4().await, 0.95; cfg(not(android)))]
-#[case::aac_plain(track_hls_aac_lc_abr4().await, 0.50; cfg(not(android)))]
-#[case::mp3_streamhq(track_mp3_stream_hq().await, 0.50; cfg(not(android)))]
-#[case::android_aac_drm(platform = android, track_hls_aac_lc_drm_abr4().await, 0.50)]
-#[case::android_aac_drm_low(platform = android, track_hls_aac_lc_drm_abr4().await, 0.20)]
-#[case::android_aac_drm_high(platform = android, track_hls_aac_lc_drm_abr4().await, 0.95)]
-#[case::android_aac_plain(platform = android, track_hls_aac_lc_abr4().await, 0.50)]
-#[case::android_mp3_streamhq(platform = android, track_mp3_stream_hq().await, 0.50)]
+#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(60)), platform = all)]
+#[case::aac_drm(track_hls_aac_lc_drm_abr4().await, 0.50)]
+#[case::aac_drm_low(track_hls_aac_lc_drm_abr4().await, 0.20)]
+#[case::aac_drm_high(track_hls_aac_lc_drm_abr4().await, 0.95)]
+#[case::aac_plain(track_hls_aac_lc_abr4().await, 0.50)]
+#[case::mp3_streamhq(track_mp3_stream_hq().await, 0.50)]
 async fn user_sim_seek_immediately_after_loaded(#[case] kind: PreparedTrack, #[case] ratio: f64) {
     const LANDING_SLACK_S: f64 = 1.0;
     let (_helper, url) = kind;
@@ -688,17 +602,12 @@ async fn committed_seek_position(
 
 /// Aggressive seek storm — many seeks in rapid succession, like a
 /// user dragging the slider. Loader has to cancel and restart fetches.
-#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(60)))]
-#[case::aac_abr_auto(track_hls_aac_lc_abr4().await, AbrMode::Auto(None); cfg(not(android)))]
-#[case::aac_abr_manual0(track_hls_aac_lc_abr4().await, AbrMode::manual(0); cfg(not(android)))]
-#[case::mixed_codec_auto(track_hls_mixed_codec_abr4().await, AbrMode::Auto(None); cfg(not(android)))]
-#[case::aac_drm_auto(track_hls_aac_lc_drm_abr4().await, AbrMode::Auto(None); cfg(not(android)))]
-#[case::aac_drm_manual0(track_hls_aac_lc_drm_abr4().await, AbrMode::manual(0); cfg(not(android)))]
-#[case::android_aac_abr_auto(platform = android, track_hls_aac_lc_abr4().await, AbrMode::Auto(None))]
-#[case::android_aac_abr_manual0(platform = android, track_hls_aac_lc_abr4().await, AbrMode::manual(0))]
-#[case::android_mixed_codec_auto(platform = android, track_hls_mixed_codec_abr4().await, AbrMode::Auto(None))]
-#[case::android_aac_drm_auto(platform = android, track_hls_aac_lc_drm_abr4().await, AbrMode::Auto(None))]
-#[case::android_aac_drm_manual0(platform = android, track_hls_aac_lc_drm_abr4().await, AbrMode::manual(0))]
+#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(60)), platform = all)]
+#[case::aac_abr_auto(track_hls_aac_lc_abr4().await, AbrMode::Auto(None))]
+#[case::aac_abr_manual0(track_hls_aac_lc_abr4().await, AbrMode::manual(0))]
+#[case::mixed_codec_auto(track_hls_mixed_codec_abr4().await, AbrMode::Auto(None))]
+#[case::aac_drm_auto(track_hls_aac_lc_drm_abr4().await, AbrMode::Auto(None))]
+#[case::aac_drm_manual0(track_hls_aac_lc_drm_abr4().await, AbrMode::manual(0))]
 async fn user_sim_seek_storm(#[case] kind: PreparedTrack, #[case] abr: AbrMode) {
     run_single(kind, abr, scenarios::seek_storm()).await;
 }
@@ -711,23 +620,15 @@ async fn user_sim_seek_storm(#[case] kind: PreparedTrack, #[case] abr: AbrMode) 
 /// Parametrised over Auto (the bug path) AND Manual (the pin — must
 /// always stay green). The Manual cases protect against accidentally
 /// breaking the working path while fixing the Auto one.
-#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(120)))]
-#[case::aac_abr_auto(track_hls_aac_lc_abr4().await, AbrMode::Auto(None); cfg(not(android)))]
-#[case::aac_abr_manual_top(track_hls_aac_lc_abr4().await, AbrMode::manual(3); cfg(not(android)))]
-#[case::aac_abr_manual0(track_hls_aac_lc_abr4().await, AbrMode::manual(0); cfg(not(android)))]
-#[case::mixed_codec_auto(track_hls_mixed_codec_abr4().await, AbrMode::Auto(None); cfg(not(android)))]
-#[case::mixed_codec_manual_flac(track_hls_mixed_codec_abr4().await, AbrMode::manual(3); cfg(not(android)))]
-#[case::aac_drm_auto(track_hls_aac_lc_drm_abr4().await, AbrMode::Auto(None); cfg(not(android)))]
-#[case::aac_drm_manual_top(track_hls_aac_lc_drm_abr4().await, AbrMode::manual(3); cfg(not(android)))]
-#[case::aac_drm_manual0(track_hls_aac_lc_drm_abr4().await, AbrMode::manual(0); cfg(not(android)))]
-#[case::android_aac_abr_auto(platform = android, track_hls_aac_lc_abr4().await, AbrMode::Auto(None))]
-#[case::android_aac_abr_manual_top(platform = android, track_hls_aac_lc_abr4().await, AbrMode::manual(3))]
-#[case::android_aac_abr_manual0(platform = android, track_hls_aac_lc_abr4().await, AbrMode::manual(0))]
-#[case::android_mixed_codec_auto(platform = android, track_hls_mixed_codec_abr4().await, AbrMode::Auto(None))]
-#[case::android_mixed_codec_manual_flac(platform = android, track_hls_mixed_codec_abr4().await, AbrMode::manual(3))]
-#[case::android_aac_drm_auto(platform = android, track_hls_aac_lc_drm_abr4().await, AbrMode::Auto(None))]
-#[case::android_aac_drm_manual_top(platform = android, track_hls_aac_lc_drm_abr4().await, AbrMode::manual(3))]
-#[case::android_aac_drm_manual0(platform = android, track_hls_aac_lc_drm_abr4().await, AbrMode::manual(0))]
+#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(120)), platform = all)]
+#[case::aac_abr_auto(track_hls_aac_lc_abr4().await, AbrMode::Auto(None))]
+#[case::aac_abr_manual_top(track_hls_aac_lc_abr4().await, AbrMode::manual(3))]
+#[case::aac_abr_manual0(track_hls_aac_lc_abr4().await, AbrMode::manual(0))]
+#[case::mixed_codec_auto(track_hls_mixed_codec_abr4().await, AbrMode::Auto(None))]
+#[case::mixed_codec_manual_flac(track_hls_mixed_codec_abr4().await, AbrMode::manual(3))]
+#[case::aac_drm_auto(track_hls_aac_lc_drm_abr4().await, AbrMode::Auto(None))]
+#[case::aac_drm_manual_top(track_hls_aac_lc_drm_abr4().await, AbrMode::manual(3))]
+#[case::aac_drm_manual0(track_hls_aac_lc_drm_abr4().await, AbrMode::manual(0))]
 async fn user_sim_auto_abr_upswitch_then_seek_burst(
     #[case] kind: PreparedTrack,
     #[case] abr: AbrMode,
@@ -741,34 +642,24 @@ async fn user_sim_auto_abr_upswitch_then_seek_burst(
 // queue mixed content and bounce between tracks. The matrix below
 // covers each ordering of DRM/non-DRM combinations.
 
-#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(120)))]
-#[case::drm_then_plain(tracks_hls_aac_lc_drm_abr4_hls_aac_lc_abr4().await; cfg(not(android)))]
-#[case::plain_then_drm(tracks_hls_aac_lc_abr4_hls_aac_lc_drm_abr4().await; cfg(not(android)))]
-#[case::drm_then_mp3(tracks_hls_aac_lc_drm_abr4_mp3_file().await; cfg(not(android)))]
-#[case::mp3_then_drm(tracks_mp3_file_hls_aac_lc_drm_abr4().await; cfg(not(android)))]
-#[case::drm_then_flac(tracks_hls_aac_lc_drm_abr4_hls_mixed_codec_abr4().await; cfg(not(android)))]
-#[case::flac_then_drm(tracks_hls_mixed_codec_abr4_hls_aac_lc_drm_abr4().await; cfg(not(android)))]
-#[case::android_drm_then_plain(platform = android, tracks_hls_aac_lc_drm_abr4_hls_aac_lc_abr4().await)]
-#[case::android_plain_then_drm(platform = android, tracks_hls_aac_lc_abr4_hls_aac_lc_drm_abr4().await)]
-#[case::android_drm_then_mp3(platform = android, tracks_hls_aac_lc_drm_abr4_mp3_file().await)]
-#[case::android_mp3_then_drm(platform = android, tracks_mp3_file_hls_aac_lc_drm_abr4().await)]
-#[case::android_drm_then_flac(platform = android, tracks_hls_aac_lc_drm_abr4_hls_mixed_codec_abr4().await)]
-#[case::android_flac_then_drm(platform = android, tracks_hls_mixed_codec_abr4_hls_aac_lc_drm_abr4().await)]
+#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(120)), platform = all)]
+#[case::drm_then_plain(tracks_hls_aac_lc_drm_abr4_hls_aac_lc_abr4().await)]
+#[case::plain_then_drm(tracks_hls_aac_lc_abr4_hls_aac_lc_drm_abr4().await)]
+#[case::drm_then_mp3(tracks_hls_aac_lc_drm_abr4_mp3_file().await)]
+#[case::mp3_then_drm(tracks_mp3_file_hls_aac_lc_drm_abr4().await)]
+#[case::drm_then_flac(tracks_hls_aac_lc_drm_abr4_hls_mixed_codec_abr4().await)]
+#[case::flac_then_drm(tracks_hls_mixed_codec_abr4_hls_aac_lc_drm_abr4().await)]
 async fn user_sim_switch_track_then_seek(#[case] kinds: PreparedTracks) {
     run_multi(kinds, scenarios::switch_track_then_seek()).await;
 }
 
 /// Many `SelectAt` + seek bounces between two tracks. Lights up the
 /// "previous DRM key state still mounted" path if there is one.
-#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(180)))]
-#[case::drm_plain(tracks_hls_aac_lc_drm_abr4_hls_aac_lc_abr4().await; cfg(not(android)))]
-#[case::plain_drm(tracks_hls_aac_lc_abr4_hls_aac_lc_drm_abr4().await; cfg(not(android)))]
-#[case::drm_mp3(tracks_hls_aac_lc_drm_abr4_mp3_file().await; cfg(not(android)))]
-#[case::drm_flac(tracks_hls_aac_lc_drm_abr4_hls_mixed_codec_abr4().await; cfg(not(android)))]
-#[case::android_drm_plain(platform = android, tracks_hls_aac_lc_drm_abr4_hls_aac_lc_abr4().await)]
-#[case::android_plain_drm(platform = android, tracks_hls_aac_lc_abr4_hls_aac_lc_drm_abr4().await)]
-#[case::android_drm_mp3(platform = android, tracks_hls_aac_lc_drm_abr4_mp3_file().await)]
-#[case::android_drm_flac(platform = android, tracks_hls_aac_lc_drm_abr4_hls_mixed_codec_abr4().await)]
+#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(180)), platform = all)]
+#[case::drm_plain(tracks_hls_aac_lc_drm_abr4_hls_aac_lc_abr4().await)]
+#[case::plain_drm(tracks_hls_aac_lc_abr4_hls_aac_lc_drm_abr4().await)]
+#[case::drm_mp3(tracks_hls_aac_lc_drm_abr4_mp3_file().await)]
+#[case::drm_flac(tracks_hls_aac_lc_drm_abr4_hls_mixed_codec_abr4().await)]
 async fn user_sim_bounce_between_tracks_with_seeks(#[case] kinds: PreparedTracks) {
     run_multi(kinds, scenarios::bounce_between_tracks_with_seeks()).await;
 }
@@ -776,15 +667,11 @@ async fn user_sim_bounce_between_tracks_with_seeks(#[case] kinds: PreparedTracks
 /// Long play on first track, switch to next, seek inside immediately.
 /// Mirrors the user's manual ride: settle into a track for a while,
 /// then jump to another in the playlist and drag the playhead.
-#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(180)))]
-#[case::drm_then_plain(tracks_hls_aac_lc_drm_abr4_hls_aac_lc_abr4().await; cfg(not(android)))]
-#[case::plain_then_drm(tracks_hls_aac_lc_abr4_hls_aac_lc_drm_abr4().await; cfg(not(android)))]
-#[case::drm_then_mp3(tracks_hls_aac_lc_drm_abr4_mp3_file().await; cfg(not(android)))]
-#[case::drm_then_flac(tracks_hls_aac_lc_drm_abr4_hls_mixed_codec_abr4().await; cfg(not(android)))]
-#[case::android_drm_then_plain(platform = android, tracks_hls_aac_lc_drm_abr4_hls_aac_lc_abr4().await)]
-#[case::android_plain_then_drm(platform = android, tracks_hls_aac_lc_abr4_hls_aac_lc_drm_abr4().await)]
-#[case::android_drm_then_mp3(platform = android, tracks_hls_aac_lc_drm_abr4_mp3_file().await)]
-#[case::android_drm_then_flac(platform = android, tracks_hls_aac_lc_drm_abr4_hls_mixed_codec_abr4().await)]
+#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(180)), platform = all)]
+#[case::drm_then_plain(tracks_hls_aac_lc_drm_abr4_hls_aac_lc_abr4().await)]
+#[case::plain_then_drm(tracks_hls_aac_lc_abr4_hls_aac_lc_drm_abr4().await)]
+#[case::drm_then_mp3(tracks_hls_aac_lc_drm_abr4_mp3_file().await)]
+#[case::drm_then_flac(tracks_hls_aac_lc_drm_abr4_hls_mixed_codec_abr4().await)]
 async fn user_sim_long_play_then_switch_then_seek(#[case] kinds: PreparedTracks) {
     run_multi(kinds, scenarios::long_play_then_switch_then_seek()).await;
 }
@@ -792,11 +679,9 @@ async fn user_sim_long_play_then_switch_then_seek(#[case] kinds: PreparedTracks)
 /// Three-track DRM-heavy playlist: DRM → plain → DRM. The second
 /// DRM track must initialise fresh — covers the per-track DRM key
 /// state isolation path.
-#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(180)))]
-#[case::drm_plain_drm(tracks_hls_aac_lc_drm_abr4_hls_aac_lc_abr4_hls_aac_lc_drm_abr4().await; cfg(not(android)))]
-#[case::plain_drm_plain(tracks_hls_aac_lc_abr4_hls_aac_lc_drm_abr4_hls_aac_lc_abr4().await; cfg(not(android)))]
-#[case::android_drm_plain_drm(platform = android, tracks_hls_aac_lc_drm_abr4_hls_aac_lc_abr4_hls_aac_lc_drm_abr4().await)]
-#[case::android_plain_drm_plain(platform = android, tracks_hls_aac_lc_abr4_hls_aac_lc_drm_abr4_hls_aac_lc_abr4().await)]
+#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(180)), platform = all)]
+#[case::drm_plain_drm(tracks_hls_aac_lc_drm_abr4_hls_aac_lc_abr4_hls_aac_lc_drm_abr4().await)]
+#[case::plain_drm_plain(tracks_hls_aac_lc_abr4_hls_aac_lc_drm_abr4_hls_aac_lc_abr4().await)]
 async fn user_sim_three_track_bounce_with_seeks(#[case] kinds: PreparedTracks) {
     // Walk all three with seeks: 0 → seek mid → 1 → seek mid → 2 → seek mid.
     let actions = vec![

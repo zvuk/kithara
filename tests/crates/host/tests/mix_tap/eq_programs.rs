@@ -23,9 +23,7 @@ use num_traits::ToPrimitive;
 
 use super::cases::{BLOCK_FRAMES, ROOMY_CAPACITY, SAMPLE_RATE, load_source, render_effect_window};
 
-#[kithara::test(tokio, timeout(Duration::from_secs(60)))]
-#[case::portable(; cfg(not(android)))]
-#[case::android(platform = android)]
+#[kithara::test(tokio, timeout(Duration::from_secs(60)), platform = all)]
 async fn multiband_eq_cut_layout_swap_and_reset_reach_audible_output() {
     let options = OfflinePlayerOptions::builder()
         .block_on_underrun(true)
@@ -103,9 +101,7 @@ async fn multiband_eq_cut_layout_swap_and_reset_reach_audible_output() {
     harness.close().await;
 }
 
-#[kithara::test(tokio)]
-#[case::portable(; cfg(not(android)))]
-#[case::android(platform = android)]
+#[kithara::test(tokio, platform = all)]
 async fn public_eq_kill_uses_the_mixer_frame_and_neutral_reset() {
     let options = OfflinePlayerOptions::builder()
         .eq_layout(vec![EqBandConfig::builder().gain_db((-6.0).into()).build()])
@@ -157,11 +153,9 @@ async fn public_eq_kill_uses_the_mixer_frame_and_neutral_reset() {
     harness.close().await;
 }
 
-#[kithara::test(tokio)]
-#[case::audible(false; cfg(not(android)))]
-#[case::output_muted(true; cfg(not(android)))]
-#[case::android_audible(platform = android, false)]
-#[case::android_output_muted(platform = android, true)]
+#[kithara::test(tokio, platform = all)]
+#[case::audible(false)]
+#[case::output_muted(true)]
 async fn public_deck_eq_cubic_reaches_the_host_without_second_smoothing(#[case] muted: bool) {
     let options = OfflinePlayerOptions::builder()
         .block_on_underrun(true)

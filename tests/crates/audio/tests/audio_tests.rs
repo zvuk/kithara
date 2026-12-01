@@ -74,11 +74,9 @@ fn test_wav_config(
     (cache, config)
 }
 
-#[kithara::test(tokio)]
-#[case::short(wav_16(); cfg(not(android)))]
-#[case::regular(wav_1000(); cfg(not(android)))]
-#[case::android_short(platform = android, wav_16())]
-#[case::android_regular(platform = android, wav_1000())]
+#[kithara::test(tokio, platform = all)]
+#[case::short(wav_16())]
+#[case::regular(wav_1000())]
 async fn test_audio_new(#[case] wav_input: NamedTempFile) {
     let region = pools();
     let worker = PlayWorker::new(PlayWorkerConfig::builder(region).build());
@@ -95,9 +93,7 @@ async fn test_audio_new(#[case] wav_input: NamedTempFile) {
 /// members in declaration order, so a worker that already enqueued
 /// `AudioEvent::FormatDetected` on its first pass would preempt this event on
 /// a shared receiver no matter which was published first.
-#[kithara::test(tokio)]
-#[case::portable(; cfg(not(android)))]
-#[case::android(platform = android)]
+#[kithara::test(tokio, platform = all)]
 async fn test_audio_new_publishes_initial_decoder_changed(wav_1000: NamedTempFile) {
     let region = pools();
     let worker = PlayWorker::new(PlayWorkerConfig::builder(region).build());
@@ -164,9 +160,7 @@ fn a_shared_receiver_prefers_its_earlier_declared_topic() {
     ));
 }
 
-#[kithara::test(tokio)]
-#[case::portable(; cfg(not(android)))]
-#[case::android(platform = android)]
+#[kithara::test(tokio, platform = all)]
 async fn test_audio_spec(wav_1000: NamedTempFile) {
     let region = pools();
     let worker = PlayWorker::new(PlayWorkerConfig::builder(region).build());
@@ -181,9 +175,7 @@ async fn test_audio_spec(wav_1000: NamedTempFile) {
     assert_eq!(spec.channels, 2);
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(20)))]
-#[case::portable(; cfg(not(android)))]
-#[case::android(platform = android)]
+#[kithara::test(tokio, timeout(Duration::from_secs(20)), platform = all)]
 async fn test_audio_read(wav_1000: NamedTempFile) {
     let region = pools();
     let worker = PlayWorker::new(PlayWorkerConfig::builder(region).build());
@@ -212,11 +204,9 @@ async fn test_audio_read(wav_1000: NamedTempFile) {
     assert!(saw_eof);
 }
 
-#[kithara::test(tokio)]
-#[case::tiny(wav_100(), 4; cfg(not(android)))]
-#[case::wide(wav_1000(), 64; cfg(not(android)))]
-#[case::android_tiny(platform = android, wav_100(), 4)]
-#[case::android_wide(platform = android, wav_1000(), 64)]
+#[kithara::test(tokio, platform = all)]
+#[case::tiny(wav_100(), 4)]
+#[case::wide(wav_1000(), 64)]
 async fn test_audio_read_small_buffer(#[case] wav_input: NamedTempFile, #[case] buf_len: usize) {
     let region = pools();
     let worker = PlayWorker::new(PlayWorkerConfig::builder(region).build());
@@ -239,9 +229,7 @@ async fn test_audio_read_small_buffer(#[case] wav_input: NamedTempFile, #[case] 
     assert_eq!(count.get(), buf_len);
 }
 
-#[kithara::test(tokio)]
-#[case::portable(; cfg(not(android)))]
-#[case::android(platform = android)]
+#[kithara::test(tokio, platform = all)]
 async fn test_audio_seek(wav_44100: NamedTempFile) {
     let region = pools();
     let worker = PlayWorker::new(PlayWorkerConfig::builder(region).build());
@@ -271,9 +259,7 @@ async fn test_audio_seek(wav_44100: NamedTempFile) {
     assert!(matches!(read_result, Ok(ReadOutcome::Frames { .. })));
 }
 
-#[kithara::test(tokio)]
-#[case::portable(; cfg(not(android)))]
-#[case::android(platform = android)]
+#[kithara::test(tokio, platform = all)]
 async fn test_audio_playback_progress_uses_output_commit(wav_1024: NamedTempFile) {
     let region = pools();
     let worker = PlayWorker::new(PlayWorkerConfig::builder(region).build());
@@ -295,9 +281,7 @@ async fn test_audio_playback_progress_uses_output_commit(wav_1024: NamedTempFile
     );
 }
 
-#[kithara::test(tokio)]
-#[case::portable(; cfg(not(android)))]
-#[case::android(platform = android)]
+#[kithara::test(tokio, platform = all)]
 async fn test_seek_emits_matching_playback_progress(wav_176400: NamedTempFile) {
     let region = pools();
     let worker = PlayWorker::new(PlayWorkerConfig::builder(region).build());
@@ -319,11 +303,9 @@ async fn test_seek_emits_matching_playback_progress(wav_176400: NamedTempFile) {
     assert_eq!(audio.committed_segment(), Some(expected_segment));
 }
 
-#[kithara::test(tokio)]
-#[case::read(false; cfg(not(android)))]
-#[case::chunk(true; cfg(not(android)))]
-#[case::android_read(platform = android, false)]
-#[case::android_chunk(platform = android, true)]
+#[kithara::test(tokio, platform = all)]
+#[case::read(false)]
+#[case::chunk(true)]
 async fn test_seek_complete_emitted_only_after_output_commit(
     wav_176400: NamedTempFile,
     #[case] next_chunk: bool,
@@ -373,11 +355,9 @@ async fn test_seek_complete_emitted_only_after_output_commit(
     );
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(5)))]
-#[case::single(false; cfg(not(android)))]
-#[case::idempotent(true; cfg(not(android)))]
-#[case::android_single(platform = android, false)]
-#[case::android_idempotent(platform = android, true)]
+#[kithara::test(tokio, timeout(Duration::from_secs(5)), platform = all)]
+#[case::single(false)]
+#[case::idempotent(true)]
 async fn test_audio_preload(wav_1000: NamedTempFile, #[case] second_preload: bool) {
     let region = pools();
     let worker = PlayWorker::new(PlayWorkerConfig::builder(region).build());
@@ -402,9 +382,7 @@ async fn test_audio_preload(wav_1000: NamedTempFile, #[case] second_preload: boo
     assert!(frames > 0, "preload must produce at least one frame");
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(5)))]
-#[case::portable(; cfg(not(android)))]
-#[case::android(platform = android)]
+#[kithara::test(tokio, timeout(Duration::from_secs(5)), platform = all)]
 async fn test_audio_preload_rearms_after_seek(wav_44100: NamedTempFile) {
     let region = pools();
     let worker = PlayWorker::new(PlayWorkerConfig::builder(region).build());
@@ -430,9 +408,7 @@ async fn test_audio_preload_rearms_after_seek(wav_44100: NamedTempFile) {
 /// `preloaded` is a one-way latch: once set by `preload()`, it must
 /// survive seeks.  If seek resets it, the audio callback switches to
 /// blocking recv — parking the thread on every empty ringbuf poll.
-#[kithara::test(tokio)]
-#[case::portable(; cfg(not(android)))]
-#[case::android(platform = android)]
+#[kithara::test(tokio, platform = all)]
 async fn preloaded_survives_seek(wav_88200: NamedTempFile) {
     let region = pools();
     let worker = PlayWorker::new(PlayWorkerConfig::builder(region).build());

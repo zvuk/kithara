@@ -106,13 +106,10 @@ fn current_changed_to(events: &mut EventReceiver<QueueEvent>, id: TrackId) -> bo
     seen
 }
 
-#[kithara::test(tokio)]
-#[case::one_second_fade(1.0, None; cfg(not(android)))]
-#[case::the_apps_five_second_fade(5.0, None; cfg(not(android)))]
-#[case::five_second_fade_at_a_set_tempo(5.0, Some(1.06); cfg(not(android)))]
-#[case::android_one_second_fade(platform = android, 1.0, None)]
-#[case::android_the_apps_five_second_fade(platform = android, 5.0, None)]
-#[case::android_five_second_fade_at_a_set_tempo(platform = android, 5.0, Some(1.06))]
+#[kithara::test(tokio, platform = all)]
+#[case::one_second_fade(1.0, None)]
+#[case::the_apps_five_second_fade(5.0, None)]
+#[case::five_second_fade_at_a_set_tempo(5.0, Some(1.06))]
 async fn a_next_press_hands_the_transport_to_the_track_it_crossfades_in(
     #[case] crossfade_seconds: f32,
     #[case] tempo: Option<f32>,
@@ -295,9 +292,7 @@ async fn a_next_press_hands_the_transport_to_the_track_it_crossfades_in(
 /// A track at a set tempo keeps sounding while an offline session renders it:
 /// the render waits for the stretched lane rather than outrunning it, so no
 /// window of the output is silence and the playhead moves at the tempo.
-#[kithara::test(tokio)]
-#[case::portable(; cfg(not(android)))]
-#[case::android(platform = android)]
+#[kithara::test(tokio, platform = all)]
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
 async fn a_track_at_a_set_tempo_keeps_sounding_through_an_offline_render() {
     const RATE: f32 = 1.06;

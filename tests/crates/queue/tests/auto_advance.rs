@@ -147,9 +147,7 @@ async fn render_committed_queue(
     pcm
 }
 
-#[kithara::test(tokio)]
-#[case::portable(; cfg(not(android)))]
-#[case::android(platform = android)]
+#[kithara::test(tokio, platform = all)]
 #[kithara::flash(io)]
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1))]
 async fn crossfade_started_requires_a_live_predecessor() {
@@ -231,9 +229,7 @@ async fn crossfade_started_requires_a_live_predecessor() {
     harness.close().await;
 }
 
-#[kithara::test(tokio)]
-#[case::portable(; cfg(not(android)))]
-#[case::android(platform = android)]
+#[kithara::test(tokio, platform = all)]
 async fn repeat_one_natural_advance_keeps_current_track() {
     let harness = OfflinePlayer::with_sample_rate(
         OfflinePlayerOptions::builder()
@@ -300,9 +296,7 @@ async fn repeat_one_natural_advance_keeps_current_track() {
 /// Picking a track is itself a request to hear it. The queue starts stopped
 /// and first-load autoplay is off, so the only thing that can open the
 /// transport is the explicit selection.
-#[kithara::test(tokio)]
-#[case::portable(; cfg(not(android)))]
-#[case::android(platform = android)]
+#[kithara::test(tokio, platform = all)]
 async fn selecting_a_loaded_track_starts_playback_from_a_stopped_transport() {
     let harness = OfflinePlayer::with_sample_rate(
         OfflinePlayerOptions::builder()
@@ -335,9 +329,7 @@ async fn selecting_a_loaded_track_starts_playback_from_a_stopped_transport() {
     harness.close().await;
 }
 
-#[kithara::test(tokio)]
-#[case::portable(; cfg(not(android)))]
-#[case::android(platform = android)]
+#[kithara::test(tokio, platform = all)]
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
 async fn repeat_all_natural_advance_wraps_last_track_to_first() {
     let harness = OfflinePlayer::with_sample_rate(
@@ -388,9 +380,7 @@ async fn repeat_all_natural_advance_wraps_last_track_to_first() {
 /// cf=0: queue.tick must drive `process_notifications`, the audio thread
 /// arena handover at EOF promotes the armed next track, and the second
 /// track's PCM signal must replace the first one's.
-#[kithara::test(tokio)]
-#[case::portable(; cfg(not(android)))]
-#[case::android(platform = android)]
+#[kithara::test(tokio, platform = all)]
 async fn cf_zero_queue_tick_advances_to_second_track_audio() {
     const TRACK_SECS: f64 = 0.4;
     const TRACK_A_VALUE: f32 = 0.10;
@@ -462,9 +452,7 @@ async fn cf_zero_queue_tick_advances_to_second_track_audio() {
 /// The Host ticks the decks it holds: a queue moves on to its next track,
 /// announces it and sounds it while the Host renders, with no caller ticking
 /// the queue.
-#[kithara::test(tokio)]
-#[case::portable(; cfg(not(android)))]
-#[case::android(platform = android)]
+#[kithara::test(tokio, platform = all)]
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
 async fn a_queue_the_host_holds_moves_on_with_no_caller_ticking_it() {
     let harness = OfflinePlayer::with_sample_rate(
@@ -531,9 +519,7 @@ async fn a_queue_the_host_holds_moves_on_with_no_caller_ticking_it() {
 /// ends, chained behind it, so the next track's first frame follows the
 /// current one's last with no silence between them, and it becomes current
 /// by the current track's natural end, never by a crossfade.
-#[kithara::test(tokio)]
-#[case::portable(; cfg(not(android)))]
-#[case::android(platform = android)]
+#[kithara::test(tokio, platform = all)]
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
 async fn a_gapless_queue_meets_its_next_track_without_a_gap() {
     /// `constant_wav_*_1_5s`: 1.5 s at 44.1 kHz.
@@ -646,9 +632,7 @@ async fn a_gapless_queue_meets_its_next_track_without_a_gap() {
 /// A successor the deck has no room for is not armed: its resource went with
 /// the attach the deck refused, so the queue reloads it, and it still meets
 /// the current track without a gap.
-#[kithara::test(tokio)]
-#[case::portable(; cfg(not(android)))]
-#[case::android(platform = android)]
+#[kithara::test(tokio, platform = all)]
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
 async fn a_successor_the_deck_had_no_room_for_reloads_and_meets_its_predecessor() {
     /// `constant_wav_*_1_5s`: 1.5 s at 44.1 kHz.
@@ -814,9 +798,7 @@ async fn render_through_the_stitch(harness: &OfflinePlayer, block_budget: usize)
 /// Asking the queue to pause at the current track's end takes effect at
 /// once: the deck stops at that end even when no tick comes before it,
 /// instead of stitching in the gapless successor armed behind it.
-#[kithara::test(tokio)]
-#[case::portable(; cfg(not(android)))]
-#[case::android(platform = android)]
+#[kithara::test(tokio, platform = all)]
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
 async fn pausing_at_the_end_takes_back_the_armed_successor_at_once() {
     /// `constant_wav_*_1_5s`: 1.5 s at 44.1 kHz.
@@ -851,9 +833,7 @@ async fn pausing_at_the_end_takes_back_the_armed_successor_at_once() {
     harness.close().await;
 }
 
-#[kithara::test(tokio)]
-#[case::portable(; cfg(not(android)))]
-#[case::android(platform = android)]
+#[kithara::test(tokio, platform = all)]
 async fn a_pause_after_the_deck_stitches_in_the_successor_leaves_the_queue_on_it() {
     /// `constant_wav_*_1_5s`: 1.5 s at 44.1 kHz.
     const TRACK_FRAMES: usize = 66_150;
@@ -882,9 +862,7 @@ async fn a_pause_after_the_deck_stitches_in_the_successor_leaves_the_queue_on_it
     harness.close().await;
 }
 
-#[kithara::test(tokio)]
-#[case::portable(; cfg(not(android)))]
-#[case::android(platform = android)]
+#[kithara::test(tokio, platform = all)]
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
 async fn removing_a_successor_the_deck_already_stitched_in_advances_past_it() {
     /// `constant_wav_*_1_5s`: 1.5 s at 44.1 kHz.
@@ -930,9 +908,7 @@ async fn removing_a_successor_the_deck_already_stitched_in_advances_past_it() {
 /// A track inserted after the playing one follows it even when no tick comes
 /// between the insert and the end: the insert itself takes the successor it
 /// displaced off the deck.
-#[kithara::test(tokio)]
-#[case::portable(; cfg(not(android)))]
-#[case::android(platform = android)]
+#[kithara::test(tokio, platform = all)]
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
 async fn a_track_inserted_after_the_playing_one_follows_it_without_a_tick_before_the_end() {
     /// `constant_wav_*_1_5s`: 1.5 s at 44.1 kHz.
@@ -971,9 +947,7 @@ async fn a_track_inserted_after_the_playing_one_follows_it_without_a_tick_before
 
 /// Selecting the track that already plays leaves the successor armed behind
 /// it where it is.
-#[kithara::test(tokio)]
-#[case::portable(; cfg(not(android)))]
-#[case::android(platform = android)]
+#[kithara::test(tokio, platform = all)]
 async fn reselecting_the_playing_track_keeps_its_successor_armed() {
     let (harness, queue, id_a, id_b) = gapless_queue_with_an_armed_successor().await;
     assert_eq!(
@@ -998,9 +972,7 @@ async fn reselecting_the_playing_track_keeps_its_successor_armed() {
 
 /// A track inserted after the playing one while a successor is armed is the
 /// one that follows it; the successor it displaced plays after it.
-#[kithara::test(tokio)]
-#[case::portable(; cfg(not(android)))]
-#[case::android(platform = android)]
+#[kithara::test(tokio, platform = all)]
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
 async fn a_track_inserted_after_the_playing_one_follows_it_before_the_armed_successor() {
     use kithara::{platform::tokio::sync::broadcast::error::TryRecvError, queue::QueueEvent};
@@ -1072,9 +1044,7 @@ async fn a_track_inserted_after_the_playing_one_follows_it_before_the_armed_succ
 /// cf>0: queue.tick sees the crossfade window open and commits the
 /// successor, the two tracks overlap in the crossfade window and PCM mid-track-B
 /// must show track B's value.
-#[kithara::test(tokio)]
-#[case::portable(; cfg(not(android)))]
-#[case::android(platform = android)]
+#[kithara::test(tokio, platform = all)]
 async fn cf_nonzero_queue_tick_crossfades_to_second_track_audio() {
     const TRACK_SECS: f64 = 1.5;
     const CROSSFADE_SECS: f32 = 0.3;
@@ -1151,9 +1121,7 @@ async fn cf_nonzero_queue_tick_crossfades_to_second_track_audio() {
 /// queue starts it that long before the outgoing track's end on the session clock:
 /// at speed 2 a 1.5 s track ends 0.75 s after its onset, and the incoming track
 /// rises from 0.75 s − d on, not from where `d` media seconds remain.
-#[kithara::test(tokio)]
-#[case::portable(; cfg(not(android)))]
-#[case::android(platform = android)]
+#[kithara::test(tokio, platform = all)]
 async fn a_crossfade_at_double_speed_starts_its_duration_before_the_outgoing_end() {
     const TRACK_SECS: f64 = 1.5;
     const SPEED: f32 = 2.0;
@@ -1221,9 +1189,7 @@ async fn a_crossfade_at_double_speed_starts_its_duration_before_the_outgoing_end
 /// `process_notifications`, this test must fail. The audio thread's end of
 /// the first track reaches the bus during a cf>0 cycle — purely event-level,
 /// but pinned to the real `Queue::tick` path.
-#[kithara::test(tokio)]
-#[case::portable(; cfg(not(android)))]
-#[case::android(platform = android)]
+#[kithara::test(tokio, platform = all)]
 #[kithara_test_utils::kithara::flash(io)]
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
 async fn queue_tick_pumps_audio_thread_notifications_to_bus() {
@@ -1296,9 +1262,7 @@ async fn queue_tick_pumps_audio_thread_notifications_to_bus() {
 /// that time passes on the session clock: at double speed a consumed
 /// successor reloads when the outgoing track has `lead` session seconds
 /// left, which is twice the lead in media seconds.
-#[kithara::test(tokio)]
-#[case::portable(; cfg(not(android)))]
-#[case::android(platform = android)]
+#[kithara::test(tokio, platform = all)]
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
 async fn a_consumed_successor_reloads_its_lead_in_session_time_before_the_end() {
     const TRACK_SECS: f64 = 1.5;
@@ -1405,9 +1369,7 @@ async fn a_consumed_successor_reloads_its_lead_in_session_time_before_the_end() 
     harness.close().await;
 }
 
-#[kithara::test(tokio, flash(false))]
-#[case::portable(; cfg(not(android)))]
-#[case::android(platform = android)]
+#[kithara::test(tokio, flash(false), platform = all)]
 async fn cf_zero_replay_after_full_playthrough_still_advances() {
     const TRACK_SECS: f64 = 0.4;
 
@@ -1478,9 +1440,7 @@ async fn cf_zero_replay_after_full_playthrough_still_advances() {
 
 /// When the last track finishes, the live playback snapshot must become inactive
 /// so the UI sees a stopped state even though transport intent remains unchanged.
-#[kithara::test(tokio)]
-#[case::portable(; cfg(not(android)))]
-#[case::android(platform = android)]
+#[kithara::test(tokio, platform = all)]
 #[kithara::flash(io)]
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
 async fn queue_stops_live_playback_when_last_track_ends() {
@@ -1553,9 +1513,7 @@ async fn queue_stops_live_playback_when_last_track_ends() {
 /// the incoming track's very first tick, and the queue advances straight past
 /// it. Two tracks cannot show this — there is no successor left to jump to, so
 /// the sibling crossfade test above stays green while a playlist skips.
-#[kithara::test(tokio)]
-#[case::portable(; cfg(not(android)))]
-#[case::android(platform = android)]
+#[kithara::test(tokio, platform = all)]
 async fn a_middle_track_is_heard_in_the_middle_of_its_own_span() {
     const TRACK_SECS: f64 = 1.5;
     const CROSSFADE_SECS: f32 = 0.3;
@@ -1668,9 +1626,7 @@ async fn autoplay_queue(
 #[kithara::test(
     tokio,
     tracing("kithara_queue=debug,kithara_file=debug,kithara_storage=debug")
-)]
-#[case::portable(; cfg(not(android)))]
-#[case::android(platform = android)]
+, platform = all)]
 async fn autoplay_first_appended_track_plays_first_even_when_loaded_last() {
     const TRACK_SECS: f64 = 0.4;
 
@@ -1749,9 +1705,7 @@ async fn autoplay_first_appended_track_plays_first_even_when_loaded_last() {
 
 /// A short autoplayed track opens its prefetch lead at once; the reload it
 /// prompts must not arm slot 0 against the decoder already playing it.
-#[kithara::test(tokio)]
-#[case::portable(; cfg(not(android)))]
-#[case::android(platform = android)]
+#[kithara::test(tokio, platform = all)]
 async fn autoplay_first_track_does_not_self_arm_and_kill_its_own_decoder() {
     const TRACK_SECS: f64 = 0.4;
 

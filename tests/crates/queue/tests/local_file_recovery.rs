@@ -11,9 +11,7 @@ use kithara_integration_tests::{
 use kithara_test_fixtures::assets;
 use kithara_test_utils::TestTempDir;
 
-#[kithara::test(native, tokio)]
-#[case::portable(; cfg(not(android)))]
-#[case::android(platform = android)]
+#[kithara::test(native, tokio, platform = all)]
 #[kithara::flash(io)]
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1))]
 async fn an_absent_local_file_recovers_only_after_an_explicit_play() {

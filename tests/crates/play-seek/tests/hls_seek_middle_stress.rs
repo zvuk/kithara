@@ -42,7 +42,7 @@ mod consts {
 }
 
 #[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(120)))]
-#[case::quick_symphonia(1, DecoderBackend::Symphonia; cfg(not(android)))]
+#[case::quick_symphonia(platform = not(android), 1, DecoderBackend::Symphonia)]
 #[case::quick_apple(platform = apple, 1, DecoderBackend::Apple)]
 #[case::quick_android(platform = android, 1, DecoderBackend::Android)]
 async fn hls_seek_middle_repeated_seeks_stress(

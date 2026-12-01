@@ -172,11 +172,9 @@ enum Trigger {
     timeout(Duration::from_secs(60)),
     hang_timeout_secs(1),
     tracing("kithara_hls=debug,kithara_stream=debug,kithara_audio=debug,kithara_queue=debug")
-)]
-#[case::size_withheld(GateMode { withhold_head: true, withhold_body: false }; cfg(not(android)))]
-#[case::size_and_body_withheld(GateMode { withhold_head: true, withhold_body: true }; cfg(not(android)))]
-#[case::android_size_withheld(platform = android, GateMode { withhold_head: true, withhold_body: false })]
-#[case::android_size_and_body_withheld(platform = android, GateMode { withhold_head: true, withhold_body: true })]
+, platform = all)]
+#[case::size_withheld(GateMode { withhold_head: true, withhold_body: false })]
+#[case::size_and_body_withheld(GateMode { withhold_head: true, withhold_body: true })]
 async fn immediate_seek(
     #[future(awt)] gated_source: (CreatedHls, SegmentGateHandle),
     #[case] mode: GateMode,

@@ -13,11 +13,9 @@ use kithara_test_utils::{
 type TestDecoderConfig = DecoderConfig<NoResamplerBackend, TestPools>;
 use kithara_test_fixtures::fixtures::{decoder_wav, seek_decoder_wav, short_decoder_wav, tone_wav};
 
-#[kithara::test]
-#[case(Some(ContainerFormat::Wav); cfg(not(android)))]
-#[case(None; cfg(not(android)))]
-#[case::android_1(platform = android, Some(ContainerFormat::Wav))]
-#[case::android_2(platform = android, None)]
+#[kithara::test(platform = all)]
+#[case(Some(ContainerFormat::Wav))]
+#[case(None)]
 fn test_create_decoder_wav(#[case] container: Option<ContainerFormat>, decoder_wav: &'static [u8]) {
     let wav_data = decoder_wav;
     let cursor = Cursor::new(wav_data);
@@ -36,9 +34,7 @@ fn test_create_decoder_wav(#[case] container: Option<ContainerFormat>, decoder_w
     assert_eq!(decoder.spec().channels, 2);
 }
 
-#[kithara::test]
-#[case::portable(; cfg(not(android)))]
-#[case::android(platform = android)]
+#[kithara::test(platform = all)]
 fn test_next_chunk_returns_data(decoder_wav: &'static [u8]) {
     let wav_data = decoder_wav;
     let cursor = Cursor::new(wav_data);
@@ -62,9 +58,7 @@ fn test_next_chunk_returns_data(decoder_wav: &'static [u8]) {
     assert!(!chunk.samples.is_empty());
 }
 
-#[kithara::test]
-#[case::portable(; cfg(not(android)))]
-#[case::android(platform = android)]
+#[kithara::test(platform = all)]
 fn test_next_chunk_eof(short_decoder_wav: &'static [u8]) {
     let wav_data = short_decoder_wav;
     let cursor = Cursor::new(wav_data);
@@ -85,9 +79,7 @@ fn test_next_chunk_eof(short_decoder_wav: &'static [u8]) {
     assert!(matches!(result, DecoderChunkOutcome::Eof));
 }
 
-#[kithara::test]
-#[case::portable(; cfg(not(android)))]
-#[case::android(platform = android)]
+#[kithara::test(platform = all)]
 fn test_seek_to_beginning(seek_decoder_wav: &'static [u8]) {
     let wav_data = seek_decoder_wav;
     let cursor = Cursor::new(wav_data);
@@ -111,9 +103,7 @@ fn test_seek_to_beginning(seek_decoder_wav: &'static [u8]) {
     assert!(matches!(outcome, DecoderChunkOutcome::Chunk(_)));
 }
 
-#[kithara::test]
-#[case::portable(; cfg(not(android)))]
-#[case::android(platform = android)]
+#[kithara::test(platform = all)]
 fn test_duration_available(tone_wav: &'static [u8]) {
     let wav_data = tone_wav;
     let cursor = Cursor::new(wav_data);
@@ -137,11 +127,9 @@ fn test_duration_available(tone_wav: &'static [u8]) {
     assert!(dur.as_secs_f64() > 0.9 && dur.as_secs_f64() < 1.1);
 }
 
-#[kithara::test]
-#[case(Vec::new(); cfg(not(android)))]
-#[case([0xDE, 0xAD, 0xBE, 0xEF].repeat(100); cfg(not(android)))]
-#[case::android_1(platform = android, Vec::new())]
-#[case::android_2(platform = android, [0xDE, 0xAD, 0xBE, 0xEF].repeat(100))]
+#[kithara::test(platform = all)]
+#[case(Vec::new())]
+#[case([0xDE, 0xAD, 0xBE, 0xEF].repeat(100))]
 fn test_invalid_input_fails(#[case] data: Vec<u8>) {
     let cursor = Cursor::new(data);
     let media_info = MediaInfo::builder()
@@ -156,9 +144,7 @@ fn test_invalid_input_fails(#[case] data: Vec<u8>) {
     assert!(result.is_err());
 }
 
-#[kithara::test]
-#[case::portable(; cfg(not(android)))]
-#[case::android(platform = android)]
+#[kithara::test(platform = all)]
 fn test_unsupported_container_returns_error() {
     let data = vec![0u8; 100];
     let cursor = Cursor::new(data);

@@ -12,9 +12,7 @@ use kithara_test_utils::{
 type TestDecoderConfig = DecoderConfig<NoResamplerBackend, TestPools>;
 
 use kithara_test_fixtures::fixtures::tone_wav;
-#[kithara::test]
-#[case::portable(; cfg(not(android_backend)))]
-#[case::android(platform = android; cfg(android_backend))]
+#[kithara::test(platform = all)]
 fn test_progressive_file_timeline_monotonic(tone_wav: &'static [u8]) {
     let reader = Cursor::new(tone_wav);
 
@@ -62,9 +60,7 @@ fn test_progressive_file_timeline_monotonic(tone_wav: &'static [u8]) {
     assert!(chunk_count > 0, "should have decoded some chunks");
 }
 
-#[kithara::test]
-#[case::portable(; cfg(not(android_backend)))]
-#[case::android(platform = android; cfg(android_backend))]
+#[kithara::test(platform = all)]
 fn test_progressive_file_seek_resets_frame_offset(tone_wav: &'static [u8]) {
     let reader = Cursor::new(tone_wav);
 

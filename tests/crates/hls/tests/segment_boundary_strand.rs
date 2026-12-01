@@ -117,9 +117,7 @@ async fn gated_audio(
     native,
     timeout(Duration::from_secs(30)),
     tracing("kithara_decode=debug,kithara_hls=debug,kithara_stream=debug")
-)]
-#[case::portable(; cfg(not(android)))]
-#[case::android(platform = android)]
+, platform = all)]
 async fn wav_hls_read_ahead_strand_at_not_ready_boundary_keeps_saw_continuous(
     #[future(awt)] gated_audio: (CreatedHls, SegmentGateHandle),
 ) {

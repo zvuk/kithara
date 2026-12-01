@@ -4,7 +4,7 @@ use syn::{
     parse::{Parse, ParseStream},
 };
 
-use crate::TestPlatform;
+use crate::{PlatformSelector, platform::parse_platform};
 
 bitflags::bitflags! {
     /// Execution modes and explicit boolean settings of a test attribute.
@@ -35,9 +35,8 @@ pub struct TestArgs {
     timeout: Option<Expr>,
     tracing_filter: Option<String>,
     soft_fail_patterns: Vec<String>,
-    /// The platform every emitted test requires; a case may declare its own.
-    #[field(get(copy))]
-    platform: Option<TestPlatform>,
+    /// The target variants emitted for each case unless that case overrides them.
+    platform: Vec<PlatformSelector>,
 }
 
 impl TestArgs {
@@ -107,14 +106,18 @@ impl TestArgs {
     /// # Errors
     ///
     /// Returns an error naming the conflicting mode.
-    pub fn validate_platform(&self, platform: TestPlatform) -> syn::Result<()> {
+    pub fn validate_platform(&self, platform: PlatformSelector) -> syn::Result<()> {
+        let native_only = matches!(platform, PlatformSelector::Only(_));
         let browser_only = self.flags.contains(TestFlags::BROWSER)
             && !self
                 .flags
                 .intersects(TestFlags::TOKIO | TestFlags::NATIVE_ONLY);
         for (conflict, name) in [
-            (self.flags.contains(TestFlags::WASM_ONLY), "wasm"),
-            (browser_only, "browser"),
+            (
+                native_only && self.flags.contains(TestFlags::WASM_ONLY),
+                "wasm",
+            ),
+            (native_only && browser_only, "browser"),
             (self.flags.contains(TestFlags::LOOM), "loom"),
         ] {
             if conflict {
@@ -129,8 +132,8 @@ impl TestArgs {
 
     fn validate(&mut self) -> syn::Result<()> {
         self.validate_exclusive_modes()?;
-        if let Some(platform) = self.platform {
-            self.validate_platform(platform)?;
+        for platform in &self.platform {
+            self.validate_platform(*platform)?;
         }
 
         if self.flags.contains(TestFlags::LOOM) && !self.soft_fail_patterns.is_empty() {
@@ -202,7 +205,7 @@ impl Parse for TestArgs {
                     args.set_soft_fail_patterns(parse_soft_fail(input, &ident)?);
                 }
                 "platform" => {
-                    args.set_platform(Some(parse_platform(input)?));
+                    args.set_platform(parse_platform(input)?);
                 }
                 "tracing" => {
                     let content;
@@ -225,15 +228,6 @@ impl Parse for TestArgs {
         args.validate()?;
         Ok(args)
     }
-}
-
-/// Reads `= <name>` after `platform`.
-pub(crate) fn parse_platform(input: ParseStream<'_>) -> syn::Result<TestPlatform> {
-    input.parse::<Token![=]>()?;
-    let name: Ident = input.parse()?;
-    name.to_string()
-        .parse()
-        .map_err(|message: String| Error::new(name.span(), message))
 }
 
 /// Reads the parenthesized, non-empty pattern list after `soft_fail`.

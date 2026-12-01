@@ -358,39 +358,35 @@ async fn run_case_paced(
         None,
         flac_source().await,
     )]
-#[case::aac_he_v2_symphonia_eph_manual_multi(
-    Fixture::Single(Codec::AacHeV2),
+#[case::aac_he_v2_symphonia_eph_manual_multi(platform = not(android), Fixture::Single(Codec::AacHeV2),
     DecoderBackend::Symphonia,
     true,
     false,
     multi_switch(),
     None,
-        he_source().await; cfg(not(android)))]
-#[case::aac_he_v2_symphonia_eph_manual_e2e(
-    Fixture::Single(Codec::AacHeV2),
+        he_source().await)]
+#[case::aac_he_v2_symphonia_eph_manual_e2e(platform = not(android), Fixture::Single(Codec::AacHeV2),
     DecoderBackend::Symphonia,
     true,
     false,
     e2e(AbrMode::manual(0)),
     None,
-        he_source().await; cfg(not(android)))]
-#[case::aac_lc_symphonia_eph_manual_multi(
-    Fixture::Single(Codec::AacLc),
+        he_source().await)]
+#[case::aac_lc_symphonia_eph_manual_multi(platform = not(android), Fixture::Single(Codec::AacLc),
     DecoderBackend::Symphonia,
     true,
     false,
     multi_switch(),
     Some(320_000),
-        aac_high_source().await; cfg(not(android)))]
-#[case::aac_lc_symphonia_eph_manual_e2e(
-    Fixture::Single(Codec::AacLc),
+        aac_high_source().await)]
+#[case::aac_lc_symphonia_eph_manual_e2e(platform = not(android), Fixture::Single(Codec::AacLc),
     DecoderBackend::Symphonia,
     true,
     false,
     e2e(AbrMode::manual(0)),
     Some(320_000),
-        aac_high_source().await; cfg(not(android)))]
-#[case::aac_lc_symphonia_eph_manual_e2e_product_android(platform = android,
+        aac_high_source().await)]
+#[case::aac_lc_default_eph_manual_e2e_android(platform = android,
     Fixture::Single(Codec::AacLc),
     DecoderBackend::default(),
     true,
@@ -422,15 +418,14 @@ async fn run_case_paced(
         None,
         he_source().await,
     )]
-#[case::prod_flac_top_sustained_symphonia(
-    Fixture::AacWithFlacTop,
+#[case::prod_flac_top_sustained_symphonia(platform = not(android), Fixture::AacWithFlacTop,
     DecoderBackend::Symphonia,
     true,
     false,
     e2e(AbrMode::manual(TOP_VARIANT)),
     None,
-        mixed_source().await; cfg(not(android)))]
-#[case::prod_flac_top_sustained_symphonia_product_android(platform = android,
+        mixed_source().await)]
+#[case::prod_flac_top_sustained_default_android(platform = android,
     Fixture::AacWithFlacTop,
     DecoderBackend::default(),
     true,
@@ -438,15 +433,14 @@ async fn run_case_paced(
     e2e(AbrMode::manual(TOP_VARIANT)),
     None,
         mixed_source().await)]
-#[case::flac_only_top_sustained_symphonia(
-    Fixture::Single(Codec::Flac),
+#[case::flac_only_top_sustained_symphonia(platform = not(android), Fixture::Single(Codec::Flac),
     DecoderBackend::Symphonia,
     true,
     false,
     e2e(AbrMode::manual(TOP_VARIANT)),
     None,
-        flac_source().await; cfg(not(android)))]
-#[case::flac_only_top_sustained_symphonia_product_android(platform = android,
+        flac_source().await)]
+#[case::flac_only_top_sustained_default_android(platform = android,
     Fixture::Single(Codec::Flac),
     DecoderBackend::default(),
     true,
@@ -528,24 +522,22 @@ fn late_switches() -> Vec<(AbrMode, f64)> {
     timeout(Duration::from_secs(60)),
     hang_timeout_secs(10)
 )]
-#[case::aac_lc_symphonia_pace1ms(
-    Fixture::Single(Codec::AacLc),
+#[case::aac_lc_symphonia_pace1ms(platform = not(android), Fixture::Single(Codec::AacLc),
     DecoderBackend::Symphonia,
     Some(320_000),
     1,
-        aac_high_source().await; cfg(not(android)))]
+        aac_high_source().await)]
 #[case::aac_lc_android_pace1ms(platform = android,
     Fixture::Single(Codec::AacLc),
     DecoderBackend::default(),
     Some(320_000),
     1,
         aac_high_source().await)]
-#[case::aac_he_v2_symphonia_pace1ms(
-    Fixture::Single(Codec::AacHeV2),
+#[case::aac_he_v2_symphonia_pace1ms(platform = not(android), Fixture::Single(Codec::AacHeV2),
     DecoderBackend::Symphonia,
     None,
     1,
-        he_source().await; cfg(not(android)))]
+        he_source().await)]
 #[case::aac_he_v2_android_pace1ms(platform = android,
     Fixture::Single(Codec::AacHeV2),
     DecoderBackend::default(),
@@ -626,24 +618,22 @@ async fn phase_continuity_hls_diag_paced(
         switch_to_top_mid(),
         mixed_high_source().await,
     )]
-#[case::cross_codec_switch_symphonia_drm(
-    Fixture::AacWithFlacTop,
+#[case::cross_codec_switch_symphonia_drm(platform = not(android), Fixture::AacWithFlacTop,
     DecoderBackend::Symphonia,
     true,
     switch_to_top_mid(),
-        mixed_encrypted_source().await; cfg(not(android)))]
+        mixed_encrypted_source().await)]
 #[case::cross_codec_androiditch_android_drm(platform = android,
     Fixture::AacWithFlacTop,
     DecoderBackend::default(),
     true,
     switch_to_top_mid(),
         mixed_encrypted_source().await)]
-#[case::cross_codec_switch_symphonia_plain(
-    Fixture::AacWithFlacTop,
+#[case::cross_codec_switch_symphonia_plain(platform = not(android), Fixture::AacWithFlacTop,
     DecoderBackend::Symphonia,
     false,
     switch_to_top_mid(),
-        mixed_high_source().await; cfg(not(android)))]
+        mixed_high_source().await)]
 #[case::cross_codec_androiditch_android_plain(platform = android,
     Fixture::AacWithFlacTop,
     DecoderBackend::default(),
@@ -656,12 +646,11 @@ async fn phase_continuity_hls_diag_paced(
         switch_to_top_mid(),
         edit_listed_source().await,
     )]
-#[case::edit_listed_he_v2_to_flac_switch_symphonia(
-    Fixture::EditListedHeV2WithFlacTop,
+#[case::edit_listed_he_v2_to_flac_switch_symphonia(platform = not(android), Fixture::EditListedHeV2WithFlacTop,
     DecoderBackend::Symphonia,
     false,
     switch_to_top_mid(),
-        edit_listed_source().await; cfg(not(android)))]
+        edit_listed_source().await)]
 #[case::he_v2_in_variant_seek_apple(platform = apple, Fixture::Single(Codec::AacHeV2),
         DecoderBackend::Apple,
         false,

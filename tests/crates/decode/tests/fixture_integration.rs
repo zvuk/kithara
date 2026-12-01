@@ -18,176 +18,120 @@ use kithara_test_fixtures::{
 };
 use reqwest::Client;
 
-#[kithara::test(native, tokio, timeout(Duration::from_secs(10)), hang_timeout_secs(1))]
-#[case(SignalAsset::MP3_SAW_1S, "audio/mpeg", None; cfg(not(android)))]
-#[case(SignalAsset::FLAC_SAW_1S, "audio/flac", Some(44100); cfg(not(android)))]
-#[case(SignalAsset::AAC_SAW_1S, "audio/aac", None; cfg(not(android)))]
-#[case(SignalAsset::M4A_SAW_1S, "audio/mp4", None; cfg(not(android)))]
+#[kithara::test(native, tokio, timeout(Duration::from_secs(10)), hang_timeout_secs(1), platform = all)]
+#[case(SignalAsset::MP3_SAW_1S, "audio/mpeg", None)]
+#[case(SignalAsset::FLAC_SAW_1S, "audio/flac", Some(44100))]
+#[case(SignalAsset::AAC_SAW_1S, "audio/aac", None)]
+#[case(SignalAsset::M4A_SAW_1S, "audio/mp4", None)]
 #[case(
     SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_16BIT,
     "audio/flac",
-    Some(1152000); cfg(not(android)))]
+    Some(1152000)
+)]
 #[case(
     SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_24BIT,
     "audio/flac",
-    Some(1152000); cfg(not(android)))]
+    Some(1152000)
+)]
 #[case(
     SignalAsset::PROFILE_FLAC_FLAC_22050_1CH_16BIT,
     "audio/flac",
-    Some(132300); cfg(not(android)))]
+    Some(132300)
+)]
 #[case(
     SignalAsset::PROFILE_FLAC_FLAC_22050_2CH_16BIT,
     "audio/flac",
-    Some(132300); cfg(not(android)))]
+    Some(132300)
+)]
 #[case(
     SignalAsset::PROFILE_FLAC_FLAC_44100_2CH_16BIT,
     "audio/flac",
-    Some(264600); cfg(not(android)))]
+    Some(264600)
+)]
 #[case(
     SignalAsset::PROFILE_FLAC_FLAC_44100_2CH_24BIT,
     "audio/flac",
-    Some(264600); cfg(not(android)))]
+    Some(264600)
+)]
 #[case(
     SignalAsset::PROFILE_FLAC_FLAC_48000_2CH_16BIT,
     "audio/flac",
-    Some(288000); cfg(not(android)))]
+    Some(288000)
+)]
 #[case(
     SignalAsset::PROFILE_FLAC_FLAC_48000_2CH_24BIT,
     "audio/flac",
-    Some(288000); cfg(not(android)))]
+    Some(288000)
+)]
 #[case(
     SignalAsset::PROFILE_FLAC_FLAC_88200_2CH_24BIT,
     "audio/flac",
-    Some(529200); cfg(not(android)))]
+    Some(529200)
+)]
 #[case(
     SignalAsset::PROFILE_FLAC_FLAC_96000_2CH_16BIT,
     "audio/flac",
-    Some(576000); cfg(not(android)))]
+    Some(576000)
+)]
 #[case(
     SignalAsset::PROFILE_FLAC_FLAC_96000_2CH_24BIT,
     "audio/flac",
-    Some(576000); cfg(not(android)))]
-#[case(SignalAsset::PROFILE_MP3_LIBMP3LAME_11025_1CH, "audio/mpeg", None; cfg(not(android)))]
-#[case(SignalAsset::PROFILE_MP3_LIBMP3LAME_22050_1CH, "audio/mpeg", None; cfg(not(android)))]
-#[case(SignalAsset::PROFILE_MP3_LIBMP3LAME_32000_2CH, "audio/mpeg", None; cfg(not(android)))]
-#[case(SignalAsset::PROFILE_MP3_LIBMP3LAME_44100_1CH, "audio/mpeg", None; cfg(not(android)))]
-#[case(SignalAsset::PROFILE_MP3_LIBMP3LAME_44100_2CH, "audio/mpeg", None; cfg(not(android)))]
-#[case(SignalAsset::PROFILE_MP3_LIBMP3LAME_48000_1CH, "audio/mpeg", None; cfg(not(android)))]
-#[case(SignalAsset::PROFILE_MP3_LIBMP3LAME_48000_2CH, "audio/mpeg", None; cfg(not(android)))]
-#[case(SignalAsset::PROFILE_M4A_AAC_44100_2CH, "audio/mp4", None; cfg(not(android)))]
+    Some(576000)
+)]
+#[case(SignalAsset::PROFILE_MP3_LIBMP3LAME_11025_1CH, "audio/mpeg", None)]
+#[case(SignalAsset::PROFILE_MP3_LIBMP3LAME_22050_1CH, "audio/mpeg", None)]
+#[case(SignalAsset::PROFILE_MP3_LIBMP3LAME_32000_2CH, "audio/mpeg", None)]
+#[case(SignalAsset::PROFILE_MP3_LIBMP3LAME_44100_1CH, "audio/mpeg", None)]
+#[case(SignalAsset::PROFILE_MP3_LIBMP3LAME_44100_2CH, "audio/mpeg", None)]
+#[case(SignalAsset::PROFILE_MP3_LIBMP3LAME_48000_1CH, "audio/mpeg", None)]
+#[case(SignalAsset::PROFILE_MP3_LIBMP3LAME_48000_2CH, "audio/mpeg", None)]
+#[case(SignalAsset::PROFILE_M4A_AAC_44100_2CH, "audio/mp4", None)]
 #[case(
     SignalAsset::PROFILE_M4A_ALAC_44100_2CH_16BIT,
     "audio/mp4",
-    Some(264600); cfg(not(android)))]
-#[case(SignalAsset::PROFILE_OGG_VORBIS_44100_2CH, "audio/ogg", None; cfg(not(android)))]
-#[case(SignalAsset::PROFILE_OPUS_LIBOPUS_48000_2CH, "audio/ogg", None; cfg(not(android)))]
+    Some(264600)
+)]
+#[case(SignalAsset::PROFILE_OGG_VORBIS_44100_2CH, "audio/ogg", None)]
+#[case(SignalAsset::PROFILE_OPUS_LIBOPUS_48000_2CH, "audio/ogg", None)]
 #[case(
     SignalAsset::PROFILE_AIFF_PCM_S16BE_44100_2CH_16BIT,
     "audio/aiff",
-    Some(264600); cfg(not(android)))]
+    Some(264600)
+)]
 #[case(
     SignalAsset::PROFILE_WAV_PCM_F32LE_192000_2CH_32BIT,
     "audio/wav",
-    Some(1152000); cfg(not(android)))]
+    Some(1152000)
+)]
 #[case(
     SignalAsset::PROFILE_WAV_PCM_S16LE_192000_2CH_16BIT,
     "audio/wav",
-    Some(1152000); cfg(not(android)))]
+    Some(1152000)
+)]
 #[case(
     SignalAsset::PROFILE_WAV_PCM_S16LE_44100_2CH_16BIT,
     "audio/wav",
-    Some(264600); cfg(not(android)))]
+    Some(264600)
+)]
 #[case(
     SignalAsset::PROFILE_WAV_PCM_S24LE_44100_2CH_24BIT,
     "audio/wav",
-    Some(264600); cfg(not(android)))]
+    Some(264600)
+)]
 #[case(
     SignalAsset::PROFILE_WAV_PCM_S32LE_192000_2CH_32BIT,
     "audio/wav",
-    Some(1152000); cfg(not(android)))]
+    Some(1152000)
+)]
 #[case(
     SignalAsset::PROFILE_APE_MULTIFRAME_44100_2CH_16BIT,
     "audio/ape",
-    Some(132300); cfg(not(android)))]
-#[case(SignalAsset::PROFILE_TAGGED_FLAC_ID3, "audio/flac", Some(264600); cfg(not(android)))]
-#[case(SignalAsset::PROFILE_TAGGED_MP3_ID3, "audio/mpeg", None; cfg(not(android)))]
-#[case(SignalAsset::PROFILE_TAGGED_WAVE_MP3_ID3, "audio/mpeg", None; cfg(not(android)))]
-#[case(SignalAsset::PROFILE_ALAC_SILENCE_TAIL, "audio/mp4", Some(264600); cfg(not(android)))]
-#[case::android_1(platform = android, SignalAsset::MP3_SAW_1S, "audio/mpeg", None)]
-#[case::android_2(platform = android, SignalAsset::FLAC_SAW_1S, "audio/flac", Some(44100))]
-#[case::android_3(platform = android, SignalAsset::AAC_SAW_1S, "audio/aac", None)]
-#[case::android_4(platform = android, SignalAsset::M4A_SAW_1S, "audio/mp4", None)]
-#[case::android_5(platform = android, SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_16BIT,
-    "audio/flac",
-    Some(1152000))]
-#[case::android_6(platform = android, SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_24BIT,
-    "audio/flac",
-    Some(1152000))]
-#[case::android_7(platform = android, SignalAsset::PROFILE_FLAC_FLAC_22050_1CH_16BIT,
-    "audio/flac",
-    Some(132300))]
-#[case::android_8(platform = android, SignalAsset::PROFILE_FLAC_FLAC_22050_2CH_16BIT,
-    "audio/flac",
-    Some(132300))]
-#[case::android_9(platform = android, SignalAsset::PROFILE_FLAC_FLAC_44100_2CH_16BIT,
-    "audio/flac",
-    Some(264600))]
-#[case::android_10(platform = android, SignalAsset::PROFILE_FLAC_FLAC_44100_2CH_24BIT,
-    "audio/flac",
-    Some(264600))]
-#[case::android_11(platform = android, SignalAsset::PROFILE_FLAC_FLAC_48000_2CH_16BIT,
-    "audio/flac",
-    Some(288000))]
-#[case::android_12(platform = android, SignalAsset::PROFILE_FLAC_FLAC_48000_2CH_24BIT,
-    "audio/flac",
-    Some(288000))]
-#[case::android_13(platform = android, SignalAsset::PROFILE_FLAC_FLAC_88200_2CH_24BIT,
-    "audio/flac",
-    Some(529200))]
-#[case::android_14(platform = android, SignalAsset::PROFILE_FLAC_FLAC_96000_2CH_16BIT,
-    "audio/flac",
-    Some(576000))]
-#[case::android_15(platform = android, SignalAsset::PROFILE_FLAC_FLAC_96000_2CH_24BIT,
-    "audio/flac",
-    Some(576000))]
-#[case::android_16(platform = android, SignalAsset::PROFILE_MP3_LIBMP3LAME_11025_1CH, "audio/mpeg", None)]
-#[case::android_17(platform = android, SignalAsset::PROFILE_MP3_LIBMP3LAME_22050_1CH, "audio/mpeg", None)]
-#[case::android_18(platform = android, SignalAsset::PROFILE_MP3_LIBMP3LAME_32000_2CH, "audio/mpeg", None)]
-#[case::android_19(platform = android, SignalAsset::PROFILE_MP3_LIBMP3LAME_44100_1CH, "audio/mpeg", None)]
-#[case::android_20(platform = android, SignalAsset::PROFILE_MP3_LIBMP3LAME_44100_2CH, "audio/mpeg", None)]
-#[case::android_21(platform = android, SignalAsset::PROFILE_MP3_LIBMP3LAME_48000_1CH, "audio/mpeg", None)]
-#[case::android_22(platform = android, SignalAsset::PROFILE_MP3_LIBMP3LAME_48000_2CH, "audio/mpeg", None)]
-#[case::android_23(platform = android, SignalAsset::PROFILE_M4A_AAC_44100_2CH, "audio/mp4", None)]
-#[case::android_24(platform = android, SignalAsset::PROFILE_M4A_ALAC_44100_2CH_16BIT,
-    "audio/mp4",
-    Some(264600))]
-#[case::android_25(platform = android, SignalAsset::PROFILE_OGG_VORBIS_44100_2CH, "audio/ogg", None)]
-#[case::android_26(platform = android, SignalAsset::PROFILE_OPUS_LIBOPUS_48000_2CH, "audio/ogg", None)]
-#[case::android_27(platform = android, SignalAsset::PROFILE_AIFF_PCM_S16BE_44100_2CH_16BIT,
-    "audio/aiff",
-    Some(264600))]
-#[case::android_28(platform = android, SignalAsset::PROFILE_WAV_PCM_F32LE_192000_2CH_32BIT,
-    "audio/wav",
-    Some(1152000))]
-#[case::android_29(platform = android, SignalAsset::PROFILE_WAV_PCM_S16LE_192000_2CH_16BIT,
-    "audio/wav",
-    Some(1152000))]
-#[case::android_30(platform = android, SignalAsset::PROFILE_WAV_PCM_S16LE_44100_2CH_16BIT,
-    "audio/wav",
-    Some(264600))]
-#[case::android_31(platform = android, SignalAsset::PROFILE_WAV_PCM_S24LE_44100_2CH_24BIT,
-    "audio/wav",
-    Some(264600))]
-#[case::android_32(platform = android, SignalAsset::PROFILE_WAV_PCM_S32LE_192000_2CH_32BIT,
-    "audio/wav",
-    Some(1152000))]
-#[case::android_33(platform = android, SignalAsset::PROFILE_APE_MULTIFRAME_44100_2CH_16BIT,
-    "audio/ape",
-    Some(132300))]
-#[case::android_34(platform = android, SignalAsset::PROFILE_TAGGED_FLAC_ID3, "audio/flac", Some(264600))]
-#[case::android_35(platform = android, SignalAsset::PROFILE_TAGGED_MP3_ID3, "audio/mpeg", None)]
-#[case::android_36(platform = android, SignalAsset::PROFILE_TAGGED_WAVE_MP3_ID3, "audio/mpeg", None)]
-#[case::android_37(platform = android, SignalAsset::PROFILE_ALAC_SILENCE_TAIL, "audio/mp4", Some(264600))]
+    Some(132300)
+)]
+#[case(SignalAsset::PROFILE_TAGGED_FLAC_ID3, "audio/flac", Some(264600))]
+#[case(SignalAsset::PROFILE_TAGGED_MP3_ID3, "audio/mpeg", None)]
+#[case(SignalAsset::PROFILE_TAGGED_WAVE_MP3_ID3, "audio/mpeg", None)]
+#[case(SignalAsset::PROFILE_ALAC_SILENCE_TAIL, "audio/mp4", Some(264600))]
 async fn test_signal_server_encoded_formats_are_decodable(
     #[case] asset: SignalAsset,
     #[case] content_type: &str,
@@ -255,11 +199,9 @@ async fn test_signal_server_encoded_formats_are_decodable(
     .expect("raw decoder task completes");
 }
 
-#[kithara::test(native, tokio, timeout(Duration::from_secs(10)), hang_timeout_secs(1))]
-#[case(SignalAsset::AAC_SAW_1S, "audio/aac"; cfg(not(android)))]
-#[case(SignalAsset::FLAC_SAW_1S, "audio/flac"; cfg(not(android)))]
-#[case::android_1(platform = android, SignalAsset::AAC_SAW_1S, "audio/aac")]
-#[case::android_2(platform = android, SignalAsset::FLAC_SAW_1S, "audio/flac")]
+#[kithara::test(native, tokio, timeout(Duration::from_secs(10)), hang_timeout_secs(1), platform = all)]
+#[case(SignalAsset::AAC_SAW_1S, "audio/aac")]
+#[case(SignalAsset::FLAC_SAW_1S, "audio/flac")]
 async fn test_signal_server_aac_and_flac_roundtrip_produce_expected_pcm(
     #[case] asset: SignalAsset,
     #[case] content_type: &str,
@@ -445,12 +387,12 @@ async fn test_packaged_hls_aac_and_flac_roundtrip_decode_descending_saw(
 //   - Apple is on for `target_os = "macos" | "ios"`,
 //   - Android is on for `target_os = "android"`.
 #[kithara::test(native, tokio, timeout(Duration::from_secs(10)), hang_timeout_secs(1))]
-#[case::aac_lc_symphonia("aac_lc_symphonia", AudioCodec::AacLc, DecoderBackend::Symphonia, aac_fragment().await; cfg(not(android)))]
-#[case::aac_lc_symphonia_product_android(platform = android, "aac_lc_symphonia", AudioCodec::AacLc, DecoderBackend::default(), aac_fragment().await)]
-#[case::aac_he_v2_symphonia("aac_he_v2_symphonia", AudioCodec::AacHeV2, DecoderBackend::Symphonia, he_fragment().await; cfg(not(android)))]
-#[case::aac_he_v2_symphonia_product_android(platform = android, "aac_he_v2_symphonia", AudioCodec::AacHeV2, DecoderBackend::default(), he_fragment().await)]
-#[case::flac_symphonia("flac_symphonia", AudioCodec::Flac, DecoderBackend::Symphonia, flac_fragment().await; cfg(not(android)))]
-#[case::flac_symphonia_product_android(platform = android, "flac_symphonia", AudioCodec::Flac, DecoderBackend::default(), flac_fragment().await)]
+#[case::aac_lc_symphonia(platform = not(android), "aac_lc_symphonia", AudioCodec::AacLc, DecoderBackend::Symphonia, aac_fragment().await)]
+#[case::aac_lc_default_android(platform = android, "aac_lc_default_android", AudioCodec::AacLc, DecoderBackend::default(), aac_fragment().await)]
+#[case::aac_he_v2_symphonia(platform = not(android), "aac_he_v2_symphonia", AudioCodec::AacHeV2, DecoderBackend::Symphonia, he_fragment().await)]
+#[case::aac_he_v2_default_android(platform = android, "aac_he_v2_default_android", AudioCodec::AacHeV2, DecoderBackend::default(), he_fragment().await)]
+#[case::flac_symphonia(platform = not(android), "flac_symphonia", AudioCodec::Flac, DecoderBackend::Symphonia, flac_fragment().await)]
+#[case::flac_default_android(platform = android, "flac_default_android", AudioCodec::Flac, DecoderBackend::default(), flac_fragment().await)]
 #[case::aac_lc_apple(platform = apple, "aac_lc_apple", AudioCodec::AacLc, DecoderBackend::Apple, aac_fragment().await)]
 #[case::aac_he_v2_apple(platform = apple, "aac_he_v2_apple", AudioCodec::AacHeV2, DecoderBackend::Apple, he_fragment().await)]
 #[case::flac_apple(platform = apple, "flac_apple", AudioCodec::Flac, DecoderBackend::Apple, flac_fragment().await)]

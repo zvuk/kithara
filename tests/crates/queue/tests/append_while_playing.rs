@@ -16,9 +16,7 @@ use kithara_test_fixtures::SignalAsset;
 
 use crate::bufpool_ext::pools;
 
-#[kithara::test(tokio, timeout(Duration::from_secs(120)))]
-#[case::portable(; cfg(not(android)))]
-#[case::android(platform = android)]
+#[kithara::test(tokio, timeout(Duration::from_secs(120)), platform = all)]
 async fn queue_append_while_playing_does_not_wait_for_host() {
     let (harness, first_id) = sine_queue(SmoothingCase { eq_layout: None }).await;
     let server = TestServerHelper::new().await;

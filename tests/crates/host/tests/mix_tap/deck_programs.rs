@@ -139,15 +139,11 @@ async fn programmed_take(control: Control, callback: usize) -> Vec<f32> {
     take
 }
 
-#[kithara::test(tokio)]
-#[case::trim(Control::Trim; cfg(not(android)))]
-#[case::volume(Control::Volume; cfg(not(android)))]
-#[case::crossfader(Control::Crossfader; cfg(not(android)))]
-#[case::eq_band(Control::Band; cfg(not(android)))]
-#[case::android_trim(platform = android, Control::Trim)]
-#[case::android_volume(platform = android, Control::Volume)]
-#[case::android_crossfader(platform = android, Control::Crossfader)]
-#[case::android_eq_band(platform = android, Control::Band)]
+#[kithara::test(tokio, platform = all)]
+#[case::trim(Control::Trim)]
+#[case::volume(Control::Volume)]
+#[case::crossfader(Control::Crossfader)]
+#[case::eq_band(Control::Band)]
 async fn public_deck_programs_apply_every_frame_and_hold_the_last_value(#[case] control: Control) {
     let regular = programmed_take(control, 64).await;
     let prime = programmed_take(control, 13).await;
@@ -160,9 +156,7 @@ async fn public_deck_programs_apply_every_frame_and_hold_the_last_value(#[case] 
     );
 }
 
-#[kithara::test(tokio)]
-#[case::portable(; cfg(not(android)))]
-#[case::android(platform = android)]
+#[kithara::test(tokio, platform = all)]
 async fn public_deck_programs_admit_the_next_unrendered_frame_and_refuse_the_previous_one() {
     let harness = prepared(64, 0).await;
     let frontier = harness.deck_snapshot().at;
@@ -216,9 +210,7 @@ fn held(parameter: DeckParameter, at: SessionFrame, value: f64) -> DeckProgram {
     .expect("program")
 }
 
-#[kithara::test(tokio)]
-#[case::portable(; cfg(not(android)))]
-#[case::android(platform = android)]
+#[kithara::test(tokio, platform = all)]
 async fn public_deck_programs_refuse_an_unknown_band_and_a_stale_layout_as_one_batch() {
     let harness = prepared(64, 1).await;
     let snapshot = harness.deck_snapshot();

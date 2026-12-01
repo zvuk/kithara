@@ -672,21 +672,21 @@ default = false
 features = ["kithara-test-utils/load"]
 
 # `--platform=<name>` restricts a run to the tests declared for that platform.
-# The test attribute prefixes each declared test with `platform_<name>_`.
+# The test attribute uses `platform_<name>_`; `platform = all` joins every selection.
 [test.platforms.apple]
-filter = "test(/(^|::)platform_apple_/)"
+filter = "test(/(^|::)platform_(apple|all)_/)"
 
 [test.platforms.android]
-filter = "test(/(^|::)platform_android_/)"
+filter = "test(/(^|::)platform_(android|all)_/)"
 
 [test.platforms.ios]
-filter = "test(/(^|::)platform_ios_/)"
+filter = "test(/(^|::)platform_(ios|all)_/)"
 
 [test.platforms.linux]
-filter = "test(/(^|::)platform_linux_/)"
+filter = "test(/(^|::)platform_(linux|all)_/)"
 
 [test.platforms.windows]
-filter = "test(/(^|::)platform_windows_/)"
+filter = "test(/(^|::)platform_(windows|all)_/)"
 
 [test.net_backends.none]
 features = []

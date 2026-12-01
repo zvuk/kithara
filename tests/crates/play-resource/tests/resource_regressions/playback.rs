@@ -108,10 +108,10 @@ async fn stress_offline_crossfade_no_gaps(
 /// MP3 through `ResourceConfig` (same path as kithara-app) must probe, decode,
 /// and report correct duration — with and without extension/hint.
 #[kithara::test(tokio, timeout(Duration::from_secs(15)), hang_timeout_secs(5))]
-#[case::with_extension_symphonia(mp3_extension().await, DecoderBackend::Symphonia; cfg(not(android)))]
+#[case::with_extension_symphonia(platform = not(android), mp3_extension().await, DecoderBackend::Symphonia)]
 #[case::with_extension_apple(platform = apple, mp3_extension().await, DecoderBackend::Apple)]
 #[case::with_extension_android(platform = android, mp3_extension().await, DecoderBackend::Android)]
-#[case::no_extension_symphonia(mp3_no_extension().await, DecoderBackend::Symphonia; cfg(not(android)))]
+#[case::no_extension_symphonia(platform = not(android), mp3_no_extension().await, DecoderBackend::Symphonia)]
 #[case::no_extension_apple(platform = apple, mp3_no_extension().await, DecoderBackend::Apple)]
 #[case::no_extension_android(platform = android, mp3_no_extension().await, DecoderBackend::Android)]
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
@@ -200,10 +200,10 @@ async fn resource_mp3_no_hint_decodes_with_duration(
 /// `live_remote_network.rs`) but against `TestServerHelper`, so it stays in the
 /// regular suite: no VPN, no internet.
 #[kithara::test(tokio, timeout(Duration::from_secs(30)), hang_timeout_secs(10))]
-#[case::mp3_symphonia(local_mp3().await, DecoderBackend::Symphonia; cfg(not(android)))]
+#[case::mp3_symphonia(platform = not(android), local_mp3().await, DecoderBackend::Symphonia)]
 #[case::mp3_apple(platform = apple, local_mp3().await, DecoderBackend::Apple)]
 #[case::mp3_android(platform = android, local_mp3().await, DecoderBackend::Android)]
-#[case::hls_aac_symphonia(local_hls().await, DecoderBackend::Symphonia; cfg(not(android)))]
+#[case::hls_aac_symphonia(platform = not(android), local_hls().await, DecoderBackend::Symphonia)]
 #[case::hls_aac_apple(platform = apple, local_hls().await, DecoderBackend::Apple)]
 #[case::hls_aac_android(platform = android, local_hls().await, DecoderBackend::Android)]
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
