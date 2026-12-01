@@ -105,7 +105,7 @@ async fn play_paced(player: &mut OfflinePlayer, windows: u64, window_secs: f64) 
 /// deadline. Detector: the `committed_ns` `write_playhead` USDT probe emitted by
 /// `PlayheadWrite::advance` — fail if the committed playhead ever jumps
 /// forward by more than [`MAX_COMMITTED_STEP_SECS`] in a single commit.
-#[kithara::test(tokio, multi_thread, flash(true), timeout(Heavy))]
+#[kithara::test(tokio, multi_thread, flash(false), timeout(Heavy))]
 #[case::symphonia(DecoderBackend::Symphonia; cfg(not(android)))]
 #[case::android(DecoderBackend::default(); cfg(android))]
 #[case::apple(platform = apple, DecoderBackend::Apple)]
@@ -157,8 +157,6 @@ async fn flac_swallow_fixture(
     let window_secs = window_frames / f64::from(OUT_RATE);
     let windows =
         num_traits::cast::<f64, u64>((PLAY_SECS / window_secs).ceil()).unwrap_or(u64::MAX);
-    // Fixture delivery and playback share the clock, so a delayed segment
-    // still misses the render deadline when flash advances it virtually.
     let trace = usdt_trace::scope();
     let started = Instant::now();
     play_paced(&mut player, windows, window_secs).await;
