@@ -638,6 +638,15 @@ fn executor_replies(tools: &ToolsConfig) -> Recording {
             "Xcode 99.1\nBuild version 99A1",
         )
         .with_reply(&[tools.program("xcrun"), "simctl", "create"], "<simulator>")
+        .with_reply(
+            &[
+                tools.program("xcrun"),
+                "--sdk",
+                "iphonesimulator",
+                "--show-sdk-path",
+            ],
+            "<ios-sdk>",
+        )
 }
 
 /// Every lane that resolves to commands on the executor.
@@ -809,7 +818,13 @@ mod tests {
     /// executor keeps that directory between jobs on purpose, so there the
     /// bundle is always present and the recorded answer never matched.
     fn checkout() -> TempDir {
-        tempfile::tempdir().expect("create a resolution checkout")
+        let checkout = tempfile::tempdir().expect("create a resolution checkout");
+        fs::copy(
+            crate::testing::workspace::root().join("Cargo.toml"),
+            checkout.path().join("Cargo.toml"),
+        )
+        .expect("copy the workspace manifest into the resolution checkout");
+        checkout
     }
 
     /// A checkout with the producer artifact and the simulator result bundle.
@@ -817,7 +832,7 @@ mod tests {
         let checkout = checkout();
         fs::create_dir_all(checkout.path().join("apple/KitharaFFIInternal.xcframework"))
             .expect("install the producer framework");
-        fs::create_dir_all(checkout.path().join("target/xcresult/ios-test.xcresult"))
+        fs::create_dir_all(checkout.path().join(".ci-artifacts/ios/ios-test.xcresult"))
             .expect("leave a result bundle behind");
         checkout
     }
@@ -1162,7 +1177,7 @@ mod tests {
                     // real results is pinned where that conversion lives.
                     .with_reply(
                         &[project.tools.program("xcrun"), "xcresulttool"],
-                        r#"{"testNodes":[]}"#,
+                        include_str!("../../tests/fixtures/xcresult-tests.json"),
                     );
                 let process = Process::recording(root, recording);
                 let outcome = command_lane(
@@ -1544,21 +1559,35 @@ mod tests {
                 .expect("nextest configuration is readable"),
         )
         .expect("nextest configuration is TOML");
-        assert_eq!(
-            nextest["profile"]["ci"]["junit"]["path"].as_str(),
-            Some("junit.xml")
-        );
+        for profile in ["ci", "ios"] {
+            assert_eq!(
+                nextest["profile"][profile]["junit"]["path"].as_str(),
+                Some("junit.xml")
+            );
+        }
 
         let mut reports = Vec::new();
         for name in ["apple.yml", "windows.yml"] {
             let pipeline = fs::read_to_string(root.join(".gitlab/ci").join(name))
                 .expect("pipeline definition is readable");
-            reports.extend(
-                pipeline
-                    .lines()
-                    .filter_map(|line| line.trim().strip_prefix("junit: "))
-                    .map(str::to_owned),
-            );
+            let pipeline: serde_yaml_ng::Value =
+                serde_yaml_ng::from_str(&pipeline).expect("pipeline definition is YAML");
+            for job in pipeline
+                .as_mapping()
+                .expect("pipeline is a mapping")
+                .values()
+            {
+                let junit = &job["artifacts"]["reports"]["junit"];
+                if let Some(report) = junit.as_str() {
+                    reports.push(report.to_owned());
+                } else if let Some(paths) = junit.as_sequence() {
+                    reports.extend(
+                        paths.iter().map(|report| {
+                            report.as_str().expect("JUnit path is a string").to_owned()
+                        }),
+                    );
+                }
+            }
         }
         assert!(
             !reports.is_empty(),
@@ -1568,6 +1597,7 @@ mod tests {
         assert_eq!(
             reports,
             [
+                ".ci-artifacts/junit/apple-ios-test-rust.xml",
                 ".ci-artifacts/junit/apple-ios-test.xml",
                 ".ci-artifacts/junit/apple-net-units.xml",
                 ".ci-artifacts/junit/apple-swift-test.xml",

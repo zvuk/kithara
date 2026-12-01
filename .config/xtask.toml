@@ -4015,6 +4015,7 @@ semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
   "ios-simulator",
 ], reports = [
   "apple-ios-test-junit",
+  "apple-ios-test-rust-junit",
 ] }
 sources = [".gitlab/ci/apple.yml", "xtask/src/ci/run.rs"]
 needs = ["apple-xcframework"]

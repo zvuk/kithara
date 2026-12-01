@@ -161,12 +161,22 @@
     TEST_SERVER_PORT=0
   xcrun simctl delete kithara-apple-ios-test
   xcrun simctl create kithara-apple-ios-test com.apple.CoreSimulator.SimDeviceType.iPhone-17
+  xcrun simctl bootstatus <simulator> -b
+  xcrun simctl getenv <simulator> SIMULATOR_RUNTIME_VERSION
   just platform apple test --skip-build
     KITHARA_IOS_DESTINATION=platform=iOS Simulator,id=<simulator>
+    KITHARA_IOS_RESULT_DIR=.ci-artifacts/ios
+    KITHARA_IOS_XCBEAUTIFY=<xcbeautify>
     KITHARA_LOCAL_DEV=1
     KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
+  xcrun xcresulttool get test-results tests --path <root>/.ci-artifacts/ios/ios-test.xcresult --format json
+  xcrun --sdk iphonesimulator --show-sdk-path
+  just test run --lane=apple --platform=ios --net-backend=apple --target aarch64-apple-ios-sim --profile ios --no-tests=fail
+    BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim=--target=arm64-apple-ios-simulator -isysroot <ios-sdk>
+    CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER=xcrun simctl spawn <simulator>
+    IPHONEOS_DEPLOYMENT_TARGET=15.6
+    SIMCTL_CHILD_KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
   xcrun simctl delete <simulator>
-  xcrun xcresulttool get test-results tests --path <root>/target/xcresult/ios-test.xcresult --format json
 # apple-ios-test / branch
   <require os> macos
   <require tools> cargo just kache sccache swift /usr/bin/xcodebuild xcodegen xcrun
@@ -177,12 +187,22 @@
     TEST_SERVER_PORT=0
   xcrun simctl delete kithara-apple-ios-test
   xcrun simctl create kithara-apple-ios-test com.apple.CoreSimulator.SimDeviceType.iPhone-17
+  xcrun simctl bootstatus <simulator> -b
+  xcrun simctl getenv <simulator> SIMULATOR_RUNTIME_VERSION
   just platform apple test --skip-build
     KITHARA_IOS_DESTINATION=platform=iOS Simulator,id=<simulator>
+    KITHARA_IOS_RESULT_DIR=.ci-artifacts/ios
+    KITHARA_IOS_XCBEAUTIFY=<xcbeautify>
     KITHARA_LOCAL_DEV=1
     KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
+  xcrun xcresulttool get test-results tests --path <root>/.ci-artifacts/ios/ios-test.xcresult --format json
+  xcrun --sdk iphonesimulator --show-sdk-path
+  just test run --lane=apple --platform=ios --net-backend=apple --target aarch64-apple-ios-sim --profile ios --no-tests=fail
+    BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim=--target=arm64-apple-ios-simulator -isysroot <ios-sdk>
+    CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER=xcrun simctl spawn <simulator>
+    IPHONEOS_DEPLOYMENT_TARGET=15.6
+    SIMCTL_CHILD_KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
   xcrun simctl delete <simulator>
-  xcrun xcresulttool get test-results tests --path <root>/target/xcresult/ios-test.xcresult --format json
 # apple-ios-test / platforms
   <require os> macos
   <require tools> cargo just kache sccache swift /usr/bin/xcodebuild xcodegen xcrun
@@ -193,12 +213,22 @@
     TEST_SERVER_PORT=0
   xcrun simctl delete kithara-apple-ios-test
   xcrun simctl create kithara-apple-ios-test com.apple.CoreSimulator.SimDeviceType.iPhone-17
+  xcrun simctl bootstatus <simulator> -b
+  xcrun simctl getenv <simulator> SIMULATOR_RUNTIME_VERSION
   just platform apple test --skip-build
     KITHARA_IOS_DESTINATION=platform=iOS Simulator,id=<simulator>
+    KITHARA_IOS_RESULT_DIR=.ci-artifacts/ios
+    KITHARA_IOS_XCBEAUTIFY=<xcbeautify>
     KITHARA_LOCAL_DEV=1
     KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
+  xcrun xcresulttool get test-results tests --path <root>/.ci-artifacts/ios/ios-test.xcresult --format json
+  xcrun --sdk iphonesimulator --show-sdk-path
+  just test run --lane=apple --platform=ios --net-backend=apple --target aarch64-apple-ios-sim --profile ios --no-tests=fail
+    BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim=--target=arm64-apple-ios-simulator -isysroot <ios-sdk>
+    CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER=xcrun simctl spawn <simulator>
+    IPHONEOS_DEPLOYMENT_TARGET=15.6
+    SIMCTL_CHILD_KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
   xcrun simctl delete <simulator>
-  xcrun xcresulttool get test-results tests --path <root>/target/xcresult/ios-test.xcresult --format json
 # apple-ios-test / merge-request
   <require os> macos
   <require tools> cargo just kache sccache swift /usr/bin/xcodebuild xcodegen xcrun
@@ -209,12 +239,22 @@
     TEST_SERVER_PORT=0
   xcrun simctl delete kithara-apple-ios-test
   xcrun simctl create kithara-apple-ios-test com.apple.CoreSimulator.SimDeviceType.iPhone-17
+  xcrun simctl bootstatus <simulator> -b
+  xcrun simctl getenv <simulator> SIMULATOR_RUNTIME_VERSION
   just platform apple test --skip-build
     KITHARA_IOS_DESTINATION=platform=iOS Simulator,id=<simulator>
+    KITHARA_IOS_RESULT_DIR=.ci-artifacts/ios
+    KITHARA_IOS_XCBEAUTIFY=<xcbeautify>
     KITHARA_LOCAL_DEV=1
     KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
+  xcrun xcresulttool get test-results tests --path <root>/.ci-artifacts/ios/ios-test.xcresult --format json
+  xcrun --sdk iphonesimulator --show-sdk-path
+  just test run --lane=apple --platform=ios --net-backend=apple --target aarch64-apple-ios-sim --profile ios --no-tests=fail
+    BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim=--target=arm64-apple-ios-simulator -isysroot <ios-sdk>
+    CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER=xcrun simctl spawn <simulator>
+    IPHONEOS_DEPLOYMENT_TARGET=15.6
+    SIMCTL_CHILD_KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
   xcrun simctl delete <simulator>
-  xcrun xcresulttool get test-results tests --path <root>/target/xcresult/ios-test.xcresult --format json
 # apple-ios-test / quarantine
   <require os> macos
   <require tools> cargo just kache sccache swift /usr/bin/xcodebuild xcodegen xcrun
@@ -225,12 +265,22 @@
     TEST_SERVER_PORT=0
   xcrun simctl delete kithara-apple-ios-test
   xcrun simctl create kithara-apple-ios-test com.apple.CoreSimulator.SimDeviceType.iPhone-17
+  xcrun simctl bootstatus <simulator> -b
+  xcrun simctl getenv <simulator> SIMULATOR_RUNTIME_VERSION
   just platform apple test --skip-build
     KITHARA_IOS_DESTINATION=platform=iOS Simulator,id=<simulator>
+    KITHARA_IOS_RESULT_DIR=.ci-artifacts/ios
+    KITHARA_IOS_XCBEAUTIFY=<xcbeautify>
     KITHARA_LOCAL_DEV=1
     KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
+  xcrun xcresulttool get test-results tests --path <root>/.ci-artifacts/ios/ios-test.xcresult --format json
+  xcrun --sdk iphonesimulator --show-sdk-path
+  just test run --lane=apple --platform=ios --net-backend=apple --target aarch64-apple-ios-sim --profile ios --no-tests=fail
+    BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim=--target=arm64-apple-ios-simulator -isysroot <ios-sdk>
+    CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER=xcrun simctl spawn <simulator>
+    IPHONEOS_DEPLOYMENT_TARGET=15.6
+    SIMCTL_CHILD_KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
   xcrun simctl delete <simulator>
-  xcrun xcresulttool get test-results tests --path <root>/target/xcresult/ios-test.xcresult --format json
 # apple-ios-test / main
   <require os> macos
   <require tools> cargo just kache sccache swift /usr/bin/xcodebuild xcodegen xcrun
@@ -241,12 +291,22 @@
     TEST_SERVER_PORT=0
   xcrun simctl delete kithara-apple-ios-test
   xcrun simctl create kithara-apple-ios-test com.apple.CoreSimulator.SimDeviceType.iPhone-17
+  xcrun simctl bootstatus <simulator> -b
+  xcrun simctl getenv <simulator> SIMULATOR_RUNTIME_VERSION
   just platform apple test --skip-build
     KITHARA_IOS_DESTINATION=platform=iOS Simulator,id=<simulator>
+    KITHARA_IOS_RESULT_DIR=.ci-artifacts/ios
+    KITHARA_IOS_XCBEAUTIFY=<xcbeautify>
     KITHARA_LOCAL_DEV=1
     KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
+  xcrun xcresulttool get test-results tests --path <root>/.ci-artifacts/ios/ios-test.xcresult --format json
+  xcrun --sdk iphonesimulator --show-sdk-path
+  just test run --lane=apple --platform=ios --net-backend=apple --target aarch64-apple-ios-sim --profile ios --no-tests=fail
+    BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim=--target=arm64-apple-ios-simulator -isysroot <ios-sdk>
+    CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER=xcrun simctl spawn <simulator>
+    IPHONEOS_DEPLOYMENT_TARGET=15.6
+    SIMCTL_CHILD_KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
   xcrun simctl delete <simulator>
-  xcrun xcresulttool get test-results tests --path <root>/target/xcresult/ios-test.xcresult --format json
 # apple-ios-test / nightly
   <require os> macos
   <require tools> cargo just kache sccache swift /usr/bin/xcodebuild xcodegen xcrun
@@ -257,12 +317,22 @@
     TEST_SERVER_PORT=0
   xcrun simctl delete kithara-apple-ios-test
   xcrun simctl create kithara-apple-ios-test com.apple.CoreSimulator.SimDeviceType.iPhone-17
+  xcrun simctl bootstatus <simulator> -b
+  xcrun simctl getenv <simulator> SIMULATOR_RUNTIME_VERSION
   just platform apple test --skip-build
     KITHARA_IOS_DESTINATION=platform=iOS Simulator,id=<simulator>
+    KITHARA_IOS_RESULT_DIR=.ci-artifacts/ios
+    KITHARA_IOS_XCBEAUTIFY=<xcbeautify>
     KITHARA_LOCAL_DEV=1
     KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
+  xcrun xcresulttool get test-results tests --path <root>/.ci-artifacts/ios/ios-test.xcresult --format json
+  xcrun --sdk iphonesimulator --show-sdk-path
+  just test run --lane=apple --platform=ios --net-backend=apple --target aarch64-apple-ios-sim --profile ios --no-tests=fail
+    BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim=--target=arm64-apple-ios-simulator -isysroot <ios-sdk>
+    CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER=xcrun simctl spawn <simulator>
+    IPHONEOS_DEPLOYMENT_TARGET=15.6
+    SIMCTL_CHILD_KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
   xcrun simctl delete <simulator>
-  xcrun xcresulttool get test-results tests --path <root>/target/xcresult/ios-test.xcresult --format json
 # apple-ios-test / weekly
   <require os> macos
   <require tools> cargo just kache sccache swift /usr/bin/xcodebuild xcodegen xcrun
@@ -273,12 +343,22 @@
     TEST_SERVER_PORT=0
   xcrun simctl delete kithara-apple-ios-test
   xcrun simctl create kithara-apple-ios-test com.apple.CoreSimulator.SimDeviceType.iPhone-17
+  xcrun simctl bootstatus <simulator> -b
+  xcrun simctl getenv <simulator> SIMULATOR_RUNTIME_VERSION
   just platform apple test --skip-build
     KITHARA_IOS_DESTINATION=platform=iOS Simulator,id=<simulator>
+    KITHARA_IOS_RESULT_DIR=.ci-artifacts/ios
+    KITHARA_IOS_XCBEAUTIFY=<xcbeautify>
     KITHARA_LOCAL_DEV=1
     KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
+  xcrun xcresulttool get test-results tests --path <root>/.ci-artifacts/ios/ios-test.xcresult --format json
+  xcrun --sdk iphonesimulator --show-sdk-path
+  just test run --lane=apple --platform=ios --net-backend=apple --target aarch64-apple-ios-sim --profile ios --no-tests=fail
+    BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim=--target=arm64-apple-ios-simulator -isysroot <ios-sdk>
+    CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER=xcrun simctl spawn <simulator>
+    IPHONEOS_DEPLOYMENT_TARGET=15.6
+    SIMCTL_CHILD_KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
   xcrun simctl delete <simulator>
-  xcrun xcresulttool get test-results tests --path <root>/target/xcresult/ios-test.xcresult --format json
 # apple-ios-test / release
   <require os> macos
   <require tools> cargo just kache sccache swift /usr/bin/xcodebuild xcodegen xcrun
@@ -289,12 +369,22 @@
     TEST_SERVER_PORT=0
   xcrun simctl delete kithara-apple-ios-test
   xcrun simctl create kithara-apple-ios-test com.apple.CoreSimulator.SimDeviceType.iPhone-17
+  xcrun simctl bootstatus <simulator> -b
+  xcrun simctl getenv <simulator> SIMULATOR_RUNTIME_VERSION
   just platform apple test --skip-build
     KITHARA_IOS_DESTINATION=platform=iOS Simulator,id=<simulator>
+    KITHARA_IOS_RESULT_DIR=.ci-artifacts/ios
+    KITHARA_IOS_XCBEAUTIFY=<xcbeautify>
     KITHARA_LOCAL_DEV=1
     KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
+  xcrun xcresulttool get test-results tests --path <root>/.ci-artifacts/ios/ios-test.xcresult --format json
+  xcrun --sdk iphonesimulator --show-sdk-path
+  just test run --lane=apple --platform=ios --net-backend=apple --target aarch64-apple-ios-sim --profile ios --no-tests=fail
+    BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim=--target=arm64-apple-ios-simulator -isysroot <ios-sdk>
+    CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER=xcrun simctl spawn <simulator>
+    IPHONEOS_DEPLOYMENT_TARGET=15.6
+    SIMCTL_CHILD_KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
   xcrun simctl delete <simulator>
-  xcrun xcresulttool get test-results tests --path <root>/target/xcresult/ios-test.xcresult --format json
 # apple-lint / bench
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen

@@ -237,7 +237,7 @@ pub(crate) const RELEASE_RUSTFLAGS: &[&str] =
 /// slices list every arch and are recombined with `lipo -create`.
 pub(crate) const SLICE_TARGETS: &[(&str, &[&str])] = &[
     ("ios-arm64", &["aarch64-apple-ios"]),
-    (IOS_SIMULATOR_SLICE, &["aarch64-apple-ios-sim"]),
+    (IOS_SIMULATOR_SLICE, &[IOS_SIMULATOR_TARGET]),
     (
         "macos-arm64_x86_64",
         &["aarch64-apple-darwin", "x86_64-apple-darwin"],
@@ -257,6 +257,7 @@ pub(crate) const XCFRAMEWORK_SLICES: &[&str] =
     &["ios-arm64", IOS_SIMULATOR_SLICE, "macos-arm64_x86_64"];
 
 pub(crate) const IOS_SIMULATOR_SLICE: &str = "ios-arm64-simulator";
+pub(crate) const IOS_SIMULATOR_TARGET: &str = "aarch64-apple-ios-sim";
 
 pub(crate) const CHILD_POLL: Duration = Duration::from_millis(20);
 
@@ -836,6 +837,12 @@ pub(crate) const REMEMBERED_RUNS: usize = 5;
 /// travel between runners at their own paths, so one directory is what makes a
 /// report from the simulator and a report from a container comparable.
 pub(crate) const REPORT_DIR: &str = ".ci-artifacts/junit";
+pub(crate) const IOS_ARTIFACTS_DIR: &str = ".ci-artifacts/ios";
+pub(crate) const IOS_RESULT_BUNDLE: &str = "ios-test.xcresult";
+pub(crate) const IOS_SWIFT_JUNIT: &str = "target/xcresult/ios-test.junit.xml";
+pub(crate) const IOS_RUST_JUNIT: &str = "target/nextest/ios/junit.xml";
+pub(crate) const IOS_RUST_REPORT: &str = "apple-ios-test-rust";
+pub(crate) const XCBEAUTIFY_DOWNLOAD_TIMEOUT_SECS: &str = "120";
 
 /// The pipeline kinds a lane may name. Kept beside the cache groups, which the
 /// catalog already validates by name for the same reason: the executor's enum
