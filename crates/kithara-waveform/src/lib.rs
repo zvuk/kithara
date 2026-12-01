@@ -25,6 +25,6 @@ pub use params::AnalysisParams;
 pub use resume::{WaveformPartialResume, WaveformResume};
 mod consts;
 
-#[cfg(doctest)]
+#[cfg(all(doctest, feature = "dsp"))]
 #[doc = include_str!("../README.md")]
 mod readme {}

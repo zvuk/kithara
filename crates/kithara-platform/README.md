@@ -19,21 +19,31 @@ Platform-aware runtime primitives for native and `wasm32` targets. This crate is
 ## Usage
 
 ```rust
-use kithara_platform::{sync::Mutex, time};
+use kithara_platform::{CancelGroup, CancelScope, sync::Mutex, tokio::runtime::Builder};
 
-let lock = Mutex::new(42_u32);
-{
-    let mut guard = lock.lock();
-    *guard += 1;
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let state = Mutex::new(0_u32);
+    let root = CancelScope::new(None);
+    let child = root.token().child();
+    let sibling = CancelScope::new(None);
+    let group = CancelGroup::new(vec![child.clone()]);
+
+    sibling.cancel();
+    assert!(!child.is_cancelled());
+    assert!(!group.is_cancelled());
+
+    root.cancel();
+    assert!(child.is_cancelled());
+    assert!(group.is_cancelled());
+
+    let rt = Builder::new_current_thread().enable_time().build()?;
+    rt.block_on(async {
+        child.cancelled().await;
+        *state.lock() += 1;
+    });
+    assert_eq!(*state.lock(), 1);
+    Ok(())
 }
-
-# let rt = kithara_platform::tokio::runtime::Builder::new_current_thread()
-#     .enable_time()
-#     .build()
-#     .expect("runtime");
-# rt.block_on(async {
-time::sleep(time::Duration::from_millis(10)).await;
-# });
 ```
 
 ## Key Types

@@ -31,10 +31,9 @@ let encrypted: &[u8] = &[
     0x06, 0x8a, 0x13, 0xfd, 0xfe, 0x27, 0x69, 0xdb,
 ];
 let mut output = vec![0u8; encrypted.len()];
-let len = aes128_cbc_process_chunk(encrypted, &mut output, &mut ctx, true)?;
+let len = aes128_cbc_process_chunk(encrypted, &mut output, &mut ctx, true).expect("valid CBC padding");
 let decrypted = &output[..len];
 assert_eq!(decrypted, b"kithara");
-# Ok::<(), String>(())
 ```
 
 ## Key Types

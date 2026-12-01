@@ -22,12 +22,41 @@ a stopped pass exactly where it left off.
 
 ## Usage
 
-```rust
-use kithara_waveform::AnalysisParams;
+Analyzing PCM requires the `dsp` feature; reading or decoding a serialized `Waveform` requires no optional features.
 
-let params = AnalysisParams::default();
-let edges = params.band_edges_hz();
-assert!(edges[0] < edges[1] && edges[1] < edges[2]);
+```rust
+use std::num::NonZeroU32;
+
+use kithara_blob::{from_bytes, to_bytes};
+use kithara_bufpool::{OverallBudget, Pool, PoolConfig, PoolSlot};
+use kithara_waveform::{AnalysisParams, Waveform, WaveformAnalyzer};
+
+#[derive(Pool)]
+struct WavePools {
+    samples: PoolSlot<f32>,
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let pools = WavePools::builder(OverallBudget(16 * 1024 * 1024))
+        .samples(PoolConfig::builder().max_buffers(32).build())
+        .build()?;
+    let mut analyzer = WaveformAnalyzer::new(48_000, AnalysisParams::default(), &pools)?;
+
+    let frames = 4_096_usize;
+    let pcm: Vec<f32> = (0..frames)
+        .flat_map(|i| {
+            let s = (std::f32::consts::TAU * 440.0 * i as f32 / 48_000.0).sin() * 0.5;
+            [s, s]
+        })
+        .collect();
+    analyzer.push(&pools, &pcm, 2, 0)?;
+
+    let waveform = analyzer.snapshot(NonZeroU32::MIN, Some(frames as u64))?;
+    assert!(waveform.buckets().len() > 0);
+    assert!(waveform.buckets().any(|b| b.left()[1] > 0.1));
+    assert_eq!(from_bytes::<Waveform>(&to_bytes(&waveform))?, waveform);
+    Ok(())
+}
 ```
 
 See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-waveform) for the ownership contract.

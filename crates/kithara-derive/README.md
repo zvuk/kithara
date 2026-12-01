@@ -29,7 +29,7 @@ event contract.
 
 ```rust
 use kithara_derive::Patch;
-# struct AssetStore<S>(std::marker::PhantomData<S>);
+struct AssetStore<S>(std::marker::PhantomData<S>);
 
 #[derive(Patch)]
 pub struct HlsConfig<S> {
@@ -42,15 +42,14 @@ pub struct HlsConfig<S> {
     pub look_ahead_bytes: Option<u64>,
 }
 
-# let mut config = HlsConfig::<()> {
-#     store: AssetStore(std::marker::PhantomData),
-#     download_batch_size: 1,
-#     look_ahead_bytes: None,
-# };
-let patch: HlsConfigPatch = serde_yaml_ng::from_str("download_batch_size: 5\n")?;
+let mut config = HlsConfig::<()> {
+    store: AssetStore(std::marker::PhantomData),
+    download_batch_size: 1,
+    look_ahead_bytes: None,
+};
+let patch: HlsConfigPatch = serde_yaml_ng::from_str("download_batch_size: 5\n").expect("valid YAML");
 config.apply(patch);
-# assert_eq!(config.download_batch_size, 5);
-# Ok::<(), serde_yaml_ng::Error>(())
+assert_eq!(config.download_batch_size, 5);
 ```
 
 ### Bounded Scalars
@@ -138,9 +137,9 @@ let config = || PoolConfig::builder().max_buffers(32).build();
 let pools = AppPools::builder(OverallBudget(64 * 1024 * 1024))
     .bytes(config())
     .samples(config())
-    .build()?;
-# let _ = pools;
-# Ok::<(), Box<dyn std::error::Error>>(())
+    .build()
+    .expect("pool fits");
+assert!(pools.get::<u8>().capacity() > 0);
 ```
 
 `kithara-bufpool` re-exports the derive beside `PoolSlot`. The expansion names

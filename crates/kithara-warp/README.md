@@ -31,10 +31,33 @@ renderer; beat-map geometry is available without it.
 ## Usage
 
 ```rust
-use kithara_warp::{Pitch, WarpControls};
+use std::num::NonZeroU32;
 
-let controls = WarpControls::default();
-assert_eq!(controls.pitch(), Pitch::default());
+use kithara_beat::{BeatGridModel, BeatGridState as WireState, GridBeat, RawBeatGrid, SCHEMA_VERSION};
+use kithara_signal::{SessionEpoch, SessionFrame};
+use kithara_sync::{SessionAnchor, SessionBeat};
+use kithara_warp::{
+    AssetAxis, AssetExtent, Beat, BeatAlignment, BeatGridId, BeatGridQuery, BeatGridRevision,
+    BeatGridSnapshot, MapPoint, Pitch, PitchStep, WarpMap, WarpMapRevision,
+};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let rate = NonZeroU32::new(48_000).expect("non-zero rate");
+    let beats = (0..4).map(|i| GridBeat { at: f64::from(i) * 0.5, ordinal: i64::from(i), confidence: Some(1.0) }).collect();
+    let raw = RawBeatGrid {
+        state: WireState::Final, duration: Some(2.0), meter: None, model_id: "track".into(),
+        beats, downbeats: Vec::new(), bpm: 120.0, schema_version: SCHEMA_VERSION, revision: 1,
+    };
+    let model = BeatGridModel::try_from(raw)?;
+    let source = BeatGridSnapshot::model(BeatGridId::allocate()?, BeatGridRevision::first(), &model, AssetAxis::new(rate, AssetExtent::Bounded(96_000)))?;
+    let anchor = SessionAnchor::new(SessionFrame::new(0), SessionBeat::default(), 140.0 / 60.0, rate)?;
+    let target = BeatGridSnapshot::session(BeatGridId::allocate()?, BeatGridRevision::first(), SessionEpoch::new(0), anchor, None);
+    let alignment = BeatAlignment::new(MapPoint::new(source.stamp(), Beat::new(0.0)?), MapPoint::new(target.stamp(), Beat::new(0.0)?));
+    let map = WarpMap::projected(source, target, alignment, WarpMapRevision::first())?;
+    assert!(matches!(map.rate_at(SessionFrame::new(128)), BeatGridQuery::Resolved(r) if (r - 140.0 / 120.0).abs() < 1e-6));
+    assert!((Pitch::HELD.step(PitchStep::Up).step(PitchStep::Up).factor(1.25) - 2.0_f64.powf(2.0 / 12.0)).abs() < 1e-12);
+    Ok(())
+}
 ```
 
 See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-warp) for ownership and dependency boundaries.

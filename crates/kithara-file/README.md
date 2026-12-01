@@ -18,42 +18,31 @@ Single-file media streaming (MP3, AAC, FLAC, ALAC, WAV ...). Implements `kithara
 
 ## Usage
 
-```rust,no_run
+```rust
+use std::io::Read;
+
 use kithara_assets::AssetStore;
 use kithara_bufpool::{OverallBudget, Pool, PoolConfig, PoolSlot};
 use kithara_file::{File, FileConfig, FileSrc};
+use kithara_platform::tokio::runtime::Builder;
 use kithara_stream::Stream;
-# use std::path::PathBuf;
-# use kithara_download::Downloader;
-# use url::Url;
 
 #[derive(Pool)]
-struct AppPools {
-    bytes: PoolSlot<u8>,
+struct AppPools { bytes: PoolSlot<u8> }
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("track.bin");
+    std::fs::write(&path, b"kithara progressive file")?;
+
+    let pools = AppPools::builder(OverallBudget(16 * 1024 * 1024)).bytes(PoolConfig::builder().max_buffers(32).build()).build()?;
+    let local = FileConfig::for_src(FileSrc::Local(path)).store(AssetStore::builder(pools).build()).build();
+    let mut stream = Builder::new_current_thread().enable_all().build()?.block_on(Stream::<File<AppPools>>::new(local))?;
+    let mut out = Vec::new();
+    stream.read_to_end(&mut out)?;
+    assert_eq!(out, b"kithara progressive file");
+    Ok(())
 }
-# async fn demo(url: Url, downloader: Downloader, path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
-
-let pools = AppPools::builder(OverallBudget(64 * 1024 * 1024))
-    .bytes(PoolConfig::builder().max_buffers(128).build())
-    .build()?;
-let store = AssetStore::builder(pools.clone()).build();
-
-// Remote HTTP source
-let config = FileConfig::for_src(FileSrc::Remote(url))
-    .store(store.clone())
-    .downloader(downloader.clone())
-    .build();
-let stream = Stream::<File<AppPools>>::new(config).await?;
-# let _ = stream;
-
-// Local file source
-let local = FileConfig::for_src(FileSrc::Local(path))
-    .store(store)
-    .build();
-let stream = Stream::<File<AppPools>>::new(local).await?;
-# let _ = stream;
-# Ok(())
-# }
 ```
 
 `FileConfig<S>` is a [`bon`](https://crates.io/crates/bon) builder. Start with `FileConfig::for_src(src)` and set the shared asset store with `.store(store)`. Remote sources also require `.downloader(downloader)`, including fully cached files; local sources ignore it. The chain accepts cache discriminator, cancel token, extension hint, event and reader channel capacities, tmp-claim poll interval, and look-ahead cap as setters of their own.

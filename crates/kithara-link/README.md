@@ -19,30 +19,29 @@ Compose `LinkedFactory` with `Queue`, then register it with `LinkedHost`.
 Pure placement and tempo mathematics belong to `kithara-sync` and are re-exported
 from this crate; receipt-driven custody remains in the decorators.
 
-A decorated Host holds synchronized and ordinary decks in the same HostCore
-registry. `insert` waits for the owner's registration answer before returning its
-control endpoint. Use `Unlinked` to register a deck without synchronization:
+Compose `LinkedFactory` with `PlayerFactory` or `Queue`, then register synchronized or `Unlinked` decks with `LinkedHost`:
 
-```rust,no_run
-# use kithara_host::{Host, HostOwner};
-# use kithara_link::{LinkedDeck, LinkedHost, LinkedHostDeck, Unlinked};
-# use kithara_play::{DeckControl, HostedDeck, PlayError};
-# fn attach<S, H, L, O>(
-#     host: &mut Host<S, LinkedHost<S, H>>,
-#     linked_queue: L,
-#     ordinary_queue: O,
-# ) -> Result<(), PlayError>
-# where
-#     S: 'static,
-#     H: HostOwner<S, Deck = LinkedHostDeck<S>> + 'static,
-#     L: LinkedDeck<S> + DeckControl + 'static,
-#     O: HostedDeck<S> + DeckControl + 'static,
-# {
-let linked = host.insert(linked_queue)?;
-let ordinary = host.insert(Unlinked::new(ordinary_queue))?;
-# let _ = (linked, ordinary);
-# Ok(())
-# }
+```rust
+use std::num::{NonZeroU16, NonZeroU32};
+
+use kithara_events::TrackId;
+use kithara_link::{LinkedConfig, LinkedFactory, LinkedPlayer, SyncStatus, Unlinked};
+use kithara_play::{Player, PlayerConfig, PlayerFactory, TrackFactory, TrackSettings};
+use kithara_signal::SessionFrame;
+use kithara_sync::{SessionBeat, Tempo, TempoStep, TempoTrajectory};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let rate = NonZeroU32::new(48_000).expect("non-zero rate");
+    let step = TempoStep { frame: SessionFrame::new(0), beat: SessionBeat::default(), tempo: Tempo::new(128.0)? };
+    let trajectory = TempoTrajectory::new(step, NonZeroU16::new(4).expect("4/4"), rate);
+    let mut factory = LinkedFactory::new(LinkedConfig::builder().inner(PlayerFactory).trajectory(trajectory).build());
+    factory.set_synced(true);
+    let cfg = || PlayerConfig::builder().item(TrackId::allocate()).settings(TrackSettings::default()).build();
+    let linked = factory.track(cfg())?;
+    let _ordinary = Unlinked::new(PlayerFactory.track(cfg())?);
+    assert!(factory.synced() && linked.synced() && linked.snapshot().sync == SyncStatus::On);
+    Ok(())
+}
 ```
 
 `Host::send` returns the owner's answer ticket. Ordinary answers confirm

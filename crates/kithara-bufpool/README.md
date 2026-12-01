@@ -40,7 +40,7 @@ pub struct AppPools {
     text: PoolSlot<Text>,
 }
 
-fn build() -> Result<(), PoolError> {
+fn main() -> Result<(), PoolError> {
     let config = || PoolConfig::builder().max_buffers(32).build();
     let pools = AppPools::builder(OverallBudget(64 * 1024 * 1024))
         .bytes(config())
@@ -58,9 +58,6 @@ fn build() -> Result<(), PoolError> {
     let _bytes = pools.get::<u8>();
     Ok(())
 }
-
-build()?;
-# Ok::<(), PoolError>(())
 ```
 
 ## Key Types

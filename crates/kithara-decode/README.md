@@ -30,46 +30,33 @@ pub struct AppPools {
     bytes: PoolSlot<u8>,
     samples: PoolSlot<f32>,
 }
-# let data_bytes = 64_u32 * 4;
-# let mut wav_bytes = Vec::with_capacity(44 + data_bytes as usize);
-# wav_bytes.extend_from_slice(b"RIFF");
-# wav_bytes.extend_from_slice(&(36 + data_bytes).to_le_bytes());
-# wav_bytes.extend_from_slice(b"WAVEfmt ");
-# wav_bytes.extend_from_slice(&16_u32.to_le_bytes());
-# wav_bytes.extend_from_slice(&1_u16.to_le_bytes());
-# wav_bytes.extend_from_slice(&2_u16.to_le_bytes());
-# wav_bytes.extend_from_slice(&44_100_u32.to_le_bytes());
-# wav_bytes.extend_from_slice(&(44_100_u32 * 4).to_le_bytes());
-# wav_bytes.extend_from_slice(&4_u16.to_le_bytes());
-# wav_bytes.extend_from_slice(&16_u16.to_le_bytes());
-# wav_bytes.extend_from_slice(b"data");
-# wav_bytes.extend_from_slice(&data_bytes.to_le_bytes());
-# wav_bytes.resize(44 + data_bytes as usize, 0);
+let mut wav_bytes = Vec::from(*b"RIFF\x24\x01\0\0WAVEfmt \x10\0\0\0\x01\0\x02\0\x44\xac\0\0\x10\xb1\x02\0\x04\0\x10\0data\0\x01\0\0");
+wav_bytes.resize(44 + 64 * 4, 0);
 
 let pool_config = || PoolConfig::builder().max_buffers(32).build();
 let pools = AppPools::builder(OverallBudget(64 * 1024 * 1024))
     .bytes(pool_config())
     .samples(pool_config())
-    .build()?;
+    .build()
+    .expect("pool fits");
 let reader = Cursor::new(wav_bytes);
 let config: DecoderConfig<kithara_resampler::NoResamplerBackend, _> = DecoderConfig::builder()
     .backend(DecoderBackend::Symphonia)
     .pools(pools)
     .build();
-let mut decoder = DecoderFactory::create_with_probe(reader, Some("wav"), config)?;
+let mut decoder = DecoderFactory::create_with_probe(reader, Some("wav"), config).expect("valid WAV");
 
 let spec = decoder.spec(); // sample_rate, channels
 assert_eq!(spec.channels, 2);
 let mut decoded_samples = 0usize;
 loop {
-    match decoder.next_chunk()? {
+    match decoder.next_chunk().expect("decoded chunk") {
         kithara_decode::DecoderChunkOutcome::Chunk(chunk) => decoded_samples += chunk.samples.len(),
         kithara_decode::DecoderChunkOutcome::Pending(_) => continue,
         kithara_decode::DecoderChunkOutcome::Eof => break,
     }
 }
 assert!(decoded_samples > 0);
-# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 For HLS / cross-codec recreate paths, prefer `DecoderFactory::create_from_media_info(reader, &media_info, config)` — it skips probing and uses the carried `MediaInfo` to pick the backend.

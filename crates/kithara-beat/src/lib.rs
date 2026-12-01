@@ -26,6 +26,6 @@ pub use nn::{BeatBackend, BeatConfig, BeatConfigPatch, BeatError, BeatThis};
 pub use ort;
 mod consts;
 
-#[cfg(all(doctest, feature = "nn"))]
+#[cfg(all(doctest, feature = "dsp"))]
 #[doc = include_str!("../README.md")]
 mod readme {}

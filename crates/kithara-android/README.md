@@ -26,14 +26,23 @@ player's `Java_*` entry points remain in `kithara-ffi`.
 
 ## Usage
 
-```rust
-use kithara_android::{AndroidBackendError, attach_current_thread};
+Marked `no_run` because registering the runtime requires a live Android `JavaVM`
+and application `Context` handle from JNI.
 
-// Outside an initialized Android host process, attaching returns `NotInitialized`.
-assert!(matches!(
-    attach_current_thread(),
-    Err(AndroidBackendError::NotInitialized)
-));
+```rust,no_run
+use jni::{
+    JavaVM,
+    objects::{Global, JObject},
+};
+use kithara_android::{AndroidBackendError, attach_current_thread, initialize};
+
+fn init_android(
+    vm: &JavaVM,
+    context: Global<JObject<'static>>,
+) -> Result<(), AndroidBackendError> {
+    initialize(vm, context);
+    attach_current_thread()
+}
 ```
 
 ## Integration

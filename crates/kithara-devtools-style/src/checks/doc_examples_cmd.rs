@@ -41,7 +41,11 @@ impl WorkspaceCommands {
             package_bins.insert(name, bins);
         }
 
-        let (just_top, just_modules, just_sources) = load_just(workspace_root)?;
+        let LoadedJust {
+            modules: just_modules,
+            sources: just_sources,
+            top: just_top,
+        } = load_just(workspace_root)?;
         let lanes = load_lanes(workspace_root)?;
         Ok(Self {
             all_bins,
@@ -55,18 +59,23 @@ impl WorkspaceCommands {
     }
 }
 
-fn load_just(
-    workspace_root: &Path,
-) -> Result<(BTreeSet<String>, BTreeMap<String, BTreeSet<String>>, String)> {
+#[derive(Default)]
+struct LoadedJust {
+    modules: BTreeMap<String, BTreeSet<String>>,
+    sources: String,
+    top: BTreeSet<String>,
+}
+
+fn load_just(workspace_root: &Path) -> Result<LoadedJust> {
     let justfile = workspace_root.join("justfile");
     if !justfile.is_file() {
-        return Ok((BTreeSet::new(), BTreeMap::new(), String::new()));
+        return Ok(LoadedJust::default());
     }
     let root_src = fs::read_to_string(&justfile)
         .with_context(|| format!("failed to read {}", justfile.display()))?;
-    let mut just_sources = root_src.clone();
-    let just_top = parse_just_recipes(&root_src);
-    let mut just_modules = BTreeMap::new();
+    let mut sources = root_src.clone();
+    let top = parse_just_recipes(&root_src);
+    let mut modules = BTreeMap::new();
 
     for line in root_src.lines().map(str::trim) {
         let Some(rest) = line.strip_prefix("mod ") else {
@@ -79,12 +88,16 @@ fn load_just(
         let Ok(mod_src) = fs::read_to_string(&full) else {
             continue;
         };
-        just_sources.push('\n');
-        just_sources.push_str(&mod_src);
-        just_modules.insert(name, parse_just_recipes(&mod_src));
+        sources.push('\n');
+        sources.push_str(&mod_src);
+        modules.insert(name, parse_just_recipes(&mod_src));
     }
 
-    Ok((just_top, just_modules, just_sources))
+    Ok(LoadedJust {
+        modules,
+        sources,
+        top,
+    })
 }
 
 fn parse_mod_decl(rest: &str) -> Option<(String, &str)> {

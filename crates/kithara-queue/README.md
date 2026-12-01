@@ -21,6 +21,9 @@ next.
 
 ## Usage
 
+`Host::new` opens a live audio output device and loads remote track URLs, so
+this end-to-end snippet is marked `no_run`:
+
 ```rust,no_run
 use kithara_bufpool::{OverallBudget, Pool, PoolConfig, PoolSlot};
 use kithara_host::{Host, HostConfig};
@@ -37,20 +40,24 @@ let pool = || PoolConfig::builder().max_buffers(128).build();
 let pools = AppPools::builder(OverallBudget(64 * 1024 * 1024))
     .bytes(pool())
     .samples(pool())
-    .build()?;
+    .build()
+    .expect("pool fits");
 let worker = PlayWorker::new(PlayWorkerConfig::builder(pools.clone()).build());
 
-let mut host = Host::new(HostConfig::builder(pools).build())?;
-let queue = host.insert(Queue::new(
-    QueueConfig::builder()
-        .prep(ResourcePrep::builder().worker(worker).build())
-        .build(),
-))?;
-queue.set_tracks(["https://example.com/a.mp3", "https://example.com/b.m3u8"])?;
+let mut host = Host::new(HostConfig::builder(pools).build()).expect("host opens");
+let queue = host
+    .insert(Queue::new(
+        QueueConfig::builder()
+            .prep(ResourcePrep::builder().worker(worker).build())
+            .build(),
+    ))
+    .expect("deck registered");
+queue
+    .set_tracks(["https://example.com/a.mp3", "https://example.com/b.m3u8"])
+    .expect("valid track URLs");
 let first = queue.tracks()[0].id;
-queue.select(first, Transition::None)?;
+queue.select(first, Transition::None).expect("first track selected");
 queue.play();
-# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 `set_tracks` and `append` must run inside a tokio runtime. Without

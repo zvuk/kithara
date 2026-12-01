@@ -21,12 +21,25 @@ Shared workspace execution context, configuration parsing, file locking, lease m
 Consumed as a foundation layer by sibling `kithara-devtools-*` crates and `xtask`.
 
 ```rust
-use std::path::PathBuf;
+use anyhow::Result;
+use kithara_devtools_context::{Ctx, junit};
 
-use kithara_devtools_context::{Ctx, common::project::ProjectConfig};
+fn main() -> Result<()> {
+    let ctx = Ctx::load()?;
+    assert!(ctx.config.test.lanes.contains_key("workspace"));
+    assert!(
+        ctx.metadata()?
+            .workspace_packages()
+            .iter()
+            .any(|pkg| pkg.name == "kithara-devtools-context")
+    );
 
-let ctx = Ctx::new(PathBuf::from("."), ProjectConfig::default());
-assert_eq!(ctx.root, PathBuf::from("."));
+    let xml = r#"<testsuites><testsuite name="suite" tests="1"><testcase name="ok" classname="suite" time="0.012"/></testsuite></testsuites>"#;
+    let cases = junit::parse_junit(xml)?;
+    assert_eq!(cases.len(), 1);
+    assert_eq!(cases[0].name, "ok");
+    Ok(())
+}
 ```
 
 ## Key Types

@@ -31,12 +31,28 @@ the media position, expressed as `kithara_platform::time::Duration`.
 interval at the requested media position and Host frame.
 
 ```rust
-use kithara_sync::Tempo;
+use std::num::{NonZeroU16, NonZeroU32};
 
-let tempo = Tempo::new(120.0)?;
-assert_eq!(tempo.beats_per_minute(), 120.0);
-assert_eq!(tempo.beats_per_second(), 2.0);
-# Ok::<(), kithara_sync::TempoError>(())
+use kithara_signal::SessionFrame;
+use kithara_sync::{SessionBeat, Tempo, TempoStep, TempoTrajectory};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let meter = NonZeroU16::new(4).expect("non-zero beats per bar");
+    let rate = NonZeroU32::new(48_000).expect("non-zero sample rate");
+    let start = TempoStep {
+        frame: SessionFrame::new(0),
+        beat: SessionBeat::default(),
+        tempo: Tempo::new(120.0)?,
+    };
+    let mut trajectory = TempoTrajectory::new(start, meter, rate);
+    trajectory.push(SessionFrame::new(48_000), Tempo::new(140.0)?)?;
+
+    let at_step = trajectory.beat_at(SessionFrame::new(48_000));
+    assert!((f64::from(at_step) - 2.0).abs() < 1e-6);
+    assert!(f64::from(trajectory.beat_at(SessionFrame::new(96_000))) > 4.3);
+    assert_eq!(trajectory.frame_at(at_step), SessionFrame::new(48_000));
+    Ok(())
+}
 ```
 
 See the [Sync contract](https://github.com/zvuk/kithara/wiki/kithara-sync).

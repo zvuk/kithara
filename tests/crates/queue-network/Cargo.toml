@@ -41,7 +41,6 @@ kithara-app = { workspace = true, features = ["analysis-waveform", "beat-nn-smal
 [lints]
 workspace = true
 
-
 [[test]]
 name = "network"
 path = "tests/network.rs"

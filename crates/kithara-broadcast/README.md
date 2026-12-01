@@ -18,63 +18,61 @@ Live HLS origin. It encodes master PCM to AAC-LC, frames the access units as ADT
 
 ## Usage
 
+Starting a live HTTP broadcast binds a local listener socket and streams continuously,
+so these examples are marked `no_run`:
+
 ```rust,no_run
 use kithara_broadcast::{Broadcast, BroadcastConfig};
+use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_output::LiveOutput;
+use kithara_platform::CancelToken;
 use kithara_worker::{Worker, WorkerConfig};
-# use kithara_bufpool::{HasPool, PoolRegion};
-# use kithara_platform::CancelToken;
-# fn demo<S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static>(
-#     pools: PoolRegion<S>,
-#     parent: CancelToken,
-#     frames: usize,
-#     left: &[f32],
-#     right: &[f32],
-# ) -> Result<(), Box<dyn std::error::Error>> {
 
-let worker = Worker::new(WorkerConfig::new());
-let config = BroadcastConfig::builder(worker, pools)
-    .cancel(parent)
-    .sample_rate(48_000)
-    .channels(2)
-    .build();
-let (mut output, handle) = Broadcast::start(config)?;
-
-output.write_stereo(frames, left, right);
-
-println!("on air at {}", handle.url());
-handle.stop();
-# Ok(())
-# }
+fn start_broadcast<S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static>(
+    pools: PoolRegion<S>,
+    parent: CancelToken,
+    frames: usize,
+    left: &[f32],
+    right: &[f32],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let worker = Worker::new(WorkerConfig::new());
+    let config = BroadcastConfig::builder(worker, pools)
+        .cancel(parent)
+        .sample_rate(48_000)
+        .channels(2)
+        .build();
+    let (mut output, handle) = Broadcast::start(config)?;
+    output.write_stereo(frames, left, right);
+    println!("on air at {}", handle.url());
+    handle.stop();
+    Ok(())
+}
 ```
 
 The packaging core is usable on its own - `Segmenter` and `LiveWindow` take the same config and own no threads:
 
 ```rust,no_run
 use kithara_broadcast::{BroadcastConfig, LiveWindow, Segmenter};
+use kithara_bufpool::{HasPool, PoolRegion};
+use kithara_encode::StreamEncoder;
 use kithara_worker::{Worker, WorkerConfig};
-# use kithara_bufpool::{HasPool, PoolRegion};
-# use kithara_encode::StreamEncoder;
-# fn demo<S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static>(
-#     pools: PoolRegion<S>,
-#     encoder: &mut StreamEncoder,
-#     samples: &[f32],
-# ) -> Result<(), Box<dyn std::error::Error>> {
 
-let config = BroadcastConfig::builder(Worker::new(WorkerConfig::new()), pools).build();
-let mut segmenter = Segmenter::new(&config)?;
-let mut window = LiveWindow::new(&config)?;
-
-for unit in encoder.push(&samples)? {
-    if let Some(segment) = segmenter.push(&unit)? {
-        window.push(segment);
+fn package_live<S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static>(
+    pools: PoolRegion<S>,
+    encoder: &mut StreamEncoder,
+    samples: &[f32],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let config = BroadcastConfig::builder(Worker::new(WorkerConfig::new()), pools).build();
+    let mut segmenter = Segmenter::new(&config)?;
+    let mut window = LiveWindow::new(&config)?;
+    for unit in encoder.push(samples)? {
+        if let Some(segment) = segmenter.push(&unit)? {
+            window.push(segment);
+        }
     }
+    let _snapshot = window.snapshot();
+    Ok(())
 }
-
-let snapshot = window.snapshot();
-# let _ = snapshot;
-# Ok(())
-# }
 ```
 
 ## Key Types

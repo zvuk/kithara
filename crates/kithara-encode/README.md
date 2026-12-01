@@ -21,14 +21,27 @@ Audio encoding library with a portable continuous PCM/WAV path, optional native 
 ```rust
 use kithara_encode::{ContainerSession, EncodeConfig, EncoderSession};
 
-let config = EncodeConfig::builder()
-    .sample_rate(48_000)
-    .channels(2)
-    .build();
-let encoder = EncoderSession::new(&config)?;
-let container = ContainerSession::new(&config)?;
-# let _ = (encoder, container);
-# Ok::<(), Box<dyn std::error::Error>>(())
+fn main() -> Result<(), kithara_encode::EncodeError> {
+    let config = EncodeConfig::builder()
+        .sample_rate(48_000)
+        .channels(2)
+        .packet_frames(64)
+        .build();
+    let mut encoder = EncoderSession::new(&config)?;
+    let mut container = ContainerSession::new(&config)?;
+
+    let pcm = vec![0.25_f32; 64 * 2];
+    for unit in encoder.push(&pcm)? {
+        container.push(unit)?;
+    }
+    for unit in encoder.finish()? {
+        container.push(unit)?;
+    }
+    let finished = container.finish()?;
+    assert_eq!(&finished.writes[0].bytes[..4], b"RIFF");
+    assert_eq!(finished.final_len, 44 + 64 * 2 * 4);
+    Ok(())
+}
 ```
 
 ## Key Types

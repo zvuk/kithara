@@ -36,14 +36,15 @@ struct KeyPools {
 
 let pools = KeyPools::builder(OverallBudget(16 * 1024 * 1024))
     .samples(PoolConfig::builder().max_buffers(32).build())
-    .build()?;
+    .build()
+    .expect("pool fits");
 let sample_rate = 44_100;
 let channels = NonZeroUsize::new(2).expect("stereo");
 let total_frames = 88_200_u64;
 let notes = [60_i32, 64, 67];
 let partials = [1.0_f32, 0.5, 0.33, 0.25];
-let mut interleaved = Vec::with_capacity(usize::try_from(total_frames)? * channels.get());
-for frame in 0..usize::try_from(total_frames)? {
+let mut interleaved = Vec::with_capacity(usize::try_from(total_frames).expect("fits usize") * channels.get());
+for frame in 0..usize::try_from(total_frames).expect("fits usize") {
     let t = frame as f32 / sample_rate as f32;
     let sample = notes.iter().fold(0.0_f32, |acc, &midi| {
         let freq = 440.0 * 2.0_f32.powf((midi - 69) as f32 / 12.0);
@@ -56,9 +57,9 @@ for frame in 0..usize::try_from(total_frames)? {
 }
 let first_frame = 0_u64;
 
-let mut estimator = KeyEstimator::new(sample_rate, &pools)?;
-estimator.push(&pools, &interleaved, channels, first_frame)?;
-estimator.set_end(total_frames)?;
+let mut estimator = KeyEstimator::new(sample_rate, &pools).expect("valid sample rate");
+estimator.push(&pools, &interleaved, channels, first_frame).expect("valid audio");
+estimator.set_end(total_frames).expect("valid end frame");
 let estimate = estimator.estimate().expect("tonal chord yields a key estimate");
 assert_eq!(
     estimate.key(),
@@ -67,7 +68,6 @@ assert_eq!(
         mode: Mode::Major,
     }
 );
-# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 ## Key Types

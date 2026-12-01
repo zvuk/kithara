@@ -49,9 +49,9 @@ impl Stage for Blank {
 
 let dir = std::env::temp_dir().join("kithara-ui-capture-readme");
 let mut stage = Blank { pixels: vec![0, 0, 0, 255] };
-let written = shoot_set(&mut stage, &Film::stills(vec!["home"]), &dir)?;
+let written = shoot_set(&mut stage, &Film::stills(vec!["home"]), &dir).expect("capture succeeds");
 assert_eq!(written, [dir.join("home.png")]);
-# Ok::<(), String>(())
+let _ = std::fs::remove_dir_all(&dir);
 ```
 
 ## Key Types

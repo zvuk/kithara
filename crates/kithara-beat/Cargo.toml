@@ -16,7 +16,7 @@ exclude = ["tests/**"]
 ignored = ["kithara-workspace-hack", "unimock"]
 
 [package.metadata.kithara.doc-tests]
-features = ["nn"]
+features = ["dsp"]
 
 [features]
 default = []

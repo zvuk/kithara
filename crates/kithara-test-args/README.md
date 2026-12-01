@@ -22,10 +22,9 @@ It keeps test selection syntax identical in expansion and tooling.
 ```rust
 use kithara_test_args::{TestArgs, TestFlags};
 
-let args: TestArgs = syn::parse_str("tokio, serial, flash(false)")?;
+let args: TestArgs = syn::parse_str("tokio, serial, flash(false)").expect("valid test args");
 assert!(args.flags().contains(TestFlags::TOKIO | TestFlags::SERIAL));
 assert_eq!(args.flash(), Some(false));
-# Ok::<(), syn::Error>(())
 ```
 
 See the [crate contracts](https://github.com/zvuk/kithara/wiki/Crates).

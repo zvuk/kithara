@@ -25,7 +25,6 @@ cargo run -p kithara-analyze -- --waveform-fold 10 /music/one.flac
 cargo run -p kithara-analyze -- --format binary --out ./analysis /music/one.flac
 ```
 
-
 Paths and URLs use the file stem as their identifier. With `-`, standard input
 contains one object per line:
 

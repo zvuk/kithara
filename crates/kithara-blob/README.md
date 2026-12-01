@@ -45,15 +45,12 @@ impl Blob for Tempo {
     }
 }
 
-fn round_trip() -> Result<(), BlobError> {
+fn main() -> Result<(), BlobError> {
     let tempo = Tempo { bpm: 128.0, beats: 512 };
     let bytes = to_bytes(&tempo);
     assert_eq!(from_bytes::<Tempo>(&bytes)?, tempo);
     Ok(())
 }
-
-round_trip()?;
-# Ok::<(), BlobError>(())
 ```
 
 ## Key Types

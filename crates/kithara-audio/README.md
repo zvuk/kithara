@@ -22,47 +22,49 @@ crate. Host-rate changes rebuild the decoder without reopening the source.
 
 ## Usage
 
-```rust,no_run
-use kithara_audio::{
-    Audio, AudioConfig, AudioDecoderConfig, DecoderResamplerSettings, NoResamplerBackend,
-    ResamplerQuality,
-};
-use kithara_decode::GaplessMode;
-# use std::num::NonZeroU32;
-# use kithara_bufpool::{HasPool, PoolRegion};
-# use kithara_events::EventBus;
-# use kithara_platform::sync::Arc;
-# use kithara_stream::{StreamType, WorkerWake};
-# async fn demo<T, S>(
-#     hls_config: T::Config,
-#     sample_rate: NonZeroU32,
-#     worker_wake: Arc<dyn WorkerWake>,
-#     pools: PoolRegion<S>,
-# ) -> Result<(), Box<dyn std::error::Error>>
-# where
-#     T: StreamType<Events = EventBus>,
-#     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
-# {
+```rust
+use kithara_assets::AssetStore;
+use kithara_audio::{Audio, AudioConfig, AudioRead, AudioSession, ChunkOutcome, NoResamplerBackend};
+use kithara_bufpool::{OverallBudget, Pool, PoolConfig, PoolSlot};
+use kithara_file::{File, FileConfig, FileSrc};
+use kithara_platform::{sync::Arc, tokio::{runtime::Builder, task::yield_now}};
+use kithara_stream::WorkerWake;
 
-let decoder_config = AudioDecoderConfig::builder()
-    .gapless_mode(GaplessMode::CodecPriming)
-    .resampler(
-        DecoderResamplerSettings::builder()
-            .backend(NoResamplerBackend)
-            .quality(ResamplerQuality::High)
-            .build(),
-    )
-    .build();
-let audio_config = AudioConfig::<T, NoResamplerBackend>::for_stream(hls_config)
-    .host_sample_rate(sample_rate)
-    .decoder(decoder_config)
-    .build();
+#[derive(Pool)]
+struct AppPools { bytes: PoolSlot<u8>, samples: PoolSlot<f32> }
+struct NoopWake;
+impl WorkerWake for NoopWake { fn defer(&self) {} fn wake(&self) {} }
 
-let mut audio = Audio::prepare(audio_config, worker_wake, pools).await?;
-let activity_writer = audio.take_activity_writer();
-# let _ = activity_writer;
-# Ok(())
-# }
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let path = std::env::temp_dir().join(format!("kithara-audio-{}.wav", std::process::id()));
+    let mut wav = Vec::from(*b"RIFF\x24\x01\0\0WAVEfmt \x10\0\0\0\x01\0\x02\0\x44\xac\0\0\x10\xb1\x02\0\x04\0\x10\0data\0\x01\0\0");
+    for i in 0..128 { wav.extend_from_slice(&(((i as f32 * 0.2).sin() * 8_000.0) as i16).to_le_bytes()); }
+    std::fs::write(&path, &wav)?;
+
+    let cfg = || PoolConfig::builder().max_buffers(64).build();
+    let pools = AppPools::builder(OverallBudget(16 * 1024 * 1024)).bytes(cfg()).samples(cfg()).build()?;
+    let store = AssetStore::builder(pools.clone()).build();
+    let audio_cfg = AudioConfig::<File<AppPools>, NoResamplerBackend>::for_stream(
+        FileConfig::for_src(FileSrc::Local(path.clone())).store(store).build(),
+    ).build();
+
+    let res: Result<(u32, u16, u64), Box<dyn std::error::Error>> = Builder::new_current_thread().enable_all().build()?.block_on(async move {
+        let mut audio = Audio::prepare(audio_cfg, Arc::new(NoopWake), pools).await?;
+        let _writer = audio.take_activity_writer();
+        let (spec, mut frames) = (audio.spec(), 0_u64);
+        loop {
+            match audio.next_chunk()? {
+                ChunkOutcome::Chunk(c) => frames += u64::from(c.meta.frames),
+                ChunkOutcome::Pending { .. } => yield_now().await,
+                ChunkOutcome::Eof { .. } => break,
+            }
+        }
+        Ok((spec.sample_rate.get(), spec.channels, frames))
+    });
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(res?, (44_100, 2, 64));
+    Ok(())
+}
 ```
 
 ## Key Types

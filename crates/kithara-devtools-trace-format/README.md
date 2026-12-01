@@ -24,15 +24,15 @@ let path = std::env::temp_dir().join(format!(
     "kithara-trace-readme-{}.jsonl",
     std::process::id()
 ));
-let mut writer = TraceWriter::create(&path)?;
+let mut writer = TraceWriter::create(&path).expect("trace file");
 let record: TraceRecord = serde_json::from_str(
     r#"{"schema_version":1,"sequence":1,"kind":"event","name":"queue.append"}"#,
-)?;
-writer.write(&record)?;
-writer.finish()?;
-assert!(std::fs::read_to_string(&path)?.contains("queue.append"));
-# let _ = std::fs::remove_file(&path);
-# Ok::<(), anyhow::Error>(())
+)
+.expect("trace record");
+writer.write(&record).expect("write record");
+writer.finish().expect("flush trace");
+assert!(std::fs::read_to_string(&path).expect("read trace").contains("queue.append"));
+let _ = std::fs::remove_file(&path);
 ```
 
 The schema version, optional record fields, and IO errors are retained from the

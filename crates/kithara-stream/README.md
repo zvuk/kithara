@@ -22,16 +22,73 @@ Bridges async producers (network) to sync consumers (decoders). Exposes:
 
 ## Usage
 
-```rust,no_run
-use kithara_stream::{Stream, StreamType};
-# async fn demo<T: StreamType>(config: T::Config) -> Result<(), Box<dyn std::error::Error>> {
+```rust
+use std::{io::{Read, Seek, SeekFrom}, num::NonZeroUsize, ops::Range};
 
-// `File<S>` and `Hls<S>` implement `StreamType`.
-let stream = Stream::<T>::new(config).await?;
-// `stream` implements `Read + Seek` via the underlying `Source`.
-# let _ = stream;
-# Ok(())
-# }
+use kithara_platform::{sync::{Arc, atomic::{AtomicU64, Ordering}}, time::Duration, tokio::runtime::Builder};
+use kithara_stream::{
+    Activity, ActivityWriter, ByteMap, PlayheadRead, PlayheadState, PlayheadWrite, ReadOutcome,
+    ReaderControl, Source, SourcePhase, SourceProbe, Stream, StreamResult, StreamType, WaitOutcome,
+};
+
+struct MemProbe(Vec<u8>, Arc<AtomicU64>);
+impl SourceProbe for MemProbe {
+    fn byte_map(&self) -> Option<Arc<dyn ByteMap>> { None }
+    fn len(&self) -> Option<u64> { Some(self.0.len() as u64) }
+    fn phase(&self) -> SourcePhase { SourcePhase::Ready }
+    fn phase_at(&self, _r: Range<u64>) -> SourcePhase { SourcePhase::Ready }
+    fn position(&self) -> u64 { self.1.load(Ordering::Acquire) }
+    fn set_position(&self, p: u64) { self.1.store(p, Ordering::Release); }
+}
+
+struct MemSource {
+    data: Vec<u8>,
+    pos: Arc<AtomicU64>,
+    playhead: Arc<PlayheadState>,
+    activity: Activity,
+    writer: Option<ActivityWriter>,
+}
+impl Source for MemSource {
+    fn playhead_read(&self) -> Arc<dyn PlayheadRead> { Arc::clone(&self.playhead) as Arc<dyn PlayheadRead> }
+    fn playhead_write(&self) -> Arc<dyn PlayheadWrite> { Arc::clone(&self.playhead) as Arc<dyn PlayheadWrite> }
+    fn activity(&self) -> Activity { self.activity.clone() }
+    fn take_activity_writer(&mut self) -> Option<ActivityWriter> { self.writer.take() }
+    fn advance(&self, n: u64) { self.pos.fetch_add(n, Ordering::AcqRel); }
+    fn len(&self) -> Option<u64> { Some(self.data.len() as u64) }
+    fn phase_at(&self, _r: Range<u64>) -> SourcePhase { SourcePhase::Ready }
+    fn position(&self) -> u64 { self.pos.load(Ordering::Acquire) }
+    fn set_position(&self, p: u64) { self.pos.store(p, Ordering::Release); }
+    fn probe(&self) -> Arc<dyn SourceProbe> { Arc::new(MemProbe(self.data.clone(), Arc::clone(&self.pos))) }
+    fn wait_range(&mut self, _r: Range<u64>, _t: Option<Duration>, _c: Option<&ReaderControl>) -> StreamResult<WaitOutcome> { Ok(WaitOutcome::Ready) }
+    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> StreamResult<ReadOutcome> {
+        let start = usize::try_from(offset).unwrap_or(usize::MAX);
+        let tail = self.data.get(start..).unwrap_or(&[]);
+        let n = tail.len().min(buf.len());
+        buf[..n].copy_from_slice(&tail[..n]);
+        Ok(NonZeroUsize::new(n).map_or(ReadOutcome::Eof, ReadOutcome::Bytes))
+    }
+}
+
+struct MemStream;
+impl StreamType for MemStream {
+    type Config = Vec<u8>;
+    type Events = ();
+    type Source = MemSource;
+    async fn create(data: Vec<u8>) -> Result<MemSource, kithara_stream::SourceError> {
+        let writer = ActivityWriter::new();
+        let activity = writer.reader();
+        Ok(MemSource { data, pos: Arc::new(AtomicU64::new(0)), playhead: Arc::new(PlayheadState::new()), activity, writer: Some(writer) })
+    }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut stream = Builder::new_current_thread().enable_all().build()?.block_on(Stream::<MemStream>::new(b"kithara stream bytes".to_vec()))?;
+    stream.seek(SeekFrom::Start(8))?;
+    let mut out = Vec::new();
+    stream.read_to_end(&mut out)?;
+    assert_eq!(out, b"stream bytes");
+    Ok(())
+}
 ```
 
 ## Key Types

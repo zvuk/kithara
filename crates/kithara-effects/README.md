@@ -33,17 +33,16 @@ FX units and before its output fader.
 ```rust
 use std::num::NonZeroU32;
 
-use kithara_bufpool::HasPool;
-# use kithara_bufpool::{OverallBudget, Pool, PoolConfig, PoolError, PoolSlot};
+use kithara_bufpool::{HasPool, OverallBudget, Pool, PoolConfig, PoolSlot};
 use kithara_effects::{
     GainDb,
     eq::{EqConfig, EqLayout, StereoEq, generate_log_spaced_bands},
 };
-#
-# #[derive(Pool)]
-# struct EffectPools {
-#     samples: PoolSlot<f32>,
-# }
+
+#[derive(Pool)]
+struct EffectPools {
+    samples: PoolSlot<f32>,
+}
 
 fn boost_low_band<S: HasPool<f32>>(config: &EqConfig<S>, sample_rate: NonZeroU32) -> StereoEq {
     let layout = EqLayout::new(config, &generate_log_spaced_bands(5), sample_rate)
@@ -53,17 +52,18 @@ fn boost_low_band<S: HasPool<f32>>(config: &EqConfig<S>, sample_rate: NonZeroU32
     eq
 }
 
-# let pools = EffectPools::builder(OverallBudget(8 * 1024 * 1024))
-#     .samples(PoolConfig::builder().max_buffers(32).build())
-#     .build()?;
-# let config = EqConfig::builder(pools).build();
-# let sample_rate = NonZeroU32::new(48_000).expect("non-zero");
+let pools = EffectPools::builder(OverallBudget(8 * 1024 * 1024))
+    .samples(PoolConfig::builder().max_buffers(32).build())
+    .build()
+    .expect("pool fits");
+let config = EqConfig::builder(pools).build();
+let sample_rate = NonZeroU32::new(48_000).expect("non-zero");
 let mut eq = boost_low_band(&config, sample_rate);
 assert_eq!(eq.band_count(), 5);
 assert_eq!(eq.target_gain(0), Some(GainDb::from(3.0)));
-# let (mut left, mut right) = ([0.1_f32; 8], [0.1_f32; 8]);
-# eq.process(&mut left, &mut right);
-# Ok::<(), PoolError>(())
+let (mut left, mut right) = ([0.1_f32; 8], [0.1_f32; 8]);
+eq.process(&mut left, &mut right);
+assert!(left.iter().chain(&right).all(|s| s.is_finite()));
 ```
 
 ## Key Types

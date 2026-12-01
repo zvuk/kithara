@@ -44,9 +44,8 @@ frame[0] = 0xff;
 frame[1] = 0xfb;
 frame[2] = 0x90;
 let mss = MediaSourceStream::new(Box::new(Cursor::new(frame)), MediaSourceStreamOptions::default());
-let reader = MpaReader::try_new(mss, FormatOptions::default())?;
+let reader = MpaReader::try_new(mss, FormatOptions::default()).expect("valid MPEG audio frame");
 assert_eq!(reader.tracks().len(), 1);
-# Ok::<(), symphonia_core::errors::Error>(())
 ```
 
 See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-mpa) for the rollback and duration contracts, the fork's exact

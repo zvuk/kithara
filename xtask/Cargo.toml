@@ -125,7 +125,6 @@ required-features = ["cli"]
 name = "download_boundary"
 required-features = ["cli"]
 
-
 [[test]]
 name = "github_workflows"
 required-features = ["cli"]

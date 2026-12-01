@@ -79,7 +79,6 @@ from the environment or from `.env` in the workspace root at build time. A
 DRM provider whose values are missing is turned off with a warning; any other
 missing value stops startup.
 
-
 ### Browser
 
 ```bash

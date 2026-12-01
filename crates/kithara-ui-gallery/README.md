@@ -28,7 +28,6 @@ just test ui
 
 Opens the interactive gallery window (or runs the headless page/memory suites and writes comparison captures when capturing).
 
-
 ## Key Types
 
 <table>

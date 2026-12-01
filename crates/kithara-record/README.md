@@ -25,11 +25,45 @@ provides `AssetPartSink` for transactional recording into `AssetStore`.
 ## Usage
 
 ```rust
-use kithara_record::RecordingConfig;
+use std::convert::Infallible;
 
-let config = RecordingConfig::builder().build();
-assert_eq!(config.encode().sample_rate, 48_000);
-assert_eq!(config.encode().channels, 2);
+use kithara_record::{RecordingConfig, RecordingCore, RecordingError, RecordingSink};
+
+#[derive(Default)]
+struct VecSink(Vec<u8>);
+
+impl RecordingSink for VecSink {
+    type Error = Infallible;
+    type Output = Vec<u8>;
+
+    fn abort(&mut self) {
+        self.0.clear();
+    }
+
+    fn write_at(&mut self, offset: u64, bytes: &[u8]) -> Result<(), Self::Error> {
+        let end = offset as usize + bytes.len();
+        if self.0.len() < end {
+            self.0.resize(end, 0);
+        }
+        self.0[offset as usize..end].copy_from_slice(bytes);
+        Ok(())
+    }
+
+    fn commit(&mut self, final_len: u64) -> Result<Self::Output, Self::Error> {
+        self.0.truncate(final_len as usize);
+        Ok(std::mem::take(&mut self.0))
+    }
+}
+
+fn main() -> Result<(), RecordingError<Infallible>> {
+    let config = RecordingConfig::builder().build();
+    let mut core = RecordingCore::new(&config, VecSink::default(), Some(64))?;
+    core.push(&vec![0.25_f32; 64 * 2])?;
+    let wav = core.finish()?;
+    assert_eq!(&wav[..4], b"RIFF");
+    assert_eq!(wav.len(), 44 + 64 * 2 * 4);
+    Ok(())
+}
 ```
 
 See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-record) for transaction and failure invariants.

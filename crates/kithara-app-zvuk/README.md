@@ -23,11 +23,39 @@ its `sources.zvuk` entry. `Source::registered` builds the same registration
 over services the caller supplies.
 
 ```rust
-use kithara_app_library::Factory;
+use std::sync::Arc;
 
-const FACTORIES: &[Factory] = &[kithara_app_zvuk::Source::FACTORY];
-assert_eq!(FACTORIES.len(), 1);
-assert_eq!(FACTORIES[0].id, "zvuk");
+use bytes::Bytes;
+use kithara_app_library::Secrets;
+use kithara_app_zvuk::{Client, Config, Source};
+use kithara_net::{ByteStream, Headers, Net, NetError, RangeSpec};
+use kithara_platform::{CancelScope, tokio::runtime::Builder};
+use url::Url;
+
+struct OfflineNet;
+
+#[async_trait::async_trait]
+impl Net for OfflineNet {
+    async fn get_bytes(&self, _u: Url, _h: Option<Headers>) -> Result<Bytes, NetError> { Err(NetError::Cancelled) }
+    async fn get_range(&self, _u: Url, _r: RangeSpec, _h: Option<Headers>) -> Result<ByteStream, NetError> { Err(NetError::Cancelled) }
+    async fn head(&self, _u: Url, _h: Option<Headers>) -> Result<Headers, NetError> { Err(NetError::Cancelled) }
+    async fn post_bytes(&self, _u: Url, _b: Bytes, _h: Option<Headers>) -> Result<Bytes, NetError> { Err(NetError::Cancelled) }
+    async fn stream(&self, _u: Url, _h: Option<Headers>) -> Result<ByteStream, NetError> { Err(NetError::Cancelled) }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    assert_eq!(Source::FACTORY.id, "zvuk");
+    let rt = Builder::new_current_thread().enable_all().build()?;
+    let scope = CancelScope::new(None);
+    let client = Client::with_transports(OfflineNet, OfflineNet, &Config::default());
+    let secrets = Secrets::new(keyring_core::mock::Store::new());
+    let reg = Source::registered(client, secrets, Arc::new(|_| Ok(())), rt.handle(), scope.token(), None)?;
+    assert_eq!(reg.page().id, "zvuk");
+    assert!(!reg.page().endpoints.is_empty());
+    assert!(reg.fills().count() >= 1);
+    assert!(reg.granted().is_some());
+    Ok(())
+}
 ```
 
 ### Configuration

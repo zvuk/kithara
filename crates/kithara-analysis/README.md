@@ -25,12 +25,64 @@ application's job.
 ## Usage
 
 ```rust
-use kithara_analysis::{AnalysisDemand, BeatAnalysisConfig};
-use kithara_resampler::NoResamplerBackend;
+use std::num::NonZeroU32;
 
-let demand = AnalysisDemand::default();
-let beat: BeatAnalysisConfig<NoResamplerBackend> = BeatAnalysisConfig::default();
-let _ = (demand, beat);
+use kithara_analysis::{AnalysisDemand, AnalysisOutcome, AnalysisWorker, AnalysisWorkerConfig, AnalyzerBuilder};
+use kithara_audio::{AudioControl, AudioRead, AudioReadError, AudioSession, ChunkOutcome, ReadOutcome, SeekOutcome};
+use kithara_bufpool::{OverallBudget, Pool, PoolConfig, PoolSlot, SampleBuffer};
+use kithara_decode::TrackMetadata;
+use kithara_events::EventBus;
+use kithara_platform::{time::Duration, tokio::runtime::Builder};
+use kithara_resampler::NoResamplerBackend;
+use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec};
+
+#[derive(Pool)]
+struct AnalysisPools {
+    samples: PoolSlot<f32>,
+}
+
+struct OneChunk {
+    samples: Option<SampleBuffer>,
+    spec: AudioSpec,
+    bus: EventBus,
+    meta: TrackMetadata,
+}
+impl AudioRead for OneChunk {
+    fn next_chunk(&mut self) -> Result<ChunkOutcome, AudioReadError> {
+        let Some(samples) = self.samples.take() else { return Ok(ChunkOutcome::Eof { position: self.position() }); };
+        let info = AudioChunkInfo { spec: self.spec, frames: 8192, end_of_track: true, end_timestamp: Duration::from_millis(186), ..Default::default() };
+        Ok(ChunkOutcome::Chunk(Box::new(AudioChunk::new(info, samples))))
+    }
+    fn position(&self) -> Duration { if self.samples.is_some() { Duration::ZERO } else { Duration::from_millis(186) } }
+    fn read(&mut self, _buf: &mut [f32]) -> Result<ReadOutcome, AudioReadError> { Ok(ReadOutcome::Eof { position: self.position() }) }
+    fn read_planar<'a>(&mut self, _out: &'a mut [&'a mut [f32]]) -> Result<ReadOutcome, AudioReadError> { Ok(ReadOutcome::Eof { position: self.position() }) }
+    fn spec(&self) -> AudioSpec { self.spec }
+}
+impl AudioSession for OneChunk {
+    fn duration(&self) -> Option<Duration> { Some(Duration::from_millis(186)) }
+    fn event_bus(&self) -> &EventBus { &self.bus }
+    fn metadata(&self) -> &TrackMetadata { &self.meta }
+}
+impl AudioControl for OneChunk {
+    fn seek(&mut self, target: Duration) -> Result<SeekOutcome, AudioReadError> { Ok(SeekOutcome::Landed { target, landed_at: Duration::ZERO }) }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let rate = NonZeroU32::new(44_100).expect("non-zero rate");
+    let pools = AnalysisPools::builder(OverallBudget(16 * 1024 * 1024)).samples(PoolConfig::builder().max_buffers(64).build()).build()?;
+    let mut samples = pools.get_with_len::<f32>(8192 * 2)?;
+    for (i, slot) in samples.iter_mut().enumerate() { *slot = ((i / 2) as f32 * 0.05).sin() * 0.5; }
+    let reader = OneChunk { samples: Some(samples), spec: AudioSpec::new(2, rate), bus: EventBus::new(16), meta: TrackMetadata::default() };
+    let builder = AnalyzerBuilder::<NoResamplerBackend, _>::new(pools).with_waveform(NonZeroU32::MIN);
+    let worker = AnalysisWorker::new(AnalysisWorkerConfig::for_builder(builder).build());
+    let (_rx, _producer, done) = worker.analyze(Box::new(reader), "track-1".into(), rate, 0, AnalysisDemand::WAVEFORM)?;
+
+    let AnalysisOutcome::Complete(progress) = Builder::new_current_thread().enable_all().build()?.block_on(done.outcome()) else {
+        panic!("expected complete waveform pass");
+    };
+    assert!(!progress.analysis().waveform().expect("waveform computed").is_empty());
+    Ok(())
+}
 ```
 
 ## Key Types

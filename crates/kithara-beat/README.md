@@ -21,25 +21,32 @@ MIT-licensed; this crate keeps that attribution.
 
 ## Usage
 
-```rust,no_run
-use kithara_beat::{BeatThis, RawBeats};
-# use kithara_bufpool::{HasPool, PoolRegion};
-# fn demo<S: HasPool<f32>>(
-#     mel_bytes: &[u8],
-#     beat_bytes: &[u8],
-#     pools: PoolRegion<S>,
-#     mono_22050: &[f32],
-# ) -> Result<(), Box<dyn std::error::Error>> {
+`SpectralBeats` runs under the `dsp` feature without external model files (`BeatThis` under `nn` takes `.rten` model weights):
 
-let bt = BeatThis::builder()
-    .mel_model(mel_bytes)
-    .beat_model(beat_bytes)
-    .pools(pools.clone())
-    .build()?;
-let raw: RawBeats = bt.analyze(&mono_22050)?;
-# let _ = raw;
-# Ok(())
-# }
+```rust
+use std::f32::consts::TAU;
+
+use kithara_beat::{SpectralBeats, Tempo};
+use kithara_bufpool::{OverallBudget, Pool, PoolConfig, PoolSlot};
+
+#[derive(Pool)]
+struct BeatPools { samples: PoolSlot<f32> }
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let pools = BeatPools::builder(OverallBudget(16 * 1024 * 1024))
+        .samples(PoolConfig::builder().max_buffers(64).build())
+        .build()?;
+    let mut mono = vec![0.0_f32; 22_050 * 6];
+    for beat in 0..12 {
+        let start = beat * 11_025;
+        for i in 0..440 {
+            mono[start + i] = (TAU * 200.0 * i as f32 / 22_050.0).sin() * (-(i as f32) / 120.0).exp();
+        }
+    }
+    let raw = SpectralBeats::new(pools, Tempo::default())?.analyze(&mono)?;
+    assert!(raw.beats.len() >= 8);
+    Ok(())
+}
 ```
 
 ## Key Types
