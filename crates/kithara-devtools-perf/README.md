@@ -20,22 +20,13 @@ Performance suite execution, benchmark dispatch/pre-flight, slow-test ranking, a
 
 Consumed by `kithara-devtools` (`just perf` and `just perf compare`).
 
-```rust,no_run
-use clap::Parser;
-use kithara_devtools_context::Ctx;
-use kithara_devtools_perf::{PerfArgs, run};
-
-#[derive(Parser)]
-struct Cli {
-    #[command(flatten)]
-    perf: PerfArgs,
-}
-
-let cli = Cli::try_parse_from(["perf", "bench"])?;
-let ctx = Ctx::load()?;
-run(&cli.perf, &ctx)?;
-# Ok::<(), anyhow::Error>(())
+```sh
+just perf run
+just perf suite
+just perf compare
 ```
+
+Runs perf targets and prints suite timings, slow-test rankings, or allocation baseline deltas.
 
 ## Key Types
 

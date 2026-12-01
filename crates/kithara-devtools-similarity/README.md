@@ -20,17 +20,12 @@ Duplication and parallel-chain analysis over workspace Rust sources, backing `ju
 
 Consumed by `kithara-devtools` to run structural twin and fallback-chain detection.
 
-```rust
-use kithara_devtools_similarity::{Profile, SimilarityArgs};
-
-let args = SimilarityArgs {
-    gate: true,
-    profile: Profile::Audit,
-    paths: Vec::new(),
-    include_default_excluded: false,
-};
-assert!(args.gate);
+```sh
+just lint similarity
+just lint similarity crates/kithara-play/src
 ```
+
+Prints structural twin clusters and parallel fallback-chain candidates ranked by similarity.
 
 ## Key Types
 

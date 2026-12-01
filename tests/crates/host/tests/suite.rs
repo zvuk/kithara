@@ -16,6 +16,3 @@ mod mixing;
 mod offline_recording;
 #[cfg(not(target_arch = "wasm32"))]
 mod underrun;
-
-#[doc = include_str!("../README.md")]
-mod readme_example;

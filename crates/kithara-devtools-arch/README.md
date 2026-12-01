@@ -20,15 +20,13 @@ Declarative architectural fitness checks for workspace layering, module density,
 
 Invoked by `kithara-devtools` under `lint arch` (`just lint arch`).
 
-```rust,no_run
-use kithara_devtools_arch::{ArchArgs, run};
-use kithara_devtools_context::Ctx;
-
-let ctx = Ctx::load()?;
-let args = ArchArgs::default();
-run(&args, &ctx)?;
-# Ok::<(), anyhow::Error>(())
+```sh
+just lint arch
+just lint arch --path crates/kithara-play/src
+just lint arch --fix --apply
 ```
+
+Prints deny/warn/regression counts against `.config/arch/baseline.toml` and exits non-zero on new violations.
 
 ## Key Types
 

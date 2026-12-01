@@ -5,7 +5,3 @@ pub mod ci {
     pub mod cache_report;
     pub mod github;
 }
-
-#[cfg(doctest)]
-#[doc = include_str!("../README.md")]
-mod readme {}

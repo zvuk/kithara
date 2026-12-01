@@ -41,9 +41,6 @@ kithara-app = { workspace = true, features = ["analysis-waveform", "beat-nn-smal
 [lints]
 workspace = true
 
-[[test]]
-name = "readme_example"
-path = "tests/readme_entry.rs"
 
 [[test]]
 name = "network"

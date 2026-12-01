@@ -20,22 +20,12 @@ Repeated stress-lane execution, system/pressure telemetry, evidence correlation,
 
 Consumed by `kithara-devtools` and `xtask` (`just test stress`, `just ci stress`, `just ci stress-report`).
 
-```rust,no_run
-use clap::Parser;
-use kithara_devtools_context::Ctx;
-use kithara_devtools_stress::{StressCommand, run_command};
-
-#[derive(Parser)]
-struct Cli {
-    #[command(subcommand)]
-    command: StressCommand,
-}
-
-let cli = Cli::try_parse_from(["stress", "run"])?;
-let ctx = Ctx::load()?;
-run_command(&cli.command, &ctx)?;
-# Ok::<(), anyhow::Error>(())
+```sh
+just ci stress --help
+just ci stress-report --help
 ```
+
+Runs repeated stress iterations with host pressure telemetry and prints pass/fail counts plus a Markdown evidence report.
 
 ## Key Types
 

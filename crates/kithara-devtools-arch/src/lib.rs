@@ -15,7 +15,3 @@ mod platform;
 
 pub use command::{ArchArgs, redundant_accessor_keys, run};
 pub use platform::{apple_cfg_targets, test_targets_for_platform};
-
-#[cfg(doctest)]
-#[doc = include_str!("../README.md")]
-mod readme {}

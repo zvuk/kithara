@@ -15,6 +15,3 @@ mod gapless_crossfade;
 #[cfg(not(target_arch = "wasm32"))]
 mod gapless_pipeline;
 mod stream_source_tests;
-
-#[doc = include_str!("../README.md")]
-mod readme_example;

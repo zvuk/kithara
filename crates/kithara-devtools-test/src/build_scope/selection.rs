@@ -46,17 +46,16 @@ fn apply_doc_test_metadata(
         orig_packages
     } else {
         let workspace_packages = metadata.workspace_packages();
-        let selected: Vec<&Package> = caller_packages
-            .iter()
-            .filter_map(|name| {
-                workspace_packages
-                    .iter()
-                    .copied()
-                    .find(|pkg| pkg.name == name)
-            })
-            .collect();
-        if selected.len() != caller_packages.len() {
-            return Ok(lane);
+        let mut selected = Vec::with_capacity(caller_packages.len());
+        for name in &caller_packages {
+            let Some(pkg) = workspace_packages
+                .iter()
+                .copied()
+                .find(|pkg| pkg.name == name)
+            else {
+                bail!("doc lane received unknown workspace package `{name}`");
+            };
+            selected.push(pkg);
         }
         let selected_names: BTreeSet<String> =
             selected.iter().map(|pkg| pkg.name.to_string()).collect();

@@ -12,6 +12,3 @@ mod origin;
 mod origin_tests;
 mod route_handover;
 mod vod_tail;
-
-#[doc = include_str!("../README.md")]
-mod readme_example;

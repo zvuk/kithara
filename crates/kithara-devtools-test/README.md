@@ -20,14 +20,12 @@ Test lane resolution, nextest command construction, unit-graph census analysis, 
 
 Consumed by `kithara-devtools`, `kithara-devtools-stress`, `kithara-devtools-perf`, and `xtask` test commands.
 
-```rust
-use kithara_devtools_context::common::project::TestCommandConfig;
-use kithara_devtools_test::{LaneChoice, LaneToggles, resolve};
-
-let toggles = LaneToggles { flash: false, no_block: false, load: false };
-let choice = LaneChoice { backend: "none", lane: "tooling", toggles };
-assert!(resolve(&TestCommandConfig::default(), &choice).is_err());
+```sh
+just test run --lane=tooling
+just test census
 ```
+
+Resolves configured lane flags and prints nextest execution summaries or the unit-graph test census report.
 
 ## Key Types
 

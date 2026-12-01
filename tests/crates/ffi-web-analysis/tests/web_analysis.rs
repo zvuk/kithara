@@ -512,7 +512,3 @@ where
     }
     None
 }
-
-#[cfg(feature = "browser")]
-#[doc = include_str!("../README.md")]
-mod readme_example;

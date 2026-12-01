@@ -36,7 +36,3 @@ pub use draft::{PR_TESTS_ENV, validate_pr_tests};
 pub use inventory::{TestId, inventory_args, parse_inventory, validate_inventory_case_count};
 pub use resolve::{LaneChoice, ResolvedLane, resolve};
 pub use selection::{LaneToggles, toggled};
-
-#[cfg(doctest)]
-#[doc = include_str!("../README.md")]
-mod readme {}

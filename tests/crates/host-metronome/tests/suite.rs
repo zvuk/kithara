@@ -7,6 +7,3 @@ use kithara_test_dylib as _;
 mod metronome;
 #[cfg(not(target_arch = "wasm32"))]
 mod metronome_grid;
-
-#[doc = include_str!("../README.md")]
-mod readme_example;

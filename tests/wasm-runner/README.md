@@ -8,7 +8,6 @@ the page (`run_in_browser`) or in a dedicated worker
 (`run_in_dedicated_worker`).
 
 ```sh
-wasm_test_runner --help
 CHROMEDRIVER=/path/to/chromedriver \
   cargo +nightly test --target wasm32-unknown-unknown -p <crate> -- [FILTER] [--exact] [--include-ignored]
 ```

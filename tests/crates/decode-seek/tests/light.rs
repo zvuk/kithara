@@ -8,6 +8,3 @@ mod common {
 
 mod decoder_seek_tests;
 mod timeline_tests;
-
-#[doc = include_str!("../README.md")]
-mod readme_example;

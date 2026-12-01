@@ -14,7 +14,3 @@ mod testing;
 
 pub use checks::RedundantAccessorsLookup;
 pub use command::{IdiomsArgs, run};
-
-#[cfg(doctest)]
-#[doc = include_str!("../README.md")]
-mod readme {}

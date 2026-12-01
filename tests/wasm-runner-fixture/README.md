@@ -9,10 +9,7 @@ The browser lanes build them with `--no-run` and pass their paths to the
 
 ## Usage
 
-```rust,no_run
-pub(crate) fn is_cross_origin_isolated() -> Option<bool> {
-    js_sys::Reflect::get(&js_sys::global(), &"crossOriginIsolated".into())
-        .ok()
-        .and_then(|value| value.as_bool())
-}
+```sh
+just test wasm
+cargo +nightly test --target wasm32-unknown-unknown -p kithara-wasm-runner-fixture --no-run
 ```

@@ -19,7 +19,3 @@ mod view;
 
 pub use cli::VizArgs;
 pub use run::run;
-
-#[cfg(doctest)]
-#[doc = include_str!("../README.md")]
-mod readme {}

@@ -20,14 +20,13 @@ Quality assessment synthesis, Quality Lab analyzer integration, LCOM4 cohesion m
 
 Consumed by `kithara-devtools` (`just quality` and `just ci report`).
 
-```rust,no_run
-use kithara_devtools_context::Ctx;
-use kithara_devtools_quality::{QualityCommand, run};
-
-let ctx = Ctx::load()?;
-run(&QualityCommand::RstestAudit, &ctx)?;
-# Ok::<(), anyhow::Error>(())
+```sh
+just quality assess
+just quality lab list
+just ci report --artifacts target/ci-artifacts
 ```
+
+Prints assessment scores, available Quality Lab analyzers/budgets, or the consolidated Markdown CI report path.
 
 ## Key Types
 

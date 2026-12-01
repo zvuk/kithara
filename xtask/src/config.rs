@@ -1851,88 +1851,25 @@ timeout_minutes = 30
 
     #[test]
     fn ready_only_requires_merge_request_without_branch() {
-        let valid_ctx = ctx_from_config(
-            r#"
-[ext.ci]
-pins = "ci-pins.toml"
+        let validate = |kinds: &str| {
+            let toml = format!(
+                "[ext.ci]\npins = \"ci-pins.toml\"\n[ext.ci.lanes.doc]\ncache_group = \"linux\"\n\
+                 label = \"Linux\"\nos = \"linux\"\nprogram = \"just\"\n\
+                 steps = [{{ args = [\"test\"], label = \"doc\" }}]\nrole = \"gate\"\n\
+                 ready_only = true\nkinds_gitlab = []\nkinds_github = {kinds}\ntimeout_minutes = 30\n"
+            );
+            KitharaExt::from_ctx(&ctx_from_config(&toml))
+                .expect("parse ready_only config")
+                .ci
+                .validate()
+        };
 
-[ext.ci.lanes.doc]
-cache_group = "linux"
-label = "Linux"
-os = "linux"
-program = "just"
-steps = [{ args = ["test"], label = "doc" }]
-role = "gate"
-ready_only = true
-kinds_gitlab = []
-kinds_github = ["main", "merge-request", "nightly"]
-timeout_minutes = 30
-"#,
-        );
-        KitharaExt::from_ctx(&valid_ctx)
-            .expect("parse valid ready_only config")
-            .ci
-            .validate()
-            .expect("valid ready_only config");
-
-        let branch_ctx = ctx_from_config(
-            r#"
-[ext.ci]
-pins = "ci-pins.toml"
-
-[ext.ci.lanes.doc]
-cache_group = "linux"
-label = "Linux"
-os = "linux"
-program = "just"
-steps = [{ args = ["test"], label = "doc" }]
-role = "gate"
-ready_only = true
-kinds_gitlab = []
-kinds_github = ["branch", "merge-request"]
-timeout_minutes = 30
-"#,
-        );
-        let branch_err = KitharaExt::from_ctx(&branch_ctx)
-            .expect("parse ready_only with branch")
-            .ci
-            .validate()
-            .expect_err("ready_only lane must not schedule branch");
-        assert!(
-            branch_err
-                .to_string()
-                .contains("must not schedule `branch`"),
-            "{branch_err}"
-        );
-
-        let missing_mr_ctx = ctx_from_config(
-            r#"
-[ext.ci]
-pins = "ci-pins.toml"
-
-[ext.ci.lanes.doc]
-cache_group = "linux"
-label = "Linux"
-os = "linux"
-program = "just"
-steps = [{ args = ["test"], label = "doc" }]
-role = "gate"
-ready_only = true
-kinds_gitlab = []
-kinds_github = ["main"]
-timeout_minutes = 30
-"#,
-        );
-        let missing_mr_err = KitharaExt::from_ctx(&missing_mr_ctx)
-            .expect("parse ready_only without merge-request")
-            .ci
-            .validate()
-            .expect_err("ready_only lane must schedule merge-request");
-        assert!(
-            missing_mr_err
-                .to_string()
-                .contains("does not schedule `merge-request`"),
-            "{missing_mr_err}"
-        );
+        validate("[\"main\", \"merge-request\", \"nightly\"]").expect("valid ready_only config");
+        let b = validate("[\"branch\", \"merge-request\"]").expect_err("branch");
+        let bs = b.to_string();
+        assert!(bs.contains("must not schedule `branch`"), "{bs}");
+        let m = validate("[\"main\"]").expect_err("merge-request");
+        let ms = m.to_string();
+        assert!(ms.contains("does not schedule `merge-request`"), "{ms}");
     }
 }

@@ -20,18 +20,12 @@ Idiomatic Rust AST checks and comment-preserving autofixes (`derivable_*`, guard
 
 Invoked by `kithara-devtools` under `lint idioms` (`just lint idioms`).
 
-```rust,no_run
-use std::collections::BTreeSet;
-
-use kithara_devtools_context::Ctx;
-use kithara_devtools_idioms::{IdiomsArgs, RedundantAccessorsLookup, run};
-
-let no_accessors: RedundantAccessorsLookup = |_, _, _| Ok(BTreeSet::new());
-let ctx = Ctx::load()?;
-let args = IdiomsArgs::default();
-run(&args, &ctx, no_accessors)?;
-# Ok::<(), anyhow::Error>(())
+```sh
+just lint idioms
+just lint idioms --fix
 ```
+
+Prints AST idiom findings against `.config/idioms/baseline.toml`, or applies comment-preserving rewrites under `--fix`.
 
 ## Key Types
 

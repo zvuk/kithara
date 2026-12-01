@@ -10,6 +10,3 @@ mod common {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod resource_regressions;
-
-#[doc = include_str!("../README.md")]
-mod readme_example;

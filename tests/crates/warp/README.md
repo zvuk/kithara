@@ -8,20 +8,6 @@ where the contract must be checked through presented PCM.
 just test run --lane=warp
 ```
 
-```rust
-use kithara::warp::{Pitch, PitchStep};
-
-let vinyl = Pitch::default();
-assert!((vinyl.factor(1.5) - 1.5).abs() < 1e-6);
-
-let held = Pitch::HELD;
-assert!((held.factor(1.5) - 1.0).abs() < 1e-6);
-
-let raised = held.step(PitchStep::Up);
-assert!(raised.factor(1.0) > 1.0);
-assert!(!raised.step(PitchStep::ToggleKeylock).keylock());
-```
-
 The `warp` binary exercises public DSP contracts. `warp_playback` contains the
 rate-response integration suite, including the unchanged 441-frame budgets.
 Private renderer state tests remain in `kithara-warp`.

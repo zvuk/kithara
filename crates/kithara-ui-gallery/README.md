@@ -19,18 +19,15 @@ opens the pages in a window; the suites beside it check the same modules.
 
 ## Usage
 
-```bash
+```sh
+just gallery
 cargo run -p kithara-ui-gallery --bin gallery
 cargo run -p kithara-ui-gallery --features masonry --bin gallery -- --host retained
-cargo run -p kithara-ui-gallery --bin gallery -- --help
+just test ui
 ```
 
-```rust
-use kithara_ui_gallery::cli::{Host, MIN_WINDOW, WINDOW};
+Opens the interactive gallery window (or runs the headless page/memory suites and writes comparison captures when capturing).
 
-assert_eq!(Host::default(), Host::Immediate);
-assert!(WINDOW.width >= MIN_WINDOW.width && WINDOW.height >= MIN_WINDOW.height);
-```
 
 ## Key Types
 

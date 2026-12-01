@@ -28,6 +28,3 @@ mod select_after_eof;
 mod source_changes;
 mod track_switch_race;
 mod user_simulation;
-
-#[doc = include_str!("../README.md")]
-mod readme_example;

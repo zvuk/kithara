@@ -20,22 +20,11 @@ Static and runtime architecture graph builder, LOD projection exporter, and Merm
 
 Consumed by `kithara-devtools` under the `viz` feature.
 
-```rust,no_run
-use clap::Parser;
-use kithara_devtools_context::Ctx;
-use kithara_devtools_viz::{VizArgs, run};
-
-#[derive(Parser)]
-struct Cli {
-    #[command(flatten)]
-    viz: VizArgs,
-}
-
-let cli = Cli::try_parse_from(["viz"])?;
-let ctx = Ctx::load()?;
-run(&cli.viz, &ctx)?;
-# Ok::<(), anyhow::Error>(())
+```sh
+just arch viz
 ```
+
+Generates workspace architecture views and prints the path to `manifest.json`, LOD graphs, and Mermaid diagrams.
 
 ## Key Types
 

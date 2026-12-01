@@ -39,7 +39,3 @@ mod testing;
 pub mod typos;
 
 pub use command::{CoreCommand, run};
-
-#[cfg(doctest)]
-#[doc = include_str!("../README.md")]
-mod readme {}

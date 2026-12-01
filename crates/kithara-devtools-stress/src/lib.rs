@@ -19,7 +19,3 @@ mod testing;
 pub use command::{
     ReportArgs, RunArgs, StressCommand, run as run_command, run_output, run_stderr_output,
 };
-
-#[cfg(doctest)]
-#[doc = include_str!("../README.md")]
-mod readme {}

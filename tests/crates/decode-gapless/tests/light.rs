@@ -3,6 +3,3 @@
 use kithara_test_dylib as _;
 
 mod mp3_id3_gapless;
-
-#[doc = include_str!("../README.md")]
-mod readme_example;

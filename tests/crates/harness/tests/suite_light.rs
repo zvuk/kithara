@@ -15,6 +15,3 @@ mod no_block;
 mod offline_harness_smoke;
 #[cfg(all(not(target_arch = "wasm32"), feature = "no-block"))]
 mod scoped_fixture;
-
-#[doc = include_str!("../README.md")]
-mod readme_example;

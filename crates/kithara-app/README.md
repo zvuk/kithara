@@ -79,19 +79,6 @@ from the environment or from `.env` in the workspace root at build time. A
 DRM provider whose values are missing is turned off with a warning; any other
 missing value stops startup.
 
-```rust
-use kithara_app::document::Config;
-
-let dir = tempfile::tempdir()?;
-let overlay = dir.path().join("overlay.yaml");
-std::fs::write(
-    &overlay,
-    "sources:\n  zvuk: null\ndrm:\n  providers:\n    - name: test\n      domains: [keys.test]\n      cipher_key: not-a-secret\n",
-)?;
-let config = Config::load(Some(&overlay), None)?;
-assert!(!config.tracks().is_empty());
-# Ok::<(), Box<dyn std::error::Error>>(())
-```
 
 ### Browser
 

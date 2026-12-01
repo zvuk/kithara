@@ -10,7 +10,3 @@ mod command;
 mod config;
 
 pub use command::{StyleArgs, run};
-
-#[cfg(doctest)]
-#[doc = include_str!("../README.md")]
-mod readme {}

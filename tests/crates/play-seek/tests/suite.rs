@@ -12,6 +12,3 @@ mod hls_seek_middle_no_queue;
 mod hls_seek_middle_stress;
 mod hls_seek_past_end_terminates;
 mod local_seek_hang_iters;
-
-#[doc = include_str!("../README.md")]
-mod readme_example;

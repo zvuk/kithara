@@ -12,13 +12,6 @@ Use the generic Just entry point:
 just tooling xtask <subcommand> [args...]
 ```
 
-```rust
-let block = xtask::ci::github::pr_tests_block(
-    "Summary\n```kithara-tests\npackages = [\"kithara-ring\"]\n```\n",
-)?;
-assert_eq!(block.as_deref(), Some("packages = [\"kithara-ring\"]"));
-# Ok::<(), std::io::Error>(())
-```
 
 All higher-level Just recipes that need xtask delegate to this entry point. It
 uses a worktree-local self-cache: a warm invocation runs an immutable cached

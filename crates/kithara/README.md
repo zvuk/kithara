@@ -31,9 +31,10 @@ the same name (`kithara::hls`, `kithara::play`, `kithara::queue`, ...).
 ## Usage
 
 Play a list of tracks on the default audio device (features `queue` and the
-defaults). The pool schema derive names the crate that owns the pool types, so
-a crate that depends on the facade declares its schema against
-`kithara::bufpool`:
+defaults). The snippet stays `no_run` because executing it opens an audio output
+device and fetches remote URLs. The pool schema derive names the crate that owns
+the pool types, so a crate that depends on the facade declares its schema
+against `kithara::bufpool`:
 
 ```rust,no_run
 use kithara::bufpool::{OverallBudget, Pool, PoolConfig, PoolSlot};
@@ -72,8 +73,6 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     kithara::platform::tokio::signal::ctrl_c().await?;
     Ok(())
 }
-
-# let _ = run();
 ```
 
 ## Features

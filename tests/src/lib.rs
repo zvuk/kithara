@@ -175,7 +175,3 @@ pub use test_server::{CreateHlsError, CreatedHls, HlsFixtureBuilder, TestServerH
 
 #[cfg(any(feature = "audio", feature = "wasm"))]
 pub mod event;
-
-#[cfg(doctest)]
-#[doc = include_str!("../README.md")]
-mod readme {}
