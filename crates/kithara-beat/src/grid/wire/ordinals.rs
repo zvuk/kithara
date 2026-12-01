@@ -9,7 +9,7 @@ use serde::{
     },
 };
 
-use super::{GridBeat, offset};
+use crate::grid::GridBeat;
 
 pub(super) enum Ordinals {
     Counted(Counted),
@@ -110,4 +110,10 @@ impl Ordinals {
         }
         Ok(first)
     }
+}
+
+pub(super) fn offset(ordinal: i64, first: i64) -> Option<f64> {
+    let value = ordinal.checked_sub(first)?;
+    let scalar = value.to_f64()?;
+    (scalar.to_i64() == Some(value)).then_some(scalar)
 }

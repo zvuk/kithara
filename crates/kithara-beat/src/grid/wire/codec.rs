@@ -1,14 +1,13 @@
 use std::borrow::Cow;
 
 use kithara_sync::Meter;
-use num_traits::ToPrimitive;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
 
-use super::{BeatGridState, GridBeat, GridDownbeat, RawBeatGrid};
-use crate::consts;
-
-mod ordinals;
-use ordinals::Ordinals;
+use super::ordinals::{Ordinals, offset};
+use crate::{
+    consts,
+    grid::{BeatGridState, GridBeat, GridDownbeat, RawBeatGrid},
+};
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename = "RawBeatGrid")]
@@ -153,12 +152,6 @@ fn period(bpm: f64) -> Option<f64> {
     }
     let period = 60.0 / bpm;
     (period.is_finite() && period > 0.0).then_some(period)
-}
-
-fn offset(ordinal: i64, first: i64) -> Option<f64> {
-    let value = ordinal.checked_sub(first)?;
-    let scalar = value.to_f64()?;
-    (scalar.to_i64() == Some(value)).then_some(scalar)
 }
 
 fn rounded(phase: f64, period: f64, offset: f64) -> f64 {
