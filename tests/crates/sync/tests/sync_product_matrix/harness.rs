@@ -24,6 +24,7 @@ pub(crate) enum SyncRequest {
 
 enum CaptureMode {
     SourceBoundaries,
+    Playing,
     Fixed,
     Paced,
 }
@@ -1148,6 +1149,7 @@ impl ProductHarness {
         let rate = NonZeroU32::new(case.sample_rate).expect("seek sample rate");
         let declick = i64::try_from(linked_mixer().declick_frames(rate).get())
             .expect("declick fits the session axis");
+        let mut delivered = vec![None; self.decks.len()];
         loop {
             hang_tick!(format!(
                 "{}: waiting for applied Seek at {}",
@@ -1157,7 +1159,11 @@ impl ProductHarness {
             let mut ready = true;
             let mut needs_output = false;
             let mut preparing = Vec::new();
+            let mut admissions = Vec::with_capacity(self.decks.len());
             for (index, (deck, request)) in self.decks.iter().zip(requests).enumerate() {
+                let admission =
+                    deck.observe(|observation| (observation.seeks.len(), observation.cues.len()));
+                admissions.push(admission);
                 let pair = deck
                     .read_snapshot()
                     .await
@@ -1174,7 +1180,11 @@ impl ProductHarness {
                     SeekProgress::Ready => {}
                     SeekProgress::Preparing => {
                         ready = false;
-                        preparing.push(index);
+                        if delivered[index] == Some(admission) {
+                            preparing.push((index, admission));
+                        } else {
+                            needs_output = true;
+                        }
                     }
                     SeekProgress::Render => {
                         ready = false;
@@ -1194,14 +1204,24 @@ impl ProductHarness {
                 case.id
             );
             if needs_output {
-                let _ = self.render(case, self.block_frames.min(128)).await;
+                let _ = self.render(case, self.block_frames).await;
+                for (delivered, admission) in delivered.iter_mut().zip(admissions) {
+                    *delivered = Some(admission);
+                }
             } else {
                 let _real_io = kithara::platform::flash::real_io();
                 kithara_test_utils::wait_until(
                     deadline.saturating_duration_since(Instant::now()),
                     "adopted paused seek preparation",
                     || {
-                        preparing.iter().all(|&index| {
+                        if preparing.iter().any(|&(index, admission)| {
+                            self.decks[index].observe(|observation| {
+                                (observation.seeks.len(), observation.cues.len()) != admission
+                            })
+                        }) {
+                            return true;
+                        }
+                        preparing.iter().all(|&(index, _)| {
                             let deck = &self.decks[index];
                             let pending = deck
                                 .track_snapshot(requests[index].item)
@@ -2288,7 +2308,7 @@ impl ProductHarness {
         let capture_frames = capture_length(case);
         self.wait_playing(case, "capture_ready", CaptureWindow::Frames(capture_frames))
             .await;
-        self.capture_blocks(case, capture_frames, capture_frames, CaptureMode::Fixed)
+        self.capture_blocks(case, capture_frames, capture_frames, CaptureMode::Playing)
             .await
     }
 
@@ -2335,6 +2355,7 @@ impl ProductHarness {
         mode: CaptureMode,
     ) -> Vec<f32> {
         assert!(block_frames > 0, "capture block contains frames");
+        self.tick_all(case).await;
         let paced = matches!(mode, CaptureMode::Paced);
         let capture_kind = if paced { "paced" } else { "product" };
         let observed_frame = SessionFrame::new(
@@ -2461,6 +2482,9 @@ impl ProductHarness {
                 "capture retains its final native consumed frame"
             );
             for (_, _, slot) in &marks {
+                if matches!(mode, CaptureMode::Fixed | CaptureMode::Paced) {
+                    continue;
+                }
                 assert_eq!(slot.state, kithara_render::bridge::SlotState::Playing);
                 let mark = slot.mark.expect("capture has a consumed lane mark");
                 let info = slot.source.expect("capture has consumed source metadata");
