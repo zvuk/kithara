@@ -26,7 +26,7 @@ use crate::{
     ci::process::Process,
     config::{AndroidConfig, KitharaExt},
     consts,
-    test_server::{Port, TestServer},
+    test_server::TestServer,
 };
 
 #[derive(Clone, Debug, clap::Subcommand)]
@@ -628,12 +628,7 @@ fn run_tests(
         let process = ambient_process(&layout.workspace_root);
         server = Some(record.stage(
             "fixture_server",
-            TestServer::start(
-                &process,
-                Port::Ephemeral,
-                &evidence.server_log(),
-                Some(&cancel),
-            ),
+            TestServer::start(&process, &evidence.server_log(), Some(&cancel)),
         )?);
         let server = server.as_ref().context("started fixture server")?;
         reverse = Some(record.stage(

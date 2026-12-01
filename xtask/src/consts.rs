@@ -673,11 +673,6 @@ pub(crate) const APFS_LIST: &str = "\
 |       Capacity Quota:            300000002048 B (300.0 GB) (9.6% reached)\n\
 |       Sealed:                    No\n";
 
-/// The simulator shares the host network stack, so it reaches the server
-/// over loopback. The port is fixed because Apple simulator suites are
-/// serialized on the host, so another CI lane cannot bind it concurrently.
-pub(crate) const TEST_SERVER_PORT: u16 = 3444;
-
 /// Where `ci lane` tells the job's later steps the timing reports its build wrote are: the
 /// job's own temporary copy, told only when that build wrote one.
 pub(crate) const LANE_TIMINGS_ENV: &str = "KITHARA_LANE_TIMINGS";
