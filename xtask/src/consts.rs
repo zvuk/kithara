@@ -285,19 +285,42 @@ pub(crate) const EPOCH: &str = "1970-01-01T00:00:00Z";
 /// the old ones, while an edited or deleted entry can turn a run green without
 /// the code earning it.
 pub(crate) const CONTROL_PATHS: &[&str] = &[
+    ".cargo/",
     ".gitlab-ci.yml",
     ".gitlab/",
+    ".config/arch/",
+    ".config/ast-grep/",
     ".config/ci-pins.toml",
+    ".config/hakari.toml",
+    ".config/idioms/",
     ".config/just/",
     ".config/mutation-suites.toml",
     ".config/nextest.toml",
     // `production/main`'s compiler wrapper, judged from the base while a host
     // deployed from this branch serves main.
     ".config/sccache/",
+    ".config/similarity.toml",
+    ".config/style/",
+    ".config/tomlfmt.toml",
+    ".config/typos.toml",
     ".config/xtask.toml",
     "ci/",
+    "clippy.toml",
+    "crates/kithara-devtools/",
+    "crates/kithara-devtools-arch/",
+    "crates/kithara-devtools-context/",
+    "crates/kithara-devtools-idioms/",
+    "crates/kithara-devtools-quality/",
+    "crates/kithara-devtools-ratchet/",
+    "crates/kithara-devtools-similarity/",
+    "crates/kithara-devtools-style/",
+    "crates/kithara-devtools-test/",
+    "crates/kithara-ffi/.cargo/",
     "docker/",
     "justfile",
+    "rustfmt.toml",
+    "sgconfig.yml",
+    "tests/wasm-runner/",
     "xtask/",
 ];
 

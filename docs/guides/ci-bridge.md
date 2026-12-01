@@ -86,6 +86,24 @@ its matching trusted target policy and activate its bridge. Policy changes use
 the normal target-branch review path. Keep the size requirement in place and
 report rollout as incomplete until the required statuses are produced again.
 
+For authors outside `trusted_authors`, the bridge uses `CONTROL_PATHS` in
+`xtask/src/consts.rs` for both admission and restoration. This inventory covers
+Cargo execution configuration, the split test and lint tooling, the browser
+runner and their lint policy. A weakening change is rejected before GitLab
+dispatch. An admitted change runs with protected content and file presence
+restored from its recorded base. Product changes outside that inventory remain
+in the merged judged tree. Trusted authors keep the merged control changes.
+Mixed Cargo configuration follows this whole-file policy too.
+
+A control-inventory update takes effect when the bridge executable is replaced
+through the reviewed binary procedure above. Record its source revision and
+checksum together with a fresh untrusted verification's head, recorded base,
+judged commit and tree, and GitLab parent and child pipeline identities. Compare
+protected file content and presence in that judged tree with its recorded base.
+Keep previous verification results attributed to the bridge revision that
+produced them. Repository fixtures establish the restoration contract, while
+the installed artifact and fresh verification establish host acceptance.
+
 The trusted target must contain the required positive review-limit setting
 before activating an executable that reads it. A candidate PR's setting does
 not supply target policy. Verify Actions, checks and status access for each

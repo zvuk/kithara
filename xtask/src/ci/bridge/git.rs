@@ -1232,6 +1232,114 @@ mod tests {
         );
     }
 
+    fn judge_control_repository() -> (TempDir, GitRepo, String, String, Vec<&'static str>) {
+        let state = TempDir::new().unwrap();
+        let repo = GitRepo::new(state.path(), &config(state.path())).unwrap();
+        let work = state.path().join("work");
+        fs::create_dir_all(&work).unwrap();
+        git(&work, &["init", "--quiet", "--initial-branch=main"]);
+        git(&work, &["config", "user.email", "t@e.st"]);
+        git(&work, &["config", "user.name", "test"]);
+        git(&work, &["config", "commit.gpgsign", "false"]);
+        let mut paths = vec![
+            ".cargo/config.toml",
+            "crates/kithara-devtools/src/command.rs",
+            "crates/kithara-devtools-test/src/command.rs",
+        ];
+        paths.sort_unstable();
+        for path in &paths {
+            let file = work.join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, "enabled = true\n").unwrap();
+        }
+        let cargo = work.join(".cargo/config.toml");
+        let runner = "[target.wasm32-unknown-unknown]\nrunner = 'trusted-runner'\n";
+        fs::write(&cargo, runner).unwrap();
+        fs::write(work.join("src.rs"), "base product\n").unwrap();
+        let base = commit_review(&repo, &work);
+        for path in &paths {
+            fs::write(work.join(path), "enabled = false\n").unwrap();
+        }
+        fs::write(
+            cargo,
+            "[target.wasm32-unknown-unknown]\nrunner = 'changed-runner'\n\n[target.aarch64-apple-darwin]\nrunner = 'added-runner'\n",
+        )
+        .unwrap();
+        fs::remove_file(work.join("crates/kithara-devtools-test/src/command.rs")).unwrap();
+        fs::write(work.join(".cargo/[added].toml"), "enabled = false\n").unwrap();
+        fs::write(work.join("src.rs"), "updated product\n").unwrap();
+        fs::create_dir_all(work.join("tests/product")).unwrap();
+        fs::write(work.join("tests/product/case.rs"), "product test\n").unwrap();
+        let head = commit_review(&repo, &work);
+        (state, repo, base, head, paths)
+    }
+
+    #[test]
+    fn judge_control_inventory_covers_execution_and_lint_owners() {
+        let (state, repo, _base, base, _paths) = judge_control_repository();
+        let work = state.path().join("work");
+        let mut paths = vec![
+            ".cargo/config.toml",
+            ".config/arch/thresholds.toml",
+            ".config/ast-grep/check.yml",
+            ".config/hakari.toml",
+            ".config/idioms/thresholds.toml",
+            ".config/similarity.toml",
+            ".config/style/baseline.toml",
+            ".config/tomlfmt.toml",
+            ".config/typos.toml",
+            "clippy.toml",
+            "crates/kithara-devtools/src/command.rs",
+            "crates/kithara-devtools-arch/src/command.rs",
+            "crates/kithara-devtools-context/src/junit.rs",
+            "crates/kithara-devtools-idioms/src/command.rs",
+            "crates/kithara-devtools-quality/src/command.rs",
+            "crates/kithara-devtools-ratchet/src/command.rs",
+            "crates/kithara-devtools-similarity/src/command.rs",
+            "crates/kithara-devtools-style/src/command.rs",
+            "crates/kithara-devtools-test/src/command.rs",
+            "crates/kithara-ffi/.cargo/config.toml",
+            "rustfmt.toml",
+            "sgconfig.yml",
+            "tests/wasm-runner/src/main.rs",
+        ];
+        paths.sort_unstable();
+        for path in &paths {
+            let file = work.join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, "control input\n").unwrap();
+        }
+        fs::create_dir_all(work.join("crates/kithara-play/src")).unwrap();
+        fs::write(work.join("crates/kithara-play/src/lib.rs"), "product\n").unwrap();
+        let head = commit_review(&repo, &work);
+        assert_eq!(repo.changed_control_paths(&base, &head).unwrap(), paths);
+    }
+
+    #[test]
+    fn judge_execution_inputs_are_classified_before_dispatch() {
+        let (_state, repo, base, head, paths) = judge_control_repository();
+        assert_eq!(repo.weakening_control_paths(&base, &head).unwrap(), paths);
+        let mut changed = paths;
+        changed.push(".cargo/[added].toml");
+        changed.sort_unstable();
+        assert_eq!(repo.changed_control_paths(&base, &head).unwrap(), changed);
+    }
+
+    #[test]
+    fn judge_execution_inputs_use_recorded_base_content_and_presence() {
+        let (_state, repo, base, head, _paths) = judge_control_repository();
+        let restored = judged(&repo, &base, &head, true);
+        assert_eq!(
+            repo.moved_paths(&base, &restored).unwrap(),
+            ["src.rs", "tests/product/case.rs"]
+        );
+        assert_eq!(blob(&repo, &restored, "src.rs"), "updated product\n");
+        assert_eq!(
+            blob(&repo, &restored, "tests/product/case.rs"),
+            "product test\n"
+        );
+    }
+
     #[test]
     fn ignored_submodules_cannot_hide_control_gitlinks() {
         let (state, repo, base, product, _head, _additive) = repository();
