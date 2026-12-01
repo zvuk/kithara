@@ -55,9 +55,8 @@ impl PageApp {
             ReadValue::Waveform(view) => {
                 view.buckets.len().hash(&mut hasher);
                 for bucket in view.buckets {
-                    bucket.low.to_bits().hash(&mut hasher);
-                    bucket.mid.to_bits().hash(&mut hasher);
-                    bucket.high.to_bits().hash(&mut hasher);
+                    bucket.left.hash(&mut hasher);
+                    bucket.right.hash(&mut hasher);
                 }
             }
             _ => return None,
