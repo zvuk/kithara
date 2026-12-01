@@ -1013,7 +1013,8 @@ fn a_refused_tempo_changes_neither_the_accepted_map_nor_the_settings() {
         .expect("invariant: the fixture queue room fits i64");
     let first = block_frame(2);
     for offset in 0..room {
-        accepted(&mut state, 60.0, at(first + offset));
+        let bpm = if offset % 2 == 0 { 60.0 } else { 75.0 };
+        accepted(&mut state, bpm, at(first + offset));
     }
     assert!(matches!(
         configure(
