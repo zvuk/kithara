@@ -67,7 +67,6 @@ pub(crate) struct LaneStat {
     pub(crate) min_ms: f64,
     pub(crate) failed: u32,
     pub(crate) repeats: u32,
-    #[serde(default)]
     pub(crate) clocks: BTreeMap<Clock, ClockStat>,
 }
 
