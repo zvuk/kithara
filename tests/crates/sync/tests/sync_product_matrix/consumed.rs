@@ -16,7 +16,7 @@ use kithara_test_utils::{
 
 use super::cases::CHANNELS;
 
-#[derive(Clone, Copy, Debug, kithara_derive::Mirror)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, kithara_derive::Mirror)]
 #[mirror(from = AudioChunkInfo)]
 pub(super) struct SourceIdentity {
     pub(super) spec: AudioSpec,

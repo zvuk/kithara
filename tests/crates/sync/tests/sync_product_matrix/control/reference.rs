@@ -377,7 +377,11 @@ impl ControlCapture {
         source: u128,
         rate: (u128, u128),
     ) -> Result<(), String> {
-        for output in 0..=span.output_frames() {
+        if !span.is_affine() {
+            return Err("control packet does not have a constant source advance".to_owned());
+        }
+        let last = span.output_frames();
+        for output in [0, last / 2, last] {
             let (actual, denominator) = span
                 .source_ratio_at(output)
                 .ok_or_else(|| "control packet has a missing constant-law coordinate".to_owned())?;
@@ -816,7 +820,6 @@ pub(in super::super) async fn capture(
             "provider control {target_bpm}: settling block {block}"
         ));
         let _ = harness.render(BLOCK_FRAMES).await;
-        let _ = harness.tick_and_drain().await;
         hang_reset!();
     }
     let mut captured = Vec::with_capacity(capture_frames * usize::from(CHANNELS));
@@ -849,7 +852,6 @@ pub(in super::super) async fn capture(
         let block = harness.render(frames).await;
         assert_eq!(block.len(), frames * usize::from(CHANNELS));
         captured.extend(block);
-        let _ = harness.tick_and_drain().await;
         points.push(observe(captured.len() / usize::from(CHANNELS), frames));
         hang_reset!();
     }

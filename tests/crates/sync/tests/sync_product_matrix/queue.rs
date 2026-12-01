@@ -32,6 +32,7 @@ use super::{
 
 const RATE: u32 = 48_000;
 const BLOCK: usize = 512;
+const MASTER_TAP_FRAMES: usize = BLOCK * 4;
 const SOURCE_BLOCK: usize = 8192;
 const SOURCES: &[&str] = &[
     "rhythm_wav_house_124_aligned",
@@ -818,6 +819,13 @@ fn reference(
     let mut source_seen = None;
     let mut expected = vec![0.0_f32; frames * 2];
     let mut gains = BTreeMap::new();
+    let mut recordings: Vec<_> = voices.iter().map(|voice| voice.decoded.lock()).collect();
+    let decoded: Vec<_> = recordings
+        .iter_mut()
+        .map(|recording| recording.view())
+        .collect();
+    let mut samplers = Vec::new();
+    samplers.resize_with(voices.len(), || None);
     for interval in intervals {
         if omit == Some(interval.voice) {
             continue;
@@ -838,8 +846,6 @@ fn reference(
             source_seen = Some(interval.voice);
             reported = Instant::now();
         }
-        let mut recording = voice.decoded.lock();
-        let decoded = recording.view();
         let source_start = u64::try_from(active.start - interval.start).expect("source offset");
         let source_end = u64::try_from(active.end - interval.start).expect("source endpoint");
         let span = interval
@@ -850,11 +856,17 @@ fn reference(
             })
             .expect("the admitted decoded basis projects the active source interval");
         {
-            let mut sample_source = decoded
-                .sampler_at_domain(interval.identity, [0, 1], interval.physical_domain.clone())
-                .unwrap_or_else(|error| {
-                    panic!("source {:?} session {}: {error}", voice.item, active.start)
-                });
+            let key = (interval.identity, interval.physical_domain.clone());
+            let cached = &mut samplers[interval.voice];
+            if cached.as_ref().is_none_or(|(previous, _)| previous != &key) {
+                let sampler = decoded[interval.voice]
+                    .sampler_at_domain(interval.identity, [0, 1], interval.physical_domain.clone())
+                    .unwrap_or_else(|error| {
+                        panic!("source {:?} session {}: {error}", voice.item, active.start)
+                    });
+                *cached = Some((key, sampler));
+            }
+            let (_, sample_source) = cached.as_mut().expect("sampler for this source interval");
             // A frame's endpoint is the next frame's start, so each coordinate is
             // projected once and carried into the following frame.
             let mut carried = None;
@@ -898,7 +910,6 @@ fn reference(
                 }
             }
         }
-        drop(recording);
     }
     let ceiling = f32::from(kithara::effects::LimiterConfig::default().ceiling());
     for sample in &mut expected {
@@ -1137,7 +1148,7 @@ impl QueueMusic {
             .await
             .expect("Host metronome");
         let master = host
-            .attach_tap(Tap::Master, BLOCK * 2 * 4)
+            .attach_tap(Tap::Master, MASTER_TAP_FRAMES * 2)
             .await
             .expect("actual Master tap");
         let label = artifact_label();
@@ -1336,9 +1347,10 @@ impl QueueMusic {
         let mut render_time = Duration::ZERO;
         let mut data = CapturedMusic::default();
         self.start_clock(&mut data).await;
-        for offset in (0..startup_frames).step_by(BLOCK - 1) {
-            self.render_block((startup_frames - offset).min(BLOCK - 1), &mut data)
-                .await;
+        for offset in (0..startup_frames).step_by(MASTER_TAP_FRAMES) {
+            let frames = (startup_frames - offset).min(MASTER_TAP_FRAMES);
+            let output = self.host.render(frames).await;
+            self.retain_rendered(frames, output, &mut data);
             hang_reset!();
         }
         self.deck.observe(|o| {
@@ -1720,17 +1732,15 @@ impl QueueMusic {
                 .loads
                 .iter()
                 .copied()
-                .filter(|(_, seq)| {
-                    observation
-                        .dispatcher
-                        .contains(&(*seq, LinkVerdict::Applied))
+                .filter(|load| {
+                    !data.answered.contains(load)
+                        && observation
+                            .dispatcher
+                            .contains(&(load.1, LinkVerdict::Applied))
                 })
                 .collect::<Vec<_>>()
         });
         for (item, load) in loads {
-            if data.answered.contains(&(item, load)) {
-                continue;
-            }
             let model = self
                 .voices
                 .iter()
@@ -1794,25 +1804,44 @@ impl QueueMusic {
     async fn settled_snapshot(&self) -> Vec<(LinkedSnapshot<TrackSnapshot>, SlotSnapshot)> {
         let position = self.host.position();
         let now = SessionFrame::new(i64::try_from(position).expect("Host frame"));
-        self.deck.read_snapshot().await;
+        let settlement_frontier = || {
+            self.deck.observe(|o| {
+                let settled = cue_preparations_settled(o)
+                    && o.speeds.iter().all(|speed| {
+                        !matches!(
+                            speed.before.status,
+                            kithara::play::TrackStatus::Playing { .. }
+                        ) || matches!(speed.at, When::At(at) if at > now)
+                            || o.placement_receipts.iter().any(|(item, origin, receipt)| {
+                                *item == speed.item
+                                    && *origin == LinkReceiptOrigin::Lane
+                                    && matches!(receipt,
+                                kithara::play::Settled::Applied { seq, .. }
+                                | kithara::play::Settled::Rejected { seq, .. }
+                                if *seq == speed.seq)
+                            })
+                            || native_end_precludes_speed(o.capture.as_ref(), speed.item, speed.at)
+                    });
+                settled.then_some((
+                    o.cue_curves.len(),
+                    o.ready_cues.len(),
+                    o.speeds.len(),
+                    o.placement_receipts.len(),
+                ))
+            })
+        };
+        let before = settlement_frontier();
+        let snapshot = self.deck.read_snapshot().await;
+        if before.is_some() && before == settlement_frontier() {
+            assert_eq!(
+                self.host.position(),
+                position,
+                "Lane settlement renders no PCM"
+            );
+            return snapshot;
+        }
         kithara_test_utils::wait_until(Duration::from_secs(5), "Queue Lane outcomes", || {
-            let settled = self.deck.observe(|o| {
-                cue_preparations_settled(o) && o.speeds.iter().all(|speed| {
-                    !matches!(
-                        speed.before.status,
-                        kithara::play::TrackStatus::Playing { .. }
-                    ) || matches!(speed.at, When::At(at) if at > now)
-                        || o.placement_receipts.iter().any(|(item, origin, receipt)| {
-                            *item == speed.item
-                                && *origin == LinkReceiptOrigin::Lane
-                                && matches!(receipt,
-                                    kithara::play::Settled::Applied { seq, .. }
-                                    | kithara::play::Settled::Rejected { seq, .. }
-                                    if *seq == speed.seq)
-                        })
-                        || native_end_precludes_speed(o.capture.as_ref(), speed.item, speed.at)
-                })
-            });
+            let settled = settlement_frontier().is_some();
             if !settled {
                 drop(
                     self.deck
@@ -2030,6 +2059,11 @@ impl QueueMusic {
 
     async fn render_block(&mut self, frames: usize, data: &mut CapturedMusic) -> Instant {
         let (started, output) = self.host.render_timed(frames).await;
+        self.retain_rendered(frames, output, data);
+        started
+    }
+
+    fn retain_rendered(&mut self, frames: usize, output: Vec<f32>, data: &mut CapturedMusic) {
         let block = self.master.drain();
         assert_eq!(self.master.drops(), 0, "Master tap retains every sample");
         assert_eq!(block.len(), frames * 2, "actual Master frame count");
@@ -2047,7 +2081,6 @@ impl QueueMusic {
         }
         data.output.extend(output);
         data.pcm.extend(block);
-        started
     }
 
     fn publish(
@@ -2101,7 +2134,7 @@ impl QueueMusic {
             },
             "source_ready_basis": events.iter().filter(|event| event.probe == "lane_source_ready")
                 .map(|event| event.fields().collect::<BTreeMap<_, _>>()).collect::<Vec<_>>(),
-            "cadence": "on-demand offline callbacks; Host max/Warp quantum 512, max pull 511; stop at actual packet interior then final frame and published Host beat boundaries; not device deadline stress"
+            "cadence": "on-demand offline callbacks; Host max/Warp quantum 512, audible pulls up to 511; stop at actual packet interior then final frame and published Host beat boundaries; not device deadline stress"
         });
         for tap in [&mut self.output_wav, &mut self.master_wav]
             .into_iter()

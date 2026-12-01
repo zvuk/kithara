@@ -32,13 +32,14 @@ async fn rhythmic_ladder(mode: AbrMode) -> PreparedSources {
         .segment_duration_secs(1.0)
         .custom_data(Arc::new(pcm.to_vec()))
         .init_data_per_variant(vec![init; 2])
-        .variant_bandwidths(vec![5_000_000, 1_000_000])
+        .variant_bandwidths(vec![40_000_000, 8_000_000])
         .codecs("wav".to_owned());
     if matches!(mode, AbrMode::Auto(_)) {
+        // The delayed 192,000-byte segment still measures about 60% of the upper rung.
         ladder = ladder.delay_rules(vec![DelayRule {
             variant: Some(0),
             segment_gte: Some(3),
-            delay_ms: 500,
+            delay_ms: 64,
             ..Default::default()
         }]);
     }
@@ -64,6 +65,8 @@ async fn a_synced_hls_rung_change_keeps_the_pcm_beat_grid(#[case] mode: AbrMode)
     let sources = rhythmic_ladder(mode).await;
     let case = SEQUENTIAL_SYNC.gridded();
     let second = usize::try_from(case.sample_rate).expect("fixture sample rate");
+    let wrong = pcm_oracle::prepared(&sources.provider().wrong_control_reference(0))
+        .expect("independent wrong-source control");
     let mut tracks = Vec::new();
     for switch in [false, true] {
         let mut rig =
@@ -105,8 +108,6 @@ async fn a_synced_hls_rung_change_keeps_the_pcm_beat_grid(#[case] mode: AbrMode)
                 "expected a managed downswitch, got {applied:?}"
             ),
         }
-        let wrong = pcm_oracle::prepared(&sources.provider().wrong_control_reference(0))
-            .expect("independent wrong-source control");
         let failures = rig.physical_failures(case, 0, &after, &wrong, None).await;
         assert!(failures.is_empty(), "switch={switch}: {failures:#?}");
         assert!(

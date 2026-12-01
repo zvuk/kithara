@@ -488,6 +488,16 @@ async fn real_track_product_rows_reach_the_pcm_oracle(
 }
 
 #[kithara::test(native, tokio, multi_thread, serial, timeout(Long))]
+#[case::synthetic(source_synthetic().await, FOUR_DECK_SYNC)]
+#[case::cross_style(source_cross_style_provider().await, CROSS_STYLE_SYNC)]
+async fn four_deck_product_mix_reaches_the_pcm_oracle(
+    #[case] provider: PreparedSources,
+    #[case] case: SyncCase,
+) {
+    run_with_decoder(case, provider, CUE, None, 0..4).await;
+}
+
+#[kithara::test(native, tokio, multi_thread, serial, timeout(Long))]
 #[case::hls_mp3_deck_0(source_hls_mp3_plain().await, CUE, FOUR_DECK_SYNC, 0)]
 #[case::hls_mp3_deck_1(source_hls_mp3_plain().await, CUE, FOUR_DECK_SYNC, 1)]
 #[case::hls_mp3_deck_2(source_hls_mp3_plain().await, CUE, FOUR_DECK_SYNC, 2)]
