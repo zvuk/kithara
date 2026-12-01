@@ -98,8 +98,6 @@ impl Gallery<'_> {
             "kithara-ui-gallery",
             "--bin",
             "gallery",
-            "--profile",
-            "test-release",
             "--features",
             "masonry",
             "--",
@@ -153,8 +151,6 @@ fn studio_command(root: &Path, dir: &Path, profile: &str) -> Command {
             "-p",
             "kithara-app",
             "--lib",
-            "--profile",
-            "test-release",
             "--no-default-features",
             "--features",
             "backend-cpal,masonry,stretch-signalsmith",
@@ -229,6 +225,7 @@ mod tests {
             ),
         ] {
             let args: Vec<_> = command.get_args().map(OsStr::to_string_lossy).collect();
+            assert_eq!(args.iter().filter(|arg| *arg == "--profile").count(), 1);
             assert_eq!(
                 args.iter()
                     .position(|arg| arg == "--profile")
