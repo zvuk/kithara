@@ -1,6 +1,6 @@
 ---
 name: pr
-description: Draft pull request descriptions from current branch commits and diffs using docs/workflows/pr-description.md.
+description: Use when drafting pull request descriptions from branch commits and diffs via docs/workflows/pr-description.md.
 metadata:
   author: kithara-team
   version: "1.0.0"

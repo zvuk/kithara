@@ -1,6 +1,6 @@
 ---
 name: run-kithara-app
-description: Build and run Kithara desktop app by default, or gallery, iOS, and Android demos when explicitly requested.
+description: Use when building or running Kithara desktop app by default, or gallery, iOS, and Android demos when asked.
 metadata:
   author: kithara-team
   version: "1.0.0"
