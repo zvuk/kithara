@@ -2,7 +2,7 @@ use std::str::FromStr;
 
 use kithara_platform::time::Duration;
 
-/// Wall-time allowance for a test in real, Flash, `RTSan` or Miri execution.
+/// Wall-time allowance for a test in real, Flash or Miri execution.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum TestBudget {
@@ -18,16 +18,14 @@ impl TestBudget {
     /// Resolve the wall-time allowance for the selected clock and compiled mode.
     #[must_use]
     pub const fn timeout(self, flash: bool) -> Duration {
-        let (real, rtsan, miri) = match self {
-            Self::Quick => (1, 1, 60),
-            Self::Long => (30, 30, 480),
-            Self::Heavy => (90, 90, 480),
-            Self::Network => (600, 600, 480),
+        let (real, miri) = match self {
+            Self::Quick => (1, 60),
+            Self::Long => (30, 480),
+            Self::Heavy => (90, 480),
+            Self::Network => (600, 480),
         };
         Duration::from_secs(if cfg!(miri) {
             miri
-        } else if cfg!(rtsan) {
-            rtsan
         } else if flash {
             1
         } else {
@@ -80,26 +78,14 @@ mod tests {
 
     #[kithara::test]
     fn every_budget_keeps_its_mode_contract() {
-        for (budget, real, rtsan, miri) in [
-            (TestBudget::Quick, 1, 1, 60),
-            (TestBudget::Long, 30, 30, 480),
-            (TestBudget::Heavy, 90, 90, 480),
-            (TestBudget::Network, 600, 600, 480),
+        for (budget, real, miri) in [
+            (TestBudget::Quick, 1, 60),
+            (TestBudget::Long, 30, 480),
+            (TestBudget::Heavy, 90, 480),
+            (TestBudget::Network, 600, 480),
         ] {
-            let real_expected = if cfg!(miri) {
-                miri
-            } else if cfg!(rtsan) {
-                rtsan
-            } else {
-                real
-            };
-            let flash_expected = if cfg!(miri) {
-                miri
-            } else if cfg!(rtsan) {
-                rtsan
-            } else {
-                1
-            };
+            let real_expected = if cfg!(miri) { miri } else { real };
+            let flash_expected = if cfg!(miri) { miri } else { 1 };
             assert_eq!(budget.timeout(false), Duration::from_secs(real_expected));
             assert_eq!(budget.timeout(true), Duration::from_secs(flash_expected));
         }
