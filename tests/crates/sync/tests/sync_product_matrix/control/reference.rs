@@ -1703,9 +1703,8 @@ impl DecodedCapture {
                     .ok_or_else(|| "physical capture lost media zero".to_owned())?
                     .as_secs_f64();
                 let source_start = beat_source_frame(raw)?;
-                let begin = beats.partition_point(|beat| {
-                    (beat.at + origin_seconds) * rate < source_start
-                });
+                let begin =
+                    beats.partition_point(|beat| (beat.at + origin_seconds) * rate < source_start);
                 remaining_beats = &beats[begin..];
                 inverse.output_at(raw).ok_or_else(|| {
                     "raw source coordinate has no physical PCM position".to_owned()
