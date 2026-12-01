@@ -12,6 +12,7 @@ use tracing::{info, warn};
 
 use super::nextest;
 use crate::{
+    apple::set_simulator_bindgen_args,
     child,
     ci::{config::CiConfig, process::Process, verdict, xcresult},
     consts,
@@ -219,7 +220,8 @@ fn ios_rust_tests(
             format!("/usr/bin/xcrun simctl spawn {}", simulator.uuid),
         )
         .env("SIMCTL_CHILD_KITHARA_TEST_SERVER_URL", server_url)
-        .env("SDKROOT", sdk.trim())
+        // Cargo builds macOS host dependencies alongside the simulator target.
+        .env_remove("SDKROOT")
         .args([
             "test",
             "run",
@@ -232,6 +234,7 @@ fn ios_rust_tests(
             "ios",
             "--no-tests=fail",
         ]);
+    set_simulator_bindgen_args(&mut command, Path::new(sdk.trim()))?;
     if let Some(bin) = nextest_bin {
         nextest::prepend(&mut command, bin)?;
     }
@@ -704,6 +707,10 @@ exec /bin/sleep 30
             &suite,
             r#"#!/bin/sh
 set -eu
+if [ "$1" = test ]; then
+    test "${SDKROOT+x}" != x
+    test "$BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim" = '--target=arm64-apple-ios-simulator -isysroot /fixture/sdk'
+fi
 case "$1:$MODE" in
   platform:cancel-swift|test:cancel-rust)
     printf '%s\n' "$$" > suite.pid
@@ -749,6 +756,7 @@ exit 1
                 ),
                 ("FIXTURE_PORT".into(), port.to_string().into()),
                 ("MODE".into(), mode.into()),
+                ("SDKROOT".into(), "/fixture/inherited-sdk".into()),
             ]),
         );
         let tools: ToolsConfig = serde_json::from_value(serde_json::json!({

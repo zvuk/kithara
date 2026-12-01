@@ -171,8 +171,8 @@
   xcrun xcresulttool get test-results tests --path <root>/.ci-artifacts/ios/ios-test.xcresult --format json
   xcrun --sdk iphonesimulator --show-sdk-path
   just test run --lane=apple --platform=ios --net-backend=apple --target aarch64-apple-ios-sim --profile ios --no-tests=fail
+    BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim=--target=arm64-apple-ios-simulator -isysroot <ios-sdk>
     CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER=/usr/bin/xcrun simctl spawn <simulator>
-    SDKROOT=<ios-sdk>
     SIMCTL_CHILD_KITHARA_TEST_SERVER_URL=http://127.0.0.1:3444
   xcrun simctl delete <simulator>
 # apple-ios-test / branch
@@ -195,8 +195,8 @@
   xcrun xcresulttool get test-results tests --path <root>/.ci-artifacts/ios/ios-test.xcresult --format json
   xcrun --sdk iphonesimulator --show-sdk-path
   just test run --lane=apple --platform=ios --net-backend=apple --target aarch64-apple-ios-sim --profile ios --no-tests=fail
+    BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim=--target=arm64-apple-ios-simulator -isysroot <ios-sdk>
     CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER=/usr/bin/xcrun simctl spawn <simulator>
-    SDKROOT=<ios-sdk>
     SIMCTL_CHILD_KITHARA_TEST_SERVER_URL=http://127.0.0.1:3444
   xcrun simctl delete <simulator>
 # apple-ios-test / platforms
@@ -219,8 +219,8 @@
   xcrun xcresulttool get test-results tests --path <root>/.ci-artifacts/ios/ios-test.xcresult --format json
   xcrun --sdk iphonesimulator --show-sdk-path
   just test run --lane=apple --platform=ios --net-backend=apple --target aarch64-apple-ios-sim --profile ios --no-tests=fail
+    BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim=--target=arm64-apple-ios-simulator -isysroot <ios-sdk>
     CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER=/usr/bin/xcrun simctl spawn <simulator>
-    SDKROOT=<ios-sdk>
     SIMCTL_CHILD_KITHARA_TEST_SERVER_URL=http://127.0.0.1:3444
   xcrun simctl delete <simulator>
 # apple-ios-test / merge-request
@@ -243,8 +243,8 @@
   xcrun xcresulttool get test-results tests --path <root>/.ci-artifacts/ios/ios-test.xcresult --format json
   xcrun --sdk iphonesimulator --show-sdk-path
   just test run --lane=apple --platform=ios --net-backend=apple --target aarch64-apple-ios-sim --profile ios --no-tests=fail
+    BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim=--target=arm64-apple-ios-simulator -isysroot <ios-sdk>
     CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER=/usr/bin/xcrun simctl spawn <simulator>
-    SDKROOT=<ios-sdk>
     SIMCTL_CHILD_KITHARA_TEST_SERVER_URL=http://127.0.0.1:3444
   xcrun simctl delete <simulator>
 # apple-ios-test / quarantine
@@ -267,8 +267,8 @@
   xcrun xcresulttool get test-results tests --path <root>/.ci-artifacts/ios/ios-test.xcresult --format json
   xcrun --sdk iphonesimulator --show-sdk-path
   just test run --lane=apple --platform=ios --net-backend=apple --target aarch64-apple-ios-sim --profile ios --no-tests=fail
+    BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim=--target=arm64-apple-ios-simulator -isysroot <ios-sdk>
     CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER=/usr/bin/xcrun simctl spawn <simulator>
-    SDKROOT=<ios-sdk>
     SIMCTL_CHILD_KITHARA_TEST_SERVER_URL=http://127.0.0.1:3444
   xcrun simctl delete <simulator>
 # apple-ios-test / main
@@ -291,8 +291,8 @@
   xcrun xcresulttool get test-results tests --path <root>/.ci-artifacts/ios/ios-test.xcresult --format json
   xcrun --sdk iphonesimulator --show-sdk-path
   just test run --lane=apple --platform=ios --net-backend=apple --target aarch64-apple-ios-sim --profile ios --no-tests=fail
+    BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim=--target=arm64-apple-ios-simulator -isysroot <ios-sdk>
     CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER=/usr/bin/xcrun simctl spawn <simulator>
-    SDKROOT=<ios-sdk>
     SIMCTL_CHILD_KITHARA_TEST_SERVER_URL=http://127.0.0.1:3444
   xcrun simctl delete <simulator>
 # apple-ios-test / nightly
@@ -315,8 +315,8 @@
   xcrun xcresulttool get test-results tests --path <root>/.ci-artifacts/ios/ios-test.xcresult --format json
   xcrun --sdk iphonesimulator --show-sdk-path
   just test run --lane=apple --platform=ios --net-backend=apple --target aarch64-apple-ios-sim --profile ios --no-tests=fail
+    BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim=--target=arm64-apple-ios-simulator -isysroot <ios-sdk>
     CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER=/usr/bin/xcrun simctl spawn <simulator>
-    SDKROOT=<ios-sdk>
     SIMCTL_CHILD_KITHARA_TEST_SERVER_URL=http://127.0.0.1:3444
   xcrun simctl delete <simulator>
 # apple-ios-test / weekly
@@ -339,8 +339,8 @@
   xcrun xcresulttool get test-results tests --path <root>/.ci-artifacts/ios/ios-test.xcresult --format json
   xcrun --sdk iphonesimulator --show-sdk-path
   just test run --lane=apple --platform=ios --net-backend=apple --target aarch64-apple-ios-sim --profile ios --no-tests=fail
+    BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim=--target=arm64-apple-ios-simulator -isysroot <ios-sdk>
     CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER=/usr/bin/xcrun simctl spawn <simulator>
-    SDKROOT=<ios-sdk>
     SIMCTL_CHILD_KITHARA_TEST_SERVER_URL=http://127.0.0.1:3444
   xcrun simctl delete <simulator>
 # apple-ios-test / release
@@ -363,8 +363,8 @@
   xcrun xcresulttool get test-results tests --path <root>/.ci-artifacts/ios/ios-test.xcresult --format json
   xcrun --sdk iphonesimulator --show-sdk-path
   just test run --lane=apple --platform=ios --net-backend=apple --target aarch64-apple-ios-sim --profile ios --no-tests=fail
+    BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim=--target=arm64-apple-ios-simulator -isysroot <ios-sdk>
     CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER=/usr/bin/xcrun simctl spawn <simulator>
-    SDKROOT=<ios-sdk>
     SIMCTL_CHILD_KITHARA_TEST_SERVER_URL=http://127.0.0.1:3444
   xcrun simctl delete <simulator>
 # apple-lint / bench

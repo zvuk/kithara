@@ -585,8 +585,7 @@ fn normalize_generated_swift(src: &str) -> String {
 /// `signalsmith-stretch` runs `bindgen`, which derives clang's target from
 /// cargo's `TARGET`. For the simulator slice that yields `arm64-apple-ios-sim`,
 /// but libclang wants `-simulator`; pin a valid simulator triple and sysroot.
-fn set_simulator_bindgen_args(cmd: &mut Command, tools: &ToolsConfig) -> Result<()> {
-    let sim_sdk = sdk_path("iphonesimulator", tools)?;
+pub(crate) fn set_simulator_bindgen_args(cmd: &mut Command, sim_sdk: &FsPath) -> Result<()> {
     let sim_sdk = sim_sdk
         .to_str()
         .context("iphonesimulator SDK path is not UTF-8")?;
@@ -801,7 +800,7 @@ fn build_slice_staticlib(
     cmd.args(["--", "--print", "native-static-libs"]);
     cmd.current_dir(crate_dir);
     cmd.env("IPHONEOS_DEPLOYMENT_TARGET", deployment_target);
-    set_simulator_bindgen_args(&mut cmd, tools)?;
+    set_simulator_bindgen_args(&mut cmd, &sdk_path("iphonesimulator", tools)?)?;
 
     let output = cmd
         .stderr(Stdio::inherit())
