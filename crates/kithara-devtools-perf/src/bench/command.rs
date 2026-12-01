@@ -558,10 +558,22 @@ fn execute(ctx: &Ctx, request: &Request, measure: bool, input: Option<&str>) -> 
         return log
             .line("==> benchmark execution skipped (set RUN_BENCHMARKS=1 in ci mode to execute)");
     }
+    run_measurements(ctx, request, &host, &sources, &head, binaries, &mut log)
+}
+
+fn run_measurements(
+    ctx: &Ctx,
+    request: &Request,
+    host: &HostIdentity,
+    sources: &Sources,
+    head: &[Target],
+    binaries: Vec<(Option<Binary>, Binary)>,
+    log: &mut Log,
+) -> Result<()> {
     let parent = ctx.root.join("bench-results");
     fs::create_dir_all(&parent)?;
     let results = Builder::new().prefix("bench-").tempdir_in(parent)?.keep();
-    fs::write(results.join("host.json"), serde_json::to_vec_pretty(&host)?)?;
+    fs::write(results.join("host.json"), serde_json::to_vec_pretty(host)?)?;
     let data = results.join("criterion");
     fs::create_dir_all(&data)?;
     let samples = std::env::var("BENCH_SAMPLE_SIZE").unwrap_or_else(|_| "20".into());
@@ -570,11 +582,11 @@ fn execute(ctx: &Ctx, request: &Request, measure: bool, input: Option<&str>) -> 
         "BENCH_SAMPLE_SIZE must be an integer >=10"
     );
     let mut selected = Vec::new();
-    for ((base, head), target) in binaries.into_iter().zip(&head) {
-        let (ids, _) = head.ids(&request.filter, &data, &mut log)?;
+    for ((base, head), target) in binaries.into_iter().zip(head) {
+        let (ids, _) = head.ids(&request.filter, &data, log)?;
         let ids: BTreeSet<_> = ids.into_iter().collect();
         if let Some(base) = &base {
-            let (base_ids, _) = base.ids(&request.filter, &data, &mut log)?;
+            let (base_ids, _) = base.ids(&request.filter, &data, log)?;
             let base_ids: BTreeSet<_> = base_ids.into_iter().collect();
             ensure!(
                 base_ids == ids,
@@ -585,13 +597,13 @@ fn execute(ctx: &Ctx, request: &Request, measure: bool, input: Option<&str>) -> 
         selected.push((base, head, target, ids));
     }
     if request.mode == BenchMode::Allocation {
-        return run_allocation(selected, request, &results, &data, &mut log);
+        return run_allocation(selected, request, &results, &data, log);
     }
     for (base, head, _, _) in selected {
         if let Some(base) = &base {
-            base.measure(&request.filter, "base", &samples, &data, &mut log)?;
+            base.measure(&request.filter, "base", &samples, &data, log)?;
         }
-        head.measure(&request.filter, "head", &samples, &data, &mut log)?;
+        head.measure(&request.filter, "head", &samples, &data, log)?;
     }
     if sources.base.is_some() {
         log.output(
