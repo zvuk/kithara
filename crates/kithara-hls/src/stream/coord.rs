@@ -757,7 +757,11 @@ pub(super) mod tests {
                 .await
                 .expect("unrelated registry work completed");
         }
-        assert_eq!(usdt::count("dispatch_from"), 4, "idle peers rescanned");
+        assert_eq!(
+            scope.events_of("dispatch_from").len(),
+            4,
+            "idle peers rescanned"
+        );
     }
 
     #[cfg(not(target_arch = "wasm32"))]
