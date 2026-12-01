@@ -885,4 +885,20 @@ mod tests {
         assert!(failure.to_string().contains("last"), "{failure}");
         assert!(!failure.to_string().contains("first"), "{failure}");
     }
+
+    #[test]
+    fn recorded_failure_rejects_matching_step_and_allows_others() {
+        let process = Process::recording(
+            FsPath::new("."),
+            Recording::default().with_failure("install service file", "pins.toml"),
+        );
+
+        process
+            .run("install", &["other.toml"], "install service file")
+            .unwrap();
+        let error = process
+            .run("install", &["shared-bin/pins.toml"], "install service file")
+            .unwrap_err();
+        assert!(error.to_string().contains("install service file"));
+    }
 }
