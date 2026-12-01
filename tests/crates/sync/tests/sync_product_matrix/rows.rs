@@ -656,6 +656,9 @@ mod paused_preparation {
             .expect("finite source with a withheld seek segment");
         let gate = prepared.server.register_segment_gate(hls.token(), 0, 1);
         prepared.paths[0] = hls.master_url().to_string();
+        let beat_frames: usize =
+            (f64::from(PAUSED_SYNC.sample_rate) * 60.0 / START_BPM).ceil().as_();
+        let capture_frames = beat_frames + BLOCK_FRAMES;
         let (pcm, closing) = {
             let mut harness = ProductHarness::new(PAUSED_SYNC, &prepared, CUE, Audible::Mix).await;
             let (overrun, signal) = oneshot::channel();
@@ -674,17 +677,23 @@ mod paused_preparation {
                 .attach_outputs(Tap::Output, outputs)
                 .await
                 .expect("observe the real output clock");
+            let preparation_before = usdt_trace::count("paused_seek_preparation_observed");
             let release = kithara::platform::tokio::task::spawn(async move {
-                let delay = async {
-                    kithara_test_utils::wait_until(LOAD_TIMEOUT, "seek segment requested", || {
-                        gate.requested() > 0
-                    })
+                let preparation = async {
+                    kithara_test_utils::wait_until(
+                        LOAD_TIMEOUT,
+                        "gated source remains pending across preparation observations",
+                        || {
+                            gate.requested() > 0
+                                && usdt_trace::count("paused_seek_preparation_observed")
+                                    >= preparation_before + 2
+                        },
+                    )
                     .await
-                    .expect("the seek waits on its actual media segment");
-                    time::sleep(Duration::from_millis(100)).await;
+                    .expect("the seek waits for its source without running output");
                 };
-                futures::pin_mut!(signal, delay);
-                let overrun = match futures::future::select(signal, delay).await {
+                futures::pin_mut!(signal, preparation);
+                let overrun = match futures::future::select(signal, preparation).await {
                     futures::future::Either::Left((frame, _)) => {
                         Some(frame.expect("output observer remains attached"))
                     }
@@ -708,12 +717,29 @@ mod paused_preparation {
             };
             harness.ride_tempo(ready).await;
             let pcm = harness
-                .capture_frames(ready, BLOCK_FRAMES, BLOCK_FRAMES)
+                .capture_frames(ready, capture_frames, capture_frames)
                 .await;
+            let wrong_sources: Vec<_> = (0..ready.decks)
+                .map(|deck| {
+                    kithara_integration_tests::pcm_oracle::prepared(
+                        &prepared.provider().wrong_control_reference(deck),
+                    )
+                    .expect("independent wrong-source payload")
+                })
+                .collect();
+            let mut failures = harness
+                .physical_mix_failures(ready, &pcm, &wrong_sources)
+                .await;
+            failures.append(&mut harness.failures);
+            assert!(
+                failures.is_empty(),
+                "the post-seek PCM matches its physical source laws: {}",
+                failures.join("\n")
+            );
             (pcm, ProductHarness::close(harness))
         };
         closing.await;
-        assert_eq!(pcm.len(), BLOCK_FRAMES * usize::from(CHANNELS));
+        assert_eq!(pcm.len(), capture_frames * usize::from(CHANNELS));
         assert!(pcm.iter().any(|sample| *sample != 0.0));
     }
 }

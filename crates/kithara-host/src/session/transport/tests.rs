@@ -42,7 +42,7 @@ use crate::{
     host::{HostSettings, HostSettingsChange, HostSettingsExec},
     session::{
         context::SessionGraph,
-        queue::{HostPart, HostProtocol, settle_root_receipts},
+        queue::{HostPart, HostProtocol, settle_receipt, settle_root_receipts},
         state::{SessionState, SessionStream, ensure_ctx},
         tests::graph,
     },
@@ -1123,12 +1123,59 @@ fn a_newer_tempo_replaces_what_it_can(
 }
 
 #[kithara::test]
-fn completed_readers_release_a_thousand_applied_tempo_steps() {
+fn same_frame_tempo_receipts_remain_replaceable_across_owner_passes() {
+    let mut state = owned_session();
+    assert_eq!(render(&mut state, 0), Ok(()));
+    begin_pass_at(&mut state, 0);
+    let at = block_frame(1);
+    let first = accepted(&mut state, 60.0, When::At(SessionFrame::new(at)));
+    let second = accepted(&mut state, 90.0, When::At(SessionFrame::new(at)));
+    publish(&mut state);
+    assert_eq!(process(&mut state, at), Ok(()));
+
+    let receipt = state
+        .channel
+        .as_mut()
+        .expect("open Host channel")
+        .root_receipt()
+        .expect("first executed tempo receipt");
+    assert_eq!(receipt.seq(), first);
+    assert!(matches!(receipt.outcome(), Outcome::Applied { .. }));
+    settle_receipt(&mut state, &receipt, &mut Vec::new());
+    drop(receipt);
+
+    begin_pass_at(&mut state, block_frame(2));
+    let receipt = state
+        .channel
+        .as_mut()
+        .expect("open Host channel")
+        .root_receipt()
+        .expect("second executed tempo receipt");
+    assert_eq!(receipt.seq(), second);
+    assert!(matches!(receipt.outcome(), Outcome::Applied { .. }));
+    settle_receipt(&mut state, &receipt, &mut Vec::new());
+    drop(receipt);
+
+    let planned = state.timeline.trajectory().anchor_at(SessionFrame::new(at));
+    assert_eq!(
+        planned,
+        transport(&mut state).anchor(),
+        "settling the later receipt must preserve the executed tempo law"
+    );
+}
+
+#[kithara::test]
+#[case::alternating(150.0, 90.0)]
+#[case::unchanged(120.0, 120.0)]
+fn completed_readers_release_a_thousand_applied_tempo_steps(
+    #[case] odd_bpm: f64,
+    #[case] even_bpm: f64,
+) {
     let mut state = owned_session();
     assert_eq!(render(&mut state, 0), Ok(()));
     for block in 1..=1000 {
         begin_pass_at(&mut state, block_frame(block - 1));
-        let bpm = if block % 2 == 0 { 90.0 } else { 150.0 };
+        let bpm = if block % 2 == 0 { even_bpm } else { odd_bpm };
         accepted(&mut state, bpm, at(block_frame(block)));
         assert_eq!(render(&mut state, block_frame(block)), Ok(()));
         assert!(matches!(answers(&mut state).as_slice(), [(_, Ok(_))]));

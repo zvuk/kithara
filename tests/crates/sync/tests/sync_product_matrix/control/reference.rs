@@ -1666,7 +1666,7 @@ impl DecodedCapture {
             if !gain.is_finite() || !(0.0..=1.0).contains(&gain) {
                 return Err("physical capture has an invalid commanded lane gain".to_owned());
             }
-            if physical_bases
+            while physical_bases
                 .peek()
                 .is_some_and(|(start, ..)| *start <= session)
             {

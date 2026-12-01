@@ -1018,6 +1018,7 @@ impl ProductHarness {
         );
         self.host_grids.push((end_frame, grid));
         self.output_frames = end;
+        self.tick_all(case).await;
         #[cfg(not(target_os = "android"))]
         self.tap.tap.push(&samples);
         let master = self.master.drain();
@@ -1221,7 +1222,7 @@ impl ProductHarness {
                         }) {
                             return true;
                         }
-                        preparing.iter().all(|&(index, _)| {
+                        let ready = preparing.iter().all(|&(index, _)| {
                             let deck = &self.decks[index];
                             let pending = deck
                                 .track_snapshot(requests[index].item)
@@ -1232,7 +1233,14 @@ impl ProductHarness {
                                     .expect("refresh paused preparation without rendering PCM");
                             }
                             !pending
-                        })
+                        });
+                        if !ready {
+                            kithara_test_utils::tracing::info!(
+                                target: "kithara_sync_probe",
+                                probe = "paused_seek_preparation_observed"
+                            );
+                        }
+                        ready
                     },
                 )
                 .await
@@ -2489,9 +2497,13 @@ impl ProductHarness {
                 let mark = slot.mark.expect("capture has a consumed lane mark");
                 let info = slot.source.expect("capture has consumed source metadata");
                 assert_eq!(mark.lane.segment, info.segment);
+                let span = info.source_span.expect("capture has an exact source span");
                 assert!(
-                    info.source_span.is_some(),
-                    "capture has an exact source span"
+                    mark.lane
+                        .frame
+                        .checked_sub(info.lane_frame)
+                        .is_some_and(|offset| offset <= span.output_frames()),
+                    "capture mark lies within its consumed source span"
                 );
             }
             self.capture_marks.extend(marks);

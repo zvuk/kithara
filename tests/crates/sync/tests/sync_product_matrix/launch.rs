@@ -10,8 +10,10 @@ use kithara::{
     warp::{MapPosition, WarpConfig},
 };
 use kithara_command::When;
-use kithara_integration_tests::{offline::asset_source, waits::wait_for_loader_done};
-use kithara_test_fixtures::{asset::Asset, assets};
+use kithara_integration_tests::{
+    Content, Delivery, FixtureBehavior, offline::asset_source, waits::wait_for_loader_done,
+};
+use kithara_test_fixtures::assets;
 use kithara_test_utils::wait_until;
 
 use super::{consumed::Capture, imports::*};
@@ -28,8 +30,8 @@ fn frame(value: usize) -> SessionFrame {
     SessionFrame::new(i64::try_from(value).expect("bounded session frame"))
 }
 
-fn source_config(asset: &Asset) -> ResourceConfig<TestPools> {
-    ResourceConfig::for_src(ResourceSrc::parse(asset_source(asset)).expect("local PCM source"))
+fn source_config(source: ResourceSrc) -> ResourceConfig<TestPools> {
+    ResourceConfig::for_src(source)
         .store(memory_asset_store())
         .maybe_preload_chunks(NonZeroUsize::new(12))
         .maybe_audio_buffer_chunks(NonZeroUsize::new(16))
@@ -117,7 +119,8 @@ impl Fixture {
             if decks.is_empty() {
                 assert_eq!(host.render(1).await, [0.0, 0.0]);
             }
-            let source = source_config(&asset);
+            let source =
+                source_config(ResourceSrc::parse(asset_source(&asset)).expect("local PCM source"));
             let control = deck.control().clone();
             let item = host
                 .run(move || control.append(source))
@@ -156,18 +159,14 @@ impl Fixture {
 
     #[kithara::flash(io)]
     #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
-    async fn append_candidate(&mut self, asset: Asset) -> TrackId {
+    async fn append_candidate(&mut self, source: ResourceConfig<TestPools>) -> TrackId {
         let control = self.decks[0].control().clone();
-        let source = source_config(&asset);
         let item = self
             .host
             .run(move || control.append(source))
             .await
             .expect("append to sounding queue");
         hang_tick!(format!("load candidate {item:?}"));
-        wait_for_loader_done(self.decks[0].control(), item, __hang_detector.remaining())
-            .await
-            .expect("candidate loads while incumbent keeps ownership");
         assert_eq!(
             self.decks[0].control().current().map(|entry| entry.id),
             Some(self.items[0])
@@ -234,18 +233,17 @@ impl Fixture {
             1,
             "launch never restarts the stream"
         );
-        let elapsed =
-            f64::from(u32::try_from(END - TEMPO_AT).expect("elapsed frames")) / f64::from(RATE);
-        let expected = 2.0 * f64::from(u32::try_from(TEMPO_AT).expect("tempo frame"))
-            / f64::from(RATE)
-            + elapsed
-            + 0.005 * (1.0 - (-elapsed / 0.005).exp());
+        let mut expected = HostSettings::builder()
+            .sample_rate(NonZeroU32::new(RATE).expect("sample rate"))
+            .build()
+            .trajectory();
+        expected
+            .push(frame(TEMPO_AT), Tempo::new(60.0).expect("tempo target"))
+            .expect("independent owner trajectory accepts the exact tempo frame");
+        let expected: f64 = expected.beat_at(frame(END)).into();
         let actual = super::binding::grid_beat_at(&grid, MapPosition::Session(frame(END)))
             .expect("published Host beat");
-        assert!(
-            (actual - expected).abs() < 1e-12,
-            "tempo changes at its exact frame"
-        );
+        assert_eq!(actual, expected, "tempo changes at its exact frame");
         let mut onsets = Vec::new();
         let mut consumed = Vec::new();
         for (index, item) in self.items.iter().enumerate() {
@@ -355,7 +353,6 @@ async fn prepared_queue_play_enters_on_its_shared_output_frame(#[case] block: us
     let late = (START / 512 + 1) * 512;
     let shifted = take(block, 2, [Some(late), None]).await;
     assert_eq!(first_difference(&control, &shifted), Some(late));
-    assert_ne!(first_difference(&control, &shifted), Some(START));
 }
 
 #[kithara::test(native, tokio, multi_thread)]
@@ -383,12 +380,73 @@ async fn loading_candidates_and_a_distant_append_preserve_the_sounding_queue() {
     let actual = {
         let mut fixture = Fixture::new(1).await;
         fixture.warm().await;
+        let helper = TestServerHelper::new().await;
+        let candidate = assets::fixed_constant_wav_cd_three_tenths_1323000();
+        let gate = helper.register_behavior(FixtureBehavior {
+            content: Content::StaticBytes {
+                bytes: Arc::new(candidate.bytes().to_vec()),
+                content_type: Some(candidate.entry().content_type),
+            },
+            delivery: Delivery::Gated { after_bytes: 0 },
+        });
+        let loading_frame = fixture.host.position();
         let next = fixture
-            .append_candidate(assets::fixed_constant_wav_cd_three_tenths_1323000())
+            .append_candidate(
+                ResourceConfig::for_src(
+                    ResourceSrc::parse(gate.child_url("candidate.wav").as_str())
+                        .expect("gated source URI"),
+                )
+                .downloader(helper.modeled_downloader())
+                .store(memory_asset_store())
+                .maybe_preload_chunks(NonZeroUsize::new(12))
+                .maybe_audio_buffer_chunks(NonZeroUsize::new(16))
+                .build(),
+            )
             .await;
+        gate.wait_until_body_pending().await;
+        for _ in 0..2 {
+            assert!(matches!(
+                fixture.decks[0]
+                    .control()
+                    .track(next)
+                    .map(|entry| entry.status),
+                Some(TrackStatus::Pending | TrackStatus::Loading | TrackStatus::Slow)
+            ));
+            let _ = fixture.host.render(128).await;
+            assert!(matches!(
+                fixture.decks[0]
+                    .control()
+                    .track(next)
+                    .map(|entry| entry.status),
+                Some(TrackStatus::Pending | TrackStatus::Loading | TrackStatus::Slow)
+            ));
+        }
+        assert!(
+            fixture.host.position() > loading_frame,
+            "loading acceptance must retain PCM rendered while the candidate is pending"
+        );
+        assert!(gate.body_pending() > 0, "candidate source remains held");
+        gate.release_body();
+        wait_for_loader_done(
+            fixture.decks[0].control(),
+            next,
+            __hang_detector.remaining(),
+        )
+        .await
+        .expect("candidate finishes loading after the sounding window");
         let distant = fixture
-            .append_candidate(assets::fixed_constant_wav_cd_tenth_1323000())
+            .append_candidate(source_config(
+                ResourceSrc::parse(asset_source(&assets::fixed_constant_wav_cd_tenth_1323000()))
+                    .expect("local PCM source"),
+            ))
             .await;
+        wait_for_loader_done(
+            fixture.decks[0].control(),
+            distant,
+            __hang_detector.remaining(),
+        )
+        .await
+        .expect("distant candidate finishes loading");
         let order: Vec<_> = fixture.decks[0]
             .control()
             .tracks()

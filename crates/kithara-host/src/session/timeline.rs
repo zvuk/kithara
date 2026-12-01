@@ -177,6 +177,7 @@ impl SessionTimeline {
     /// may not carry it yet.
     /// On the same axis, retires confirmed history after the previous pass's
     /// readers finish, retaining the basis of every unanswered tempo.
+    /// An unanswered frame remains replaceable until its receipt is settled.
     pub(crate) fn observe(&mut self, snapshot: Option<SessionTransportSnapshot>) {
         let Some(snapshot) = snapshot else {
             return;
@@ -194,7 +195,9 @@ impl SessionTimeline {
                 .entries
                 .iter()
                 .filter_map(|entry| entry.step(axis))
-                .fold(snapshot.anchor().frame(), |from, (at, _)| from.min(at));
+                .fold(snapshot.anchor().frame(), |from, (at, _)| {
+                    from.min(SessionFrame::new(i64::from(at).saturating_sub(1)))
+                });
             if self.applied.fold_before(from) {
                 self.replan();
             }
@@ -336,11 +339,14 @@ impl SessionTimeline {
 
     /// Takes the accepted change `batch` carries, whose answer arrived. An
     /// applied tempo step stays on the map whatever replaced it; a refused
-    /// one leaves it.
+    /// one leaves it. A repeated target keeps the active law unchanged.
     pub(crate) fn settle(&mut self, batch: Seq, applied: bool) -> Option<Accepted> {
         let index = self.entries.iter().position(|entry| entry.batch == batch)?;
         let entry = self.entries.remove(index);
-        if applied && let Some((frame, tempo)) = entry.step(self.axis) {
+        if applied
+            && let Some((frame, tempo)) = entry.step(self.axis)
+            && self.applied.anchor_at(frame).target_beats_per_second() != tempo.beats_per_second()
+        {
             put_step(&mut self.applied, frame, tempo);
         }
         self.replan();
