@@ -14,7 +14,7 @@ use kithara_devtools_context::{
     common::{project::ProjectConfig, scope::Scope},
 };
 use kithara_devtools_ratchet::{
-    baseline::{Baseline, RatchetDiff},
+    baseline::Baseline,
     exclude::{apply_lint_excludes, cfg_test_module_globs},
     report,
     scan::Scan,
@@ -164,7 +164,7 @@ pub fn run(args: &StyleArgs, workspace: &Ctx) -> Result<()> {
     } else if args.json {
         print!("{}", report::render_json(&report, &ran, &diff));
     } else {
-        print_report(&report, &ran, &diff);
+        report::print_report(&report, &ran, &diff, Some("style"));
     }
 
     if diff.has_failures() {
@@ -175,31 +175,6 @@ pub fn run(args: &StyleArgs, workspace: &Ctx) -> Result<()> {
         );
     }
     Ok(())
-}
-
-fn print_report(report: &Report, ran: &[&'static str], diff: &RatchetDiff<'_>) {
-    if ran.is_empty() {
-        println!("OK: no style checks registered yet.");
-        return;
-    }
-    if report.violations.is_empty() && diff.improvements.is_empty() {
-        println!(
-            "OK: {} style check(s) passed: {}.",
-            ran.len(),
-            ran.join(", ")
-        );
-        return;
-    }
-
-    report::print_grouped(report, diff);
-    println!(
-        "summary: {deny} deny, {warn} warn, {regr} regression(s), {new} new across {n} check(s).",
-        deny = report.deny_count(),
-        warn = report.warn_count(),
-        regr = diff.regressions.len(),
-        new = diff.new_violations.len(),
-        n = ran.len(),
-    );
 }
 
 /// Runs each selected check, returning its wall time and its violations in

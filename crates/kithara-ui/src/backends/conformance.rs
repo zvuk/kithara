@@ -7,16 +7,19 @@
 //! headless harness rasterises through a different renderer than the
 //! application does. This module rasterises instead, through the renderer the
 //! application actually uses, and looks at a pixel.
+use std::sync::{LazyLock, Mutex};
+
 use futures_lite::future::block_on;
 use iced::{
     Color, Pixels, Size, Vector,
     advanced::{
         Renderer as _,
-        graphics::{geometry::Renderer as _, text::font_system},
-        renderer::Headless,
+        graphics::{Shell, Viewport, color::GAMMA_CORRECTION, geometry::Renderer as _},
     },
     widget::canvas::Frame,
 };
+use iced_renderer::fallback::Renderer as FallbackRenderer;
+use iced_wgpu::{Engine, Renderer as WgpuRenderer, wgpu as wgpu_iced};
 use kithara_test_utils::kithara;
 use num_traits::cast::cast;
 use vello::{
@@ -24,8 +27,8 @@ use vello::{
     kurbo::Affine,
     peniko::{Color as VelloColor, color::palette::css::BLACK},
     wgpu::{
-        DeviceDescriptor, Extent3d, RequestAdapterOptions, TextureDescriptor, TextureDimension,
-        TextureFormat, TextureUsages, TextureViewDescriptor,
+        Device, DeviceDescriptor, Extent3d, Queue, RequestAdapterOptions, TextureDescriptor,
+        TextureDimension, TextureFormat, TextureUsages, TextureViewDescriptor,
     },
 };
 
@@ -37,7 +40,7 @@ use crate::{
         DrawList, DrawListBuilder, FillRule, LineCap, LineJoin, Paint, Path, Pen, Pt, Rect, Rgba,
         Stop, Stops, Verb, replay,
     },
-    iced::fonts::{FONT_BYTES, SANS},
+    iced::fonts::{SANS, load_once},
 };
 
 /// The one fixture both backends are asked to paint.
@@ -519,26 +522,33 @@ fn iced_paints_what_a_clip_contains() {
     );
 }
 
-fn through_iced(list: &DrawList) -> Vec<u8> {
-    let skin = builtin::skin();
-    let mut fonts = font_system()
-        .write()
-        .unwrap_or_else(|error| panic!("the iced font system must be available: {error}"));
-    for bytes in FONT_BYTES {
-        fonts.load_font(std::borrow::Cow::Borrowed(bytes));
-    }
-    drop(fonts);
+fn headless_iced_engine() -> Engine {
+    let instance = wgpu_iced::Instance::new(&wgpu_iced::InstanceDescriptor {
+        backends: wgpu_iced::Backends::PRIMARY,
+        ..wgpu_iced::InstanceDescriptor::default()
+    });
+    let adapter = block_on(instance.request_adapter(&wgpu_iced::RequestAdapterOptions::default()))
+        .expect("iced must give a wgpu adapter");
+    let (device, queue) = block_on(adapter.request_device(&wgpu_iced::DeviceDescriptor::default()))
+        .expect("iced must give a wgpu device");
+    let format = if GAMMA_CORRECTION {
+        wgpu_iced::TextureFormat::Rgba8UnormSrgb
+    } else {
+        wgpu_iced::TextureFormat::Rgba8Unorm
+    };
+    Engine::new(&adapter, device, queue, format, None, Shell::headless())
+}
 
-    let mut renderer = block_on(<iced::Renderer as Headless>::new(
-        SANS,
-        Pixels(14.0),
-        Some("wgpu"),
-    ))
-    .expect("iced must give a wgpu renderer without a window");
-    let mut frame = Frame::new(
-        &renderer,
-        Size::new(f32::from(consts::SURFACE.0), f32::from(consts::SURFACE.1)),
-    );
+fn through_iced(list: &DrawList) -> Vec<u8> {
+    static ENGINE: LazyLock<Mutex<Engine>> = LazyLock::new(|| Mutex::new(headless_iced_engine()));
+
+    load_once().expect("load toolkit fonts");
+    let skin = builtin::skin();
+    let surface = Size::new(f32::from(consts::SURFACE.0), f32::from(consts::SURFACE.1));
+    let engine = ENGINE.lock().expect("conformance iced engine lock");
+    let mut renderer: iced::Renderer =
+        FallbackRenderer::Primary(WgpuRenderer::new(engine.clone(), SANS, Pixels(14.0)));
+    let mut frame = Frame::new(&renderer, surface);
     replay_ordered(list, &mut frame, skin.text_resources.as_ref());
     let geometry = finish(frame.into_geometry());
     renderer.with_translation(
@@ -547,72 +557,111 @@ fn through_iced(list: &DrawList) -> Vec<u8> {
             renderer.draw_geometry(geometry);
         },
     );
-    renderer.screenshot(
-        Size::new(u32::from(consts::SURFACE.0), u32::from(consts::SURFACE.1)),
-        1.0,
+    let FallbackRenderer::Primary(wgpu) = &mut renderer else {
+        panic!("iced must draw through wgpu in conformance")
+    };
+    let pixels = wgpu.screenshot(
+        &Viewport::with_physical_size(
+            Size::new(u32::from(consts::SURFACE.0), u32::from(consts::SURFACE.1)),
+            1.0,
+        ),
         Color::from_rgb(0.0, 0.0, 0.0),
-    )
+    );
+    drop(renderer);
+    drop(engine);
+    pixels
 }
 
 /// A wgpu device with no surface, and one scene rasterised through it.
 fn rasterise(scene: &Scene) -> Result<Vec<u8>, String> {
-    rasterise_at(
+    static RASTERISER: LazyLock<Result<Mutex<Rasteriser>, String>> =
+        LazyLock::new(|| Rasteriser::new().map(Mutex::new));
+
+    let mut guard = RASTERISER
+        .as_ref()
+        .map_err(Clone::clone)?
+        .lock()
+        .unwrap_or_else(|error| panic!("vello conformance rasteriser lock: {error}"));
+    guard.rasterise_at(
         scene,
         (u32::from(consts::SURFACE.0), u32::from(consts::SURFACE.1)),
         BLACK,
     )
 }
 
-pub(crate) fn rasterise_at(
-    scene: &Scene,
-    size: (u32, u32),
-    base: VelloColor,
-) -> Result<Vec<u8>, String> {
-    let (width, height) = size;
-    let instance = vello_instance();
-    let adapter = block_on(instance.request_adapter(&RequestAdapterOptions::default()))
-        .map_err(|error| format!("no wgpu adapter: {error}"))?;
-    let (device, queue) = block_on(adapter.request_device(&DeviceDescriptor::default()))
-        .map_err(|error| format!("no wgpu device: {error}"))?;
-    let mut renderer = Renderer::new(
-        &device,
-        RendererOptions {
-            use_cpu: false,
-            antialiasing_support: AaSupport::area_only(),
-            num_init_threads: None,
-            pipeline_cache: None,
-        },
-    )
-    .map_err(|error| format!("vello renderer: {error}"))?;
-    let texture = device.create_texture(&TextureDescriptor {
-        label: Some("clip-conformance"),
-        size: Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: TextureDimension::D2,
-        format: TextureFormat::Rgba8Unorm,
-        usage: TextureUsages::STORAGE_BINDING | TextureUsages::COPY_SRC,
-        view_formats: &[],
-    });
-    renderer
-        .render_to_texture(
+pub(crate) struct Rasteriser {
+    device: Device,
+    queue: Queue,
+    renderer: Renderer,
+}
+
+impl Rasteriser {
+    pub(crate) fn new() -> Result<Self, String> {
+        let instance = vello_instance();
+        let adapter = block_on(instance.request_adapter(&RequestAdapterOptions::default()))
+            .map_err(|error| format!("no wgpu adapter: {error}"))?;
+        let (device, queue) = block_on(adapter.request_device(&DeviceDescriptor::default()))
+            .map_err(|error| format!("no wgpu device: {error}"))?;
+        let renderer = Renderer::new(
             &device,
-            &queue,
-            scene,
-            &texture.create_view(&TextureViewDescriptor::default()),
-            &RenderParams {
-                width,
-                height,
-                base_color: base,
-                antialiasing_method: AaConfig::Area,
+            RendererOptions {
+                use_cpu: false,
+                antialiasing_support: AaSupport::area_only(),
+                num_init_threads: None,
+                pipeline_cache: None,
             },
         )
-        .map_err(|error| format!("render_to_texture: {error}"))?;
-    let mut rgba = Vec::new();
-    read_back(&device, &queue, &texture, (width, height), &mut rgba)?;
-    Ok(rgba)
+        .map_err(|error| format!("vello renderer: {error}"))?;
+        Ok(Self {
+            device,
+            queue,
+            renderer,
+        })
+    }
+
+    pub(crate) fn rasterise_at(
+        &mut self,
+        scene: &Scene,
+        size: (u32, u32),
+        base: VelloColor,
+    ) -> Result<Vec<u8>, String> {
+        let (width, height) = size;
+        let texture = self.device.create_texture(&TextureDescriptor {
+            label: Some("clip-conformance"),
+            size: Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba8Unorm,
+            usage: TextureUsages::STORAGE_BINDING | TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        self.renderer
+            .render_to_texture(
+                &self.device,
+                &self.queue,
+                scene,
+                &texture.create_view(&TextureViewDescriptor::default()),
+                &RenderParams {
+                    width,
+                    height,
+                    base_color: base,
+                    antialiasing_method: AaConfig::Area,
+                },
+            )
+            .map_err(|error| format!("render_to_texture: {error}"))?;
+        let mut rgba = Vec::new();
+        read_back(
+            &self.device,
+            &self.queue,
+            &texture,
+            (width, height),
+            &mut rgba,
+        )?;
+        Ok(rgba)
+    }
 }

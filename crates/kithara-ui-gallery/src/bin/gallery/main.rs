@@ -104,16 +104,14 @@ fn gallery(args: &Args) -> iced::Result {
 
 /// The gallery with a window of iced's in front of it.
 fn immediate(args: &Args) -> iced::Result {
+    fonts::load_once().unwrap_or_else(|error| refuse(&error));
     let start = args.clone();
-    let daemon = iced::daemon(move || mount(&start), app::update, app::view)
+    iced::daemon(move || mount(&start), app::update, app::view)
         .title(|_state: &Gallery, _window| "Kithara UI Gallery".to_owned())
         .theme(|state: &Gallery, _window| app::theme(state.skin()))
         .style(|_state: &Gallery, theme: &Theme| window_style(theme))
         .subscription(subscription)
-        .default_font(fonts::SANS);
-    fonts::FONT_BYTES
-        .iter()
-        .fold(daemon, |daemon, bytes| daemon.font(*bytes))
+        .default_font(fonts::SANS)
         .run()
 }
 

@@ -1328,6 +1328,51 @@
   <require tools> cargo just
   just perf bench ci
     RUSTUP_TOOLCHAIN=1.100.0
+# deep-bench-macos / bench
+  <require os> macos
+  <require tools> cargo just
+  just perf bench ci
+    RUSTUP_TOOLCHAIN=1.100.0
+# deep-bench-macos / branch
+  <require os> macos
+  <require tools> cargo just
+  just perf bench ci
+    RUSTUP_TOOLCHAIN=1.100.0
+# deep-bench-macos / platforms
+  <require os> macos
+  <require tools> cargo just
+  just perf bench ci
+    RUSTUP_TOOLCHAIN=1.100.0
+# deep-bench-macos / merge-request
+  <require os> macos
+  <require tools> cargo just
+  just perf bench ci
+    RUSTUP_TOOLCHAIN=1.100.0
+# deep-bench-macos / quarantine
+  <require os> macos
+  <require tools> cargo just
+  just perf bench ci
+    RUSTUP_TOOLCHAIN=1.100.0
+# deep-bench-macos / main
+  <require os> macos
+  <require tools> cargo just
+  just perf bench ci
+    RUSTUP_TOOLCHAIN=1.100.0
+# deep-bench-macos / nightly
+  <require os> macos
+  <require tools> cargo just
+  just perf bench ci
+    RUSTUP_TOOLCHAIN=1.100.0
+# deep-bench-macos / weekly
+  <require os> macos
+  <require tools> cargo just
+  just perf bench ci
+    RUSTUP_TOOLCHAIN=1.100.0
+# deep-bench-macos / release
+  <require os> macos
+  <require tools> cargo just
+  just perf bench ci
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-fuzz / bench
   <require os> linux
   <require tools> cargo cargo-fuzz just
@@ -1599,63 +1644,63 @@
   just test mutants run-all --jobs 4 --group ui
     RUSTUP_TOOLCHAIN=1.100.0
 # deep-perf / bench
-  <require os> macos
+  <require os> linux
   <require tools> cargo just
   just perf memory
     RUSTUP_TOOLCHAIN=1.100.0
   just perf
     RUSTUP_TOOLCHAIN=1.100.0
 # deep-perf / branch
-  <require os> macos
+  <require os> linux
   <require tools> cargo just
   just perf memory
     RUSTUP_TOOLCHAIN=1.100.0
   just perf
     RUSTUP_TOOLCHAIN=1.100.0
 # deep-perf / platforms
-  <require os> macos
+  <require os> linux
   <require tools> cargo just
   just perf memory
     RUSTUP_TOOLCHAIN=1.100.0
   just perf
     RUSTUP_TOOLCHAIN=1.100.0
 # deep-perf / merge-request
-  <require os> macos
+  <require os> linux
   <require tools> cargo just
   just perf memory
     RUSTUP_TOOLCHAIN=1.100.0
   just perf
     RUSTUP_TOOLCHAIN=1.100.0
 # deep-perf / quarantine
-  <require os> macos
+  <require os> linux
   <require tools> cargo just
   just perf memory
     RUSTUP_TOOLCHAIN=1.100.0
   just perf
     RUSTUP_TOOLCHAIN=1.100.0
 # deep-perf / main
-  <require os> macos
+  <require os> linux
   <require tools> cargo just
   just perf memory
     RUSTUP_TOOLCHAIN=1.100.0
   just perf
     RUSTUP_TOOLCHAIN=1.100.0
 # deep-perf / nightly
-  <require os> macos
+  <require os> linux
   <require tools> cargo just
   just perf memory
     RUSTUP_TOOLCHAIN=1.100.0
   just perf
     RUSTUP_TOOLCHAIN=1.100.0
 # deep-perf / weekly
-  <require os> macos
+  <require os> linux
   <require tools> cargo just
   just perf memory
     RUSTUP_TOOLCHAIN=1.100.0
   just perf
     RUSTUP_TOOLCHAIN=1.100.0
 # deep-perf / release
-  <require os> macos
+  <require os> linux
   <require tools> cargo just
   just perf memory
     RUSTUP_TOOLCHAIN=1.100.0

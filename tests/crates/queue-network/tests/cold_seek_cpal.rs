@@ -4,7 +4,7 @@ use kithara::{
     decode::DecoderBackend,
     download::{Downloader, DownloaderConfig},
     events::{EventReceiver, TrackId},
-    host::{Host, HostConfig, HostSettingsControl},
+    host::{Host, HostConfig},
     net::{HttpClient, NetOptions},
     platform::{
         CancelToken, time,

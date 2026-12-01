@@ -197,14 +197,17 @@ fn moves(page: Shot) -> bool {
 
 /// The immediate host, which is the one the gallery's own window runs.
 mod immediate {
-    use std::{borrow::Cow, mem};
+    use std::{
+        mem,
+        sync::{LazyLock, Mutex},
+    };
 
     use futures_lite::future::block_on;
     use iced::{
         Pixels, Size,
         advanced::{
             clipboard,
-            graphics::{Shell, Viewport, text::font_system},
+            graphics::{Shell, Viewport},
             mouse::Cursor,
             renderer::Style,
         },
@@ -220,7 +223,7 @@ mod immediate {
             TextureFormat,
         },
     };
-    use kithara_ui::render::fonts::{FONT_BYTES, SANS};
+    use kithara_ui::render::fonts::{SANS, load_once};
 
     use super::{Between, Picture, Shot, physical};
     use crate::app::Message;
@@ -237,12 +240,15 @@ mod immediate {
         let theme = crate::app::theme(gallery.skin());
         let base = theme.base();
         let logical = Size::from(crate::cli::WINDOW);
-        let mut renderer = renderer();
+        load_once().expect("load toolkit fonts");
+        let engine = shared_engine().lock().expect("gallery iced engine lock");
+        let mut renderer: iced::Renderer =
+            FallbackRenderer::Primary(WgpuRenderer::new(engine.clone(), SANS, Pixels(14.0)));
         let mut cache = Cache::default();
         let (width, height) = physical();
         let viewport = Viewport::with_physical_size(Size::new(width, height), 1.0);
 
-        (0..draws)
+        let pictures = (0..draws)
             .map(|draw| {
                 if draw > 0 {
                     run(&mut gallery, between);
@@ -274,7 +280,11 @@ mod immediate {
                 };
                 Picture::Pixels(wgpu.screenshot(&viewport, base.background_color))
             })
-            .collect()
+            .collect();
+        drop(renderer);
+        // Engine clones share the primitive storage and atlas across submissions.
+        drop(engine);
+        pictures
     }
 
     /// The gallery's own clock is run by the message its subscription sends,
@@ -290,34 +300,26 @@ mod immediate {
         }
     }
 
-    /// A renderer with the gallery's own faces registered, drawing into a
-    /// texture rather than into a surface.
-    fn renderer() -> iced::Renderer {
-        let mut fonts = font_system()
-            .write()
-            .unwrap_or_else(|error| panic!("iced font system lock: {error}"));
-        for bytes in FONT_BYTES {
-            fonts.load_font(Cow::Borrowed(bytes));
-        }
-        drop(fonts);
-
-        let instance = Instance::new(&InstanceDescriptor {
-            backends: Backends::PRIMARY,
-            ..InstanceDescriptor::default()
+    fn shared_engine() -> &'static Mutex<Engine> {
+        static ENGINE: LazyLock<Mutex<Engine>> = LazyLock::new(|| {
+            let instance = Instance::new(&InstanceDescriptor {
+                backends: Backends::PRIMARY,
+                ..InstanceDescriptor::default()
+            });
+            let adapter = block_on(instance.request_adapter(&RequestAdapterOptions::default()))
+                .unwrap_or_else(|error| panic!("no wgpu adapter: {error}"));
+            let (device, queue) = block_on(adapter.request_device(&DeviceDescriptor::default()))
+                .unwrap_or_else(|error| panic!("no wgpu device: {error}"));
+            Mutex::new(Engine::new(
+                &adapter,
+                device,
+                queue,
+                TextureFormat::Rgba8UnormSrgb,
+                None,
+                Shell::headless(),
+            ))
         });
-        let adapter = block_on(instance.request_adapter(&RequestAdapterOptions::default()))
-            .unwrap_or_else(|error| panic!("no wgpu adapter: {error}"));
-        let (device, queue) = block_on(adapter.request_device(&DeviceDescriptor::default()))
-            .unwrap_or_else(|error| panic!("no wgpu device: {error}"));
-        let engine = Engine::new(
-            &adapter,
-            device,
-            queue,
-            TextureFormat::Rgba8UnormSrgb,
-            None,
-            Shell::headless(),
-        );
-        FallbackRenderer::Primary(WgpuRenderer::new(engine, SANS, Pixels(14.0)))
+        &ENGINE
     }
 }
 

@@ -1,11 +1,13 @@
 use kithara::{
     assets::AssetStore,
     bufpool::{OverallBudget, Pool, PoolConfig, PoolConfigPatch, PoolError, PoolRegion, PoolSlot},
-    host::{Host, HostConfig, HostCore, HostSettings},
-    link::{LinkedConfig, LinkedFactory, LinkedHost, LinkedHostConfig, LinkedHostDeck},
+    host::{Host, HostConfig, HostCore},
+    link::{LinkedFactory, LinkedHost, LinkedHostConfig, LinkedHostDeck},
     play::{PlayError, PlayWorker, PlaybackResamplerBackend, PlayerFactory, ResourceConfig},
     queue::{Queue, QueueControl, TrackSource},
 };
+#[cfg(feature = "gui")]
+use kithara::{host::HostSettings, link::LinkedConfig};
 use serde::Deserialize;
 
 mod consts {
@@ -63,6 +65,7 @@ pub fn host(config: HostConfig<AppPools>) -> Result<AppHost, PlayError> {
 }
 
 /// The track factory of a deck queue on a host running `settings`.
+#[cfg(feature = "gui")]
 pub(crate) fn factory(settings: HostSettings) -> LinkedFactory<PlayerFactory> {
     LinkedFactory::new(
         LinkedConfig::builder()

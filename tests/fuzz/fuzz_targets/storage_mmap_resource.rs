@@ -49,9 +49,8 @@ impl<'a> Arbitrary<'a> for Input {
 }
 
 fuzz_target!(|input: Input| {
-    let dir = match TempDir::new() {
-        Ok(dir) => dir,
-        Err(_) => return,
+    let Ok(dir) = TempDir::new() else {
+        return;
     };
 
     let path = dir.path().join("mmap_fuzz.bin");
