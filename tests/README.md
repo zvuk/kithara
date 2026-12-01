@@ -51,7 +51,7 @@ built. Lanes are `just test run --lane=<name>`, from `[test.lanes.*]` in
 | `suite_harness` in `harness` (`harness`) | lane `fixtures` |
 | `broadcast` in `broadcast` (`broadcast`) | lane `broadcast` |
 | `e2e` in `play` (`e2e`) | lane `e2e`; needs a real output device |
-| `network` in `play` and `queue` (`network`) | lane `network`; needs `KITHARA_DRM_PROD_*` |
+| `network` in `play` and `queue` (`network`) | lane `network`; needs `KITHARA_DRM_PROD_*`; CI runs it only by hand, as `live:network` on a default-branch GitLab pipeline |
 | `network_manual` in `play` and `queue` (`network-manual`) | lane `network-manual`; corporate DNS + a device, so no CI runner |
 | `suite_integration_regressions` | own lane; some tests are red on purpose |
 | selenium tests (`selenium`) | lane `selenium-firefox` |

@@ -14,6 +14,8 @@
 
 Analyze a batch of audio tracks and export one record per track, as JSON or as
 a binary analysis document. Sources open through Kithara's file and HLS loaders at their decoded native sample rate.
+Offline analysis disables playback gapless trimming and keeps the decoder's raw source frame axis.
+The reported media origin maps that axis to track-media seconds.
 The default analysis includes waveform, beat and musical key.
 
 ```sh
