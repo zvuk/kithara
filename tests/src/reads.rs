@@ -7,7 +7,7 @@
 #[cfg(target_arch = "wasm32")]
 use kithara::platform::time::Duration;
 #[cfg(not(target_arch = "wasm32"))]
-use kithara::platform::tokio::task::spawn_blocking;
+use kithara::platform::{CancelToken, tokio::task::spawn_blocking};
 use kithara::{
     audio::{AudioRead, ReadOutcome},
     platform::thread,
@@ -35,6 +35,73 @@ where
     })
     .await
     .expect("blocking audio operation must join")
+}
+
+/// Run a blocking read phase whose wakeups use the supplied cancellation token.
+///
+/// If the waiting future is dropped, signal the blocked read before its
+/// runtime joins the blocking pool.
+#[cfg(not(target_arch = "wasm32"))]
+pub async fn blocking_audio_cancel_on_drop<A, R>(
+    audio: A,
+    cancel: CancelToken,
+    operation: impl FnOnce(&mut A) -> R + Send + 'static,
+) -> (A, R)
+where
+    A: Send + 'static,
+    R: Send + 'static,
+{
+    struct PendingRead(Option<CancelToken>);
+
+    impl Drop for PendingRead {
+        fn drop(&mut self) {
+            if let Some(cancel) = &self.0 {
+                cancel.cancel();
+            }
+        }
+    }
+
+    let mut pending = PendingRead(Some(cancel));
+    let result = blocking_audio(audio, operation).await;
+    pending.0 = None;
+    result
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use ::kithara::platform::{sync::mpsc, tokio::sync::oneshot};
+    use kithara_test_utils::{cancel_token, kithara};
+
+    use super::blocking_audio_cancel_on_drop;
+
+    #[kithara::test(tokio, native)]
+    async fn dropping_a_blocking_audio_phase_wakes_the_read() {
+        let cancel = cancel_token();
+        let read_cancel = cancel.child();
+        let (entered, waiting) = oneshot::channel();
+        let (exited, done) = oneshot::channel();
+        let mut phase = Box::pin(blocking_audio_cancel_on_drop(
+            (),
+            cancel.clone(),
+            move |_| {
+                let (wake, parked) = mpsc::channel();
+                let _wake_on_cancel = read_cancel.on_cancel(move || {
+                    let _ = wake.send(());
+                });
+                entered.send(()).expect("read started");
+                parked.recv().expect("cancelled read wakes");
+                exited.send(()).expect("read exited");
+            },
+        ));
+        assert!(futures::poll!(phase.as_mut()).is_pending());
+        waiting.await.expect("read is waiting");
+        drop(phase);
+
+        let cancelled = cancel.is_cancelled();
+        cancel.cancel();
+        done.await.expect("blocking pool can join");
+        assert!(cancelled, "dropping the phase must cancel the read");
+    }
 }
 
 /// Read `audio` to natural EOF, asserting every sample is finite; returns total

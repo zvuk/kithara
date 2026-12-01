@@ -452,7 +452,13 @@ impl<T, S> LaneAudio<T, S> {
         loop {
             hang_tick!(format!("reading test lane segment {:?}", self.segment));
             let Some(packet) = self.pcm.pop() else {
-                if self.block_on_underrun && !self.pcm.is_closed() {
+                if self.pcm.is_closed() {
+                    return Err(AudioReadError::Stream {
+                        what: "read test lane",
+                        source: FailureSource::ChannelClosed,
+                    });
+                }
+                if self.block_on_underrun {
                     kithara_render::mock::wait_for_packet(&self.pcm);
                     if self.pcm.peek().is_some() || self.pcm.is_closed() {
                         hang_reset!();

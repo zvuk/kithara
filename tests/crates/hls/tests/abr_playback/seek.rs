@@ -667,7 +667,7 @@ pub(crate) async fn abr_frozen_during_seek_resumes_after(
 
     let server = TestServerHelper::new().await;
     let pools = pools();
-    let cancel = CancelToken::never();
+    let cancel = kithara_test_utils::cancel_token();
     let net = TestServerHelper::shared_client(NetOptions::default(), cancel.child());
     let plain = server
         .create_hls(
@@ -782,7 +782,7 @@ pub(crate) async fn abr_frozen_during_seek_resumes_after(
         )
         .pools(pools.clone())
         .initial_abr_mode(AbrMode::manual(INITIAL_VARIANT))
-        .cancel(cancel)
+        .cancel(cancel.child())
         .downloader(downloader)
         .events(bus)
         .build();
@@ -790,7 +790,9 @@ pub(crate) async fn abr_frozen_during_seek_resumes_after(
     let mut audio = kithara_integration_tests::mock::load_audio(
         &worker,
         (
-            AudioConfig::<Hls<TestPools>>::for_stream(hls_config).build(),
+            AudioConfig::<Hls<TestPools>>::for_stream(hls_config)
+                .cancel(cancel.child())
+                .build(),
             TrackConfig::default(),
         ),
     )
@@ -1015,8 +1017,9 @@ pub(crate) async fn abr_frozen_during_seek_resumes_after(
         }
         decisions
     }
-    let (_audio, decisions) = kithara_integration_tests::reads::blocking_audio(
+    let (_audio, decisions) = kithara_integration_tests::reads::blocking_audio_cancel_on_drop(
         kithara_integration_tests::mock::with_blocking_reads(audio),
+        cancel,
         move |audio| read_after_seek(audio, events, overlap_real_work, real_io),
     )
     .await;

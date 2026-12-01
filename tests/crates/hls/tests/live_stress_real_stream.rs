@@ -772,7 +772,7 @@ async fn live_stress_real_stream_seek_read_cache(
         .collect();
 
     let pools = pools();
-    let cancel = CancelToken::never();
+    let cancel = kithara_test_utils::cancel_token();
     let worker = PlayWorker::new(PlayWorkerConfig::builder(pools.clone()).build());
     let store = if ephemeral {
         AssetStore::builder(pools.clone())
@@ -792,14 +792,16 @@ async fn live_stress_real_stream_seek_read_cache(
         .pools(pools.clone())
         .initial_abr_mode(auto(0))
         .downloader(switch_trigger_downloader(&pools, &cancel))
-        .cancel(cancel)
+        .cancel(cancel.child())
         .events(EventBus::default())
         .build();
 
-    let mut audio = kithara_integration_tests::mock::load_audio(
+    let audio = kithara_integration_tests::mock::load_audio(
         &worker,
         (
-            AudioConfig::<Hls<TestPools>>::for_stream(hls_config).build(),
+            AudioConfig::<Hls<TestPools>>::for_stream(hls_config)
+                .cancel(cancel.child())
+                .build(),
             TrackConfig::builder().block_on_underrun(true).build(),
         ),
     )
@@ -810,9 +812,9 @@ async fn live_stress_real_stream_seek_read_cache(
         ephemeral,
         label, "Phase 1: warmup until the top variant plays"
     );
-    let (audio, revisited, refetched) = spawn_blocking(move || {
+    let read = move |audio: &mut LiveAudio| {
         let _ = audio.preload();
-        warmup_to_variant(&mut audio, TOP_VARIANT, label);
+        warmup_to_variant(audio, TOP_VARIANT, label);
 
         let duration_secs = audio.duration().map_or(220.0, |d| d.as_secs_f64());
         let max_seek_secs =
@@ -822,7 +824,7 @@ async fn live_stress_real_stream_seek_read_cache(
             .map(|_| rng.range_f64(1.0, max_seek_secs))
             .collect();
 
-        let random_reads = random_seek_reads(&mut audio, &seek_positions);
+        let random_reads = random_seek_reads(audio, &seek_positions);
 
         let fast_seek_burst = browser_usize(consts::FAST_SEEK_BURST, consts::WASM_FAST_SEEK_BURST);
         info!(seeks = fast_seek_burst, "Phase 3: fast seek burst");
@@ -849,7 +851,7 @@ async fn live_stress_real_stream_seek_read_cache(
             sequential_chunks,
             "Phase 4: sequential read after fast seeks"
         );
-        assert_sequential_read(&mut audio, sequential_chunks);
+        assert_sequential_read(audio, sequential_chunks);
 
         let revisit_limit = browser_usize(consts::REVISIT_SEEKS, consts::WASM_REVISIT_SEEKS);
         info!(seeks = revisit_limit, "Phase 5: revisit same positions");
@@ -869,7 +871,7 @@ async fn live_stress_real_stream_seek_read_cache(
             let _ = audio.preload();
             let stage = format!("revisit_{idx}");
             for _ in 0..consts::CHUNKS_PER_RANDOM_SEEK {
-                let Some(chunk) = next_chunk(&mut audio, &stage) else {
+                let Some(chunk) = next_chunk(audio, &stage) else {
                     break;
                 };
                 let segment = chunk_key(&chunk);
@@ -883,10 +885,10 @@ async fn live_stress_real_stream_seek_read_cache(
             .filter(|segment| gets[*segment].requested() != gets_before[*segment])
             .copied()
             .collect();
-        (audio, revisited, refetched)
-    })
-    .await
-    .expect("read phase join");
+        (revisited, refetched)
+    };
+    let (audio, (revisited, refetched)) =
+        kithara_integration_tests::reads::blocking_audio_cancel_on_drop(audio, cancel, read).await;
 
     assert!(
         !revisited.is_empty(),
