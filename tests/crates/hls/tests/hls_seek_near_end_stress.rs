@@ -504,6 +504,24 @@ async fn hls_seek_near_end_fresh_player_stress(
     #[case] source: (TestServerHelper, Url),
     #[case] iterations: std::ops::Range<u32>,
 ) {
+    run_fresh_player_stress(backend, source, iterations).await;
+}
+
+#[kithara::test(tokio, multi_thread, flash(false), timeout(Long))]
+#[case::symphonia(DecoderBackend::Symphonia, plain_hls().await; cfg(not(android)))]
+#[case::android(DecoderBackend::Android, plain_hls().await; cfg(android))]
+async fn hls_seek_near_end_fresh_player_stress_full(
+    #[case] backend: DecoderBackend,
+    #[case] source: (TestServerHelper, Url),
+) {
+    run_fresh_player_stress(backend, source, 0..consts::FRESH_ITERATIONS).await;
+}
+
+async fn run_fresh_player_stress(
+    backend: DecoderBackend,
+    source: (TestServerHelper, Url),
+    iterations: std::ops::Range<u32>,
+) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     kithara_integration_tests::apple_warmup::warm_if_apple(backend);
 

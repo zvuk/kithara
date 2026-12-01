@@ -930,10 +930,28 @@ async fn completion_observer_keeps_current_changes_in_bus_order(
 #[case::iterations_15_19(15..20)]
 #[case::iterations_20_24(20..25)]
 #[case::iterations_25_29(25..30)]
-#[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
 async fn concurrent_completion_race_does_not_barge_in(
     #[future(awt)] race_tracks: (TestServerHelper, CreatedHls, CreatedHls),
     #[case] iterations: std::ops::Range<u32>,
+) {
+    run_completion_race(&race_tracks, iterations).await;
+}
+
+#[kithara::test(tokio, multi_thread, flash(false), timeout(Long))]
+async fn concurrent_completion_race_does_not_barge_in_full(
+    #[future(awt)] race_tracks: (TestServerHelper, CreatedHls, CreatedHls),
+) {
+    let middle = consts::STRESS_ITERATIONS / 2;
+    kithara::platform::tokio::join!(
+        run_completion_race(&race_tracks, 0..middle),
+        run_completion_race(&race_tracks, middle..consts::STRESS_ITERATIONS),
+    );
+}
+
+#[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
+async fn run_completion_race(
+    race_tracks: &(TestServerHelper, CreatedHls, CreatedHls),
+    iterations: std::ops::Range<u32>,
 ) {
     let (_helper, fast, slow) = race_tracks;
     let fast_url = fast.master_url();
