@@ -43,14 +43,14 @@ impl WriterLive {
 }
 
 impl WriterWatch {
-    /// The watch of a generation no writer holds.
-    pub(super) fn none() -> Self {
-        WriterLive::new().1
-    }
-
     /// Whether the generation's writer still holds it.
     pub(super) fn is_live(&self) -> bool {
         self.0.has_changed().is_ok()
+    }
+
+    /// The watch of a generation no writer holds.
+    pub(super) fn none() -> Self {
+        WriterLive::new().1
     }
 }
 
@@ -142,16 +142,6 @@ impl<R> CachedReader<R> {
         }
     }
 
-    /// Wait until the writer this reader joined lets go of the resource,
-    /// committed or not; a reader that joined no writer returns at once.
-    /// The writer is gone before this wakes, so an acquire after it gets the
-    /// stored resource or a fresh writer, never the generation that ended.
-    pub async fn writer_released(&self) {
-        let mut watch = self.writer.0.clone();
-        // The marker never sends: its drop is the one change this awaits.
-        let _ = watch.changed().await;
-    }
-
     /// Unpin this resource, making it eligible for LRU eviction.
     pub fn release(self) -> Self {
         self.handle.pinned.remove(&self.handle.key);
@@ -171,6 +161,16 @@ impl<R> CachedReader<R> {
     /// Pin this resource in the LRU cache (by-ref, for use inside wrappers).
     pub(crate) fn set_retained(&self) {
         self.handle.retain();
+    }
+
+    /// Wait until the writer this reader joined lets go of the resource,
+    /// committed or not; a reader that joined no writer returns at once.
+    /// The writer is gone before this wakes, so an acquire after it gets the
+    /// stored resource or a fresh writer, never the generation that ended.
+    pub async fn writer_released(&self) {
+        let mut watch = self.writer.0.clone();
+        // The marker never sends: its drop is the one change this awaits.
+        let _ = watch.changed().await;
     }
 }
 
