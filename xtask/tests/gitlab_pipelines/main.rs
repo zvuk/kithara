@@ -1992,9 +1992,9 @@ fn non_sdk_deep_jobs_run_on_the_linux_pool_while_apple_deep_routes_stay_on_mac()
             .expect("script sequence");
         assert!(
             script.iter().filter_map(Value::as_str).any(|line| {
-                line == r#"if [ -z "${BENCH_PREFLIGHT:-}" ]; then export RUN_BENCHMARKS="${RUN_BENCHMARKS:-1}"; fi"#
+                line == r#"if [ -n "${BENCH_TARGET:-}" ] && [ -z "${BENCH_PREFLIGHT:-}" ]; then export RUN_BENCHMARKS="${RUN_BENCHMARKS:-1}"; fi"#
             }),
-            "`{job}` must enable RUN_BENCHMARKS=1 unless BENCH_PREFLIGHT is set"
+            "`{job}` must match GitHub lane.yml: compile-only when BENCH_TARGET is empty (scheduled nightly), execute when BENCH_TARGET is set without BENCH_PREFLIGHT"
         );
     }
     assert!(
@@ -2031,10 +2031,131 @@ fn non_sdk_deep_jobs_run_on_the_linux_pool_while_apple_deep_routes_stay_on_mac()
     );
 }
 
+fn flatten_job_rules<'a>(
+    config: &'a GitlabConfig,
+    owner: &str,
+    stack: &mut Vec<String>,
+) -> Vec<&'a Mapping> {
+    assert!(
+        !stack.iter().any(|seen| seen == owner),
+        "GitLab rule cycle through `{owner}`"
+    );
+    stack.push(owner.to_owned());
+    let mut flattened = Vec::new();
+    let rules = config
+        .definition(owner)
+        .get("rules")
+        .unwrap_or_else(|| panic!("`{owner}` owns no rules"))
+        .as_sequence()
+        .unwrap_or_else(|| panic!("`{owner}` rules are not a sequence"));
+    for rule in rules {
+        match rule {
+            Value::Mapping(mapping) => flattened.push(mapping),
+            Value::Tagged(reference) => {
+                let target = reference.value.as_sequence().unwrap();
+                let target_owner = target[0].as_str().unwrap();
+                flattened.extend(flatten_job_rules(config, target_owner, stack));
+            }
+            _ => panic!("`{owner}` has an invalid rule"),
+        }
+    }
+    stack.pop();
+    flattened
+}
+
+fn eval_gitlab_if(expr: &str, env: &std::collections::BTreeMap<&str, &str>) -> bool {
+    let expr = expr.trim();
+    if expr.is_empty() {
+        return true;
+    }
+    // Strip balanced outer parentheses.
+    if expr.starts_with('(') && expr.ends_with(')') {
+        let mut depth = 0_usize;
+        let mut wraps_all = true;
+        for (index, ch) in expr.char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 && index + 1 < expr.len() {
+                        wraps_all = false;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if wraps_all {
+            return eval_gitlab_if(&expr[1..expr.len() - 1], env);
+        }
+    }
+    // Split at lowest-precedence top-level operator (`||` before `&&`).
+    for op in ["||", "&&"] {
+        let mut depth = 0_usize;
+        let mut in_quote = false;
+        let bytes = expr.as_bytes();
+        let mut index = 0;
+        while index + 1 < bytes.len() {
+            match bytes[index] {
+                b'"' => in_quote = !in_quote,
+                b'(' if !in_quote => depth += 1,
+                b')' if !in_quote => depth -= 1,
+                _ if !in_quote && depth == 0 && &expr[index..index + 2] == op => {
+                    let left = eval_gitlab_if(&expr[..index], env);
+                    return if op == "||" {
+                        left || eval_gitlab_if(&expr[index + 2..], env)
+                    } else {
+                        left && eval_gitlab_if(&expr[index + 2..], env)
+                    };
+                }
+                _ => {}
+            }
+            index += 1;
+        }
+    }
+    if let Some((lhs, rhs)) = expr.split_once("==") {
+        let var = lhs.trim().trim_start_matches('$');
+        let lit = rhs.trim().trim_matches('"');
+        return env.get(var).copied().unwrap_or("") == lit;
+    }
+    if let Some((lhs, rhs)) = expr.split_once("!=") {
+        let var = lhs.trim().trim_start_matches('$');
+        let lit = rhs.trim().trim_matches('"');
+        return env.get(var).copied().unwrap_or("") != lit;
+    }
+    if let Some(var) = expr.strip_prefix('$') {
+        return !env.get(var.trim()).copied().unwrap_or("").is_empty();
+    }
+    panic!("unsupported GitLab rule expression: {expr}");
+}
+
+fn job_admitted_for_env(
+    config: &GitlabConfig,
+    job: &str,
+    env: &std::collections::BTreeMap<&str, &str>,
+) -> bool {
+    let Some(owner) = config.rules_owner(job) else {
+        return false;
+    };
+    for rule in flatten_job_rules(config, &owner, &mut Vec::new()) {
+        let matched = rule
+            .get("if")
+            .and_then(Value::as_str)
+            .is_none_or(|condition| eval_gitlab_if(condition, env));
+        if matched {
+            return rule.get("when").and_then(Value::as_str) != Some("never");
+        }
+    }
+    false
+}
+
 #[test]
-fn deep_linux_pool_and_profile_matrix_preserves_coverage_and_refuses_disabled_bench_pool() {
-    let config = GitlabConfig::load(&workspace_root());
-    let lanes = lane_catalog(&workspace_root());
+fn deep_linux_pool_and_profile_matrix_preserves_coverage_and_refuses_invalid_combinations() {
+    use std::collections::BTreeMap;
+
+    let root = workspace_root();
+    let config = GitlabConfig::load(&root);
+    let lanes = lane_catalog(&root);
     for lane in ["deep-perf", "deep-bench"] {
         let github_kinds: Vec<&str> = lanes[lane]["kinds_github"]
             .as_array()
@@ -2048,82 +2169,106 @@ fn deep_linux_pool_and_profile_matrix_preserves_coverage_and_refuses_disabled_be
         );
     }
 
-    let pool_switch = config.definition(".linux-pool")["rules"]
-        .as_sequence()
-        .expect(".linux-pool rules");
-    assert_exact_rule(
-        pool_switch[0].as_mapping().unwrap(),
-        "$KITHARA_LINUX_POOL == \"off\" || $KITHARA_CI_PROFILE == \"github-only\"",
-        Some("never"),
-    );
+    // Evaluate actual GitLab YAML rules against real variable combinations for
+    // nightly and bench pipelines, rather than mirroring them in test code.
+    let watched_jobs = [
+        "deep:perf",
+        "deep:bench",
+        "deep:bench-macos",
+        "deep:bench-unavailable",
+        "linux:pool-unavailable",
+    ];
 
-    let refusal_rules = config.definition("deep:bench-unavailable")["rules"]
-        .as_sequence()
-        .expect("deep:bench-unavailable rules");
-    assert_eq!(refusal_rules.len(), 1);
-    assert_exact_rule(
-        refusal_rules[0].as_mapping().unwrap(),
-        "$KITHARA_PIPELINE_KIND == \"bench\" && $BENCH_HOST != \"macos\" && ($KITHARA_LINUX_POOL == \"off\" || $KITHARA_CI_PROFILE == \"github-only\")",
-        None,
-    );
-
-    for (profile, pool, host, expect_gitlab_perf, expect_github_perf, expect_bench_job) in [
-        ("split", "on", "", true, true, "deep:bench"),
-        ("split", "off", "", false, true, "deep:bench-unavailable"),
-        ("gitlab-only", "on", "", true, false, "deep:bench"),
+    for (kind, profile, pool, host, expected_jobs) in [
         (
+            "nightly",
+            "split",
+            "on",
+            "",
+            &["deep:perf", "deep:bench"][..],
+        ),
+        ("nightly", "split", "off", "", &[][..]),
+        (
+            "nightly",
+            "gitlab-only",
+            "on",
+            "",
+            &["deep:perf", "deep:bench"][..],
+        ),
+        (
+            "nightly",
             "gitlab-only",
             "off",
             "",
-            false,
-            false,
-            "deep:bench-unavailable",
+            &["linux:pool-unavailable"][..],
+        ),
+        ("nightly", "github-only", "on", "", &[][..]),
+        ("nightly", "github-only", "off", "", &[][..]),
+        ("bench", "split", "on", "", &["deep:bench"][..]),
+        ("bench", "split", "off", "", &["deep:bench-unavailable"][..]),
+        ("bench", "split", "off", "macos", &["deep:bench-macos"][..]),
+        (
+            "bench",
+            "gitlab-only",
+            "off",
+            "",
+            &["deep:bench-unavailable", "linux:pool-unavailable"][..],
         ),
         (
+            "bench",
             "github-only",
             "on",
             "",
-            false,
-            true,
-            "deep:bench-unavailable",
+            &["deep:bench-unavailable"][..],
         ),
-        (
-            "github-only",
-            "off",
-            "",
-            false,
-            true,
-            "deep:bench-unavailable",
-        ),
-        ("split", "off", "macos", false, true, "deep:bench-macos"),
     ] {
-        let linux_pool_enabled = pool != "off" && profile != "github-only";
-        let gitlab_perf =
-            linux_pool_enabled && config.admitted_kinds("deep:perf").contains("nightly");
-        let github_perf = profile != "gitlab-only"
-            && lanes["deep-perf"]["kinds_github"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|kind| kind.as_str() == Some("nightly"));
+        let env = BTreeMap::from([
+            ("KITHARA_PIPELINE_KIND", kind),
+            ("KITHARA_CI_PROFILE", profile),
+            ("KITHARA_LINUX_POOL", pool),
+            ("BENCH_HOST", host),
+        ]);
+        let actual: Vec<&str> = watched_jobs
+            .into_iter()
+            .filter(|job| job_admitted_for_env(&config, job, &env))
+            .collect();
         assert_eq!(
-            gitlab_perf, expect_gitlab_perf,
-            "profile={profile} pool={pool} gitlab deep:perf"
+            actual, expected_jobs,
+            "kind={kind} profile={profile} pool={pool} host={host}"
         );
-        assert_eq!(
-            github_perf, expect_github_perf,
-            "profile={profile} pool={pool} github deep-perf"
-        );
-        let bench_job = if host == "macos" {
-            "deep:bench-macos"
-        } else if linux_pool_enabled {
-            "deep:bench"
-        } else {
-            "deep:bench-unavailable"
-        };
-        assert_eq!(
-            bench_job, expect_bench_job,
-            "profile={profile} pool={pool} host={host}"
-        );
+    }
+
+    // Verify scheduled nightly parity between GitHub lane.yml and GitLab deep.yml:
+    // both leave RUN_BENCHMARKS unset when BENCH_TARGET is empty (compile-only),
+    // and both export RUN_BENCHMARKS=1 when BENCH_TARGET is set without BENCH_PREFLIGHT.
+    let lane_yml = fs::read_to_string(root.join(".github/workflows/lane.yml")).unwrap();
+    let github_line = r#"if [ -n "$BENCH_TARGET" ] && [ -z "$BENCH_PREFLIGHT" ]; then export RUN_BENCHMARKS=1; fi"#;
+    assert!(
+        lane_yml.contains(github_line),
+        "GitHub lane.yml must keep the scheduled-nightly benchmark guard"
+    );
+    let gitlab_line = r#"if [ -n "${BENCH_TARGET:-}" ] && [ -z "${BENCH_PREFLIGHT:-}" ]; then export RUN_BENCHMARKS="${RUN_BENCHMARKS:-1}"; fi"#;
+    #[cfg(unix)]
+    for (surface, snippet) in [("github", github_line), ("gitlab", gitlab_line)] {
+        for (target, preflight, expected) in [
+            ("", "", ""),
+            ("kithara-dsp:kernels", "", "1"),
+            ("kithara-dsp:kernels", "{}", ""),
+        ] {
+            let output = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(format!("{snippet}; printf '%s' \"${{RUN_BENCHMARKS:-}}\""))
+                .env_clear()
+                .env("BENCH_TARGET", target)
+                .env("BENCH_PREFLIGHT", preflight)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{surface}: {output:?}");
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout),
+                expected,
+                "{surface}: target={target:?} preflight={preflight:?}"
+            );
+        }
     }
 }

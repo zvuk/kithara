@@ -4228,6 +4228,14 @@ semantics = { kind = "provisioning", acceptance = "native-exit" }
 sources = [".gitlab/ci/host.yml", "xtask/src/ci/host/mac/services.rs"]
 timeout_minutes = 30
 
+[ext.ci.planning.dedicated.linux-pool-unavailable]
+owner = ".gitlab/ci/linux.yml"
+platforms = ["linux", "macos"]
+kinds = []
+semantics = { kind = "evidence-control", acceptance = "native-exit" }
+sources = [".gitlab/ci/linux.yml"]
+timeout_minutes = 5
+
 [ext.ci.planning.dedicated.stress]
 owner = "crates/kithara-devtools-stress/src/command.rs"
 platforms = ["linux", "macos"]
@@ -4396,6 +4404,7 @@ timeout_minutes = 180
 ".gitlab/ci/linux.yml::linux:broadcast" = ["linux-broadcast"]
 ".gitlab/ci/linux.yml::linux:check" = ["linux-check"]
 ".gitlab/ci/linux.yml::linux:coverage" = ["linux-coverage"]
+".gitlab/ci/linux.yml::linux:pool-unavailable" = ["linux-pool-unavailable"]
 ".gitlab/ci/linux.yml::linux:deep-fuzz" = ["deep-fuzz"]
 ".gitlab/ci/linux.yml::linux:deep-miri" = ["deep-miri"]
 ".gitlab/ci/linux.yml::linux:deep-mutants-analysis" = ["deep-mutants-analysis"]

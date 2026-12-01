@@ -63,7 +63,13 @@ impl Controller {
     }
 }
 
-fn controller(ctx: &Ctx, gitlab: &Gitlab, repository: &str, preflight: bool) -> Result<Controller> {
+fn controller(
+    ctx: &Ctx,
+    gitlab: &Gitlab,
+    repository: &str,
+    job_name: &str,
+    preflight: bool,
+) -> Result<Controller> {
     let sha = published_controller(preflight, |arguments| git(ctx, arguments))?;
     let project = gitlab.api(ctx, "", None)?;
     let default = project["default_branch"]
@@ -138,6 +144,7 @@ fn controller(ctx: &Ctx, gitlab: &Gitlab, repository: &str, preflight: bool) -> 
     )?;
     Ok(Controller::ManualJob(manual_job(
         &jobs,
+        job_name,
         preflight.then_some(&sha),
     )?))
 }
@@ -161,13 +168,15 @@ fn published_controller(
     Ok(upstream)
 }
 
-fn manual_job(jobs: &Value, controller: Option<&str>) -> Result<u64> {
+fn manual_job(jobs: &Value, job_name: &str, controller: Option<&str>) -> Result<u64> {
     let job = jobs
         .as_array()
         .context("native manual jobs")?
         .iter()
-        .find(|job| job["name"] == "deep:bench-macos" && job["status"] == "manual")
-        .context("native review has no unplayed deep:bench-macos job; use its current pipeline")?;
+        .find(|job| job["name"] == job_name && job["status"] == "manual")
+        .with_context(|| {
+            format!("native review has no unplayed {job_name} job; use its current pipeline")
+        })?;
     ensure!(
         job["allow_failure"] == true,
         "preview benchmark must be an optional manual job"
@@ -202,7 +211,13 @@ pub(super) fn run(
     input: Option<&str>,
 ) -> Result<()> {
     let gitlab = Gitlab::new(config);
-    let controller = controller(ctx, &gitlab, &config.github_repo, input.is_some())?;
+    let controller = controller(
+        ctx,
+        &gitlab,
+        &config.github_repo,
+        &config.macos_gitlab_job,
+        input.is_some(),
+    )?;
     let (path, body) = controller.submission(&variables(request, input));
     let response = gitlab.api(ctx, &path, Some(&body))?;
     println!(
@@ -275,9 +290,9 @@ mod tests {
     fn bench_preview_plays_one_optional_job_without_another_pipeline() {
         let jobs = json!([
             {"id":16,"name":"deep:bench","status":"manual","allow_failure":true},
-            {"id":17,"name":"deep:bench-macos","status":"manual","allow_failure":true}
+            {"id":17,"name":"deep:bench-custom-mac","status":"manual","allow_failure":true}
         ]);
-        let job = manual_job(&jobs, None).unwrap();
+        let job = manual_job(&jobs, "deep:bench-custom-mac", None).unwrap();
         assert_eq!(job, 17);
         let variables = vec![json!({"key":"BENCH_FILTER","value":"group/(a|b)$; $(false)"})];
         let (path, body) = Controller::ManualJob(job).submission(&variables);
@@ -288,18 +303,63 @@ mod tests {
         assert_eq!(body, json!({"ref":"develop","variables":variables}));
         for (name, status, allowed) in [
             ("deep:bench", "manual", true),
-            ("deep:bench-macos", "success", true),
-            ("deep:bench-macos", "failed", true),
-            ("deep:bench-macos", "manual", false),
+            ("deep:bench-custom-mac", "success", true),
+            ("deep:bench-custom-mac", "failed", true),
+            ("deep:bench-custom-mac", "manual", false),
         ] {
             assert!(
                 manual_job(
                     &json!([{"id":17,"name":name,"status":status,"allow_failure":allowed}]),
+                    "deep:bench-custom-mac",
                     None
                 )
                 .is_err()
             );
         }
+    }
+
+    #[test]
+    fn bench_macos_job_name_comes_from_catalog_bindings() {
+        use std::{fs, path::Path};
+
+        let workspace_manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml");
+        let workspace_ctx = Ctx::load_from_manifest(&workspace_manifest).unwrap();
+        let workspace_deployment = Deployment::load(&workspace_ctx).unwrap();
+        assert_eq!(workspace_deployment.macos_gitlab_job, "deep:bench-macos");
+
+        let root = tempfile::tempdir().unwrap();
+        let manifest = root.path().join("Cargo.toml");
+        fs::write(&manifest, "[workspace]\n").unwrap();
+        fs::create_dir(root.path().join(".config")).unwrap();
+        fs::write(
+            root.path().join(".config/xtask.toml"),
+            r#"
+[ext.release]
+github_repo = "owner/repo"
+gitlab_host = "gitlab.example"
+gitlab_project = "owner/repo"
+
+[ext.ci.lanes.deep-bench-custom]
+os = "macos"
+role = "deep"
+steps = [{ args = ["perf", "bench", "ci"], label = "macOS benchmark suite" }]
+
+[ext.ci.planning.bindings]
+".gitlab/ci/deep.yml::deep:bench-apple-custom" = ["deep-bench-custom"]
+"#,
+        )
+        .unwrap();
+        let ctx = Ctx::load_from_manifest(&manifest).unwrap();
+        let deployment = Deployment::load(&ctx).unwrap();
+        assert_eq!(deployment.macos_gitlab_job, "deep:bench-apple-custom");
+        let jobs = json!([
+            {"id":17,"name":"deep:bench-macos","status":"manual","allow_failure":true},
+            {"id":18,"name":"deep:bench-apple-custom","status":"manual","allow_failure":true}
+        ]);
+        assert_eq!(
+            manual_job(&jobs, &deployment.macos_gitlab_job, None).unwrap(),
+            18
+        );
     }
 
     #[test]
@@ -386,7 +446,7 @@ case "${0##*/}:${2-}:${4-}" in
             different) pipeline='{"sha":"foreign"}' ;;
             *) pipeline='{"sha":"pinned"}' ;;
         esac
-        printf '[{"id":17,"name":"deep:bench-macos","status":"manual","allow_failure":true,"pipeline":%s}]\n' "$pipeline"
+        printf '[{"id":17,"name":"deep:bench-configured","status":"manual","allow_failure":true,"pipeline":%s}]\n' "$pipeline"
         ;;
     glab:--hostname:projects/1/jobs/17/play)
         cat > submitted.json
@@ -414,6 +474,7 @@ esac
             github_repo: "owner/repo".into(),
             gitlab_host: "gitlab.example".into(),
             gitlab_project: "1".into(),
+            macos_gitlab_job: "deep:bench-configured".into(),
         };
         let request = Request {
             target: "p:b:f".into(),

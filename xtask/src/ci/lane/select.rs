@@ -194,6 +194,15 @@ pub(crate) fn render(
             consts::LANE_ROLES.join(", ")
         );
     }
+    if args.fleet == Fleet::Gitlab
+        && args.profile == Profile::GitlabOnly
+        && !args.pools.iter().any(|pool| pool == "linux")
+    {
+        bail!(
+            "profile `gitlab-only` cannot run without the `linux` pool; \
+             enable `KITHARA_LINUX_POOL` or switch `KITHARA_CI_PROFILE` to `split` or `github-only`"
+        );
+    }
     for name in args.only.iter().filter(|name| name.as_str() != "all") {
         if !lanes.contains_key(name) {
             bail!(
@@ -1144,6 +1153,22 @@ mod tests {
                 kind.name()
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn gitlab_only_profile_refuses_running_without_the_linux_pool() -> Result<()> {
+        let ext = KitharaExt::load(&crate::testing::workspace::root())?;
+        let mut args = args("deep", PipelineKind::Nightly, &[]);
+        args.fleet = Fleet::Gitlab;
+        args.profile = Profile::GitlabOnly;
+        args.pools = vec!["macos".to_owned(), "windows".to_owned()];
+
+        let error = render(&ext.ci.lanes, &args)
+            .expect_err("gitlab-only without linux pool must refuse rather than drop deep lanes");
+        let message = format!("{error:#}");
+        assert!(message.contains("gitlab-only"), "{message}");
+        assert!(message.contains("linux"), "{message}");
         Ok(())
     }
 }

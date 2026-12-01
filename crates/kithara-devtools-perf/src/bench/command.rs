@@ -304,22 +304,96 @@ pub(super) fn sha256(bytes: &[u8]) -> String {
 }
 
 #[derive(Deserialize)]
+struct ReleaseDeployment {
+    github_repo: String,
+    gitlab_host: String,
+    gitlab_project: String,
+}
+
 pub(super) struct Deployment {
     pub(super) github_repo: String,
     pub(super) gitlab_host: String,
     pub(super) gitlab_project: String,
+    pub(super) macos_gitlab_job: String,
 }
 
 impl Deployment {
     pub(super) fn load(ctx: &Ctx) -> Result<Self> {
-        ctx.config
+        let release: ReleaseDeployment = ctx
+            .config
             .ext
             .get("release")
             .context("configure existing ext.release repository settings for benchmark dispatch")?
             .clone()
             .try_into()
-            .context("parse benchmark deployment")
+            .context("parse benchmark deployment")?;
+        let ci = ctx
+            .config
+            .ext
+            .get("ci")
+            .context("configure ext.ci catalog settings for benchmark dispatch")?;
+        let macos_gitlab_job = resolve_macos_gitlab_job(ci)?;
+        Ok(Self {
+            github_repo: release.github_repo,
+            gitlab_host: release.gitlab_host,
+            gitlab_project: release.gitlab_project,
+            macos_gitlab_job,
+        })
     }
+}
+
+fn resolve_macos_gitlab_job(ci: &toml::Value) -> Result<String> {
+    let lanes = ci
+        .get("lanes")
+        .and_then(toml::Value::as_table)
+        .context("configure ext.ci.lanes for benchmark dispatch")?;
+    let macos_lanes: Vec<&str> = lanes
+        .iter()
+        .filter_map(|(name, lane)| {
+            let role = lane.get("role")?.as_str()?;
+            let os_is_macos_only = match lane.get("os")? {
+                toml::Value::String(os) => os == "macos",
+                toml::Value::Array(list) => list.len() == 1 && list[0].as_str() == Some("macos"),
+                _ => false,
+            };
+            let runs_bench_ci = lane.get("steps")?.as_array()?.iter().any(|step| {
+                step.get("args")
+                    .and_then(toml::Value::as_array)
+                    .is_some_and(|args| {
+                        args.iter()
+                            .filter_map(toml::Value::as_str)
+                            .eq(["perf", "bench", "ci"])
+                    })
+            });
+            (role == "deep" && os_is_macos_only && runs_bench_ci).then_some(name.as_str())
+        })
+        .collect();
+    ensure!(
+        macos_lanes.len() == 1,
+        "expected exactly one macOS deep benchmark lane in ext.ci.lanes, found {macos_lanes:?}"
+    );
+    let lane_name = macos_lanes[0];
+    let bindings = ci
+        .get("planning")
+        .and_then(|planning| planning.get("bindings"))
+        .and_then(toml::Value::as_table)
+        .context("configure ext.ci.planning.bindings for benchmark dispatch")?;
+    let jobs: Vec<&str> = bindings
+        .iter()
+        .filter_map(|(entrypoint, targets)| {
+            let (_, job) = entrypoint.strip_prefix(".gitlab/ci/")?.split_once("::")?;
+            let bound = targets
+                .as_array()?
+                .iter()
+                .any(|target| target.as_str() == Some(lane_name));
+            bound.then_some(job)
+        })
+        .collect();
+    ensure!(
+        jobs.len() == 1,
+        "expected exactly one GitLab job binding for lane `{lane_name}` in ext.ci.planning.bindings, found {jobs:?}"
+    );
+    Ok(jobs[0].to_owned())
 }
 
 pub(crate) fn run(args: &BenchArgs, ctx: &Ctx) -> Result<()> {

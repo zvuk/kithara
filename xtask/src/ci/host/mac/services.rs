@@ -30,10 +30,12 @@ impl<'a> ServiceInstaller<'a> {
         self.require_root()?;
         self.ensure_sync_user()?;
         self.ensure_layout()?;
+        self.validate_inputs(config_path, pins_path)?;
         self.install_binary()?;
-        self.install_config(config_path, pins_path)?;
+        self.install_host_config()?;
         self.install_maintenance_agents()?;
         self.stage_bridge_agent()?;
+        self.install_pins()?;
         info!(
             binary = %self.installed_binary().display(),
             "root-owned CI services installed"
@@ -292,7 +294,7 @@ impl<'a> ServiceInstaller<'a> {
         }
     }
 
-    fn install_config(&self, config_path: &Path, pins_path: &Path) -> Result<()> {
+    fn validate_inputs(&self, config_path: &Path, pins_path: &Path) -> Result<()> {
         for (label, path) in [
             ("CI host profile", config_path),
             ("CI build pins", pins_path),
@@ -301,31 +303,57 @@ impl<'a> ServiceInstaller<'a> {
                 bail!("missing {label}: {}", path.display());
             }
         }
+        Ok(())
+    }
+
+    fn install_host_config(&self) -> Result<()> {
         let host = self.installed_config();
-        let pins = self.installed_pins();
         self.config.host.write(&host)?;
-        self.config.pins.write(&pins)?;
         let shared = self.config.host.host_root.join("toolchains/shared-bin");
-        for (source, name) in [(&host, Self::HOST_CONFIG_NAME), (&pins, Self::PINS_NAME)] {
+        self.process.run(
+            "/usr/sbin/chown",
+            &["root:wheel", path_text(&host)?],
+            "set installed CI config ownership",
+        )?;
+        self.process.run(
+            "/bin/chmod",
+            &["0644", path_text(&host)?],
+            "set installed CI config permissions",
+        )?;
+        self.install_file(
+            &host,
+            &shared.join(Self::HOST_CONFIG_NAME),
+            "0644",
+            &self.config.host.ci_user,
+        )?;
+        self.install_directory(Path::new(consts::LANE_CONFIG_DIR), "0755", "root")?;
+        self.install_file(&host, Path::new(consts::MAC_CONFIG_PATH), "0644", "root")
+    }
+
+    /// Publish `services/pins.toml` as the final operation of root service
+    /// installation via an atomic same-directory rename so any failure earlier
+    /// in `install` leaves the previous pins untouched for binary rollback.
+    fn install_pins(&self) -> Result<()> {
+        let pins = self.installed_pins();
+        let shared = self.config.host.host_root.join("toolchains/shared-bin");
+        self.config.pins.write_staged(&pins, |staged| {
             self.process.run(
                 "/usr/sbin/chown",
-                &["root:wheel", path_text(source)?],
+                &["root:wheel", path_text(staged)?],
                 "set installed CI config ownership",
             )?;
             self.process.run(
                 "/bin/chmod",
-                &["0644", path_text(source)?],
+                &["0644", path_text(staged)?],
                 "set installed CI config permissions",
             )?;
             self.install_file(
-                source,
-                &shared.join(name),
+                staged,
+                &shared.join(Self::PINS_NAME),
                 "0644",
                 &self.config.host.ci_user,
-            )?;
-        }
-        self.install_directory(Path::new(consts::LANE_CONFIG_DIR), "0755", "root")?;
-        self.install_file(&host, Path::new(consts::MAC_CONFIG_PATH), "0644", "root")
+            )
+        })
     }
 
     fn install_maintenance_agents(&self) -> Result<()> {
@@ -777,5 +805,113 @@ mod tests {
         ));
         assert!(!plist.contains("<string>/bin/sh</string>"));
         assert!(!plist.contains("<string>-c</string>"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn replace_binary_keeps_matched_pair_on_every_install_step_failure() {
+        use crate::ci::config::CiPins;
+
+        let cases = [
+            (
+                "install_binary",
+                "install service file",
+                "services/bin/kithara-ci",
+            ),
+            (
+                "install_host_config",
+                "install service file",
+                "mac-host.toml",
+            ),
+            (
+                "install_maintenance_agents",
+                "set launch agent ownership",
+                "cleanup.plist",
+            ),
+            (
+                "stage_bridge_agent",
+                "set bridge service ownership",
+                "bridge.plist.pending",
+            ),
+            (
+                "install_pins",
+                "install service file",
+                "shared-bin/pins.toml",
+            ),
+        ];
+
+        for (step_name, failure_label, failure_arg) in cases {
+            let directory = tempfile::tempdir().unwrap();
+            let mut old_config = fixture();
+            old_config.host.host_root = directory.path().join("host");
+            old_config.host.build_root = Some(directory.path().join("build"));
+            old_config.pins.stable_toolchain = "1.89.0".into();
+
+            let mut new_config = old_config.clone();
+            new_config.pins.stable_toolchain = "1.99.0".into();
+
+            let config_path = directory.path().join("mac-host.toml");
+            let pins_path = directory.path().join("ci-pins.toml");
+            new_config.host.write(&config_path).unwrap();
+            new_config
+                .pins
+                .write_staged(&pins_path, |_| Ok(()))
+                .unwrap();
+
+            let recording = Recording::default()
+                .with_reply(&["/usr/bin/id", "-u"], "0")
+                .with_reply(
+                    &["/usr/bin/id", "-u", &new_config.host.sync_user],
+                    &new_config.host.sync_uid.to_string(),
+                )
+                .with_failure(failure_label, failure_arg);
+            let process = Process::recording(directory.path(), recording);
+            let services = ServiceInstaller::new(&new_config, &process);
+
+            let shared_binary = services.replaceable_binary();
+            fs::create_dir_all(shared_binary.parent().unwrap()).unwrap();
+            fs::write(&shared_binary, b"previous-binary").unwrap();
+
+            let installed_pins = services.installed_pins();
+            fs::create_dir_all(installed_pins.parent().unwrap()).unwrap();
+            fs::create_dir_all(services.agent_root()).unwrap();
+            fs::create_dir_all(services.service_root().join("bridge")).unwrap();
+            old_config
+                .pins
+                .write_staged(&installed_pins, |_| Ok(()))
+                .unwrap();
+
+            let outcome = services
+                .replace_binary_with_rollback(|_| services.install(&config_path, &pins_path));
+            assert!(
+                outcome.is_err(),
+                "{step_name}: install failure must surface as error"
+            );
+            assert!(
+                fs::read(&shared_binary).unwrap() == b"previous-binary",
+                "{step_name}: shared-bin/kithara-ci must roll back to the previous binary"
+            );
+            assert!(
+                !shared_binary.with_extension("previous").exists(),
+                "{step_name}: rollback backup must be removed"
+            );
+            let reader_pins = CiPins::load(&installed_pins).unwrap_or_else(|error| {
+                panic!("{step_name}: reader must parse pins.toml: {error:#}")
+            });
+            assert_eq!(
+                reader_pins.stable_toolchain, "1.89.0",
+                "{step_name}: pins.toml must stay on the previous version matching the rolled-back binary"
+            );
+            let temp_leftovers: Vec<_> = fs::read_dir(services.service_root())
+                .unwrap()
+                .filter_map(Result::ok)
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .filter(|name| name.contains(".tmp"))
+                .collect();
+            assert!(
+                temp_leftovers.is_empty(),
+                "{step_name}: staged pin temp files left behind: {temp_leftovers:?}"
+            );
+        }
     }
 }

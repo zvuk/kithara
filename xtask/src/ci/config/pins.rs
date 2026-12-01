@@ -121,9 +121,50 @@ impl CiPins {
         Ok(pins)
     }
 
-    pub(crate) fn write(&self, path: &Path) -> Result<()> {
+    pub(crate) fn write_staged(
+        &self,
+        path: &Path,
+        before_publish: impl FnOnce(&Path) -> Result<()>,
+    ) -> Result<()> {
+        use std::io::Write as _;
+
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let file_name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("pins.toml");
         let text = toml::to_string_pretty(self).context("serializing CI pins")?;
-        fs::write(path, text).with_context(|| format!("writing CI pins {}", path.display()))
+        let mut staged = tempfile::Builder::new()
+            .prefix(&format!(".{file_name}."))
+            .suffix(".tmp")
+            .tempfile_in(parent)
+            .with_context(|| format!("staging CI pins in {}", parent.display()))?;
+        staged
+            .write_all(text.as_bytes())
+            .and_then(|()| staged.as_file().sync_all())
+            .with_context(|| format!("writing staged CI pins {}", staged.path().display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            fs::set_permissions(staged.path(), fs::Permissions::from_mode(0o644)).with_context(
+                || {
+                    format!(
+                        "setting permissions on staged CI pins {}",
+                        staged.path().display()
+                    )
+                },
+            )?;
+        }
+        before_publish(staged.path())?;
+        staged
+            .persist(path)
+            .map_err(|error| error.error)
+            .with_context(|| format!("publishing CI pins {}", path.display()))?;
+        Ok(())
     }
 
     pub(crate) fn validate(&self) -> Result<()> {
@@ -619,5 +660,41 @@ mod tests {
             (*line == "#[cfg(test)]" && opens_tests).then_some(index)
         });
         lines[..tail.unwrap_or(lines.len())].join("\n")
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn writing_pins_replaces_atomically_preserving_open_readers() {
+        use std::{io::Read as _, os::unix::fs::PermissionsExt};
+
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("pins.toml");
+        let mut initial = crate::ci::config::fixture().pins;
+        initial.stable_toolchain = "1.89.0".into();
+        initial.write_staged(&target, |_| Ok(())).unwrap();
+
+        let mut reader = fs::File::open(&target).unwrap();
+        let mut updated = initial.clone();
+        updated.stable_toolchain = "1.99.0".into();
+        updated.write_staged(&target, |_| Ok(())).unwrap();
+
+        let mut old_text = String::new();
+        reader.read_to_string(&mut old_text).unwrap();
+        let old_pins: CiPins = toml::from_str(&old_text).unwrap();
+        assert_eq!(
+            old_pins.stable_toolchain, "1.89.0",
+            "atomic rename must leave an already-open reader on the previous complete inode"
+        );
+        let new_pins = CiPins::load(&target).unwrap();
+        assert_eq!(new_pins.stable_toolchain, "1.99.0");
+        assert_eq!(
+            fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
+        assert_eq!(
+            fs::read_dir(directory.path()).unwrap().count(),
+            1,
+            "atomic write must not leave staged temp files beside pins.toml"
+        );
     }
 }

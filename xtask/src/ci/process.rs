@@ -39,6 +39,8 @@ pub(crate) struct Recording {
     /// Environment variables exposed through [`Process::environment_var`] for
     /// this recording, overriding any ambient values from the test process.
     env: BTreeMap<OsString, OsString>,
+    #[cfg(test)]
+    failures: Vec<(String, String)>,
 }
 
 impl Recording {
@@ -53,6 +55,13 @@ impl Recording {
     #[cfg(test)]
     pub(crate) fn with_env(mut self, name: &str, value: &str) -> Self {
         self.env.insert(OsString::from(name), OsString::from(value));
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_failure(mut self, label: &str, arg_contains: &str) -> Self {
+        self.failures
+            .push((label.to_owned(), arg_contains.to_owned()));
         self
     }
 }
@@ -217,8 +226,28 @@ impl Process {
         self.run_command(&mut command, label)
     }
 
+    #[cfg(test)]
+    fn matches_recorded_failure(&self, step: &Step) -> bool {
+        let Mode::Record(recording) = &self.mode else {
+            return false;
+        };
+        let Ok(recording) = recording.lock() else {
+            return false;
+        };
+        recording.failures.iter().any(|(label, arg_contains)| {
+            step.label == *label
+                && (arg_contains.is_empty()
+                    || step.args.iter().any(|arg| arg.contains(arg_contains)))
+        })
+    }
+
     pub(crate) fn run_command(&self, command: &mut Command, label: &str) -> Result<()> {
-        if self.record(Step::of(command, label, &self.root)) {
+        let step = Step::of(command, label, &self.root);
+        if self.record(step.clone()) {
+            #[cfg(test)]
+            if self.matches_recorded_failure(&step) {
+                bail!("recorded failure for `{label}`");
+            }
             return Ok(());
         }
         info!(step = label, root = %self.root.display(), "starting");

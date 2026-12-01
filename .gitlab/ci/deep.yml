@@ -81,7 +81,7 @@ deep:bench:
     - if: $KITHARA_PIPELINE_KIND == "bench"
     - !reference [.rules-nightly, rules]
   script:
-    - if [ -z "${BENCH_PREFLIGHT:-}" ]; then export RUN_BENCHMARKS="${RUN_BENCHMARKS:-1}"; fi
+    - if [ -n "${BENCH_TARGET:-}" ] && [ -z "${BENCH_PREFLIGHT:-}" ]; then export RUN_BENCHMARKS="${RUN_BENCHMARKS:-1}"; fi
     - just ci lane deep-bench --kind "$KITHARA_PIPELINE_KIND"
   artifacts:
     when: always
@@ -113,7 +113,7 @@ deep:bench-macos:
       when: never
     - if: $KITHARA_PIPELINE_KIND == "bench"
   script:
-    - if [ -z "${BENCH_PREFLIGHT:-}" ]; then export RUN_BENCHMARKS="${RUN_BENCHMARKS:-1}"; fi
+    - if [ -n "${BENCH_TARGET:-}" ] && [ -z "${BENCH_PREFLIGHT:-}" ]; then export RUN_BENCHMARKS="${RUN_BENCHMARKS:-1}"; fi
     - just ci run deep-bench-macos
   artifacts:
     when: always

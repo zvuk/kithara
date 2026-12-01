@@ -402,7 +402,7 @@ mod tests {
         git(&root, &["init", "-q"]);
         fixture()
             .pins
-            .write(&root.join("ci-pins.toml"))
+            .write_staged(&root.join("ci-pins.toml"), |_| Ok(()))
             .expect("write fixture pins into the temporary workspace");
 
         // The fixture runs here, so it names here: a lane refuses a machine

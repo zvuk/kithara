@@ -181,7 +181,7 @@ mod tests {
         let host = directory.path().join("mac-host.toml");
         let pins = directory.path().join("pins.toml");
         config.host.write(&host).unwrap();
-        config.pins.write(&pins).unwrap();
+        config.pins.write_staged(&pins, |_| Ok(())).unwrap();
 
         let installed = CiConfig::load(&host, &pins).unwrap();
         assert_eq!(installed.host.host_root, config.host.host_root);
