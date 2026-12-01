@@ -4,7 +4,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::{
     ci::{bridge, config::CiConfig, process::Process},
@@ -54,6 +54,59 @@ impl<'a> ServiceInstaller<'a> {
         replace_executable(&source, &target)?;
         info!(binary = %target.display(), "replaceable CI executable updated");
         Ok(())
+    }
+
+    /// Replace the shared CI executable and run `publish` to install its
+    /// matching pins and services. If `publish` fails, restore the previous
+    /// shared executable atomically so agents never see a newer binary paired
+    /// with older installed pins.
+    pub(super) fn replace_binary_with_rollback<F>(&self, publish: F) -> Result<()>
+    where
+        F: FnOnce(&Path) -> Result<()>,
+    {
+        require_macos()?;
+        let target = self.replaceable_binary();
+        let backup = target.with_extension("previous");
+        let had_previous = target.is_file();
+        if had_previous {
+            let _ = fs::remove_file(&backup);
+            fs::hard_link(&target, &backup).with_context(|| {
+                format!(
+                    "preserving previous CI executable {} at {}",
+                    target.display(),
+                    backup.display()
+                )
+            })?;
+        }
+        if let Err(error) = self.replace_binary() {
+            if had_previous {
+                let _ = fs::remove_file(&backup);
+            }
+            return Err(error);
+        }
+        match publish(&target) {
+            Ok(()) => {
+                if had_previous {
+                    let _ = fs::remove_file(&backup);
+                }
+                Ok(())
+            }
+            Err(error) => {
+                if had_previous {
+                    if let Err(rollback) = fs::rename(&backup, &target) {
+                        warn!(
+                            %rollback,
+                            backup = %backup.display(),
+                            target = %target.display(),
+                            "failed to restore previous CI executable after install-services error"
+                        );
+                    }
+                } else {
+                    let _ = fs::remove_file(&target);
+                }
+                Err(error)
+            }
+        }
     }
 
     pub(super) fn install_cache(&self, binary_directory: &Path) -> Result<()> {
