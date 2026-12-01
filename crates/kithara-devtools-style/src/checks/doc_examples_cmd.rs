@@ -1,12 +1,13 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
+    fs, mem,
     path::Path,
 };
 
 use anyhow::{Context as _, Result};
 use cargo_metadata::{Metadata, Package, TargetKind};
 use kithara_devtools_ratchet::violation::Violation;
+use toml::Value;
 
 use super::{doc_examples::deny, doc_staleness::CodeFence};
 
@@ -170,13 +171,13 @@ fn load_lanes(workspace_root: &Path) -> Result<BTreeSet<String>> {
     }
     let raw =
         fs::read_to_string(&path).with_context(|| format!("failed to read {}", path.display()))?;
-    let parsed: toml::Value =
+    let parsed: Value =
         toml::from_str(&raw).with_context(|| format!("failed to parse {}", path.display()))?;
     let mut lanes = BTreeSet::new();
     if let Some(tbl) = parsed
         .get("test")
         .and_then(|v| v.get("lanes"))
-        .and_then(toml::Value::as_table)
+        .and_then(Value::as_table)
     {
         lanes.extend(tbl.keys().cloned());
     }
@@ -184,159 +185,198 @@ fn load_lanes(workspace_root: &Path) -> Result<BTreeSet<String>> {
         .get("ext")
         .and_then(|v| v.get("ci"))
         .and_then(|v| v.get("lanes"))
-        .and_then(toml::Value::as_table)
+        .and_then(Value::as_table)
     {
         lanes.extend(tbl.keys().cloned());
     }
     Ok(lanes)
 }
 
-pub(crate) fn validate_shell_fences(
-    rel: &str,
-    pkg: &Package,
-    fences: &[&CodeFence<'_>],
-    cmds: &WorkspaceCommands,
-    violations: &mut Vec<Violation>,
-) -> (usize, bool) {
-    let mut valid = 0usize;
-    let mut had_error = false;
-    for fence in fences {
-        for tokens in split_shell_commands(fence.body) {
-            match validate_command(rel, pkg, &tokens, cmds, violations) {
-                CommandOutcome::Valid => valid += 1,
-                CommandOutcome::Invalid => had_error = true,
-                CommandOutcome::Ignored => {}
+impl WorkspaceCommands {
+    pub(crate) fn validate_shell_fences(
+        &self,
+        rel: &str,
+        pkg: &Package,
+        fences: &[&CodeFence<'_>],
+        violations: &mut Vec<Violation>,
+    ) -> (usize, bool) {
+        let mut valid = 0usize;
+        let mut had_error = false;
+        for fence in fences {
+            for tokens in split_shell_commands(&fence.body) {
+                match self.validate_command(rel, pkg, &tokens, violations) {
+                    CommandOutcome::Valid => valid += 1,
+                    CommandOutcome::Invalid => had_error = true,
+                    CommandOutcome::Ignored => {}
+                }
             }
         }
+        (valid, had_error)
     }
-    (valid, had_error)
-}
 
-enum CommandOutcome {
-    Ignored,
-    Invalid,
-    Valid,
-}
-
-fn validate_command(
-    rel: &str,
-    pkg: &Package,
-    tokens: &[String],
-    cmds: &WorkspaceCommands,
-    violations: &mut Vec<Violation>,
-) -> CommandOutcome {
-    let Some((prog, rest)) = tokens.split_first() else {
-        return CommandOutcome::Ignored;
-    };
-    match prog.as_str() {
-        "just" => validate_just_cmd(rel, rest, cmds, violations),
-        "cargo" => validate_cargo_cmd(rel, pkg, rest, cmds, violations),
-        _ => CommandOutcome::Ignored,
-    }
-}
-
-fn validate_just_cmd(
-    rel: &str,
-    args: &[String],
-    cmds: &WorkspaceCommands,
-    violations: &mut Vec<Violation>,
-) -> CommandOutcome {
-    let Some(first) = args.first().map(String::as_str) else {
-        deny(
-            violations,
-            rel,
-            "unknown-just-recipe",
-            "missing recipe after `just`",
-        );
-        return CommandOutcome::Invalid;
-    };
-    let mut bad = false;
-    let tail: &[String];
-    if let Some(mod_recipes) = cmds.just_modules.get(first) {
-        if let Some(second) = args.get(1).map(String::as_str)
-            && !second.starts_with('-')
-            && !is_placeholder(second)
-        {
-            if !mod_recipes.contains(second) {
-                deny(
-                    violations,
-                    rel,
-                    "unknown-just-recipe",
-                    &format!("unknown just recipe `just {first} {second}`"),
-                );
-                bad = true;
-            }
-            tail = &args[2..];
-        } else {
-            tail = &args[1..];
+    fn validate_command(
+        &self,
+        rel: &str,
+        pkg: &Package,
+        tokens: &[String],
+        violations: &mut Vec<Violation>,
+    ) -> CommandOutcome {
+        let Some((prog, rest)) = tokens.split_first() else {
+            return CommandOutcome::Ignored;
+        };
+        match prog.as_str() {
+            "just" => self.validate_just_cmd(rel, rest, violations),
+            "cargo" => self.validate_cargo_cmd(rel, pkg, rest, violations),
+            _ => CommandOutcome::Ignored,
         }
-    } else {
-        if !is_placeholder(first) && !cmds.just_top.contains(first) {
+    }
+
+    fn validate_just_cmd(
+        &self,
+        rel: &str,
+        args: &[String],
+        violations: &mut Vec<Violation>,
+    ) -> CommandOutcome {
+        let Some((first, after_first)) = args.split_first() else {
             deny(
                 violations,
                 rel,
                 "unknown-just-recipe",
-                &format!("unknown just recipe `just {first}`"),
+                "missing recipe after `just`",
             );
-            bad = true;
+            return CommandOutcome::Invalid;
+        };
+        let (mut bad, tail) = if let Some(mod_recipes) = self.just_modules.get(first.as_str()) {
+            if let Some((second, after_second)) = after_first.split_first()
+                && !second.starts_with('-')
+                && !is_placeholder(second)
+            {
+                let mut invalid = false;
+                if !mod_recipes.contains(second.as_str()) {
+                    deny(
+                        violations,
+                        rel,
+                        "unknown-just-recipe",
+                        &format!("unknown just recipe `just {first} {second}`"),
+                    );
+                    invalid = true;
+                }
+                (invalid, after_second)
+            } else {
+                (false, after_first)
+            }
+        } else {
+            let mut invalid = false;
+            if !is_placeholder(first) && !self.just_top.contains(first.as_str()) {
+                deny(
+                    violations,
+                    rel,
+                    "unknown-just-recipe",
+                    &format!("unknown just recipe `just {first}`"),
+                );
+                invalid = true;
+            }
+            (invalid, after_first)
+        };
+
+        bad |= self.validate_just_args(rel, tail, violations);
+        if bad {
+            CommandOutcome::Invalid
+        } else {
+            CommandOutcome::Valid
         }
-        tail = &args[1..];
     }
 
-    let mut i = 0;
-    while i < tail.len() {
-        let arg = tail[i].as_str();
-        if let Some(lane) = arg.strip_prefix("--lane=") {
-            bad |= check_lane(rel, lane, cmds, violations);
-        } else if arg == "--lane"
-            && let Some(lane) = tail.get(i + 1)
-        {
-            bad |= check_lane(rel, lane, cmds, violations);
+    fn validate_just_args(
+        &self,
+        rel: &str,
+        tail: &[String],
+        violations: &mut Vec<Violation>,
+    ) -> bool {
+        let mut bad = false;
+        let mut i = 0;
+        while i < tail.len() {
+            let arg = tail[i].as_str();
+            if let Some(lane) = consume_flag_value(tail, &mut i, "--lane", None) {
+                bad |= self.check_lane(rel, lane, violations);
+            } else if let Some(pkg_name) = consume_flag_value(tail, &mut i, "--package", Some("-p"))
+            {
+                bad |= self.check_package(rel, pkg_name, violations);
+            }
+            for name in extract_package_predicates(arg) {
+                bad |= self.check_package(rel, name, violations);
+            }
             i += 1;
-        } else if let Some(p) = arg
-            .strip_prefix("--package=")
-            .or_else(|| arg.strip_prefix("-p="))
-        {
-            bad |= check_package(rel, p, cmds, violations);
-        } else if matches!(arg, "-p" | "--package")
-            && let Some(p) = tail.get(i + 1)
-        {
-            bad |= check_package(rel, p, cmds, violations);
+        }
+        bad
+    }
+
+    fn validate_cargo_cmd(
+        &self,
+        rel: &str,
+        pkg: &Package,
+        args: &[String],
+        violations: &mut Vec<Violation>,
+    ) -> CommandOutcome {
+        let mut idx = 0;
+        if args.get(idx).is_some_and(|a| a.starts_with('+')) {
+            idx += 1;
+        }
+        let Some(subcmd) = args.get(idx).map(String::as_str) else {
+            return CommandOutcome::Ignored;
+        };
+        let rest = &args[idx + 1..];
+
+        if subcmd == "install" {
+            return CommandOutcome::Ignored;
+        }
+        if subcmd == "fuzz" {
+            return self.validate_fuzz_cmd(rel, pkg, rest, violations);
+        }
+        if !matches!(
+            subcmd,
+            "run" | "test" | "check" | "build" | "doc" | "bench" | "clippy"
+        ) {
+            return self.validate_other_cargo_cmd(rel, subcmd, rest, violations);
+        }
+
+        let cargo_args = rest
+            .iter()
+            .position(|a| a == "--")
+            .map_or(rest, |pos| &rest[..pos]);
+        let mut bad = false;
+        let mut selected_pkg: Option<&str> = None;
+        let mut requested_bins: Vec<&str> = Vec::new();
+        let mut i = 0;
+        while i < cargo_args.len() {
+            if let Some(pkg_name) = consume_flag_value(cargo_args, &mut i, "--package", Some("-p"))
+            {
+                bad |= self.check_package(rel, pkg_name, violations);
+                if !is_placeholder(pkg_name) {
+                    selected_pkg = Some(pkg_name);
+                }
+            } else if let Some(bin) = consume_flag_value(cargo_args, &mut i, "--bin", None) {
+                requested_bins.push(bin);
+            }
             i += 1;
         }
-        for name in extract_package_predicates(arg) {
-            bad |= check_package(rel, name, cmds, violations);
+
+        let allowed = self.allowed_bins(pkg, selected_pkg);
+        bad |= Self::check_requested_bins(rel, allowed, &requested_bins, violations);
+        if bad {
+            CommandOutcome::Invalid
+        } else {
+            CommandOutcome::Valid
         }
-        i += 1;
     }
 
-    if bad {
-        CommandOutcome::Invalid
-    } else {
-        CommandOutcome::Valid
-    }
-}
-
-fn validate_cargo_cmd(
-    rel: &str,
-    pkg: &Package,
-    args: &[String],
-    cmds: &WorkspaceCommands,
-    violations: &mut Vec<Violation>,
-) -> CommandOutcome {
-    let mut idx = 0;
-    if args.get(idx).is_some_and(|a| a.starts_with('+')) {
-        idx += 1;
-    }
-    let Some(subcmd) = args.get(idx).map(String::as_str) else {
-        return CommandOutcome::Ignored;
-    };
-    let rest = &args[idx + 1..];
-
-    if subcmd == "install" {
-        return CommandOutcome::Ignored;
-    }
-    if subcmd == "fuzz" {
+    fn validate_fuzz_cmd(
+        &self,
+        rel: &str,
+        pkg: &Package,
+        rest: &[String],
+        violations: &mut Vec<Violation>,
+    ) -> CommandOutcome {
         if rest.first().is_some_and(|a| a == "run")
             && let Some(target) = rest
                 .iter()
@@ -345,11 +385,7 @@ fn validate_cargo_cmd(
                 .map(String::as_str)
             && !is_placeholder(target)
         {
-            let allowed = cmds
-                .package_bins
-                .get(pkg.name.as_str())
-                .filter(|b| !b.is_empty())
-                .unwrap_or(&cmds.all_bins);
+            let allowed = self.allowed_bins(pkg, None);
             if !allowed.contains(target) {
                 deny(
                     violations,
@@ -360,13 +396,16 @@ fn validate_cargo_cmd(
                 return CommandOutcome::Invalid;
             }
         }
-        return CommandOutcome::Valid;
+        CommandOutcome::Valid
     }
 
-    if !matches!(
-        subcmd,
-        "run" | "test" | "check" | "build" | "doc" | "bench" | "clippy"
-    ) {
+    fn validate_other_cargo_cmd(
+        &self,
+        rel: &str,
+        subcmd: &str,
+        rest: &[String],
+        violations: &mut Vec<Violation>,
+    ) -> CommandOutcome {
         let Some(sub) = rest
             .iter()
             .find(|a| !a.starts_with('-'))
@@ -376,7 +415,7 @@ fn validate_cargo_cmd(
             return CommandOutcome::Ignored;
         };
         let needle = format!("cargo {subcmd} {sub}");
-        if !cmds.just_sources.contains(&needle) {
+        if !self.just_sources.contains(&needle) {
             deny(
                 violations,
                 rel,
@@ -385,111 +424,99 @@ fn validate_cargo_cmd(
             );
             return CommandOutcome::Invalid;
         }
-        return CommandOutcome::Valid;
+        CommandOutcome::Valid
     }
 
-    let cargo_args = rest
-        .iter()
-        .position(|a| a == "--")
-        .map_or(rest, |pos| &rest[..pos]);
-    let mut bad = false;
-    let mut selected_pkg: Option<&str> = None;
-    let mut requested_bins: Vec<&str> = Vec::new();
-    let mut i = 0;
-    while i < cargo_args.len() {
-        let arg = cargo_args[i].as_str();
-        if let Some(p) = arg
-            .strip_prefix("--package=")
-            .or_else(|| arg.strip_prefix("-p="))
-        {
-            bad |= check_package(rel, p, cmds, violations);
-            if !is_placeholder(p) {
-                selected_pkg = Some(p);
-            }
-        } else if matches!(arg, "-p" | "--package")
-            && let Some(p) = cargo_args.get(i + 1)
-        {
-            bad |= check_package(rel, p, cmds, violations);
-            if !is_placeholder(p) {
-                selected_pkg = Some(p);
-            }
-            i += 1;
-        } else if let Some(b) = arg.strip_prefix("--bin=") {
-            requested_bins.push(b);
-        } else if arg == "--bin"
-            && let Some(b) = cargo_args.get(i + 1)
-        {
-            requested_bins.push(b);
-            i += 1;
-        }
-        i += 1;
-    }
-
-    for bin in requested_bins {
-        if is_placeholder(bin) {
-            continue;
-        }
-        let allowed = match selected_pkg {
-            Some(sel) if cmds.packages.contains(sel) => cmds.package_bins.get(sel),
+    fn allowed_bins(&self, pkg: &Package, selected_pkg: Option<&str>) -> &BTreeSet<String> {
+        match selected_pkg {
+            Some(sel) if self.packages.contains(sel) => self.package_bins.get(sel),
             Some(_) => None,
-            None => cmds
+            None => self
                 .package_bins
                 .get(pkg.name.as_str())
                 .filter(|b| !b.is_empty()),
         }
-        .unwrap_or(&cmds.all_bins);
-        if !allowed.contains(bin) {
-            deny(
-                violations,
-                rel,
-                "unknown-bin-target",
-                &format!("unknown binary target `{bin}`"),
-            );
-            bad = true;
+        .unwrap_or(&self.all_bins)
+    }
+
+    fn check_requested_bins(
+        rel: &str,
+        allowed: &BTreeSet<String>,
+        requested_bins: &[&str],
+        violations: &mut Vec<Violation>,
+    ) -> bool {
+        let mut bad = false;
+        for &bin in requested_bins {
+            if is_placeholder(bin) {
+                continue;
+            }
+            if !allowed.contains(bin) {
+                deny(
+                    violations,
+                    rel,
+                    "unknown-bin-target",
+                    &format!("unknown binary target `{bin}`"),
+                );
+                bad = true;
+            }
         }
+        bad
     }
 
-    if bad {
-        CommandOutcome::Invalid
-    } else {
-        CommandOutcome::Valid
+    fn check_lane(&self, rel: &str, lane: &str, violations: &mut Vec<Violation>) -> bool {
+        if is_placeholder(lane) || self.lanes.contains(lane) {
+            return false;
+        }
+        deny(
+            violations,
+            rel,
+            "unknown-lane",
+            &format!("unknown test/CI lane `{lane}`"),
+        );
+        true
+    }
+
+    fn check_package(&self, rel: &str, pkg_name: &str, violations: &mut Vec<Violation>) -> bool {
+        if is_placeholder(pkg_name) || self.packages.contains(pkg_name) {
+            return false;
+        }
+        deny(
+            violations,
+            rel,
+            "unknown-package",
+            &format!("unknown workspace package `{pkg_name}`"),
+        );
+        true
     }
 }
 
-fn check_lane(
-    rel: &str,
-    lane: &str,
-    cmds: &WorkspaceCommands,
-    violations: &mut Vec<Violation>,
-) -> bool {
-    if is_placeholder(lane) || cmds.lanes.contains(lane) {
-        return false;
-    }
-    deny(
-        violations,
-        rel,
-        "unknown-lane",
-        &format!("unknown test/CI lane `{lane}`"),
-    );
-    true
+enum CommandOutcome {
+    Ignored,
+    Invalid,
+    Valid,
 }
 
-fn check_package(
-    rel: &str,
-    pkg_name: &str,
-    cmds: &WorkspaceCommands,
-    violations: &mut Vec<Violation>,
-) -> bool {
-    if is_placeholder(pkg_name) || cmds.packages.contains(pkg_name) {
-        return false;
+fn consume_flag_value<'a>(
+    args: &'a [String],
+    idx: &mut usize,
+    long: &str,
+    short: Option<&str>,
+) -> Option<&'a str> {
+    let arg = args.get(*idx)?.as_str();
+    if let Some(val) = arg.strip_prefix(long).and_then(|s| s.strip_prefix('=')) {
+        return Some(val);
     }
-    deny(
-        violations,
-        rel,
-        "unknown-package",
-        &format!("unknown workspace package `{pkg_name}`"),
-    );
-    true
+    if let Some(s) = short
+        && let Some(val) = arg.strip_prefix(s).and_then(|r| r.strip_prefix('='))
+    {
+        return Some(val);
+    }
+    if arg == long || short.is_some_and(|s| arg == s) {
+        let next = args.get(*idx + 1).map(String::as_str)?;
+        *idx += 1;
+        return Some(next);
+    }
+    None
 }
 
 fn extract_package_predicates(arg: &str) -> Vec<&str> {
@@ -523,7 +550,7 @@ fn split_shell_commands(body: &str) -> Vec<Vec<String>> {
             current.push(' ');
         } else {
             current.push_str(trimmed);
-            logical.push(std::mem::take(&mut current));
+            logical.push(mem::take(&mut current));
         }
     }
     if !current.trim().is_empty() {
@@ -568,7 +595,7 @@ fn shell_words(line: &str) -> Vec<String> {
             has_tok = true;
         } else if ch.is_whitespace() && !in_sq && !in_dq {
             if has_tok {
-                out.push(std::mem::take(&mut cur));
+                out.push(mem::take(&mut cur));
                 has_tok = false;
             }
         } else {

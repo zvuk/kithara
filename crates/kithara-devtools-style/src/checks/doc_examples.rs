@@ -1,4 +1,5 @@
 use std::{
+    cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
@@ -12,13 +13,15 @@ use kithara_devtools_ratchet::{
     walker::{compile_globs, matches_any, relative_to, walk_rs_files},
 };
 use syn::{
-    Attribute, Expr, ExprLit, ExprMacro, Item, Lit, Meta, Token, parse::Parser as _,
-    punctuated::Punctuated, visit::Visit,
+    Attribute, Expr, ExprLit, ExprMacro, Item, Lit, Meta, Token,
+    parse::Parser as _,
+    punctuated::Punctuated,
+    visit::{self, Visit},
 };
 
 use super::{
     Check, Context,
-    doc_examples_cmd::{WorkspaceCommands, validate_shell_fences},
+    doc_examples_cmd::WorkspaceCommands,
     doc_staleness::{
         CodeFence, fenced_blocks, is_ignored_rust_fence, is_rust_fence, is_shell_fence,
     },
@@ -184,7 +187,7 @@ fn check_pkg(
     let fences = fenced_blocks(&src);
     let rust: Vec<&CodeFence<'_>> = fences.iter().filter(|f| is_rust_fence(f.info)).collect();
     let shell: Vec<&CodeFence<'_>> = fences.iter().filter(|f| is_shell_fence(f.info)).collect();
-    let (valid_cmds, cmd_err) = validate_shell_fences(&rel, pkg, &shell, cmds, violations);
+    let (valid_cmds, cmd_err) = cmds.validate_shell_fences(&rel, pkg, &shell, violations);
 
     if !rust.is_empty() {
         let non_empty = check_rust_fences(&rel, &rust, violations);
@@ -351,7 +354,7 @@ fn package_owners(metadata: &Metadata) -> Vec<(PathBuf, String)> {
             ))
         })
         .collect();
-    owners.sort_by_key(|(dir, _)| std::cmp::Reverse(dir.components().count()));
+    owners.sort_by_key(|(dir, _)| Reverse(dir.components().count()));
     owners
 }
 
@@ -378,7 +381,7 @@ impl<'ast> Visit<'ast> for IncludeVisitor {
                 }
             }
         }
-        syn::visit::visit_item(self, item);
+        visit::visit_item(self, item);
     }
 }
 
