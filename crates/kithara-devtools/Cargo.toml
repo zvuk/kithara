@@ -39,6 +39,7 @@ serde_json = { workspace = true }
 serde_yaml_ng = { workspace = true }
 syn = { workspace = true, features = ["full", "extra-traits", "visit"] }
 toml = { workspace = true }
+tracing = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

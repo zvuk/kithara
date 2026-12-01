@@ -2164,6 +2164,28 @@ kinds_github = ["nightly", "bench"]
 timeout_minutes = 120
 artifact = { name = "bench-results", path = "bench-results.txt\nbench-results/", when = "always" }
 
+[ext.ci.lanes.live-network]
+semantics = { kind = "validation", acceptance = "native-exit", automatic_kinds = [
+], capabilities = [
+  "network-drm",
+] }
+cache_group = "macos"
+label = "deep Apple"
+os = "macos"
+tools = ["cargo", "just"]
+program = "just"
+steps = [
+  { args = [
+    "test",
+    "run",
+    "--lane=network",
+  ], label = "live network suite", env = { KITHARA_DRM_REQUIRE = "1", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
+]
+role = "deep"
+kinds_gitlab = ["main"]
+kinds_github = []
+timeout_minutes = 180
+
 # A shader that stopped reading what Rust writes it looks identical from the
 # outside until a frame is rendered and read back, so this is the one suite
 # that needs an attached graphics device rather than a software rasterizer.
@@ -2726,6 +2748,26 @@ kinds_gitlab = [
 kinds_github = ["main"]
 timeout_minutes = 60
 
+[ext.ci.lanes.skills]
+semantics = { kind = "validation", acceptance = "native-exit" }
+cache_group = "host"
+label = "skills"
+os = "linux"
+tools = ["just"]
+program = "just"
+publishes_sources = true
+path_globs = ["docs/skills/**/*"]
+steps = [
+  { args = [
+    "lint",
+    "skills",
+  ], label = "agent skills Tier 1 validation" },
+]
+role = "gate"
+kinds_gitlab = ["branch", "quarantine", "main"]
+kinds_github = []
+timeout_minutes = 15
+
 [ext.ci.lanes.linux-arch]
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -3197,6 +3239,8 @@ steps = [
     "check",
     "clippy",
     "--lane=apple",
+    "--apple-cfg",
+    "--features=kithara-integration-tests/analysis",
   ], label = "Apple Clippy gate" },
 ]
 role = "platforms"
@@ -3436,6 +3480,7 @@ steps = [
     "platform",
     "apple",
     "ios",
+    "--skip-build",
   ], label = "iOS Simulator build", env = { KITHARA_LOCAL_DEV = "1" } },
 ]
 role = "platforms"
@@ -4157,19 +4202,6 @@ semantics = { kind = "provisioning", acceptance = "native-exit" }
 sources = [".gitlab/ci/host.yml", "xtask/src/ci/host/mac/services.rs"]
 timeout_minutes = 30
 
-[ext.ci.planning.dedicated.network]
-owner = ".config/just/test.just"
-platforms = ["linux", "macos"]
-kinds = ["nightly"]
-semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
-  "network-drm",
-], reports = [
-  "network-junit",
-] }
-sources = [".config/just/test.just", ".github/workflows/network.yml"]
-parameters = ["filter", "backend"]
-timeout_minutes = 180
-
 [ext.ci.planning.dedicated.stress]
 owner = "crates/kithara-devtools-stress/src/command.rs"
 platforms = ["linux", "macos"]
@@ -4277,7 +4309,6 @@ timeout_minutes = 180
 ".github/workflows/dispatch.yml::deep" = ["catalog:deep"]
 ".github/workflows/dispatch.yml::gate" = ["catalog:gate"]
 ".github/workflows/dispatch.yml::mutants" = ["catalog:mutants"]
-".github/workflows/dispatch.yml::network" = ["network"]
 ".github/workflows/dispatch.yml::platforms" = ["catalog:platforms"]
 ".github/workflows/dispatch.yml::quality" = ["catalog:quality"]
 ".github/workflows/dispatch.yml::stress" = ["stress"]
@@ -4285,7 +4316,6 @@ timeout_minutes = 180
 ".github/workflows/dispatch.yml::windows" = ["windows"]
 ".github/workflows/host.yml::provision" = ["host-provision"]
 ".github/workflows/lane.yml::run" = ["ci-execute"]
-".github/workflows/network.yml::network" = ["network"]
 ".github/workflows/report.yml::report" = ["ci-report"]
 ".github/workflows/run.yml::dependent" = ["catalog:all"]
 ".github/workflows/run.yml::run" = ["catalog:all"]
@@ -4331,6 +4361,7 @@ timeout_minutes = 180
 ".gitlab/ci/deep.yml::deps:semver" = ["deps-semver"]
 ".gitlab/ci/deep.yml::deps:shear" = ["deps-shear"]
 ".gitlab/ci/deep.yml::deps:unused" = ["deps-unused"]
+".gitlab/ci/deep.yml::live:network" = ["live-network"]
 ".gitlab/ci/host.yml::host:provision" = ["host-provision"]
 ".gitlab/ci/host.yml::host:replace-binary" = ["host-replace-binary"]
 ".gitlab/ci/linux.yml::linux:arch" = ["linux-arch"]
@@ -4363,6 +4394,7 @@ timeout_minutes = 180
 ]
 ".gitlab/ci/linux.yml::linux:lint" = ["linux-lint"]
 ".gitlab/ci/linux.yml::linux:loom" = ["linux-loom"]
+".gitlab/ci/linux.yml::linux:skills" = ["skills"]
 ".gitlab/ci/linux.yml::linux:msrv" = ["linux-msrv"]
 ".gitlab/ci/linux.yml::linux:net-host" = ["linux-net-host"]
 ".gitlab/ci/linux.yml::linux:perf-memory" = ["linux-perf-memory"]

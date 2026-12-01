@@ -55,6 +55,22 @@ full:
     just lint idioms
     just lint similarity --gate
 
+# Deterministic offline Tier 1 validation for Kithara-owned skills (skips
+# upstream vendor skills marked with `generatedBy:`).
+skills:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    out_dir=$(mktemp -d)
+    trap 'rm -rf "$out_dir"' EXIT
+    for dir in docs/skills/*/; do
+      skill_file="${dir}SKILL.md"
+      [ -f "$skill_file" ] || continue
+      if grep -qE '^\s*generatedBy:' "$skill_file"; then
+        continue
+      fi
+      skillevaluator validate "${dir%/}" --tiers 1 --no-llm -o "$out_dir"
+    done
+
 [positional-arguments]
 ast-grep *ARGS:
     just _xtask ast-grep "$@"

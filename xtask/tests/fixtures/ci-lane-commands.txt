@@ -93,63 +93,63 @@
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just platform apple ios
+  just platform apple ios --skip-build
     KITHARA_LOCAL_DEV=1
 # apple-ios / branch
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just platform apple ios
+  just platform apple ios --skip-build
     KITHARA_LOCAL_DEV=1
 # apple-ios / platforms
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just platform apple ios
+  just platform apple ios --skip-build
     KITHARA_LOCAL_DEV=1
 # apple-ios / merge-request
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just platform apple ios
+  just platform apple ios --skip-build
     KITHARA_LOCAL_DEV=1
 # apple-ios / quarantine
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just platform apple ios
+  just platform apple ios --skip-build
     KITHARA_LOCAL_DEV=1
 # apple-ios / main
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just platform apple ios
+  just platform apple ios --skip-build
     KITHARA_LOCAL_DEV=1
 # apple-ios / nightly
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just platform apple ios
+  just platform apple ios --skip-build
     KITHARA_LOCAL_DEV=1
 # apple-ios / weekly
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just platform apple ios
+  just platform apple ios --skip-build
     KITHARA_LOCAL_DEV=1
 # apple-ios / release
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just platform apple ios
+  just platform apple ios --skip-build
     KITHARA_LOCAL_DEV=1
 # apple-ios-test / bench
   <require os> macos
@@ -158,7 +158,7 @@
   /usr/bin/xcodebuild -checkFirstLaunchStatus
   cargo build -p kithara-integration-tests --bin test_server
   <root>/target/debug/test_server
-    TEST_SERVER_PORT=3444
+    TEST_SERVER_PORT=0
   xcrun simctl delete kithara-apple-ios-test
   xcrun simctl create kithara-apple-ios-test com.apple.CoreSimulator.SimDeviceType.iPhone-17
   xcrun simctl bootstatus <simulator> -b
@@ -167,13 +167,13 @@
     KITHARA_IOS_DESTINATION=platform=iOS Simulator,id=<simulator>
     KITHARA_IOS_XCBEAUTIFY=<xcbeautify>
     KITHARA_LOCAL_DEV=1
-    KITHARA_TEST_SERVER_URL=http://127.0.0.1:3444
+    KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
   xcrun xcresulttool get test-results tests --path <root>/.ci-artifacts/ios/ios-test.xcresult --format json
   xcrun --sdk iphonesimulator --show-sdk-path
   just test run --lane=apple --platform=ios --net-backend=apple --target aarch64-apple-ios-sim --profile ios --no-tests=fail
     BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim=--target=arm64-apple-ios-simulator -isysroot <ios-sdk>
     CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER=/usr/bin/xcrun simctl spawn <simulator>
-    SIMCTL_CHILD_KITHARA_TEST_SERVER_URL=http://127.0.0.1:3444
+    SIMCTL_CHILD_KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
   xcrun simctl delete <simulator>
 # apple-ios-test / branch
   <require os> macos
@@ -182,7 +182,7 @@
   /usr/bin/xcodebuild -checkFirstLaunchStatus
   cargo build -p kithara-integration-tests --bin test_server
   <root>/target/debug/test_server
-    TEST_SERVER_PORT=3444
+    TEST_SERVER_PORT=0
   xcrun simctl delete kithara-apple-ios-test
   xcrun simctl create kithara-apple-ios-test com.apple.CoreSimulator.SimDeviceType.iPhone-17
   xcrun simctl bootstatus <simulator> -b
@@ -191,13 +191,13 @@
     KITHARA_IOS_DESTINATION=platform=iOS Simulator,id=<simulator>
     KITHARA_IOS_XCBEAUTIFY=<xcbeautify>
     KITHARA_LOCAL_DEV=1
-    KITHARA_TEST_SERVER_URL=http://127.0.0.1:3444
+    KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
   xcrun xcresulttool get test-results tests --path <root>/.ci-artifacts/ios/ios-test.xcresult --format json
   xcrun --sdk iphonesimulator --show-sdk-path
   just test run --lane=apple --platform=ios --net-backend=apple --target aarch64-apple-ios-sim --profile ios --no-tests=fail
     BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim=--target=arm64-apple-ios-simulator -isysroot <ios-sdk>
     CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER=/usr/bin/xcrun simctl spawn <simulator>
-    SIMCTL_CHILD_KITHARA_TEST_SERVER_URL=http://127.0.0.1:3444
+    SIMCTL_CHILD_KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
   xcrun simctl delete <simulator>
 # apple-ios-test / platforms
   <require os> macos
@@ -206,7 +206,7 @@
   /usr/bin/xcodebuild -checkFirstLaunchStatus
   cargo build -p kithara-integration-tests --bin test_server
   <root>/target/debug/test_server
-    TEST_SERVER_PORT=3444
+    TEST_SERVER_PORT=0
   xcrun simctl delete kithara-apple-ios-test
   xcrun simctl create kithara-apple-ios-test com.apple.CoreSimulator.SimDeviceType.iPhone-17
   xcrun simctl bootstatus <simulator> -b
@@ -215,13 +215,13 @@
     KITHARA_IOS_DESTINATION=platform=iOS Simulator,id=<simulator>
     KITHARA_IOS_XCBEAUTIFY=<xcbeautify>
     KITHARA_LOCAL_DEV=1
-    KITHARA_TEST_SERVER_URL=http://127.0.0.1:3444
+    KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
   xcrun xcresulttool get test-results tests --path <root>/.ci-artifacts/ios/ios-test.xcresult --format json
   xcrun --sdk iphonesimulator --show-sdk-path
   just test run --lane=apple --platform=ios --net-backend=apple --target aarch64-apple-ios-sim --profile ios --no-tests=fail
     BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim=--target=arm64-apple-ios-simulator -isysroot <ios-sdk>
     CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER=/usr/bin/xcrun simctl spawn <simulator>
-    SIMCTL_CHILD_KITHARA_TEST_SERVER_URL=http://127.0.0.1:3444
+    SIMCTL_CHILD_KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
   xcrun simctl delete <simulator>
 # apple-ios-test / merge-request
   <require os> macos
@@ -230,7 +230,7 @@
   /usr/bin/xcodebuild -checkFirstLaunchStatus
   cargo build -p kithara-integration-tests --bin test_server
   <root>/target/debug/test_server
-    TEST_SERVER_PORT=3444
+    TEST_SERVER_PORT=0
   xcrun simctl delete kithara-apple-ios-test
   xcrun simctl create kithara-apple-ios-test com.apple.CoreSimulator.SimDeviceType.iPhone-17
   xcrun simctl bootstatus <simulator> -b
@@ -239,13 +239,13 @@
     KITHARA_IOS_DESTINATION=platform=iOS Simulator,id=<simulator>
     KITHARA_IOS_XCBEAUTIFY=<xcbeautify>
     KITHARA_LOCAL_DEV=1
-    KITHARA_TEST_SERVER_URL=http://127.0.0.1:3444
+    KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
   xcrun xcresulttool get test-results tests --path <root>/.ci-artifacts/ios/ios-test.xcresult --format json
   xcrun --sdk iphonesimulator --show-sdk-path
   just test run --lane=apple --platform=ios --net-backend=apple --target aarch64-apple-ios-sim --profile ios --no-tests=fail
     BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim=--target=arm64-apple-ios-simulator -isysroot <ios-sdk>
     CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER=/usr/bin/xcrun simctl spawn <simulator>
-    SIMCTL_CHILD_KITHARA_TEST_SERVER_URL=http://127.0.0.1:3444
+    SIMCTL_CHILD_KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
   xcrun simctl delete <simulator>
 # apple-ios-test / quarantine
   <require os> macos
@@ -254,7 +254,7 @@
   /usr/bin/xcodebuild -checkFirstLaunchStatus
   cargo build -p kithara-integration-tests --bin test_server
   <root>/target/debug/test_server
-    TEST_SERVER_PORT=3444
+    TEST_SERVER_PORT=0
   xcrun simctl delete kithara-apple-ios-test
   xcrun simctl create kithara-apple-ios-test com.apple.CoreSimulator.SimDeviceType.iPhone-17
   xcrun simctl bootstatus <simulator> -b
@@ -263,13 +263,13 @@
     KITHARA_IOS_DESTINATION=platform=iOS Simulator,id=<simulator>
     KITHARA_IOS_XCBEAUTIFY=<xcbeautify>
     KITHARA_LOCAL_DEV=1
-    KITHARA_TEST_SERVER_URL=http://127.0.0.1:3444
+    KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
   xcrun xcresulttool get test-results tests --path <root>/.ci-artifacts/ios/ios-test.xcresult --format json
   xcrun --sdk iphonesimulator --show-sdk-path
   just test run --lane=apple --platform=ios --net-backend=apple --target aarch64-apple-ios-sim --profile ios --no-tests=fail
     BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim=--target=arm64-apple-ios-simulator -isysroot <ios-sdk>
     CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER=/usr/bin/xcrun simctl spawn <simulator>
-    SIMCTL_CHILD_KITHARA_TEST_SERVER_URL=http://127.0.0.1:3444
+    SIMCTL_CHILD_KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
   xcrun simctl delete <simulator>
 # apple-ios-test / main
   <require os> macos
@@ -278,7 +278,7 @@
   /usr/bin/xcodebuild -checkFirstLaunchStatus
   cargo build -p kithara-integration-tests --bin test_server
   <root>/target/debug/test_server
-    TEST_SERVER_PORT=3444
+    TEST_SERVER_PORT=0
   xcrun simctl delete kithara-apple-ios-test
   xcrun simctl create kithara-apple-ios-test com.apple.CoreSimulator.SimDeviceType.iPhone-17
   xcrun simctl bootstatus <simulator> -b
@@ -287,13 +287,13 @@
     KITHARA_IOS_DESTINATION=platform=iOS Simulator,id=<simulator>
     KITHARA_IOS_XCBEAUTIFY=<xcbeautify>
     KITHARA_LOCAL_DEV=1
-    KITHARA_TEST_SERVER_URL=http://127.0.0.1:3444
+    KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
   xcrun xcresulttool get test-results tests --path <root>/.ci-artifacts/ios/ios-test.xcresult --format json
   xcrun --sdk iphonesimulator --show-sdk-path
   just test run --lane=apple --platform=ios --net-backend=apple --target aarch64-apple-ios-sim --profile ios --no-tests=fail
     BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim=--target=arm64-apple-ios-simulator -isysroot <ios-sdk>
     CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER=/usr/bin/xcrun simctl spawn <simulator>
-    SIMCTL_CHILD_KITHARA_TEST_SERVER_URL=http://127.0.0.1:3444
+    SIMCTL_CHILD_KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
   xcrun simctl delete <simulator>
 # apple-ios-test / nightly
   <require os> macos
@@ -302,7 +302,7 @@
   /usr/bin/xcodebuild -checkFirstLaunchStatus
   cargo build -p kithara-integration-tests --bin test_server
   <root>/target/debug/test_server
-    TEST_SERVER_PORT=3444
+    TEST_SERVER_PORT=0
   xcrun simctl delete kithara-apple-ios-test
   xcrun simctl create kithara-apple-ios-test com.apple.CoreSimulator.SimDeviceType.iPhone-17
   xcrun simctl bootstatus <simulator> -b
@@ -311,13 +311,13 @@
     KITHARA_IOS_DESTINATION=platform=iOS Simulator,id=<simulator>
     KITHARA_IOS_XCBEAUTIFY=<xcbeautify>
     KITHARA_LOCAL_DEV=1
-    KITHARA_TEST_SERVER_URL=http://127.0.0.1:3444
+    KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
   xcrun xcresulttool get test-results tests --path <root>/.ci-artifacts/ios/ios-test.xcresult --format json
   xcrun --sdk iphonesimulator --show-sdk-path
   just test run --lane=apple --platform=ios --net-backend=apple --target aarch64-apple-ios-sim --profile ios --no-tests=fail
     BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim=--target=arm64-apple-ios-simulator -isysroot <ios-sdk>
     CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER=/usr/bin/xcrun simctl spawn <simulator>
-    SIMCTL_CHILD_KITHARA_TEST_SERVER_URL=http://127.0.0.1:3444
+    SIMCTL_CHILD_KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
   xcrun simctl delete <simulator>
 # apple-ios-test / weekly
   <require os> macos
@@ -326,7 +326,7 @@
   /usr/bin/xcodebuild -checkFirstLaunchStatus
   cargo build -p kithara-integration-tests --bin test_server
   <root>/target/debug/test_server
-    TEST_SERVER_PORT=3444
+    TEST_SERVER_PORT=0
   xcrun simctl delete kithara-apple-ios-test
   xcrun simctl create kithara-apple-ios-test com.apple.CoreSimulator.SimDeviceType.iPhone-17
   xcrun simctl bootstatus <simulator> -b
@@ -335,13 +335,13 @@
     KITHARA_IOS_DESTINATION=platform=iOS Simulator,id=<simulator>
     KITHARA_IOS_XCBEAUTIFY=<xcbeautify>
     KITHARA_LOCAL_DEV=1
-    KITHARA_TEST_SERVER_URL=http://127.0.0.1:3444
+    KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
   xcrun xcresulttool get test-results tests --path <root>/.ci-artifacts/ios/ios-test.xcresult --format json
   xcrun --sdk iphonesimulator --show-sdk-path
   just test run --lane=apple --platform=ios --net-backend=apple --target aarch64-apple-ios-sim --profile ios --no-tests=fail
     BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim=--target=arm64-apple-ios-simulator -isysroot <ios-sdk>
     CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER=/usr/bin/xcrun simctl spawn <simulator>
-    SIMCTL_CHILD_KITHARA_TEST_SERVER_URL=http://127.0.0.1:3444
+    SIMCTL_CHILD_KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
   xcrun simctl delete <simulator>
 # apple-ios-test / release
   <require os> macos
@@ -350,7 +350,7 @@
   /usr/bin/xcodebuild -checkFirstLaunchStatus
   cargo build -p kithara-integration-tests --bin test_server
   <root>/target/debug/test_server
-    TEST_SERVER_PORT=3444
+    TEST_SERVER_PORT=0
   xcrun simctl delete kithara-apple-ios-test
   xcrun simctl create kithara-apple-ios-test com.apple.CoreSimulator.SimDeviceType.iPhone-17
   xcrun simctl bootstatus <simulator> -b
@@ -359,68 +359,68 @@
     KITHARA_IOS_DESTINATION=platform=iOS Simulator,id=<simulator>
     KITHARA_IOS_XCBEAUTIFY=<xcbeautify>
     KITHARA_LOCAL_DEV=1
-    KITHARA_TEST_SERVER_URL=http://127.0.0.1:3444
+    KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
   xcrun xcresulttool get test-results tests --path <root>/.ci-artifacts/ios/ios-test.xcresult --format json
   xcrun --sdk iphonesimulator --show-sdk-path
   just test run --lane=apple --platform=ios --net-backend=apple --target aarch64-apple-ios-sim --profile ios --no-tests=fail
     BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim=--target=arm64-apple-ios-simulator -isysroot <ios-sdk>
     CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER=/usr/bin/xcrun simctl spawn <simulator>
-    SIMCTL_CHILD_KITHARA_TEST_SERVER_URL=http://127.0.0.1:3444
+    SIMCTL_CHILD_KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
   xcrun simctl delete <simulator>
 # apple-lint / bench
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just check clippy --lane=apple
+  just check clippy --lane=apple --apple-cfg --features=kithara-integration-tests/analysis
 # apple-lint / branch
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just check clippy --lane=apple
+  just check clippy --lane=apple --apple-cfg --features=kithara-integration-tests/analysis
 # apple-lint / platforms
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just check clippy --lane=apple
+  just check clippy --lane=apple --apple-cfg --features=kithara-integration-tests/analysis
 # apple-lint / merge-request
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just check clippy --lane=apple
+  just check clippy --lane=apple --apple-cfg --features=kithara-integration-tests/analysis
 # apple-lint / quarantine
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just check clippy --lane=apple
+  just check clippy --lane=apple --apple-cfg --features=kithara-integration-tests/analysis
 # apple-lint / main
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just check clippy --lane=apple
+  just check clippy --lane=apple --apple-cfg --features=kithara-integration-tests/analysis
 # apple-lint / nightly
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just check clippy --lane=apple
+  just check clippy --lane=apple --apple-cfg --features=kithara-integration-tests/analysis
 # apple-lint / weekly
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just check clippy --lane=apple
+  just check clippy --lane=apple --apple-cfg --features=kithara-integration-tests/analysis
 # apple-lint / release
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just check clippy --lane=apple
+  just check clippy --lane=apple --apple-cfg --features=kithara-integration-tests/analysis
 # apple-msrv / bench
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
@@ -588,7 +588,6 @@
   <require tools> cargo just kache sccache swift /usr/bin/xcodebuild xcodegen xcrun
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just platform apple xcframework --profile debug
   swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml
     KITHARA_LOCAL_DEV=1
 # apple-swift-test / branch
@@ -596,7 +595,6 @@
   <require tools> cargo just kache sccache swift /usr/bin/xcodebuild xcodegen xcrun
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just platform apple xcframework --profile debug
   swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml
     KITHARA_LOCAL_DEV=1
 # apple-swift-test / platforms
@@ -604,7 +602,6 @@
   <require tools> cargo just kache sccache swift /usr/bin/xcodebuild xcodegen xcrun
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just platform apple xcframework --profile debug
   swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml
     KITHARA_LOCAL_DEV=1
 # apple-swift-test / merge-request
@@ -612,7 +609,6 @@
   <require tools> cargo just kache sccache swift /usr/bin/xcodebuild xcodegen xcrun
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just platform apple xcframework --profile debug
   swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml
     KITHARA_LOCAL_DEV=1
 # apple-swift-test / quarantine
@@ -620,7 +616,6 @@
   <require tools> cargo just kache sccache swift /usr/bin/xcodebuild xcodegen xcrun
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just platform apple xcframework --profile debug
   swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml
     KITHARA_LOCAL_DEV=1
 # apple-swift-test / main
@@ -628,7 +623,6 @@
   <require tools> cargo just kache sccache swift /usr/bin/xcodebuild xcodegen xcrun
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just platform apple xcframework --profile debug
   swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml
     KITHARA_LOCAL_DEV=1
 # apple-swift-test / nightly
@@ -636,7 +630,6 @@
   <require tools> cargo just kache sccache swift /usr/bin/xcodebuild xcodegen xcrun
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just platform apple xcframework --profile debug
   swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml
     KITHARA_LOCAL_DEV=1
 # apple-swift-test / weekly
@@ -644,7 +637,6 @@
   <require tools> cargo just kache sccache swift /usr/bin/xcodebuild xcodegen xcrun
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just platform apple xcframework --profile debug
   swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml
     KITHARA_LOCAL_DEV=1
 # apple-swift-test / release
@@ -652,7 +644,6 @@
   <require tools> cargo just kache sccache swift /usr/bin/xcodebuild xcodegen xcrun
   /usr/bin/xcodebuild -version
   /usr/bin/xcodebuild -checkFirstLaunchStatus
-  just platform apple xcframework --profile debug
   swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml
     KITHARA_LOCAL_DEV=1
 # apple-test / bench
@@ -2936,6 +2927,60 @@
   <require os> linux
   <require tools> cargo just sccache kache
   just platform wasm
+# live-network / bench
+  <require os> macos
+  <require tools> cargo just
+  just test run --lane=network
+    KITHARA_DRM_REQUIRE=1
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+# live-network / branch
+  <require os> macos
+  <require tools> cargo just
+  just test run --draft --lane=network
+    KITHARA_DRM_REQUIRE=1
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+# live-network / platforms
+  <require os> macos
+  <require tools> cargo just
+  just test run --lane=network
+    KITHARA_DRM_REQUIRE=1
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+# live-network / merge-request
+  <require os> macos
+  <require tools> cargo just
+  just test run --lane=network
+    KITHARA_DRM_REQUIRE=1
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+# live-network / quarantine
+  <require os> macos
+  <require tools> cargo just
+  just test run --lane=network
+    KITHARA_DRM_REQUIRE=1
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+# live-network / main
+  <require os> macos
+  <require tools> cargo just
+  just test run --lane=network
+    KITHARA_DRM_REQUIRE=1
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+# live-network / nightly
+  <require os> macos
+  <require tools> cargo just
+  just test run --lane=network
+    KITHARA_DRM_REQUIRE=1
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+# live-network / weekly
+  <require os> macos
+  <require tools> cargo just
+  just test run --lane=network
+    KITHARA_DRM_REQUIRE=1
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+# live-network / release
+  <require os> macos
+  <require tools> cargo just
+  just test run --lane=network
+    KITHARA_DRM_REQUIRE=1
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
 # quality-architecture / bench
   <require os> linux
   <require tools> cargo just
@@ -3296,6 +3341,42 @@
   refused: ReleaseXcframework produces artifacts and is not a command lane
 # release-xcframework / release
   refused: ReleaseXcframework produces artifacts and is not a command lane
+# skills / bench
+  <require os> linux
+  <require tools> just
+  just lint skills
+# skills / branch
+  <require os> linux
+  <require tools> just
+  just lint skills
+# skills / platforms
+  <require os> linux
+  <require tools> just
+  just lint skills
+# skills / merge-request
+  <require os> linux
+  <require tools> just
+  just lint skills
+# skills / quarantine
+  <require os> linux
+  <require tools> just
+  just lint skills
+# skills / main
+  <require os> linux
+  <require tools> just
+  just lint skills
+# skills / nightly
+  <require os> linux
+  <require tools> just
+  just lint skills
+# skills / weekly
+  <require os> linux
+  <require tools> just
+  just lint skills
+# skills / release
+  <require os> linux
+  <require tools> just
+  just lint skills
 # verdict / bench
   refused: Verdict produces artifacts and is not a command lane
 # verdict / branch

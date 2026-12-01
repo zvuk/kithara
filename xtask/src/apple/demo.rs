@@ -5,7 +5,7 @@ use kithara_devtools::{Ctx, common::tools::ToolsConfig};
 use regex::Regex;
 use serde::Deserialize;
 
-use super::AppleCommand;
+use super::{AppleCommand, require_local_framework};
 use crate::{ci::process::Process, consts};
 
 pub(super) fn run(command: AppleCommand, ctx: &Ctx) -> Result<()> {
@@ -29,8 +29,9 @@ fn execute(command: AppleCommand, process: &Process, tools: &ToolsConfig) -> Res
         AppleCommand::Ios {
             scheme,
             destination,
+            skip_build,
         } => {
-            prepare(false, process, tools)?;
+            prepare(skip_build, process, tools)?;
             process.run_command(
                 xcodebuild(process, tools, &scheme, &destination).args(["ARCHS=arm64", "build"]),
                 "build iOS demo",
@@ -149,13 +150,7 @@ done
 
 fn prepare(skip_build: bool, process: &Process, tools: &ToolsConfig) -> Result<()> {
     if skip_build {
-        if !process
-            .root()
-            .join("apple/KitharaFFIInternal.xcframework")
-            .is_dir()
-        {
-            bail!("apple/KitharaFFIInternal.xcframework is missing; drop --skip-build or fetch it");
-        }
+        require_local_framework(process.root())?;
     } else {
         process.run(
             tools.program("just"),
@@ -462,6 +457,15 @@ mod tests {
                 .command,
             AppleCommand::Test { skip_build: true }
         ));
+        assert!(matches!(
+            Cli::try_parse_from(["apple", "ios", "--skip-build"])
+                .unwrap()
+                .command,
+            AppleCommand::Ios {
+                skip_build: true,
+                ..
+            }
+        ));
         assert!(Cli::try_parse_from(["apple", "test", "--typo"]).is_err());
         assert!(Cli::try_parse_from(["apple", "unknown"]).is_err());
     }
@@ -644,6 +648,7 @@ exit "${PROBE_XCODE_STATUS:-0}"
                 AppleCommand::Ios {
                     scheme: "KitharaDemo_iOS".into(),
                     destination: "generic/platform=iOS Simulator".into(),
+                    skip_build: true,
                 },
                 AppleCommand::Test { skip_build: true },
                 AppleCommand::IntegrationRegressions { name: None },

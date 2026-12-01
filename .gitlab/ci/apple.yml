@@ -188,10 +188,7 @@ apple:test-flash-off:
       - .ci-artifacts/hang/
       - "tests/crates/sync/.ci-artifacts/audio/"
 
-# The Swift package's own tests, which rebuild the framework in order to run.
-# What a review needs from this layer is the simulator suite on
-# `apple:ios-test`, and that one takes the framework from the job that already
-# built it instead of building a third copy.
+# Swift package tests use the debug framework from the producer.
 apple:swift-test:
   extends:
     - .apple-device-job
