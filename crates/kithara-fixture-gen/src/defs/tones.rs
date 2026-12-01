@@ -244,34 +244,40 @@ fn encode_variant(variant: ToneVariant) -> (VariantSpec, EncodedTrack) {
     (variant.spec, track)
 }
 
-fn variants() -> &'static [Variant] {
-    static PACKAGED: OnceLock<Vec<Variant>> = OnceLock::new();
-    PACKAGED.get_or_init(|| {
-        let encoded: Vec<_> = rayon::ThreadPoolBuilder::new()
-            .num_threads(consts::ENCODERS)
-            .build()
-            .expect("invariant: tones encoder pool builds")
-            .install(|| {
-                consts::VARIANTS
-                    .par_iter()
-                    .copied()
-                    .map(encode_variant)
-                    .collect()
-            });
-        encoded
-            .iter()
-            .map(|(spec, track)| {
-                let boundaries = boundaries_at(
-                    track,
-                    (1..=consts::SEGMENTS).map(|index| {
-                        u64::try_from(index).expect("invariant: segment index fits u64")
-                            * consts::SEGMENT_MILLIS
-                    }),
-                );
-                mux_variant(*spec, track, &boundaries, GaplessEncoding::None, "tones")
-            })
+fn build_variants() -> io::Result<Vec<Variant>> {
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(consts::ENCODERS)
+        .build()
+        .map_err(|source| io::Error::other(format!("tones encoder thread pool: {source}")))?;
+    let encoded: Vec<_> = pool.install(|| {
+        consts::VARIANTS
+            .par_iter()
+            .copied()
+            .map(encode_variant)
             .collect()
-    })
+    });
+    Ok(encoded
+        .iter()
+        .map(|(spec, track)| {
+            let boundaries = boundaries_at(
+                track,
+                (1..=consts::SEGMENTS).map(|index| {
+                    u64::try_from(index).expect("invariant: segment index fits u64")
+                        * consts::SEGMENT_MILLIS
+                }),
+            );
+            mux_variant(*spec, track, &boundaries, GaplessEncoding::None, "tones")
+        })
+        .collect())
+}
+
+fn variants() -> io::Result<&'static [Variant]> {
+    static PACKAGED: OnceLock<Vec<Variant>> = OnceLock::new();
+    if let Some(variants) = PACKAGED.get() {
+        return Ok(variants.as_slice());
+    }
+    let built = build_variants()?;
+    Ok(PACKAGED.get_or_init(|| built).as_slice())
 }
 
 fn tones_format() -> Vec<u8> {
@@ -281,7 +287,7 @@ fn tones_format() -> Vec<u8> {
 }
 
 fn build_tones_bundle(context: &BuildContext<'_>) -> io::Result<Vec<u8>> {
-    bundle(context, false, variants(), consts::TARGET_DURATION)
+    bundle(context, false, variants()?, consts::TARGET_DURATION)
 }
 
 #[kithara::asset(
@@ -331,6 +337,33 @@ mod tests {
         for variant in consts::VARIANTS {
             let pcm = render_pcm(variant.signal, frames);
             assert_pcm_levels(variant.spec.label, &pcm);
+        }
+    }
+
+    #[kithara::test(native, flash(false))]
+    fn tones_hls_materializes_into_empty_store_without_network() {
+        let temp = tempfile::tempdir().expect("empty temporary store");
+        let manifest_bytes = build_tones_bundle(&BuildContext::new(temp.path(), "tones_cold"))
+            .expect("offline tones materialization");
+        let manifest: crate::hls_manifest::Manifest =
+            toml::from_str(std::str::from_utf8(&manifest_bytes).expect("utf8"))
+                .expect("parse cold tones manifest");
+
+        assert_eq!(manifest.master, "/hls/master.m3u8");
+        // 1 master + 5 variants * (1 playlist + 1 init + 10 segments)
+        assert_eq!(manifest.resources.len(), 61);
+        assert!(
+            manifest
+                .resources
+                .iter()
+                .all(|resource| !resource.route.ends_with(".key")),
+            "cold plain tones must emit no .key resources"
+        );
+        for resource in &manifest.resources {
+            let path = temp.path().join(&resource.file);
+            let bytes = std::fs::read(&path)
+                .unwrap_or_else(|error| panic!("read cold asset {}: {error}", path.display()));
+            assert!(!bytes.is_empty(), "cold asset {} is empty", resource.route);
         }
     }
 }

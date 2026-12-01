@@ -28,14 +28,30 @@ impl<'a> BuildContext<'a> {
     }
 
     #[cfg(feature = "hls")]
-    pub(crate) fn store(&self, key: &str, ext: &str, bytes: &[u8]) -> io::Result<String> {
-        let id = store::asset_id(self.asset_id, key);
-        if !store::has_entry(self.namespace, &id, ext) {
-            let _lock = store::lock_entry(self.namespace, &id)?;
-            if !store::has_entry(self.namespace, &id, ext) {
-                store::write_entry(self.namespace, &id, ext, bytes)?;
+    fn write_entry(&self, id: &str, ext: &str, bytes: &[u8]) -> io::Result<String> {
+        if !store::has_entry(self.namespace, id, ext) {
+            let _lock = store::lock_entry(self.namespace, id)?;
+            if !store::has_entry(self.namespace, id, ext) {
+                store::write_entry(self.namespace, id, ext, bytes)?;
             }
         }
         Ok(format!("{id}.{ext}"))
+    }
+
+    #[cfg(feature = "hls")]
+    pub(crate) fn store(&self, key: &str, ext: &str, bytes: &[u8]) -> io::Result<String> {
+        let id = store::asset_id(self.asset_id, key);
+        self.write_entry(&id, ext, bytes)
+    }
+
+    #[cfg(feature = "remote")]
+    pub(crate) fn store_content(&self, key: &str, ext: &str, bytes: &[u8]) -> io::Result<String> {
+        let id = store::formatted_asset_id(self.asset_id, key, bytes);
+        self.write_entry(&id, ext, bytes)
+    }
+
+    #[cfg(feature = "remote")]
+    pub(crate) fn read(&self, file: &str) -> io::Result<Vec<u8>> {
+        std::fs::read(self.namespace.join(file))
     }
 }

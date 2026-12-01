@@ -1,6 +1,8 @@
 #![cfg(not(target_arch = "wasm32"))]
 
-use hls_m3u8::{MasterPlaylist, MediaPlaylist, tags::VariantStream};
+use std::fmt::Write as _;
+
+use hls_m3u8::{MasterPlaylist, MediaPlaylist, tags::VariantStream, types::PlaylistType};
 use kithara_drm::{DecryptContext, aes128_cbc_process_chunk};
 use kithara_platform::time::Duration;
 #[cfg(all(test, target_os = "android"))]
@@ -12,9 +14,28 @@ use kithara_test_fixtures::{
 use kithara_test_utils::kithara;
 
 const LABELS: [&str; 4] = ["slq", "smq", "shq", "slossless"];
-const LONG_BANDWIDTHS: [u64; 4] = [66_005, 134_107, 269_930, 988_758];
-const LONG_CODECS: [&str; 4] = ["mp4a.40.2", "mp4a.40.2", "mp4a.40.2", "fLaC"];
 const LONG_SEGMENTS: usize = 37;
+const LONG_MASTER_GOLDEN: &str = "\
+#EXTM3U
+#EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=66005,CODECS=\"mp4a.40.2\",AVERAGE-BANDWIDTH=66005
+index-slq-a1.m3u8
+#EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=134107,CODECS=\"mp4a.40.2\",AVERAGE-BANDWIDTH=134107
+index-smq-a1.m3u8
+#EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=269930,CODECS=\"mp4a.40.2\",AVERAGE-BANDWIDTH=269930
+index-shq-a1.m3u8
+#EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=988758,CODECS=\"fLaC\",AVERAGE-BANDWIDTH=988758
+index-slossless-a1.m3u8
+";
+const LONG_AAC_DURATIONS: [f64; LONG_SEGMENTS] = [
+    5.991, 6.014, 5.991, 6.014, 5.991, 5.991, 6.014, 5.991, 6.014, 5.991, 5.991, 6.014, 5.991,
+    6.014, 5.991, 5.991, 6.014, 5.991, 6.014, 5.991, 5.991, 6.014, 5.991, 6.014, 5.991, 5.991,
+    6.014, 5.991, 6.014, 5.991, 5.991, 6.014, 5.991, 6.014, 5.991, 5.991, 4.208,
+];
+const LONG_FLAC_DURATIONS: [f64; LONG_SEGMENTS] = [
+    5.956, 6.060, 5.956, 6.060, 5.956, 6.060, 5.956, 5.956, 6.060, 5.956, 6.060, 5.956, 5.956,
+    6.060, 5.956, 6.060, 5.956, 6.060, 5.956, 5.956, 6.060, 5.956, 6.060, 5.956, 6.060, 5.956,
+    5.956, 6.060, 5.956, 6.060, 5.956, 5.956, 6.060, 5.956, 6.060, 5.956, 4.220,
+];
 
 const TONES_BANDWIDTHS: [u64; 5] = [66_000, 132_000, 230_000, 392_000, 988_000];
 const TONES_CODECS: [&str; 5] = ["mp4a.40.2", "mp4a.40.2", "mp4a.40.2", "mp4a.40.2", "fLaC"];
@@ -151,94 +172,82 @@ fn assert_bundle(bundle: &HlsBundle, encrypted: bool, segments: usize) {
     assert_bundle_with_labels(bundle, encrypted, segments, &LABELS);
 }
 
-struct RecordedTopology<'a> {
-    bandwidths: &'a [u64],
-    codecs: &'a [&'a str],
-    first_duration: Option<(f64, f64)>,
-    lossless_tolerance: Option<f64>,
-    middle_duration: f64,
-    middle_tolerance: f64,
-    segments: usize,
-    tail_range: Option<(f64, f64)>,
-    target_duration_secs: u64,
+fn normalize_extinf(playlist: &str) -> String {
+    let mut normalized = String::with_capacity(playlist.len());
+    for line in playlist.split_inclusive('\n') {
+        if line.starts_with("#EXTINF:") {
+            normalized.push_str("#EXTINF:<DUR>,\n");
+        } else {
+            normalized.push_str(line);
+        }
+    }
+    normalized
 }
 
-fn assert_recorded_topology(bundle: &HlsBundle, encrypted: bool, topology: &RecordedTopology<'_>) {
+fn expected_long_variant_playlist(label: &str, encrypted: bool) -> String {
+    let mut out = String::from(
+        "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-ALLOW-CACHE:YES\n\
+         #EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-VERSION:6\n#EXT-X-MEDIA-SEQUENCE:1\n",
+    );
+    if encrypted {
+        let _ = writeln!(
+            out,
+            "#EXT-X-KEY:METHOD=AES-128,URI=\"{label}.key\",IV=0x00000000000000000000000000000000"
+        );
+    }
+    let _ = writeln!(out, "#EXT-X-MAP:URI=\"init-{label}-a1.mp4\"");
+    for index in 1..=LONG_SEGMENTS {
+        out.push_str("#EXTINF:<DUR>,\n");
+        let _ = writeln!(out, "segment-{index}-{label}-a1.m4s");
+    }
+    out.push_str("#EXT-X-ENDLIST\n");
+    out
+}
+
+fn assert_long_golden(bundle: &HlsBundle, encrypted: bool) {
     let master_text = text(bundle, bundle.master_route());
-    let master = MasterPlaylist::try_from(master_text.as_str()).expect("parse generated master");
-    assert_master_ladder(&master, topology.bandwidths, topology.codecs);
-    assert!(
-        master.session_keys.is_empty(),
-        "master session_keys must be empty (encrypted={encrypted})"
+    assert_eq!(
+        master_text, LONG_MASTER_GOLDEN,
+        "long master playlist drifted from golden snapshot"
     );
 
-    for stream in &master.variant_streams {
-        let uri = variant_uri(stream);
-        let playlist_route = route(uri);
-        assert_route(bundle, uri);
-        let playlist = text(bundle, &playlist_route)
+    for label in LABELS {
+        let playlist_route = format!("/hls/index-{label}-a1.m3u8");
+        let playlist_text = text(bundle, &playlist_route);
+        assert_eq!(
+            normalize_extinf(&playlist_text),
+            expected_long_variant_playlist(label, encrypted),
+            "normalized `{playlist_route}` drifted from golden snapshot"
+        );
+
+        let playlist = playlist_text
             .parse::<MediaPlaylist>()
             .unwrap_or_else(|error| panic!("parse `{playlist_route}`: {error}"));
-        assert_eq!(
-            playlist.target_duration,
-            Duration::from_secs(topology.target_duration_secs),
-            "{playlist_route}"
-        );
-        assert_eq!(playlist.media_sequence, 1, "{playlist_route}");
-        assert!(playlist.has_end_list, "{playlist_route}");
-        let segments: Vec<_> = playlist.segments.values().collect();
-        assert_eq!(segments.len(), topology.segments, "{playlist_route}");
-        let variant_tol = if uri.contains("slossless") {
-            topology
-                .lossless_tolerance
-                .unwrap_or(topology.middle_tolerance)
+        assert_eq!(playlist.playlist_type, Some(PlaylistType::Vod));
+        let (expected_durations, tolerance) = if label == "slossless" {
+            (&LONG_FLAC_DURATIONS, 0.11)
         } else {
-            topology.middle_tolerance
+            (&LONG_AAC_DURATIONS, 0.03)
         };
-        let mut maps = 0usize;
-        let mut keys = 0usize;
-        for (index, segment) in segments.iter().enumerate() {
-            assert_route(bundle, segment.uri());
-            if let Some(map) = &segment.map {
-                maps += 1;
-                assert_route(bundle, map.uri());
-            }
-            for key in segment.keys.iter().filter_map(|key| key.as_ref()) {
-                keys += 1;
-                assert_route(bundle, key.uri());
-            }
+        let segments: Vec<_> = playlist.segments.values().collect();
+        assert_eq!(segments.len(), LONG_SEGMENTS, "{playlist_route}");
+        for (index, (segment, expected)) in segments.iter().zip(expected_durations).enumerate() {
+            assert_eq!(
+                segment.map.is_some(),
+                index == 0,
+                "{playlist_route} segment {index} map placement"
+            );
+            assert_eq!(
+                segment.keys.iter().any(|key| key.as_ref().is_some()),
+                encrypted,
+                "{playlist_route} segment {index} key presence"
+            );
             let actual = segment.duration.duration().as_secs_f64();
-            if index + 1 == topology.segments {
-                match topology.tail_range {
-                    Some((min, max)) => assert!(
-                        (min..=max).contains(&actual),
-                        "{playlist_route} tail duration {actual:.3}"
-                    ),
-                    None => assert!(
-                        (actual - 4.2).abs() < variant_tol,
-                        "{playlist_route} segment {index} duration {actual:.3} differs from 4.200"
-                    ),
-                }
-                continue;
-            }
-            let (expected, tol) = if index == 0 {
-                topology
-                    .first_duration
-                    .unwrap_or((topology.middle_duration, variant_tol))
-            } else {
-                (topology.middle_duration, variant_tol)
-            };
             assert!(
-                (actual - expected).abs() < tol,
+                (actual - expected).abs() < tolerance,
                 "{playlist_route} segment {index} duration {actual:.3} differs from {expected:.3}"
             );
         }
-        assert_eq!(maps, 1, "{playlist_route} EXT-X-MAP count");
-        assert_eq!(
-            keys,
-            topology.segments * usize::from(encrypted),
-            "{playlist_route} EXT-X-KEY count"
-        );
     }
 }
 
@@ -267,19 +276,8 @@ fn generated_plain_and_drm_bundles_are_complete() {
 
 #[kithara::test(native, flash(false))]
 fn generated_long_bundles_match_recorded_topology() {
-    let topology = RecordedTopology {
-        bandwidths: &LONG_BANDWIDTHS,
-        codecs: &LONG_CODECS,
-        first_duration: None,
-        lossless_tolerance: Some(0.11),
-        middle_duration: 6.0,
-        middle_tolerance: 0.03,
-        segments: LONG_SEGMENTS,
-        tail_range: None,
-        target_duration_secs: 6,
-    };
-    assert_recorded_topology(long_plain(), false, &topology);
-    assert_recorded_topology(long_drm(), true, &topology);
+    assert_long_golden(long_plain(), false);
+    assert_long_golden(long_drm(), true);
 }
 
 #[kithara::test(native, flash(false))]
@@ -447,6 +445,7 @@ mod tones_decode {
         }
     }
 
+    #[kithara::hang_watchdog(timeout = Duration::from_secs(10))]
     fn decode_first_segment_left(
         bundle: &HlsBundle,
         label: &str,
@@ -476,6 +475,7 @@ mod tones_decode {
         let mut channels = 2usize;
         let sample_rate = decoder.spec().sample_rate;
         loop {
+            hang_tick!();
             match decoder
                 .next_chunk()
                 .unwrap_or_else(|error| panic!("decode tones variant `{label}`: {error}"))
@@ -484,7 +484,9 @@ mod tones_decode {
                     channels = usize::from(chunk.spec().channels);
                     samples.extend_from_slice((*chunk).as_ref());
                 }
-                DecoderChunkOutcome::Pending(_) => continue,
+                DecoderChunkOutcome::Pending(_) => {
+                    panic!("unexpected Pending while decoding resident tones variant `{label}`")
+                }
                 DecoderChunkOutcome::Eof => break,
             }
         }
@@ -559,9 +561,13 @@ mod tones_decode {
 
 #[cfg(feature = "remote")]
 mod remote {
-    use hls_m3u8::{MasterPlaylist, MediaPlaylist};
+    use hls_m3u8::{
+        Decryptable, MasterPlaylist, MediaPlaylist,
+        types::{EncryptionMethod, InitializationVector, PlaylistType},
+    };
+    use kithara_platform::time::Duration;
     use kithara_test_fixtures::{
-        asset::AssetError,
+        asset::{Asset, AssetError},
         assets,
         hls::{HlsBundle, HlsBundleError, zvuk_112355726_drm, zvuk_112355726_plain},
         store,
@@ -569,21 +575,81 @@ mod remote {
     use kithara_test_utils::kithara;
 
     use super::{
-        RecordedTopology, assert_recorded_topology, bytes, decrypt_aes128, route, text,
-        variant_info,
+        assert_master_ladder, assert_route, bytes, decrypt_aes128, route, text, variant_info,
+        variant_uri,
     };
 
-    const REAL_TRACK_TOPOLOGY: RecordedTopology<'static> = RecordedTopology {
-        bandwidths: &[64_769, 129_439, 257_468, 808_906],
-        codecs: &["mp4a.40.29", "mp4a.40.2", "mp4a.40.2", "fLaC"],
-        first_duration: Some((2.05, 0.15)),
-        lossless_tolerance: None,
-        middle_duration: 10.031,
-        middle_tolerance: 0.05,
-        segments: 23,
-        tail_range: Some((5.3, 5.8)),
-        target_duration_secs: 10,
-    };
+    const REAL_TRACK_BANDWIDTHS: [u64; 4] = [64_769, 129_439, 257_468, 808_906];
+    const REAL_TRACK_CODECS: [&str; 4] = ["mp4a.40.29", "mp4a.40.2", "mp4a.40.2", "fLaC"];
+    const REAL_TRACK_SEGMENTS: usize = 23;
+
+    fn assert_recorded_topology(bundle: &HlsBundle, encrypted: bool) {
+        let master_text = text(bundle, bundle.master_route());
+        let master =
+            MasterPlaylist::try_from(master_text.as_str()).expect("parse generated master");
+        assert_master_ladder(&master, &REAL_TRACK_BANDWIDTHS, &REAL_TRACK_CODECS);
+        assert!(
+            master.session_keys.is_empty(),
+            "master session_keys must be empty (encrypted={encrypted})"
+        );
+
+        for stream in &master.variant_streams {
+            let uri = variant_uri(stream);
+            let playlist_route = route(uri);
+            assert_route(bundle, uri);
+            let playlist = text(bundle, &playlist_route)
+                .parse::<MediaPlaylist>()
+                .unwrap_or_else(|error| panic!("parse `{playlist_route}`: {error}"));
+            assert_eq!(playlist.playlist_type, Some(PlaylistType::Vod));
+            assert_eq!(
+                playlist.target_duration,
+                Duration::from_secs(10),
+                "{playlist_route}"
+            );
+            assert_eq!(playlist.media_sequence, 1, "{playlist_route}");
+            assert!(playlist.has_end_list, "{playlist_route}");
+
+            let segments: Vec<_> = playlist.segments.values().collect();
+            assert_eq!(segments.len(), REAL_TRACK_SEGMENTS, "{playlist_route}");
+            for (index, segment) in segments.iter().enumerate() {
+                assert_route(bundle, segment.uri());
+                assert_eq!(
+                    segment.map.is_some(),
+                    index == 0,
+                    "{playlist_route} segment {index} map placement"
+                );
+                if let Some(map) = &segment.map {
+                    assert_route(bundle, map.uri());
+                }
+                assert_eq!(
+                    segment.keys.iter().any(|key| key.as_ref().is_some()),
+                    encrypted,
+                    "{playlist_route} segment {index} key presence"
+                );
+                for key in segment.keys.iter().filter_map(|key| key.as_ref()) {
+                    assert_route(bundle, key.uri());
+                }
+                let actual = segment.duration.duration().as_secs_f64();
+                let expected = if index == 0 {
+                    Some((2.05, 0.15))
+                } else if index + 1 == REAL_TRACK_SEGMENTS {
+                    None
+                } else {
+                    Some((10.031, 0.05))
+                };
+                match expected {
+                    Some((target, tol)) => assert!(
+                        (actual - target).abs() < tol,
+                        "{playlist_route} segment {index} duration {actual:.3} differs from {target:.3}"
+                    ),
+                    None => assert!(
+                        (5.3..=5.8).contains(&actual),
+                        "{playlist_route} tail duration {actual:.3}"
+                    ),
+                }
+            }
+        }
+    }
 
     fn variant_routes_by_bandwidth(bundle: &HlsBundle) -> Vec<(u64, String)> {
         let master_text = text(bundle, bundle.master_route());
@@ -627,96 +693,120 @@ mod remote {
             let plain_playlist = text(plain, plain_route)
                 .parse::<MediaPlaylist>()
                 .expect("parse plain playlist");
-            let drm_seg = drm_playlist
-                .segments
-                .values()
-                .next()
-                .expect("drm first segment");
-            let plain_seg = plain_playlist
-                .segments
-                .values()
-                .next()
-                .expect("plain first segment");
-            let key_meta = drm_seg
-                .keys
-                .iter()
-                .filter_map(|key| key.as_ref())
-                .next()
-                .expect("drm segment has EXT-X-KEY");
-            let key_bytes: [u8; 16] = bytes(drm, &route(key_meta.uri()))
-                .try_into()
-                .expect("16-byte AES key");
-            let iv = key_meta.iv.to_slice().expect("explicit IV on 112355726_1");
+            let drm_segments: Vec<_> = drm_playlist.segments.values().collect();
+            let plain_segments: Vec<_> = plain_playlist.segments.values().collect();
+            assert_eq!(drm_segments.len(), REAL_TRACK_SEGMENTS);
+            assert_eq!(drm_segments.len(), plain_segments.len());
 
-            let drm_init_route = route(drm_seg.map.as_ref().expect("drm map").uri());
-            let plain_init_route = route(plain_seg.map.as_ref().expect("plain map").uri());
-            let drm_init = bytes(drm, &drm_init_route);
-            let plain_init = bytes(plain, &plain_init_route);
-            assert_ne!(drm_init, plain_init);
-            assert_eq!(decrypt_aes128(key_bytes, iv, &drm_init), plain_init);
-            assert!(
-                plain_init.windows(4).any(|window| window == b"ftyp"),
-                "decrypted init `{plain_init_route}` must contain ISO BMFF ftyp box"
-            );
+            for (index, (drm_seg, plain_seg)) in
+                drm_segments.iter().zip(&plain_segments).enumerate()
+            {
+                if let Some(drm_map) = &drm_seg.map {
+                    let plain_map = plain_seg.map.as_ref().expect("plain map matches drm map");
+                    let map_key = drm_map
+                        .keys()
+                        .into_iter()
+                        .find(|key| key.method == EncryptionMethod::Aes128)
+                        .expect("drm map has EXT-X-KEY");
+                    let key_bytes: [u8; 16] = bytes(drm, &route(map_key.uri()))
+                        .try_into()
+                        .expect("16-byte AES key");
+                    let InitializationVector::Aes128(map_iv) = map_key.iv else {
+                        panic!("encrypted map in `{drm_route}` lacks explicit IV");
+                    };
+                    let drm_init_route = route(drm_map.uri());
+                    let plain_init_route = route(plain_map.uri());
+                    let drm_init = bytes(drm, &drm_init_route);
+                    let plain_init = bytes(plain, &plain_init_route);
+                    assert_ne!(drm_init, plain_init);
+                    assert_eq!(decrypt_aes128(key_bytes, map_iv, &drm_init), plain_init);
+                    assert!(
+                        plain_init.windows(4).any(|window| window == b"ftyp"),
+                        "decrypted init `{plain_init_route}` must contain ISO BMFF ftyp box"
+                    );
+                }
 
-            let drm_media = bytes(drm, &route(drm_seg.uri()));
-            let plain_media = bytes(plain, &route(plain_seg.uri()));
-            assert_ne!(drm_media, plain_media);
-            assert_eq!(decrypt_aes128(key_bytes, iv, &drm_media), plain_media);
+                let seg_key = drm_seg
+                    .keys()
+                    .into_iter()
+                    .find(|key| key.method == EncryptionMethod::Aes128)
+                    .unwrap_or_else(|| panic!("{drm_route} segment {index} lacks EXT-X-KEY"));
+                let key_bytes: [u8; 16] = bytes(drm, &route(seg_key.uri()))
+                    .try_into()
+                    .expect("16-byte AES key");
+                let iv = seg_key.iv.to_slice().unwrap_or_else(|| {
+                    u128::try_from(drm_seg.number())
+                        .expect("segment sequence fits u128")
+                        .to_be_bytes()
+                });
+                let drm_media = bytes(drm, &route(drm_seg.uri()));
+                let plain_media = bytes(plain, &route(plain_seg.uri()));
+                assert_ne!(
+                    drm_media, plain_media,
+                    "{drm_route} segment {index} ciphertext matched plaintext"
+                );
+                assert_eq!(
+                    decrypt_aes128(key_bytes, iv, &drm_media),
+                    plain_media,
+                    "{drm_route} segment {index} decrypted bytes differed from plain"
+                );
+            }
+        }
+    }
+
+    fn assert_real_track_asset(
+        asset: &Asset,
+        result: Result<&'static HlsBundle, &'static HlsBundleError>,
+        encrypted: bool,
+    ) -> Option<&'static HlsBundle> {
+        match (asset.entry().unavailable, result) {
+            (None, Ok(bundle)) => {
+                assert_recorded_topology(bundle, encrypted);
+                Some(bundle)
+            }
+            (
+                Some(expected),
+                Err(HlsBundleError::Asset(AssetError::Unavailable { reason, .. })),
+            ) => {
+                assert_eq!(
+                    reason,
+                    expected,
+                    "recorded unavailability drifted for {}",
+                    asset.entry().name
+                );
+                let path = store::runtime_root()
+                    .expect("fixture runtime root")
+                    .join(asset.entry().path);
+                assert!(
+                    !path.exists(),
+                    "unavailable asset {} must not write a partial manifest at {}",
+                    asset.entry().name,
+                    asset.entry().path
+                );
+                None
+            }
+            (recorded, actual) => panic!(
+                "unexpected bundle state for {} (recorded unavailable={recorded:?}): {}",
+                asset.entry().name,
+                actual.map_or_else(ToString::to_string, |_| "Ok".to_owned()),
+            ),
         }
     }
 
     #[kithara::test(native, flash(false))]
     fn hydrated_zvuk_112355726_bundles_match_recorded_topology_and_decrypt_to_plain() {
-        let all_creds_present = [
-            "KITHARA_DRM_PROD_AUTH_TOKEN",
-            "KITHARA_DRM_PROD_KEY",
-            "KITHARA_DRM_PROD_SP_ZV_TOKEN",
-        ]
-        .iter()
-        .all(|name| std::env::var(name).is_ok_and(|value| !value.is_empty()));
-        let hydration_disabled = std::env::var_os("KITHARA_DISABLE_REMOTE_FIXTURES")
-            .is_some_and(|value| !value.is_empty());
-
-        match (zvuk_112355726_drm(), zvuk_112355726_plain()) {
-            (Ok(drm), Ok(plain)) => {
-                assert_recorded_topology(drm, true, &REAL_TRACK_TOPOLOGY);
-                assert_recorded_topology(plain, false, &REAL_TRACK_TOPOLOGY);
-                assert_drm_decrypts_to_plain(drm, plain);
-            }
-            (
-                Err(HlsBundleError::Asset(AssetError::Unavailable {
-                    reason: drm_reason, ..
-                })),
-                Err(HlsBundleError::Asset(AssetError::Unavailable {
-                    reason: plain_reason,
-                    ..
-                })),
-            ) if !all_creds_present || hydration_disabled => {
-                for reason in [drm_reason, plain_reason] {
-                    assert!(
-                        reason.contains("KITHARA_DRM_PROD_")
-                            || reason.contains("KITHARA_DISABLE_REMOTE_FIXTURES"),
-                        "unexpected unavailable reason: {reason}"
-                    );
-                }
-                let root = store::runtime_root().expect("fixture runtime root");
-                for asset in [
-                    assets::remote_hls_bundle_zvuk_112355726_1_drm(),
-                    assets::remote_hls_bundle_zvuk_112355726_1_plain(),
-                ] {
-                    assert!(
-                        !root.join(asset.entry().path).exists(),
-                        "unavailable real-track bundle must not write a partial manifest at {}",
-                        asset.entry().path
-                    );
-                }
-            }
-            (drm_res, plain_res) => panic!(
-                "unexpected real-track bundle state (creds={all_creds_present}, disabled={hydration_disabled}): drm={}, plain={}",
-                drm_res.map_or_else(ToString::to_string, |_| "Ok".to_owned()),
-                plain_res.map_or_else(ToString::to_string, |_| "Ok".to_owned()),
-            ),
+        let drm = assert_real_track_asset(
+            &assets::remote_hls_bundle_zvuk_112355726_1_drm(),
+            zvuk_112355726_drm(),
+            true,
+        );
+        let plain = assert_real_track_asset(
+            &assets::remote_hls_plain_zvuk_112355726_1(),
+            zvuk_112355726_plain(),
+            false,
+        );
+        if let (Some(drm), Some(plain)) = (drm, plain) {
+            assert_drm_decrypts_to_plain(drm, plain);
         }
     }
 }

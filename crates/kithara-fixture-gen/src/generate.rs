@@ -404,7 +404,10 @@ mod tests {
         command
             .args(["--exact", name, "--nocapture"])
             .current_dir(directory)
-            .env_remove("KITHARA_DISABLE_REMOTE_FIXTURES");
+            .env_remove("KITHARA_DISABLE_REMOTE_FIXTURES")
+            .env_remove("KITHARA_DRM_PROD_AUTH_TOKEN")
+            .env_remove("KITHARA_DRM_PROD_KEY")
+            .env_remove("KITHARA_DRM_PROD_SP_ZV_TOKEN");
         command
     }
 
@@ -453,6 +456,8 @@ mod tests {
             "cache-branches" => (cache_payload(false, true), b"abc".as_slice()),
             "redaction" => (redaction_payload(), b"abc".as_slice()),
             "partial-resume" => (partial_resume_payload(), b"abcdef".as_slice()),
+            #[cfg(feature = "remote")]
+            "no-creds" => (no_creds_payload(), b"ok".as_slice()),
             other => panic!("unexpected private child case {other}"),
         };
         assert_eq!(bytes, expected);
@@ -1057,5 +1062,58 @@ mod tests {
             ])
         );
         assert!(refreshed(&resolved, &store::Refresh::Nothing).is_empty());
+    }
+
+    #[cfg(feature = "remote")]
+    fn no_creds_payload() -> Vec<u8> {
+        let definitions = inventory::iter::<AssetDef>
+            .into_iter()
+            .filter(|definition| {
+                matches!(
+                    definition.accessor_name().as_str(),
+                    "remote_hls_bundle_zvuk_112355726_1_drm" | "remote_hls_plain_zvuk_112355726_1"
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(definitions.len(), 2);
+        let resolved = resolve(&definitions);
+        let namespace = tempfile::tempdir().expect("isolated no-creds store");
+        let unavailable = super::materialize(namespace.path(), &resolved, &HashSet::new());
+
+        let drm_reason = unavailable
+            .get("remote_hls_bundle_zvuk_112355726_1_drm")
+            .expect("missing credentials must mark DRM bundle unavailable");
+        assert!(drm_reason.contains("KITHARA_DRM_PROD_"), "{drm_reason}");
+
+        let plain_reason = unavailable
+            .get("remote_hls_plain_zvuk_112355726_1")
+            .expect("unavailable DRM dependency must propagate to plain bundle");
+        assert!(
+            plain_reason
+                .contains("dependency `remote_hls_bundle_zvuk_112355726_1_drm` unavailable:"),
+            "{plain_reason}"
+        );
+
+        let non_lock_entries = std::fs::read_dir(namespace.path())
+            .expect("read isolated store")
+            .filter_map(Result::ok)
+            .filter(|entry| entry.path().extension().and_then(|s| s.to_str()) != Some("lock"))
+            .count();
+        assert_eq!(
+            non_lock_entries, 0,
+            "no bundle or child files may be written"
+        );
+        b"ok".to_vec()
+    }
+
+    #[cfg(feature = "remote")]
+    #[kithara::test(native, flash(false))]
+    fn missing_remote_credentials_propagate_unavailability_without_partial_files() {
+        child_payload();
+        let _ = recorded_test(
+            "generate::tests::missing_remote_credentials_propagate_unavailability_without_partial_files",
+            "no-creds",
+            b"ok",
+        );
     }
 }
