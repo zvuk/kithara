@@ -585,7 +585,7 @@ fn await_boot_complete(
     let poll_interval = Duration::from_secs(android.boot_poll_interval_secs.context(
         "ext.android.boot_poll_interval_secs is not set; fill in the [ext.android] section of .config/xtask.toml",
     )?);
-    let mut last_probe = String::new();
+    let mut last_probe = None;
 
     for _ in 0..max_attempts {
         child::check(cancel)?;
@@ -605,7 +605,7 @@ fn await_boot_complete(
             println!("==> Device boot complete");
             return Ok(());
         }
-        last_probe = format!("{output:?}");
+        last_probe = Some(output);
         let deadline = Instant::now() + poll_interval;
         while Instant::now() < deadline {
             child::check(cancel)?;
@@ -613,15 +613,25 @@ fn await_boot_complete(
         }
     }
     let timeout_secs = u64::from(max_attempts).saturating_mul(poll_interval.as_secs());
-    let logcat = control(
+    let describe = |response: Result<std::process::Output>| match response {
+        Ok(output) => format!(
+            "{}\nstdout: {}\nstderr: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout).trim_end(),
+            String::from_utf8_lossy(&output.stderr).trim_end(),
+        ),
+        Err(error) => format!("{error:#}"),
+    };
+    let last_probe = last_probe.map_or_else(|| "not run".to_owned(), describe);
+    let logcat = describe(control(
         device
             .adb()
             .args(["logcat", "-d", "-t", "200", "-v", "brief"]),
         cancel,
-    );
+    ));
     bail!(
         "device did not finish booting within {timeout_secs} seconds; \
-         last boot probe: {last_probe}; boot logcat: {logcat:?}"
+         last boot probe: {last_probe}\nboot logcat: {logcat}"
     );
 }
 
