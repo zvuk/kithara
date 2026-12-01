@@ -107,6 +107,8 @@ pub(crate) struct CiPins {
     pub(crate) uv_version: String,
     pub(crate) windows_eval_iso_sha256: String,
     pub(crate) windows_eval_iso_url: String,
+    pub(crate) xcbeautify_macos_universal_sha256: String,
+    pub(crate) xcbeautify_version: String,
     /// Serialised last: TOML requires tables after plain values.
     pub(crate) cargo_tools: BTreeMap<String, String>,
 }
@@ -121,9 +123,9 @@ impl CiPins {
         Ok(pins)
     }
 
-    pub(crate) fn write(&self, path: &Path) -> Result<()> {
+    pub(crate) fn stage(&self, path: &Path) -> Result<super::StagedToml> {
         let text = toml::to_string_pretty(self).context("serializing CI pins")?;
-        fs::write(path, text).with_context(|| format!("writing CI pins {}", path.display()))
+        super::stage_toml(path, "CI pins", &text)
     }
 
     pub(crate) fn validate(&self) -> Result<()> {
@@ -191,6 +193,7 @@ impl CiPins {
             ("stable_toolchain", self.stable_toolchain.as_str()),
             ("uv_version", self.uv_version.as_str()),
             ("windows_eval_iso_url", self.windows_eval_iso_url.as_str()),
+            ("xcbeautify_version", self.xcbeautify_version.as_str()),
         ] {
             if value.trim().is_empty() {
                 bail!("CI pin {name} must not be empty");
@@ -219,6 +222,10 @@ impl CiPins {
 
     fn validate_hashes(&self) -> Result<()> {
         for (name, digest) in [
+            (
+                "xcbeautify_macos_universal_sha256",
+                self.xcbeautify_macos_universal_sha256.as_str(),
+            ),
             (
                 "binaryen_linux_amd64_sha256",
                 self.binaryen_linux_amd64_sha256.as_str(),
@@ -619,5 +626,41 @@ mod tests {
             (*line == "#[cfg(test)]" && opens_tests).then_some(index)
         });
         lines[..tail.unwrap_or(lines.len())].join("\n")
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn writing_pins_replaces_atomically_preserving_open_readers() {
+        use std::{io::Read as _, os::unix::fs::PermissionsExt};
+
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("pins.toml");
+        let mut initial = crate::ci::config::fixture().pins;
+        initial.stable_toolchain = "1.89.0".into();
+        initial.stage(&target).unwrap().persist().unwrap();
+
+        let mut reader = fs::File::open(&target).unwrap();
+        let mut updated = initial.clone();
+        updated.stable_toolchain = "1.99.0".into();
+        updated.stage(&target).unwrap().persist().unwrap();
+
+        let mut old_text = String::new();
+        reader.read_to_string(&mut old_text).unwrap();
+        let old_pins: CiPins = toml::from_str(&old_text).unwrap();
+        assert_eq!(
+            old_pins.stable_toolchain, "1.89.0",
+            "atomic rename must leave an already-open reader on the previous complete inode"
+        );
+        let new_pins = CiPins::load(&target).unwrap();
+        assert_eq!(new_pins.stable_toolchain, "1.99.0");
+        assert_eq!(
+            fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
+        assert_eq!(
+            fs::read_dir(directory.path()).unwrap().count(),
+            1,
+            "atomic write must not leave staged temp files beside pins.toml"
+        );
     }
 }

@@ -6,14 +6,10 @@
 //! builds one. So this mounts the whole document the way a window does, and
 //! keeps what the tree remembered between one event and the next.
 
-use std::borrow::Cow;
-
 use iced::{
     Background, Color, Event, Point, Rectangle, Size, Theme,
     advanced::{
-        clipboard,
-        graphics::text::font_system,
-        input_method,
+        clipboard, input_method,
         mouse::Cursor,
         renderer::{Quad, Style},
     },
@@ -36,7 +32,7 @@ use kithara_ui::{
     app::App,
     compile::CompiledUi,
     draw::Pt,
-    render::{Clock, Published, Skin, fonts::FONT_BYTES, tree},
+    render::{Clock, Published, Skin, fonts::load_once, tree},
     view::ViewState,
 };
 use num_traits::cast::AsPrimitive;
@@ -277,13 +273,7 @@ impl<'a, A: App> Immediate<'a, A> {
     /// Mounts the document, registering the toolkit's own faces with the font
     /// system this host shapes through the way a window does on the way up.
     pub(crate) fn mount(app: A, ui: &'a CompiledUi, skin: &'a Skin, size: (u32, u32)) -> Self {
-        let mut fonts = font_system()
-            .write()
-            .unwrap_or_else(|error| panic!("iced font system lock: {error}"));
-        for bytes in FONT_BYTES {
-            fonts.load_font(Cow::Borrowed(bytes));
-        }
-        drop(fonts);
+        load_once().expect("load toolkit fonts");
         Self {
             app,
             skin,

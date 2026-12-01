@@ -1,0 +1,250 @@
+use std::{fmt::Write as _, path::PathBuf};
+
+use super::*;
+
+struct Fixture {
+    _directory: TempDir,
+    root: PathBuf,
+    pins: CiPins,
+    base: String,
+    catalog: BTreeMap<String, Entry>,
+    named: BTreeMap<String, NamedInput>,
+}
+
+impl Fixture {
+    fn new() -> Result<Self> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path().canonicalize()?;
+        let packages = [
+            ("leaf", &[][..], &[][..]),
+            ("middle", &["leaf"][..], &[][..]),
+            ("top", &["middle"][..], &["dev-helper"][..]),
+            ("dev-helper", &[][..], &[][..]),
+            ("independent", &[][..], &[][..]),
+            ("runner-dep", &[][..], &[][..]),
+            ("xtask", &["runner-dep"][..], &[][..]),
+        ];
+        let mut members = packages.map(|(name, _, _)| name);
+        members.sort_unstable();
+        fs::write(
+            root.join("Cargo.toml"),
+            format!("[workspace]\nresolver = \"3\"\nmembers = {members:?}\n"),
+        )?;
+        let mut lock = String::from("version = 4\n");
+        for name in members {
+            let (_, dependencies, dev_dependencies) = packages
+                .iter()
+                .find(|(package, _, _)| *package == name)
+                .context("fixture package missing")?;
+            let package = root.join(name);
+            fs::create_dir_all(package.join("src"))?;
+            let mut manifest =
+                format!("[package]\nname = {name:?}\nversion = \"0.1.0\"\nedition = \"2024\"\n");
+            for (section, dependencies) in [
+                ("dependencies", *dependencies),
+                ("dev-dependencies", *dev_dependencies),
+            ] {
+                writeln!(manifest, "[{section}]")?;
+                for dependency in dependencies {
+                    writeln!(manifest, "{dependency} = {{ path = \"../{dependency}\" }}")?;
+                }
+            }
+            fs::write(package.join("Cargo.toml"), manifest)?;
+            writeln!(lock, "\n[[package]]\nname = {name:?}\nversion = \"0.1.0\"")?;
+            let mut dependencies = dependencies
+                .iter()
+                .chain(*dev_dependencies)
+                .collect::<Vec<_>>();
+            dependencies.sort_unstable();
+            if !dependencies.is_empty() {
+                writeln!(lock, "dependencies = {dependencies:?}")?;
+            }
+            if name == "xtask" {
+                fs::write(package.join("src/main.rs"), "fn main() {}\n")?;
+            } else {
+                fs::write(package.join("src/lib.rs"), "pub fn example() {}\n")?;
+            }
+        }
+        fs::write(root.join("Cargo.lock"), lock)?;
+        fs::write(root.join("top/build.rs"), "fn main() {}\n")?;
+        for name in ["top", "independent"] {
+            let tests = root.join(name).join("tests");
+            fs::create_dir(&tests)?;
+            fs::write(tests.join("case.rs"), "#[test]\nfn it_runs() {}\n")?;
+        }
+        fs::write(root.join("runner-dep/src/lib.rs"), "mod input;\n")?;
+        fs::write(root.join("runner-dep/src/input.rs"), "")?;
+        fs::create_dir(root.join(".config"))?;
+        fs::write(root.join(".config/xtask.toml"), CONFIG)?;
+        let base = commit_fixture(&root)?;
+        let repo = crate::testing::workspace::root();
+        let pins = CiPins::load(&repo.join(".config/ci-pins.toml"))?;
+        let project = ProjectConfig::load(&root)?;
+        let ext = KitharaExt::load(&root)?;
+        let catalog = configurations(
+            &root,
+            &project,
+            &ext.ci,
+            &pins,
+            Some(PipelineKind::Main),
+            true,
+        )?;
+        let named = toml::Value::Table(project.affected).try_into()?;
+        Ok(Self {
+            _directory: directory,
+            root,
+            pins,
+            base,
+            catalog,
+            named,
+        })
+    }
+
+    fn plan(&self, path: &str, named: &BTreeMap<String, NamedInput>) -> Result<Vec<Planned>> {
+        plan_changes(
+            &self.root,
+            &self.pins,
+            &self.base,
+            PipelineKind::Main,
+            &BTreeSet::from([path.to_owned()]),
+            self.catalog.clone(),
+            named,
+        )
+    }
+}
+
+const CONFIG: &str = r#"
+[affected."Cargo.lock"]
+packages = ["top"]
+
+[test]
+default_backend = "none"
+default_lane = "top"
+nextest_config = ".config/nextest.toml"
+
+[test.net_backends.none]
+
+[test.lanes.top]
+cargo.packages = ["top"]
+cargo.tests = ["case"]
+
+[test.lanes.independent]
+cargo.packages = ["independent"]
+cargo.tests = ["case"]
+
+[ext.ci.lanes.top]
+program = "just"
+kinds_github = ["main"]
+steps = [{ args = ["test", "run", "--lane=top"] }]
+
+[ext.ci.lanes.independent]
+program = "just"
+kinds_github = ["main"]
+steps = [{ args = ["test", "run", "--lane=independent"] }]
+"#;
+
+fn commit_fixture(root: &Path) -> Result<String> {
+    for args in [
+        &["init", "--quiet"][..],
+        &["config", "user.name", "Affected Test"],
+        &["config", "user.email", "affected@example.com"],
+        &["add", "."],
+        &["commit", "--quiet", "-m", "fixture"],
+    ] {
+        revisions::required_git(root, args)?;
+    }
+    let head = revisions::required_git(root, &["rev-parse", "HEAD"])?;
+    Ok(head.trim_end().to_owned())
+}
+
+fn assert_top_only(entries: &[Planned], expected: &str) {
+    let [independent, top] = entries else {
+        panic!("expected two fixture configurations");
+    };
+    assert_eq!(independent.configuration, "independent/1");
+    assert!(matches!(independent.decision, Decision::Skip));
+    assert_eq!(top.configuration, "top/1");
+    assert!(matches!(top.decision, Decision::Selected), "{}", top.reason);
+    assert_eq!(top.targets, ["top::test::case"]);
+    assert_eq!(top.reason, expected);
+}
+
+#[test]
+fn plan_changes_reaches_transitive_build_and_dev_inputs() -> Result<()> {
+    let fixture = Fixture::new()?;
+    for path in ["leaf/src/lib.rs", "top/build.rs", "dev-helper/src/lib.rs"] {
+        let mut source = fs::OpenOptions::new()
+            .append(true)
+            .open(fixture.root.join(path))?;
+        writeln!(source, "// changed")?;
+        assert_top_only(&fixture.plan(path, &fixture.named)?, path);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_lockfile_edit_without_a_graph_change_still_runs_declared_readers() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let mut lock = fs::OpenOptions::new()
+        .append(true)
+        .open(fixture.root.join("Cargo.lock"))?;
+    writeln!(lock, "# no package changes")?;
+    let undeclared = fixture.plan("Cargo.lock", &BTreeMap::new())?;
+    assert_eq!(undeclared.len(), 2);
+    assert!(
+        undeclared
+            .iter()
+            .all(|entry| matches!(entry.decision, Decision::Skip))
+    );
+    assert_top_only(&fixture.plan("Cargo.lock", &fixture.named)?, "Cargo.lock");
+    Ok(())
+}
+
+#[test]
+fn a_module_reached_only_by_the_runner_makes_every_entry_full() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let path = "runner-dep/src/input.rs";
+    fs::write(fixture.root.join(path), "pub fn changed() {}\n")?;
+    let entries = fixture.plan(path, &fixture.named)?;
+    assert_eq!(entries.len(), 2);
+    for entry in entries {
+        assert!(matches!(entry.decision, Decision::Full));
+        assert_eq!(entry.reason, format!("runner source changed: {path}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_changed_runner_feature_makes_every_entry_full() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let path = "runner-dep/Cargo.toml";
+    let mut manifest = fs::OpenOptions::new()
+        .append(true)
+        .open(fixture.root.join(path))?;
+    writeln!(manifest, "[features]\ndefault = [\"extra\"]\nextra = []")?;
+    let entries = fixture.plan(path, &fixture.named)?;
+    assert_eq!(entries.len(), 2);
+    for entry in entries {
+        assert!(matches!(entry.decision, Decision::Full));
+        assert_eq!(entry.reason, format!("runner build graph changed: {path}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_path_unit_outside_workspace_metadata_is_rejected() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let path = fixture.root.join("Cargo.toml");
+    let manifest = fs::read_to_string(&path)?;
+    let manifest = manifest.replace("\"runner-dep\", ", "");
+    fs::write(&path, format!("{manifest}exclude = [\"runner-dep\"]\n"))?;
+    let error = fixture
+        .plan("Cargo.toml", &fixture.named)
+        .err()
+        .context("an excluded runner dependency must fail planning")?;
+    assert!(
+        error.to_string().contains("outside workspace metadata"),
+        "{error:#}"
+    );
+    Ok(())
+}

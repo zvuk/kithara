@@ -281,11 +281,9 @@ impl canvas::Program<Published> for ChevronPaint<'_> {
 
 #[cfg(test)]
 mod tests {
-    use std::borrow::Cow;
-
     use iced::{
         Pixels, Point,
-        advanced::{graphics::text::font_system, layout::Limits, widget::Tree},
+        advanced::{layout::Limits, widget::Tree},
         alignment::Vertical,
         event, mouse,
         widget::container,
@@ -312,13 +310,7 @@ mod tests {
     }
 
     fn headless_renderer() -> Renderer {
-        let mut system = font_system()
-            .write()
-            .unwrap_or_else(|error| panic!("iced font system must be available: {error}"));
-        for bytes in fonts::FONT_BYTES {
-            system.load_font(Cow::Borrowed(bytes));
-        }
-        drop(system);
+        fonts::load_once().expect("load toolkit fonts");
 
         FallbackRenderer::Secondary(TinySkiaRenderer::new(fonts::SANS, Pixels(14.0)))
     }

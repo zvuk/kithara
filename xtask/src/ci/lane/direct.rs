@@ -159,7 +159,7 @@ fn run_in(args: &LaneArgs, ctx: &Ctx, var: &dyn Fn(&str) -> Option<OsString>) ->
     if let Some(report) = &report {
         vars.extend(report.env());
     }
-    let process = Process::new(&ctx.root, vars);
+    let process = Process::new(&ctx.root, vars).with_toolchain(&pins.stable_toolchain);
     let result = crate::ci::run::journalled(&process, &args.lane, || {
         let result = (|| {
             if let Some(kache) = &kache {
@@ -402,7 +402,8 @@ mod tests {
         git(&root, &["init", "-q"]);
         fixture()
             .pins
-            .write(&root.join("ci-pins.toml"))
+            .stage(&root.join("ci-pins.toml"))
+            .and_then(crate::ci::config::StagedToml::persist)
             .expect("write fixture pins into the temporary workspace");
 
         // The fixture runs here, so it names here: a lane refuses a machine

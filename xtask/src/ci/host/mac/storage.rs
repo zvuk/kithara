@@ -852,7 +852,7 @@ impl<'a> HostStorage<'a> {
     /// waiting for work writes nothing to its bundle for hours.
     fn prune_abandoned_job_vms(&self, age: Duration) {
         let tart = self.config.host.brew_tool("tart");
-        let Ok(home) = self.config.host.tart_home() else {
+        let Ok(Some(home)) = self.config.host.tart_home() else {
             return;
         };
         let bundle = home.join("vms").join(consts::JOB_VM_NAME);
@@ -2314,9 +2314,15 @@ mod tests {
     /// whose parts were last written `since` ago.
     fn tart_vms(cfg: &mut CiConfig, root: &Path, clone_age: Option<Duration>) {
         let vms = root.join("vm/tart/vms");
-        cfg.host.macos_vm_bundle = vms.join("kithara-macos-base");
-        fs::create_dir_all(&cfg.host.macos_vm_bundle).unwrap();
-        fs::write(cfg.host.macos_vm_bundle.join("disk.img"), b"base").unwrap();
+        let base_bundle = vms.join("kithara-macos-base");
+        cfg.host.macos_guest = Some(crate::ci::config::MacosGuest {
+            shared_root: PathBuf::from("/Volumes/My Shared Files"),
+            user: "admin".to_owned(),
+            vm_bundle: base_bundle.clone(),
+            xcode_developer_dir: PathBuf::from("/Volumes/kithara/Xcode.app/Contents/Developer"),
+        });
+        fs::create_dir_all(&base_bundle).unwrap();
+        fs::write(base_bundle.join("disk.img"), b"base").unwrap();
         let Some(age) = clone_age else {
             return;
         };
@@ -2379,7 +2385,44 @@ mod tests {
             !asked.exists(),
             "the base bundle must never be offered for deletion"
         );
-        assert!(cfg.host.macos_vm_bundle.is_dir());
+        assert!(
+            cfg.host
+                .macos_guest
+                .as_ref()
+                .expect("guest configured")
+                .vm_bundle
+                .is_dir()
+        );
+    }
+
+    /// A native-only profile carries no `[macos_guest]` section, so cleanup
+    /// must not run `tart` or delete unrelated VM bundles on disk.
+    #[test]
+    fn native_only_profile_leaves_foreign_vm_bundles_untouched() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut cfg = config(directory.path());
+        cfg.host.macos_guest = None;
+        let asked = fake_tart(&mut cfg, directory.path());
+        let foreign = directory.path().join("vm/tart/vms/kithara-ci-job");
+        fs::create_dir_all(&foreign).unwrap();
+        let part = foreign.join("disk.img");
+        fs::write(&part, b"foreign").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&part)
+            .unwrap()
+            .set_times(FileTimes::new().set_modified(SystemTime::now() - 10 * HostStorage::DAY))
+            .unwrap();
+        let process = Process::new(directory.path(), tart_vars(&asked, false));
+        let storage = HostStorage::for_test(&cfg, &process).unwrap();
+
+        storage.prune_abandoned_job_vms(HostStorage::DAY);
+
+        assert!(
+            !asked.exists(),
+            "native-only cleanup must not invoke tart when [macos_guest] is absent"
+        );
+        assert!(foreign.is_dir(), "unrelated VM bundles must stay intact");
     }
 
     /// A guest serves every job it is offered and writes nothing to its bundle

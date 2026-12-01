@@ -2,1896 +2,2694 @@
   <require os> macos linux
   <require tools> cargo java just sccache kache
   just platform android clippy
+    RUSTUP_TOOLCHAIN=1.100.0
   just platform android build
+    RUSTUP_TOOLCHAIN=1.100.0
 # android-build / branch
   <require os> macos linux
   <require tools> cargo java just sccache kache
   just platform android clippy
+    RUSTUP_TOOLCHAIN=1.100.0
   just platform android build
+    RUSTUP_TOOLCHAIN=1.100.0
 # android-build / platforms
   <require os> macos linux
   <require tools> cargo java just sccache kache
   just platform android clippy
+    RUSTUP_TOOLCHAIN=1.100.0
   just platform android build
+    RUSTUP_TOOLCHAIN=1.100.0
 # android-build / merge-request
   <require os> macos linux
   <require tools> cargo java just sccache kache
   just platform android clippy
+    RUSTUP_TOOLCHAIN=1.100.0
   just platform android build
+    RUSTUP_TOOLCHAIN=1.100.0
 # android-build / quarantine
   <require os> macos linux
   <require tools> cargo java just sccache kache
   just platform android clippy
+    RUSTUP_TOOLCHAIN=1.100.0
   just platform android build
+    RUSTUP_TOOLCHAIN=1.100.0
 # android-build / main
   <require os> macos linux
   <require tools> cargo java just sccache kache
   just platform android clippy
+    RUSTUP_TOOLCHAIN=1.100.0
   just platform android build
+    RUSTUP_TOOLCHAIN=1.100.0
 # android-build / nightly
   <require os> macos linux
   <require tools> cargo java just sccache kache
   just platform android clippy
+    RUSTUP_TOOLCHAIN=1.100.0
   just platform android build
+    RUSTUP_TOOLCHAIN=1.100.0
 # android-build / weekly
   <require os> macos linux
   <require tools> cargo java just sccache kache
   just platform android clippy
+    RUSTUP_TOOLCHAIN=1.100.0
   just platform android build
+    RUSTUP_TOOLCHAIN=1.100.0
 # android-build / release
   <require os> macos linux
   <require tools> cargo java just sccache kache
   just platform android clippy
+    RUSTUP_TOOLCHAIN=1.100.0
   just platform android build
+    RUSTUP_TOOLCHAIN=1.100.0
 # android-test / bench
   <require os> macos linux
   <require tools> cargo curl ffmpeg java just make pkg-config tar
   just platform android clippy
+    RUSTUP_TOOLCHAIN=1.100.0
   just platform android test --avd Kithara_CI_API_36
+    RUSTUP_TOOLCHAIN=1.100.0
 # android-test / branch
   <require os> macos linux
   <require tools> cargo curl ffmpeg java just make pkg-config tar
   just platform android clippy
+    RUSTUP_TOOLCHAIN=1.100.0
   just platform android test --avd Kithara_CI_API_36
+    RUSTUP_TOOLCHAIN=1.100.0
 # android-test / platforms
   <require os> macos linux
   <require tools> cargo curl ffmpeg java just make pkg-config tar
   just platform android clippy
+    RUSTUP_TOOLCHAIN=1.100.0
   just platform android test --avd Kithara_CI_API_36
+    RUSTUP_TOOLCHAIN=1.100.0
 # android-test / merge-request
   <require os> macos linux
   <require tools> cargo curl ffmpeg java just make pkg-config tar
   just platform android clippy
+    RUSTUP_TOOLCHAIN=1.100.0
   just platform android test --avd Kithara_CI_API_36
+    RUSTUP_TOOLCHAIN=1.100.0
 # android-test / quarantine
   <require os> macos linux
   <require tools> cargo curl ffmpeg java just make pkg-config tar
   just platform android clippy
+    RUSTUP_TOOLCHAIN=1.100.0
   just platform android test --avd Kithara_CI_API_36
+    RUSTUP_TOOLCHAIN=1.100.0
 # android-test / main
   <require os> macos linux
   <require tools> cargo curl ffmpeg java just make pkg-config tar
   just platform android clippy
+    RUSTUP_TOOLCHAIN=1.100.0
   just platform android test --avd Kithara_CI_API_36
+    RUSTUP_TOOLCHAIN=1.100.0
 # android-test / nightly
   <require os> macos linux
   <require tools> cargo curl ffmpeg java just make pkg-config tar
   just platform android clippy
+    RUSTUP_TOOLCHAIN=1.100.0
   just platform android test --avd Kithara_CI_API_36
+    RUSTUP_TOOLCHAIN=1.100.0
 # android-test / weekly
   <require os> macos linux
   <require tools> cargo curl ffmpeg java just make pkg-config tar
   just platform android clippy
+    RUSTUP_TOOLCHAIN=1.100.0
   just platform android test --avd Kithara_CI_API_36
+    RUSTUP_TOOLCHAIN=1.100.0
 # android-test / release
   <require os> macos linux
   <require tools> cargo curl ffmpeg java just make pkg-config tar
   just platform android clippy
+    RUSTUP_TOOLCHAIN=1.100.0
   just platform android test --avd Kithara_CI_API_36
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-ios / bench
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just platform apple ios --skip-build
     KITHARA_LOCAL_DEV=1
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-ios / branch
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just platform apple ios --skip-build
     KITHARA_LOCAL_DEV=1
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-ios / platforms
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just platform apple ios --skip-build
     KITHARA_LOCAL_DEV=1
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-ios / merge-request
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just platform apple ios --skip-build
     KITHARA_LOCAL_DEV=1
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-ios / quarantine
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just platform apple ios --skip-build
     KITHARA_LOCAL_DEV=1
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-ios / main
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just platform apple ios --skip-build
     KITHARA_LOCAL_DEV=1
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-ios / nightly
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just platform apple ios --skip-build
     KITHARA_LOCAL_DEV=1
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-ios / weekly
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just platform apple ios --skip-build
     KITHARA_LOCAL_DEV=1
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-ios / release
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just platform apple ios --skip-build
     KITHARA_LOCAL_DEV=1
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-ios-test / bench
   <require os> macos
   <require tools> cargo just kache sccache swift /usr/bin/xcodebuild xcodegen xcrun
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   cargo build -p kithara-integration-tests --bin test_server
+    RUSTUP_TOOLCHAIN=1.100.0
   <root>/target/debug/test_server
+    RUSTUP_TOOLCHAIN=1.100.0
     TEST_SERVER_PORT=0
   xcrun simctl delete kithara-apple-ios-test
+    RUSTUP_TOOLCHAIN=1.100.0
   xcrun simctl create kithara-apple-ios-test com.apple.CoreSimulator.SimDeviceType.iPhone-17
+    RUSTUP_TOOLCHAIN=1.100.0
+  xcrun simctl bootstatus <simulator> -b
+    RUSTUP_TOOLCHAIN=1.100.0
+  xcrun simctl getenv <simulator> SIMULATOR_RUNTIME_VERSION
+    RUSTUP_TOOLCHAIN=1.100.0
   just platform apple test --skip-build
     KITHARA_IOS_DESTINATION=platform=iOS Simulator,id=<simulator>
+    KITHARA_IOS_RESULT_DIR=.ci-artifacts/ios
+    KITHARA_IOS_XCBEAUTIFY=<xcbeautify>
     KITHARA_LOCAL_DEV=1
     KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
+    RUSTUP_TOOLCHAIN=1.100.0
+  xcrun xcresulttool get test-results tests --path <root>/.ci-artifacts/ios/ios-test.xcresult --format json
+    RUSTUP_TOOLCHAIN=1.100.0
+  xcrun --sdk iphonesimulator --show-sdk-path
+    RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=apple --platform=ios --net-backend=apple --target aarch64-apple-ios-sim --profile ios --no-tests=fail
+    BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim=--target=arm64-apple-ios-simulator -isysroot <ios-sdk>
+    CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER=xcrun simctl spawn <simulator>
+    IPHONEOS_DEPLOYMENT_TARGET=15.6
+    RUSTUP_TOOLCHAIN=1.100.0
+    SIMCTL_CHILD_KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
   xcrun simctl delete <simulator>
-  xcrun xcresulttool get test-results tests --path <root>/target/xcresult/ios-test.xcresult --format json
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-ios-test / branch
   <require os> macos
   <require tools> cargo just kache sccache swift /usr/bin/xcodebuild xcodegen xcrun
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   cargo build -p kithara-integration-tests --bin test_server
+    RUSTUP_TOOLCHAIN=1.100.0
   <root>/target/debug/test_server
+    RUSTUP_TOOLCHAIN=1.100.0
     TEST_SERVER_PORT=0
   xcrun simctl delete kithara-apple-ios-test
+    RUSTUP_TOOLCHAIN=1.100.0
   xcrun simctl create kithara-apple-ios-test com.apple.CoreSimulator.SimDeviceType.iPhone-17
+    RUSTUP_TOOLCHAIN=1.100.0
+  xcrun simctl bootstatus <simulator> -b
+    RUSTUP_TOOLCHAIN=1.100.0
+  xcrun simctl getenv <simulator> SIMULATOR_RUNTIME_VERSION
+    RUSTUP_TOOLCHAIN=1.100.0
   just platform apple test --skip-build
     KITHARA_IOS_DESTINATION=platform=iOS Simulator,id=<simulator>
+    KITHARA_IOS_RESULT_DIR=.ci-artifacts/ios
+    KITHARA_IOS_XCBEAUTIFY=<xcbeautify>
     KITHARA_LOCAL_DEV=1
     KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
+    RUSTUP_TOOLCHAIN=1.100.0
+  xcrun xcresulttool get test-results tests --path <root>/.ci-artifacts/ios/ios-test.xcresult --format json
+    RUSTUP_TOOLCHAIN=1.100.0
+  xcrun --sdk iphonesimulator --show-sdk-path
+    RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=apple --platform=ios --net-backend=apple --target aarch64-apple-ios-sim --profile ios --no-tests=fail
+    BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim=--target=arm64-apple-ios-simulator -isysroot <ios-sdk>
+    CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER=xcrun simctl spawn <simulator>
+    IPHONEOS_DEPLOYMENT_TARGET=15.6
+    RUSTUP_TOOLCHAIN=1.100.0
+    SIMCTL_CHILD_KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
   xcrun simctl delete <simulator>
-  xcrun xcresulttool get test-results tests --path <root>/target/xcresult/ios-test.xcresult --format json
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-ios-test / platforms
   <require os> macos
   <require tools> cargo just kache sccache swift /usr/bin/xcodebuild xcodegen xcrun
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   cargo build -p kithara-integration-tests --bin test_server
+    RUSTUP_TOOLCHAIN=1.100.0
   <root>/target/debug/test_server
+    RUSTUP_TOOLCHAIN=1.100.0
     TEST_SERVER_PORT=0
   xcrun simctl delete kithara-apple-ios-test
+    RUSTUP_TOOLCHAIN=1.100.0
   xcrun simctl create kithara-apple-ios-test com.apple.CoreSimulator.SimDeviceType.iPhone-17
+    RUSTUP_TOOLCHAIN=1.100.0
+  xcrun simctl bootstatus <simulator> -b
+    RUSTUP_TOOLCHAIN=1.100.0
+  xcrun simctl getenv <simulator> SIMULATOR_RUNTIME_VERSION
+    RUSTUP_TOOLCHAIN=1.100.0
   just platform apple test --skip-build
     KITHARA_IOS_DESTINATION=platform=iOS Simulator,id=<simulator>
+    KITHARA_IOS_RESULT_DIR=.ci-artifacts/ios
+    KITHARA_IOS_XCBEAUTIFY=<xcbeautify>
     KITHARA_LOCAL_DEV=1
     KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
+    RUSTUP_TOOLCHAIN=1.100.0
+  xcrun xcresulttool get test-results tests --path <root>/.ci-artifacts/ios/ios-test.xcresult --format json
+    RUSTUP_TOOLCHAIN=1.100.0
+  xcrun --sdk iphonesimulator --show-sdk-path
+    RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=apple --platform=ios --net-backend=apple --target aarch64-apple-ios-sim --profile ios --no-tests=fail
+    BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim=--target=arm64-apple-ios-simulator -isysroot <ios-sdk>
+    CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER=xcrun simctl spawn <simulator>
+    IPHONEOS_DEPLOYMENT_TARGET=15.6
+    RUSTUP_TOOLCHAIN=1.100.0
+    SIMCTL_CHILD_KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
   xcrun simctl delete <simulator>
-  xcrun xcresulttool get test-results tests --path <root>/target/xcresult/ios-test.xcresult --format json
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-ios-test / merge-request
   <require os> macos
   <require tools> cargo just kache sccache swift /usr/bin/xcodebuild xcodegen xcrun
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   cargo build -p kithara-integration-tests --bin test_server
+    RUSTUP_TOOLCHAIN=1.100.0
   <root>/target/debug/test_server
+    RUSTUP_TOOLCHAIN=1.100.0
     TEST_SERVER_PORT=0
   xcrun simctl delete kithara-apple-ios-test
+    RUSTUP_TOOLCHAIN=1.100.0
   xcrun simctl create kithara-apple-ios-test com.apple.CoreSimulator.SimDeviceType.iPhone-17
+    RUSTUP_TOOLCHAIN=1.100.0
+  xcrun simctl bootstatus <simulator> -b
+    RUSTUP_TOOLCHAIN=1.100.0
+  xcrun simctl getenv <simulator> SIMULATOR_RUNTIME_VERSION
+    RUSTUP_TOOLCHAIN=1.100.0
   just platform apple test --skip-build
     KITHARA_IOS_DESTINATION=platform=iOS Simulator,id=<simulator>
+    KITHARA_IOS_RESULT_DIR=.ci-artifacts/ios
+    KITHARA_IOS_XCBEAUTIFY=<xcbeautify>
     KITHARA_LOCAL_DEV=1
     KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
+    RUSTUP_TOOLCHAIN=1.100.0
+  xcrun xcresulttool get test-results tests --path <root>/.ci-artifacts/ios/ios-test.xcresult --format json
+    RUSTUP_TOOLCHAIN=1.100.0
+  xcrun --sdk iphonesimulator --show-sdk-path
+    RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=apple --platform=ios --net-backend=apple --target aarch64-apple-ios-sim --profile ios --no-tests=fail
+    BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim=--target=arm64-apple-ios-simulator -isysroot <ios-sdk>
+    CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER=xcrun simctl spawn <simulator>
+    IPHONEOS_DEPLOYMENT_TARGET=15.6
+    RUSTUP_TOOLCHAIN=1.100.0
+    SIMCTL_CHILD_KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
   xcrun simctl delete <simulator>
-  xcrun xcresulttool get test-results tests --path <root>/target/xcresult/ios-test.xcresult --format json
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-ios-test / quarantine
   <require os> macos
   <require tools> cargo just kache sccache swift /usr/bin/xcodebuild xcodegen xcrun
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   cargo build -p kithara-integration-tests --bin test_server
+    RUSTUP_TOOLCHAIN=1.100.0
   <root>/target/debug/test_server
+    RUSTUP_TOOLCHAIN=1.100.0
     TEST_SERVER_PORT=0
   xcrun simctl delete kithara-apple-ios-test
+    RUSTUP_TOOLCHAIN=1.100.0
   xcrun simctl create kithara-apple-ios-test com.apple.CoreSimulator.SimDeviceType.iPhone-17
+    RUSTUP_TOOLCHAIN=1.100.0
+  xcrun simctl bootstatus <simulator> -b
+    RUSTUP_TOOLCHAIN=1.100.0
+  xcrun simctl getenv <simulator> SIMULATOR_RUNTIME_VERSION
+    RUSTUP_TOOLCHAIN=1.100.0
   just platform apple test --skip-build
     KITHARA_IOS_DESTINATION=platform=iOS Simulator,id=<simulator>
+    KITHARA_IOS_RESULT_DIR=.ci-artifacts/ios
+    KITHARA_IOS_XCBEAUTIFY=<xcbeautify>
     KITHARA_LOCAL_DEV=1
     KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
+    RUSTUP_TOOLCHAIN=1.100.0
+  xcrun xcresulttool get test-results tests --path <root>/.ci-artifacts/ios/ios-test.xcresult --format json
+    RUSTUP_TOOLCHAIN=1.100.0
+  xcrun --sdk iphonesimulator --show-sdk-path
+    RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=apple --platform=ios --net-backend=apple --target aarch64-apple-ios-sim --profile ios --no-tests=fail
+    BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim=--target=arm64-apple-ios-simulator -isysroot <ios-sdk>
+    CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER=xcrun simctl spawn <simulator>
+    IPHONEOS_DEPLOYMENT_TARGET=15.6
+    RUSTUP_TOOLCHAIN=1.100.0
+    SIMCTL_CHILD_KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
   xcrun simctl delete <simulator>
-  xcrun xcresulttool get test-results tests --path <root>/target/xcresult/ios-test.xcresult --format json
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-ios-test / main
   <require os> macos
   <require tools> cargo just kache sccache swift /usr/bin/xcodebuild xcodegen xcrun
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   cargo build -p kithara-integration-tests --bin test_server
+    RUSTUP_TOOLCHAIN=1.100.0
   <root>/target/debug/test_server
+    RUSTUP_TOOLCHAIN=1.100.0
     TEST_SERVER_PORT=0
   xcrun simctl delete kithara-apple-ios-test
+    RUSTUP_TOOLCHAIN=1.100.0
   xcrun simctl create kithara-apple-ios-test com.apple.CoreSimulator.SimDeviceType.iPhone-17
+    RUSTUP_TOOLCHAIN=1.100.0
+  xcrun simctl bootstatus <simulator> -b
+    RUSTUP_TOOLCHAIN=1.100.0
+  xcrun simctl getenv <simulator> SIMULATOR_RUNTIME_VERSION
+    RUSTUP_TOOLCHAIN=1.100.0
   just platform apple test --skip-build
     KITHARA_IOS_DESTINATION=platform=iOS Simulator,id=<simulator>
+    KITHARA_IOS_RESULT_DIR=.ci-artifacts/ios
+    KITHARA_IOS_XCBEAUTIFY=<xcbeautify>
     KITHARA_LOCAL_DEV=1
     KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
+    RUSTUP_TOOLCHAIN=1.100.0
+  xcrun xcresulttool get test-results tests --path <root>/.ci-artifacts/ios/ios-test.xcresult --format json
+    RUSTUP_TOOLCHAIN=1.100.0
+  xcrun --sdk iphonesimulator --show-sdk-path
+    RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=apple --platform=ios --net-backend=apple --target aarch64-apple-ios-sim --profile ios --no-tests=fail
+    BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim=--target=arm64-apple-ios-simulator -isysroot <ios-sdk>
+    CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER=xcrun simctl spawn <simulator>
+    IPHONEOS_DEPLOYMENT_TARGET=15.6
+    RUSTUP_TOOLCHAIN=1.100.0
+    SIMCTL_CHILD_KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
   xcrun simctl delete <simulator>
-  xcrun xcresulttool get test-results tests --path <root>/target/xcresult/ios-test.xcresult --format json
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-ios-test / nightly
   <require os> macos
   <require tools> cargo just kache sccache swift /usr/bin/xcodebuild xcodegen xcrun
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   cargo build -p kithara-integration-tests --bin test_server
+    RUSTUP_TOOLCHAIN=1.100.0
   <root>/target/debug/test_server
+    RUSTUP_TOOLCHAIN=1.100.0
     TEST_SERVER_PORT=0
   xcrun simctl delete kithara-apple-ios-test
+    RUSTUP_TOOLCHAIN=1.100.0
   xcrun simctl create kithara-apple-ios-test com.apple.CoreSimulator.SimDeviceType.iPhone-17
+    RUSTUP_TOOLCHAIN=1.100.0
+  xcrun simctl bootstatus <simulator> -b
+    RUSTUP_TOOLCHAIN=1.100.0
+  xcrun simctl getenv <simulator> SIMULATOR_RUNTIME_VERSION
+    RUSTUP_TOOLCHAIN=1.100.0
   just platform apple test --skip-build
     KITHARA_IOS_DESTINATION=platform=iOS Simulator,id=<simulator>
+    KITHARA_IOS_RESULT_DIR=.ci-artifacts/ios
+    KITHARA_IOS_XCBEAUTIFY=<xcbeautify>
     KITHARA_LOCAL_DEV=1
     KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
+    RUSTUP_TOOLCHAIN=1.100.0
+  xcrun xcresulttool get test-results tests --path <root>/.ci-artifacts/ios/ios-test.xcresult --format json
+    RUSTUP_TOOLCHAIN=1.100.0
+  xcrun --sdk iphonesimulator --show-sdk-path
+    RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=apple --platform=ios --net-backend=apple --target aarch64-apple-ios-sim --profile ios --no-tests=fail
+    BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim=--target=arm64-apple-ios-simulator -isysroot <ios-sdk>
+    CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER=xcrun simctl spawn <simulator>
+    IPHONEOS_DEPLOYMENT_TARGET=15.6
+    RUSTUP_TOOLCHAIN=1.100.0
+    SIMCTL_CHILD_KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
   xcrun simctl delete <simulator>
-  xcrun xcresulttool get test-results tests --path <root>/target/xcresult/ios-test.xcresult --format json
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-ios-test / weekly
   <require os> macos
   <require tools> cargo just kache sccache swift /usr/bin/xcodebuild xcodegen xcrun
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   cargo build -p kithara-integration-tests --bin test_server
+    RUSTUP_TOOLCHAIN=1.100.0
   <root>/target/debug/test_server
+    RUSTUP_TOOLCHAIN=1.100.0
     TEST_SERVER_PORT=0
   xcrun simctl delete kithara-apple-ios-test
+    RUSTUP_TOOLCHAIN=1.100.0
   xcrun simctl create kithara-apple-ios-test com.apple.CoreSimulator.SimDeviceType.iPhone-17
+    RUSTUP_TOOLCHAIN=1.100.0
+  xcrun simctl bootstatus <simulator> -b
+    RUSTUP_TOOLCHAIN=1.100.0
+  xcrun simctl getenv <simulator> SIMULATOR_RUNTIME_VERSION
+    RUSTUP_TOOLCHAIN=1.100.0
   just platform apple test --skip-build
     KITHARA_IOS_DESTINATION=platform=iOS Simulator,id=<simulator>
+    KITHARA_IOS_RESULT_DIR=.ci-artifacts/ios
+    KITHARA_IOS_XCBEAUTIFY=<xcbeautify>
     KITHARA_LOCAL_DEV=1
     KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
+    RUSTUP_TOOLCHAIN=1.100.0
+  xcrun xcresulttool get test-results tests --path <root>/.ci-artifacts/ios/ios-test.xcresult --format json
+    RUSTUP_TOOLCHAIN=1.100.0
+  xcrun --sdk iphonesimulator --show-sdk-path
+    RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=apple --platform=ios --net-backend=apple --target aarch64-apple-ios-sim --profile ios --no-tests=fail
+    BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim=--target=arm64-apple-ios-simulator -isysroot <ios-sdk>
+    CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER=xcrun simctl spawn <simulator>
+    IPHONEOS_DEPLOYMENT_TARGET=15.6
+    RUSTUP_TOOLCHAIN=1.100.0
+    SIMCTL_CHILD_KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
   xcrun simctl delete <simulator>
-  xcrun xcresulttool get test-results tests --path <root>/target/xcresult/ios-test.xcresult --format json
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-ios-test / release
   <require os> macos
   <require tools> cargo just kache sccache swift /usr/bin/xcodebuild xcodegen xcrun
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   cargo build -p kithara-integration-tests --bin test_server
+    RUSTUP_TOOLCHAIN=1.100.0
   <root>/target/debug/test_server
+    RUSTUP_TOOLCHAIN=1.100.0
     TEST_SERVER_PORT=0
   xcrun simctl delete kithara-apple-ios-test
+    RUSTUP_TOOLCHAIN=1.100.0
   xcrun simctl create kithara-apple-ios-test com.apple.CoreSimulator.SimDeviceType.iPhone-17
+    RUSTUP_TOOLCHAIN=1.100.0
+  xcrun simctl bootstatus <simulator> -b
+    RUSTUP_TOOLCHAIN=1.100.0
+  xcrun simctl getenv <simulator> SIMULATOR_RUNTIME_VERSION
+    RUSTUP_TOOLCHAIN=1.100.0
   just platform apple test --skip-build
     KITHARA_IOS_DESTINATION=platform=iOS Simulator,id=<simulator>
+    KITHARA_IOS_RESULT_DIR=.ci-artifacts/ios
+    KITHARA_IOS_XCBEAUTIFY=<xcbeautify>
     KITHARA_LOCAL_DEV=1
     KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
+    RUSTUP_TOOLCHAIN=1.100.0
+  xcrun xcresulttool get test-results tests --path <root>/.ci-artifacts/ios/ios-test.xcresult --format json
+    RUSTUP_TOOLCHAIN=1.100.0
+  xcrun --sdk iphonesimulator --show-sdk-path
+    RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=apple --platform=ios --net-backend=apple --target aarch64-apple-ios-sim --profile ios --no-tests=fail
+    BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim=--target=arm64-apple-ios-simulator -isysroot <ios-sdk>
+    CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER=xcrun simctl spawn <simulator>
+    IPHONEOS_DEPLOYMENT_TARGET=15.6
+    RUSTUP_TOOLCHAIN=1.100.0
+    SIMCTL_CHILD_KITHARA_TEST_SERVER_URL=http://127.0.0.1:<assigned at run time>
   xcrun simctl delete <simulator>
-  xcrun xcresulttool get test-results tests --path <root>/target/xcresult/ios-test.xcresult --format json
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-lint / bench
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just check clippy --lane=apple --apple-cfg --features=kithara-integration-tests/analysis
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-lint / branch
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just check clippy --lane=apple --apple-cfg --features=kithara-integration-tests/analysis
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-lint / platforms
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just check clippy --lane=apple --apple-cfg --features=kithara-integration-tests/analysis
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-lint / merge-request
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just check clippy --lane=apple --apple-cfg --features=kithara-integration-tests/analysis
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-lint / quarantine
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just check clippy --lane=apple --apple-cfg --features=kithara-integration-tests/analysis
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-lint / main
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just check clippy --lane=apple --apple-cfg --features=kithara-integration-tests/analysis
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-lint / nightly
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just check clippy --lane=apple --apple-cfg --features=kithara-integration-tests/analysis
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-lint / weekly
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just check clippy --lane=apple --apple-cfg --features=kithara-integration-tests/analysis
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-lint / release
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just check clippy --lane=apple --apple-cfg --features=kithara-integration-tests/analysis
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-msrv / bench
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just check workspace --lane=apple
     RUSTUP_TOOLCHAIN=1.95.0
 # apple-msrv / branch
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just check workspace --lane=apple
     RUSTUP_TOOLCHAIN=1.95.0
 # apple-msrv / platforms
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just check workspace --lane=apple
     RUSTUP_TOOLCHAIN=1.95.0
 # apple-msrv / merge-request
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just check workspace --lane=apple
     RUSTUP_TOOLCHAIN=1.95.0
 # apple-msrv / quarantine
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just check workspace --lane=apple
     RUSTUP_TOOLCHAIN=1.95.0
 # apple-msrv / main
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just check workspace --lane=apple
     RUSTUP_TOOLCHAIN=1.95.0
 # apple-msrv / nightly
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just check workspace --lane=apple
     RUSTUP_TOOLCHAIN=1.95.0
 # apple-msrv / weekly
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just check workspace --lane=apple
     RUSTUP_TOOLCHAIN=1.95.0
 # apple-msrv / release
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just check workspace --lane=apple
     RUSTUP_TOOLCHAIN=1.95.0
 # apple-net-units / bench
   <require os> macos
   <require tools> cargo just sccache kache /usr/bin/xcodebuild
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --net-backend=apple --narrow=package(=kithara-net) --selection-output=.ci-artifacts/junit/apple-net-units.selection.json --flash=on --no-block=on --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-net-units / branch
   <require os> macos
   <require tools> cargo just sccache kache /usr/bin/xcodebuild
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --draft --net-backend=apple --narrow=package(=kithara-net) --selection-output=.ci-artifacts/junit/apple-net-units.selection.json --flash=on --no-block=on --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-net-units / platforms
   <require os> macos
   <require tools> cargo just sccache kache /usr/bin/xcodebuild
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --net-backend=apple --narrow=package(=kithara-net) --selection-output=.ci-artifacts/junit/apple-net-units.selection.json --flash=on --no-block=on --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-net-units / merge-request
   <require os> macos
   <require tools> cargo just sccache kache /usr/bin/xcodebuild
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --net-backend=apple --narrow=package(=kithara-net) --selection-output=.ci-artifacts/junit/apple-net-units.selection.json --flash=on --no-block=on --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-net-units / quarantine
   <require os> macos
   <require tools> cargo just sccache kache /usr/bin/xcodebuild
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --net-backend=apple --narrow=package(=kithara-net) --selection-output=.ci-artifacts/junit/apple-net-units.selection.json --flash=on --no-block=on --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-net-units / main
   <require os> macos
   <require tools> cargo just sccache kache /usr/bin/xcodebuild
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --net-backend=apple --narrow=package(=kithara-net) --selection-output=.ci-artifacts/junit/apple-net-units.selection.json --flash=on --no-block=on --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-net-units / nightly
   <require os> macos
   <require tools> cargo just sccache kache /usr/bin/xcodebuild
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --net-backend=apple --narrow=package(=kithara-net) --selection-output=.ci-artifacts/junit/apple-net-units.selection.json --flash=on --no-block=on --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-net-units / weekly
   <require os> macos
   <require tools> cargo just sccache kache /usr/bin/xcodebuild
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --net-backend=apple --narrow=package(=kithara-net) --selection-output=.ci-artifacts/junit/apple-net-units.selection.json --flash=on --no-block=on --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-net-units / release
   <require os> macos
   <require tools> cargo just sccache kache /usr/bin/xcodebuild
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --net-backend=apple --narrow=package(=kithara-net) --selection-output=.ci-artifacts/junit/apple-net-units.selection.json --flash=on --no-block=on --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-safari / bench
   <require os> macos
   <require tools> cargo just
   just test wasm safari all include
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-safari / branch
   <require os> macos
   <require tools> cargo just
   just test wasm safari all include
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-safari / platforms
   <require os> macos
   <require tools> cargo just
   just test wasm safari all include
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-safari / merge-request
   <require os> macos
   <require tools> cargo just
   just test wasm safari all include
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-safari / quarantine
   <require os> macos
   <require tools> cargo just
   just test wasm safari all include
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-safari / main
   <require os> macos
   <require tools> cargo just
   just test wasm safari all include
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-safari / nightly
   <require os> macos
   <require tools> cargo just
   just test wasm safari all include
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-safari / weekly
   <require os> macos
   <require tools> cargo just
   just test wasm safari all include
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-safari / release
   <require os> macos
   <require tools> cargo just
   just test wasm safari all include
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-swift-test / bench
   <require os> macos
   <require tools> cargo just kache sccache swift /usr/bin/xcodebuild xcodegen xcrun
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml
     KITHARA_LOCAL_DEV=1
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-swift-test / branch
   <require os> macos
   <require tools> cargo just kache sccache swift /usr/bin/xcodebuild xcodegen xcrun
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml
     KITHARA_LOCAL_DEV=1
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-swift-test / platforms
   <require os> macos
   <require tools> cargo just kache sccache swift /usr/bin/xcodebuild xcodegen xcrun
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml
     KITHARA_LOCAL_DEV=1
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-swift-test / merge-request
   <require os> macos
   <require tools> cargo just kache sccache swift /usr/bin/xcodebuild xcodegen xcrun
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml
     KITHARA_LOCAL_DEV=1
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-swift-test / quarantine
   <require os> macos
   <require tools> cargo just kache sccache swift /usr/bin/xcodebuild xcodegen xcrun
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml
     KITHARA_LOCAL_DEV=1
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-swift-test / main
   <require os> macos
   <require tools> cargo just kache sccache swift /usr/bin/xcodebuild xcodegen xcrun
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml
     KITHARA_LOCAL_DEV=1
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-swift-test / nightly
   <require os> macos
   <require tools> cargo just kache sccache swift /usr/bin/xcodebuild xcodegen xcrun
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml
     KITHARA_LOCAL_DEV=1
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-swift-test / weekly
   <require os> macos
   <require tools> cargo just kache sccache swift /usr/bin/xcodebuild xcodegen xcrun
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml
     KITHARA_LOCAL_DEV=1
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-swift-test / release
   <require os> macos
   <require tools> cargo just kache sccache swift /usr/bin/xcodebuild xcodegen xcrun
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml
     KITHARA_LOCAL_DEV=1
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-test / bench
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=apple --platform=apple --flash=on --no-block=on --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-test / branch
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --draft --lane=apple --platform=apple --selection-output=.ci-artifacts/junit/apple-test.selection.json --flash=on --no-block=on --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-test / platforms
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=apple --platform=apple --flash=on --no-block=on --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-test / merge-request
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=apple --platform=apple --flash=on --no-block=on --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-test / quarantine
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=apple --platform=apple --flash=on --no-block=on --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-test / main
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=apple --platform=apple --flash=on --no-block=on --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-test / nightly
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=apple --platform=apple --flash=on --no-block=on --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-test / weekly
   refused: weekly pipelines do not run the Apple suite
 # apple-test / release
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=apple --platform=apple --flash=on --no-block=on --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-test-flash-off / bench
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=apple --platform=apple --flash=off --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-test-flash-off / branch
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --draft --lane=apple --platform=apple --flash=off --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-test-flash-off / platforms
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=apple --platform=apple --flash=off --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-test-flash-off / merge-request
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=apple --platform=apple --flash=off --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-test-flash-off / quarantine
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=apple --platform=apple --flash=off --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-test-flash-off / main
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=apple --platform=apple --flash=off --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-test-flash-off / nightly
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=apple --platform=apple --flash=off --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-test-flash-off / weekly
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=apple --platform=apple --flash=off --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-test-flash-off / release
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=apple --platform=apple --flash=off --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-xcframework / bench
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just platform apple xcframework --profile debug
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-xcframework / branch
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just platform apple xcframework --profile debug
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-xcframework / platforms
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just platform apple xcframework --profile debug
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-xcframework / merge-request
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just platform apple xcframework --profile debug
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-xcframework / quarantine
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just platform apple xcframework --profile debug
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-xcframework / main
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just platform apple xcframework --profile debug
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-xcframework / nightly
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just platform apple xcframework --profile debug
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-xcframework / weekly
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just platform apple xcframework --profile debug
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-xcframework / release
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
   /usr/bin/xcodebuild -version
+    RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
+    RUSTUP_TOOLCHAIN=1.100.0
   just platform apple xcframework --profile debug
+    RUSTUP_TOOLCHAIN=1.100.0
 # crates-publish / bench
   <require os> macos linux
   <require tools> cargo just sccache kache
   just release crates --dry-run
     CARGO_BUILD_JOBS=2
+    RUSTUP_TOOLCHAIN=1.100.0
 # crates-publish / branch
   <require os> macos linux
   <require tools> cargo just sccache kache
   just release crates --dry-run
     CARGO_BUILD_JOBS=2
+    RUSTUP_TOOLCHAIN=1.100.0
 # crates-publish / platforms
   <require os> macos linux
   <require tools> cargo just sccache kache
   just release crates --dry-run
     CARGO_BUILD_JOBS=2
+    RUSTUP_TOOLCHAIN=1.100.0
 # crates-publish / merge-request
   <require os> macos linux
   <require tools> cargo just sccache kache
   just release crates --dry-run
     CARGO_BUILD_JOBS=2
+    RUSTUP_TOOLCHAIN=1.100.0
 # crates-publish / quarantine
   <require os> macos linux
   <require tools> cargo just sccache kache
   just release crates --dry-run
     CARGO_BUILD_JOBS=2
+    RUSTUP_TOOLCHAIN=1.100.0
 # crates-publish / main
   <require os> macos linux
   <require tools> cargo just sccache kache
   just release crates --dry-run
     CARGO_BUILD_JOBS=2
+    RUSTUP_TOOLCHAIN=1.100.0
 # crates-publish / nightly
   <require os> macos linux
   <require tools> cargo just sccache kache
   just release crates --dry-run
     CARGO_BUILD_JOBS=2
+    RUSTUP_TOOLCHAIN=1.100.0
 # crates-publish / weekly
   <require os> macos linux
   <require tools> cargo just sccache kache
   just release crates --dry-run
     CARGO_BUILD_JOBS=2
+    RUSTUP_TOOLCHAIN=1.100.0
 # crates-publish / release
   <require os> macos linux
   <require tools> cargo just sccache kache
   just release crates --dry-run
     CARGO_BUILD_JOBS=2
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-bench / bench
   <require os> linux macos
   <require tools> cargo just
   just perf bench ci
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-bench / branch
   <require os> linux macos
   <require tools> cargo just
   just perf bench ci
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-bench / platforms
   <require os> linux macos
   <require tools> cargo just
   just perf bench ci
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-bench / merge-request
   <require os> linux macos
   <require tools> cargo just
   just perf bench ci
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-bench / quarantine
   <require os> linux macos
   <require tools> cargo just
   just perf bench ci
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-bench / main
   <require os> linux macos
   <require tools> cargo just
   just perf bench ci
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-bench / nightly
   <require os> linux macos
   <require tools> cargo just
   just perf bench ci
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-bench / weekly
   <require os> linux macos
   <require tools> cargo just
   just perf bench ci
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-bench / release
   <require os> linux macos
   <require tools> cargo just
   just perf bench ci
+    RUSTUP_TOOLCHAIN=1.100.0
+# deep-bench-macos / bench
+  <require os> macos
+  <require tools> cargo just
+  just perf bench ci
+    RUSTUP_TOOLCHAIN=1.100.0
+# deep-bench-macos / branch
+  <require os> macos
+  <require tools> cargo just
+  just perf bench ci
+    RUSTUP_TOOLCHAIN=1.100.0
+# deep-bench-macos / platforms
+  <require os> macos
+  <require tools> cargo just
+  just perf bench ci
+    RUSTUP_TOOLCHAIN=1.100.0
+# deep-bench-macos / merge-request
+  <require os> macos
+  <require tools> cargo just
+  just perf bench ci
+    RUSTUP_TOOLCHAIN=1.100.0
+# deep-bench-macos / quarantine
+  <require os> macos
+  <require tools> cargo just
+  just perf bench ci
+    RUSTUP_TOOLCHAIN=1.100.0
+# deep-bench-macos / main
+  <require os> macos
+  <require tools> cargo just
+  just perf bench ci
+    RUSTUP_TOOLCHAIN=1.100.0
+# deep-bench-macos / nightly
+  <require os> macos
+  <require tools> cargo just
+  just perf bench ci
+    RUSTUP_TOOLCHAIN=1.100.0
+# deep-bench-macos / weekly
+  <require os> macos
+  <require tools> cargo just
+  just perf bench ci
+    RUSTUP_TOOLCHAIN=1.100.0
+# deep-bench-macos / release
+  <require os> macos
+  <require tools> cargo just
+  just perf bench ci
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-fuzz / bench
   <require os> linux
   <require tools> cargo cargo-fuzz just
   just test fuzz
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-fuzz / branch
   <require os> linux
   <require tools> cargo cargo-fuzz just
   just test fuzz
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-fuzz / platforms
   <require os> linux
   <require tools> cargo cargo-fuzz just
   just test fuzz
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-fuzz / merge-request
   <require os> linux
   <require tools> cargo cargo-fuzz just
   just test fuzz
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-fuzz / quarantine
   <require os> linux
   <require tools> cargo cargo-fuzz just
   just test fuzz
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-fuzz / main
   <require os> linux
   <require tools> cargo cargo-fuzz just
   just test fuzz
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-fuzz / nightly
   <require os> linux
   <require tools> cargo cargo-fuzz just
   just test fuzz
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-fuzz / weekly
   <require os> linux
   <require tools> cargo cargo-fuzz just
   just test fuzz
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-fuzz / release
   <require os> linux
   <require tools> cargo cargo-fuzz just
   just test fuzz
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-miri / bench
   <require os> linux
   <require tools> cargo cargo-nextest just
   just test miri
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-miri / branch
   <require os> linux
   <require tools> cargo cargo-nextest just
   just test miri
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-miri / platforms
   <require os> linux
   <require tools> cargo cargo-nextest just
   just test miri
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-miri / merge-request
   <require os> linux
   <require tools> cargo cargo-nextest just
   just test miri
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-miri / quarantine
   <require os> linux
   <require tools> cargo cargo-nextest just
   just test miri
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-miri / main
   <require os> linux
   <require tools> cargo cargo-nextest just
   just test miri
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-miri / nightly
   <require os> linux
   <require tools> cargo cargo-nextest just
   just test miri
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-miri / weekly
   <require os> linux
   <require tools> cargo cargo-nextest just
   just test miri
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-miri / release
   <require os> linux
   <require tools> cargo cargo-nextest just
   just test miri
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-mutants-analysis / bench
   <require os> linux
   <require tools> cargo just
   just test mutants run-all --jobs 4 --group analysis
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-mutants-analysis / branch
   <require os> linux
   <require tools> cargo just
   just test mutants run-all --jobs 4 --group analysis
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-mutants-analysis / platforms
   <require os> linux
   <require tools> cargo just
   just test mutants run-all --jobs 4 --group analysis
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-mutants-analysis / merge-request
   <require os> linux
   <require tools> cargo just
   just test mutants run-all --jobs 4 --group analysis
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-mutants-analysis / quarantine
   <require os> linux
   <require tools> cargo just
   just test mutants run-all --jobs 4 --group analysis
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-mutants-analysis / main
   <require os> linux
   <require tools> cargo just
   just test mutants run-all --jobs 4 --group analysis
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-mutants-analysis / nightly
   <require os> linux
   <require tools> cargo just
   just test mutants run-all --jobs 4 --group analysis
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-mutants-analysis / weekly
   <require os> linux
   <require tools> cargo just
   just test mutants run-all --jobs 4 --group analysis
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-mutants-analysis / release
   <require os> linux
   <require tools> cargo just
   just test mutants run-all --jobs 4 --group analysis
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-mutants-playback / bench
   <require os> linux
   <require tools> cargo just
   just test mutants run-all --jobs 4 --group playback
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-mutants-playback / branch
   <require os> linux
   <require tools> cargo just
   just test mutants run-all --jobs 4 --group playback
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-mutants-playback / platforms
   <require os> linux
   <require tools> cargo just
   just test mutants run-all --jobs 4 --group playback
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-mutants-playback / merge-request
   <require os> linux
   <require tools> cargo just
   just test mutants run-all --jobs 4 --group playback
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-mutants-playback / quarantine
   <require os> linux
   <require tools> cargo just
   just test mutants run-all --jobs 4 --group playback
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-mutants-playback / main
   <require os> linux
   <require tools> cargo just
   just test mutants run-all --jobs 4 --group playback
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-mutants-playback / nightly
   <require os> linux
   <require tools> cargo just
   just test mutants run-all --jobs 4 --group playback
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-mutants-playback / weekly
   <require os> linux
   <require tools> cargo just
   just test mutants run-all --jobs 4 --group playback
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-mutants-playback / release
   <require os> linux
   <require tools> cargo just
   just test mutants run-all --jobs 4 --group playback
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-mutants-stream / bench
   <require os> linux
   <require tools> cargo just
   just test mutants run-all --jobs 4 --group stream
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-mutants-stream / branch
   <require os> linux
   <require tools> cargo just
   just test mutants run-all --jobs 4 --group stream
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-mutants-stream / platforms
   <require os> linux
   <require tools> cargo just
   just test mutants run-all --jobs 4 --group stream
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-mutants-stream / merge-request
   <require os> linux
   <require tools> cargo just
   just test mutants run-all --jobs 4 --group stream
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-mutants-stream / quarantine
   <require os> linux
   <require tools> cargo just
   just test mutants run-all --jobs 4 --group stream
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-mutants-stream / main
   <require os> linux
   <require tools> cargo just
   just test mutants run-all --jobs 4 --group stream
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-mutants-stream / nightly
   <require os> linux
   <require tools> cargo just
   just test mutants run-all --jobs 4 --group stream
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-mutants-stream / weekly
   <require os> linux
   <require tools> cargo just
   just test mutants run-all --jobs 4 --group stream
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-mutants-stream / release
   <require os> linux
   <require tools> cargo just
   just test mutants run-all --jobs 4 --group stream
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-mutants-ui / bench
   <require os> linux
   <require tools> cargo just
   just test mutants run-all --jobs 4 --group ui
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-mutants-ui / branch
   <require os> linux
   <require tools> cargo just
   just test mutants run-all --jobs 4 --group ui
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-mutants-ui / platforms
   <require os> linux
   <require tools> cargo just
   just test mutants run-all --jobs 4 --group ui
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-mutants-ui / merge-request
   <require os> linux
   <require tools> cargo just
   just test mutants run-all --jobs 4 --group ui
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-mutants-ui / quarantine
   <require os> linux
   <require tools> cargo just
   just test mutants run-all --jobs 4 --group ui
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-mutants-ui / main
   <require os> linux
   <require tools> cargo just
   just test mutants run-all --jobs 4 --group ui
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-mutants-ui / nightly
   <require os> linux
   <require tools> cargo just
   just test mutants run-all --jobs 4 --group ui
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-mutants-ui / weekly
   <require os> linux
   <require tools> cargo just
   just test mutants run-all --jobs 4 --group ui
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-mutants-ui / release
   <require os> linux
   <require tools> cargo just
   just test mutants run-all --jobs 4 --group ui
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-perf / bench
-  <require os> macos
+  <require os> linux
   <require tools> cargo just
   just perf memory
+    RUSTUP_TOOLCHAIN=1.100.0
   just perf
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-perf / branch
-  <require os> macos
+  <require os> linux
   <require tools> cargo just
   just perf memory
+    RUSTUP_TOOLCHAIN=1.100.0
   just perf
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-perf / platforms
-  <require os> macos
+  <require os> linux
   <require tools> cargo just
   just perf memory
+    RUSTUP_TOOLCHAIN=1.100.0
   just perf
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-perf / merge-request
-  <require os> macos
+  <require os> linux
   <require tools> cargo just
   just perf memory
+    RUSTUP_TOOLCHAIN=1.100.0
   just perf
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-perf / quarantine
-  <require os> macos
+  <require os> linux
   <require tools> cargo just
   just perf memory
+    RUSTUP_TOOLCHAIN=1.100.0
   just perf
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-perf / main
-  <require os> macos
+  <require os> linux
   <require tools> cargo just
   just perf memory
+    RUSTUP_TOOLCHAIN=1.100.0
   just perf
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-perf / nightly
-  <require os> macos
+  <require os> linux
   <require tools> cargo just
   just perf memory
+    RUSTUP_TOOLCHAIN=1.100.0
   just perf
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-perf / weekly
-  <require os> macos
+  <require os> linux
   <require tools> cargo just
   just perf memory
+    RUSTUP_TOOLCHAIN=1.100.0
   just perf
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-perf / release
-  <require os> macos
+  <require os> linux
   <require tools> cargo just
   just perf memory
+    RUSTUP_TOOLCHAIN=1.100.0
   just perf
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-rtsan / bench
   <require os> macos
   <require tools> cargo just
   just test rtsan
+    RUSTUP_TOOLCHAIN=1.100.0
   just test rtsan-async
+    RUSTUP_TOOLCHAIN=1.100.0
   just test rtsan-file
+    RUSTUP_TOOLCHAIN=1.100.0
   just test rtsan-hls
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-rtsan / branch
   <require os> macos
   <require tools> cargo just
   just test rtsan
+    RUSTUP_TOOLCHAIN=1.100.0
   just test rtsan-async
+    RUSTUP_TOOLCHAIN=1.100.0
   just test rtsan-file
+    RUSTUP_TOOLCHAIN=1.100.0
   just test rtsan-hls
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-rtsan / platforms
   <require os> macos
   <require tools> cargo just
   just test rtsan
+    RUSTUP_TOOLCHAIN=1.100.0
   just test rtsan-async
+    RUSTUP_TOOLCHAIN=1.100.0
   just test rtsan-file
+    RUSTUP_TOOLCHAIN=1.100.0
   just test rtsan-hls
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-rtsan / merge-request
   <require os> macos
   <require tools> cargo just
   just test rtsan
+    RUSTUP_TOOLCHAIN=1.100.0
   just test rtsan-async
+    RUSTUP_TOOLCHAIN=1.100.0
   just test rtsan-file
+    RUSTUP_TOOLCHAIN=1.100.0
   just test rtsan-hls
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-rtsan / quarantine
   <require os> macos
   <require tools> cargo just
   just test rtsan
+    RUSTUP_TOOLCHAIN=1.100.0
   just test rtsan-async
+    RUSTUP_TOOLCHAIN=1.100.0
   just test rtsan-file
+    RUSTUP_TOOLCHAIN=1.100.0
   just test rtsan-hls
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-rtsan / main
   <require os> macos
   <require tools> cargo just
   just test rtsan
+    RUSTUP_TOOLCHAIN=1.100.0
   just test rtsan-async
+    RUSTUP_TOOLCHAIN=1.100.0
   just test rtsan-file
+    RUSTUP_TOOLCHAIN=1.100.0
   just test rtsan-hls
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-rtsan / nightly
   <require os> macos
   <require tools> cargo just
   just test rtsan
+    RUSTUP_TOOLCHAIN=1.100.0
   just test rtsan-async
+    RUSTUP_TOOLCHAIN=1.100.0
   just test rtsan-file
+    RUSTUP_TOOLCHAIN=1.100.0
   just test rtsan-hls
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-rtsan / weekly
   <require os> macos
   <require tools> cargo just
   just test rtsan
+    RUSTUP_TOOLCHAIN=1.100.0
   just test rtsan-async
+    RUSTUP_TOOLCHAIN=1.100.0
   just test rtsan-file
+    RUSTUP_TOOLCHAIN=1.100.0
   just test rtsan-hls
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-rtsan / release
   <require os> macos
   <require tools> cargo just
   just test rtsan
+    RUSTUP_TOOLCHAIN=1.100.0
   just test rtsan-async
+    RUSTUP_TOOLCHAIN=1.100.0
   just test rtsan-file
+    RUSTUP_TOOLCHAIN=1.100.0
   just test rtsan-hls
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-rtsan-fast / bench
   <require os> linux
   <require tools> cargo just
   just test rtsan
     KITHARA_RTSAN_BACKEND=standalone
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-rtsan-fast / branch
   <require os> linux
   <require tools> cargo just
   just test rtsan
     KITHARA_RTSAN_BACKEND=standalone
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-rtsan-fast / platforms
   <require os> linux
   <require tools> cargo just
   just test rtsan
     KITHARA_RTSAN_BACKEND=standalone
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-rtsan-fast / merge-request
   <require os> linux
   <require tools> cargo just
   just test rtsan
     KITHARA_RTSAN_BACKEND=standalone
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-rtsan-fast / quarantine
   <require os> linux
   <require tools> cargo just
   just test rtsan
     KITHARA_RTSAN_BACKEND=standalone
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-rtsan-fast / main
   <require os> linux
   <require tools> cargo just
   just test rtsan
     KITHARA_RTSAN_BACKEND=standalone
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-rtsan-fast / nightly
   <require os> linux
   <require tools> cargo just
   just test rtsan
     KITHARA_RTSAN_BACKEND=standalone
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-rtsan-fast / weekly
   <require os> linux
   <require tools> cargo just
   just test rtsan
     KITHARA_RTSAN_BACKEND=standalone
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-rtsan-fast / release
   <require os> linux
   <require tools> cargo just
   just test rtsan
     KITHARA_RTSAN_BACKEND=standalone
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-rtsan-file / bench
   <require os> linux
   <require tools> cargo just
   just test rtsan-file
     KITHARA_RTSAN_BACKEND=standalone
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-rtsan-file / branch
   <require os> linux
   <require tools> cargo just
   just test rtsan-file
     KITHARA_RTSAN_BACKEND=standalone
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-rtsan-file / platforms
   <require os> linux
   <require tools> cargo just
   just test rtsan-file
     KITHARA_RTSAN_BACKEND=standalone
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-rtsan-file / merge-request
   <require os> linux
   <require tools> cargo just
   just test rtsan-file
     KITHARA_RTSAN_BACKEND=standalone
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-rtsan-file / quarantine
   <require os> linux
   <require tools> cargo just
   just test rtsan-file
     KITHARA_RTSAN_BACKEND=standalone
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-rtsan-file / main
   <require os> linux
   <require tools> cargo just
   just test rtsan-file
     KITHARA_RTSAN_BACKEND=standalone
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-rtsan-file / nightly
   <require os> linux
   <require tools> cargo just
   just test rtsan-file
     KITHARA_RTSAN_BACKEND=standalone
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-rtsan-file / weekly
   <require os> linux
   <require tools> cargo just
   just test rtsan-file
     KITHARA_RTSAN_BACKEND=standalone
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-rtsan-file / release
   <require os> linux
   <require tools> cargo just
   just test rtsan-file
     KITHARA_RTSAN_BACKEND=standalone
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-rtsan-hls / bench
   <require os> linux
   <require tools> cargo just
   just test rtsan-hls
     KITHARA_RTSAN_BACKEND=standalone
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-rtsan-hls / branch
   <require os> linux
   <require tools> cargo just
   just test rtsan-hls
     KITHARA_RTSAN_BACKEND=standalone
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-rtsan-hls / platforms
   <require os> linux
   <require tools> cargo just
   just test rtsan-hls
     KITHARA_RTSAN_BACKEND=standalone
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-rtsan-hls / merge-request
   <require os> linux
   <require tools> cargo just
   just test rtsan-hls
     KITHARA_RTSAN_BACKEND=standalone
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-rtsan-hls / quarantine
   <require os> linux
   <require tools> cargo just
   just test rtsan-hls
     KITHARA_RTSAN_BACKEND=standalone
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-rtsan-hls / main
   <require os> linux
   <require tools> cargo just
   just test rtsan-hls
     KITHARA_RTSAN_BACKEND=standalone
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-rtsan-hls / nightly
   <require os> linux
   <require tools> cargo just
   just test rtsan-hls
     KITHARA_RTSAN_BACKEND=standalone
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-rtsan-hls / weekly
   <require os> linux
   <require tools> cargo just
   just test rtsan-hls
     KITHARA_RTSAN_BACKEND=standalone
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-rtsan-hls / release
   <require os> linux
   <require tools> cargo just
   just test rtsan-hls
     KITHARA_RTSAN_BACKEND=standalone
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-ui / bench
   <require os> linux
   <require tools> cargo just
   just test ui
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-ui / branch
   <require os> linux
   <require tools> cargo just
   just test ui
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-ui / platforms
   <require os> linux
   <require tools> cargo just
   just test ui
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-ui / merge-request
   <require os> linux
   <require tools> cargo just
   just test ui
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-ui / quarantine
   <require os> linux
   <require tools> cargo just
   just test ui
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-ui / main
   <require os> linux
   <require tools> cargo just
   just test ui
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-ui / nightly
   <require os> linux
   <require tools> cargo just
   just test ui
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-ui / weekly
   <require os> linux
   <require tools> cargo just
   just test ui
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-ui / release
   <require os> linux
   <require tools> cargo just
   just test ui
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-advisories / bench
   <require os> macos linux
   <require tools> cargo just
   just deps deny advisories
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-advisories / branch
   <require os> macos linux
   <require tools> cargo just
   just deps deny advisories
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-advisories / platforms
   <require os> macos linux
   <require tools> cargo just
   just deps deny advisories
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-advisories / merge-request
   <require os> macos linux
   <require tools> cargo just
   just deps deny advisories
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-advisories / quarantine
   <require os> macos linux
   <require tools> cargo just
   just deps deny advisories
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-advisories / main
   <require os> macos linux
   <require tools> cargo just
   just deps deny advisories
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-advisories / nightly
   <require os> macos linux
   <require tools> cargo just
   just deps deny advisories
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-advisories / weekly
   <require os> macos linux
   <require tools> cargo just
   just deps deny advisories
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-advisories / release
   <require os> macos linux
   <require tools> cargo just
   just deps deny advisories
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-deny / bench
   <require os> macos linux
   <require tools> cargo just
   just deps deny bans licenses sources
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-deny / branch
   <require os> macos linux
   <require tools> cargo just
   just deps deny bans licenses sources
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-deny / platforms
   <require os> macos linux
   <require tools> cargo just
   just deps deny bans licenses sources
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-deny / merge-request
   <require os> macos linux
   <require tools> cargo just
   just deps deny bans licenses sources
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-deny / quarantine
   <require os> macos linux
   <require tools> cargo just
   just deps deny bans licenses sources
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-deny / main
   <require os> macos linux
   <require tools> cargo just
   just deps deny bans licenses sources
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-deny / nightly
   <require os> macos linux
   <require tools> cargo just
   just deps deny bans licenses sources
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-deny / weekly
   <require os> macos linux
   <require tools> cargo just
   just deps deny bans licenses sources
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-deny / release
   <require os> macos linux
   <require tools> cargo just
   just deps deny bans licenses sources
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-features-full / bench
   <require os> macos linux
   <require tools> cargo just
   just deps hack
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-features-full / branch
   <require os> macos linux
   <require tools> cargo just
   just deps hack
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-features-full / platforms
   <require os> macos linux
   <require tools> cargo just
   just deps hack
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-features-full / merge-request
   <require os> macos linux
   <require tools> cargo just
   just deps hack
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-features-full / quarantine
   <require os> macos linux
   <require tools> cargo just
   just deps hack
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-features-full / main
   <require os> macos linux
   <require tools> cargo just
   just deps hack
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-features-full / nightly
   <require os> macos linux
   <require tools> cargo just
   just deps hack
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-features-full / weekly
   <require os> macos linux
   <require tools> cargo just
   just deps hack
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-features-full / release
   <require os> macos linux
   <require tools> cargo just
   just deps hack
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-features-invariants / bench
   <require os> linux
   <require tools> cargo just
   just deps hack-invariants-part --partition 1/2
+    RUSTUP_TOOLCHAIN=1.100.0
   just deps _hack-context
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-features-invariants / branch
   <require os> linux
   <require tools> cargo just
   just deps hack-invariants-part --partition 1/2
+    RUSTUP_TOOLCHAIN=1.100.0
   just deps _hack-context
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-features-invariants / platforms
   <require os> linux
   <require tools> cargo just
   just deps hack-invariants-part --partition 1/2
+    RUSTUP_TOOLCHAIN=1.100.0
   just deps _hack-context
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-features-invariants / merge-request
   <require os> linux
   <require tools> cargo just
   just deps hack-invariants-part --partition 1/2
+    RUSTUP_TOOLCHAIN=1.100.0
   just deps _hack-context
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-features-invariants / quarantine
   <require os> linux
   <require tools> cargo just
   just deps hack-invariants-part --partition 1/2
+    RUSTUP_TOOLCHAIN=1.100.0
   just deps _hack-context
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-features-invariants / main
   <require os> linux
   <require tools> cargo just
   just deps hack-invariants-part --partition 1/2
+    RUSTUP_TOOLCHAIN=1.100.0
   just deps _hack-context
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-features-invariants / nightly
   <require os> linux
   <require tools> cargo just
   just deps hack-invariants-part --partition 1/2
+    RUSTUP_TOOLCHAIN=1.100.0
   just deps _hack-context
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-features-invariants / weekly
   <require os> linux
   <require tools> cargo just
   just deps hack-invariants-part --partition 1/2
+    RUSTUP_TOOLCHAIN=1.100.0
   just deps _hack-context
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-features-invariants / release
   <require os> linux
   <require tools> cargo just
   just deps hack-invariants-part --partition 1/2
+    RUSTUP_TOOLCHAIN=1.100.0
   just deps _hack-context
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-features-invariants-rest / bench
   <require os> linux
   <require tools> cargo just
   just deps hack-invariants-part --partition 2/2
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-features-invariants-rest / branch
   <require os> linux
   <require tools> cargo just
   just deps hack-invariants-part --partition 2/2
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-features-invariants-rest / platforms
   <require os> linux
   <require tools> cargo just
   just deps hack-invariants-part --partition 2/2
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-features-invariants-rest / merge-request
   <require os> linux
   <require tools> cargo just
   just deps hack-invariants-part --partition 2/2
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-features-invariants-rest / quarantine
   <require os> linux
   <require tools> cargo just
   just deps hack-invariants-part --partition 2/2
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-features-invariants-rest / main
   <require os> linux
   <require tools> cargo just
   just deps hack-invariants-part --partition 2/2
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-features-invariants-rest / nightly
   <require os> linux
   <require tools> cargo just
   just deps hack-invariants-part --partition 2/2
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-features-invariants-rest / weekly
   <require os> linux
   <require tools> cargo just
   just deps hack-invariants-part --partition 2/2
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-features-invariants-rest / release
   <require os> linux
   <require tools> cargo just
   just deps hack-invariants-part --partition 2/2
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-features-workspace / bench
   <require os> linux
   <require tools> cargo just
   just deps hack-workspace
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-features-workspace / branch
   <require os> linux
   <require tools> cargo just
   just deps hack-workspace
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-features-workspace / platforms
   <require os> linux
   <require tools> cargo just
   just deps hack-workspace
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-features-workspace / merge-request
   <require os> linux
   <require tools> cargo just
   just deps hack-workspace
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-features-workspace / quarantine
   <require os> linux
   <require tools> cargo just
   just deps hack-workspace
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-features-workspace / main
   <require os> linux
   <require tools> cargo just
   just deps hack-workspace
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-features-workspace / nightly
   <require os> linux
   <require tools> cargo just
   just deps hack-workspace
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-features-workspace / weekly
   <require os> linux
   <require tools> cargo just
   just deps hack-workspace
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-features-workspace / release
   <require os> linux
   <require tools> cargo just
   just deps hack-workspace
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-semver / bench
   <require os> macos linux
   <require tools> cargo just
   just deps semver
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-semver / branch
   <require os> macos linux
   <require tools> cargo just
   just deps semver
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-semver / platforms
   <require os> macos linux
   <require tools> cargo just
   just deps semver
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-semver / merge-request
   <require os> macos linux
   <require tools> cargo just
   just deps semver
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-semver / quarantine
   <require os> macos linux
   <require tools> cargo just
   just deps semver
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-semver / main
   <require os> macos linux
   <require tools> cargo just
   just deps semver
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-semver / nightly
   <require os> macos linux
   <require tools> cargo just
   just deps semver
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-semver / weekly
   <require os> macos linux
   <require tools> cargo just
   just deps semver
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-semver / release
   <require os> macos linux
   <require tools> cargo just
   just deps semver
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-shear / bench
   <require os> macos linux
   <require tools> cargo just
   just deps shear
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-shear / branch
   <require os> macos linux
   <require tools> cargo just
   just deps shear
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-shear / platforms
   <require os> macos linux
   <require tools> cargo just
   just deps shear
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-shear / merge-request
   <require os> macos linux
   <require tools> cargo just
   just deps shear
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-shear / quarantine
   <require os> macos linux
   <require tools> cargo just
   just deps shear
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-shear / main
   <require os> macos linux
   <require tools> cargo just
   just deps shear
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-shear / nightly
   <require os> macos linux
   <require tools> cargo just
   just deps shear
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-shear / weekly
   <require os> macos linux
   <require tools> cargo just
   just deps shear
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-shear / release
   <require os> macos linux
   <require tools> cargo just
   just deps shear
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-unused / bench
   <require os> macos linux
   <require tools> cargo just
   just deps machete
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-unused / branch
   <require os> macos linux
   <require tools> cargo just
   just deps machete
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-unused / platforms
   <require os> macos linux
   <require tools> cargo just
   just deps machete
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-unused / merge-request
   <require os> macos linux
   <require tools> cargo just
   just deps machete
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-unused / quarantine
   <require os> macos linux
   <require tools> cargo just
   just deps machete
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-unused / main
   <require os> macos linux
   <require tools> cargo just
   just deps machete
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-unused / nightly
   <require os> macos linux
   <require tools> cargo just
   just deps machete
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-unused / weekly
   <require os> macos linux
   <require tools> cargo just
   just deps machete
+    RUSTUP_TOOLCHAIN=1.100.0
 # deps-unused / release
   <require os> macos linux
   <require tools> cargo just
   just deps machete
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-arch / bench
   <require os> linux
   <require tools> cargo just
   just lint arch
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-arch / branch
   <require os> linux
   <require tools> cargo just
   just lint arch
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-arch / platforms
   <require os> linux
   <require tools> cargo just
   just lint arch
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-arch / merge-request
   <require os> linux
   <require tools> cargo just
   just lint arch
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-arch / quarantine
   <require os> linux
   <require tools> cargo just
   just lint arch
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-arch / main
   <require os> linux
   <require tools> cargo just
   just lint arch
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-arch / nightly
   <require os> linux
   <require tools> cargo just
   just lint arch
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-arch / weekly
   <require os> linux
   <require tools> cargo just
   just lint arch
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-arch / release
   <require os> linux
   <require tools> cargo just
   just lint arch
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-broadcast / bench
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=broadcast
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-broadcast / branch
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --draft --lane=broadcast
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-broadcast / platforms
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=broadcast
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-broadcast / merge-request
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=broadcast
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-broadcast / quarantine
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=broadcast
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-broadcast / main
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=broadcast
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-broadcast / nightly
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=broadcast
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-broadcast / weekly
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=broadcast
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-broadcast / release
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=broadcast
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-check / bench
   <require os> linux
   <require tools> cargo just sccache kache
   just check workspace
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-check / branch
   <require os> linux
   <require tools> cargo just sccache kache
   just check workspace
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-check / platforms
   <require os> linux
   <require tools> cargo just sccache kache
   just check workspace
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-check / merge-request
   <require os> linux
   <require tools> cargo just sccache kache
   just check workspace
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-check / quarantine
   <require os> linux
   <require tools> cargo just sccache kache
   just check workspace
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-check / main
   <require os> linux
   <require tools> cargo just sccache kache
   just check workspace
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-check / nightly
   <require os> linux
   <require tools> cargo just sccache kache
   just check workspace
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-check / weekly
   <require os> linux
   <require tools> cargo just sccache kache
   just check workspace
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-check / release
   <require os> linux
   <require tools> cargo just sccache kache
   just check workspace
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-coverage / bench
   <require os> linux
   <require tools> cargo just sccache kache
   just test coverage
     CARGO_BUILD_JOBS=2
     COVERAGE_OUTPUT_DIR=coverage
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-coverage / branch
   <require os> linux
   <require tools> cargo just sccache kache
   just test coverage
     CARGO_BUILD_JOBS=2
     COVERAGE_OUTPUT_DIR=coverage
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-coverage / platforms
   <require os> linux
   <require tools> cargo just sccache kache
   just test coverage
     CARGO_BUILD_JOBS=2
     COVERAGE_OUTPUT_DIR=coverage
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-coverage / merge-request
   <require os> linux
   <require tools> cargo just sccache kache
   just test coverage
     CARGO_BUILD_JOBS=2
     COVERAGE_OUTPUT_DIR=coverage
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-coverage / quarantine
   <require os> linux
   <require tools> cargo just sccache kache
   just test coverage
     CARGO_BUILD_JOBS=2
     COVERAGE_OUTPUT_DIR=coverage
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-coverage / main
   <require os> linux
   <require tools> cargo just sccache kache
   just test coverage
     CARGO_BUILD_JOBS=2
     COVERAGE_OUTPUT_DIR=coverage
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-coverage / nightly
   <require os> linux
   <require tools> cargo just sccache kache
   just test coverage
     CARGO_BUILD_JOBS=2
     COVERAGE_OUTPUT_DIR=coverage
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-coverage / weekly
   <require os> linux
   <require tools> cargo just sccache kache
   just test coverage
     CARGO_BUILD_JOBS=2
     COVERAGE_OUTPUT_DIR=coverage
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-coverage / release
   <require os> linux
   <require tools> cargo just sccache kache
   just test coverage
     CARGO_BUILD_JOBS=2
     COVERAGE_OUTPUT_DIR=coverage
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-doc / bench
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=doc
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-doc / branch
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --draft --lane=doc
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-doc / platforms
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=doc
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-doc / merge-request
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=doc
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-doc / quarantine
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=doc
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-doc / main
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=doc
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-doc / nightly
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=doc
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-doc / weekly
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=doc
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-doc / release
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=doc
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-fixtures / bench
   <require os> linux
   <require tools> cargo just sccache kache
@@ -1899,10 +2697,12 @@
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RTEN_NUM_THREADS=1
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run -E package(kithara-test-fixtures) | test(sync_fixture_census)
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RTEN_NUM_THREADS=1
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-fixtures / branch
   <require os> linux
   <require tools> cargo just sccache kache
@@ -1910,10 +2710,12 @@
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RTEN_NUM_THREADS=1
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --draft -E package(kithara-test-fixtures) | test(sync_fixture_census)
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RTEN_NUM_THREADS=1
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-fixtures / platforms
   <require os> linux
   <require tools> cargo just sccache kache
@@ -1921,10 +2723,12 @@
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RTEN_NUM_THREADS=1
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run -E package(kithara-test-fixtures) | test(sync_fixture_census)
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RTEN_NUM_THREADS=1
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-fixtures / merge-request
   <require os> linux
   <require tools> cargo just sccache kache
@@ -1932,10 +2736,12 @@
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RTEN_NUM_THREADS=1
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run -E package(kithara-test-fixtures) | test(sync_fixture_census)
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RTEN_NUM_THREADS=1
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-fixtures / quarantine
   <require os> linux
   <require tools> cargo just sccache kache
@@ -1943,10 +2749,12 @@
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RTEN_NUM_THREADS=1
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run -E package(kithara-test-fixtures) | test(sync_fixture_census)
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RTEN_NUM_THREADS=1
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-fixtures / main
   <require os> linux
   <require tools> cargo just sccache kache
@@ -1954,10 +2762,12 @@
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RTEN_NUM_THREADS=1
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run -E package(kithara-test-fixtures) | test(sync_fixture_census)
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RTEN_NUM_THREADS=1
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-fixtures / nightly
   <require os> linux
   <require tools> cargo just sccache kache
@@ -1965,10 +2775,12 @@
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RTEN_NUM_THREADS=1
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run -E package(kithara-test-fixtures) | test(sync_fixture_census)
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RTEN_NUM_THREADS=1
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-fixtures / weekly
   <require os> linux
   <require tools> cargo just sccache kache
@@ -1976,10 +2788,12 @@
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RTEN_NUM_THREADS=1
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run -E package(kithara-test-fixtures) | test(sync_fixture_census)
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RTEN_NUM_THREADS=1
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-fixtures / release
   <require os> linux
   <require tools> cargo just sccache kache
@@ -1987,208 +2801,246 @@
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RTEN_NUM_THREADS=1
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run -E package(kithara-test-fixtures) | test(sync_fixture_census)
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RTEN_NUM_THREADS=1
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-harness / bench
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=harness
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-harness / branch
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --draft --lane=harness
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-harness / platforms
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=harness
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-harness / merge-request
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=harness
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-harness / quarantine
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=harness
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-harness / main
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=harness
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-harness / nightly
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=harness
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-harness / weekly
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=harness
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-harness / release
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=harness
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-integration-regressions / bench
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=integration-regressions
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-integration-regressions / branch
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --draft --lane=integration-regressions
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-integration-regressions / platforms
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=integration-regressions
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-integration-regressions / merge-request
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=integration-regressions
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-integration-regressions / quarantine
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=integration-regressions
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-integration-regressions / main
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=integration-regressions
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-integration-regressions / nightly
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=integration-regressions
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-integration-regressions / weekly
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=integration-regressions
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-integration-regressions / release
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=integration-regressions
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-lint / bench
   <require os> linux
   <require tools> cargo just
   just lint full
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-lint / branch
   <require os> linux
   <require tools> cargo just
   just lint full
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-lint / platforms
   <require os> linux
   <require tools> cargo just
   just lint full
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-lint / merge-request
   <require os> linux
   <require tools> cargo just
   just lint full
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-lint / quarantine
   <require os> linux
   <require tools> cargo just
   just lint full
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-lint / main
   <require os> linux
   <require tools> cargo just
   just lint full
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-lint / nightly
   <require os> linux
   <require tools> cargo just
   just lint full
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-lint / weekly
   <require os> linux
   <require tools> cargo just
   just lint full
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-lint / release
   <require os> linux
   <require tools> cargo just
   just lint full
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-loom / bench
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=loom
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-loom / branch
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --draft --lane=loom
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-loom / platforms
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=loom
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-loom / merge-request
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=loom
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-loom / quarantine
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=loom
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-loom / main
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=loom
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-loom / nightly
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=loom
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-loom / weekly
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=loom
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-loom / release
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=loom
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-msrv / bench
   <require os> linux
   <require tools> cargo just
@@ -2240,180 +3092,216 @@
   just test run --lane=net-host
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-net-host / branch
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --draft --lane=net-host
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-net-host / platforms
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=net-host
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-net-host / merge-request
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=net-host
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-net-host / quarantine
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=net-host
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-net-host / main
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=net-host
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-net-host / nightly
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=net-host
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-net-host / weekly
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=net-host
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-net-host / release
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=net-host
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-perf-memory / bench
   <require os> linux
   <require tools> cargo just
   just perf memory
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-perf-memory / branch
   <require os> linux
   <require tools> cargo just
   just perf memory
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-perf-memory / platforms
   <require os> linux
   <require tools> cargo just
   just perf memory
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-perf-memory / merge-request
   <require os> linux
   <require tools> cargo just
   just perf memory
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-perf-memory / quarantine
   <require os> linux
   <require tools> cargo just
   just perf memory
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-perf-memory / main
   <require os> linux
   <require tools> cargo just
   just perf memory
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-perf-memory / nightly
   <require os> linux
   <require tools> cargo just
   just perf memory
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-perf-memory / weekly
   <require os> linux
   <require tools> cargo just
   just perf memory
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-perf-memory / release
   <require os> linux
   <require tools> cargo just
   just perf memory
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-secrets / bench
   <require os> linux
   <require tools> gitleaks
   gitleaks git . --config .gitleaks.toml --log-opts=--all --no-banner --redact=100 --verbose --report-format json --report-path gitleaks-report.json
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-secrets / branch
   <require os> linux
   <require tools> gitleaks
   gitleaks git . --config .gitleaks.toml --log-opts=--all --no-banner --redact=100 --verbose --report-format json --report-path gitleaks-report.json
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-secrets / platforms
   <require os> linux
   <require tools> gitleaks
   gitleaks git . --config .gitleaks.toml --log-opts=--all --no-banner --redact=100 --verbose --report-format json --report-path gitleaks-report.json
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-secrets / merge-request
   <require os> linux
   <require tools> gitleaks
   gitleaks git . --config .gitleaks.toml --log-opts=--all --no-banner --redact=100 --verbose --report-format json --report-path gitleaks-report.json
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-secrets / quarantine
   <require os> linux
   <require tools> gitleaks
   gitleaks git . --config .gitleaks.toml --log-opts=--all --no-banner --redact=100 --verbose --report-format json --report-path gitleaks-report.json
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-secrets / main
   <require os> linux
   <require tools> gitleaks
   gitleaks git . --config .gitleaks.toml --log-opts=--all --no-banner --redact=100 --verbose --report-format json --report-path gitleaks-report.json
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-secrets / nightly
   <require os> linux
   <require tools> gitleaks
   gitleaks git . --config .gitleaks.toml --log-opts=--all --no-banner --redact=100 --verbose --report-format json --report-path gitleaks-report.json
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-secrets / weekly
   <require os> linux
   <require tools> gitleaks
   gitleaks git . --config .gitleaks.toml --log-opts=--all --no-banner --redact=100 --verbose --report-format json --report-path gitleaks-report.json
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-secrets / release
   <require os> linux
   <require tools> gitleaks
   gitleaks git . --config .gitleaks.toml --log-opts=--all --no-banner --redact=100 --verbose --report-format json --report-path gitleaks-report.json
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-selenium-firefox / bench
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=selenium-firefox
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-selenium-firefox / branch
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --draft --lane=selenium-firefox
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-selenium-firefox / platforms
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=selenium-firefox
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-selenium-firefox / merge-request
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=selenium-firefox
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-selenium-firefox / quarantine
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=selenium-firefox
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-selenium-firefox / main
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=selenium-firefox
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-selenium-firefox / nightly
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=selenium-firefox
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-selenium-firefox / weekly
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=selenium-firefox
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-selenium-firefox / release
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=selenium-firefox
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-test-real-clock / bench
   <require os> linux
   <require tools> cargo just sccache kache
@@ -2421,10 +3309,12 @@
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     KITHARA_HANG_PREKILL_SECS=110
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --flash=off --profile ci --no-run --cargo-verbose --color never
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     KITHARA_HANG_PREKILL_SECS=110
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-test-real-clock / branch
   <require os> linux
   <require tools> cargo just sccache kache
@@ -2432,10 +3322,12 @@
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     KITHARA_HANG_PREKILL_SECS=110
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --draft --flash=off --profile ci --no-run --cargo-verbose --color never
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     KITHARA_HANG_PREKILL_SECS=110
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-test-real-clock / platforms
   <require os> linux
   <require tools> cargo just sccache kache
@@ -2443,10 +3335,12 @@
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     KITHARA_HANG_PREKILL_SECS=110
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --flash=off --profile ci --no-run --cargo-verbose --color never
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     KITHARA_HANG_PREKILL_SECS=110
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-test-real-clock / merge-request
   <require os> linux
   <require tools> cargo just sccache kache
@@ -2454,10 +3348,12 @@
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     KITHARA_HANG_PREKILL_SECS=110
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --flash=off --profile ci --no-run --cargo-verbose --color never
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     KITHARA_HANG_PREKILL_SECS=110
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-test-real-clock / quarantine
   <require os> linux
   <require tools> cargo just sccache kache
@@ -2465,10 +3361,12 @@
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     KITHARA_HANG_PREKILL_SECS=110
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --flash=off --profile ci --no-run --cargo-verbose --color never
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     KITHARA_HANG_PREKILL_SECS=110
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-test-real-clock / main
   <require os> linux
   <require tools> cargo just sccache kache
@@ -2476,10 +3374,12 @@
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     KITHARA_HANG_PREKILL_SECS=110
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --flash=off --profile ci --no-run --cargo-verbose --color never
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     KITHARA_HANG_PREKILL_SECS=110
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-test-real-clock / nightly
   <require os> linux
   <require tools> cargo just sccache kache
@@ -2487,10 +3387,12 @@
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     KITHARA_HANG_PREKILL_SECS=110
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --flash=off --profile ci --no-run --cargo-verbose --color never
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     KITHARA_HANG_PREKILL_SECS=110
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-test-real-clock / weekly
   <require os> linux
   <require tools> cargo just sccache kache
@@ -2498,10 +3400,12 @@
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     KITHARA_HANG_PREKILL_SECS=110
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --flash=off --profile ci --no-run --cargo-verbose --color never
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     KITHARA_HANG_PREKILL_SECS=110
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-test-real-clock / release
   <require os> linux
   <require tools> cargo just sccache kache
@@ -2509,10 +3413,12 @@
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     KITHARA_HANG_PREKILL_SECS=110
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --flash=off --profile ci --no-run --cargo-verbose --color never
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     KITHARA_HANG_PREKILL_SECS=110
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-test-simulated-clock / bench
   <require os> linux
   <require tools> cargo just sccache kache
@@ -2520,8 +3426,10 @@
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     KITHARA_HANG_PREKILL_SECS=110
+    RUSTUP_TOOLCHAIN=1.100.0
   just test test-utils
     CARGO_BUILD_JOBS=2
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-test-simulated-clock / branch
   <require os> linux
   <require tools> cargo just sccache kache
@@ -2529,8 +3437,10 @@
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     KITHARA_HANG_PREKILL_SECS=110
+    RUSTUP_TOOLCHAIN=1.100.0
   just test test-utils
     CARGO_BUILD_JOBS=2
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-test-simulated-clock / platforms
   <require os> linux
   <require tools> cargo just sccache kache
@@ -2538,8 +3448,10 @@
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     KITHARA_HANG_PREKILL_SECS=110
+    RUSTUP_TOOLCHAIN=1.100.0
   just test test-utils
     CARGO_BUILD_JOBS=2
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-test-simulated-clock / merge-request
   <require os> linux
   <require tools> cargo just sccache kache
@@ -2547,8 +3459,10 @@
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     KITHARA_HANG_PREKILL_SECS=110
+    RUSTUP_TOOLCHAIN=1.100.0
   just test test-utils
     CARGO_BUILD_JOBS=2
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-test-simulated-clock / quarantine
   <require os> linux
   <require tools> cargo just sccache kache
@@ -2556,8 +3470,10 @@
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     KITHARA_HANG_PREKILL_SECS=110
+    RUSTUP_TOOLCHAIN=1.100.0
   just test test-utils
     CARGO_BUILD_JOBS=2
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-test-simulated-clock / main
   <require os> linux
   <require tools> cargo just sccache kache
@@ -2565,8 +3481,10 @@
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     KITHARA_HANG_PREKILL_SECS=110
+    RUSTUP_TOOLCHAIN=1.100.0
   just test test-utils
     CARGO_BUILD_JOBS=2
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-test-simulated-clock / nightly
   <require os> linux
   <require tools> cargo just sccache kache
@@ -2574,8 +3492,10 @@
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     KITHARA_HANG_PREKILL_SECS=110
+    RUSTUP_TOOLCHAIN=1.100.0
   just test test-utils
     CARGO_BUILD_JOBS=2
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-test-simulated-clock / weekly
   <require os> linux
   <require tools> cargo just sccache kache
@@ -2583,8 +3503,10 @@
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     KITHARA_HANG_PREKILL_SECS=110
+    RUSTUP_TOOLCHAIN=1.100.0
   just test test-utils
     CARGO_BUILD_JOBS=2
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-test-simulated-clock / release
   <require os> linux
   <require tools> cargo just sccache kache
@@ -2592,557 +3514,703 @@
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     KITHARA_HANG_PREKILL_SECS=110
+    RUSTUP_TOOLCHAIN=1.100.0
   just test test-utils
     CARGO_BUILD_JOBS=2
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-tooling / bench
   <require os> macos linux
   <require tools> cargo just sccache kache
   cargo fetch --locked
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=tooling
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-tooling / branch
   <require os> macos linux
   <require tools> cargo just sccache kache
   cargo fetch --locked
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --draft --lane=tooling
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-tooling / platforms
   <require os> macos linux
   <require tools> cargo just sccache kache
   cargo fetch --locked
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=tooling
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-tooling / merge-request
   <require os> macos linux
   <require tools> cargo just sccache kache
   cargo fetch --locked
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=tooling
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-tooling / quarantine
   <require os> macos linux
   <require tools> cargo just sccache kache
   cargo fetch --locked
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=tooling
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-tooling / main
   <require os> macos linux
   <require tools> cargo just sccache kache
   cargo fetch --locked
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=tooling
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-tooling / nightly
   <require os> macos linux
   <require tools> cargo just sccache kache
   cargo fetch --locked
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=tooling
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-tooling / weekly
   <require os> macos linux
   <require tools> cargo just sccache kache
   cargo fetch --locked
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=tooling
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-tooling / release
   <require os> macos linux
   <require tools> cargo just sccache kache
   cargo fetch --locked
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=tooling
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-usdt / bench
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=usdt-warp --profile ci
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=usdt-render-scheduler --profile ci
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=usdt-hls --profile ci
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=usdt-hls-stress --profile ci
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=usdt-queue --profile ci
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-usdt / branch
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --draft --lane=usdt-warp --profile ci
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --draft --lane=usdt-render-scheduler --profile ci
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --draft --lane=usdt-hls --profile ci
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --draft --lane=usdt-hls-stress --profile ci
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --draft --lane=usdt-queue --profile ci
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-usdt / platforms
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=usdt-warp --profile ci
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=usdt-render-scheduler --profile ci
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=usdt-hls --profile ci
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=usdt-hls-stress --profile ci
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=usdt-queue --profile ci
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-usdt / merge-request
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=usdt-warp --profile ci
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=usdt-render-scheduler --profile ci
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=usdt-hls --profile ci
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=usdt-hls-stress --profile ci
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=usdt-queue --profile ci
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-usdt / quarantine
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=usdt-warp --profile ci
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=usdt-render-scheduler --profile ci
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=usdt-hls --profile ci
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=usdt-hls-stress --profile ci
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=usdt-queue --profile ci
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-usdt / main
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=usdt-warp --profile ci
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=usdt-render-scheduler --profile ci
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=usdt-hls --profile ci
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=usdt-hls-stress --profile ci
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=usdt-queue --profile ci
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-usdt / nightly
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=usdt-warp --profile ci
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=usdt-render-scheduler --profile ci
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=usdt-hls --profile ci
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=usdt-hls-stress --profile ci
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=usdt-queue --profile ci
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-usdt / weekly
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=usdt-warp --profile ci
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=usdt-render-scheduler --profile ci
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=usdt-hls --profile ci
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=usdt-hls-stress --profile ci
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=usdt-queue --profile ci
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-usdt / release
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=usdt-warp --profile ci
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=usdt-render-scheduler --profile ci
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=usdt-hls --profile ci
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=usdt-hls-stress --profile ci
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=usdt-queue --profile ci
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-wasm / bench
   <require os> linux
   <require tools> cargo just sccache kache
   just platform wasm
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-wasm / branch
   <require os> linux
   <require tools> cargo just sccache kache
   just platform wasm
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-wasm / platforms
   <require os> linux
   <require tools> cargo just sccache kache
   just platform wasm
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-wasm / merge-request
   <require os> linux
   <require tools> cargo just sccache kache
   just platform wasm
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-wasm / quarantine
   <require os> linux
   <require tools> cargo just sccache kache
   just platform wasm
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-wasm / main
   <require os> linux
   <require tools> cargo just sccache kache
   just platform wasm
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-wasm / nightly
   <require os> linux
   <require tools> cargo just sccache kache
   just platform wasm
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-wasm / weekly
   <require os> linux
   <require tools> cargo just sccache kache
   just platform wasm
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-wasm / release
   <require os> linux
   <require tools> cargo just sccache kache
   just platform wasm
+    RUSTUP_TOOLCHAIN=1.100.0
 # live-network / bench
   <require os> macos
   <require tools> cargo just
   just test run --lane=network
     KITHARA_DRM_REQUIRE=1
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # live-network / branch
   <require os> macos
   <require tools> cargo just
   just test run --draft --lane=network
     KITHARA_DRM_REQUIRE=1
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # live-network / platforms
   <require os> macos
   <require tools> cargo just
   just test run --lane=network
     KITHARA_DRM_REQUIRE=1
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # live-network / merge-request
   <require os> macos
   <require tools> cargo just
   just test run --lane=network
     KITHARA_DRM_REQUIRE=1
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # live-network / quarantine
   <require os> macos
   <require tools> cargo just
   just test run --lane=network
     KITHARA_DRM_REQUIRE=1
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # live-network / main
   <require os> macos
   <require tools> cargo just
   just test run --lane=network
     KITHARA_DRM_REQUIRE=1
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # live-network / nightly
   <require os> macos
   <require tools> cargo just
   just test run --lane=network
     KITHARA_DRM_REQUIRE=1
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # live-network / weekly
   <require os> macos
   <require tools> cargo just
   just test run --lane=network
     KITHARA_DRM_REQUIRE=1
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # live-network / release
   <require os> macos
   <require tools> cargo just
   just test run --lane=network
     KITHARA_DRM_REQUIRE=1
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-architecture / bench
   <require os> linux
   <require tools> cargo just
   just arch viz
+    RUSTUP_TOOLCHAIN=1.100.0
   just arch orphans --deny
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-architecture / branch
   <require os> linux
   <require tools> cargo just
   just arch viz
+    RUSTUP_TOOLCHAIN=1.100.0
   just arch orphans --deny
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-architecture / platforms
   <require os> linux
   <require tools> cargo just
   just arch viz
+    RUSTUP_TOOLCHAIN=1.100.0
   just arch orphans --deny
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-architecture / merge-request
   <require os> linux
   <require tools> cargo just
   just arch viz
+    RUSTUP_TOOLCHAIN=1.100.0
   just arch orphans --deny
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-architecture / quarantine
   <require os> linux
   <require tools> cargo just
   just arch viz
+    RUSTUP_TOOLCHAIN=1.100.0
   just arch orphans --deny
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-architecture / main
   <require os> linux
   <require tools> cargo just
   just arch viz
+    RUSTUP_TOOLCHAIN=1.100.0
   just arch orphans --deny
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-architecture / nightly
   <require os> linux
   <require tools> cargo just
   just arch viz
+    RUSTUP_TOOLCHAIN=1.100.0
   just arch orphans --deny
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-architecture / weekly
   <require os> linux
   <require tools> cargo just
   just arch viz
+    RUSTUP_TOOLCHAIN=1.100.0
   just arch orphans --deny
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-architecture / release
   <require os> linux
   <require tools> cargo just
   just arch viz
+    RUSTUP_TOOLCHAIN=1.100.0
   just arch orphans --deny
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-assess / bench
   <require os> linux
   <require tools> cargo just
   just quality assess
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-assess / branch
   <require os> linux
   <require tools> cargo just
   just quality assess
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-assess / platforms
   <require os> linux
   <require tools> cargo just
   just quality assess
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-assess / merge-request
   <require os> linux
   <require tools> cargo just
   just quality assess
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-assess / quarantine
   <require os> linux
   <require tools> cargo just
   just quality assess
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-assess / main
   <require os> linux
   <require tools> cargo just
   just quality assess
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-assess / nightly
   <require os> linux
   <require tools> cargo just
   just quality assess
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-assess / weekly
   <require os> linux
   <require tools> cargo just
   just quality assess --depth deep
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-assess / release
   <require os> linux
   <require tools> cargo just
   just quality assess
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-coverage-risk / bench
   <require os> linux
   <require tools> cargo just
   just quality coverage-risk
     KITHARA_HANG_DUMP_DIR=<root>/coverage/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-coverage-risk / branch
   <require os> linux
   <require tools> cargo just
   just quality coverage-risk
     KITHARA_HANG_DUMP_DIR=<root>/coverage/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-coverage-risk / platforms
   <require os> linux
   <require tools> cargo just
   just quality coverage-risk
     KITHARA_HANG_DUMP_DIR=<root>/coverage/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-coverage-risk / merge-request
   <require os> linux
   <require tools> cargo just
   just quality coverage-risk
     KITHARA_HANG_DUMP_DIR=<root>/coverage/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-coverage-risk / quarantine
   <require os> linux
   <require tools> cargo just
   just quality coverage-risk
     KITHARA_HANG_DUMP_DIR=<root>/coverage/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-coverage-risk / main
   <require os> linux
   <require tools> cargo just
   just quality coverage-risk
     KITHARA_HANG_DUMP_DIR=<root>/coverage/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-coverage-risk / nightly
   <require os> linux
   <require tools> cargo just
   just quality coverage-risk
     KITHARA_HANG_DUMP_DIR=<root>/coverage/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-coverage-risk / weekly
   <require os> linux
   <require tools> cargo just
   just quality coverage-risk
     KITHARA_HANG_DUMP_DIR=<root>/coverage/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-coverage-risk / release
   <require os> linux
   <require tools> cargo just
   just quality coverage-risk
     KITHARA_HANG_DUMP_DIR=<root>/coverage/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-health / bench
   <require os> linux
   <require tools> cargo just
   just ci health
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-health / branch
   <require os> linux
   <require tools> cargo just
   just ci health
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-health / platforms
   <require os> linux
   <require tools> cargo just
   just ci health
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-health / merge-request
   <require os> linux
   <require tools> cargo just
   just ci health
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-health / quarantine
   <require os> linux
   <require tools> cargo just
   just ci health
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-health / main
   <require os> linux
   <require tools> cargo just
   just ci health
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-health / nightly
   <require os> linux
   <require tools> cargo just
   just ci health
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-health / weekly
   <require os> linux
   <require tools> cargo just
   just ci health
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-health / release
   <require os> linux
   <require tools> cargo just
   just ci health
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-report / bench
   <require os> linux
   <require tools> cargo just
   just ci report --artifacts <root>/artifacts
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-report / branch
   <require os> linux
   <require tools> cargo just
   just ci report --artifacts <root>/artifacts
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-report / platforms
   <require os> linux
   <require tools> cargo just
   just ci report --artifacts <root>/artifacts
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-report / merge-request
   <require os> linux
   <require tools> cargo just
   just ci report --artifacts <root>/artifacts
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-report / quarantine
   <require os> linux
   <require tools> cargo just
   just ci report --artifacts <root>/artifacts
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-report / main
   <require os> linux
   <require tools> cargo just
   just ci report --artifacts <root>/artifacts
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-report / nightly
   <require os> linux
   <require tools> cargo just
   just ci report --artifacts <root>/artifacts
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-report / weekly
   <require os> linux
   <require tools> cargo just
   just ci report --artifacts <root>/artifacts
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-report / release
   <require os> linux
   <require tools> cargo just
   just ci report --artifacts <root>/artifacts
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-similarity / bench
   <require os> linux
   <require tools> cargo just
   just lint similarity
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-similarity / branch
   <require os> linux
   <require tools> cargo just
   just lint similarity
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-similarity / platforms
   <require os> linux
   <require tools> cargo just
   just lint similarity
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-similarity / merge-request
   <require os> linux
   <require tools> cargo just
   just lint similarity
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-similarity / quarantine
   <require os> linux
   <require tools> cargo just
   just lint similarity
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-similarity / main
   <require os> linux
   <require tools> cargo just
   just lint similarity
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-similarity / nightly
   <require os> linux
   <require tools> cargo just
   just lint similarity
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-similarity / weekly
   <require os> linux
   <require tools> cargo just
   just lint similarity
+    RUSTUP_TOOLCHAIN=1.100.0
 # quality-similarity / release
   <require os> linux
   <require tools> cargo just
   just lint similarity
+    RUSTUP_TOOLCHAIN=1.100.0
 # release-android / bench
   refused: ReleaseAndroid produces artifacts and is not a command lane
 # release-android / branch
@@ -3165,38 +4233,47 @@
   <require os> macos
   <require tools> cargo just security codesign lipo otool strip sips iconutil ditto
   just release app
+    RUSTUP_TOOLCHAIN=1.100.0
 # release-app / branch
   <require os> macos
   <require tools> cargo just security codesign lipo otool strip sips iconutil ditto
   just release app
+    RUSTUP_TOOLCHAIN=1.100.0
 # release-app / platforms
   <require os> macos
   <require tools> cargo just security codesign lipo otool strip sips iconutil ditto
   just release app
+    RUSTUP_TOOLCHAIN=1.100.0
 # release-app / merge-request
   <require os> macos
   <require tools> cargo just security codesign lipo otool strip sips iconutil ditto
   just release app
+    RUSTUP_TOOLCHAIN=1.100.0
 # release-app / quarantine
   <require os> macos
   <require tools> cargo just security codesign lipo otool strip sips iconutil ditto
   just release app
+    RUSTUP_TOOLCHAIN=1.100.0
 # release-app / main
   <require os> macos
   <require tools> cargo just security codesign lipo otool strip sips iconutil ditto
   just release app
+    RUSTUP_TOOLCHAIN=1.100.0
 # release-app / nightly
   <require os> macos
   <require tools> cargo just security codesign lipo otool strip sips iconutil ditto
   just release app
+    RUSTUP_TOOLCHAIN=1.100.0
 # release-app / weekly
   <require os> macos
   <require tools> cargo just security codesign lipo otool strip sips iconutil ditto
   just release app
+    RUSTUP_TOOLCHAIN=1.100.0
 # release-app / release
   <require os> macos
   <require tools> cargo just security codesign lipo otool strip sips iconutil ditto
   just release app
+    RUSTUP_TOOLCHAIN=1.100.0
 # release-docs / bench
   refused: ReleaseDocs produces artifacts and is not a command lane
 # release-docs / branch
@@ -3273,38 +4350,47 @@
   <require os> linux
   <require tools> just
   just lint skills
+    RUSTUP_TOOLCHAIN=1.100.0
 # skills / branch
   <require os> linux
   <require tools> just
   just lint skills
+    RUSTUP_TOOLCHAIN=1.100.0
 # skills / platforms
   <require os> linux
   <require tools> just
   just lint skills
+    RUSTUP_TOOLCHAIN=1.100.0
 # skills / merge-request
   <require os> linux
   <require tools> just
   just lint skills
+    RUSTUP_TOOLCHAIN=1.100.0
 # skills / quarantine
   <require os> linux
   <require tools> just
   just lint skills
+    RUSTUP_TOOLCHAIN=1.100.0
 # skills / main
   <require os> linux
   <require tools> just
   just lint skills
+    RUSTUP_TOOLCHAIN=1.100.0
 # skills / nightly
   <require os> linux
   <require tools> just
   just lint skills
+    RUSTUP_TOOLCHAIN=1.100.0
 # skills / weekly
   <require os> linux
   <require tools> just
   just lint skills
+    RUSTUP_TOOLCHAIN=1.100.0
 # skills / release
   <require os> linux
   <require tools> just
   just lint skills
+    RUSTUP_TOOLCHAIN=1.100.0
 # verdict / bench
   refused: Verdict produces artifacts and is not a command lane
 # verdict / branch
@@ -3327,314 +4413,395 @@
   <require os> linux
   <require tools> chromium chromedriver just
   just test wasm chrome webcodecs include
+    RUSTUP_TOOLCHAIN=1.100.0
 # web-chromium / branch
   <require os> linux
   <require tools> chromium chromedriver just
   just test wasm chrome webcodecs include
+    RUSTUP_TOOLCHAIN=1.100.0
 # web-chromium / platforms
   <require os> linux
   <require tools> chromium chromedriver just
   just test wasm chrome webcodecs include
+    RUSTUP_TOOLCHAIN=1.100.0
 # web-chromium / merge-request
   <require os> linux
   <require tools> chromium chromedriver just
   just test wasm chrome webcodecs include
+    RUSTUP_TOOLCHAIN=1.100.0
 # web-chromium / quarantine
   <require os> linux
   <require tools> chromium chromedriver just
   just test wasm chrome webcodecs include
+    RUSTUP_TOOLCHAIN=1.100.0
 # web-chromium / main
   <require os> linux
   <require tools> chromium chromedriver just
   just test wasm chrome webcodecs include
+    RUSTUP_TOOLCHAIN=1.100.0
 # web-chromium / nightly
   <require os> linux
   <require tools> chromium chromedriver just
   just test wasm chrome webcodecs include
+    RUSTUP_TOOLCHAIN=1.100.0
 # web-chromium / weekly
   <require os> linux
   <require tools> chromium chromedriver just
   just test wasm chrome webcodecs include
+    RUSTUP_TOOLCHAIN=1.100.0
 # web-chromium / release
   <require os> linux
   <require tools> chromium chromedriver just
   just test wasm chrome webcodecs include
+    RUSTUP_TOOLCHAIN=1.100.0
 # web-firefox / bench
   <require os> linux
   <require tools> firefox geckodriver just
   just test wasm firefox all include
+    RUSTUP_TOOLCHAIN=1.100.0
 # web-firefox / branch
   <require os> linux
   <require tools> firefox geckodriver just
   just test wasm firefox all include
+    RUSTUP_TOOLCHAIN=1.100.0
 # web-firefox / platforms
   <require os> linux
   <require tools> firefox geckodriver just
   just test wasm firefox all include
+    RUSTUP_TOOLCHAIN=1.100.0
 # web-firefox / merge-request
   <require os> linux
   <require tools> firefox geckodriver just
   just test wasm firefox all include
+    RUSTUP_TOOLCHAIN=1.100.0
 # web-firefox / quarantine
   <require os> linux
   <require tools> firefox geckodriver just
   just test wasm firefox all include
+    RUSTUP_TOOLCHAIN=1.100.0
 # web-firefox / main
   <require os> linux
   <require tools> firefox geckodriver just
   just test wasm firefox all include
+    RUSTUP_TOOLCHAIN=1.100.0
 # web-firefox / nightly
   <require os> linux
   <require tools> firefox geckodriver just
   just test wasm firefox all include
+    RUSTUP_TOOLCHAIN=1.100.0
 # web-firefox / weekly
   <require os> linux
   <require tools> firefox geckodriver just
   just test wasm firefox all include
+    RUSTUP_TOOLCHAIN=1.100.0
 # web-firefox / release
   <require os> linux
   <require tools> firefox geckodriver just
   just test wasm firefox all include
+    RUSTUP_TOOLCHAIN=1.100.0
 # web-size / bench
   <require os> linux
   <require tools> cargo just
   just platform wasm size-check
+    RUSTUP_TOOLCHAIN=1.100.0
 # web-size / branch
   <require os> linux
   <require tools> cargo just
   just platform wasm size-check
+    RUSTUP_TOOLCHAIN=1.100.0
 # web-size / platforms
   <require os> linux
   <require tools> cargo just
   just platform wasm size-check
+    RUSTUP_TOOLCHAIN=1.100.0
 # web-size / merge-request
   <require os> linux
   <require tools> cargo just
   just platform wasm size-check
+    RUSTUP_TOOLCHAIN=1.100.0
 # web-size / quarantine
   <require os> linux
   <require tools> cargo just
   just platform wasm size-check
+    RUSTUP_TOOLCHAIN=1.100.0
 # web-size / main
   <require os> linux
   <require tools> cargo just
   just platform wasm size-check
+    RUSTUP_TOOLCHAIN=1.100.0
 # web-size / nightly
   <require os> linux
   <require tools> cargo just
   just platform wasm size-check
+    RUSTUP_TOOLCHAIN=1.100.0
 # web-size / weekly
   <require os> linux
   <require tools> cargo just
   just platform wasm size-check
+    RUSTUP_TOOLCHAIN=1.100.0
 # web-size / release
   <require os> linux
   <require tools> cargo just
   just platform wasm size-check
+    RUSTUP_TOOLCHAIN=1.100.0
 # windows-arm64 / bench
   <require os> windows
   <require tools> cargo rustup sccache cmake ninja
   rustup target add aarch64-pc-windows-msvc
+    RUSTUP_TOOLCHAIN=1.100.0
   <xtask> test --profile ci --target aarch64-pc-windows-msvc
     CFLAGS_aarch64_pc_windows_msvc=-FI<root>/.config/windows/fdk-msvc-shim.h
     CMAKE_GENERATOR=Ninja
     CXXFLAGS_aarch64_pc_windows_msvc=-FI<root>/.config/windows/fdk-msvc-shim.h
     RUSTFLAGS=-C target-feature=+crt-static
+    RUSTUP_TOOLCHAIN=1.100.0
 # windows-arm64 / branch
   <require os> windows
   <require tools> cargo rustup sccache cmake ninja
   rustup target add aarch64-pc-windows-msvc
+    RUSTUP_TOOLCHAIN=1.100.0
   <xtask> test --profile ci --target aarch64-pc-windows-msvc
     CFLAGS_aarch64_pc_windows_msvc=-FI<root>/.config/windows/fdk-msvc-shim.h
     CMAKE_GENERATOR=Ninja
     CXXFLAGS_aarch64_pc_windows_msvc=-FI<root>/.config/windows/fdk-msvc-shim.h
     RUSTFLAGS=-C target-feature=+crt-static
+    RUSTUP_TOOLCHAIN=1.100.0
 # windows-arm64 / platforms
   <require os> windows
   <require tools> cargo rustup sccache cmake ninja
   rustup target add aarch64-pc-windows-msvc
+    RUSTUP_TOOLCHAIN=1.100.0
   <xtask> test --profile ci --target aarch64-pc-windows-msvc
     CFLAGS_aarch64_pc_windows_msvc=-FI<root>/.config/windows/fdk-msvc-shim.h
     CMAKE_GENERATOR=Ninja
     CXXFLAGS_aarch64_pc_windows_msvc=-FI<root>/.config/windows/fdk-msvc-shim.h
     RUSTFLAGS=-C target-feature=+crt-static
+    RUSTUP_TOOLCHAIN=1.100.0
 # windows-arm64 / merge-request
   <require os> windows
   <require tools> cargo rustup sccache cmake ninja
   rustup target add aarch64-pc-windows-msvc
+    RUSTUP_TOOLCHAIN=1.100.0
   <xtask> test --profile ci --target aarch64-pc-windows-msvc
     CFLAGS_aarch64_pc_windows_msvc=-FI<root>/.config/windows/fdk-msvc-shim.h
     CMAKE_GENERATOR=Ninja
     CXXFLAGS_aarch64_pc_windows_msvc=-FI<root>/.config/windows/fdk-msvc-shim.h
     RUSTFLAGS=-C target-feature=+crt-static
+    RUSTUP_TOOLCHAIN=1.100.0
 # windows-arm64 / quarantine
   <require os> windows
   <require tools> cargo rustup sccache cmake ninja
   rustup target add aarch64-pc-windows-msvc
+    RUSTUP_TOOLCHAIN=1.100.0
   <xtask> test --profile ci --target aarch64-pc-windows-msvc
     CFLAGS_aarch64_pc_windows_msvc=-FI<root>/.config/windows/fdk-msvc-shim.h
     CMAKE_GENERATOR=Ninja
     CXXFLAGS_aarch64_pc_windows_msvc=-FI<root>/.config/windows/fdk-msvc-shim.h
     RUSTFLAGS=-C target-feature=+crt-static
+    RUSTUP_TOOLCHAIN=1.100.0
 # windows-arm64 / main
   <require os> windows
   <require tools> cargo rustup sccache cmake ninja
   rustup target add aarch64-pc-windows-msvc
+    RUSTUP_TOOLCHAIN=1.100.0
   <xtask> test --profile ci --target aarch64-pc-windows-msvc
     CFLAGS_aarch64_pc_windows_msvc=-FI<root>/.config/windows/fdk-msvc-shim.h
     CMAKE_GENERATOR=Ninja
     CXXFLAGS_aarch64_pc_windows_msvc=-FI<root>/.config/windows/fdk-msvc-shim.h
     RUSTFLAGS=-C target-feature=+crt-static
+    RUSTUP_TOOLCHAIN=1.100.0
 # windows-arm64 / nightly
   <require os> windows
   <require tools> cargo rustup sccache cmake ninja
   rustup target add aarch64-pc-windows-msvc
+    RUSTUP_TOOLCHAIN=1.100.0
   <xtask> test --profile ci --target aarch64-pc-windows-msvc
     CFLAGS_aarch64_pc_windows_msvc=-FI<root>/.config/windows/fdk-msvc-shim.h
     CMAKE_GENERATOR=Ninja
     CXXFLAGS_aarch64_pc_windows_msvc=-FI<root>/.config/windows/fdk-msvc-shim.h
     RUSTFLAGS=-C target-feature=+crt-static
+    RUSTUP_TOOLCHAIN=1.100.0
 # windows-arm64 / weekly
   <require os> windows
   <require tools> cargo rustup sccache cmake ninja
   rustup target add aarch64-pc-windows-msvc
+    RUSTUP_TOOLCHAIN=1.100.0
   <xtask> test --profile ci --target aarch64-pc-windows-msvc
     CFLAGS_aarch64_pc_windows_msvc=-FI<root>/.config/windows/fdk-msvc-shim.h
     CMAKE_GENERATOR=Ninja
     CXXFLAGS_aarch64_pc_windows_msvc=-FI<root>/.config/windows/fdk-msvc-shim.h
     RUSTFLAGS=-C target-feature=+crt-static
+    RUSTUP_TOOLCHAIN=1.100.0
 # windows-arm64 / release
   <require os> windows
   <require tools> cargo rustup sccache cmake ninja
   rustup target add aarch64-pc-windows-msvc
+    RUSTUP_TOOLCHAIN=1.100.0
   <xtask> test --profile ci --target aarch64-pc-windows-msvc
     CFLAGS_aarch64_pc_windows_msvc=-FI<root>/.config/windows/fdk-msvc-shim.h
     CMAKE_GENERATOR=Ninja
     CXXFLAGS_aarch64_pc_windows_msvc=-FI<root>/.config/windows/fdk-msvc-shim.h
     RUSTFLAGS=-C target-feature=+crt-static
+    RUSTUP_TOOLCHAIN=1.100.0
 # windows-x64 / bench
   <require os> windows
   <require tools> cargo rustup sccache cmake ninja
   rustup target add x86_64-pc-windows-msvc
+    RUSTUP_TOOLCHAIN=1.100.0
   <xtask> test --profile ci --target x86_64-pc-windows-msvc
     CMAKE_GENERATOR=Ninja
     RUSTFLAGS=-C target-feature=+crt-static
+    RUSTUP_TOOLCHAIN=1.100.0
 # windows-x64 / branch
   <require os> windows
   <require tools> cargo rustup sccache cmake ninja
   rustup target add x86_64-pc-windows-msvc
+    RUSTUP_TOOLCHAIN=1.100.0
   <xtask> test --profile ci --target x86_64-pc-windows-msvc
     CMAKE_GENERATOR=Ninja
     RUSTFLAGS=-C target-feature=+crt-static
+    RUSTUP_TOOLCHAIN=1.100.0
 # windows-x64 / platforms
   <require os> windows
   <require tools> cargo rustup sccache cmake ninja
   rustup target add x86_64-pc-windows-msvc
+    RUSTUP_TOOLCHAIN=1.100.0
   <xtask> test --profile ci --target x86_64-pc-windows-msvc
     CMAKE_GENERATOR=Ninja
     RUSTFLAGS=-C target-feature=+crt-static
+    RUSTUP_TOOLCHAIN=1.100.0
 # windows-x64 / merge-request
   <require os> windows
   <require tools> cargo rustup sccache cmake ninja
   rustup target add x86_64-pc-windows-msvc
+    RUSTUP_TOOLCHAIN=1.100.0
   <xtask> test --profile ci --target x86_64-pc-windows-msvc
     CMAKE_GENERATOR=Ninja
     RUSTFLAGS=-C target-feature=+crt-static
+    RUSTUP_TOOLCHAIN=1.100.0
 # windows-x64 / quarantine
   <require os> windows
   <require tools> cargo rustup sccache cmake ninja
   rustup target add x86_64-pc-windows-msvc
+    RUSTUP_TOOLCHAIN=1.100.0
   <xtask> test --profile ci --target x86_64-pc-windows-msvc
     CMAKE_GENERATOR=Ninja
     RUSTFLAGS=-C target-feature=+crt-static
+    RUSTUP_TOOLCHAIN=1.100.0
 # windows-x64 / main
   <require os> windows
   <require tools> cargo rustup sccache cmake ninja
   rustup target add x86_64-pc-windows-msvc
+    RUSTUP_TOOLCHAIN=1.100.0
   <xtask> test --profile ci --target x86_64-pc-windows-msvc
     CMAKE_GENERATOR=Ninja
     RUSTFLAGS=-C target-feature=+crt-static
+    RUSTUP_TOOLCHAIN=1.100.0
 # windows-x64 / nightly
   <require os> windows
   <require tools> cargo rustup sccache cmake ninja
   rustup target add x86_64-pc-windows-msvc
+    RUSTUP_TOOLCHAIN=1.100.0
   <xtask> test --profile ci --target x86_64-pc-windows-msvc
     CMAKE_GENERATOR=Ninja
     RUSTFLAGS=-C target-feature=+crt-static
+    RUSTUP_TOOLCHAIN=1.100.0
 # windows-x64 / weekly
   <require os> windows
   <require tools> cargo rustup sccache cmake ninja
   rustup target add x86_64-pc-windows-msvc
+    RUSTUP_TOOLCHAIN=1.100.0
   <xtask> test --profile ci --target x86_64-pc-windows-msvc
     CMAKE_GENERATOR=Ninja
     RUSTFLAGS=-C target-feature=+crt-static
+    RUSTUP_TOOLCHAIN=1.100.0
 # windows-x64 / release
   <require os> windows
   <require tools> cargo rustup sccache cmake ninja
   rustup target add x86_64-pc-windows-msvc
+    RUSTUP_TOOLCHAIN=1.100.0
   <xtask> test --profile ci --target x86_64-pc-windows-msvc
     CMAKE_GENERATOR=Ninja
     RUSTFLAGS=-C target-feature=+crt-static
+    RUSTUP_TOOLCHAIN=1.100.0
 # windows-x64-build / bench
   <require os> windows
   <require tools> cargo rustup sccache cmake ninja
   rustup target add x86_64-pc-windows-msvc
+    RUSTUP_TOOLCHAIN=1.100.0
   cargo check --locked --workspace --exclude xtask --all-targets --target x86_64-pc-windows-msvc
     CMAKE_GENERATOR=Ninja
     RUSTFLAGS=-C target-feature=+crt-static
+    RUSTUP_TOOLCHAIN=1.100.0
 # windows-x64-build / branch
   <require os> windows
   <require tools> cargo rustup sccache cmake ninja
   rustup target add x86_64-pc-windows-msvc
+    RUSTUP_TOOLCHAIN=1.100.0
   cargo check --locked --workspace --exclude xtask --all-targets --target x86_64-pc-windows-msvc
     CMAKE_GENERATOR=Ninja
     RUSTFLAGS=-C target-feature=+crt-static
+    RUSTUP_TOOLCHAIN=1.100.0
 # windows-x64-build / platforms
   <require os> windows
   <require tools> cargo rustup sccache cmake ninja
   rustup target add x86_64-pc-windows-msvc
+    RUSTUP_TOOLCHAIN=1.100.0
   cargo check --locked --workspace --exclude xtask --all-targets --target x86_64-pc-windows-msvc
     CMAKE_GENERATOR=Ninja
     RUSTFLAGS=-C target-feature=+crt-static
+    RUSTUP_TOOLCHAIN=1.100.0
 # windows-x64-build / merge-request
   <require os> windows
   <require tools> cargo rustup sccache cmake ninja
   rustup target add x86_64-pc-windows-msvc
+    RUSTUP_TOOLCHAIN=1.100.0
   cargo check --locked --workspace --exclude xtask --all-targets --target x86_64-pc-windows-msvc
     CMAKE_GENERATOR=Ninja
     RUSTFLAGS=-C target-feature=+crt-static
+    RUSTUP_TOOLCHAIN=1.100.0
 # windows-x64-build / quarantine
   <require os> windows
   <require tools> cargo rustup sccache cmake ninja
   rustup target add x86_64-pc-windows-msvc
+    RUSTUP_TOOLCHAIN=1.100.0
   cargo check --locked --workspace --exclude xtask --all-targets --target x86_64-pc-windows-msvc
     CMAKE_GENERATOR=Ninja
     RUSTFLAGS=-C target-feature=+crt-static
+    RUSTUP_TOOLCHAIN=1.100.0
 # windows-x64-build / main
   <require os> windows
   <require tools> cargo rustup sccache cmake ninja
   rustup target add x86_64-pc-windows-msvc
+    RUSTUP_TOOLCHAIN=1.100.0
   cargo check --locked --workspace --exclude xtask --all-targets --target x86_64-pc-windows-msvc
     CMAKE_GENERATOR=Ninja
     RUSTFLAGS=-C target-feature=+crt-static
+    RUSTUP_TOOLCHAIN=1.100.0
 # windows-x64-build / nightly
   <require os> windows
   <require tools> cargo rustup sccache cmake ninja
   rustup target add x86_64-pc-windows-msvc
+    RUSTUP_TOOLCHAIN=1.100.0
   cargo check --locked --workspace --exclude xtask --all-targets --target x86_64-pc-windows-msvc
     CMAKE_GENERATOR=Ninja
     RUSTFLAGS=-C target-feature=+crt-static
+    RUSTUP_TOOLCHAIN=1.100.0
 # windows-x64-build / weekly
   <require os> windows
   <require tools> cargo rustup sccache cmake ninja
   rustup target add x86_64-pc-windows-msvc
+    RUSTUP_TOOLCHAIN=1.100.0
   cargo check --locked --workspace --exclude xtask --all-targets --target x86_64-pc-windows-msvc
     CMAKE_GENERATOR=Ninja
     RUSTFLAGS=-C target-feature=+crt-static
+    RUSTUP_TOOLCHAIN=1.100.0
 # windows-x64-build / release
   <require os> windows
   <require tools> cargo rustup sccache cmake ninja
   rustup target add x86_64-pc-windows-msvc
+    RUSTUP_TOOLCHAIN=1.100.0
   cargo check --locked --workspace --exclude xtask --all-targets --target x86_64-pc-windows-msvc
     CMAKE_GENERATOR=Ninja
     RUSTFLAGS=-C target-feature=+crt-static
+    RUSTUP_TOOLCHAIN=1.100.0

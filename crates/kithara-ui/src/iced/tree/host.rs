@@ -677,14 +677,12 @@ fn control_pointer_answered(engine: &Engine, input: Input<'_>, path: &str, answe
 
 #[cfg(test)]
 mod tests {
-    use std::{borrow::Cow, cell::Cell, rc::Rc, sync::LazyLock};
+    use std::{cell::Cell, rc::Rc, sync::LazyLock};
 
     use iced::{
         Pixels, Point, Rectangle, Size,
         advanced::{
-            InputMethod as IcedInputMethod, clipboard,
-            graphics::text::font_system,
-            input_method,
+            InputMethod as IcedInputMethod, clipboard, input_method,
             layout::{Layout, Limits},
             overlay,
             widget::{Tree, tree::Tag},
@@ -718,7 +716,7 @@ mod tests {
             solve::{Length as SolveLength, Size as SolveSize},
         },
         iced::{
-            fonts::{FONT_BYTES, SANS},
+            fonts::{SANS, load_once},
             immediate::{ModuleChrome, WheelSurface},
             layer::window_layer,
             text_input::ClipboardText,
@@ -1820,13 +1818,7 @@ mod tests {
     }
 
     fn headless_renderer() -> Renderer {
-        let mut fonts = font_system()
-            .write()
-            .unwrap_or_else(|error| panic!("iced font system lock must be available: {error}"));
-        for bytes in FONT_BYTES {
-            fonts.load_font(Cow::Borrowed(bytes));
-        }
-        drop(fonts);
+        load_once().expect("load toolkit fonts");
 
         FallbackRenderer::Secondary(TinySkiaRenderer::new(SANS, Pixels(14.0)))
     }

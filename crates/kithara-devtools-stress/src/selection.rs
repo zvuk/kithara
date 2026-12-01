@@ -43,6 +43,28 @@ impl Unit<'_> {
     }
 }
 
+/// Lists the default stress invocations from the same units the runner uses.
+///
+/// # Errors
+/// Returns an error if a configured mode or test lane cannot be resolved.
+pub fn default_configurations(project: &ProjectConfig) -> Result<Vec<(String, Vec<String>)>> {
+    let config = &project.stress;
+    let modes = resolve_modes(&[], config)?;
+    let lanes = resolve_lanes(None, &[], project)?;
+    Ok(units(project, config, &modes, &lanes)?
+        .into_iter()
+        .map(|unit| {
+            let mut args = ["ci", "stress", "--mode", unit.mode_name]
+                .map(str::to_owned)
+                .to_vec();
+            if let Some(lane) = unit.lane {
+                args.extend(["--lane".to_owned(), lane.to_owned()]);
+            }
+            (unit.name(), args)
+        })
+        .collect())
+}
+
 /// The modes this invocation is made of: what was asked for, or what the
 /// project says a run is.
 pub(super) fn resolve_modes(requested: &[String], config: &StressConfig) -> Result<Vec<String>> {

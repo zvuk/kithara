@@ -37,11 +37,11 @@
 //! The page list is [`Shot::all`], the same one the captures walk, so a page
 //! that is photographed is a page that is walked.
 
-use std::{borrow::Cow, mem};
+use std::mem;
 
 use iced::{
     Pixels, Size,
-    advanced::{clipboard, graphics::text::font_system, mouse::Cursor, renderer::Style},
+    advanced::{clipboard, mouse::Cursor, renderer::Style},
     window,
     window::RedrawRequest,
 };
@@ -52,7 +52,7 @@ use iced_runtime::{
 };
 use iced_tiny_skia::Renderer as TinySkiaRenderer;
 use kithara_test_utils::kithara;
-use kithara_ui::render::fonts::{FONT_BYTES, SANS};
+use kithara_ui::render::fonts::{SANS, load_once};
 
 use crate::{
     app::Message,
@@ -101,8 +101,8 @@ pub(super) mod immediate {
     use iced::theme::Base as _;
 
     use super::{
-        Cache, Cow, Cursor, FONT_BYTES, FRAMES, FallbackRenderer, Message, Pixels, SANS, Shot,
-        Size, Style, TinySkiaRenderer, UserInterface, Walked, clipboard, font_system, mem, window,
+        Cache, Cursor, FRAMES, FallbackRenderer, Message, Pixels, SANS, Shot, Size, Style,
+        TinySkiaRenderer, UserInterface, Walked, clipboard, load_once, mem, window,
     };
 
     /// Steps the page through the runtime's own interface, which is what the
@@ -161,13 +161,7 @@ pub(super) mod immediate {
 
     /// A renderer with the gallery's own faces registered, drawing into memory.
     pub(in crate::checks) fn renderer() -> iced::Renderer {
-        let mut fonts = font_system()
-            .write()
-            .unwrap_or_else(|error| panic!("iced font system lock: {error}"));
-        for bytes in FONT_BYTES {
-            fonts.load_font(Cow::Borrowed(bytes));
-        }
-        drop(fonts);
+        load_once().expect("load toolkit fonts");
 
         FallbackRenderer::Secondary(TinySkiaRenderer::new(SANS, Pixels(14.0)))
     }
