@@ -353,7 +353,12 @@ fn selection_matches(entries: &[PlatformEntry], platform: &str, include_shared: 
         .iter()
         .map(|entry| entry.selector)
         .filter(|selector| *selector != PlatformSelector::Default)
-        .chain(DEFAULT_TEST_PLATFORMS.iter().copied().filter(|_| use_default))
+        .chain(
+            DEFAULT_TEST_PLATFORMS
+                .iter()
+                .copied()
+                .filter(|_| use_default),
+        )
         .any(|selector| match selector {
             PlatformSelector::All => include_shared,
             PlatformSelector::Only(selected) => selected.name() == platform,
@@ -533,7 +538,12 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("contracts.rs");
         for (declaration, cases, android, apple_cfg) in [
-            ("android", "#[case(platform = default, $value)]", false, false),
+            (
+                "android",
+                "#[case(platform = default, $value)]",
+                false,
+                false,
+            ),
             ("android", "#[case($value)]", true, false),
             ("[linux, android]", "#[case($value)]", true, false),
             ("all", "#[case($value)]", true, false),
@@ -549,7 +559,9 @@ mod tests {
             ] {
                 fs::write(&path, &source).unwrap();
                 assert_eq!(
-                    !test_targets_for_platform(&[&path], "android").unwrap().is_empty(),
+                    !test_targets_for_platform(&[&path], "android")
+                        .unwrap()
+                        .is_empty(),
                     android,
                     "{source}"
                 );

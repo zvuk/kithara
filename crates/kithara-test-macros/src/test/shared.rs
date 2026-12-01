@@ -241,7 +241,11 @@ fn availability_meta(meta: &Meta) -> Option<Meta> {
         .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
         .ok()?;
     let condition = nested.first()?;
-    let guards: Vec<Meta> = nested.iter().skip(1).filter_map(availability_meta).collect();
+    let guards: Vec<Meta> = nested
+        .iter()
+        .skip(1)
+        .filter_map(availability_meta)
+        .collect();
     (!guards.is_empty()).then(|| syn::parse_quote!(cfg_attr(#condition, #(#guards),*)))
 }
 

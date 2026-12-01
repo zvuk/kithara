@@ -1900,12 +1900,8 @@ fn lane_filter_platform_and_narrow_intersect_packages_and_targets() {
     assert!(!narrow_lane.cargo.lib);
     assert_eq!(narrow_lane.cargo.tests, ["suite"]);
 
-    let by_lane_filter = request_of(&[
-        "--lane=filtered-lane",
-        "--platform=ios",
-        "--flash=off",
-    ])
-    .expect("parse filtered-lane request");
+    let by_lane_filter = request_of(&["--lane=filtered-lane", "--platform=ios", "--flash=off"])
+        .expect("parse filtered-lane request");
     let filtered_lane = requested_lane_for_workspace(
         &project.test,
         temp.path(),
