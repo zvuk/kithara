@@ -35,19 +35,13 @@ pub(crate) fn run(args: &TyposArgs, ctx: &Ctx) -> Result<()> {
     if args.fix {
         ensure_clean_tree(&ctx.root, args.allow_dirty, "typos")?;
     }
-    let mut cmd = Command::new(program);
-    cmd.arg("--config")
-        .arg(consts::CONFIG_PATH)
-        .arg("--isolated");
+    let mut cmd = command(args, ctx);
     if args.fix {
         cmd.arg("--write-changes");
     }
-    for p in &args.paths {
-        cmd.arg(p);
-    }
     let status = cmd.status()?;
     if !status.success() {
-        if let Some(command) = autofix_hint(status.code()) {
+        if let Some(command) = autofix_hint(status.code(), args, ctx)? {
             eprintln!("{}", crate::common::report::autofix_note(command));
         }
         return Err(NotClean::reported("typos"));
@@ -55,19 +49,123 @@ pub(crate) fn run(args: &TyposArgs, ctx: &Ctx) -> Result<()> {
     Ok(())
 }
 
-fn autofix_hint(exit_code: Option<i32>) -> Option<&'static str> {
-    (exit_code == Some(2)).then_some("just lint typos --fix")
+fn command(args: &TyposArgs, ctx: &Ctx) -> Command {
+    let mut cmd = Command::new(ctx.config.tools.program("typos"));
+    cmd.arg("--config")
+        .arg(consts::CONFIG_PATH)
+        .arg("--isolated")
+        .args(&args.paths);
+    cmd
+}
+
+/// Ambiguous suggestions share exit code 2 with rewritable findings.
+fn autofix_hint(
+    exit_code: Option<i32>,
+    args: &TyposArgs,
+    ctx: &Ctx,
+) -> Result<Option<&'static str>> {
+    if exit_code != Some(2) {
+        return Ok(None);
+    }
+    let diff = command(args, ctx)
+        .args(["--diff", "--format", "silent"])
+        .output()?;
+    Ok(
+        (matches!(diff.status.code(), Some(0 | 2)) && !diff.stdout.is_empty())
+            .then_some("just lint typos --fix"),
+    )
 }
 
 #[cfg(test)]
 mod tests {
+    use std::{fs, process::Command};
+
+    use tempfile::tempdir;
+
     use super::autofix_hint;
 
     #[test]
-    fn autofix_is_offered_only_for_misspelling_findings() {
-        assert!(autofix_hint(Some(2)).is_some());
+    fn autofix_requires_a_native_rewrite() {
+        if std::env::var_os("KITHARA_TYPOS_AUTOFIX_FIXTURE").is_some() {
+            let ctx = crate::Ctx::new(
+                std::env::current_dir().unwrap(),
+                crate::common::project::ProjectConfig::default(),
+            );
+            let args = super::TyposArgs {
+                paths: vec!["source.txt".to_owned()],
+                allow_dirty: false,
+                fix: false,
+            };
+            let result = super::run(&args, &ctx);
+            assert_eq!(
+                result.is_err(),
+                fs::read_to_string("source.txt").unwrap() != "correct\n",
+            );
+            if let Err(error) = result {
+                assert!(error.downcast_ref::<crate::verdict::NotClean>().is_some());
+            }
+            return;
+        }
+        let ambiguous = "address".replace('d', "c");
+        let unique = "receive".replace("ei", "ie");
+        for (text, changes) in [
+            (format!("{ambiguous}\n"), false),
+            (format!("{unique}\n"), true),
+            (format!("{ambiguous} {unique}\n"), true),
+            ("correct\n".to_owned(), false),
+        ] {
+            let root = tempdir().unwrap();
+            fs::create_dir(root.path().join(".config")).unwrap();
+            fs::write(root.path().join(crate::consts::CONFIG_PATH), "").unwrap();
+            let path = root.path().join("source.txt");
+            fs::write(&path, &text).unwrap();
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "typos::tests::autofix_requires_a_native_rewrite",
+                    "--nocapture",
+                ])
+                .env("KITHARA_TYPOS_AUTOFIX_FIXTURE", "1")
+                .current_dir(root.path())
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            assert_eq!(fs::read_to_string(&path).unwrap(), text);
+            let rewrite = Command::new("typos")
+                .args([
+                    "--config",
+                    crate::consts::CONFIG_PATH,
+                    "--isolated",
+                    "--write-changes",
+                    "source.txt",
+                ])
+                .current_dir(root.path())
+                .output()
+                .unwrap();
+            assert!(matches!(rewrite.status.code(), Some(0 | 2)));
+            assert_eq!(fs::read_to_string(&path).unwrap() != text, changes);
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert_eq!(
+                stderr.contains("just lint typos --fix"),
+                changes,
+                "{text}: {stderr}",
+            );
+        }
+    }
+
+    #[test]
+    fn setup_errors_do_not_offer_autofix() {
+        let ctx = crate::Ctx::new(
+            std::env::current_dir().unwrap(),
+            crate::common::project::ProjectConfig::default(),
+        );
+        let args = super::TyposArgs {
+            paths: Vec::new(),
+            allow_dirty: false,
+            fix: false,
+        };
         for code in [None, Some(0), Some(1), Some(78)] {
-            assert!(autofix_hint(code).is_none());
+            assert!(autofix_hint(code, &args, &ctx).unwrap().is_none());
         }
     }
 }

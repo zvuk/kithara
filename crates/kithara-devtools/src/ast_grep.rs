@@ -228,6 +228,21 @@ fn exclude_test_hits(groups: &mut BTreeMap<String, RuleGroup>, ctx: &Ctx) -> Res
     Ok(())
 }
 
+fn restrict_autofix_scope(groups: &mut BTreeMap<String, RuleGroup>, ctx: &Ctx) -> Result<()> {
+    let excludes = excluded_globs(ctx, false)?;
+    let root = ctx.root.canonicalize()?;
+    for group in groups.values_mut() {
+        for hit in &mut group.hits {
+            hit.autofix = hit.autofix
+                && root.join(&hit.file).canonicalize().is_ok_and(|path| {
+                    path.strip_prefix(&root)
+                        .is_ok_and(|relative| !matches_any(&excludes, relative))
+                });
+        }
+    }
+    Ok(())
+}
+
 /// Runs a second pass for hard-correctness rules that must also see tests: the main scan applies
 /// `[lint_exclude].paths` (production-only), so each `scan_all` rule is re-run standalone with no
 /// exclude globs, replacing its prod-only group.
@@ -301,6 +316,7 @@ fn run_grouped(args: &AstGrepArgs, ctx: &Ctx) -> Result<()> {
         parse_output(&rule_out, &mut by_rule)?;
     }
 
+    restrict_autofix_scope(&mut by_rule, ctx)?;
     if args.raw {
         for (rule, group) in &by_rule {
             for hit in &group.hits {
@@ -313,7 +329,6 @@ fn run_grouped(args: &AstGrepArgs, ctx: &Ctx) -> Result<()> {
                     group.message.trim(),
                 );
             }
-            print_autofix(group.autofix_hint());
         }
     } else {
         print_grouped(&by_rule);
@@ -445,6 +460,90 @@ mod tests {
 
     use super::{AstGrepArgs, parse_into, run_grouped};
     use crate::{Ctx, common::project::ProjectConfig};
+
+    #[test]
+    fn autofix_output_fixture() {
+        let Ok(case) = std::env::var("KITHARA_AST_AUTOFIX_FIXTURE") else {
+            return;
+        };
+        let (excluded, raw) = case.split_once('.').unwrap();
+        let source = "fn production() -> u32 { 42 }";
+        let (root, mut ctx, mut args) = grouped_fixture(source, "warning");
+        let rule = root.path().join(".config/ast-grep/context.yml");
+        let text = fs::read_to_string(&rule).unwrap();
+        fs::write(rule, format!("{text}fix: '43'\n")).unwrap();
+        ctx.config.lint_exclude.scan_all_rules = vec!["context".to_owned()];
+        let path = if excluded == "excluded" {
+            ctx.config.lint_exclude.paths = vec!["**/tests/**".to_owned()];
+            fs::write(root.path().join("crates/example/src/lib.rs"), "").unwrap();
+            fs::create_dir_all(root.path().join("crates/example/tests")).unwrap();
+            let path = root.path().join("crates/example/tests/regression.rs");
+            fs::write(&path, source).unwrap();
+            path
+        } else {
+            root.path().join("crates/example/src/lib.rs")
+        };
+        args.raw = raw == "raw";
+        println!("REPORT_START");
+        run_grouped(&args, &ctx).unwrap();
+        println!("REPORT_END");
+        args.fix = true;
+        super::run_native(&args, &ctx).unwrap();
+        assert_eq!(
+            fs::read_to_string(path).unwrap() != source,
+            excluded != "excluded",
+            "native rewrite scope",
+        );
+    }
+
+    fn autofix_output(case: &str) -> String {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "ast_grep::tests::autofix_output_fixture",
+                "--nocapture",
+            ])
+            .env("KITHARA_AST_AUTOFIX_FIXTURE", case)
+            .env("NO_COLOR", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .split_once("REPORT_START\n")
+            .unwrap()
+            .1
+            .split_once("REPORT_END\n")
+            .unwrap()
+            .0
+            .to_owned()
+    }
+
+    #[test]
+    fn autofix_hints_follow_native_file_scope() {
+        for case in ["production.grouped", "excluded.grouped"] {
+            let output = autofix_output(case);
+            assert_eq!(
+                output.contains("just lint ast-grep --fix"),
+                case.starts_with("production"),
+                "{case}: {output}",
+            );
+        }
+    }
+
+    #[test]
+    fn raw_autofix_output_contains_only_diagnostic_lines() {
+        for case in ["production.raw", "excluded.raw"] {
+            let output = autofix_output(case);
+            assert_eq!(output.lines().count(), 1, "{case}: {output}");
+            assert!(output.contains("warning[context]"), "{output}");
+        }
+    }
 
     #[test]
     fn autofix_hint_requires_a_remaining_native_replacement() {

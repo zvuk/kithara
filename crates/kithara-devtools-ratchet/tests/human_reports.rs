@@ -15,11 +15,14 @@ fn fixture(case: &str) -> (Report, Baseline, Vec<&'static str>) {
         "success" => {}
         "autofix" => {
             let command = "just lint example --check fixable --fix";
-            report.extend([
-                Violation::warn("fixable", "a.rs", "warning").with_autofix(command.to_owned()),
-                Violation::deny("fixable", "b.rs", "error").with_autofix(command.to_owned()),
-                Violation::warn("readonly", "c.rs", "manual repair"),
-            ]);
+            report.extend_with_autofix(
+                [
+                    Violation::warn("fixable", "a.rs", "warning"),
+                    Violation::deny("fixable", "b.rs", "error"),
+                ],
+                Some(command),
+            );
+            report.extend([Violation::warn("readonly", "c.rs", "manual repair")]);
         }
         "violations" => {
             let repeated = Violation::deny("alpha", "b.rs", "repeated deny");
@@ -152,9 +155,12 @@ fn autofix_hints_reach_human_and_structured_reports() {
 
 #[test]
 fn autofix_guidance_is_not_stored_in_analysis_cache_records() {
-    let finding = Violation::warn("example", "example.rs", "finding")
-        .with_autofix("just lint example --fix".to_owned());
-    let stored = serde_json::to_value(&finding).unwrap();
+    let mut report = Report::default();
+    report.extend_with_autofix(
+        [Violation::warn("example", "example.rs", "finding")],
+        Some("just lint example --fix"),
+    );
+    let stored = serde_json::to_value(&report.violations[0]).unwrap();
     assert!(stored.get("autofix").is_none());
     let restored: Violation = serde_json::from_value(stored).unwrap();
     assert!(restored.autofix.is_none());

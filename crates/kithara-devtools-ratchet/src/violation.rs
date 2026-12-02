@@ -19,7 +19,6 @@ pub enum Severity {
 pub struct Violation {
     /// Optional repair command attached after source analysis and cache lookup.
     #[serde(default, skip_serializing)]
-    #[field(with, option_set_some, vis = "pub")]
     pub autofix: Option<String>,
     /// The check that found this. A kept verdict is read back by the check
     /// that reached it, which names itself again, so it is not stored.
