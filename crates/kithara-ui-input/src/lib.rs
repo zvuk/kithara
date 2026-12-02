@@ -25,3 +25,7 @@ pub use modifiers::Modifiers;
 pub use outcome::{Outcome, PointerOwnership, Propagation};
 pub use pointer::{MOUSE, PointerButton, PointerId, PointerInput, PointerPhase, mouse};
 pub use text_input::{InputMethodRequest, PreeditRef, TextInputLayout};
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

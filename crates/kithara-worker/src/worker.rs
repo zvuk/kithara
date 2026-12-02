@@ -80,6 +80,12 @@ struct WorkerInner {
 }
 
 impl WorkerInner {
+    fn shutdown(&self) {
+        self.stop();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.threads.join();
+    }
+
     fn stop(&self) {
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -87,12 +93,6 @@ impl WorkerInner {
             self.compute.stop();
         }
         self.scope.cancel();
-    }
-
-    fn shutdown(&self) {
-        self.stop();
-        #[cfg(not(target_arch = "wasm32"))]
-        self.threads.join();
     }
 }
 

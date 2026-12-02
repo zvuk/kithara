@@ -29,6 +29,7 @@ event contract.
 
 ```rust
 use kithara_derive::Patch;
+struct AssetStore<S>(std::marker::PhantomData<S>);
 
 #[derive(Patch)]
 pub struct HlsConfig<S> {
@@ -41,8 +42,14 @@ pub struct HlsConfig<S> {
     pub look_ahead_bytes: Option<u64>,
 }
 
-let patch: HlsConfigPatch = serde_yaml_ng::from_str("download_batch_size: 5\n")?;
+let mut config = HlsConfig::<()> {
+    store: AssetStore(std::marker::PhantomData),
+    download_batch_size: 1,
+    look_ahead_bytes: None,
+};
+let patch: HlsConfigPatch = serde_yaml_ng::from_str("download_batch_size: 5\n").expect("valid YAML");
 config.apply(patch);
+assert_eq!(config.download_batch_size, 5);
 ```
 
 ### Bounded Scalars
@@ -97,6 +104,9 @@ enum PlaybackEvent {
 enum ObserverEvent {
     Playback(PlaybackEvent),
 }
+
+let event = ObserverEvent::from(PlaybackEvent::Started);
+assert!(matches!(event, ObserverEvent::Playback(PlaybackEvent::Started)));
 ```
 
 Both expansions require a direct `kithara-events` dependency. `EventSet` emits
@@ -127,7 +137,11 @@ let config = || PoolConfig::builder().max_buffers(32).build();
 let pools = AppPools::builder(OverallBudget(64 * 1024 * 1024))
     .bytes(config())
     .samples(config())
-    .build()?;
+    .build()
+    .expect("pool fits");
+let mut bytes = pools.get::<u8>();
+bytes.try_extend_from_slice(b"pcm").expect("within budget");
+assert_eq!(&bytes[..], b"pcm");
 ```
 
 `kithara-bufpool` re-exports the derive beside `PoolSlot`. The expansion names

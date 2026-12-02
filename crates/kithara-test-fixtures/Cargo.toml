@@ -9,6 +9,9 @@ description = "Build-time generated audio test assets: content-addressed store a
 publish = false
 build = "build/main.rs"
 
+[package.metadata.kithara.doc-tests]
+features = ["encoded"]
+
 [[bin]]
 name = "kithara-fixture-export"
 path = "src/bin/export.rs"
@@ -78,7 +81,6 @@ kithara-platform = { workspace = true }
 kithara-test-utils = { workspace = true, features = ["test", "usdt", "client-reqwest", "tls-rustls"] }
 
 hls_m3u8 = { workspace = true }
-reqwest = { workspace = true, features = ["blocking", "rustls"] }
 tempfile = { workspace = true }
 tiny_http = { workspace = true }
 toml = { workspace = true }

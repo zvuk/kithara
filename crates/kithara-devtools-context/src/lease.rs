@@ -1,12 +1,14 @@
 use std::{
     fs::{self, File, OpenOptions},
     io,
+    io::{Error, ErrorKind},
     path::{self, Path, PathBuf},
     sync::mpsc::{self, RecvTimeoutError, Sender},
-    thread::{self, JoinHandle},
+    thread::{Builder, JoinHandle},
     time::{Duration, Instant, SystemTime},
 };
 
+use fs4::TryLockError;
 use same_file::Handle;
 use tracing::warn;
 
@@ -81,7 +83,7 @@ fn take(file: File, path: &Path, deadline: Instant) -> io::Result<Option<Lease>>
     probe.set_modified(SystemTime::now())?;
     let directory = path
         .parent()
-        .ok_or_else(|| io::Error::other(format!("{} names no directory", path.display())))?
+        .ok_or_else(|| Error::other(format!("{} names no directory", path.display())))?
         .to_path_buf();
     Ok(Some(Lease {
         heartbeat: Some(Heartbeat::start(directory.join(HEARTBEAT))?),
@@ -111,8 +113,8 @@ fn fence(file: File, path: &Path) -> io::Result<Option<Eviction>> {
     let probe = file.try_clone()?;
     let lock = match FileLock::try_exclusive(file) {
         Ok(lock) => lock,
-        Err(fs4::TryLockError::WouldBlock) => return Ok(None),
-        Err(fs4::TryLockError::Error(error)) => return Err(error),
+        Err(TryLockError::WouldBlock) => return Ok(None),
+        Err(TryLockError::Error(error)) => return Err(error),
     };
     Ok(still_at(&probe, path)?.then_some(Eviction { _lock: lock }))
 }
@@ -121,7 +123,7 @@ fn fence(file: File, path: &Path) -> io::Result<Option<Eviction>> {
 fn still_at(file: &File, path: &Path) -> io::Result<bool> {
     let current = match Handle::from_path(path) {
         Ok(current) => current,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error),
     };
     Ok(Handle::from_file(file.try_clone()?)? == current)
@@ -140,7 +142,7 @@ impl Heartbeat {
     fn start(path: PathBuf) -> io::Result<Self> {
         beat(&path)?;
         let (stop, stopped) = mpsc::channel::<()>();
-        let beating = thread::Builder::new()
+        let beating = Builder::new()
             .name("lease-heartbeat".to_owned())
             .spawn(move || {
                 while let Err(RecvTimeoutError::Timeout) =

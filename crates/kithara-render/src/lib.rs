@@ -38,3 +38,11 @@ pub use worker::{
     PlayWorker, PlayWorkerConfig, PlayWorkerConfigPatch, StreamWake, TrackConfig, TrackConfigPatch,
     pcm_quantum,
 };
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}
+
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/guides/performance/realtime.md")]
+mod guide_perf_realtime {}

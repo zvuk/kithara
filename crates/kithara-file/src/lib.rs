@@ -14,3 +14,7 @@ pub use event::{FileError, FileEvent, FileReaderEvent, TotalBytesSource};
 pub(crate) use kithara_test_utils::bufpool as test_pools;
 pub use stream::File;
 mod consts;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

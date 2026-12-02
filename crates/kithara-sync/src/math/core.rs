@@ -107,9 +107,9 @@ pub fn speed_curve(
     horizon: u64,
 ) -> Option<(SpeedCurve, Coverage)> {
     let span = Span {
-        start: at,
         landing,
         horizon,
+        start: at,
     };
     source::curve(host, grid, position.as_secs_f64(), span, &[(0, 0.0)], None)
         .ok()
@@ -162,9 +162,9 @@ pub fn slew(
         grid,
         position,
         Span {
+            horizon,
             start: at,
             landing: None,
-            horizon,
         },
         epsilon,
         cause,
@@ -306,9 +306,9 @@ fn nominal_slew(
 ) -> Option<Slew> {
     let start = slew_start(host, grid, position, at, epsilon, cause)?;
     let span = Span {
+        horizon,
         start: at,
         landing: None,
-        horizon,
     };
     close_slew(host, grid, position, span, epsilon, cause, &start)
 }
@@ -328,13 +328,13 @@ fn close_slew(
         .media_offsets(host.sample_rate(), start.reference)?;
     let starts = offsets.last()?.0;
     let correction = Correction {
+        epsilon,
         phase: start.error.wrapped(1.0),
         starts: match cause {
             SlewCause::Commanded { .. } => starts.max(1),
             SlewCause::Drift { .. } => starts,
         },
         scale: grid.maximum_slope()?,
-        epsilon,
     };
     match source::curve(host, grid, position, span, &offsets, Some(&correction)) {
         Ok((curve, frames, coverage)) => Some(Slew::Corrects {
@@ -502,8 +502,8 @@ pub fn checked_correction(from: f64, to: f64, epsilon: f32) -> Option<Correction
         current = step_towards(current, to, epsilon)?;
         let seconds = if current == to { 0.0 } else { 1.0 };
         steps.push(CorrectionStep {
-            speed: current,
             seconds,
+            speed: current,
         });
     }
     steps.push(CorrectionStep {

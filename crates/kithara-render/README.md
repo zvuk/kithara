@@ -24,12 +24,36 @@ to drive a deck's audio-thread end from a test in place of a `DeckMixer`.
 
 ## Usage
 
-```rust,ignore
-use kithara_render::WarpSource;
+A deck joins the session graph as one `PlayerNode`: the integrator inserts it,
+prepares it for the negotiated stream shape and connects its stereo output.
+`MixerInputs` is the deck mixer's command side, built with `MixerInputs::new`.
 
-let stage = WarpSource::new(source, renderer, spec, pools, lane);
-// `stage` is itself an `AudioSource`: the play worker steps it like any
-// decoded source and writes what it produces into the output ring.
+```rust,no_run
+use firewheel::{FirewheelContext, node::NodeID};
+use kithara_bufpool::{HasPool, PoolRegion};
+use kithara_render::{
+    PlayerNode,
+    bridge::SessionInbox,
+    rt::{MixerInputs, StreamShape},
+};
+
+fn install_deck<S, E>(
+    ctx: &mut FirewheelContext,
+    inputs: MixerInputs,
+    pools: PoolRegion<S>,
+    shape: StreamShape,
+) -> Result<NodeID, Box<dyn std::error::Error>>
+where
+    S: HasPool<f32> + Send + Sync + 'static,
+    E: SessionInbox + 'static,
+{
+    let node = ctx.add_node(PlayerNode::<S, E>::new(inputs, pools), None)?;
+    PlayerNode::<S, E>::prepare_at(ctx, node, shape)?;
+    let master = ctx.graph_out_node_id();
+    ctx.connect(node, master, &[(0, 0), (1, 1)], false)?;
+    ctx.update().map_err(|error| format!("{error:?}"))?;
+    Ok(node)
+}
 ```
 
 ## Key Types

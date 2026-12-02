@@ -23,3 +23,7 @@ pub use limiter::{
     ReleaseMs, ReleaseMsError,
 };
 mod consts;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

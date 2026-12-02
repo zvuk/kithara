@@ -268,42 +268,25 @@ pub(crate) const STATUS_CONTEXT: &str = "kithara/gitlab-verification";
 
 pub(crate) const EPOCH: &str = "1970-01-01T00:00:00Z";
 
-/// Paths that define the trusted `GitLab` judge. Pull-request product content is
-/// tested with these paths restored from the synchronized default branch.
-///
-/// Restoring them keeps a pull request from grading itself, and nothing else:
-/// keeping a branch in step with the host is the merge's job, not this one.
-/// That separation was learned the hard way — while the two were the same
-/// mechanism, exempting trusted authors from the first also took the second
-/// away, and their older branches died on the host profile before a test ran.
-/// A trusted author's pull request keeps its own control paths on top of the
-/// merged base, because a change to the judge has nowhere else to be tested.
-///
-/// Being listed here is not by itself a reason to reject a pull request. What a
-/// change does to the judge decides that, and `control::classify` is where it is
-/// decided: an entry added beside the existing ones promises nothing new about
-/// the old ones, while an edited or deleted entry can turn a run green without
-/// the code earning it.
-pub(crate) const CONTROL_PATHS: &[&str] = &[
-    ".gitlab-ci.yml",
-    ".gitlab/",
-    ".config/ci-pins.toml",
-    ".config/just/",
-    ".config/mutation-suites.toml",
-    ".config/nextest.toml",
-    // `production/main`'s compiler wrapper, judged from the base while a host
-    // deployed from this branch serves main.
-    ".config/sccache/",
-    ".config/xtask.toml",
-    "ci/",
-    "docker/",
-    "justfile",
-    "xtask/",
-];
-
 /// Files outside every workspace member that every member builds with. A
 /// change to one reaches every member, whichever side of a merge made it.
 pub(crate) const WORKSPACE_INPUTS: &[&str] = &["Cargo.toml", "Cargo.lock", ".cargo/"];
+
+/// Repository-wide CI and tooling paths whose movement on the default branch
+/// reaches every open pull request when deciding whether to re-verify.
+pub(crate) const GLOBAL_CI_INPUTS: &[&str] = &[
+    ".gitlab-ci.yml",
+    ".gitlab/",
+    ".config/",
+    "ci/",
+    "clippy.toml",
+    "deny.toml",
+    "docker/",
+    "justfile",
+    "rustfmt.toml",
+    "sgconfig.yml",
+    "xtask/",
+];
 
 /// The file name of a package manifest.
 pub(crate) const CARGO_MANIFEST: &str = "Cargo.toml";

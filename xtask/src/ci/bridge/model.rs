@@ -50,11 +50,14 @@ pub(super) struct PullRequest {
     pub(super) number: u64,
     pub(super) head_sha: String,
     pub(super) head_repository: Option<String>,
+    pub(super) head_repository_owner_id: Option<u64>,
+    pub(super) head_is_base_repository: bool,
     pub(super) head_branch: String,
     /// Whether GitHub marks it a draft, which scopes its verification.
     pub(super) scope: Scope,
-    /// GitHub login of whoever opened it, matched against the trusted authors
-    /// the host configured.
+    /// Immutable numeric GitHub user id (`user.id`), matched against trusted authors.
+    pub(super) author_id: u64,
+    /// GitHub login (`user.login`) of whoever opened it, used for diagnostics only.
     pub(super) author: String,
     /// The description's `kithara-tests` block, which a draft runs beside the
     /// required tests, or why it cannot be read.

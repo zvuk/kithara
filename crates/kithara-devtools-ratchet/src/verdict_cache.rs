@@ -221,10 +221,6 @@ mod tests {
             Self { dir }
         }
 
-        fn file(&self, name: &str) -> PathBuf {
-            self.dir.path().join(name)
-        }
-
         fn cache(&self, program: &str, config: &str) -> VerdictCache {
             VerdictCache::open(
                 &self.dir.path().join("target"),
@@ -234,6 +230,10 @@ mod tests {
                 config,
             )
             .expect("open the cache")
+        }
+
+        fn file(&self, name: &str) -> PathBuf {
+            self.dir.path().join(name)
         }
 
         /// The keys a fresh run of a check that reports each file it judges

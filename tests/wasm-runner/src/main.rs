@@ -34,6 +34,8 @@ use crate::{
 const SUMMARY: &str = "test result: ";
 const POLL: Duration = Duration::from_millis(100);
 const PAGE_READY: Duration = Duration::from_secs(5);
+/// Budget for fetching `#console_output` after `#output` polling finishes or times out.
+const CONSOLE_READ: Duration = Duration::from_secs(2);
 
 /// The flags cargo forwards after `--`.
 #[derive(Parser)]
@@ -138,6 +140,12 @@ async fn within<F: Future>(deadline: Instant, watchdog: Duration, future: F) -> 
         })
 }
 
+/// Bounds one poll interval so sleeping never overshoots `deadline`.
+fn poll_sleep(now: Instant, deadline: Instant) -> Option<Duration> {
+    let remaining = deadline.saturating_duration_since(now);
+    (!remaining.is_zero()).then(|| remaining.min(POLL))
+}
+
 /// Opens the page and reports its results.
 async fn drive(session: &Session, url: &str, watchdog: Instant) -> Result<bool> {
     session.visit(url).await?;
@@ -145,20 +153,35 @@ async fn drive(session: &Session, url: &str, watchdog: Instant) -> Result<bool> 
     let limit = seconds("WASM_BINDGEN_TEST_TIMEOUT", 20).min(
         watchdog
             .saturating_duration_since(Instant::now())
-            .saturating_sub(POLL),
+            .saturating_sub(CONSOLE_READ + POLL),
     );
     report(session, limit).await
 }
 
-async fn activate(session: &Session) -> Result<()> {
-    let deadline = Instant::now() + PAGE_READY;
-    while !session.tests_ready().await? {
-        if Instant::now() >= deadline {
-            bail!("the test page did not initialize within {PAGE_READY:?}");
-        }
-        sleep(POLL).await;
+async fn wait_for_flag(session: &Session, name: &str, limit: Duration) -> Result<bool> {
+    let deadline = Instant::now() + limit;
+    while !session.page_flag(name).await? {
+        let Some(delay) = poll_sleep(Instant::now(), deadline) else {
+            return Ok(false);
+        };
+        sleep(delay).await;
     }
-    session.click("kithara-run-tests").await
+    Ok(true)
+}
+
+async fn activate(session: &Session) -> Result<()> {
+    if !wait_for_flag(session, "__kithara_tests_ready", PAGE_READY).await? {
+        bail!("the test page did not initialize within {PAGE_READY:?}");
+    }
+    session.press_start_key().await?;
+    if !wait_for_flag(session, "__kithara_tests_started", PAGE_READY).await? {
+        let diag = session
+            .activation_diagnostics()
+            .await
+            .unwrap_or_else(|error| format!("diagnostics failed: {error:#}"));
+        bail!("the test page did not start after the activation key within {PAGE_READY:?}: {diag}");
+    }
+    Ok(())
 }
 
 /// Streams the page's output until the summary appears or `limit` passes.
@@ -171,10 +194,16 @@ async fn report(session: &Session, limit: Duration) -> Result<bool> {
         offset = next;
         io::stdout().write_all(chunk.as_bytes())?;
         output.push_str(&chunk);
-        if output.contains(SUMMARY) || Instant::now() >= deadline {
+        if output.contains(SUMMARY) {
             break;
         }
-        sleep(POLL).await;
+        let Some(delay) = poll_sleep(Instant::now(), deadline) else {
+            break;
+        };
+        sleep(delay).await;
+        if deadline.saturating_duration_since(Instant::now()) < POLL / 2 {
+            break;
+        }
     }
     if output.contains(&format!("{SUMMARY}ok")) {
         return Ok(true);
@@ -184,7 +213,10 @@ async fn report(session: &Session, limit: Duration) -> Result<bool> {
             "Failed to detect test as having been run. It might have timed out after {limit:?}."
         );
     }
-    let (console, _) = session.text_since("console_output", 0, deadline).await?;
+    let console_deadline = Instant::now() + CONSOLE_READ;
+    let (console, _) = session
+        .text_since("console_output", 0, console_deadline)
+        .await?;
     if !console.is_empty() {
         println!("console output:");
         for line in console.lines() {
@@ -195,4 +227,21 @@ async fn report(session: &Session, limit: Duration) -> Result<bool> {
         return Ok(false);
     }
     bail!("the page never reported a result")
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara_test_utils::kithara;
+
+    use super::*;
+
+    #[kithara::test(native)]
+    fn poll_sleep_bounds_remaining_time_until_deadline() {
+        let now = Instant::now();
+        assert_eq!(poll_sleep(now, now + POLL * 3), Some(POLL));
+        let short = Duration::from_millis(25);
+        assert_eq!(poll_sleep(now, now + short), Some(short));
+        assert_eq!(poll_sleep(now, now), None);
+        assert_eq!(poll_sleep(now + Duration::from_millis(1), now), None);
+    }
 }

@@ -50,3 +50,7 @@ pub use types::{
     PackagedEncodeRequest, PcmSource,
 };
 mod consts;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

@@ -30,3 +30,7 @@ pub mod mock;
 pub use owner::{
     DeckControl, DeckId, HostCommand, HostCore, HostOwner, HostRegistration, HostSettled, PassClock,
 };
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

@@ -20,9 +20,11 @@ Assets store (disk or in-memory) with lease/pin semantics and LRU eviction. An *
 
 ```rust
 use kithara_assets::{
-    AssetResource, AssetSource, AssetStore, StorageBackend,
+    AcquisitionResult, AssetResource, AssetSource, AssetStore, StorageBackend,
 };
 use kithara_bufpool::{OverallBudget, Pool, PoolConfig, PoolSlot};
+use kithara_platform::CancelScope;
+use url::Url;
 
 #[derive(Pool)]
 struct AppPools {
@@ -30,23 +32,29 @@ struct AppPools {
 }
 
 struct Protocol;
+let scope = CancelScope::new(None);
+let url = Url::parse("https://example.com/track.mp3").expect("valid URL");
 
 let pools = AppPools::builder(OverallBudget(64 * 1024 * 1024))
     .bytes(PoolConfig::builder().max_buffers(128).build())
-    .build()?;
+    .build()
+    .expect("pool fits");
 let store = AssetStore::builder(pools.clone())
-    .backend(StorageBackend::Disk { root: cache_dir })
-    .cancel(cancel.clone())
+    .backend(StorageBackend::Memory)
+    .cancel(scope.token())
     .build();
 let source = AssetSource::Remote {
     url,
     discriminator: None,
 };
-let scope = store.scope::<Protocol>(&source)?;
-let key = scope.key(&AssetResource::Source {
-    extension: "mp3".to_string(),
-})?;
-let resource = store.acquire_resource(&key, None)?;
+let asset_scope = store.scope::<Protocol>(&source).expect("valid scope");
+let key = asset_scope
+    .key(&AssetResource::Source {
+        extension: "mp3".to_string(),
+    })
+    .expect("valid key");
+let resource = store.acquire_resource(&key, None).expect("acquire");
+assert!(matches!(resource, AcquisitionResult::Pending(_)));
 ```
 
 ## Key Types

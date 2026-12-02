@@ -18,7 +18,7 @@ Forbidden in production code:
 An unavoidable lint means STOP and fix the underlying code. Do not make a commit
 pass by suppressing the symptom.
 
-Cast-group fixes use `num-traits` (`NumCast`, `AsPrimitive`, `ToPrimitive`), not
+Cast-group fixes use `num-traits` (`num_traits::cast`, `AsPrimitive`, `ToPrimitive`), not
 `as` or per-site `try_from().expect()`.
 
 ## Sanctioned Existing Exceptions

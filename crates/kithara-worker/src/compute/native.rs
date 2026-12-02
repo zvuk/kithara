@@ -1,6 +1,9 @@
 use std::mem;
 
-use kithara_platform::sync::{Arc, Mutex};
+use kithara_platform::{
+    sync::{Arc, Mutex},
+    thread,
+};
 use rayon::ThreadPoolBuilder;
 
 use super::ComputeSubmitError;
@@ -21,8 +24,8 @@ pub(crate) enum PoolState {
 impl ComputePool {
     pub(super) fn new(threads: Arc<Threads>) -> Self {
         Self {
-            owned: Mutex::new(PoolState::Uninitialized),
             threads,
+            owned: Mutex::new(PoolState::Uninitialized),
         }
     }
 
@@ -66,7 +69,7 @@ pub(super) struct Spawner(Arc<rayon::ThreadPool>);
 
 impl Spawner {
     pub(super) fn spawn<F: FnOnce() + Send + 'static>(self, job: F) {
-        self.0.spawn(kithara_platform::thread::wrap_pool_task(job));
+        self.0.spawn(thread::wrap_pool_task(job));
     }
 }
 

@@ -88,6 +88,16 @@ impl StreamCore {
         Ok(frames)
     }
 
+    /// Output frames between the previous grain centre and the next one.
+    ///
+    /// Bungee resamples its output by the pitch and ramps that ratio linearly
+    /// between adjacent grains, so the span is the next grain's `unit_hop`
+    /// scaled by `2 * pitch / (previous_pitch + pitch)`.
+    fn grain_output_hop(&self, unit_hop: f64) -> f64 {
+        let pitch = self.request.pitch;
+        unit_hop * 2.0 * pitch / (self.grain_pitch + pitch)
+    }
+
     pub(super) fn position(
         &self,
         input_end: i32,
@@ -107,16 +117,6 @@ impl StreamCore {
 
     pub(super) fn probe_silence(&mut self, request: ElasticRequest) -> Result<(), ElasticError> {
         self.render_inner(None, request, 1.0, None, true)
-    }
-
-    /// Output frames between the previous grain centre and the next one.
-    ///
-    /// Bungee resamples its output by the pitch and ramps that ratio linearly
-    /// between adjacent grains, so the span is the next grain's `unit_hop`
-    /// scaled by `2 * pitch / (previous_pitch + pitch)`.
-    fn grain_output_hop(&self, unit_hop: f64) -> f64 {
-        let pitch = self.request.pitch;
-        unit_hop * 2.0 * pitch / (self.grain_pitch + pitch)
     }
 
     fn rate_aware_offset(&self, rate: f64) -> Result<f64, ElasticError> {

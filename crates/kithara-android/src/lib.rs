@@ -23,3 +23,7 @@ mod runtime;
 
 pub use error::AndroidBackendError;
 pub use runtime::{attach_current_thread, initialize};
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

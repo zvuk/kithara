@@ -962,6 +962,9 @@
   just test run --lane=apple --platform=apple --flash=on --no-block=on --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=apple-doc
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-test / branch
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
@@ -970,6 +973,9 @@
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
   just test run --draft --lane=apple --platform=apple --selection-output=.ci-artifacts/junit/apple-test.selection.json --flash=on --no-block=on --profile ci
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
+  just test run --draft --lane=apple-doc
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RUSTUP_TOOLCHAIN=1.100.0
 # apple-test / platforms
@@ -982,6 +988,9 @@
   just test run --lane=apple --platform=apple --flash=on --no-block=on --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=apple-doc
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-test / merge-request
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
@@ -990,6 +999,9 @@
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=apple --platform=apple --flash=on --no-block=on --profile ci
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=apple-doc
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RUSTUP_TOOLCHAIN=1.100.0
 # apple-test / quarantine
@@ -1002,6 +1014,9 @@
   just test run --lane=apple --platform=apple --flash=on --no-block=on --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=apple-doc
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-test / main
   <require os> macos
   <require tools> cargo just sccache kache swift /usr/bin/xcodebuild xcodegen
@@ -1010,6 +1025,9 @@
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=apple --platform=apple --flash=on --no-block=on --profile ci
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=apple-doc
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RUSTUP_TOOLCHAIN=1.100.0
 # apple-test / nightly
@@ -1022,6 +1040,9 @@
   just test run --lane=apple --platform=apple --flash=on --no-block=on --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=apple-doc
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
 # apple-test / weekly
   refused: weekly pipelines do not run the Apple suite
 # apple-test / release
@@ -1032,6 +1053,9 @@
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=apple --platform=apple --flash=on --no-block=on --profile ci
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=apple-doc
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RUSTUP_TOOLCHAIN=1.100.0
 # apple-test-flash-off / bench

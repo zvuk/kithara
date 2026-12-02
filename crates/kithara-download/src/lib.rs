@@ -27,3 +27,7 @@ pub use event::{CancelReason, DownloaderEvent, RequestId, RequestMethod, Request
 pub use peer::{Peer, PeerHandle};
 pub use response::{BodyStream, FetchResponse};
 mod consts;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

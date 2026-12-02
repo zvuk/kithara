@@ -41,49 +41,6 @@ impl Row {
         Self::entity(format!("artist:{}", artist.id.0), artist.title, &[])
     }
 
-    pub(super) fn release(release: SearchRelease) -> Self {
-        let artists = release
-            .artists
-            .into_iter()
-            .map(|artist| artist.title)
-            .collect::<Vec<String>>();
-        Self::entity(format!("album:{}", release.id.0), release.title, &artists)
-    }
-
-    fn entity(key: String, title: String, artists: &[String]) -> Self {
-        Self::Entity(EntityRow {
-            key,
-            title,
-            artists: artists.join(", "),
-        })
-    }
-
-    pub(super) fn key(&self) -> &str {
-        match self {
-            Self::Track(row) => &row.id.0,
-            Self::Entity(row) => &row.key,
-        }
-    }
-
-    pub(super) fn track_id(&self) -> Option<&TrackId> {
-        match self {
-            Self::Track(row) => Some(&row.id),
-            Self::Entity(_) => None,
-        }
-    }
-
-    pub(super) fn entity_action(&self) -> Option<&str> {
-        match self {
-            Self::Track(_) => None,
-            Self::Entity(row) => Some(&row.key),
-        }
-    }
-
-    pub(super) fn reaction(&self) -> Option<(TrackId, bool)> {
-        self.track_id()
-            .map(|id| (id.clone(), !matches!(self, Self::Track(row) if row.liked)))
-    }
-
     pub(super) fn confirm_reaction(&mut self, id: &TrackId, liked: bool) {
         if let Self::Track(row) = self
             && row.id == *id
@@ -98,16 +55,25 @@ impl Row {
         }
     }
 
-    pub(super) fn source(&self) -> Option<&str> {
+    fn entity(key: String, title: String, artists: &[String]) -> Self {
+        Self::Entity(EntityRow {
+            key,
+            title,
+            artists: artists.join(", "),
+        })
+    }
+
+    pub(super) fn entity_action(&self) -> Option<&str> {
         match self {
-            Self::Track(row) => row.drag.as_ref()?.get("source").map(String::as_str),
-            Self::Entity(_) => None,
+            Self::Track(_) => None,
+            Self::Entity(row) => Some(&row.key),
         }
     }
 
-    pub(super) fn set_adaptive(&mut self, adaptive: bool) {
-        if let Self::Track(row) = self {
-            row.set_adaptive(adaptive);
+    pub(super) fn key(&self) -> &str {
+        match self {
+            Self::Track(row) => &row.id.0,
+            Self::Entity(row) => &row.key,
         }
     }
 
@@ -117,6 +83,40 @@ impl Row {
             Self::Entity(row) => (&row.title, &row.artists),
         };
         title.to_lowercase().contains(query) || artists.to_lowercase().contains(query)
+    }
+
+    pub(super) fn reaction(&self) -> Option<(TrackId, bool)> {
+        self.track_id()
+            .map(|id| (id.clone(), !matches!(self, Self::Track(row) if row.liked)))
+    }
+
+    pub(super) fn release(release: SearchRelease) -> Self {
+        let artists = release
+            .artists
+            .into_iter()
+            .map(|artist| artist.title)
+            .collect::<Vec<String>>();
+        Self::entity(format!("album:{}", release.id.0), release.title, &artists)
+    }
+
+    pub(super) fn set_adaptive(&mut self, adaptive: bool) {
+        if let Self::Track(row) = self {
+            row.set_adaptive(adaptive);
+        }
+    }
+
+    pub(super) fn source(&self) -> Option<&str> {
+        match self {
+            Self::Track(row) => row.drag.as_ref()?.get("source").map(String::as_str),
+            Self::Entity(_) => None,
+        }
+    }
+
+    pub(super) fn track_id(&self) -> Option<&TrackId> {
+        match self {
+            Self::Track(row) => Some(&row.id),
+            Self::Entity(_) => None,
+        }
     }
 
     pub(super) fn view(&self, selected: bool) -> TableRow<'_> {
@@ -157,6 +157,23 @@ impl TrackRow {
         row
     }
 
+    fn set_adaptive(&mut self, adaptive: bool) {
+        self.drag = self
+            .choices
+            .iter()
+            .find(|choice| choice.adaptive == adaptive)
+            .map(|choice| {
+                let mut playable = Playable::new(choice.source.to_string());
+                playable.identity = Some(format!("zvuk:track:{}", self.id.0));
+                playable.title = Some(self.title.clone());
+                playable.artist = Some(self.artists.clone());
+                playable.album = self.album.clone();
+                playable.artwork = self.artwork.clone();
+                playable.choices = self.choices.clone();
+                playable.into()
+            });
+    }
+
     fn set_stream(&mut self, stream: Option<&MediaTrack>, adaptive: bool) {
         self.choices.clear();
         if let Some(url) = stream
@@ -185,23 +202,6 @@ impl TrackRow {
             }
         }
         self.set_adaptive(adaptive);
-    }
-
-    fn set_adaptive(&mut self, adaptive: bool) {
-        self.drag = self
-            .choices
-            .iter()
-            .find(|choice| choice.adaptive == adaptive)
-            .map(|choice| {
-                let mut playable = Playable::new(choice.source.to_string());
-                playable.identity = Some(format!("zvuk:track:{}", self.id.0));
-                playable.title = Some(self.title.clone());
-                playable.artist = Some(self.artists.clone());
-                playable.album = self.album.clone();
-                playable.artwork = self.artwork.clone();
-                playable.choices = self.choices.clone();
-                playable.into()
-            });
     }
 
     fn view(&self, selected: bool) -> TableRow<'_> {

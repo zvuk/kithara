@@ -27,4 +27,34 @@ capabilities rather than a library name.
 With key lock off, `build_varispeed_engine` changes duration and pitch together
 through the Glide resampler.
 
+## Usage
+
+```rust
+use kithara_bufpool::{OverallBudget, Pool, PoolConfig, PoolSlot};
+use kithara_stretch::{ElasticConfig, ElasticRequest, build_engine};
+
+#[derive(Pool)]
+struct StretchPools {
+    samples: PoolSlot<f32>,
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let pools = StretchPools::builder(OverallBudget(8 * 1024 * 1024)).samples(PoolConfig::builder().max_buffers(16).build()).build()?;
+    let config = ElasticConfig::builder()
+        .pools(pools).sample_rate(48_000).channels(2).max_source_frames(512).max_output_frames(512).build()?;
+    let mut engine = build_engine(config)?;
+
+    // Feed 128 stereo frames (256 samples) stretched across 256 output frames (512 samples).
+    let source: Vec<f32> = (0..128).flat_map(|i| { let s = (i as f32 * 0.1).sin(); [s, s] }).collect();
+    let mut output = vec![0.0_f32; 256 * 2];
+    engine.process(ElasticRequest::new(128, 256)?, &source, &mut output)?;
+
+    let mut tail = vec![0.0_f32; 512 * 2];
+    let drain = engine.flush(&mut tail)?;
+    assert!(output.iter().chain(&tail).all(|s| s.is_finite()));
+    assert!(output.iter().any(|s| s.abs() > 0.0) || drain.frames() > 0);
+    Ok(())
+}
+```
+
 See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-stretch) for the backend contract and wasm notes.

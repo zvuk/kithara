@@ -105,41 +105,22 @@ demonstrate that on a representative struct.
 
 ## API surface
 
+- `block.rs`: `BlockRange`, `ExpansionError`, `expand_blocks(src, scope_bytes, item_spans)`
+- `rewriter.rs`: `SourceRewriter::new`, `replace`, `is_empty`, `finish`
+- `outcome.rs`: `FixOutcome { writes, skipped }`
+
 ```rust
-// block.rs
-pub(crate) struct BlockRange {
-    pub(crate) bytes: Range<usize>,         // including leading/trailing trivia
-    pub(crate) item_bytes: Range<usize>,    // bare item span (for diagnostics)
-}
+use kithara_devtools_ratchet::fix::{SourceRewriter, expand_blocks};
 
-pub(crate) enum ExpansionError {
-    FloatingComment { line: usize, snippet: String },
-    SpanOutOfRange { range: Range<usize>, src_len: usize },
-    ItemsOutOfOrder,
-}
+let src = "    a: u32,\n    b: u32,\n";
+let spans = [4..10, 16..22];
+let blocks = expand_blocks(src, 0..src.len(), &spans).expect("blocks expand");
 
-pub(crate) fn expand_blocks(
-    src: &str,
-    scope_bytes: Range<usize>,        // content of the container (between { and })
-    item_spans: &[Range<usize>],      // bare item spans, in source order
-) -> Result<Vec<BlockRange>, ExpansionError>;
-
-// rewriter.rs
-pub(crate) struct SourceRewriter<'src> { /* ... */ }
-
-impl<'src> SourceRewriter<'src> {
-    pub(crate) fn new(src: &'src str) -> Self;
-    pub(crate) fn replace(&mut self, range: Range<usize>, with: impl Into<String>);
-    pub(crate) fn is_empty(&self) -> bool;
-    pub(crate) fn finish(self) -> Result<String, RewriteError>;
-}
-
-// mod.rs
-#[derive(Debug, Default)]
-pub(crate) struct FixOutcome {
-    pub(crate) writes: usize,
-    pub(crate) skipped: Vec<String>,
-}
+let mut rewriter = SourceRewriter::new(src);
+rewriter.replace(blocks[0].bytes.clone(), src[blocks[1].bytes.clone()].to_string());
+rewriter.replace(blocks[1].bytes.clone(), src[blocks[0].bytes.clone()].to_string());
+let out = rewriter.finish().expect("rewrite succeeds");
+assert_eq!(out, "    b: u32,\n    a: u32,\n");
 ```
 
 ## Consumers

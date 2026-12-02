@@ -17,3 +17,7 @@ pub use error::{LiveRecordingError, RecordingError, RecordingResult};
 pub use live::{LiveRecorder, LiveRecordingHandle, LiveRecordingReport, RecordingOutput};
 pub use sink::{PartSinkFactory, RecordingSink};
 mod consts;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

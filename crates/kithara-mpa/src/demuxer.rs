@@ -393,25 +393,6 @@ impl<'s> MpaReader<'s> {
         Ok(())
     }
 
-    fn start_pending_seek(
-        &mut self,
-        pending: PendingSeek,
-        bounds: (Timestamp, Option<Timestamp>),
-        is_seekable: bool,
-        packet_buf: &mut [u8],
-    ) -> Result<PendingSeek> {
-        let (min_ts, max_ts) = bounds;
-        match pending.mode {
-            SeekMode::Coarse if is_seekable => {
-                self.preseek_coarse(pending.required_ts, min_ts, max_ts, packet_buf)?;
-            }
-            SeekMode::Accurate => self.preseek_accurate(pending.required_ts, min_ts)?,
-            SeekMode::Coarse => (),
-        }
-
-        Ok(pending)
-    }
-
     /// Seeks using caller-provided packet scratch storage.
     ///
     /// # Errors
@@ -479,6 +460,25 @@ impl<'s> MpaReader<'s> {
             track_id: 0,
             actual_ts: self.next_packet_ts,
         })
+    }
+
+    fn start_pending_seek(
+        &mut self,
+        pending: PendingSeek,
+        bounds: (Timestamp, Option<Timestamp>),
+        is_seekable: bool,
+        packet_buf: &mut [u8],
+    ) -> Result<PendingSeek> {
+        let (min_ts, max_ts) = bounds;
+        match pending.mode {
+            SeekMode::Coarse if is_seekable => {
+                self.preseek_coarse(pending.required_ts, min_ts, max_ts, packet_buf)?;
+            }
+            SeekMode::Accurate => self.preseek_accurate(pending.required_ts, min_ts)?,
+            SeekMode::Coarse => (),
+        }
+
+        Ok(pending)
     }
 }
 
@@ -809,7 +809,7 @@ fn estimate_num_mpeg_frames(reader: &mut MediaSourceStream<'_>) -> Option<u64> {
             break total_frame_len.to_f64().zip(total_len.to_f64()).and_then(
                 |(parsed_len, total_len)| {
                     let avg_mpeg_frame_len = parsed_len / f64::from(total_frames);
-                    num_traits::NumCast::from(total_len / avg_mpeg_frame_len)
+                    num_traits::cast(total_len / avg_mpeg_frame_len)
                 },
             );
         }

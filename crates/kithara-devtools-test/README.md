@@ -20,6 +20,13 @@ Test lane resolution, nextest command construction, unit-graph census analysis, 
 
 Consumed by `kithara-devtools`, `kithara-devtools-stress`, `kithara-devtools-perf`, and `xtask` test commands.
 
+```sh
+just test run --lane=tooling
+just test census
+```
+
+Resolves configured lane flags and prints nextest execution summaries or the unit-graph test census report.
+
 ## Key Types
 
 - `TestArgs` and `NextestAction`: CLI arguments and nextest subcommand modes.

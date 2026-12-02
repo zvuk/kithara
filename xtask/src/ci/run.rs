@@ -1020,10 +1020,9 @@ mod tests {
             );
             let (outcome, steps) = resolve("apple-test", kind);
             outcome.unwrap();
-            assert_eq!(
-                steps.iter().filter(|step| step.program == "just").count(),
-                1
-            );
+            let just_steps: Vec<_> = steps.iter().filter(|step| step.program == "just").collect();
+            assert_eq!(just_steps.len(), 2);
+            assert_eq!(just_steps[1].args, ["test", "run", "--lane=apple-doc"]);
         }
         for kind in [
             PipelineKind::Main,

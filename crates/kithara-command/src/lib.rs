@@ -39,3 +39,7 @@ pub use scoped::{
     Closed, OpenError, ScopeId, ScopeSender, ScopedConfig, ScopedInbox, ScopedReceipt,
     ScopedSender, StaleScope, scoped_channel,
 };
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

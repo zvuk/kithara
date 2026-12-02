@@ -9,6 +9,9 @@ description = "Serializable modular UI model: layout and module documents, regis
 keywords = ["ui", "layout", "modular", "serde", "ron"]
 categories = ["gui", "config"]
 
+[package.metadata.kithara.doc-tests]
+features = ["gpu", "masonry"]
+
 [features]
 default = ["iced"]
 # Tests that need a graphics device. Off by default: a machine without one

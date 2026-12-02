@@ -3,10 +3,6 @@
 # workflows too until that branch merges, so it keeps every path here where
 # main expects it. Delete this once main builds in the branch's layout.
 
-# The compiler wrapper main's justfile names, relative to the checkout.
-[repository]
-rustc_wrapper = ".config/sccache/sccache"
-
 # Path-valued variables main's Linux container tells a job, at main's values.
 # Its per-runner `SCCACHE_DIR` is left out: the compiler cache is the bucket
 # the runner's credentials name, for both layouts.

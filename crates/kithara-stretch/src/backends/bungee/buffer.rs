@@ -91,17 +91,6 @@ impl InputBuffer {
         })
     }
 
-    fn clear_analysis_tail(&mut self, from: usize, end: usize) -> Result<(), ElasticError> {
-        if end <= from {
-            return Ok(());
-        }
-        let channels = usize::from(self.analysis.spec().channels);
-        for channel in 0..channels {
-            self.analysis.channel_mut(channel).map_err(signal_error)?[from..end].fill(0.0);
-        }
-        Ok(())
-    }
-
     pub(super) fn analyse(
         &mut self,
         native: &mut NativeStretcher,
@@ -155,6 +144,17 @@ impl InputBuffer {
 
     pub(super) fn clear(&mut self) {
         self.set_position(0);
+    }
+
+    fn clear_analysis_tail(&mut self, from: usize, end: usize) -> Result<(), ElasticError> {
+        if end <= from {
+            return Ok(());
+        }
+        let channels = usize::from(self.analysis.spec().channels);
+        for channel in 0..channels {
+            self.analysis.channel_mut(channel).map_err(signal_error)?[from..end].fill(0.0);
+        }
+        Ok(())
     }
 
     fn copy_available(
@@ -227,10 +227,10 @@ impl InputBuffer {
             self.dirty_frames = 0;
         }
         Ok(AnalysisInput {
-            samples: self.analysis.as_samples(),
-            channel_stride: self.analysis.stride().get(),
             mute_head,
             mute_tail,
+            samples: self.analysis.as_samples(),
+            channel_stride: self.analysis.stride().get(),
         })
     }
 

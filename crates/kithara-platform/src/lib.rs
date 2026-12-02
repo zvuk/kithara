@@ -38,3 +38,11 @@ pub use common::{
 #[cfg(all(not(target_arch = "wasm32"), feature = "flash"))]
 pub use flash::*;
 mod consts;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}
+
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/guides/performance/async.md")]
+mod guide_perf_async {}

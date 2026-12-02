@@ -46,22 +46,6 @@ impl RegionBudget {
         self.reclaimers.slots.set(reclaimers)
     }
 
-    pub(crate) fn release(&self, amount: usize) {
-        if amount > 0 {
-            let _ = self.counter.release(amount, "buffer region");
-        }
-    }
-
-    pub(crate) fn reserve(&self, amount: usize) -> Result<Reservation<'_>, BudgetSnapshot> {
-        if amount > 0 {
-            self.counter.try_acquire(amount)?;
-        }
-        Ok(Reservation {
-            amount,
-            budget: self,
-        })
-    }
-
     pub(crate) fn reclaim(&self, target: usize) -> usize {
         if target == 0 {
             return 0;
@@ -85,6 +69,22 @@ impl RegionBudget {
             }
         }
         released
+    }
+
+    pub(crate) fn release(&self, amount: usize) {
+        if amount > 0 {
+            let _ = self.counter.release(amount, "buffer region");
+        }
+    }
+
+    pub(crate) fn reserve(&self, amount: usize) -> Result<Reservation<'_>, BudgetSnapshot> {
+        if amount > 0 {
+            self.counter.try_acquire(amount)?;
+        }
+        Ok(Reservation {
+            amount,
+            budget: self,
+        })
     }
 
     pub(crate) fn same_region(&self, other: &Self) -> bool {

@@ -46,8 +46,8 @@ impl TryFrom<RawKey> for MusicalKey {
         }
         let tonic = PitchClass::try_from(raw.tonic).map_err(KeyDocumentError::Tonic)?;
         Ok(Self {
-            mode: raw.mode,
             tonic,
+            mode: raw.mode,
         })
     }
 }

@@ -11,10 +11,47 @@ wait-free SPSC ring for PCM and commands, and with atomics or `ArcSwap` for the
 state the callback reads.
 
 ```rust
-#[kithara::rtsan_forbid_blocking]
-fn process(&mut self, out: &mut [f32]) {
-    while let Some(frame) = self.cons.pop() { /* preallocated slots */ }
-    if self.shared.playing.load(Relaxed) { /* atomic, no lock */ }
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
+use kithara_test_utils::kithara;
+use ringbuf::{
+    HeapCons, HeapRb,
+    traits::{Consumer as _, Producer as _, Split as _},
+};
+
+struct Shared {
+    playing: AtomicBool,
+}
+
+struct Processor {
+    cons: HeapCons<f32>,
+    shared: Shared,
+}
+
+impl Processor {
+    #[kithara::rtsan_forbid_blocking]
+    fn process(&mut self, out: &mut [f32]) {
+        for slot in out.iter_mut() {
+            *slot = self.cons.try_pop().unwrap_or(0.0); // preallocated ring slots
+        }
+        if self.shared.playing.load(Relaxed) {
+            // Atomic read only; no locks or allocations.
+        }
+    }
+}
+
+fn main() {
+    let (mut prod, cons) = HeapRb::new(8).split();
+    assert!(prod.try_push(0.5).is_ok());
+    let mut processor = Processor {
+        cons,
+        shared: Shared {
+            playing: AtomicBool::new(true),
+        },
+    };
+    let mut out = [0.0_f32; 2];
+    processor.process(&mut out);
+    assert_eq!(out, [0.5, 0.0]);
 }
 ```
 

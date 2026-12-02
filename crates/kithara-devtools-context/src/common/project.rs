@@ -656,8 +656,8 @@ pub struct KnownFlake {
 pub enum TestFlash {}
 
 impl ToggleSchema for TestFlash {
-    const FIELDS: &'static [&'static str; 2] = &["features", "default"];
     const DEFAULT: bool = true;
+    const FIELDS: &'static [&'static str; 2] = &["features", "default"];
 }
 
 pub type TestFlashConfig = ToggleConfig<TestFlash>;
@@ -665,8 +665,8 @@ pub type TestFlashConfig = ToggleConfig<TestFlash>;
 pub enum TestNoBlock {}
 
 impl ToggleSchema for TestNoBlock {
-    const FIELDS: &'static [&'static str; 2] = &["features", "default"];
     const DEFAULT: bool = false;
+    const FIELDS: &'static [&'static str; 2] = &["features", "default"];
 }
 
 pub type TestNoBlockConfig = ToggleConfig<TestNoBlock>;
@@ -674,8 +674,8 @@ pub type TestNoBlockConfig = ToggleConfig<TestNoBlock>;
 pub enum TestLoad {}
 
 impl ToggleSchema for TestLoad {
-    const FIELDS: &'static [&'static str; 2] = &["features", "default"];
     const DEFAULT: bool = false;
+    const FIELDS: &'static [&'static str; 2] = &["features", "default"];
 }
 
 pub type TestLoadConfig = ToggleConfig<TestLoad>;
@@ -1013,6 +1013,14 @@ impl StressConfig {
             .with_context(|| format!("stress mode `{name}` is not configured"))
     }
 
+    /// Every lane some tier repeats, each once.
+    pub(crate) fn stressed_lanes(&self) -> BTreeSet<&str> {
+        self.tiers
+            .values()
+            .flat_map(|tier| tier.lanes.iter().map(String::as_str))
+            .collect()
+    }
+
     /// Resolve one configured stress tier.
     ///
     /// # Errors
@@ -1022,14 +1030,6 @@ impl StressConfig {
         self.tiers
             .get(name)
             .with_context(|| format!("stress tier `{name}` is not configured"))
-    }
-
-    /// Every lane some tier repeats, each once.
-    pub(crate) fn stressed_lanes(&self) -> BTreeSet<&str> {
-        self.tiers
-            .values()
-            .flat_map(|tier| tier.lanes.iter().map(String::as_str))
-            .collect()
     }
 
     /// A lane names the directory its evidence lands in, so listing one twice would let the second

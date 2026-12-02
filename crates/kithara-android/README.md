@@ -24,6 +24,27 @@ the platform global. The transport the application installs through
 `com.kithara.net` becomes the process's `kithara-net` `HostTransport`. Codec policy remains in `kithara-decode`; the
 player's `Java_*` entry points remain in `kithara-ffi`.
 
+## Usage
+
+Marked `no_run` because registering the runtime requires a live Android `JavaVM`
+and application `Context` handle from JNI.
+
+```rust,no_run
+use jni::{
+    JavaVM,
+    objects::{Global, JObject},
+};
+use kithara_android::{AndroidBackendError, attach_current_thread, initialize};
+
+fn init_android(
+    vm: &JavaVM,
+    context: Global<JObject<'static>>,
+) -> Result<(), AndroidBackendError> {
+    initialize(vm, context);
+    attach_current_thread()
+}
+```
+
 ## Integration
 
 [Crate contracts](https://github.com/zvuk/kithara/wiki/kithara-android).

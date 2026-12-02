@@ -8,6 +8,7 @@ mod consumed;
 mod control;
 mod harness;
 mod imports;
+mod launch;
 mod providers;
 mod queue;
 mod rows;

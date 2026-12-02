@@ -54,119 +54,6 @@ impl Default for Catalogue {
 }
 
 impl Catalogue {
-    pub(super) fn request(&self) -> Option<Request> {
-        (self.mode != Mode::Search || !self.query.trim().is_empty()).then(|| Request {
-            mode: self.mode.clone(),
-            query: self.query.trim().to_owned(),
-            scope: self.scope,
-            cursor: None,
-        })
-    }
-
-    pub(super) fn continuation(&self) -> Option<Request> {
-        if self.mode != Mode::Search {
-            return None;
-        }
-        let cursor = self.cursor.as_ref()?.clone();
-        (!cursor.is_empty()).then(|| Request {
-            mode: Mode::Search,
-            query: self.query.trim().to_owned(),
-            scope: self.scope,
-            cursor: Some(cursor),
-        })
-    }
-
-    /// The request that resumes the current node at its current progress: the
-    /// next continuation when pages were already accepted, else the fresh
-    /// request.
-    pub(super) fn resume(&self) -> Option<Request> {
-        self.continuation().or_else(|| self.request())
-    }
-
-    pub(super) fn autocomplete_query(&self) -> Option<String> {
-        (self.mode == Mode::Search && !self.query.trim().is_empty())
-            .then(|| self.query.trim().to_owned())
-    }
-
-    pub(super) fn is_search(&self) -> bool {
-        self.mode == Mode::Search
-    }
-
-    fn filter(&mut self) {
-        let query = if matches!(self.mode, Mode::Liked | Mode::Playlist(_)) {
-            self.query.trim().to_lowercase()
-        } else {
-            String::new()
-        };
-        self.visible = self
-            .rows
-            .iter()
-            .enumerate()
-            .filter(|(_, row)| row.matches(&query))
-            .map(|(index, _)| index)
-            .collect();
-        self.count = format!(
-            "{} / {}",
-            self.visible.len(),
-            self.total
-                .map_or_else(|| "\u{221e}".to_owned(), |total| total.to_string())
-        );
-    }
-
-    /// Takes the typed text; only a changed trimmed search is a new remote query.
-    pub(super) fn search(&mut self, query: &str) -> bool {
-        let remote = self.mode == Mode::Search && self.query.trim() != query.trim();
-        query.clone_into(&mut self.query);
-        if remote {
-            self.clear();
-        }
-        self.filter();
-        remote
-    }
-
-    pub(super) fn set_scope(&mut self, scope: SearchScope) -> bool {
-        if self.mode != Mode::Search || self.scope == scope {
-            return false;
-        }
-        self.scope = scope;
-        self.clear();
-        true
-    }
-
-    pub(super) fn select(&mut self, node: &str) -> Option<bool> {
-        let mode = match node {
-            consts::SEARCH => Mode::Search,
-            consts::LIKED => Mode::Liked,
-            _ => {
-                let id = node.strip_prefix(consts::PLAYLIST_PREFIX)?;
-                Mode::Playlist(PlaylistId(id.to_owned()))
-            }
-        };
-        if self.mode == mode {
-            return Some(false);
-        }
-        self.mode = mode;
-        self.query.clear();
-        self.clear();
-        Some(true)
-    }
-
-    /// Drops the loaded rows, continuation and transient search state.
-    pub(super) fn clear(&mut self) {
-        self.rows.clear();
-        self.total = None;
-        self.cursor = None;
-        self.suggestions.clear();
-        if let Some(search) = self.search.take()
-            && matches!(self.mode, Mode::Artist(_) | Mode::Album(_))
-        {
-            self.mode = Mode::Search;
-            self.query = search.query;
-            self.scope = search.scope;
-        }
-        self.filter();
-    }
-
     pub(super) fn accept(&mut self, loaded: Loaded, adaptive: bool) -> Vec<TrackId> {
         let previous = self.cursor.clone();
         let ids = match loaded {
@@ -213,13 +100,23 @@ impl Catalogue {
         ids
     }
 
-    fn replace_tracks(&mut self, tracks: Vec<Track>, adaptive: bool) -> Vec<TrackId> {
-        let ids = unique_track_ids(&tracks);
-        self.rows = tracks
-            .into_iter()
-            .map(|track| Row::new(track, None, adaptive))
-            .collect();
-        ids
+    pub(super) fn accept_suggestions(&mut self, suggestions: Vec<String>) {
+        self.suggestions = suggestions.into_iter().take(3).collect();
+    }
+
+    pub(super) fn analysis_key(&self, row: usize) -> Option<&str> {
+        self.rows.get(*self.visible.get(row)?)?.source()
+    }
+
+    fn append_entities(&mut self, rows: impl Iterator<Item = Row>) -> usize {
+        let mut known: HashSet<String> = self.rows.iter().map(|row| row.key().to_owned()).collect();
+        let before = self.rows.len();
+        for row in rows {
+            if known.insert(row.key().to_owned()) {
+                self.rows.push(row);
+            }
+        }
+        self.rows.len() - before
     }
 
     fn append_tracks(&mut self, tracks: Vec<Track>, adaptive: bool) -> Vec<TrackId> {
@@ -238,15 +135,63 @@ impl Catalogue {
         added
     }
 
-    fn append_entities(&mut self, rows: impl Iterator<Item = Row>) -> usize {
-        let mut known: HashSet<String> = self.rows.iter().map(|row| row.key().to_owned()).collect();
-        let before = self.rows.len();
-        for row in rows {
-            if known.insert(row.key().to_owned()) {
-                self.rows.push(row);
-            }
+    pub(super) fn autocomplete_query(&self) -> Option<String> {
+        (self.mode == Mode::Search && !self.query.trim().is_empty())
+            .then(|| self.query.trim().to_owned())
+    }
+
+    pub(super) fn back(&mut self) -> bool {
+        if !matches!(self.mode, Mode::Artist(_) | Mode::Album(_)) {
+            return false;
         }
-        self.rows.len() - before
+        let Some(search) = self.search.take() else {
+            return false;
+        };
+        self.mode = Mode::Search;
+        self.query = search.query;
+        self.scope = search.scope;
+        self.rows = search.rows;
+        self.total = search.total;
+        self.cursor = search.cursor;
+        self.suggestions = search.suggestions;
+        self.filter();
+        true
+    }
+
+    /// Drops the loaded rows, continuation and transient search state.
+    pub(super) fn clear(&mut self) {
+        self.rows.clear();
+        self.total = None;
+        self.cursor = None;
+        self.suggestions.clear();
+        if let Some(search) = self.search.take()
+            && matches!(self.mode, Mode::Artist(_) | Mode::Album(_))
+        {
+            self.mode = Mode::Search;
+            self.query = search.query;
+            self.scope = search.scope;
+        }
+        self.filter();
+    }
+
+    pub(super) fn confirm_reaction(&mut self, id: &TrackId, liked: bool) -> bool {
+        for row in &mut self.rows {
+            row.confirm_reaction(id, liked);
+        }
+        self.mode == Mode::Liked
+    }
+
+    pub(super) fn continuation(&self) -> Option<Request> {
+        if self.mode != Mode::Search {
+            return None;
+        }
+        let cursor = self.cursor.as_ref()?.clone();
+        (!cursor.is_empty()).then(|| Request {
+            mode: Mode::Search,
+            query: self.query.trim().to_owned(),
+            scope: self.scope,
+            cursor: Some(cursor),
+        })
     }
 
     pub(super) fn enrich(&mut self, streams: Vec<MediaTrack>, adaptive: bool) {
@@ -261,12 +206,33 @@ impl Catalogue {
         }
     }
 
-    pub(super) fn accept_suggestions(&mut self, suggestions: Vec<String>) {
-        self.suggestions = suggestions.into_iter().take(3).collect();
+    fn filter(&mut self) {
+        let query = if matches!(self.mode, Mode::Liked | Mode::Playlist(_)) {
+            self.query.trim().to_lowercase()
+        } else {
+            String::new()
+        };
+        self.visible = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.matches(&query))
+            .map(|(index, _)| index)
+            .collect();
+        self.count = format!(
+            "{} / {}",
+            self.visible.len(),
+            self.total
+                .map_or_else(|| "\u{221e}".to_owned(), |total| total.to_string())
+        );
     }
 
-    pub(super) fn suggestion(&self, slot: usize) -> Option<&str> {
-        self.suggestions.get(slot).map(String::as_str)
+    pub(super) fn is_empty(&self) -> bool {
+        self.visible.is_empty()
+    }
+
+    pub(super) fn is_search(&self) -> bool {
+        self.mode == Mode::Search
     }
 
     pub(super) fn open(&mut self, action: &str) -> bool {
@@ -298,24 +264,6 @@ impl Catalogue {
         true
     }
 
-    pub(super) fn back(&mut self) -> bool {
-        if !matches!(self.mode, Mode::Artist(_) | Mode::Album(_)) {
-            return false;
-        }
-        let Some(search) = self.search.take() else {
-            return false;
-        };
-        self.mode = Mode::Search;
-        self.query = search.query;
-        self.scope = search.scope;
-        self.rows = search.rows;
-        self.total = search.total;
-        self.cursor = search.cursor;
-        self.suggestions = search.suggestions;
-        self.filter();
-        true
-    }
-
     pub(super) fn reaction(&self, id: &str) -> Option<(TrackId, bool)> {
         self.visible
             .iter()
@@ -324,19 +272,6 @@ impl Catalogue {
                 let reaction = row.reaction()?;
                 (reaction.0.0 == id).then_some(reaction)
             })
-    }
-
-    pub(super) fn set_adaptive(&mut self, adaptive: bool) {
-        for row in &mut self.rows {
-            row.set_adaptive(adaptive);
-        }
-    }
-
-    pub(super) fn confirm_reaction(&mut self, id: &TrackId, liked: bool) -> bool {
-        for row in &mut self.rows {
-            row.confirm_reaction(id, liked);
-        }
-        self.mode == Mode::Liked
     }
 
     pub(super) fn read(&self, endpoint: &str) -> Option<ReadValue<'_>> {
@@ -364,8 +299,29 @@ impl Catalogue {
         })
     }
 
-    pub(super) fn analysis_key(&self, row: usize) -> Option<&str> {
-        self.rows.get(*self.visible.get(row)?)?.source()
+    fn replace_tracks(&mut self, tracks: Vec<Track>, adaptive: bool) -> Vec<TrackId> {
+        let ids = unique_track_ids(&tracks);
+        self.rows = tracks
+            .into_iter()
+            .map(|track| Row::new(track, None, adaptive))
+            .collect();
+        ids
+    }
+
+    pub(super) fn request(&self) -> Option<Request> {
+        (self.mode != Mode::Search || !self.query.trim().is_empty()).then(|| Request {
+            mode: self.mode.clone(),
+            query: self.query.trim().to_owned(),
+            scope: self.scope,
+            cursor: None,
+        })
+    }
+
+    /// The request that resumes the current node at its current progress: the
+    /// next continuation when pages were already accepted, else the fresh
+    /// request.
+    pub(super) fn resume(&self) -> Option<Request> {
+        self.continuation().or_else(|| self.request())
     }
 
     pub(super) fn row_key(&self, row: usize) -> Option<&str> {
@@ -382,8 +338,52 @@ impl Catalogue {
             .collect()
     }
 
-    pub(super) fn is_empty(&self) -> bool {
-        self.visible.is_empty()
+    /// Takes the typed text; only a changed trimmed search is a new remote query.
+    pub(super) fn search(&mut self, query: &str) -> bool {
+        let remote = self.mode == Mode::Search && self.query.trim() != query.trim();
+        query.clone_into(&mut self.query);
+        if remote {
+            self.clear();
+        }
+        self.filter();
+        remote
+    }
+
+    pub(super) fn select(&mut self, node: &str) -> Option<bool> {
+        let mode = match node {
+            consts::SEARCH => Mode::Search,
+            consts::LIKED => Mode::Liked,
+            _ => {
+                let id = node.strip_prefix(consts::PLAYLIST_PREFIX)?;
+                Mode::Playlist(PlaylistId(id.to_owned()))
+            }
+        };
+        if self.mode == mode {
+            return Some(false);
+        }
+        self.mode = mode;
+        self.query.clear();
+        self.clear();
+        Some(true)
+    }
+
+    pub(super) fn set_adaptive(&mut self, adaptive: bool) {
+        for row in &mut self.rows {
+            row.set_adaptive(adaptive);
+        }
+    }
+
+    pub(super) fn set_scope(&mut self, scope: SearchScope) -> bool {
+        if self.mode != Mode::Search || self.scope == scope {
+            return false;
+        }
+        self.scope = scope;
+        self.clear();
+        true
+    }
+
+    pub(super) fn suggestion(&self, slot: usize) -> Option<&str> {
+        self.suggestions.get(slot).map(String::as_str)
     }
 }
 

@@ -2,7 +2,7 @@ use std::{
     any::Any,
     collections::{BTreeMap, HashMap},
     fs,
-    io::{self, Write},
+    io::{self, ErrorKind, Write},
     path::{Path, PathBuf},
 };
 
@@ -33,12 +33,16 @@ impl Store {
         })
     }
 
+    fn malformed(&self) -> Error {
+        Error::BadStoreFormat(self.path.display().to_string())
+    }
+
     /// The overlay and the secrets it holds; a missing or empty file holds
     /// none.
     fn read(&self) -> Result<(Mapping, Values)> {
         let text = match fs::read_to_string(&self.path) {
             Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+            Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
             Err(error) => return Err(platform(error)),
         };
         let document = match serde_yaml_ng::from_str(&text).map_err(|_| self.malformed())? {
@@ -54,6 +58,15 @@ impl Store {
         Ok((document, values))
     }
 
+    fn replace(&self, bytes: &[u8]) -> io::Result<()> {
+        let dir = self.path.parent().ok_or(ErrorKind::InvalidInput)?;
+        let mut file = NamedTempFile::new_in(dir)?;
+        file.write_all(bytes)?;
+        file.as_file().sync_all()?;
+        file.persist(&self.path)?;
+        Ok(())
+    }
+
     fn write(&self, mut document: Mapping, values: &Values) -> Result<()> {
         let section = serde_yaml_ng::to_value(values)
             .map_err(|error| Error::PlatformFailure(error.into()))?;
@@ -62,28 +75,11 @@ impl Store {
             .map_err(|error| Error::PlatformFailure(error.into()))?;
         self.replace(text.as_bytes()).map_err(platform)
     }
-
-    fn replace(&self, bytes: &[u8]) -> io::Result<()> {
-        let dir = self.path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-        let mut file = NamedTempFile::new_in(dir)?;
-        file.write_all(bytes)?;
-        file.as_file().sync_all()?;
-        file.persist(&self.path)?;
-        Ok(())
-    }
-
-    fn malformed(&self) -> Error {
-        Error::BadStoreFormat(self.path.display().to_string())
-    }
 }
 
 impl CredentialStoreApi for Store {
-    fn vendor(&self) -> String {
-        String::from("kithara overlay")
-    }
-
-    fn id(&self) -> String {
-        self.path.display().to_string()
+    fn as_any(&self) -> &dyn Any {
+        self
     }
 
     fn build(
@@ -98,8 +94,12 @@ impl CredentialStoreApi for Store {
         })))
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
+    fn id(&self) -> String {
+        self.path.display().to_string()
+    }
+
+    fn vendor(&self) -> String {
+        String::from("kithara overlay")
     }
 }
 
@@ -110,20 +110,8 @@ struct Secret {
 }
 
 impl CredentialApi for Secret {
-    fn set_secret(&self, secret: &[u8]) -> Result<()> {
-        let value = String::from_utf8(secret.to_vec())
-            .map_err(|error| Error::BadEncoding(error.into_bytes()))?;
-        let (document, mut values) = self.store.read()?;
-        values.insert(self.key.clone(), value);
-        self.store.write(document, &values)
-    }
-
-    fn get_secret(&self) -> Result<Vec<u8>> {
-        let (_, mut values) = self.store.read()?;
-        values
-            .remove(&self.key)
-            .map(String::into_bytes)
-            .ok_or(Error::NoEntry)
+    fn as_any(&self) -> &dyn Any {
+        self
     }
 
     fn delete_credential(&self) -> Result<()> {
@@ -136,17 +124,29 @@ impl CredentialApi for Secret {
         self.get_secret().map(|_| None)
     }
 
+    fn get_secret(&self) -> Result<Vec<u8>> {
+        let (_, mut values) = self.store.read()?;
+        values
+            .remove(&self.key)
+            .map(String::into_bytes)
+            .ok_or(Error::NoEntry)
+    }
+
     fn get_specifiers(&self) -> Option<(String, String)> {
         None
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
+    fn set_secret(&self, secret: &[u8]) -> Result<()> {
+        let value = String::from_utf8(secret.to_vec())
+            .map_err(|error| Error::BadEncoding(error.into_bytes()))?;
+        let (document, mut values) = self.store.read()?;
+        values.insert(self.key.clone(), value);
+        self.store.write(document, &values)
     }
 }
 
 fn platform(error: io::Error) -> Error {
-    if error.kind() == io::ErrorKind::PermissionDenied {
+    if error.kind() == ErrorKind::PermissionDenied {
         Error::NoStorageAccess(error.into())
     } else {
         Error::PlatformFailure(error.into())

@@ -18,11 +18,14 @@ Internal workspace-hack crate managed by [cargo-hakari](https://docs.rs/cargo-ha
 
 `Cargo.toml` and `src/lib.rs` are auto-generated. Do not edit manually. To regenerate:
 
-```bash
-cargo install cargo-hakari --locked
+```sh
+just deps hakari
+just deps hakari-check
 cargo hakari generate
 cargo hakari manage-deps
 ```
+
+Prints feature-unification status across workspace targets (`hakari-check` fails when `kithara-workspace-hack` is out of date).
 
 Run after adding or removing workspace dependencies, or when CI flags hakari drift.
 
