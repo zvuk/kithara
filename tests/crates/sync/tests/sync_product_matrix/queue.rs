@@ -99,7 +99,6 @@ fn ryabina_listening_grid(model: &BeatGridModel) -> BeatGridModel {
         state: shape.state,
         bpm: shape.bpm,
         beats: shape.beats,
-        downbeats: shape.downbeats,
         meter: shape.meter,
         ..model.as_raw().clone()
     };
@@ -130,16 +129,15 @@ fn prepared_ryabina_shape_preserves_coordinates_and_inherited_fields() {
         let frame = (seconds * 60.0 / 132.0 * f64::from(RATE)).round();
         assert_eq!(beat.at.to_bits(), (frame / f64::from(RATE)).to_bits());
         assert_eq!(beat.ordinal, ordinal);
-        assert_eq!(beat.confidence, None);
     }
     let meter = raw.meter.expect("manual meter");
     assert_eq!(meter.beats_per_bar.get(), 4);
     assert_eq!(meter.origin_beat_ordinal, 0);
-    assert_eq!(raw.downbeats.len(), 129);
-    for (downbeat, beat) in raw.downbeats.iter().zip(raw.beats.iter().step_by(4)) {
+    let downbeats = model.geometry().downbeats();
+    assert_eq!(downbeats.len(), 129);
+    for (downbeat, beat) in downbeats.iter().zip(raw.beats.iter().step_by(4)) {
         assert_eq!(downbeat.at.to_bits(), beat.at.to_bits());
-        assert_eq!(downbeat.beat_ordinal, beat.ordinal);
-        assert_eq!(downbeat.confidence, None);
+        assert_eq!(downbeat.ordinal, beat.ordinal);
     }
 }
 
@@ -356,12 +354,15 @@ fn intervals(
 }
 
 fn entry_boundary(voice: &Voice) -> Duration {
-    let raw = voice.declared.model().as_raw();
+    let model = voice.declared.model();
+    let raw = model.as_raw();
     let at_or_after = |seconds| {
         Duration::try_from_secs_f64(seconds).expect("finite declared beat time") >= voice.entry
     };
     let seconds = if raw.meter.is_some() {
-        raw.downbeats
+        model
+            .geometry()
+            .downbeats()
             .iter()
             .find(|beat| at_or_after(beat.at))
             .expect("a declared downbeat covers the requested entry")
@@ -3384,9 +3385,6 @@ async fn capture_music(
         let voice = &voices[2];
         let mut displaced = voice.declared.model().as_raw().clone();
         for beat in &mut displaced.beats {
-            beat.at += 1.0 / f64::from(RATE);
-        }
-        for beat in &mut displaced.downbeats {
             beat.at += 1.0 / f64::from(RATE);
         }
         let displaced =

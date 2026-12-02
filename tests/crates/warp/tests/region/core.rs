@@ -406,7 +406,6 @@ pub(super) fn asset_grid_over(
     let origin = kithara::beat::GridBeat {
         at: *first / rate,
         ordinal: 0,
-        confidence: Some(1.0),
     };
     let mut end = *first;
     let mut ordinal = 0;
@@ -420,7 +419,6 @@ pub(super) fn asset_grid_over(
         kithara::beat::GridBeat {
             at: end / rate,
             ordinal,
-            confidence: Some(1.0),
         }
     });
     let model = kithara::beat::BeatGridModel::try_from(kithara::beat::RawBeatGrid {
@@ -431,7 +429,6 @@ pub(super) fn asset_grid_over(
         duration: None,
         bpm: rate * 60.0 / last_spacing,
         beats: std::iter::once(origin).chain(span_ends).collect(),
-        downbeats: Vec::new(),
         meter: None,
     })
     .expect("fixture marked beats form a valid model");

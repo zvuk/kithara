@@ -283,7 +283,6 @@ fn a_beat_on_the_measured_duration_stays_inside_the_source_extent() {
     raw.beats.push(GridBeat {
         at: LAST_BEAT,
         ordinal: 21,
-        confidence: None,
     });
     raw.duration = Some(LAST_BEAT);
     assert!((LAST_BEAT * 48_000.0).fract() > 0.0);

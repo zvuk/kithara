@@ -1,8 +1,7 @@
 use std::num::NonZeroU16;
 
 use kithara_beat::{
-    BeatGridError, BeatGridModel, BeatGridState, GridBeat, GridDownbeat, RawBeatGrid,
-    SCHEMA_VERSION,
+    BeatGridError, BeatGridModel, BeatGridState, GridBeat, RawBeatGrid, SCHEMA_VERSION,
 };
 use kithara_signal::{AudioSpec, SignalError};
 use kithara_sync::Meter;
@@ -76,11 +75,10 @@ impl TryFrom<&TrackAnalysis> for BeatGridModel {
             .transpose()?;
         let (mut placed, bpm) = place(snapshot, rate, bpm, duration, origin);
         placed.retain(|(_, beat)| !duration.is_some_and(|duration| beat.at > duration));
-        let (downbeats, meter) = bars(snapshot, &placed);
+        let meter = bars(snapshot, &placed);
         Ok(Self::try_from(RawBeatGrid {
             duration,
             bpm,
-            downbeats,
             meter,
             schema_version: SCHEMA_VERSION,
             model_id: analysis.token().as_str().to_owned(),
@@ -106,13 +104,11 @@ fn place(
     let markers: Vec<(u64, GridBeat)> = artifact
         .beats()
         .iter()
-        .zip(artifact.beat_confidence())
-        .filter_map(|(frame, confidence)| {
+        .filter_map(|frame| {
             let frame_after_origin = frame.checked_sub(origin)?;
             let beat = GridBeat {
                 at: seconds(frame_after_origin, rate),
                 ordinal: 0,
-                confidence: *confidence,
             };
             Some((*frame, beat))
         })
@@ -121,56 +117,33 @@ fn place(
     fit::place(&markers, bpm)
 }
 
-/// The bar lines the detected ones agree on, each named by the beat it falls
-/// on, and the meter they keep.
+/// The meter the detected bar lines agree on.
 ///
-/// Only a detected bar line on a placed beat votes; the bar and phase the
-/// votes agree on then name every placed beat of that phase a bar line, so a
-/// bar the detector skipped is stated without a confidence of its own and a
-/// bar line on the wrong beat is left out. Votes that agree on nothing state
-/// no bars at all.
-fn bars(snapshot: &BeatSnapshot, placed: &[(u64, GridBeat)]) -> (Vec<GridDownbeat>, Option<Meter>) {
+/// Only a detected bar line on a placed beat votes; votes that agree on
+/// nothing state no meter at all.
+fn bars(snapshot: &BeatSnapshot, placed: &[(u64, GridBeat)]) -> Option<Meter> {
     let artifact = snapshot.artifact();
-    let heard: Vec<(usize, Option<f32>)> = artifact
+    let votes = artifact
         .downbeats()
         .iter()
         .zip(artifact.downbeat_confidence().iter())
-        .filter_map(|(frame, confidence)| {
-            let index = placed
-                .binary_search_by_key(frame, |(placed, _)| *placed)
-                .ok()?;
-            Some((index, *confidence))
-        })
-        .collect();
-    let votes = heard
-        .iter()
         .filter(|(_, confidence)| confidence.is_some())
-        .map(|(index, _)| placed[*index].1.ordinal);
-    let Some((bar, phase)) = voted_bar(votes) else {
-        return (Vec::new(), None);
-    };
-    let downbeats: Vec<GridDownbeat> = placed
-        .iter()
-        .enumerate()
-        .filter(|(_, (_, beat))| beat.ordinal.rem_euclid(bar) == phase)
-        .map(|(index, (_, beat))| GridDownbeat {
-            at: beat.at,
-            beat_ordinal: beat.ordinal,
-            confidence: heard
-                .binary_search_by_key(&index, |(heard, _)| *heard)
+        .filter_map(|(frame, _)| {
+            placed
+                .binary_search_by_key(frame, |(placed, _)| *placed)
                 .ok()
-                .and_then(|found| heard[found].1),
         })
-        .collect();
-    let meter = bar
-        .to_u16()
+        .map(|index| placed[index].1.ordinal);
+    let (bar, phase) = voted_bar(votes)?;
+    let first = placed
+        .iter()
+        .find(|(_, beat)| beat.ordinal.rem_euclid(bar) == phase)?;
+    bar.to_u16()
         .and_then(NonZeroU16::new)
-        .zip(downbeats.first())
-        .map(|(beats_per_bar, first)| Meter {
+        .map(|beats_per_bar| Meter {
             beats_per_bar,
-            origin_beat_ordinal: first.beat_ordinal,
-        });
-    (downbeats, meter)
+            origin_beat_ordinal: first.1.ordinal,
+        })
 }
 
 /// A frame the timeline cannot represent becomes a position the contract

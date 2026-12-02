@@ -978,6 +978,56 @@ impl RefCollector<'_> {
         }
     }
 
+    fn record_serde_paths(&mut self, attribute: &Attribute) {
+        if !attribute.path().is_ident("serde") {
+            return;
+        }
+        let Ok(arguments) =
+            attribute.parse_args_with(Punctuated::<Meta, token::Comma>::parse_terminated)
+        else {
+            return;
+        };
+        for argument in arguments {
+            let Meta::NameValue(value) = argument else {
+                continue;
+            };
+            if ![
+                "default",
+                "deserialize_with",
+                "serialize_with",
+                "with",
+                "skip_serializing_if",
+                "getter",
+                "remote",
+                "crate",
+                "from",
+                "try_from",
+                "into",
+            ]
+            .iter()
+            .any(|key| value.path.is_ident(key))
+            {
+                continue;
+            }
+            let Expr::Lit(literal) = value.value else {
+                continue;
+            };
+            let syn::Lit::Str(path) = literal.lit else {
+                continue;
+            };
+            if ["from", "try_from", "into"]
+                .iter()
+                .any(|key| value.path.is_ident(key))
+            {
+                if let Ok(ty) = path.parse::<Type>() {
+                    self.visit_type(&ty);
+                }
+            } else if let Ok(path) = path.parse::<syn::Path>() {
+                self.visit_path(&path);
+            }
+        }
+    }
+
     fn record_workspace_fields(&mut self, fields: &Fields) {
         for field in fields {
             if self.type_is_workspace(&field.ty)
@@ -1097,6 +1147,7 @@ impl<'ast> Visit<'ast> for RefCollector<'_> {
         if let Meta::List(list) = &a.meta {
             self.record_tokens(&list.tokens);
         }
+        self.record_serde_paths(a);
     }
 
     fn visit_expr_method_call(&mut self, mc: &'ast syn::ExprMethodCall) {
@@ -1344,6 +1395,99 @@ mod tests {
             !refs.prod.contains("imported_leaf"),
             "normal mode must not start counting use-tree leaves"
         );
+    }
+
+    #[test]
+    fn serde_path_arguments_reference_their_helpers() {
+        let refs = collect_refs(
+            r#"
+            #[serde(default = "defaults::model_default", remote = "foreign::RemoteModel", crate = "serde_api")]
+            struct Record {
+                #[serde(default, deserialize_with = "super::wire::read_beats::<BeatItem>")]
+                beats: Vec<f64>,
+                #[serde(serialize_with = "wire::write_beats", skip_serializing_if = "wire::absent_beats")]
+                observed: Vec<f64>,
+                #[serde(with = "wire::beat_codec")]
+                encoded: Vec<f64>,
+                #[serde(getter = "Record::get_beats")]
+                private: Vec<f64>,
+            }
+            #[serde(from = "wire::SourceModel")]
+            struct Imported;
+            #[serde(try_from = "wire::CheckedModel")]
+            struct Checked;
+            #[serde(into = "wire::TargetModel")]
+            struct Exported;
+            "#,
+            false,
+        );
+
+        for name in [
+            "model_default",
+            "RemoteModel",
+            "serde_api",
+            "read_beats",
+            "BeatItem",
+            "write_beats",
+            "absent_beats",
+            "beat_codec",
+            "get_beats",
+            "SourceModel",
+            "CheckedModel",
+            "TargetModel",
+        ] {
+            assert!(refs.prod.contains(name), "serde path must reference {name}");
+        }
+    }
+
+    #[test]
+    fn serde_names_and_other_strings_do_not_reference_helpers() {
+        let refs = collect_refs(
+            r#"
+            struct Record {
+                #[serde(rename = "wire::renamed_beats", alias = "wire::alias_beats")]
+                beats: Vec<f64>,
+                #[other(deserialize_with = "wire::unrelated_helper")]
+                other: Vec<f64>,
+            }
+            fn label() {
+                let _ = "wire::literal_helper";
+            }
+            "#,
+            false,
+        );
+
+        for name in [
+            "renamed_beats",
+            "alias_beats",
+            "unrelated_helper",
+            "literal_helper",
+        ] {
+            assert!(
+                !refs.prod.contains(name),
+                "plain string must not reference {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn serde_paths_preserve_test_and_ignored_crate_classification() {
+        let source = r#"
+            #[cfg(test)]
+            mod tests {
+                struct Record {
+                    #[serde(deserialize_with = "kithara_devtools::wire::read_test_beats")]
+                    beats: Vec<f64>,
+                }
+            }
+            "#;
+        let refs = collect_refs(source, false);
+        assert!(refs.test.contains("read_test_beats"));
+        assert!(!refs.prod.contains("read_test_beats"));
+
+        let ignored = collect_refs(source, true);
+        assert!(!ignored.test.contains("read_test_beats"));
+        assert!(!ignored.prod.contains("read_test_beats"));
     }
 
     #[test]

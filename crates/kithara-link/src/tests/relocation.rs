@@ -25,7 +25,7 @@ fn unity_alignment(seq: Seq, to: Position, at: SessionFrame) -> [(Seq, Command);
 fn final_grid_without_beats() -> BeatGridModel {
     let mut raw = grid(24_000, 0, None, 24_000).as_raw().clone();
     raw.beats.clear();
-    raw.downbeats.clear();
+    raw.meter = None;
     BeatGridModel::try_from(raw).expect("consistent grid")
 }
 

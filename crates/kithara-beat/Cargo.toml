@@ -82,3 +82,7 @@ workspace = true
 name = "spectral"
 harness = false
 required-features = ["dsp"]
+
+[[bench]]
+name = "grid"
+harness = false

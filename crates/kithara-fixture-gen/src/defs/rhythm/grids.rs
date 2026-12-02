@@ -1,13 +1,13 @@
 use std::num::NonZeroU16;
 
 use kithara_analysis::{
-    BeatGridModel, BeatGridState, GRID_SCHEMA_VERSION, GridBeat, GridDownbeat, Meter, RawBeatGrid,
+    BeatGridModel, BeatGridState, GRID_SCHEMA_VERSION, GridBeat, Meter, RawBeatGrid,
 };
 use kithara_test_macros as kithara;
 use num_traits::AsPrimitive;
 
 #[kithara::asset(
-    ext = "json", content_type = "application/json", embed, format = synthetic_grid
+    ext = "json", content_type = "application/json", embed, format = grid_format
 )]
 #[case::default()]
 fn synthetic_grid() -> Vec<u8> {
@@ -23,15 +23,6 @@ fn synthetic_grid() -> Vec<u8> {
             .map(|ordinal| GridBeat {
                 at: f64::from(ordinal) * spacing,
                 ordinal: i64::from(ordinal),
-                confidence: Some(1.0),
-            })
-            .collect(),
-        downbeats: (1..24_u32)
-            .step_by(4)
-            .map(|ordinal| GridDownbeat {
-                at: f64::from(ordinal) * spacing,
-                beat_ordinal: i64::from(ordinal),
-                confidence: Some(1.0),
             })
             .collect(),
         meter: Some(Meter {
@@ -43,7 +34,9 @@ fn synthetic_grid() -> Vec<u8> {
     serde_json::to_vec(&model).expect("synthetic grid serializes")
 }
 
-#[kithara::asset(ext = "json", content_type = "application/json", embed)]
+#[kithara::asset(
+    ext = "json", content_type = "application/json", embed, format = grid_format
+)]
 #[case::default()]
 fn ryabina_listening_grid() -> Vec<u8> {
     let beats: Vec<_> = (0..=512_i64)
@@ -53,7 +46,6 @@ fn ryabina_listening_grid() -> Vec<u8> {
             GridBeat {
                 at: frame / 48_000.0,
                 ordinal,
-                confidence: None,
             }
         })
         .collect();
@@ -64,15 +56,6 @@ fn ryabina_listening_grid() -> Vec<u8> {
         state: BeatGridState::Provisional,
         duration: None,
         bpm: 132.0,
-        downbeats: beats
-            .iter()
-            .filter(|beat| beat.ordinal.rem_euclid(4) == 0)
-            .map(|beat| GridDownbeat {
-                at: beat.at,
-                beat_ordinal: beat.ordinal,
-                confidence: None,
-            })
-            .collect(),
         beats,
         meter: Some(Meter {
             beats_per_bar: NonZeroU16::new(4).expect("four beats per candidate bar"),
@@ -81,4 +64,10 @@ fn ryabina_listening_grid() -> Vec<u8> {
     })
     .expect("the manual listening score is coherent");
     serde_json::to_vec(&model).expect("manual listening score serializes")
+}
+
+fn grid_format() -> Vec<u8> {
+    let mut bytes = synthetic_grid();
+    bytes.extend_from_slice(&ryabina_listening_grid());
+    bytes
 }

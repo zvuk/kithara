@@ -7,7 +7,7 @@ use std::{
 
 use kithara_assets::AssetStore;
 use kithara_audio::AudioObserverSlot;
-use kithara_beat::{BeatGridModel, BeatGridState, GridBeat, GridDownbeat, RawBeatGrid};
+use kithara_beat::{BeatGridModel, BeatGridState, GridBeat, RawBeatGrid};
 use kithara_command::{
     Batch, ChannelConfig, Inbox, Outcome, Rejection, Sender, Seq, When, channel,
 };
@@ -63,7 +63,6 @@ pub(super) fn grid(
 ) -> BeatGridModel {
     let beats: Vec<_> = (0..=(covered - first) / beat_frames)
         .map(|ordinal| GridBeat {
-            confidence: None,
             at: f64::from(first + ordinal * beat_frames) / 48_000.0,
             ordinal: i64::from(ordinal),
         })
@@ -72,30 +71,14 @@ pub(super) fn grid(
         beats_per_bar: NonZeroU16::new(count).expect("test meter"),
         origin_beat_ordinal: origin,
     });
-    let downbeats = beats
-        .iter()
-        .filter(|beat| {
-            meter.is_some_and(|meter| {
-                (beat.ordinal - meter.origin_beat_ordinal)
-                    .rem_euclid(i64::from(meter.beats_per_bar.get()))
-                    == 0
-            })
-        })
-        .map(|beat| GridDownbeat {
-            confidence: None,
-            at: beat.at,
-            beat_ordinal: beat.ordinal,
-        })
-        .collect();
     BeatGridModel::try_from(RawBeatGrid {
         state: BeatGridState::Final,
         duration: Some(f64::from(covered.max(480_000)) / 48_000.0),
         meter,
         model_id: "link-contract".into(),
         beats,
-        downbeats,
         bpm: 60.0 * 48_000.0 / f64::from(beat_frames),
-        schema_version: 1,
+        schema_version: kithara_beat::SCHEMA_VERSION,
         revision: 0,
     })
     .expect("consistent test grid")
