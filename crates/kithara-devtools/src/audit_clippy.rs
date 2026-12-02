@@ -1,5 +1,6 @@
 use std::{
     collections::BTreeMap,
+    fmt::Write as _,
     io::Cursor,
     process::{Command, Stdio},
 };
@@ -7,11 +8,15 @@ use std::{
 use anyhow::{Context, Result, bail};
 use cargo_metadata::{
     Message,
-    diagnostic::{Diagnostic, DiagnosticLevel},
+    diagnostic::{Applicability, Diagnostic, DiagnosticLevel},
 };
 use clap::Args;
 
-use crate::{Ctx, common::report::print_check_block, util::ensure_clean_tree};
+use crate::{
+    Ctx,
+    common::report::{autofix_note, print_autofix, print_check_block},
+    util::ensure_clean_tree,
+};
 
 #[derive(Debug, Args)]
 pub struct AuditClippyArgs {
@@ -145,9 +150,17 @@ struct Diagnostics {
 
 impl Diagnostics {
     fn record(&mut self, diagnostic: Diagnostic) {
+        let autofix = has_machine_applicable_fix(&diagnostic);
         if diagnostic.level == DiagnosticLevel::Error {
-            self.errors
-                .push(diagnostic.rendered.unwrap_or(diagnostic.message));
+            let mut rendered = diagnostic.rendered.unwrap_or(diagnostic.message);
+            if autofix {
+                let _ = writeln!(
+                    rendered,
+                    "\n{}",
+                    autofix_note("just lint audit-clippy --fix")
+                );
+            }
+            self.errors.push(rendered);
             return;
         }
         let Some(code) = diagnostic.code.map(|code| code.code) else {
@@ -157,9 +170,11 @@ impl Diagnostics {
             return;
         }
         let group = self.advisory.entry(code).or_insert_with(|| RuleGroup {
+            autofix: false,
             message: diagnostic.message.clone(),
             hits: Vec::new(),
         });
+        group.autofix |= autofix;
         let span = diagnostic
             .spans
             .iter()
@@ -179,8 +194,27 @@ impl Diagnostics {
 }
 
 struct RuleGroup {
+    autofix: bool,
     message: String,
     hits: Vec<String>,
+}
+
+impl RuleGroup {
+    fn autofix_hint(&self) -> Option<&'static str> {
+        self.autofix.then_some("just lint audit-clippy --fix")
+    }
+}
+
+fn has_machine_applicable_fix(diagnostic: &Diagnostic) -> bool {
+    let mut replacement = false;
+    let mut applicable = true;
+    for span in &diagnostic.spans {
+        if span.suggested_replacement.is_some() {
+            replacement = true;
+            applicable &= span.suggestion_applicability == Some(Applicability::MachineApplicable);
+        }
+    }
+    replacement && applicable || diagnostic.children.iter().any(has_machine_applicable_fix)
 }
 
 fn print_grouped(groups: &BTreeMap<String, RuleGroup>) {
@@ -206,6 +240,7 @@ fn print_grouped(groups: &BTreeMap<String, RuleGroup>) {
             Some(group.message.trim()),
             group.hits.iter().map(|location| (location, None)),
         );
+        print_autofix(group.autofix_hint());
     }
 
     println!();
@@ -261,6 +296,68 @@ mod tests {
             "rendered": format!("{level}: {code}\n"),
         }))
         .expect("diagnostic json")
+    }
+
+    #[test]
+    fn autofix_hint_requires_machine_applicable_replacements() {
+        for applicability in [
+            "MachineApplicable",
+            "MaybeIncorrect",
+            "HasPlaceholders",
+            "Unspecified",
+        ] {
+            let mut finding = diagnostic("warning", "clippy::example");
+            let child: Diagnostic = serde_json::from_value(serde_json::json!({
+                "message": "replace", "code": null, "level": "help", "children": [], "rendered": null,
+                "spans": [{
+                    "file_name": "example.rs", "byte_start": 0, "byte_end": 1,
+                    "line_start": 1, "line_end": 1, "column_start": 1, "column_end": 2,
+                    "is_primary": true, "text": [], "label": null, "expansion": null,
+                    "suggested_replacement": "replacement", "suggestion_applicability": applicability
+                }]
+            })).unwrap();
+            finding.children.push(child);
+            let mut denied = finding.clone();
+            denied.level = DiagnosticLevel::Error;
+            let mut denied_diagnostics = Diagnostics::default();
+            denied_diagnostics.record(denied);
+            assert_eq!(
+                denied_diagnostics.errors[0].contains("--fix"),
+                applicability == "MachineApplicable"
+            );
+            let mut diagnostics = Diagnostics::default();
+            diagnostics.record(finding.clone());
+            assert_eq!(
+                diagnostics.advisory["clippy::example"]
+                    .autofix_hint()
+                    .is_some(),
+                applicability == "MachineApplicable"
+            );
+
+            finding.children[0].spans[0].suggested_replacement = None;
+            assert!(!has_machine_applicable_fix(&finding));
+            let mut diagnostics = Diagnostics::default();
+            diagnostics.record(finding);
+            assert!(
+                diagnostics.advisory["clippy::example"]
+                    .autofix_hint()
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn incomplete_multispan_replacement_is_not_automatic() {
+        let mut finding = diagnostic("warning", "clippy::example");
+        let span: cargo_metadata::diagnostic::DiagnosticSpan = serde_json::from_value(serde_json::json!({
+            "file_name": "example.rs", "byte_start": 0, "byte_end": 1,
+            "line_start": 1, "line_end": 1, "column_start": 1, "column_end": 2,
+            "is_primary": true, "text": [], "label": null, "expansion": null,
+            "suggested_replacement": "replacement", "suggestion_applicability": "MachineApplicable"
+        })).unwrap();
+        finding.spans = vec![span.clone(), span];
+        finding.spans[1].suggestion_applicability = Some(Applicability::MaybeIncorrect);
+        assert!(!has_machine_applicable_fix(&finding));
     }
 
     #[test]

@@ -20,7 +20,7 @@ use syn::{
     visit::{self, Visit},
 };
 
-use super::{Check, Context};
+use super::{Check, Context, Fixer};
 use crate::config::QualifiedPathDepthConfig;
 
 pub(crate) mod consts {
@@ -29,8 +29,8 @@ pub(crate) mod consts {
 
 pub(crate) struct QualifiedPathDepth;
 
-impl Check for QualifiedPathDepth {
-    fn fix(&self, ctx: &Context<'_>) -> Result<FixOutcome> {
+impl QualifiedPathDepth {
+    fn apply_fix(ctx: &Context<'_>) -> Result<FixOutcome> {
         let cfg = &ctx.config.thresholds.qualified_path_depth;
         let mut outcome = FixOutcome::default();
         for path in ctx.scan.rs_files(ctx.scope)?.iter() {
@@ -54,6 +54,12 @@ impl Check for QualifiedPathDepth {
             outcome.changes.push(rel);
         }
         Ok(outcome)
+    }
+}
+
+impl Check for QualifiedPathDepth {
+    fn fixer(&self) -> Option<Fixer> {
+        Some(Self::apply_fix)
     }
 
     fn id(&self) -> &'static str {

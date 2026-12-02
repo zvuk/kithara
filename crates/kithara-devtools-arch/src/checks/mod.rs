@@ -47,4 +47,4 @@ pub(crate) mod struct_index;
 pub(crate) mod tokio_dep_quarantine;
 pub(crate) mod trait_impl_count;
 
-pub(crate) use context::{Check, Context, registry};
+pub(crate) use context::{Check, Context, Fixer, registry};
