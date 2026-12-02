@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     ffi::OsString,
     fs,
     io::Read as _,
@@ -15,18 +15,23 @@ use kithara_devtools::{
 };
 use sha2::{Digest, Sha256};
 
-use super::{super::device::Selected, build, runner, selection};
+use super::{
+    super::{composition, device::Selected},
+    build, runner, selection,
+};
 use crate::child;
 
-pub(super) fn android_product_packages(
+pub(super) fn android_product_features(
     root: &Path,
     target: &str,
     product: &str,
-) -> Result<BTreeSet<String>> {
+) -> Result<composition::Features> {
     let output = Command::new("cargo")
         .current_dir(root)
         .args([
             "tree",
+            "--color",
+            "never",
             "-p",
             product,
             "--target",
@@ -40,7 +45,7 @@ pub(super) fn android_product_packages(
             "--prefix",
             "none",
             "--format",
-            "{p}",
+            "{p}|{f}",
             "--locked",
         ])
         .output()
@@ -51,24 +56,21 @@ pub(super) fn android_product_packages(
             String::from_utf8_lossy(&output.stderr)
         );
     }
-    let packages = product_packages_from_tree(root, &String::from_utf8(output.stdout)?)?;
-    if !packages.contains(product) {
+    let packages = product_features_from_tree(root, &String::from_utf8(output.stdout)?)?;
+    if !packages.contains_key(product) {
         bail!("Android product package `{product}` is absent from its resolved graph");
     }
     Ok(packages)
 }
 
-fn product_packages_from_tree(root: &Path, tree: &str) -> Result<BTreeSet<String>> {
+fn product_features_from_tree(root: &Path, tree: &str) -> Result<composition::Features> {
     let workspace_prefix = format!("({}/", root.display());
-    let mut packages = BTreeSet::new();
-    for line in tree.lines().filter(|line| line.contains(&workspace_prefix)) {
-        let package = line
-            .split_ascii_whitespace()
-            .next()
-            .context("cargo tree emitted an empty package line")?;
-        packages.insert(package.to_owned());
-    }
-    Ok(packages)
+    let workspace = tree
+        .lines()
+        .filter(|line| line.contains(&workspace_prefix))
+        .collect::<Vec<_>>()
+        .join("\n");
+    composition::parse(&workspace)
 }
 
 pub(crate) struct Prepared {
@@ -414,6 +416,8 @@ fn pull_hang_dumps(session: &runner::Session, evidence: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
 
     fn args_of(cmd: &Command) -> Vec<String> {
@@ -494,16 +498,22 @@ mod tests {
     fn product_tree_keeps_only_workspace_packages() {
         let root = Path::new("/workspace");
         let tree = "\
-kithara-ffi v0.0.1 (/workspace/crates/kithara-ffi)\n\
-bytes v1.0.0\n\
-kithara v0.0.1 (/workspace/crates/kithara)\n\
-kithara-stream v0.0.1 (/workspace/crates/kithara-stream)\n";
+kithara-ffi v0.0.1 (/workspace/crates/kithara-ffi)|android,uniffi\n\
+bytes v1.0.0|std\n\
+kithara v0.0.1 (/workspace/crates/kithara)|decode,resample-rubato\n\
+kithara-stream v0.0.1 (/workspace/crates/kithara-stream)|\n";
         assert_eq!(
-            product_packages_from_tree(root, tree).unwrap(),
-            BTreeSet::from([
-                "kithara".to_owned(),
-                "kithara-ffi".to_owned(),
-                "kithara-stream".to_owned(),
+            product_features_from_tree(root, tree).unwrap(),
+            BTreeMap::from([
+                (
+                    "kithara".into(),
+                    BTreeSet::from(["decode".into(), "resample-rubato".into()])
+                ),
+                (
+                    "kithara-ffi".into(),
+                    BTreeSet::from(["android".into(), "uniffi".into()])
+                ),
+                ("kithara-stream".into(), BTreeSet::new()),
             ])
         );
     }

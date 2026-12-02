@@ -61,8 +61,8 @@ pub(super) fn prepare(
         _ => bail!("Android native test ABI {abi} is not supported"),
     };
     let android = KitharaExt::load(root)?.android;
-    let packages = super::android_product_packages(root, target, &android.ffi_crate)?;
-    let (selections, extra) = selection::resolve(root, config, target, &packages, filter)?;
+    let product = super::android_product_features(root, target, &android.ffi_crate)?;
+    let (selections, extra) = selection::resolve(root, config, target, &product, filter)?;
     fs::write(
         evidence.join("package-selection.json"),
         serde_json::to_vec_pretty(&serde_json::json!({

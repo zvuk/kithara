@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail};
 use super::device_features;
 use crate::BuildProfile;
 
-type Features = BTreeMap<String, BTreeSet<String>>;
+pub(super) type Features = BTreeMap<String, BTreeSet<String>>;
 
 /// A `cargo tree` whose output is parsed, so it never inherits a forced colour:
 /// a runner that sets `CARGO_TERM_COLOR=always` wraps the duplicate marker in
@@ -55,7 +55,7 @@ fn artifact(root: &Path, target: &str, profile: BuildProfile) -> Result<Features
     parse(&String::from_utf8(output.stdout)?)
 }
 
-fn parse(tree: &str) -> Result<Features> {
+pub(super) fn parse(tree: &str) -> Result<Features> {
     let mut packages = Features::new();
     for line in tree.lines().filter(|line| !line.is_empty()) {
         let (package, features) = line

@@ -16,7 +16,7 @@ pub(super) fn resolve(
     root: &Path,
     config: &ProjectConfig,
     target: &str,
-    product: &BTreeSet<String>,
+    product: &super::super::composition::Features,
     filter: Option<&str>,
 ) -> Result<(Vec<ResolvedLane>, Vec<String>)> {
     let extension = crate::config::KitharaExt::from_project_config(config)?;
@@ -28,13 +28,19 @@ pub(super) fn resolve(
         .get_mut(lane_name)
         .with_context(|| format!("Android test lane `{lane_name}` is missing"))?;
     let mut packages: BTreeSet<String> = lane.cargo.packages.iter().cloned().collect();
-    packages.extend(product.iter().cloned());
+    packages.extend(product.keys().cloned());
     lane.cargo.packages = packages.into_iter().collect();
     lane.default_features.extend(
         crate::android::device_features(crate::BuildProfile::Debug)
             .split(',')
             .map(str::to_owned),
     );
+    lane.default_features
+        .extend(product.iter().flat_map(|(package, features)| {
+            features
+                .iter()
+                .map(move |feature| format!("{package}/{feature}"))
+        }));
     let args = vec![
         format!("--lane={lane_name}"),
         "--platform=android".into(),
@@ -145,7 +151,11 @@ mod tests {
 
     use super::*;
 
-    fn workspace() -> (tempfile::TempDir, ProjectConfig, BTreeSet<String>) {
+    fn workspace() -> (
+        tempfile::TempDir,
+        ProjectConfig,
+        super::super::super::composition::Features,
+    ) {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
         fs::write(root.join("Cargo.toml"), "[workspace]\nresolver = \"2\"\nmembers = [\"ffi\", \"runtime\", \"portable\", \"suite\", \"support\"]\n").unwrap();
@@ -153,12 +163,12 @@ mod tests {
             (
                 "ffi",
                 "kithara-ffi",
-                "[features]\nuniffi=[]\nandroid=[\"runtime/android\"]\ndev=[]\ntest=[]\nstandard=[]\n[dependencies]\nruntime={path=\"../runtime\"}\nportable={path=\"../portable\"}\n",
+                "[features]\nuniffi=[]\nandroid=[\"runtime/android\"]\ndev=[]\ntest=[]\nstandard=[]\n[dependencies]\nruntime={path=\"../runtime\",features=[\"mandatory\"]}\nportable={path=\"../portable\"}\n",
             ),
             (
                 "runtime",
                 "runtime",
-                "[features]\nandroid=[]\n[dependencies]\nkithara-test-utils={path=\"../support\"}\n",
+                "[features]\nandroid=[]\nmandatory=[]\n[dependencies]\nkithara-test-utils={path=\"../support\"}\n",
             ),
             ("support", "kithara-test-utils", "[features]\nandroid=[]\n"),
             ("portable", "portable", ""),
@@ -215,7 +225,17 @@ mod tests {
         (
             directory,
             config,
-            BTreeSet::from(["kithara-ffi".into(), "runtime".into(), "portable".into()]),
+            BTreeMap::from([
+                (
+                    "kithara-ffi".into(),
+                    BTreeSet::from(["android".into(), "uniffi".into(), "standard".into()]),
+                ),
+                (
+                    "runtime".into(),
+                    BTreeSet::from(["android".into(), "mandatory".into()]),
+                ),
+                ("portable".into(), BTreeSet::new()),
+            ]),
         )
     }
 
@@ -272,6 +292,24 @@ mod tests {
         assert_eq!(lanes[0].cargo.packages, ["suite"]);
         assert!(!lanes[0].cargo.lib);
         assert_eq!(lanes[0].cargo.tests, ["mixed"]);
+    }
+
+    #[test]
+    fn narrowed_packages_retain_the_resolved_product_dependency_features() {
+        let (directory, config, product) = workspace();
+        let (lanes, _) = resolve(
+            directory.path(),
+            &config,
+            "aarch64-linux-android",
+            &product,
+            None,
+        )
+        .unwrap();
+        assert!(lanes.iter().all(|lane| {
+            lane.features
+                .iter()
+                .any(|feature| feature == "runtime/mandatory")
+        }));
     }
 
     #[test]
