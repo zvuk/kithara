@@ -479,18 +479,20 @@ impl Scope {
 #[must_use]
 pub fn package_for_path<'a>(metadata: &'a Metadata, path: &Path) -> Option<&'a Package> {
     let path = path.canonicalize().ok()?;
-    let manifest = path
-        .ancestors()
-        .map(|directory| directory.join("Cargo.toml"))
-        .find(|manifest| manifest.is_file())?
-        .canonicalize()
-        .ok()?;
+    let directory = path.ancestors().find(|directory| {
+        directory
+            .join("Cargo.toml")
+            .symlink_metadata()
+            .is_ok_and(|metadata| metadata.is_file() || metadata.is_symlink())
+    })?;
     metadata.workspace_packages().into_iter().find(|package| {
         package
             .manifest_path
             .as_std_path()
-            .canonicalize()
-            .is_ok_and(|path| path == manifest)
+            .parent()
+            .and_then(|parent| parent.canonicalize().ok())
+            .as_deref()
+            == Some(directory)
     })
 }
 
