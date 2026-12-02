@@ -5,11 +5,12 @@ use std::{
     process::Command,
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use cargo_metadata::{Metadata, MetadataCommand, Package, Target, TargetKind};
+use clap::{Parser, builder::NonEmptyStringValueParser};
 use guppy::{CargoMetadata, PackageId};
 use kithara_devtools_context::{
-    common::project::{TestCommandConfig, TestRunner},
+    common::project::{TestCargoOptions, TestCommandConfig, TestRunner},
     verdict::ChildFailure,
 };
 use nextest_filtering::{
@@ -34,19 +35,57 @@ struct DocTestsMetadata {
     features: Vec<String>,
 }
 
+#[derive(Parser)]
+#[command(no_binary_name = true, disable_help_flag = true)]
+struct DocArgs {
+    #[arg(short = 'p', long = "package", value_parser = NonEmptyStringValueParser::new())]
+    packages: Vec<String>,
+    #[arg(long, value_parser = NonEmptyStringValueParser::new())]
+    exclude: Vec<String>,
+    #[arg(long, conflicts_with = "packages")]
+    workspace: bool,
+    #[arg(long, value_parser = NonEmptyStringValueParser::new())]
+    profile: Option<String>,
+}
+
+pub(crate) fn doc_cargo(cargo: &TestCargoOptions, caller: &[String]) -> Result<TestCargoOptions> {
+    let args = DocArgs::try_parse_from(caller.iter().map(String::as_str))
+        .context("invalid documentation arguments: use package selection or --profile")?;
+    let mut cargo = cargo.clone();
+    if args.workspace {
+        cargo.workspace = true;
+        cargo.packages.clear();
+    } else if !args.packages.is_empty() && cargo.workspace {
+        cargo.workspace = false;
+        cargo.exclude.clear();
+    }
+    cargo.packages.extend(args.packages);
+    cargo.exclude.extend(args.exclude);
+    cargo.profile = cargo.profile.or(args.profile);
+    ensure!(
+        cargo.workspace || cargo.exclude.is_empty(),
+        "--exclude requires a workspace documentation selection"
+    );
+    Ok(cargo)
+}
+
 fn apply_doc_test_metadata(
     mut lane: ResolvedLane,
     passthrough: &[String],
     root: &Path,
 ) -> Result<ResolvedLane> {
+    let cargo = doc_cargo(&lane.cargo, passthrough)?;
     let (metadata, _) = load_metadata(&lane, root, false)?;
-    let caller_packages = caller_package_names(passthrough);
-    let selected_packages = doc_packages(&lane, &metadata, passthrough)?;
-    if !caller_packages.is_empty() {
-        let selected_names: BTreeSet<String> = selected_packages
-            .iter()
-            .map(|pkg| pkg.name.to_string())
-            .collect();
+    let selected_packages = doc_packages(&cargo, &metadata)?;
+    let selected_names: BTreeSet<String> = selected_packages
+        .iter()
+        .map(|pkg| pkg.name.to_string())
+        .collect();
+    let original_names: BTreeSet<String> = original_packages(&lane, &metadata)
+        .iter()
+        .map(|pkg| pkg.name.to_string())
+        .collect();
+    if selected_names != original_names {
         lane.features = project_features(
             &metadata,
             &selected_packages,
@@ -82,47 +121,29 @@ fn apply_doc_test_metadata(
 }
 
 pub(crate) fn doc_packages<'a>(
-    lane: &ResolvedLane,
+    cargo: &TestCargoOptions,
     metadata: &'a Metadata,
-    passthrough: &[String],
 ) -> Result<Vec<&'a Package>> {
-    let caller = caller_package_names(passthrough);
-    if caller.is_empty() {
-        return Ok(original_packages(lane, metadata));
-    }
     let packages = metadata.workspace_packages();
-    caller
-        .iter()
-        .map(|name| {
+    for name in cargo.packages.iter().chain(&cargo.exclude) {
+        ensure!(
             packages
                 .iter()
-                .copied()
-                .find(|pkg| pkg.name == name)
-                .with_context(|| format!("doc lane received unknown workspace package `{name}`"))
-        })
-        .collect()
-}
-
-fn caller_package_names(args: &[String]) -> Vec<String> {
-    let mut names = Vec::new();
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        if arg == "--" {
-            break;
-        }
-        if matches!(arg.as_str(), "-p" | "--package") {
-            if let Some(pkg) = iter.next() {
-                names.push(pkg.clone());
-            }
-        } else if let Some(pkg) = arg.strip_prefix("--package=") {
-            names.push(pkg.to_owned());
-        } else if let Some(pkg) = arg.strip_prefix("-p")
-            && !pkg.is_empty()
-        {
-            names.push(pkg.to_owned());
-        }
+                .any(|package| package.name.as_str() == name.as_str()),
+            "doc lane received unknown workspace package `{name}`"
+        );
     }
-    names
+    Ok(packages
+        .into_iter()
+        .filter(|package| {
+            let name = package.name.as_str();
+            if cargo.workspace {
+                !cargo.exclude.iter().any(|excluded| excluded == name)
+            } else {
+                cargo.packages.iter().any(|selected| selected == name)
+            }
+        })
+        .collect())
 }
 
 /// Narrow a resolved nextest lane's Cargo package, target, and feature

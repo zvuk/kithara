@@ -16,18 +16,20 @@ pub(super) fn run(
     lane: &ResolvedLane,
     caller: &[String],
 ) -> Result<()> {
-    let (metadata, _) = build_scope::load_metadata(lane, root, false)?;
-    let packages = build_scope::doc_packages(lane, &metadata, caller)?;
+    let mut lane = lane.clone();
+    lane.cargo = build_scope::doc_cargo(&lane.cargo, caller)?;
+    let (metadata, _) = build_scope::load_metadata(&lane, root, false)?;
+    let packages = build_scope::doc_packages(&lane.cargo, &metadata)?;
     let rustdoc = packages
         .iter()
         .any(|pkg| pkg.targets.iter().any(|target| target.doctest));
     if rustdoc {
-        let mut command = lane.command(NextestAction::Run, caller)?;
+        let mut command = lane.command(NextestAction::Run, &[])?;
         execute(test, root, &lane.lane, &mut command)?;
     }
     let mut executed = 0;
     for package in packages {
-        executed += run_package(test, root, lane, package)?;
+        executed += run_package(test, root, &lane, package)?;
     }
     ensure!(
         rustdoc || executed > 0,

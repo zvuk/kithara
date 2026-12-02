@@ -15,9 +15,9 @@ pub fn fenced_blocks(src: &str) -> Vec<CodeFence<'_>> {
     let mut blocks = Vec::new();
     let mut open: Option<(char, usize, &str, String)> = None;
     for line in src.lines() {
-        let trimmed = line.trim_start();
+        let candidate = fence_line(line);
         if let Some((delim, count, info, mut body)) = open.take() {
-            if is_closing_fence(trimmed, delim, count) {
+            if candidate.is_some_and(|line| is_closing_fence(line, delim, count)) {
                 blocks.push(CodeFence { body, info });
             } else {
                 body.push_str(line);
@@ -26,7 +26,7 @@ pub fn fenced_blocks(src: &str) -> Vec<CodeFence<'_>> {
             }
             continue;
         }
-        if let Some((delim, count, info)) = opening_fence(trimmed) {
+        if let Some((delim, count, info)) = candidate.and_then(opening_fence) {
             open = Some((delim, count, info, String::new()));
         }
     }
@@ -34,6 +34,11 @@ pub fn fenced_blocks(src: &str) -> Vec<CodeFence<'_>> {
         blocks.push(CodeFence { body, info });
     }
     blocks
+}
+
+fn fence_line(line: &str) -> Option<&str> {
+    let trimmed = line.trim_start_matches(' ');
+    (line.len() - trimmed.len() <= 3 && !trimmed.starts_with('\t')).then_some(trimmed)
 }
 
 fn opening_fence(trimmed: &str) -> Option<(char, usize, &str)> {
@@ -45,7 +50,7 @@ fn opening_fence(trimmed: &str) -> Option<(char, usize, &str)> {
     if count < 3 {
         return None;
     }
-    let info = trimmed[count..].trim();
+    let info = trimmed[count..].trim_matches([' ', '\t']);
     if delim == '`' && info.contains('`') {
         return None;
     }
@@ -54,7 +59,7 @@ fn opening_fence(trimmed: &str) -> Option<(char, usize, &str)> {
 
 fn is_closing_fence(trimmed: &str, delim: char, open_count: usize) -> bool {
     let count = trimmed.chars().take_while(|&ch| ch == delim).count();
-    count >= open_count && trimmed[count..].trim().is_empty()
+    count >= open_count && trimmed[count..].trim_matches([' ', '\t']).is_empty()
 }
 
 /// Whether a Markdown code-fence info string selects Rust (including
@@ -111,13 +116,16 @@ pub fn inline_code_spans(src: &str) -> Vec<String> {
     let mut spans = Vec::new();
     let mut open: Option<(char, usize)> = None;
     for line in src.lines() {
-        let trimmed = line.trim_start();
+        let candidate = fence_line(line);
         if let Some((delim, count)) = open {
-            if is_closing_fence(trimmed, delim, count) {
+            if candidate.is_some_and(|line| is_closing_fence(line, delim, count)) {
                 open = None;
             }
             continue;
         }
+        let Some(trimmed) = candidate else {
+            continue;
+        };
         if let Some((delim, count, _)) = opening_fence(trimmed) {
             open = Some((delim, count));
             continue;
@@ -146,7 +154,7 @@ pub fn is_shell_doctest(info: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{fenced_blocks, is_shell_doctest};
+    use super::{fenced_blocks, inline_code_spans, is_shell_doctest};
 
     #[test]
     fn an_unclosed_documentation_fence_extends_to_the_end_of_the_document() {
@@ -154,5 +162,39 @@ mod tests {
         assert_eq!(blocks.len(), 1);
         assert!(is_shell_doctest(blocks[0].info));
         assert_eq!(blocks[0].body, "cargo run -- --help\n");
+    }
+
+    #[test]
+    fn documentation_fences_allow_at_most_three_leading_spaces() {
+        for indent in ["", " ", "  ", "   "] {
+            let source = format!("{indent}```sh,doctest\nprintf checked\n{indent}```\n");
+            let blocks = fenced_blocks(&source);
+            assert_eq!(blocks.len(), 1, "{source:?}");
+            assert!(is_shell_doctest(blocks[0].info));
+            assert_eq!(blocks[0].body, "printf checked\n");
+        }
+        for indent in ["    ", "\t", " \t", "   \t", "\u{a0}"] {
+            let source = format!("{indent}```sh,doctest\n{indent}printf literal\n{indent}```\n");
+            assert!(fenced_blocks(&source).is_empty(), "{source:?}");
+        }
+    }
+
+    #[test]
+    fn an_indented_closer_cannot_expose_an_executable_fence_inside_a_literal_block() {
+        for indent in ["    ", "\t", " \t"] {
+            let source = format!("```text\n{indent}```\n```sh,doctest\nprintf literal\n```\n");
+            let blocks = fenced_blocks(&source);
+            assert_eq!(blocks.len(), 1, "{source:?}");
+            assert_eq!(blocks[0].info, "text");
+            assert!(blocks[0].body.contains("```sh,doctest"));
+        }
+    }
+
+    #[test]
+    fn indented_code_does_not_contribute_inline_claims() {
+        assert_eq!(
+            inline_code_spans("    `Literal`\n\t`Tabbed`\n`Claim`\n"),
+            ["Claim"]
+        );
     }
 }

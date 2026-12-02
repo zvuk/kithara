@@ -5,6 +5,12 @@ Native README examples opt into execution with a `sh,doctest` or
 the workspace root with the lane environment and preserves a failing command's
 exit code and README identity. These examples must be bounded and keep runtime
 outputs in temporary directories. Rust examples continue through rustdoc.
+Documentation lanes accept exact workspace package names through `-p` or
+`--package`, `--workspace`, workspace `--exclude`, and `--profile` (the configured
+lane profile takes precedence). Package flags and `--workspace` are alternatives;
+other Cargo/test filters and execution modes are rejected before any example runs.
+Only fences with at most three leading spaces are executable; indented code
+blocks remain literal examples.
 
 Use this when adding or debugging tests, changing test utilities, or explaining
 validation scope.
