@@ -425,8 +425,11 @@ mod tests {
             number: 763,
             head_sha: "a".repeat(40),
             head_repository: Some("fork/kithara".into()),
+            head_repository_owner_id: Some(55),
+            head_is_base_repository: false,
             head_branch: "feature".into(),
             scope: Scope::Full,
+            author_id: 55,
             author: "fork".into(),
             tests: Ok(None),
         }

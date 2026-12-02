@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::Result;
+use glob::Pattern;
 
 use crate::{config::CiLaneConfig, consts};
 
@@ -10,16 +11,18 @@ fn covers(entry: &str, path: &str) -> bool {
         .map_or(path == entry, |dir| path.starts_with(entry) || path == dir)
 }
 
-fn is_global_ci_input(path: &str) -> bool {
+fn is_global_ci_input(path: &str, tooling_paths: &[Pattern]) -> bool {
     consts::GLOBAL_CI_INPUTS
         .iter()
         .any(|entry| covers(entry, path))
-        || path.starts_with("crates/kithara-devtools-")
+        || tooling_paths.iter().any(|pattern| pattern.matches(path))
 }
 
 /// What the default branch builds and checks, read from one of its commits.
 pub(super) struct Workspace {
     pub(super) members: Vec<Member>,
+    /// Tooling globs loaded from workspace config whose movement invalidates all PRs.
+    pub(super) tooling_paths: Vec<Pattern>,
     /// The lanes each CI job runs, by the bindings of its entrypoint.
     pub(super) jobs: BTreeMap<String, Vec<String>>,
     pub(super) lanes: BTreeMap<String, CiLaneConfig>,
@@ -46,7 +49,12 @@ pub(super) struct Member {
 /// edges are not in `members`, and reading them would run cargo on the pull
 /// request tree directly. A pull request's other paths outside every member
 /// reach nothing, because no member builds them.
-pub(super) fn reaches(main_changed: &[String], pr_changed: &[String], members: &[Member]) -> bool {
+pub(super) fn reaches(
+    main_changed: &[String],
+    pr_changed: &[String],
+    members: &[Member],
+    tooling_paths: &[Pattern],
+) -> bool {
     let input = |path: &str| {
         consts::WORKSPACE_INPUTS
             .iter()
@@ -54,7 +62,7 @@ pub(super) fn reaches(main_changed: &[String], pr_changed: &[String], members: &
     };
     let mut main = BTreeSet::new();
     for path in main_changed {
-        if input(path) || is_global_ci_input(path) {
+        if input(path) || is_global_ci_input(path, tooling_paths) {
             return true;
         }
         main.extend(owner(path, members));
@@ -161,6 +169,7 @@ mod tests {
             &paths(&["crates/kithara-ui/src/lib.rs", "docs/README.md"]),
             &paths(&["crates/kithara-audio/src/lib.rs", "README.md"]),
             &workspace(),
+            &[],
         ));
     }
 
@@ -170,7 +179,8 @@ mod tests {
         assert!(reaches(
             &paths(&["crates/kithara-net/src/http.rs"]),
             &pr,
-            &workspace()
+            &workspace(),
+            &[],
         ));
         assert!(
             !reaches(
@@ -179,7 +189,8 @@ mod tests {
                 &[
                     member("kithara-net", "crates/kithara-net", &[]),
                     member("kithara-audio", "crates/kithara-audio", &[]),
-                ]
+                ],
+                &[],
             ),
             "without the dependency the two members do not meet"
         );
@@ -187,10 +198,14 @@ mod tests {
 
     #[test]
     fn a_ci_or_workspace_input_in_the_move_reaches_everything() {
+        let tooling_paths = [
+            Pattern::new("tools/ci/**").unwrap(),
+            Pattern::new("tools/ci-*/**").unwrap(),
+        ];
         for moved in [
             ".gitlab/ci/apple.yml",
             "xtask/src/main.rs",
-            "crates/kithara-devtools-test/src/lib.rs",
+            "tools/ci-runner/src/lib.rs",
             "Cargo.lock",
             ".cargo/config.toml",
             "deny.toml",
@@ -199,11 +214,34 @@ mod tests {
                 reaches(
                     &paths(&[moved]),
                     &paths(&["crates/kithara-ui/src/lib.rs"]),
-                    &workspace()
+                    &workspace(),
+                    &tooling_paths,
                 ),
                 "{moved}"
             );
         }
+    }
+
+    #[test]
+    fn configured_project_tooling_paths_reach_all_pull_requests() {
+        let text =
+            std::fs::read_to_string(crate::testing::workspace::root().join(".config/xtask.toml"))
+                .unwrap();
+        let project: kithara_devtools::common::project::ProjectConfig =
+            toml::from_str(&text).unwrap();
+        let tooling_paths = project
+            .lint_exclude
+            .tooling_paths
+            .iter()
+            .map(|glob| Pattern::new(glob).unwrap())
+            .collect::<Vec<_>>();
+        assert!(!tooling_paths.is_empty());
+        assert!(reaches(
+            &paths(&["crates/kithara-devtools-test/src/lib.rs"]),
+            &paths(&["crates/kithara-ui/src/lib.rs"]),
+            &workspace(),
+            &tooling_paths,
+        ));
     }
 
     /// A manifest the pull request changes may add an edge the default
@@ -219,7 +257,8 @@ mod tests {
                 reaches(
                     &paths(&["crates/kithara-net/src/http.rs"]),
                     &paths(&[changed]),
-                    &workspace()
+                    &workspace(),
+                    &[],
                 ),
                 "{changed}"
             );
@@ -234,6 +273,7 @@ mod tests {
         };
         let workspace = Workspace {
             members: Vec::new(),
+            tooling_paths: Vec::new(),
             jobs: BTreeMap::from([
                 (
                     "deps:advisories".to_owned(),

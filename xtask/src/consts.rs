@@ -280,7 +280,6 @@ pub(crate) const GLOBAL_CI_INPUTS: &[&str] = &[
     ".config/",
     "ci/",
     "clippy.toml",
-    "crates/kithara-devtools/",
     "deny.toml",
     "docker/",
     "justfile",

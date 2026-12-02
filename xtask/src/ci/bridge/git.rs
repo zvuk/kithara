@@ -8,6 +8,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use glob::Pattern;
+use kithara_devtools::common::project::ProjectConfig;
 
 use super::{
     api::{Github, Gitlab},
@@ -227,9 +228,21 @@ impl GitRepo {
         let text = self
             .file_at(commit, ".config/xtask.toml")?
             .with_context(|| format!("missing .config/xtask.toml at {commit}"))?;
-        let ci = KitharaExt::from_toml(&text)
+        let project: ProjectConfig = toml::from_str(&text)
+            .with_context(|| format!("parsing .config/xtask.toml at {commit}"))?;
+        let ci = KitharaExt::from_project_config(&project)
             .with_context(|| format!("reading the CI catalog at {commit}"))?
             .ci;
+        let tooling_paths = project
+            .lint_exclude
+            .tooling_paths
+            .iter()
+            .map(|glob| {
+                Pattern::new(glob).with_context(|| {
+                    format!("invalid lint_exclude.tooling_paths pattern {glob:?} at {commit}")
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
         let mut jobs: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for (entrypoint, lanes) in ci.planning.bindings {
             if let Some((_, job)) = entrypoint.split_once("::") {
@@ -238,6 +251,7 @@ impl GitRepo {
         }
         Ok(Workspace {
             members,
+            tooling_paths,
             jobs,
             lanes: ci.lanes,
         })
@@ -1328,7 +1342,8 @@ pins = ".config/ci-pins.toml"
         assert!(crate::ci::bridge::intersection::reaches(
             &moved,
             &pr_paths,
-            &main_ws.members
+            &main_ws.members,
+            &main_ws.tooling_paths,
         ));
     }
 }

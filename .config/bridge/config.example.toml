@@ -12,13 +12,17 @@ gitlab_url = "https://gitlab.example.com"
 gitlab_username = "kithara-sync"
 state_dir = "/path/to/bridge-state"
 
-# GitHub logins whose pull requests are verified on GitLab.
+# Immutable numeric GitHub user IDs whose pull requests may verify on GitLab.
 #
-# Entries may be literal GitHub logins or `$VAR_NAME` references read from
-# GitLab CI/CD project variables on each tick (comma/whitespace-separated;
-# missing variables resolve to empty, and API errors fail closed).
+# Entries may be positive integers, decimal ID strings, or `$VAR_NAME` references
+# read from GitLab CI/CD project variables on each tick (comma-, semicolon-, or
+# whitespace-separated positive IDs; JSON 404 keeps existing quarantine refs
+# while blocking new runs, and API errors fail closed for open pull requests).
+# Trusted authors must also use a trusted head repository (upstream or their
+# own fork), and ready dispatch binds to the verified head SHA.
 #
-# Pull requests from authors outside this resolved list are not pushed to
-# GitLab and never dispatch workflows; their source CI checks still mirror to
-# `GitHub /` and `kithara/github-ci`, and `kithara/pr-size` continues to report.
-# trusted_authors = ["gerasim13", "$TRUSTED_AUTHOR_LIST"]
+# Pull requests outside this policy are not pushed to GitLab and never dispatch
+# workflows; source CI checks mirror to `GitHub /` and `kithara/github-ci`, and
+# `kithara/pr-size` keeps reporting unless superseded on the same SHA by a
+# trusted pull request.
+# trusted_authors = [123456, "$TRUSTED_AUTHOR_IDS"]

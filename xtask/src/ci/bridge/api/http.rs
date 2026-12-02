@@ -89,15 +89,28 @@ fn send_optional_json(
         .send()
         .with_context(|| format!("{method} {url} failed"))?;
     let status = response.status();
+    let request_id = response.headers().get("x-github-request-id").cloned();
+    let server = response.headers().get("server").cloned();
+    let date = response.headers().get("date").cloned();
     if allow_not_found && status == reqwest::StatusCode::NOT_FOUND {
-        return Ok(None);
+        let body = response
+            .text()
+            .with_context(|| format!("reading {method} {url} 404 response"))?;
+        if serde_json::from_str::<Value>(&body)
+            .ok()
+            .is_some_and(|value| value.is_object())
+        {
+            return Ok(None);
+        }
+        bail!(
+            "{method} {url} failed with HTTP {status} (non-JSON 404; request_id={request_id:?}, \
+             server={server:?}, date={date:?})"
+        );
     }
     if !status.is_success() {
-        let request_id = response.headers().get("x-github-request-id");
-        let server = response.headers().get("server");
-        let date = response.headers().get("date");
         bail!(
-            "{method} {url} failed with HTTP {status} (request_id={request_id:?}, server={server:?}, date={date:?})"
+            "{method} {url} failed with HTTP {status} (request_id={request_id:?}, server={server:?}, \
+             date={date:?})"
         );
     }
     let body = response
@@ -323,35 +336,13 @@ mod tests {
     }
 
     #[test]
-    fn optional_request_returns_none_on_404() {
-        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
-        let url = Url::parse(&format!(
-            "http://{}/variables/MISSING",
-            server.server_addr()
-        ))
-        .unwrap();
-        let responder = std::thread::spawn(move || {
-            let request = server
-                .recv_timeout(Duration::from_secs(5))
-                .unwrap()
-                .unwrap();
-            let response = tiny_http::Response::from_string("{\"message\":\"404 Not Found\"}")
-                .with_status_code(404);
-            request.respond(response).unwrap();
-        });
-        let client = Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_secs(5))
-            .build()
-            .unwrap();
-        let result = send_optional_json(client.get(url.clone()), &Method::GET, &url, true).unwrap();
-        responder.join().unwrap();
-        assert_eq!(result, None);
-    }
-
-    #[test]
-    fn optional_request_preserves_non_404_errors() {
-        for status_code in [403, 502] {
+    fn optional_request_handles_json_not_found_and_preserves_errors() {
+        for (status_code, body, expect_none) in [
+            (404, "{\"message\":\"404 Variable Not Found\"}", true),
+            (404, "<html>404 Not Found</html>", false),
+            (403, "{\"message\":\"denied\"}", false),
+            (502, "{\"message\":\"bad gateway\"}", false),
+        ] {
             let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
             let url = Url::parse(&format!(
                 "http://{}/variables/TRUSTED_AUTHOR_LIST",
@@ -363,8 +354,7 @@ mod tests {
                     .recv_timeout(Duration::from_secs(5))
                     .unwrap()
                     .unwrap();
-                let response = tiny_http::Response::from_string("{\"message\":\"denied\"}")
-                    .with_status_code(status_code);
+                let response = tiny_http::Response::from_string(body).with_status_code(status_code);
                 request.respond(response).unwrap();
             });
             let client = Client::builder()
@@ -372,11 +362,14 @@ mod tests {
                 .timeout(Duration::from_secs(5))
                 .build()
                 .unwrap();
-            let error = send_optional_json(client.get(url.clone()), &Method::GET, &url, true)
-                .unwrap_err()
-                .to_string();
+            let result = send_optional_json(client.get(url.clone()), &Method::GET, &url, true);
             responder.join().unwrap();
-            assert!(error.contains(&format!("HTTP {status_code}")), "{error}");
+            if expect_none {
+                assert_eq!(result.unwrap(), None, "status={status_code}");
+            } else {
+                let error = result.unwrap_err().to_string();
+                assert!(error.contains(&format!("HTTP {status_code}")), "{error}");
+            }
         }
     }
 }

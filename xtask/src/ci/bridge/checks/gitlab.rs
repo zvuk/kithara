@@ -18,7 +18,7 @@ pub(super) fn observe(gitlab: &Gitlab, target: GitlabTarget, scope: Scope) -> Re
         GitlabTarget::Untrusted => {
             return Ok(pending(
                 None,
-                "GitLab verification skipped: author is not in trusted_authors",
+                "GitLab verification skipped: pull request is not in trusted_authors",
             ));
         }
         GitlabTarget::Pending => {

@@ -86,22 +86,20 @@ its matching trusted target policy and activate its bridge. Policy changes use
 the normal target-branch review path. Keep the size requirement in place and
 report rollout as incomplete until the required statuses are produced again.
 
-GitLab verification runs only for pull requests whose author resolves from
-`trusted_authors` in `<host_root>/services/bridge/config.toml`. Entries may be
-literal GitHub logins or `$VAR_NAME` references read from GitLab CI/CD project
-variables on each tick (comma- or whitespace-separated). A missing GitLab
-variable expands to empty, while GitLab API errors fail closed before updating
-statuses or sweeping quarantine branches.
+GitLab verification runs only for pull requests from trusted numeric GitHub user
+IDs in `trusted_authors` whose head lives in `github_repo` or their own fork;
+ready dispatch verifies the head SHA before and after posting. Entries take
+positive IDs or `$VAR_NAME` GitLab project variables read per open-PR tick
+(logins appear in status text only). A JSON `404` blocks new runs without
+sweeping existing quarantine refs, while API or parse errors fail closed for
+open PRs before status updates or sweeps (default-branch sync and status run
+separately).
 
-Pull requests from authors outside the resolved list are never pushed to GitLab
-and never dispatch source CI. They report `pending` on
-`kithara/gitlab-verification` and `GitLab / pipeline` explaining that the
-author is not in `trusted_authors`, while `kithara/pr-size` and mirrored source
-checks (`GitHub /`, `kithara/github-ci`) continue to report. Updating a
-referenced GitLab variable takes effect on the next bridge tick without
-redeploying the binary, and removing an author cancels and deletes any live
-quarantine branch of theirs on the next tick. Replacing the bridge executable
-itself still uses the reviewed binary procedure above.
+Untrusted PRs skip GitLab push, ledger writes, and dispatch, reporting `pending`
+on `kithara/gitlab-verification` and `GitLab / pipeline` even if `kithara/pr-size`
+fails, while source checks keep mirroring unless a trusted PR shares that head
+SHA. Removing an ID in HTTP `200` data cancels and sweeps its quarantine refs
+next tick; restoring trust restores recorded ledger verdicts without re-running.
 
 The trusted target must contain the required positive review-limit setting
 before activating an executable that reads it. A candidate PR's setting does
