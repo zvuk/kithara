@@ -6,7 +6,10 @@ use num_traits::ToPrimitive;
 use super::{
     SourceSpan, SourceStep, SourceSteps,
     affine::{Affine, Offset},
-    approach::Approach,
+    approach::{
+        Approach, advance_q32, decode_positive_dyadic, exact_ratio_f64, nearest_q32_dyadic,
+        pow2_neg_f64, u128_to_f64,
+    },
     mapping::{Mapping, Rational},
     ratio::Ratio,
 };
@@ -737,6 +740,436 @@ fn rational_randomized_property_parity() {
                 span.scaled_from((0, NonZeroU128::MIN), (3, nz128(5)), (147, nz128(160)))
             {
                 assert_span_matches_oracle(scaled, 2, "prop_scaled");
+            }
+        }
+    }
+}
+
+#[kithara::test]
+#[case::pos_zero(0.0, None)]
+#[case::neg_zero(-0.0, None)]
+#[case::neg_one(-1.0, None)]
+#[case::subnormal_min(f64::from_bits(1), None)]
+#[case::subnormal_max(f64::from_bits((1u64 << 52) - 1), None)]
+#[case::nan(f64::NAN, None)]
+#[case::pos_inf(f64::INFINITY, None)]
+#[case::neg_inf(f64::NEG_INFINITY, None)]
+#[case::pow2_neg_127(2.0_f64.powi(-127), Some((1, 127)))]
+#[case::pow2_neg_128(2.0_f64.powi(-128), None)]
+#[case::pow2_pos_127(2.0_f64.powi(127), Some((1u128 << 127, 0)))]
+#[case::max_exp_75(
+    f64::from_bits((u64::from(1075u32 + 75u32) << 52) | ((1u64 << 52) - 1)),
+    Some((((1u128 << 53) - 1) << 75, 0))
+)]
+#[case::exp_76_overflow(2.0_f64.powi(128), None)]
+#[case::half(0.5, Some((1, 1)))]
+#[case::one(1.0, Some((1, 0)))]
+#[case::three_halves(1.5, Some((3, 1)))]
+#[case::one_plus_eps(1.0 + f64::EPSILON, Some(((1u128 << 52) + 1, 52)))]
+fn decode_positive_dyadic_matches_ratio_try_from(
+    #[case] value: f64,
+    #[case] expected: Option<(u128, u32)>,
+) {
+    assert_eq!(decode_positive_dyadic(value), expected);
+    if value > 0.0 && value.is_finite() {
+        let ratio = Ratio::try_from(value).ok().map(|r| {
+            assert!(r.denominator.is_power_of_two());
+            (r.numerator, r.denominator.trailing_zeros())
+        });
+        assert_eq!(decode_positive_dyadic(value), ratio);
+    }
+}
+
+#[kithara::test]
+#[case::tie_half_q32(1, 33, Some(1))]
+#[case::tie_three_halves_q32(3, 33, Some(2))]
+#[case::below_tie_q32((1u128 << 32) - 1, 65, Some(0))]
+#[case::exact_tie_wide(1u128 << 32, 65, Some(1))]
+#[case::above_tie_q32((1u128 << 32) + 1, 65, Some(1))]
+#[case::exact_max_shift_left((1u128 << 96) - 1, 0, Some(((1u128 << 96) - 1) << 32))]
+#[case::overflow_shift_left(1u128 << 96, 0, None)]
+#[case::exact_q32_max(u128::MAX, 32, Some(u128::MAX))]
+#[case::round_up_from_u128_max_33(u128::MAX, 33, Some(1u128 << 127))]
+#[case::round_up_from_u128_max_127(u128::MAX, 127, Some(1u128 << 33))]
+fn nearest_q32_dyadic_matches_ratio_nearest_q32(
+    #[case] numerator: u128,
+    #[case] den_bits: u32,
+    #[case] expected: Option<u128>,
+) {
+    assert_eq!(nearest_q32_dyadic(numerator, den_bits), expected);
+    let ratio = Ratio::new(numerator, nz128(1u128 << den_bits)).expect("dyadic ratio");
+    let oracle_q32 = ratio
+        .nearest_q32()
+        .map(|r| r.at(nz128(1u128 << 32)).expect("q32 units"));
+    assert_eq!(nearest_q32_dyadic(numerator, den_bits), oracle_q32);
+}
+
+#[kithara::test]
+#[case::pos_zero_transient(1, 33, 0.0, Some(1))]
+#[case::neg_zero_transient(1, 33, -0.0, Some(1))]
+#[case::subnormal_transient(1, 0, f64::from_bits(1), None)]
+#[case::rising_crosses_half_tie(1, 0, -(0.5 * 2.0_f64.powi(-32)), Some(1u128 << 32))]
+#[case::falling_crosses_half_tie(1, 0, 0.5 * 2.0_f64.powi(-32), Some((1u128 << 32) + 1))]
+#[case::combine_dyadic_shift_overflow(((1u128 << 52) + 1) * 64, 52, -2.0_f64.powi(-122), None)]
+fn advance_q32_edge_cases(
+    #[case] linear_num: u128,
+    #[case] t_bits: u32,
+    #[case] transient: f64,
+    #[case] expected: Option<u128>,
+) {
+    assert_eq!(advance_q32(linear_num, t_bits, transient), expected);
+}
+
+#[kithara::test]
+#[case::zero_num(0, 3 * (1u128 << 32))]
+#[case::pow2_q32((1u128 << 32) - 1, 1u128 << 32)]
+#[case::pow2_wide_127(u128::MAX, 1u128 << 127)]
+#[case::audio_odd_small(12_345, 3 * (1u128 << 32))]
+#[case::audio_160_small(147 * 999, 160 * (1u128 << 32))]
+#[case::odd_gt_2p53_den_cancel(3, 3 * ((1u128 << 53) + 1))]
+#[case::odd_gt_2p53_both_cancel(3 * ((1u128 << 51) + 1), 3 * (1u128 << 52))]
+#[case::odd_gt_2p53_num_cancel(3 * ((1u128 << 53) + 1), 3 * (1u128 << 32))]
+#[case::odd_gt_2p53_coprime(1, (1u128 << 53) + 1)]
+#[case::odd_gt_2p53_common_factor((1u128 << 53) + 1, 3 * ((1u128 << 53) + 1))]
+fn exact_ratio_f64_matches_reduced_ratio_bits(#[case] num: u128, #[case] den: u128) {
+    let shift = den.trailing_zeros();
+    let den_odd = den >> shift;
+    let scale = if den_odd == 1 {
+        pow2_neg_f64(shift)
+    } else {
+        u128_to_f64(den).expect("den f64")
+    };
+    let got = exact_ratio_f64(num, den, den_odd, scale).expect("exact_ratio_f64");
+    let reduced = Ratio::new(num, nz128(den)).expect("reduced ratio");
+    let want = reduced.numerator.to_f64().expect("num f64")
+        / reduced.denominator.get().to_f64().expect("den f64");
+    assert_eq!(got.to_bits(), want.to_bits(), "num={num}, den={den}");
+}
+
+#[kithara::test]
+#[case::exact_half_q32_tie_instant(1.0, 1.0 + 2.0_f64.powi(-33), 0.0, 0, 1, 1, 1, 1, 32)]
+#[case::below_half_q32_instant(1.0, 1.0 + 2.0_f64.powi(-33) - f64::EPSILON, 0.0, 0, 1, 1, 1, 1, 32)]
+#[case::above_half_q32_instant(1.0, 1.0 + 2.0_f64.powi(-33) + f64::EPSILON, 0.0, 0, 1, 1, 1, 1, 32)]
+#[case::rising_active_q32_crossings(0.75, 1.0 + 2.0_f64.powi(-33), 16.0, 0, 1, 3, 1, 1, 64)]
+#[case::falling_active_q32_crossings(1.25, 1.0 + 2.0_f64.powi(-33), 16.0, 0, 1, 3, 1, 1, 64)]
+#[case::neg_zero_tau(1.2, 0.9, -0.0, 0, 5, 3, 1, 1, 32)]
+#[case::equal_rates(1.05, 1.05, 240.0, 0, 30_001, 3, 1, 1, 32)]
+#[case::neg_zero_transient_max_tau(1.0, 2.0, f64::MAX, 0, 1, 3, 1, 1, 16)]
+#[case::target_t_bits_0(2.0, 3.0, 12.0, 0, 7, 5, 1, 1, 32)]
+#[case::target_t_bits_32(1.0, 1.0 + 2.0_f64.powi(-32), 20.0, 0, 1, 3, 1, 1, 32)]
+#[case::target_t_bits_53(1.0, 0.9, 240.0, 0, 1, 3, 1, 1, 32)]
+#[case::target_t_bits_96(2.0_f64.powi(-95), 2.0_f64.powi(-96), 10.0, 0, 1, 1, 1, 1, 16)]
+#[case::target_t_bits_127(2.0_f64.powi(-127), 2.0_f64.powi(-127), 0.0, 0, 1, 1, 1, 1, 16)]
+#[case::elapsed_above_2p53(1.75, 1.25, 220.5, (1u64 << 53) + 3, 1, 3, 1, 1, 16)]
+#[case::elapsed_u64_max_half(1.2, 0.9, 240.0, u64::MAX / 2, 30_001, 3, 1, 1, 16)]
+#[case::wide_origin_1_shl_90(1.2, 0.9, 240.0, 11, (1u128 << 100) + 1, 1u128 << 90, 1, 2, 16)]
+#[case::odd_gt_2p53_scale_den(1.0, 2.0, 0.0, 0, 3, 1, 1, 3 * ((1u128 << 53) + 1), 8)]
+#[case::odd_gt_2p53_d_3_2p52(
+    1.0,
+    1.0 + 2.0_f64.powi(-32),
+    0.0,
+    0,
+    3 * ((1u128 << 51) + 1),
+    3 * (1u128 << 52),
+    1,
+    1,
+    8
+)]
+#[case::odd_gt_2p53_delta_q_third(
+    f64::from(1u32 << 22) + 1.0,
+    f64::from(1u32 << 22),
+    10.0,
+    0,
+    0,
+    1,
+    1,
+    3,
+    16
+)]
+fn approach_edge_parity(
+    #[case] initial: f64,
+    #[case] target: f64,
+    #[case] time_constant: f64,
+    #[case] elapsed: u64,
+    #[case] origin_num: u128,
+    #[case] origin_den: u128,
+    #[case] scale_num: u128,
+    #[case] scale_den: u128,
+    #[case] steps: u64,
+) {
+    let mapping = Mapping::Approach(Approach {
+        curve: ExponentialApproach::new(initial, target, time_constant).expect("curve"),
+        elapsed,
+        origin: Ratio::new(origin_num, nz128(origin_den)).expect("origin"),
+        affine: Affine {
+            scale: Ratio::new(scale_num, nz128(scale_den)).expect("scale"),
+            offset: Offset::Add(Ratio::new(0, NonZeroU128::MIN).expect("zero")),
+        },
+    });
+    assert_mapping_matches_oracle(mapping, steps, "approach_edge");
+}
+
+#[kithara::test]
+#[case::target_2_neg_128_rejected(
+    Mapping::Approach(Approach {
+        curve: ExponentialApproach::new(2.0_f64.powi(-128), 2.0_f64.powi(-128), 0.0).expect("curve"),
+        elapsed: 0,
+        origin: Ratio::new(0, NonZeroU128::MIN).expect("zero"),
+        affine: Affine::identity().expect("id"),
+    }),
+    4
+)]
+#[case::target_2_pos_127_q32_overflow(
+    Mapping::Approach(Approach {
+        curve: ExponentialApproach::new(2.0_f64.powi(127), 2.0_f64.powi(127), 0.0).expect("curve"),
+        elapsed: 0,
+        origin: Ratio::new(0, NonZeroU128::MIN).expect("zero"),
+        affine: Affine::identity().expect("id"),
+    }),
+    4
+)]
+#[case::subnormal_transient_rejected(
+    Mapping::Approach(Approach {
+        curve: ExponentialApproach::new(1.0, 1.0 + f64::EPSILON, f64::MIN_POSITIVE).expect("curve"),
+        elapsed: 0,
+        origin: Ratio::new(0, NonZeroU128::MIN).expect("zero"),
+        affine: Affine::identity().expect("id"),
+    }),
+    4
+)]
+#[case::elapsed_plus_frame_overflow(
+    Mapping::Approach(Approach {
+        curve: ExponentialApproach::new(1.0, 1.25, 24.0).expect("curve"),
+        elapsed: u64::MAX - 2,
+        origin: Ratio::new(0, NonZeroU128::MIN).expect("zero"),
+        affine: Affine::identity().expect("id"),
+    }),
+    6
+)]
+#[case::linear_num_overflow(
+    Mapping::Approach(Approach {
+        curve: ExponentialApproach::new(2.0_f64.powi(100), 2.0_f64.powi(100), 0.0).expect("curve"),
+        elapsed: (1u64 << 28) - 2,
+        origin: Ratio::new(0, NonZeroU128::MIN).expect("zero"),
+        affine: Affine::identity().expect("id"),
+    }),
+    6
+)]
+#[case::combine_dyadic_shift_overflow(
+    Mapping::Approach(Approach {
+        curve: ExponentialApproach::new(1.0, 1.0 + f64::EPSILON, 2.0_f64.powi(-70)).expect("curve"),
+        elapsed: 60,
+        origin: Ratio::new(0, NonZeroU128::MIN).expect("zero"),
+        affine: Affine::identity().expect("id"),
+    }),
+    10
+)]
+#[case::whole_u64_max_then_fail(
+    Mapping::Approach(Approach {
+        curve: ExponentialApproach::new(1.0, 1.0, 0.0).expect("curve"),
+        elapsed: 0,
+        origin: Ratio::new(u128::from(u64::MAX), NonZeroU128::MIN).expect("u64 max"),
+        affine: Affine::identity().expect("id"),
+    }),
+    4
+)]
+fn approach_failure_and_recovery_parity(#[case] mapping: Mapping, #[case] steps: u64) {
+    assert_mapping_matches_oracle(mapping, steps, "approach_failure");
+}
+
+#[kithara::test]
+fn approach_transient_underflow_and_non_monotonic_recover_in_lockstep() {
+    // `linear < correction` underflow at t=3 followed by recovery at t=4,5:
+    // verifies `frame` and `linear_num` stay in lockstep while `current`
+    // remains intact across failures.
+    let underflow_curve =
+        ExponentialApproach::new(2.0_f64.powi(-200), 1.0 + f64::EPSILON, 2.0_f64.powi(60))
+            .expect("underflow curve");
+    let underflow_mapping = Mapping::Approach(Approach {
+        curve: underflow_curve,
+        elapsed: 0,
+        origin: Ratio::new(1, nz128(3)).expect("origin"),
+        affine: Affine::identity().expect("id"),
+    });
+    let mut oracle = OracleSteps::new(underflow_mapping).expect("oracle");
+    let mut actual = SourceSteps::new(underflow_mapping).expect("actual");
+    let mut saw_none = false;
+    let mut saw_recovery = false;
+    for step in 0..8 {
+        let got = step_bits(actual.next_step());
+        let want = step_bits(oracle.next_step());
+        assert_eq!(got, want, "underflow lockstep mismatch at step {step}");
+        if want.is_none() {
+            saw_none = true;
+        } else if saw_none {
+            saw_recovery = true;
+        }
+    }
+    assert!(saw_none, "must exercise linear < correction underflow");
+    assert!(
+        saw_recovery,
+        "must recover after linear < correction underflow"
+    );
+
+    // `next_q < current_q` non-monotonic A3 failure at t=6_291_457.
+    let drop_curve =
+        ExponentialApproach::new(2.0_f64.powi(-200), 1.0 + f64::EPSILON, 2.0_f64.powi(57))
+            .expect("non-monotonic curve");
+    let drop_mapping = Mapping::Approach(Approach {
+        curve: drop_curve,
+        elapsed: (1u64 << 22) + (1u64 << 21) - 1,
+        origin: Ratio::new(1, nz128(3)).expect("origin"),
+        affine: Affine::identity().expect("id"),
+    });
+    let mut oracle = OracleSteps::new(drop_mapping).expect("drop oracle");
+    let mut actual = SourceSteps::new(drop_mapping).expect("drop actual");
+    let mut saw_drop_none = false;
+    for step in 0..6 {
+        let got = step_bits(actual.next_step());
+        let want = step_bits(oracle.next_step());
+        assert_eq!(got, want, "non-monotonic mismatch at step {step}");
+        if want.is_none() {
+            saw_drop_none = true;
+        }
+    }
+    assert!(saw_drop_none, "must exercise next_q < current_q failure");
+}
+
+#[kithara::test]
+fn approach_compositions_and_wire_roundtrip_parity() {
+    let curve = ExponentialApproach::new(1.0, 1.033_333_333_333_333_4, 240.0).expect("curve");
+    let base = SourceSpan::approaching(30_001, nz128(3), curve, 0, rate_48k(), 128).expect("base");
+    let first = base.for_output_range(0..47).expect("first");
+    let second = base.for_output_range(47..128).expect("second");
+    let joined = first.followed_by(second).expect("joined");
+    assert_eq!(joined, base);
+
+    let mut joined_steps = joined.source_steps().expect("joined steps");
+    let mut first_steps = first.source_steps().expect("first steps");
+    let mut second_steps = second.source_steps().expect("second steps");
+    for idx in 0..47 {
+        assert_eq!(
+            step_bits(joined_steps.next_step()),
+            step_bits(first_steps.next_step()),
+            "joined vs first at {idx}",
+        );
+    }
+    for idx in 47..128 {
+        assert_eq!(
+            step_bits(joined_steps.next_step()),
+            step_bits(second_steps.next_step()),
+            "joined vs second at {idx}",
+        );
+    }
+
+    let nested = base
+        .for_output_range(11..119)
+        .expect("outer")
+        .for_output_range(5..73)
+        .expect("inner");
+    let resumed = SourceSpan::approaching(
+        30_001,
+        nz128(3),
+        curve.resumed(383).expect("resumed"),
+        0,
+        rate_48k(),
+        96,
+    )
+    .expect("resumed span");
+    let scaled = resumed
+        .scaled_from((30_001, nz128(3)), (1001, nz128(7)), (147, nz128(160)))
+        .expect("scaled resumed");
+    let host_clock = SourceSpan::new(0, 96, rate_48k(), 96).expect("host clock");
+    let src_44k =
+        SourceSpan::approaching(30_001, nz128(3), curve, 17, rate_44k(), 96).expect("src 44k");
+    let mapped = host_clock
+        .map_output_span(0, src_44k)
+        .expect("mapped 147/160");
+    let empty = resumed.for_output_range(12..12).expect("empty approach");
+
+    for (label, span) in [
+        ("base", base),
+        ("nested", nested),
+        ("resumed", resumed),
+        ("scaled", scaled),
+        ("mapped", mapped),
+        ("empty", empty),
+    ] {
+        assert_span_matches_oracle(span, 4, label);
+        let words: [u64; 24] = span.into();
+        let restored = SourceSpan::try_from(words).expect("wire roundtrip");
+        assert_span_matches_oracle(restored, 4, "wire_roundtrip");
+    }
+}
+
+#[kithara::test]
+fn approach_randomized_property_parity() {
+    let mut rng = Rng::new(0xa990_ac00_0000_0002);
+    let cases = if cfg!(miri) { 12 } else { 384 };
+    let rate_choices: [f64; 10] = [
+        0.25,
+        0.5,
+        0.9,
+        1.0,
+        1.0 + 2.0_f64.powi(-33),
+        1.033_333_333_333_333_4,
+        1.25,
+        1.5,
+        2.0,
+        3.75,
+    ];
+    let tau_choices: [f64; 8] = [0.0, -0.0, 1.0, 8.0, 64.0, 220.5, 240.0, 48_000.0];
+    let origin_dens: [u128; 7] = [1, 2, 3, 7, 160, 1u128 << 32, 1u128 << 64];
+    let scales: [(u128, u128); 6] = [(1, 1), (1, 2), (3, 2), (2, 3), (147, 160), (48_000, 44_100)];
+
+    for case_idx in 0..cases {
+        let initial = rate_choices[usize::try_from(rng.range(10)).expect("idx")];
+        let target = rate_choices[usize::try_from(rng.range(10)).expect("idx")];
+        let tau = tau_choices[usize::try_from(rng.range(8)).expect("idx")];
+        let mut curve = ExponentialApproach::new(initial, target, tau).expect("curve");
+        if rng.range(2) == 0 {
+            let phase = rng.range(512) + 1;
+            curve = curve.resumed(phase).expect("resumed");
+        }
+        let origin_den = origin_dens[usize::try_from(rng.range(7)).expect("idx")];
+        let origin_num =
+            u128::from(rng.range(10_000)) * origin_den + (rng.next_u128() % origin_den);
+        let elapsed = match rng.range(5) {
+            0 => 0,
+            1 => (1u64 << 53) + rng.range(16),
+            _ => rng.range(10_000),
+        };
+        let frames = rng.range(32) + 1;
+        let Some(span) = SourceSpan::approaching(
+            origin_num,
+            nz128(origin_den),
+            curve,
+            elapsed,
+            rate_48k(),
+            frames,
+        ) else {
+            continue;
+        };
+
+        assert_span_matches_oracle(span, 2, "prop_approach");
+
+        let (sn, sd) = scales[usize::try_from(rng.range(6)).expect("idx")];
+        if let Some(scaled) = span.scaled_from(
+            (0, NonZeroU128::MIN),
+            (u128::from(rng.range(50)), nz128(5)),
+            (sn, nz128(sd)),
+        ) {
+            assert_span_matches_oracle(scaled, 2, "prop_approach_scaled");
+            let split = rng.range(frames + 1);
+            if let Some(sliced) = scaled.for_output_range(split..frames) {
+                assert_span_matches_oracle(sliced, 2, "prop_approach_sliced");
+                if let (Some(a), Some(b)) = (
+                    scaled.for_output_range(0..split),
+                    scaled.for_output_range(split..frames),
+                ) && let Some(rejoined) = a.followed_by(b)
+                {
+                    assert_eq!(rejoined, scaled, "case {case_idx}");
+                }
             }
         }
     }
