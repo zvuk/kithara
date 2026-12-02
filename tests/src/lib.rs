@@ -25,7 +25,8 @@ pub mod apple_warmup;
 #[cfg(all(
     feature = "all",
     not(target_arch = "wasm32"),
-    not(target_os = "android")
+    not(target_os = "android"),
+    not(target_os = "ios")
 ))]
 pub mod architecture_trace;
 #[cfg(all(feature = "all", not(target_arch = "wasm32")))]

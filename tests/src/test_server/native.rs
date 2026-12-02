@@ -417,7 +417,7 @@ pub async fn run_test_server() {
         .unwrap_or(3444);
     let state = TestServerState::new();
     let routes = router(state);
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let routes = routes.merge(crate::pcm_oracle::router());
     let mut server = TestHttpServer::bind(&format!("127.0.0.1:{port}"), routes).await;
     println!("{STARTUP_RECORD} {}", server.base_url());

@@ -1,4 +1,8 @@
-#[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+#[cfg(all(
+    not(target_arch = "wasm32"),
+    not(target_os = "android"),
+    not(target_os = "ios")
+))]
 mod app;
 #[cfg(not(target_arch = "wasm32"))]
 mod disk_queue;
@@ -16,7 +20,11 @@ mod ticker;
 mod window;
 mod worker;
 
-#[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+#[cfg(all(
+    not(target_arch = "wasm32"),
+    not(target_os = "android"),
+    not(target_os = "ios")
+))]
 pub use app::{
     AppQueueFixture, LazyAppQueueFixture, app_drm, app_queue, app_track_source, live_app_queue,
     prod_document,
