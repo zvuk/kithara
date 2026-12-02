@@ -125,6 +125,45 @@ async fn epoch_validator_rejects_stale_chunks_after_seek() {
 }
 
 #[cfg(feature = "usdt")]
+fn assert_consumed_packet_sequence(
+    events: &[kithara_test_utils::test::usdt::ProbeEvent],
+    output_start: u64,
+    expected_segment: u64,
+) {
+    let start = events
+        .iter()
+        .position(|event| {
+            event.probe == "pcm_consumed" && event.field("output_start") == Some(output_start)
+        })
+        .expect("actual consumption has no output interval");
+    let thread = events[start].thread;
+    let packet_events: Vec<_> = events[start + 1..]
+        .iter()
+        .filter(|event| event.thread == thread)
+        .take_while(|event| event.probe != "pcm_consumed")
+        .collect();
+    let probes: Vec<_> = packet_events.iter().map(|event| event.probe).collect();
+    assert_eq!(
+        probes,
+        [
+            "pcm_consumed_identity",
+            "pcm_consumed_segment",
+            "pcm_consumed_origin",
+            "pcm_consumed_geometry",
+            "pcm_consumed_geometry",
+            "pcm_consumed_geometry",
+            "pcm_consumed_geometry",
+            "pcm_consumed_geometry",
+            "pcm_consumed_geometry",
+        ]
+    );
+    assert_eq!(packet_events[1].field("segment"), Some(expected_segment));
+    for (part, event) in packet_events[3..].iter().enumerate() {
+        assert_eq!(event.field("part"), u64::try_from(part).ok());
+    }
+}
+
+#[cfg(feature = "usdt")]
 fn consumed_geometry_words(
     events: &[kithara_test_utils::test::usdt::ProbeEvent],
     output_start: u64,
@@ -291,6 +330,7 @@ fn consumed_geometry_keeps_a_one_frame_packet_between_maintenance_passes() {
             let offset = [0, 1, 2][index];
             let frames = [1, 1, 5][index];
             let numerator = [10_005, 10_014, 10_023][index];
+            assert_consumed_packet_sequence(&events, base + offset, SegmentId::FIRST.get());
             let words =
                 consumed_geometry_words(&events, base + offset).expect("native geometry witness");
             assert_eq!(
