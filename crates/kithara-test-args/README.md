@@ -17,4 +17,14 @@
 The argument parser used by the Kithara test attribute and its source checks.
 It keeps test selection syntax identical in expansion and tooling.
 
+## Usage
+
+```rust
+use kithara_test_args::{TestArgs, TestFlags};
+
+let args: TestArgs = syn::parse_str("tokio, serial, flash(false)").expect("valid test args");
+assert!(args.flags().contains(TestFlags::TOKIO | TestFlags::SERIAL));
+assert_eq!(args.flash(), Some(false));
+```
+
 See the [crate contracts](https://github.com/zvuk/kithara/wiki/Crates).

@@ -928,6 +928,45 @@ mod tests {
             ),
             0
         );
+
+        let carrier = "#[cfg(doctest)]\n#[doc = include_str!(\"../README.md\")]\nmod readme {}\n";
+        assert_eq!(
+            module_root_hits("crates/kithara-ring/src/lib.rs", carrier),
+            0
+        );
+
+        let nested_carriers = [
+            "#[cfg(all(not(target_arch = \"wasm32\"), doctest))]\n#[doc = include_str!(\"../README.md\")]\nmod readme {}\n",
+            "#[cfg(all(doctest, feature = \"dsp\", not(target_os = \"ios\")))]\n#[doc = include_str!(\"../README.md\")]\nmod readme {}\n",
+            "#[doc = include_str!(\"../README.md\")]\n#[cfg(all(not(target_arch = \"wasm32\"), doctest))]\nmod readme {}\n",
+        ];
+        for nested in nested_carriers {
+            assert_eq!(
+                module_root_hits("crates/kithara-ring/src/lib.rs", nested),
+                0,
+                "{nested}"
+            );
+        }
+    }
+
+    #[test]
+    fn module_root_rule_rejects_non_carrier_or_non_empty_inline_modules() {
+        for source in [
+            "mod empty {}\n",
+            "#[cfg(test)]\nmod tests {}\n",
+            "#[cfg(doctest)]\nmod empty {}\n",
+            "#[doc = include_str!(\"../README.md\")]\nmod readme {}\n",
+            "#[cfg(not(doctest))]\n#[doc = include_str!(\"../README.md\")]\nmod readme {}\n",
+            "#[cfg(any(test, doctest))]\n#[doc = include_str!(\"../README.md\")]\nmod readme {}\n",
+            "#[cfg(all(not(doctest), feature = \"foo\"))]\n#[doc = include_str!(\"../README.md\")]\nmod readme {}\n",
+            "#[cfg(all(any(test, doctest), feature = \"foo\"))]\n#[doc = include_str!(\"../README.md\")]\nmod readme {}\n",
+            "#[cfg(doctest)]\n#[doc = include_str!(\"../README.md\")]\nmod readme {\n    fn helper() {}\n}\n",
+        ] {
+            assert!(
+                module_root_hits("crates/kithara-ring/src/lib.rs", source) > 0,
+                "{source}"
+            );
+        }
     }
 
     #[test]

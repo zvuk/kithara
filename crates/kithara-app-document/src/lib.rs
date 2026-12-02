@@ -6,3 +6,7 @@ mod merge;
 
 pub use bake::{Bake, bake};
 pub use merge::merge;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

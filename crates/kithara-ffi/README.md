@@ -39,6 +39,43 @@ The crate features are the source of truth for available capabilities. Platform
 features select only their platform backend and do not implicitly enable
 analysis or UI. UI backends keep their own target support constraints.
 
+### Player setup
+
+The Rust example below is marked `no_run` because `AudioPlayer::new` boots the
+native player runtime and opens a live audio output session.
+
+```rust,no_run
+use std::sync::Arc;
+
+use kithara_ffi::{
+    asset::{FfiAssetLayoutRegistry, FfiAssetStore},
+    config::FfiPlayerConfig,
+    item::AudioPlayerItem,
+    player::AudioPlayer,
+    types::{
+        FfiActionAtItemEnd, FfiCrossfadeCurve, FfiCrossfadeSettings, FfiError, FfiItemConfig,
+        FfiKeyOptions, FfiPlaybackOrder,
+    },
+};
+
+fn start_player(path_or_url: &str) -> Result<Arc<AudioPlayer>, FfiError> {
+    let store = FfiAssetStore::new(None, FfiAssetLayoutRegistry::new());
+    let crossfade_settings = FfiCrossfadeSettings { duration: 1.0, curve: FfiCrossfadeCurve::EqualPower, depth: 1.0, position: 0.5 };
+    let player = AudioPlayer::new(FfiPlayerConfig {
+        store, key_options: FfiKeyOptions::default(), eq_band_count: 10, auth_token: String::new(),
+        playing_rate: 1.0, playback_order: FfiPlaybackOrder::Sequential,
+        action_at_item_end: FfiActionAtItemEnd::Advance, crossfade_settings,
+    })?;
+    let item = AudioPlayerItem::new(FfiItemConfig {
+        abr_mode: None, audio_id: None, headers: None, uuid_i64: None, url: path_or_url.to_owned(),
+        is_live_stream: false, preferred_peak_bitrate: 0.0, preferred_peak_bitrate_expensive: 0.0,
+    });
+    player.append(item)?;
+    player.play();
+    Ok(player)
+}
+```
+
 ## Integration
 
 - Exposes a stable, language-agnostic surface over `kithara-play` so platform shims (`kithara/apple`, `kithara/android`, and the browser demo) can talk to the engine without depending on internal Rust types.

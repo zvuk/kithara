@@ -24,26 +24,13 @@ overview.
 
 ## Usage
 
-Add the dependency and flatten `CoreCommand` into your own bin's subcommand
-enum, keeping your project-specific commands alongside it:
-
-```rust
-#[derive(clap::Subcommand)]
-enum Command {
-    #[command(flatten)]
-    Core(kithara_devtools::CoreCommand),
-    // ... your project-specific commands
-}
-
-fn main() -> anyhow::Result<()> {
-    let cli = Cli::parse();
-    let ctx = kithara_devtools::Ctx::load()?;
-    match cli.command {
-        Command::Core(cmd) => kithara_devtools::run(&cmd, &ctx),
-        // ... your arms
-    }
-}
+```sh
+just lint fast
+just test
+just tooling xtask --help
 ```
+
+Prints per-check lint findings against baselines, nextest pass/fail summaries, or the available xtask subcommands.
 
 ### Configuration
 

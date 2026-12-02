@@ -41,20 +41,189 @@ impl Client<HttpClient> {
 }
 
 impl<N: Net> Client<N> {
-    /// Supplies read and mutation transports; mutations must use one attempt.
+    /// Loads an artist's popular tracks in service order.
+    /// # Errors
     ///
-    /// # Panics
+    /// Returns authentication, transport, `GraphQL` or protocol errors.
+    pub(crate) async fn artist_tracks(
+        &self,
+        token: &AccessToken,
+        id: &ArtistId,
+    ) -> Result<TrackPage, Error> {
+        let ids = encode(&[id])?;
+        let track_fields = consts::TRACK_FIELDS;
+        let operation = format!(
+            "query KitharaArtistTracks {{ getArtists(ids: {ids}) {{ id popularTracks(limit: 100, offset: 0) {{ {track_fields} }} }} }}"
+        );
+        let data = self
+            .execute(&self.net, token, &operation, json!({}))
+            .await?;
+        detail_tracks(
+            &data,
+            "getArtists",
+            "popularTracks",
+            &id.0,
+            "artist identity does not match request",
+        )
+    }
+
+    /// Loads up to the service's three query suggestions.
+    /// # Errors
     ///
-    /// Panics if the constant service endpoint fails to parse as a URL.
-    pub fn with_transports(net: N, mutations: N, config: &Config) -> Self {
-        let mut headers = Headers::default();
-        headers.insert("User-Agent", config.user_agent.as_str());
-        Self {
-            net,
-            mutations,
-            endpoint: Url::parse(consts::ENDPOINT).expect("BUG: the endpoint is a valid URL"),
-            headers,
+    /// Returns authentication, transport, `GraphQL` or protocol errors.
+    pub(crate) async fn autocomplete(
+        &self,
+        token: &AccessToken,
+        query: &str,
+    ) -> Result<Vec<String>, Error> {
+        let data = self
+            .execute(
+                &self.net,
+                token,
+                "query KitharaAutocomplete($query: String!) { searchAutocomplete(query: $query, limit: 3) { content } }",
+                json!({ "query": query }),
+            )
+            .await?;
+        decode(&data, "/searchAutocomplete/content")
+    }
+
+    async fn execute(
+        &self,
+        net: &N,
+        token: &AccessToken,
+        query: &str,
+        variables: Value,
+    ) -> Result<Value, Error> {
+        let envelope = self.request(net, token, query, variables).await?;
+        let errors = decode_errors(&envelope)?;
+        if !errors.is_empty() {
+            return Err(Error::GraphQl(errors));
         }
+        envelope
+            .get("data")
+            .filter(|data| data.is_object())
+            .cloned()
+            .ok_or(Error::Protocol("missing data object"))
+    }
+
+    /// The client identity, carrying `token` when one is given.
+    pub(crate) fn headers(&self, token: Option<&AccessToken>) -> Headers {
+        let mut headers = self.headers.clone();
+        if let Some(token) = token {
+            headers.insert(consts::AUTH_HEADER, token.expose());
+        }
+        headers
+    }
+
+    /// Loads the first liked page and the configured account's collection count.
+    /// # Errors
+    ///
+    /// Returns authentication, transport, `GraphQL` or protocol errors.
+    pub(crate) async fn liked_tracks(&self, token: &AccessToken) -> Result<TrackPage, Error> {
+        let track_fields = consts::TRACK_FIELDS;
+        let operation = format!(
+            "query KitharaLiked {{ collectionCount {{ tracks }} paginatedCollection {{ tracks(pagination: {{ first: 100 }}) {{ items {{ {track_fields} }} page {{ hasNextPage }} }} }} }}"
+        );
+        let data = self
+            .execute(&self.net, token, &operation, json!({}))
+            .await?;
+        let tracks: Vec<Track> = decode(&data, "/paginatedCollection/tracks/items")?;
+        let total = decode_count(&data, "/collectionCount/tracks")?.or_else(|| {
+            (data.pointer("/paginatedCollection/tracks/page/hasNextPage")
+                == Some(&Value::Bool(false)))
+            .then_some(tracks.len())
+        });
+        Ok(TrackPage { tracks, total })
+    }
+
+    /// Loads the first playlist page and its track count, checking the returned identity.
+    /// # Errors
+    ///
+    /// Returns authentication, transport, `GraphQL` or protocol errors.
+    pub(crate) async fn playlist_tracks(
+        &self,
+        token: &AccessToken,
+        id: &PlaylistId,
+    ) -> Result<TrackPage, Error> {
+        let ids = encode(&[id])?;
+        let track_fields = consts::TRACK_FIELDS;
+        let operation = format!(
+            "query KitharaPlaylist {{ playlists(ids: {ids}) {{ id trackCount tracks(limit: 100, offset: 0) {{ {track_fields} }} }} }}"
+        );
+        let data = self
+            .execute(&self.net, token, &operation, json!({}))
+            .await?;
+        let playlists = data
+            .get("playlists")
+            .and_then(Value::as_array)
+            .ok_or(Error::Protocol("missing playlist result"))?;
+        if playlists.len() != 1
+            || playlists[0].get("id").and_then(Value::as_str) != Some(id.0.as_str())
+        {
+            return Err(Error::Protocol("playlist identity does not match request"));
+        }
+        Ok(TrackPage {
+            tracks: decode(&playlists[0], "/tracks")?,
+            total: decode_count(&playlists[0], "/trackCount")?,
+        })
+    }
+
+    /// # Errors
+    ///
+    /// Returns authentication, transport, `GraphQL` or protocol errors.
+    pub(crate) async fn playlists(&self, token: &AccessToken) -> Result<Vec<Playlist>, Error> {
+        let data = self
+            .execute(
+                &self.net,
+                token,
+                "query KitharaPlaylists { collection { playlists { id title } } }",
+                json!({}),
+            )
+            .await?;
+        decode(&data, "/collection/playlists")
+    }
+
+    /// Loads a release's tracks in release order.
+    /// # Errors
+    ///
+    /// Returns authentication, transport, `GraphQL` or protocol errors.
+    pub(crate) async fn release_tracks(
+        &self,
+        token: &AccessToken,
+        id: &ReleaseId,
+    ) -> Result<TrackPage, Error> {
+        let ids = encode(&[id])?;
+        let track_fields = consts::TRACK_FIELDS;
+        let operation = format!(
+            "query KitharaReleaseTracks {{ getReleases(ids: {ids}) {{ id tracks {{ {track_fields} }} }} }}"
+        );
+        let data = self
+            .execute(&self.net, token, &operation, json!({}))
+            .await?;
+        detail_tracks(
+            &data,
+            "getReleases",
+            "tracks",
+            &id.0,
+            "release identity does not match request",
+        )
+    }
+
+    async fn request(
+        &self,
+        net: &N,
+        token: &AccessToken,
+        query: &str,
+        variables: Value,
+    ) -> Result<Value, Error> {
+        let body = serde_json::to_vec(&json!({ "query": query, "variables": variables }))
+            .map_err(|_| Error::Protocol("request encoding failed"))?;
+        let mut headers = self.headers(Some(token));
+        headers.insert("Content-Type", "application/json");
+        let response = net
+            .post_bytes(self.endpoint.clone(), Bytes::from(body), Some(headers))
+            .await?;
+        serde_json::from_slice(&response).map_err(|_| Error::Protocol("invalid JSON envelope"))
     }
 
     /// Loads one typed search page and its opaque continuation.
@@ -91,144 +260,32 @@ impl<N: Net> Client<N> {
         }
     }
 
-    /// Loads up to the service's three query suggestions.
+    /// Return success only after the server confirms the requested mutation.
     /// # Errors
     ///
     /// Returns authentication, transport, `GraphQL` or protocol errors.
-    pub(crate) async fn autocomplete(
+    pub(crate) async fn set_liked(
         &self,
         token: &AccessToken,
-        query: &str,
-    ) -> Result<Vec<String>, Error> {
-        let data = self
-            .execute(
-                &self.net,
-                token,
-                "query KitharaAutocomplete($query: String!) { searchAutocomplete(query: $query, limit: 3) { content } }",
-                json!({ "query": query }),
-            )
-            .await?;
-        decode(&data, "/searchAutocomplete/content")
-    }
-
-    /// Loads the first liked page and the configured account's collection count.
-    /// # Errors
-    ///
-    /// Returns authentication, transport, `GraphQL` or protocol errors.
-    pub(crate) async fn liked_tracks(&self, token: &AccessToken) -> Result<TrackPage, Error> {
-        let track_fields = consts::TRACK_FIELDS;
+        id: &TrackId,
+        liked: bool,
+    ) -> Result<(), Error> {
+        let field = if liked { "addItem" } else { "removeItem" };
+        let encoded_id = encode(id)?;
         let operation = format!(
-            "query KitharaLiked {{ collectionCount {{ tracks }} paginatedCollection {{ tracks(pagination: {{ first: 100 }}) {{ items {{ {track_fields} }} page {{ hasNextPage }} }} }} }}"
+            "mutation KitharaReaction {{ collection {{ {field}(id: {encoded_id}, type: track) }} }}"
         );
         let data = self
-            .execute(&self.net, token, &operation, json!({}))
+            .execute(&self.mutations, token, &operation, json!({}))
             .await?;
-        let tracks: Vec<Track> = decode(&data, "/paginatedCollection/tracks/items")?;
-        let total = decode_count(&data, "/collectionCount/tracks")?.or_else(|| {
-            (data.pointer("/paginatedCollection/tracks/page/hasNextPage")
-                == Some(&Value::Bool(false)))
-            .then_some(tracks.len())
-        });
-        Ok(TrackPage { tracks, total })
-    }
-
-    /// # Errors
-    ///
-    /// Returns authentication, transport, `GraphQL` or protocol errors.
-    pub(crate) async fn playlists(&self, token: &AccessToken) -> Result<Vec<Playlist>, Error> {
-        let data = self
-            .execute(
-                &self.net,
-                token,
-                "query KitharaPlaylists { collection { playlists { id title } } }",
-                json!({}),
-            )
-            .await?;
-        decode(&data, "/collection/playlists")
-    }
-
-    /// Loads the first playlist page and its track count, checking the returned identity.
-    /// # Errors
-    ///
-    /// Returns authentication, transport, `GraphQL` or protocol errors.
-    pub(crate) async fn playlist_tracks(
-        &self,
-        token: &AccessToken,
-        id: &PlaylistId,
-    ) -> Result<TrackPage, Error> {
-        let ids = encode(&[id])?;
-        let track_fields = consts::TRACK_FIELDS;
-        let operation = format!(
-            "query KitharaPlaylist {{ playlists(ids: {ids}) {{ id trackCount tracks(limit: 100, offset: 0) {{ {track_fields} }} }} }}"
-        );
-        let data = self
-            .execute(&self.net, token, &operation, json!({}))
-            .await?;
-        let playlists = data
-            .get("playlists")
-            .and_then(Value::as_array)
-            .ok_or(Error::Protocol("missing playlist result"))?;
-        if playlists.len() != 1
-            || playlists[0].get("id").and_then(Value::as_str) != Some(id.0.as_str())
-        {
-            return Err(Error::Protocol("playlist identity does not match request"));
+        let confirmation = data
+            .get("collection")
+            .and_then(|collection| collection.get(field))
+            .ok_or(Error::Protocol("missing mutation confirmation"))?;
+        if !confirmation.is_null() {
+            return Err(Error::Protocol("unexpected mutation confirmation"));
         }
-        Ok(TrackPage {
-            tracks: decode(&playlists[0], "/tracks")?,
-            total: decode_count(&playlists[0], "/trackCount")?,
-        })
-    }
-
-    /// Loads an artist's popular tracks in service order.
-    /// # Errors
-    ///
-    /// Returns authentication, transport, `GraphQL` or protocol errors.
-    pub(crate) async fn artist_tracks(
-        &self,
-        token: &AccessToken,
-        id: &ArtistId,
-    ) -> Result<TrackPage, Error> {
-        let ids = encode(&[id])?;
-        let track_fields = consts::TRACK_FIELDS;
-        let operation = format!(
-            "query KitharaArtistTracks {{ getArtists(ids: {ids}) {{ id popularTracks(limit: 100, offset: 0) {{ {track_fields} }} }} }}"
-        );
-        let data = self
-            .execute(&self.net, token, &operation, json!({}))
-            .await?;
-        detail_tracks(
-            &data,
-            "getArtists",
-            "popularTracks",
-            &id.0,
-            "artist identity does not match request",
-        )
-    }
-
-    /// Loads a release's tracks in release order.
-    /// # Errors
-    ///
-    /// Returns authentication, transport, `GraphQL` or protocol errors.
-    pub(crate) async fn release_tracks(
-        &self,
-        token: &AccessToken,
-        id: &ReleaseId,
-    ) -> Result<TrackPage, Error> {
-        let ids = encode(&[id])?;
-        let track_fields = consts::TRACK_FIELDS;
-        let operation = format!(
-            "query KitharaReleaseTracks {{ getReleases(ids: {ids}) {{ id tracks {{ {track_fields} }} }} }}"
-        );
-        let data = self
-            .execute(&self.net, token, &operation, json!({}))
-            .await?;
-        detail_tracks(
-            &data,
-            "getReleases",
-            "tracks",
-            &id.0,
-            "release identity does not match request",
-        )
+        Ok(())
     }
 
     /// Resolve one batch with one request; an empty batch performs no I/O.
@@ -274,77 +331,20 @@ impl<N: Net> Client<N> {
         Ok(rows)
     }
 
-    /// Return success only after the server confirms the requested mutation.
-    /// # Errors
+    /// Supplies read and mutation transports; mutations must use one attempt.
     ///
-    /// Returns authentication, transport, `GraphQL` or protocol errors.
-    pub(crate) async fn set_liked(
-        &self,
-        token: &AccessToken,
-        id: &TrackId,
-        liked: bool,
-    ) -> Result<(), Error> {
-        let field = if liked { "addItem" } else { "removeItem" };
-        let encoded_id = encode(id)?;
-        let operation = format!(
-            "mutation KitharaReaction {{ collection {{ {field}(id: {encoded_id}, type: track) }} }}"
-        );
-        let data = self
-            .execute(&self.mutations, token, &operation, json!({}))
-            .await?;
-        let confirmation = data
-            .get("collection")
-            .and_then(|collection| collection.get(field))
-            .ok_or(Error::Protocol("missing mutation confirmation"))?;
-        if !confirmation.is_null() {
-            return Err(Error::Protocol("unexpected mutation confirmation"));
+    /// # Panics
+    ///
+    /// Panics if the constant service endpoint fails to parse as a URL.
+    pub fn with_transports(net: N, mutations: N, config: &Config) -> Self {
+        let mut headers = Headers::default();
+        headers.insert("User-Agent", config.user_agent.as_str());
+        Self {
+            net,
+            mutations,
+            endpoint: Url::parse(consts::ENDPOINT).expect("BUG: the endpoint is a valid URL"),
+            headers,
         }
-        Ok(())
-    }
-
-    /// The client identity, carrying `token` when one is given.
-    pub(crate) fn headers(&self, token: Option<&AccessToken>) -> Headers {
-        let mut headers = self.headers.clone();
-        if let Some(token) = token {
-            headers.insert(consts::AUTH_HEADER, token.expose());
-        }
-        headers
-    }
-
-    async fn execute(
-        &self,
-        net: &N,
-        token: &AccessToken,
-        query: &str,
-        variables: Value,
-    ) -> Result<Value, Error> {
-        let envelope = self.request(net, token, query, variables).await?;
-        let errors = decode_errors(&envelope)?;
-        if !errors.is_empty() {
-            return Err(Error::GraphQl(errors));
-        }
-        envelope
-            .get("data")
-            .filter(|data| data.is_object())
-            .cloned()
-            .ok_or(Error::Protocol("missing data object"))
-    }
-
-    async fn request(
-        &self,
-        net: &N,
-        token: &AccessToken,
-        query: &str,
-        variables: Value,
-    ) -> Result<Value, Error> {
-        let body = serde_json::to_vec(&json!({ "query": query, "variables": variables }))
-            .map_err(|_| Error::Protocol("request encoding failed"))?;
-        let mut headers = self.headers(Some(token));
-        headers.insert("Content-Type", "application/json");
-        let response = net
-            .post_bytes(self.endpoint.clone(), Bytes::from(body), Some(headers))
-            .await?;
-        serde_json::from_slice(&response).map_err(|_| Error::Protocol("invalid JSON envelope"))
     }
 }
 

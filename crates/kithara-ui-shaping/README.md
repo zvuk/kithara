@@ -40,7 +40,8 @@ let resources = TextResources::with_fonts(
         FontFamily::Sans,
         vec![Arc::from(FontId::JetBrainsMonoRegular.bytes())],
     )]),
-)?;
+)
+.expect("embedded font loads");
 let mut text = TextContext::from(&resources);
 let style = TextStyle {
     font: FontFamily::Sans,
@@ -51,7 +52,6 @@ let style = TextStyle {
 let run = text.shape("GAIN", style, None);
 assert!(run.width() > 0.0);
 assert!(matches!(run.segments()[0].face(), GlyphFace::System(_)));
-# Ok::<(), kithara_ui_shaping::TextError>(())
 ```
 
 The example registers a bundled face as a skin face; applications can pass

@@ -31,3 +31,7 @@ pub use playlist::{
 };
 pub use stream::Hls;
 mod consts;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

@@ -41,3 +41,7 @@ pub use crate::{
         RangeSpec, RetryPolicy, RetryPolicyPatch,
     },
 };
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

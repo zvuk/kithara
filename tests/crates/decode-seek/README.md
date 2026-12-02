@@ -3,3 +3,9 @@
 Integration tests for decoder seek accuracy, random-seek stress, and decoded timeline invariants through `kithara::decode`.
 
 Run this package's tests with `just test run --lane=decode --narrow='package(kithara-decode-seek-tests)'`.
+
+## Usage
+
+```sh
+just test run --lane=decode --narrow='package(kithara-decode-seek-tests)'
+```

@@ -9,6 +9,9 @@ description = "Sample-rate resampler contracts and backend adapters."
 keywords = ["audio", "dsp", "resampling", "sample-rate", "playback"]
 categories = ["multimedia::audio"]
 
+[package.metadata.kithara.doc-tests]
+features = ["resample-glide"]
+
 [features]
 default = []
 resample-glide = ["dep:kithara-dsp"]

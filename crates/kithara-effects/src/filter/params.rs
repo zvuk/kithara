@@ -23,12 +23,12 @@ impl Default for Q {
 pub struct FilterKnob(f64);
 
 impl Cutoff {
-    /// Default low-pass cutoff next to the center.
-    pub(super) const LOW_EDGE: Self = Self(15_000.0);
-    /// Default low-pass cutoff at the left end of the knob.
-    pub(super) const LOW_EXTREME: Self = Self(40.0);
     /// Default high-pass cutoff next to the center.
     pub(super) const HIGH_EDGE: Self = Self(30.0);
     /// Default high-pass cutoff at the right end of the knob.
     pub(super) const HIGH_EXTREME: Self = Self(10_000.0);
+    /// Default low-pass cutoff next to the center.
+    pub(super) const LOW_EDGE: Self = Self(15_000.0);
+    /// Default low-pass cutoff at the left end of the knob.
+    pub(super) const LOW_EXTREME: Self = Self(40.0);
 }

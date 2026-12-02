@@ -141,3 +141,7 @@ pub fn derive_probe(input: TokenStream) -> TokenStream {
 pub fn derive_into_probe_arg(input: TokenStream) -> TokenStream {
     probe::expand_derive_into_probe_arg_entry(input)
 }
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

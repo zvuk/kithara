@@ -5219,6 +5219,9 @@ dependencies = [
 [[package]]
 name = "kithara-core-test-fixtures"
 version = "0.0.1-alpha5"
+dependencies = [
+ "kithara-signal",
+]
 
 [[package]]
 name = "kithara-decode"
@@ -5320,8 +5323,10 @@ dependencies = [
 name = "kithara-derive"
 version = "0.0.1-alpha5"
 dependencies = [
+ "kithara-bufpool",
  "kithara-config",
  "kithara-devtools-context",
+ "kithara-events",
  "kithara-test-dylib",
  "kithara-test-utils",
  "proc-macro-crate",
@@ -5543,6 +5548,7 @@ dependencies = [
  "kithara-config",
  "kithara-devtools-context",
  "kithara-devtools-ratchet",
+ "kithara-test-utils",
  "proc-macro2",
  "quote",
  "rayon",
@@ -6787,6 +6793,8 @@ dependencies = [
  "derive_more",
  "fieldwork",
  "kithara-abr",
+ "kithara-bufpool",
+ "kithara-file",
  "kithara-net",
  "kithara-platform",
  "kithara-storage",
@@ -6927,7 +6935,6 @@ dependencies = [
  "kithara-test-macros",
  "kithara-test-utils",
  "num-traits",
- "reqwest",
  "serde",
  "serde_json",
  "tempfile",
@@ -6942,6 +6949,7 @@ name = "kithara-test-macros"
 version = "0.0.1-alpha5"
 dependencies = [
  "kithara-test-args",
+ "kithara-test-utils",
  "proc-macro2",
  "quote",
  "syn 3.0.6",
