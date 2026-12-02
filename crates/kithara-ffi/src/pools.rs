@@ -2,7 +2,7 @@ use kithara::{
     assets::AssetStore,
     bufpool::{OverallBudget, Pool, PoolConfig, PoolError, PoolRegion, PoolSlot},
     play::{PlayWorker, PlaybackResamplerBackend, ResourceConfig},
-    queue::{Queue, QueueControl, TrackSource},
+    queue::{QueueControl, TrackSource},
 };
 
 use crate::consts;
@@ -18,50 +18,10 @@ pub struct FfiPools {
 pub type Pools = PoolRegion<FfiPools>;
 
 pub(crate) type FfiStore = AssetStore<FfiPools>;
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) type FfiHost = kithara::host::Host<
-    FfiPools,
-    kithara::link::LinkedHost<
-        FfiPools,
-        kithara::host::HostCore<FfiPools, kithara::link::LinkedHostDeck<FfiPools>>,
-    >,
->;
-#[cfg(target_arch = "wasm32")]
-pub(crate) type FfiHost = kithara::host::Host<FfiPools>;
 pub(crate) type FfiWorker = PlayWorker<FfiPools>;
 pub(crate) type FfiResourceConfig<B = PlaybackResamplerBackend> = ResourceConfig<FfiPools, B>;
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) type FfiQueue =
-    Queue<FfiPools, kithara::link::LinkedFactory<kithara::play::PlayerFactory>>;
-#[cfg(target_arch = "wasm32")]
-pub(crate) type FfiQueue = Queue<FfiPools>;
 pub(crate) type FfiQueueControl = QueueControl<FfiPools>;
 pub(crate) type FfiTrackSource = TrackSource<FfiPools>;
-
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn host(
-    config: kithara::host::HostConfig<FfiPools>,
-) -> Result<FfiHost, kithara::play::PlayError> {
-    FfiHost::layered(config, |core| {
-        kithara::link::LinkedHost::new(
-            kithara::link::LinkedHostConfig::builder()
-                .inner(core)
-                .build(),
-        )
-    })
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn factory(
-    settings: kithara::host::HostSettings,
-) -> kithara::link::LinkedFactory<kithara::play::PlayerFactory> {
-    kithara::link::LinkedFactory::new(
-        kithara::link::LinkedConfig::builder()
-            .inner(kithara::play::PlayerFactory)
-            .trajectory(settings.trajectory())
-            .build(),
-    )
-}
 
 /// Build one explicitly registered FFI pool region.
 ///

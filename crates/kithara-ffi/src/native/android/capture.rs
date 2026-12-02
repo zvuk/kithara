@@ -23,7 +23,10 @@ use kithara_config::Configure;
 use thiserror::Error;
 use tracing::info;
 
-use crate::pools::{FfiQueue, FfiResourceConfig, FfiStore, FfiWorker, build as build_pools};
+use crate::{
+    native::pools::{FfiQueue, factory, host},
+    pools::{FfiResourceConfig, FfiStore, FfiWorker, build as build_pools},
+};
 
 #[derive(Debug, Error)]
 pub(super) enum CaptureError {
@@ -89,7 +92,7 @@ fn render(input: &Path, output: &Path, seconds: u32) -> Result<(), CaptureError>
             .runtime(Some(crate::FFI_RUNTIME.clone()))
             .build(),
     );
-    let mut host = crate::pools::host(
+    let mut host = host(
         HostConfig::offline(pools)
             .settings(
                 HostSettings::builder()
@@ -100,7 +103,7 @@ fn render(input: &Path, output: &Path, seconds: u32) -> Result<(), CaptureError>
     )
     .map_err(|err| CaptureError::step("offline-host", err))?;
     let queue = FfiQueue::new(
-        QueueConfig::with_factory(crate::pools::factory(host.settings()))
+        QueueConfig::with_factory(factory(host.settings()))
             .prep(
                 ResourcePrep::builder()
                     .worker(worker)

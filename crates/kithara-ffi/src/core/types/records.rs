@@ -408,11 +408,9 @@ pub struct FfiTimeRange {
     derive(uniffi::Enum)
 )]
 pub enum FfiPlayerEvent {
-    #[cfg(not(target_arch = "wasm32"))]
     SynchronizationChanged {
         state: super::FfiSyncSnapshot,
     },
-    #[cfg(not(target_arch = "wasm32"))]
     SessionTempoChanged {
         beats_per_minute: f64,
     },

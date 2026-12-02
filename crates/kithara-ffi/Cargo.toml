@@ -136,6 +136,7 @@ num-traits = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
+url = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # `default-features = false` on kithara/kithara-queue: their defaults pull
@@ -154,7 +155,6 @@ dashmap = { workspace = true }
 rand = { workspace = true }
 uniffi = { workspace = true, optional = true, default-features = false }
 unimock = { workspace = true, optional = true }
-url = { workspace = true }
 uuid = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

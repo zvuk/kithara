@@ -607,6 +607,33 @@ fn stretch_backend_event_preserves_kind_and_backend() {
             kind: FfiStretchBackendKind::Bungee
         })
     ));
+
+    let tempo = encode::encode(&FfiPlayerEvent::SessionTempoChanged {
+        beats_per_minute: 128.5,
+    });
+    assert!(matches!(
+        decode::decode(&tempo),
+        Some(FfiPlayerEvent::SessionTempoChanged {
+            beats_per_minute
+        }) if (beats_per_minute - 128.5).abs() < f64::EPSILON
+    ));
+
+    let sync_state = types::FfiSyncSnapshot {
+        requested: true,
+        key_lock: Some(true),
+        tracks: vec![types::FfiTrackSync {
+            item: TrackId(MAX_SAFE_INTEGER),
+            status: types::FfiSyncStatus::WaitingForGrid,
+            reason: Some("loading".to_owned()),
+        }],
+    };
+    let encoded_sync = encode::encode(&FfiPlayerEvent::SynchronizationChanged {
+        state: sync_state.clone(),
+    });
+    assert!(matches!(
+        decode::decode(&encoded_sync),
+        Some(FfiPlayerEvent::SynchronizationChanged { state }) if state == sync_state
+    ));
 }
 
 #[wasm_bindgen_test]

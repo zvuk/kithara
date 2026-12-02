@@ -1,7 +1,6 @@
 #[cfg(target_os = "android")]
 pub(crate) mod android;
 pub mod asset;
-pub(crate) mod beat_grid;
 pub(crate) mod bridge;
 pub mod cipher;
 pub mod config;
@@ -10,6 +9,7 @@ pub(crate) mod layout;
 mod linked;
 pub mod logging;
 pub mod meter;
+pub(crate) mod pools;
 mod runtime;
 pub mod salt;
 pub(crate) mod session;

@@ -15,7 +15,8 @@ use kithara_command::Seq;
 use kithara_signal::{FrameCount, SessionFrame};
 
 use crate::{
-    pools::{FfiPools, FfiQueue, FfiQueueControl},
+    native::pools::FfiQueue,
+    pools::{FfiPools, FfiQueueControl},
     registry::ItemRegistry,
     types::{FfiSyncSnapshot, FfiSyncStatus, FfiTrackSync},
 };

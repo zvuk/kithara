@@ -1,7 +1,38 @@
+use std::collections::HashSet;
+
 use kithara::{platform::sync::Arc, queue::QueueError};
 
 use super::NativeInner;
 use crate::{item::AudioPlayerItem, types::FfiError};
+struct Mutation<'a>(&'a NativeInner);
+
+impl Drop for Mutation<'_> {
+    fn drop(&mut self) {
+        let revision = {
+            let mut items = self.0.items.lock();
+            items.pending -= 1;
+            items.revision += 1;
+            (items.pending == 0).then_some(items.revision)
+        };
+        let Some(revision) = revision else { return };
+        let live: HashSet<_> = self.0.queue.tracks().iter().map(|track| track.id).collect();
+        let retired: Vec<Arc<AudioPlayerItem>> = {
+            let mut items = self.0.items.lock();
+            if items.pending != 0 || items.revision != revision {
+                return;
+            }
+            for (id, item) in items.iter() {
+                *item.inserted.lock() = live.contains(id);
+            }
+            items
+                .extract_if(|id, _| !live.contains(id))
+                .map(|(_, item)| item)
+                .collect()
+        };
+        drop(retired);
+    }
+}
+
 impl NativeInner {
     pub(crate) fn append(&self, item: &Arc<AudioPlayerItem>) -> Result<(), FfiError> {
         let source = self.resources.source(item, self.queue.bus())?;
@@ -24,15 +55,25 @@ impl NativeInner {
         item: &Arc<AudioPlayerItem>,
         add: impl FnOnce() -> Result<(), FfiError>,
     ) -> Result<(), FfiError> {
-        let id = item.track_id();
-        self.items.lock().insert(id, Arc::clone(item));
-        if let Err(error) = add() {
-            self.items.lock().remove(&id);
-            return Err(error);
-        }
-        *item.inserted.lock() = true;
+        let _mutation = self.mutation(Some(item));
         item.restart_bridge();
+        add()?;
+        *item.inserted.lock() = true;
         Ok(())
+    }
+
+    fn mutation(&self, item: Option<&Arc<AudioPlayerItem>>) -> Mutation<'_> {
+        {
+            let mut items = self.items.lock();
+            items.pending += 1;
+            items.revision += 1;
+            if let Some(item) = item {
+                items
+                    .entry(item.track_id())
+                    .or_insert_with(|| Arc::clone(item));
+            }
+        }
+        Mutation(self)
     }
 
     pub(crate) fn current_item(&self) -> Option<Arc<AudioPlayerItem>> {
@@ -77,30 +118,18 @@ impl NativeInner {
     }
 
     pub(crate) fn remove(&self, item: &AudioPlayerItem) -> Result<(), FfiError> {
-        if !*item.inserted.lock() {
-            return Err(FfiError::InvalidArgument {
-                reason: format!("item {} not in queue", item.audio_id()),
-            });
-        }
-        let id = item.track_id();
+        let _mutation = self.mutation(None);
         self.queue
-            .remove(id)
-            .map_err(|e| FfiError::InvalidArgument {
-                reason: e.to_string(),
-            })?;
-        self.items.lock().remove(&id);
-        *item.inserted.lock() = false;
-        Ok(())
+            .remove(item.track_id())
+            .map_err(|error| FfiError::InvalidArgument {
+                reason: error.to_string(),
+            })
     }
 
     pub(crate) fn remove_all_items(&self) {
+        let _mutation = self.mutation(None);
         if let Err(error) = self.queue.clear() {
             tracing::warn!(%error, "the queue refused to clear and keeps its items");
-            return;
-        }
-        let mut items = self.items.lock();
-        for (_, item) in items.drain() {
-            *item.inserted.lock() = false;
         }
     }
 
@@ -109,35 +138,14 @@ impl NativeInner {
         index: u32,
         item: &Arc<AudioPlayerItem>,
     ) -> Result<(), FfiError> {
-        let idx = index as usize;
-        let tracks = self.queue.tracks();
-        let old = tracks.get(idx).ok_or_else(|| FfiError::InvalidArgument {
-            reason: format!("item index {idx} out of range (len: {})", tracks.len()),
-        })?;
-        let old_id = old.id;
-
         let source = self.resources.source(item, self.queue.bus())?;
-        let after_for_insert = if idx == 0 {
-            None
-        } else {
-            tracks.get(idx - 1).map(|e| e.id)
-        };
-        let new_id = item.track_id();
-        self.queue
-            .insert_with_id(new_id, source, after_for_insert)
-            .map_err(|e| FfiError::InvalidArgument {
-                reason: e.to_string(),
-            })?;
-        let _ = self.queue.remove(old_id);
-
-        {
-            let mut items = self.items.lock();
-            items.remove(&old_id);
-            items.insert(new_id, Arc::clone(item));
-        }
-        *item.inserted.lock() = true;
-        item.restart_bridge();
-        Ok(())
+        self.enqueue(item, || {
+            self.queue
+                .replace_at_with_id(index as usize, item.track_id(), source)
+                .map_err(|error| FfiError::InvalidArgument {
+                    reason: error.to_string(),
+                })
+        })
     }
 
     pub(crate) fn select(

@@ -35,7 +35,7 @@ pub enum FfiBeatGridSource {
 }
 
 /// Applied synchronization state reported by the linked owner.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(
     all(feature = "uniffi", not(target_arch = "wasm32")),
     derive(uniffi::Enum)

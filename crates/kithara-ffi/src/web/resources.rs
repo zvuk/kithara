@@ -88,18 +88,31 @@ impl ResourceBuilder {
         self.keys = KeyOptions::builder().key_registry(registry).build();
     }
 
-    pub(super) fn source(&self, url: String) -> Result<FfiTrackSource, String> {
-        if self.keys.key_registry.is_none() && self.headers.is_empty() {
+    pub(super) fn source(
+        &self,
+        url: String,
+        beat_grid: Option<kithara::play::BeatGridSource>,
+    ) -> Result<FfiTrackSource, String> {
+        if beat_grid.is_none() && self.keys.key_registry.is_none() && self.headers.is_empty() {
             return Ok(FfiTrackSource::Uri(url));
         }
-        self.config(&url)
+        self.config_with_grid(&url, beat_grid)
             .map(|config| FfiTrackSource::Config(Box::new(config)))
     }
 
     pub(super) fn config(&self, url: &str) -> Result<FfiResourceConfig, String> {
+        self.config_with_grid(url, None)
+    }
+
+    fn config_with_grid(
+        &self,
+        url: &str,
+        beat_grid: Option<kithara::play::BeatGridSource>,
+    ) -> Result<FfiResourceConfig, String> {
         let src = ResourceSrc::parse(url).map_err(|error| error.to_string())?;
         let headers = (!self.headers.is_empty()).then(|| self.headers.clone());
         Ok(FfiResourceConfig::for_src(src)
+            .maybe_beat_grid(beat_grid)
             .keys(self.keys.clone())
             .maybe_headers(headers.map(Into::into))
             .store(self.store.clone())

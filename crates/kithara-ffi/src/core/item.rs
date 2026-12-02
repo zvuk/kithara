@@ -19,21 +19,13 @@ use crate::{
 mod native {
     use std::collections::HashMap;
 
-    use kithara::play::BeatGridSource;
     pub(super) use kithara::{events::EventBus, platform::CancelToken};
 
     use super::AudioPlayerItem;
     pub(super) use crate::native::{ItemEventBridge, ItemTracker};
-    use crate::{native::beat_grid::GridSourceError, types::FfiAbrMode};
+    use crate::types::FfiAbrMode;
 
     impl AudioPlayerItem {
-        pub(crate) fn beat_grid(&self) -> Result<Option<&BeatGridSource>, GridSourceError> {
-            self.beat_grid
-                .as_ref()
-                .map(Option::as_ref)
-                .map_err(|error| *error)
-        }
-
         pub(crate) const fn abr_mode(&self) -> Option<FfiAbrMode> {
             self.config.abr_mode
         }
@@ -223,9 +215,7 @@ pub struct AudioPlayerItem {
     /// answer playable". Pre-insert / post-remove value is `false`.
     pub(crate) inserted: Mutex<bool>,
     config: FfiItemConfig,
-    #[cfg(not(target_arch = "wasm32"))]
-    beat_grid:
-        Result<Option<kithara::play::BeatGridSource>, crate::native::beat_grid::GridSourceError>,
+    beat_grid: Result<Option<kithara::play::BeatGridSource>, crate::core::grid::GridSourceError>,
     /// Per-item event bridge translating resource events into
     /// [`ItemObserver`] callbacks. Native-only: the wasm worker routes
     /// item events through the main-thread event router instead (Wave 5).
@@ -269,17 +259,14 @@ impl AudioPlayerItem {
         let uuid_i64 = config
             .uuid_i64
             .unwrap_or_else(|| derived_uuid_i64(&config.url, queue_id));
-        #[cfg(not(target_arch = "wasm32"))]
         let mut config = config;
-        #[cfg(not(target_arch = "wasm32"))]
         let beat_grid = config
             .beat_grid
             .take()
-            .map(|source| crate::native::beat_grid::source(source, audio_id.to_string()))
+            .map(|source| crate::core::grid::source(source, audio_id.to_string()))
             .transpose();
         Arc::new(Self {
             config,
-            #[cfg(not(target_arch = "wasm32"))]
             beat_grid,
             queue_id,
             audio_id,
@@ -424,6 +411,15 @@ impl AudioPlayerItem {
 
 /// Internal methods not exported across FFI.
 impl AudioPlayerItem {
+    pub(crate) fn beat_grid(
+        &self,
+    ) -> Result<Option<&kithara::play::BeatGridSource>, crate::core::grid::GridSourceError> {
+        self.beat_grid
+            .as_ref()
+            .map(Option::as_ref)
+            .map_err(|error| *error)
+    }
+
     /// The one place a queue-level track status reaches item state and
     /// item observers, on every platform.
     pub(crate) fn apply_track_status(&self, status: &FfiTrackStatus) {

@@ -9,8 +9,9 @@ use kithara::{
 use kithara_config::Configure;
 
 use crate::{
+    native::pools::FfiHost,
     player::AudioPlayer,
-    pools::{FfiHost, FfiPools, FfiWorker, Pools},
+    pools::{FfiPools, FfiWorker, Pools},
     types::{FfiDuckingMode, FfiError},
 };
 
@@ -33,7 +34,7 @@ struct SessionHost {
 
 impl SessionHost {
     fn new(config: HostConfig<FfiPools>, pools: Pools) -> Result<Self, PlayError> {
-        let host = crate::pools::host(config)?;
+        let host = crate::native::pools::host(config)?;
         let shutdown = CancelScope::new(None);
         let worker = FfiWorker::new(
             PlayWorkerConfig::builder(pools)

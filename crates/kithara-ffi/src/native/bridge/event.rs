@@ -335,10 +335,12 @@ mod tests {
         core::event_set::ItemBusEvent,
         item::AudioPlayerItem,
         mock::{WaitOutcome, wait_for_eof_advance, wait_for_status},
-        native::bridge::tests::PumpLog,
+        native::{
+            bridge::tests::PumpLog,
+            pools::{self as native_pools, FfiHost, FfiQueue},
+        },
         observer::ItemObserver,
-        pools,
-        pools::{FfiHost, FfiQueue, FfiWorker},
+        pools::{self, FfiWorker},
         types::{
             FfiAdvanceReason, FfiCrossfadeSettings, FfiItemConfig, FfiItemEvent, FfiItemStatus,
             FfiRepeatMode,
@@ -1127,10 +1129,11 @@ mod tests {
                 .build(),
         );
         let prep = ResourcePrep::builder().worker(worker).build();
-        let mut host = pools::host(HostConfig::offline(pools).build()).expect("offline FFI Host");
+        let mut host =
+            native_pools::host(HostConfig::offline(pools).build()).expect("offline FFI Host");
         let owner = host
             .insert(FfiQueue::new(
-                QueueConfig::with_factory(pools::factory(host.settings()))
+                QueueConfig::with_factory(native_pools::factory(host.settings()))
                     .prep(prep)
                     .build(),
             ))
@@ -1209,7 +1212,7 @@ mod tests {
             crate::native::session::insert_with(|worker, settings| {
                 let prep = ResourcePrep::builder().worker(worker).build();
                 FfiQueue::new(
-                    QueueConfig::with_factory(pools::factory(settings))
+                    QueueConfig::with_factory(native_pools::factory(settings))
                         .prep(prep)
                         .store(queue_store)
                         .build(),

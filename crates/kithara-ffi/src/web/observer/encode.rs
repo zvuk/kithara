@@ -1,16 +1,23 @@
-use js_sys::Object;
+use js_sys::{Array, Object, Reflect};
 use wasm_bindgen::JsValue;
 
-use super::marshal::{consts::KIND, set_bool, set_f64, set_opt_f64, set_opt_id, set_str};
+use super::marshal::{
+    consts::KIND, set_bool, set_f64, set_opt_f64, set_opt_id, set_opt_str, set_str,
+};
 use crate::types::{
     FfiActionAtItemEnd, FfiAdvanceReason, FfiCrossfadeCurve, FfiEvictReason, FfiPlaybackOrder,
     FfiPlayerEvent, FfiPlayerStatus, FfiRepeatMode, FfiRouteChangeReason, FfiStretchBackendKind,
-    FfiTimeControlStatus, FfiTrackStatus,
+    FfiSyncSnapshot, FfiSyncStatus, FfiTimeControlStatus, FfiTrackStatus,
 };
 
 pub(crate) fn encode(event: &FfiPlayerEvent) -> JsValue {
     let obj = Object::new();
     match event {
+        FfiPlayerEvent::SynchronizationChanged { state } => encode_sync_snapshot(&obj, state),
+        FfiPlayerEvent::SessionTempoChanged { beats_per_minute } => {
+            set_str(&obj, KIND, "SessionTempoChanged");
+            set_f64(&obj, "beats_per_minute", *beats_per_minute);
+        }
         FfiPlayerEvent::TimeChanged { seconds } => {
             set_str(&obj, KIND, "TimeChanged");
             set_f64(&obj, "seconds", *seconds);
@@ -322,5 +329,36 @@ fn evict_reason_str(reason: FfiEvictReason) -> &'static str {
         FfiEvictReason::QuotaAssets => "QuotaAssets",
         FfiEvictReason::Displaced => "Displaced",
         FfiEvictReason::Unknown => "Unknown",
+    }
+}
+
+fn encode_sync_snapshot(obj: &Object, state: &FfiSyncSnapshot) {
+    set_str(obj, KIND, "SynchronizationChanged");
+    set_bool(obj, "requested", state.requested);
+    if let Some(key_lock) = state.key_lock {
+        set_bool(obj, "key_lock", key_lock);
+    }
+    let tracks = Array::new();
+    for track in &state.tracks {
+        let entry = Object::new();
+        set_f64(
+            &entry,
+            "item",
+            num_traits::cast(track.item.as_u64()).unwrap_or(0.0),
+        );
+        set_str(&entry, "status", sync_status_str(track.status));
+        set_opt_str(&entry, "reason", track.reason.as_deref());
+        tracks.push(&entry);
+    }
+    let _ = Reflect::set(obj, &JsValue::from_str("tracks"), &tracks);
+}
+
+const fn sync_status_str(status: FfiSyncStatus) -> &'static str {
+    match status {
+        FfiSyncStatus::Off => "Off",
+        FfiSyncStatus::On => "On",
+        FfiSyncStatus::WaitingForGrid => "WaitingForGrid",
+        FfiSyncStatus::Unsyncable => "Unsyncable",
+        FfiSyncStatus::Correcting => "Correcting",
     }
 }

@@ -69,6 +69,26 @@ where
         }
     }
 
+    pub(super) fn replace_entry(
+        &mut self,
+        index: usize,
+        id: TrackId,
+        source: TrackSource<S>,
+        output: Option<&OutputSnapshot>,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, QueueError> {
+        let old = self
+            .tracks
+            .records()
+            .get(index)
+            .ok_or_else(|| QueueError::InvalidIndex {
+                index,
+                len: self.tracks.records().len(),
+            })?
+            .id;
+        self.evict_entry(index, old, Some((id, source)), output, out)
+    }
+
     pub(super) fn remove_entry(
         &mut self,
         id: TrackId,
@@ -81,24 +101,32 @@ where
             .iter()
             .position(|record| record.id == id)
             .ok_or(QueueError::UnknownTrackId(id))?;
+        self.evict_entry(index, id, None, output, out)
+    }
+
+    fn evict_entry(
+        &mut self,
+        index: usize,
+        id: TrackId,
+        incoming: Option<(TrackId, TrackSource<S>)>,
+        output: Option<&OutputSnapshot>,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, QueueError> {
         let current = self.current == Some(id);
         let pending = self
             .pending_handover
             .filter(|pending| pending.item == id && !pending.replacement);
-        let replacement = if current || pending.is_some() {
-            self.tracks
-                .records()
-                .get(index + 1)
-                .or_else(|| {
-                    index
-                        .checked_sub(1)
-                        .and_then(|previous| self.tracks.records().get(previous))
-                })
-                .map(|record| record.id)
-        } else {
-            None
-        };
-        let shifted = self.current_index().is_some_and(|current| current > index);
+        let replacement = (current || pending.is_some())
+            .then(|| {
+                incoming
+                    .as_ref()
+                    .map(|(new_id, _)| *new_id)
+                    .or_else(|| self.neighbor_id(index))
+            })
+            .flatten();
+        let replaced = incoming.is_some();
+        let playing = !replaced || self.is_entry_playing(id);
+        let shifted = !replaced && self.current_index().is_some_and(|current| current > index);
         if self.target.is_some_and(|target| target.to == id) {
             self.cancel_target(out)?;
         }
@@ -106,6 +134,9 @@ where
         drop(self.tracks.records_mut().remove(index));
         self.navigation.reconcile(&self.track_ids());
         self.announce(QueueEvent::TrackRemoved { id });
+        if let Some((new_id, source)) = incoming {
+            self.insert_entry(new_id, source, Position::ZERO, Placement::At(index));
+        }
         if shifted {
             self.announce(QueueEvent::CurrentTrackChanged { id: self.current });
         }
@@ -117,7 +148,7 @@ where
                     transition: Transition::None,
                     reason: AdvanceReason::RemovedCurrent,
                     auto: false,
-                    playing: true,
+                    playing,
                 },
                 output,
                 out,
@@ -135,8 +166,38 @@ where
             }
             return Ok(sent.or(entry));
         }
+        if replaced {
+            self.arm_initial_load(output, out);
+        }
         self.reap_released();
         Ok(sent)
+    }
+
+    fn neighbor_id(&self, index: usize) -> Option<TrackId> {
+        let records = self.tracks.records();
+        records
+            .get(index + 1)
+            .or_else(|| {
+                index
+                    .checked_sub(1)
+                    .and_then(|previous| records.get(previous))
+            })
+            .map(|record| record.id)
+    }
+
+    fn is_entry_playing(&self, id: TrackId) -> bool {
+        self.active_current_index()
+            .and_then(|index| self.active.get(index))
+            .is_some_and(|active| {
+                active.item == id
+                    && matches!(
+                        active.track.snapshot().as_ref().status,
+                        PlayingStatus::Playing { .. }
+                    )
+            })
+            || self
+                .target
+                .is_some_and(|target| target.to == id && target.playing)
     }
 
     fn release_removed_item(
@@ -194,7 +255,13 @@ where
         self.reap_released();
         Ok(sent)
     }
+}
 
+impl<S, F> Queue<S, F>
+where
+    S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
+    F: TrackFactory,
+{
     pub(super) fn load_track(
         &mut self,
         id: TrackId,

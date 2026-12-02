@@ -16,9 +16,13 @@ use super::resource::ResourceFactory;
 use crate::{
     EventBridge, Router,
     config::FfiPlayerConfig,
-    native::{linked::PreparedQueue, session},
+    native::{
+        linked::PreparedQueue,
+        pools::{FfiQueue, factory},
+        session,
+    },
     observer::{FfiKeyProcessor, PlayerObserver},
-    pools::{FfiQueue, FfiQueueControl},
+    pools::FfiQueueControl,
     registry::ItemRegistry,
     types::{FfiError, FfiKeyRule},
 };
@@ -94,7 +98,7 @@ impl NativeInner {
                 .warp(warp)
                 .cancel(cancel.child())
                 .build();
-            let queue_config = QueueConfig::with_factory(crate::pools::factory(settings))
+            let queue_config = QueueConfig::with_factory(factory(settings))
                 .mixer(
                     DeckMixerConfig::builder()
                         .eq_bands(eq_band_count as usize)
