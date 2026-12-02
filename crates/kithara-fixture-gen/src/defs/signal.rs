@@ -8,6 +8,7 @@ use crate::signal::{Pcm, SweepMode, Wave, wav};
 mod consts {
     /// Amplitude of every tone the signal route serves: full scale.
     pub(super) const FRAMES_120MS_44K1: usize = 5_292;
+    pub(super) const FRAMES_12S_44K1: usize = 529_200;
     pub(super) const FRAMES_162S_48K: usize = 7_776_000;
     pub(super) const FRAMES_187S_44K1: usize = 8_246_700;
     pub(super) const FRAMES_1S_44K1: usize = 44_100;
@@ -204,6 +205,17 @@ fn signal_wav(wave: Wave, sample_rate: u32, channels: u16, total_frames: usize) 
     consts::RATE_44K1,
     consts::STEREO,
     consts::FRAMES_30S_44K1,
+    None
+)]
+#[case::clicks126_12s(
+    Wave::clicks(
+        1_000.0,
+        consts::FRAMES_PER_BEAT_126BPM_44K1,
+        consts::FRAMES_CLICK_BURST_44K1
+    ),
+    consts::RATE_44K1,
+    consts::MONO,
+    consts::FRAMES_12S_44K1,
     None
 )]
 #[case::clicks126_30s(
