@@ -582,3 +582,239 @@ fn readme_license_is_resolved_only_for_selected_packages() {
     );
     run(&ctx, &args).expect("no selected README needs no workspace license");
 }
+
+fn threshold_report(ctx: &Ctx, check: &str, path: Option<&str>) -> String {
+    let report = ctx.root.join("threshold-report.md");
+    let mut args = vec![
+        "portable",
+        "lint",
+        "arch",
+        "--check",
+        check,
+        "--report",
+        report.to_str().expect("report path"),
+    ];
+    if let Some(path) = path {
+        args.extend(["--path", path]);
+    }
+    run(ctx, &args).expect("warning-only architecture check");
+    fs::read_to_string(report).expect("threshold report")
+}
+
+const THRESHOLD_SOURCE: &str = "pub struct Public;\npub(crate) fn scoped() {}\n\
+    fn private() {}\npub(self) fn local() {}\nmacro_rules! named { () => {} }\n\
+    use crate::{alpha::One, alpha::Two, beta::Item};\nuse super::gamma::Item;\n\
+    use self::ignored::Item;\nuse external::Item;\n";
+
+#[test]
+fn god_module_thresholds_follow_cargo_names_across_directory_moves() {
+    check_thresholds_across_directory_moves("god_module", 4);
+}
+
+#[test]
+fn module_fan_out_thresholds_follow_cargo_names_across_directory_moves() {
+    check_thresholds_across_directory_moves("module_fan_out", 3);
+}
+
+fn check_thresholds_across_directory_moves(check: &str, count: usize) {
+    for member in ["packages/renamed-directory", "crates/another-directory"] {
+        let temp = fixture();
+        if member != "packages/renamed-directory" {
+            fs::create_dir_all(temp.path().join("crates")).expect("alternate package parent");
+            fs::rename(
+                temp.path().join("packages/renamed-directory"),
+                temp.path().join(member),
+            )
+            .expect("move package without changing its name");
+            let manifest = fs::read_to_string(temp.path().join("Cargo.toml"))
+                .expect("read root package manifest");
+            write(
+                temp.path(),
+                "Cargo.toml",
+                &manifest.replace("packages/renamed-directory", member),
+            );
+        }
+        for source in [
+            "src/lib.rs".to_owned(),
+            format!("{member}/src/lib.rs"),
+            format!("{member}/src/ignored.rs"),
+        ] {
+            write(temp.path(), &source, THRESHOLD_SOURCE);
+        }
+        write(
+            temp.path(),
+            ".config/xtask.toml",
+            "[workspace-scan]\nexclude=['**/ignored.rs']\n",
+        );
+        write(
+            temp.path(),
+            ".config/arch/thresholds.toml",
+            "[god_module]\nwarn=50\n[god_module.overrides]\nlsq-consumer=2\nlsq-engine=3\n\
+             [module_fan_out]\nwarn=50\n[module_fan_out.overrides]\nlsq-consumer=2\nlsq-engine=3\n",
+        );
+        let ctx = Ctx::load_from_manifest(&temp.path().join("Cargo.toml"))
+            .expect("load relocated package context");
+        let report = threshold_report(&ctx, check, None);
+        for (path, threshold) in [
+            ("src/lib.rs".to_owned(), 2),
+            (format!("{member}/src/lib.rs"), 3),
+        ] {
+            let finding = report
+                .lines()
+                .find(|line| line.contains(&format!("| WARN | `{path}` |")))
+                .unwrap_or_else(|| panic!("missing {check} finding for {path}: {report}"));
+            assert!(finding.contains(&format!("{count} ")), "{finding}");
+            assert!(
+                finding.contains(&format!("warn threshold {threshold}")),
+                "{finding}"
+            );
+        }
+        assert!(!report.contains("ignored.rs"), "{report}");
+    }
+}
+
+#[test]
+fn architecture_thresholds_prefer_the_nested_cargo_member() {
+    let temp = fixture();
+    let nested = "packages/renamed-directory/nested";
+    let manifest = fs::read_to_string(temp.path().join("Cargo.toml")).unwrap();
+    write(
+        temp.path(),
+        "Cargo.toml",
+        &manifest.replace(
+            "members=['packages/renamed-directory']",
+            "members=['packages/renamed-directory','packages/renamed-directory/nested']",
+        ),
+    );
+    write(
+        temp.path(),
+        &format!("{nested}/Cargo.toml"),
+        "[package]\nname='audio-policy'\nversion='0.1.0'\nedition='2024'\n",
+    );
+    write(
+        temp.path(),
+        &format!("{nested}/src/lib.rs"),
+        THRESHOLD_SOURCE,
+    );
+    write(
+        temp.path(),
+        ".config/arch/thresholds.toml",
+        "[god_module]\nwarn=50\n[god_module.overrides]\nlsq-consumer=40\nlsq-engine=30\naudio-policy=3\n\
+         [module_fan_out]\nwarn=50\n[module_fan_out.overrides]\nlsq-consumer=40\nlsq-engine=30\naudio-policy=3\n",
+    );
+    let ctx = Ctx::load_from_manifest(&temp.path().join("Cargo.toml")).unwrap();
+    for check in ["god_module", "module_fan_out"] {
+        let report = threshold_report(&ctx, check, Some(nested));
+        assert!(
+            report.contains(&format!("| WARN | `{nested}/src/lib.rs` |")),
+            "{report}"
+        );
+        assert!(report.contains("warn threshold 3"), "{report}");
+        assert!(report.contains("- warn violations: 1\n"), "{report}");
+    }
+}
+
+#[test]
+fn unowned_architecture_paths_use_default_thresholds_and_exclusions() {
+    let temp = tempdir().unwrap();
+    write(
+        temp.path(),
+        "Cargo.toml",
+        "[workspace]\nmembers=['packages/member']\n",
+    );
+    write(
+        temp.path(),
+        "packages/member/Cargo.toml",
+        "[package]\nname='audio-policy'\nversion='0.1.0'\nedition='2024'\n",
+    );
+    write(temp.path(), "packages/member/src/lib.rs", "");
+    let source = "pub struct A;\npub struct B;\npub struct C;\npub struct D;\n\
+        pub struct E;\npub struct F;\npub struct G;\npub struct H;\n\
+        use crate::{alpha::A, beta::B, gamma::C, delta::D};\n";
+    for path in [
+        "crates/audio-policy/src/lib.rs",
+        "crates/audio-policy/src/ignored.rs",
+    ] {
+        write(temp.path(), path, source);
+    }
+    write(
+        temp.path(),
+        ".config/xtask.toml",
+        "[workspace-scan]\nexclude=['**/ignored.rs']\n",
+    );
+    write(
+        temp.path(),
+        ".config/arch/thresholds.toml",
+        "[god_module]\nwarn=8\n[god_module.overrides]\naudio-policy=99\n\
+         [module_fan_out]\nwarn=4\n[module_fan_out.overrides]\naudio-policy=99\n",
+    );
+    let ctx = Ctx::load_from_manifest(&temp.path().join("Cargo.toml")).unwrap();
+    for (check, threshold) in [("god_module", 8), ("module_fan_out", 4)] {
+        let report = threshold_report(&ctx, check, Some("crates/audio-policy/src"));
+        assert!(
+            report.contains("| WARN | `crates/audio-policy/src/lib.rs` |"),
+            "{report}"
+        );
+        assert!(
+            report.contains(&format!("warn threshold {threshold}")),
+            "{report}"
+        );
+        assert!(report.contains("- warn violations: 1\n"), "{report}");
+        assert!(!report.contains("ignored.rs"), "{report}");
+    }
+}
+
+#[test]
+fn cargo_threshold_selection_preserves_layout_specific_import_counting() {
+    for (directory, neighbours) in [
+        ("crates/another-directory", 4),
+        ("packages/renamed-directory", 5),
+    ] {
+        let temp = fixture();
+        if directory.starts_with("crates/") {
+            fs::create_dir_all(temp.path().join("crates")).unwrap();
+            fs::rename(
+                temp.path().join("packages/renamed-directory"),
+                temp.path().join(directory),
+            )
+            .unwrap();
+            let manifest = fs::read_to_string(temp.path().join("Cargo.toml")).unwrap();
+            write(
+                temp.path(),
+                "Cargo.toml",
+                &manifest.replace("packages/renamed-directory", directory),
+            );
+        }
+        write(
+            temp.path(),
+            &format!("{directory}/src/lib.rs"),
+            "mod feature;\n",
+        );
+        write(
+            temp.path(),
+            &format!("{directory}/src/feature.rs"),
+            "mod leaf;\n",
+        );
+        let path = format!("{directory}/src/feature/leaf.rs");
+        write(
+            temp.path(),
+            &path,
+            "use crate::{feature::Own, alpha::One, alpha::Two, beta::Item};\n\
+             use super::near::Item;\nuse super::super::gamma::Item;\n\
+             use self::ignored::Item;\nuse external::Item;\n",
+        );
+        write(
+            temp.path(),
+            ".config/arch/thresholds.toml",
+            "[module_fan_out]\nwarn=4\n",
+        );
+        let ctx = Ctx::load_from_manifest(&temp.path().join("Cargo.toml")).unwrap();
+        let report = threshold_report(&ctx, "module_fan_out", Some(&path));
+        assert!(
+            report.contains(&format!("{neighbours} sibling-module imports")),
+            "{report}"
+        );
+        assert!(report.contains("warn threshold 4"), "{report}");
+        assert!(report.contains("- warn violations: 1\n"), "{report}");
+    }
+}
