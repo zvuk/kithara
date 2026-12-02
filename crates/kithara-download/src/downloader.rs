@@ -10,7 +10,10 @@ use kithara_platform::{
     sync::{Arc, Mutex},
     time::Duration,
     tokio,
-    tokio::{sync::mpsc, task},
+    tokio::{
+        sync::{Semaphore, mpsc},
+        task,
+    },
 };
 use kithara_test_utils::kithara;
 
@@ -80,6 +83,9 @@ pub(super) struct DownloaderInner {
     /// Global in-flight fetch counter. Limits total concurrent HTTP
     /// connections across all peers and command types.
     pub(super) inflight: Arc<AtomicUsize>,
+    /// One permit: streaming completions settle one at a time on the blocking
+    /// pool, so fetches that finish together do not each take a pool thread.
+    pub(super) completions: Arc<Semaphore>,
     pub(super) cancel: CancelToken,
     pub(super) config: super::config::DownloaderConfig,
     /// Receiver — taken once by [`ensure_spawned`](Downloader::ensure_spawned).
@@ -131,6 +137,7 @@ impl Downloader {
                 abr,
                 cancel,
                 inflight: Arc::new(AtomicUsize::new(0)),
+                completions: Arc::new(Semaphore::new(1)),
                 fetch_waker: Arc::new(AtomicWaker::new()),
                 register_tx: tx,
                 register_rx: Mutex::new(Some(rx)),

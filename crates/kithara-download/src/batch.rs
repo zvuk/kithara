@@ -114,6 +114,7 @@ fn spawn_fetch(inner: &DownloaderInner, internal: InternalCmd, peer_cancel: Canc
     let client = inner.config.client.clone();
     let soft_timeout = inner.config.soft_timeout;
     let inflight = inner.inflight.clone();
+    let completions = Arc::clone(&inner.completions);
     let fetch_waker = inner.fetch_waker.clone();
     let abr = Arc::clone(&inner.abr);
     let downloader_cancel = inner.cancel.clone();
@@ -174,10 +175,16 @@ fn spawn_fetch(inner: &DownloaderInner, internal: InternalCmd, peer_cancel: Canc
             on_slow_cb,
         )
         .await;
-        if let Some(complete) = complete
-            && let Err(error) = task::spawn_sync(complete).await
-        {
-            tracing::error!(?request_id, %error, "streaming completion failed");
+        if let Some(complete) = complete {
+            let permit = completions.acquire_owned().await;
+            let settled = task::spawn_sync(move || {
+                let _permit = permit;
+                complete();
+            })
+            .await;
+            if let Err(error) = settled {
+                tracing::error!(?request_id, %error, "streaming completion failed");
+            }
         }
         inflight.fetch_sub(1, Ordering::Relaxed);
         fetch_waker.wake();

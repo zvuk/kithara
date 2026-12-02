@@ -22,7 +22,7 @@ use kithara_events::{Envelope, EventBus, EventReceiver};
 use kithara_net::{Headers as ResponseHeaders, HttpClient, NetError as FetchError, NetOptions};
 use kithara_platform::{
     CancelToken,
-    sync::{Arc, Mutex, Notify},
+    sync::{Arc, Condvar, Mutex, Notify},
     thread,
     time::{self, Duration, Instant, WallInstant},
     tokio::task::{spawn as tokio_spawn, yield_now},
@@ -660,6 +660,64 @@ async fn streaming_completion_runs_off_the_async_runtime_thread() {
     assert_ne!(
         completion_thread, runtime_thread,
         "streaming completion ran on the async runtime thread"
+    );
+}
+
+/// Fetches that finish together must not each claim a blocking-pool thread:
+/// every overlapping completion grows the pool by one thread.
+#[kithara::test(tokio, timeout(Duration::from_secs(5)))]
+async fn a_downloader_settles_one_streaming_completion_at_a_time() {
+    const FETCHES: usize = 2;
+    const OVERLAP_HOLD: Duration = Duration::from_millis(200);
+
+    let app = Router::new().route("/segment", get(|| async { "segment" }));
+    let server = TestHttpServer::new(app).await;
+    // (completions settling now, completions entered so far)
+    let settling = Arc::new((Mutex::new((0usize, 0usize)), Condvar::default()));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let gate = CompletionGate::new(FETCHES);
+    let commands = (0..FETCHES)
+        .map(|_| {
+            let settling = Arc::clone(&settling);
+            let peak = Arc::clone(&peak);
+            let gate = Arc::clone(&gate);
+            FetchCmd::get(server.url("/segment"))
+                .writer(Box::new(|_| Ok(())))
+                .on_complete(Box::new(move |_, _, _| {
+                    let (active, overlap) = &*settling;
+                    let mut state = active.lock();
+                    state.0 += 1;
+                    state.1 += 1;
+                    peak.fetch_max(state.0, Ordering::SeqCst);
+                    overlap.notify_all();
+                    // Hold the first completion open so a concurrent one can overlap it.
+                    let deadline = overlap.instant() + OVERLAP_HOLD;
+                    while state.1 == 1 && overlap.instant() < deadline {
+                        state = overlap.wait_timeout(state, deadline);
+                    }
+                    state.0 -= 1;
+                    drop(state);
+                    gate.complete();
+                }))
+                .build()
+        })
+        .collect();
+    let downloader = Downloader::new(test_config());
+    let _peer = downloader.register(
+        Arc::new(QueuedPeer {
+            cancel: CancelToken::never(),
+            cmds: Mutex::new(Some(commands)),
+            yielded: Notify::default(),
+        }),
+        None,
+    );
+
+    gate.wait().await;
+
+    assert_eq!(
+        peak.load(Ordering::SeqCst),
+        1,
+        "streaming completions of one downloader overlapped"
     );
 }
 

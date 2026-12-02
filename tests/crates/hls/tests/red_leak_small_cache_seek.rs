@@ -173,7 +173,10 @@ fn live_thread_names() -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir("/proc/self/task")
         .expect("read process thread directory")
         .map(|entry| {
-            let comm = entry.expect("read process thread entry").path().join("comm");
+            let comm = entry
+                .expect("read process thread entry")
+                .path()
+                .join("comm");
             std::fs::read_to_string(comm)
                 .map_or_else(|_| String::from("?"), |name| name.trim_end().to_owned())
         })
