@@ -1,5 +1,6 @@
 use std::{
     io,
+    io::Error,
     path::{Path, PathBuf},
 };
 
@@ -89,7 +90,7 @@ fn access(runtime: &Handle, cancel: &CancelToken, path: PathBuf, value: Option<b
     Job::spawn(runtime, cancel, async move {
         task::spawn_blocking_on(&blocking_runtime, move || persisted(&path, value))
             .await
-            .map_err(io::Error::other)?
+            .map_err(Error::other)?
     })
 }
 
@@ -106,7 +107,7 @@ fn persisted(path: &Path, value: Option<bool>) -> io::Result<bool> {
     } else {
         match std::fs::read(path) {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| {
-                io::Error::new(
+                Error::new(
                     io::ErrorKind::InvalidData,
                     "expected a boolean streaming preference",
                 )

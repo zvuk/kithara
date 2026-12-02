@@ -2160,9 +2160,9 @@ timeout_minutes = 120
 
 [ext.ci.lanes.deep-perf]
 semantics = { kind = "validation", acceptance = "native-exit" }
-cache_group = "macos"
-label = "deep Apple"
-os = "macos"
+cache_group = "linux"
+label = "Linux"
+os = "linux"
 tools = ["cargo", "just"]
 program = "just"
 steps = [
@@ -2176,8 +2176,9 @@ steps = [
 ]
 role = "deep"
 kinds_gitlab = ["nightly"]
-kinds_github = []
+kinds_github = ["nightly"]
 timeout_minutes = 90
+artifact = { name = "perf-results", path = "bench-results.txt\nbench-results/", when = "always" }
 
 [ext.ci.lanes.deep-bench]
 semantics = { kind = "validation", acceptance = "native-exit", automatic_kinds = [
@@ -2195,6 +2196,24 @@ kinds_gitlab = ["nightly", "bench", "branch", "merge-request", "quarantine"]
 kinds_github = ["nightly", "bench"]
 timeout_minutes = 120
 artifact = { name = "bench-results", path = "bench-results.txt\nbench-results/", when = "always" }
+
+[ext.ci.lanes.deep-bench-macos]
+semantics = { kind = "validation", acceptance = "native-exit", automatic_kinds = [
+  "bench",
+], capabilities = [
+  "apple-sdk",
+] }
+cache_group = "macos"
+label = "deep Apple"
+os = "macos"
+tools = ["cargo", "just"]
+program = "just"
+steps = [{ args = ["perf", "bench", "ci"], label = "macOS benchmark suite" }]
+role = "deep"
+kinds_gitlab = ["bench", "branch", "merge-request", "quarantine"]
+kinds_github = []
+timeout_minutes = 120
+artifact = { name = "bench-results-macos", path = "bench-results.txt\nbench-results/", when = "always" }
 
 [ext.ci.lanes.live-network]
 semantics = { kind = "validation", acceptance = "native-exit", automatic_kinds = [
@@ -4212,6 +4231,14 @@ semantics = { kind = "evidence-control", acceptance = "complete-selected-contrac
 sources = ["xtask/src/ci/lane/select.rs"]
 timeout_minutes = 10
 
+[ext.ci.planning.dedicated.deep-bench-unavailable]
+owner = ".gitlab/ci/deep.yml"
+platforms = ["linux", "macos"]
+kinds = []
+semantics = { kind = "evidence-control", acceptance = "native-exit" }
+sources = [".gitlab/ci/deep.yml"]
+timeout_minutes = 5
+
 [ext.ci.planning.dedicated.host-provision]
 owner = "xtask/src/ci/host/mod.rs"
 platforms = ["linux", "macos"]
@@ -4233,6 +4260,14 @@ kinds = ["main"]
 semantics = { kind = "provisioning", acceptance = "native-exit" }
 sources = [".gitlab/ci/host.yml", "xtask/src/ci/host/mac/services.rs"]
 timeout_minutes = 30
+
+[ext.ci.planning.dedicated.linux-pool-unavailable]
+owner = ".gitlab/ci/linux.yml"
+platforms = ["linux", "macos"]
+kinds = []
+semantics = { kind = "evidence-control", acceptance = "native-exit" }
+sources = [".gitlab/ci/linux.yml"]
+timeout_minutes = 5
 
 [ext.ci.planning.dedicated.stress]
 owner = "crates/kithara-devtools-stress/src/command.rs"
@@ -4384,6 +4419,8 @@ timeout_minutes = 180
 ".gitlab/ci/apple.yml::apple:test-flash-off" = ["apple-test-flash-off"]
 ".gitlab/ci/apple.yml::apple:xcframework" = ["apple-xcframework"]
 ".gitlab/ci/deep.yml::deep:bench" = ["deep-bench"]
+".gitlab/ci/deep.yml::deep:bench-macos" = ["deep-bench-macos"]
+".gitlab/ci/deep.yml::deep:bench-unavailable" = ["deep-bench-unavailable"]
 ".gitlab/ci/deep.yml::deep:perf" = ["deep-perf"]
 ".gitlab/ci/deep.yml::deep:rtsan" = ["deep-rtsan"]
 ".gitlab/ci/deep.yml::deps:advisories" = ["deps-advisories"]
@@ -4400,6 +4437,7 @@ timeout_minutes = 180
 ".gitlab/ci/linux.yml::linux:broadcast" = ["linux-broadcast"]
 ".gitlab/ci/linux.yml::linux:check" = ["linux-check"]
 ".gitlab/ci/linux.yml::linux:coverage" = ["linux-coverage"]
+".gitlab/ci/linux.yml::linux:pool-unavailable" = ["linux-pool-unavailable"]
 ".gitlab/ci/linux.yml::linux:deep-fuzz" = ["deep-fuzz"]
 ".gitlab/ci/linux.yml::linux:deep-miri" = ["deep-miri"]
 ".gitlab/ci/linux.yml::linux:deep-mutants-analysis" = ["deep-mutants-analysis"]

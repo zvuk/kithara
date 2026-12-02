@@ -12,5 +12,6 @@ mod remote;
 mod rhythm;
 mod signal;
 mod signal_profiles;
+mod tones;
 
 mod wav;

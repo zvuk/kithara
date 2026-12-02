@@ -16,10 +16,6 @@ pub(super) struct LruState {
 }
 
 impl LruState {
-    pub(super) fn total_bytes(&self) -> u64 {
-        self.by_root.values().filter_map(|e| e.bytes).sum()
-    }
-
     pub(super) fn eviction_candidates(
         &self,
         cfg: &EvictConfig,
@@ -64,6 +60,10 @@ impl LruState {
                 },
             )
             .collect()
+    }
+
+    pub(super) fn total_bytes(&self) -> u64 {
+        self.by_root.values().filter_map(|e| e.bytes).sum()
     }
 
     /// Touch an asset in-memory.

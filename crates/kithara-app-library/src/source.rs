@@ -14,15 +14,6 @@ pub const SECTIONS: &str = "app-settings/sections";
 
 /// One branch of the library tree and the page its nodes show.
 pub trait LibrarySource {
-    /// A read its page declares, by the endpoint's name under `source.`.
-    fn read(&self, _endpoint: &str) -> Option<ReadValue<'_>> {
-        None
-    }
-
-    /// A write its page declares, by the endpoint's name under `source.`,
-    /// delivered to this source alone.
-    fn write(&mut self, _endpoint: &str, _value: &WriteValue) {}
-
     /// The playable source of a listed row in the queue's canonical form,
     /// which the shell keys analysis by.
     fn analysis_key(&self, row: usize) -> Option<&str>;
@@ -33,15 +24,24 @@ pub trait LibrarySource {
 
     fn id(&self) -> &str;
 
-    fn rows(&self, selected: Option<&str>) -> Vec<TableRow<'_>>;
+    /// A read its page declares, by the endpoint's name under `source.`.
+    fn read(&self, _endpoint: &str) -> Option<ReadValue<'_>> {
+        None
+    }
 
     fn row_key(&self, row: usize) -> Option<&str>;
+
+    fn rows(&self, selected: Option<&str>) -> Vec<TableRow<'_>>;
 
     fn select(&mut self, node: &str);
 
     fn status(&self) -> PageStatus<'_>;
 
     fn tick(&mut self);
+
+    /// A write its page declares, by the endpoint's name under `source.`,
+    /// delivered to this source alone.
+    fn write(&mut self, _endpoint: &str, _value: &WriteValue) {}
 }
 
 /// Where a source's page stands; the shell words it unless the source

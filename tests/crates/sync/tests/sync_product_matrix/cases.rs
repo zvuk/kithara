@@ -9,7 +9,7 @@ pub(crate) const BLOCK_FRAMES: usize = 512;
 pub(crate) const WARM_UP_BLOCKS: usize = 24;
 pub(crate) const CHANNELS: u16 = 2;
 pub(crate) const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
-/// Room in the master tap for one `render`, which renders at most a second.
+/// Minimum master tap capacity before reserving a complete take.
 pub(crate) const MASTER_TAP_SECONDS: usize = 2;
 pub(crate) const START_BPM: f64 = 120.0;
 /// The metronome over the scenario music: the duck takes a fifth of the mix

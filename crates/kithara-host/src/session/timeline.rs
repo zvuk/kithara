@@ -175,17 +175,32 @@ impl SessionTimeline {
     /// A tempo accepted for the next block holds the old axis until it is
     /// answered: the block it lands in is unknown, so the confirmed anchor
     /// may not carry it yet.
+    /// On the same axis, retires confirmed history after the previous pass's
+    /// readers finish, retaining the basis of every unanswered tempo.
+    /// An unanswered frame remains replaceable until its receipt is settled.
     pub(crate) fn observe(&mut self, snapshot: Option<SessionTransportSnapshot>) {
         let Some(snapshot) = snapshot else {
             return;
         };
         let axis = Some(snapshot.session_epoch());
-        if self.axis == axis
-            || self
+        if self
+            .entries
+            .iter()
+            .any(|entry| entry.live_tempo() && entry.placed == Placed::Next)
+        {
+            return;
+        }
+        if self.axis == axis {
+            let from = self
                 .entries
                 .iter()
-                .any(|entry| entry.live_tempo() && entry.placed == Placed::Next)
-        {
+                .filter_map(|entry| entry.step(axis))
+                .fold(snapshot.anchor().frame(), |from, (at, _)| {
+                    from.min(SessionFrame::new(i64::from(at).saturating_sub(1)))
+                });
+            if self.applied.fold_before(from) {
+                self.replan();
+            }
             return;
         }
         self.applied.reaxis_observed(snapshot.anchor());
@@ -324,7 +339,7 @@ impl SessionTimeline {
 
     /// Takes the accepted change `batch` carries, whose answer arrived. An
     /// applied tempo step stays on the map whatever replaced it; a refused
-    /// one leaves it.
+    /// one leaves it. A repeated target keeps the active law unchanged.
     pub(crate) fn settle(&mut self, batch: Seq, applied: bool) -> Option<Accepted> {
         let index = self.entries.iter().position(|entry| entry.batch == batch)?;
         let entry = self.entries.remove(index);
@@ -348,10 +363,15 @@ impl SessionTimeline {
     /// every accepted tempo in flight on the current axis.
     fn replan(&mut self) {
         let mut map = self.applied.clone();
-        for entry in self.entries.iter().filter(|entry| !entry.superseded) {
-            if let Some((frame, tempo)) = entry.step(self.axis) {
-                put_step(&mut map, frame, tempo);
-            }
+        let mut steps: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|entry| !entry.superseded)
+            .filter_map(|entry| entry.step(self.axis))
+            .collect();
+        steps.sort_by_key(|(frame, _)| *frame);
+        for (frame, tempo) in steps {
+            put_step(&mut map, frame, tempo);
         }
         self.trajectory = map;
     }
@@ -361,6 +381,9 @@ impl SessionTimeline {
 /// or before the map's anchor is one the anchor the transport confirmed
 /// already carries.
 fn put_step(map: &mut TempoTrajectory, frame: SessionFrame, tempo: Tempo) {
+    if map.anchor_at(frame).target_beats_per_second() == tempo.beats_per_second() {
+        return;
+    }
     map.withdraw(frame);
     match map.push(frame, tempo) {
         Ok(()) | Err(TrajectoryError::BeforeAnchor { .. }) => {}
