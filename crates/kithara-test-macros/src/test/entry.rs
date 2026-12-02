@@ -3,7 +3,9 @@
     reason = "proc_macro parse_macro_input! produces owned values"
 )]
 
-use kithara_test_args::{TestArgs, TestFlags, TestPlatform};
+use kithara_test_args::{
+    PlatformEntry, PlatformSelector, TestArgs, TestFlags, TestPlatform, default_platforms,
+};
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::{format_ident, quote};
@@ -53,66 +55,138 @@ fn generate(args: TestArgs, func: ItemFn) -> syn::Result<TokenStream2> {
     }
 
     let cases = extract_cases(&func.attrs)?;
-    let attributes: Vec<_> = func
+    let mut attributes: Vec<_> = func
         .attrs
         .iter()
         .filter(|a| !is_case_attr(a))
         .cloned()
         .collect();
+    if let Some(feature) = args.feature() {
+        attributes.push(parse_quote!(#[cfg(feature = #feature)]));
+    }
     let params = extract_params(&func)?;
 
     // The emit paths enter dynamic flash after installing ambient. Ordinary
     // platform time calls then use the same mode in the body and its callees.
 
     let mut tests = TokenStream2::new();
-    if args.flags().contains(TestFlags::WASM_ONLY) {
-        tests.extend(make_dedicated_worker_config());
-    }
     let variant = Variant {
         func: &func,
         params: &params,
     };
     if cases.is_empty() {
-        let mut attributes = attributes;
-        let name = resolve_platform(&args, &func.sig.ident, args.platform(), &mut attributes)?;
-        tests.extend(variant.emit(&args, attributes, &name, None, false));
+        for (platform, default_guard) in platform_variants(&args, args.platform())? {
+            let mut attributes = attributes.clone();
+            attributes.extend(default_guard);
+            let name = resolve_platform(&func.sig.ident, platform, &mut attributes)?;
+            tests.extend(variant.emit(&args, attributes, &name, None, false));
+        }
     } else {
         for case in &cases {
-            let mut case_attributes = attributes.clone();
-            let base_name = resolve_platform(
-                &args,
-                &func.sig.ident,
-                case.args.platform().or_else(|| args.platform()),
-                &mut case_attributes,
-            )?;
-            case_attributes.extend(case.attributes());
-            let name = case_ident(&base_name, case);
-            tests.extend(variant.emit(
-                &args,
-                case_attributes,
-                &name,
-                Some(case.args.values()),
-                case.args.miri(),
-            ));
+            let platforms = if case.args.platform().is_empty() {
+                args.platform()
+            } else {
+                case.args.platform()
+            };
+            for (platform, default_guard) in platform_variants(&args, platforms)? {
+                let mut case_attributes = attributes.clone();
+                case_attributes.extend(default_guard);
+                let base_name = resolve_platform(&func.sig.ident, platform, &mut case_attributes)?;
+                case_attributes.extend(case.attributes());
+                let name = case_ident(&base_name, case);
+                tests.extend(variant.emit(
+                    &args,
+                    case_attributes,
+                    &name,
+                    Some(case.args.values()),
+                    case.args.miri(),
+                ));
+            }
         }
     }
     Ok(tests)
 }
 
-fn resolve_platform(
+type PlatformVariant = (Option<PlatformSelector>, Option<Attribute>);
+
+fn platform_variants(
     args: &TestArgs,
+    platforms: &[PlatformEntry],
+) -> syn::Result<Vec<PlatformVariant>> {
+    for platform in platforms {
+        args.validate_platform(platform.selector)?;
+    }
+    let implicit = [PlatformEntry {
+        selector: PlatformSelector::Default,
+        feature: None,
+    }];
+    let selectors = if platforms.is_empty() {
+        &implicit[..]
+    } else {
+        platforms
+    };
+    let mut variants: Vec<PlatformVariant> = Vec::new();
+    for selector in selectors {
+        if selector.selector != PlatformSelector::Default {
+            let guard = selector
+                .feature
+                .as_ref()
+                .map(|feature| parse_quote!(#[cfg(feature = #feature)]));
+            variants.push((Some(selector.selector), guard));
+            continue;
+        }
+        let exclusions: Vec<TokenStream2> = selectors
+            .iter()
+            .filter(|entry| entry.selector != PlatformSelector::Default)
+            .map(|entry| {
+                let condition = platform_cfg(entry.selector);
+                match &entry.feature {
+                    Some(feature) => quote!(all(#condition, feature = #feature)),
+                    None => condition,
+                }
+            })
+            .collect();
+        let guard: Option<Attribute> =
+            (!exclusions.is_empty()).then(|| parse_quote!(#[cfg(not(any(#(#exclusions),*)))]));
+        let defaults = default_platforms()?;
+        if defaults.is_empty() {
+            variants.push((None, guard));
+        } else {
+            variants.extend(
+                defaults
+                    .iter()
+                    .map(|selector| (Some(*selector), guard.clone())),
+            );
+        }
+    }
+    Ok(variants)
+}
+
+fn resolve_platform(
     fn_name: &Ident,
-    platform: Option<TestPlatform>,
+    platform: Option<PlatformSelector>,
     attributes: &mut Vec<Attribute>,
 ) -> syn::Result<Ident> {
     let Some(platform) = platform else {
         return Ok(fn_name.clone());
     };
-    args.validate_platform(platform)?;
-    let condition = platform_cfg(platform);
+    let selector = platform;
+    let (platform, excluded) = match selector {
+        PlatformSelector::Default => {
+            return Err(Error::new(fn_name.span(), "default cannot refer to itself"));
+        }
+        PlatformSelector::All => {
+            return Ok(format_ident!("{}{}", PlatformSelector::ALL_PREFIX, fn_name));
+        }
+        PlatformSelector::Only(platform) => (platform, false),
+        PlatformSelector::Not(platform) => (platform, true),
+    };
+    let condition = platform_cfg(selector);
     attributes.push(parse_quote!(#[cfg(#condition)]));
+    let prefix = if excluded { "platform_not" } else { "platform" };
     Ok(format_ident!(
-        "platform_{}_{}",
+        "{}_{}_{}",
+        prefix,
         platform.name(),
         fn_name,
         span = fn_name.span()
@@ -154,13 +228,22 @@ impl Variant<'_> {
 }
 
 /// The compile-time condition a declared platform requires.
-fn platform_cfg(platform: TestPlatform) -> TokenStream2 {
-    match platform {
+fn platform_cfg(selector: PlatformSelector) -> TokenStream2 {
+    let platform = match selector {
+        PlatformSelector::Only(platform) | PlatformSelector::Not(platform) => platform,
+        PlatformSelector::All | PlatformSelector::Default => return quote!(all()),
+    };
+    let condition = match platform {
         TestPlatform::Apple => quote! { any(target_os = "macos", target_os = "ios") },
         TestPlatform::Ios | TestPlatform::Android | TestPlatform::Linux | TestPlatform::Windows => {
             let target_os = platform.name();
             quote! { target_os = #target_os }
         }
+    };
+    if matches!(selector, PlatformSelector::Not(_)) {
+        quote!(not(#condition))
+    } else {
+        condition
     }
 }
 
@@ -192,8 +275,7 @@ pub(crate) struct GenCtx<'a> {
 }
 
 /// wasm-only: `cfg(wasm32)` + `wasm_bindgen_test`, no native counterpart.
-/// The caller emits the `run_in_dedicated_worker` config once per function
-/// so the runner uses a browser Web Worker (required by wasm-bindgen-rayon).
+/// Each enabled variant carries its dedicated-worker configuration.
 fn generate_wasm_only(ctx: &GenCtx<'_>) -> TokenStream2 {
     let name = ctx.fn_name;
     let preamble = make_preamble(ctx.params, ctx.case_values);
@@ -209,9 +291,11 @@ fn generate_wasm_only(ctx: &GenCtx<'_>) -> TokenStream2 {
     let wrapped = finalize_body(&with_timeout, ctx.args, name, true);
     let serial_guard = make_wasm_serial_guard(ctx.args);
     let remaining_attrs = ctx.remaining_attrs;
+    let worker_config = make_dedicated_worker_config(remaining_attrs);
     let vis = ctx.vis;
     let ret_type = ctx.ret_type;
     quote! {
+        #worker_config
         #(#remaining_attrs)*
         #[cfg(target_arch = "wasm32")]
         #[wasm_bindgen_test::wasm_bindgen_test]
@@ -296,7 +380,11 @@ fn generate_default(ctx: &GenCtx<'_>) -> TokenStream2 {
 
 #[cfg(test)]
 mod tests {
-    use syn::visit_mut::{self, VisitMut};
+    use syn::{
+        Expr, Lit, Meta, Token,
+        punctuated::Punctuated,
+        visit_mut::{self, VisitMut},
+    };
 
     use super::{TestArgs, emitted_name, generate};
 
@@ -355,7 +443,7 @@ mod tests {
         }
 
         fn visit_expr_call_mut(&mut self, expression: &mut syn::ExprCall) {
-            if let syn::Expr::Path(path) = &*expression.func
+            if let Expr::Path(path) = &*expression.func
                 && path.path.is_ident("owner")
             {
                 self.calls.push(self.async_depth > 0);
@@ -574,6 +662,362 @@ mod tests {
     }
 
     #[test]
+    fn default_platform_is_identical_to_an_omitted_platform() -> syn::Result<()> {
+        for attrs in ["", "tokio", "native", "wasm", "browser", "loom"] {
+            let function = "fn contract() {}";
+            let implicit = generate(syn::parse_str(attrs)?, syn::parse_str(function)?)?;
+            let explicit = generate(
+                syn::parse_str(&format!("platform = default, {attrs}"))?,
+                syn::parse_str(function)?,
+            )?;
+            assert_eq!(explicit.to_string(), implicit.to_string(), "{attrs}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_case_default_resets_the_function_platform() -> syn::Result<()> {
+        let tests = emitted_test_sources(
+            "native, platform = apple",
+            "#[case::inherited(1)] #[case::portable(platform = default, 2)] fn contract(#[case] value: u8) {}",
+        )?;
+        assert_eq!(tests[0].0, "platform_apple_contract_inherited");
+        assert_eq!(tests[1].0, "contract_portable");
+        assert!(!tests[1].1.contains("target_os"));
+        Ok(())
+    }
+
+    #[test]
+    fn default_and_android_share_inputs_with_one_case_per_target() -> syn::Result<()> {
+        for attrs in [
+            "native, platform = [default, android]",
+            "native, platform = [android, default]",
+        ] {
+            let expanded = generate(
+                syn::parse_str(attrs)?,
+                syn::parse_str(
+                    "#[case::short(16)] #[case::regular(1000)] fn contract(#[case] frames: u32) {}",
+                )?,
+            )?;
+            let file = syn::parse2::<syn::File>(expanded)?;
+            for os in [
+                "macos", "ios", "linux", "windows", "android", "freebsd", "wasm32",
+            ] {
+                let mut selected = Vec::<String>::new();
+                for item in &file.items {
+                    let syn::Item::Fn(function) = item else {
+                        continue;
+                    };
+                    let mut enabled = true;
+                    for attr in function
+                        .attrs
+                        .iter()
+                        .filter(|attr| attr.path().is_ident("cfg"))
+                    {
+                        enabled &= test_cfg_matches(&attr.parse_args()?, os, &[])?;
+                    }
+                    if enabled {
+                        selected.push(function.sig.ident.to_string());
+                    }
+                }
+                let expected = match os {
+                    "android" => vec![
+                        "platform_android_contract_short",
+                        "platform_android_contract_regular",
+                    ],
+                    "wasm32" => Vec::new(),
+                    _ => vec!["contract_short", "contract_regular"],
+                };
+                assert_eq!(selected, expected, "{attrs}, target {os}");
+            }
+        }
+        Ok(())
+    }
+
+    fn test_cfg_matches(meta: &Meta, os: &str, features: &[&str]) -> syn::Result<bool> {
+        match meta {
+            Meta::NameValue(value) => {
+                let Expr::Lit(expression) = &value.value else {
+                    panic!("unexpected cfg value")
+                };
+                let Lit::Str(value_string) = &expression.lit else {
+                    panic!("unexpected cfg literal")
+                };
+                if value.path.is_ident("feature") {
+                    return Ok(features.iter().any(|name| *name == value_string.value()));
+                }
+                let target = if value.path.is_ident("target_os") {
+                    os
+                } else if value.path.is_ident("target_arch") {
+                    if os == "wasm32" { "wasm32" } else { "aarch64" }
+                } else {
+                    panic!("unexpected cfg key")
+                };
+                Ok(value_string.value() == target)
+            }
+            Meta::List(list) => {
+                let children =
+                    list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)?;
+                if list.path.is_ident("not") {
+                    assert_eq!(children.len(), 1);
+                    return Ok(!test_cfg_matches(
+                        children.first().expect("one cfg child"),
+                        os,
+                        features,
+                    )?);
+                }
+                let all = list.path.is_ident("all");
+                assert!(all || list.path.is_ident("any"));
+                for child in children {
+                    let value = test_cfg_matches(&child, os, features)?;
+                    if value != all {
+                        return Ok(value);
+                    }
+                }
+                Ok(all)
+            }
+            Meta::Path(_) => panic!("unexpected cfg predicate"),
+        }
+    }
+
+    #[test]
+    fn feature_qualified_android_preserves_the_portable_fallback() -> syn::Result<()> {
+        let expanded = generate(
+            syn::parse_str("native, platform = [default, android(feature = \"client-host\")]")?,
+            syn::parse_str(
+                "#[case::not_found(404)] #[case::retryable(500)] fn contract(#[case] status: u16) {}",
+            )?,
+        )?;
+        let file = syn::parse2::<syn::File>(expanded)?;
+        for os in ["macos", "ios", "linux", "windows", "android"] {
+            for enabled_feature in [false, true] {
+                let features = if enabled_feature {
+                    &["client-host"][..]
+                } else {
+                    &[][..]
+                };
+                let mut selected = Vec::<String>::new();
+                for item in &file.items {
+                    let syn::Item::Fn(function) = item else {
+                        continue;
+                    };
+                    let mut enabled = true;
+                    for attr in function
+                        .attrs
+                        .iter()
+                        .filter(|attr| attr.path().is_ident("cfg"))
+                    {
+                        enabled &= test_cfg_matches(&attr.parse_args()?, os, features)?;
+                    }
+                    if enabled {
+                        selected.push(function.sig.ident.to_string());
+                    }
+                }
+                let prefix = if os == "android" && enabled_feature {
+                    "platform_android_"
+                } else {
+                    ""
+                };
+                assert_eq!(
+                    selected,
+                    [
+                        format!("{prefix}contract_not_found"),
+                        format!("{prefix}contract_retryable")
+                    ],
+                    "{os}, feature={enabled_feature}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn function_and_case_feature_guards_intersect_without_changing_flash_mode() -> syn::Result<()> {
+        let tests = emitted_test_sources(
+            "native, feature = \"flash\"",
+            "#[case(feature = \"client-host\", 1)] fn contract(#[case] value: u8) {}",
+        )?;
+        assert_eq!(tests.len(), 1);
+        assert!(tests[0].1.contains("cfg (feature = \"flash\")"));
+        assert!(tests[0].1.contains("cfg (feature = \"client-host\")"));
+        let tests = emitted_test_sources("native, flash(true)", "fn contract() {}")?;
+        assert!(!tests[0].1.contains("cfg (feature = \"flash\")"));
+        Ok(())
+    }
+
+    #[test]
+    fn worker_configuration_requires_an_enabled_wasm_case() -> syn::Result<()> {
+        for mode in ["wasm", "browser", "native, browser", "tokio, browser"] {
+            let file = syn::parse2::<syn::File>(generate(
+                syn::parse_str(&format!("{mode}, feature = \"extra\""))?,
+                syn::parse_str(
+                    "#[case::first(feature = \"first\", 1)] \
+                     #[case::second(feature = \"second\", 2)] \
+                     fn contract(#[case] value: u8) {}",
+                )?,
+            )?)?;
+            for features in [
+                &[][..],
+                &["first", "second"][..],
+                &["extra"][..],
+                &["extra", "first"][..],
+                &["extra", "second"][..],
+                &["extra", "first", "second"][..],
+            ] {
+                let mut enabled = 0;
+                for item in &file.items {
+                    let syn::Item::Const(config) = item else {
+                        continue;
+                    };
+                    let mut included = true;
+                    for attr in config
+                        .attrs
+                        .iter()
+                        .filter(|attr| attr.path().is_ident("cfg"))
+                    {
+                        included &= test_cfg_matches(&attr.parse_args()?, "wasm32", features)?;
+                    }
+                    enabled += usize::from(included);
+                }
+                let expected = if features.contains(&"extra") {
+                    usize::from(features.contains(&"first"))
+                        + usize::from(features.contains(&"second"))
+                } else {
+                    0
+                };
+                assert_eq!(enabled, expected, "{mode}, {features:?}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_function_platforms_are_rejected_before_mode_validation() {
+        for args in [
+            "platform = android, platform = apple",
+            "platform = default, platform = android",
+            "wasm, platform = all, platform = default",
+        ] {
+            let error = syn::parse_str::<TestArgs>(args)
+                .err()
+                .expect("repeated platform");
+            assert!(
+                error.to_string().contains("platform is repeated"),
+                "{args}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn platform_lists_expand_shared_cases_without_a_platform_case_axis() -> syn::Result<()> {
+        let tests = emitted_test_sources(
+            "native, platform = [linux, android]",
+            "#[case::short(16)] #[case::regular(1000)] fn contract(#[case] frames: u32) {}",
+        )?;
+        let names: Vec<_> = tests.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "platform_linux_contract_short",
+                "platform_android_contract_short",
+                "platform_linux_contract_regular",
+                "platform_android_contract_regular",
+            ]
+        );
+        assert!(tests[0].1.contains(r#"# [cfg (target_os = "linux")]"#));
+        assert!(tests[1].1.contains(r#"# [cfg (target_os = "android")]"#));
+        Ok(())
+    }
+
+    #[test]
+    fn all_platforms_emit_each_case_once_without_restricting_the_target() -> syn::Result<()> {
+        let tests = emitted_test_sources(
+            "native, platform = all",
+            "#[case::short(16)] #[case::regular(1000)] fn contract(#[case] frames: u32) {}",
+        )?;
+        let names: Vec<_> = tests.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "platform_all_contract_short",
+                "platform_all_contract_regular"
+            ]
+        );
+        assert!(
+            tests
+                .iter()
+                .all(|(_, source)| !source.contains("target_os"))
+        );
+        let tests = emitted_test_sources(
+            "native",
+            "#[case(platform = all, 16)] fn contract(#[case] frames: u32) {}",
+        )?;
+        assert_eq!(tests.len(), 1);
+        assert_eq!(tests[0].0, "platform_all_contract_case_1");
+        Ok(())
+    }
+
+    #[test]
+    fn case_platform_list_overrides_the_function_selection() -> syn::Result<()> {
+        let tests = emitted_test_sources(
+            "native, platform = android",
+            "#[case::host(platform = not(android), 1)] #[case::os(platform = [linux, android], 2)] fn contract(#[case] value: u8) {}",
+        )?;
+        let names: Vec<_> = tests.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "platform_not_android_contract_host",
+                "platform_linux_contract_os",
+                "platform_android_contract_os"
+            ]
+        );
+        assert!(
+            tests[0]
+                .1
+                .contains(r#"# [cfg (not (target_os = "android"))]"#)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn platform_lists_reject_empty_duplicate_and_malformed_selectors() {
+        for value in [
+            "[]",
+            "[android, android]",
+            "[all, android]",
+            "[default, default]",
+            "[default, all]",
+            "[apple, ios]",
+            "[not(android), linux]",
+            "[not(android), not(ios)]",
+            "not()",
+            "not(android, ios)",
+            "[android, not(unknown_os)]",
+            "android(feature = \"\")",
+            "android(other = \"client-host\")",
+            "default(feature = \"flash\")",
+        ] {
+            assert!(
+                syn::parse_str::<TestArgs>(&format!("platform = {value}")).is_err(),
+                "{value}"
+            );
+            assert!(
+                syn::parse_str::<kithara_test_args::CaseArgs>(&format!("platform = {value}"))
+                    .is_err(),
+                "{value}"
+            );
+        }
+        for value in ["feature = \"\"", "feature = \"flash\", feature = \"flash\""] {
+            assert!(syn::parse_str::<TestArgs>(value).is_err(), "{value}");
+            assert!(
+                syn::parse_str::<kithara_test_args::CaseArgs>(value).is_err(),
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
     fn named_case_overrides_the_function_platform() -> syn::Result<()> {
         let tests = emitted_test_sources(
             "native, platform = apple",
@@ -621,6 +1065,8 @@ mod tests {
             "platform = apple, wasm",
             "browser, platform = apple",
             "loom, platform = apple",
+            "wasm, platform = all",
+            "browser, platform = all",
         ] {
             assert!(
                 syn::parse_str::<TestArgs>(attrs).is_err(),

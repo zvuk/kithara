@@ -64,7 +64,7 @@ fn bits(samples: &[f32]) -> Vec<u32> {
     samples.iter().copied().map(f32::to_bits).collect()
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 async fn the_master_tap_carries_the_mix_the_lookahead_later() {
     let rate = NonZeroU32::new(SAMPLE_RATE).expect("nonzero fixture rate");
     let lookahead = LimiterConfig::builder()

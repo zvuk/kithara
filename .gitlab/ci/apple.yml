@@ -210,10 +210,13 @@ apple:swift-test:
       - .ci-artifacts/junit/
 
 # A review runs Safari only when the change reaches what drives the browser;
-# the paths are the lane's `path_globs`.
+# the paths are the lane's `path_globs`. `safaridriver` holds one browser
+# session per Mac host, so `.measured` serialises Safari runs behind their own
+# group (`kithara-suite-$CI_JOB_NAME_SLUG`).
 apple:safari:
   extends:
     - .macos-job
+    - .measured
   stage: apple
   timeout: 60 minutes
   interruptible: true

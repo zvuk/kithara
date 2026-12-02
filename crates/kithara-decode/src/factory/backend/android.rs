@@ -143,7 +143,7 @@ mod tests {
         test_pools::{TestPools, pools},
     };
 
-    #[kithara::test]
+    #[kithara::test(platform = android)]
     #[case::tagged_44100_gapless(signal_profile_mp3_libmp3lame_44100_1ch().bytes(), false, 576, true)]
     #[case::tagged_44100_disabled(signal_profile_mp3_libmp3lame_44100_1ch().bytes(), false, 576, false)]
     #[case::tagged_11025_gapless(signal_profile_mp3_libmp3lame_11025_1ch().bytes(), false, 576, true)]

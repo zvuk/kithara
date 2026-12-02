@@ -91,16 +91,14 @@ fn platform_atomics_are_explored_by_loom() {
     assert!(producer.join().is_ok());
 }
 
-#[cfg(feature = "flash")]
-#[kithara::test(loom)]
+#[kithara::test(loom, feature = "flash")]
 fn platform_spawn_propagates_flash_ambient() {
     let child = thread::spawn(ambient_snapshot);
 
     assert!(matches!(child.join(), Ok(true)));
 }
 
-#[cfg(feature = "flash")]
-#[kithara::test(loom)]
+#[kithara::test(loom, feature = "flash")]
 fn thread_gate_closes_hls_snapshot_probe_park_race() {
     let gate = Arc::new(ThreadGate::default());
     let ready = Arc::new(AtomicBool::new(false));
@@ -120,8 +118,7 @@ fn thread_gate_closes_hls_snapshot_probe_park_race() {
     assert!(producer.join().is_ok());
 }
 
-#[cfg(feature = "flash")]
-#[kithara::test(loom)]
+#[kithara::test(loom, feature = "flash")]
 fn thread_gate_refreshes_waiter_after_thread_handoff() {
     let gate = Arc::new(ThreadGate::default());
 

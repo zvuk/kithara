@@ -182,31 +182,29 @@ fn assert_monotonic_nondecreasing(samples: &[f64], label: &str) {
 }
 
 #[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(120)))]
-#[case::mp3_symphonia(local_mp3().await, 42, DecoderBackend::Symphonia, AbrMode::Auto(None); cfg(not(android)))]
+#[case::mp3_symphonia(platform = not(android), local_mp3().await, 42, DecoderBackend::Symphonia, AbrMode::Auto(None))]
 #[case::mp3_apple(platform = apple, local_mp3().await, 42, DecoderBackend::Apple, AbrMode::Auto(None))]
-#[case::mp3_android(local_mp3().await, 42, DecoderBackend::Android, AbrMode::Auto(None); cfg(android))]
-#[case::hls_aac_symphonia(
-    local_hls().await,
+#[case::mp3_android(platform = android, local_mp3().await, 42, DecoderBackend::Android, AbrMode::Auto(None))]
+#[case::hls_aac_symphonia(platform = not(android), local_hls().await,
     42,
     DecoderBackend::Symphonia,
-    AbrMode::Auto(None); cfg(not(android)))]
+    AbrMode::Auto(None))]
 #[case::hls_aac_apple(platform = apple, local_hls().await, 42, DecoderBackend::Apple, AbrMode::Auto(None))]
-#[case::hls_aac_android(local_hls().await, 42, DecoderBackend::Android, AbrMode::Auto(None); cfg(android))]
-#[case::hls_aes_symphonia(
-    local_encrypted_hls().await,
+#[case::hls_aac_android(platform = android, local_hls().await, 42, DecoderBackend::Android, AbrMode::Auto(None))]
+#[case::hls_aes_symphonia(platform = not(android), local_encrypted_hls().await,
     42,
     DecoderBackend::Symphonia,
-    AbrMode::Auto(None); cfg(not(android)))]
+    AbrMode::Auto(None))]
 #[case::hls_aes_apple(platform = apple, local_encrypted_hls().await,
         42,
         DecoderBackend::Apple,
         AbrMode::Auto(None)
     )]
-#[case::hls_aes_android(
+#[case::hls_aes_android(platform = android,
         local_encrypted_hls().await,
         42,
         DecoderBackend::Android,
-        AbrMode::Auto(None); cfg(android))]
+        AbrMode::Auto(None))]
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
 async fn local_track_plays_end_to_end(
     #[case] source: (LocalSource, TestServerHelper, Url),
@@ -474,9 +472,9 @@ fn playlist_snapshot(queue: &QueueControl<TestPools>, ids: &[TrackId]) -> String
 /// Consumed` (the loader flips straight to `Consumed` when a
 /// `pending_select` was queued for the same track).
 #[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(45)))]
-#[case::symphonia(DecoderBackend::Symphonia; cfg(not(android)))]
+#[case::symphonia(platform = not(android), DecoderBackend::Symphonia)]
 #[case::apple(platform = apple, DecoderBackend::Apple)]
-#[case::android(DecoderBackend::Android; cfg(android))]
+#[case::android(platform = android, DecoderBackend::Android)]
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
 async fn local_queue_playlist_behavior(
     #[future(awt)] local_playlist: (TestServerHelper, Vec<Url>),
@@ -718,8 +716,7 @@ async fn local_queue_playlist_behavior(
     queue.close().await;
 }
 
-#[cfg(feature = "flash")]
-#[kithara::test(tokio, timeout(Duration::from_secs(10)))]
+#[kithara::test(tokio, timeout(Duration::from_secs(10)), feature = "flash")]
 async fn queue_event_watchdog_keeps_a_virtual_deadline() {
     let (harness, control) =
         kithara_integration_tests::offline::offline_queue_fixture(44_100).await;

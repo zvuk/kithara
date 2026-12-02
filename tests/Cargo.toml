@@ -112,7 +112,7 @@ wasm = [
     "kithara/client-reqwest",
     "kithara/tls-rustls",
 ]
-perf = ["dep:hotpath", "hotpath/hotpath"]
+perf = ["dep:hotpath", "dep:memory-stats", "hotpath/hotpath"]
 client-wreq = ["kithara/client-wreq"]
 # Regression tests for the player bugs QA filed against the zvooq-ios
 # integration. Some reproduce an open bug and are red on purpose; the rest
@@ -198,17 +198,21 @@ kithara = { features = ["test"], workspace = true, default-features = false, opt
 kithara = { features = ["test"], workspace = true, default-features = false, optional = true }
 
 [target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))'.dependencies]
-kithara = { workspace = true, default-features = false, optional = true, features = ["test", "full", "encode", "fdk-aac", "ffmpeg", "symphonia", "opus", "ape", "client-reqwest", "tls-rustls"] }
+kithara = { workspace = true, default-features = false, optional = true, features = ["test", "full", "encode", "fdk-aac", "symphonia", "opus", "ape", "client-reqwest", "tls-rustls"] }
+
+[target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "android"), not(target_os = "ios")))'.dependencies]
+kithara = { workspace = true, default-features = false, optional = true, features = ["test", "ffmpeg"] }
 kithara-app = { workspace = true, default-features = false, optional = true }
 kithara-app-library = { workspace = true, optional = true }
 kithara-devtools-trace-format = { workspace = true, optional = true }
 
 keyring-core = { workspace = true, optional = true }
 
-# `bungee-sys` fails through `cmake`/MSVC and its build script refuses Android
-# by target triple. Android stretches through Signalsmith, the backend
-# `kithara-ffi`'s `android` feature selects.
-[target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "android"), not(all(target_os = "windows", target_env = "msvc"))))'.dependencies]
+# `bungee-sys` fails through `cmake`/MSVC, its build script refuses Android
+# by target triple, and iOS simulator builds have no cross-sysroot wiring here.
+# Android and iOS stretch through Signalsmith/Glide, the backends `kithara-ffi`'s
+# `android` and `apple` features select.
+[target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "android"), not(target_os = "ios"), not(all(target_os = "windows", target_env = "msvc"))))'.dependencies]
 kithara = { workspace = true, default-features = false, optional = true, features = ["test", "stretch-bungee"] }
 
 [target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))'.dependencies]
@@ -242,7 +246,7 @@ firewheel = { workspace = true, optional = true }
 hotpath = { workspace = true, optional = true }
 
 # RSS memory profiling
-memory-stats = { workspace = true }
+memory-stats = { workspace = true, optional = true }
 # Storage
 
 # Seeded RNG for user-simulation e2e scenarios. Tests in

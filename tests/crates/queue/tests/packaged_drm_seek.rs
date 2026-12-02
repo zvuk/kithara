@@ -1,4 +1,4 @@
-#![cfg(not(target_os = "android"))]
+#![cfg(not(any(target_os = "android", target_os = "ios")))]
 #![cfg(not(target_arch = "wasm32"))]
 
 use kithara::{

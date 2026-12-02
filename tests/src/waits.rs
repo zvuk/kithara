@@ -430,8 +430,7 @@ mod tests {
     use super::*;
     use crate::{HlsFixtureBuilder, TestServerHelper, offline::OfflinePlayerOptions};
 
-    #[cfg(feature = "flash")]
-    #[kithara::test(tokio, multi_thread, flash(true))]
+    #[kithara::test(tokio, multi_thread, feature = "flash")]
     async fn modeled_render_progress_does_not_turn_fixture_delay_into_wall_time() {
         use std::num::{NonZeroU32, NonZeroUsize};
 
@@ -505,8 +504,7 @@ mod tests {
         player.close().await;
     }
 
-    #[cfg(feature = "flash")]
-    #[kithara::test(tokio, multi_thread, flash(true))]
+    #[kithara::test(tokio, multi_thread, feature = "flash")]
     async fn modeled_event_wait_does_not_turn_fixture_delay_into_wall_time() {
         use kithara::{
             net::NetOptions,

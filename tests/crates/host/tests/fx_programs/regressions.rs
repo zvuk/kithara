@@ -84,7 +84,7 @@ impl HostedDeck<TestPools> for EqInbox {
     }
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 #[case::mix(FxTarget::Mix)]
 #[case::parameter(FxTarget::Param(0))]
 async fn invalid_eq_gain_preserves_fx_programs_and_other_deck(#[case] target: FxTarget) {
@@ -405,7 +405,7 @@ async fn tail_take(callback: usize) -> Vec<f32> {
     take
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 async fn a_mix_program_wakes_a_frozen_tail_on_the_same_frames_for_two_partitions() {
     let regular = tail_take(64).await;
     let prime = tail_take(13).await;
@@ -462,7 +462,7 @@ fn extreme() -> Box<dyn DeckEffect> {
     })
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 async fn finite_extreme_program_values_stay_inside_the_effect_descriptor() {
     let harness = prepared_with(64, None, extreme, FxMix::MAX).await;
     let parameter = fx(0, layout(&harness, 0), FxTarget::Param(0));

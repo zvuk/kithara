@@ -66,7 +66,7 @@ audio-artifacts OUTPUT:
         -E 'test(/^sync_listening::record_sync_listening_wavs_/) | test(=sync_product_matrix::queue::one_queue_crossfades_five_music_tracks_and_retargets_host_during_overlap) | test(=sync_product_matrix::queue::one_queue_crossfades_five_real_tracks_through_four_public_next_requests)'
     KITHARA_AUDIO_ARTIFACT_DIR="$output" \
       just test run -p kithara-queue-tests --test queue \
-        -E 'test(/^next_crossfade_hands_over_transport::a_next_press_hands_the_transport_to_the_track_it_crossfades_in_/)'
+        -E 'test(/^next_crossfade_hands_over_transport::(platform_[a-z_]+_)?a_next_press_hands_the_transport_to_the_track_it_crossfades_in_/)'
 
 # Every UI test target, followed by both hosts drawing the same gallery and
 # shipped studio pages, and the gallery built the other way it ships. This is

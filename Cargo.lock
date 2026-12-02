@@ -5383,6 +5383,7 @@ dependencies = [
  "kithara-config",
  "kithara-devtools-context",
  "kithara-devtools-ratchet",
+ "kithara-test-args",
  "proc-macro2",
  "quote",
  "regex",
