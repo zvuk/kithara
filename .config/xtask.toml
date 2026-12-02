@@ -674,6 +674,7 @@ features = []
 # `main` run everything.
 [test.required]
 packages = [
+  "kithara-pack",
   "kithara-queue-tests",
   "kithara-queue-network-tests",
   "kithara-queue-zvuk-tests",

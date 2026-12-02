@@ -1,0 +1,39 @@
+[package]
+name = "kithara-pack"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Deterministic USTAR resource packs with bounded incremental verification."
+keywords = ["assets", "archive", "streaming", "wasm"]
+categories = ["encoding"]
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "kithara-pack"
+path = "bin/pack.rs"
+required-features = ["cli"]
+
+[features]
+web = ["dep:js-sys", "dep:wasm-bindgen"]
+cli = ["dep:clap"]
+
+[dependencies]
+clap = { workspace = true, optional = true }
+sha2 = { workspace = true }
+tar = { workspace = true }
+thiserror = { workspace = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = { workspace = true, optional = true }
+wasm-bindgen = { workspace = true, optional = true }
+
+[dev-dependencies]
+kithara-test-utils = { workspace = true, features = ["test"] }
+
+[lints]
+workspace = true
