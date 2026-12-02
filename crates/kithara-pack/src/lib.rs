@@ -13,3 +13,7 @@ pub use format::{Error, Limits};
 #[cfg(all(feature = "web", target_arch = "wasm32"))]
 pub use web::WebDecoder;
 pub use writer::Writer;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}
