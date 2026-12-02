@@ -15,8 +15,7 @@ use crate::gapless_common::{
     AAC_GAPLESS_TRAILING_DELAY, GAPLESS_CHANNELS, GAPLESS_SAMPLE_RATE,
 };
 
-#[cfg(not(target_os = "android"))]
-#[kithara::test(native)]
+#[kithara::test(native, platform = not(android))]
 #[case::lc(AudioCodec::AacLc, 128_000)]
 #[case::he(AudioCodec::AacHe, 64_000)]
 fn itunsmpb_mux_probe_roundtrip_preserves_pcm_counts(
@@ -93,8 +92,7 @@ fn itunsmpb_mux_probe_roundtrip_preserves_pcm_counts(
     );
 }
 
-#[cfg(not(target_os = "android"))]
-#[kithara::test(native)]
+#[kithara::test(native, platform = not(android))]
 #[case::lc(AudioCodec::AacLc, 128_000)]
 #[case::he(AudioCodec::AacHe, 64_000)]
 fn edts_mux_roundtrip_preserves_pcm_counts(#[case] codec: AudioCodec, #[case] bit_rate: u64) {
@@ -157,8 +155,7 @@ fn encoded_clock_domain_track(
     .expect("encode a real track with an independent media timescale")
 }
 
-#[cfg(not(target_os = "android"))]
-#[kithara::test(native, tokio, timeout(Quick), hang_timeout_secs(1))]
+#[kithara::test(native, tokio, hang_timeout_secs(1), platform = not(android), timeout(Quick))]
 async fn implicit_sbr_geometry_reaches_the_audio_trimmer_before_first_pcm() {
     use std::io::Write;
 
@@ -339,8 +336,7 @@ async fn remaining_implicit_pcm(
     }
 }
 
-#[cfg(not(target_os = "android"))]
-#[kithara::test(native, tokio, timeout(Quick), hang_timeout_secs(1))]
+#[kithara::test(native, tokio, hang_timeout_secs(1), platform = not(android), timeout(Quick))]
 #[case::zero(0)]
 #[case::content(150)]
 #[case::past_end(1_000)]
@@ -444,7 +440,7 @@ async fn an_implicit_sbr_seek_before_first_output_matches_the_prepared_seek(
     );
 }
 
-#[kithara::test(native, tokio, timeout(Quick), hang_timeout_secs(1))]
+#[kithara::test(native, tokio, hang_timeout_secs(1), platform = [default, android], timeout(Quick))]
 async fn gapless_encoding_variants_yield_matching_decoder_metadata(
     #[future(awt)] metadata_sources: (TestServerHelper, [Vec<u8>; 4]),
 ) {

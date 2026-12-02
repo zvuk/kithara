@@ -100,7 +100,7 @@ async fn basic_decode_to_eof(audio_wav_8000: &'static [u8]) {
 #[kithara::test(tokio, hang_timeout_secs(5))]
 #[watchdog::hang_watchdog(timeout = Duration::from_secs(1))]
 #[case(StretchKind::Signalsmith)]
-#[case(StretchKind::Bungee; cfg(all( not(android), not(all(target_os = "windows", target_env = "msvc")) )))]
+#[case(StretchKind::Bungee; cfg(all( not(android), not(target_os = "ios"), not(all(target_os = "windows", target_env = "msvc")) )))]
 async fn non_unity_route_change_resumes_ahead_of_the_consumer(
     audio_wav_1323000: &'static [u8],
     #[case] backend: StretchKind,

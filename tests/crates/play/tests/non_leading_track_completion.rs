@@ -119,7 +119,7 @@ fn publish_completion(
 /// current track started and the queue advanced on it, cutting a track
 /// with minutes left. The queue must key the advance on the track that
 /// ended being the current one.
-#[kithara::test(tokio, flash(false))]
+#[kithara::test(tokio, flash(false), platform = all)]
 #[case::background_eof(Completion::Eof, NonLeadingRole::Background)]
 #[case::outgoing_eof(Completion::Eof, NonLeadingRole::Outgoing)]
 #[case::background_failure(Completion::Failure, NonLeadingRole::Background)]
@@ -164,7 +164,7 @@ async fn non_leading_completion_does_not_advance_the_queue(
 
 /// The audible half of the same defect: the listener hears the current
 /// track handed over to the successor while it is still playing.
-#[kithara::test(tokio, flash(false), timeout(Long))]
+#[kithara::test(tokio, flash(false), platform = all, timeout(Long))]
 #[case::eof(Completion::Eof)]
 #[case::failure(Completion::Failure)]
 async fn background_completion_does_not_cut_the_current_track_audio(
@@ -208,7 +208,7 @@ async fn background_completion_does_not_cut_the_current_track_audio(
 ///
 /// `ItemRole::Outgoing` is produced by the player from the crossfade's actual
 /// terminal notification.
-#[kithara::test(tokio, flash(false))]
+#[kithara::test(tokio, flash(false), platform = all)]
 async fn outgoing_eof_does_not_advance_the_promoted_successor() {
     let (harness, queue) = offline_queue_fixture_with_options(
         OfflinePlayerOptions::builder()

@@ -30,14 +30,15 @@ pub(crate) fn case_names(fn_name: &Ident, cases: &[Case]) -> syn::Result<Vec<Str
                 )
             })?
             .to_string();
-        if let Some(platform) = case.args.platform() {
+        if !case.args.platform().is_empty() {
             return Err(Error::new(
                 fn_name.span(),
-                format!("asset case `{name}` cannot declare `platform = {platform}`"),
+                format!("asset case `{name}` cannot declare a platform"),
             ));
         }
         let args = &case.args;
-        if args.cfg().is_some()
+        if args.feature().is_some()
+            || args.cfg().is_some()
             || args.ignore().is_some()
             || args.timeout().is_some()
             || args.miri()

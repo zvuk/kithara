@@ -104,8 +104,8 @@ struct PostSeekObservation {
     timeout(Long),
     tracing("kithara_hls=debug,kithara_queue=debug,kithara_stream=debug")
 )]
-#[case::symphonia(DecoderBackend::Symphonia; cfg(not(android)))]
-#[case::android(DecoderBackend::default(); cfg(android))]
+#[case::symphonia(platform = not(android), DecoderBackend::Symphonia)]
+#[case::android(platform = android, DecoderBackend::default())]
 #[case::apple(platform = apple, DecoderBackend::Apple)]
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(3))]
 async fn hls_seek_near_end_skips_prefix(

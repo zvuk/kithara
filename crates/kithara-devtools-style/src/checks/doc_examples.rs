@@ -597,6 +597,28 @@ mod tests {
     }
 
     #[test]
+    fn covers_packages_outside_crates_and_no_run_fences_but_not_fenceless_documents() {
+        let fx = Fx::new(&["crates/demo", "tests/suite"]);
+        fx.pkg("crates/demo", "demo", Some(C), Some(OK));
+        fx.pkg(
+            "tests/suite",
+            "suite",
+            Some(""),
+            Some("# suite\n\nProse only.\n"),
+        );
+        let notes = "crates/demo/docs/notes.md";
+        fx.w(notes, "# Notes\n\n```toml\n[demo]\n```\n");
+        assert_eq!(
+            fx.k(&[R, notes]),
+            ["tests/suite/README.md:no-usage-example"]
+        );
+
+        let no_run = "# d\n\n```rust,no_run\nlet x = 1 + 1;\nassert_eq!(x, 2);\n```\n";
+        Fx::demo("", Some(no_run)).tag(R, "unbound-rust-example");
+        Fx::demo(C, Some(no_run)).ok(&[R]);
+    }
+
+    #[test]
     fn denies_rust_ignore_empty_and_invalid_cfg_carriers() {
         let ign = "```rust,ignore\nlet x = 1 + 1;\n```\n";
         let g = "docs/guides/perf.md";

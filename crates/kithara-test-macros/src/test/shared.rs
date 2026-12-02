@@ -5,8 +5,8 @@
 
 use kithara_test_args::{TestArgs, TestFlags};
 use proc_macro2::TokenStream as TokenStream2;
-use quote::quote;
-use syn::{Attribute, Ident, ReturnType, ext::IdentExt as _};
+use quote::{ToTokens as _, quote};
+use syn::{Attribute, Ident, Meta, ReturnType, Token, ext::IdentExt as _, punctuated::Punctuated};
 
 pub(crate) fn make_serial_attr(args: &TestArgs) -> TokenStream2 {
     if args.flags().contains(TestFlags::SERIAL) {
@@ -152,9 +152,11 @@ pub(crate) fn make_test_setup(args: &TestArgs, remaining_attrs: &[&Attribute]) -
 
 // rustc expands cfg_attr for the consumer target before invoking the attribute macro.
 fn expects_panic(remaining_attrs: &[&Attribute]) -> bool {
-    remaining_attrs
-        .iter()
-        .any(|attr| attr.path().is_ident("should_panic"))
+    remaining_attrs.iter().any(|attr| {
+        attr.path().is_ident("should_panic")
+            || (attr.path().is_ident("cfg_attr")
+                && attr.to_token_stream().to_string().contains("should_panic"))
+    })
 }
 
 /// Pages the test binary's code in before a deadline is armed, so a budget
@@ -207,14 +209,40 @@ pub(crate) fn make_selenium_attrs(_args: &TestArgs) -> TokenStream2 {
 /// in a dedicated Web Worker instead of on the page. Multiple copies are harmless — the
 /// anonymous `const _` wrapper prevents name collisions, and the linker merges
 /// the `__wasm_bindgen_test_unstable` section entries.
-pub(crate) fn make_dedicated_worker_config() -> TokenStream2 {
+pub(crate) fn make_dedicated_worker_config(attributes: &[&Attribute]) -> TokenStream2 {
+    let conditions = attributes
+        .iter()
+        .filter_map(|attr| availability_meta(&attr.meta));
     quote! {
+        #(#[#conditions])*
         #[cfg(target_arch = "wasm32")]
         const _: () = {
             #[unsafe(link_section = "__wasm_bindgen_test_unstable")]
             pub static __WBG_TEST_RUN_IN_DEDICATED_WORKER: [u8; 1] = [0x02u8];
         };
     }
+}
+
+fn availability_meta(meta: &Meta) -> Option<Meta> {
+    if meta.path().is_ident("cfg") {
+        return Some(meta.clone());
+    }
+    let Meta::List(list) = meta else {
+        return None;
+    };
+    if !list.path.is_ident("cfg_attr") {
+        return None;
+    }
+    let nested = list
+        .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+        .ok()?;
+    let condition = nested.first()?;
+    let guards: Vec<Meta> = nested
+        .iter()
+        .skip(1)
+        .filter_map(availability_meta)
+        .collect();
+    (!guards.is_empty()).then(|| syn::parse_quote!(cfg_attr(#condition, #(#guards),*)))
 }
 
 pub(crate) fn wrap_with_timeout(

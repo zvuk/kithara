@@ -171,7 +171,8 @@ enum Trigger {
     serial,
     timeout(Heavy),
     hang_timeout_secs(1),
-    tracing("kithara_hls=debug,kithara_stream=debug,kithara_audio=debug,kithara_queue=debug")
+    tracing("kithara_hls=debug,kithara_stream=debug,kithara_audio=debug,kithara_queue=debug"),
+    platform = all,
 )]
 #[case::size_withheld(GateMode { withhold_head: true, withhold_body: false })]
 #[case::size_and_body_withheld(GateMode { withhold_head: true, withhold_body: true })]

@@ -202,7 +202,7 @@ pub(crate) fn emit_browser_test(
     let serial_attr = make_serial_attr(args);
     let test_setup = make_test_setup(args, remaining_attrs);
 
-    output.extend(make_dedicated_worker_config());
+    output.extend(make_dedicated_worker_config(remaining_attrs));
 
     // wasm emission: no per-poll `with_ambient`, the body-held scope is the
     // sole ambient writer — KEEP it (same for the native sync branch below).

@@ -78,6 +78,16 @@ enum Ink {
 }
 
 impl Part {
+    fn draw(self, into: &mut DrawListBuilder) {
+        into.transformed(self.transform, |list| {
+            let path = list.path(FillRule::NonZero, self.verbs);
+            match self.ink {
+                Ink::Fill(paint) => list.fill_path(path, paint),
+                Ink::Stroke { color, pen } => list.stroke_path(path, color, pen),
+            }
+        });
+    }
+
     fn finite(&self) -> bool {
         let transform = self.transform;
         let transform = [
@@ -117,16 +127,6 @@ impl Part {
             },
         };
         transform.iter().all(|value| value.is_finite()) && geometry && paint
-    }
-
-    fn draw(self, into: &mut DrawListBuilder) {
-        into.transformed(self.transform, |list| {
-            let path = list.path(FillRule::NonZero, self.verbs);
-            match self.ink {
-                Ink::Fill(paint) => list.fill_path(path, paint),
-                Ink::Stroke { color, pen } => list.stroke_path(path, color, pen),
-            }
-        });
     }
 }
 

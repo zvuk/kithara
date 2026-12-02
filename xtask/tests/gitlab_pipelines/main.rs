@@ -1524,6 +1524,7 @@ fn dispatch_does_not_reserve_the_host_while_children_run() {
         "apple:test",
         "apple:test-flash-off",
         "apple:ios-test",
+        "apple:safari",
     ] {
         assert_eq!(
             config

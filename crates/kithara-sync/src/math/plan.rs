@@ -17,21 +17,6 @@ pub struct CorrectionPlan {
 }
 
 impl CorrectionPlan {
-    pub(super) fn media_offsets(
-        &self,
-        sample_rate: NonZeroU32,
-        reference: f64,
-    ) -> Option<Vec<(u64, f64)>> {
-        let steps = self.frame_steps(sample_rate).collect::<Option<Vec<_>>>()?;
-        steps.last()?;
-        Some(
-            steps
-                .into_iter()
-                .map(|(frame, speed)| (frame, speed - reference))
-                .collect(),
-        )
-    }
-
     fn frame_steps(
         &self,
         sample_rate: NonZeroU32,
@@ -66,5 +51,20 @@ impl CorrectionPlan {
             seconds = next_seconds;
             Some((frame, step.speed))
         })
+    }
+
+    pub(super) fn media_offsets(
+        &self,
+        sample_rate: NonZeroU32,
+        reference: f64,
+    ) -> Option<Vec<(u64, f64)>> {
+        let steps = self.frame_steps(sample_rate).collect::<Option<Vec<_>>>()?;
+        steps.last()?;
+        Some(
+            steps
+                .into_iter()
+                .map(|(frame, speed)| (frame, speed - reference))
+                .collect(),
+        )
     }
 }

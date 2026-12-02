@@ -20,7 +20,7 @@ use url::Url;
 
 use crate::bufpool_ext::pools;
 
-#[kithara::test(tokio, flash(false))]
+#[kithara::test(tokio, flash(false), platform = all)]
 #[case::paused(false, None)]
 #[case::playing(true, None)]
 #[case::paused_in_one_slot(false, Some(1))]
@@ -158,7 +158,7 @@ async fn changing_a_current_source_preserves_identity_position_and_play_state(
 
 /// A source change while every mixer slot sounds (the new current fading in,
 /// its predecessor fading out) must still land on the current track.
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 async fn a_source_change_on_a_full_mixer_lands_on_the_current_track(
     #[future(awt)] served_mp3: (TestServerHelper, Url),
 ) {

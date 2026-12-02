@@ -21,6 +21,9 @@ kithara-integration-tests = { workspace = true, features = ["audio"] }
 kithara-test-fixtures = { workspace = true }
 kithara-test-utils = { workspace = true, features = ["test", "usdt", "hang", "mock"] }
 
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+kithara = { workspace = true, features = ["ffmpeg"] }
+
 [target.'cfg(not(target_os = "android"))'.dependencies]
 kithara = { workspace = true, features = [
     "test",
@@ -29,7 +32,6 @@ kithara = { workspace = true, features = [
     "backend-cpal",
     "encode",
     "fdk-aac",
-    "ffmpeg",
     "full",
     "mock",
     "queue",

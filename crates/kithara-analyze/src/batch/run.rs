@@ -1,5 +1,5 @@
 use std::{
-    io::{self, Write},
+    io::{Error, Write},
     num::NonZeroUsize,
 };
 
@@ -40,7 +40,7 @@ impl Batch {
             let permit = select! {
                 biased;
                 () = cancel.cancelled() => break,
-                permit = Arc::clone(&permits).acquire_owned() => permit.map_err(io::Error::other)?,
+                permit = Arc::clone(&permits).acquire_owned() => permit.map_err(Error::other)?,
             };
             let engine = Arc::clone(&engine);
             let output = output.clone();
@@ -49,7 +49,7 @@ impl Batch {
                 output
                     .send((track, outcome))
                     .await
-                    .map_err(|error| io::Error::other(error.to_string()))?;
+                    .map_err(|error| Error::other(error.to_string()))?;
                 drop(permit);
                 Ok(())
             }));

@@ -176,8 +176,8 @@ fn format_variant_request_ids(request_ids: &HashSet<u64>) -> String {
 }
 
 #[kithara::test(tokio, multi_thread, serial, flash(false), timeout(Heavy))]
-#[case::symphonia(DecoderBackend::Symphonia; cfg(not(android)))]
-#[case::android(DecoderBackend::default(); cfg(android))]
+#[case::symphonia(platform = not(android), DecoderBackend::Symphonia)]
+#[case::android(platform = android, DecoderBackend::default())]
 #[case::apple(platform = apple, DecoderBackend::Apple)]
 async fn variant_media_playlists_load_concurrently(
     #[future(awt)] prepared_hls: (TestServerHelper, CreatedHls),

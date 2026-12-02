@@ -253,9 +253,9 @@ async fn wait_for_gate_request(player: &mut OfflinePlayer, gate: &SegmentGateHan
 }
 
 #[kithara::test(tokio, multi_thread, timeout(Long))]
-#[case::symphonia(DecoderBackend::Symphonia; cfg(not(android)))]
+#[case::symphonia(platform = not(android), DecoderBackend::Symphonia)]
 #[case::apple(platform = apple, DecoderBackend::Apple)]
-#[case::android(DecoderBackend::Android; cfg(android))]
+#[case::android(platform = android, DecoderBackend::Android)]
 async fn hls_seek_middle_repeated_seeks_long_stress(
     #[case] backend: DecoderBackend,
     #[future(awt)] gated_source: (CreatedHls, Vec<SegmentGateHandle>),
@@ -379,10 +379,10 @@ async fn hls_seek_middle_repeated_seeks_long_stress(
     }
 }
 
-#[kithara::test(tokio, multi_thread, timeout(Network), hang_timeout_secs(10))]
-#[case::symphonia(DecoderBackend::Symphonia; cfg(not(android)))]
+#[kithara::test(tokio, multi_thread, hang_timeout_secs(10), timeout(Network))]
+#[case::symphonia(platform = not(android), DecoderBackend::Symphonia)]
 #[case::apple(platform = apple, DecoderBackend::Apple)]
-#[case::android(DecoderBackend::Android; cfg(android))]
+#[case::android(platform = android, DecoderBackend::Android)]
 #[ignore = "run: just test run --flash=off -p kithara-integration-tests --test suite_stress --run-ignored=only -E 'test(~hls_rate_seek_stress_keeps_playback_live)'"]
 async fn hls_rate_seek_stress_keeps_playback_live(
     #[case] backend: DecoderBackend,

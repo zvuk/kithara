@@ -19,7 +19,7 @@ pub(super) const SAMPLE_RATE: u32 = 44_100;
 pub(super) const BLOCK_FRAMES: usize = 512;
 const BLOCKS: usize = 20;
 
-#[kithara::test(tokio, timeout(Long))]
+#[kithara::test(tokio, platform = all, timeout(Long))]
 async fn deck_eq_processes_the_crossfade_sum() {
     use std::num::NonZeroU32;
 
@@ -158,7 +158,7 @@ pub(super) async fn render_effect_window(harness: &OfflinePlayer, frames: usize)
 }
 
 #[cfg(not(rtsan))]
-#[kithara::test(tokio, timeout(Long))]
+#[kithara::test(tokio, platform = all, timeout(Long))]
 async fn deck_multiband_eq_keeps_pcm_and_settings_across_a_host_rate_change() {
     deck_eq_format_change(true).await;
 }
@@ -168,7 +168,8 @@ async fn deck_multiband_eq_keeps_pcm_and_settings_across_a_host_rate_change() {
     tracing(
         "kithara_render_probe=trace,kithara_decode_probe=trace,kithara_audio_probe=trace,kithara_worker_probe=trace,kithara_test::host_rate_telemetry=info,host_rate_feed_intervals=info,warp_target_cost=debug"
     ),
-    timeout(Long)
+    timeout(Long),
+    platform = all,
 )]
 async fn nonblocking_deck_multiband_eq_keeps_pcm_and_settings_across_a_host_rate_change() {
     #[cfg(not(any(feature = "flash", feature = "no-block", rtsan)))]
@@ -415,7 +416,7 @@ async fn deck_eq_format_change(block_on_underrun: bool) {
 /// Installs, changes and clears a deck effect while the deck plays. Under the
 /// realtime sanitizer the callback must neither allocate nor free: the cleared
 /// effect leaves through the receipt.
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 async fn deck_fx_install_change_and_clear_during_playback() {
     use kithara::play::{DeckFxChange, FxMix};
     use kithara_command::When;
@@ -478,7 +479,7 @@ async fn deck_fx_install_change_and_clear_during_playback() {
 /// while the deck plays. Under the realtime sanitizer the callback must
 /// neither allocate nor free: the delay arrives with its history and leaves
 /// through the receipt.
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 async fn deck_fx_delay_install_change_and_clear_during_playback() {
     use kithara::{
         effects::{
@@ -555,7 +556,7 @@ async fn deck_fx_delay_install_change_and_clear_during_playback() {
 /// while the deck plays. Under the realtime sanitizer the callback must neither
 /// allocate nor free: the reverb arrives with every ring and leaves through the
 /// receipt.
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 async fn deck_fx_reverb_install_change_and_clear_during_playback() {
     use std::num::NonZeroU32;
 
@@ -642,7 +643,7 @@ async fn render_with_tap() -> (Vec<f32>, Vec<f32>, u64) {
     (rendered, tapped, drops)
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 async fn zero_output_sink_is_processed_beside_graph_out() {
     let (rendered, tapped, drops) = render_with_tap().await;
 
@@ -659,7 +660,7 @@ async fn zero_output_sink_is_processed_beside_graph_out() {
     assert_eq!(drops, 0);
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 async fn mix_tap_matches_graph_out_bit_exactly() {
     let (rendered, tapped, _) = render_with_tap().await;
 
@@ -674,7 +675,7 @@ async fn mix_tap_matches_graph_out_bit_exactly() {
     assert_eq!(tapped, rendered, "mix tap must be bit-exact with graph_out");
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 async fn a_tap_armed_before_playback_reaches_the_graph_it_waits_for() {
     let harness =
         OfflinePlayer::with_sample_rate(OfflinePlayerOptions::builder().build(), SAMPLE_RATE).await;
@@ -716,7 +717,7 @@ async fn a_tap_armed_before_playback_reaches_the_graph_it_waits_for() {
     harness.close().await;
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 async fn the_tap_keeps_feeding_across_a_device_route_restart() {
     let harness = playing_harness().await;
     let mut tap = harness
@@ -746,7 +747,7 @@ async fn the_tap_keeps_feeding_across_a_device_route_restart() {
     harness.close().await;
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 async fn mix_tap_overflow_drops_exactly_the_capacity_deficit() {
     const TIGHT_CAPACITY: usize = 2_048;
 
@@ -774,7 +775,7 @@ async fn mix_tap_overflow_drops_exactly_the_capacity_deficit() {
     harness.close().await;
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 async fn second_enable_is_rejected_and_disable_releases_the_writer() {
     let harness = playing_harness().await;
     let tap = harness
@@ -814,7 +815,7 @@ async fn second_enable_is_rejected_and_disable_releases_the_writer() {
     harness.close().await;
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 async fn the_master_and_output_taps_run_together() {
     let harness = playing_harness().await;
     let mut master = harness

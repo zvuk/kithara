@@ -139,7 +139,7 @@ async fn programmed_take(control: Control, callback: usize) -> Vec<f32> {
     take
 }
 
-#[kithara::test(tokio, timeout(Long))]
+#[kithara::test(tokio, platform = all, timeout(Long))]
 #[case::trim(Control::Trim)]
 #[case::volume(Control::Volume)]
 #[case::crossfader(Control::Crossfader)]
@@ -156,7 +156,7 @@ async fn public_deck_programs_apply_every_frame_and_hold_the_last_value(#[case] 
     );
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 async fn public_deck_programs_admit_the_next_unrendered_frame_and_refuse_the_previous_one() {
     let harness = prepared(64, 0).await;
     let frontier = harness.deck_snapshot().at;
@@ -210,7 +210,7 @@ fn held(parameter: DeckParameter, at: SessionFrame, value: f64) -> DeckProgram {
     .expect("program")
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 async fn public_deck_programs_refuse_an_unknown_band_and_a_stale_layout_as_one_batch() {
     let harness = prepared(64, 1).await;
     let snapshot = harness.deck_snapshot();

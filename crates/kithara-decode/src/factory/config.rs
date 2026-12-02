@@ -80,7 +80,7 @@ mod tests {
 
     type TestDecoderConfig = DecoderConfig<NoResamplerBackend, TestPools>;
 
-    #[kithara::test]
+    #[kithara::test(platform = all)]
     fn decoder_config_selects_the_expected_backend() {
         let config: TestDecoderConfig = TestDecoderConfig::builder().pools(pools()).build();
         #[cfg(android_backend)]

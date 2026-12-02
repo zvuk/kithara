@@ -80,8 +80,7 @@ fn settled(
 mod tests {
     use super::*;
 
-    #[cfg(feature = "flash")]
-    #[kithara::test(native)]
+    #[kithara::test(native, feature = "flash")]
     fn a_macro_sync_driver_keeps_deadlines_behind_its_work() {
         use std::{
             future::Future,

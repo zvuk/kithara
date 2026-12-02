@@ -357,17 +357,11 @@ impl<T, S> LaneAudio<T, S> {
 
     #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
     async fn wait_ready(&mut self, label: &str) {
-        // WHY: PCM preparation is produced by a real worker thread.
-        let _real_io = kithara::platform::flash::real_io();
+        // The render worker participates in Flash and wakes this task when it publishes the receipt.
         let budget = __hang_detector.remaining();
         let ready = poll_fn(|context| {
-            hang_tick!(format!(
-                "{label}: lane waits for segment {:?}",
-                self.segment
-            ));
             self.sender.hold(context.waker().clone());
-            self.service();
-            if self.ready == Some(self.segment) {
+            if self.current_segment_ready() {
                 Poll::Ready(())
             } else {
                 assert!(

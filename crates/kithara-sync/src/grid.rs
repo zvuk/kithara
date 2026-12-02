@@ -119,9 +119,9 @@ fn check_markers(beats: &[TrackBeat], duration: Option<f64>) -> Result<(), Track
             && beat.at > duration
         {
             return Err(TrackGridError::PastDuration {
+                duration,
                 ordinal: beat.ordinal,
                 seconds: beat.at,
-                duration,
             });
         }
         if previous.is_some_and(|before| beat.at <= before.at || beat.ordinal <= before.ordinal) {

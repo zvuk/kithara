@@ -18,7 +18,7 @@ use kithara_test_fixtures::{
 };
 use reqwest::Client;
 
-#[kithara::test(native, tokio, hang_timeout_secs(1), timeout(Long))]
+#[kithara::test(native, tokio, hang_timeout_secs(1), platform = all, timeout(Long))]
 #[case(SignalAsset::MP3_SAW_1S, "audio/mpeg", None)]
 #[case(SignalAsset::FLAC_SAW_1S, "audio/flac", Some(44100))]
 #[case(SignalAsset::AAC_SAW_1S, "audio/aac", None)]
@@ -199,7 +199,7 @@ async fn test_signal_server_encoded_formats_are_decodable(
     .expect("raw decoder task completes");
 }
 
-#[kithara::test(native, tokio, hang_timeout_secs(1))]
+#[kithara::test(native, tokio, hang_timeout_secs(1), platform = all)]
 #[case(SignalAsset::AAC_SAW_1S, "audio/aac")]
 #[case(SignalAsset::FLAC_SAW_1S, "audio/flac")]
 async fn test_signal_server_aac_and_flac_roundtrip_produce_expected_pcm(
@@ -397,19 +397,19 @@ async fn test_packaged_hls_aac_and_flac_roundtrip_decode_descending_saw(
 //   - Symphonia is always on (kithara-decode/symphonia in [dependencies]),
 //   - Apple is on for `target_os = "macos" | "ios"`,
 //   - Android is on for `target_os = "android"`.
-#[kithara::test(native, tokio, timeout(Long), hang_timeout_secs(1))]
-#[case::aac_lc_symphonia("aac_lc_symphonia", AudioCodec::AacLc, DecoderBackend::Symphonia, aac_fragment().await; cfg(not(android)))]
-#[case::aac_lc_symphonia_product_android("aac_lc_symphonia", AudioCodec::AacLc, DecoderBackend::default(), aac_fragment().await; cfg(android))]
-#[case::aac_he_v2_symphonia("aac_he_v2_symphonia", AudioCodec::AacHeV2, DecoderBackend::Symphonia, he_fragment().await; cfg(not(android)))]
-#[case::aac_he_v2_symphonia_product_android("aac_he_v2_symphonia", AudioCodec::AacHeV2, DecoderBackend::default(), he_fragment().await; cfg(android))]
-#[case::flac_symphonia("flac_symphonia", AudioCodec::Flac, DecoderBackend::Symphonia, flac_fragment().await; cfg(not(android)))]
-#[case::flac_symphonia_product_android("flac_symphonia", AudioCodec::Flac, DecoderBackend::default(), flac_fragment().await; cfg(android))]
+#[kithara::test(native, tokio, hang_timeout_secs(1), timeout(Long))]
+#[case::aac_lc_symphonia(platform = not(android), "aac_lc_symphonia", AudioCodec::AacLc, DecoderBackend::Symphonia, aac_fragment().await)]
+#[case::aac_lc_default_android(platform = android, "aac_lc_default_android", AudioCodec::AacLc, DecoderBackend::default(), aac_fragment().await)]
+#[case::aac_he_v2_symphonia(platform = not(android), "aac_he_v2_symphonia", AudioCodec::AacHeV2, DecoderBackend::Symphonia, he_fragment().await)]
+#[case::aac_he_v2_default_android(platform = android, "aac_he_v2_default_android", AudioCodec::AacHeV2, DecoderBackend::default(), he_fragment().await)]
+#[case::flac_symphonia(platform = not(android), "flac_symphonia", AudioCodec::Flac, DecoderBackend::Symphonia, flac_fragment().await)]
+#[case::flac_default_android(platform = android, "flac_default_android", AudioCodec::Flac, DecoderBackend::default(), flac_fragment().await)]
 #[case::aac_lc_apple(platform = apple, "aac_lc_apple", AudioCodec::AacLc, DecoderBackend::Apple, aac_fragment().await)]
 #[case::aac_he_v2_apple(platform = apple, "aac_he_v2_apple", AudioCodec::AacHeV2, DecoderBackend::Apple, he_fragment().await)]
 #[case::flac_apple(platform = apple, "flac_apple", AudioCodec::Flac, DecoderBackend::Apple, flac_fragment().await)]
-#[case::aac_lc_android("aac_lc_android", AudioCodec::AacLc, DecoderBackend::Android, aac_fragment().await; cfg(android))]
-#[case::aac_he_v2_android("aac_he_v2_android", AudioCodec::AacHeV2, DecoderBackend::Android, he_fragment().await; cfg(android))]
-#[case::flac_android("flac_android", AudioCodec::Flac, DecoderBackend::Android, flac_fragment().await; cfg(android))]
+#[case::aac_lc_android(platform = android, "aac_lc_android", AudioCodec::AacLc, DecoderBackend::Android, aac_fragment().await)]
+#[case::aac_he_v2_android(platform = android, "aac_he_v2_android", AudioCodec::AacHeV2, DecoderBackend::Android, he_fragment().await)]
+#[case::flac_android(platform = android, "flac_android", AudioCodec::Flac, DecoderBackend::Android, flac_fragment().await)]
 async fn test_packaged_hls_concat_bytes_work_with_decoder_factory_direct_fmp4(
     #[case] label: &str,
     #[case] codec: AudioCodec,
