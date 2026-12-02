@@ -1142,12 +1142,3 @@ pub(crate) const HOST_PRESSURE_CPU_STAT_KEYS: &[&str] =
 /// Cgroup v2 `memory.events` keys captured in Linux host health telemetry.
 pub(crate) const HOST_PRESSURE_MEMORY_EVENT_KEYS: &[&str] =
     &["low", "high", "max", "oom", "oom_kill", "oom_group_kill"];
-
-/// Top-level macOS VM fields removed when the host profile moved to native-only.
-/// Provisioning strips these once while rewriting the installed profile.
-pub(crate) const REMOVED_MACOS_GUEST_KEYS: [&str; 4] = [
-    "macos_guest_shared_root",
-    "macos_guest_user",
-    "macos_guest_xcode_developer_dir",
-    "macos_vm_bundle",
-];

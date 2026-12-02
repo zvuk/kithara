@@ -96,8 +96,7 @@ impl<'a> ServiceInstaller<'a> {
     /// the previous shared executable atomically and surface any rollback
     /// failure in the returned error. On the success path there is a brief
     /// window between updating the shared executable and `publish` committing
-    /// the matching host config and pins; `CiHost::load` tolerates removed
-    /// legacy keys during that transition.
+    /// the matching host config and pins.
     pub(super) fn replace_binary_with_rollback<F>(&self, publish: F) -> Result<()>
     where
         F: FnOnce(&Path) -> Result<()>,

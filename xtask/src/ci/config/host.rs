@@ -146,29 +146,11 @@ pub(crate) struct WindowsGuest {
 }
 
 impl CiHost {
-    /// Loads a host profile, stripping the four top-level macOS VM keys
-    /// removed in the native-only layout until host provisioning rewrites
-    /// the installed profile on disk.
+    /// Loads and validates a host profile.
     pub(crate) fn load(path: &Path) -> Result<Self> {
         let text = fs::read_to_string(path)
             .with_context(|| format!("reading CI host profile {}", path.display()))?;
-        let mut table: toml::Table = toml::from_str(&text)
-            .with_context(|| format!("parsing CI host profile {}", path.display()))?;
-        let mut stripped = Vec::new();
-        for key in consts::REMOVED_MACOS_GUEST_KEYS {
-            if table.remove(key).is_some() {
-                stripped.push(key);
-            }
-        }
-        if !stripped.is_empty() {
-            tracing::warn!(
-                path = %path.display(),
-                keys = ?stripped,
-                "ignoring removed top-level macOS VM fields until host provisioning rewrites profile"
-            );
-        }
-        let cleaned = toml::to_string(&table).context("serializing cleaned CI host profile")?;
-        let host: Self = toml::from_str(&cleaned)
+        let host: Self = toml::from_str(&text)
             .with_context(|| format!("parsing CI host profile {}", path.display()))?;
         host.validate()?;
         Ok(host)
@@ -901,39 +883,24 @@ mod tests {
     }
 
     #[test]
-    fn load_strips_removed_vm_keys_while_still_rejecting_unknown_fields() {
+    fn load_rejects_removed_vm_keys_and_unknown_fields() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("mac-host.toml");
         let source =
             crate::testing::workspace::root().join("xtask/tests/fixtures/ci-mac-host.toml");
-        let mut text = fs::read_to_string(&source).unwrap();
-        text.push_str(
-            "\nmacos_guest_shared_root = \"/Volumes/My Shared Files\"\n\
-             macos_guest_user = \"admin\"\n\
-             macos_guest_xcode_developer_dir = \"/Volumes/kithara/Xcode.app/Contents/Developer\"\n\
-             macos_vm_bundle = \"/Volumes/KitharaCI/vm/tart/vms/kithara-macos-base\"\n",
-        );
+        let text = fs::read_to_string(&source).unwrap();
         fs::write(&path, &text).unwrap();
-
-        let migrated =
-            CiHost::load(&path).expect("load must tolerate removed top-level macOS VM keys");
-        assert!(migrated.macos_guest.is_none());
-        migrated.stage(&path).unwrap().persist().unwrap();
-        let rewritten = fs::read_to_string(&path).unwrap();
-        for key in consts::REMOVED_MACOS_GUEST_KEYS {
-            assert!(
-                !rewritten.contains(key),
-                "rewritten profile must omit removed key `{key}`"
-            );
+        CiHost::load(&path).expect("native profile loads without guest fields");
+        for key in [
+            "macos_guest_shared_root",
+            "macos_guest_user",
+            "macos_guest_xcode_developer_dir",
+            "macos_vm_bundle",
+            "unknown_typo_field",
+        ] {
+            fs::write(&path, format!("{text}\n{key} = \"obsolete\"\n")).unwrap();
+            let error = CiHost::load(&path).expect_err("removed fields are no longer accepted");
+            assert!(format!("{error:#}").contains(key), "{error:#}");
         }
-        CiHost::load(&path).expect("rewritten profile must load cleanly");
-
-        let mut with_typo = rewritten;
-        with_typo.push_str("\nunknown_typo_field = true\n");
-        fs::write(&path, with_typo).unwrap();
-        assert!(
-            CiHost::load(&path).is_err(),
-            "load must still enforce deny_unknown_fields on unrecognized keys"
-        );
     }
 }
