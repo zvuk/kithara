@@ -15,7 +15,8 @@ use num_traits::ToPrimitive;
 
 use super::{cases::*, imports::*, providers::*};
 
-const CLEANUP_BUDGET: Duration = Duration::from_secs(5);
+const CLEANUP_BUDGET_SECS: u64 = 5;
+const CLEANUP_BUDGET: Duration = Duration::from_secs(CLEANUP_BUDGET_SECS);
 
 async fn join_playback_worker<E: std::fmt::Debug + Send + 'static>(
     budget: Duration,
@@ -2945,11 +2946,17 @@ mod tests {
     use kithara_command::When;
     use kithara_test_utils::kithara;
 
-    use super::{super::consumed, SpeedProjection, stable_capture_at};
+    use super::{super::consumed, CLEANUP_BUDGET_SECS, SpeedProjection, stable_capture_at};
 
     const STALLED_JOIN_PROBE_BUDGET: super::Duration = super::Duration::from_secs(1);
 
-    #[kithara::test(native, tokio, multi_thread, serial, timeout(super::CLEANUP_BUDGET))]
+    #[kithara::test(
+        native,
+        tokio,
+        multi_thread,
+        serial,
+        timeout(super::Duration::from_secs(CLEANUP_BUDGET_SECS))
+    )]
     async fn playback_worker_join_deadline_releases_a_stalled_native_join() {
         use ::kithara::platform::{
             sync::mpsc,
