@@ -48,7 +48,7 @@ struct DocArgs {
     profile: Option<String>,
 }
 
-pub(crate) fn doc_cargo(cargo: &TestCargoOptions, caller: &[String]) -> Result<TestCargoOptions> {
+fn doc_cargo(cargo: &TestCargoOptions, caller: &[String]) -> Result<TestCargoOptions> {
     let args = DocArgs::try_parse_from(caller.iter().map(String::as_str))
         .context("invalid documentation arguments: use package selection or --profile")?;
     let mut cargo = cargo.clone();
@@ -117,6 +117,7 @@ fn apply_doc_test_metadata(
         }
     }
     lane.features = features.into_iter().collect();
+    lane.cargo = cargo;
     Ok(lane)
 }
 

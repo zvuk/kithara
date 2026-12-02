@@ -90,7 +90,7 @@ pub(super) fn run_draft(
     let resolved = requested_lane_for_workspace(test, root, lane, request, scan_platform)?;
     let admitted = package_build::admit(resolved, scope, request, root)?;
     if matches!(&admitted.runner, TestRunner::Cargo(cargo) if cargo.doc) {
-        return readme::run(test, root, &admitted, &request.passthrough);
+        return readme::run(test, root, &admitted);
     }
     let mut command = draft_command(admitted, scope, request)?;
     execute(test, root, lane, &mut command)
@@ -244,7 +244,7 @@ pub(super) fn run_lane(
         admit_expected(&lane, &request.passthrough, root, &root.join(path))?;
     }
     if matches!(&lane.runner, TestRunner::Cargo(cargo) if cargo.doc) {
-        return readme::run(test, root, &lane, &request.passthrough);
+        return readme::run(test, root, &lane);
     }
     let mut command = lane.command(NextestAction::Run, &request.passthrough)?;
     execute(test, root, lane_name, &mut command)
@@ -356,7 +356,7 @@ pub fn nextest_command_for_lane(
 /// Resolve a test request (`--lane`, `--platform`, `--narrow`, toggles, and
 /// runner arguments) narrowed to the workspace packages and test targets that
 /// can match its selection, returning the narrowed lane and passthrough runner
-/// arguments.
+/// arguments. Documentation arguments are consumed into the resolved lane.
 ///
 /// # Errors
 ///
@@ -377,7 +377,12 @@ pub fn resolve_lane_for_workspace(
     }
     let lane_name = select_lane(test, &request)?;
     let lane = requested_lane_for_workspace(test, root, lane_name, &request, scan_platform)?;
-    Ok((lane, request.passthrough))
+    let passthrough = if matches!(&lane.runner, TestRunner::Cargo(cargo) if cargo.doc) {
+        Vec::new()
+    } else {
+        request.passthrough
+    };
+    Ok((lane, passthrough))
 }
 
 #[cfg(test)]

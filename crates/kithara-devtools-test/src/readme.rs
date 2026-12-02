@@ -10,15 +10,8 @@ use tracing::info;
 
 use crate::{NextestAction, build_scope, command::execute, resolve::ResolvedLane};
 
-pub(super) fn run(
-    test: &TestCommandConfig,
-    root: &Path,
-    lane: &ResolvedLane,
-    caller: &[String],
-) -> Result<()> {
-    let mut lane = lane.clone();
-    lane.cargo = build_scope::doc_cargo(&lane.cargo, caller)?;
-    let (metadata, _) = build_scope::load_metadata(&lane, root, false)?;
+pub(super) fn run(test: &TestCommandConfig, root: &Path, lane: &ResolvedLane) -> Result<()> {
+    let (metadata, _) = build_scope::load_metadata(lane, root, false)?;
     let packages = build_scope::doc_packages(&lane.cargo, &metadata)?;
     let rustdoc = packages
         .iter()
@@ -29,7 +22,7 @@ pub(super) fn run(
     }
     let mut executed = 0;
     for package in packages {
-        executed += run_package(test, root, &lane, package)?;
+        executed += run_package(test, root, lane, package)?;
     }
     ensure!(
         rustdoc || executed > 0,

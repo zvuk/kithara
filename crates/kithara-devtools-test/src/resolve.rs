@@ -234,7 +234,7 @@ fn without_profile(args: &[String]) -> Vec<String> {
 /// Whether the caller names packages, which replaces a workspace selection.
 pub(super) fn selects_packages(args: &[String]) -> bool {
     args.iter()
-        .any(|arg| matches!(arg.as_str(), "-p" | "--package") || arg.starts_with("--package="))
+        .any(|arg| arg.starts_with("-p") || arg == "--package" || arg.starts_with("--package="))
 }
 
 /// The caller's cargo arguments, and the ones after `--` for the test binary.

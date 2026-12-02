@@ -109,27 +109,34 @@ pub fn is_shell_fence(info: &str) -> bool {
         .is_some_and(|tok| matches!(tok, "sh" | "bash" | "shell" | "zsh"))
 }
 
-/// Inline code spans, ignoring fenced blocks, which hold examples rather than
-/// claims about the current sources.
+/// Inline code spans outside fenced and indented code blocks.
 #[must_use]
 pub fn inline_code_spans(src: &str) -> Vec<String> {
     let mut spans = Vec::new();
     let mut open: Option<(char, usize)> = None;
+    let mut paragraph = false;
     for line in src.lines() {
         let candidate = fence_line(line);
         if let Some((delim, count)) = open {
             if candidate.is_some_and(|line| is_closing_fence(line, delim, count)) {
                 open = None;
+                paragraph = false;
             }
             continue;
         }
-        let Some(trimmed) = candidate else {
-            continue;
-        };
-        if let Some((delim, count, _)) = opening_fence(trimmed) {
-            open = Some((delim, count));
+        if line.trim_matches([' ', '\t']).is_empty() {
+            paragraph = false;
             continue;
         }
+        if let Some((delim, count, _)) = candidate.and_then(opening_fence) {
+            open = Some((delim, count));
+            paragraph = false;
+            continue;
+        }
+        if candidate.is_none() && !paragraph {
+            continue;
+        }
+        paragraph = true;
         let mut rest = line;
         while let Some(open) = rest.find('`') {
             let after = &rest[open + 1..];
@@ -195,6 +202,32 @@ mod tests {
         assert_eq!(
             inline_code_spans("    `Literal`\n\t`Tabbed`\n`Claim`\n"),
             ["Claim"]
+        );
+    }
+
+    #[test]
+    fn indented_paragraph_continuations_keep_inline_claims() {
+        for indent in ["    ", "\t"] {
+            assert_eq!(
+                inline_code_spans(&format!(
+                    "The client uses\n{indent}`MissingType` for callbacks.\n"
+                )),
+                ["MissingType"]
+            );
+        }
+    }
+
+    #[test]
+    fn blank_lines_and_closed_fences_end_paragraph_continuations() {
+        assert_eq!(
+            inline_code_spans("A `Claim`.\n\n    `Literal`\n\t`Tabbed`\n\nAnother `Claim`.\n"),
+            ["Claim", "Claim"]
+        );
+        assert_eq!(
+            inline_code_spans(
+                "A `Claim`.\n```text\n`Literal`\n```\n    `Literal`\n\t`Tabbed`\nAnother `Claim`.\n"
+            ),
+            ["Claim", "Claim"]
         );
     }
 }

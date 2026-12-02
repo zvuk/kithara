@@ -1332,19 +1332,18 @@ fn an_exclusion_needs_a_workspace_lane() {
 #[test]
 fn a_caller_package_narrows_every_workspace_lane() {
     let project = synthetic_project();
-
-    let args = args_of(
-        &command_of(
-            &project,
-            "loom",
-            NextestAction::Run,
-            &["--package=demo-core"],
-        )
-        .expect("command"),
-    );
-
-    assert!(!args.contains(&"--workspace".to_owned()), "{args:?}");
-    assert!(args.contains(&"--package=demo-core".to_owned()), "{args:?}");
+    for caller in [
+        vec!["--package=demo-core"],
+        vec!["-p", "demo-core"],
+        vec!["-pdemo-core"],
+    ] {
+        let args =
+            args_of(&command_of(&project, "loom", NextestAction::Run, &caller).expect("command"));
+        assert!(!args.contains(&"--workspace".to_owned()), "{args:?}");
+        for arg in caller {
+            assert!(args.iter().any(|actual| actual == arg), "{args:?}");
+        }
+    }
 }
 
 /// The one difference between the two runners' cargo arguments is the
@@ -2237,7 +2236,10 @@ fn doc_lane_excludes_the_same_packages_from_rustdoc_and_native_examples() {
         .expect("binary");
         fs::write(
             package.join("src/lib.rs"),
-            "#![doc = \"```rust\nassert!(false, \\\"excluded rustdoc ran\\\");\n```\"]\n",
+            format!(
+                "//! ```rust\n//! std::fs::write({:?}, b\"checked\").unwrap();\n//! ```\n",
+                root.join(format!("rustdoc-{name}"))
+            ),
         )
         .expect("library");
         fs::write(
@@ -2246,7 +2248,6 @@ fn doc_lane_excludes_the_same_packages_from_rustdoc_and_native_examples() {
         )
         .expect("README");
     }
-    fs::write(root.join("kept/src/lib.rs"), "").expect("kept library");
     let project = readme_project(root);
     for selection in [
         vec!["--exclude", "excluded"],
@@ -2257,6 +2258,32 @@ fn doc_lane_excludes_the_same_packages_from_rustdoc_and_native_examples() {
     ] {
         let mut args = vec!["--lane=doc"];
         args.extend(selection);
+        let owned_args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        let (resolved, passthrough) =
+            resolve_lane_for_workspace(&project, root, &owned_args, test_targets_for_platform)
+                .expect("resolved documentation selection");
+        assert!(
+            passthrough.is_empty(),
+            "doc arguments were not consumed: {passthrough:?}"
+        );
+        let rendered = args_of(
+            &resolved
+                .command(NextestAction::Run, &passthrough)
+                .expect("render rustdoc command"),
+        );
+        if args.iter().any(|arg| arg.starts_with("--exclude")) {
+            assert!(resolved.cargo.workspace);
+            assert_eq!(resolved.cargo.exclude, ["excluded"]);
+            assert_eq!(
+                rendered,
+                ["test", "--doc", "--workspace", "--exclude", "excluded"]
+            );
+        } else {
+            assert!(!resolved.cargo.workspace);
+            assert_eq!(resolved.cargo.packages, ["kept"]);
+            assert!(resolved.cargo.exclude.is_empty());
+            assert_eq!(rendered, ["test", "--doc", "-p", "kept"]);
+        }
         let request = request_of(&args).expect("doc request");
         command::run_lane(
             &project.test,
@@ -2270,11 +2297,20 @@ fn doc_lane_excludes_the_same_packages_from_rustdoc_and_native_examples() {
             fs::read(root.join("executed-kept")).expect("kept example ran"),
             b"checked"
         );
+        assert_eq!(
+            fs::read(root.join("rustdoc-kept")).expect("kept rustdoc ran"),
+            b"checked"
+        );
         assert!(
             !root.join("executed-excluded").exists(),
             "excluded README ran"
         );
+        assert!(
+            !root.join("rustdoc-excluded").exists(),
+            "excluded rustdoc ran"
+        );
         fs::remove_file(root.join("executed-kept")).expect("reset marker");
+        fs::remove_file(root.join("rustdoc-kept")).expect("reset rustdoc marker");
     }
 }
 
