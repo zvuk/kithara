@@ -1572,20 +1572,24 @@ exec '{tar}' "$@"
         let reader = thread::spawn(move || {
             let mut reader = BufReader::new(stderr);
             let mut line = String::new();
+            let mut output = String::new();
             while reader.read_line(&mut line).unwrap() > 0 {
+                output.push_str(&line);
                 if line.contains("waiting for Cargo dependency source cache") {
                     send.send(()).unwrap();
                     break;
                 }
                 line.clear();
             }
-            std::io::copy(&mut reader, &mut std::io::sink()).unwrap();
+            reader.read_to_string(&mut output).unwrap();
+            output
         });
         let waiting = receive.recv_timeout(consts::GRACE);
-        if waiting.is_err() {
+        if let Err(error) = waiting {
             let _ = child::stop(&mut child, "source publisher fixture");
+            let output = reader.join().unwrap();
+            panic!("publisher must reach the contended source lock: {error}\n{output}");
         }
-        waiting.expect("publisher must reach the contended source lock");
         let private = PathBuf::from(fs::read_to_string(&ready).unwrap().trim_end());
         assert!(private.is_dir());
         kill(

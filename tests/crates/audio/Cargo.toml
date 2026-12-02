@@ -33,10 +33,11 @@ tempfile = { workspace = true }
 tracing = { workspace = true }
 url = { workspace = true }
 
-# `bungee-sys` fails through `cmake`/MSVC and its build script refuses Android
-# by target triple. Android stretches through Signalsmith, the backend
-# `kithara-ffi`'s `android` feature selects.
-[target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "android"), not(all(target_os = "windows", target_env = "msvc"))))'.dependencies]
+# `bungee-sys` fails through `cmake`/MSVC, its build script refuses Android
+# by target triple, and iOS simulator builds have no cross-sysroot wiring here.
+# Android and iOS stretch through Signalsmith, the backend `kithara-ffi`'s
+# `android` and `apple` features select.
+[target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "android"), not(target_os = "ios"), not(all(target_os = "windows", target_env = "msvc"))))'.dependencies]
 kithara = { workspace = true, default-features = false, features = ["test", "stretch-bungee"] }
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]

@@ -59,7 +59,7 @@ async fn mix_take(callback: usize) -> Vec<f32> {
     take
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 async fn a_dry_wet_program_applies_on_its_frames_under_two_partitions() {
     let regular = mix_take(64).await;
     let prime = mix_take(13).await;
@@ -72,7 +72,7 @@ async fn a_dry_wet_program_applies_on_its_frames_under_two_partitions() {
     );
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 #[case::dry_wet(FxTarget::Mix)]
 #[case::parameter(FxTarget::Param(0))]
 async fn a_replaced_effect_returns_only_its_unit_program(#[case] target: FxTarget) {
@@ -139,7 +139,7 @@ async fn a_replaced_effect_returns_only_its_unit_program(#[case] target: FxTarge
     harness.close().await;
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 async fn a_dry_wet_program_on_an_empty_unit_refuses_its_whole_batch() {
     let harness = prepared(64).await;
     harness
@@ -228,7 +228,7 @@ async fn parameter_take(callback: usize) -> Vec<f32> {
     take
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 async fn effect_parameter_programs_apply_on_their_frames_under_two_partitions() {
     let regular = parameter_take(64).await;
     let prime = parameter_take(13).await;
@@ -241,7 +241,7 @@ async fn effect_parameter_programs_apply_on_their_frames_under_two_partitions() 
     );
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 #[case::first_install(false)]
 #[case::replacement(true)]
 async fn an_effect_parameter_program_delivers_zero_as_its_first_value(#[case] replacement: bool) {
@@ -345,7 +345,7 @@ async fn an_effect_parameter_program_delivers_zero_as_its_first_value(#[case] re
     harness.close().await;
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 #[case::manual(false)]
 #[case::held_program(true)]
 async fn effect_parameter_controls_survive_power_cycles(#[case] programmed: bool) {
@@ -411,7 +411,7 @@ async fn effect_parameter_controls_survive_power_cycles(#[case] programmed: bool
     harness.close().await;
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 #[case::undeclared_index(false, FxTarget::Param(3), [1.0, 2.0])]
 #[case::out_of_range_knot(false, FxTarget::Param(0), [1.0, 3.0])]
 #[case::stepped_parameter(false, FxTarget::Param(2), [0.0, 3.0])]
@@ -455,7 +455,7 @@ async fn an_effect_parameter_program_the_unit_cannot_take_refuses_its_whole_batc
     harness.close().await;
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 async fn a_program_on_every_deck_and_effect_parameter_is_admitted_at_once() {
     let harness = prepared_with(64, None, tone, FxMix::MAX).await;
     let start = after(harness.deck_snapshot().at, 64);
@@ -507,7 +507,7 @@ async fn a_program_on_every_deck_and_effect_parameter_is_admitted_at_once() {
     harness.close().await;
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 async fn an_effect_over_the_capacity_is_refused_with_its_whole_batch() {
     let harness = prepared_with(64, Some(2), halving, FxMix::MIN).await;
     let wet = |unit| DeckFxChange::Mix {

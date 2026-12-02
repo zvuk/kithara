@@ -208,12 +208,12 @@ fn best_lag_correlation(switched: &[f32], source: &[f32], start_frame: usize) ->
     timeout(Duration::from_secs(20)),
     hang_timeout_secs(3)
 )]
-#[case::symphonia_pair_0(DecoderBackend::Symphonia, 0..2; cfg(not(android)))]
-#[case::symphonia_pair_1(DecoderBackend::Symphonia, 2..4; cfg(not(android)))]
-#[case::symphonia_pair_2(DecoderBackend::Symphonia, 4..6; cfg(not(android)))]
-#[case::android_pair_0(DecoderBackend::default(), 0..2; cfg(android))]
-#[case::android_pair_1(DecoderBackend::default(), 2..4; cfg(android))]
-#[case::android_pair_2(DecoderBackend::default(), 4..6; cfg(android))]
+#[case::symphonia_pair_0(platform = not(android), DecoderBackend::Symphonia, 0..2)]
+#[case::symphonia_pair_1(platform = not(android), DecoderBackend::Symphonia, 2..4)]
+#[case::symphonia_pair_2(platform = not(android), DecoderBackend::Symphonia, 4..6)]
+#[case::android_pair_0(platform = android, DecoderBackend::default(), 0..2)]
+#[case::android_pair_1(platform = android, DecoderBackend::default(), 2..4)]
+#[case::android_pair_2(platform = android, DecoderBackend::default(), 4..6)]
 #[case::apple_pair_0(platform = apple, DecoderBackend::Apple, 0..2)]
 #[case::apple_pair_1(platform = apple, DecoderBackend::Apple, 2..4)]
 #[case::apple_pair_2(platform = apple, DecoderBackend::Apple, 4..6)]

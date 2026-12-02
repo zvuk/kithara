@@ -201,7 +201,7 @@ mod tests {
 
     use super::*;
 
-    #[kithara::test]
+    #[kithara::test(platform = android)]
     fn ndk_constants_are_stable() {
         assert_eq!(MEDIA_STATUS_OK, 0);
         assert_eq!(MEDIA_CODEC_INFO_OUTPUT_BUFFERS_CHANGED, -3);
