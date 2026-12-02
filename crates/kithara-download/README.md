@@ -21,16 +21,25 @@ callers. This crate and its tests do not depend on stream, File/HLS, or the faca
 
 ## Usage
 
-```rust
-use kithara_download::{Downloader, DownloaderConfig};
+Registering peers against an HTTP client and runtime drives live network fetches,
+so this setup snippet is marked `no_run`:
 
-// Reuse an application-owned HTTP client and register protocol peers.
-let downloader = Downloader::new(
-    DownloaderConfig::for_client(client)
-        .runtime(runtime.handle().clone())
-        .build(),
-);
-let handle = downloader.register(peer, None);
+```rust,no_run
+use std::sync::Arc;
+
+use kithara_download::{Downloader, DownloaderConfig, Peer};
+use kithara_net::HttpClient;
+use kithara_platform::tokio::runtime::Runtime;
+
+fn attach_peer(client: HttpClient, runtime: &Runtime, peer: Arc<dyn Peer>) {
+    // Reuse an application-owned HTTP client and register protocol peers.
+    let downloader = Downloader::new(
+        DownloaderConfig::for_client(client)
+            .runtime(runtime.handle().clone())
+            .build(),
+    );
+    let _handle = downloader.register(peer, None);
+}
 ```
 
 Native builders require a runtime handle; wasm runs the loop on a Web Worker.

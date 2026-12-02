@@ -18,3 +18,7 @@ pub mod signal;
 pub mod store;
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 pub mod variant_input;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

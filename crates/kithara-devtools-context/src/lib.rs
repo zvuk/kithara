@@ -14,3 +14,7 @@ pub mod util;
 pub mod verdict;
 
 pub use ctx::Ctx;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

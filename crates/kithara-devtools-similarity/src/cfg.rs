@@ -31,39 +31,6 @@ pub(super) enum Predicate {
 }
 
 impl Predicate {
-    pub(super) fn from_attributes(attributes: &[Attribute]) -> Result<Self> {
-        let predicates = attributes
-            .iter()
-            .filter(|attribute| attribute.path().is_ident("cfg"))
-            .map(|attribute| Self::parse(&attribute.parse_args::<Meta>()?))
-            .collect::<Result<Vec<_>>>()?;
-        Ok(Self::All(predicates))
-    }
-
-    fn parse(meta: &Meta) -> Result<Self> {
-        let Meta::List(list) = meta else {
-            return Ok(Self::Atom(Self::atom(meta)));
-        };
-        let children = list
-            .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)?
-            .iter()
-            .map(Self::parse)
-            .collect::<Result<Vec<_>>>()?;
-        if list.path.is_ident("all") {
-            Ok(Self::All(children))
-        } else if list.path.is_ident("any") {
-            Ok(Self::Any(children))
-        } else if list.path.is_ident("not") && children.len() == 1 {
-            let mut children = children.into_iter();
-            let Some(child) = children.next() else {
-                bail!("cfg not requires one predicate");
-            };
-            Ok(Self::Not(Box::new(child)))
-        } else {
-            bail!("unsupported cfg predicate: {}", meta.to_token_stream());
-        }
-    }
-
     pub(super) fn and(self, other: Self) -> Self {
         Self::All(vec![self, other])
     }
@@ -92,15 +59,6 @@ impl Predicate {
         }
     }
 
-    fn evaluate(&self, enabled: &BTreeSet<Atom>) -> bool {
-        match self {
-            Self::All(children) => children.iter().all(|child| child.evaluate(enabled)),
-            Self::Any(children) => children.iter().any(|child| child.evaluate(enabled)),
-            Self::Not(child) => !child.evaluate(enabled),
-            Self::Atom(atom) => enabled.contains(atom),
-        }
-    }
-
     pub(super) fn can_coexist(&self, other: &Self) -> bool {
         let mut atoms = BTreeSet::new();
         self.atoms(&mut atoms);
@@ -111,6 +69,53 @@ impl Predicate {
             &atoms.into_iter().collect::<Vec<_>>(),
             &mut BTreeSet::new(),
         )
+    }
+
+    fn evaluate(&self, enabled: &BTreeSet<Atom>) -> bool {
+        match self {
+            Self::All(children) => children.iter().all(|child| child.evaluate(enabled)),
+            Self::Any(children) => children.iter().any(|child| child.evaluate(enabled)),
+            Self::Not(child) => !child.evaluate(enabled),
+            Self::Atom(atom) => enabled.contains(atom),
+        }
+    }
+
+    pub(super) fn from_attributes(attributes: &[Attribute]) -> Result<Self> {
+        let predicates = attributes
+            .iter()
+            .filter(|attribute| attribute.path().is_ident("cfg"))
+            .map(|attribute| Self::parse(&attribute.parse_args::<Meta>()?))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Self::All(predicates))
+    }
+
+    pub(super) fn is_test_only(&self) -> bool {
+        let test = Self::Atom(Self::atom(&syn::parse_quote!(test)));
+        !self.can_coexist(&Self::Not(Box::new(test)))
+    }
+
+    fn parse(meta: &Meta) -> Result<Self> {
+        let Meta::List(list) = meta else {
+            return Ok(Self::Atom(Self::atom(meta)));
+        };
+        let children = list
+            .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)?
+            .iter()
+            .map(Self::parse)
+            .collect::<Result<Vec<_>>>()?;
+        if list.path.is_ident("all") {
+            Ok(Self::All(children))
+        } else if list.path.is_ident("any") {
+            Ok(Self::Any(children))
+        } else if list.path.is_ident("not") && children.len() == 1 {
+            let mut children = children.into_iter();
+            let Some(child) = children.next() else {
+                bail!("cfg not requires one predicate");
+            };
+            Ok(Self::Not(Box::new(child)))
+        } else {
+            bail!("unsupported cfg predicate: {}", meta.to_token_stream());
+        }
     }
 
     fn satisfiable(
@@ -137,11 +142,6 @@ impl Predicate {
         let satisfied = Self::satisfiable(left, right, remaining, enabled);
         enabled.remove(atom);
         satisfied
-    }
-
-    pub(super) fn is_test_only(&self) -> bool {
-        let test = Self::Atom(Self::atom(&syn::parse_quote!(test)));
-        !self.can_coexist(&Self::Not(Box::new(test)))
     }
 }
 

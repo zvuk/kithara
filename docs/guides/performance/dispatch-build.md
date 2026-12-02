@@ -6,7 +6,7 @@
 
 **Per-sample virtual dispatch** - hoist `dyn`/`Box<dyn>` calls to block or track granularity so the concrete impl's inner loop can inline and vectorize.
 
-```rust
+```text
 // bad: one vtable call per sample
 for x in buf.iter_mut() { *x = effect.process_sample(*x); }
 // good: one vtable call per block, monomorphic loop inside the impl
@@ -18,7 +18,7 @@ Closed sets -> `enum` + `match`; keep `dyn` only where the backend is runtime-se
 
 **Monomorphization bloat** - split a large generic fn so a tiny type-parametric shell delegates to one non-generic core; only the shell is duplicated per instantiation.
 
-```rust
+```text
 // bad: whole 500-line body monomorphized for every <D, C>
 fn run<D: Demux, C: Codec>(d: D, c: C) -> Pcm { /* 500 lines */ }
 // good: thin generic shell, one core compiled once
@@ -31,7 +31,7 @@ Relevant only to the iOS-size axis and only after `cargo llvm-lines` / `cargo bl
 
 **Recomputing statics per call** - cache registries/tables once, don't rebuild them on the hot path.
 
-```rust
+```text
 // bad: rebuild the codec registry every call
 fn registry() -> CodecRegistry { CodecRegistry::build() }
 // good

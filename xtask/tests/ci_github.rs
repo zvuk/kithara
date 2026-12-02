@@ -2,20 +2,34 @@ use std::process::Command;
 
 use serde_json::json;
 
-fn authorize(event: Option<&str>, actor: &str, owner: &str, labels: &str) -> bool {
+fn authorize_output(
+    event: Option<&str>,
+    actor: &str,
+    owner: &str,
+    labels: &str,
+    head_sha: &str,
+    expected_sha: Option<&str>,
+) -> std::process::Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_ci-bootstrap"));
     command
         .args(["github", "authorize"])
         .env_remove("EVENT_NAME")
+        .env_remove("EXPECTED_SHA")
         .env("ACTOR", actor)
         .env("OWNER", owner)
-        .env("RUNNER_LABELS", labels);
+        .env("RUNNER_LABELS", labels)
+        .env("GITHUB_SHA", head_sha);
     if let Some(event) = event {
         command.env("EVENT_NAME", event);
     }
-    command
-        .output()
-        .expect("run the hosted authorization gate")
+    if let Some(expected_sha) = expected_sha {
+        command.env("EXPECTED_SHA", expected_sha);
+    }
+    command.output().expect("run the hosted authorization gate")
+}
+
+fn authorize(event: Option<&str>, actor: &str, owner: &str, labels: &str) -> bool {
+    authorize_output(event, actor, owner, labels, &"a".repeat(40), Some(""))
         .status
         .success()
 }
@@ -79,20 +93,92 @@ fn hosted_authorization_requires_actor_and_repository_owner() {
 
 #[test]
 fn hosted_authorization_requires_nonempty_string_labels() {
-    for labels in [
-        "",
-        "{",
-        "null",
-        "{}",
-        "[]",
-        r#"[""]"#,
-        "[42]",
-        r#"["ok",false]"#,
-    ] {
-        for (event, actor) in [("push", "maintainer"), ("workflow_dispatch", "owner")] {
+    for (event, actor) in [("push", "maintainer"), ("workflow_dispatch", "owner")] {
+        for labels in [
+            "",
+            "{",
+            "null",
+            "{}",
+            "[]",
+            r#"[""]"#,
+            "[42]",
+            r#"["ok",false]"#,
+        ] {
             assert!(!authorize(Some(event), actor, "owner", labels), "{labels}");
         }
     }
+}
+
+#[test]
+fn hosted_authorization_rejects_workflow_dispatch_when_sha_differs_from_expected_sha() {
+    let head = "a".repeat(40);
+    let other = "b".repeat(40);
+    let labels = r#"["self-hosted","linux"]"#;
+
+    let matched = authorize_output(
+        Some("workflow_dispatch"),
+        "owner",
+        "owner",
+        labels,
+        &head,
+        Some(&head),
+    );
+    assert!(
+        matched.status.success(),
+        "{}",
+        String::from_utf8_lossy(&matched.stderr)
+    );
+
+    let mismatched = authorize_output(
+        Some("workflow_dispatch"),
+        "owner",
+        "owner",
+        labels,
+        &other,
+        Some(&head),
+    );
+    assert!(!mismatched.status.success());
+    let stderr = String::from_utf8_lossy(&mismatched.stderr);
+    assert!(stderr.contains("expected commit"), "{stderr}");
+
+    for bad_expected in ["not-a-sha", "   "] {
+        let bad = authorize_output(
+            Some("workflow_dispatch"),
+            "owner",
+            "owner",
+            labels,
+            &head,
+            Some(bad_expected),
+        );
+        assert!(!bad.status.success(), "{bad_expected}");
+    }
+
+    let missing_expected = authorize_output(
+        Some("workflow_dispatch"),
+        "owner",
+        "owner",
+        labels,
+        &head,
+        None,
+    );
+    assert!(!missing_expected.status.success());
+
+    let empty_head = authorize_output(
+        Some("workflow_dispatch"),
+        "owner",
+        "owner",
+        labels,
+        "",
+        Some(""),
+    );
+    assert!(!empty_head.status.success());
+
+    let push = authorize_output(Some("push"), "maintainer", "owner", labels, &head, Some(""));
+    assert!(
+        push.status.success(),
+        "{}",
+        String::from_utf8_lossy(&push.stderr)
+    );
 }
 
 #[test]

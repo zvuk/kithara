@@ -28,7 +28,7 @@ let bus = EventBus::new(64);
 let mut rx = bus.subscribe::<Progress>();
 
 bus.publish(Progress(42));
-assert_eq!(rx.try_recv()?.event.0, 42);
+assert_eq!(rx.try_recv().expect("event").event.0, 42);
 ```
 
 ## Key Types

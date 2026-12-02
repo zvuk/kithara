@@ -6,7 +6,7 @@ use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
 use quote::ToTokens;
 use serde::Serialize;
 use syn::{
-    Expr, Item, Pat, Stmt, Token, Type,
+    Expr, Item, Lit, Pat, Stmt, Token, Type,
     punctuated::Punctuated,
     spanned::Spanned,
     visit::{self, Visit},
@@ -358,7 +358,7 @@ impl Body {
                 index: Box::new(self.describe(&index.index)),
             },
             Expr::Lit(lit) => match &lit.lit {
-                syn::Lit::Int(integer) => Desc::Integer(integer.suffix().to_owned()),
+                Lit::Int(integer) => Desc::Integer(integer.suffix().to_owned()),
                 _ => Desc::Unknown,
             },
             Expr::Cast(cast) => Desc::Ty((*cast.ty).clone()),

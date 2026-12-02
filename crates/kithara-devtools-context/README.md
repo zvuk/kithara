@@ -20,6 +20,28 @@ Shared workspace execution context, configuration parsing, file locking, lease m
 
 Consumed as a foundation layer by sibling `kithara-devtools-*` crates and `xtask`.
 
+A check loads the context once, reads the lanes and packages it acts on, and
+reads the JUnit report a lane wrote:
+
+```rust,no_run
+use anyhow::Result;
+use kithara_devtools_context::{Ctx, junit};
+
+fn failed_cases(lane: &str) -> Result<Vec<String>> {
+    let ctx = Ctx::load()?;
+    anyhow::ensure!(ctx.config.test.lanes.contains_key(lane), "unknown lane {lane}");
+    let packages = ctx.metadata()?.workspace_packages().len();
+    tracing::info!(lane, packages, "reading lane report");
+
+    let report = std::fs::read_to_string(ctx.root.join("target/nextest/ci/junit.xml"))?;
+    Ok(junit::parse_junit(&report)?
+        .into_iter()
+        .filter(|case| case.failed)
+        .map(|case| format!("{}::{}", case.suite, case.name))
+        .collect())
+}
+```
+
 ## Key Types
 
 - `Ctx`: Resolved Cargo workspace root, `ProjectConfig`, and optional metadata.

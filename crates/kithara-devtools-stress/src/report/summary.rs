@@ -10,6 +10,7 @@ use anyhow::{Context, Result, bail};
 use clap::Args;
 use kithara_devtools_context::{
     common::project::{StressEvidenceConfig, StressRenderBudgets},
+    consts::{MAX_INVENTORY_BYTES, MAX_JUNIT_BYTES},
     io::read_bounded_utf8,
     junit::{CaseTiming, JunitReport, parse_junit_report},
     verdict::NotClean,
@@ -251,11 +252,7 @@ pub fn lane_report(args: &StressReportArgs) -> Result<LaneReport> {
             ));
         }
     };
-    let xml = match read_bounded_utf8(
-        &args.junit,
-        kithara_devtools_context::consts::MAX_JUNIT_BYTES,
-        "stress JUnit",
-    ) {
+    let xml = match read_bounded_utf8(&args.junit, MAX_JUNIT_BYTES, "stress JUnit") {
         Ok(xml) => xml,
         Err(error)
             if error
@@ -396,12 +393,8 @@ pub fn read_primary_evidence(
 ) -> Result<(BTreeSet<TestId>, JunitReport)> {
     validate_expected_count(expected_count)?;
     let inventory = read_inventory(inventory_path).map_err(primary_evidence_finding)?;
-    let xml = read_bounded_utf8(
-        junit_path,
-        kithara_devtools_context::consts::MAX_JUNIT_BYTES,
-        "stress JUnit",
-    )
-    .map_err(primary_evidence_finding)?;
+    let xml = read_bounded_utf8(junit_path, MAX_JUNIT_BYTES, "stress JUnit")
+        .map_err(primary_evidence_finding)?;
     let junit = parse_junit_report(&xml).map_err(primary_evidence_finding)?;
     validate_correlation_metadata(&junit).map_err(primary_evidence_finding)?;
     let report = render(
@@ -516,11 +509,7 @@ fn render_invalid_artifact(
 }
 
 fn read_inventory(path: &Path) -> Result<BTreeSet<TestId>> {
-    let json = read_bounded_utf8(
-        path,
-        kithara_devtools_context::consts::MAX_INVENTORY_BYTES,
-        "stress inventory",
-    )?;
+    let json = read_bounded_utf8(path, MAX_INVENTORY_BYTES, "stress inventory")?;
     parse_inventory(&json)
 }
 

@@ -20,6 +20,14 @@ Workspace style fitness checks covering comment hygiene, doc size, dead doc refe
 
 Invoked by `kithara-devtools` under `lint style` (`just lint style`).
 
+```sh
+just lint style
+just lint style --check doc_examples
+just lint style --fix
+```
+
+Prints deny/warn/regression counts across style checks (`doc_examples`, `doc_staleness`, `doc_size`, formatting) against `.config/style/baseline.toml`.
+
 ## Key Types
 
 - `StyleArgs`: CLI arguments for `lint style`.

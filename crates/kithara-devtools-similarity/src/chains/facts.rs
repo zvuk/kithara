@@ -40,6 +40,7 @@ mod consts {
 }
 
 pub(super) use kithara_devtools_ratchet::imports::{Import, use_tree};
+use syn::punctuated::Punctuated;
 
 #[derive(Debug)]
 pub(super) struct UseFact {
@@ -425,10 +426,8 @@ fn derives(attrs: &[Attribute]) -> Vec<syn::Path> {
         .iter()
         .filter(|attr| attr.path().is_ident("derive"))
         .filter_map(|attr| {
-            attr.parse_args_with(
-                syn::punctuated::Punctuated::<syn::Path, syn::Token![,]>::parse_terminated,
-            )
-            .ok()
+            attr.parse_args_with(Punctuated::<syn::Path, syn::Token![,]>::parse_terminated)
+                .ok()
         })
         .flatten()
         .collect()

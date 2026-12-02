@@ -20,6 +20,14 @@ Quality assessment synthesis, Quality Lab analyzer integration, LCOM4 cohesion m
 
 Consumed by `kithara-devtools` (`just quality` and `just ci report`).
 
+```sh
+just quality assess
+just quality lab list
+just ci report --artifacts target/ci-artifacts
+```
+
+Prints assessment scores, available Quality Lab analyzers/budgets, or the consolidated Markdown CI report path.
+
 ## Key Types
 
 - `QualityCommand`: Subcommands for quality assessment, summary, lab runs, and test audits.

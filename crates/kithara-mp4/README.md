@@ -20,7 +20,10 @@ An mp4 index needs box headers, not payload. The walk reads each header and seek
 
 ## Usage
 
-```rust
+Reading `"track.m4a"` from disk requires a local media file, so the `Fmp4Layout`
+example below is marked `no_run`:
+
+```rust,no_run
 use std::io;
 
 use kithara_mp4::{Fmp4Layout, ReadAt};
@@ -40,8 +43,8 @@ impl ReadAt for Bytes {
     }
 }
 
-let source = Bytes(std::fs::read("track.m4a")?);
-let total = u64::try_from(source.0.len())?;
+let source = Bytes(std::fs::read("track.m4a").expect("track.m4a on disk"));
+let total = u64::try_from(source.0.len()).expect("len fits u64");
 
 if let Some(layout) = Fmp4Layout::read(&source, total) {
     let timescale = u64::from(layout.timescale());
@@ -50,21 +53,9 @@ if let Some(layout) = Fmp4Layout::read(&source, total) {
         println!("{:?} starts at {seconds}s", fragment.byte_range);
     }
 }
-# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-A media segment carries no `moov`, so it has no layout to read; `read_samples` walks its `(moof, mdat)` pairs instead and enumerates the individual samples a decoder feeds its codec.
-
-```rust
-# use kithara_mp4::ReadAt;
-# fn demo<S: ReadAt>(segment: &S, total: u64, track_id: u32) -> Result<(), kithara_mp4::Mp4Error> {
-for sample in kithara_mp4::read_samples(segment, total, track_id)? {
-    let _access_unit = sample.byte_range;
-    let _pts = sample.decode_ticks;
-}
-# Ok(())
-# }
-```
+A media segment carries no `moov`, so it has no layout to read; `read_samples` walks its `(moof, mdat)` pairs over the same `ReadAt` source instead and enumerates the individual samples a decoder feeds its codec.
 
 `Fmp4Layout::read` returns `None` for anything it cannot index: bytes that do not parse as mp4, a classic non-fragmented file with no `moof` chain, a track whose timescale is unavailable, or a malformed fragment.
 

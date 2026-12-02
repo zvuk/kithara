@@ -9,6 +9,24 @@ use crate::chains::{
 };
 
 impl Resolver<'_> {
+    fn declared_traits(&self, f: &FnFact, bindings: &Bindings) -> Vec<Ty> {
+        f.trait_name
+            .as_ref()
+            .map(|path| self.named(path, Scope::from(f), bindings, 0))
+            .unwrap_or_default()
+    }
+
+    pub(super) fn defaults(&self, tr: &[String], method: &str) -> Vec<usize> {
+        self.by_owner
+            .get(tr)
+            .and_then(|methods| methods.get(method))
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|fid| self.fact(*fid).is_some_and(|f| f.default))
+            .collect()
+    }
+
     pub(super) fn index_trait_methods(&mut self) {
         let mut methods: BTreeSet<(ItemPath, String)> = BTreeSet::new();
         for (fid, f) in self.facts.fns.iter().enumerate() {
@@ -59,56 +77,71 @@ impl Resolver<'_> {
         }
     }
 
-    pub(super) fn defaults(&self, tr: &[String], method: &str) -> Vec<usize> {
-        self.by_owner
-            .get(tr)
-            .and_then(|methods| methods.get(method))
-            .into_iter()
-            .flatten()
-            .copied()
-            .filter(|fid| self.fact(*fid).is_some_and(|f| f.default))
-            .collect()
-    }
-
-    fn declared_traits(&self, f: &FnFact, bindings: &Bindings) -> Vec<Ty> {
-        f.trait_name
-            .as_ref()
-            .map(|path| self.named(path, Scope::from(f), bindings, 0))
-            .unwrap_or_default()
-    }
-
-    fn trait_instances(&self, ty: &Ty) -> Vec<Ty> {
-        let Some(key) = ty.path() else {
-            return Vec::new();
+    pub(super) fn qualified_method(&self, path: &syn::Path, ty: &Ty, fid: usize) -> Found {
+        if self.fact(fid).is_none() {
+            return Found::default();
+        }
+        let Some(method) = path.segments.last() else {
+            return Found::default();
         };
-        dedup(
-            self.impl_traits
+        if path.segments.len() == 1 {
+            return self.methods_of(ty, &method.ident.to_string());
+        }
+        let traits = self.selector(path, fid).unwrap_or_default();
+        let Some(key) = ty.path() else {
+            return Found::default();
+        };
+        let method = method.ident.to_string();
+        if traits.contains(ty)
+            && self
+                .types
                 .get(key)
                 .into_iter()
                 .flatten()
-                .flat_map(|(header, _)| {
-                    let scope = Scope {
-                        place: &header.place,
-                        bounds: &header.bounds,
-                        imports: &[],
+                .any(|def| matches!(def, super::TypeDef::Trait(_)))
+        {
+            return self.methods_of(ty, &method);
+        }
+        let fns: Vec<usize> = self
+            .by_owner
+            .get(key)
+            .and_then(|methods| methods.get(method.as_str()))
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|fid| {
+                self.fact(*fid).is_some_and(|f| {
+                    let scope = Scope::from(f);
+                    let Some(bindings) = f
+                        .owner
+                        .as_ref()
+                        .and_then(|owner| self.match_owner(owner, ty, scope))
+                    else {
+                        return false;
                     };
-                    let Some(bindings) = self.match_owner(&header.owner, ty, scope) else {
-                        return Vec::new();
-                    };
-                    let Some(path) = &header.trait_name else {
-                        return Vec::new();
-                    };
-                    self.named(path, scope, &bindings, 0)
+                    self.declared_traits(f, &bindings)
+                        .iter()
+                        .any(|tr| traits.contains(tr))
                 })
-                .collect(),
-        )
-    }
-
-    pub(super) fn traits_of(&self, ty: &Ty) -> BTreeSet<ItemPath> {
-        self.trait_instances(ty)
+            })
+            .collect();
+        if !fns.is_empty() {
+            return Found {
+                fns,
+                dispatch: false,
+            };
+        }
+        let fns = self
+            .trait_instances(ty)
             .iter()
-            .filter_map(|tr| tr.path().map(<[String]>::to_vec))
-            .collect()
+            .filter(|tr| traits.contains(tr))
+            .filter_map(Ty::path)
+            .flat_map(|tr| self.defaults(tr, &method))
+            .collect();
+        Found {
+            fns: dedup(fns),
+            dispatch: false,
+        }
     }
 
     pub(super) fn returned(
@@ -213,70 +246,37 @@ impl Resolver<'_> {
         Some(self.known(&raw, Scope::from(f), &self.self_bindings(fid), 0))
     }
 
-    pub(super) fn qualified_method(&self, path: &syn::Path, ty: &Ty, fid: usize) -> Found {
-        if self.fact(fid).is_none() {
-            return Found::default();
-        }
-        let Some(method) = path.segments.last() else {
-            return Found::default();
-        };
-        if path.segments.len() == 1 {
-            return self.methods_of(ty, &method.ident.to_string());
-        }
-        let traits = self.selector(path, fid).unwrap_or_default();
+    fn trait_instances(&self, ty: &Ty) -> Vec<Ty> {
         let Some(key) = ty.path() else {
-            return Found::default();
+            return Vec::new();
         };
-        let method = method.ident.to_string();
-        if traits.contains(ty)
-            && self
-                .types
+        dedup(
+            self.impl_traits
                 .get(key)
                 .into_iter()
                 .flatten()
-                .any(|def| matches!(def, super::TypeDef::Trait(_)))
-        {
-            return self.methods_of(ty, &method);
-        }
-        let fns: Vec<usize> = self
-            .by_owner
-            .get(key)
-            .and_then(|methods| methods.get(method.as_str()))
-            .into_iter()
-            .flatten()
-            .copied()
-            .filter(|fid| {
-                self.fact(*fid).is_some_and(|f| {
-                    let scope = Scope::from(f);
-                    let Some(bindings) = f
-                        .owner
-                        .as_ref()
-                        .and_then(|owner| self.match_owner(owner, ty, scope))
-                    else {
-                        return false;
+                .flat_map(|(header, _)| {
+                    let scope = Scope {
+                        place: &header.place,
+                        bounds: &header.bounds,
+                        imports: &[],
                     };
-                    self.declared_traits(f, &bindings)
-                        .iter()
-                        .any(|tr| traits.contains(tr))
+                    let Some(bindings) = self.match_owner(&header.owner, ty, scope) else {
+                        return Vec::new();
+                    };
+                    let Some(path) = &header.trait_name else {
+                        return Vec::new();
+                    };
+                    self.named(path, scope, &bindings, 0)
                 })
-            })
-            .collect();
-        if !fns.is_empty() {
-            return Found {
-                fns,
-                dispatch: false,
-            };
-        }
-        let fns = self
-            .trait_instances(ty)
+                .collect(),
+        )
+    }
+
+    pub(super) fn traits_of(&self, ty: &Ty) -> BTreeSet<ItemPath> {
+        self.trait_instances(ty)
             .iter()
-            .filter(|tr| traits.contains(tr))
-            .filter_map(Ty::path)
-            .flat_map(|tr| self.defaults(tr, &method))
-            .collect();
-        Found {
-            fns: dedup(fns),
-            dispatch: false,
-        }
+            .filter_map(|tr| tr.path().map(<[String]>::to_vec))
+            .collect()
     }
 }

@@ -5,3 +5,7 @@ pub use kithara;
 pub use kithara_integration_tests;
 pub use kithara_test_fixtures;
 pub use kithara_test_utils;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

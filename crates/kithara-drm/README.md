@@ -25,10 +25,15 @@ let key = [0u8; 16]; // AES-128 key from #EXT-X-KEY
 let iv = [0u8; 16];  // IV from playlist or derived from sequence number
 let mut ctx = DecryptContext::new(key, iv);
 
-let encrypted: &[u8] = &ciphertext;
+// AES-128-CBC(key=0, iv=0) of b"kithara" with PKCS7 padding.
+let encrypted: &[u8] = &[
+    0x2b, 0x62, 0x72, 0xd2, 0xae, 0xf9, 0x7d, 0x8f,
+    0x06, 0x8a, 0x13, 0xfd, 0xfe, 0x27, 0x69, 0xdb,
+];
 let mut output = vec![0u8; encrypted.len()];
-let len = aes128_cbc_process_chunk(encrypted, &mut output, &mut ctx, true)?;
+let len = aes128_cbc_process_chunk(encrypted, &mut output, &mut ctx, true).expect("valid CBC padding");
 let decrypted = &output[..len];
+assert_eq!(decrypted, b"kithara");
 ```
 
 ## Key Types

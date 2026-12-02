@@ -34,3 +34,7 @@ pub use types::{
     PendingAbrDecision,
 };
 mod consts;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

@@ -9,6 +9,9 @@ description = "Cross-platform streaming audio player: HLS + progressive, gapless
 keywords = ["audio", "streaming", "hls", "player", "dj"]
 categories = ["multimedia::audio"]
 
+[package.metadata.kithara.doc-tests]
+features = ["queue"]
+
 [features]
 default = [
     "audio",

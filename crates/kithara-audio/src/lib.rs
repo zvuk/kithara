@@ -48,3 +48,7 @@ pub use traits::{
     DecodeResult, FailureSource, PendingReason, ReadOutcome, SeekOutcome, SourceDiscontinuity,
 };
 mod consts;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

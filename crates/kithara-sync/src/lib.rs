@@ -25,3 +25,7 @@ pub use math::{
 pub use meter::Meter;
 pub use tempo::{Tempo, TempoError};
 pub use trajectory::{TempoStep, TempoTrajectory};
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

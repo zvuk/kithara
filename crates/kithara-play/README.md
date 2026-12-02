@@ -23,8 +23,11 @@ track. A player plays once it is inserted into a `kithara-host` Host.
 
 ```rust
 use kithara_assets::AssetStore;
+use kithara_audio::{AudioReader, ChunkOutcome};
 use kithara_bufpool::{OverallBudget, Pool, PoolConfig, PoolSlot};
-use kithara_play::{ResourceConfig, ResourceSrc};
+use kithara_platform::tokio::{runtime::Builder, task::yield_now};
+use kithara_play::{Resource, ResourceConfig, ResourceSrc};
+use kithara_worker::Wake;
 
 #[derive(Pool)]
 pub struct AppPools {
@@ -32,17 +35,34 @@ pub struct AppPools {
     samples: PoolSlot<f32>,
 }
 
-let config = || PoolConfig::builder().max_buffers(128).build();
-let pools = AppPools::builder(OverallBudget(64 * 1024 * 1024))
-    .bytes(config())
-    .samples(config())
-    .build()?;
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let path = std::env::temp_dir().join(format!("kithara-play-{}.wav", std::process::id()));
+    let mut wav = Vec::from(*b"RIFF\x24\x01\0\0WAVEfmt \x10\0\0\0\x01\0\x02\0\x44\xac\0\0\x10\xb1\x02\0\x04\0\x10\0data\0\x01\0\0");
+    for i in 0..128 {
+        wav.extend_from_slice(&(((i as f32 * 0.2).sin() * 8_000.0) as i16).to_le_bytes());
+    }
+    std::fs::write(&path, &wav)?;
 
-// `.m3u8` opens as HLS, anything else as a progressive file.
-let track: ResourceConfig<AppPools> =
-    ResourceConfig::for_src(ResourceSrc::parse("https://example.com/track.m3u8")?)
-        .store(AssetStore::builder(pools).build())
-        .build();
+    let cfg = || PoolConfig::builder().max_buffers(128).build();
+    let pools = AppPools::builder(OverallBudget(64 * 1024 * 1024)).bytes(cfg()).samples(cfg()).build()?;
+    let config: ResourceConfig<AppPools> =
+        ResourceConfig::for_src(ResourceSrc::Path(path.clone())).store(AssetStore::builder(pools.clone()).build()).build();
+    let res: Result<(u32, u16, u64), Box<dyn std::error::Error>> = Builder::new_current_thread().enable_all().build()?.block_on(async move {
+        let mut reader: Box<dyn AudioReader> = Resource::open(config, Wake::default(), pools).await?.into();
+        let (spec, mut frames) = (reader.spec(), 0_u64);
+        loop {
+            match reader.next_chunk()? {
+                ChunkOutcome::Chunk(c) => frames += u64::from(c.meta.frames),
+                ChunkOutcome::Pending { .. } => yield_now().await,
+                ChunkOutcome::Eof { .. } => break,
+            }
+        }
+        Ok((spec.sample_rate.get(), spec.channels, frames))
+    });
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(res?, (44_100, 2, 64));
+    Ok(())
+}
 ```
 
 For a playlist with crossfade use `kithara-queue`, which drives a player.

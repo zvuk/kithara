@@ -4,24 +4,32 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use futures::{StreamExt, stream};
 use http::{Request, Response};
-use kithara_net::{
-    HttpBody, HttpClient, HttpTransport, NetError, NetObserver, NetOptions, Observer, RetryPolicy,
-};
+use kithara_net::{HttpBody, HttpClient, HttpTransport, NetError, NetOptions};
+#[cfg(feature = "flash")]
+use kithara_net::{NetObserver, Observer, RetryPolicy};
+#[cfg(feature = "flash")]
+use kithara_platform::time::{Instant, WallInstant};
 use kithara_platform::{
     CancelToken,
-    sync::Arc,
-    time::{Duration, Instant, WallInstant, sleep},
+    sync::{Arc, Mutex},
+    time::{Duration, sleep},
+    tokio::sync::oneshot,
 };
-use kithara_test_utils::kithara;
+#[cfg(feature = "flash")]
+use kithara_test_utils::{cancel_token, kithara};
+#[cfg(feature = "flash")]
 use url::Url;
 
 struct Supplied {
     requests: Arc<AtomicUsize>,
+    refused_body: Mutex<Option<oneshot::Sender<()>>>,
 }
 
+#[cfg(feature = "flash")]
 #[derive(Default)]
 struct Arrivals(AtomicUsize);
 
+#[cfg(feature = "flash")]
 impl NetObserver for Arrivals {
     fn first_byte(&self, _ttfb: Duration, status: u16, partial: bool) {
         assert_eq!(status, 200);
@@ -33,9 +41,24 @@ impl NetObserver for Arrivals {
 #[async_trait]
 impl HttpTransport for Supplied {
     async fn open(&self, request: Request<Bytes>) -> Result<Response<HttpBody>, NetError> {
-        self.requests.fetch_add(1, Ordering::SeqCst);
+        let index = self.requests.fetch_add(1, Ordering::SeqCst);
         let mut response = Response::builder();
         let body: HttpBody = match request.uri().path() {
+            "/resume-refused" if index == 0 => {
+                response = response.header("content-length", "6");
+                Box::pin(stream::iter([Ok(Bytes::from_static(b"abc"))]).chain(stream::pending()))
+            }
+            "/resume-refused" if index == 1 => {
+                response = response.status(503);
+                let mut drained = self.refused_body.lock().take();
+                let end = stream::poll_fn(move |_| {
+                    if let Some(drained) = drained.take() {
+                        let _ = drained.send(());
+                    }
+                    std::task::Poll::Ready(None)
+                });
+                Box::pin(stream::iter([Ok(Bytes::from_static(b"busy"))]).chain(end))
+            }
             "/head" => {
                 sleep(Duration::from_secs(2)).await;
                 Box::pin(stream::iter([Ok(Bytes::from_static(b"head"))]))
@@ -62,25 +85,41 @@ impl HttpTransport for Supplied {
     }
 }
 
-fn client(inactivity: Duration) -> (HttpClient, Arc<AtomicUsize>) {
+pub(super) fn client_with_options(
+    options: NetOptions,
+    cancel: CancelToken,
+) -> (HttpClient, Arc<AtomicUsize>, oneshot::Receiver<()>) {
     let requests = Arc::new(AtomicUsize::new(0));
+    let (drained, received) = oneshot::channel();
     let client = HttpClient::new_with_transport(
+        options,
+        Supplied {
+            requests: Arc::clone(&requests),
+            refused_body: Mutex::new(Some(drained)),
+        },
+        cancel,
+    );
+    (client, requests, received)
+}
+
+#[cfg(feature = "flash")]
+fn client(inactivity: Duration) -> (HttpClient, Arc<AtomicUsize>) {
+    let (client, requests, _) = client_with_options(
         NetOptions::builder()
             .inactivity_timeout(inactivity)
             .retry_policy(RetryPolicy::builder().max_retries(0).build())
             .build(),
-        Supplied {
-            requests: Arc::clone(&requests),
-        },
-        CancelToken::never(),
+        cancel_token(),
     );
     (client, requests)
 }
 
+#[cfg(feature = "flash")]
 fn url(path: &str) -> Url {
     Url::parse(&format!("http://fixture.invalid{path}")).unwrap()
 }
 
+#[cfg(feature = "flash")]
 #[kithara::test(tokio, flash(true))]
 #[case::headers("/head", Duration::from_secs(2), Duration::from_secs(3), b"head")]
 #[case::fragments(
@@ -113,6 +152,7 @@ async fn modeled_latency_spends_virtual_time(
     assert_eq!(requests.load(Ordering::SeqCst), 1);
 }
 
+#[cfg(feature = "flash")]
 #[kithara::test(tokio, flash(true))]
 #[case::headers("/head")]
 #[case::chunks("/body")]
@@ -130,6 +170,7 @@ async fn modeled_latency_can_exceed_inactivity(#[case] path: &str) {
     assert_eq!(requests.load(Ordering::SeqCst), 1);
 }
 
+#[cfg(feature = "flash")]
 #[kithara::test(tokio, flash(true))]
 #[case::empty("/error-empty", String::new())]
 #[case::long("/error-long", format!("{}\u{2026}(truncated, 201 chars total)", "\u{0416}".repeat(200)))]
@@ -143,6 +184,7 @@ async fn refused_body_has_one_diagnostic_contract(#[case] path: &str, #[case] ex
     );
 }
 
+#[cfg(feature = "flash")]
 #[kithara::test(tokio, flash(true))]
 async fn derived_handles_retain_the_supplied_transport() {
     let (client, requests) = client(Duration::from_secs(3));
@@ -170,6 +212,7 @@ async fn derived_handles_retain_the_supplied_transport() {
     assert_eq!(requests.load(Ordering::SeqCst), 5);
 }
 
+#[cfg(feature = "flash")]
 #[kithara::test(tokio)]
 #[case::get_headers("GET", "/head")]
 #[case::post_headers("POST", "/head")]
@@ -181,15 +224,8 @@ async fn derived_handles_retain_the_supplied_transport() {
 #[case::post_diagnostic("POST", "/error-stall")]
 #[case::head_diagnostic("HEAD", "/error-stall")]
 async fn cancellation_interrupts_active_delivery(#[case] method: &str, #[case] path: &str) {
-    let requests = Arc::new(AtomicUsize::new(0));
-    let cancel = kithara_test_utils::cancel_token();
-    let client = HttpClient::new_with_transport(
-        NetOptions::default(),
-        Supplied {
-            requests: Arc::clone(&requests),
-        },
-        cancel.clone(),
-    );
+    let cancel = cancel_token();
+    let (client, requests, _) = client_with_options(NetOptions::default(), cancel.clone());
     let derived = client
         .with_observer(None)
         .with_retry_policy(RetryPolicy::default());

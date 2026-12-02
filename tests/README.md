@@ -29,6 +29,14 @@ the page or in a dedicated worker, with the capabilities in its `webdriver.json`
 Command surface and harness rules: `AGENTS.md`, `docs/guides/test-harness.md`.
 This file carries what they cannot — which lane builds a suite.
 
+## Usage
+
+```sh
+just test
+just test run --lane=core
+just test wasm chrome
+```
+
 ## Which suite runs where
 
 A suite behind `required-features` is invisible to `just test` **and**

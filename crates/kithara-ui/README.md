@@ -48,6 +48,53 @@ compiler producing a normalized UI tree for renderers.
   runner does. Masonry holds one pointer capture at a time, so a second pointer's release ends
   the first one's capture too; the widget tells its pointers apart by id.
 
+## Usage
+
+```rust
+use kithara_ui::{
+    builtin::{skin_doc, text_doc},
+    compile::{CompiledNode, compile},
+    expand::{ControlSpec, ExpandedNode},
+    registry::MapEndpoints,
+    skin::ColorRole,
+    source::{MemResolver, UiConfig},
+    view,
+};
+
+fn main() -> Result<(), kithara_ui::error::UiDocError> {
+    let mut resolver = MemResolver::default();
+    resolver.insert(
+        "deck.klayout.ron",
+        r#"(schema: "kithara.layout", version: 1, id: "deck",
+            root: Module(instance: "deck", source: "deck.kmodule.ron"))"#,
+    );
+    resolver.insert(
+        "deck.kmodule.ron",
+        r#"(schema: "kithara.module", version: 1, id: "deck",
+            root: Swatch(id: "accent", role: Accent, label: "DECK A"))"#,
+    );
+
+    let ui = compile(
+        "deck.klayout.ron",
+        &resolver,
+        &MapEndpoints::default(),
+        skin_doc(),
+        text_doc(),
+        &UiConfig::default(),
+        &view::EMPTY,
+    )?;
+    let CompiledNode::Module { root, .. } = &ui.root else {
+        panic!("expected compiled module root");
+    };
+    let ExpandedNode::Control { spec: ControlSpec::Swatch { role, label }, .. } = &**root else {
+        panic!("expected swatch control");
+    };
+    assert_eq!(*role, ColorRole::Accent);
+    assert_eq!(ui.resolve(*label), "DECK A");
+    Ok(())
+}
+```
+
 ## Integration
 
 A skin supplies caller-owned Lottie JSON through its ordinary resolver:

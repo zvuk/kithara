@@ -28,3 +28,7 @@ use kithara_fixture_media::hls_manifest;
 #[cfg(feature = "hls-inputs")]
 use kithara_fixture_media::variant_input;
 use kithara_fixture_media::{signal, store};
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}
