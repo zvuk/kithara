@@ -11,7 +11,13 @@ use crate::{
 };
 
 pub(in crate::backend::apple) mod consts {
+    use super::NSInteger;
+
     pub(in crate::backend::apple) const HTTP_PARTIAL_CONTENT: u16 = 206;
+    pub(super) const URL_ERROR_CANCELLED: NSInteger = -999;
+    pub(super) const URL_ERROR_TIMED_OUT: NSInteger = -1001;
+    pub(super) const URL_ERROR_CANNOT_DECODE_RAW_DATA: NSInteger = -1015;
+    pub(super) const URL_ERROR_CANNOT_DECODE_CONTENT_DATA: NSInteger = -1016;
 }
 
 pub(super) type HttpResponseParts = (Option<u16>, Headers);
@@ -43,21 +49,27 @@ pub(super) fn copy_data(data: &NSData, buffers: &ByteBuffers) -> Result<Bytes, N
 }
 
 pub(super) fn error_from_nserror(error: &NSError) -> NetError {
-    const URL_ERROR_CANCELLED: NSInteger = -999;
-    const URL_ERROR_TIMED_OUT: NSInteger = -1001;
-
-    if error.code() == URL_ERROR_CANCELLED {
+    if error.code() == consts::URL_ERROR_CANCELLED {
         return NetError::Cancelled;
     }
-    if error.code() == URL_ERROR_TIMED_OUT {
+    if error.code() == consts::URL_ERROR_TIMED_OUT {
         return NetError::Timeout;
     }
-    NetError::Network(format!(
-        "{} (domain={}, code={})",
+    let domain = error.domain().to_string();
+    let detail = format!(
+        "{} (domain={domain}, code={})",
         error.localizedDescription(),
-        error.domain(),
         error.code()
-    ))
+    );
+    if domain == "NSURLErrorDomain"
+        && matches!(
+            error.code(),
+            consts::URL_ERROR_CANNOT_DECODE_RAW_DATA | consts::URL_ERROR_CANNOT_DECODE_CONTENT_DATA
+        )
+    {
+        return NetError::Decode(format!("HTTP content-encoding decoding failed: {detail}"));
+    }
+    NetError::Network(detail)
 }
 
 fn headers_from_response_parts(
@@ -88,14 +100,50 @@ fn has_content_encoding(pairs: &[(String, String)]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use kithara_apple::foundation::ns::{NSError, NSInteger, NSString};
     use kithara_test_utils::kithara;
 
-    use super::has_content_encoding;
+    use super::{consts, error_from_nserror, has_content_encoding};
+    use crate::NetError;
+
+    mod domain {
+        pub(super) const POSIX: &str = "NSPOSIXErrorDomain";
+        pub(super) const URL: &str = "NSURLErrorDomain";
+    }
 
     #[kithara::test(platform = apple, native, flash(false))]
     fn content_encoding_detection_is_ascii_case_insensitive() {
         let pairs = [("CoNtEnT-EnCoDiNg".to_string(), "identity, GZIP".to_string())];
 
         assert!(has_content_encoding(&pairs));
+    }
+
+    #[kithara::test(platform = apple, native, flash(false))]
+    #[case::url_raw_decode(domain::URL, consts::URL_ERROR_CANNOT_DECODE_RAW_DATA, true)]
+    #[case::url_content_decode(domain::URL, consts::URL_ERROR_CANNOT_DECODE_CONTENT_DATA, true)]
+    #[case::posix_raw_code(domain::POSIX, consts::URL_ERROR_CANNOT_DECODE_RAW_DATA, false)]
+    #[case::posix_content_code(domain::POSIX, consts::URL_ERROR_CANNOT_DECODE_CONTENT_DATA, false)]
+    fn nserror_decode_classification_is_scoped_to_url_domain(
+        #[case] domain: &str,
+        #[case] code: NSInteger,
+        #[case] expect_decode: bool,
+    ) {
+        let error = NSError::new(code, &NSString::from_str(domain));
+        let net_error = error_from_nserror(&error);
+        let code_text = code.to_string();
+
+        if expect_decode {
+            assert!(
+                matches!(&net_error, NetError::Decode(detail)
+                    if detail.contains(domain) && detail.contains(&code_text)),
+                "expected Decode error for {domain}/{code}, got {net_error:?}"
+            );
+        } else {
+            assert!(
+                matches!(&net_error, NetError::Network(detail)
+                    if detail.contains(domain) && detail.contains(&code_text)),
+                "expected Network error for {domain}/{code}, got {net_error:?}"
+            );
+        }
     }
 }
