@@ -86,9 +86,10 @@ its matching trusted target policy and activate its bridge. Policy changes use
 the normal target-branch review path. Keep the size requirement in place and
 report rollout as incomplete until the required statuses are produced again.
 
-GitLab verification runs only for pull requests from trusted numeric GitHub user
-IDs in `trusted_authors` whose head lives in `github_repo` or their own fork;
-ready dispatch verifies the head SHA before and after posting. Entries take
+GitLab verification runs only for open PRs from trusted numeric GitHub user IDs
+in `trusted_authors` whose head is in `github_repo` or their fork. Dispatch sends
+`inputs.expected_sha`, cancels mismatched runs before/after posting, and
+`CI authorization` checks `github.sha` before self-hosted jobs. Entries take
 positive IDs or `$VAR_NAME` GitLab project variables read per open-PR tick
 (logins appear in status text only). A JSON `404` blocks new runs without
 sweeping existing quarantine refs, while API or parse errors fail closed for

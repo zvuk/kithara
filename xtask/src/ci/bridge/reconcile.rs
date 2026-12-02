@@ -774,11 +774,14 @@ fn verify_pull<B: PullBridge>(
     let size = bridge.report_review_size(pull, options.target_sha);
     if let Some(entry) = ledger.get(&pull.head_sha, base_sha)?
         && entry.state != VerificationState::Testing
-        && entry.pipeline_id.is_none()
         && !(entry.scope == Scope::Draft && pull.scope == Scope::Full)
+        && (entry.pipeline_id.is_none() || size.is_err())
     {
         if let Some((state, detail)) = settled_status(&entry) {
-            bridge.report_status(&pull.head_sha, state, detail, None)?;
+            let url = entry
+                .pipeline_id
+                .map(|id| bridge.config().gitlab_pipeline_url(id));
+            bridge.report_status(&pull.head_sha, state, detail, url.as_deref())?;
         }
         return size;
     }
@@ -789,12 +792,6 @@ fn verify_pull<B: PullBridge>(
         base_sha,
         |repository, branch, expected_sha| bridge.dispatch_ci(repository, branch, expected_sha),
     )?;
-    if entry.state != VerificationState::Testing && entry.pipeline_id.is_none() {
-        if let Some((state, detail)) = settled_status(&entry) {
-            bridge.report_status(&pull.head_sha, state, detail, None)?;
-        }
-        return Ok(());
-    }
 
     let config = bridge.config();
     let attempt = VerificationAttempt {
@@ -4250,10 +4247,21 @@ mod tests {
             assert_eq!(bridge.statuses.borrow()[shared_sha].0, "pending");
             assert_eq!(bridge.statuses.borrow()[carried_sha].0, "pending");
 
-            // Tick 3: restore 1001 -> ledger verdicts (pipeline & carried) restore success without
-            // starting any new pipeline.
-            bridge.review_size_error.set(None);
+            // Tick 3: restore 1001 while review_size STILL fails -> settled verdicts
+            // (both pipeline-backed and carried) MUST restore success before size?.
             *bridge.variable.borrow_mut() = FakeVariable::Value(Some("1001".into()));
+            verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+            assert_eq!(bridge.statuses.borrow()[shared_sha].0, "success");
+            assert_eq!(
+                bridge.statuses.borrow()[shared_sha].2.as_deref(),
+                Some(bridge.config.gitlab_pipeline_url(42).as_str())
+            );
+            assert_eq!(bridge.statuses.borrow()[carried_sha].0, "success");
+            assert_eq!(bridge.statuses.borrow()[carried_sha].2, None);
+            assert_eq!(bridge.created_pipelines.borrow().len(), 1);
+
+            // Tick 4: clear review_size error -> steady-state stays green with no extra pipeline.
+            bridge.review_size_error.set(None);
             verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
             assert_eq!(bridge.statuses.borrow()[shared_sha].0, "success");
             assert_eq!(bridge.statuses.borrow()[carried_sha].0, "success");

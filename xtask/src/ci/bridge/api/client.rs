@@ -110,14 +110,14 @@ impl Github {
                 expected_sha,
             },
             || self.branch_head(repository, branch),
-            || {
+            |payload| {
                 if !simple_repository(repository) || !safe_branch_path(branch) {
                     bail!("invalid GitHub workflow dispatch target {repository}:{branch}");
                 }
                 self.request(
                     &Method::POST,
                     &format!("/repos/{repository}/actions/workflows/ci.yml/dispatches"),
-                    Some(&serde_json::json!({ "ref": branch })),
+                    Some(payload),
                 )
                 .map(drop)
             },
@@ -139,22 +139,9 @@ impl Github {
     }
 
     fn workflow_dispatch_runs(&self, repository: &str, branch: &str) -> Result<Vec<Value>> {
-        if !simple_repository(repository) || !safe_branch_path(branch) {
-            bail!("invalid GitHub workflow run query {repository}:{branch}");
-        }
-        let mut url = Url::parse(&format!(
-            "https://api.github.com/repos/{repository}/actions/workflows/ci.yml/runs"
-        ))
-        .with_context(|| format!("building GitHub Actions runs URL for {repository}"))?;
-        url.query_pairs_mut()
-            .append_pair("branch", branch)
-            .append_pair("event", "workflow_dispatch")
-            .append_pair("per_page", "20");
-        let response = self.request_url(&Method::GET, &url, None)?;
-        let runs = response["workflow_runs"]
-            .as_array()
-            .context("GitHub workflow runs response has no workflow_runs array")?;
-        Ok(runs.clone())
+        workflow_dispatch_runs_pages(repository, branch, |url| {
+            self.request_url(&Method::GET, url, None)
+        })
     }
 
     fn cancel_workflow_run(&self, repository: &str, run_id: u64) -> Result<()> {
@@ -597,11 +584,67 @@ fn safe_branch_path(branch: &str) -> bool {
         })
 }
 
+fn workflow_dispatch_runs_pages(
+    repository: &str,
+    branch: &str,
+    mut fetch: impl FnMut(&Url) -> Result<Value>,
+) -> Result<Vec<Value>> {
+    if !simple_repository(repository) || !safe_branch_path(branch) {
+        bail!("invalid GitHub workflow run query {repository}:{branch}");
+    }
+    paginated(
+        |page| {
+            let mut url = Url::parse(&format!(
+                "https://api.github.com/repos/{repository}/actions/workflows/ci.yml/runs"
+            ))
+            .with_context(|| format!("building GitHub Actions runs URL for {repository}"))?;
+            url.query_pairs_mut()
+                .append_pair("branch", branch)
+                .append_pair("event", "workflow_dispatch")
+                .append_pair("per_page", "100")
+                .append_pair("page", &page.to_string());
+            fetch(&url)
+        },
+        Some("workflow_runs"),
+    )
+    .context("reading GitHub workflow_dispatch runs")
+}
+
+fn dispatch_payload(branch: &str, expected_sha: &str) -> Value {
+    serde_json::json!({
+        "ref": branch,
+        "inputs": {
+            "expected_sha": expected_sha,
+        },
+    })
+}
+
+fn cancel_mismatched_runs(
+    runs: Vec<Value>,
+    expected_sha: &str,
+    cancel_run: &mut impl FnMut(u64) -> Result<()>,
+) -> Result<Vec<u64>> {
+    let mut cancelled = Vec::new();
+    for run in runs {
+        if run["status"].as_str() == Some("completed")
+            || run["head_sha"].as_str() == Some(expected_sha)
+        {
+            continue;
+        }
+        let id = run["id"]
+            .as_u64()
+            .context("GitHub workflow run has no numeric id")?;
+        cancel_run(id)?;
+        cancelled.push(id);
+    }
+    Ok(cancelled)
+}
+
 fn dispatch_verified_ci(
     target: DispatchTarget<'_>,
     mut read_head: impl FnMut() -> Result<String>,
-    dispatch: impl FnOnce() -> Result<()>,
-    list_runs: impl FnOnce() -> Result<Vec<Value>>,
+    dispatch: impl FnOnce(&Value) -> Result<()>,
+    mut list_runs: impl FnMut() -> Result<Vec<Value>>,
     mut cancel_run: impl FnMut(u64) -> Result<()>,
 ) -> Result<()> {
     if !simple_repository(target.repository)
@@ -625,24 +668,21 @@ fn dispatch_verified_ci(
             before_sha
         );
     }
-    dispatch()?;
-    let after_sha = read_head()?;
-    let runs = list_runs()?;
-    let mut cancelled = Vec::new();
-    for run in runs {
-        if run["status"].as_str() == Some("completed") {
-            continue;
-        }
-        if run["head_sha"].as_str() == Some(target.expected_sha) {
-            continue;
-        }
-        let id = run["id"]
-            .as_u64()
-            .context("GitHub workflow run has no numeric id")?;
-        cancel_run(id)?;
-        cancelled.push(id);
+    let pre_cancelled = cancel_mismatched_runs(list_runs()?, target.expected_sha, &mut cancel_run)?;
+    if !pre_cancelled.is_empty() {
+        bail!(
+            "GitHub branch {}:{} has active workflow_dispatch runs on unverified commits before \
+             dispatch (cancelled runs={:?})",
+            target.repository,
+            target.branch,
+            pre_cancelled
+        );
     }
-    if after_sha != target.expected_sha || !cancelled.is_empty() {
+    dispatch(&dispatch_payload(target.branch, target.expected_sha))?;
+    let after_sha = read_head()?;
+    let post_cancelled =
+        cancel_mismatched_runs(list_runs()?, target.expected_sha, &mut cancel_run)?;
+    if after_sha != target.expected_sha || !post_cancelled.is_empty() {
         bail!(
             "GitHub branch {}:{} diverged from verified head {} after dispatch (head={}, \
              cancelled runs={:?})",
@@ -650,7 +690,7 @@ fn dispatch_verified_ci(
             target.branch,
             target.expected_sha,
             after_sha,
-            cancelled
+            post_cancelled
         );
     }
     Ok(())
@@ -1157,28 +1197,66 @@ mod tests {
             expected_sha: &expected,
         };
 
-        // Pre-dispatch drift rejects before posting workflow_dispatch.
+        // Pre-dispatch drift rejects before listing runs or posting workflow_dispatch.
+        let mut listed = false;
         let mut dispatched = false;
         let pre_err = dispatch_verified_ci(
             target,
             || Ok(drifted.clone()),
-            || {
+            |_| {
                 dispatched = true;
                 Ok(())
             },
-            || Ok(Vec::new()),
+            || {
+                listed = true;
+                Ok(Vec::new())
+            },
             |_| Ok(()),
         )
         .unwrap_err();
+        assert!(!listed);
         assert!(!dispatched);
         assert!(pre_err.to_string().contains("before dispatch"), "{pre_err}");
 
-        // Clean match succeeds and ignores completed runs for older commits.
+        // Active mismatched run before POST cancels the run and fails closed without dispatching.
+        let mut pre_cancelled = Vec::new();
+        dispatched = false;
+        let active_err = dispatch_verified_ci(
+            target,
+            || Ok(expected.clone()),
+            |_| {
+                dispatched = true;
+                Ok(())
+            },
+            || {
+                Ok(vec![
+                    json!({"id": 5, "status": "in_progress", "head_sha": drifted}),
+                    json!({"id": 6, "status": "completed", "head_sha": drifted}),
+                ])
+            },
+            |id| {
+                pre_cancelled.push(id);
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(!dispatched);
+        assert_eq!(pre_cancelled, [5]);
+        assert!(
+            active_err.to_string().contains("before dispatch"),
+            "{active_err}"
+        );
+
+        // Clean match passes inputs.expected_sha and ignores completed runs for older commits.
         let mut cancelled = Vec::new();
+        let mut captured_payload = None;
         dispatch_verified_ci(
             target,
             || Ok(expected.clone()),
-            || Ok(()),
+            |payload| {
+                captured_payload = Some(payload.clone());
+                Ok(())
+            },
             || {
                 Ok(vec![
                     json!({"id": 1, "status": "completed", "head_sha": drifted}),
@@ -1192,9 +1270,19 @@ mod tests {
         )
         .unwrap();
         assert!(cancelled.is_empty());
+        assert_eq!(
+            captured_payload,
+            Some(json!({
+                "ref": "feature/topic",
+                "inputs": {
+                    "expected_sha": expected,
+                },
+            }))
+        );
 
         // Post-dispatch drift or active mismatched run cancels mismatched runs and fails.
         let mut reads = [expected.clone(), drifted.clone()].into_iter();
+        let mut list_calls = 0usize;
         let post_err = dispatch_verified_ci(
             DispatchTarget {
                 repository: "octocat/kithara",
@@ -1202,13 +1290,18 @@ mod tests {
                 expected_sha: &expected,
             },
             || Ok(reads.next().unwrap()),
-            || Ok(()),
+            |_| Ok(()),
             || {
-                Ok(vec![
-                    json!({"id": 10, "status": "in_progress", "head_sha": drifted}),
-                    json!({"id": 11, "status": "completed", "head_sha": drifted}),
-                    json!({"id": 12, "status": "queued", "head_sha": expected}),
-                ])
+                list_calls += 1;
+                if list_calls == 1 {
+                    Ok(Vec::new())
+                } else {
+                    Ok(vec![
+                        json!({"id": 10, "status": "in_progress", "head_sha": drifted}),
+                        json!({"id": 11, "status": "completed", "head_sha": drifted}),
+                        json!({"id": 12, "status": "queued", "head_sha": expected}),
+                    ])
+                }
             },
             |id| {
                 cancelled.push(id);
@@ -1217,10 +1310,14 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(cancelled, [10]);
-        assert!(post_err.to_string().contains("diverged"), "{post_err}");
+        assert!(
+            post_err.to_string().contains("after dispatch"),
+            "{post_err}"
+        );
 
-        // ABA case: head pushed back to expected_sha while an active mismatched run remains.
+        // ABA case: head pushed back to expected_sha while a post-POST mismatched run appears.
         cancelled.clear();
+        let mut aba_calls = 0usize;
         let aba_err = dispatch_verified_ci(
             DispatchTarget {
                 repository: "octocat/kithara",
@@ -1228,11 +1325,16 @@ mod tests {
                 expected_sha: &expected,
             },
             || Ok(expected.clone()),
-            || Ok(()),
+            |_| Ok(()),
             || {
-                Ok(vec![
-                    json!({"id": 20, "status": "queued", "head_sha": drifted}),
-                ])
+                aba_calls += 1;
+                if aba_calls == 1 {
+                    Ok(Vec::new())
+                } else {
+                    Ok(vec![
+                        json!({"id": 20, "status": "queued", "head_sha": drifted}),
+                    ])
+                }
             },
             |id| {
                 cancelled.push(id);
@@ -1241,6 +1343,36 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(cancelled, [20]);
-        assert!(aba_err.to_string().contains("diverged"), "{aba_err}");
+        assert!(aba_err.to_string().contains("after dispatch"), "{aba_err}");
+    }
+
+    #[test]
+    fn workflow_dispatch_runs_paginates_all_pages() {
+        let mut requested = Vec::new();
+        let runs = workflow_dispatch_runs_pages("octocat/kithara", "feature/topic", |url| {
+            requested.push(url.to_string());
+            let page: usize = url
+                .query_pairs()
+                .find_map(|(k, v)| (k == "page").then(|| v.parse().unwrap()))
+                .unwrap();
+            let count = if page == 1 { 100 } else { 1 };
+            let page_runs = (0..count)
+                .map(|index| json!({"id": (page - 1) * 100 + index + 1}))
+                .collect::<Vec<_>>();
+            Ok(json!({
+                "total_count": 101,
+                "workflow_runs": page_runs,
+            }))
+        })
+        .unwrap();
+
+        assert_eq!(requested.len(), 2);
+        assert!(requested[0].contains("branch=feature%2Ftopic"));
+        assert!(requested[0].contains("event=workflow_dispatch"));
+        assert!(requested[0].contains("per_page=100"));
+        assert!(requested[0].contains("page=1"));
+        assert!(requested[1].contains("page=2"));
+        assert_eq!(runs.len(), 101);
+        assert_eq!(runs[100]["id"], 101);
     }
 }
