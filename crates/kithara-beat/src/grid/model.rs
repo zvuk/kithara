@@ -60,22 +60,19 @@ impl TryFrom<RawBeatGrid> for BeatGridModel {
                 ordinal: beat.ordinal,
             })
             .collect();
-        let downbeats = raw
-            .meter
-            .map(|meter| {
-                let bar = i64::from(meter.beats_per_bar.get());
-                beats
-                    .iter()
-                    .filter(|beat| {
-                        beat.ordinal
-                            .saturating_sub(meter.origin_beat_ordinal)
-                            .rem_euclid(bar)
-                            == 0
-                    })
-                    .copied()
-                    .collect()
-            })
-            .unwrap_or_default();
+        let downbeats = raw.meter.map_or_else(Vec::new, |meter| {
+            let bar = i64::from(meter.beats_per_bar.get());
+            beats
+                .iter()
+                .filter(|beat| {
+                    beat.ordinal
+                        .saturating_sub(meter.origin_beat_ordinal)
+                        .rem_euclid(bar)
+                        == 0
+                })
+                .copied()
+                .collect()
+        });
         let geometry = TrackGrid::new(beats, downbeats, raw.meter, raw.bpm, raw.duration)
             .map_err(geometry_error)?;
         Ok(Self { raw, geometry })
