@@ -60,11 +60,12 @@ impl Registration {
         }
     }
 
-    /// Grants the source's token to key requests of `access`'s domain.
-    #[must_use]
-    pub fn key_access(mut self, access: KeyAccess) -> Self {
-        self.access = Some(access);
-        self
+    /// Builds the source once the package's text catalog is known.
+    ///
+    /// # Errors
+    /// Returns the error of a label the catalog does not word.
+    pub fn build(self, text: &TextDoc) -> Result<Box<dyn LibrarySource>, UiDocError> {
+        (self.build)(text)
     }
 
     /// Adds a document to `<module id>/<collection>` under the source id.
@@ -74,17 +75,11 @@ impl Registration {
         self
     }
 
-    /// Builds the source once the package's text catalog is known.
-    ///
-    /// # Errors
-    /// Returns the error of a label the catalog does not word.
-    pub fn build(self, text: &TextDoc) -> Result<Box<dyn LibrarySource>, UiDocError> {
-        (self.build)(text)
-    }
-
-    #[must_use]
-    pub const fn page(&self) -> &SourcePage {
-        &self.page
+    /// Collection addresses and documents in registration order.
+    pub fn fills(&self) -> impl Iterator<Item = (&str, &FillDocument)> {
+        self.fills
+            .iter()
+            .map(|(address, document)| (address.as_str(), document))
     }
 
     #[must_use]
@@ -92,11 +87,16 @@ impl Registration {
         self.access.as_ref()
     }
 
-    /// Collection addresses and documents in registration order.
-    pub fn fills(&self) -> impl Iterator<Item = (&str, &FillDocument)> {
-        self.fills
-            .iter()
-            .map(|(address, document)| (address.as_str(), document))
+    /// Grants the source's token to key requests of `access`'s domain.
+    #[must_use]
+    pub fn key_access(mut self, access: KeyAccess) -> Self {
+        self.access = Some(access);
+        self
+    }
+
+    #[must_use]
+    pub const fn page(&self) -> &SourcePage {
+        &self.page
     }
 }
 

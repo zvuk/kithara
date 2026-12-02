@@ -4,6 +4,7 @@ use kithara_net::Net;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::json;
 use url::Url;
+use uuid::Builder;
 
 use crate::{Client, consts};
 
@@ -60,33 +61,6 @@ impl<N: Net> Auth<N> {
         }
     }
 
-    /// Starts a device authorization for a fresh device id.
-    pub(super) async fn session(&self) -> Option<Session> {
-        let device_id = uuid::Builder::from_random_bytes(rand::random()).into_uuid();
-        let body = json!({ "device_id": device_id.to_string() }).to_string();
-        let mut headers = self.client.headers(None);
-        headers.insert("Content-Type", "application/json");
-        decode(
-            self.client
-                .mutations
-                .post_bytes(self.session.clone(), Bytes::from(body), Some(headers))
-                .await,
-        )
-    }
-
-    /// The code's state; `None` when the reply does not read.
-    pub(super) async fn poll(&self, device_code: &str) -> Option<Poll> {
-        let mut url = self.token.clone();
-        url.query_pairs_mut()
-            .append_pair("device_code", device_code);
-        decode(
-            self.client
-                .net
-                .get_bytes(url, Some(self.client.headers(None)))
-                .await,
-        )
-    }
-
     /// The profile name; empty or unknown reads `None`.
     pub(super) async fn label(&self, token: &AccessToken) -> Option<String> {
         let reply: ProfileReply = decode(
@@ -109,6 +83,33 @@ impl<N: Net> Auth<N> {
                 Some(self.client.headers(Some(token))),
             )
             .await;
+    }
+
+    /// The code's state; `None` when the reply does not read.
+    pub(super) async fn poll(&self, device_code: &str) -> Option<Poll> {
+        let mut url = self.token.clone();
+        url.query_pairs_mut()
+            .append_pair("device_code", device_code);
+        decode(
+            self.client
+                .net
+                .get_bytes(url, Some(self.client.headers(None)))
+                .await,
+        )
+    }
+
+    /// Starts a device authorization for a fresh device id.
+    pub(super) async fn session(&self) -> Option<Session> {
+        let device_id = Builder::from_random_bytes(rand::random()).into_uuid();
+        let body = json!({ "device_id": device_id.to_string() }).to_string();
+        let mut headers = self.client.headers(None);
+        headers.insert("Content-Type", "application/json");
+        decode(
+            self.client
+                .mutations
+                .post_bytes(self.session.clone(), Bytes::from(body), Some(headers))
+                .await,
+        )
     }
 }
 

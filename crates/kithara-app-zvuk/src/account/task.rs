@@ -45,6 +45,120 @@ impl<N> Task<N>
 where
     N: Net + Clone + 'static,
 {
+    async fn command(&mut self, command: Command) {
+        let state = self.row.borrow().state.clone();
+        match (command, state) {
+            (Command::Connect, State::SignedOut) => self.connect(),
+            (Command::Cancel, State::Waiting) => {
+                self.flow = None;
+                self.publish(State::SignedOut, None);
+            }
+            (Command::Disconnect, State::Connected { .. }) => self.disconnect().await,
+            (Command::Rejected(token), State::Connected { .. }) if self.holds(&token) => {
+                self.token.send_replace(None);
+                self.publish(State::SignedOut, Some(AccountError::Rejected));
+                self.forget().await;
+            }
+            _ => {}
+        }
+    }
+
+    async fn confirmed(&mut self, token: AccessToken) {
+        let value = token.expose().to_owned();
+        match self
+            .store(move |secrets| secrets.set(consts::STORE_KEY, &value))
+            .await
+        {
+            Ok(()) => self.connected(token),
+            Err(fault) => {
+                self.publish(State::SignedOut, Some(fault));
+                self.revoke(token);
+            }
+        }
+    }
+
+    fn connect(&mut self) {
+        self.publish(State::Waiting, None);
+        let auth = self.auth.clone();
+        let open = Arc::clone(&self.open);
+        self.flow = Some(Box::pin(async move { sign_in(&auth, open).await }));
+    }
+
+    fn connected(&mut self, token: AccessToken) {
+        self.token.send_replace(Some(token.clone()));
+        self.publish(State::Connected { label: None }, None);
+        self.label(token);
+    }
+
+    async fn disconnect(&mut self) {
+        let Some(token) = self.token.send_replace(None) else {
+            return;
+        };
+        self.publish(State::SignedOut, None);
+        self.revoke(token);
+        self.forget().await;
+    }
+
+    /// Deletes the stored token; a failure shows on the signed-out row.
+    async fn forget(&mut self) {
+        if let Err(fault) = self
+            .store(|secrets| secrets.delete(consts::STORE_KEY))
+            .await
+        {
+            self.publish(State::SignedOut, Some(fault));
+        }
+    }
+
+    /// Whether the account publishes `token`.
+    fn holds(&self, token: &AccessToken) -> bool {
+        self.token.borrow().as_ref() == Some(token)
+    }
+
+    /// Fetches the profile name of `token`.
+    fn label(&mut self, token: AccessToken) {
+        let auth = self.auth.clone();
+        self.label = Some(Box::pin(async move {
+            let label = auth.label(&token).await;
+            (token, label)
+        }));
+    }
+
+    fn labelled(&self, token: &AccessToken, label: Option<String>) {
+        if !self.holds(token) {
+            return;
+        }
+        let mut row = self.row.borrow().clone();
+        if let State::Connected { label: shown } = &mut row.state {
+            *shown = label;
+            self.row.send_replace(row);
+        }
+    }
+
+    fn publish(&self, state: State, fault: Option<AccountError>) {
+        self.row.send_replace(Row { state, fault });
+    }
+
+    async fn restore(&mut self) {
+        match self.store(|secrets| secrets.get(consts::STORE_KEY)).await {
+            Ok(Some(value)) => self.connected(AccessToken::new(value)),
+            Ok(None) => {}
+            Err(fault) => self.publish(State::SignedOut, Some(fault)),
+        }
+    }
+
+    /// Asks Zvuk to revoke `token` while the account runs.
+    fn revoke(&self, token: AccessToken) {
+        let auth = self.auth.clone();
+        let cancel = self.cancel.clone();
+        drop(task::spawn_on(&self.runtime, async move {
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => {}
+                () = auth.logout(&token) => {}
+            }
+        }));
+    }
+
     pub(super) async fn run(mut self, commands: UnboundedReceiver<Command>) {
         let cancel = self.cancel.clone();
         tokio::select! {
@@ -70,120 +184,6 @@ where
                 (token, label) = next(&mut self.label) => self.labelled(&token, label),
             }
         }
-    }
-
-    async fn restore(&mut self) {
-        match self.store(|secrets| secrets.get(consts::STORE_KEY)).await {
-            Ok(Some(value)) => self.connected(AccessToken::new(value)),
-            Ok(None) => {}
-            Err(fault) => self.publish(State::SignedOut, Some(fault)),
-        }
-    }
-
-    async fn command(&mut self, command: Command) {
-        let state = self.row.borrow().state.clone();
-        match (command, state) {
-            (Command::Connect, State::SignedOut) => self.connect(),
-            (Command::Cancel, State::Waiting) => {
-                self.flow = None;
-                self.publish(State::SignedOut, None);
-            }
-            (Command::Disconnect, State::Connected { .. }) => self.disconnect().await,
-            (Command::Rejected(token), State::Connected { .. }) if self.holds(&token) => {
-                self.token.send_replace(None);
-                self.publish(State::SignedOut, Some(AccountError::Rejected));
-                self.forget().await;
-            }
-            _ => {}
-        }
-    }
-
-    fn connect(&mut self) {
-        self.publish(State::Waiting, None);
-        let auth = self.auth.clone();
-        let open = Arc::clone(&self.open);
-        self.flow = Some(Box::pin(async move { sign_in(&auth, open).await }));
-    }
-
-    async fn disconnect(&mut self) {
-        let Some(token) = self.token.send_replace(None) else {
-            return;
-        };
-        self.publish(State::SignedOut, None);
-        self.revoke(token);
-        self.forget().await;
-    }
-
-    /// Deletes the stored token; a failure shows on the signed-out row.
-    async fn forget(&mut self) {
-        if let Err(fault) = self
-            .store(|secrets| secrets.delete(consts::STORE_KEY))
-            .await
-        {
-            self.publish(State::SignedOut, Some(fault));
-        }
-    }
-
-    async fn confirmed(&mut self, token: AccessToken) {
-        let value = token.expose().to_owned();
-        match self
-            .store(move |secrets| secrets.set(consts::STORE_KEY, &value))
-            .await
-        {
-            Ok(()) => self.connected(token),
-            Err(fault) => {
-                self.publish(State::SignedOut, Some(fault));
-                self.revoke(token);
-            }
-        }
-    }
-
-    fn connected(&mut self, token: AccessToken) {
-        self.token.send_replace(Some(token.clone()));
-        self.publish(State::Connected { label: None }, None);
-        self.label(token);
-    }
-
-    /// Fetches the profile name of `token`.
-    fn label(&mut self, token: AccessToken) {
-        let auth = self.auth.clone();
-        self.label = Some(Box::pin(async move {
-            let label = auth.label(&token).await;
-            (token, label)
-        }));
-    }
-
-    fn labelled(&self, token: &AccessToken, label: Option<String>) {
-        if !self.holds(token) {
-            return;
-        }
-        let mut row = self.row.borrow().clone();
-        if let State::Connected { label: shown } = &mut row.state {
-            *shown = label;
-            self.row.send_replace(row);
-        }
-    }
-
-    /// Asks Zvuk to revoke `token` while the account runs.
-    fn revoke(&self, token: AccessToken) {
-        let auth = self.auth.clone();
-        let cancel = self.cancel.clone();
-        drop(task::spawn_on(&self.runtime, async move {
-            tokio::select! {
-                biased;
-                () = cancel.cancelled() => {}
-                () = auth.logout(&token) => {}
-            }
-        }));
-    }
-
-    /// Whether the account publishes `token`.
-    fn holds(&self, token: &AccessToken) -> bool {
-        self.token.borrow().as_ref() == Some(token)
-    }
-
-    fn publish(&self, state: State, fault: Option<AccountError>) {
-        self.row.send_replace(Row { state, fault });
     }
 
     /// Runs a secret store call off the async workers.

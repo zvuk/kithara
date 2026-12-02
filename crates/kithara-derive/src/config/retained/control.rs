@@ -1,6 +1,6 @@
 use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote};
-use syn::{Attribute, DeriveInput, Ident, Result, ext::IdentExt as _};
+use syn::{Attribute, DeriveInput, Error, Ident, Result, ext::IdentExt as _};
 
 use super::{
     field::{LiveField, Member},
@@ -176,7 +176,7 @@ fn claim<'a>(taken: &mut Vec<(String, &'a Ident)>, method: &Ident, field: &'a Id
     let method = method.unraw().to_string();
     if let Some((_, first)) = taken.iter().find(|(other, _)| *other == method) {
         let message = format!("fields `{first}` and `{field}` both generate the method `{method}`");
-        return Err(syn::Error::new_spanned(field, message));
+        return Err(Error::new_spanned(field, message));
     }
     taken.push((method, field));
     Ok(())
