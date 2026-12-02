@@ -372,6 +372,14 @@ fn assert_hosted_authorization(job: &Mapping) {
         Some("${{ vars.KITHARA_RUNNER_LABELS }}")
     );
     assert_eq!(
+        mapping_field(env, "GITHUB_SHA").as_str(),
+        Some("${{ github.sha }}")
+    );
+    assert_eq!(
+        mapping_field(env, "EXPECTED_SHA").as_str(),
+        Some("${{ inputs.expected_sha || '' }}")
+    );
+    assert_eq!(
         mapping_field(step, "run")
             .as_str()
             .expect("authorization step is a script")
@@ -380,14 +388,23 @@ fn assert_hosted_authorization(job: &Mapping) {
     );
 }
 
-/// Both entry points of `ci.yml` take the same two inputs, and the lane
-/// selector defaults to every lane.
+/// Both entry points of `ci.yml` take the gate inputs, with `workflow_dispatch`
+/// carrying optional `expected_sha` for bridge verification.
 fn assert_ci_entry_inputs(workflow: &Value) {
     let root = workflow.as_mapping().expect("workflow is a mapping");
     let triggers = mapping_field(root, "on")
         .as_mapping()
         .expect("workflow triggers are a mapping");
-    for trigger in ["workflow_call", "workflow_dispatch"] {
+    for (trigger, expected_keys) in [
+        (
+            "workflow_call",
+            BTreeSet::from(["fixture-refresh", "required_lanes"]),
+        ),
+        (
+            "workflow_dispatch",
+            BTreeSet::from(["expected_sha", "fixture-refresh", "required_lanes"]),
+        ),
+    ] {
         let inputs = mapping_field(
             mapping_field(triggers, trigger)
                 .as_mapping()
@@ -401,16 +418,18 @@ fn assert_ci_entry_inputs(workflow: &Value) {
                 .keys()
                 .map(|name| name.as_str().expect("input name is a string"))
                 .collect::<BTreeSet<_>>(),
-            BTreeSet::from(["fixture-refresh", "required_lanes"])
+            expected_keys
         );
-        let required_lanes = mapping_field(inputs, "required_lanes")
-            .as_mapping()
-            .expect("required_lanes is a mapping");
-        assert_eq!(
-            mapping_field(required_lanes, "type").as_str(),
-            Some("string")
-        );
-        assert_eq!(mapping_field(required_lanes, "default").as_str(), Some(""));
+        for key in ["required_lanes", "expected_sha"] {
+            if !expected_keys.contains(key) {
+                continue;
+            }
+            let input = mapping_field(inputs, key)
+                .as_mapping()
+                .unwrap_or_else(|| panic!("{key} is a mapping"));
+            assert_eq!(mapping_field(input, "type").as_str(), Some("string"));
+            assert_eq!(mapping_field(input, "default").as_str(), Some(""));
+        }
     }
 }
 

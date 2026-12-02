@@ -34,39 +34,94 @@ impl Api {
         authorization: (&str, &str),
         payload: Option<&Payload<'_>>,
     ) -> Result<Value> {
-        let mut request = self
+        response_json(
+            self.build_request(method, url, authorization, payload),
+            method,
+            url,
+        )
+    }
+
+    pub(super) fn request_optional(
+        &self,
+        method: &Method,
+        url: &Url,
+        authorization: (&str, &str),
+        payload: Option<&Payload<'_>>,
+    ) -> Result<Option<Value>> {
+        send_optional_json(
+            self.build_request(method, url, authorization, payload),
+            method,
+            url,
+            true,
+        )
+    }
+
+    fn build_request(
+        &self,
+        method: &Method,
+        url: &Url,
+        authorization: (&str, &str),
+        payload: Option<&Payload<'_>>,
+    ) -> RequestBuilder {
+        let request = self
             .client
             .request(method.clone(), url.clone())
             .header(authorization.0, authorization.1);
-        request = match payload {
+        match payload {
             Some(Payload::Json(body)) => request.json(body),
             Some(Payload::Form(form)) => request.form(form),
             None => request,
-        };
-        response_json(request, method, url)
+        }
     }
 }
 
 fn response_json(request: RequestBuilder, method: &Method, url: &Url) -> Result<Value> {
+    send_optional_json(request, method, url, false)?.context("missing response value")
+}
+
+fn send_optional_json(
+    request: RequestBuilder,
+    method: &Method,
+    url: &Url,
+    allow_not_found: bool,
+) -> Result<Option<Value>> {
     let response = request
         .send()
         .with_context(|| format!("{method} {url} failed"))?;
     let status = response.status();
-    if !status.is_success() {
-        let request_id = response.headers().get("x-github-request-id");
-        let server = response.headers().get("server");
-        let date = response.headers().get("date");
+    let request_id = response.headers().get("x-github-request-id").cloned();
+    let server = response.headers().get("server").cloned();
+    let date = response.headers().get("date").cloned();
+    if allow_not_found && status == reqwest::StatusCode::NOT_FOUND {
+        let body = response
+            .text()
+            .with_context(|| format!("reading {method} {url} 404 response"))?;
+        if serde_json::from_str::<Value>(&body)
+            .ok()
+            .is_some_and(|value| value.is_object())
+        {
+            return Ok(None);
+        }
         bail!(
-            "{method} {url} failed with HTTP {status} (request_id={request_id:?}, server={server:?}, date={date:?})"
+            "{method} {url} failed with HTTP {status} (non-JSON 404; request_id={request_id:?}, \
+             server={server:?}, date={date:?})"
+        );
+    }
+    if !status.is_success() {
+        bail!(
+            "{method} {url} failed with HTTP {status} (request_id={request_id:?}, server={server:?}, \
+             date={date:?})"
         );
     }
     let body = response
         .text()
         .with_context(|| format!("reading {method} {url} response"))?;
     if body.trim().is_empty() {
-        Ok(Value::Null)
+        Ok(Some(Value::Null))
     } else {
-        serde_json::from_str(&body).with_context(|| format!("parsing {method} {url} response"))
+        serde_json::from_str(&body)
+            .map(Some)
+            .with_context(|| format!("parsing {method} {url} response"))
     }
 }
 
@@ -277,6 +332,44 @@ mod tests {
                 )
                 .is_err()
             );
+        }
+    }
+
+    #[test]
+    fn optional_request_handles_json_not_found_and_preserves_errors() {
+        for (status_code, body, expect_none) in [
+            (404, "{\"message\":\"404 Variable Not Found\"}", true),
+            (404, "<html>404 Not Found</html>", false),
+            (403, "{\"message\":\"denied\"}", false),
+            (502, "{\"message\":\"bad gateway\"}", false),
+        ] {
+            let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+            let url = Url::parse(&format!(
+                "http://{}/variables/TRUSTED_AUTHOR_LIST",
+                server.server_addr()
+            ))
+            .unwrap();
+            let responder = std::thread::spawn(move || {
+                let request = server
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap()
+                    .unwrap();
+                let response = tiny_http::Response::from_string(body).with_status_code(status_code);
+                request.respond(response).unwrap();
+            });
+            let client = Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(5))
+                .build()
+                .unwrap();
+            let result = send_optional_json(client.get(url.clone()), &Method::GET, &url, true);
+            responder.join().unwrap();
+            if expect_none {
+                assert_eq!(result.unwrap(), None, "status={status_code}");
+            } else {
+                let error = result.unwrap_err().to_string();
+                assert!(error.contains(&format!("HTTP {status_code}")), "{error}");
+            }
         }
     }
 }

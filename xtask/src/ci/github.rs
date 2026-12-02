@@ -4,18 +4,30 @@ use std::{env, fs::OpenOptions, io, io::Write};
 
 use serde_json::Value;
 
+#[derive(Clone, Copy)]
+struct AuthorizeRequest<'a> {
+    event: &'a str,
+    actor: &'a str,
+    owner: &'a str,
+    labels: &'a str,
+    head_sha: &'a str,
+    expected_sha: &'a str,
+}
+
 /// Evaluate a hosted CI gate using the workflow's environment.
 ///
 /// # Errors
 /// Rejects missing or malformed inputs, unauthorized actors and unsuccessful required jobs.
 pub fn run(mode: &str) -> io::Result<()> {
     match mode {
-        "authorize" => authorize(
-            &input("EVENT_NAME")?,
-            &input("ACTOR")?,
-            &input("OWNER")?,
-            &input("RUNNER_LABELS")?,
-        ),
+        "authorize" => authorize(AuthorizeRequest {
+            event: &input("EVENT_NAME")?,
+            actor: &input("ACTOR")?,
+            owner: &input("OWNER")?,
+            labels: &input("RUNNER_LABELS")?,
+            head_sha: &input("GITHUB_SHA")?,
+            expected_sha: &input("EXPECTED_SHA")?,
+        }),
         "kind" => publish_kind(
             &input("PULLS")?,
             &input("BASE_REPOSITORY")?,
@@ -36,19 +48,44 @@ fn input(name: &str) -> io::Result<String> {
     env::var(name).map_err(|error| io::Error::other(format!("{name}: {error}")))
 }
 
-fn authorize(event: &str, actor: &str, owner: &str, labels: &str) -> io::Result<()> {
-    let authorized = match event {
+fn is_sha(value: &str) -> bool {
+    value.len() == 40
+        && value
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn authorize(request: AuthorizeRequest<'_>) -> io::Result<()> {
+    let authorized = match request.event {
         "push" => true,
-        "workflow_dispatch" => actor == owner,
+        "workflow_dispatch" => request.actor == request.owner,
         _ => false,
     };
-    if !authorized || actor.is_empty() || owner.is_empty() {
+    if !authorized || request.actor.is_empty() || request.owner.is_empty() {
         return Err(io::Error::other(format!(
             "CI requires a repository push or an owner workflow_dispatch, \
-             got {event:?} by {actor:?} for {owner:?}"
+             got {:?} by {:?} for {:?}",
+            request.event, request.actor, request.owner
         )));
     }
-    let labels: Vec<String> = serde_json::from_str(labels)
+    if request.head_sha.is_empty() {
+        return Err(io::Error::other("CI requires non-empty GITHUB_SHA"));
+    }
+    if !request.expected_sha.is_empty() {
+        if !is_sha(request.expected_sha) {
+            return Err(io::Error::other(format!(
+                "CI expected_sha {:?} is not a 40-character hexadecimal SHA",
+                request.expected_sha
+            )));
+        }
+        if request.head_sha != request.expected_sha {
+            return Err(io::Error::other(format!(
+                "CI expected commit {:?}, got {:?}",
+                request.expected_sha, request.head_sha
+            )));
+        }
+    }
+    let labels: Vec<String> = serde_json::from_str(request.labels)
         .map_err(|error| io::Error::other(format!("KITHARA_RUNNER_LABELS: {error}")))?;
     if labels.is_empty() || labels.iter().any(String::is_empty) {
         return Err(io::Error::other(

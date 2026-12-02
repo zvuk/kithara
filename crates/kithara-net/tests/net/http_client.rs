@@ -9,7 +9,7 @@
 use std::{
     collections::HashMap,
     sync::{
-        Mutex, RwLock,
+        RwLock,
         atomic::{AtomicUsize, Ordering},
     },
 };
@@ -29,13 +29,55 @@ use kithara_net::{
 };
 use kithara_platform::{
     CancelToken,
-    sync::{Arc, Notify},
+    sync::{Arc, Mutex, Notify},
     time::{Duration, WallInstant, sleep},
+    tokio::sync::oneshot,
 };
 use kithara_test_utils::{TestHttpServer, bufpool::pools, kithara};
 use url::Url;
 
 type TestServer = TestHttpServer;
+
+struct ObservedBodyDrop(Option<oneshot::Sender<()>>);
+
+impl Drop for ObservedBodyDrop {
+    fn drop(&mut self) {
+        if let Some(dropped) = self.0.take() {
+            let _ = dropped.send(());
+        }
+    }
+}
+
+fn observed_drop_route() -> (Router, oneshot::Receiver<()>) {
+    const PREFIX_BYTES: usize = 1024 * 1024;
+    let (dropped, observed) = oneshot::channel();
+    let dropped = Arc::new(Mutex::new(Some(dropped)));
+    let router = Router::new().route(
+        "/drop-body",
+        get(move || {
+            let guard = ObservedBodyDrop(dropped.lock().take());
+            async move {
+                let body = stream::unfold(
+                    (Some(Bytes::from(vec![b'x'; PREFIX_BYTES])), guard),
+                    |(chunk, guard)| async move {
+                        if let Some(chunk) = chunk {
+                            Some((Ok::<_, std::io::Error>(chunk), (None, guard)))
+                        } else {
+                            std::future::pending::<()>().await;
+                            drop(guard);
+                            None
+                        }
+                    },
+                );
+                Response::builder()
+                    .header(header::CONTENT_TYPE, "application/octet-stream")
+                    .body(Body::from_stream(body))
+                    .expect("held response body")
+            }
+        }),
+    );
+    (router, observed)
+}
 
 async fn test_endpoint() -> &'static str {
     "Hello, World!"
@@ -107,12 +149,12 @@ async fn error_404_endpoint() -> impl IntoResponse {
     StatusCode::NOT_FOUND
 }
 
-async fn error_500_endpoint() -> impl IntoResponse {
-    StatusCode::INTERNAL_SERVER_ERROR
-}
-
 async fn error_429_endpoint() -> impl IntoResponse {
     StatusCode::TOO_MANY_REQUESTS
+}
+
+async fn error_500_endpoint() -> impl IntoResponse {
+    StatusCode::INTERNAL_SERVER_ERROR
 }
 
 async fn slow_headers_endpoint() -> impl IntoResponse {
@@ -140,6 +182,24 @@ async fn slow_body_endpoint() -> impl IntoResponse {
         .header(header::CONTENT_TYPE, "application/octet-stream")
         .body(Body::from_stream(stream))
         .unwrap()
+}
+
+async fn stalled_body_endpoint() -> impl IntoResponse {
+    let body = stream::unfold(Some(Bytes::from_static(b"Hello")), |chunk| async move {
+        if let Some(chunk) = chunk {
+            Some((Ok::<_, axum::BoxError>(chunk), None))
+        } else {
+            std::future::pending::<()>().await;
+            None
+        }
+    });
+
+    Response::builder()
+        .status(StatusCode::OK)
+        // NSURLSession buffers a tiny untyped body before reporting its response head.
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .body(Body::from_stream(body))
+        .expect("stalled response")
 }
 
 async fn ignore_range_endpoint() -> &'static str {
@@ -282,10 +342,14 @@ fn test_router() -> Router {
         .route("/range", get(range_endpoint))
         .route("/headers", get(headers_endpoint))
         .route("/error404", get(error_404_endpoint))
-        .route("/error500", get(error_500_endpoint))
         .route("/error429", get(error_429_endpoint))
+        .route("/error500", get(error_500_endpoint))
         .route("/slow-headers", get(slow_headers_endpoint))
         .route("/slow-body", get(slow_body_endpoint))
+        .route(
+            "/stalled-body",
+            get(stalled_body_endpoint).post(stalled_body_endpoint),
+        )
         .route("/ignore-range", get(ignore_range_endpoint))
 }
 
@@ -389,13 +453,38 @@ async fn test_get_bytes_success_cases(
 #[kithara::test(tokio, hang_timeout_secs(1))]
 #[case("/test")]
 #[case("/headers")]
+#[case::drop_after_first_chunk("/drop-body")]
 async fn test_stream_success_cases(
-    #[future] test_server: TestServer,
+    test_router: Router,
     http_client: HttpClient,
     #[case] path: &str,
 ) {
-    let test_server = test_server.await;
+    let (router, dropped) = if path == "/drop-body" {
+        let (route, dropped) = observed_drop_route();
+        (test_router.merge(route), Some(dropped))
+    } else {
+        (test_router, None)
+    };
+    let test_server = TestServer::new(router).await;
     let url = test_server.url(path);
+    if let Some(dropped) = dropped {
+        let mut dropped = std::pin::pin!(dropped);
+        let mut body = http_client.stream(url, None).await.expect("stream opens");
+        let first = body
+            .next()
+            .await
+            .expect("first chunk")
+            .expect("first bytes");
+        assert!(!first.is_empty());
+        assert!(first.iter().all(|byte| *byte == b'x'));
+        assert!(futures::poll!(dropped.as_mut()).is_pending());
+        drop(body);
+        let _real_io = kithara_platform::flash::real_io();
+        dropped
+            .await
+            .expect("server observes the unfinished body being dropped");
+        return;
+    }
     let result = test_stream_success(&http_client, url).await;
 
     assert!(result.is_ok());
@@ -424,52 +513,6 @@ async fn test_get_range_success_cases(
 
     assert!(result.is_ok());
     assert_eq!(result.unwrap(), expected_data);
-}
-
-#[kithara::test(tokio, hang_timeout_secs(1))]
-#[case("/error404", 404, false)]
-#[case("/error500", 500, true)]
-#[case("/error429", 429, true)]
-async fn test_http_errors(
-    #[future] test_server: TestServer,
-    http_client: HttpClient,
-    #[case] path: &str,
-    #[case] expected_status: u16,
-    #[case] is_retryable: bool,
-) {
-    let test_server = test_server.await;
-    let url = test_server.url(path);
-    let result = http_client.get_bytes(url, None).await;
-
-    assert!(result.is_err());
-    let error = result.err().unwrap();
-
-    // A non-retryable status (4xx) surfaces RAW. A retryable status (5xx/429)
-    // is retried to exhaustion and then surfaces as a TERMINAL `RetryExhausted`
-    // (Fatal) wrapping the original status — so the wrapper shape itself
-    // encodes the retryability classification, and the underlying status stays
-    // recoverable from `source`.
-    let status = match &error {
-        NetError::Status { status, .. } => {
-            assert!(
-                !is_retryable,
-                "a retryable status must exhaust into RetryExhausted, not surface raw: {error:?}"
-            );
-            status.get()
-        }
-        NetError::RetryExhausted { source, .. } => {
-            assert!(
-                is_retryable,
-                "only a retried (transient) status exhausts into RetryExhausted: {error:?}"
-            );
-            match source.as_ref() {
-                NetError::Status { status, .. } => status.get(),
-                other => panic!("RetryExhausted must wrap the HTTP status, got {other:?}"),
-            }
-        }
-        other => panic!("expected Status or RetryExhausted, got {other:?}"),
-    };
-    assert_eq!(status, expected_status);
 }
 
 #[kithara::test(tokio, hang_timeout_secs(1))]
@@ -532,22 +575,6 @@ async fn test_invalid_url() {
         "Expected timeout or connection error, got {:?}",
         error
     );
-}
-
-#[kithara::test(tokio, hang_timeout_secs(1))]
-async fn test_stream_cancellation(#[future] test_server: TestServer, http_client: HttpClient) {
-    let test_server = test_server.await;
-    let url = test_server.url("/slow-body");
-
-    let result = http_client.stream(url, None).await;
-    assert!(result.is_ok());
-
-    let mut stream = result.unwrap();
-    let first_chunk = stream.next().await;
-    assert!(first_chunk.is_some());
-    assert!(first_chunk.unwrap().is_ok());
-
-    drop(stream);
 }
 
 #[kithara::test(tokio)]
@@ -657,6 +684,8 @@ async fn test_key_request_range_with_headers() {
 #[derive(Copy, Clone)]
 enum TimeoutOp {
     GetBytes,
+    DerivedStream,
+    PostBytes,
     Stream,
     GetRange { start: u64, end: Option<u64> },
 }
@@ -666,11 +695,11 @@ struct HeadArrivals(Mutex<Vec<Duration>>);
 
 impl NetObserver for HeadArrivals {
     fn first_byte(&self, elapsed: Duration, _status: u16, _partial: bool) {
-        self.0.lock().unwrap().push(elapsed);
+        self.0.lock().push(elapsed);
     }
 }
 
-#[kithara::test(tokio, timeout(Long), hang_timeout_secs(1))]
+#[kithara::test(tokio, hang_timeout_secs(1))]
 #[case::slow_alive_stream_completes(
     "/slow-body",
     Duration::from_millis(400),
@@ -686,11 +715,32 @@ impl NetObserver for HeadArrivals {
     1
 )]
 #[case::body_silence_times_out_on_get_bytes(
-    "/slow-body",
-    Duration::from_millis(50),
+    "/stalled-body",
+    Duration::from_millis(150),
     TimeoutOp::GetBytes,
     Err(NetError::Timeout),
     1
+)]
+#[case::body_silence_times_out_on_post_bytes(
+    "/stalled-body",
+    Duration::from_millis(150),
+    TimeoutOp::PostBytes,
+    Err(NetError::Timeout),
+    1
+)]
+#[case::header_silence_times_out_on_get_bytes(
+    "/slow-headers",
+    Duration::from_millis(100),
+    TimeoutOp::GetBytes,
+    Err(NetError::Timeout),
+    0
+)]
+#[case::header_silence_times_out_on_a_derived_handle(
+    "/slow-headers",
+    Duration::from_millis(100),
+    TimeoutOp::DerivedStream,
+    Err(NetError::Timeout),
+    0
 )]
 #[case::header_silence_times_out_on_stream(
     "/slow-headers",
@@ -733,12 +783,20 @@ async fn inactivity_timeout_bounds_silence_not_total_time(
             .await
             .map(|bytes| bytes.to_vec()),
         TimeoutOp::Stream => test_stream_success(&client, url).await,
+        TimeoutOp::DerivedStream => {
+            let derived = client.with_retry_policy(RetryPolicy::builder().max_retries(0).build());
+            test_stream_success(&derived, url).await
+        }
+        TimeoutOp::PostBytes => client
+            .post_bytes(url, Bytes::from_static(b"req"), None)
+            .await
+            .map(|bytes| bytes.to_vec()),
         TimeoutOp::GetRange { start, end } => {
             test_get_range_success(&client, url, start, end).await
         }
     };
 
-    assert_eq!(arrivals.0.lock().unwrap().len(), expected_heads);
+    assert_eq!(arrivals.0.lock().len(), expected_heads);
     match (&result, &expected) {
         (Ok(body), Ok(expected_body)) => assert_eq!(body.as_slice(), *expected_body),
         (Err(NetError::Timeout), Err(NetError::Timeout)) => {
@@ -749,7 +807,7 @@ async fn inactivity_timeout_bounds_silence_not_total_time(
         }
         _ => panic!(
             "expected {expected:?}, got {result:?}; response heads: {:?}",
-            arrivals.0.lock().unwrap()
+            arrivals.0.lock().as_slice()
         ),
     }
 }
@@ -799,14 +857,16 @@ async fn cancel_during_backoff_ends_the_call_without_the_delay() {
 }
 
 #[kithara::test(tokio, hang_timeout_secs(1))]
-#[case::budget_spent(2, None, "/error500", true)]
-#[case::no_budget(0, None, "/error500", false)]
-#[case::fatal_cause(2, None, "/error404", false)]
-#[case::policy_after_observer(0, Some(2), "/error500", true)]
+#[case::budget_spent(2, None, "/error500", 500, true)]
+#[case::rate_limited_budget_spent(2, None, "/error429", 429, true)]
+#[case::no_budget(0, None, "/error500", 500, false)]
+#[case::fatal_cause(2, None, "/error404", 404, false)]
+#[case::policy_after_observer(0, Some(2), "/error500", 500, true)]
 async fn establish_exhaustion_is_reported_once_with_its_cause(
     #[case] max_retries: u32,
     #[case] then_max_retries: Option<u32>,
     #[case] path: &str,
+    #[case] expected_status: u16,
     #[case] reported: bool,
 ) {
     let server = TestServer::new(test_router()).await;
@@ -821,14 +881,37 @@ async fn establish_exhaustion_is_reported_once_with_its_cause(
         None => observed,
     };
 
-    let _ = client.get_bytes(server.url(path), None).await;
+    let error = client
+        .get_bytes(server.url(path), None)
+        .await
+        .expect_err("refused request");
+    if reported {
+        assert!(
+            matches!(&error, NetError::RetryExhausted { max_retries: 2, source }
+            if matches!(source.as_ref(), NetError::Status { status, .. } if status.get() == expected_status)),
+            "got {error:?}"
+        );
+    } else {
+        assert!(
+            matches!(&error, NetError::Status { status, .. } if status.get() == expected_status),
+            "got {error:?}"
+        );
+    }
 
-    let exhausted: Vec<Report> = reports
-        .take()
-        .into_iter()
+    let recorded = reports.take();
+    let first_bytes: Vec<u16> = recorded
+        .iter()
+        .filter_map(|report| match report {
+            Report::FirstByte { status } => Some(*status),
+            _ => None,
+        })
+        .collect();
+    let exhausted: Vec<&Report> = recorded
+        .iter()
         .filter(|report| matches!(report, Report::Exhausted { .. }))
         .collect();
     if reported {
+        assert_eq!(first_bytes, [expected_status; 3]);
         assert!(
             matches!(
                 exhausted.as_slice(),
@@ -836,11 +919,12 @@ async fn establish_exhaustion_is_reported_once_with_its_cause(
                     max_retries: 2,
                     consumed: 0,
                     error: NetError::Status { status, .. },
-                }] if status.get() == 500
+                }] if status.get() == expected_status
             ),
-            "expected one exhaustion report (2, 0, HTTP 500), got {exhausted:?}"
+            "expected one exhaustion report (2, 0, HTTP {expected_status}), got {exhausted:?}"
         );
     } else {
+        assert_eq!(first_bytes, [expected_status]);
         assert!(
             exhausted.is_empty(),
             "expected no exhaustion report, got {exhausted:?}"
@@ -870,17 +954,17 @@ struct Reports(Mutex<Vec<Report>>);
 
 impl Reports {
     fn take(&self) -> Vec<Report> {
-        std::mem::take(&mut *self.0.lock().unwrap())
+        std::mem::take(&mut *self.0.lock())
     }
 }
 
 impl NetObserver for Reports {
     fn first_byte(&self, _ttfb: Duration, status: u16, _partial: bool) {
-        self.0.lock().unwrap().push(Report::FirstByte { status });
+        self.0.lock().push(Report::FirstByte { status });
     }
 
     fn retry_exhausted(&self, max_retries: u32, consumed: u64, error: &NetError) {
-        self.0.lock().unwrap().push(Report::Exhausted {
+        self.0.lock().push(Report::Exhausted {
             max_retries,
             consumed,
             error: error.clone(),
@@ -888,7 +972,7 @@ impl NetObserver for Reports {
     }
 
     fn retrying(&self, attempt: u32, max_retries: u32, _error: &NetError, _backoff: Duration) {
-        self.0.lock().unwrap().push(Report::Retrying {
+        self.0.lock().push(Report::Retrying {
             attempt,
             max_retries,
         });
@@ -1012,21 +1096,21 @@ async fn an_observed_handle_reports_every_attempt(#[case] op: Op) {
 
 /// `/flaky-body` answers 503 to its first request and `ok`, or the posted
 /// body, after; the counter counts every request.
-fn flaky_body_router() -> (Router, RequestCounter) {
+fn flaky_body_router(refusals: usize) -> (Router, RequestCounter) {
     let counter = RequestCounter::new();
     let router = Router::new()
         .route(
             "/flaky-body",
-            get(|State(counter): State<RequestCounter>| async move {
-                if counter.increment() == 0 {
+            get(move |State(counter): State<RequestCounter>| async move {
+                if counter.increment() < refusals {
                     StatusCode::SERVICE_UNAVAILABLE.into_response()
                 } else {
                     "ok".into_response()
                 }
             })
             .post(
-                |State(counter): State<RequestCounter>, body: Bytes| async move {
-                    if counter.increment() == 0 {
+                move |State(counter): State<RequestCounter>, body: Bytes| async move {
+                    if counter.increment() < refusals {
                         StatusCode::SERVICE_UNAVAILABLE.into_response()
                     } else {
                         body.into_response()
@@ -1038,18 +1122,23 @@ fn flaky_body_router() -> (Router, RequestCounter) {
     (router, counter)
 }
 
-#[kithara::test(tokio, hang_timeout_secs(1), timeout(Long))]
-#[case::get_bytes(Op::GetBytes, b"ok")]
-#[case::head(Op::Head, b"")]
-#[case::post(Op::Post, b"ping")]
-#[case::stream(Op::Stream, b"ok")]
-#[case::range(Op::Range, b"ok")]
-async fn a_transient_status_is_retried(#[case] op: Op, #[case] expected: &[u8]) {
-    let (router, counter) = flaky_body_router();
+#[kithara::test(tokio, hang_timeout_secs(1))]
+#[case::get_bytes(Op::GetBytes, b"ok", 1)]
+#[case::head(Op::Head, b"", 1)]
+#[case::post(Op::Post, b"ping", 1)]
+#[case::stream(Op::Stream, b"ok", 1)]
+#[case::range(Op::Range, b"ok", 1)]
+#[case::get_bytes_on_the_last_allowed_attempt(Op::GetBytes, b"ok", 2)]
+async fn a_transient_status_is_retried(
+    #[case] op: Op,
+    #[case] expected: &[u8],
+    #[case] refusals: usize,
+) {
+    let (router, counter) = flaky_body_router(refusals);
     let server = TestServer::new(router).await;
 
     let body = call(&fast_retry_client(), server.url("/flaky-body"), op).await;
 
     assert_eq!(body.expect("the retried request answers"), expected);
-    assert_eq!(counter.count.load(Ordering::SeqCst), 2);
+    assert_eq!(counter.count.load(Ordering::SeqCst), refusals + 1);
 }

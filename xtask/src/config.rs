@@ -623,12 +623,7 @@ impl KitharaExt {
         Self::from_project_config(&config)
     }
 
-    pub(crate) fn from_toml(text: &str) -> Result<Self> {
-        let config: ProjectConfig = toml::from_str(text).context("parse project config")?;
-        Self::from_project_config(&config)
-    }
-
-    fn from_project_config(config: &ProjectConfig) -> Result<Self> {
+    pub(crate) fn from_project_config(config: &ProjectConfig) -> Result<Self> {
         toml::Value::Table(config.ext.clone())
             .try_into()
             .context("parse project config [ext]")

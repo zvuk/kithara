@@ -6,14 +6,8 @@ use std::{collections::BTreeMap, path::PathBuf};
 
 #[derive(serde::Deserialize)]
 pub(crate) struct PreviousLayout {
-    pub(crate) repository: Repository,
     pub(crate) linux: Linux,
     pub(crate) mac: Mac,
-}
-
-#[derive(serde::Deserialize)]
-pub(crate) struct Repository {
-    pub(crate) rustc_wrapper: PathBuf,
 }
 
 #[derive(serde::Deserialize)]

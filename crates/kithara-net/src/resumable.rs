@@ -50,7 +50,7 @@ struct State {
     policy: RetryPolicy,
     resource: Url,
     partial: bool,
-    /// Resume re-fetches already performed, bounded by `policy.max_retries`.
+    /// Resume attempts charged against `policy.max_retries`.
     resumes: u32,
     consumed: u64,
     /// Leading bytes of the current (post-resume) body to discard before
@@ -71,46 +71,48 @@ impl State {
                 .map_or(self.partial, |_| !self.body_complete())
     }
 
-    /// Heal one transient failure: spend a unit of retry budget, back off
-    /// (virtual under flash), and re-establish from the consumed offset.
-    ///
-    /// # Errors
-    ///
-    /// Returns the terminal error to yield: the cause itself when it is fatal
-    /// (`Cancelled`, fatal status, decode), [`NetError::RetryExhausted`] when
-    /// the budget is spent, or the re-establish failure.
-    async fn resume(&mut self, cause: NetError) -> Result<(), NetError> {
+    /// Re-establish from the consumed offset, charging each attempt to the same budget.
+    async fn resume(&mut self, mut cause: NetError) -> Result<(), NetError> {
         drop(self.inner.take());
-        if cause.retryability() == Retryability::Fatal {
-            return Err(cause);
-        }
-        if self.resumes >= self.policy.max_retries {
-            if let Some(observer) = self.observer.as_ref() {
+        loop {
+            if cause.retryability() == Retryability::Fatal {
+                return Err(cause);
+            }
+            if self.resumes >= self.policy.max_retries {
+                if let Some(observer) = self.observer.as_ref() {
+                    observer
+                        .0
+                        .retry_exhausted(self.policy.max_retries, self.consumed, &cause);
+                }
+                return Err(exhausted(self.policy.max_retries, cause));
+            }
+            if let NetError::Timeout = cause
+                && let Some(observer) = self.observer.as_ref()
+            {
                 observer
                     .0
-                    .retry_exhausted(self.policy.max_retries, self.consumed, &cause);
+                    .body_stalled(self.consumed, self.expected_len, self.stall);
             }
-            return Err(exhausted(self.policy.max_retries, cause));
+            let delay = self.policy.delay_for_attempt(self.resumes);
+            self.resumes += 1;
+            tokio::select! {
+                biased;
+                () = self.cancel.cancelled() => return Err(NetError::Cancelled),
+                () = sleep(delay) => {}
+            }
+            let resumed = tokio::select! {
+                biased;
+                () = self.cancel.cancelled() => return Err(NetError::Cancelled),
+                resumed = (self.refetch)(self.consumed) => resumed,
+            };
+            match resumed {
+                Ok(resumed) => return self.accept_resumed(resumed),
+                Err(error) => cause = error,
+            }
         }
-        if let NetError::Timeout = cause
-            && let Some(observer) = self.observer.as_ref()
-        {
-            observer
-                .0
-                .body_stalled(self.consumed, self.expected_len, self.stall);
-        }
-        let delay = self.policy.delay_for_attempt(self.resumes);
-        self.resumes += 1;
-        tokio::select! {
-            biased;
-            () = self.cancel.cancelled() => return Err(NetError::Cancelled),
-            () = sleep(delay) => {}
-        }
-        let resumed = tokio::select! {
-            biased;
-            () = self.cancel.cancelled() => return Err(NetError::Cancelled),
-            resumed = (self.refetch)(self.consumed) => resumed?,
-        };
+    }
+
+    fn accept_resumed(&mut self, resumed: Resumed) -> Result<(), NetError> {
         let resumed_partial = resumed.stream.is_partial();
         let resumed_total = representation_total(resumed_partial, &resumed.stream.headers);
         if resumed_total.is_some_and(|total| total < resumed.skip) {
@@ -281,6 +283,7 @@ fn content_length(stream: &ByteStream) -> Option<u64> {
 mod tests {
     use std::{
         future::pending,
+        num::NonZeroU16,
         sync::atomic::{AtomicU64, Ordering},
     };
 
@@ -289,7 +292,7 @@ mod tests {
         sync::{Arc, Mutex},
         time::Instant,
     };
-    use kithara_test_utils::kithara;
+    use kithara_test_utils::{cancel_token, kithara};
 
     use super::*;
     use crate::{observe::NetObserver, transport::external_body, types::Headers};
@@ -297,7 +300,13 @@ mod tests {
     mod consts {
         use super::*;
 
+        pub(super) const BODY_LEN: u64 = 6;
+        pub(super) const RESUME_OFFSET: u64 = 3;
+        pub(super) const SINGLE_RETRY: u32 = 1;
         pub(super) const STALL: Duration = Duration::from_millis(40);
+        pub(super) const STATUS_NOT_FOUND: u16 = 404;
+        pub(super) const STATUS_UNAUTHORIZED: u16 = 401;
+        pub(super) const TWO_RETRIES: u32 = 2;
     }
 
     /// Fires once, on the `at`-th stall. Which stall matters: only the second
@@ -973,5 +982,90 @@ mod tests {
         .await
         .expect("non-range resume must complete without duplication");
         assert_eq!(out, b"abcdef", "prefix must be skipped, not duplicated");
+    }
+
+    #[derive(Default)]
+    struct ExhaustionCount(AtomicU64);
+
+    impl NetObserver for ExhaustionCount {
+        fn retry_exhausted(&self, _max_retries: u32, _consumed: u64, _error: &NetError) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    fn status_error(code: u16) -> NetError {
+        NetError::Status {
+            status: NonZeroU16::new(code).expect("non-zero HTTP status"),
+            url: None,
+            body: None,
+        }
+    }
+
+    #[kithara::test(tokio)]
+    #[case::status_404(consts::SINGLE_RETRY, status_error(consts::STATUS_NOT_FOUND))]
+    #[case::status_401(consts::SINGLE_RETRY, status_error(consts::STATUS_UNAUTHORIZED))]
+    #[case::decode(
+        consts::SINGLE_RETRY,
+        NetError::Decode("invalid resumed payload".to_string())
+    )]
+    #[case::status_404_stops_with_budget_left(
+        consts::TWO_RETRIES,
+        status_error(consts::STATUS_NOT_FOUND)
+    )]
+    async fn fatal_reopen_error_terminates_without_exhaustion(
+        #[case] max_retries: u32,
+        #[case] cause: NetError,
+    ) {
+        let refetches = Arc::new(AtomicU64::new(0));
+        let seen_refetches = Arc::clone(&refetches);
+        let returned = cause.clone();
+        let refetch: Refetch = Box::new(move |off| {
+            assert_eq!(off, consts::RESUME_OFFSET);
+            seen_refetches.fetch_add(1, Ordering::SeqCst);
+            let error = returned.clone();
+            Box::pin(async move { Err(error) })
+        });
+        let first = byte_stream_with_len(
+            consts::BODY_LEN,
+            vec![
+                Ok(Bytes::from_static(b"abc")),
+                Err(NetError::Network("reset".to_string())),
+            ],
+        );
+        let exhaustions = Arc::new(ExhaustionCount::default());
+
+        let result = collect(resumable_body(
+            first,
+            refetch,
+            test_url(),
+            consts::STALL,
+            policy(max_retries),
+            cancel_token(),
+            Some(Observer(Arc::clone(&exhaustions) as Arc<dyn NetObserver>)),
+        ))
+        .await;
+
+        assert_eq!(
+            refetches.load(Ordering::SeqCst),
+            1,
+            "fatal reopen must not retry"
+        );
+        assert_eq!(
+            exhaustions.0.load(Ordering::SeqCst),
+            0,
+            "fatal reopen must not report exhaustion"
+        );
+        match (&result, &cause) {
+            (
+                Err(NetError::Status { status: actual, .. }),
+                NetError::Status {
+                    status: expected, ..
+                },
+            ) => assert_eq!(actual, expected),
+            (Err(NetError::Decode(actual)), NetError::Decode(expected)) => {
+                assert_eq!(actual, expected);
+            }
+            other => panic!("expected raw fatal reopen error {cause:?}, got {other:?}"),
+        }
     }
 }
