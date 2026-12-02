@@ -494,3 +494,22 @@ fn prepare_duck(_: usize) -> NativeWork<impl FnMut()> {
 fn native_duck<F: FnMut()>(work: NativeWork<F>) -> NativeWork<F> {
     work.run()
 }
+
+fn prepare_source_steps(index: usize) -> NativeWork<impl FnMut()> {
+    let (_, span) = source_steps_cases()[index];
+    NativeWork::new(move || {
+        let acc = run_source_steps(*std::hint::black_box(&span));
+        std::hint::black_box(acc);
+    })
+}
+
+#[metabench::benchmark(REFACTOR_SOURCE_STEPS, "source_steps", "case", gungraun_setup = prepare_source_steps)]
+#[bench::rational_constant_pow2(0_usize)]
+#[bench::rational_ramp_audio_rate(1_usize)]
+#[bench::approach_unscaled_dyadic(2_usize)]
+#[bench::approach_resumed_odd_origin(3_usize)]
+#[bench::approach_scaled_44k_48k(4_usize)]
+#[bench::approach_settled_instant(5_usize)]
+fn native_source_steps<F: FnMut()>(work: NativeWork<F>) -> NativeWork<F> {
+    work.run()
+}
