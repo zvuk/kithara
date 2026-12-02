@@ -1346,6 +1346,29 @@ fn a_caller_package_narrows_every_workspace_lane() {
     }
 }
 
+#[test]
+fn package_like_test_arguments_preserve_workspace_selection() {
+    let mut project = synthetic_project();
+    project
+        .test
+        .lanes
+        .get_mut("workspace")
+        .expect("workspace lane")
+        .cargo
+        .exclude = vec!["kithara-ui".to_owned()];
+    let caller = ["--", "--skip", "-pkept"];
+    let command = command_of(&project, "workspace", NextestAction::Run, &caller)
+        .expect("render workspace command");
+    let args = args_of(&command);
+    assert!(args.contains(&"--workspace".to_owned()), "{args:?}");
+    assert!(
+        args.windows(2)
+            .any(|pair| pair == ["--exclude", "kithara-ui"]),
+        "{args:?}"
+    );
+    assert!(args.ends_with(&caller.map(str::to_owned)), "{args:?}");
+}
+
 /// The one difference between the two runners' cargo arguments is the
 /// spelling of the Cargo profile.
 #[test]

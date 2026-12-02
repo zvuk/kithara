@@ -18,7 +18,7 @@ use super::{
     inventory::{TestId, admit_expected, list_selection},
     package_build, readme,
     request::TestRequest,
-    resolve::{ResolvedLane, resolve},
+    resolve::{ResolvedLane, resolve, runner_passthrough},
     retried::Evidence,
     selection::{requested, select_lane, validate_config},
 };
@@ -377,11 +377,7 @@ pub fn resolve_lane_for_workspace(
     }
     let lane_name = select_lane(test, &request)?;
     let lane = requested_lane_for_workspace(test, root, lane_name, &request, scan_platform)?;
-    let passthrough = if matches!(&lane.runner, TestRunner::Cargo(cargo) if cargo.doc) {
-        Vec::new()
-    } else {
-        request.passthrough
-    };
+    let passthrough = runner_passthrough(&lane, request.passthrough);
     Ok((lane, passthrough))
 }
 

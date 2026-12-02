@@ -41,6 +41,12 @@ fn fence_line(line: &str) -> Option<&str> {
     (line.len() - trimmed.len() <= 3 && !trimmed.starts_with('\t')).then_some(trimmed)
 }
 
+fn is_atx_heading(line: &str) -> bool {
+    let hashes = line.bytes().take_while(|&byte| byte == b'#').count();
+    let remainder = &line[hashes..];
+    (1..=6).contains(&hashes) && (remainder.is_empty() || remainder.starts_with([' ', '\t']))
+}
+
 fn opening_fence(trimmed: &str) -> Option<(char, usize, &str)> {
     let delim = trimmed.chars().next()?;
     if delim != '`' && delim != '~' {
@@ -136,7 +142,7 @@ pub fn inline_code_spans(src: &str) -> Vec<String> {
         if candidate.is_none() && !paragraph {
             continue;
         }
-        paragraph = true;
+        paragraph = !candidate.is_some_and(is_atx_heading);
         let mut rest = line;
         while let Some(open) = rest.find('`') {
             let after = &rest[open + 1..];
@@ -214,6 +220,27 @@ mod tests {
                 )),
                 ["MissingType"]
             );
+        }
+    }
+
+    #[test]
+    fn atx_headings_end_paragraphs_before_indented_code() {
+        for indent in ["", " ", "  ", "   "] {
+            for level in 1..=6 {
+                for separator in [" ", "\t"] {
+                    let source = format!(
+                        "{indent}{}{separator}`RealType`\n    `MissingType`\n\t`Tabbed`\n",
+                        "#".repeat(level)
+                    );
+                    assert_eq!(inline_code_spans(&source), ["RealType"], "{source:?}");
+                }
+                let source = format!("{indent}{}\n    `MissingType`\n", "#".repeat(level));
+                assert!(inline_code_spans(&source).is_empty(), "{source:?}");
+            }
+        }
+        for prose in ["#NotHeading", "####### Not a heading"] {
+            let source = format!("{prose}\n    `Continuation`\n");
+            assert_eq!(inline_code_spans(&source), ["Continuation"], "{source:?}");
         }
     }
 
