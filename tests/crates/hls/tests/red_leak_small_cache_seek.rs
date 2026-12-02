@@ -106,6 +106,7 @@ async fn red_small_cache_seek_stress_does_not_leak_threads(
     let hls = test_pattern_hls;
 
     let threads_baseline = stable_live_thread_baseline(&hls).await;
+    let names_baseline = live_thread_names();
 
     for i in 0..consts::STREAM_ITERATIONS {
         // Wait until this iteration's per-stream tasks are reaped (thread count
@@ -118,6 +119,7 @@ async fn red_small_cache_seek_stress_does_not_leak_threads(
     // assertion samples the thread count.
     wait_thread_count_quiesced(Duration::from_secs(5)).await;
     let threads_after = live_thread_count();
+    let names_after = live_thread_names();
     let growth = threads_after.saturating_sub(threads_baseline);
 
     assert!(
@@ -127,11 +129,14 @@ async fn red_small_cache_seek_stress_does_not_leak_threads(
          per-stream background work (peer waker forwarder, decoder spawn, \
          eviction callback task, etc.) is not being reaped on stream drop — \
          this is the same class of leak nextest reports as LEAK on \
-         live_ephemeral_small_cache_seek_stress_*.",
+         live_ephemeral_small_cache_seek_stress_*. Threads at baseline: \
+         {:?}; after: {:?}.",
         growth,
         consts::STREAM_ITERATIONS,
         threads_baseline,
         threads_after,
+        names_baseline,
+        names_after,
     );
 
     Ok(())
@@ -161,4 +166,23 @@ fn live_thread_count() -> usize {
 #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "android")))]
 fn live_thread_count() -> usize {
     0
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn live_thread_names() -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir("/proc/self/task")
+        .expect("read process thread directory")
+        .map(|entry| {
+            let comm = entry.expect("read process thread entry").path().join("comm");
+            std::fs::read_to_string(comm)
+                .map_or_else(|_| String::from("?"), |name| name.trim_end().to_owned())
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn live_thread_names() -> Vec<String> {
+    Vec::new()
 }
