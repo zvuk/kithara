@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use super::{error::BeatGridError, raw::RawBeatGrid};
 
 /// The wire schema this build reads and writes.
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 1;
 
 /// A checked wire document and its immutable mathematical geometry.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -15,7 +15,7 @@ pub struct BeatGridModel {
 }
 
 impl BeatGridModel {
-    /// The checked document, including publication identity and confidence.
+    /// The checked document, including publication identity.
     #[must_use]
     pub const fn as_raw(&self) -> &RawBeatGrid {
         &self.raw
@@ -47,37 +47,37 @@ impl TryFrom<RawBeatGrid> for BeatGridModel {
         if raw.model_id.is_empty() {
             return Err(BeatGridError::ModelId);
         }
-        let geometry = TrackGrid::new(
-            raw.beats
-                .iter()
-                .map(|beat| TrackBeat {
-                    at: beat.at,
-                    ordinal: beat.ordinal,
-                })
-                .collect(),
-            raw.downbeats
-                .iter()
-                .map(|beat| TrackBeat {
-                    at: beat.at,
-                    ordinal: beat.beat_ordinal,
-                })
-                .collect(),
-            raw.meter,
-            raw.bpm,
-            raw.duration,
-        )
-        .map_err(geometry_error)?;
-        for confidence in raw
+        if let Some(seconds) = raw.duration
+            && (!seconds.is_finite() || seconds <= 0.0)
+        {
+            return Err(BeatGridError::Time { seconds });
+        }
+        let beats: Vec<TrackBeat> = raw
             .beats
             .iter()
-            .map(|beat| beat.confidence)
-            .chain(raw.downbeats.iter().map(|beat| beat.confidence))
-            .flatten()
-        {
-            if !confidence.is_finite() || !(0.0..=1.0).contains(&confidence) {
-                return Err(BeatGridError::Confidence { confidence });
-            }
-        }
+            .map(|beat| TrackBeat {
+                at: beat.at,
+                ordinal: beat.ordinal,
+            })
+            .collect();
+        let downbeats = raw
+            .meter
+            .map(|meter| {
+                let bar = i64::from(meter.beats_per_bar.get());
+                beats
+                    .iter()
+                    .filter(|beat| {
+                        beat.ordinal
+                            .saturating_sub(meter.origin_beat_ordinal)
+                            .rem_euclid(bar)
+                            == 0
+                    })
+                    .copied()
+                    .collect()
+            })
+            .unwrap_or_default();
+        let geometry = TrackGrid::new(beats, downbeats, raw.meter, raw.bpm, raw.duration)
+            .map_err(geometry_error)?;
         Ok(Self { raw, geometry })
     }
 }

@@ -393,7 +393,6 @@ pub(crate) async fn serve_grid(
 /// The publication of a settled local pass whose grid is `grid`: its beats
 /// and bar lines placed as source frames on the fixture axis.
 pub(crate) fn settled_analysis(grid: BeatGridModel) -> TrackArtifacts {
-    let raw = RawBeatGrid::from(grid);
     let rate = f64::from(axis().get());
     let frame = |at: f64| {
         (at * rate)
@@ -401,16 +400,19 @@ pub(crate) fn settled_analysis(grid: BeatGridModel) -> TrackArtifacts {
             .to_u64()
             .expect("a fixture position is a source frame")
     };
-    let beats = raw
-        .beats
+    let beats = grid
+        .geometry()
+        .beats()
         .iter()
-        .map(|beat| (frame(beat.at), beat.confidence))
+        .map(|beat| (frame(beat.at), Some(1.0)))
         .collect();
-    let downbeats = raw
-        .downbeats
+    let downbeats = grid
+        .geometry()
+        .downbeats()
         .iter()
-        .map(|downbeat| (frame(downbeat.at), downbeat.confidence))
+        .map(|downbeat| (frame(downbeat.at), Some(1.0)))
         .collect();
+    let raw = RawBeatGrid::from(grid);
     let state = if matches!(raw.state, BeatGridState::Final) {
         BeatState::Final
     } else {

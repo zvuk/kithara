@@ -65,15 +65,13 @@ KITHARA_BEAT_UPDATE_REFERENCE=1 just test run --lane=analysis -E 'test(spectral_
 
 ## Rounded wire grid
 
-`benches/fixtures/rounded_grid.json` retains the first 128 listed beats and their 32 matching
-downbeats from a complete full-model analysis read through the native
-`TrackAnalysis` reader. Times, ordinals, confidence, tempo, meter and duration
-are unchanged; only publication identity and revision are sanitised, and the
-wire envelope is schema v2. It is a codec fixture independent of any app catalog.
-It lives under `benches` so the published crate keeps this shared test input.
+`benches/fixtures/rounded_grid.json` retains the first 128 listed beats (and their 32
+meter-derived downbeats) from a complete full-model analysis read through the native
+`TrackAnalysis` reader, encoded as 4 `[ord, start, step, count]` tuple runs in clean
+schema v1 (`v: 1`). Beat times, ordinals, tempo, meter (`[4, 3]`), and duration
+are unchanged (`f64` bit-exact); publication identity and revision are sanitised, and
+confidence and redundant downbeat arrays are absent from the wire format. It is a codec
+fixture independent of any app catalog and lives under `benches` so the published crate
+keeps this shared test input.
 Source JSON SHA256: `14610af79dcfd1cfba1e0e493bfb0aed3d6f0224c3767d11680bb50db35a5e9a`.
-Extraction SHA256: `c5fe84d3a698ca5f9cd044957de1cce174f756d51e4af49167919089c2b6fbc7`.
-Canonical fixture SHA256: `10335acf42515719d33967bd6c7faf632db475d9d9c1dc3fb327bd96a27592a3`.
-The pinned `tidy-json` rendering changes some decimal confidence spellings;
-every confidence retains its original f32 bits, and all f64 fields and integer
-values are unchanged.
+Canonical fixture SHA256: `03e5aa14b64e44fd3e2edd235a72c03959535b164b050b10f9657597fb44a9f9`.

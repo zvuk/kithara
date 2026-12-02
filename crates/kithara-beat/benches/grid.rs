@@ -12,7 +12,7 @@ mod consts {
 
 #[derive(Clone, Copy, Debug)]
 enum Encoding {
-    Points,
+    Irregular,
     Regular,
 }
 
@@ -35,26 +35,27 @@ fn prepare(encoding: Encoding) -> Prepared {
             serde_json::from_str(consts::FIXTURE).expect("native grid excerpt");
         let model = match encoding {
             Encoding::Regular => model,
-            Encoding::Points => {
+            Encoding::Irregular => {
                 let mut raw = model.as_raw().clone();
-                raw.beats[1].at = ((raw.beats[1].at * 1e9).round() + 1_000_000.0) / 1e9;
-                BeatGridModel::try_from(raw).expect("one irregular beat preserves ordering")
+                for beat in &mut raw.beats {
+                    beat.at += 1.23e-10;
+                }
+                BeatGridModel::try_from(raw).expect("shifted irregular beats preserve ordering")
             }
         };
         let bytes = serde_json::to_vec(model.as_raw()).expect("owning encoder");
         let value: serde_json::Value = serde_json::from_slice(&bytes).expect("document");
-        let name = match encoding {
-            Encoding::Points => "points",
-            Encoding::Regular => "regular",
+        let (name, expected_runs) = match encoding {
+            Encoding::Irregular => ("irregular", 128),
+            Encoding::Regular => ("regular", 4),
         };
-        assert!(value["beats"].get(name).is_some());
+        assert_eq!(value["beats"].as_array().map(Vec::len), Some(expected_runs));
         let raw = model.as_raw();
         let marker_payload = size_of_val(raw.beats.as_slice())
-            + size_of_val(raw.downbeats.as_slice())
             + size_of_val(model.geometry().beats())
             + size_of_val(model.geometry().downbeats());
         eprintln!(
-            "grid_wire: form={name} beats={} bytes={} logical_marker_payload_bytes={marker_payload}",
+            "grid_wire: form={name} beats={} runs={expected_runs} bytes={} logical_marker_payload_bytes={marker_payload}",
             raw.beats.len(),
             bytes.len(),
         );
@@ -68,7 +69,7 @@ fn prepare(encoding: Encoding) -> Prepared {
 }
 
 #[metabench::benchmark(GRID_ENCODE, "beat_grid_wire", "encode", gungraun_setup = prepare)]
-#[bench::points(Encoding::Points)]
+#[bench::irregular(Encoding::Irregular)]
 #[bench::regular(Encoding::Regular)]
 fn encode_case(prepared: Prepared) -> Prepared {
     drop(std::hint::black_box(encode(std::hint::black_box(
@@ -78,7 +79,7 @@ fn encode_case(prepared: Prepared) -> Prepared {
 }
 
 #[metabench::benchmark(GRID_DECODE, "beat_grid_wire", "decode", gungraun_setup = prepare)]
-#[bench::points(Encoding::Points)]
+#[bench::irregular(Encoding::Irregular)]
 #[bench::regular(Encoding::Regular)]
 fn decode_case(prepared: Prepared) -> Prepared {
     drop(std::hint::black_box(decode(std::hint::black_box(
@@ -92,7 +93,10 @@ fn criterion_benchmarks(c: &mut Criterion) {
     group.sample_size(20);
     group.warm_up_time(Duration::from_secs(1));
     group.measurement_time(Duration::from_secs(1));
-    for (name, encoding) in [("points", Encoding::Points), ("regular", Encoding::Regular)] {
+    for (name, encoding) in [
+        ("irregular", Encoding::Irregular),
+        ("regular", Encoding::Regular),
+    ] {
         let prepared = prepare(encoding);
         group.throughput(Throughput::Elements(
             u64::try_from(prepared.model.as_raw().beats.len()).expect("beat count"),

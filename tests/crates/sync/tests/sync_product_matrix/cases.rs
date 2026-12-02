@@ -52,19 +52,18 @@ fn prepared_synthetic_grid_preserves_the_authored_score() {
             (f64::from(ordinal) * SECONDS_PER_MINUTE / START_BPM).to_bits()
         );
         assert_eq!(beat.ordinal, i64::from(ordinal));
-        assert_eq!(beat.confidence, Some(1.0));
     }
     let meter = raw.meter.expect("synthetic meter");
     assert_eq!(meter.beats_per_bar.get(), 4);
     assert_eq!(meter.origin_beat_ordinal, 1);
-    assert_eq!(raw.downbeats.len(), 6);
-    for (beat, ordinal) in raw.downbeats.iter().zip((1..SYNTHETIC_BEATS).step_by(4)) {
+    let downbeats = model.geometry().downbeats();
+    assert_eq!(downbeats.len(), 6);
+    for (beat, ordinal) in downbeats.iter().zip((1..SYNTHETIC_BEATS).step_by(4)) {
         assert_eq!(
             beat.at.to_bits(),
             (f64::from(ordinal) * SECONDS_PER_MINUTE / START_BPM).to_bits()
         );
-        assert_eq!(beat.beat_ordinal, i64::from(ordinal));
-        assert_eq!(beat.confidence, Some(1.0));
+        assert_eq!(beat.ordinal, i64::from(ordinal));
     }
 }
 

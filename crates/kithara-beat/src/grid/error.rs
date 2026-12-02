@@ -9,8 +9,6 @@ pub enum BeatGridError {
     Anchor { ordinal: i64 },
     #[error("{bpm} is not a positive finite tempo")]
     Bpm { bpm: f64 },
-    #[error("{confidence} is outside the 0..=1 a detector can report")]
-    Confidence { confidence: f32 },
     /// The grid cannot be recognised across revisions without a name.
     #[error("the grid carries no model id")]
     ModelId,

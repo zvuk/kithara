@@ -1,10 +1,7 @@
 use std::{cell::Cell, convert::Infallible, num::NonZeroU16};
 
 use ::kithara::{
-    analysis::{
-        BeatGridModel, BeatGridState, GRID_SCHEMA_VERSION, GridBeat, GridDownbeat, Meter,
-        RawBeatGrid,
-    },
+    analysis::{BeatGridModel, BeatGridState, GRID_SCHEMA_VERSION, GridBeat, Meter, RawBeatGrid},
     host::{
         HostSettingsControl,
         api::{SESSION_BEATS_PER_BAR, Tempo},
@@ -101,15 +98,6 @@ fn rhythm_grid() -> BeatGridModel {
             .map(|ordinal| GridBeat {
                 at: at(ordinal),
                 ordinal,
-                confidence: Some(1.0),
-            })
-            .collect(),
-        downbeats: (0..consts::TRACK_BEATS)
-            .step_by(usize::from(consts::TRACK_BEATS_PER_BAR))
-            .map(|ordinal| GridDownbeat {
-                at: at(ordinal),
-                beat_ordinal: ordinal,
-                confidence: Some(1.0),
             })
             .collect(),
         meter: Some(Meter {
@@ -129,13 +117,8 @@ fn unreachable_grid() -> BeatGridModel {
         .map(|ordinal| GridBeat {
             at: f64::from(i32::try_from(ordinal).expect("a small ordinal")) * 15.0,
             ordinal,
-            confidence: Some(1.0),
         })
         .collect();
-    raw.downbeats.truncate(1);
-    for downbeat in &mut raw.downbeats {
-        downbeat.at = 0.0;
-    }
     BeatGridModel::try_from(raw).expect("the slow grid holds together")
 }
 
@@ -157,7 +140,6 @@ fn grid_past_the_end() -> BeatGridModel {
     raw.beats.push(GridBeat {
         at: consts::TRACK_SECONDS + period,
         ordinal: consts::TRACK_BEATS + 1,
-        confidence: Some(1.0),
     });
     raw.duration = Some(consts::TRACK_SECONDS + 2.0 * period);
     BeatGridModel::try_from(raw).expect("the extended grid holds together")
@@ -171,9 +153,6 @@ fn grid_a_quarter_beat_late() -> BeatGridModel {
     for beat in &mut raw.beats {
         beat.at += shift;
     }
-    for downbeat in &mut raw.downbeats {
-        downbeat.at += shift;
-    }
     BeatGridModel::try_from(raw).expect("the shifted grid holds together")
 }
 
@@ -185,17 +164,6 @@ fn grid_two_beats_off_the_bar() -> BeatGridModel {
         beats_per_bar: NonZeroU16::new(consts::TRACK_BEATS_PER_BAR).expect("a bar holds beats"),
         origin_beat_ordinal: 2,
     });
-    raw.downbeats = raw
-        .beats
-        .iter()
-        .skip(2)
-        .step_by(usize::from(consts::TRACK_BEATS_PER_BAR))
-        .map(|beat| GridDownbeat {
-            at: beat.at,
-            beat_ordinal: beat.ordinal,
-            confidence: Some(1.0),
-        })
-        .collect();
     BeatGridModel::try_from(raw).expect("the misplaced bars hold together")
 }
 

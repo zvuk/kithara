@@ -26,20 +26,19 @@ fn point_is_correctly_rounded_without_fixture_feature_unification() {
 }
 
 fn model(bpm: f64, start: f64, step: f64) -> BeatGridModel {
+    assert_eq!(SCHEMA_VERSION, 1);
     BeatGridModel::try_from(RawBeatGrid {
+        bpm,
         state: BeatGridState::Final,
         duration: None,
         meter: None,
         model_id: "data-only-consumer".to_owned(),
         beats: (0..8)
             .map(|ordinal| GridBeat {
-                confidence: None,
                 at: start + f64::from(ordinal) * step,
                 ordinal: i64::from(ordinal),
             })
             .collect(),
-        downbeats: Vec::new(),
-        bpm,
         schema_version: SCHEMA_VERSION,
         revision: 1,
     })
@@ -62,22 +61,30 @@ fn a_data_only_consumer_preserves_bpm_and_point_bits() {
 }
 
 #[kithara::test(native)]
-fn a_regular_document_cannot_supply_an_independent_period() {
+fn a_document_rejects_unknown_legacy_fields() {
     let before = model(120.0, 0.25, 0.5);
-    let mut wire = serde_json::to_value(before).expect("owning writer");
-    let regular = wire["beats"]["regular"]
-        .as_object_mut()
-        .expect("regular law");
-    regular.insert("period".to_owned(), serde_json::json!(0.4));
-    assert!(serde_json::from_value::<RawBeatGrid>(wire).is_err());
+    for (field, extra) in [
+        ("downbeats", serde_json::json!([])),
+        ("schema_version", serde_json::json!(1)),
+    ] {
+        let mut wire = serde_json::to_value(&before).expect("owning writer");
+        wire.as_object_mut()
+            .expect("wire document")
+            .insert(field.to_owned(), extra);
+        assert!(
+            serde_json::from_value::<RawBeatGrid>(wire).is_err(),
+            "{field}"
+        );
+    }
 }
 
 #[kithara::test(native)]
-fn a_regular_document_has_one_tempo_and_an_idempotent_round_trip() {
+fn a_regular_document_encodes_as_one_tuple_with_idempotent_round_trip() {
     let before = model(120.0, 0.25, 0.5);
     let first = serde_json::to_vec(&before).expect("owning writer");
     let value: serde_json::Value = serde_json::from_slice(&first).expect("document");
-    assert!(value["beats"]["regular"].get("period").is_none());
+    assert_eq!(value["v"], 1);
+    assert_eq!(value["beats"].as_array().map(Vec::len), Some(1));
     let after: BeatGridModel = serde_json::from_slice(&first).expect("owning reader");
     assert_eq!(before, after);
     assert_eq!(first, serde_json::to_vec(&after).expect("canonical writer"));
