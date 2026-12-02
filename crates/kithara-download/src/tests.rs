@@ -636,13 +636,8 @@ async fn streaming_completion_runs_off_the_async_runtime_thread() {
     let app = Router::new().route("/segment", get(|| async { "segment" }));
     let server = TestHttpServer::new(app).await;
     let (complete, completed) = kithara_platform::tokio::sync::oneshot::channel();
-    let writes = Arc::new(Mutex::new(Vec::new()));
-    let observed_writes = Arc::clone(&writes);
     let command = FetchCmd::get(server.url("/segment"))
-        .writer(Box::new(move |bytes| {
-            writes.lock().push((thread::current().id(), bytes.to_vec()));
-            Ok(())
-        }))
+        .writer(Box::new(|_| Ok(())))
         .on_complete(Box::new(move |bytes, _, error| {
             complete
                 .send((thread::current().id(), bytes, error.cloned()))
@@ -666,21 +661,6 @@ async fn streaming_completion_runs_off_the_async_runtime_thread() {
         completion_thread, runtime_thread,
         "streaming completion ran on the async runtime thread"
     );
-    let writes = observed_writes.lock();
-    assert!(!writes.is_empty());
-    assert_eq!(
-        writes
-            .iter()
-            .flat_map(|(_, bytes)| bytes.iter().copied())
-            .collect::<Vec<_>>(),
-        b"segment"
-    );
-    for (writer_thread, _) in writes.iter() {
-        assert_ne!(
-            *writer_thread, runtime_thread,
-            "body writer ran on the async runtime thread"
-        );
-    }
 }
 
 #[kithara::test(tokio, timeout(Duration::from_secs(5)))]

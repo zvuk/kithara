@@ -6,29 +6,32 @@ use std::{
 
 use kithara_bufpool::HasPool;
 use kithara_download::FetchCmd;
-use kithara_platform::{sync::Arc, tokio::sync::oneshot};
+use kithara_platform::{
+    sync::Arc,
+    tokio::task::{JoinHandle, spawn_sync},
+};
 
 use crate::{stream::HlsCoord, variant::PlanCtx};
 
 struct AcquiredBatch {
     turns: SessionTurns,
     commands: Vec<FetchCmd>,
-    io: kithara_download::Downloader,
 }
 
 impl Drop for AcquiredBatch {
-    // Uncollected commands retain resource writers after their receiver is dropped.
+    // An uncollected batch is dropped where its join handle dies, which may
+    // be the async runtime; its commands own resource writers.
     fn drop(&mut self) {
         if !self.commands.is_empty() {
             let commands = mem::take(&mut self.commands);
-            drop(self.io.run_io(move || drop(commands)));
+            drop(spawn_sync(move || drop(commands)));
         }
     }
 }
 
 struct Acquisition {
     generation: u64,
-    task: oneshot::Receiver<AcquiredBatch>,
+    task: JoinHandle<AcquiredBatch>,
 }
 
 #[derive(Default)]
@@ -61,9 +64,8 @@ impl Dispatch {
 
         let mut turns = mem::take(&mut self.turns);
         let owner = Arc::clone(coord);
-        let io = coord.config.downloader.clone();
         kithara_test_utils::kithara::probe_event!(acquisition_queued);
-        let task = coord.config.downloader.run_io(move || {
+        let task = spawn_sync(move || {
             let mut commands = if owner.cancel.is_cancelled() {
                 Vec::new()
             } else {
@@ -72,11 +74,7 @@ impl Dispatch {
             if owner.cancel.is_cancelled() {
                 commands.clear();
             }
-            AcquiredBatch {
-                turns,
-                commands,
-                io,
-            }
+            AcquiredBatch { turns, commands }
         });
         self.acquisition = Some(Acquisition { generation, task });
         if let Some(batch) = ready!(self.collect(cx)) {

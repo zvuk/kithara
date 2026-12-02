@@ -8,7 +8,7 @@ use std::{
 use kithara_platform::{
     time::{Instant, sleep},
     tokio,
-    tokio::sync::{mpsc, oneshot},
+    tokio::{sync::mpsc, task::JoinHandle},
 };
 use kithara_test_utils::kithara;
 
@@ -47,22 +47,11 @@ pub(crate) struct Registry {
     peers: Peers,
     slots: Slots,
     cancelled: CancelledBatch,
-    io: crate::io::IoWorker,
     // Keep ownership across the downloader's cancellation select.
-    settling_cancellations: Option<oneshot::Receiver<()>>,
+    settling_cancellations: Option<JoinHandle<()>>,
 }
 
 impl Registry {
-    pub(crate) fn new(io: crate::io::IoWorker) -> Self {
-        Self {
-            peers: Peers::default(),
-            slots: Slots::default(),
-            cancelled: CancelledBatch::default(),
-            io,
-            settling_cancellations: None,
-        }
-    }
-
     fn reschedule(&mut self) {
         self.slots
             .reschedule(|peer| self.peers.priority(peer), &mut self.cancelled);
@@ -78,7 +67,7 @@ impl Registry {
 
     async fn finish_cancellations(&mut self) {
         if self.settling_cancellations.is_none() {
-            self.settling_cancellations = mem::take(&mut self.cancelled).spawn(&self.io);
+            self.settling_cancellations = mem::take(&mut self.cancelled).spawn();
         }
         if let Some(task) = &mut self.settling_cancellations {
             let result = task.await;
@@ -206,7 +195,7 @@ impl Registry {
 impl Drop for Registry {
     fn drop(&mut self) {
         self.slots.cancel_all(&mut self.cancelled);
-        drop(mem::take(&mut self.cancelled).spawn(&self.io));
+        drop(mem::take(&mut self.cancelled).spawn());
     }
 }
 

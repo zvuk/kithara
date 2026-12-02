@@ -46,12 +46,9 @@ impl CancelledBatch {
         }
     }
 
-    pub(super) fn spawn(
-        self,
-        io: &crate::io::IoWorker,
-    ) -> Option<tokio::sync::oneshot::Receiver<()>> {
+    pub(super) fn spawn(self) -> Option<task::JoinHandle<()>> {
         (!self.is_empty()).then(|| {
-            io.submit(move || {
+            task::spawn_sync(move || {
                 for SlotEntry { cmd, peer_cancel } in self.0 {
                     deliver_cancelled_with_event(cmd, &peer_cancel);
                 }
@@ -114,7 +111,6 @@ impl BatchGroup {
 
 /// Spawn an HTTP fetch task for one command.
 fn spawn_fetch(inner: &DownloaderInner, internal: InternalCmd, peer_cancel: CancelToken) {
-    let io = inner.io.clone();
     let client = inner.config.client.clone();
     let soft_timeout = inner.config.soft_timeout;
     let inflight = inner.inflight.clone();
@@ -145,7 +141,6 @@ fn spawn_fetch(inner: &DownloaderInner, internal: InternalCmd, peer_cancel: Canc
 
     task::spawn(async move {
         let slow_bus = bus.clone();
-        let network_io = io.clone();
         let fetch = async move {
             let result = RequestContext::new(&client, &cancel, request_id, bus.as_ref())
                 .establish(cmd)
@@ -153,7 +148,6 @@ fn spawn_fetch(inner: &DownloaderInner, internal: InternalCmd, peer_cancel: Canc
             deliver(
                 request_id,
                 DeliveryContext {
-                    io: network_io,
                     result,
                     writer,
                     on_complete_cb,
@@ -181,7 +175,7 @@ fn spawn_fetch(inner: &DownloaderInner, internal: InternalCmd, peer_cancel: Canc
         )
         .await;
         if let Some(complete) = complete
-            && let Err(error) = io.submit(complete).await
+            && let Err(error) = task::spawn_sync(complete).await
         {
             tracing::error!(?request_id, %error, "streaming completion failed");
         }
@@ -228,7 +222,7 @@ where
 /// already cancelled — the classifier takes care of that) on the
 /// command's bus.
 ///
-/// Streaming commands reach this only from the transfer I/O worker.
+/// Streaming commands reach this only from the blocking pool.
 fn deliver_cancelled_with_event(internal: InternalCmd, peer_cancel: &CancelToken) {
     let request_id = internal.request_id;
     let bus = internal.bus.clone();

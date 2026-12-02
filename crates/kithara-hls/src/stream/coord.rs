@@ -345,6 +345,7 @@ where
         self.prepare_for_seek();
         let anchor = self.active_session().seek_time_anchor(position)?;
         self.signal().fire();
+        self.signal().wake_peer();
         Ok(anchor)
     }
 }
@@ -881,52 +882,6 @@ pub(super) mod tests {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    async fn occupy_transfer_worker(
-        downloader: &kithara_download::Downloader,
-    ) -> (
-        std::sync::mpsc::Sender<()>,
-        kithara_platform::tokio::sync::oneshot::Receiver<()>,
-    ) {
-        let (entered, started) = kithara_platform::tokio::sync::oneshot::channel();
-        let (release, released) = std::sync::mpsc::channel();
-        let worker = downloader.run_io(move || {
-            let _ = entered.send(());
-            let _ = released.recv();
-        });
-        started.await.expect("transfer worker occupied");
-        (release, worker)
-    }
-
-    #[kithara::test(native, flash(false), timeout(Duration::from_secs(5)))]
-    fn acquisition_progresses_with_the_only_blocking_worker_occupied() {
-        use std::future::poll_fn;
-
-        use kithara_download::Peer;
-
-        single_blocking_worker_test(async {
-            let (coord, _, _, _, _) = switch_coord_slots(AbrReason::ManualOverride, 1, 1);
-            let peer = activate_test_peer(coord);
-            let (release, occupied) = occupy_blocking_worker().await;
-            let acquired =
-                timeout(Duration::from_secs(1), poll_fn(|cx| peer.poll_next(cx, 1))).await;
-            release.send(()).expect("release blocking reader");
-            occupied.await.expect("blocking reader finished");
-
-            assert!(
-                acquired.is_ok(),
-                "acquisition depends on the reader's blocking pool"
-            );
-            assert_eq!(
-                acquired
-                    .expect("acquisition")
-                    .expect("segment command")
-                    .len(),
-                1
-            );
-        });
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
     fn activate_test_peer(
         coord: Arc<TestHlsCoord>,
     ) -> Arc<crate::peer::HlsPeer<crate::test_pools::TestPools>> {
@@ -940,47 +895,49 @@ pub(super) mod tests {
         peer
     }
 
-    #[kithara::test(tokio, native, flash(false), timeout(Duration::from_secs(5)))]
-    async fn completed_acquisition_releases_its_claim_off_runtime_on_teardown() {
+    #[kithara::test(native, flash(false), timeout(Duration::from_secs(5)))]
+    fn completed_acquisition_releases_its_claim_off_runtime_on_teardown() {
         use std::task::{Context, Waker};
 
         use kithara_download::Peer;
+        use kithara_platform::tokio::task::spawn_sync;
         use kithara_test_utils::test::usdt;
 
-        let (coord, _, _, _, slots) = switch_coord_slots(AbrReason::ManualOverride, 1, 1);
-        let io = coord.config.downloader.clone();
-        let peer = activate_test_peer(Arc::clone(&coord));
-        let (release, occupied) = occupy_transfer_worker(&io).await;
-        let scope = usdt::scope();
-        assert!(
-            peer.poll_next(&mut Context::from_waker(Waker::noop()), 1)
-                .is_pending()
-        );
-        release.send(()).expect("release transfer queue");
-        occupied.await.expect("transfer worker released");
-        io.run_io(|| {})
-            .await
-            .expect("acquisition result published");
+        single_blocking_worker_test(async {
+            let (coord, _, _, _, slots) = switch_coord_slots(AbrReason::ManualOverride, 1, 1);
+            let peer = activate_test_peer(Arc::clone(&coord));
+            let (release, occupied) = occupy_blocking_worker().await;
+            let scope = usdt::scope();
+            assert!(
+                peer.poll_next(&mut Context::from_waker(Waker::noop()), 1)
+                    .is_pending()
+            );
+            release.send(()).expect("release blocking worker");
+            occupied.await.expect("blocking worker released");
+            spawn_sync(|| {})
+                .await
+                .expect("acquisition result published");
 
-        coord.cancel.cancel();
-        assert!(
-            peer.poll_next(&mut Context::from_waker(Waker::noop()), 1)
-                .is_ready()
-        );
-        io.run_io(|| {}).await.expect("claim cleanup finished");
+            coord.cancel.cancel();
+            assert!(
+                peer.poll_next(&mut Context::from_waker(Waker::noop()), 1)
+                    .is_ready()
+            );
+            spawn_sync(|| {}).await.expect("claim cleanup finished");
 
-        assert!(
-            !slots[0].is_downloading(),
-            "completed acquisition stranded its claim"
-        );
-        let released = scope.events_of("segment_claim_released");
-        drop(scope);
-        assert_eq!(released.len(), 1);
-        assert_ne!(
-            released[0].thread,
-            kithara_platform::thread::current().id(),
-            "acquisition result dropped its writer on Tokio"
-        );
+            assert!(
+                !slots[0].is_downloading(),
+                "completed acquisition stranded its claim"
+            );
+            let released = scope.events_of("segment_claim_released");
+            drop(scope);
+            assert_eq!(released.len(), 1);
+            assert_ne!(
+                released[0].thread,
+                kithara_platform::thread::current().id(),
+                "acquisition result dropped its writer on Tokio"
+            );
+        });
     }
 
     #[kithara::test(native, flash(false), timeout(Duration::from_secs(5)))]
@@ -997,9 +954,8 @@ pub(super) mod tests {
 
         single_blocking_worker_test(async {
             let (coord, _, _, _, slots) = switch_coord_slots(AbrReason::ManualOverride, 1, 1);
-            let downloader = coord.config.downloader.clone();
             let peer = activate_test_peer(Arc::clone(&coord));
-            let (release, occupied) = occupy_transfer_worker(&downloader).await;
+            let (release, occupied) = occupy_blocking_worker().await;
             let _scope = usdt::scope();
             assert!(
                 peer.poll_next(&mut Context::from_waker(Waker::noop()), 1)
@@ -1013,8 +969,7 @@ pub(super) mod tests {
             release.send(()).expect("release blocking worker");
             occupied.await.expect("worker released");
             if cancel_track {
-                downloader
-                    .run_io(|| {})
+                kithara_platform::tokio::task::spawn_sync(|| {})
                     .await
                     .expect("acquisition queue drained");
                 assert_eq!(usdt::count("dispatch_from"), 0, "teardown dispatched work");
@@ -1040,7 +995,6 @@ pub(super) mod tests {
 
         single_blocking_worker_test(async {
             let (coord, _, _, _, slots) = switch_coord_slots(AbrReason::ManualOverride, 1, 1);
-            let downloader = coord.config.downloader.clone();
             let peer = activate_test_peer(coord);
             let _scope = usdt::scope();
             let mut command = poll_fn(|cx| peer.poll_next(cx, 1))
@@ -1050,7 +1004,7 @@ pub(super) mod tests {
                 .expect("segment command");
             command.take_writer().expect("segment writer")(&[0x5c; 8]).expect("segment bytes");
             let initial_dispatches = usdt::count("dispatch_from");
-            let (release, occupied) = occupy_transfer_worker(&downloader).await;
+            let (release, occupied) = occupy_blocking_worker().await;
             assert!(
                 peer.poll_next(&mut Context::from_waker(Waker::noop()), 1)
                     .is_pending()
@@ -1664,6 +1618,107 @@ pub(super) mod tests {
         assert_eq!(reader.transition(), current);
         assert!(coord.abort_variant(current));
         assert!(current_cancel.is_cancelled());
+    }
+
+    /// A peer parked on an unchanged dispatch generation re-plans only when the
+    /// generation moves, so a transition that changes what the peer serves has to
+    /// move it.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn dispatch_generation_after(coord: &Arc<TestHlsCoord>, act: impl FnOnce()) -> (u64, u64) {
+        let _peer = activate_test_peer(Arc::clone(coord));
+        let before = coord.dispatch_generation();
+        act();
+        (before, coord.dispatch_generation())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[kithara::test(tokio, native)]
+    async fn aborting_the_incoming_variant_reopens_a_parked_peer() {
+        let (coord, _bus, _ctx, _abr_state) = switch_coord();
+        let transition = prepare_incoming(&coord, incremental_profile(32))
+            .expect("prepare incoming")
+            .expect("pending switch");
+
+        let (before, after) =
+            dispatch_generation_after(&coord, || assert!(coord.abort_variant(transition)));
+
+        assert_ne!(before, after, "abort left the peer parked");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[kithara::test(tokio, native)]
+    async fn taking_the_prepared_reader_reopens_a_parked_peer() {
+        let (coord, _bus, ctx, _abr_state) = switch_coord();
+        let transition = prepare_incoming(&coord, incremental_profile(32))
+            .expect("prepare incoming")
+            .expect("pending switch");
+        let mut command = coord
+            .dispatch_incoming(&ctx, 1)
+            .pop()
+            .expect("incoming fetch");
+        command.take_writer().expect("streaming writer")(&[1; 32]).expect("construction bytes");
+
+        let (before, after) = dispatch_generation_after(&coord, || {
+            assert!(matches!(
+                coord
+                    .take_prepared_variant_reader(transition)
+                    .expect("take ready reader"),
+                VariantReaderTake::Ready(_)
+            ));
+        });
+
+        assert_ne!(before, after, "taking the reader left the peer parked");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[kithara::test(tokio, native)]
+    async fn promoting_the_incoming_variant_reopens_a_parked_peer() {
+        let (coord, _bus, ctx, _abr_state) = switch_coord();
+        let transition = prepare_incoming(&coord, incremental_profile(32))
+            .expect("prepare incoming")
+            .expect("pending switch");
+        take_ready_incremental_reader(&coord, &ctx, transition);
+
+        let (before, after) = dispatch_generation_after(&coord, || {
+            assert_eq!(
+                coord.promote_planned_variant(transition),
+                VariantPromotion::Promoted
+            );
+        });
+
+        assert_ne!(before, after, "promotion left the peer parked");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[kithara::test(tokio, native)]
+    async fn a_deferred_promotion_leaves_the_peer_parked() {
+        let (coord, _bus, _ctx, _abr_state) = switch_coord();
+        let transition = prepare_incoming(&coord, incremental_profile(32))
+            .expect("prepare incoming")
+            .expect("pending switch");
+
+        let (before, after) = dispatch_generation_after(&coord, || {
+            assert_eq!(
+                coord.promote_planned_variant(transition),
+                VariantPromotion::Deferred
+            );
+        });
+
+        assert_eq!(before, after, "a deferral changed nothing the peer serves");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[kithara::test(tokio, native)]
+    async fn seeking_to_a_time_reopens_a_parked_peer() {
+        let (coord, _bus, _ctx, _abr_state) = switch_coord();
+
+        let (before, after) = dispatch_generation_after(&coord, || {
+            coord
+                .seek_time_anchor(Duration::from_millis(100))
+                .expect("seek inside the first segment");
+        });
+
+        assert_ne!(before, after, "a seek left the peer parked");
     }
 
     #[kithara::test(tokio)]

@@ -1,4 +1,3 @@
-use futures::StreamExt;
 use kithara_abr::{AbrController, AbrPeerId, BandwidthSource};
 use kithara_events::EventBus;
 use kithara_net::{NetError, Retryability};
@@ -10,9 +9,8 @@ use kithara_platform::{
 use kithara_test_utils::kithara;
 
 use crate::{
-    BodyStream, CancelReason, DownloaderEvent, RequestId,
+    CancelReason, DownloaderEvent, RequestId,
     cmd::{FetchCmd, OnCompleteFn, OnResponseFn, WriterFn},
-    io::IoWorker,
     peer::ResponseTarget,
     response::FetchResponse,
 };
@@ -77,7 +75,6 @@ impl Cancellation<'_> {
 /// completion callback), the `bus` for telemetry, and the three nested cancel
 /// tokens (peer, epoch, downloader) used to classify cancellation reasons.
 pub(crate) struct DeliveryContext<'a> {
-    pub(crate) io: IoWorker,
     pub(crate) cancellation: Cancellation<'a>,
     pub(crate) peer_id: AbrPeerId,
     pub(crate) abr: Arc<AbrController>,
@@ -112,7 +109,6 @@ pub(crate) async fn deliver(
         started,
         bus,
         cancellation,
-        io,
     } = ctx;
     let (bytes, headers, error) = match target {
         ResponseTarget::Channel(tx) => {
@@ -127,21 +123,12 @@ pub(crate) async fn deliver(
             return None;
         }
         ResponseTarget::Streaming => match (result, writer) {
-            (Ok(resp), Some(writer)) => {
+            (Ok(resp), Some(mut writer)) => {
                 let headers = resp.headers.clone();
-                let response_headers = headers.clone();
-                let writer = io
-                    .submit(move || {
-                        if let Some(cb) = on_response_cb {
-                            cb(&response_headers);
-                        }
-                        writer
-                    })
-                    .await;
-                let write_result = match writer {
-                    Ok(writer) => write_body(resp.body, writer, &io).await,
-                    Err(error) => Err(NetError::Decode(error.to_string())),
-                };
+                if let Some(cb) = on_response_cb {
+                    cb(&headers);
+                }
+                let write_result = resp.body.write_all(|chunk| writer(chunk)).await;
                 let elapsed = started.elapsed();
                 match write_result {
                     Ok(total) => {
@@ -178,40 +165,6 @@ pub(crate) async fn deliver(
         },
     };
     on_complete_cb.map(move |cb| move || cb(bytes, headers.as_ref(), error.as_ref()))
-}
-
-async fn write_body(
-    mut body: BodyStream,
-    mut writer: WriterFn,
-    io: &IoWorker,
-) -> Result<u64, NetError> {
-    let mut total = 0;
-    let result = loop {
-        let Some(chunk) = body.next().await else {
-            break Ok(total);
-        };
-        let chunk = match chunk {
-            Ok(chunk) => chunk,
-            Err(error) => break Err(error),
-        };
-        let length = chunk.len() as u64;
-        let (next_writer, written) = io
-            .submit(move || {
-                let written = writer(&chunk);
-                (writer, written)
-            })
-            .await
-            .map_err(|error| NetError::Decode(error.to_string()))?;
-        writer = next_writer;
-        if let Err(error) = written {
-            break Err(NetError::Decode(error.to_string()));
-        }
-        total += length;
-    };
-    io.submit(move || drop(writer))
-        .await
-        .map_err(|error| NetError::Decode(error.to_string()))?;
-    result
 }
 
 /// Publish `RequestFailed` (network error) or `RequestCancelled`
@@ -263,68 +216,5 @@ pub(crate) fn deliver_cancelled(target: ResponseTarget, mut cmd: FetchCmd) {
                 cb(0, None, Some(&err));
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use bytes::Bytes;
-    use futures::StreamExt;
-    use kithara_platform::{
-        CancelToken,
-        sync::{Arc, Mutex},
-        time::Duration,
-        tokio::{sync::oneshot, task},
-    };
-    use kithara_test_utils::kithara;
-
-    use super::{BodyStream, IoWorker, WriterFn, write_body};
-
-    #[kithara::test(tokio, native, flash(false), timeout(Duration::from_secs(5)))]
-    async fn body_writes_preserve_order_and_backpressure() {
-        let polled = Arc::new(AtomicUsize::new(0));
-        let observed = Arc::clone(&polled);
-        let chunks = futures::stream::iter([
-            Ok(Bytes::from_static(b"first")),
-            Ok(Bytes::from_static(b"second")),
-        ])
-        .inspect(move |_| {
-            observed.fetch_add(1, Ordering::SeqCst);
-        });
-        let chunks =
-            kithara_net::ByteStream::new(kithara_net::Headers::default(), Box::pin(chunks));
-        let body = BodyStream::wrap_http(chunks, CancelToken::never().into(), None);
-        let writes = Arc::new(Mutex::new(Vec::new()));
-        let observed_writes = Arc::clone(&writes);
-        let (entered, started) = oneshot::channel();
-        let mut entered = Some(entered);
-        let (release, released) = std::sync::mpsc::channel();
-        let writer: WriterFn = Box::new(move |chunk| {
-            writes.lock().push(chunk.to_vec());
-            if let Some(entered) = entered.take() {
-                let _ = entered.send(());
-                released.recv().map_err(std::io::Error::other)?;
-            }
-            Ok(())
-        });
-        let io = IoWorker::default();
-        let transfer = task::spawn(async move { write_body(body, writer, &io).await });
-        started.await.expect("first write started");
-        assert_eq!(
-            polled.load(Ordering::SeqCst),
-            1,
-            "the body polled past an unfinished write"
-        );
-        release.send(()).expect("release first write");
-        assert_eq!(
-            transfer.await.expect("transfer task").expect("body writes"),
-            11
-        );
-        assert_eq!(
-            *observed_writes.lock(),
-            vec![b"first".to_vec(), b"second".to_vec()]
-        );
     }
 }

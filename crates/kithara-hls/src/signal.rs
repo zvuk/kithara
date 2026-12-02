@@ -169,7 +169,6 @@ impl SizeSignal {
                 }
                 Err(e) => return Err(e),
             }
-            kithara::probe_event!(construction_wait_parked);
             self.wait_timeout(since, Self::READER_REAIM_INTERVAL);
         }
     }

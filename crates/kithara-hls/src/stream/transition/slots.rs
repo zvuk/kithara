@@ -156,7 +156,15 @@ where
         }
         self.discard_incoming(&mut state, true);
         drop(state);
+        self.reopen_parked_peer();
         true
+    }
+
+    /// A transition changed which sessions the peer serves, so a peer parked on an
+    /// unchanged dispatch generation has to plan again. Call it with no transition
+    /// lock held: the peer's state lock has the opposite order.
+    fn reopen_parked_peer(&self) {
+        self.signal().wake_peer();
     }
 
     pub(crate) fn active_session(&self) -> Arc<HlsSession<S>> {
@@ -365,6 +373,14 @@ where
         &self,
         transition: VariantTransition,
     ) -> VariantPromotion {
+        let promotion = self.promote_incoming(transition);
+        if promotion != VariantPromotion::Deferred {
+            self.reopen_parked_peer();
+        }
+        promotion
+    }
+
+    fn promote_incoming(&self, transition: VariantTransition) -> VariantPromotion {
         let mut state = self.sessions.transition.lock();
         let Some(slot) = state.incoming.as_ref() else {
             return VariantPromotion::Stale;
@@ -439,7 +455,7 @@ where
         &self,
         transition: VariantTransition,
     ) -> StreamResult<VariantReaderTake> {
-        let mut wake_when_unlocked: Option<Arc<HlsSession<S>>> = None;
+        let mut wake_when_unlocked = false;
         let mut state = self.sessions.transition.lock();
         let result = if let Some(slot) = state.incoming.as_mut() {
             if slot.transition != transition {
@@ -454,6 +470,7 @@ where
                     }
                     PendingAbrClaim::Locked(_) | PendingAbrClaim::Absent => {
                         self.discard_incoming(&mut state, true);
+                        wake_when_unlocked = true;
                         Ok(VariantReaderTake::Stale)
                     }
                     PendingAbrClaim::Ready(claim)
@@ -461,19 +478,26 @@ where
                             || self.variant_index() != transition.active_variant().get() =>
                     {
                         self.discard_incoming(&mut state, true);
+                        wake_when_unlocked = true;
                         Ok(VariantReaderTake::Stale)
                     }
                     PendingAbrClaim::Ready(_) => match slot.session.is_ready() {
                         Ok(false) => {
-                            wake_when_unlocked = Some(Arc::clone(&slot.session));
+                            wake_when_unlocked = true;
                             Ok(VariantReaderTake::Preparing)
                         }
-                        Ok(true) => Ok(slot
-                            .reader
-                            .take()
-                            .map_or(VariantReaderTake::Taken, VariantReaderTake::Ready)),
+                        Ok(true) => {
+                            Ok(slot
+                                .reader
+                                .take()
+                                .map_or(VariantReaderTake::Taken, |reader| {
+                                    wake_when_unlocked = true;
+                                    VariantReaderTake::Ready(reader)
+                                }))
+                        }
                         Err(error) => {
                             self.discard_incoming(&mut state, true);
+                            wake_when_unlocked = true;
                             Err(error)
                         }
                     },
@@ -484,8 +508,8 @@ where
             Ok(VariantReaderTake::Stale)
         };
         drop(state);
-        if let Some(session) = wake_when_unlocked {
-            session.wake_peer_for_readiness();
+        if wake_when_unlocked {
+            self.reopen_parked_peer();
         }
         result
     }

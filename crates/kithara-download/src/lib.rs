@@ -11,7 +11,6 @@ mod cmd;
 mod config;
 mod downloader;
 mod event;
-mod io;
 mod peer;
 mod registry;
 mod request;

@@ -7,7 +7,7 @@ use url::Url;
 
 use crate::{RequestMethod, RequestPriority};
 
-/// Per-command body writer. Native calls run in order on the downloader's I/O thread.
+/// Per-command body writer. Downloader calls it for each chunk.
 pub type WriterFn = Box<dyn FnMut(&[u8]) -> io::Result<()> + Send>;
 
 /// Per-command response callback. Fires once on the streaming path
@@ -18,7 +18,7 @@ pub type WriterFn = Box<dyn FnMut(&[u8]) -> io::Result<()> + Send>;
 /// first byte already sees a populated coord.
 pub type OnResponseFn = Box<dyn FnOnce(&Headers) + Send>;
 
-/// Per-command streaming completion handler. On native, it runs on the I/O thread, including
+/// Per-command streaming completion handler. On native, it runs on the blocking pool, including
 /// cancellation before dispatch. A started request awaits the handler before releasing its slot.
 ///
 /// Receives `(bytes_written, response_headers, error)`. Headers are

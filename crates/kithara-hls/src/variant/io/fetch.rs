@@ -43,38 +43,33 @@ where
                 return None;
             }
             AcquisitionResult::Joined(reader) => {
-                let io = self.config.downloader.clone();
                 drop(tokio::task::spawn(async move {
                     let released = tokio::select! {
                         biased;
                         () = cancel.cancelled() => false,
                         () = reader.writer_released() => true,
                     };
-                    let settled = io
-                        .run_io(move || {
-                            kithara_test_utils::kithara::probe_event!(
-                                joined_writer_released,
-                                released
-                            );
-                            if released && !cancel.is_cancelled() {
-                                match reader.status() {
-                                    ResourceStatus::Committed {
-                                        final_len: Some(length),
-                                    } => {
-                                        handle.into_loaded(length);
-                                    }
-                                    ResourceStatus::Committed { final_len: None } => {
-                                        handle.into_loaded_no_apply();
-                                    }
-                                    _ => drop(handle),
+                    let settled = tokio::task::spawn_sync(move || {
+                        kithara_test_utils::kithara::probe_event!(joined_writer_released, released);
+                        if released && !cancel.is_cancelled() {
+                            match reader.status() {
+                                ResourceStatus::Committed {
+                                    final_len: Some(length),
+                                } => {
+                                    handle.into_loaded(length);
                                 }
-                            } else {
-                                drop(handle);
+                                ResourceStatus::Committed { final_len: None } => {
+                                    handle.into_loaded_no_apply();
+                                }
+                                _ => drop(handle),
                             }
-                            signal.fire();
-                            signal.wake_peer();
-                        })
-                        .await;
+                        } else {
+                            drop(handle);
+                        }
+                        signal.fire();
+                        signal.wake_peer();
+                    })
+                    .await;
                     if let Err(error) = settled {
                         tracing::error!(%error, "joined resource settlement failed");
                     }
