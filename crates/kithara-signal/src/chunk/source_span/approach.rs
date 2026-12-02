@@ -1,9 +1,12 @@
-use std::num::NonZeroU128;
+use std::{cmp::Ordering, num::NonZeroU128};
 
 use num_traits::ToPrimitive;
 
-use super::{affine::Affine, ratio::Ratio};
-use crate::ExponentialApproach;
+use super::{
+    affine::Affine,
+    ratio::{Ratio, divisor},
+};
+use crate::{ExponentialApproach, consts};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Approach {
@@ -56,5 +59,160 @@ impl Approach {
             return None;
         }
         Some(self)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Dyadic {
+    num: u128,
+    bits: u32,
+}
+
+#[derive(Clone, Copy)]
+enum TransientSign {
+    Add,
+    Subtract,
+}
+
+pub(super) fn u128_to_f64(value: u128) -> Option<f64> {
+    u64::try_from(value).map_or_else(|_| value.to_f64(), |small| small.to_f64())
+}
+
+pub(super) fn pow2_neg_f64(shift: u32) -> f64 {
+    f64::from_bits(u64::from(consts::F64_EXP_BIAS - shift) << consts::F64_MANTISSA_BITS)
+}
+
+/// Decodes a strictly positive normal `f64` directly into reduced dyadic form
+/// `(numerator, den_bits)` representing `numerator / 2^den_bits`.
+pub(super) fn decode_positive_dyadic(value: f64) -> Option<(u128, u32)> {
+    const EXP_MASK: u32 = 0x7ff;
+    const SIGN_SHIFT: u32 = u64::BITS - 1;
+    const MANTISSA_BITS: u32 = consts::F64_MANTISSA_BITS;
+    const IMPLICIT_BIT: u64 = 1u64 << MANTISSA_BITS;
+    const MANTISSA_MASK: u64 = IMPLICIT_BIT - 1;
+    const DECODE_BIAS: u32 = consts::F64_EXP_BIAS + MANTISSA_BITS;
+    const MAX_POS_EXP: u32 = u128::BITS - 1 - MANTISSA_BITS;
+
+    let bits = value.to_bits();
+    if (bits >> SIGN_SHIFT) != 0 {
+        return None;
+    }
+    let raw_exp = u32::try_from((bits >> MANTISSA_BITS) & u64::from(EXP_MASK)).ok()?;
+    if raw_exp == 0 || raw_exp == EXP_MASK {
+        return None;
+    }
+    let mantissa = IMPLICIT_BIT | (bits & MANTISSA_MASK);
+    if raw_exp < DECODE_BIAS {
+        let neg_exp = DECODE_BIAS - raw_exp;
+        let reduction = mantissa.trailing_zeros().min(neg_exp);
+        let den_bits = neg_exp - reduction;
+        if den_bits >= u128::BITS {
+            return None;
+        }
+        Some((u128::from(mantissa >> reduction), den_bits))
+    } else {
+        let pos_exp = raw_exp - DECODE_BIAS;
+        if pos_exp > MAX_POS_EXP {
+            return None;
+        }
+        Some((u128::from(mantissa) << pos_exp, 0))
+    }
+}
+
+/// Rounds dyadic `numerator / 2^den_bits` to the nearest Q32 lattice point,
+/// breaking exact midpoints upward.
+pub(super) fn nearest_q32_dyadic(numerator: u128, den_bits: u32) -> Option<u128> {
+    if den_bits <= consts::Q32_SHIFT {
+        let shift = consts::Q32_SHIFT - den_bits;
+        if numerator.leading_zeros() < shift {
+            return None;
+        }
+        Some(numerator << shift)
+    } else {
+        let shift = den_bits - consts::Q32_SHIFT;
+        let half_bit = (numerator >> (shift - 1)) & 1;
+        Some((numerator >> shift) + half_bit)
+    }
+}
+
+fn apply_sign(first: u128, second: u128, sign: TransientSign) -> Option<u128> {
+    match sign {
+        TransientSign::Add => first.checked_add(second),
+        TransientSign::Subtract => first.checked_sub(second),
+    }
+}
+
+fn combine_dyadic(linear: Dyadic, correction: Dyadic, sign: TransientSign) -> Option<Dyadic> {
+    match linear.bits.cmp(&correction.bits) {
+        Ordering::Equal => Some(Dyadic {
+            num: apply_sign(linear.num, correction.num, sign)?,
+            bits: linear.bits,
+        }),
+        Ordering::Greater => {
+            let shift = linear.bits - correction.bits;
+            if correction.num.leading_zeros() < shift {
+                return None;
+            }
+            Some(Dyadic {
+                num: apply_sign(linear.num, correction.num << shift, sign)?,
+                bits: linear.bits,
+            })
+        }
+        Ordering::Less => {
+            let shift = correction.bits - linear.bits;
+            if linear.num.leading_zeros() < shift {
+                return None;
+            }
+            Some(Dyadic {
+                num: apply_sign(linear.num << shift, correction.num, sign)?,
+                bits: correction.bits,
+            })
+        }
+    }
+}
+
+/// Combines linear dyadic advance `linear_num / 2^t_bits` with signed finite
+/// `transient` and rounds ties-upward to Q32 units.
+pub(super) fn advance_q32(linear_num: u128, t_bits: u32, transient: f64) -> Option<u128> {
+    if transient == 0.0 {
+        return nearest_q32_dyadic(linear_num, t_bits);
+    }
+    let (c_num, c_bits) = decode_positive_dyadic(transient.abs())?;
+    let cancel = linear_num.trailing_zeros().min(t_bits);
+    let linear = Dyadic {
+        num: linear_num >> cancel,
+        bits: t_bits - cancel,
+    };
+    let correction = Dyadic {
+        num: c_num,
+        bits: c_bits,
+    };
+    let sign = if transient < 0.0 {
+        TransientSign::Subtract
+    } else {
+        TransientSign::Add
+    };
+    let combined = combine_dyadic(linear, correction, sign)?;
+    nearest_q32_dyadic(combined.num, combined.bits)
+}
+
+/// Converts `num / den` (`den = den_odd * 2^k`) to the exact `f64` bit pattern
+/// of the reduced coprime quotient `(num / g).to_f64() / (den / g).to_f64()`.
+pub(super) fn exact_ratio_f64(num: u128, den: u128, den_odd: u128, scale: f64) -> Option<f64> {
+    const EXACT_INT_LIMIT: u128 = 1u128 << f64::MANTISSA_DIGITS;
+    if num == 0 {
+        return Some(0.0);
+    }
+    if den_odd == 1 {
+        return Some(u128_to_f64(num)? * scale);
+    }
+    if den_odd < EXACT_INT_LIMIT && (num >> num.trailing_zeros()) < EXACT_INT_LIMIT {
+        return Some(u128_to_f64(num)? / scale);
+    }
+    let common = divisor(num, den_odd);
+    if common == 1 {
+        Some(u128_to_f64(num)? / scale)
+    } else {
+        Some(u128_to_f64(num / common)? / u128_to_f64(den / common)?)
     }
 }

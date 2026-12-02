@@ -1,11 +1,13 @@
+use std::num::NonZeroU128;
+
 use num_traits::ToPrimitive;
 
 use super::{
-    approach::Approach,
+    approach::{Approach, advance_q32, exact_ratio_f64, pow2_neg_f64, u128_to_f64},
     mapping::{Mapping, Rational},
     ratio::Ratio,
 };
-use crate::consts;
+use crate::{ExponentialApproach, consts};
 
 /// One output frame's exact source coordinate: the decoded-source frame it
 /// falls in, the fraction past that frame, and the source advance to the next
@@ -46,22 +48,36 @@ struct RationalSteps {
     change_rest: u128,
 }
 
+/// Prepared exponential-approach cursor stepping `(whole, rest)` over a fixed
+/// common denominator `D = lcm(pos(0).denominator, S.denominator)`.
 #[derive(Clone, Copy, Debug)]
 struct ApproachSteps {
-    mapping: Approach,
+    curve: ExponentialApproach,
+    elapsed_base: u64,
     frame: u64,
-    current: Ratio,
+    t_num: u128,
+    t_bits: u32,
+    has_transient: bool,
+    q_shift: u32,
+    linear_num: u128,
+    current_q: u128,
+    whole: u128,
+    rest: u128,
+    denominator: u128,
+    den_odd: u128,
+    den_scale: f64,
+    step_num: u128,
+    step_den_odd: u128,
+    step_shift: u32,
+    step_scale: f64,
+    d_scale: u128,
 }
 
 impl SourceSteps {
     pub(super) fn new(mapping: Mapping) -> Option<Self> {
         Some(Self(match mapping {
             Mapping::Rational(rational) => State::Rational(RationalSteps::new(rational)?),
-            Mapping::Approach(mapping) => State::Approach(ApproachSteps {
-                mapping,
-                frame: 0,
-                current: mapping.ratio_at(0)?,
-            }),
+            Mapping::Approach(mapping) => State::Approach(ApproachSteps::new(mapping)?),
         }))
     }
 
@@ -75,14 +91,6 @@ impl SourceSteps {
     }
 }
 
-fn u128_to_f64(value: u128) -> Option<f64> {
-    u64::try_from(value).map_or_else(|_| value.to_f64(), |small| small.to_f64())
-}
-
-fn pow2_neg_f64(shift: u32) -> f64 {
-    f64::from_bits(u64::from(consts::F64_EXP_BIAS - shift) << consts::F64_MANTISSA_BITS)
-}
-
 fn div_rem_by_denominator(value: u128, denominator: u128, den_is_pow2: bool) -> (u128, u128) {
     if value == 0 {
         (0, 0)
@@ -94,6 +102,70 @@ fn div_rem_by_denominator(value: u128, denominator: u128, den_is_pow2: bool) -> 
     } else {
         (value / denominator, value % denominator)
     }
+}
+
+fn headroom_add(rest: u128, add: u128, denominator: u128) -> (u128, u128) {
+    let headroom = denominator - rest;
+    if add >= headroom {
+        (add - headroom, 1)
+    } else {
+        (rest + add, 0)
+    }
+}
+
+fn div_rem_shifted_odd(adv_num: u128, den_odd: u128, shift: u32) -> (u128, u128) {
+    let low_mask = (1u128 << shift) - 1;
+    if den_odd == 1 {
+        return (adv_num >> shift, adv_num & low_mask);
+    }
+    let shifted = adv_num >> shift;
+    let low = adv_num & low_mask;
+    if let (Ok(shifted_u64), Ok(den_odd_u64)) = (u64::try_from(shifted), u64::try_from(den_odd)) {
+        let whole = u128::from(shifted_u64 / den_odd_u64);
+        let rem = (u128::from(shifted_u64 % den_odd_u64) << shift) | low;
+        return (whole, rem);
+    }
+    let whole = shifted / den_odd;
+    let rem = ((shifted % den_odd) << shift) | low;
+    (whole, rem)
+}
+
+fn prepare_denominator(den: NonZeroU128) -> Option<(u128, u128, u32, f64)> {
+    let value = den.get();
+    let shift = value.trailing_zeros();
+    let odd = value >> shift;
+    let scale = if odd == 1 {
+        pow2_neg_f64(shift)
+    } else {
+        u128_to_f64(value)?
+    };
+    Some((value, odd, shift, scale))
+}
+
+fn prepare_step_ratio(scale: Ratio, q_shift: u32) -> Option<Ratio> {
+    let q_unit = NonZeroU128::new(1u128 << q_shift)?;
+    scale.mul(Ratio::new(1, q_unit)?)
+}
+
+fn initial_advance_q(
+    curve: ExponentialApproach,
+    elapsed: u64,
+    linear_num: u128,
+    t_bits: u32,
+) -> Option<(bool, u32, u128)> {
+    let has_transient = curve.time_constant() != 0.0 && curve.initial() != curve.target();
+    let q_shift = if has_transient {
+        consts::Q32_SHIFT
+    } else {
+        t_bits.min(consts::Q32_SHIFT)
+    };
+    let transient = if has_transient {
+        curve.transient_advance(elapsed.to_f64()?)?
+    } else {
+        0.0
+    };
+    let q32 = advance_q32(linear_num, t_bits, transient)?;
+    Some((has_transient, q_shift, q32 >> (consts::Q32_SHIFT - q_shift)))
 }
 
 impl RationalSteps {
@@ -155,12 +227,10 @@ impl RationalSteps {
             advance: self.advance,
         };
         self.whole = self.whole.checked_add(self.step_whole)?;
-        let headroom = self.denominator - self.rest;
-        if self.step_rest >= headroom {
-            self.rest = self.step_rest - headroom;
+        let (next_rest, carry) = headroom_add(self.rest, self.step_rest, self.denominator);
+        self.rest = next_rest;
+        if carry != 0 {
             self.whole = self.whole.checked_add(1)?;
-        } else {
-            self.rest += self.step_rest;
         }
         if self.change != 0 {
             self.accelerate()?;
@@ -183,13 +253,10 @@ impl RationalSteps {
         } else {
             self.step = self.step.checked_add(change)?;
             self.step_whole += self.change_whole;
-            let headroom = self.denominator - self.step_rest;
-            if self.change_rest >= headroom {
-                self.step_rest = self.change_rest - headroom;
-                self.step_whole += 1;
-            } else {
-                self.step_rest += self.change_rest;
-            }
+            let (next_rest, carry) =
+                headroom_add(self.step_rest, self.change_rest, self.denominator);
+            self.step_rest = next_rest;
+            self.step_whole += carry;
         }
         self.advance = self.fraction_of(self.step)?;
         Some(())
@@ -197,18 +264,93 @@ impl RationalSteps {
 }
 
 impl ApproachSteps {
-    fn next_step(&mut self) -> Option<SourceStep> {
+    fn new(mapping: Approach) -> Option<Self> {
+        let t_ratio = Ratio::try_from(mapping.curve.target()).ok()?;
+        let t_num = t_ratio.numerator;
+        let t_bits = t_ratio.denominator.trailing_zeros();
+        let linear_num = t_num.checked_mul(u128::from(mapping.elapsed))?;
+        let pos_0 = mapping.ratio_at(0)?;
+        let (has_transient, q_shift, current_q) =
+            initial_advance_q(mapping.curve, mapping.elapsed, linear_num, t_bits)?;
+
+        let step_ratio = prepare_step_ratio(mapping.affine.scale, q_shift)?;
+        let (step_den, step_den_odd, step_shift, step_scale) =
+            prepare_denominator(step_ratio.denominator)?;
+
+        let denominator_nz = Ratio::common(pos_0.denominator, step_ratio.denominator)?;
+        let (denominator, den_odd, _, den_scale) = prepare_denominator(denominator_nz)?;
+
+        let pos_den = pos_0.denominator.get();
+        let (whole, pos_rem) =
+            div_rem_by_denominator(pos_0.numerator, pos_den, pos_den.is_power_of_two());
+        let rest = pos_rem * (denominator / pos_den);
+        let d_scale = denominator / step_den;
+
+        Some(Self {
+            curve: mapping.curve,
+            elapsed_base: mapping.elapsed,
+            frame: 0,
+            t_num,
+            t_bits,
+            has_transient,
+            q_shift,
+            linear_num,
+            current_q,
+            whole,
+            rest,
+            denominator,
+            den_odd,
+            den_scale,
+            step_num: step_ratio.numerator,
+            step_den_odd,
+            step_shift,
+            step_scale,
+            d_scale,
+        })
+    }
+
+    fn next_q(&mut self) -> Option<u128> {
         self.frame = self.frame.checked_add(1)?;
-        let next = self.mapping.ratio_at(self.frame)?;
-        let advance = next.sub(self.current)?;
-        let current = self.current;
-        let item = SourceStep {
-            frame: current.source_frame()?,
-            fraction: (current.numerator % current.denominator).to_f64()?
-                / current.denominator.get().to_f64()?,
-            advance: advance.numerator.to_f64()? / advance.denominator.get().to_f64()?,
+        let elapsed = self.elapsed_base.checked_add(self.frame)?;
+        self.linear_num = self.linear_num.checked_add(self.t_num)?;
+        let transient = if self.has_transient {
+            self.curve.transient_advance(elapsed.to_f64()?)?
+        } else {
+            0.0
         };
-        self.current = next;
-        Some(item)
+        let q32 = advance_q32(self.linear_num, self.t_bits, transient)?;
+        Some(q32 >> (consts::Q32_SHIFT - self.q_shift))
+    }
+
+    fn next_step(&mut self) -> Option<SourceStep> {
+        let next_q = self.next_q()?;
+        let delta_q = next_q.checked_sub(self.current_q)?;
+        let adv_num = if self.step_num == 1 {
+            delta_q
+        } else {
+            delta_q.checked_mul(self.step_num)?
+        };
+        let (adv_whole, adv_rem) = div_rem_shifted_odd(adv_num, self.step_den_odd, self.step_shift);
+        let add_rest = if self.d_scale == 1 {
+            adv_rem
+        } else {
+            adv_rem * self.d_scale
+        };
+        let (next_rest, carry) = headroom_add(self.rest, add_rest, self.denominator);
+        let next_whole = self.whole.checked_add(adv_whole)?.checked_add(carry)?;
+
+        let frame = u64::try_from(self.whole).ok()?;
+        let fraction = exact_ratio_f64(self.rest, self.denominator, self.den_odd, self.den_scale)?;
+        let step_den = self.step_den_odd << self.step_shift;
+        let advance = exact_ratio_f64(adv_num, step_den, self.step_den_odd, self.step_scale)?;
+
+        self.whole = next_whole;
+        self.rest = next_rest;
+        self.current_q = next_q;
+        Some(SourceStep {
+            frame,
+            fraction,
+            advance,
+        })
     }
 }
