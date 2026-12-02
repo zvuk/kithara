@@ -16,7 +16,10 @@ use tracing::warn;
 
 use super::{bench, nextest};
 use crate::{
-    ci::{cache::snapshot, config::CiPins, partial, process::Process, run::PipelineKind},
+    ci::{
+        cache::snapshot, config::CiPins, environment::CacheTrust, partial, process::Process,
+        run::PipelineKind,
+    },
     config::{AfterDraft, CiLaneConfig, CiLaneStep},
     consts,
 };
@@ -315,8 +318,13 @@ fn kind_name(kind: PipelineKind) -> String {
 /// `Cargo.lock` has no object yet is the ordinary case and says so; only a
 /// lane that could not ask warns.
 fn restore_source_layer(process: &Process, tools: &ToolsConfig) {
-    let Some((cargo_home, rc)) = source_layer_access(process, tools) else {
-        return;
+    let (cargo_home, rc) = match source_layer_access(process, tools) {
+        Ok(access) => access,
+        Err(error) => {
+            process.note_cache("dependency sources", "unavailable", format!("{error:#}"));
+            warn!(%error, "could not access the dependency source cache");
+            return;
+        }
     };
     let started = Instant::now();
     let outcome =
@@ -351,19 +359,29 @@ fn restore_source_layer(process: &Process, tools: &ToolsConfig) {
     }
 }
 
-/// Record what the lane ended up with, once its steps have fetched whatever
-/// the restored layer did not carry. Only the default branch publishes, into
-/// its own scope's bucket, so a branch never changes what its scope reads.
-///
-/// A publisher's failure fails the lane. The defect this repairs is that it did
-/// not: the publish was refused on every run for weeks and the lane stayed
-/// green, so the layer read as a working cache that happened to always miss.
+/// Publish fetched sources from Review/Trusted main jobs into their own bucket.
+/// Missing local prerequisites remain nonfatal; an attempted publication must succeed.
 fn publish_source_layer(process: &Process, tools: &ToolsConfig, kind: &str) -> Result<()> {
-    if !is_source_publisher(kind) {
+    let trust = CacheTrust::read(&|name| process.environment_var(name))?;
+    let context = format!("kind={kind} trust={}", trust.as_str());
+    if !is_source_publisher(kind, trust) {
+        process.note_cache(
+            "dependency sources",
+            "skipped",
+            format!("{context}; reason=publication requires main with review/trusted trust"),
+        );
         return Ok(());
     }
-    let Some((cargo_home, rc)) = source_layer_access(process, tools) else {
-        return Ok(());
+    let (cargo_home, rc) = match source_layer_access(process, tools) {
+        Ok(access) => access,
+        Err(error) => {
+            process.note_cache(
+                "dependency sources",
+                "unavailable",
+                format!("{context}; reason={error:#}"),
+            );
+            return Ok(());
+        }
     };
     let started = Instant::now();
     let published =
@@ -372,28 +390,31 @@ fn publish_source_layer(process: &Process, tools: &ToolsConfig, kind: &str) -> R
     let took = format!("{:.1} s", started.elapsed().as_secs_f64());
     match &published {
         Ok(()) => {
-            process.note_cache("dependency sources", "published", format!("in {took}"));
+            process.note_cache(
+                "dependency sources",
+                "published",
+                format!("{context}; in {took}"),
+            );
         }
         Err(error) => {
-            process.note_cache("dependency sources", "publish failed", format!("{error}"));
+            process.note_cache(
+                "dependency sources",
+                "publish failed",
+                format!("{context}; {error:#}"),
+            );
         }
     }
     published
 }
 
-fn is_source_publisher(kind: &str) -> bool {
-    kind == PipelineKind::Main.name()
+fn is_source_publisher(kind: &str, trust: CacheTrust) -> bool {
+    kind == PipelineKind::Main.name() && matches!(trust, CacheTrust::Review | CacheTrust::Trusted)
 }
 
-fn source_layer_access(process: &Process, tools: &ToolsConfig) -> Option<(PathBuf, PathBuf)> {
-    let cargo_home = process.cargo_home()?;
-    match process.resolve_program(tools.program("rc")) {
-        Ok(rc) => Some((cargo_home, rc)),
-        Err(error) => {
-            warn!(%error, "no cache client; the lane carries its own sources");
-            None
-        }
-    }
+fn source_layer_access(process: &Process, tools: &ToolsConfig) -> Result<(PathBuf, PathBuf)> {
+    let cargo_home = process.cargo_home().context("CARGO_HOME is unavailable")?;
+    let rc = process.resolve_program(tools.program("rc"))?;
+    Ok((cargo_home, rc))
 }
 
 /// Fill in the things a lane cannot spell for itself: where the checkout is
@@ -967,13 +988,117 @@ test "$1" = install
         FileLock::try_exclusive(lock).expect("per-pin lock released before lane steps");
     }
 
-    /// Each scope records the sources its own branches read, so the default
-    /// branch publishes whichever scope it runs in, and a branch never does.
     #[test]
-    fn only_the_default_branch_publishes_the_source_layer() {
-        assert!(is_source_publisher(PipelineKind::Main.name()));
-        assert!(!is_source_publisher(PipelineKind::Branch.name()));
-        assert!(!is_source_publisher(PipelineKind::MergeRequest.name()));
-        assert!(!is_source_publisher(PipelineKind::Quarantine.name()));
+    fn only_review_and_trusted_main_publish_the_source_layer() {
+        for (trust, publishes) in [
+            (CacheTrust::Quarantine, false),
+            (CacheTrust::Review, true),
+            (CacheTrust::Trusted, true),
+        ] {
+            assert_eq!(
+                is_source_publisher(PipelineKind::Main.name(), trust),
+                publishes
+            );
+            for kind in [
+                PipelineKind::Branch,
+                PipelineKind::MergeRequest,
+                PipelineKind::Quarantine,
+            ] {
+                assert!(!is_source_publisher(kind.name(), trust));
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn source_publication_obeys_resolved_trust_and_reports_outcomes() {
+        const CASE: &str = "KITHARA_SOURCE_PUBLICATION_CASE";
+        const ROOT: &str = "KITHARA_SOURCE_PUBLICATION_TEST_ROOT";
+        let cases = [
+            ("main", None, "available", "skipped"),
+            ("main", Some("quarantine"), "available", "skipped"),
+            ("main", Some("review"), "available", "published"),
+            ("main", Some("trusted"), "available", "published"),
+            ("branch", Some("review"), "available", "skipped"),
+            ("merge-request", Some("trusted"), "available", "skipped"),
+            ("main", Some("review"), "missing", "unavailable"),
+            ("main", Some("trusted"), "failing", "publish failed"),
+        ];
+        if let Some(case) = env::var_os(CASE) {
+            let index: usize = case.to_str().unwrap().parse().unwrap();
+            let (kind, trust, client, event) = cases[index];
+            let root = PathBuf::from(env::var_os(ROOT).unwrap());
+            std::fs::write(root.join("Cargo.lock"), "version = 4\n").unwrap();
+            let rc = if client == "missing" {
+                root.join("missing/rc")
+            } else {
+                crate::testing::install_scripted_double(
+                    &root.join("bin"),
+                    "rc",
+                    r#"set -eu
+printf '%s\n' "$*" >> "$KITHARA_SOURCE_PUBLICATION_TEST_ROOT/rc-calls"
+if [ "$1" = alias ]; then exit 0; fi
+if [ "$KITHARA_SOURCE_PUBLICATION_CASE" = 7 ]; then exit 19; fi
+printf '%s\n' '{"items":[{"key":"existing.tar"}]}'
+"#,
+                )
+            };
+            let tools: ToolsConfig = toml::from_str(&format!(
+                "[rc]\nprogram = {}\n",
+                Value::String(rc.to_str().unwrap().to_owned())
+            ))
+            .unwrap();
+            let vars = trust.map_or_else(BTreeMap::new, |value| {
+                BTreeMap::from([(OsString::from("KITHARA_CACHE_TRUST"), OsString::from(value))])
+            });
+            let process = Process::new(&root, vars);
+            let result = publish_source_layer(&process, &tools, kind);
+            process.report_journal("source-publication");
+            assert_eq!(result.is_err(), event == "publish failed", "{result:?}");
+            return;
+        }
+
+        let mut failures = Vec::new();
+        for (index, (kind, trust, _client, event)) in cases.into_iter().enumerate() {
+            let directory = tempfile::tempdir().unwrap();
+            let mut command = std::process::Command::new(env::current_exe().unwrap());
+            command
+                .args([
+                    "--exact",
+                    "ci::lane::declared::tests::source_publication_obeys_resolved_trust_and_reports_outcomes",
+                    "--nocapture",
+                ])
+                .env(CASE, index.to_string())
+                .env(ROOT, directory.path())
+                .env("CARGO_HOME", directory.path().join("cargo"))
+                .env("SCCACHE_BUCKET", "kithara-test-shared")
+                .env("SCCACHE_ENDPOINT", "http://cache.invalid:9000")
+                .env("AWS_ACCESS_KEY_ID", "test-key")
+                .env("AWS_SECRET_ACCESS_KEY", "test-secret");
+            if trust.is_some() {
+                command.env("KITHARA_CACHE_TRUST", "quarantine");
+            } else {
+                command.env_remove("KITHARA_CACHE_TRUST");
+            }
+            let output = command.output().unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let called = directory.path().join("rc-calls").exists();
+            let expected_call = matches!(event, "published" | "publish failed");
+            let context = format!("kind={kind} trust={}", trust.unwrap_or("quarantine"));
+            if !output.status.success()
+                || called != expected_call
+                || !stdout.contains("dependency sources")
+                || !stdout.contains(event)
+                || !stdout.contains(&context)
+                || (matches!(event, "skipped" | "unavailable") && !stdout.contains("; reason="))
+            {
+                failures.push(format!(
+                    "case {index} {context}: rc_called={called}, status={}\n{stdout}\n{}",
+                    output.status,
+                    String::from_utf8_lossy(&output.stderr)
+                ));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 }
