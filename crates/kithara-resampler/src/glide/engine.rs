@@ -85,26 +85,34 @@ impl GlideEngine {
             windows,
             positions,
             levels,
+            interpolation,
+            max_input_frames,
+            max_output_frames,
             filter: low_pass_filter(channels, backend)?,
             lookahead: low_pass_filter(channels, backend)?,
             tuned: None,
             seeded: false,
-            interpolation,
             sample_rate: sample_rate(settings.mode),
-            max_input_frames,
-            max_output_frames,
         })
     }
 
-    /// Starts the history at the first input frame of a fresh stream.
-    pub(in crate::glide) fn seed<I: Deref<Target = [f32]>>(&mut self, input: &[I]) {
-        if self.seeded {
-            return;
-        }
-        for (window, input) in self.windows.iter_mut().zip(input) {
-            window[0] = input.first().copied().unwrap_or(0.0);
-        }
-        self.seeded = true;
+    fn filter_window(
+        &mut self,
+        ratio: f64,
+        consumed: usize,
+        end: usize,
+    ) -> Result<(), ResamplerError> {
+        self.tune(ratio)?;
+        let split = consumed.saturating_add(1);
+        self.filter
+            .process(&mut self.windows[..], 1..split)
+            .map_err(filter_error)?;
+        self.lookahead
+            .copy_state(&self.filter)
+            .map_err(filter_error)?;
+        self.lookahead
+            .process(&mut self.windows[..], split..end)
+            .map_err(filter_error)
     }
 
     /// Keeps the history in step with an unfiltered passthrough block; the
@@ -184,23 +192,15 @@ impl GlideEngine {
         self.tuned = None;
     }
 
-    fn filter_window(
-        &mut self,
-        ratio: f64,
-        consumed: usize,
-        end: usize,
-    ) -> Result<(), ResamplerError> {
-        self.tune(ratio)?;
-        let split = consumed.saturating_add(1);
-        self.filter
-            .process(&mut self.windows[..], 1..split)
-            .map_err(filter_error)?;
-        self.lookahead
-            .copy_state(&self.filter)
-            .map_err(filter_error)?;
-        self.lookahead
-            .process(&mut self.windows[..], split..end)
-            .map_err(filter_error)
+    /// Starts the history at the first input frame of a fresh stream.
+    pub(in crate::glide) fn seed<I: Deref<Target = [f32]>>(&mut self, input: &[I]) {
+        if self.seeded {
+            return;
+        }
+        for (window, input) in self.windows.iter_mut().zip(input) {
+            window[0] = input.first().copied().unwrap_or(0.0);
+        }
+        self.seeded = true;
     }
 
     /// Retunes both filters when the cutoff moves; entering filtering

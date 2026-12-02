@@ -23,6 +23,7 @@ use crate::{
     session::{
         context::SessionGraph,
         dispatch::{invalidate_audio_route, tick_session},
+        graph::{drop_idle_context, idle},
         processor::SessionProcessor,
         state::OutputPhase,
         tests::graph::{GraphSession, committed_transport, state as test_state},
@@ -217,6 +218,8 @@ fn a_session_that_retains_its_output_keeps_it_when_the_last_deck_leaves() {
     let mut state = test_state(start_test_stream);
     state.retains_output = true;
     let deck = insert(&mut state);
+    render_and_read_session_grid(&mut state);
+    let streams = device(|dev| dev.next_stream);
 
     remove(&mut state, deck);
 
@@ -224,6 +227,30 @@ fn a_session_that_retains_its_output_keeps_it_when_the_last_deck_leaves() {
         state.ctx.is_some(),
         "a session whose device cannot be rebuilt must hold it while idle"
     );
+    assert!(
+        state.stream.is_some(),
+        "a retaining session must keep its unlocked output stream alive while idle"
+    );
+    assert_eq!(state.output_phase, OutputPhase::Running);
+
+    for _ in 0..3 {
+        tick_session(&mut state).expect("idle retaining tick");
+        assert!(state.stream.is_some());
+        assert_eq!(device(|dev| dev.next_stream), streams);
+    }
+
+    insert(&mut state);
+    assert_eq!(
+        device(|dev| dev.next_stream),
+        streams,
+        "reattaching a deck reuses the retained output stream without reopening a device"
+    );
+    let before = processed_frames(&state);
+    assert!(
+        deliver_one_block(),
+        "the next deck receives the retained output"
+    );
+    assert!(processed_frames(&state) > before);
 }
 
 #[kithara::test]
@@ -233,7 +260,111 @@ fn an_idle_retained_output_is_not_a_dead_stream() {
     state.retains_output = true;
     let deck = insert(&mut state);
     render_and_read_session_grid(&mut state);
+    let streams = device(|dev| dev.next_stream);
+
     remove(&mut state, deck);
+
+    assert!(state.stream.is_some());
+    assert!(state.ctx.as_ref().expect("retained context").is_active());
+    assert_eq!(state.output_phase, OutputPhase::Running);
+    for _ in 0..3 {
+        tick_session(&mut state).expect("idle retained output tick");
+        assert!(state.stream.is_some());
+        assert_eq!(state.output_phase, OutputPhase::Running);
+        assert_eq!(device(|dev| dev.next_stream), streams);
+    }
+
+    insert(&mut state);
+    let before = processed_frames(&state);
+    assert!(
+        deliver_one_block(),
+        "the next deck receives the retained output"
+    );
+    assert!(processed_frames(&state) > before);
+    assert_eq!(device(|dev| dev.next_stream), streams);
+}
+
+#[kithara::test]
+fn a_retained_output_waits_for_its_stopped_processor_before_restarting() {
+    device(|dev| {
+        *dev = AudioDevice::default();
+        dev.defer_processor_drop = true;
+    });
+    let mut state = test_state(start_test_stream);
+    state.retains_output = true;
+    let deck = insert(&mut state);
+    render_and_read_session_grid(&mut state);
+    let streams = device(|dev| dev.next_stream);
+    remove(&mut state, deck);
+    assert!(state.stream.is_some());
+
+    invalidate_audio_route(&mut state, "test route restart").expect("invalidate retained route");
+    let idle_grid = state.root.grid().clone();
+    assert!(state.stream.is_none());
+    assert!(state.ctx.as_ref().expect("retained context").is_active());
+    assert_eq!(state.output_phase, OutputPhase::Starting);
+
+    for _ in 0..3 {
+        tick_session(&mut state).expect("pending processor return");
+        assert!(state.stream.is_none());
+        assert_eq!(state.output_phase, OutputPhase::Starting);
+        assert_eq!(device(|dev| dev.next_stream), streams);
+        assert_eq!(state.root.grid().clone(), idle_grid);
+    }
+    device(|dev| dev.retired_processors.clear());
+    tick_session(&mut state).expect("restart after processor return");
+    assert!(state.stream.is_some());
+    assert_eq!(state.output_phase, OutputPhase::Running);
+    assert_eq!(device(|dev| dev.next_stream), streams + 1);
+
+    insert(&mut state);
+    let before = processed_frames(&state);
+    assert!(
+        deliver_one_block(),
+        "the new deck receives the restarted retained stream"
+    );
+    assert!(processed_frames(&state) > before);
+}
+
+#[kithara::test]
+fn idle_and_drop_idle_context_are_no_ops_when_ctx_is_none() {
+    device(|dev| *dev = AudioDevice::default());
+    for retains_output in [false, true] {
+        let mut state = test_state(start_test_stream);
+        state.retains_output = retains_output;
+        assert!(state.ctx.is_none());
+        let grid_before = state.root.grid().clone();
+
+        idle(&mut state).expect("idle with no ctx is a no-op");
+        drop_idle_context(&mut state).expect("drop_idle_context with no ctx is a no-op");
+
+        assert!(state.ctx.is_none());
+        assert!(state.stream.is_none());
+        assert_eq!(state.output_phase, OutputPhase::Idle);
+        assert_eq!(state.root.grid().clone(), grid_before);
+    }
+
+    let mut retained = test_state(start_test_stream);
+    retained.retains_output = true;
+    let _deck = insert(&mut retained);
+    let streams = device(|dev| dev.next_stream);
+
+    idle(&mut retained).expect("retains_output skips idle shutdown");
+    drop_idle_context(&mut retained).expect("retains_output skips dropping context");
+
+    assert!(retained.ctx.is_some());
+    assert!(retained.stream.is_some());
+    assert_eq!(retained.output_phase, OutputPhase::Running);
+    assert_eq!(device(|dev| dev.next_stream), streams);
+}
+
+#[kithara::test]
+fn an_idle_context_is_not_a_dead_stream() {
+    device(|dev| *dev = AudioDevice::default());
+    let mut state = test_state(start_test_stream);
+    let deck = insert(&mut state);
+    render_and_read_session_grid(&mut state);
+    state.idle_last(deck).expect("idle last deck");
     assert!(state.stream.is_none());
     assert!(!state.ctx.as_ref().expect("retained context").is_active());
     let stopped = state
@@ -267,16 +398,15 @@ fn an_idle_retained_output_is_not_a_dead_stream() {
 }
 
 #[kithara::test]
-fn a_retained_output_waits_for_its_stopped_processor_before_restarting() {
+fn an_idle_context_waits_for_its_stopped_processor_before_restarting() {
     device(|dev| {
         *dev = AudioDevice::default();
         dev.defer_processor_drop = true;
     });
     let mut state = test_state(start_test_stream);
-    state.retains_output = true;
     let deck = insert(&mut state);
     render_and_read_session_grid(&mut state);
-    remove(&mut state, deck);
+    state.idle_last(deck).expect("idle last deck");
     let idle = state.root.grid().clone();
     assert!(state.stream.is_none());
     assert!(state.ctx.as_ref().expect("retained context").is_active());

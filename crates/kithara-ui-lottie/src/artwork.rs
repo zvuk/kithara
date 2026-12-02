@@ -19,6 +19,21 @@ pub struct Artwork {
 }
 
 impl Artwork {
+    /// Which frame of this artwork stands `seconds` into a pass of `pass`.
+    ///
+    /// Wraps, so a clock that keeps running keeps playing. A pass of nothing at
+    /// all holds the first frame rather than dividing by it.
+    #[must_use]
+    pub fn frame_at(&self, seconds: f32, pass: f32) -> f64 {
+        let frames = &self.composition.frames;
+        let span = frames.end - frames.start;
+        if !pass.is_finite() || pass <= 0.0 || !seconds.is_finite() || span <= 0.0 {
+            return frames.start;
+        }
+        let through = (f64::from(seconds) / f64::from(pass)).rem_euclid(1.0);
+
+        span.mul_add(through, frames.start)
+    }
     /// Parses one owned artwork for a skin or application resource catalog.
     ///
     /// # Errors
@@ -36,21 +51,6 @@ impl Artwork {
             )?;
         }
         Ok(artwork)
-    }
-    /// Which frame of this artwork stands `seconds` into a pass of `pass`.
-    ///
-    /// Wraps, so a clock that keeps running keeps playing. A pass of nothing at
-    /// all holds the first frame rather than dividing by it.
-    #[must_use]
-    pub fn frame_at(&self, seconds: f32, pass: f32) -> f64 {
-        let frames = &self.composition.frames;
-        let span = frames.end - frames.start;
-        if !pass.is_finite() || pass <= 0.0 || !seconds.is_finite() || span <= 0.0 {
-            return frames.start;
-        }
-        let through = (f64::from(seconds) / f64::from(pass)).rem_euclid(1.0);
-
-        span.mul_add(through, frames.start)
     }
 
     /// The box the artwork was authored in, which is what a drawing fits into

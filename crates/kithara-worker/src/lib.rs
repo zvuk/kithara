@@ -24,3 +24,7 @@ pub use threads::ShutdownError;
 pub use wake::Wake;
 pub use worker::Worker;
 mod consts;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

@@ -520,7 +520,7 @@ fn execute(args: &RunArgs, ctx: &Ctx) -> Result<()> {
     if let Some(report) = &report {
         vars.extend(report.env());
     }
-    let process = Process::new(&ctx.root, vars);
+    let process = Process::new(&ctx.root, vars).with_toolchain(&ci_config.pins.stable_toolchain);
     // sccache is a daemon, and a running one keeps the cache directory it was
     // started with — a client inherits the server's configuration, not its
     // own. An executor that outlives a job therefore carries the previous
@@ -606,7 +606,8 @@ fn report_lane(
     swiftpm_cache: &Path,
     lanes: &BTreeMap<String, CiLaneConfig>,
 ) -> Result<()> {
-    let process = Process::recording(root, executor_replies(&project.tools));
+    let process = Process::recording(root, executor_replies(&project.tools))
+        .with_toolchain(&ci_config.pins.stable_toolchain);
     let outcome = command_lane(
         lane,
         kind,
@@ -1019,10 +1020,9 @@ mod tests {
             );
             let (outcome, steps) = resolve("apple-test", kind);
             outcome.unwrap();
-            assert_eq!(
-                steps.iter().filter(|step| step.program == "just").count(),
-                1
-            );
+            let just_steps: Vec<_> = steps.iter().filter(|step| step.program == "just").collect();
+            assert_eq!(just_steps.len(), 2);
+            assert_eq!(just_steps[1].args, ["test", "run", "--lane=apple-doc"]);
         }
         for kind in [
             PipelineKind::Main,
@@ -1179,7 +1179,8 @@ mod tests {
                         &[project.tools.program("xcrun"), "xcresulttool"],
                         include_str!("../../tests/fixtures/xcresult-tests.json"),
                     );
-                let process = Process::recording(root, recording);
+                let process = Process::recording(root, recording)
+                    .with_toolchain(&ci_config.pins.stable_toolchain);
                 let outcome = command_lane(
                     &lane,
                     *kind,
@@ -1195,6 +1196,16 @@ mod tests {
                     report.push_str(&format!("  refused: {error}\n"));
                 }
                 for step in steps.steps() {
+                    if !step.program.starts_with("<require ") {
+                        let toolchain = step.env.get("RUSTUP_TOOLCHAIN");
+                        assert!(
+                            toolchain == Some(&ci_config.pins.stable_toolchain)
+                                || (matches!(name.as_str(), "apple-msrv" | "linux-msrv")
+                                    && toolchain == Some(&ci_config.pins.msrv_toolchain)),
+                            "{name} / {kind_name}: {} has no lane toolchain pin: {toolchain:?}",
+                            step.label
+                        );
+                    }
                     report.push_str(&format!("  {}", step.program));
                     if !step.args.is_empty() {
                         report.push_str(&format!(" {}", step.args.join(" ")));

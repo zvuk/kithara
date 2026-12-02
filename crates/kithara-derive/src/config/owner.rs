@@ -1,7 +1,7 @@
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{
-    Data, DeriveInput, Ident, Token, Type, parenthesized,
+    Data, DeriveInput, Error, Fields, Ident, Token, Type, parenthesized,
     parse::{Parse, ParseStream},
     punctuated::Punctuated,
     token,
@@ -20,16 +20,13 @@ impl Parse for OwnerSpec {
         if input.peek(Ident) && input.peek2(token::Paren) {
             let keyword: Ident = input.parse()?;
             if keyword != "delegate" {
-                return Err(syn::Error::new_spanned(
-                    keyword,
-                    "expected `delegate(field)`",
-                ));
+                return Err(Error::new_spanned(keyword, "expected `delegate(field)`"));
             }
             let content;
             parenthesized!(content in input);
             let field: Ident = content.parse()?;
             if !content.is_empty() || !input.is_empty() {
-                return Err(syn::Error::new_spanned(
+                return Err(Error::new_spanned(
                     field,
                     "`delegate` takes exactly one field",
                 ));
@@ -71,7 +68,7 @@ impl Parse for OwnerSpec {
 pub(crate) fn expand(input: TokenStream) -> syn::Result<TokenStream> {
     let input: DeriveInput = syn::parse2(input)?;
     let Data::Struct(ref data) = input.data else {
-        return Err(syn::Error::new_spanned(
+        return Err(Error::new_spanned(
             &input.ident,
             "ConfigOwner can only be derived for a struct",
         ));
@@ -81,26 +78,26 @@ pub(crate) fn expand(input: TokenStream) -> syn::Result<TokenStream> {
         .iter()
         .filter(|attr| attr.path().is_ident("config_owner"));
     let Some(spec_attr) = owner_attributes.next() else {
-        return Err(syn::Error::new_spanned(
+        return Err(Error::new_spanned(
             &input.ident,
             "expected #[config_owner(field)], #[config_owner(ConfigType, field.path)] or #[config_owner(delegate(field))]",
         ));
     };
     if let Some(duplicate) = owner_attributes.next() {
-        return Err(syn::Error::new_spanned(
+        return Err(Error::new_spanned(
             duplicate,
             "duplicate config_owner attribute",
         ));
     }
     let spec: OwnerSpec = spec_attr.parse_args()?;
     let Some(first) = spec.path.first() else {
-        return Err(syn::Error::new_spanned(
+        return Err(Error::new_spanned(
             spec_attr,
             "configuration field path must not be empty",
         ));
     };
-    let syn::Fields::Named(fields) = &data.fields else {
-        return Err(syn::Error::new_spanned(
+    let Fields::Named(fields) = &data.fields else {
+        return Err(Error::new_spanned(
             &input.ident,
             "ConfigOwner requires named fields",
         ));
@@ -110,7 +107,7 @@ pub(crate) fn expand(input: TokenStream) -> syn::Result<TokenStream> {
         .iter()
         .find(|field| field.ident.as_ref() == Some(first))
     else {
-        return Err(syn::Error::new_spanned(
+        return Err(Error::new_spanned(
             first,
             "configuration path must start with a field of this struct",
         ));

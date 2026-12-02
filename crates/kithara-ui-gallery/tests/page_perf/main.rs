@@ -6,17 +6,16 @@ mod pages;
 mod retained;
 
 use std::{
-    borrow::Cow,
     rc::Rc,
     sync::{LazyLock, Mutex},
 };
 
 use criterion::{BenchmarkId, Criterion};
-use iced::{Theme, advanced::graphics::text::font_system, theme::Palette};
+use iced::{Theme, theme::Palette};
 use kithara_platform::time::WallInstant as WallClock;
 use kithara_ui::{
     app::Ui,
-    render::{Skin, fonts::FONT_BYTES},
+    render::{Skin, fonts::load_once},
 };
 use kithara_ui_gallery::{demo, fixture, sections};
 use pages::{Page, Program};
@@ -113,18 +112,6 @@ fn theme(skin: &Skin) -> Theme {
             warning: palette.warning.into(),
         },
     )
-}
-
-fn load_fonts() {
-    static LOADED: LazyLock<()> = LazyLock::new(|| {
-        let mut fonts = font_system()
-            .write()
-            .expect("iced font system lock must not be poisoned");
-        for bytes in FONT_BYTES {
-            fonts.load_font(Cow::Borrowed(bytes));
-        }
-    });
-    LazyLock::force(&LOADED);
 }
 
 struct Outcome<'run> {
@@ -525,7 +512,7 @@ fn page_driver(
 }
 
 fn prepare_gallery(index: usize) -> GalleryWork {
-    load_fonts();
+    load_once().expect("load toolkit fonts");
     let (page_index, host, run, fenced) = gallery_case(index);
     let page = &consts::PAGES[page_index];
     let fixture = Rc::new(Fixture::default());

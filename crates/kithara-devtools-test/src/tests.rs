@@ -254,6 +254,7 @@ pub(super) fn synthetic_project() -> ProjectConfig {
         },
     );
     ProjectConfig {
+        affected: toml::Table::default(),
         ast_grep: kithara_devtools_context::common::project::AstGrepConfig::default(),
         architecture: kithara_devtools_context::common::project::ArchitectureConfig::default(),
         project: ProjectIdentity {
@@ -2008,4 +2009,62 @@ fn an_inactive_same_named_target_cannot_expand_a_platform_build() {
         format!("{error:#}").contains("inactive test target `pkg-b::suite`"),
         "{error:#}"
     );
+}
+
+#[test]
+fn doc_lane_applies_and_validates_package_doc_test_metadata() {
+    let temp = TempDir::new().expect("workspace");
+    let root = temp.path();
+    let write_pkg = |name: &str, feat_toml: &str, doc_feat: &str| {
+        fs::create_dir_all(root.join(name).join("src")).expect("dir");
+        let toml = format!(
+            "[package]\nname='{name}'\nversion='0.1.0'\nedition='2024'\n\
+             [package.metadata.kithara.doc-tests]\nfeatures=['{doc_feat}']\n{feat_toml}"
+        );
+        fs::write(root.join(name).join("Cargo.toml"), toml).expect("toml");
+        fs::write(root.join(name).join("src/lib.rs"), "").expect("lib");
+    };
+    let ws = "[workspace]\nmembers=['pkg-a','pkg-b','pkg-ui']\nresolver='3'\n";
+    fs::write(root.join("Cargo.toml"), ws).expect("ws");
+    write_pkg("pkg-a", "[features]\ndsp=[]\n", "dsp");
+    write_pkg("pkg-b", "[features]\nqueue=[]\nclient-wreq=[]\n", "queue");
+    write_pkg("pkg-ui", "[features]\ngpu=[]\n", "gpu");
+
+    let mut project = synthetic_project();
+    let doc_lane = TestLaneConfig {
+        default_flash: Some(false),
+        cargo: TestCargoOptions {
+            profile: Some("test-release".into()),
+            exclude: vec!["pkg-ui".into()],
+            workspace: true,
+            ..TestCargoOptions::default()
+        },
+        runner: TestRunner::Cargo(TestCargoRunner {
+            doc: true,
+            ..TestCargoRunner::default()
+        }),
+        ..TestLaneConfig::default()
+    };
+    project.test.lanes.insert("doc".into(), doc_lane);
+    let run = |args: &[&str]| {
+        let req = request_of(args).expect("req");
+        requested_lane_for_workspace(&project.test, root, "doc", &req, test_targets_for_platform)
+    };
+
+    let full = run(&["--lane=doc"]).expect("full").features;
+    assert_eq!(full, ["base-feature", "pkg-a/dsp", "pkg-b/queue"]);
+    let s = run(&["--lane=doc", "-p", "pkg-a"]).expect("scoped");
+    assert_eq!(s.features, ["pkg-a/dsp"]);
+
+    write_pkg("pkg-a", "", "missing");
+    let e = format!(
+        "{:#}",
+        run(&["--lane=doc", "-p", "pkg-a"]).expect_err("feat")
+    );
+    assert!(e.contains("unknown feature `missing`"), "{e}");
+    let u = format!(
+        "{:#}",
+        run(&["--lane=doc", "-p", "no-such-pkg"]).expect_err("pkg")
+    );
+    assert!(u.contains("no-such-pkg"), "{u}");
 }

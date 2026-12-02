@@ -12,9 +12,10 @@ use clap::Args;
 use kithara_devtools_context::{
     Ctx,
     common::{project::ProjectConfig, scope::Scope},
+    util::ensure_clean_tree,
 };
 use kithara_devtools_ratchet::{
-    baseline::{Baseline, RatchetDiff},
+    baseline::Baseline,
     exclude::{apply_lint_excludes, cfg_test_module_globs},
     report,
     scan::Scan,
@@ -77,12 +78,12 @@ pub fn run(
 
     let fix_scan = Scan::new(&workspace_root);
     let ctx = Context {
-        workspace_root: &workspace_root,
         metadata,
+        redundant_accessors,
+        workspace_root: &workspace_root,
         config: &config,
         scope: &scope,
         scan: &fix_scan,
-        redundant_accessors,
     };
 
     let registry = registry();
@@ -171,7 +172,7 @@ pub fn run(
     } else if args.json {
         print!("{}", report::render_json(&report, &ran, &diff));
     } else {
-        print_report(&report, &ran, &diff);
+        report::print_report(&report, &ran, &diff, Some("idioms"));
     }
 
     if diff.has_failures() {
@@ -271,11 +272,7 @@ fn run_fix(
     ctx: &Context<'_>,
     allow_dirty: bool,
 ) -> Result<()> {
-    kithara_devtools_context::util::ensure_clean_tree(
-        ctx.workspace_root,
-        allow_dirty,
-        "xtask lint idioms",
-    )?;
+    ensure_clean_tree(ctx.workspace_root, allow_dirty, "xtask lint idioms")?;
     let mut writes = 0;
     let mut changes = Vec::new();
     let mut skipped = Vec::new();
@@ -313,31 +310,6 @@ fn run_fix(
         println!("  skipped — {reason}");
     }
     Ok(())
-}
-
-fn print_report(report: &Report, ran: &[&'static str], diff: &RatchetDiff<'_>) {
-    if ran.is_empty() {
-        println!("OK: no idioms checks registered yet.");
-        return;
-    }
-    if report.violations.is_empty() && diff.improvements.is_empty() {
-        println!(
-            "OK: {} idioms check(s) passed: {}.",
-            ran.len(),
-            ran.join(", ")
-        );
-        return;
-    }
-
-    report::print_grouped(report, diff);
-    println!(
-        "summary: {deny} deny, {warn} warn, {regr} regression(s), {new} new across {n} check(s).",
-        deny = report.deny_count(),
-        warn = report.warn_count(),
-        regr = diff.regressions.len(),
-        new = diff.new_violations.len(),
-        n = ran.len(),
-    );
 }
 
 fn validate(args: &IdiomsArgs) -> Result<()> {
@@ -527,9 +499,9 @@ mod tests {
         let scope = Scope::default().with_metadata(&metadata);
         let scan = Scan::new(workspace_root);
         let ctx = Context {
+            workspace_root,
             config: &config,
             metadata: &metadata,
-            workspace_root,
             scan: &scan,
             scope: &scope,
             redundant_accessors: fake_redundant_accessors,

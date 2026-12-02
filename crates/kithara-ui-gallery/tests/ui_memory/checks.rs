@@ -173,14 +173,14 @@ fn assert_growth(host: &str, settled: u64, after: u64) {
 
 /// The immediate host, which is the one the gallery's own window runs.
 mod immediate {
-    use std::{borrow::Cow, mem};
+    use std::mem;
 
     use futures_lite::future::block_on;
     use iced::{
         Pixels, Size,
         advanced::{
             clipboard,
-            graphics::{Shell, Viewport, text::font_system},
+            graphics::{Shell, Viewport},
             mouse::Cursor,
             renderer::Style,
         },
@@ -196,7 +196,7 @@ mod immediate {
             TextureFormat,
         },
     };
-    use kithara_ui::render::fonts::{FONT_BYTES, SANS};
+    use kithara_ui::render::fonts::{SANS, load_once};
 
     use super::{Budget, Shot, Stages, device_bytes};
 
@@ -276,13 +276,7 @@ mod immediate {
     /// A renderer with the gallery's own faces registered, drawing into a
     /// texture rather than into a surface.
     fn renderer() -> iced::Renderer {
-        let mut fonts = font_system()
-            .write()
-            .unwrap_or_else(|error| panic!("iced font system lock: {error}"));
-        for bytes in FONT_BYTES {
-            fonts.load_font(Cow::Borrowed(bytes));
-        }
-        drop(fonts);
+        load_once().expect("load toolkit fonts");
         let instance = Instance::new(&InstanceDescriptor {
             backends: Backends::PRIMARY,
             ..InstanceDescriptor::default()

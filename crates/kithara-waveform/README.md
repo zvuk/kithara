@@ -20,6 +20,45 @@ and codec are built, for apps that display or transfer a waveform without
 analyzing audio. With `dsp`, the analyzer runs on `kithara-dsp` and can resume
 a stopped pass exactly where it left off.
 
+## Usage
+
+Analyzing PCM requires the `dsp` feature; reading or decoding a serialized `Waveform` requires no optional features.
+
+```rust
+use std::num::NonZeroU32;
+
+use kithara_blob::{from_bytes, to_bytes};
+use kithara_bufpool::{OverallBudget, Pool, PoolConfig, PoolSlot};
+use kithara_waveform::{AnalysisParams, Waveform, WaveformAnalyzer};
+
+#[derive(Pool)]
+struct WavePools {
+    samples: PoolSlot<f32>,
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let pools = WavePools::builder(OverallBudget(16 * 1024 * 1024))
+        .samples(PoolConfig::builder().max_buffers(32).build())
+        .build()?;
+    let mut analyzer = WaveformAnalyzer::new(48_000, AnalysisParams::default(), &pools)?;
+
+    let frames = 4_096_usize;
+    let pcm: Vec<f32> = (0..frames)
+        .flat_map(|i| {
+            let s = (std::f32::consts::TAU * 440.0 * i as f32 / 48_000.0).sin() * 0.5;
+            [s, s]
+        })
+        .collect();
+    analyzer.push(&pools, &pcm, 2, 0)?;
+
+    let waveform = analyzer.snapshot(NonZeroU32::MIN, Some(frames as u64))?;
+    assert!(waveform.buckets().len() > 0);
+    assert!(waveform.buckets().any(|b| b.left()[1] > 0.1));
+    assert_eq!(from_bytes::<Waveform>(&to_bytes(&waveform))?, waveform);
+    Ok(())
+}
+```
+
 See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-waveform) for the ownership contract.
 
 The analyzer keeps the first two channels separate (mono fills both sides) and splits each into four LR4 bands at 155, 1040 and 6957 Hz.

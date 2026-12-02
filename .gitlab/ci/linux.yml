@@ -10,6 +10,17 @@
     - !reference [.linux-pool, rules]
     - !reference [.rules-verify-and-branch, rules]
 
+linux:pool-unavailable:
+  extends: .macos-job
+  stage: linux
+  needs: []
+  timeout: 5 minutes
+  interruptible: true
+  rules:
+    - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_LINUX_POOL == "off" && $KITHARA_PIPELINE_KIND != "provision"
+  script:
+    - 'echo "KITHARA_CI_PROFILE=gitlab-only cannot run with KITHARA_LINUX_POOL=off; enable the Linux pool or switch KITHARA_CI_PROFILE to split/github-only" >&2; exit 1'
+
 linux:lint:
   extends: .linux-lane
   timeout: 60 minutes
@@ -75,6 +86,14 @@ linux:tooling:
   rules:
     - !reference [.linux-pool, rules]
     - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND =~ /^(nightly|platforms)$/
+      interruptible: false
+
+.gitlab-only-main-merge-request-nightly:
+  rules:
+    - !reference [.linux-pool, rules]
+    - !reference [.repeated-jobs, rules]
+    - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND =~ /^(merge-request|quarantine)$/
+    - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND =~ /^(main|nightly|platforms)$/
       interruptible: false
 
 .gitlab-only-branch-main-merge-request-nightly:
@@ -317,7 +336,7 @@ linux:test-simulated-clock:
       - .ci-artifacts/hang/
 
 linux:doc:
-  extends: [.linux-lane, .gitlab-only-nightly]
+  extends: [.linux-lane, .gitlab-only-main-merge-request-nightly]
   timeout: 180 minutes
   script:
     - just ci lane linux-doc --kind "$KITHARA_PIPELINE_KIND"

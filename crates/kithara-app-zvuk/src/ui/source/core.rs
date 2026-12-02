@@ -141,6 +141,10 @@ pub(super) struct Faults {
 }
 
 impl Faults {
+    fn has(&self, operation: Operation) -> bool {
+        self.each.contains_key(&operation)
+    }
+
     /// Keeps the failure of `result` as `operation`'s, or clears it, and
     /// yields the value.
     pub(super) fn record<T>(
@@ -159,10 +163,6 @@ impl Faults {
             .collect::<Vec<&str>>()
             .join("; ");
         result.ok()
-    }
-
-    fn has(&self, operation: Operation) -> bool {
-        self.each.contains_key(&operation)
     }
 }
 
@@ -283,60 +283,6 @@ impl Source<HttpClient> {
 }
 
 impl<N: Net + Clone + 'static> LibrarySource for Source<N> {
-    fn read(&self, endpoint: &str) -> Option<ReadValue<'_>> {
-        match endpoint {
-            "fault_hidden" => Some(ReadValue::Bool(self.faults.each.is_empty())),
-            "fault" => Some(ReadValue::Text(&self.faults.text)),
-            _ => self
-                .streaming
-                .read(endpoint)
-                .or_else(|| self.section.read(endpoint))
-                .or_else(|| self.catalogue.read(endpoint)),
-        }
-    }
-
-    /// Row reactions carry their own stable track identity.
-    fn write(&mut self, endpoint: &str, value: &WriteValue) {
-        match (endpoint, value) {
-            ("adaptive_streaming", WriteValue::Trigger) => {
-                self.streaming
-                    .set(!self.streaming.adaptive, &self.runtime, &self.cancel);
-                self.catalogue.set_adaptive(self.streaming.adaptive);
-            }
-            ("query", WriteValue::Text(query)) => {
-                if self.catalogue.search(query) {
-                    self.suggestions = None;
-                    self.queue(Instant::now() + Duration::from_millis(consts::DEBOUNCE_MS));
-                    self.start_suggestions();
-                }
-            }
-            ("scope_tracks", WriteValue::Trigger) => self.change_scope(SearchScope::Tracks),
-            ("scope_artists", WriteValue::Trigger) => self.change_scope(SearchScope::Artists),
-            ("scope_albums", WriteValue::Trigger) => self.change_scope(SearchScope::Albums),
-            ("suggestion_0", WriteValue::Trigger) => self.choose_suggestion(0),
-            ("suggestion_1", WriteValue::Trigger) => self.choose_suggestion(1),
-            ("suggestion_2", WriteValue::Trigger) => self.choose_suggestion(2),
-            ("open_entity", WriteValue::Text(action)) => self.open_entity(action),
-            ("back", WriteValue::Trigger) => self.back(),
-            ("load_more", WriteValue::Trigger) => self.load_more(),
-            ("like_track", WriteValue::Text(id)) => self.like(id),
-            (endpoint, WriteValue::Trigger) => {
-                if let Some(command) = section::command(endpoint) {
-                    let _ = self.account.commands.send(command);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    delegate::delegate! {
-        to self.catalogue {
-            fn analysis_key(&self, row: usize) -> Option<&str>;
-            fn rows(&self, selected: Option<&str>) -> Vec<TableRow<'_>>;
-            fn row_key(&self, row: usize) -> Option<&str>;
-        }
-    }
-
     fn branch(&self) -> &BranchNode {
         &self.branch
     }
@@ -351,6 +297,18 @@ impl<N: Net + Clone + 'static> LibrarySource for Source<N> {
 
     fn id(&self) -> &str {
         consts::ID
+    }
+
+    fn read(&self, endpoint: &str) -> Option<ReadValue<'_>> {
+        match endpoint {
+            "fault_hidden" => Some(ReadValue::Bool(self.faults.each.is_empty())),
+            "fault" => Some(ReadValue::Text(&self.faults.text)),
+            _ => self
+                .streaming
+                .read(endpoint)
+                .or_else(|| self.section.read(endpoint))
+                .or_else(|| self.catalogue.read(endpoint)),
+        }
     }
 
     /// Changes the catalogue node, or retries the current node after a recoverable failure.
@@ -399,5 +357,47 @@ impl<N: Net + Clone + 'static> LibrarySource for Source<N> {
         }
         self.settle();
         self.start();
+    }
+
+    /// Row reactions carry their own stable track identity.
+    fn write(&mut self, endpoint: &str, value: &WriteValue) {
+        match (endpoint, value) {
+            ("adaptive_streaming", WriteValue::Trigger) => {
+                self.streaming
+                    .set(!self.streaming.adaptive, &self.runtime, &self.cancel);
+                self.catalogue.set_adaptive(self.streaming.adaptive);
+            }
+            ("query", WriteValue::Text(query)) => {
+                if self.catalogue.search(query) {
+                    self.suggestions = None;
+                    self.queue(Instant::now() + Duration::from_millis(consts::DEBOUNCE_MS));
+                    self.start_suggestions();
+                }
+            }
+            ("scope_tracks", WriteValue::Trigger) => self.change_scope(SearchScope::Tracks),
+            ("scope_artists", WriteValue::Trigger) => self.change_scope(SearchScope::Artists),
+            ("scope_albums", WriteValue::Trigger) => self.change_scope(SearchScope::Albums),
+            ("suggestion_0", WriteValue::Trigger) => self.choose_suggestion(0),
+            ("suggestion_1", WriteValue::Trigger) => self.choose_suggestion(1),
+            ("suggestion_2", WriteValue::Trigger) => self.choose_suggestion(2),
+            ("open_entity", WriteValue::Text(action)) => self.open_entity(action),
+            ("back", WriteValue::Trigger) => self.back(),
+            ("load_more", WriteValue::Trigger) => self.load_more(),
+            ("like_track", WriteValue::Text(id)) => self.like(id),
+            (endpoint, WriteValue::Trigger) => {
+                if let Some(command) = section::command(endpoint) {
+                    let _ = self.account.commands.send(command);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    delegate::delegate! {
+        to self.catalogue {
+            fn analysis_key(&self, row: usize) -> Option<&str>;
+            fn rows(&self, selected: Option<&str>) -> Vec<TableRow<'_>>;
+            fn row_key(&self, row: usize) -> Option<&str>;
+        }
     }
 }

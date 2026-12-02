@@ -7,3 +7,7 @@ pub use case::CaseArgs;
 pub use platform::{
     DEFAULT_TEST_PLATFORMS, PlatformEntry, PlatformSelector, TestPlatform, default_platforms,
 };
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

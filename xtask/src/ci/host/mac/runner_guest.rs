@@ -18,6 +18,7 @@ pub(super) fn guest_developer_dir() -> String {
 
 impl RunnerManager<'_> {
     pub(super) fn prepare_guest(&self) -> Result<()> {
+        self.config.host.require_macos_guest()?;
         require_macos()?;
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)

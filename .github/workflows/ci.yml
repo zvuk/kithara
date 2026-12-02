@@ -26,6 +26,12 @@ on:
         required: false
   workflow_dispatch:
     inputs:
+      expected_sha:
+        description: >-
+          Optional commit SHA required for bridge-dispatched runs; authorization
+          fails before self-hosted jobs if the checked-out commit differs.
+        default: ""
+        type: string
       required_lanes:
         description: Space-separated additional required lane names, or all.
         type: string
@@ -92,6 +98,8 @@ jobs:
           ACTOR: ${{ github.actor }}
           OWNER: ${{ github.repository_owner }}
           RUNNER_LABELS: ${{ vars.KITHARA_RUNNER_LABELS }}
+          GITHUB_SHA: ${{ github.sha }}
+          EXPECTED_SHA: ${{ inputs.expected_sha || '' }}
         run: cargo run --locked -p xtask --no-default-features --bin ci-bootstrap -- github authorize
 
       # The pipeline kind every role below runs under. A push to the default

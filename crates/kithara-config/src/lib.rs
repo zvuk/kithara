@@ -25,3 +25,7 @@ pub use live::{CheckedConfig, Configure, LiveConfig, Nested};
 
 #[doc(hidden)]
 pub mod __private;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

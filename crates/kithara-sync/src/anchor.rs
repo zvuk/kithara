@@ -95,23 +95,6 @@ impl SessionAnchor {
         })
     }
 
-    delegate::delegate! {
-        to self.approach {
-            /// Tempo at the committed frame, in beats per second.
-            #[must_use]
-            #[call(initial)]
-            pub fn beats_per_second(self) -> f64;
-            /// Time constant of the tempo approach, in seconds.
-            #[must_use]
-            #[call(time_constant)]
-            pub fn smooth_seconds(self) -> f64;
-            /// Tempo approached by this committed segment, in beats per second.
-            #[must_use]
-            #[call(target)]
-            pub fn target_beats_per_second(self) -> f64;
-        }
-    }
-
     fn advanced_beats(self, elapsed: f64) -> Result<f64, CoordinateError> {
         self.approach
             .advance(elapsed)
@@ -218,28 +201,6 @@ impl SessionAnchor {
         self.round_ramped_frame(beats, elapsed, rate)
     }
 
-    fn round_ramped_frame(
-        self,
-        beats: f64,
-        elapsed: f64,
-        rate: f64,
-    ) -> Result<SessionFrame, CoordinateError> {
-        let tempo = self
-            .approach
-            .rate_at(elapsed)
-            .ok_or(CoordinateError::NonFinite)?;
-        let error_frames = ((self.advanced_beats(elapsed)? - beats) / tempo).abs() * rate;
-        if !error_frames.is_finite() || error_frames > 0.5 {
-            return Err(CoordinateError::NonFinite);
-        }
-        (elapsed * rate)
-            .round()
-            .to_i64()
-            .and_then(|frames| i64::from(self.frame).checked_add(frames))
-            .map(SessionFrame::new)
-            .ok_or(CoordinateError::NonFinite)
-    }
-
     /// Approaches `beats_per_second` from the tempo playing at `frame`, over a
     /// time constant of `smooth_seconds`.
     ///
@@ -292,6 +253,28 @@ impl SessionAnchor {
         self.retarget(frame, beats_per_second, crate::consts::SMOOTH_SECONDS)
     }
 
+    fn round_ramped_frame(
+        self,
+        beats: f64,
+        elapsed: f64,
+        rate: f64,
+    ) -> Result<SessionFrame, CoordinateError> {
+        let tempo = self
+            .approach
+            .rate_at(elapsed)
+            .ok_or(CoordinateError::NonFinite)?;
+        let error_frames = ((self.advanced_beats(elapsed)? - beats) / tempo).abs() * rate;
+        if !error_frames.is_finite() || error_frames > 0.5 {
+            return Err(CoordinateError::NonFinite);
+        }
+        (elapsed * rate)
+            .round()
+            .to_i64()
+            .and_then(|frames| i64::from(self.frame).checked_add(frames))
+            .map(SessionFrame::new)
+            .ok_or(CoordinateError::NonFinite)
+    }
+
     /// The tempo playing at `frame`, in beats per second.
     #[must_use]
     pub fn tempo_at(self, frame: SessionFrame) -> f64 {
@@ -301,6 +284,23 @@ impl SessionAnchor {
         self.approach.rate_at(elapsed).unwrap_or_else(|| {
             unreachable!("validated anchor and finite frame define a finite tempo")
         })
+    }
+
+    delegate::delegate! {
+        to self.approach {
+            /// Tempo at the committed frame, in beats per second.
+            #[must_use]
+            #[call(initial)]
+            pub fn beats_per_second(self) -> f64;
+            /// Time constant of the tempo approach, in seconds.
+            #[must_use]
+            #[call(time_constant)]
+            pub fn smooth_seconds(self) -> f64;
+            /// Tempo approached by this committed segment, in beats per second.
+            #[must_use]
+            #[call(target)]
+            pub fn target_beats_per_second(self) -> f64;
+        }
     }
 }
 

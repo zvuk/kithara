@@ -29,3 +29,7 @@ pub use registry::{
     KeyRequestResolver, PreparedKeyRequest,
 };
 mod consts;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

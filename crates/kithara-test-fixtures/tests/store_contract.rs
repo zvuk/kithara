@@ -88,8 +88,10 @@ fn asset_path(asset: &kithara_test_fixtures::asset::Asset) -> PathBuf {
     let relative = assets::MANIFEST
         .iter()
         .find(|entry| entry.id == asset.entry().id)
-        .map(|entry| entry.path)
-        .unwrap_or_else(|| panic!("asset {} is missing from the manifest", asset.entry().id));
+        .map_or_else(
+            || panic!("asset {} is missing from the manifest", asset.entry().id),
+            |entry| entry.path,
+        );
     store::runtime_root().expect("fixture root").join(relative)
 }
 

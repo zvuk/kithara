@@ -86,6 +86,17 @@ impl<S> PoolRegion<S> {
         K::__get_with_len(&slot.core, len, PoolAccess::new())
     }
 
+    /// Snapshot reuse counters for the pool registered for `K`.
+    #[must_use]
+    pub fn pool_stats<K>(&self) -> PoolStats
+    where
+        K: PoolKey,
+        S: HasPool<K>,
+    {
+        let slot = self.slot::<K>();
+        K::__stats(&slot.core, PoolAccess::new())
+    }
+
     /// Acquire a buffer of at least `capacity` elements as the slots of a
     /// single-producer single-consumer ring.
     ///
@@ -104,17 +115,6 @@ impl<S> PoolRegion<S> {
         K::Item: Copy,
     {
         kithara_ring::split(self.get_with_len::<K>(capacity)?).map_err(|_| PoolError::EmptyRing)
-    }
-
-    /// Snapshot reuse counters for the pool registered for `K`.
-    #[must_use]
-    pub fn pool_stats<K>(&self) -> PoolStats
-    where
-        K: PoolKey,
-        S: HasPool<K>,
-    {
-        let slot = self.slot::<K>();
-        K::__stats(&slot.core, PoolAccess::new())
     }
 
     fn slot<K>(&self) -> &PoolSlot<K>

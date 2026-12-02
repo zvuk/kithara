@@ -5,6 +5,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
+use kithara_devtools_context::consts::BASELINE_SCHEMA_VERSION;
 use serde::Deserialize;
 
 use super::manifest::{Profile, Tool};
@@ -94,11 +95,11 @@ impl QualityLabConfig {
     }
 
     fn validate(&self) -> Result<()> {
-        if self.schema_version != kithara_devtools_context::consts::BASELINE_SCHEMA_VERSION {
+        if self.schema_version != BASELINE_SCHEMA_VERSION {
             bail!(
                 "unsupported Quality Lab config schema {}; expected {SCHEMA_VERSION}",
                 self.schema_version,
-                SCHEMA_VERSION = kithara_devtools_context::consts::BASELINE_SCHEMA_VERSION
+                SCHEMA_VERSION = BASELINE_SCHEMA_VERSION
             );
         }
         if self.output_dir.trim().is_empty() {

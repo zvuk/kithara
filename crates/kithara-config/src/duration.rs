@@ -4,11 +4,11 @@ use std::fmt;
 
 use fundu_core::{
     config::Config,
-    parse::{DurationRepr, ReprParserMultiple, ReprParserTemplate, Whole},
+    parse::{DurationRepr, Fract, ReprParserMultiple, ReprParserTemplate, Whole},
     time::{Multiplier, TimeUnit, TimeUnitsLike},
 };
 use kithara_platform::time::Duration;
-use serde::{Deserializer, de};
+use serde::{Deserializer, de, de::Unexpected};
 
 #[derive(Clone, Copy)]
 enum Unit {
@@ -99,15 +99,15 @@ mod consts {
 struct TimeUnits;
 
 impl TimeUnitsLike for TimeUnits {
-    fn is_empty(&self) -> bool {
-        consts::ALL.is_empty()
-    }
-
     fn get(&self, identifier: &str) -> Option<(TimeUnit, Multiplier)> {
         consts::ALL
             .iter()
             .find(|unit| unit.identifiers.contains(&identifier))
             .map(|unit| (unit.time_unit, unit.multiplier))
+    }
+
+    fn is_empty(&self) -> bool {
+        consts::ALL.is_empty()
     }
 }
 
@@ -139,6 +139,19 @@ impl From<Unit> for Scale {
 }
 
 impl Scale {
+    fn apply(self, number: u64) -> Result<(u64, u64), String> {
+        match self {
+            Self::Seconds(scale) => number
+                .checked_mul(scale)
+                .map(|seconds| (seconds, 0))
+                .ok_or_else(number_overflow),
+            Self::Nanos(scale) => number
+                .checked_mul(scale)
+                .map(|nanos| (0, nanos))
+                .ok_or_else(number_overflow),
+        }
+    }
+
     fn fraction_scale(unit: Unit) -> Result<Self, String> {
         match unit {
             Unit::Nanosecond => Err(String::from(
@@ -153,19 +166,6 @@ impl Scale {
             Unit::Week => Ok(Self::Seconds(604_800)),
             Unit::Month => Ok(Self::Seconds(2_630_016)),
             Unit::Year => Ok(Self::Seconds(31_557_600)),
-        }
-    }
-
-    fn apply(self, number: u64) -> Result<(u64, u64), String> {
-        match self {
-            Self::Seconds(scale) => number
-                .checked_mul(scale)
-                .map(|seconds| (seconds, 0))
-                .ok_or_else(number_overflow),
-            Self::Nanos(scale) => number
-                .checked_mul(scale)
-                .map(|nanos| (0, nanos))
-                .ok_or_else(number_overflow),
         }
     }
 }
@@ -197,7 +197,7 @@ fn whole_number(repr: &DurationRepr<'_>) -> Result<u64, String> {
     Whole::parse(&repr.input[whole.0..whole.1], None, None).ok_or_else(number_overflow)
 }
 
-fn fraction(fraction: fundu_core::parse::Fract, input: &[u8]) -> Result<(u64, u64), String> {
+fn fraction(fraction: Fract, input: &[u8]) -> Result<(u64, u64), String> {
     let digits = &input[fraction.0..fraction.1];
     let denominator = digits.iter().try_fold(1u64, |value, _| {
         value.checked_mul(10).ok_or_else(number_overflow)
@@ -283,12 +283,7 @@ fn scaled_fraction(scale: Scale, numerator: u64, denominator: u64) -> Result<(u6
     }
 }
 
-fn add_fraction(
-    unit: Unit,
-    fract: fundu_core::parse::Fract,
-    input: &[u8],
-    out: &mut Duration,
-) -> Result<(), String> {
+fn add_fraction(unit: Unit, fract: Fract, input: &[u8], out: &mut Duration) -> Result<(), String> {
     let (numerator, denominator) = fraction(fract, input)?;
     let (sec, nsec) = scaled_fraction(Scale::fraction_scale(unit)?, numerator, denominator)?;
     add_current(sec, nsec, out)
@@ -355,7 +350,7 @@ impl de::Visitor<'_> for DurationVisitor {
     }
 
     fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
-        parse(value).map_err(|_| E::invalid_value(de::Unexpected::Str(value), &self))
+        parse(value).map_err(|_| E::invalid_value(Unexpected::Str(value), &self))
     }
 }
 

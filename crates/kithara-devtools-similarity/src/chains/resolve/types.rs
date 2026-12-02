@@ -1,4 +1,4 @@
-use syn::{GenericArgument, PathArguments, Type};
+use syn::{GenericArgument, PathArguments, Type, TypeParamBound};
 
 use super::{Resolver, TypeDef, consts, dedup};
 use crate::chains::{
@@ -7,6 +7,38 @@ use crate::chains::{
 };
 
 impl Resolver<'_> {
+    fn alias(&self, alias: &AliasFact, args: &[Vec<Ty>], depth: usize) -> Vec<Ty> {
+        let scope = TypeDef::Alias(alias).scope();
+        let mut bindings = Bindings::new();
+        for (index, name) in alias.params.iter().enumerate() {
+            let types = args.get(index).cloned().unwrap_or_else(|| {
+                alias.defaults.get(name).map_or_else(Vec::new, |default| {
+                    self.known(default, scope, &bindings, depth + 1)
+                })
+            });
+            bindings.insert(name.clone(), types);
+        }
+        self.known(&alias.ty, scope, &bindings, depth + 1)
+    }
+
+    fn bounds<'a>(
+        &self,
+        bounds: impl Iterator<Item = &'a TypeParamBound>,
+        scope: Scope<'_>,
+        bindings: &Bindings,
+        depth: usize,
+    ) -> Vec<Ty> {
+        dedup(
+            bounds
+                .filter_map(|bound| match bound {
+                    TypeParamBound::Trait(tr) => Some(&tr.path),
+                    _ => None,
+                })
+                .flat_map(|path| self.named(path, scope, bindings, depth + 1))
+                .collect(),
+        )
+    }
+
     pub(super) fn known(
         &self,
         raw: &Type,
@@ -40,22 +72,99 @@ impl Resolver<'_> {
         }
     }
 
-    fn bounds<'a>(
+    pub(super) fn match_owner(
         &self,
-        bounds: impl Iterator<Item = &'a syn::TypeParamBound>,
+        pattern: &Type,
+        ty: &Ty,
         scope: Scope<'_>,
-        bindings: &Bindings,
-        depth: usize,
-    ) -> Vec<Ty> {
-        dedup(
-            bounds
-                .filter_map(|bound| match bound {
-                    syn::TypeParamBound::Trait(tr) => Some(&tr.path),
-                    _ => None,
-                })
-                .flat_map(|path| self.named(path, scope, bindings, depth + 1))
-                .collect(),
-        )
+    ) -> Option<Bindings> {
+        let parameters = scope
+            .bounds
+            .keys()
+            .filter(|name| *name != "Self")
+            .map(|name| (name.clone(), vec![Ty::Parameter(name.clone())]))
+            .collect();
+        let contexts = self
+            .known(pattern, scope, &parameters, 0)
+            .iter()
+            .filter_map(|pattern| {
+                let mut bindings = Bindings::new();
+                if !Self::match_type(pattern, ty, &mut bindings) {
+                    return None;
+                }
+                Some(bindings)
+            })
+            .collect();
+        let mut bindings = Self::merge_matches(contexts)?;
+        bindings.insert("Self".to_owned(), vec![ty.clone()]);
+        Some(bindings)
+    }
+
+    fn match_slot(pattern: &[Ty], actual: &[Ty], bindings: &mut Bindings) -> bool {
+        if let [Ty::Parameter(name)] = pattern {
+            if let Some(previous) = bindings.get(name) {
+                return previous == actual;
+            }
+            bindings.insert(name.clone(), actual.to_vec());
+            return true;
+        }
+        if pattern.is_empty() {
+            return false;
+        }
+        let mut contexts = Vec::new();
+        for pattern in pattern {
+            for actual in actual {
+                let mut context = bindings.clone();
+                if Self::match_type(pattern, actual, &mut context) {
+                    contexts.push(context);
+                }
+            }
+        }
+        let Some(merged) = Self::merge_matches(contexts) else {
+            return false;
+        };
+        *bindings = merged;
+        true
+    }
+
+    fn match_type(pattern: &Ty, actual: &Ty, bindings: &mut Bindings) -> bool {
+        match (pattern, actual) {
+            (
+                Ty::Named { path, args },
+                Ty::Named {
+                    path: own,
+                    args: slots,
+                },
+            ) if path == own => {
+                args.len() == slots.len()
+                    && args
+                        .iter()
+                        .zip(slots)
+                        .all(|(pattern, actual)| Self::match_slot(pattern, actual, bindings))
+            }
+            (Ty::Slice(pattern), Ty::Slice(actual)) => Self::match_slot(pattern, actual, bindings),
+            (Ty::Tuple(pattern), Ty::Tuple(actual)) => {
+                pattern.len() == actual.len()
+                    && pattern
+                        .iter()
+                        .zip(actual)
+                        .all(|(pattern, actual)| Self::match_slot(pattern, actual, bindings))
+            }
+            _ => false,
+        }
+    }
+
+    fn merge_matches(contexts: Vec<Bindings>) -> Option<Bindings> {
+        let mut contexts = contexts.into_iter();
+        let mut bindings = contexts.next()?;
+        for context in contexts {
+            for (name, values) in context {
+                let existing = bindings.entry(name).or_default();
+                existing.extend(values);
+                *existing = dedup(std::mem::take(existing));
+            }
+        }
+        Some(bindings)
     }
 
     pub(super) fn named(
@@ -137,20 +246,6 @@ impl Resolver<'_> {
         dedup(out)
     }
 
-    fn alias(&self, alias: &AliasFact, args: &[Vec<Ty>], depth: usize) -> Vec<Ty> {
-        let scope = TypeDef::Alias(alias).scope();
-        let mut bindings = Bindings::new();
-        for (index, name) in alias.params.iter().enumerate() {
-            let types = args.get(index).cloned().unwrap_or_else(|| {
-                alias.defaults.get(name).map_or_else(Vec::new, |default| {
-                    self.known(default, scope, &bindings, depth + 1)
-                })
-            });
-            bindings.insert(name.clone(), types);
-        }
-        self.known(&alias.ty, scope, &bindings, depth + 1)
-    }
-
     pub(super) fn type_bindings(def: TypeDef<'_>, ty: &Ty) -> Bindings {
         let mut bindings: Bindings = def
             .params()
@@ -160,100 +255,5 @@ impl Resolver<'_> {
             .collect();
         bindings.insert("Self".to_owned(), vec![ty.clone()]);
         bindings
-    }
-
-    pub(super) fn match_owner(
-        &self,
-        pattern: &Type,
-        ty: &Ty,
-        scope: Scope<'_>,
-    ) -> Option<Bindings> {
-        let parameters = scope
-            .bounds
-            .keys()
-            .filter(|name| *name != "Self")
-            .map(|name| (name.clone(), vec![Ty::Parameter(name.clone())]))
-            .collect();
-        let contexts = self
-            .known(pattern, scope, &parameters, 0)
-            .iter()
-            .filter_map(|pattern| {
-                let mut bindings = Bindings::new();
-                if !Self::match_type(pattern, ty, &mut bindings) {
-                    return None;
-                }
-                Some(bindings)
-            })
-            .collect();
-        let mut bindings = Self::merge_matches(contexts)?;
-        bindings.insert("Self".to_owned(), vec![ty.clone()]);
-        Some(bindings)
-    }
-
-    fn match_type(pattern: &Ty, actual: &Ty, bindings: &mut Bindings) -> bool {
-        match (pattern, actual) {
-            (
-                Ty::Named { path, args },
-                Ty::Named {
-                    path: own,
-                    args: slots,
-                },
-            ) if path == own => {
-                args.len() == slots.len()
-                    && args
-                        .iter()
-                        .zip(slots)
-                        .all(|(pattern, actual)| Self::match_slot(pattern, actual, bindings))
-            }
-            (Ty::Slice(pattern), Ty::Slice(actual)) => Self::match_slot(pattern, actual, bindings),
-            (Ty::Tuple(pattern), Ty::Tuple(actual)) => {
-                pattern.len() == actual.len()
-                    && pattern
-                        .iter()
-                        .zip(actual)
-                        .all(|(pattern, actual)| Self::match_slot(pattern, actual, bindings))
-            }
-            _ => false,
-        }
-    }
-
-    fn match_slot(pattern: &[Ty], actual: &[Ty], bindings: &mut Bindings) -> bool {
-        if let [Ty::Parameter(name)] = pattern {
-            if let Some(previous) = bindings.get(name) {
-                return previous == actual;
-            }
-            bindings.insert(name.clone(), actual.to_vec());
-            return true;
-        }
-        if pattern.is_empty() {
-            return false;
-        }
-        let mut contexts = Vec::new();
-        for pattern in pattern {
-            for actual in actual {
-                let mut context = bindings.clone();
-                if Self::match_type(pattern, actual, &mut context) {
-                    contexts.push(context);
-                }
-            }
-        }
-        let Some(merged) = Self::merge_matches(contexts) else {
-            return false;
-        };
-        *bindings = merged;
-        true
-    }
-
-    fn merge_matches(contexts: Vec<Bindings>) -> Option<Bindings> {
-        let mut contexts = contexts.into_iter();
-        let mut bindings = contexts.next()?;
-        for context in contexts {
-            for (name, values) in context {
-                let existing = bindings.entry(name).or_default();
-                existing.extend(values);
-                *existing = dedup(std::mem::take(existing));
-            }
-        }
-        Some(bindings)
     }
 }

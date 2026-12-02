@@ -19,3 +19,4 @@ mod testing;
 pub use command::{
     ReportArgs, RunArgs, StressCommand, run as run_command, run_output, run_stderr_output,
 };
+pub use selection::default_configurations;

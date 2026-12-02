@@ -6,7 +6,7 @@ use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
 use quote::ToTokens;
 use serde::Serialize;
 use syn::{
-    Expr, Item, Member, Pat, Stmt, Token, Type,
+    Expr, Item, Lit, Pat, Stmt, Token, Type,
     punctuated::Punctuated,
     spanned::Spanned,
     visit::{self, Visit},
@@ -272,7 +272,7 @@ impl Body {
             }
             Pat::Struct(strukt) => {
                 for field in &strukt.fields {
-                    let member = member_name(&field.member);
+                    let member = field.member.to_token_stream().to_string();
                     self.bind_pat(&field.pat, &Desc::payload(from, &strukt.path, member));
                 }
             }
@@ -324,7 +324,7 @@ impl Body {
             Expr::Path(path) if path.qself.is_none() => Desc::Path(path.path.clone()),
             Expr::Field(field) => Desc::Field {
                 of: Box::new(self.describe(&field.base)),
-                field: member_name(&field.member),
+                field: field.member.to_token_stream().to_string(),
             },
             Expr::MethodCall(call) => Desc::Ret {
                 method: call.method.to_string(),
@@ -358,7 +358,7 @@ impl Body {
                 index: Box::new(self.describe(&index.index)),
             },
             Expr::Lit(lit) => match &lit.lit {
-                syn::Lit::Int(integer) => Desc::Integer(integer.suffix().to_owned()),
+                Lit::Int(integer) => Desc::Integer(integer.suffix().to_owned()),
                 _ => Desc::Unknown,
             },
             Expr::Cast(cast) => Desc::Ty((*cast.ty).clone()),
@@ -930,13 +930,6 @@ fn is_punct(tree: Option<&TokenTree>, ch: char) -> bool {
 
 fn is_colon(tree: Option<&TokenTree>) -> bool {
     is_punct(tree, ':')
-}
-
-fn member_name(member: &Member) -> String {
-    match member {
-        Member::Named(ident) => ident.to_string(),
-        Member::Unnamed(index) => index.index.to_string(),
-    }
 }
 
 fn pat_variants(pat: &Pat, out: &mut Vec<syn::Path>) {

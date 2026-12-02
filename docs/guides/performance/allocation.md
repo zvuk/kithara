@@ -10,9 +10,33 @@ churns the long-lived heap, and a shrink_to_fit on a reused buffer hands the
 pages straight back.
 
 ```rust
-let mut buf = pools.get::<f32>();       // guard recycles on drop
-buf.ensure_len(frames * channels)?;
-for packet in packets { buf.clear(); buf.try_extend_from_slice(packet)?; decode(&buf); }
+use kithara_bufpool::{OverallBudget, Pool, PoolConfig, PoolError, PoolSlot};
+
+#[derive(Pool)]
+struct AudioPools {
+    samples: PoolSlot<f32>,
+}
+
+fn main() -> Result<(), PoolError> {
+    let pools = AudioPools::builder(OverallBudget(1024 * 1024))
+        .samples(
+            PoolConfig::builder()
+                .max_buffers(8)
+                .initial_capacity(128)
+                .build(),
+        )
+        .build()?;
+    let mut buf = pools.get::<f32>(); // guard recycles on drop
+    buf.ensure_len(4 * 2)?;
+    let mut total_samples = 0;
+    for packet in [&[0.25_f32, -0.25][..], &[0.5, -0.5][..]] {
+        buf.clear();
+        buf.try_extend_from_slice(packet)?;
+        total_samples += buf.len();
+    }
+    assert_eq!(total_samples, 4);
+    Ok(())
+}
 ```
 
 - The region is injected from the composition root; a component never builds one.

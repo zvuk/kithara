@@ -187,6 +187,10 @@ impl DownstreamJobs {
     }
 }
 
+fn positive_u64(value: Option<&Value>) -> Option<u64> {
+    value.and_then(Value::as_u64).filter(|id| *id > 0)
+}
+
 pub(super) fn pull_request(value: &Value) -> Result<PullRequest> {
     let number = value["number"]
         .as_u64()
@@ -197,6 +201,12 @@ pub(super) fn pull_request(value: &Value) -> Result<PullRequest> {
         .pointer("/head/repo/full_name")
         .and_then(Value::as_str)
         .map(str::to_owned);
+    let head_repository_owner_id = positive_u64(value.pointer("/head/repo/owner/id"));
+    let head_repo_id = positive_u64(value.pointer("/head/repo/id"));
+    let base_repo_id = positive_u64(value.pointer("/base/repo/id"));
+    let head_is_base_repository = base_repo_id.is_some() && head_repo_id == base_repo_id;
+    let author_id = positive_u64(value.pointer("/user/id"))
+        .context("GitHub pull response has no positive numeric user id")?;
     let author = string_field(value, &["user", "login"], "GitHub pull author login")?;
     let draft = value["draft"]
         .as_bool()
@@ -207,8 +217,11 @@ pub(super) fn pull_request(value: &Value) -> Result<PullRequest> {
         number,
         head_sha,
         head_repository,
+        head_repository_owner_id,
+        head_is_base_repository,
         head_branch,
         scope: if draft { Scope::Draft } else { Scope::Full },
+        author_id,
         author,
         tests,
     })

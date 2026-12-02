@@ -22,3 +22,7 @@ pub(crate) use crate::{
     },
     page::{SearchPage, SearchResults, SearchScope, TrackPage},
 };
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

@@ -140,8 +140,9 @@ pub(crate) fn flush_retired<T, S>(state: &mut SessionState<T, S>) -> Result<(), 
 }
 
 /// Stops the stream while retaining its context, scopes and applied settings.
+/// A session that retains its output keeps its live stream while idle.
 pub(crate) fn idle<T, S>(state: &mut SessionState<T, S>) -> Result<(), SessionError> {
-    if state.ctx.is_none() {
+    if state.retains_output || state.ctx.is_none() {
         return Ok(());
     }
     let observed = state
@@ -188,12 +189,15 @@ pub(crate) fn idle<T, S>(state: &mut SessionState<T, S>) -> Result<(), SessionEr
 /// Detaches an empty, stopped context after every scope is Closed and its owner
 /// has settled the root receipts. Processor return gates physical reclamation.
 pub(crate) fn drop_idle_context<T, S>(state: &mut SessionState<T, S>) -> Result<(), SessionError> {
+    if state.retains_output {
+        return Ok(());
+    }
     if !state.deck_nodes.is_empty() || state.stream.is_some() {
         return Err(SessionError::Graph(
             "cannot drop a context with deck nodes or a running stream".to_owned(),
         ));
     }
-    if state.retains_output || state.ctx.is_none() {
+    if state.ctx.is_none() {
         return Ok(());
     }
     settle_root_receipts(state);

@@ -520,7 +520,7 @@ fn deref_candidate(src: &str, impl_block: &ItemImpl, _impls: &[&ItemImpl]) -> Op
             at: 0,
             text: format!(
                 "{}|{}",
-                member_name(&field.member),
+                field.member.to_token_stream(),
                 target.to_token_stream()
             ),
         }],
@@ -528,13 +528,6 @@ fn deref_candidate(src: &str, impl_block: &ItemImpl, _impls: &[&ItemImpl]) -> Op
         scope_path: Vec::new(),
         skip: None,
     })
-}
-
-fn member_name(member: &Member) -> String {
-    match member {
-        Member::Named(value) => value.to_string(),
-        Member::Unnamed(value) => value.index.to_string(),
-    }
 }
 
 fn display_candidate(src: &str, impl_block: &ItemImpl) -> Option<Candidate> {
@@ -1023,7 +1016,8 @@ fn coalesce_deref_mut(
                 add_derive(src, item, "derive_more::DerefMut", item_start, candidate);
                 if let Item::Struct(value) = item
                     && field_count(&value.fields) > 1
-                    && let Some((selected, _)) = struct_field(value, &member_name(&field.member))
+                    && let Some((selected, _)) =
+                        struct_field(value, &field.member.to_token_stream().to_string())
                 {
                     let field_start = field_declaration_start(src, selected);
                     candidate.additions.push(Insertion {

@@ -55,6 +55,8 @@ unimock = { workspace = true }
 wasm-bindgen-test = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+kithara-bufpool = { workspace = true }
+kithara-file = { workspace = true }
 kithara-platform = { workspace = true, features = ["tokio-net"] }
 
 [target.'cfg(target_os = "android")'.dev-dependencies]

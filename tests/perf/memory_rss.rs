@@ -35,6 +35,10 @@ mod consts {
     /// ends far below this; it is here so a stalled stream fails the test
     /// instead of hanging it.
     pub(super) const DRAIN_LIMIT: Duration = Duration::from_secs(20);
+    #[cfg(target_os = "linux")]
+    pub(super) const RSS_SOURCE: &str = "proc-smaps-rollup";
+    #[cfg(not(target_os = "linux"))]
+    pub(super) const RSS_SOURCE: &str = "memory-stats-physical-mem";
     /// Share of a drain that counts as warmup. Measured 2026-08-31: RSS climbs
     /// from 43.7 MB to 47.0 MB and then stays flat, so a quarter of the drain
     /// clears the ramp as long as the ladder below is long enough.
@@ -228,7 +232,10 @@ async fn test_hls_playback_rss_within_budget(
     let mean_delta = run_deltas.iter().sum::<usize>() / run_deltas.len();
 
     info!(
-        "RSS deltas: min={:.1}MB mean={:.1}MB max={:.1}MB budget={}MB",
+        "RSS deltas (os={} arch={} source={}): min={:.1}MB mean={:.1}MB max={:.1}MB budget={}MB",
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        consts::RSS_SOURCE,
         min_delta as f64 / consts::MB as f64,
         mean_delta as f64 / consts::MB as f64,
         max_delta as f64 / consts::MB as f64,
@@ -292,8 +299,11 @@ async fn test_hls_playback_no_rss_leak(
     let growth = final_rss.saturating_sub(warmup_rss);
 
     info!(
-        "Leak test: warmup={:.1}MB final={:.1}MB growth={:.1}MB tolerance={}MB \
+        "Leak test (os={} arch={} source={}): warmup={:.1}MB final={:.1}MB growth={:.1}MB tolerance={}MB \
          reads={} warmup_reads={warmup_reads}",
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        consts::RSS_SOURCE,
         warmup_rss as f64 / consts::MB as f64,
         final_rss as f64 / consts::MB as f64,
         growth as f64 / consts::MB as f64,

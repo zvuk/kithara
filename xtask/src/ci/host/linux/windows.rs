@@ -57,6 +57,7 @@ struct GuestSettings<'a> {
     rustup_sha256: &'a str,
     rustup_url: String,
     stable_toolchain: &'a str,
+    nightly_toolchain: &'a str,
 }
 
 /// How the guest last said provisioning itself went.
@@ -769,6 +770,7 @@ fn guest_settings(pins: &CiPins) -> Result<GuestSettings<'_>> {
             pins.rustup_version,
         ),
         stable_toolchain: &pins.stable_toolchain,
+        nightly_toolchain: &pins.nightly_toolchain,
     })
 }
 
@@ -833,6 +835,7 @@ mod tests {
 
         for pinned in [
             pins.stable_toolchain.as_str(),
+            pins.nightly_toolchain.as_str(),
             pins.cargo_tool_version("cargo-nextest").unwrap(),
             pins.ffmpeg_windows_sha256.as_str(),
             pins.llvm_version.as_str(),

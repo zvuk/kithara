@@ -27,6 +27,7 @@ syn = { workspace = true, features = ["full", "extra-traits", "visit"] }
 toml = { workspace = true }
 
 [dev-dependencies]
+kithara-test-utils = { workspace = true, features = ["test"] }
 tempfile = { workspace = true }
 
 [lints]

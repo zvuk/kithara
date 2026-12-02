@@ -304,22 +304,96 @@ pub(super) fn sha256(bytes: &[u8]) -> String {
 }
 
 #[derive(Deserialize)]
+struct ReleaseDeployment {
+    github_repo: String,
+    gitlab_host: String,
+    gitlab_project: String,
+}
+
 pub(super) struct Deployment {
     pub(super) github_repo: String,
     pub(super) gitlab_host: String,
     pub(super) gitlab_project: String,
+    pub(super) macos_gitlab_job: String,
 }
 
 impl Deployment {
     pub(super) fn load(ctx: &Ctx) -> Result<Self> {
-        ctx.config
+        let release: ReleaseDeployment = ctx
+            .config
             .ext
             .get("release")
             .context("configure existing ext.release repository settings for benchmark dispatch")?
             .clone()
             .try_into()
-            .context("parse benchmark deployment")
+            .context("parse benchmark deployment")?;
+        let ci = ctx
+            .config
+            .ext
+            .get("ci")
+            .context("configure ext.ci catalog settings for benchmark dispatch")?;
+        let macos_gitlab_job = resolve_macos_gitlab_job(ci)?;
+        Ok(Self {
+            github_repo: release.github_repo,
+            gitlab_host: release.gitlab_host,
+            gitlab_project: release.gitlab_project,
+            macos_gitlab_job,
+        })
     }
+}
+
+fn resolve_macos_gitlab_job(ci: &toml::Value) -> Result<String> {
+    let lanes = ci
+        .get("lanes")
+        .and_then(toml::Value::as_table)
+        .context("configure ext.ci.lanes for benchmark dispatch")?;
+    let macos_lanes: Vec<&str> = lanes
+        .iter()
+        .filter_map(|(name, lane)| {
+            let role = lane.get("role")?.as_str()?;
+            let os_is_macos_only = match lane.get("os")? {
+                toml::Value::String(os) => os == "macos",
+                toml::Value::Array(list) => list.len() == 1 && list[0].as_str() == Some("macos"),
+                _ => false,
+            };
+            let runs_bench_ci = lane.get("steps")?.as_array()?.iter().any(|step| {
+                step.get("args")
+                    .and_then(toml::Value::as_array)
+                    .is_some_and(|args| {
+                        args.iter()
+                            .filter_map(toml::Value::as_str)
+                            .eq(["perf", "bench", "ci"])
+                    })
+            });
+            (role == "deep" && os_is_macos_only && runs_bench_ci).then_some(name.as_str())
+        })
+        .collect();
+    ensure!(
+        macos_lanes.len() == 1,
+        "expected exactly one macOS deep benchmark lane in ext.ci.lanes, found {macos_lanes:?}"
+    );
+    let lane_name = macos_lanes[0];
+    let bindings = ci
+        .get("planning")
+        .and_then(|planning| planning.get("bindings"))
+        .and_then(toml::Value::as_table)
+        .context("configure ext.ci.planning.bindings for benchmark dispatch")?;
+    let jobs: Vec<&str> = bindings
+        .iter()
+        .filter_map(|(entrypoint, targets)| {
+            let (_, job) = entrypoint.strip_prefix(".gitlab/ci/")?.split_once("::")?;
+            let bound = targets
+                .as_array()?
+                .iter()
+                .any(|target| target.as_str() == Some(lane_name));
+            bound.then_some(job)
+        })
+        .collect();
+    ensure!(
+        jobs.len() == 1,
+        "expected exactly one GitLab job binding for lane `{lane_name}` in ext.ci.planning.bindings, found {jobs:?}"
+    );
+    Ok(jobs[0].to_owned())
 }
 
 pub(crate) fn run(args: &BenchArgs, ctx: &Ctx) -> Result<()> {
@@ -468,6 +542,11 @@ fn execute(ctx: &Ctx, request: &Request, measure: bool, input: Option<&str>) -> 
         "benchmark filter must not be a command option"
     );
     let mut log = Log(File::create(ctx.root.join("bench-results.txt"))?);
+    let host = host_identity();
+    log.line(&format!(
+        "==> host={} os={} arch={}",
+        host.host, host.os, host.arch
+    ))?;
     if let Some((_, digest)) = &preflight {
         log.line(&format!("preflight declaration SHA-256 {digest}"))?;
     }
@@ -553,9 +632,22 @@ fn execute(ctx: &Ctx, request: &Request, measure: bool, input: Option<&str>) -> 
         return log
             .line("==> benchmark execution skipped (set RUN_BENCHMARKS=1 in ci mode to execute)");
     }
+    run_measurements(ctx, request, &host, &sources, &head, binaries, &mut log)
+}
+
+fn run_measurements(
+    ctx: &Ctx,
+    request: &Request,
+    host: &HostIdentity,
+    sources: &Sources,
+    head: &[Target],
+    binaries: Vec<(Option<Binary>, Binary)>,
+    log: &mut Log,
+) -> Result<()> {
     let parent = ctx.root.join("bench-results");
     fs::create_dir_all(&parent)?;
     let results = Builder::new().prefix("bench-").tempdir_in(parent)?.keep();
+    fs::write(results.join("host.json"), serde_json::to_vec_pretty(host)?)?;
     let data = results.join("criterion");
     fs::create_dir_all(&data)?;
     let samples = std::env::var("BENCH_SAMPLE_SIZE").unwrap_or_else(|_| "20".into());
@@ -564,11 +656,11 @@ fn execute(ctx: &Ctx, request: &Request, measure: bool, input: Option<&str>) -> 
         "BENCH_SAMPLE_SIZE must be an integer >=10"
     );
     let mut selected = Vec::new();
-    for ((base, head), target) in binaries.into_iter().zip(&head) {
-        let (ids, _) = head.ids(&request.filter, &data, &mut log)?;
+    for ((base, head), target) in binaries.into_iter().zip(head) {
+        let (ids, _) = head.ids(&request.filter, &data, log)?;
         let ids: BTreeSet<_> = ids.into_iter().collect();
         if let Some(base) = &base {
-            let (base_ids, _) = base.ids(&request.filter, &data, &mut log)?;
+            let (base_ids, _) = base.ids(&request.filter, &data, log)?;
             let base_ids: BTreeSet<_> = base_ids.into_iter().collect();
             ensure!(
                 base_ids == ids,
@@ -579,13 +671,13 @@ fn execute(ctx: &Ctx, request: &Request, measure: bool, input: Option<&str>) -> 
         selected.push((base, head, target, ids));
     }
     if request.mode == BenchMode::Allocation {
-        return run_allocation(selected, request, &results, &data, &mut log);
+        return run_allocation(selected, request, &results, &data, log);
     }
     for (base, head, _, _) in selected {
         if let Some(base) = &base {
-            base.measure(&request.filter, "base", &samples, &data, &mut log)?;
+            base.measure(&request.filter, "base", &samples, &data, log)?;
         }
-        head.measure(&request.filter, "head", &samples, &data, &mut log)?;
+        head.measure(&request.filter, "head", &samples, &data, log)?;
     }
     if sources.base.is_some() {
         log.output(
@@ -639,6 +731,35 @@ fn run_allocation(
         }
     }
     log.line(&format!("Allocation results: {}", results.display()))
+}
+
+#[derive(serde::Serialize)]
+struct HostIdentity {
+    arch: &'static str,
+    host: String,
+    os: &'static str,
+}
+
+fn host_identity() -> HostIdentity {
+    let host = Command::new("hostname")
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty())
+        .or_else(|| {
+            std::env::var("HOSTNAME")
+                .or_else(|_| std::env::var("COMPUTERNAME"))
+                .ok()
+                .filter(|name| !name.is_empty())
+        })
+        .unwrap_or_else(|| "unknown".to_owned());
+    HostIdentity {
+        arch: std::env::consts::ARCH,
+        host,
+        os: std::env::consts::OS,
+    }
 }
 
 fn selection_difference(base: &BTreeSet<String>, head: &BTreeSet<String>) -> String {

@@ -1,9 +1,8 @@
-use std::{borrow::Cow, env, fmt::Write as _, fs, path::Path};
+use std::{env, fmt::Write as _, fs, path::Path};
 
 use iced::{
     Pixels, Rectangle, Size,
     advanced::{
-        graphics::text::font_system,
         layout::{Layout, Limits},
         widget::Tree,
     },
@@ -22,7 +21,7 @@ use kithara_ui::{
     render::{
         Badge, Clock, ReadValue, Reads, Skin, StereoLevels, TableCell, TableRow, WaveBands,
         WaveBucket, WaveformView,
-        fonts::{FONT_BYTES, SANS},
+        fonts::{SANS, load_once},
         tree,
     },
     shaping::{FontPolicy, GlyphFace, GlyphSegment, TextContext},
@@ -184,13 +183,7 @@ impl Reads for FixtureReads {
 }
 
 fn headless_renderer() -> iced::Renderer {
-    let mut fonts = font_system()
-        .write()
-        .expect("iced font system lock must not be poisoned");
-    for bytes in FONT_BYTES {
-        fonts.load_font(Cow::Borrowed(bytes));
-    }
-    drop(fonts);
+    load_once().expect("load toolkit fonts");
 
     FallbackRenderer::Secondary(TinySkiaRenderer::new(SANS, Pixels(14.0)))
 }
