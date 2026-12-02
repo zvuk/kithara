@@ -9,4 +9,10 @@ probe is `cargo test -p kithara-beat-wire-tests --profile test-release`; CI
 acceptance uses the repository `just test` harness and the PR package selection.
 The `grid` benchmark reuses the owning beat crate's benchmark source.
 
+## Usage
+
+```sh
+just test run --narrow='package(kithara-beat-wire-tests)'
+```
+
 See the [beat-grid contract](https://github.com/zvuk/kithara/wiki/kithara-beat).
