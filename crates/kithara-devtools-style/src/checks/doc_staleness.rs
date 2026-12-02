@@ -4,6 +4,10 @@ use std::{
 };
 
 use anyhow::Result;
+use kithara_devtools_context::markdown::inline_code_spans as code_spans;
+pub(crate) use kithara_devtools_context::markdown::{
+    CodeFence, fenced_blocks, is_ignored_rust_fence, is_rust_fence, is_shell_fence,
+};
 use kithara_devtools_ratchet::{
     scan::Scan,
     violation::Violation,
@@ -96,131 +100,6 @@ fn scan_content(
         ));
     }
     violations
-}
-
-/// A fenced code block extracted from Markdown.
-pub(crate) struct CodeFence<'a> {
-    pub(crate) body: String,
-    pub(crate) info: &'a str,
-}
-
-/// Extract all fenced code blocks (backtick or tilde fences) with their info
-/// string and body.
-pub(crate) fn fenced_blocks(src: &str) -> Vec<CodeFence<'_>> {
-    let mut blocks = Vec::new();
-    let mut open: Option<(char, usize, &str, String)> = None;
-    for line in src.lines() {
-        let trimmed = line.trim_start();
-        if let Some((delim, count, info, mut body)) = open.take() {
-            if is_closing_fence(trimmed, delim, count) {
-                blocks.push(CodeFence { body, info });
-            } else {
-                body.push_str(line);
-                body.push('\n');
-                open = Some((delim, count, info, body));
-            }
-            continue;
-        }
-        if let Some((delim, count, info)) = opening_fence(trimmed) {
-            open = Some((delim, count, info, String::new()));
-        }
-    }
-    blocks
-}
-
-fn opening_fence(trimmed: &str) -> Option<(char, usize, &str)> {
-    let delim = trimmed.chars().next()?;
-    if delim != '`' && delim != '~' {
-        return None;
-    }
-    let count = trimmed.chars().take_while(|&ch| ch == delim).count();
-    if count < 3 {
-        return None;
-    }
-    let info = trimmed[count..].trim();
-    if delim == '`' && info.contains('`') {
-        return None;
-    }
-    Some((delim, count, info))
-}
-
-fn is_closing_fence(trimmed: &str, delim: char, open_count: usize) -> bool {
-    let count = trimmed.chars().take_while(|&ch| ch == delim).count();
-    count >= open_count && trimmed[count..].trim().is_empty()
-}
-
-/// Whether a Markdown code-fence info string selects Rust (including
-/// `rust,no_run`, `rust,compile_fail`, `rs`, or bare rustdoc attributes).
-pub(crate) fn is_rust_fence(info: &str) -> bool {
-    let tokens: Vec<&str> = info
-        .split(|ch: char| ch == ',' || ch.is_whitespace())
-        .filter(|tok| !tok.is_empty())
-        .collect();
-    if tokens.is_empty() {
-        return false;
-    }
-    if tokens.iter().any(|tok| matches!(*tok, "rust" | "rs")) {
-        return true;
-    }
-    tokens.iter().all(|tok| {
-        matches!(
-            *tok,
-            "no_run"
-                | "compile_fail"
-                | "should_panic"
-                | "ignore"
-                | "edition2015"
-                | "edition2018"
-                | "edition2021"
-                | "edition2024"
-                | "standalone_crate"
-        ) || tok.starts_with("ignore-")
-    })
-}
-
-/// Whether a Rust fence carries `ignore` (so rustdoc skips compiling it).
-pub(crate) fn is_ignored_rust_fence(info: &str) -> bool {
-    is_rust_fence(info)
-        && info
-            .split(|ch: char| ch == ',' || ch.is_whitespace())
-            .any(|tok| tok == "ignore" || tok.starts_with("ignore-"))
-}
-
-/// Whether a code-fence info string selects a shell CLI snippet.
-pub(crate) fn is_shell_fence(info: &str) -> bool {
-    info.split(|ch: char| ch == ',' || ch.is_whitespace())
-        .next()
-        .is_some_and(|tok| matches!(tok, "sh" | "bash" | "shell" | "zsh"))
-}
-
-/// Inline code spans, ignoring fenced blocks, which hold examples rather than
-/// claims about the current sources.
-fn code_spans(src: &str) -> Vec<String> {
-    let mut spans = Vec::new();
-    let mut open: Option<(char, usize)> = None;
-    for line in src.lines() {
-        let trimmed = line.trim_start();
-        if let Some((delim, count)) = open {
-            if is_closing_fence(trimmed, delim, count) {
-                open = None;
-            }
-            continue;
-        }
-        if let Some((delim, count, _)) = opening_fence(trimmed) {
-            open = Some((delim, count));
-            continue;
-        }
-        let mut rest = line;
-        while let Some(open) = rest.find('`') {
-            let after = &rest[open + 1..];
-            let Some(close) = after.find('`') else {
-                break;
-            };
-            spans.push(after[..close].to_string());
-            rest = &after[close + 1..];
-        }
-    }
-    spans
 }
 
 /// The Rust identifier a span names, or `None` when the span is prose, a

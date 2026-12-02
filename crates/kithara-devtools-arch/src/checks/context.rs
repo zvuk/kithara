@@ -11,7 +11,7 @@ use anyhow::{Result, anyhow};
 use cargo_metadata::Metadata;
 use kithara_devtools_context::common::scope::Scope;
 use kithara_devtools_ratchet::{
-    fix::FixOutcome, violation::Violation, walker::workspace_rs_files_scoped,
+    fix::FixOutcome, report, violation::Violation, walker::workspace_rs_files_scoped,
 };
 
 use super::{
@@ -197,11 +197,16 @@ impl<'a> Context<'a> {
     }
 }
 
+pub(crate) type Fixer = fn(&Context<'_>, bool) -> Result<FixOutcome>;
+
 pub(crate) trait Check {
-    /// Apply an automatic fix. Default is a no-op (read-only check). `apply`
-    /// distinguishes a dry run (report only) from writing changes to disk.
-    fn fix(&self, _ctx: &Context<'_>, _apply: bool) -> Result<FixOutcome> {
-        Ok(FixOutcome::default())
+    fn autofix_hint(&self) -> Option<String> {
+        self.fixer()
+            .map(|_| report::autofix_command("arch", self.id(), &["--fix", "--apply"]))
+    }
+    /// The executable rewrite; its bool distinguishes writing from preview.
+    fn fixer(&self) -> Option<Fixer> {
+        None
     }
     fn id(&self) -> &'static str;
 
@@ -364,5 +369,46 @@ mod tests {
                 .is_none()
         );
         assert_eq!(files.parse_count(), 1);
+    }
+}
+
+#[cfg(test)]
+mod autofix_tests {
+    use kithara_devtools_ratchet::violation::{Report, Violation};
+
+    use super::registry;
+
+    #[test]
+    fn registered_checks_offer_autofix_exactly_when_fixable() {
+        let mut fixable = 0;
+        let mut readonly = 0;
+        for check in registry() {
+            let can_fix = check.fixer().is_some();
+            if can_fix {
+                fixable += 1;
+            } else {
+                readonly += 1;
+            }
+            let mut report = Report::default();
+            report.extend_with_autofix(
+                [
+                    Violation::warn(check.id(), "warning.rs", "warning"),
+                    Violation::deny(check.id(), "error.rs", "error"),
+                ],
+                check.autofix_hint().as_deref(),
+            );
+            assert!(
+                report
+                    .violations
+                    .iter()
+                    .all(|finding| finding.autofix.is_some() == can_fix),
+                "{}",
+                check.id()
+            );
+            assert_eq!(report.warn_count(), 1);
+            assert_eq!(report.deny_count(), 1);
+        }
+        assert!(fixable > 0);
+        assert!(readonly > 0);
     }
 }

@@ -333,7 +333,8 @@ fn cargo_target_root_is_eligible_but_scoped_external_module_has_unresolved_linea
             .len(),
         1
     );
-    let root_outcome = StructFieldOrder.fix(&root_context).expect("root fix");
+    let root_outcome =
+        StructFieldOrder.fixer().expect("field-order fixer")(&root_context).expect("root fix");
     assert_eq!(root_outcome.writes, 1);
     assert!(
         root_outcome.skipped.is_empty(),
@@ -361,7 +362,8 @@ fn cargo_target_root_is_eligible_but_scoped_external_module_has_unresolved_linea
     assert_eq!(child_diagnostics.len(), 1);
     assert!(child_diagnostics[0].message.contains("autofix refused"));
     assert!(child_diagnostics[0].message.contains("lineage"));
-    let child_outcome = StructFieldOrder.fix(&child_context).expect("child fix");
+    let child_outcome =
+        StructFieldOrder.fixer().expect("field-order fixer")(&child_context).expect("child fix");
     assert_eq!(child_outcome.writes, 0);
     assert!(
         child_outcome
@@ -436,7 +438,8 @@ fn multiple_cargo_contexts_cannot_rewrite_a_shared_source() {
             "shared-source candidate must remain visible"
         );
         assert!(diagnostics[0].message.contains("autofix refused"));
-        let outcome = StructFieldOrder.fix(&context).expect("shared source fix");
+        let outcome = StructFieldOrder.fixer().expect("field-order fixer")(&context)
+            .expect("shared source fix");
         assert_eq!(outcome.writes, 0);
         assert!(!outcome.skipped.is_empty());
         assert_eq!(
@@ -495,7 +498,8 @@ fn public_context_refuses_external_modules_and_expression_macros() {
         );
         assert!(diagnostics[0].message.contains("autofix refused"));
         assert!(diagnostics[0].message.contains("lineage"));
-        let outcome = StructFieldOrder.fix(&context).expect("root fix");
+        let outcome =
+            StructFieldOrder.fixer().expect("field-order fixer")(&context).expect("root fix");
         assert_eq!(outcome.writes, 0);
         assert!(
             outcome

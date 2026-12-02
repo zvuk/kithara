@@ -288,6 +288,36 @@ impl AudioArtifactTap {
             .insert(key.to_owned(), EvidenceValue::Json(json));
     }
 
+    /// Retain the native tape that an output oracle used, including overflow status.
+    pub fn retain_native(
+        &mut self,
+        label: &str,
+        events: &[usdt_trace::ProbeEvent],
+        overflowed: bool,
+    ) -> io::Result<()> {
+        let name = format!("{label}.jsonl");
+        validate_artifact_name(&name)?;
+        let path = self.dir.join(name);
+        let file = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&path)?;
+        let mut writer = BufWriter::with_capacity(STREAMING_BUF_BYTES, file);
+        let digest = usdt_trace::write_jsonl(events, &mut writer)?;
+        writer.flush()?;
+        let path = path.canonicalize()?;
+        self.evidence(
+            label,
+            serde_json::json!({
+                "path": path,
+                "sha256": digest,
+                "events": events.len(),
+                "overflowed": overflowed,
+            }),
+        );
+        Ok(())
+    }
+
     /// Per-track ledger of every starved render this capture observed.
     ///
     /// Each entry carries the output interval the feeder silenced and the source
@@ -723,5 +753,69 @@ mod tests {
             serde_json::json!({"deck": 7, "label": "alpha"})
         );
         assert_eq!(manifest["evidence"]["raw"], serde_json::json!([1, 2, 3]));
+    }
+
+    #[crate::kithara::test(native, flash(false))]
+    fn retain_native_streams_jsonl_and_records_sha256_evidence() {
+        use sha2::{Digest, Sha256};
+
+        let trace = usdt_trace::scope();
+        kithara_test_utils::tracing::info!(
+            target: "kithara_sync_probe",
+            probe = "retain_native_unit",
+            seq = 7u64
+        );
+        let (events, overflowed) = usdt_trace::recorded();
+        assert!(!overflowed);
+
+        let tap_root = tempfile::tempdir().expect("tap root");
+        {
+            let mut tap =
+                AudioArtifactTap::create_in(tap_root.path(), "retain_native_case", 48_000, 2)
+                    .expect("streaming tap");
+            let bad = tap
+                .retain_native("bad/label", &events, overflowed)
+                .expect_err("invalid artifact label must fail");
+            assert_eq!(bad.kind(), io::ErrorKind::InvalidInput);
+            tap.retain_native("native-tape", &events, overflowed)
+                .expect("retain native tape");
+            let duplicate = tap
+                .retain_native("native-tape", &events, overflowed)
+                .expect_err("duplicate native tape must fail");
+            assert_eq!(duplicate.kind(), io::ErrorKind::AlreadyExists);
+        }
+
+        let index_raw =
+            fs::read_to_string(tap_root.path().join("index.jsonl")).expect("index.jsonl");
+        let index_line: Value = serde_json::from_str(index_raw.lines().next().expect("index line"))
+            .expect("valid index");
+        let manifest_path = index_line["manifest"].as_str().expect("manifest path");
+        let manifest: Value =
+            serde_json::from_slice(&fs::read(manifest_path).expect("manifest bytes"))
+                .expect("valid manifest");
+        let entry = &manifest["evidence"]["native-tape"];
+        let tape_path = entry["path"].as_str().expect("native tape path");
+        let recorded_sha = entry["sha256"].as_str().expect("native tape sha256");
+        assert_eq!(entry["events"], events.len());
+        assert_eq!(entry["overflowed"], false);
+
+        let tape_bytes = fs::read(tape_path).expect("native tape bytes");
+        assert_eq!(hex::encode(Sha256::digest(&tape_bytes)), recorded_sha);
+        let tape_text = std::str::from_utf8(&tape_bytes).expect("utf-8 jsonl");
+        let parsed: Vec<Value> = tape_text
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("valid jsonl line"))
+            .collect();
+        assert_eq!(parsed.len(), events.len());
+        assert!(parsed.iter().any(|line| {
+            line["probe"] == "retain_native_unit"
+                && line["wall_ns"].is_number()
+                && line["fields"].as_array().is_some_and(|fields| {
+                    fields
+                        .iter()
+                        .any(|pair| pair == &serde_json::json!(["seq", 7]))
+                })
+        }));
+        drop(trace);
     }
 }

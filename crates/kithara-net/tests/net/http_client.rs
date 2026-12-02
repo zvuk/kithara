@@ -433,9 +433,10 @@ async fn test_head_success(client: &HttpClient, url: Url) -> Result<Headers, Net
     client.head(url, None).await
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(5)), hang_timeout_secs(1))]
+#[kithara::test(tokio, timeout(Duration::from_secs(5)), hang_timeout_secs(1), platform = [default, android(feature = "client-host")])]
 #[case("/test", b"Hello, World!")]
 #[case("/headers", b"Headers received")]
+
 async fn test_get_bytes_success_cases(
     #[future] test_server: TestServer,
     http_client: HttpClient,
@@ -450,7 +451,7 @@ async fn test_get_bytes_success_cases(
     assert_eq!(result.unwrap(), Bytes::from(expected_data));
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(5)), hang_timeout_secs(1))]
+#[kithara::test(tokio, timeout(Duration::from_secs(5)), hang_timeout_secs(1), platform = [default, android(feature = "client-host")])]
 #[case("/test")]
 #[case("/headers")]
 #[case::drop_after_first_chunk("/drop-body")]
@@ -496,10 +497,11 @@ async fn test_stream_success_cases(
     assert_eq!(result.unwrap(), expected);
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(5)), hang_timeout_secs(1))]
+#[kithara::test(tokio, timeout(Duration::from_secs(5)), hang_timeout_secs(1), platform = [default, android(feature = "client-host")])]
 #[case(7, Some(11), b"World")]
 #[case(0, Some(4), b"Hello")]
 #[case(7, None, b"World!")]
+
 async fn test_get_range_success_cases(
     #[future] test_server: TestServer,
     http_client: HttpClient,
@@ -515,7 +517,7 @@ async fn test_get_range_success_cases(
     assert_eq!(result.unwrap(), expected_data);
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(5)), hang_timeout_secs(1))]
+#[kithara::test(tokio, timeout(Duration::from_secs(5)), hang_timeout_secs(1), platform = [default, android(feature = "client-host")])]
 async fn test_head_success_case(#[future] test_server: TestServer, http_client: HttpClient) {
     let test_server = test_server.await;
     let url = test_server.url("/head-length");
@@ -527,7 +529,8 @@ async fn test_head_success_case(#[future] test_server: TestServer, http_client: 
     assert_eq!(headers.get("content-type"), Some("text/plain"));
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(5)), hang_timeout_secs(1))]
+#[kithara::test(tokio, timeout(Duration::from_secs(5)), hang_timeout_secs(1), platform = [default, android(feature = "client-host")])]
+
 async fn test_range_on_non_range_supporting_server(
     #[future] test_server: TestServer,
     http_client: HttpClient,
@@ -550,7 +553,8 @@ async fn test_range_on_non_range_supporting_server(
     assert_eq!(collected, b"Full response ignoring range");
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(1)), hang_timeout_secs(1))]
+#[kithara::test(tokio, timeout(Duration::from_secs(1)), hang_timeout_secs(1), platform = [default, android(feature = "client-host")])]
+
 async fn test_invalid_url() {
     let url = Url::parse("http://192.0.2.1:9999/invalid").unwrap();
 
@@ -577,7 +581,7 @@ async fn test_invalid_url() {
     );
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = [default, android(feature = "client-host")])]
 async fn test_net_builder_with_custom_options() {
     let opts = NetOptions::builder()
         .inactivity_timeout(Duration::from_millis(100))
@@ -599,13 +603,14 @@ async fn test_net_builder_with_custom_options() {
     assert!(result.is_ok(), "HttpClient with custom options should work");
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = [default, android(feature = "client-host")])]
 #[case::headers_passthrough("/key-with-auth", Some("secret-key-token"), 0xab)]
 #[case::query_params_passthrough(
     "/key-with-params?drm_id=test123&version=1.0&extra=ignored",
     None,
     0xfe
 )]
+
 async fn test_key_request_passthrough(
     #[case] path: &str,
     #[case] bearer: Option<&str>,
@@ -626,7 +631,7 @@ async fn test_key_request_passthrough(
     assert_eq!(collected[0], expected_first_byte);
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = [default, android(feature = "client-host")])]
 #[case::missing_auth_header("/key-with-auth", None, 401, "missing auth header")]
 #[case::wrong_auth_header("/key-with-auth", Some("wrong-token"), 401, "wrong auth header")]
 #[case::missing_required_query(
@@ -641,6 +646,7 @@ async fn test_key_request_passthrough(
     400,
     "wrong query params"
 )]
+
 async fn test_key_request_rejects_bad_credentials(
     #[case] path: &str,
     #[case] bearer: Option<&str>,
@@ -656,7 +662,8 @@ async fn test_key_request_rejects_bad_credentials(
     assert_http_status(result.map(|_| "stream"), expected_status, context);
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = [default, android(feature = "client-host")])]
+
 async fn test_key_request_range_with_headers() {
     let server = key_test_server().await;
     let client = HttpClient::new(NetOptions::default(), pools(), CancelToken::never());
@@ -699,21 +706,17 @@ impl NetObserver for HeadArrivals {
     }
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(2)), hang_timeout_secs(1))]
-#[case::slow_alive_stream_completes(
-    "/slow-body",
+#[kithara::test(tokio, timeout(Duration::from_secs(2)), hang_timeout_secs(1), platform = [default, android(feature = "client-host")])]
+#[case::slow_alive_stream_completes("/slow-body",
     Duration::from_millis(400),
     TimeoutOp::Stream,
     Ok(&b"Hello, World!"[..]),
-    1
-)]
-#[case::slow_alive_whole_body_completes(
-    "/slow-body",
+    1)]
+#[case::slow_alive_whole_body_completes("/slow-body",
     Duration::from_millis(400),
     TimeoutOp::GetBytes,
     Ok(&b"Hello, World!"[..]),
-    1
-)]
+    1)]
 #[case::body_silence_times_out_on_get_bytes(
     "/stalled-body",
     Duration::from_millis(150),
@@ -749,13 +752,12 @@ impl NetObserver for HeadArrivals {
     Err(NetError::Timeout),
     0
 )]
-#[case::header_silence_times_out_on_range(
-    "/slow-headers",
+#[case::header_silence_times_out_on_range("/slow-headers",
     Duration::from_millis(100),
     TimeoutOp::GetRange { start: 0, end: Some(10) },
     Err(NetError::Timeout),
-    0
-)]
+    0)]
+
 async fn inactivity_timeout_bounds_silence_not_total_time(
     #[case] path: &str,
     #[case] inactivity: Duration,
@@ -827,8 +829,10 @@ impl NetObserver for BackoffStarted {
     tokio,
     flash(false),
     timeout(Duration::from_secs(2)),
-    hang_timeout_secs(1)
+    hang_timeout_secs(1),
+    platform = [default, android(feature = "client-host")],
 )]
+
 async fn cancel_during_backoff_ends_the_call_without_the_delay() {
     let server = TestServer::new(test_router()).await;
     let cancel = CancelToken::root();
@@ -861,7 +865,7 @@ async fn cancel_during_backoff_ends_the_call_without_the_delay() {
     }
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(2)), hang_timeout_secs(1))]
+#[kithara::test(tokio, timeout(Duration::from_secs(2)), hang_timeout_secs(1), platform = [default, android(feature = "client-host")])]
 #[case::budget_spent(2, None, "/error500", 500, true)]
 #[case::rate_limited_budget_spent(2, None, "/error429", 429, true)]
 #[case::no_budget(0, None, "/error500", 500, false)]
@@ -1025,11 +1029,12 @@ async fn call(client: &HttpClient, url: Url, op: Op) -> Result<Vec<u8>, NetError
     }
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(2)), hang_timeout_secs(1))]
+#[kithara::test(tokio, timeout(Duration::from_secs(2)), hang_timeout_secs(1), platform = [default, android(feature = "client-host")])]
 #[case::get_bytes(Op::GetBytes)]
 #[case::stream(Op::Stream)]
 #[case::range(Op::Range)]
 #[case::head(Op::Head)]
+
 async fn an_observed_handle_reports_every_attempt(#[case] op: Op) {
     let server = TestServer::new(test_router()).await;
     let client = fast_retry_client();
@@ -1127,7 +1132,7 @@ fn flaky_body_router(refusals: usize) -> (Router, RequestCounter) {
     (router, counter)
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(2)), hang_timeout_secs(1))]
+#[kithara::test(tokio, timeout(Duration::from_secs(2)), hang_timeout_secs(1), platform = [default, android(feature = "client-host")])]
 #[case::get_bytes(Op::GetBytes, b"ok", 1)]
 #[case::head(Op::Head, b"", 1)]
 #[case::post(Op::Post, b"ping", 1)]

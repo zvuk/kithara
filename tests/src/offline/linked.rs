@@ -23,7 +23,7 @@ use kithara::{
 use kithara_command::{Outcome, Rejection, Seq, When};
 use kithara_render::{
     LaneFrame, LoadRefusal,
-    bridge::{DeckEvent, DeckPart, SlotSnapshot, SlotState},
+    bridge::{DeckEvent, DeckPart, DeckSnapshot, SlotSnapshot, SlotState},
     rt::DeckMixerConfig,
 };
 
@@ -63,6 +63,7 @@ struct LinkProbes<S: HasPool<u8> + Send + Sync + 'static> {
 
 #[derive(Default)]
 pub struct LinkObservation {
+    pub mixer: Option<DeckSnapshot>,
     pub capture: Option<LinkCapture>,
     pub tracks: Vec<LinkedSnapshot<TrackSnapshot>>,
     pub consumed: Vec<(TrackId, SlotSnapshot)>,
@@ -1048,6 +1049,9 @@ where
     fn publish_observation(&self, pass: DeckPass<'_>, publish_tracks: bool) {
         let tracks: Vec<_> = self.inner.tracks_active().map(Player::snapshot).collect();
         let mut observation = self.observation.lock();
+        if let Some(mixer) = observation.mixer.as_mut() {
+            mixer.clone_from(pass.deck);
+        }
         observation.consumed_rate = NonZeroU32::new(pass.deck.sample_rate);
         observation.consumed = tracks
             .iter()

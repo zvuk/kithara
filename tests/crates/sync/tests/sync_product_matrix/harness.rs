@@ -4,7 +4,7 @@ use kithara::{
     },
     decode::DecoderBackend,
     events::TrackId,
-    play::{DeckMixSettingsChange, Settled, TrackSnapshot},
+    play::{DeckMixSettingsChange, Settled, TrackSettings, TrackSnapshot},
     signal::SegmentId,
     warp::BeatGrid,
 };
@@ -14,6 +14,43 @@ use kithara_render::bridge::{Slot, SlotSnapshot};
 use num_traits::ToPrimitive;
 
 use super::{cases::*, imports::*, providers::*};
+
+const CLEANUP_BUDGET_SECS: u64 = 5;
+const CLEANUP_BUDGET: Duration = Duration::from_secs(CLEANUP_BUDGET_SECS);
+
+/// A wall deadline advances even while a native join holds a Flash slot.
+#[kithara::flash(false)]
+async fn wait_until_wall(deadline: time::WallInstant) {
+    time::sleep(deadline.saturating_duration_since(time::WallInstant::now())).await;
+}
+
+/// Bounds the wait, without cancelling the detached native join.
+///
+/// A persistent stall can retain Flash credit after timeout. A caller that cannot
+/// release the stall must fail the test immediately; nextest process exit contains
+/// that thread. Continuing Flash work in that process after timeout is unsupported.
+async fn join_playback_worker<E: std::fmt::Debug + Send + 'static>(
+    budget: Duration,
+    shutdown: impl FnOnce() -> Result<(), E> + Send + 'static,
+) -> Result<(), time::TimeoutError> {
+    use std::pin::pin;
+
+    use futures::future::{Either, select};
+
+    let _real_io = kithara::platform::flash::real_io();
+    let wall_deadline = time::WallInstant::now() + budget;
+    let closing = pin!(async move {
+        let owner = kithara_test_utils::off_thread::OffThread::spawn("sync-worker-close", shutdown)
+            .await
+            .expect("linked playback scheduler and TLS teardown");
+        owner.close().await;
+    });
+    let deadline = pin!(wait_until_wall(wall_deadline));
+    match select(closing, deadline).await {
+        Either::Left(((), _)) => Ok(()),
+        Either::Right(((), _)) => Err(time::TimeoutError),
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum SyncRequest {
@@ -132,8 +169,6 @@ pub(crate) struct ProductHarness {
     pub(crate) host: OfflineHostHarness<TestPools, LinkedOwner<TestPools>>,
     /// The limited mix before the metronome: what the oracles read.
     master: TapProbe,
-    /// Keeps real renderer probes scoped to this harness.
-    _trace: usdt_trace::Scope,
     output_frames: u64,
     provider: Provider,
     grids: Vec<Arc<BeatGridModel>>,
@@ -148,11 +183,14 @@ pub(crate) struct ProductHarness {
     cues: Vec<f64>,
     decoder_backends: Vec<EventDecoderBackend>,
     decoder_rates: Vec<Option<(u32, u32)>>,
+    track: Option<TrackSettings>,
     /// Every rendered block as `graph_out` plays it, metronome included.
     #[cfg(not(target_os = "android"))]
     tap: MetronomeTap,
     #[cfg(not(target_os = "android"))]
     master_tap: kithara_integration_tests::audio_artifact::AudioArtifactTap,
+    /// Declared last so observers and artifact taps drop before recording ends.
+    _trace: usdt_trace::Scope,
 }
 
 #[cfg(not(target_os = "android"))]
@@ -511,6 +549,7 @@ fn linked_queue(
     trajectory: &TempoTrajectory,
     observation: &Arc<Mutex<LinkObservation>>,
     block_frames: usize,
+    track: Option<TrackSettings>,
 ) -> kithara_integration_tests::offline::linked::LinkedQueue<TestPools> {
     Queue::new(
         QueueConfig::with_factory(LinkedFactory::new(
@@ -521,6 +560,7 @@ fn linked_queue(
                 .build(),
         ))
         .mixer(linked_mixer())
+        .track(track.unwrap_or_default())
         .should_autoplay(false)
         .prep(
             ResourcePrep::builder()
@@ -617,7 +657,7 @@ impl ProductHarness {
         start: Start,
         audible: Audible,
     ) -> Self {
-        Self::build(case, prepared, start, audible, BLOCK_FRAMES, None).await
+        Self::build(case, prepared, start, audible, BLOCK_FRAMES, None, None).await
     }
 
     pub(crate) async fn new_for_block(
@@ -627,7 +667,7 @@ impl ProductHarness {
         audible: Audible,
         block_frames: usize,
     ) -> Self {
-        Self::build(case, prepared, start, audible, block_frames, None).await
+        Self::build(case, prepared, start, audible, block_frames, None, None).await
     }
 
     pub(crate) async fn new_with_decoder(
@@ -637,7 +677,35 @@ impl ProductHarness {
         audible: Audible,
         decoder: DecoderBackend,
     ) -> Self {
-        Self::build(case, prepared, start, audible, BLOCK_FRAMES, Some(decoder)).await
+        Self::build(
+            case,
+            prepared,
+            start,
+            audible,
+            BLOCK_FRAMES,
+            Some(decoder),
+            None,
+        )
+        .await
+    }
+
+    pub(super) async fn new_with_track(
+        case: SyncCase,
+        prepared: &PreparedSources,
+        start: Start,
+        audible: Audible,
+        track: TrackSettings,
+    ) -> Self {
+        Self::build(
+            case,
+            prepared,
+            start,
+            audible,
+            BLOCK_FRAMES,
+            None,
+            Some(track),
+        )
+        .await
     }
 
     pub(crate) fn assert_decoder_backend(&self, expected: EventDecoderBackend) {
@@ -659,6 +727,7 @@ impl ProductHarness {
         audible: Audible,
         block_frames: usize,
         decoder: Option<DecoderBackend>,
+        track: Option<TrackSettings>,
     ) -> Self {
         let provider = prepared.provider();
         let sources: Vec<_> = prepared
@@ -726,10 +795,18 @@ impl ProductHarness {
         for (index, source) in sources.into_iter().enumerate() {
             hang_tick!(format!("{}: creating deck {index}", case.id));
             let observation = Arc::new(Mutex::new(LinkObservation {
+                mixer: track.map(|_| kithara_render::bridge::DeckSnapshot::default()),
                 capture: Some(LinkCapture::default()),
                 ..LinkObservation::default()
             }));
-            let queue = linked_queue(case, &worker, &trajectory, &observation, block_frames);
+            let queue = linked_queue(
+                case,
+                &worker,
+                &trajectory,
+                &observation,
+                block_frames,
+                track,
+            );
             let deck = host
                 .insert_linked(queue, observation)
                 .await
@@ -789,6 +866,7 @@ impl ProductHarness {
             source_uris,
             decoder_backends: Vec::new(),
             decoder_rates: Vec::new(),
+            track,
             cues: (0..case.decks)
                 .map(|deck| prepared.start_seconds(deck, start))
                 .collect(),
@@ -847,20 +925,59 @@ impl ProductHarness {
         harness
     }
 
+    #[kithara_test_utils::kithara::hang_watchdog(timeout = CLEANUP_BUDGET, ctx = String)]
     pub(crate) async fn close(self) {
         let Self {
-            decks,
             host,
+            decks,
             worker,
+            master,
+            decoded,
+            #[cfg(not(target_os = "android"))]
+            mut master_tap,
+            #[cfg(not(target_os = "android"))]
+            tap,
             _trace: trace,
             ..
         } = self;
-        host.run(move || {
-            drop(decks);
-            drop(worker);
-        })
-        .await;
+        let cleanup_before = usdt_trace::count("harness_cleanup_joined");
+        drop(decks);
+        hang_tick!("linked playback: closing Host".to_owned());
         host.close().await;
+        hang_tick!("linked playback: joining worker and TLS teardown".to_owned());
+        join_playback_worker(__hang_detector.remaining(), move || {
+            worker.shutdown_and_join()
+        })
+        .await
+        .expect("linked playback worker teardown completes within its liveness budget");
+        hang_reset!();
+        kithara_test_utils::tracing::info!(
+            target: "kithara_sync_probe",
+            probe = "harness_cleanup_joined",
+            owned_worker_joined = 1u64
+        );
+        let (events, overflowed) = usdt_trace::recorded();
+        assert!(!overflowed, "cleanup observations must remain complete");
+        assert_eq!(
+            usdt_trace::count("harness_cleanup_joined"),
+            cleanup_before + 1,
+            "this owned cleanup must be observed before the scope ends"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|event| event.target == "kithara_sync_probe"
+                    && event.probe == "harness_cleanup_joined"
+                    && event.field("owned_worker_joined") == Some(1)),
+            "the observation scope must remain armed through owned cleanup"
+        );
+        #[cfg(not(target_os = "android"))]
+        master_tap
+            .retain_native("cleanup-native", &events, overflowed)
+            .expect("retain actual cleanup tape");
+        drop((master, decoded));
+        #[cfg(not(target_os = "android"))]
+        drop((tap, master_tap));
         drop(trace);
     }
 
@@ -872,6 +989,9 @@ impl ProductHarness {
             case.id
         ));
         let observation = Arc::new(Mutex::new(LinkObservation {
+            mixer: self
+                .track
+                .map(|_| kithara_render::bridge::DeckSnapshot::default()),
             capture: Some(LinkCapture::default()),
             ..LinkObservation::default()
         }));
@@ -881,6 +1001,7 @@ impl ProductHarness {
             &self.trajectory,
             &observation,
             self.block_frames,
+            self.track,
         );
         let deck = self
             .host
@@ -2368,6 +2489,56 @@ impl ProductHarness {
             .await
     }
 
+    /// Native source laws on capture-relative output frames, without changing source coordinates.
+    pub(super) fn captured_source_geometry(
+        &mut self,
+        case: SyncCase,
+        frames: usize,
+    ) -> Result<Vec<std::collections::BTreeMap<i64, super::consumed::Interval>>, String> {
+        let (events, overflowed) = usdt_trace::recorded();
+        #[cfg(not(target_os = "android"))]
+        self.master_tap
+            .retain_native("source-native", &events, overflowed)
+            .map_err(|error| error.to_string())?;
+        if overflowed {
+            return Err("source correspondence requires complete native observations".to_owned());
+        }
+        let end = i64::try_from(self.output_frames).map_err(|error| error.to_string())?;
+        let start = end
+            .checked_sub(i64::try_from(frames).map_err(|error| error.to_string())?)
+            .ok_or_else(|| "capture source window underflows".to_owned())?;
+        #[cfg(not(target_os = "android"))]
+        self.master_tap.evidence(
+            "native_capture_origin",
+            serde_json::json!({
+                "first_frame": start,
+                "end_frame": end,
+                "frames": frames,
+                "coordinate_translation": "output_frame_minus_capture_origin; source mapping unchanged",
+            }),
+        );
+        eprintln!("NATIVE_CAPTURE_ORIGIN first_frame={start} end_frame={end} frames={frames}");
+        self.decks
+            .iter()
+            .map(|deck| {
+                let item = deck
+                    .current()
+                    .ok_or_else(|| "capture lost its requested item".to_owned())?
+                    .id;
+                super::consumed::Capture::from_events(u64::from(item), case.sample_rate, &events)?
+                    .trajectory(start..end)?
+                    .into_iter()
+                    .map(|(frame, interval)| {
+                        frame
+                            .checked_sub(start)
+                            .map(|relative| (relative, interval))
+                            .ok_or_else(|| "capture-relative output frame overflows".to_owned())
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
     #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
     async fn capture_blocks(
         &mut self,
@@ -2795,7 +2966,132 @@ mod tests {
     use kithara_command::When;
     use kithara_test_utils::kithara;
 
-    use super::{SpeedProjection, stable_capture_at};
+    use super::{super::consumed, CLEANUP_BUDGET_SECS, SpeedProjection, stable_capture_at};
+
+    const STALLED_JOIN_PROBE_BUDGET: super::Duration = super::Duration::from_secs(1);
+    const STALLED_JOIN_ESCAPE_BUDGET: super::Duration =
+        super::Duration::from_secs(CLEANUP_BUDGET_SECS - STALLED_JOIN_PROBE_BUDGET.as_secs());
+
+    #[kithara::test(
+        native,
+        tokio,
+        multi_thread,
+        serial,
+        timeout(super::Duration::from_secs(CLEANUP_BUDGET_SECS))
+    )]
+    async fn playback_worker_join_deadline_releases_a_stalled_native_join() {
+        use std::{cell::RefCell, pin::pin};
+
+        use ::kithara::platform::{
+            flash,
+            sync::mpsc,
+            thread::{self, spawn_named},
+            time::{Instant, WallInstant},
+            tokio::sync::oneshot,
+        };
+        use futures::future::{Either, select};
+
+        struct ExitGate {
+            entered: Option<oneshot::Sender<()>>,
+            release: mpsc::Receiver<()>,
+        }
+        impl Drop for ExitGate {
+            fn drop(&mut self) {
+                if let Some(entered) = self.entered.take() {
+                    let _ = entered.send(());
+                }
+                let _ = self.release.recv();
+            }
+        }
+        std::thread_local! {
+            static EXIT_GATE: RefCell<Option<ExitGate>> = const { RefCell::new(None) };
+        }
+
+        let _real_io = flash::real_io();
+        let ambient = flash::ambient_snapshot();
+        let ((release, held), (stop, stopped), (escaped, escape_witness)) =
+            flash::with_ambient(false, async {
+                (
+                    mpsc::channel::<()>(),
+                    mpsc::channel::<()>(),
+                    mpsc::channel::<()>(),
+                )
+            })
+            .await;
+        let (entered, tls_entered) = oneshot::channel();
+        let held = spawn_named("sync-held-worker-tls-exit", move || {
+            EXIT_GATE.with(|gate| {
+                *gate.borrow_mut() = Some(ExitGate {
+                    entered: Some(entered),
+                    release: held,
+                });
+            });
+        });
+        tls_entered
+            .await
+            .expect("worker reaches its native TLS exit gate");
+        assert!(
+            held.is_finished(),
+            "the closure exit precedes the stalled native TLS join"
+        );
+        let escape_release = release.clone();
+        let escape = flash::with_ambient(false, async move {
+            thread::spawn(move || {
+                if matches!(
+                    stopped.recv_timeout(Instant::now() + STALLED_JOIN_ESCAPE_BUDGET),
+                    Err(mpsc::RecvTimeoutError::Timeout)
+                ) {
+                    let _ = escaped.send(());
+                    let _ = escape_release.send(());
+                }
+            })
+        })
+        .await;
+        let (started, starting) = oneshot::channel();
+        let (finished, completion) = oneshot::channel();
+        let began = WallInstant::now();
+        let closing = pin!(super::join_playback_worker(
+            STALLED_JOIN_PROBE_BUDGET,
+            move || {
+                let _ = started.send(flash::ambient_snapshot());
+                let result = held.join().map_err(|_| ());
+                let _ = finished.send(());
+                result
+            }
+        ));
+        let (started_in_time, result) = match select(starting, closing).await {
+            Either::Left((started, closing)) => (started.ok(), closing.await),
+            Either::Right((result, _)) => (None, result),
+        };
+        let elapsed = began.elapsed();
+        let exit_still_held = matches!(escape_witness.try_recv(), Err(mpsc::TryRecvError::Empty));
+        let _ = release.send(());
+        let _ = stop.send(());
+        let completion_deadline = pin!(super::wait_until_wall(
+            WallInstant::now() + super::CLEANUP_BUDGET
+        ));
+        match select(completion, completion_deadline).await {
+            Either::Left((completed, _)) => completed.expect("native join reports completion"),
+            Either::Right(_) => panic!("released native join completes in wall time"),
+        }
+        super::join_playback_worker(super::CLEANUP_BUDGET, move || escape.join().map_err(|_| ()))
+            .await
+            .expect("the native escape thread is joined");
+        assert_eq!(
+            started_in_time,
+            Some(ambient),
+            "join starts before its deadline and keeps Flash accounting"
+        );
+        assert!(
+            exit_still_held,
+            "wall deadline must fire while the native TLS exit gate remains held"
+        );
+        assert!(result.is_err(), "nonzero native join budget expires");
+        assert!(
+            elapsed >= STALLED_JOIN_PROBE_BUDGET,
+            "the deadline observes real elapsed time"
+        );
+    }
 
     const START: i64 = 100;
     const DECLICK: i64 = 48;
@@ -2837,5 +3133,101 @@ mod tests {
             stable_capture_at(speeds, START, DECLICK, window_end),
             expected
         );
+    }
+
+    #[kithara::test(
+        native,
+        tokio,
+        multi_thread,
+        serial,
+        timeout(super::Duration::from_secs(60))
+    )]
+    async fn new_with_track_retains_mixer_capture_source_geometry_and_cleanup() {
+        let prepared = super::prepared_sources(super::Provider::Synthetic).await;
+        let frames = 10 * super::BLOCK_FRAMES;
+        let closing = {
+            let mut harness = super::ProductHarness::new_with_track(
+                super::ONE_DECK,
+                &prepared,
+                super::Start::Seconds(0.42),
+                super::Audible::Deck(0),
+                super::TrackSettings::default(),
+            )
+            .await;
+            harness.seek_staggered(super::ONE_DECK).await;
+            let pcm = harness
+                .capture_frames(super::ONE_DECK, frames, super::BLOCK_FRAMES)
+                .await;
+            assert_eq!(pcm.len(), frames * usize::from(super::CHANNELS));
+            assert!(pcm.iter().any(|sample| *sample != 0.0));
+
+            let item = harness.decks[0].current().expect("selected deck item").id;
+            let (_, slot) = harness.decks[0]
+                .read_snapshot()
+                .await
+                .into_iter()
+                .find(|(snapshot, _)| snapshot.track.item == item)
+                .expect("active track snapshot");
+            let consumed_segment = slot.source.expect("consumed source info").segment.get();
+            assert!(
+                consumed_segment > 0,
+                "seek advances consumed segment past initial segment"
+            );
+            let (mixer, has_capture, capture_marks_len) = harness.decks[0].observe(|observation| {
+                (
+                    observation.mixer.clone(),
+                    observation.capture.is_some(),
+                    observation
+                        .capture
+                        .as_ref()
+                        .map_or(0, |capture| capture.consumed.len()),
+                )
+            });
+            let mixer = mixer.expect("new_with_track enables LinkObservation::mixer");
+            assert_eq!(mixer.sample_rate, super::ONE_DECK.sample_rate);
+            assert_eq!(mixer.metrics.underruns(), 0);
+            assert_eq!(mixer.metrics.decode_errors(), 0);
+            assert_eq!(mixer.metrics.event_overflows(), 0);
+            assert_eq!(mixer.metrics.evicted_playing(), 0);
+            assert!(has_capture, "new_with_track preserves LinkCapture");
+            assert!(
+                capture_marks_len > 0,
+                "LinkCapture records consumed marks alongside mixer snapshots"
+            );
+
+            let geometry = harness
+                .captured_source_geometry(super::ONE_DECK, frames)
+                .expect("capture-relative source geometry");
+            assert_eq!(geometry.len(), 1);
+            let mut cursor = 0_i64;
+            let total = i64::try_from(frames).expect("capture frames fit i64");
+            for (&relative_start, interval) in &geometry[0] {
+                assert_eq!(relative_start, cursor);
+                assert_eq!(
+                    interval.source.sample_rate().get(),
+                    super::ONE_DECK.sample_rate
+                );
+                assert_eq!(interval.identity.spec.channels, super::CHANNELS);
+                assert_eq!(interval.segment, consumed_segment);
+                cursor += i64::try_from(interval.source.output_frames())
+                    .expect("interval frames fit i64");
+            }
+            assert_eq!(cursor, total);
+
+            let end = i64::try_from(harness.output_frames).expect("output frames fit i64");
+            let start = end - total;
+            let direct = consumed::Capture::for_track(u64::from(item), super::ONE_DECK.sample_rate)
+                .expect("direct source capture")
+                .trajectory(start..end)
+                .expect("direct source trajectory");
+            let translated: std::collections::BTreeMap<i64, consumed::Interval> = direct
+                .into_iter()
+                .map(|(frame, interval)| (frame - start, interval))
+                .collect();
+            assert_eq!(geometry[0], translated);
+
+            super::ProductHarness::close(harness)
+        };
+        closing.await;
     }
 }

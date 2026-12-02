@@ -424,8 +424,8 @@ fn a_failed_atomic_publication_notifies_waiters_without_recording_a_commit(
 /// A Flash yield resolves only after spawned platform participants quiesce.
 /// The captured fresh reader's only blocking operation is this range wait,
 /// so an unfinished waiter after that yield is parked on the original core.
-#[cfg(feature = "flash")]
-#[kithara::test(tokio, timeout(Duration::from_secs(5)))]
+
+#[kithara::test(tokio, timeout(Duration::from_secs(5)), feature = "flash")]
 #[case::committed(false)]
 #[case::failed(true)]
 async fn atomic_publication_wakes_a_waiter_already_parked_on_the_original_core(

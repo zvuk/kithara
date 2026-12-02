@@ -453,7 +453,8 @@ async fn audio_server(
     serial,
     timeout(Duration::from_secs(60)),
     hang_timeout_secs(5),
-    tracing("kithara_audio=debug,kithara_decode=debug,kithara_hls=debug,kithara_stream=debug")
+    tracing("kithara_audio=debug,kithara_decode=debug,kithara_hls=debug,kithara_stream=debug"),
+    platform = all,
 )]
 #[case::ephemeral(true)]
 #[cfg(not(target_arch = "wasm32"))]

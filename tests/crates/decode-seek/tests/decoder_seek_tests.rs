@@ -108,7 +108,7 @@ async fn next_chunk(audio: &mut LaneAudio<Stream<File<TestPools>>, TestPools>, s
 }
 
 /// Decoder<Stream<File>> reads encoded samples (no seek, just read).
-#[kithara::test(tokio, browser, timeout(Duration::from_secs(10)), hang_timeout_secs(1))]
+#[kithara::test(tokio, browser, timeout(Duration::from_secs(10)), hang_timeout_secs(1), platform = all)]
 #[case(SignalAsset::MP3_TRACK_SINE440_187S)]
 #[case(SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_16BIT; cfg(not(wasm)))]
 #[case(SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_24BIT; cfg(not(wasm)))]
@@ -142,6 +142,7 @@ async fn next_chunk(audio: &mut LaneAudio<Stream<File<TestPools>>, TestPools>, s
 #[case(SignalAsset::PROFILE_TAGGED_FLAC_ID3; cfg(not(wasm)))]
 #[case(SignalAsset::PROFILE_TAGGED_MP3_ID3; cfg(not(wasm)))]
 #[case(SignalAsset::PROFILE_TAGGED_WAVE_MP3_ID3; cfg(not(wasm)))]
+
 async fn decoder_file_reads_samples(#[case] asset: SignalAsset, temp_dir: TestTempDir) {
     let (_server, url) = source(asset).await;
     let Some(mut decoder) =
@@ -158,20 +159,16 @@ async fn decoder_file_reads_samples(#[case] asset: SignalAsset, temp_dir: TestTe
 /// Covers three zero-warmup scenarios: seek to 0, seek forward (2s), seek
 /// to 0 again. The backward-seek case (which needs a warmup prelude) is a
 /// separate test.
-#[kithara::test(tokio, browser, timeout(Duration::from_secs(10)), hang_timeout_secs(1))]
+#[kithara::test(tokio, browser, timeout(Duration::from_secs(10)), hang_timeout_secs(1), platform = all)]
 #[case(SignalAsset::MP3_TRACK_SINE440_187S, Duration::from_secs(0))]
 #[case(SignalAsset::MP3_TRACK_SINE440_187S, Duration::from_secs(2))]
-#[case(
-        SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_16BIT,
+#[case(SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_16BIT,
         Duration::from_secs(0); cfg(not(wasm)))]
-#[case(
-        SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_16BIT,
+#[case(SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_16BIT,
         Duration::from_secs(2); cfg(not(wasm)))]
-#[case(
-        SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_24BIT,
+#[case(SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_24BIT,
         Duration::from_secs(0); cfg(not(wasm)))]
-#[case(
-        SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_24BIT,
+#[case(SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_24BIT,
         Duration::from_secs(2); cfg(not(wasm)))]
 #[case(SignalAsset::PROFILE_FLAC_FLAC_22050_1CH_16BIT, Duration::from_secs(0); cfg(not(wasm)))]
 #[case(SignalAsset::PROFILE_FLAC_FLAC_22050_1CH_16BIT, Duration::from_secs(2); cfg(not(wasm)))]
@@ -213,47 +210,33 @@ async fn decoder_file_reads_samples(#[case] asset: SignalAsset, temp_dir: TestTe
 #[case(SignalAsset::PROFILE_OGG_VORBIS_44100_2CH, Duration::from_secs(2); cfg(not(wasm)))]
 #[case(SignalAsset::PROFILE_OPUS_LIBOPUS_48000_2CH, Duration::from_secs(0); cfg(not(wasm)))]
 #[case(SignalAsset::PROFILE_OPUS_LIBOPUS_48000_2CH, Duration::from_secs(2); cfg(not(wasm)))]
-#[case(
-        SignalAsset::PROFILE_AIFF_PCM_S16BE_44100_2CH_16BIT,
+#[case(SignalAsset::PROFILE_AIFF_PCM_S16BE_44100_2CH_16BIT,
         Duration::from_secs(0); cfg(not(wasm)))]
-#[case(
-        SignalAsset::PROFILE_AIFF_PCM_S16BE_44100_2CH_16BIT,
+#[case(SignalAsset::PROFILE_AIFF_PCM_S16BE_44100_2CH_16BIT,
         Duration::from_secs(2); cfg(not(wasm)))]
-#[case(
-        SignalAsset::PROFILE_WAV_PCM_F32LE_192000_2CH_32BIT,
+#[case(SignalAsset::PROFILE_WAV_PCM_F32LE_192000_2CH_32BIT,
         Duration::from_secs(0); cfg(not(wasm)))]
-#[case(
-        SignalAsset::PROFILE_WAV_PCM_F32LE_192000_2CH_32BIT,
+#[case(SignalAsset::PROFILE_WAV_PCM_F32LE_192000_2CH_32BIT,
         Duration::from_secs(2); cfg(not(wasm)))]
-#[case(
-        SignalAsset::PROFILE_WAV_PCM_S16LE_192000_2CH_16BIT,
+#[case(SignalAsset::PROFILE_WAV_PCM_S16LE_192000_2CH_16BIT,
         Duration::from_secs(0); cfg(not(wasm)))]
-#[case(
-        SignalAsset::PROFILE_WAV_PCM_S16LE_192000_2CH_16BIT,
+#[case(SignalAsset::PROFILE_WAV_PCM_S16LE_192000_2CH_16BIT,
         Duration::from_secs(2); cfg(not(wasm)))]
-#[case(
-        SignalAsset::PROFILE_WAV_PCM_S16LE_44100_2CH_16BIT,
+#[case(SignalAsset::PROFILE_WAV_PCM_S16LE_44100_2CH_16BIT,
         Duration::from_secs(0); cfg(not(wasm)))]
-#[case(
-        SignalAsset::PROFILE_WAV_PCM_S16LE_44100_2CH_16BIT,
+#[case(SignalAsset::PROFILE_WAV_PCM_S16LE_44100_2CH_16BIT,
         Duration::from_secs(2); cfg(not(wasm)))]
-#[case(
-        SignalAsset::PROFILE_WAV_PCM_S24LE_44100_2CH_24BIT,
+#[case(SignalAsset::PROFILE_WAV_PCM_S24LE_44100_2CH_24BIT,
         Duration::from_secs(0); cfg(not(wasm)))]
-#[case(
-        SignalAsset::PROFILE_WAV_PCM_S24LE_44100_2CH_24BIT,
+#[case(SignalAsset::PROFILE_WAV_PCM_S24LE_44100_2CH_24BIT,
         Duration::from_secs(2); cfg(not(wasm)))]
-#[case(
-        SignalAsset::PROFILE_WAV_PCM_S32LE_192000_2CH_32BIT,
+#[case(SignalAsset::PROFILE_WAV_PCM_S32LE_192000_2CH_32BIT,
         Duration::from_secs(0); cfg(not(wasm)))]
-#[case(
-        SignalAsset::PROFILE_WAV_PCM_S32LE_192000_2CH_32BIT,
+#[case(SignalAsset::PROFILE_WAV_PCM_S32LE_192000_2CH_32BIT,
         Duration::from_secs(2); cfg(not(wasm)))]
-#[case(
-        SignalAsset::PROFILE_APE_MULTIFRAME_44100_2CH_16BIT,
+#[case(SignalAsset::PROFILE_APE_MULTIFRAME_44100_2CH_16BIT,
         Duration::from_secs(0); cfg(not(wasm)))]
-#[case(
-        SignalAsset::PROFILE_APE_MULTIFRAME_44100_2CH_16BIT,
+#[case(SignalAsset::PROFILE_APE_MULTIFRAME_44100_2CH_16BIT,
         Duration::from_secs(2); cfg(not(wasm)))]
 #[case(SignalAsset::PROFILE_TAGGED_FLAC_ID3, Duration::from_secs(0); cfg(not(wasm)))]
 #[case(SignalAsset::PROFILE_TAGGED_FLAC_ID3, Duration::from_secs(2); cfg(not(wasm)))]
@@ -261,6 +244,7 @@ async fn decoder_file_reads_samples(#[case] asset: SignalAsset, temp_dir: TestTe
 #[case(SignalAsset::PROFILE_TAGGED_MP3_ID3, Duration::from_secs(2); cfg(not(wasm)))]
 #[case(SignalAsset::PROFILE_TAGGED_WAVE_MP3_ID3, Duration::from_secs(0); cfg(not(wasm)))]
 #[case(SignalAsset::PROFILE_TAGGED_WAVE_MP3_ID3, Duration::from_secs(2); cfg(not(wasm)))]
+
 async fn decoder_file_single_seek(
     #[case] asset: SignalAsset,
     temp_dir: TestTempDir,
@@ -288,7 +272,7 @@ async fn decoder_file_single_seek(
 }
 
 /// Decoder<Stream<File>> can seek backward to the beginning after a warmup.
-#[kithara::test(tokio, browser, timeout(Duration::from_secs(10)), hang_timeout_secs(1))]
+#[kithara::test(tokio, browser, timeout(Duration::from_secs(10)), hang_timeout_secs(1), platform = all)]
 #[case(SignalAsset::MP3_TRACK_SINE440_187S)]
 #[case(SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_16BIT; cfg(not(wasm)))]
 #[case(SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_24BIT; cfg(not(wasm)))]
@@ -321,6 +305,7 @@ async fn decoder_file_single_seek(
 #[case(SignalAsset::PROFILE_TAGGED_FLAC_ID3; cfg(not(wasm)))]
 #[case(SignalAsset::PROFILE_TAGGED_MP3_ID3; cfg(not(wasm)))]
 #[case(SignalAsset::PROFILE_TAGGED_WAVE_MP3_ID3; cfg(not(wasm)))]
+
 async fn decoder_file_seek_backward(#[case] asset: SignalAsset, temp_dir: TestTempDir) {
     let (_server, url) = source(asset).await;
     let Some(mut decoder) =
@@ -342,214 +327,147 @@ async fn decoder_file_seek_backward(#[case] asset: SignalAsset, temp_dir: TestTe
 
 /// Decoder<Stream<File>> multiple seeks in sequence.
 #[kithara::test(tokio, browser, timeout(Duration::from_secs(10)), hang_timeout_secs(1))]
-#[case(SignalAsset::MP3_TRACK_SINE440_187S, DecoderBackend::default())]
-#[case(SignalAsset::MP3_TRACK_SINE440_187S, DecoderBackend::Symphonia; cfg(all(not(wasm), not(android))))]
-#[case(platform = apple, SignalAsset::MP3_TRACK_SINE440_187S, DecoderBackend::Apple)]
-#[case(
-        SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_16BIT,
+// Keep the retained case IDs stable when removing duplicate backend rows.
+#[case::case_1(platform = all, SignalAsset::MP3_TRACK_SINE440_187S, DecoderBackend::default())]
+#[case::case_2(SignalAsset::MP3_TRACK_SINE440_187S, DecoderBackend::Symphonia; cfg(all(not(wasm), not(android))))]
+#[case::case_4(platform = all, SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_16BIT,
         DecoderBackend::default(); cfg(not(wasm)))]
-#[case(
+#[case::case_5(
         SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_16BIT,
         DecoderBackend::Symphonia; cfg(all(not(wasm), not(android))))]
-#[case(platform = apple, SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_16BIT, DecoderBackend::Apple)]
-#[case(
-        SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_24BIT,
+#[case::case_7(platform = all, SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_24BIT,
         DecoderBackend::default(); cfg(not(wasm)))]
-#[case(
+#[case::case_8(
         SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_24BIT,
         DecoderBackend::Symphonia; cfg(all(not(wasm), not(android))))]
-#[case(platform = apple, SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_24BIT, DecoderBackend::Apple)]
-#[case(
-        SignalAsset::PROFILE_FLAC_FLAC_22050_1CH_16BIT,
+#[case::case_10(platform = all, SignalAsset::PROFILE_FLAC_FLAC_22050_1CH_16BIT,
         DecoderBackend::default(); cfg(not(wasm)))]
-#[case(
+#[case::case_11(
         SignalAsset::PROFILE_FLAC_FLAC_22050_1CH_16BIT,
         DecoderBackend::Symphonia; cfg(all(not(wasm), not(android))))]
-#[case(platform = apple, SignalAsset::PROFILE_FLAC_FLAC_22050_1CH_16BIT, DecoderBackend::Apple)]
-#[case(
-        SignalAsset::PROFILE_FLAC_FLAC_22050_2CH_16BIT,
+#[case::case_13(platform = all, SignalAsset::PROFILE_FLAC_FLAC_22050_2CH_16BIT,
         DecoderBackend::default(); cfg(not(wasm)))]
-#[case(
+#[case::case_14(
         SignalAsset::PROFILE_FLAC_FLAC_22050_2CH_16BIT,
         DecoderBackend::Symphonia; cfg(all(not(wasm), not(android))))]
-#[case(platform = apple, SignalAsset::PROFILE_FLAC_FLAC_22050_2CH_16BIT, DecoderBackend::Apple)]
-#[case(
-        SignalAsset::PROFILE_FLAC_FLAC_44100_2CH_16BIT,
+#[case::case_16(platform = all, SignalAsset::PROFILE_FLAC_FLAC_44100_2CH_16BIT,
         DecoderBackend::default(); cfg(not(wasm)))]
-#[case(
+#[case::case_17(
         SignalAsset::PROFILE_FLAC_FLAC_44100_2CH_16BIT,
         DecoderBackend::Symphonia; cfg(all(not(wasm), not(android))))]
-#[case(platform = apple, SignalAsset::PROFILE_FLAC_FLAC_44100_2CH_16BIT, DecoderBackend::Apple)]
-#[case(
-        SignalAsset::PROFILE_FLAC_FLAC_44100_2CH_24BIT,
+#[case::case_19(platform = all, SignalAsset::PROFILE_FLAC_FLAC_44100_2CH_24BIT,
         DecoderBackend::default(); cfg(not(wasm)))]
-#[case(
+#[case::case_20(
         SignalAsset::PROFILE_FLAC_FLAC_44100_2CH_24BIT,
         DecoderBackend::Symphonia; cfg(all(not(wasm), not(android))))]
-#[case(platform = apple, SignalAsset::PROFILE_FLAC_FLAC_44100_2CH_24BIT, DecoderBackend::Apple)]
-#[case(
-        SignalAsset::PROFILE_FLAC_FLAC_48000_2CH_16BIT,
+#[case::case_22(platform = all, SignalAsset::PROFILE_FLAC_FLAC_48000_2CH_16BIT,
         DecoderBackend::default(); cfg(not(wasm)))]
-#[case(
+#[case::case_23(
         SignalAsset::PROFILE_FLAC_FLAC_48000_2CH_16BIT,
         DecoderBackend::Symphonia; cfg(all(not(wasm), not(android))))]
-#[case(platform = apple, SignalAsset::PROFILE_FLAC_FLAC_48000_2CH_16BIT, DecoderBackend::Apple)]
-#[case(
-        SignalAsset::PROFILE_FLAC_FLAC_48000_2CH_24BIT,
+#[case::case_25(platform = all, SignalAsset::PROFILE_FLAC_FLAC_48000_2CH_24BIT,
         DecoderBackend::default(); cfg(not(wasm)))]
-#[case(
+#[case::case_26(
         SignalAsset::PROFILE_FLAC_FLAC_48000_2CH_24BIT,
         DecoderBackend::Symphonia; cfg(all(not(wasm), not(android))))]
-#[case(platform = apple, SignalAsset::PROFILE_FLAC_FLAC_48000_2CH_24BIT, DecoderBackend::Apple)]
-#[case(
-        SignalAsset::PROFILE_FLAC_FLAC_88200_2CH_24BIT,
+#[case::case_28(platform = all, SignalAsset::PROFILE_FLAC_FLAC_88200_2CH_24BIT,
         DecoderBackend::default(); cfg(not(wasm)))]
-#[case(
+#[case::case_29(
         SignalAsset::PROFILE_FLAC_FLAC_88200_2CH_24BIT,
         DecoderBackend::Symphonia; cfg(all(not(wasm), not(android))))]
-#[case(platform = apple, SignalAsset::PROFILE_FLAC_FLAC_88200_2CH_24BIT, DecoderBackend::Apple)]
-#[case(
-        SignalAsset::PROFILE_FLAC_FLAC_96000_2CH_16BIT,
+#[case::case_31(platform = all, SignalAsset::PROFILE_FLAC_FLAC_96000_2CH_16BIT,
         DecoderBackend::default(); cfg(not(wasm)))]
-#[case(
+#[case::case_32(
         SignalAsset::PROFILE_FLAC_FLAC_96000_2CH_16BIT,
         DecoderBackend::Symphonia; cfg(all(not(wasm), not(android))))]
-#[case(platform = apple, SignalAsset::PROFILE_FLAC_FLAC_96000_2CH_16BIT, DecoderBackend::Apple)]
-#[case(
-        SignalAsset::PROFILE_FLAC_FLAC_96000_2CH_24BIT,
+#[case::case_34(platform = all, SignalAsset::PROFILE_FLAC_FLAC_96000_2CH_24BIT,
         DecoderBackend::default(); cfg(not(wasm)))]
-#[case(
+#[case::case_35(
         SignalAsset::PROFILE_FLAC_FLAC_96000_2CH_24BIT,
         DecoderBackend::Symphonia; cfg(all(not(wasm), not(android))))]
-#[case(platform = apple, SignalAsset::PROFILE_FLAC_FLAC_96000_2CH_24BIT, DecoderBackend::Apple)]
-#[case(
-        SignalAsset::PROFILE_MP3_LIBMP3LAME_11025_1CH,
+#[case::case_37(platform = all, SignalAsset::PROFILE_MP3_LIBMP3LAME_11025_1CH,
         DecoderBackend::default(); cfg(not(wasm)))]
-#[case(
+#[case::case_38(
         SignalAsset::PROFILE_MP3_LIBMP3LAME_11025_1CH,
         DecoderBackend::Symphonia; cfg(all(not(wasm), not(android))))]
-#[case(platform = apple, SignalAsset::PROFILE_MP3_LIBMP3LAME_11025_1CH, DecoderBackend::Apple)]
-#[case(
-        SignalAsset::PROFILE_MP3_LIBMP3LAME_22050_1CH,
+#[case::case_40(platform = all, SignalAsset::PROFILE_MP3_LIBMP3LAME_22050_1CH,
         DecoderBackend::default(); cfg(not(wasm)))]
-#[case(
+#[case::case_41(
         SignalAsset::PROFILE_MP3_LIBMP3LAME_22050_1CH,
         DecoderBackend::Symphonia; cfg(all(not(wasm), not(android))))]
-#[case(platform = apple, SignalAsset::PROFILE_MP3_LIBMP3LAME_22050_1CH, DecoderBackend::Apple)]
-#[case(
-        SignalAsset::PROFILE_MP3_LIBMP3LAME_32000_2CH,
+#[case::case_43(platform = all, SignalAsset::PROFILE_MP3_LIBMP3LAME_32000_2CH,
         DecoderBackend::default(); cfg(not(wasm)))]
-#[case(
+#[case::case_44(
         SignalAsset::PROFILE_MP3_LIBMP3LAME_32000_2CH,
         DecoderBackend::Symphonia; cfg(all(not(wasm), not(android))))]
-#[case(platform = apple, SignalAsset::PROFILE_MP3_LIBMP3LAME_32000_2CH, DecoderBackend::Apple)]
-#[case(
-        SignalAsset::PROFILE_MP3_LIBMP3LAME_44100_1CH,
+#[case::case_46(platform = all, SignalAsset::PROFILE_MP3_LIBMP3LAME_44100_1CH,
         DecoderBackend::default(); cfg(not(wasm)))]
-#[case(
+#[case::case_47(
         SignalAsset::PROFILE_MP3_LIBMP3LAME_44100_1CH,
         DecoderBackend::Symphonia; cfg(all(not(wasm), not(android))))]
-#[case(platform = apple, SignalAsset::PROFILE_MP3_LIBMP3LAME_44100_1CH, DecoderBackend::Apple)]
-#[case(
-        SignalAsset::PROFILE_MP3_LIBMP3LAME_44100_2CH,
+#[case::case_49(platform = all, SignalAsset::PROFILE_MP3_LIBMP3LAME_44100_2CH,
         DecoderBackend::default(); cfg(not(wasm)))]
-#[case(
+#[case::case_50(
         SignalAsset::PROFILE_MP3_LIBMP3LAME_44100_2CH,
         DecoderBackend::Symphonia; cfg(all(not(wasm), not(android))))]
-#[case(platform = apple, SignalAsset::PROFILE_MP3_LIBMP3LAME_44100_2CH, DecoderBackend::Apple)]
-#[case(
-        SignalAsset::PROFILE_MP3_LIBMP3LAME_48000_1CH,
+#[case::case_52(platform = all, SignalAsset::PROFILE_MP3_LIBMP3LAME_48000_1CH,
         DecoderBackend::default(); cfg(not(wasm)))]
-#[case(
+#[case::case_53(
         SignalAsset::PROFILE_MP3_LIBMP3LAME_48000_1CH,
         DecoderBackend::Symphonia; cfg(all(not(wasm), not(android))))]
-#[case(platform = apple, SignalAsset::PROFILE_MP3_LIBMP3LAME_48000_1CH, DecoderBackend::Apple)]
-#[case(
-        SignalAsset::PROFILE_MP3_LIBMP3LAME_48000_2CH,
+#[case::case_55(platform = all, SignalAsset::PROFILE_MP3_LIBMP3LAME_48000_2CH,
         DecoderBackend::default(); cfg(not(wasm)))]
-#[case(
+#[case::case_56(
         SignalAsset::PROFILE_MP3_LIBMP3LAME_48000_2CH,
         DecoderBackend::Symphonia; cfg(all(not(wasm), not(android))))]
-#[case(platform = apple, SignalAsset::PROFILE_MP3_LIBMP3LAME_48000_2CH, DecoderBackend::Apple)]
-#[case(SignalAsset::PROFILE_M4A_AAC_44100_2CH, DecoderBackend::default(); cfg(not(wasm)))]
-#[case(SignalAsset::PROFILE_M4A_AAC_44100_2CH, DecoderBackend::Symphonia; cfg(all(not(wasm), not(android))))]
-#[case(platform = apple, SignalAsset::PROFILE_M4A_AAC_44100_2CH, DecoderBackend::Apple)]
-#[case(
-        SignalAsset::PROFILE_M4A_ALAC_44100_2CH_16BIT,
+#[case::case_58(platform = all, SignalAsset::PROFILE_M4A_AAC_44100_2CH, DecoderBackend::default(); cfg(not(wasm)))]
+#[case::case_59(SignalAsset::PROFILE_M4A_AAC_44100_2CH, DecoderBackend::Symphonia; cfg(all(not(wasm), not(android))))]
+#[case::case_61(platform = all, SignalAsset::PROFILE_M4A_ALAC_44100_2CH_16BIT,
         DecoderBackend::default(); cfg(not(wasm)))]
-#[case(
+#[case::case_62(
         SignalAsset::PROFILE_M4A_ALAC_44100_2CH_16BIT,
         DecoderBackend::Symphonia; cfg(all(not(wasm), not(android))))]
-#[case(platform = apple, SignalAsset::PROFILE_M4A_ALAC_44100_2CH_16BIT, DecoderBackend::Apple)]
-#[case(SignalAsset::PROFILE_OGG_VORBIS_44100_2CH, DecoderBackend::default(); cfg(not(wasm)))]
-#[case(SignalAsset::PROFILE_OGG_VORBIS_44100_2CH, DecoderBackend::Symphonia; cfg(all(not(wasm), not(android))))]
-#[case(platform = apple, SignalAsset::PROFILE_OGG_VORBIS_44100_2CH, DecoderBackend::Apple)]
-#[case(SignalAsset::PROFILE_OPUS_LIBOPUS_48000_2CH, DecoderBackend::default(); cfg(not(wasm)))]
-#[case(SignalAsset::PROFILE_OPUS_LIBOPUS_48000_2CH, DecoderBackend::Symphonia; cfg(all(not(wasm), not(android))))]
-#[case(platform = apple, SignalAsset::PROFILE_OPUS_LIBOPUS_48000_2CH, DecoderBackend::Apple)]
-#[case(
-        SignalAsset::PROFILE_AIFF_PCM_S16BE_44100_2CH_16BIT,
+#[case::case_64(platform = all, SignalAsset::PROFILE_OGG_VORBIS_44100_2CH, DecoderBackend::default(); cfg(not(wasm)))]
+#[case::case_65(SignalAsset::PROFILE_OGG_VORBIS_44100_2CH, DecoderBackend::Symphonia; cfg(all(not(wasm), not(android))))]
+#[case::case_67(platform = all, SignalAsset::PROFILE_OPUS_LIBOPUS_48000_2CH, DecoderBackend::default(); cfg(not(wasm)))]
+#[case::case_68(SignalAsset::PROFILE_OPUS_LIBOPUS_48000_2CH, DecoderBackend::Symphonia; cfg(all(not(wasm), not(android))))]
+#[case::case_70(platform = all, SignalAsset::PROFILE_AIFF_PCM_S16BE_44100_2CH_16BIT,
         DecoderBackend::default(); cfg(not(wasm)))]
-#[case(
+#[case::case_71(
         SignalAsset::PROFILE_AIFF_PCM_S16BE_44100_2CH_16BIT,
         DecoderBackend::Symphonia; cfg(all(not(wasm), not(android))))]
-#[case(platform = apple, SignalAsset::PROFILE_AIFF_PCM_S16BE_44100_2CH_16BIT,
-        DecoderBackend::Apple
-    )]
-#[case(
-        SignalAsset::PROFILE_WAV_PCM_F32LE_192000_2CH_32BIT,
+#[case::case_73(platform = all, SignalAsset::PROFILE_WAV_PCM_F32LE_192000_2CH_32BIT,
         DecoderBackend::default(); cfg(not(wasm)))]
-#[case(
+#[case::case_74(
         SignalAsset::PROFILE_WAV_PCM_F32LE_192000_2CH_32BIT,
         DecoderBackend::Symphonia; cfg(all(not(wasm), not(android))))]
-#[case(platform = apple, SignalAsset::PROFILE_WAV_PCM_F32LE_192000_2CH_32BIT,
-        DecoderBackend::Apple
-    )]
-#[case(
-        SignalAsset::PROFILE_WAV_PCM_S16LE_192000_2CH_16BIT,
+#[case::case_76(platform = all, SignalAsset::PROFILE_WAV_PCM_S16LE_192000_2CH_16BIT,
         DecoderBackend::default(); cfg(not(wasm)))]
-#[case(
+#[case::case_77(
         SignalAsset::PROFILE_WAV_PCM_S16LE_192000_2CH_16BIT,
         DecoderBackend::Symphonia; cfg(all(not(wasm), not(android))))]
-#[case(platform = apple, SignalAsset::PROFILE_WAV_PCM_S16LE_192000_2CH_16BIT,
-        DecoderBackend::Apple
-    )]
-#[case(
-        SignalAsset::PROFILE_WAV_PCM_S16LE_44100_2CH_16BIT,
+#[case::case_79(platform = all, SignalAsset::PROFILE_WAV_PCM_S16LE_44100_2CH_16BIT,
         DecoderBackend::default(); cfg(not(wasm)))]
-#[case(
+#[case::case_80(
         SignalAsset::PROFILE_WAV_PCM_S16LE_44100_2CH_16BIT,
         DecoderBackend::Symphonia; cfg(all(not(wasm), not(android))))]
-#[case(platform = apple, SignalAsset::PROFILE_WAV_PCM_S16LE_44100_2CH_16BIT,
-        DecoderBackend::Apple
-    )]
-#[case(
-        SignalAsset::PROFILE_WAV_PCM_S24LE_44100_2CH_24BIT,
+#[case::case_82(platform = all, SignalAsset::PROFILE_WAV_PCM_S24LE_44100_2CH_24BIT,
         DecoderBackend::default(); cfg(not(wasm)))]
-#[case(
+#[case::case_83(
         SignalAsset::PROFILE_WAV_PCM_S24LE_44100_2CH_24BIT,
         DecoderBackend::Symphonia; cfg(all(not(wasm), not(android))))]
-#[case(platform = apple, SignalAsset::PROFILE_WAV_PCM_S24LE_44100_2CH_24BIT,
-        DecoderBackend::Apple
-    )]
-#[case(
-        SignalAsset::PROFILE_WAV_PCM_S32LE_192000_2CH_32BIT,
+#[case::case_85(platform = all, SignalAsset::PROFILE_WAV_PCM_S32LE_192000_2CH_32BIT,
         DecoderBackend::default(); cfg(not(wasm)))]
-#[case(
+#[case::case_86(
         SignalAsset::PROFILE_WAV_PCM_S32LE_192000_2CH_32BIT,
         DecoderBackend::Symphonia; cfg(all(not(wasm), not(android))))]
-#[case(platform = apple, SignalAsset::PROFILE_WAV_PCM_S32LE_192000_2CH_32BIT,
-        DecoderBackend::Apple
-    )]
-#[case(SignalAsset::PROFILE_TAGGED_FLAC_ID3, DecoderBackend::default(); cfg(not(wasm)))]
-#[case(SignalAsset::PROFILE_TAGGED_FLAC_ID3, DecoderBackend::Symphonia; cfg(all(not(wasm), not(android))))]
-#[case(platform = apple, SignalAsset::PROFILE_TAGGED_FLAC_ID3, DecoderBackend::Apple)]
-#[case(SignalAsset::PROFILE_TAGGED_MP3_ID3, DecoderBackend::default(); cfg(not(wasm)))]
-#[case(SignalAsset::PROFILE_TAGGED_MP3_ID3, DecoderBackend::Symphonia; cfg(all(not(wasm), not(android))))]
-#[case(platform = apple, SignalAsset::PROFILE_TAGGED_MP3_ID3, DecoderBackend::Apple)]
-#[case(SignalAsset::PROFILE_TAGGED_WAVE_MP3_ID3, DecoderBackend::default(); cfg(not(wasm)))]
-#[case(SignalAsset::PROFILE_TAGGED_WAVE_MP3_ID3, DecoderBackend::Symphonia; cfg(all(not(wasm), not(android))))]
-#[case(platform = apple, SignalAsset::PROFILE_TAGGED_WAVE_MP3_ID3, DecoderBackend::Apple)]
+#[case::case_88(platform = all, SignalAsset::PROFILE_TAGGED_FLAC_ID3, DecoderBackend::default(); cfg(not(wasm)))]
+#[case::case_89(SignalAsset::PROFILE_TAGGED_FLAC_ID3, DecoderBackend::Symphonia; cfg(all(not(wasm), not(android))))]
+#[case::case_91(platform = all, SignalAsset::PROFILE_TAGGED_MP3_ID3, DecoderBackend::default(); cfg(not(wasm)))]
+#[case::case_92(SignalAsset::PROFILE_TAGGED_MP3_ID3, DecoderBackend::Symphonia; cfg(all(not(wasm), not(android))))]
+#[case::case_94(platform = all, SignalAsset::PROFILE_TAGGED_WAVE_MP3_ID3, DecoderBackend::default(); cfg(not(wasm)))]
+#[case::case_95(SignalAsset::PROFILE_TAGGED_WAVE_MP3_ID3, DecoderBackend::Symphonia; cfg(all(not(wasm), not(android))))]
+
 async fn decoder_file_seek_multiple(
     #[case] asset: SignalAsset,
     temp_dir: TestTempDir,
@@ -613,7 +531,7 @@ async fn read_to_eof(audio: &mut LaneAudio<Stream<File<TestPools>>, TestPools>) 
 }
 
 /// Decoder<Stream<File>> events are emitted on seek.
-#[kithara::test(tokio, browser, timeout(Duration::from_secs(10)), hang_timeout_secs(1))]
+#[kithara::test(tokio, browser, timeout(Duration::from_secs(10)), hang_timeout_secs(1), platform = all)]
 #[case(SignalAsset::MP3_TRACK_SINE440_187S)]
 #[case(SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_16BIT; cfg(not(wasm)))]
 #[case(SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_24BIT; cfg(not(wasm)))]
@@ -794,16 +712,12 @@ async fn read_until_decoded(
         SignalAsset::PROFILE_WAV_PCM_S16LE_44100_2CH_16BIT,
         DecoderBackend::Symphonia,
         NonZeroU32::new(48_000); cfg(all(not(wasm), not(android))))]
-#[case(
-    SignalAsset::MP3_SAW_6S,
+#[case(platform = all, SignalAsset::MP3_SAW_6S,
     DecoderBackend::default(),
-    NonZeroU32::new(48_000)
-)]
-#[case(
-    SignalAsset::PROFILE_WAV_PCM_S16LE_44100_2CH_16BIT,
+    NonZeroU32::new(48_000))]
+#[case(platform = all, SignalAsset::PROFILE_WAV_PCM_S16LE_44100_2CH_16BIT,
     DecoderBackend::default(),
-    NonZeroU32::new(48_000)
-)]
+    NonZeroU32::new(48_000))]
 async fn a_seek_onto_a_decoded_chunk_start_never_reuses_its_identity_for_other_pcm(
     #[case] asset: SignalAsset,
     #[case] backend: DecoderBackend,

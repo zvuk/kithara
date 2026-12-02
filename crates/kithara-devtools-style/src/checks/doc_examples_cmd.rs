@@ -6,6 +6,7 @@ use std::{
 
 use anyhow::{Context as _, Result};
 use cargo_metadata::{Metadata, Package, TargetKind};
+use kithara_devtools_context::markdown::is_shell_doctest;
 use kithara_devtools_ratchet::violation::Violation;
 use toml::Value;
 
@@ -15,6 +16,7 @@ use super::{doc_examples::deny, doc_staleness::CodeFence};
 /// `.config/xtask.toml`, and `cargo metadata`.
 pub(crate) struct WorkspaceCommands {
     all_bins: BTreeSet<String>,
+    doc_packages: BTreeSet<String>,
     just_modules: BTreeMap<String, BTreeSet<String>>,
     just_sources: String,
     just_top: BTreeSet<String>,
@@ -46,9 +48,10 @@ impl WorkspaceCommands {
             sources: just_sources,
             top: just_top,
         } = load_just(workspace_root)?;
-        let lanes = load_lanes(workspace_root)?;
+        let (lanes, doc_packages) = load_lanes(workspace_root, &packages)?;
         Ok(Self {
             all_bins,
+            doc_packages,
             just_modules,
             just_sources,
             just_top,
@@ -56,6 +59,10 @@ impl WorkspaceCommands {
             package_bins,
             packages,
         })
+    }
+
+    pub(crate) fn checks_readme(&self, package: &Package) -> bool {
+        self.doc_packages.contains(package.name.as_str())
     }
 }
 
@@ -177,22 +184,65 @@ fn top_level_recipe_colon(line: &str) -> Option<usize> {
     None
 }
 
-fn load_lanes(workspace_root: &Path) -> Result<BTreeSet<String>> {
+fn load_lanes(
+    workspace_root: &Path,
+    packages: &BTreeSet<String>,
+) -> Result<(BTreeSet<String>, BTreeSet<String>)> {
     let path = workspace_root.join(".config/xtask.toml");
     if !path.is_file() {
-        return Ok(BTreeSet::new());
+        return Ok((BTreeSet::new(), BTreeSet::new()));
     }
     let raw =
         fs::read_to_string(&path).with_context(|| format!("failed to read {}", path.display()))?;
     let parsed: Value =
         toml::from_str(&raw).with_context(|| format!("failed to parse {}", path.display()))?;
     let mut lanes = BTreeSet::new();
+    let mut doc_packages = BTreeSet::new();
     if let Some(tbl) = parsed
         .get("test")
         .and_then(|v| v.get("lanes"))
         .and_then(Value::as_table)
     {
         lanes.extend(tbl.keys().cloned());
+        for lane in tbl.values() {
+            if lane
+                .get("runner")
+                .and_then(|v| v.get("cargo"))
+                .and_then(|v| v.get("doc"))
+                .and_then(Value::as_bool)
+                != Some(true)
+            {
+                continue;
+            }
+            let Some(cargo) = lane.get("cargo") else {
+                continue;
+            };
+            if cargo.get("workspace").and_then(Value::as_bool) == Some(true) {
+                let excluded: BTreeSet<&str> = cargo
+                    .get("exclude")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect();
+                doc_packages.extend(
+                    packages
+                        .iter()
+                        .filter(|name| !excluded.contains(name.as_str()))
+                        .cloned(),
+                );
+            } else {
+                doc_packages.extend(
+                    cargo
+                        .get("packages")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned),
+                );
+            }
+        }
     }
     if let Some(tbl) = parsed
         .get("ext")
@@ -202,7 +252,7 @@ fn load_lanes(workspace_root: &Path) -> Result<BTreeSet<String>> {
     {
         lanes.extend(tbl.keys().cloned());
     }
-    Ok(lanes)
+    Ok((lanes, doc_packages))
 }
 
 impl WorkspaceCommands {
@@ -212,19 +262,27 @@ impl WorkspaceCommands {
         pkg: &Package,
         fences: &[&CodeFence<'_>],
         violations: &mut Vec<Violation>,
-    ) -> (usize, bool) {
+    ) -> (usize, bool, bool, bool) {
         let mut valid = 0usize;
         let mut had_error = false;
+        let mut native = false;
+        let mut binary = false;
         for fence in fences {
             for tokens in split_shell_commands(&fence.body) {
-                match self.validate_command(rel, pkg, &tokens, violations) {
-                    CommandOutcome::Valid => valid += 1,
+                let outcome = self.validate_command(rel, pkg, &tokens, violations);
+                match outcome {
+                    CommandOutcome::Valid | CommandOutcome::Binary => {
+                        valid += 1;
+                        native |= is_shell_doctest(fence.info)
+                            && matches!(outcome, CommandOutcome::Binary);
+                        binary |= matches!(outcome, CommandOutcome::Binary);
+                    }
                     CommandOutcome::Invalid => had_error = true,
                     CommandOutcome::Ignored => {}
                 }
             }
         }
-        (valid, had_error)
+        (valid, had_error, native, binary)
     }
 
     fn validate_command(
@@ -378,6 +436,14 @@ impl WorkspaceCommands {
         bad |= Self::check_requested_bins(rel, allowed, &requested_bins, violations);
         if bad {
             CommandOutcome::Invalid
+        } else if subcmd == "run"
+            && selected_pkg.is_none_or(|selected| selected == pkg.name.as_str())
+            && self
+                .package_bins
+                .get(pkg.name.as_str())
+                .is_some_and(|bins| !bins.is_empty())
+        {
+            CommandOutcome::Binary
         } else {
             CommandOutcome::Valid
         }
@@ -390,14 +456,21 @@ impl WorkspaceCommands {
         rest: &[String],
         violations: &mut Vec<Violation>,
     ) -> CommandOutcome {
-        if rest.first().is_some_and(|a| a == "run")
-            && let Some(target) = rest
-                .iter()
-                .skip(1)
-                .find(|a| !a.starts_with('-'))
-                .map(String::as_str)
-            && !is_placeholder(target)
-        {
+        if !rest.first().is_some_and(|arg| arg == "run") {
+            return CommandOutcome::Valid;
+        }
+        let mut args = rest.iter().skip(1);
+        while let Some(target) = args.next() {
+            if target == "--fuzz-dir" {
+                args.next();
+                continue;
+            }
+            if target.starts_with('-') {
+                continue;
+            }
+            if is_placeholder(target) {
+                return CommandOutcome::Valid;
+            }
             let allowed = self.allowed_bins(pkg, None);
             if !allowed.contains(target) {
                 deny(
@@ -408,6 +481,7 @@ impl WorkspaceCommands {
                 );
                 return CommandOutcome::Invalid;
             }
+            return CommandOutcome::Binary;
         }
         CommandOutcome::Valid
     }
@@ -503,7 +577,9 @@ impl WorkspaceCommands {
     }
 }
 
+#[derive(Clone, Copy)]
 enum CommandOutcome {
+    Binary,
     Ignored,
     Invalid,
     Valid,

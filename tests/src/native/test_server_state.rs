@@ -497,8 +497,7 @@ mod tests {
 
     use super::*;
 
-    #[cfg(feature = "flash")]
-    #[kithara::test(tokio, flash(true))]
+    #[kithara::test(tokio, feature = "flash")]
     async fn dropping_response_delay_removes_its_timer() {
         let state = TestServerState::new();
         let token = state.insert_hls_spec(HlsSpec::default()).unwrap();

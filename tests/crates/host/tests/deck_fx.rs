@@ -349,7 +349,7 @@ fn assert_same(actual: &[f32], expected: &[f32], what: &str) {
     );
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 async fn deck_chain_neutral_is_slot_sum() {
     let take = plain_take(assets::fixed_constant_wav_cd_fifth_1323000(), Vec::new()).await;
     assert!(
@@ -360,7 +360,7 @@ async fn deck_chain_neutral_is_slot_sum() {
     );
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 async fn deck_chain_trim_scales_fx_input() {
     let unity = Arc::new(Mutex::new(Vec::with_capacity(TAKE)));
     let half = Arc::new(Mutex::new(Vec::with_capacity(TAKE)));
@@ -388,7 +388,7 @@ async fn deck_chain_trim_scales_fx_input() {
     assert_same(&half, &scaled, "the effect hears the trimmed mix");
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 async fn deck_fx_observes_the_slot_gain_program_at_its_frame() {
     use kithara::play::{CurveShape, ParameterKnot, SlotGainProgram};
 
@@ -436,7 +436,7 @@ async fn deck_fx_observes_the_slot_gain_program_at_its_frame() {
     harness.close().await;
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 async fn deck_chain_fader_zero_leaves_fx_input_and_silences_output() {
     let open = Arc::new(Mutex::new(Vec::with_capacity(TAKE)));
     let closed = Arc::new(Mutex::new(Vec::with_capacity(TAKE)));
@@ -469,7 +469,7 @@ async fn deck_chain_fader_zero_leaves_fx_input_and_silences_output() {
     );
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 async fn deck_fx_empty_units_are_transparent() {
     let none = take(
         deck(Some(0), DeckMixSettings::default()).await,
@@ -502,7 +502,7 @@ async fn deck_fx_empty_units_are_transparent() {
     );
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 async fn deck_fx_units_run_in_order() {
     let dry = plain_take(assets::fixed_constant_wav_cd_fifth_1323000(), Vec::new()).await;
     let mut setup = insert(0, Curve(|sample| sample * 0.5));
@@ -518,7 +518,7 @@ async fn deck_fx_units_run_in_order() {
     assert_same(&fx, &expected, "unit 2 runs on unit 1's output");
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 async fn deck_fx_off_is_bypass_on_is_reset() {
     const OFF: usize = LEAD + 3000;
     const ON: usize = LEAD + 7000;
@@ -551,7 +551,7 @@ async fn deck_fx_off_is_bypass_on_is_reset() {
     );
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 async fn deck_fx_unit_turned_dry_while_off_switches_on_dry() {
     const OFF: usize = LEAD + 3000;
     const ON: usize = LEAD + 7000;
@@ -585,7 +585,7 @@ async fn deck_fx_unit_turned_dry_while_off_switches_on_dry() {
     );
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 async fn deck_fx_one_state_across_queue_crossfade() {
     let dry = crossfade_take(Vec::new()).await;
     let fx = crossfade_take(insert(0, Echo::new(ECHO))).await;
@@ -638,7 +638,7 @@ async fn crossfade_take(setup: Vec<DeckFxChange>) -> Vec<f32> {
     take
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 async fn deck_fx_stop_rings_out() {
     const PAUSE: usize = LEAD + 2000;
 
@@ -682,7 +682,7 @@ async fn deck_fx_stop_rings_out() {
     );
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 async fn deck_fx_reverb_wash_outlives_stop() {
     use kithara::effects::reverb::{Decay, Reverb, ReverbConfig};
     use kithara_test_utils::bufpool::pools;
@@ -729,7 +729,7 @@ async fn deck_fx_reverb_wash_outlives_stop() {
     );
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 async fn deck_fx_fader_cuts_tail() {
     const PAUSE: usize = LEAD + 2000;
     const DOWN: usize = PAUSE + 1000;
@@ -785,7 +785,7 @@ async fn deck_fx_fader_cuts_tail() {
     );
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 async fn deck_fx_change_lands_on_its_frame() {
     let regular = partitioned_take(&[CALLBACK]).await;
     let irregular = partitioned_take(&[37, 64, 13, 50, 1, 63]).await;
@@ -838,7 +838,7 @@ async fn deck_fx_change_lands_on_its_frame() {
     );
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 async fn deck_fx_ramp_outlives_a_unit_settling_dry() {
     let coarse = settling_take(CREST.end..CREST.end).await;
     let fine = settling_take(CREST).await;
@@ -947,7 +947,7 @@ async fn partitioned_take(blocks: &[usize]) -> Vec<f32> {
     output
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 async fn deck_fx_missing_unit_refuses_batch() {
     let echoed = plain_take(
         assets::fixed_constant_wav_cd_half_44100(),
@@ -979,7 +979,7 @@ async fn deck_fx_missing_unit_refuses_batch() {
     );
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 async fn deck_fx_delay_echoes_outlive_deck_stop() {
     const PAUSE: usize = LEAD + 2000;
     /// Frames the takes render: past the report of the tail behind the
@@ -1090,7 +1090,7 @@ impl DeckEffect for ParameterGain {
     fn update_sample_rate(&mut self, _: NonZeroU32) {}
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 async fn deck_fx_mismatched_param_refuses_batch() {
     let setup = || {
         let mut gain = ParameterGain::new();
@@ -1227,7 +1227,7 @@ async fn deck_fx_mismatched_param_refuses_batch() {
     );
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 async fn deck_fx_delay_mismatched_param_refuses_batch() {
     let units = || {
         let mut units = insert(0, Echo::new(ECHO));

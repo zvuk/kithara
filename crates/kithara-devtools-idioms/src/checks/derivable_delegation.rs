@@ -18,7 +18,7 @@ use syn::{
 };
 
 use super::{
-    Check, Context,
+    Check, Context, Fixer,
     derivable_support::{attrs_match_config, crate_manifest, item_blocks},
 };
 use crate::config::DerivableSeverity;
@@ -33,8 +33,8 @@ pub(crate) mod consts {
 
 pub(crate) struct DerivableDelegation;
 
-impl Check for DerivableDelegation {
-    fn fix(&self, ctx: &Context<'_>) -> Result<FixOutcome> {
+impl DerivableDelegation {
+    fn apply_fix(ctx: &Context<'_>) -> Result<FixOutcome> {
         let cfg = &ctx.config.thresholds.derivable_delegation;
         if !cfg.enabled {
             return Ok(FixOutcome::default());
@@ -107,6 +107,12 @@ impl Check for DerivableDelegation {
             ));
         }
         Ok(outcome)
+    }
+}
+
+impl Check for DerivableDelegation {
+    fn fixer(&self) -> Option<Fixer> {
+        Some(Self::apply_fix)
     }
 
     fn id(&self) -> &'static str {

@@ -276,6 +276,41 @@ mod tests {
     }
 
     #[test]
+    fn cached_verdicts_receive_current_autofix_guidance() {
+        let fixture = Fixture::new(&[("lib.rs", "fn main() {}")]);
+        let scan = Scan::new(fixture.dir.path());
+        let files = [fixture.file("lib.rs")];
+        let cold = fixture
+            .cache("linter", "config")
+            .verdicts("probe", &scan, &files, |_| {
+                Ok(vec![Violation::warn("probe", "lib.rs", "finding")])
+            })
+            .unwrap();
+        let mut first = crate::violation::Report::default();
+        first.extend_with_autofix(cold, Some("first repair command"));
+        assert!(first.violations[0].autofix.is_some());
+
+        let cached = fixture
+            .cache("linter", "config")
+            .verdicts("probe", &scan, &files, |_| {
+                panic!("the unchanged source must use its cached verdict")
+            })
+            .unwrap();
+        assert!(cached[0].autofix.is_none());
+        let mut current = crate::violation::Report::default();
+        current.extend_with_autofix(cached, Some("current repair command"));
+        assert_eq!(
+            current.violations[0].autofix.as_deref(),
+            Some("current repair command")
+        );
+        assert_eq!(current.warn_count(), 1);
+
+        let mut readonly = crate::violation::Report::default();
+        readonly.extend_with_autofix(current.violations, None);
+        assert!(readonly.violations[0].autofix.is_none());
+    }
+
+    #[test]
     fn a_changed_file_is_judged_again() {
         let fixture = Fixture::new(&[("lib.rs", "fn main() {}")]);
         fixture.run(&fixture.cache("linter", "config"), &["lib.rs"]);

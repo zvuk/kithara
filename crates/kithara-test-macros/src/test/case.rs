@@ -18,6 +18,9 @@ impl Case {
     /// Attributes the case options add to its emitted test.
     pub(crate) fn attributes(&self) -> Vec<Attribute> {
         let mut attributes = Vec::new();
+        if let Some(feature) = self.args.feature() {
+            attributes.push(parse_quote!(#[cfg(feature = #feature)]));
+        }
         if let Some(condition) = self.args.cfg() {
             attributes.push(parse_quote!(#[cfg(#condition)]));
         }

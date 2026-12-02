@@ -1,17 +1,23 @@
 use anyhow::Result;
 use kithara_devtools_ratchet::{fix::FixOutcome, violation::Violation};
 
-use super::{Check, Context, derivable_support, derivable_support::Kind};
+use super::{Check, Context, Fixer, derivable_support, derivable_support::Kind};
 
 pub(crate) struct DerivableDeref;
 
-impl Check for DerivableDeref {
-    fn fix(&self, ctx: &Context<'_>) -> Result<FixOutcome> {
+impl DerivableDeref {
+    fn apply_fix(ctx: &Context<'_>) -> Result<FixOutcome> {
         derivable_support::fix(
             ctx,
             Kind::Deref,
             ctx.config.thresholds.derivable_deref.enabled,
         )
+    }
+}
+
+impl Check for DerivableDeref {
+    fn fixer(&self) -> Option<Fixer> {
+        Some(Self::apply_fix)
     }
     fn id(&self) -> &'static str {
         Kind::Deref.id()

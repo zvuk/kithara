@@ -59,11 +59,11 @@ fn decode_samples(pcm: &[u8]) -> Result<Vec<f32>> {
         .collect())
 }
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 #[kithara::flash(io)]
 async fn decode_bytes(bytes: &[u8]) -> Result<Vec<u8>> {
     let base = std::env::var("KITHARA_TEST_SERVER_URL")
-        .context("Android PCM oracle requires KITHARA_TEST_SERVER_URL")?;
+        .context("Mobile PCM oracle requires KITHARA_TEST_SERVER_URL")?;
     let url = url::Url::parse(&base)?.join("/oracle/pcm")?;
     let response = reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
@@ -82,7 +82,7 @@ async fn decode_bytes(bytes: &[u8]) -> Result<Vec<u8>> {
     Ok(body.to_vec())
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[kithara::flash(io)]
 async fn decode_bytes(bytes: &[u8]) -> Result<Vec<u8>> {
     let directory = tempfile::tempdir().context("creating FFmpeg input directory")?;
@@ -91,7 +91,7 @@ async fn decode_bytes(bytes: &[u8]) -> Result<Vec<u8>> {
     decode_file(&input).await
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 async fn decode_file(input: &std::path::Path) -> Result<Vec<u8>> {
     let mut command = tokio::process::Command::new("ffmpeg");
     command
@@ -115,7 +115,7 @@ async fn decode_file(input: &std::path::Path) -> Result<Vec<u8>> {
     Ok(output.stdout)
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) fn router() -> axum::Router {
     use axum::{extract::DefaultBodyLimit, routing::post};
     axum::Router::new()
@@ -123,7 +123,7 @@ pub(crate) fn router() -> axum::Router {
         .layer(DefaultBodyLimit::max(16 * 1024 * 1024))
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 async fn serve(body: axum::body::Bytes) -> axum::response::Response {
     use axum::{http::StatusCode, response::IntoResponse};
     match decode_bytes(&body).await {
@@ -132,7 +132,7 @@ async fn serve(body: axum::body::Bytes) -> axum::response::Response {
     }
 }
 
-#[cfg(all(test, not(target_os = "android")))]
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod tests {
     use kithara_test_utils::TestHttpServer;
 

@@ -25,7 +25,8 @@ pub mod apple_warmup;
 #[cfg(all(
     feature = "all",
     not(target_arch = "wasm32"),
-    not(target_os = "android")
+    not(target_os = "android"),
+    not(target_os = "ios")
 ))]
 pub mod architecture_trace;
 #[cfg(all(feature = "all", not(target_arch = "wasm32")))]
@@ -79,6 +80,13 @@ pub mod memory_source;
 #[cfg(any(feature = "all", feature = "audio", feature = "wasm"))]
 pub mod mock;
 #[cfg(all(
+    feature = "all",
+    feature = "analysis",
+    feature = "link",
+    not(target_arch = "wasm32")
+))]
+pub mod musical_binding;
+#[cfg(all(
     any(feature = "all", feature = "audio", feature = "wasm"),
     not(target_arch = "wasm32")
 ))]
@@ -101,6 +109,8 @@ pub mod rfc6381;
 pub mod server_url;
 #[cfg(all(any(feature = "all", feature = "wasm"), not(target_arch = "wasm32")))]
 pub mod smoothing;
+#[cfg(all(feature = "all", not(target_arch = "wasm32")))]
+pub mod source_geometry;
 #[cfg(all(feature = "all", not(target_arch = "wasm32")))]
 pub mod swallow_detector;
 #[cfg(any(feature = "all", feature = "audio", feature = "wasm"))]
