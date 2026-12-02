@@ -1,4 +1,4 @@
-use std::{env, process};
+use std::{collections::BTreeMap, env, process};
 
 use xtask::ci::{bootstrap, github};
 
@@ -47,7 +47,7 @@ fn main() {
             }
         }
     }
-    match bootstrap::run(args) {
+    match bootstrap::run(args, &BTreeMap::new()) {
         Ok(status) => process::exit(status.code().unwrap_or(1)),
         Err(error) => {
             eprintln!("CI bootstrap failed: {error}");

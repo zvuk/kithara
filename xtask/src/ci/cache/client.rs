@@ -266,10 +266,15 @@ pub(crate) fn run(args: &CacheArgs) -> Result<()> {
                     .context("a CI compilation phase must name CARGO_TARGET_DIR")?;
                 build_cache::admit_linux_build(Path::new(&target), &process_var)?;
             }
+            let environment = BTreeMap::from([(
+                OsString::from("KITHARA_CACHE_TRUST"),
+                OsString::from(trust.as_str()),
+            )]);
             let status = bootstrap::run(
                 [OsString::from("cache"), phase.into()]
                     .into_iter()
                     .chain(arguments.iter().cloned()),
+                &environment,
             )?;
             ensure!(status.success(), "compilation phase failed: {status}");
             Ok(())
@@ -303,6 +308,66 @@ mod tests {
 
     use super::*;
     use crate::testing::workspace::root as workspace_root;
+
+    #[test]
+    fn cache_exec_exports_resolved_trust_to_its_child() {
+        const ROOT: &str = "KITHARA_CACHE_EXEC_TRUST_ROOT";
+        if let Some(root) = env::var_os(ROOT) {
+            let root = PathBuf::from(root);
+            let child = crate::testing::install_scripted_double(
+                &root.join("bin"),
+                "record-trust",
+                "printf '%s' \"${KITHARA_CACHE_TRUST-<unset>}\" > \"$1\"\n",
+            );
+            run(&CacheArgs {
+                cache_env_file: None,
+                command: CacheCommand::Exec {
+                    phase: "trust-receipt".to_owned(),
+                    arguments: vec![
+                        child.into_os_string(),
+                        root.join("received-trust").into_os_string(),
+                    ],
+                },
+            })
+            .unwrap();
+            return;
+        }
+
+        for trust in [None, Some("quarantine"), Some("review"), Some("trusted")] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut command = Command::new(env::current_exe().unwrap());
+            command
+                .args([
+                    "--exact",
+                    "ci::cache::client::tests::cache_exec_exports_resolved_trust_to_its_child",
+                    "--nocapture",
+                ])
+                .current_dir(directory.path())
+                .env(ROOT, directory.path())
+                .env_remove("CI")
+                .env_remove("GITHUB_ACTIONS")
+                .env_remove("GITHUB_RUN_ID")
+                .env_remove("GITLAB_CI")
+                .env_remove("CI_JOB_ID")
+                .env_remove("CARGO_TARGET_DIR");
+            if let Some(trust) = trust {
+                command.env("KITHARA_CACHE_TRUST", trust);
+            } else {
+                command.env_remove("KITHARA_CACHE_TRUST");
+            }
+            let output = command.output().unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(
+                fs::read_to_string(directory.path().join("received-trust")).unwrap(),
+                trust.unwrap_or("quarantine")
+            );
+        }
+    }
 
     #[test]
     fn cache_exec_rejects_invalid_trust_before_bootstrap() {
