@@ -154,7 +154,6 @@ async fn a_resume_answered_for_another_representation_fails(
 }
 
 #[kithara::test(tokio, timeout(Duration::from_secs(2)))]
-#[case]
 async fn head_reports_the_representation_length_from_a_partial_answer() {
     let app = Router::new().route(
         "/probe",
@@ -262,7 +261,6 @@ async fn a_stalled_range_resumes_the_callers_request_from_the_consumed_offset(
 }
 
 #[kithara::test(tokio, timeout(Duration::from_secs(2)))]
-#[case]
 async fn cancelling_the_client_ends_every_wait_on_a_derived_handle() {
     let app = Router::new()
         .route(
@@ -315,7 +313,6 @@ async fn cancelling_the_client_ends_every_wait_on_a_derived_handle() {
 
 #[cfg(not(feature = "client-host"))]
 #[kithara::test(tokio, timeout(Duration::from_secs(2)))]
-#[case]
 async fn connection_count_reports_connections_opened_by_any_handle() {
     let server = TestHttpServer::new(Router::new().route("/ok", get(|| async { "ok" }))).await;
     let client = HttpClient::new(NetOptions::default(), pools(), cancel_token());
@@ -579,8 +576,7 @@ async fn cancelling_during_a_refused_resume_backoff_ends_the_body() {
 
 #[cfg(not(feature = "client-host"))]
 #[kithara::test(tokio, timeout(Duration::from_secs(2)))]
-#[case]
-async fn native_content_coding_policy_is_authoritative_per_request() {
+async fn content_coding_policy_is_authoritative_per_request() {
     const PLAYLIST: &[u8] = b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\na.m3u8\n";
 
     const GZIP_PLAYLIST: &[u8] = &[
@@ -682,9 +678,9 @@ async fn native_content_coding_policy_is_authoritative_per_request() {
 }
 
 #[kithara::test(tokio, timeout(Duration::from_secs(2)))]
-#[case(b"encoded")]
+#[case::malformed_body(b"encoded")]
 #[case::valid_body(consts::BROTLI_PLAYLIST)]
-async fn native_rejects_an_undecoded_content_encoding(#[case] encoded: &'static [u8]) {
+async fn rejects_an_undecoded_content_encoding(#[case] encoded: &'static [u8]) {
     let requests = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&requests);
     let app = Router::new().route(
@@ -719,8 +715,7 @@ async fn native_rejects_an_undecoded_content_encoding(#[case] encoded: &'static 
 }
 
 #[kithara::test(tokio, timeout(Duration::from_secs(2)))]
-#[case]
-async fn native_ignored_range_resume_continues_after_discovering_total() {
+async fn ignored_range_resume_continues_after_discovering_total() {
     let requests = Arc::new(AtomicU32::new(0));
     let seen = Arc::clone(&requests);
     let app = Router::new().route(

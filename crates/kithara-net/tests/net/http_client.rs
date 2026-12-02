@@ -9,7 +9,7 @@
 use std::{
     collections::HashMap,
     sync::{
-        Mutex, RwLock,
+        RwLock,
         atomic::{AtomicUsize, Ordering},
     },
 };
@@ -29,7 +29,7 @@ use kithara_net::{
 };
 use kithara_platform::{
     CancelToken,
-    sync::{Arc, Notify},
+    sync::{Arc, Mutex, Notify},
     time::{Duration, WallInstant, sleep},
     tokio::sync::oneshot,
 };
@@ -55,7 +55,7 @@ fn observed_drop_route() -> (Router, oneshot::Receiver<()>) {
     let router = Router::new().route(
         "/drop-body",
         get(move || {
-            let guard = ObservedBodyDrop(dropped.lock().unwrap().take());
+            let guard = ObservedBodyDrop(dropped.lock().take());
             async move {
                 let body = stream::unfold(
                     (Some(Bytes::from(vec![b'x'; PREFIX_BYTES])), guard),
@@ -149,6 +149,10 @@ async fn error_404_endpoint() -> impl IntoResponse {
     StatusCode::NOT_FOUND
 }
 
+async fn error_429_endpoint() -> impl IntoResponse {
+    StatusCode::TOO_MANY_REQUESTS
+}
+
 async fn error_500_endpoint() -> impl IntoResponse {
     StatusCode::INTERNAL_SERVER_ERROR
 }
@@ -158,17 +162,14 @@ async fn slow_headers_endpoint() -> impl IntoResponse {
     "Slow headers"
 }
 
-async fn slow_body_endpoint() -> impl IntoResponse {
-    let mut chunks = vec![
-        Ok::<_, axum::BoxError>(Bytes::from("Hello")),
-        Ok(Bytes::from(", ")),
-        Ok(Bytes::from("World")),
-        Ok(Bytes::from("!")),
-    ]
-    .into_iter();
+fn chunked_body_response(chunks: &'static [&'static [u8]], pause: Duration) -> Response {
+    let mut chunks = chunks
+        .iter()
+        .copied()
+        .map(|chunk| Ok::<_, axum::BoxError>(Bytes::from_static(chunk)));
     let stream =
-        stream::iter(chunks.next()).chain(stream::unfold(chunks, |mut chunks| async move {
-            sleep(Duration::from_millis(200)).await;
+        stream::iter(chunks.next()).chain(stream::unfold(chunks, move |mut chunks| async move {
+            sleep(pause).await;
             chunks.next().map(|chunk| (chunk, chunks))
         }));
 
@@ -177,7 +178,18 @@ async fn slow_body_endpoint() -> impl IntoResponse {
         // NSURLSession buffers a tiny untyped body before reporting its response head.
         .header(header::CONTENT_TYPE, "application/octet-stream")
         .body(Body::from_stream(stream))
-        .unwrap()
+        .expect("chunked response")
+}
+
+async fn slow_body_endpoint() -> impl IntoResponse {
+    chunked_body_response(
+        &[b"Hello", b", ", b"World", b"!"],
+        Duration::from_millis(200),
+    )
+}
+
+async fn stalled_body_endpoint() -> impl IntoResponse {
+    chunked_body_response(&[b"Hello", b", World!"], Duration::from_millis(600))
 }
 
 async fn ignore_range_endpoint() -> &'static str {
@@ -320,11 +332,16 @@ fn test_router() -> Router {
         .route("/range", get(range_endpoint))
         .route("/headers", get(headers_endpoint))
         .route("/error404", get(error_404_endpoint))
+        .route("/error429", get(error_429_endpoint))
         .route("/error500", get(error_500_endpoint))
         .route("/slow-headers", get(slow_headers_endpoint))
         .route(
             "/slow-body",
             get(slow_body_endpoint).post(slow_body_endpoint),
+        )
+        .route(
+            "/stalled-body",
+            get(stalled_body_endpoint).post(stalled_body_endpoint),
         )
         .route("/ignore-range", get(ignore_range_endpoint))
 }
@@ -671,7 +688,7 @@ struct HeadArrivals(Mutex<Vec<Duration>>);
 
 impl NetObserver for HeadArrivals {
     fn first_byte(&self, elapsed: Duration, _status: u16, _partial: bool) {
-        self.0.lock().unwrap().push(elapsed);
+        self.0.lock().push(elapsed);
     }
 }
 
@@ -691,15 +708,15 @@ impl NetObserver for HeadArrivals {
     1
 )]
 #[case::body_silence_times_out_on_get_bytes(
-    "/slow-body",
-    Duration::from_millis(50),
+    "/stalled-body",
+    Duration::from_millis(200),
     TimeoutOp::GetBytes,
     Err(NetError::Timeout),
     1
 )]
 #[case::body_silence_times_out_on_post_bytes(
-    "/slow-body",
-    Duration::from_millis(50),
+    "/stalled-body",
+    Duration::from_millis(200),
     TimeoutOp::PostBytes,
     Err(NetError::Timeout),
     1
@@ -772,7 +789,7 @@ async fn inactivity_timeout_bounds_silence_not_total_time(
         }
     };
 
-    assert_eq!(arrivals.0.lock().unwrap().len(), expected_heads);
+    assert_eq!(arrivals.0.lock().len(), expected_heads);
     match (&result, &expected) {
         (Ok(body), Ok(expected_body)) => assert_eq!(body.as_slice(), *expected_body),
         (Err(NetError::Timeout), Err(NetError::Timeout)) => {
@@ -783,7 +800,7 @@ async fn inactivity_timeout_bounds_silence_not_total_time(
         }
         _ => panic!(
             "expected {expected:?}, got {result:?}; response heads: {:?}",
-            arrivals.0.lock().unwrap()
+            arrivals.0.lock().as_slice()
         ),
     }
 }
@@ -838,14 +855,16 @@ async fn cancel_during_backoff_ends_the_call_without_the_delay() {
 }
 
 #[kithara::test(tokio, timeout(Duration::from_secs(2)), hang_timeout_secs(1))]
-#[case::budget_spent(2, None, "/error500", true)]
-#[case::no_budget(0, None, "/error500", false)]
-#[case::fatal_cause(2, None, "/error404", false)]
-#[case::policy_after_observer(0, Some(2), "/error500", true)]
+#[case::budget_spent(2, None, "/error500", 500, true)]
+#[case::rate_limited_budget_spent(2, None, "/error429", 429, true)]
+#[case::no_budget(0, None, "/error500", 500, false)]
+#[case::fatal_cause(2, None, "/error404", 404, false)]
+#[case::policy_after_observer(0, Some(2), "/error500", 500, true)]
 async fn establish_exhaustion_is_reported_once_with_its_cause(
     #[case] max_retries: u32,
     #[case] then_max_retries: Option<u32>,
     #[case] path: &str,
+    #[case] expected_status: u16,
     #[case] reported: bool,
 ) {
     let server = TestServer::new(test_router()).await;
@@ -867,23 +886,30 @@ async fn establish_exhaustion_is_reported_once_with_its_cause(
     if reported {
         assert!(
             matches!(&error, NetError::RetryExhausted { max_retries: 2, source }
-            if matches!(source.as_ref(), NetError::Status { status, .. } if status.get() == 500)),
+            if matches!(source.as_ref(), NetError::Status { status, .. } if status.get() == expected_status)),
             "got {error:?}"
         );
     } else {
-        let expected = if path == "/error404" { 404 } else { 500 };
         assert!(
-            matches!(&error, NetError::Status { status, .. } if status.get() == expected),
+            matches!(&error, NetError::Status { status, .. } if status.get() == expected_status),
             "got {error:?}"
         );
     }
 
-    let exhausted: Vec<Report> = reports
-        .take()
-        .into_iter()
+    let recorded = reports.take();
+    let first_bytes: Vec<u16> = recorded
+        .iter()
+        .filter_map(|report| match report {
+            Report::FirstByte { status } => Some(*status),
+            _ => None,
+        })
+        .collect();
+    let exhausted: Vec<&Report> = recorded
+        .iter()
         .filter(|report| matches!(report, Report::Exhausted { .. }))
         .collect();
     if reported {
+        assert_eq!(first_bytes, [expected_status; 3]);
         assert!(
             matches!(
                 exhausted.as_slice(),
@@ -891,11 +917,12 @@ async fn establish_exhaustion_is_reported_once_with_its_cause(
                     max_retries: 2,
                     consumed: 0,
                     error: NetError::Status { status, .. },
-                }] if status.get() == 500
+                }] if status.get() == expected_status
             ),
-            "expected one exhaustion report (2, 0, HTTP 500), got {exhausted:?}"
+            "expected one exhaustion report (2, 0, HTTP {expected_status}), got {exhausted:?}"
         );
     } else {
+        assert_eq!(first_bytes, [expected_status]);
         assert!(
             exhausted.is_empty(),
             "expected no exhaustion report, got {exhausted:?}"
@@ -925,17 +952,17 @@ struct Reports(Mutex<Vec<Report>>);
 
 impl Reports {
     fn take(&self) -> Vec<Report> {
-        std::mem::take(&mut *self.0.lock().unwrap())
+        std::mem::take(&mut *self.0.lock())
     }
 }
 
 impl NetObserver for Reports {
     fn first_byte(&self, _ttfb: Duration, status: u16, _partial: bool) {
-        self.0.lock().unwrap().push(Report::FirstByte { status });
+        self.0.lock().push(Report::FirstByte { status });
     }
 
     fn retry_exhausted(&self, max_retries: u32, consumed: u64, error: &NetError) {
-        self.0.lock().unwrap().push(Report::Exhausted {
+        self.0.lock().push(Report::Exhausted {
             max_retries,
             consumed,
             error: error.clone(),
@@ -943,7 +970,7 @@ impl NetObserver for Reports {
     }
 
     fn retrying(&self, attempt: u32, max_retries: u32, _error: &NetError, _backoff: Duration) {
-        self.0.lock().unwrap().push(Report::Retrying {
+        self.0.lock().push(Report::Retrying {
             attempt,
             max_retries,
         });

@@ -11,6 +11,12 @@ use kithara_platform::{
 use kithara_test_utils::{bufpool::pools, cancel_token, kithara};
 use url::Url;
 
+mod consts {
+    use super::Duration;
+
+    pub(super) const INACTIVITY: Duration = Duration::from_millis(300);
+}
+
 #[derive(Debug)]
 struct Paced;
 
@@ -42,7 +48,7 @@ async fn host_inactivity_timeout_bounds_silence_not_total_time(#[case] streamed:
     static INSTALLED: OnceLock<()> = OnceLock::new();
     INSTALLED.get_or_init(|| install(Arc::new(Paced)).expect("the binary installs one transport"));
     let options = NetOptions::builder()
-        .inactivity_timeout(Duration::from_millis(300))
+        .inactivity_timeout(consts::INACTIVITY)
         .retry_policy(RetryPolicy::builder().max_retries(0).build())
         .build();
     let client = HttpClient::new(options, pools(), cancel_token());

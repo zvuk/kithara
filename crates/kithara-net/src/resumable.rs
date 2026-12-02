@@ -283,6 +283,7 @@ fn content_length(stream: &ByteStream) -> Option<u64> {
 mod tests {
     use std::{
         future::pending,
+        num::NonZeroU16,
         sync::atomic::{AtomicU64, Ordering},
     };
 
@@ -291,7 +292,7 @@ mod tests {
         sync::{Arc, Mutex},
         time::Instant,
     };
-    use kithara_test_utils::kithara;
+    use kithara_test_utils::{cancel_token, kithara};
 
     use super::*;
     use crate::{observe::NetObserver, transport::external_body, types::Headers};
@@ -299,7 +300,13 @@ mod tests {
     mod consts {
         use super::*;
 
+        pub(super) const BODY_LEN: u64 = 6;
+        pub(super) const RESUME_OFFSET: u64 = 3;
+        pub(super) const SINGLE_RETRY: u32 = 1;
         pub(super) const STALL: Duration = Duration::from_millis(40);
+        pub(super) const STATUS_NOT_FOUND: u16 = 404;
+        pub(super) const STATUS_UNAUTHORIZED: u16 = 401;
+        pub(super) const TWO_RETRIES: u32 = 2;
     }
 
     /// Fires once, on the `at`-th stall. Which stall matters: only the second
@@ -975,5 +982,90 @@ mod tests {
         .await
         .expect("non-range resume must complete without duplication");
         assert_eq!(out, b"abcdef", "prefix must be skipped, not duplicated");
+    }
+
+    #[derive(Default)]
+    struct ExhaustionCount(AtomicU64);
+
+    impl NetObserver for ExhaustionCount {
+        fn retry_exhausted(&self, _max_retries: u32, _consumed: u64, _error: &NetError) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    fn status_error(code: u16) -> NetError {
+        NetError::Status {
+            status: NonZeroU16::new(code).expect("non-zero HTTP status"),
+            url: None,
+            body: None,
+        }
+    }
+
+    #[kithara::test(tokio, timeout(Duration::from_secs(10)))]
+    #[case::status_404(consts::SINGLE_RETRY, status_error(consts::STATUS_NOT_FOUND))]
+    #[case::status_401(consts::SINGLE_RETRY, status_error(consts::STATUS_UNAUTHORIZED))]
+    #[case::decode(
+        consts::SINGLE_RETRY,
+        NetError::Decode("invalid resumed payload".to_string())
+    )]
+    #[case::status_404_stops_with_budget_left(
+        consts::TWO_RETRIES,
+        status_error(consts::STATUS_NOT_FOUND)
+    )]
+    async fn fatal_reopen_error_terminates_without_exhaustion(
+        #[case] max_retries: u32,
+        #[case] cause: NetError,
+    ) {
+        let refetches = Arc::new(AtomicU64::new(0));
+        let seen_refetches = Arc::clone(&refetches);
+        let returned = cause.clone();
+        let refetch: Refetch = Box::new(move |off| {
+            assert_eq!(off, consts::RESUME_OFFSET);
+            seen_refetches.fetch_add(1, Ordering::SeqCst);
+            let error = returned.clone();
+            Box::pin(async move { Err(error) })
+        });
+        let first = byte_stream_with_len(
+            consts::BODY_LEN,
+            vec![
+                Ok(Bytes::from_static(b"abc")),
+                Err(NetError::Network("reset".to_string())),
+            ],
+        );
+        let exhaustions = Arc::new(ExhaustionCount::default());
+
+        let result = collect(resumable_body(
+            first,
+            refetch,
+            test_url(),
+            consts::STALL,
+            policy(max_retries),
+            cancel_token(),
+            Some(Observer(Arc::clone(&exhaustions) as Arc<dyn NetObserver>)),
+        ))
+        .await;
+
+        assert_eq!(
+            refetches.load(Ordering::SeqCst),
+            1,
+            "fatal reopen must not retry"
+        );
+        assert_eq!(
+            exhaustions.0.load(Ordering::SeqCst),
+            0,
+            "fatal reopen must not report exhaustion"
+        );
+        match (&result, &cause) {
+            (
+                Err(NetError::Status { status: actual, .. }),
+                NetError::Status {
+                    status: expected, ..
+                },
+            ) => assert_eq!(actual, expected),
+            (Err(NetError::Decode(actual)), NetError::Decode(expected)) => {
+                assert_eq!(actual, expected);
+            }
+            other => panic!("expected raw fatal reopen error {cause:?}, got {other:?}"),
+        }
     }
 }
