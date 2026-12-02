@@ -18,6 +18,12 @@ Offline analysis disables playback gapless trimming and keeps the decoder's raw 
 The reported media origin maps that axis to track-media seconds.
 The default analysis includes waveform, beat and musical key.
 
+Inspect the built analyzer's CLI without reading media or loading a model:
+
+```sh,doctest
+cargo run --locked --profile test-release -p kithara-analyze -- --help
+```
+
 ```sh
 cargo run -p kithara-analyze -- /music/one.flac https://host/two.mp3
 cargo run -p kithara-analyze -- --artifacts beat,key --jobs 4 --out ./analysis - < tracks.ndjson
