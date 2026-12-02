@@ -1,6 +1,10 @@
 //! Persisted native PCM prepared with a declared audio fixture.
 
-use std::{io, num::NonZeroU64};
+use std::{
+    io,
+    io::{Error, ErrorKind, SeekFrom},
+    num::NonZeroU64,
+};
 
 /// Header and exact frame count of a persisted [`AudioReference`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,51 +35,6 @@ pub struct AudioReference {
 impl AudioReference {
     const HEADER_BYTES: usize = 24;
     const MAGIC: &[u8; 8] = b"KITHPCM1";
-
-    fn parse_header(header: &[u8]) -> io::Result<(u32, u16, Option<NonZeroU64>)> {
-        let header = header
-            .get(..Self::HEADER_BYTES)
-            .filter(|header| header.starts_with(Self::MAGIC))
-            .ok_or_else(|| invalid("invalid audio reference header"))?;
-        let sample_rate = u32::from_le_bytes([header[8], header[9], header[10], header[11]]);
-        let channels = u16::from_le_bytes([header[12], header[13]]);
-        if sample_rate == 0 || channels == 0 {
-            return Err(invalid(
-                "reference requires positive sample rate and channels",
-            ));
-        }
-        let frames = u64::from_le_bytes(
-            header[16..24]
-                .try_into()
-                .map_err(|_| invalid("invalid audio reference integer"))?,
-        );
-        let presentation_frames = match (header[14], header[15], frames) {
-            (0, 0, 0) => None,
-            (1, 0, frames) => Some(
-                NonZeroU64::new(frames)
-                    .ok_or_else(|| invalid("reference presentation must contain frames"))?,
-            ),
-            _ => return Err(invalid("invalid audio reference presentation tag")),
-        };
-        Ok((sample_rate, channels, presentation_frames))
-    }
-
-    fn validate(&self) -> io::Result<()> {
-        if self.sample_rate == 0
-            || self.channels == 0
-            || self.samples.is_empty()
-            || !self
-                .samples
-                .len()
-                .is_multiple_of(usize::from(self.channels))
-            || self.samples.iter().any(|sample| !sample.is_finite())
-        {
-            return Err(invalid(
-                "reference requires finite complete native PCM frames",
-            ));
-        }
-        Ok(())
-    }
 
     fn decode_pcm(
         sample_rate: u32,
@@ -131,7 +90,7 @@ impl AudioReference {
         let header_bytes =
             u64::try_from(Self::HEADER_BYTES).map_err(|_| invalid("header offset overflow"))?;
         let payload_bytes = reader
-            .seek(io::SeekFrom::End(0))?
+            .seek(SeekFrom::End(0))?
             .checked_sub(header_bytes)
             .filter(|bytes| *bytes > 0)
             .ok_or_else(|| invalid("reference requires finite complete native PCM frames"))?;
@@ -156,17 +115,62 @@ impl AudioReference {
             .checked_mul(frame_bytes)
             .and_then(|bytes| usize::try_from(bytes).ok())
             .ok_or_else(|| invalid("audio reference range length overflows usize"))?;
-        reader.seek(io::SeekFrom::Start(byte_offset))?;
+        reader.seek(SeekFrom::Start(byte_offset))?;
         let mut payload = vec![0_u8; byte_len];
         reader
             .read_exact(&mut payload)
             .map_err(|_| invalid("truncated audio reference payload"))?;
         Self::decode_pcm(sample_rate, channels, presentation_frames, &payload)
     }
+
+    fn parse_header(header: &[u8]) -> io::Result<(u32, u16, Option<NonZeroU64>)> {
+        let header = header
+            .get(..Self::HEADER_BYTES)
+            .filter(|header| header.starts_with(Self::MAGIC))
+            .ok_or_else(|| invalid("invalid audio reference header"))?;
+        let sample_rate = u32::from_le_bytes([header[8], header[9], header[10], header[11]]);
+        let channels = u16::from_le_bytes([header[12], header[13]]);
+        if sample_rate == 0 || channels == 0 {
+            return Err(invalid(
+                "reference requires positive sample rate and channels",
+            ));
+        }
+        let frames = u64::from_le_bytes(
+            header[16..24]
+                .try_into()
+                .map_err(|_| invalid("invalid audio reference integer"))?,
+        );
+        let presentation_frames = match (header[14], header[15], frames) {
+            (0, 0, 0) => None,
+            (1, 0, frames) => Some(
+                NonZeroU64::new(frames)
+                    .ok_or_else(|| invalid("reference presentation must contain frames"))?,
+            ),
+            _ => return Err(invalid("invalid audio reference presentation tag")),
+        };
+        Ok((sample_rate, channels, presentation_frames))
+    }
+
+    fn validate(&self) -> io::Result<()> {
+        if self.sample_rate == 0
+            || self.channels == 0
+            || self.samples.is_empty()
+            || !self
+                .samples
+                .len()
+                .is_multiple_of(usize::from(self.channels))
+            || self.samples.iter().any(|sample| !sample.is_finite())
+        {
+            return Err(invalid(
+                "reference requires finite complete native PCM frames",
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl TryFrom<&AudioReference> for Vec<u8> {
-    type Error = io::Error;
+    type Error = Error;
 
     /// Serialize a validated reference in the portable fixture format.
     ///
@@ -193,8 +197,8 @@ impl TryFrom<&AudioReference> for Vec<u8> {
     }
 }
 
-fn invalid(message: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message)
+fn invalid(message: &str) -> Error {
+    Error::new(ErrorKind::InvalidData, message)
 }
 
 #[cfg(test)]

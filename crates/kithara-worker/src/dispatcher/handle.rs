@@ -42,16 +42,6 @@ pub struct Dispatcher {
 }
 
 impl Dispatcher {
-    /// Longest park duration before the dispatcher checks for new work.
-    #[must_use]
-    pub fn wake_allowance(&self) -> Duration {
-        let config = &self.inner.config;
-        config
-            .wait_timeout
-            .max(config.idle_timeout)
-            .max(config.backpressure_poll_interval)
-    }
-
     /// Return whether this dispatcher subtree has been cancelled.
     #[must_use]
     pub fn is_cancelled(&self) -> bool {
@@ -69,6 +59,23 @@ impl Dispatcher {
         F: FnOnce(TaskContext) -> T,
     {
         self.reserve(config)?.start(factory)
+    }
+
+    /// Cancel this dispatcher and wait for native thread and TLS teardown.
+    ///
+    /// Call from a non-realtime thread. Concurrent callers wait for the same exit;
+    /// a panic remains an error on every later call. Other dispatchers are unaffected.
+    ///
+    /// # Errors
+    /// Returns [`ShutdownError::CurrentThread`] on the scheduler itself, or
+    /// [`ShutdownError::Panicked`] if the scheduler panicked or an earlier join unwound.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn shutdown_and_join(&self) -> Result<(), ShutdownError> {
+        self.inner.shutdown();
+        self.inner
+            .thread
+            .as_ref()
+            .map_or(Ok(()), |thread| thread.join())
     }
 
     pub(crate) fn start(
@@ -119,36 +126,29 @@ impl Dispatcher {
 
         let inner = Arc::new(DispatcherInner {
             config,
-            capacity: Arc::new(Capacity::default()),
             compute,
-            next_id: AtomicU64::new(1),
             cancel,
-            admission: Mutex::new(Admission::Open),
             runtime,
             cmd_tx,
             wake,
             #[cfg(not(target_arch = "wasm32"))]
             thread,
+            capacity: Arc::new(Capacity::default()),
+            next_id: AtomicU64::new(1),
+            admission: Mutex::new(Admission::Open),
         });
 
         Self { inner }
     }
 
-    /// Cancel this dispatcher and wait for native thread and TLS teardown.
-    ///
-    /// Call from a non-realtime thread. Concurrent callers wait for the same exit;
-    /// a panic remains an error on every later call. Other dispatchers are unaffected.
-    ///
-    /// # Errors
-    /// Returns [`ShutdownError::CurrentThread`] on the scheduler itself, or
-    /// [`ShutdownError::Panicked`] if the scheduler panicked or an earlier join unwound.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn shutdown_and_join(&self) -> Result<(), ShutdownError> {
-        self.inner.shutdown();
-        self.inner
-            .thread
-            .as_ref()
-            .map_or(Ok(()), |thread| thread.join())
+    /// Longest park duration before the dispatcher checks for new work.
+    #[must_use]
+    pub fn wake_allowance(&self) -> Duration {
+        let config = &self.inner.config;
+        config
+            .wait_timeout
+            .max(config.idle_timeout)
+            .max(config.backpressure_poll_interval)
     }
 
     /// Restricted immediate and deferred wake capability.

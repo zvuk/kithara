@@ -94,8 +94,8 @@ impl FrameGrid {
             pending.insert(
                 frame.index,
                 Pending {
-                    written: frame.written,
                     samples,
+                    written: frame.written,
                 },
             );
         }

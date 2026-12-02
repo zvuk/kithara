@@ -8,7 +8,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, bail};
-use kithara_devtools_context::common::scope::Scope;
+use kithara_devtools_context::{common::scope::Scope, util};
 use kithara_devtools_ratchet::{
     exclude::{attrs_have_cfg_test, item_attrs},
     fix::{SourceRewriter, deletion_range},
@@ -1053,7 +1053,7 @@ fn apply_edits(source: &str, edits: &[Edit]) -> Result<String> {
 }
 
 fn format_source(workspace_root: &Path, source: &str) -> Result<String> {
-    let toolchain = kithara_devtools_context::util::nightly_toolchain();
+    let toolchain = util::nightly_toolchain();
     let mut child = Command::new("rustup")
         .args(["run", toolchain.as_str(), "rustfmt"])
         .args(["--emit", "stdout", "--edition", "2024", "--config-path"])

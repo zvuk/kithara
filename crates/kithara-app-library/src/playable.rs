@@ -146,13 +146,13 @@ impl TryFrom<BTreeMap<String, String>> for Playable {
             .unwrap_or_default();
         let mut take = |key: &str| record.remove(key).filter(|value| !value.is_empty());
         let track = Self {
+            identity,
+            choices,
             source: take(consts::SOURCE).ok_or(InvalidPlayable)?,
             title: take(consts::TITLE),
             artist: take(consts::ARTIST),
             album: take(consts::ALBUM),
             artwork: take(consts::ARTWORK).and_then(|value| Url::parse(&value).ok()),
-            identity,
-            choices,
         };
         track.validate()?;
         Ok(track)
@@ -262,9 +262,9 @@ mod tests {
         let mut track = Playable::new("https://example.com/master.m3u8".to_owned());
         track.identity = Some("zvuk:track:1000".to_owned());
         track.choices.push(PlaybackChoice {
+            adaptive,
             source: Url::parse(&track.source).unwrap(),
             label: "Quality".to_owned(),
-            adaptive,
         });
         assert_eq!(
             Playable::try_from(BTreeMap::from(track.clone())).ok(),

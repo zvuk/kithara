@@ -51,12 +51,12 @@ where
 {
     type Item = T;
 
-    fn len(&self) -> usize {
-        self.len
-    }
-
     fn as_mut_ptr(&self) -> *mut MaybeUninit<T> {
         self.slots.cast().as_ptr()
+    }
+
+    fn len(&self) -> usize {
+        self.len
     }
 }
 

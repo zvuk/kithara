@@ -89,6 +89,16 @@ impl TextResources {
         Self::with_fonts(policy, BTreeMap::new())
     }
 
+    pub(crate) fn collection(&self) -> Collection {
+        self.collection.clone()
+    }
+
+    /// Returns the outline collection of one embedded face.
+    #[must_use]
+    pub fn outlines(&self, font: FontId) -> &OutlineGlyphCollection<'static> {
+        &self.outlines[font.index()]
+    }
+
     /// Registers skin-owned font files in place of the named style families.
     /// Each family may carry static faces or one variable font. The bytes stay
     /// with the collection and the shaped result; embedded defaults and Lucide
@@ -144,25 +154,15 @@ impl TextResources {
         Ok(Self {
             collection,
             policy,
+            families,
+            sources,
             fonts: FontId::ALL,
             faces: FaceBlobs(blobs),
             outlines: FontId::ALL
                 .into_iter()
                 .map(outline_collection)
                 .collect::<Result<_, _>>()?,
-            families,
-            sources,
         })
-    }
-
-    pub(crate) fn collection(&self) -> Collection {
-        self.collection.clone()
-    }
-
-    /// Returns the outline collection of one embedded face.
-    #[must_use]
-    pub fn outlines(&self, font: FontId) -> &OutlineGlyphCollection<'static> {
-        &self.outlines[font.index()]
     }
 }
 

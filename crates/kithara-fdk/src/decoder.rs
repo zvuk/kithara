@@ -53,14 +53,18 @@ impl Decoder {
         Ok(decoder)
     }
 
-    /// Borrows the native stream metadata until the next decoder mutation.
+    /// Decodes one frame, or flushes delayed native PCM when `draining` is true.
     ///
     /// # Errors
-    /// Returns an error if the native decoder has no stream metadata.
-    pub fn stream_info(&self) -> Result<&StreamInfo, Error> {
-        // SAFETY: the handle is live; GetStreamInfo returns metadata owned by this decoder.
-        let info = unsafe { sys::aacDecoder_GetStreamInfo(self.handle.as_ptr()).as_ref() };
-        info.ok_or(Error::MissingStreamInfo)
+    /// Returns an error if the output capacity is too large or FDK fails to decode a frame.
+    pub fn decode_frame(&mut self, pcm: &mut [i16], draining: bool) -> Result<(), Error> {
+        let length = i32::try_from(pcm.len()).map_err(|_| Error::LengthOverflow)?;
+        let flags = if draining { sys::AACDEC_FLUSH } else { 0 };
+        // SAFETY: pcm has length writable i16 elements; this handle is exclusively borrowed.
+        let status = unsafe {
+            sys::aacDecoder_DecodeFrame(self.handle.as_ptr(), pcm.as_mut_ptr(), length, flags)
+        };
+        check(status)
     }
 
     /// Supplies one complete raw AAC packet to the native decoder.
@@ -81,18 +85,14 @@ impl Decoder {
         Ok(())
     }
 
-    /// Decodes one frame, or flushes delayed native PCM when `draining` is true.
+    /// Borrows the native stream metadata until the next decoder mutation.
     ///
     /// # Errors
-    /// Returns an error if the output capacity is too large or FDK fails to decode a frame.
-    pub fn decode_frame(&mut self, pcm: &mut [i16], draining: bool) -> Result<(), Error> {
-        let length = i32::try_from(pcm.len()).map_err(|_| Error::LengthOverflow)?;
-        let flags = if draining { sys::AACDEC_FLUSH } else { 0 };
-        // SAFETY: pcm has length writable i16 elements; this handle is exclusively borrowed.
-        let status = unsafe {
-            sys::aacDecoder_DecodeFrame(self.handle.as_ptr(), pcm.as_mut_ptr(), length, flags)
-        };
-        check(status)
+    /// Returns an error if the native decoder has no stream metadata.
+    pub fn stream_info(&self) -> Result<&StreamInfo, Error> {
+        // SAFETY: the handle is live; GetStreamInfo returns metadata owned by this decoder.
+        let info = unsafe { sys::aacDecoder_GetStreamInfo(self.handle.as_ptr()).as_ref() };
+        info.ok_or(Error::MissingStreamInfo)
     }
 }
 

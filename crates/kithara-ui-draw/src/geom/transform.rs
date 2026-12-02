@@ -37,17 +37,6 @@ impl Transform {
         }
     }
 
-    /// Whether every point this lands on came from exactly one point, so a
-    /// point on screen names one point of what was drawn.
-    ///
-    /// A transform that flattens onto a line or a point, or that carries a
-    /// non-finite coefficient, has no inverse to answer with.
-    #[must_use]
-    pub fn is_invertible(self) -> bool {
-        self.xx.mul_add(self.yy, -(self.xy * self.yx)).is_normal()
-            && [self.dx, self.dy].iter().all(|offset| offset.is_finite())
-    }
-
     /// Whether this keeps the axes where they are, so an axis-aligned
     /// rectangle stays one.
     #[must_use]
@@ -59,6 +48,17 @@ impl Transform {
     #[must_use]
     pub fn is_identity(self) -> bool {
         self == Self::IDENTITY
+    }
+
+    /// Whether every point this lands on came from exactly one point, so a
+    /// point on screen names one point of what was drawn.
+    ///
+    /// A transform that flattens onto a line or a point, or that carries a
+    /// non-finite coefficient, has no inverse to answer with.
+    #[must_use]
+    pub fn is_invertible(self) -> bool {
+        self.xx.mul_add(self.yy, -(self.xy * self.yx)).is_normal()
+            && [self.dx, self.dy].iter().all(|offset| offset.is_finite())
     }
 
     /// How much this scales a length: the square root of how much it scales an

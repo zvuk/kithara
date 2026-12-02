@@ -54,10 +54,10 @@ impl WaveformAnalyzer {
         let envelope = Envelope::new(sample_rate, params, column_frames, pools)?;
         Ok(Self {
             envelope,
+            column_frames,
             columns: BTreeMap::new(),
             partial: BTreeMap::new(),
             opened: 0,
-            column_frames,
         })
     }
 

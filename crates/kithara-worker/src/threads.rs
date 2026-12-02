@@ -1,4 +1,7 @@
-use std::io;
+use std::{
+    io,
+    io::{Error, ErrorKind},
+};
 
 use kithara_platform::{
     sync::{Arc, Condvar, Mutex},
@@ -18,6 +21,39 @@ struct ThreadState {
 }
 
 impl Threads {
+    pub(crate) fn close(&self) {
+        self.state.lock().closed = true;
+    }
+
+    #[kithara::hang_watchdog]
+    pub(crate) fn join(&self) {
+        let handles = self.state.lock().handles.clone();
+        for thread in handles {
+            hang_tick!();
+            // A panicked or current thread has nothing left to wait for.
+            thread.join().ok();
+            hang_reset!();
+        }
+    }
+
+    pub(crate) fn spawn(
+        &self,
+        name: String,
+        job: impl FnOnce() + Send + 'static,
+    ) -> Option<Arc<ThreadJoin>> {
+        self.spawn_with(|| thread::spawn_named(name, job))
+    }
+
+    pub(crate) fn spawn_pool(
+        &self,
+        name: String,
+        job: impl FnOnce() + Send + 'static,
+    ) -> io::Result<()> {
+        self.spawn_with(|| thread::spawn_pool_thread(name, job))
+            .map(|_| ())
+            .ok_or_else(|| Error::from(ErrorKind::Interrupted))
+    }
+
     fn spawn_with(&self, spawn: impl FnOnce() -> JoinHandle<()>) -> Option<Arc<ThreadJoin>> {
         let mut state = self.state.lock();
         if state.closed {
@@ -38,39 +74,6 @@ impl Threads {
         state.handles.push(Arc::clone(&thread));
         drop(state);
         Some(thread)
-    }
-
-    pub(crate) fn spawn(
-        &self,
-        name: String,
-        job: impl FnOnce() + Send + 'static,
-    ) -> Option<Arc<ThreadJoin>> {
-        self.spawn_with(|| thread::spawn_named(name, job))
-    }
-
-    pub(crate) fn spawn_pool(
-        &self,
-        name: String,
-        job: impl FnOnce() + Send + 'static,
-    ) -> io::Result<()> {
-        self.spawn_with(|| thread::spawn_pool_thread(name, job))
-            .map(|_| ())
-            .ok_or_else(|| io::Error::from(io::ErrorKind::Interrupted))
-    }
-
-    pub(crate) fn close(&self) {
-        self.state.lock().closed = true;
-    }
-
-    #[kithara::hang_watchdog]
-    pub(crate) fn join(&self) {
-        let handles = self.state.lock().handles.clone();
-        for thread in handles {
-            hang_tick!();
-            // A panicked or current thread has nothing left to wait for.
-            thread.join().ok();
-            hang_reset!();
-        }
     }
 }
 
