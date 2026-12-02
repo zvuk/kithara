@@ -101,8 +101,18 @@ enum TransientSign {
     Subtract,
 }
 
+#[cold]
+#[inline(never)]
+fn wide_u128_to_f64(value: u128) -> Option<f64> {
+    value.to_f64()
+}
+
+#[inline(always)]
 pub(super) fn u128_to_f64(value: u128) -> Option<f64> {
-    u64::try_from(value).map_or_else(|_| value.to_f64(), |small| small.to_f64())
+    let Ok(small) = u64::try_from(value) else {
+        return wide_u128_to_f64(value);
+    };
+    small.to_f64()
 }
 
 pub(super) fn pow2_neg_f64(shift: u32) -> f64 {

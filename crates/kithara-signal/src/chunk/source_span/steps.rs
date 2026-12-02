@@ -82,6 +82,7 @@ impl SourceSteps {
 
     /// The next output frame's coordinate, or `None` when it is not
     /// representable.
+    #[inline]
     pub fn next_step(&mut self) -> Option<SourceStep> {
         match &mut self.0 {
             State::Rational(steps) => steps.next_step(),
@@ -103,12 +104,13 @@ fn div_rem_by_denominator(value: u128, denominator: u128, den_is_pow2: bool) -> 
     }
 }
 
+#[inline(always)]
 fn headroom_add(rest: u128, add: u128, denominator: u128) -> (u128, u128) {
-    let headroom = denominator - rest;
-    if add >= headroom {
-        (add - headroom, 1)
+    let (sum, wrapped) = rest.overflowing_add(add);
+    if wrapped || sum >= denominator {
+        (sum.wrapping_sub(denominator), 1)
     } else {
-        (rest + add, 0)
+        (sum, 0)
     }
 }
 
@@ -193,6 +195,7 @@ impl RationalSteps {
     }
 
     /// A ramp changes the step by a constant every frame.
+    #[inline(never)]
     fn accelerate(&mut self) -> Option<()> {
         let change = self.change.unsigned_abs();
         if self.change < 0 {
@@ -216,6 +219,7 @@ impl RationalSteps {
         Some(())
     }
 
+    #[inline(always)]
     fn fraction_of(&self, value: u128) -> Option<f64> {
         let value = u128_to_f64(value)?;
         Some(if self.den_is_pow2 {
@@ -225,6 +229,7 @@ impl RationalSteps {
         })
     }
 
+    #[inline(always)]
     fn next_step(&mut self) -> Option<SourceStep> {
         let fraction = if self.rest == 0 {
             0.0
@@ -233,21 +238,21 @@ impl RationalSteps {
         };
         let frame = u64::try_from(self.whole).ok()?;
         let advance = self.advance;
-        let item = SourceStep {
-            frame,
-            fraction,
-            advance,
-        };
-        self.whole = self.whole.checked_add(self.step_whole)?;
         let (next_rest, carry) = headroom_add(self.rest, self.step_rest, self.denominator);
+        let next_whole = self
+            .whole
+            .checked_add(self.step_whole)?
+            .checked_add(carry)?;
+        self.whole = next_whole;
         self.rest = next_rest;
-        if carry != 0 {
-            self.whole = self.whole.checked_add(1)?;
-        }
         if self.change != 0 {
             self.accelerate()?;
         }
-        Some(item)
+        Some(SourceStep {
+            frame,
+            fraction,
+            advance,
+        })
     }
 }
 
@@ -316,6 +321,7 @@ impl ApproachSteps {
         Some(q32 >> (consts::Q32_SHIFT - self.q_shift))
     }
 
+    #[inline(never)]
     fn next_step(&mut self) -> Option<SourceStep> {
         let next_q = self.next_q()?;
         let delta_q = next_q.checked_sub(self.current_q)?;
