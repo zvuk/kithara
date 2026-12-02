@@ -27,22 +27,10 @@ impl Environment {
         }
     }
 
-    /// Runtime for plugin tasks.
-    #[must_use]
-    pub const fn runtime(&self) -> &Handle {
-        &self.runtime
-    }
-
     /// The application's HTTP client.
     #[must_use]
     pub const fn net(&self) -> &HttpClient {
         &self.net
-    }
-
-    /// The operating system's secret store.
-    #[must_use]
-    pub const fn secrets(&self) -> &Secrets {
-        &self.secrets
     }
 
     /// Opens `url` in the system browser.
@@ -51,6 +39,18 @@ impl Environment {
     /// Returns [`OpenUrlError`] when no browser takes the URL.
     pub fn open_url(&self, url: &Url) -> Result<(), OpenUrlError> {
         webbrowser::open(url.as_str()).map_err(OpenUrlError::from)
+    }
+
+    /// Runtime for plugin tasks.
+    #[must_use]
+    pub const fn runtime(&self) -> &Handle {
+        &self.runtime
+    }
+
+    /// The operating system's secret store.
+    #[must_use]
+    pub const fn secrets(&self) -> &Secrets {
+        &self.secrets
     }
 }
 
@@ -80,12 +80,6 @@ impl Context {
         }
     }
 
-    /// Native preference file; absent for an explicitly session-only source.
-    #[must_use]
-    pub fn settings_path(&self) -> Option<&Path> {
-        self.settings_path.as_deref()
-    }
-
     /// Consumes the context and returns the plugin cancellation token.
     #[must_use]
     pub fn cancel(self) -> CancelToken {
@@ -98,6 +92,12 @@ impl Context {
     /// Returns [`SectionError`] when the entry does not match that schema.
     pub fn section<T: DeserializeOwned>(&self) -> Result<T, SectionError> {
         T::deserialize(&self.section).map_err(|_| SectionError)
+    }
+
+    /// Native preference file; absent for an explicitly session-only source.
+    #[must_use]
+    pub fn settings_path(&self) -> Option<&Path> {
+        self.settings_path.as_deref()
     }
 }
 

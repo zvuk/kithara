@@ -1,4 +1,4 @@
-use kithara_dsp::delay::DelayError;
+use kithara_dsp::{delay::DelayError, filter::FilterError};
 
 /// Why a feedback delay could not be prepared or run.
 #[derive(Debug, thiserror::Error)]
@@ -8,5 +8,5 @@ pub enum CombError {
     #[error("the history does not fit the pools: {0}")]
     Pool(#[from] kithara_bufpool::PoolError),
     #[error("the loop section could not be built: {0}")]
-    Filter(#[from] kithara_dsp::filter::FilterError),
+    Filter(#[from] FilterError),
 }
