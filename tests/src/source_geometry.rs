@@ -41,12 +41,9 @@ pub struct Interval {
     pub source: SourceSpan,
 }
 
-#[derive(fieldwork::Fieldwork)]
-#[fieldwork(opt_in, get)]
 pub struct Capture {
     pub sample_rate: u32,
     /// Every consumed interval, retaining its native output frame and source identity.
-    #[field(get)]
     intervals: BTreeMap<i64, Interval>,
 }
 

@@ -15,6 +15,22 @@ use num_traits::ToPrimitive;
 
 use super::{cases::*, imports::*, providers::*};
 
+const CLEANUP_BUDGET: Duration = Duration::from_secs(5);
+
+async fn join_playback_worker<E: std::fmt::Debug + Send + 'static>(
+    budget: Duration,
+    shutdown: impl FnOnce() -> Result<(), E> + Send + 'static,
+) -> Result<(), time::TimeoutError> {
+    let _real_io = kithara::platform::flash::real_io();
+    time::timeout(budget, async move {
+        let owner = kithara_test_utils::off_thread::OffThread::spawn("sync-worker-close", shutdown)
+            .await
+            .expect("linked playback scheduler and TLS teardown");
+        owner.close().await;
+    })
+    .await
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum SyncRequest {
     On,
@@ -888,6 +904,7 @@ impl ProductHarness {
         harness
     }
 
+    #[kithara_test_utils::kithara::hang_watchdog(timeout = CLEANUP_BUDGET, ctx = String)]
     pub(crate) async fn close(self) {
         let Self {
             host,
@@ -904,11 +921,15 @@ impl ProductHarness {
         } = self;
         let cleanup_before = usdt_trace::count("harness_cleanup_joined");
         drop(decks);
+        hang_tick!("linked playback: closing Host".to_owned());
         host.close().await;
-        kithara::platform::tokio::task::spawn_blocking(move || worker.shutdown_and_join())
-            .await
-            .expect("linked playback join task")
-            .expect("linked playback scheduler and TLS teardown");
+        hang_tick!("linked playback: joining worker and TLS teardown".to_owned());
+        join_playback_worker(__hang_detector.remaining(), move || {
+            worker.shutdown_and_join()
+        })
+        .await
+        .expect("linked playback worker teardown completes within its liveness budget");
+        hang_reset!();
         kithara_test_utils::tracing::info!(
             target: "kithara_sync_probe",
             probe = "harness_cleanup_joined",
@@ -2925,6 +2946,54 @@ mod tests {
     use kithara_test_utils::kithara;
 
     use super::{super::consumed, SpeedProjection, stable_capture_at};
+
+    const STALLED_JOIN_PROBE_BUDGET: super::Duration = super::Duration::from_secs(1);
+
+    #[kithara::test(native, tokio, multi_thread, serial, timeout(super::CLEANUP_BUDGET))]
+    async fn playback_worker_join_deadline_releases_a_stalled_native_join() {
+        use ::kithara::platform::{
+            sync::mpsc,
+            thread::spawn_named,
+            time::{self, Duration, Instant},
+            tokio::sync::oneshot,
+        };
+
+        let _real_io = ::kithara::platform::flash::real_io();
+        let (release, held) = mpsc::channel::<()>();
+        let held = spawn_named("sync-held-worker-exit", move || {
+            let _ = held.recv();
+        });
+        let (stop, stopped) = mpsc::channel::<()>();
+        let escape = spawn_named("sync-join-probe-release", move || {
+            let _ = stopped.recv_timeout(Instant::now() + STALLED_JOIN_PROBE_BUDGET);
+            drop(release);
+        });
+        let (started, starting) = oneshot::channel();
+        let (finished, completion) = oneshot::channel();
+        let result = super::join_playback_worker(Duration::ZERO, move || {
+            let _ = started.send(());
+            let result = held.join().map_err(|_| ());
+            let _ = finished.send(());
+            result
+        })
+        .await;
+        time::timeout(super::CLEANUP_BUDGET, starting)
+            .await
+            .expect("the native join starts within the probe budget")
+            .expect("the native join reports entry");
+        let _ = stop.send(());
+        time::timeout(super::CLEANUP_BUDGET, completion)
+            .await
+            .expect("the released native join completes")
+            .expect("the native join reports completion");
+        super::join_playback_worker(super::CLEANUP_BUDGET, move || escape.join().map_err(|_| ()))
+            .await
+            .expect("the probe release thread is joined");
+        assert!(
+            result.is_err(),
+            "a stalled native join must return its deadline before the exit gate releases"
+        );
+    }
 
     const START: i64 = 100;
     const DECLICK: i64 = 48;

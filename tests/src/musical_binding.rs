@@ -80,6 +80,20 @@ pub fn consumed_media_seconds(
     Some((numerator / divisor).to_f64()? / (denominator / divisor).to_f64()?)
 }
 
+/// Construct the independently supplied source grid without inventing a finite extent.
+pub fn declared_source_grid(
+    model: &BeatGridModel,
+    source_rate: NonZeroU32,
+) -> Result<BeatGridSnapshot, String> {
+    BeatGridSnapshot::model(
+        BeatGridId::allocate().map_err(|error| error.to_string())?,
+        BeatGridRevision::first(),
+        model,
+        AssetAxis::new(source_rate, AssetExtent::Unknown),
+    )
+    .map_err(|error| error.to_string())
+}
+
 /// Project an actually consumed native slot onto independently supplied source and Host grids.
 pub fn project(
     model: &BeatGridModel,
@@ -117,13 +131,7 @@ pub fn project(
     }
     let media = consumed_media_seconds(span, offset, media_origin)
         .ok_or_else(|| "consumed source coordinate cannot translate to media time".to_owned())?;
-    let source_grid = BeatGridSnapshot::model(
-        BeatGridId::allocate().map_err(|error| error.to_string())?,
-        BeatGridRevision::first(),
-        model,
-        AssetAxis::new(source_rate, AssetExtent::Unknown),
-    )
-    .map_err(|error| error.to_string())?;
+    let source_grid = declared_source_grid(model, source_rate)?;
     let source_frame =
         AssetFrame::new(media * f64::from(source_rate.get())).map_err(|error| error.to_string())?;
     let source_position = MapPoint::new(source_grid.stamp(), MapPosition::Asset(source_frame));

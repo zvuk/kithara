@@ -18,7 +18,9 @@ use kithara::{
 };
 use kithara_command::When;
 use kithara_integration_tests::{
-    musical_binding::{GridProjection, consumed_media_seconds, phase_axes, project},
+    musical_binding::{
+        GridProjection, consumed_media_seconds, declared_source_grid, phase_axes, project,
+    },
     offline::linked::{
         LinkCue, LinkObservation, LinkOwnerInput, LinkOwnerInputKind, LinkPlacement,
         LinkReceiptOrigin, LinkSpeed, LinkSyncRequest,
@@ -851,18 +853,18 @@ fn source_with_duration(
     rate: NonZeroU32,
     duration: Option<Duration>,
 ) -> Result<BeatGridSnapshot, String> {
-    let extent = match duration {
-        Some(duration) => AssetExtent::Bounded(
-            u64::try_from(
-                AudioSpec::new(1, rate)
-                    .frames_for(duration)
-                    .map_err(|error| error.to_string())?
-                    .get(),
-            )
-            .map_err(|error| error.to_string())?,
-        ),
-        None => AssetExtent::Unknown,
+    let Some(duration) = duration else {
+        return declared_source_grid(model, rate);
     };
+    let extent = AssetExtent::Bounded(
+        u64::try_from(
+            AudioSpec::new(1, rate)
+                .frames_for(duration)
+                .map_err(|error| error.to_string())?
+                .get(),
+        )
+        .map_err(|error| error.to_string())?,
+    );
     BeatGridSnapshot::model(
         BeatGridId::allocate().map_err(|error| error.to_string())?,
         BeatGridRevision::first(),
@@ -3406,19 +3408,6 @@ impl SelectedBinding {
         let host_beat = self.host_beat + (source_beat - self.source_beat);
         session_frame_at(host_grid, host_beat)
     }
-}
-
-fn declared_source_grid(
-    model: &BeatGridModel,
-    evaluation_rate: NonZeroU32,
-) -> Result<BeatGridSnapshot, String> {
-    BeatGridSnapshot::model(
-        BeatGridId::allocate().map_err(|error| error.to_string())?,
-        BeatGridRevision::first(),
-        model,
-        AssetAxis::new(evaluation_rate, AssetExtent::Unknown),
-    )
-    .map_err(|error| error.to_string())
 }
 
 fn media_position(media: Duration, evaluation_rate: NonZeroU32) -> Result<MapPosition, String> {
