@@ -16,6 +16,14 @@ pub(super) struct Evidence {
 }
 
 impl Evidence {
+    pub(super) fn directory(&self, unit: &Unit<'_>) -> Option<&Path> {
+        let candidates = self.directories.get(&unit.directory())?;
+        match candidates.as_slice() {
+            [directory] => Some(directory),
+            _ => None,
+        }
+    }
+
     pub(super) fn read(roots: &[PathBuf], units: &[Unit<'_>]) -> Result<Self> {
         let expected = units.iter().map(Unit::directory).collect::<BTreeSet<_>>();
         let mut evidence = Self {
@@ -54,14 +62,6 @@ impl Evidence {
             }
         }
         Ok(evidence)
-    }
-
-    pub(super) fn directory(&self, unit: &Unit<'_>) -> Option<&Path> {
-        let candidates = self.directories.get(&unit.directory())?;
-        match candidates.as_slice() {
-            [directory] => Some(directory),
-            _ => None,
-        }
     }
 
     fn scan(&mut self, root: &Path, relative: &Path, expected: &BTreeSet<PathBuf>) -> Result<()> {

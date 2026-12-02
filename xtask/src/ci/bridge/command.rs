@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
 };
@@ -67,15 +68,20 @@ pub(super) struct BridgeConfig {
     pub(super) github_branch: String,
     pub(super) gitlab_branch: String,
     pub(super) state_dir: PathBuf,
-    /// GitHub logins whose pull requests may change the CI control paths
-    /// directly.
+    /// Numeric GitHub user IDs (`user.id`) whose pull requests may verify on GitLab.
     ///
-    /// Declared here, in the host's own configuration, and never in the
-    /// repository: a list a pull request could edit would be a list that adds
-    /// its own author. Empty by default, which is the behaviour every other
-    /// contributor gets.
+    /// Entries may be positive integers, decimal ID strings, or `$VAR_NAME`
+    /// references resolved from GitLab CI/CD project variables on each tick.
+    /// Empty by default, which skips GitLab verification for every pull request.
     #[serde(default)]
-    pub(super) trusted_authors: Vec<String>,
+    pub(super) trusted_authors: Vec<TrustedAuthorValue>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(untagged)]
+pub(super) enum TrustedAuthorValue {
+    Id(u64),
+    Text(String),
 }
 
 impl BridgeConfig {
@@ -137,6 +143,9 @@ impl BridgeConfig {
         {
             bail!("state_dir must be an absolute path below a dedicated directory");
         }
+        for entry in &self.trusted_authors {
+            parse_trusted_author_value(entry)?;
+        }
         Ok(())
     }
 
@@ -150,6 +159,95 @@ impl BridgeConfig {
             self.gitlab_origin(),
             self.gitlab_project_path
         )
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum TrustedAuthorEntry<'a> {
+    Id(u64),
+    GitlabVariable(&'a str),
+}
+
+fn parse_author_id(raw: &str) -> Result<u64> {
+    if raw.is_empty() || !raw.bytes().all(|byte| byte.is_ascii_digit()) {
+        bail!("trusted_authors user id {raw:?} must be a positive numeric GitHub user id");
+    }
+    let id = raw
+        .parse::<u64>()
+        .with_context(|| format!("parsing trusted_authors user id {raw:?}"))?;
+    if id == 0 {
+        bail!("trusted_authors user id must be positive");
+    }
+    Ok(id)
+}
+
+pub(super) fn parse_trusted_author_value(
+    value: &TrustedAuthorValue,
+) -> Result<TrustedAuthorEntry<'_>> {
+    match value {
+        TrustedAuthorValue::Id(0) => bail!("trusted_authors user id must be positive"),
+        TrustedAuthorValue::Id(id) => Ok(TrustedAuthorEntry::Id(*id)),
+        TrustedAuthorValue::Text(entry) => {
+            if let Some(name) = entry.strip_prefix('$') {
+                if name.is_empty()
+                    || !name
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+                {
+                    bail!(
+                        "trusted_authors variable {entry:?} must use ASCII letters, digits, or _"
+                    );
+                }
+                return Ok(TrustedAuthorEntry::GitlabVariable(name));
+            }
+            parse_author_id(entry).map(TrustedAuthorEntry::Id)
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, fieldwork::Fieldwork)]
+#[fieldwork(opt_in, get)]
+pub(super) struct TrustedAuthors {
+    ids: BTreeSet<u64>,
+    #[field(get = is_incomplete, vis = "pub(super)")]
+    incomplete: bool,
+}
+
+impl TrustedAuthors {
+    pub(super) fn contains(&self, author_id: u64) -> bool {
+        self.ids.contains(&author_id)
+    }
+
+    pub(super) fn resolve(
+        entries: &[TrustedAuthorValue],
+        mut fetch_variable: impl FnMut(&str) -> Result<Option<String>>,
+    ) -> Result<Self> {
+        let mut ids = BTreeSet::new();
+        let mut incomplete = false;
+        let mut seen_variables = BTreeSet::new();
+        for entry in entries {
+            match parse_trusted_author_value(entry)? {
+                TrustedAuthorEntry::Id(id) => {
+                    ids.insert(id);
+                }
+                TrustedAuthorEntry::GitlabVariable(name) => {
+                    if !seen_variables.insert(name) {
+                        continue;
+                    }
+                    let Some(raw) = fetch_variable(name)? else {
+                        incomplete = true;
+                        continue;
+                    };
+                    for token in raw
+                        .split(|ch: char| ch.is_ascii_whitespace() || matches!(ch, ',' | ';'))
+                        .filter(|token| !token.is_empty())
+                    {
+                        ids.insert(parse_author_id(token)?);
+                    }
+                }
+            }
+        }
+        Ok(Self { ids, incomplete })
     }
 }
 
@@ -198,14 +296,36 @@ pub(crate) fn run(args: &BridgeArgs) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use anyhow::bail;
     use clap::Parser;
 
-    use super::BridgeConfig;
+    use super::{BridgeConfig, TrustedAuthorValue, TrustedAuthors};
     use crate::Cli;
 
     fn example() -> String {
         let path = crate::testing::workspace::root().join(".config/bridge/config.example.toml");
         std::fs::read_to_string(path).unwrap()
+    }
+
+    fn config_with_temp_tokens(extra: &str) -> (tempfile::TempDir, BridgeConfig) {
+        let directory = tempfile::tempdir().unwrap();
+        let github = directory.path().join("github.token");
+        let gitlab = directory.path().join("gitlab.token");
+        std::fs::write(&github, "token\n").unwrap();
+        std::fs::write(&gitlab, "token\n").unwrap();
+        let text = format!(
+            "{}{}",
+            example()
+                .replace("/path/to/github-token", github.to_str().unwrap())
+                .replace("/path/to/gitlab-token", gitlab.to_str().unwrap())
+                .replace(
+                    "/path/to/bridge-state",
+                    directory.path().join("state").to_str().unwrap(),
+                ),
+            extra
+        );
+        let config = toml::from_str::<BridgeConfig>(&text).unwrap();
+        (directory, config)
     }
 
     #[test]
@@ -220,22 +340,104 @@ mod tests {
         );
     }
 
-    /// The list lives in the host's configuration and nowhere else. A pull
-    /// request cannot reach it, which is the whole point: a repository-side
-    /// list would be one a pull request can add its own author to. Absent by
-    /// default, so every contributor gets the rule until the host says
-    /// otherwise.
+    /// The list is anchored in the host's configuration using immutable numeric
+    /// GitHub user IDs and may include `$VAR` references to GitLab CI/CD project
+    /// variables. Absent by default, so every contributor is treated as
+    /// untrusted until configured otherwise.
     #[test]
     fn trusted_authors_come_from_the_host_configuration_and_default_to_none() {
         let none = toml::from_str::<BridgeConfig>(&example()).unwrap();
         assert!(none.trusted_authors.is_empty());
 
-        let listed = toml::from_str::<BridgeConfig>(&format!(
-            "{}trusted_authors = [\"gerasim13\"]\n",
-            example()
-        ))
+        let (_directory, listed) = config_with_temp_tokens(
+            "trusted_authors = [12345, \"67890\", \"$TRUSTED_AUTHOR_IDS\"]\n",
+        );
+        listed.validate().unwrap();
+        assert_eq!(
+            listed.trusted_authors,
+            [
+                TrustedAuthorValue::Id(12345),
+                TrustedAuthorValue::Text("67890".into()),
+                TrustedAuthorValue::Text("$TRUSTED_AUTHOR_IDS".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn trusted_authors_validation_rejects_malformed_and_login_entries() {
+        for raw in [
+            "[\"gerasim13\"]",
+            "[0]",
+            "[\"0\"]",
+            "[\"+123\"]",
+            "[\"\"]",
+            "[\"   \"]",
+            "[\"bad id\"]",
+            "[\"$\"]",
+            "[\"$BAD-NAME\"]",
+            "[\"$../secret\"]",
+        ] {
+            let (_directory, config) =
+                config_with_temp_tokens(&format!("trusted_authors = {raw}\n"));
+            assert!(config.validate().is_err(), "accepted {raw}");
+        }
+    }
+
+    #[test]
+    fn trusted_authors_resolve_merges_literals_and_gitlab_variables() {
+        let entries = vec![
+            TrustedAuthorValue::Id(101),
+            TrustedAuthorValue::Text("202".to_owned()),
+            TrustedAuthorValue::Text("$TRUSTED_AUTHOR_IDS".to_owned()),
+            TrustedAuthorValue::Text("$TRUSTED_AUTHOR_IDS".to_owned()),
+            TrustedAuthorValue::Text("$EXTRA_IDS".to_owned()),
+        ];
+        let mut fetches = Vec::new();
+        let resolved = TrustedAuthors::resolve(&entries, |key| {
+            fetches.push(key.to_owned());
+            match key {
+                "TRUSTED_AUTHOR_IDS" => Ok(Some("303, 404\n505; 606".to_owned())),
+                "EXTRA_IDS" => Ok(Some("707".to_owned())),
+                other => bail!("unexpected variable {other}"),
+            }
+        })
         .unwrap();
-        assert_eq!(listed.trusted_authors, ["gerasim13"]);
+
+        assert_eq!(fetches, ["TRUSTED_AUTHOR_IDS", "EXTRA_IDS"]);
+        assert!(!resolved.is_incomplete());
+        for id in [101, 202, 303, 404, 505, 606, 707] {
+            assert!(resolved.contains(id), "{id}");
+        }
+        assert!(!resolved.contains(999));
+    }
+
+    #[test]
+    fn trusted_authors_resolve_rejects_non_numeric_or_recursive_variable_tokens() {
+        for bad in ["alice", "0", "+42", "$NESTED_VAR"] {
+            let entries = vec![TrustedAuthorValue::Text("$TRUSTED_AUTHOR_IDS".to_owned())];
+            let error =
+                TrustedAuthors::resolve(&entries, |_| Ok(Some(format!("101, {bad}")))).unwrap_err();
+            assert!(error.to_string().contains("trusted_authors"), "{error}");
+        }
+    }
+
+    #[test]
+    fn trusted_authors_resolve_marks_missing_gitlab_variable_incomplete_and_propagates_errors() {
+        let entries = vec![
+            TrustedAuthorValue::Id(101),
+            TrustedAuthorValue::Text("$TRUSTED_AUTHOR_IDS".to_owned()),
+        ];
+        let missing = TrustedAuthors::resolve(&entries, |_| Ok(None)).unwrap();
+        assert!(missing.contains(101));
+        assert!(!missing.contains(202));
+        assert!(missing.is_incomplete());
+
+        let present_empty = TrustedAuthors::resolve(&entries, |_| Ok(Some(String::new()))).unwrap();
+        assert!(present_empty.contains(101));
+        assert!(!present_empty.is_incomplete());
+
+        let error = TrustedAuthors::resolve(&entries, |_| bail!("HTTP 403 Forbidden")).unwrap_err();
+        assert!(error.to_string().contains("403"), "{error}");
     }
 
     #[test]

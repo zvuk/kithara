@@ -7,7 +7,9 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use kithara_devtools_context::{common::project::StressRenderBudgets, verdict::ChildFailure};
+use kithara_devtools_context::{
+    common::project::StressRenderBudgets, consts::MAX_INVENTORY_BYTES, verdict::ChildFailure,
+};
 use kithara_devtools_test::{NextestAction, ResolvedLane};
 
 use crate::{
@@ -71,11 +73,7 @@ pub fn run(
             status.code(),
         ));
     }
-    let json = read_bounded_utf8(
-        &args.inventory,
-        kithara_devtools_context::consts::MAX_INVENTORY_BYTES,
-        "stress inventory",
-    )?;
+    let json = read_bounded_utf8(&args.inventory, MAX_INVENTORY_BYTES, "stress inventory")?;
     validate_inventory(&json).context("validate nextest inventory")?;
 
     let run_args = vec![

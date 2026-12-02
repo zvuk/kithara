@@ -38,6 +38,11 @@ pub(super) enum Ty {
 }
 
 impl Ty {
+    pub(super) fn is(&self, path: &[&str]) -> bool {
+        self.path()
+            .is_some_and(|own| own.iter().map(String::as_str).eq(path.iter().copied()))
+    }
+
     pub(super) fn named(path: ItemPath, args: Vec<Vec<Self>>) -> Self {
         Self::Named { path, args }
     }
@@ -47,11 +52,6 @@ impl Ty {
             Self::Named { path, .. } => Some(path),
             Self::Slice(_) | Self::Tuple(_) | Self::Parameter(_) => None,
         }
-    }
-
-    pub(super) fn is(&self, path: &[&str]) -> bool {
-        self.path()
-            .is_some_and(|own| own.iter().map(String::as_str).eq(path.iter().copied()))
     }
 
     pub(super) fn slot(&self, index: usize) -> Vec<Self> {

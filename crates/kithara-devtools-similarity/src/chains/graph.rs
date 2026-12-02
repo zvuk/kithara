@@ -145,6 +145,13 @@ impl Graph {
         graph
     }
 
+    pub(super) fn built(&self, fid: usize, site: usize) -> &[super::ty::ItemPath] {
+        self.targets
+            .get(fid)
+            .and_then(|sites| sites.get(site))
+            .map_or(&[], |targets| targets.built.as_slice())
+    }
+
     fn call_successors(&self, node: Node) -> &[usize] {
         self.calls.get(&node).map_or(&[], Vec::as_slice)
     }
@@ -325,13 +332,6 @@ impl Graph {
             .get(fid)
             .and_then(|sites| sites.get(site))
             .map_or(&[], |targets| targets.fns.as_slice())
-    }
-
-    pub(super) fn built(&self, fid: usize, site: usize) -> &[super::ty::ItemPath] {
-        self.targets
-            .get(fid)
-            .and_then(|sites| sites.get(site))
-            .map_or(&[], |targets| targets.built.as_slice())
     }
 
     /// Functions a site calls and the match arms that handle the variant it builds.

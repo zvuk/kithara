@@ -1288,18 +1288,26 @@ mod tests {
     }
 
     #[test]
-    fn policy_rejection_is_terminal_without_a_pipeline() {
+    fn rejection_without_pipeline_is_terminal() {
         let directory = tempfile::tempdir().unwrap();
         let ledger = Ledger::new(directory.path()).unwrap();
         let entry = ledger.reserve("head", "base", Scope::Full).unwrap();
 
         ledger
-            .reject("head", "base", entry.attempt, "control path changed".into())
+            .reject(
+                "head",
+                "base",
+                entry.attempt,
+                "merge conflict against base".into(),
+            )
             .unwrap();
 
         let rejected = ledger.get("head", "base").unwrap().unwrap();
         assert_eq!(rejected.state, VerificationState::Rejected);
         assert_eq!(rejected.pipeline_id, None);
-        assert_eq!(rejected.detail.as_deref(), Some("control path changed"));
+        assert_eq!(
+            rejected.detail.as_deref(),
+            Some("merge conflict against base")
+        );
     }
 }

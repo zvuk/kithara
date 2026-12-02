@@ -6,8 +6,8 @@ use serde::{
 };
 
 pub trait ToggleSchema {
-    const FIELDS: &'static [&'static str; 2];
     const DEFAULT: bool;
+    const FIELDS: &'static [&'static str; 2];
 }
 
 #[derive_where::derive_where(Clone, Debug)]
@@ -79,8 +79,8 @@ mod tests {
     enum TestSchema {}
 
     impl ToggleSchema for TestSchema {
-        const FIELDS: &'static [&'static str; 2] = &["features", "default"];
         const DEFAULT: bool = true;
+        const FIELDS: &'static [&'static str; 2] = &["features", "default"];
     }
 
     #[test]
