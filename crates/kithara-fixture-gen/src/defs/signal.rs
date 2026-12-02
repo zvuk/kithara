@@ -207,17 +207,6 @@ fn signal_wav(wave: Wave, sample_rate: u32, channels: u16, total_frames: usize) 
     consts::FRAMES_30S_44K1,
     None
 )]
-#[case::clicks126_12s(
-    Wave::clicks(
-        1_000.0,
-        consts::FRAMES_PER_BEAT_126BPM_44K1,
-        consts::FRAMES_CLICK_BURST_44K1
-    ),
-    consts::RATE_44K1,
-    consts::MONO,
-    consts::FRAMES_12S_44K1,
-    None
-)]
 #[case::clicks126_30s(
     Wave::clicks(
         1_000.0,
@@ -258,6 +247,32 @@ fn signal_mp3(
     bit_rate: Option<u64>,
 ) -> Vec<u8> {
     encode_signal!(Mp3, wave, sample_rate, channels, total_frames, bit_rate)
+}
+
+mod clicks126_12s {
+    use kithara_test_macros as kithara;
+
+    use super::{Wave, consts};
+
+    fn channel_layout() -> Vec<u8> {
+        consts::STEREO.to_le_bytes().to_vec()
+    }
+
+    #[kithara::asset(ext = "mp3", content_type = "audio/mpeg", format = channel_layout)]
+    #[case::clicks126_12s()]
+    fn signal_mp3() -> Vec<u8> {
+        super::signal_mp3(
+            Wave::clicks(
+                1_000.0,
+                consts::FRAMES_PER_BEAT_126BPM_44K1,
+                consts::FRAMES_CLICK_BURST_44K1,
+            ),
+            consts::RATE_44K1,
+            consts::STEREO,
+            consts::FRAMES_12S_44K1,
+            None,
+        )
+    }
 }
 
 /// The full-length MPEG clip in-process decoders read: minutes rather than

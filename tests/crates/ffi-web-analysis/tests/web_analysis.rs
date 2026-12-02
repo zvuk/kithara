@@ -135,6 +135,13 @@ fn boolean(value: &JsValue, key: &str) -> bool {
     get(value, key).as_bool().expect("analysis boolean field")
 }
 
+fn has_track_event(events: &Events, kind: &str, item_id: f64) -> bool {
+    events.borrow().iter().any(|event| {
+        get(event, "kind").as_string().as_deref() == Some(kind)
+            && number(event, "item_id") == item_id
+    })
+}
+
 /// What a pass that never reached its end managed to publish, so a deadline
 /// says whether the analysis stalled at the start or merely ran out of budget.
 fn progress_report(events: &Events, diagnostics: &[BroadcastObservation; 2]) -> String {
@@ -190,8 +197,8 @@ fn clicks_url() -> String {
 #[wasm_bindgen_test]
 async fn analysis_observers_ignore_other_players_tracks() {
     let observed = Observations::new();
-    let (other, other_events, _) = observed_player(&observed);
-    let (analyzed, events, _) = observed_player(&observed);
+    let (other, other_events, other_player_events) = observed_player(&observed);
+    let (analyzed, events, analyzed_player_events) = observed_player(&observed);
     let other_id = other.append_js(clicks_url()).expect("append other item");
     let analyzed_id = analyzed
         .append_js(clicks_url())
@@ -199,11 +206,16 @@ async fn analysis_observers_ignore_other_players_tracks() {
     assert_ne!(other_id, analyzed_id);
     assert!(
         observed
-            .until(|| other.item_count() == 1 && analyzed.item_count() == 1)
+            .until(|| {
+                has_track_event(&other_player_events, "TrackAdded", other_id)
+                    && has_track_event(&analyzed_player_events, "TrackAdded", analyzed_id)
+            })
             .await,
         "both owners must admit their items; {}",
         progress_report(&events, &observed.diagnostics)
     );
+    assert_eq!(other.item_count(), 1);
+    assert_eq!(analyzed.item_count(), 1);
     analyzed.analyze_js(analyzed_id).expect("analyze accepted");
     assert!(
         observed
@@ -222,10 +234,15 @@ async fn analysis_observers_ignore_other_players_tracks() {
     analyzed.remove_all_items();
     assert!(
         observed
-            .until(|| other.item_count() == 0 && analyzed.item_count() == 0)
+            .until(|| {
+                has_track_event(&other_player_events, "TrackRemoved", other_id)
+                    && has_track_event(&analyzed_player_events, "TrackRemoved", analyzed_id)
+            })
             .await,
         "both owners must remove their items"
     );
+    assert_eq!(other.item_count(), 0);
+    assert_eq!(analyzed.item_count(), 0);
     let foreign_publications = other_events.borrow().len();
     assert_eq!(
         foreign_publications, 0,
@@ -359,8 +376,11 @@ async fn partial_replacement_keeps_the_accepted_target_and_publishes_its_analysi
     let observed = Observations::new();
     let (player, events, player_events) = observed_player(&observed);
     let player = Arc::new(player);
-    player.append_js(clicks_url()).expect("append old item");
-    if !observed.until(|| player.item_count() == 1).await {
+    let old_raw = player.append_js(clicks_url()).expect("append old item");
+    if !observed
+        .until(|| has_track_event(&player_events, "TrackAdded", old_raw))
+        .await
+    {
         let progress = progress_report(&events, &observed.diagnostics);
         let snapshot = startup.snapshot().await;
         panic!(
@@ -369,6 +389,7 @@ async fn partial_replacement_keeps_the_accepted_target_and_publishes_its_analysi
         );
     }
     drop(startup);
+    assert_eq!(player.item_count(), 1);
     let old = player.items().pop().expect("published old item");
     let old_id = old.queue_id();
     let old_ref = Arc::downgrade(&old);
@@ -402,19 +423,13 @@ async fn partial_replacement_keeps_the_accepted_target_and_publishes_its_analysi
     assert!(
         observed
             .until(|| {
-                let replacement_is_present = player
-                    .items()
-                    .as_slice()
-                    .first()
-                    .is_some_and(|item| item.queue_id() == replacement_id)
-                    && player.item_count() == 1;
                 let refused_second_remove = player_events.borrow().iter().any(|event| {
                     get(event, "kind").as_string().as_deref() == Some("Error")
                         && get(event, "error").as_string().as_deref() == Some(expected.as_str())
                 });
-                replacement_is_present
+                has_track_event(&player_events, "TrackAdded", replacement_raw)
+                    && has_track_event(&player_events, "TrackRemoved", old_raw)
                     && refused_second_remove
-                    && old_ref.upgrade().is_none()
                     && events.borrow().last().is_some_and(|event| {
                         number(event, "trackId") == replacement_raw
                             && boolean(event, "settled")
@@ -426,6 +441,9 @@ async fn partial_replacement_keeps_the_accepted_target_and_publishes_its_analysi
         progress_report(&events, &observed.diagnostics),
         &*player_events.borrow()
     );
+    assert_eq!(player.item_count(), 1);
+    assert_eq!(player.items()[0].queue_id(), replacement_id);
+    assert!(old_ref.upgrade().is_none(), "old item custody released");
     assert!(
         replacement_ref.upgrade().is_some(),
         "confirmed replacement custody"
@@ -446,8 +464,13 @@ async fn partial_replacement_keeps_the_accepted_target_and_publishes_its_analysi
     player.remove_all_items();
     assert!(
         observed
-            .until(|| player.item_count() == 0 && replacement_ref.upgrade().is_none())
+            .until(|| has_track_event(&player_events, "TrackRemoved", replacement_raw))
             .await,
+        "the accepted replacement must publish its removal"
+    );
+    assert_eq!(player.item_count(), 0);
+    assert!(
+        replacement_ref.upgrade().is_none(),
         "published removal releases the accepted replacement object"
     );
 }
@@ -478,7 +501,11 @@ async fn analyzing_again_starts_a_new_revision_sequence_and_silences_the_old_pas
     }
     drop(startup);
 
-    let before = events.borrow().len();
+    let (before, first_source_frames) = {
+        let received = events.borrow();
+        let settled = received.last().expect("settled first pass");
+        (received.len(), number(settled, "sourceFrames"))
+    };
     player
         .analyze_js(track_id)
         .expect("second analyze accepted");
@@ -494,6 +521,12 @@ async fn analyzing_again_starts_a_new_revision_sequence_and_silences_the_old_pas
         events.borrow().len() - before,
         progress_report(&events, &observed.diagnostics)
     );
+    assert_decoded_clicks(&events, track_id);
+    let restarted_source_frames = number(
+        events.borrow().last().expect("settled restarted pass"),
+        "sourceFrames",
+    );
+    assert_eq!(restarted_source_frames, first_source_frames);
 
     let revisions = revisions(&events);
     let suffix = &revisions[before..];
