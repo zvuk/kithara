@@ -33,6 +33,17 @@ pub struct ToolEntry {
 }
 
 impl ToolsConfig {
+    /// What to print when `role` is missing, falling back to the caller's
+    /// compiled hint when the config carries none.
+    #[must_use]
+    pub fn install_hint<'a>(&'a self, role: &str, fallback: &'a str) -> &'a str {
+        self.roles
+            .get(role)
+            .map(|entry| entry.install_hint.as_str())
+            .filter(|hint| !hint.is_empty())
+            .unwrap_or(fallback)
+    }
+
     /// Load only external program settings from the project configuration.
     ///
     /// # Errors
@@ -46,17 +57,6 @@ impl ToolsConfig {
             || Ok(Self::default()),
             |tools| tools.try_into().context("parse project tools config"),
         )
-    }
-
-    /// What to print when `role` is missing, falling back to the caller's
-    /// compiled hint when the config carries none.
-    #[must_use]
-    pub fn install_hint<'a>(&'a self, role: &str, fallback: &'a str) -> &'a str {
-        self.roles
-            .get(role)
-            .map(|entry| entry.install_hint.as_str())
-            .filter(|hint| !hint.is_empty())
-            .unwrap_or(fallback)
     }
 
     /// Every role that claims a version pin, as `(role, pin key)`.
