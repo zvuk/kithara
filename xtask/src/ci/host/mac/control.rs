@@ -1,9 +1,4 @@
-//! The registration control jobs run on.
-//!
-//! A control job reads and writes the verdict journal and calls APIs; it builds
-//! nothing. The build registrations share one `concurrent` limit, so a control
-//! job queued behind them waited for a build slot it had no use for. This
-//! registration runs in a runner process of its own, one job at a time.
+//! GitLab registrations for independent native service runners.
 
 use std::path::Path;
 
@@ -27,6 +22,42 @@ pub(super) struct Gitlab<'a> {
     pub(super) token: Option<&'a str>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Registration {
+    Control,
+    Device,
+}
+
+impl Registration {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Control => consts::MAC_CONTROL_RUNNER,
+            Self::Device => consts::MAC_DEVICE_RUNNER,
+        }
+    }
+
+    const fn tag(self) -> &'static str {
+        match self {
+            Self::Control => consts::MAC_CONTROL_TAG,
+            Self::Device => consts::MAC_DEVICE_TAG,
+        }
+    }
+
+    const fn description(self) -> &'static str {
+        match self {
+            Self::Control => consts::MAC_CONTROL_DESCRIPTION,
+            Self::Device => consts::MAC_DEVICE_DESCRIPTION,
+        }
+    }
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Control => "control",
+            Self::Device => "device",
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct AccessToken {
     scopes: Vec<String>,
@@ -34,7 +65,26 @@ struct AccessToken {
 
 #[derive(Deserialize)]
 struct Issued {
+    id: u64,
     token: String,
+}
+
+#[derive(Deserialize)]
+struct Verified {
+    id: u64,
+}
+
+#[derive(Deserialize)]
+struct AssignedProject {
+    id: u64,
+}
+
+#[derive(Deserialize)]
+struct Runner {
+    tag_list: Vec<String>,
+    run_untagged: bool,
+    runner_type: String,
+    projects: Vec<AssignedProject>,
 }
 
 /// Leaves a token GitLab accepts in `root`, issuing a registration only when
@@ -42,47 +92,77 @@ struct Issued {
 ///
 /// A file whose token GitLab rejects stops provisioning. Issuing another would
 /// leave the rejected registration behind and hide why it stopped working.
-pub(super) fn enrol(root: &Path, gitlab: &Gitlab<'_>) -> Result<()> {
-    let path = root.join(format!("runner-{}.token", consts::MAC_CONTROL_RUNNER));
+pub(super) fn enrol(root: &Path, gitlab: &Gitlab<'_>, registration: Registration) -> Result<()> {
+    let label = registration.label();
+    let path = root.join(format!("runner-{}.token", registration.name()));
+    let token = gitlab
+        .token
+        .context("GITLAB_TOKEN is not set: provisioning verifies runner properties with it")?;
+    let project = gitlab
+        .project
+        .context("CI_PROJECT_ID is not set: provisioning verifies runner ownership with it")?;
+    let project_id = project
+        .parse::<u64>()
+        .context("CI_PROJECT_ID is not a numeric project id")?;
+    let mut credential =
+        HeaderValue::from_str(token).context("GITLAB_TOKEN is not a usable header value")?;
+    credential.set_sensitive(true);
+    let mut headers = HeaderMap::new();
+    headers.insert("PRIVATE-TOKEN", credential);
     let client = Client::builder()
         .no_proxy()
         .timeout(consts::GITLAB_API_TIMEOUT)
+        .default_headers(headers)
         .build()
         .context("building the GitLab client")?;
-    if path.try_exists()? {
-        let token = read_token(root, consts::MAC_CONTROL_RUNNER)?;
+    let id = if path.try_exists()? {
+        let token = read_token(root, registration.name())?;
         let response = client
             .post(format!("{}/runners/verify", gitlab.api))
             .form(&[("token", token.as_str())])
             .send()
-            .context("verifying the control runner token")?;
-        return match response.status() {
-            status if status.is_success() => Ok(()),
-            StatusCode::FORBIDDEN => bail!(
-                "GitLab rejects the control runner token in {}: its registration is gone. \
+            .with_context(|| format!("verifying the {label} runner token"))?;
+        if response.status() == StatusCode::FORBIDDEN {
+            bail!(
+                "GitLab rejects the {label} runner token in {}: its registration is gone. \
                  Remove the file and provision again to issue a new one",
                 path.display()
-            ),
-            status => bail!("verifying the control runner token failed with HTTP {status}"),
-        };
-    }
+            );
+        }
+        let verified: Verified = json(response, &format!("verifying the {label} runner token"))?;
+        verified.id
+    } else {
+        let issued = issue(&client, gitlab, registration)?;
+        write_secure(&path, &issued.token)?;
+        info!(tag = registration.tag(), "runner registration issued");
+        issued.id
+    };
+    let runner: Runner = json(
+        client
+            .get(format!("{}/runners/{id}", gitlab.api))
+            .send()
+            .context("reading runner properties")?,
+        "reading runner properties",
+    )?;
+    ensure!(
+        runner.tag_list == [registration.tag()] && !runner.run_untagged,
+        "the {label} runner must accept only its {} tag and refuse untagged jobs",
+        registration.tag()
+    );
+    ensure!(
+        runner.runner_type == "project_type"
+            && matches!(runner.projects.as_slice(), [assigned] if assigned.id == project_id),
+        "the {label} runner must belong only to project {project_id}"
+    );
+    Ok(())
+}
 
-    let token = gitlab
-        .token
-        .context("GITLAB_TOKEN is not set: provisioning issues the control runner with it")?;
-    let project = gitlab
-        .project
-        .context("CI_PROJECT_ID is not set: the control runner is issued to this project")?;
-    let mut headers = HeaderMap::new();
-    let mut credential =
-        HeaderValue::from_str(token).context("GITLAB_TOKEN is not a usable header value")?;
-    credential.set_sensitive(true);
-    headers.insert("PRIVATE-TOKEN", credential);
-
+fn issue(client: &Client, gitlab: &Gitlab<'_>, registration: Registration) -> Result<Issued> {
+    let label = registration.label();
+    let project = gitlab.project.context("CI_PROJECT_ID is not set")?;
     let granted: AccessToken = json(
         client
             .get(format!("{}/personal_access_tokens/self", gitlab.api))
-            .headers(headers.clone())
             .send()
             .context("reading the scopes of GITLAB_TOKEN")?,
         "reading the scopes of GITLAB_TOKEN",
@@ -92,34 +172,31 @@ pub(super) fn enrol(root: &Path, gitlab: &Gitlab<'_>) -> Result<()> {
             .scopes
             .iter()
             .any(|scope| scope == consts::CREATE_RUNNER_SCOPE),
-        "GITLAB_TOKEN lacks {}: grant it or issue the control runner token",
+        "GITLAB_TOKEN lacks {}: grant it or issue the {label} runner token",
         consts::CREATE_RUNNER_SCOPE
     );
 
     let issued: Issued = json(
         client
             .post(format!("{}/user/runners", gitlab.api))
-            .headers(headers)
             .form(&[
                 ("runner_type", "project_type"),
                 ("project_id", project),
-                ("description", consts::MAC_CONTROL_DESCRIPTION),
-                ("tag_list", consts::MAC_CONTROL_TAG),
+                ("description", registration.description()),
+                ("tag_list", registration.tag()),
                 ("run_untagged", "false"),
                 ("locked", "true"),
                 ("access_level", "not_protected"),
             ])
             .send()
-            .context("issuing the control runner")?,
-        "issuing the control runner",
+            .with_context(|| format!("issuing the {label} runner"))?,
+        &format!("issuing the {label} runner"),
     )?;
     ensure!(
         issued.token.starts_with("glrt-") && !issued.token.chars().any(char::is_whitespace),
-        "GitLab issued the control runner an unexpected token"
+        "GitLab issued the {label} runner an unexpected token"
     );
-    write_secure(&path, &issued.token)?;
-    info!(tag = consts::MAC_CONTROL_TAG, "control runner issued");
-    Ok(())
+    Ok(issued)
 }
 
 fn json<T: DeserializeOwned>(response: Response, action: &str) -> Result<T> {
@@ -146,7 +223,7 @@ mod tests {
     type Seen = Arc<Mutex<Vec<(String, String, String)>>>;
 
     /// A GitLab that answers each path from `routes` and records every request.
-    fn gitlab(routes: Vec<(&'static str, u16, &'static str)>) -> (String, Seen) {
+    fn gitlab(routes: Vec<(&'static str, u16, String)>) -> (String, Seen) {
         let server = tiny_http::Server::http("127.0.0.1:0").expect("bind the fake GitLab");
         let api = format!("http://{}/api/v4", server.server_addr());
         let seen = Seen::default();
@@ -162,7 +239,9 @@ mod tests {
                 let (status, answer) = routes
                     .iter()
                     .find(|(route, ..)| *route == path)
-                    .map_or((404, "{}"), |(_, status, answer)| (*status, *answer));
+                    .map_or((404, "{}"), |(_, status, answer)| {
+                        (*status, answer.as_str())
+                    });
                 record.lock().expect("record lock").push((
                     request.method().to_string(),
                     path,
@@ -188,13 +267,22 @@ mod tests {
         root.join(format!("runner-{}.token", consts::MAC_CONTROL_RUNNER))
     }
 
+    fn properties(registration: Registration) -> serde_json::Value {
+        serde_json::json!({
+            "tag_list": [registration.tag()],
+            "run_untagged": false,
+            "runner_type": "project_type",
+            "projects": [{"id": 42}]
+        })
+    }
+
     #[test]
     fn a_token_without_create_runner_issues_nothing() {
         let directory = tempfile::tempdir().expect("temporary directory");
         let (api, seen) = gitlab(vec![(
             "/personal_access_tokens/self",
             200,
-            r#"{"scopes":["api","read_repository"]}"#,
+            r#"{"scopes":["api","read_repository"]}"#.into(),
         )]);
 
         let error = enrol(
@@ -204,6 +292,7 @@ mod tests {
                 project: Some("42"),
                 token: Some("glpat-fixture"),
             },
+            Registration::Control,
         )
         .expect_err("a token that cannot create runners issues none");
 
@@ -221,7 +310,7 @@ mod tests {
     fn a_rejected_token_stops_provisioning_instead_of_issuing_another() {
         let directory = tempfile::tempdir().expect("temporary directory");
         write_secure(&token_file(directory.path()), "glrt-removed").expect("write the token");
-        let (api, seen) = gitlab(vec![("/runners/verify", 403, "{}")]);
+        let (api, seen) = gitlab(vec![("/runners/verify", 403, "{}".into())]);
 
         let error = enrol(
             directory.path(),
@@ -230,6 +319,7 @@ mod tests {
                 project: Some("42"),
                 token: Some("glpat-fixture"),
             },
+            Registration::Control,
         )
         .expect_err("a rejected token is an error");
 
@@ -245,57 +335,130 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_token_is_issued_once_under_the_control_tag_alone() {
-        let directory = tempfile::tempdir().expect("temporary directory");
-        let (api, seen) = gitlab(vec![
-            (
-                "/personal_access_tokens/self",
-                200,
-                r#"{"scopes":["api","create_runner"]}"#,
-            ),
-            ("/user/runners", 201, r#"{"id":7,"token":"glrt-control"}"#),
-            ("/runners/verify", 200, "{}"),
-        ]);
-        let gitlab = Gitlab {
-            api: &api,
-            project: Some("42"),
-            token: Some("glpat-fixture"),
-        };
+    fn a_missing_token_is_issued_once_under_its_service_tag_alone() {
+        for registration in [Registration::Control, Registration::Device] {
+            let directory = tempfile::tempdir().expect("temporary directory");
+            let (api, seen) = gitlab(vec![
+                (
+                    "/personal_access_tokens/self",
+                    200,
+                    r#"{"scopes":["api","create_runner"]}"#.into(),
+                ),
+                (
+                    "/user/runners",
+                    201,
+                    r#"{"id":7,"token":"glrt-control"}"#.into(),
+                ),
+                ("/runners/verify", 200, r#"{"id":7}"#.into()),
+                ("/runners/7", 200, properties(registration).to_string()),
+            ]);
+            let gitlab = Gitlab {
+                api: &api,
+                project: Some("42"),
+                token: Some("glpat-fixture"),
+            };
 
-        enrol(directory.path(), &gitlab).expect("the registration is issued");
-        enrol(directory.path(), &gitlab).expect("the issued token is accepted");
+            enrol(directory.path(), &gitlab, registration).expect("the registration is issued");
+            enrol(directory.path(), &gitlab, registration).expect("the issued token is accepted");
 
-        assert_eq!(
-            read_token(directory.path(), consts::MAC_CONTROL_RUNNER)
-                .expect("a 0600 glrt token file"),
-            "glrt-control"
-        );
-        assert_eq!(
-            paths(&seen),
-            [
-                "GET /personal_access_tokens/self",
-                "POST /user/runners",
-                "POST /runners/verify",
-            ]
-        );
-        let form = seen.lock().expect("record lock")[1].2.clone();
-        let fields: Vec<(String, String)> = form
-            .split('&')
-            .filter_map(|pair| pair.split_once('='))
-            .map(|(key, value)| (key.to_owned(), value.to_owned()))
-            .collect();
-        for expected in [
-            ("runner_type", "project_type"),
-            ("project_id", "42"),
-            ("tag_list", consts::MAC_CONTROL_TAG),
-            ("run_untagged", "false"),
-        ] {
-            assert!(
-                fields
-                    .iter()
-                    .any(|(key, value)| (key.as_str(), value.as_str()) == expected),
-                "{expected:?} missing from {form}"
+            assert_eq!(
+                read_token(directory.path(), registration.name()).expect("a 0600 glrt token file"),
+                "glrt-control"
             );
+            assert_eq!(
+                paths(&seen),
+                [
+                    "GET /personal_access_tokens/self",
+                    "POST /user/runners",
+                    "GET /runners/7",
+                    "POST /runners/verify",
+                    "GET /runners/7",
+                ]
+            );
+            let form = seen.lock().expect("record lock")[1].2.clone();
+            let fields: Vec<(String, String)> = form
+                .split('&')
+                .filter_map(|pair| pair.split_once('='))
+                .map(|(key, value)| (key.to_owned(), value.to_owned()))
+                .collect();
+            for expected in [
+                ("runner_type", "project_type"),
+                ("project_id", "42"),
+                ("tag_list", registration.tag()),
+                ("run_untagged", "false"),
+            ] {
+                assert!(
+                    fields
+                        .iter()
+                        .any(|(key, value)| (key.as_str(), value.as_str()) == expected),
+                    "{expected:?} missing from {form}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn wrong_runner_properties_stop_provisioning_without_reissuing_or_retagging() {
+        for registration in [Registration::Control, Registration::Device] {
+            for (field, value) in [
+                ("tag_list", serde_json::json!(["kithara-macos"])),
+                (
+                    "tag_list",
+                    serde_json::json!([registration.tag(), "kithara-macos"]),
+                ),
+                ("run_untagged", serde_json::json!(true)),
+                ("projects", serde_json::json!([{"id": 77}])),
+                ("projects", serde_json::json!([{"id": 42}, {"id": 77}])),
+                ("runner_type", serde_json::json!("instance_type")),
+            ] {
+                for existing in [false, true] {
+                    let directory = tempfile::tempdir().unwrap();
+                    let path = directory
+                        .path()
+                        .join(format!("runner-{}.token", registration.name()));
+                    if existing {
+                        write_secure(&path, "glrt-control").unwrap();
+                    }
+                    let mut details = properties(registration);
+                    details[field] = value.clone();
+                    let (api, seen) = gitlab(vec![
+                        (
+                            "/personal_access_tokens/self",
+                            200,
+                            r#"{"scopes":["create_runner"]}"#.into(),
+                        ),
+                        (
+                            "/user/runners",
+                            201,
+                            r#"{"id":7,"token":"glrt-control"}"#.into(),
+                        ),
+                        ("/runners/verify", 200, r#"{"id":7}"#.into()),
+                        ("/runners/7", 200, details.to_string()),
+                    ]);
+                    let gitlab = Gitlab {
+                        api: &api,
+                        project: Some("42"),
+                        token: Some("glpat-fixture"),
+                    };
+                    for _ in 0..2 {
+                        let error = enrol(directory.path(), &gitlab, registration)
+                            .expect_err("unqualified registration");
+                        assert!(
+                            format!("{error:#}").contains(registration.label()),
+                            "{error:#}"
+                        );
+                    }
+                    assert_eq!(fs::read_to_string(path).unwrap(), "glrt-control");
+                    assert_eq!(
+                        paths(&seen)
+                            .iter()
+                            .filter(|path| *path == "POST /user/runners")
+                            .count(),
+                        usize::from(!existing)
+                    );
+                    assert!(paths(&seen).iter().all(|path| !path.starts_with("PUT ")));
+                }
+            }
         }
     }
 }

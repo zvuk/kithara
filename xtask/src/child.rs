@@ -214,7 +214,7 @@ pub(crate) fn run(command: &mut Command, cancel: Option<&Cancel>) -> Result<Exit
 pub(crate) fn output(
     command: &mut Command,
     cancel: Option<&Cancel>,
-    timeout: Duration,
+    timeout: impl Into<Option<Duration>>,
 ) -> Result<Output> {
     check(cancel)?;
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -232,7 +232,7 @@ pub(crate) fn output(
     };
     let stdout = read(Box::new(stdout));
     let stderr = read(Box::new(stderr));
-    let status = supervise(&mut child, cancel, Some(timeout))?;
+    let status = supervise(&mut child, cancel, timeout.into())?;
     let stdout = stdout
         .recv_timeout(consts::GRACE)
         .context("draining command stdout")??;

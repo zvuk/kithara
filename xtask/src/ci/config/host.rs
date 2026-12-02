@@ -252,6 +252,9 @@ impl CiHost {
 
     pub(crate) fn validate_macos_layout(&self) -> Result<()> {
         self.validate()?;
+        if self.job_concurrency < 2 {
+            bail!("macOS job_concurrency must reserve a general slot and a device slot");
+        }
         for (name, path) in [
             ("android_home", &self.android_home),
             ("brew_root", &self.brew_root),
@@ -428,7 +431,13 @@ const fn default_active_lease_hours() -> u64 {
 }
 
 fn default_always_on_agents() -> Vec<String> {
-    ["gitlab-runner"].map(String::from).to_vec()
+    [
+        "gitlab-runner",
+        "gitlab-runner-control",
+        "gitlab-runner-device",
+    ]
+    .map(String::from)
+    .to_vec()
 }
 
 const fn default_log_limit_bytes() -> u64 {
@@ -734,6 +743,18 @@ mod tests {
         assert!(host.validate().is_err());
     }
 
+    #[test]
+    fn a_macos_profile_reserves_both_general_and_device_capacity() {
+        let mut host = super::super::fixture().host;
+        host.job_concurrency = 1;
+        host.validate()
+            .expect("one worker is valid outside the Mac layout");
+        let error = host
+            .validate_macos_layout()
+            .expect_err("Mac needs a general and a device slot");
+        assert!(format!("{error:#}").contains("job_concurrency"));
+    }
+
     /// Zero is not a short lease: `older_than` reads every marker as expired,
     /// so the sweep takes the workspace the running job is building in.
     #[test]
@@ -848,7 +869,14 @@ mod tests {
 
         let host = CiHost::load(&path).unwrap();
 
-        assert_eq!(host.always_on_agents, ["gitlab-runner"]);
+        assert_eq!(
+            host.always_on_agents,
+            [
+                "gitlab-runner",
+                "gitlab-runner-control",
+                "gitlab-runner-device"
+            ]
+        );
         assert_eq!(host.active_lease_hours, 12);
         assert_eq!(host.log_limit_bytes, 20_000_000);
         assert_eq!(host.removable_roots, ["cache", "logs", "vm", "workspaces"]);

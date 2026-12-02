@@ -30,15 +30,20 @@ enum LaunchdServiceState {
 impl<'a> RunnerManager<'a> {
     const LEGACY_MACOS_RUNNER_LABEL: &'static str = "com.zvuk.kithara-ci.macos-runner";
     /// Every CI user agent `activate` (re)loads, by the name in its label.
-    const AGENTS: [&'static str; 4] = [
+    const AGENTS: [&'static str; 5] = [
         "cleanup",
         "health",
         "gitlab-runner",
         "gitlab-runner-control",
+        "gitlab-runner-device",
     ];
-    /// Runner agents that automatically reload `config.toml`/`control.toml` and
+    /// Runner agents that automatically reload their configuration and
     /// only require a launchd restart when their `.plist` definition changes.
-    const RUNNER_AGENTS: [&'static str; 2] = ["gitlab-runner", "gitlab-runner-control"];
+    const RUNNER_AGENTS: [&'static str; 3] = [
+        "gitlab-runner",
+        "gitlab-runner-control",
+        "gitlab-runner-device",
+    ];
     /// Longest timeout among jobs admitted by Mac runners (`release:publish`, 240m).
     const MAX_RUNNER_JOB_TIMEOUT_SECS: u64 = 240 * 60;
     /// Environment variables `gitlab-runner verify` binds to selector flags.
@@ -82,7 +87,7 @@ impl<'a> RunnerManager<'a> {
         let home = self.ci_home();
         let config_root = home.join(".config/kithara-ci");
         let runner_root = home.join(".gitlab-runner");
-        let tokens = Tokens::load(&config_root, self.config.host.job_concurrency)?;
+        let tokens = Tokens::load(&config_root, self.config.host.job_concurrency - 1)?;
         let control = read_token(&config_root, consts::MAC_CONTROL_RUNNER)?;
         for path in [
             &config_root,
@@ -135,8 +140,12 @@ impl<'a> RunnerManager<'a> {
             &runner_root.join("control.toml"),
             &self.control_config(&control),
         )?;
+        write_secure(
+            &runner_root.join("device.toml"),
+            &self.device_config(&tokens.device)?,
+        )?;
         let changed = self.install_runner_agents(&home)?;
-        for config in ["config.toml", "control.toml"] {
+        for config in ["config.toml", "control.toml", "device.toml"] {
             let mut command = self.verify_command(&runner_root.join(config))?;
             self.process
                 .run_command(&mut command, "verify GitLab runners")?;
@@ -399,9 +408,43 @@ impl<'a> RunnerManager<'a> {
         bail!("{service} is still loaded after being booted out")
     }
 
-    /// Native runners share admission and Cargo inputs while keeping job sockets distinct.
+    /// General build registrations leave one slot to the independent device process.
     fn runner_config(&self, tokens: &Tokens) -> Result<String> {
-        let concurrency = self.config.host.job_concurrency;
+        let registrations = tokens
+            .macos
+            .iter()
+            .enumerate()
+            .map(|(index, token)| {
+                (
+                    format!("kithara-mac-mini-macos-{}", index + 1),
+                    token.as_str(),
+                    1,
+                )
+            })
+            .chain([
+                (
+                    "kithara-mac-mini-android".to_owned(),
+                    tokens.android.as_str(),
+                    0,
+                ),
+                (
+                    "kithara-mac-mini-release".to_owned(),
+                    tokens.release.as_str(),
+                    0,
+                ),
+            ]);
+        self.shell_config(self.config.host.job_concurrency - 1, registrations)
+    }
+
+    fn device_config(&self, token: &str) -> Result<String> {
+        self.shell_config(1, [(consts::MAC_DEVICE_DESCRIPTION.to_owned(), token, 1)])
+    }
+
+    fn shell_config<'b>(
+        &self,
+        concurrency: usize,
+        registrations: impl IntoIterator<Item = (String, &'b str, usize)>,
+    ) -> Result<String> {
         let cargo_build_jobs = self.cargo_build_jobs_env();
         let root = self.config.host.host_root.display();
         let preflight = toml::Value::String(
@@ -451,28 +494,23 @@ impl<'a> RunnerManager<'a> {
                     self.config.pins.stable_toolchain.clone(),
                 ),
                 (
+                    "NEXTEST_TEST_THREADS".to_owned(),
+                    self.cargo_build_jobs().to_string(),
+                ),
+                (
                     "SCCACHE_CACHE_SIZE".to_owned(),
                     self.config.host.sccache_size.clone(),
                 ),
             ])
             .map(|(name, value)| format!(", \"{name}={value}\""))
             .collect::<String>();
-        let macos = tokens
-            .macos
-            .iter()
-            .zip(1..)
-            .map(|(token, number)| {
+        let registrations = registrations.into_iter().map(|(name, token, limit)| {
                 format!(
-                    "[[runners]]\n  name = \"kithara-mac-mini-macos-{number}\"\n  url = \"{url}\"\n  token = \"{token}\"\n  limit = 1\n  executor = \"shell\"\n  shell = \"bash\"\n  pre_get_sources_script = {preflight}\n  builds_dir = \"{builds}/workspaces/gitlab\"\n  output_limit = 16384\n  environment = [\"CARGO_HOME={builds}/{cargo_home}\", \"KITHARA_CI_CACHE_ROOT={root}/cache\", \"KITHARA_CI_HOST_CONFIG={lane_config}\", \"KITHARA_CI_PINS={root}/services/pins.toml\", \"KITHARA_CI_HOST_BINARY={root}/toolchains/shared-bin/kithara-ci\", \"SCCACHE_SERVER_UDS=/tmp/kithara-mac-mini-macos-{number}-sccache.sock\", \"{cargo_build_jobs}\"{sccache_s3}]\n\n"
+                    "[[runners]]\n  name = \"{name}\"\n  url = \"{url}\"\n  token = \"{token}\"\n  limit = {limit}\n  executor = \"shell\"\n  shell = \"bash\"\n  pre_get_sources_script = {preflight}\n  builds_dir = \"{builds}/workspaces/gitlab\"\n  output_limit = 16384\n  environment = [\"CARGO_HOME={builds}/{cargo_home}\", \"KITHARA_CI_CACHE_ROOT={root}/cache\", \"KITHARA_CI_HOST_CONFIG={lane_config}\", \"KITHARA_CI_PINS={root}/services/pins.toml\", \"KITHARA_CI_HOST_BINARY={root}/toolchains/shared-bin/kithara-ci\", \"SCCACHE_SERVER_UDS=/tmp/{name}-sccache.sock\", \"{cargo_build_jobs}\"{sccache_s3}]\n\n"
                 )
-            })
-            .collect::<String>();
+        }).collect::<String>();
         Ok(format!(
-            "concurrent = {concurrency}\ncheck_interval = 3\nshutdown_timeout = 30\n\n\
-             {macos}\
-             [[runners]]\n  name = \"kithara-mac-mini-android\"\n  url = \"{url}\"\n  token = \"{}\"\n  executor = \"shell\"\n  shell = \"bash\"\n  pre_get_sources_script = {preflight}\n  builds_dir = \"{builds}/workspaces/gitlab\"\n  output_limit = 16384\n  environment = [\"CARGO_HOME={builds}/{cargo_home}\", \"KITHARA_CI_CACHE_ROOT={root}/cache\", \"KITHARA_CI_HOST_CONFIG={lane_config}\", \"KITHARA_CI_PINS={root}/services/pins.toml\", \"KITHARA_CI_HOST_BINARY={root}/toolchains/shared-bin/kithara-ci\", \"SCCACHE_SERVER_UDS=/tmp/kithara-mac-mini-android-sccache.sock\", \"{cargo_build_jobs}\"{sccache_s3}]\n\n\
-             [[runners]]\n  name = \"kithara-mac-mini-release\"\n  url = \"{url}\"\n  token = \"{}\"\n  executor = \"shell\"\n  shell = \"bash\"\n  pre_get_sources_script = {preflight}\n  builds_dir = \"{builds}/workspaces/gitlab\"\n  output_limit = 16384\n  environment = [\"CARGO_HOME={builds}/{cargo_home}\", \"KITHARA_CI_CACHE_ROOT={root}/cache\", \"KITHARA_CI_HOST_CONFIG={lane_config}\", \"KITHARA_CI_PINS={root}/services/pins.toml\", \"KITHARA_CI_HOST_BINARY={root}/toolchains/shared-bin/kithara-ci\", \"SCCACHE_SERVER_UDS=/tmp/kithara-mac-mini-release-sccache.sock\", \"{cargo_build_jobs}\"{sccache_s3}]\n",
-            tokens.android, tokens.release,
+            "concurrent = {concurrency}\ncheck_interval = 3\nshutdown_timeout = 30\n\n{registrations}"
         ))
     }
 
@@ -494,22 +532,37 @@ impl<'a> RunnerManager<'a> {
         )
     }
 
-    /// Issues the control registration when it has no token yet, before
-    /// provisioning changes anything else on the host.
-    pub(super) fn enrol_control(&self) -> Result<()> {
+    /// Issues service registrations before provisioning changes installed host state.
+    pub(super) fn enrol_runners(&self) -> Result<()> {
         require_macos()?;
         self.require_ci_user()?;
         let api = format!("{}/api/v4", self.config.host.gitlab_origin());
-        let project = std::env::var("CI_PROJECT_ID").ok();
-        let token = std::env::var("GITLAB_TOKEN").ok();
-        control::enrol(
-            &self.ci_home().join(".config/kithara-ci"),
-            &control::Gitlab {
-                api: &api,
-                project: project.as_deref(),
-                token: token.as_deref(),
-            },
-        )
+        let project = self.process.environment_var("CI_PROJECT_ID");
+        let project = project
+            .as_ref()
+            .map(|value| value.to_str().context("CI_PROJECT_ID is not UTF-8"))
+            .transpose()?;
+        let token = self.process.environment_var("GITLAB_TOKEN");
+        let token = token
+            .as_ref()
+            .map(|value| value.to_str().context("GITLAB_TOKEN is not UTF-8"))
+            .transpose()?;
+        let gitlab = control::Gitlab {
+            api: &api,
+            project,
+            token,
+        };
+        for registration in [
+            control::Registration::Control,
+            control::Registration::Device,
+        ] {
+            control::enrol(
+                &self.ci_home().join(".config/kithara-ci"),
+                &gitlab,
+                registration,
+            )?;
+        }
+        Ok(())
     }
 
     fn install_runner_agents(&self, home: &Path) -> Result<BTreeSet<&'static str>> {
@@ -531,6 +584,7 @@ impl<'a> RunnerManager<'a> {
         let agents = [
             ("gitlab-runner", "config.toml"),
             ("gitlab-runner-control", "control.toml"),
+            ("gitlab-runner-device", "device.toml"),
         ]
         .map(|(name, config)| {
             (
@@ -656,6 +710,7 @@ pub(super) struct Tokens {
     pub(super) macos: Vec<String>,
     android: String,
     release: String,
+    device: String,
 }
 
 impl Tokens {
@@ -668,6 +723,7 @@ impl Tokens {
                 .collect::<Result<_>>()?,
             android: read_token(root, "android")?,
             release: read_token(root, "release")?,
+            device: read_token(root, consts::MAC_DEVICE_RUNNER)?,
         })
     }
 }
@@ -860,11 +916,68 @@ mod tests {
     /// admits, and one for each other platform.
     fn tokens(config: &CiConfig) -> Tokens {
         Tokens {
-            macos: (1..=config.host.job_concurrency)
+            macos: (1..config.host.job_concurrency)
                 .map(|number| format!("glrt-macos-{number}"))
                 .collect(),
             android: "glrt-android".into(),
             release: "glrt-release".into(),
+            device: "glrt-device".into(),
+        }
+    }
+
+    fn build_registrations(manager: &RunnerManager<'_>, tokens: &Tokens) -> Vec<toml::Value> {
+        [
+            manager.runner_config(tokens).unwrap(),
+            manager.device_config(&tokens.device).unwrap(),
+        ]
+        .into_iter()
+        .flat_map(|text| {
+            let value: toml::Value = toml::from_str(&text).unwrap();
+            value["runners"].as_array().unwrap().clone()
+        })
+        .collect()
+    }
+
+    #[test]
+    fn the_device_process_preserves_the_total_host_capacity() {
+        let mut config = fixture();
+        let process = Process::new(Path::new("/"), BTreeMap::new());
+        for concurrency in [2, 3, 4, 5] {
+            config.host.job_concurrency = concurrency;
+            let manager = RunnerManager::new(&config, &process);
+            let tokens = tokens(&config);
+            let general: toml::Value =
+                toml::from_str(&manager.runner_config(&tokens).unwrap()).unwrap();
+            let device: toml::Value =
+                toml::from_str(&manager.device_config(&tokens.device).unwrap()).unwrap();
+            assert_eq!(
+                general["concurrent"].as_integer(),
+                Some(concurrency as i64 - 1)
+            );
+            assert_eq!(device["concurrent"].as_integer(), Some(1));
+            let dedicated = device["runners"].as_array().unwrap();
+            assert_eq!(dedicated.len(), 1);
+            assert_eq!(dedicated[0]["token"].as_str(), Some(tokens.device.as_str()));
+            assert_eq!(dedicated[0]["limit"].as_integer(), Some(1));
+            assert!(
+                general["runners"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|runner| runner["token"].as_str() != Some(tokens.device.as_str()))
+            );
+            for runner in build_registrations(&manager, &tokens) {
+                let expected = manager.cargo_build_jobs();
+                let environment = runner["environment"].as_array().unwrap();
+                for name in ["CARGO_BUILD_JOBS", "NEXTEST_TEST_THREADS"] {
+                    let value = format!("{name}={expected}");
+                    assert!(
+                        environment
+                            .iter()
+                            .any(|entry| entry.as_str() == Some(value.as_str()))
+                    );
+                }
+            }
         }
     }
 
@@ -879,9 +992,7 @@ mod tests {
         install_double(&bin, "kithara-ci");
         let process = Process::new(directory.path(), BTreeMap::new());
         let manager = RunnerManager::new(&config, &process);
-        let rendered: toml::Value =
-            toml::from_str(&manager.runner_config(&tokens(&config)).unwrap()).unwrap();
-        for runner in rendered["runners"].as_array().unwrap() {
+        for runner in build_registrations(&manager, &tokens(&config)) {
             if runner["executor"].as_str() != Some("shell") {
                 continue;
             }
@@ -929,18 +1040,38 @@ mod tests {
     #[test]
     fn the_cargo_budget_leaves_the_host_a_spare_core() {
         let root = crate::testing::workspace::root();
-        let config = fixture();
+        let mut config = fixture();
         let process = Process::new(&root, BTreeMap::new());
-        let manager = RunnerManager::new(&config, &process);
+        for (admitted, expected_workers) in [(2, 4), (3, 3), (4, 2), (5, 1)] {
+            config.host.cores = 10;
+            config.host.job_concurrency = admitted;
+            let manager = RunnerManager::new(&config, &process);
+            let workers = manager.cargo_build_jobs();
+            assert_eq!(workers, expected_workers);
+            assert!(admitted * workers < config.host.cores);
+        }
+    }
 
-        let admitted = config.host.job_concurrency;
-        let workers = manager.cargo_build_jobs();
-        let cores = config.host.cores;
-
-        assert!(
-            admitted * workers < cores,
-            "{admitted} jobs of {workers} workers claim every one of the host's {cores} cores"
-        );
+    #[test]
+    fn the_general_runner_reserves_a_slot_for_the_device() {
+        let root = crate::testing::workspace::root();
+        let mut config = fixture();
+        let process = Process::new(&root, BTreeMap::new());
+        for concurrency in [2, 3, 4, 5] {
+            config.host.cores = 10;
+            config.host.job_concurrency = concurrency;
+            let manager = RunnerManager::new(&config, &process);
+            let rendered: toml::Value =
+                toml::from_str(&manager.runner_config(&tokens(&config)).unwrap()).unwrap();
+            assert_eq!(
+                rendered["concurrent"].as_integer(),
+                Some((concurrency - 1) as i64)
+            );
+            assert_eq!(
+                rendered["runners"].as_array().unwrap().len(),
+                concurrency + 1
+            );
+        }
     }
 
     #[test]
@@ -1182,6 +1313,7 @@ mod tests {
         for (agent, config) in [
             ("gitlab-runner", "config.toml"),
             ("gitlab-runner-control", "control.toml"),
+            ("gitlab-runner-device", "device.toml"),
         ] {
             assert!(installed.contains(agent), "`{agent}` is not installed");
             let plist = fs::read_to_string(
@@ -1250,9 +1382,7 @@ mod tests {
         let manager = RunnerManager::new(&config, &process);
         let tokens = tokens(&config);
 
-        let rendered: toml::Value =
-            toml::from_str(&manager.runner_config(&tokens).unwrap()).unwrap();
-        let runners = rendered["runners"].as_array().unwrap();
+        let runners = build_registrations(&manager, &tokens);
         let runner = |token: &str| {
             runners
                 .iter()
@@ -1260,8 +1390,9 @@ mod tests {
                 .unwrap_or_else(|| panic!("{token} has no runner, so its jobs will never be taken"))
         };
         for token in [&tokens.android, &tokens.release] {
-            runner(token);
+            assert_eq!(runner(token)["limit"].as_integer(), Some(0));
         }
+        assert_eq!(runner(&tokens.device)["limit"].as_integer(), Some(1));
         for token in &tokens.macos {
             assert_eq!(runner(token)["executor"].as_str(), Some("shell"));
         }
@@ -1278,22 +1409,16 @@ mod tests {
         let process = Process::new(Path::new("/"), BTreeMap::new());
         let manager = RunnerManager::new(&config, &process);
         let tokens = tokens(&config);
-        let rendered: toml::Value = toml::from_str(
-            &manager
-                .runner_config(&tokens)
-                .expect("render runner config"),
-        )
-        .expect("runner config is TOML");
 
-        let macos: Vec<&toml::Value> = rendered["runners"]
-            .as_array()
-            .expect("runners")
+        let runners = build_registrations(&manager, &tokens);
+        let macos: Vec<&toml::Value> = runners
             .iter()
             .filter(|runner| {
                 tokens
                     .macos
                     .iter()
                     .any(|token| runner["token"].as_str() == Some(token))
+                    || runner["token"].as_str() == Some(tokens.device.as_str())
             })
             .collect();
         assert_eq!(
@@ -1332,7 +1457,7 @@ mod tests {
             )
             .expect("write a runner token");
         };
-        for name in ["android", "release", "macos-1"] {
+        for name in ["android", "release", "macos-1", "apple-device"] {
             write(name);
         }
 
@@ -1361,9 +1486,9 @@ mod tests {
             toml::from_str(&manager.runner_config(&tokens).unwrap()).unwrap();
         assert_eq!(
             rendered["concurrent"].as_integer(),
-            Some(config.host.job_concurrency as i64)
+            Some(config.host.job_concurrency as i64 - 1)
         );
-        let runners = rendered["runners"].as_array().unwrap();
+        let runners = build_registrations(&manager, &tokens);
         assert_eq!(
             runners.len(),
             2 + config.host.job_concurrency,
@@ -1412,7 +1537,7 @@ mod tests {
                     .join("toolchains/shared-bin/kithara-ci"),
             ),
         ];
-        for runner in runners {
+        for runner in &runners {
             let environment = runner["environment"].as_array().unwrap();
             for (prefix, path) in &deployed_inputs {
                 let values: Vec<&str> = environment
@@ -1443,6 +1568,14 @@ mod tests {
                         value.as_str() == Some(manager.cargo_build_jobs_env().as_str())
                     }),
                 "{} has no per-job Cargo CPU budget",
+                runner["name"]
+            );
+            let test_budget = format!("NEXTEST_TEST_THREADS={}", manager.cargo_build_jobs());
+            assert!(
+                environment
+                    .iter()
+                    .any(|value| value.as_str() == Some(test_budget.as_str())),
+                "{} has no per-job test CPU budget",
                 runner["name"]
             );
             let pinned_toolchain = format!("RUSTUP_TOOLCHAIN={}", config.pins.stable_toolchain);
@@ -1481,15 +1614,9 @@ mod tests {
         let process = Process::new(Path::new("/"), BTreeMap::new());
         let manager = RunnerManager::new(&config, &process);
         let files = manager.kache_host_files().expect("the host files render");
-        let rendered: toml::Value = toml::from_str(
-            &manager
-                .runner_config(&tokens(&config))
-                .expect("render runner config"),
-        )
-        .expect("runner config is TOML");
 
         let shared = config.host.host_root.join("cache").join(consts::KACHE_DIR);
-        for runner in rendered["runners"].as_array().expect("runners") {
+        for runner in build_registrations(&manager, &tokens(&config)) {
             let named = shared.join(consts::KACHE_HOST_FILE);
             let store = config
                 .host
@@ -1568,14 +1695,8 @@ mod tests {
         let process = Process::new(Path::new("/"), BTreeMap::new());
         let manager = RunnerManager::new(&config, &process);
         let tokens = tokens(&config);
-        let rendered: toml::Value = toml::from_str(
-            &manager
-                .runner_config(&tokens)
-                .expect("render runner config"),
-        )
-        .expect("runner config is TOML");
 
-        for runner in rendered["runners"].as_array().expect("runners") {
+        for runner in build_registrations(&manager, &tokens) {
             assert!(
                 runner["environment"]
                     .as_array()
@@ -1604,16 +1725,11 @@ mod tests {
         let process = Process::new(Path::new("/"), BTreeMap::new());
         let manager = RunnerManager::new(&config, &process);
         let tokens = tokens(&config);
-        let rendered: toml::Value = toml::from_str(
-            &manager
-                .runner_config(&tokens)
-                .expect("render runner config"),
-        )
-        .expect("runner config is TOML");
 
+        let runners = build_registrations(&manager, &tokens);
         let mut shell_homes = BTreeMap::new();
         let mut shell_sockets = BTreeMap::new();
-        for runner in rendered["runners"].as_array().expect("runners") {
+        for runner in &runners {
             let name = runner["name"].as_str().expect("a runner has a name");
             let environment: Vec<&str> = runner["environment"]
                 .as_array()
@@ -1663,7 +1779,8 @@ mod tests {
         let tokens = tokens(&config);
 
         let runner = manager.runner_config(&tokens).unwrap();
-        for rendered in [&runner] {
+        let device = manager.device_config(&tokens.device).unwrap();
+        for rendered in [&runner, &device] {
             for forbidden in [
                 "tls-ca-file",
                 "tls_ca_file",
@@ -1817,7 +1934,11 @@ mod tests {
         let first = manager.install_runner_agents(&manager.ci_home()).unwrap();
         assert_eq!(
             first,
-            BTreeSet::from(["gitlab-runner", "gitlab-runner-control"])
+            BTreeSet::from([
+                "gitlab-runner",
+                "gitlab-runner-control",
+                "gitlab-runner-device"
+            ])
         );
         let second = manager.install_runner_agents(&manager.ci_home()).unwrap();
         assert!(second.is_empty(), "identical plists must report no change");

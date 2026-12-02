@@ -105,7 +105,6 @@ apple:ios-test:
 apple:ios:
   extends:
     - .apple-job
-    - .apple-device-job
   needs:
     - job: apple:xcframework
       artifacts: true
@@ -191,7 +190,7 @@ apple:test-flash-off:
 # Swift package tests use the debug framework from the producer.
 apple:swift-test:
   extends:
-    - .apple-device-job
+    - .macos-job
     - .rules-integration
     - .judged
   stage: apple

@@ -366,9 +366,19 @@ fn publish_source_layer(process: &Process, tools: &ToolsConfig, kind: &str) -> R
         return Ok(());
     };
     let started = Instant::now();
-    let published =
-        snapshot::publish_sources(process.root(), &cargo_home, &process.target_dir(), &rc)
-            .context("publish the dependency sources");
+    // The publisher owns signal handling until its private Cargo home is removed.
+    let mut command =
+        process.command(env::current_exe().context("resolve source publisher executable")?);
+    command
+        .args(["ci", "cache", "snapshot", "publish-sources", "--cargo-home"])
+        .arg(&cargo_home)
+        .arg("--build")
+        .arg(process.target_dir())
+        .arg("--rc")
+        .arg(&rc);
+    let published = process
+        .run_command(&mut command, "publish dependency sources")
+        .context("publish the dependency sources");
     let took = format!("{:.1} s", started.elapsed().as_secs_f64());
     match &published {
         Ok(()) => {

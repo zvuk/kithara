@@ -1121,6 +1121,12 @@ pub(crate) const MAC_CONTROL_RUNNER: &str = "macos-control";
 pub(crate) const MAC_CONTROL_TAG: &str = "kithara-macos-control";
 /// The name the Mac control registration is issued and configured under.
 pub(crate) const MAC_CONTROL_DESCRIPTION: &str = "kithara-mac-mini-control";
+/// The token file name of the dedicated simulator registration.
+pub(crate) const MAC_DEVICE_RUNNER: &str = "apple-device";
+/// The dedicated simulator registration carries only this tag.
+pub(crate) const MAC_DEVICE_TAG: &str = "kithara-apple-device";
+/// The dedicated simulator registration's GitLab and local name.
+pub(crate) const MAC_DEVICE_DESCRIPTION: &str = "kithara-mac-mini-device";
 /// The `GitLab` token scope that may issue a runner registration.
 pub(crate) const CREATE_RUNNER_SCOPE: &str = "create_runner";
 /// Rustup components installed on the pinned stable toolchain and verified by

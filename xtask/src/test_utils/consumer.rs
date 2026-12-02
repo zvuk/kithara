@@ -18,6 +18,7 @@ pub(super) struct Consumer<'a> {
     pub(super) directory: &'a Path,
     pub(super) capture: &'a Path,
     pub(super) target: &'a Path,
+    pub(super) cargo_home: &'a Path,
 }
 
 pub(crate) fn run(ctx: &Ctx) -> Result<()> {
@@ -38,11 +39,22 @@ pub(crate) fn run(ctx: &Ctx) -> Result<()> {
     let target = tempfile::Builder::new()
         .prefix("test-utils-check-")
         .tempdir_in(&root)?;
+    let shared = match env::var_os("CARGO_HOME") {
+        Some(home) => PathBuf::from(home),
+        None => PathBuf::from(
+            env::var_os("HOME")
+                .or_else(|| env::var_os("USERPROFILE"))
+                .context("Cargo home requires HOME or USERPROFILE")?,
+        )
+        .join(".cargo"),
+    };
+    let cargo_home = cargo::isolated_git_home(&shared)?;
     let consumer = Consumer {
         cancel: &cancel,
         directory: &directory,
         capture: &capture,
         target: target.path(),
+        cargo_home: cargo_home.path(),
     };
     consumer.prepare(&ctx.root)?;
     consumer.instrumentation()?;
@@ -199,6 +211,8 @@ impl Consumer<'_> {
         command
             .current_dir(self.directory)
             .env("CARGO_TARGET_DIR", self.target)
+            .env("CARGO_HOME", self.cargo_home)
+            .env("CARGO_CACHE_AUTO_CLEAN_FREQUENCY", "never")
             .args(args);
         for name in [
             "RUSTFLAGS",

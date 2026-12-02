@@ -71,20 +71,30 @@ Linux Docker worker setup is in [Linux CI host provisioning](ci-linux-host.md).
 
 ### Mac shell workers
 
-One `glrt-...` project runner token per file, mode `0600`, at
-`~/.config/kithara-ci/runner-<name>.token` for `macos-1`, `macos-2`, `android` and
-`release`, tagged to match each lane's `tags:`; keep the release runner
-protected. `configure-runners` writes native shell executors.
+For `job_concurrency = N` (minimum two), `config.toml` admits `N - 1` general
+jobs and `device.toml` reserves one for `apple:ios-test`. Its sole tag is
+`kithara-apple-device`; untagged jobs are refused. Non-simulator Apple and
+framework jobs use the general pool, shared with Android and release.
 
-The control registration (`kithara-macos-control`) runs in a separate runner
-process (`control.toml`, `concurrent = 1`) for jobs that build nothing.
-Provisioning issues `runner-macos-control.token` with `GITLAB_TOKEN` (scope
-`create_runner`) only when the file is absent. It and the periodic agents run
-`shared-bin/kithara-ci`, which `host:replace-binary` replaces when a `main`
-merge changes its code. Apple and
-dependency-audit lanes share the host filesystem and cache roots across jobs.
-Linux and browser placement is selected separately; the Mac has no
-Linux runner, Docker image builder or Colima launch agent.
+General Mac tokens are numbered `macos-1` through `macos-(N-1)`, stored as
+`~/.config/kithara-ci/runner-<name>.token`, mode `0600`. Keep the release
+registration protected. Cargo and nextest share the per-job budget
+`(cores - 1) / N`, rounded down.
+
+Before first enabling the device process, gracefully drain and unload the old
+general runner. Let active jobs finish before activating the new processes.
+
+Control jobs build nothing and use `control.toml` (`concurrent = 1`, tag
+`kithara-macos-control`). Provisioning issues absent `runner-macos-control.token`
+and `runner-apple-device.token` files with `GITLAB_TOKEN` (`create_runner` scope).
+It requires metadata-read access and `CI_PROJECT_ID` to verify exact tags,
+untagged-job policy and project ownership. Drift fails without retagging or
+reissuing. Health monitors general, control and device processes.
+
+Control and periodic agents run `shared-bin/kithara-ci`; `host:replace-binary`
+updates it after relevant main merges. Native Apple and dependency-audit jobs
+share filesystem/cache roots. Linux and browser placement is separate; the Mac
+has no Linux runner, Docker builder or Colima agent.
 
 Set `build_root` when checkouts need a separate storage location from
 `host_root`; every runner uses it for `builds_dir`.
@@ -131,12 +141,12 @@ compiler-cache slot, and the verdict journal locks its read-modify-write
 transaction. Raising the runner limit is a separate host-capacity
 change, not a prerequisite for removing idle time between pipelines.
 
-Native lint, tests and verdict jobs use the shared `kithara-macos` tag so either
+Native lint, tests and verdict jobs use the shared `kithara-macos` tag so a general
 native registration can take them. Each registration retains its own checkout,
 build root and compiler-cache socket. Framework packaging also uses the common
 native pool; bindings, staging and Xcode DerivedData stay in each job's
-checkout. Simulator/server work retains
-`kithara-macos-2` through shutdown and device deletion.
+checkout. Simulator/server work retains the dedicated `kithara-apple-device`
+registration through shutdown and device deletion.
 
 Host-shell registrations run the installed host preflight before fetching sources.
 It reclaims and reports pressure; the job's own gate, which waits and reclaims,
@@ -188,6 +198,11 @@ That excludes concurrent source mutations and garbage collection while existing
 compiler readers continue. The publisher fetches before taking the lock and
 releases it before uploading the completed archive.
 
+Private Cargo homes retain registry/configuration sharing while isolating Git and
+usage metadata. Source publication supervises cancellation and records shared-home
+presence only after restoration. Cleanup protects installed Cargo.lock pins and
+live readers under both source locks, invalidating presence when pruning old Git.
+
 Before its compiler daemon stops, a lane retains sanitized observations in
 a job-keyed file under `.ci-artifacts/cache/`. The report separates kache and sccache, records
 the checkout revision and available step/cache costs, and carries bounded
@@ -236,29 +251,17 @@ Docker init propagates stop signals.
 Refresh `/etc/kithara-ci/cache-compose/source`, retain the previous tree as
 `source.before-<stamp>`, and rebuild to deploy changed bucket policy.
 
-Which copy a running stack was actually started from is a question to ask the
-stack, not this page:
+Verify the running stack's actual source before deploying policy:
 
 ```
 docker inspect kithara-ci-cache \
   --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}'
 ```
 
-On 2026-09-23 it answered `/mnt/sdb1/kithara-ci/worktrees/pr362-proof-44320e421`
-
-- a checkout a pull request had left behind, two weeks stale - so refreshing the
-  deployment copy had been changing nothing the server ran. The stack was
-  recreated from the deployment copy with its image rebuilt, and the environment
-  it is started with now lives beside it as `linux.env`.
-
-A policy added in the repository therefore does not reach the server by being
-merged. `source-snapshots/` was added to the non-trusted statement on
-2026-09-22 while the host still carried its copy from 2026-09-09: every branch
-scope was refused the listing of the dependency source layer, and every branch
-job fetched its dependencies from the public internet instead. The layer was
-there the whole time. The refusal named the bucket with an empty key, which is
-what a `ListBucket` denial always looks like - so it read as a broken client
-rather than a policy that had never been updated.
+Recreate the stack from the deployment copy and its complete `linux.env`; changing
+an unused copy changes nothing at runtime. Merging policy also does not deploy it.
+A source-layer listing denied at an empty bucket key is a `ListBucket` policy
+failure; it does not prove that the snapshot is absent.
 
 Quotas are per scope, written in the host's environment file as a whole number
 of KiB, MiB, GiB or TiB. The evictor reads them when the stack starts and keeps
