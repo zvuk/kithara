@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_platform::sync::Mutex;
 use ort::{
+    Error,
     environment::Environment,
     ep::CUDA,
     session::{
@@ -41,11 +42,11 @@ impl CudaModel {
                 .with_tf32(false)
                 .build()
                 .error_on_failure()])
-            .map_err(ort::Error::from)?
+            .map_err(Error::from)?
             .with_optimization_level(GraphOptimizationLevel::Level3)
-            .map_err(ort::Error::from)?
+            .map_err(Error::from)?
             .with_intra_threads(1)
-            .map_err(ort::Error::from)?)
+            .map_err(Error::from)?)
     }
 
     pub(crate) fn run<S>(

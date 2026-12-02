@@ -66,25 +66,6 @@ impl SignalsmithElastic {
         Self::prepare_stretch(config).map(|(_, capabilities)| capabilities)
     }
 
-    fn prepare_stretch<S>(
-        config: &ElasticConfig<S>,
-    ) -> Result<(Stretch, ElasticCapabilities), ElasticError> {
-        let channels = u32::try_from(config.channels())
-            .map_err(|_| ElasticError::ChannelCountOutOfRange(config.channels()))?;
-        let (mut inner, latency) = engine(
-            config.sample_rate(),
-            channels,
-            *config.backends().signalsmith(),
-        )?;
-        inner.set_transpose_factor(1.0, None);
-        let capabilities = ElasticCapabilities::new(
-            config.shape(),
-            latency,
-            crate::BackendCapabilities::RATE.union(crate::BackendCapabilities::KEYLOCK),
-        );
-        Ok((inner, capabilities))
-    }
-
     fn flush_native(
         &mut self,
         output: &mut [f32],
@@ -158,6 +139,25 @@ impl SignalsmithElastic {
             };
         }
         Ok(ElasticDrain::new(rendered_frames, false))
+    }
+
+    fn prepare_stretch<S>(
+        config: &ElasticConfig<S>,
+    ) -> Result<(Stretch, ElasticCapabilities), ElasticError> {
+        let channels = u32::try_from(config.channels())
+            .map_err(|_| ElasticError::ChannelCountOutOfRange(config.channels()))?;
+        let (mut inner, latency) = engine(
+            config.sample_rate(),
+            channels,
+            *config.backends().signalsmith(),
+        )?;
+        inner.set_transpose_factor(1.0, None);
+        let capabilities = ElasticCapabilities::new(
+            config.shape(),
+            latency,
+            crate::BackendCapabilities::RATE.union(crate::BackendCapabilities::KEYLOCK),
+        );
+        Ok((inner, capabilities))
     }
 
     fn terminal_output_frames(&self, request: ElasticRequest) -> Result<usize, ElasticError> {

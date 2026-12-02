@@ -12,6 +12,7 @@ use clap::Args;
 use kithara_devtools_context::{
     Ctx,
     common::{project::ProjectConfig, scope::Scope},
+    util::ensure_clean_tree,
 };
 use kithara_devtools_ratchet::{
     baseline::Baseline,
@@ -77,12 +78,12 @@ pub fn run(
 
     let fix_scan = Scan::new(&workspace_root);
     let ctx = Context {
-        workspace_root: &workspace_root,
         metadata,
+        redundant_accessors,
+        workspace_root: &workspace_root,
         config: &config,
         scope: &scope,
         scan: &fix_scan,
-        redundant_accessors,
     };
 
     let registry = registry();
@@ -271,11 +272,7 @@ fn run_fix(
     ctx: &Context<'_>,
     allow_dirty: bool,
 ) -> Result<()> {
-    kithara_devtools_context::util::ensure_clean_tree(
-        ctx.workspace_root,
-        allow_dirty,
-        "xtask lint idioms",
-    )?;
+    ensure_clean_tree(ctx.workspace_root, allow_dirty, "xtask lint idioms")?;
     let mut writes = 0;
     let mut changes = Vec::new();
     let mut skipped = Vec::new();
@@ -502,9 +499,9 @@ mod tests {
         let scope = Scope::default().with_metadata(&metadata);
         let scan = Scan::new(workspace_root);
         let ctx = Context {
+            workspace_root,
             config: &config,
             metadata: &metadata,
-            workspace_root,
             scan: &scan,
             scope: &scope,
             redundant_accessors: fake_redundant_accessors,

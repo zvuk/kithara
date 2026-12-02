@@ -2,6 +2,8 @@ use std::collections::HashMap;
 
 use kithara_bufpool::{HasPool, PoolRegion, SampleBuffer};
 use num_traits::cast::ToPrimitive;
+#[cfg(feature = "cuda")]
+use ort::environment::Environment;
 use smallvec::smallvec;
 
 #[cfg(feature = "cuda")]
@@ -41,7 +43,7 @@ impl BeatPredictor {
     pub(crate) fn new(
         bytes: &[u8],
         config: &BeatConfig,
-        #[cfg(feature = "cuda")] environment: Option<&ort::environment::Environment>,
+        #[cfg(feature = "cuda")] environment: Option<&Environment>,
     ) -> Result<Self, BeatError> {
         Ok(Self {
             model: match config.backend() {
