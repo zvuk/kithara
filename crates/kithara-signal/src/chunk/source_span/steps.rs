@@ -5,6 +5,7 @@ use super::{
     mapping::{Mapping, Rational},
     ratio::Ratio,
 };
+use crate::consts;
 
 /// One output frame's exact source coordinate: the decoded-source frame it
 /// falls in, the fraction past that frame, and the source advance to the next
@@ -34,12 +35,15 @@ struct RationalSteps {
     whole: u128,
     rest: u128,
     denominator: u128,
+    den_is_pow2: bool,
     scale: f64,
     step: u128,
     step_whole: u128,
     step_rest: u128,
     advance: f64,
     change: i128,
+    change_whole: u128,
+    change_rest: u128,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -71,11 +75,28 @@ impl SourceSteps {
     }
 }
 
-impl RationalSteps {
-    fn u128_to_f64(value: u128) -> Option<f64> {
-        u64::try_from(value).map_or_else(|_| value.to_f64(), |small| small.to_f64())
-    }
+fn u128_to_f64(value: u128) -> Option<f64> {
+    u64::try_from(value).map_or_else(|_| value.to_f64(), |small| small.to_f64())
+}
 
+fn pow2_neg_f64(shift: u32) -> f64 {
+    f64::from_bits(u64::from(consts::F64_EXP_BIAS - shift) << consts::F64_MANTISSA_BITS)
+}
+
+fn div_rem_by_denominator(value: u128, denominator: u128, den_is_pow2: bool) -> (u128, u128) {
+    if value == 0 {
+        (0, 0)
+    } else if den_is_pow2 {
+        (
+            value >> denominator.trailing_zeros(),
+            value & (denominator - 1),
+        )
+    } else {
+        (value / denominator, value % denominator)
+    }
+}
+
+impl RationalSteps {
     fn new(
         Rational {
             numerator,
@@ -85,18 +106,40 @@ impl RationalSteps {
         }: Rational,
     ) -> Option<Self> {
         let denominator = denominator.get();
-        let scale = Self::u128_to_f64(denominator)?;
-        let advance = Self::u128_to_f64(step)? / scale;
-        Some(Self {
-            whole: numerator / denominator,
-            rest: numerator % denominator,
+        let den_is_pow2 = denominator.is_power_of_two();
+        let scale = if den_is_pow2 {
+            pow2_neg_f64(denominator.trailing_zeros())
+        } else {
+            u128_to_f64(denominator)?
+        };
+        let (whole, rest) = div_rem_by_denominator(numerator, denominator, den_is_pow2);
+        let (step_whole, step_rest) = div_rem_by_denominator(step, denominator, den_is_pow2);
+        let (change_whole, change_rest) =
+            div_rem_by_denominator(step_change.unsigned_abs(), denominator, den_is_pow2);
+        let mut cursor = Self {
+            whole,
+            rest,
             denominator,
+            den_is_pow2,
             scale,
             step,
-            step_whole: step / denominator,
-            step_rest: step % denominator,
-            advance,
+            step_whole,
+            step_rest,
+            advance: 0.0,
             change: step_change,
+            change_whole,
+            change_rest,
+        };
+        cursor.advance = cursor.fraction_of(step)?;
+        Some(cursor)
+    }
+
+    fn fraction_of(&self, value: u128) -> Option<f64> {
+        let value = u128_to_f64(value)?;
+        Some(if self.den_is_pow2 {
+            value * self.scale
+        } else {
+            value / self.scale
         })
     }
 
@@ -104,7 +147,7 @@ impl RationalSteps {
         let fraction = if self.rest == 0 {
             0.0
         } else {
-            Self::u128_to_f64(self.rest)? / self.scale
+            self.fraction_of(self.rest)?
         };
         let item = SourceStep {
             frame: u64::try_from(self.whole).ok()?,
@@ -112,10 +155,12 @@ impl RationalSteps {
             advance: self.advance,
         };
         self.whole = self.whole.checked_add(self.step_whole)?;
-        self.rest += self.step_rest;
-        if self.rest >= self.denominator {
-            self.rest -= self.denominator;
+        let headroom = self.denominator - self.rest;
+        if self.step_rest >= headroom {
+            self.rest = self.step_rest - headroom;
             self.whole = self.whole.checked_add(1)?;
+        } else {
+            self.rest += self.step_rest;
         }
         if self.change != 0 {
             self.accelerate()?;
@@ -126,14 +171,27 @@ impl RationalSteps {
     /// A ramp changes the step by a constant every frame.
     fn accelerate(&mut self) -> Option<()> {
         let change = self.change.unsigned_abs();
-        self.step = if self.change < 0 {
-            self.step.checked_sub(change)?
+        if self.change < 0 {
+            self.step = self.step.checked_sub(change)?;
+            self.step_whole -= self.change_whole;
+            if self.step_rest >= self.change_rest {
+                self.step_rest -= self.change_rest;
+            } else {
+                self.step_whole -= 1;
+                self.step_rest += self.denominator - self.change_rest;
+            }
         } else {
-            self.step.checked_add(change)?
-        };
-        self.step_whole = self.step / self.denominator;
-        self.step_rest = self.step % self.denominator;
-        self.advance = Self::u128_to_f64(self.step)? / self.scale;
+            self.step = self.step.checked_add(change)?;
+            self.step_whole += self.change_whole;
+            let headroom = self.denominator - self.step_rest;
+            if self.change_rest >= headroom {
+                self.step_rest = self.change_rest - headroom;
+                self.step_whole += 1;
+            } else {
+                self.step_rest += self.change_rest;
+            }
+        }
+        self.advance = self.fraction_of(self.step)?;
         Some(())
     }
 }
