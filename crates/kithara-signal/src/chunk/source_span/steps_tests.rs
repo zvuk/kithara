@@ -385,3 +385,216 @@ fn non_bit_exact_boundary(#[case] mapping: Mapping, #[case] expectation: Boundar
         }
     }
 }
+
+struct Rng {
+    state: u64,
+}
+
+impl Rng {
+    const fn new(seed: u64) -> Self {
+        Self { state: seed }
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        self.state = self.state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    fn next_u128(&mut self) -> u128 {
+        let hi = u128::from(self.next_u64());
+        let lo = u128::from(self.next_u64());
+        (hi << 64) | lo
+    }
+
+    fn range(&mut self, upper: u64) -> u64 {
+        if upper == 0 {
+            0
+        } else {
+            self.next_u64() % upper
+        }
+    }
+}
+
+#[kithara::test]
+#[case::pow2_unit(Mapping::Rational(Rational { numerator: 0, denominator: NonZeroU128::MIN, step: 1, step_change: 0 }), 32)]
+#[case::pow2_q32(Mapping::Rational(Rational { numerator: (1u128 << 32) + 7, denominator: nz128(1 << 32), step: (3u128 << 31) + 5, step_change: 13 }), 64)]
+#[case::pow2_wide_90(Mapping::Rational(Rational { numerator: (6_912_000_000u128 << 90) + 1, denominator: nz128(1 << 90), step: 1u128 << 90, step_change: 1 }), 64)]
+#[case::pow2_wide_96(Mapping::Rational(Rational { numerator: (1u128 << 96) - 1, denominator: nz128(1 << 96), step: (1u128 << 96) + 3, step_change: -1 }), 32)]
+#[case::pow2_max_127(Mapping::Rational(Rational { numerator: (1u128 << 127) - 5, denominator: nz128(1 << 127), step: (1u128 << 127) - 7, step_change: 3 }), 16)]
+#[case::odd_small(Mapping::Rational(Rational { numerator: 100, denominator: nz128(3), step: 5, step_change: -1 }), 10)]
+#[case::decel_hits_zero_then_underflows(Mapping::Rational(Rational { numerator: 2, denominator: nz128(7), step: 3, step_change: -1 }), 8)]
+#[case::step_change_i128_min(Mapping::Rational(Rational { numerator: 9, denominator: nz128(13), step: (1u128 << 127) + 5, step_change: i128::MIN }), 4)]
+#[case::step_change_i128_max(Mapping::Rational(Rational { numerator: 9, denominator: nz128(13), step: 5, step_change: i128::MAX }), 4)]
+#[case::whole_u64_max_then_r1_fail(Mapping::Rational(Rational { numerator: u128::from(u64::MAX), denominator: NonZeroU128::MIN, step: 1, step_change: 0 }), 4)]
+#[case::whole_u128_max_r2_fail(Mapping::Rational(Rational { numerator: u128::MAX, denominator: NonZeroU128::MIN, step: 1, step_change: 0 }), 3)]
+#[case::carry_r3_fail(Mapping::Rational(Rational { numerator: u128::MAX, denominator: nz128(2), step: 1, step_change: 0 }), 4)]
+#[case::declining_r4_fail_post_state(Mapping::Rational(Rational { numerator: 0, denominator: NonZeroU128::MIN, step: 1, step_change: -2 }), 4)]
+#[case::standing_zero_step(Mapping::Rational(Rational { numerator: 5, denominator: nz128(3), step: 0, step_change: 0 }), 8)]
+#[case::wide_u128_max_non_wrapping(Mapping::Rational(Rational { numerator: 5, denominator: nz128(u128::MAX), step: (1u128 << 124) + 11, step_change: -7 }), 8)]
+fn rational_edge_and_failure_parity(#[case] mapping: Mapping, #[case] steps: u64) {
+    assert_mapping_matches_oracle(mapping, steps, "rational_edge");
+}
+
+#[kithara::test]
+#[case::accelerating_audio_100k(100_000, 44_100 * 1024, 44_100 * 1024, 17)]
+#[case::decelerating_audio_100k(100_000, 44_100 * 1024, 2 * 44_100 * 1024, -17)]
+#[case::accelerating_pow2_100k(100_000, 1u128 << 32, 1u128 << 32, 9_999)]
+fn rational_long_ramp_parity(
+    #[case] frames: u64,
+    #[case] denominator: u128,
+    #[case] step: u128,
+    #[case] change: i128,
+) {
+    let steps = if cfg!(miri) { 64 } else { frames };
+    let mapping = Mapping::Rational(Rational {
+        numerator: denominator * 17 + 5,
+        denominator: nz128(denominator),
+        step,
+        step_change: change,
+    });
+    assert_mapping_matches_oracle(mapping, steps, "long_ramp");
+}
+
+#[kithara::test]
+fn rational_compositions_and_wire_roundtrip_parity() {
+    let base = SourceSpan::try_from((100, 50, 3, nz128(105), rate_44k(), 64)).expect("base ramp");
+    let first = base.for_output_range(0..19).expect("first half");
+    let second = base.for_output_range(19..64).expect("second half");
+    let joined = first.followed_by(second).expect("joined");
+    assert_eq!(joined, base);
+
+    let mut joined_steps = joined.source_steps().expect("joined steps");
+    let mut first_steps = first.source_steps().expect("first steps");
+    let mut second_steps = second.source_steps().expect("second steps");
+    for idx in 0..19 {
+        assert_eq!(
+            step_bits(joined_steps.next_step()),
+            step_bits(first_steps.next_step()),
+            "joined vs first at {idx}",
+        );
+    }
+    for idx in 19..64 {
+        assert_eq!(
+            step_bits(joined_steps.next_step()),
+            step_bits(second_steps.next_step()),
+            "joined vs second at {idx}",
+        );
+    }
+
+    let nested = base
+        .for_output_range(5..55)
+        .expect("outer slice")
+        .for_output_range(7..33)
+        .expect("inner slice");
+    let scaled = base
+        .scaled_from((100, nz128(105)), (2, nz128(5)), (147, nz128(160)))
+        .expect("scaled ramp");
+    let constant = SourceSpan::try_from((17, 5, nz128(3), rate_48k(), 48)).expect("constant");
+    let rebased = constant.rebase_output(10, 37).expect("rebased");
+    let mapped = constant
+        .map_output_span(0, SourceSpan::new(0, 48, rate_44k(), 48).expect("phys"))
+        .expect("mapped 147/160");
+    let empty = base.for_output_range(12..12).expect("empty slice");
+
+    for (label, span) in [
+        ("base", base),
+        ("nested", nested),
+        ("scaled", scaled),
+        ("rebased", rebased),
+        ("mapped", mapped),
+        ("empty", empty),
+    ] {
+        assert_span_matches_oracle(span, 4, label);
+        let words: [u64; 24] = span.into();
+        let restored = SourceSpan::try_from(words).expect("wire roundtrip");
+        assert_span_matches_oracle(restored, 4, "wire_roundtrip");
+    }
+}
+
+#[kithara::test]
+fn rational_randomized_property_parity() {
+    let mut rng = Rng::new(0x51a1_e700_0000_0001);
+    let cases = if cfg!(miri) { 16 } else { 512 };
+    let den_choices: [u128; 10] = [
+        1,
+        2,
+        3,
+        7,
+        160,
+        44_100 * 1024,
+        1u128 << 32,
+        1u128 << 90,
+        1u128 << 127,
+        u128::MAX,
+    ];
+    for case_idx in 0..cases {
+        let den = den_choices[usize::try_from(rng.range(10)).expect("den idx")];
+        let frames = rng.range(24) + 1;
+        let max_num = if den > (u128::MAX / 4) {
+            den - 1
+        } else {
+            den.saturating_mul(u128::from(rng.range(1_000) + 1))
+        };
+        let numerator = if max_num == 0 {
+            0
+        } else {
+            rng.next_u128() % max_num
+        };
+        let step = if den > (u128::MAX / 4) {
+            rng.next_u128() % den
+        } else {
+            rng.next_u128() % den.saturating_mul(4).max(1)
+        };
+        let change_mag = if rng.range(3) == 0 {
+            0
+        } else {
+            rng.next_u128() % (den / 4 + 1).max(1)
+        };
+        let step_change = if change_mag == 0 {
+            0
+        } else {
+            let signed = i128::try_from(change_mag.min(i128::MAX.unsigned_abs())).expect("i128");
+            if rng.range(2) == 0 { signed } else { -signed }
+        };
+
+        let rational = Rational {
+            numerator,
+            denominator: nz128(den),
+            step,
+            step_change,
+        };
+        if den > (u128::MAX / 2) + 1 {
+            let count = usize::try_from(frames + 2).expect("count");
+            let expected = exact_rational_carry_sequence(rational, count);
+            let mut actual = SourceSteps::new(Mapping::Rational(rational)).expect("wide rational");
+            for (idx, want) in expected.into_iter().enumerate() {
+                assert_eq!(
+                    step_bits(actual.next_step()),
+                    want,
+                    "wide rational case {case_idx} step {idx}",
+                );
+            }
+            continue;
+        }
+
+        assert_mapping_matches_oracle(Mapping::Rational(rational), frames + 2, "prop_rational");
+
+        if let Ok(span) =
+            SourceSpan::try_from((numerator, step, step_change, nz128(den), rate_48k(), frames))
+        {
+            assert_span_matches_oracle(span, 2, "prop_span");
+            let split = rng.range(frames + 1);
+            if let Some(sliced) = span.for_output_range(split..frames) {
+                assert_span_matches_oracle(sliced, 2, "prop_sliced");
+            }
+            if let Some(scaled) =
+                span.scaled_from((0, NonZeroU128::MIN), (3, nz128(5)), (147, nz128(160)))
+            {
+                assert_span_matches_oracle(scaled, 2, "prop_scaled");
+            }
+        }
+    }
+}
