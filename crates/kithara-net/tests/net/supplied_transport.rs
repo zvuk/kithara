@@ -16,7 +16,8 @@ use kithara_platform::{
     tokio::sync::oneshot,
 };
 #[cfg(feature = "flash")]
-use kithara_test_utils::{cancel_token, kithara};
+use kithara_test_utils::cancel_token;
+use kithara_test_utils::kithara;
 #[cfg(feature = "flash")]
 use url::Url;
 
@@ -119,8 +120,7 @@ fn url(path: &str) -> Url {
     Url::parse(&format!("http://fixture.invalid{path}")).unwrap()
 }
 
-#[cfg(feature = "flash")]
-#[kithara::test(tokio, flash(true))]
+#[kithara::test(tokio, feature = "flash")]
 #[case::headers("/head", Duration::from_secs(2), Duration::from_secs(3), b"head")]
 #[case::fragments(
     "/head#ignored",
@@ -152,8 +152,7 @@ async fn modeled_latency_spends_virtual_time(
     assert_eq!(requests.load(Ordering::SeqCst), 1);
 }
 
-#[cfg(feature = "flash")]
-#[kithara::test(tokio, flash(true))]
+#[kithara::test(tokio, feature = "flash")]
 #[case::headers("/head")]
 #[case::chunks("/body")]
 async fn modeled_latency_can_exceed_inactivity(#[case] path: &str) {
@@ -170,8 +169,7 @@ async fn modeled_latency_can_exceed_inactivity(#[case] path: &str) {
     assert_eq!(requests.load(Ordering::SeqCst), 1);
 }
 
-#[cfg(feature = "flash")]
-#[kithara::test(tokio, flash(true))]
+#[kithara::test(tokio, feature = "flash")]
 #[case::empty("/error-empty", String::new())]
 #[case::long("/error-long", format!("{}\u{2026}(truncated, 201 chars total)", "\u{0416}".repeat(200)))]
 #[case::stalled("/error-stall", String::new())]
@@ -184,8 +182,7 @@ async fn refused_body_has_one_diagnostic_contract(#[case] path: &str, #[case] ex
     );
 }
 
-#[cfg(feature = "flash")]
-#[kithara::test(tokio, flash(true))]
+#[kithara::test(tokio, feature = "flash")]
 async fn derived_handles_retain_the_supplied_transport() {
     let (client, requests) = client(Duration::from_secs(3));
     let arrivals = Arc::new(Arrivals::default());
@@ -212,8 +209,7 @@ async fn derived_handles_retain_the_supplied_transport() {
     assert_eq!(requests.load(Ordering::SeqCst), 5);
 }
 
-#[cfg(feature = "flash")]
-#[kithara::test(tokio)]
+#[kithara::test(tokio, feature = "flash")]
 #[case::get_headers("GET", "/head")]
 #[case::post_headers("POST", "/head")]
 #[case::head_headers("HEAD", "/head")]
