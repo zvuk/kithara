@@ -12,12 +12,13 @@ use super::super::{
     Queue, Transition,
     command::play_error,
     slots::{LoadState, Role},
-    types::{Continuation, SeekPosition, Target},
+    types::{Continuation, SeekPosition, Target, TargetBound},
 };
 use crate::{AdvanceReason, QueueError, QueueEvent, RepeatMode, TrackSource, TrackStatus};
 
 #[derive(Clone, Copy)]
 pub(in crate::queue) struct TransitionRequest {
+    pub(in crate::queue) at: When<SessionFrame>,
     pub(in crate::queue) id: TrackId,
     pub(in crate::queue) transition: Transition,
     pub(in crate::queue) reason: AdvanceReason,
@@ -58,6 +59,7 @@ where
         self.tracks.stage_source(id, source, position)?;
         let result = self.request_transition(
             TransitionRequest {
+                at: When::Next,
                 id,
                 transition: Transition::None,
                 reason: AdvanceReason::UserSelect,
@@ -92,11 +94,23 @@ where
         &mut self,
         transition: Transition,
         reason: AdvanceReason,
-        auto: bool,
+        at: When<SessionFrame>,
         playing: bool,
         output: Option<&OutputSnapshot>,
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, QueueError> {
+        let auto = matches!(
+            reason,
+            AdvanceReason::NaturalEof | AdvanceReason::TrackFailed
+        );
+        if let When::At(frame) = at
+            && frame < self.earliest()?
+        {
+            return Err(PlayError::Late.into());
+        }
+        if at == When::Deferred {
+            return Err(PlayError::Untimed.into());
+        }
         let ids = self.selectable_ids();
         let wrap = self.navigation.repeat_mode() == RepeatMode::All;
         let cursor = self.navigation_cursor();
@@ -112,13 +126,20 @@ where
             ),
         };
         let Some(id) = next else {
+            if matches!(at, When::At(_)) {
+                return Err(PlayError::NotReady.into());
+            }
             if auto {
                 self.announce(QueueEvent::QueueEnded);
             }
             return Ok(None);
         };
+        if let When::At(frame) = at {
+            self.check_next_at(id, frame)?;
+        }
         self.request_transition(
             TransitionRequest {
+                at,
                 id,
                 transition,
                 reason,
@@ -130,6 +151,30 @@ where
         )
     }
 
+    fn check_next_at(&self, id: TrackId, frame: SessionFrame) -> Result<(), PlayError> {
+        if self.pending_handover.is_some() && self.target.is_some_and(|target| !target.auto) {
+            return Err(PlayError::NotReady);
+        }
+        let prepared = self
+            .active
+            .iter()
+            .filter(|active| {
+                active.item == id && matches!(active.role, Role::Incoming | Role::Preloaded)
+            })
+            .map(|active| &active.track)
+            .chain(
+                self.active
+                    .parked_iter()
+                    .filter(|parked| parked.item == id)
+                    .map(|parked| &parked.track),
+            )
+            .any(|track| track.entry(Bound::AtOrAfter(frame)) == Some(frame));
+        if !prepared {
+            return Err(PlayError::NotReady);
+        }
+        Ok(())
+    }
+
     pub(in crate::queue) fn request_transition(
         &mut self,
         request: TransitionRequest,
@@ -137,6 +182,7 @@ where
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, QueueError> {
         let TransitionRequest {
+            at,
             id,
             transition,
             reason,
@@ -153,16 +199,23 @@ where
                 self.cancel_target(out)?;
             }
             return self
-                .transport(TrackCommand::Play { at: When::Next }, out)
+                .transport(TrackCommand::Play { at }, out)
                 .map_err(Into::into);
         }
         if !auto && !failed && self.target.is_some_and(|target| target.to == id) {
             return self.retarget_request(request, settings, out);
         }
-        let bound = match self.clock {
-            None => None,
-            Some(_) if auto && reason == AdvanceReason::NaturalEof => self.auto_bound(settings)?,
-            Some((now, delivery)) => Some(Bound::AtOrAfter(now + delivery)),
+        let bound = match at {
+            When::At(frame) => Some(TargetBound::At(frame)),
+            When::Next => match self.clock {
+                None => None,
+                Some(_) if auto && reason == AdvanceReason::NaturalEof => {
+                    self.auto_bound(settings)?
+                }
+                Some((now, delivery)) => Some(Bound::AtOrAfter(now + delivery)),
+            }
+            .map(TargetBound::Flexible),
+            When::Deferred => return Err(PlayError::Untimed.into()),
         };
         self.begin_transition(request, settings, bound, output, out)
     }
@@ -188,6 +241,7 @@ where
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, QueueError> {
         let TransitionRequest {
+            at,
             id,
             transition,
             reason,
@@ -202,7 +256,10 @@ where
             target.auto = false;
             target.bound = self
                 .clock
-                .map(|(now, delivery)| Bound::AtOrAfter(now + delivery));
+                .map(|(now, delivery)| TargetBound::Flexible(Bound::AtOrAfter(now + delivery)));
+        }
+        if let When::At(frame) = at {
+            target.bound = Some(TargetBound::At(frame));
         }
         target.set_playing(playing);
         target.settings = settings;
@@ -222,7 +279,7 @@ where
         &mut self,
         request: TransitionRequest,
         settings: CrossfadeSettings,
-        bound: Option<Bound>,
+        bound: Option<TargetBound>,
         output: Option<&OutputSnapshot>,
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, QueueError> {
@@ -232,6 +289,7 @@ where
             reason,
             auto,
             playing,
+            ..
         } = request;
         self.cancel_target(out)?;
         if !auto {
@@ -293,7 +351,7 @@ where
         }
         let earliest = self.earliest()?;
         Ok(self.target.is_some_and(
-            |target| matches!(target.bound, Some(Bound::AtOrAfter(frame)) if frame <= earliest),
+            |target| matches!(target.bound, Some(TargetBound::Flexible(Bound::AtOrAfter(frame))) if frame <= earliest),
         ))
     }
 }
@@ -314,7 +372,7 @@ where
             && !target.auto
             && target.bound.is_none()
         {
-            target.bound = Some(Bound::AtOrAfter(now + delivery));
+            target.bound = Some(TargetBound::Flexible(Bound::AtOrAfter(now + delivery)));
         }
         let Some(target) = self.target.filter(|target| {
             target.stale.is_none()
@@ -506,11 +564,12 @@ where
         Ok(sent)
     }
 
-    fn target_entry_bound(&mut self, target: Target) -> Result<Option<Bound>, PlayError> {
+    fn target_entry_bound(&mut self, target: Target) -> Result<Option<TargetBound>, PlayError> {
         let bound = if target.auto && target.reason == AdvanceReason::NaturalEof {
             let Some(bound) = self.auto_bound(target.settings)? else {
                 return Ok(None);
             };
+            let bound = TargetBound::Flexible(bound);
             self.target.as_mut().ok_or(PlayError::NotReady)?.bound = Some(bound);
             bound
         } else if target.reason == AdvanceReason::RemovedCurrent
@@ -519,7 +578,7 @@ where
                 Some(Continuation::Removal { applied: true, .. })
             )
         {
-            let bound = Bound::AtOrAfter(self.earliest()?);
+            let bound = TargetBound::Flexible(Bound::AtOrAfter(self.earliest()?));
             self.target.as_mut().ok_or(PlayError::NotReady)?.bound = Some(bound);
             bound
         } else {
@@ -528,13 +587,26 @@ where
         Ok(Some(bound))
     }
 
-    /// Step 3: a deadline entry may not precede what this pass can deliver.
-    pub(in crate::queue) fn transition_entry(
+    /// Resolve an exact start or a flexible deadline against this pass.
+    fn transition_entry(
         &self,
         index: usize,
-        bound: Bound,
+        bound: TargetBound,
     ) -> Result<Option<SessionFrame>, PlayError> {
         let earliest = self.earliest()?;
+        let bound = match bound {
+            TargetBound::Flexible(bound) => bound,
+            TargetBound::At(frame) => {
+                if frame < earliest {
+                    return Err(PlayError::Late);
+                }
+                let track = &self.active.get(index).ok_or(PlayError::NoActiveSlot)?.track;
+                if track.entry(Bound::AtOrAfter(frame)) != Some(frame) {
+                    return Err(PlayError::NotReady);
+                }
+                return Ok(Some(frame));
+            }
+        };
         let active = self.active.get(index).ok_or(PlayError::NoActiveSlot)?;
         if self.tracks.is_changing_source(active.item)
             && let Bound::AtOrAfter(frame) = bound

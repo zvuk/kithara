@@ -7,6 +7,7 @@ use super::*;
 use crate::{
     AdvanceReason, CrossfadeSettings, QueueSettingsChange, Transition,
     mock::{fixture_uri, seed_fixture},
+    queue::types::TargetBound,
 };
 
 struct HandoverRig {
@@ -575,7 +576,7 @@ impl HandoverRig {
             queue.next_target(
                 Transition::None,
                 AdvanceReason::NaturalEof,
-                true,
+                When::Next,
                 true,
                 Some(&mock::output(None).get()),
                 out,
@@ -1758,7 +1759,7 @@ async fn a_repeat_receipt_names_the_new_slot_of_the_same_item(
         queue.next_target(
             Transition::None,
             AdvanceReason::NaturalEof,
-            true,
+            When::Next,
             true,
             Some(&mock::output(None).get()),
             out,
@@ -2374,7 +2375,9 @@ async fn manual_next_enters_the_prepared_automatic_successor_before_eof(
     assert_eq!(automatic.to, rig.ids[1]);
     assert!(automatic.auto);
     assert_eq!(automatic.reason, AdvanceReason::NaturalEof);
-    assert!(matches!(automatic.bound, Some(Bound::AtOrBefore(at)) if at > SessionFrame::new(256)));
+    assert!(
+        matches!(automatic.bound, Some(TargetBound::Flexible(Bound::AtOrBefore(at))) if at > SessionFrame::new(256))
+    );
     let pending = rig.queue.pending_handover.expect("future native entry");
     let slot = rig.slot(1);
     let mut receiver = rig.queue.control().subscribe::<QueueEvent>();
@@ -2382,8 +2385,11 @@ async fn manual_next_enters_the_prepared_automatic_successor_before_eof(
     assert_eq!(rig.queue.navigation_cursor(), Some(rig.ids[1]));
     assert_eq!(rig.queue.navigation.prev(&rig.ids), None);
 
-    rig.apply(QueueCommand::Next(Transition::Crossfade))
-        .expect("manual next");
+    rig.apply(QueueCommand::Next {
+        transition: Transition::Crossfade,
+        at: When::Next,
+    })
+    .expect("manual next");
     let manual = rig.queue.target.expect("manual successor");
     assert_eq!(
         (manual.to, manual.auto, manual.reason),
@@ -2456,8 +2462,11 @@ async fn manual_next_uses_an_accepted_manual_target_as_its_cursor(
             .is_some_and(|target| !target.auto && target.to == rig.ids[1])
     );
     assert_eq!(rig.queue.navigation_cursor(), Some(rig.ids[1]));
-    rig.apply(QueueCommand::Next(Transition::Crossfade))
-        .expect("next after accepted manual B");
+    rig.apply(QueueCommand::Next {
+        transition: Transition::Crossfade,
+        at: When::Next,
+    })
+    .expect("next after accepted manual B");
     assert!(
         rig.queue
             .target
@@ -2484,8 +2493,11 @@ async fn manual_next_preserves_an_already_applied_automatic_successor(
     let slot = rig.slot(1);
     let mut receiver = rig.queue.control().subscribe::<QueueEvent>();
 
-    rig.apply(QueueCommand::Next(Transition::Crossfade))
-        .expect("manual next while the automatic receipt is held");
+    rig.apply(QueueCommand::Next {
+        transition: Transition::Crossfade,
+        at: When::Next,
+    })
+    .expect("manual next while the automatic receipt is held");
     rig.settle(applied);
     crate::mock::finish(&mut rig.queue, &mut rig.deck);
 
@@ -2590,7 +2602,7 @@ async fn a_changed_projected_end_only_withdraws_a_timed_handover(
                 Transition::Crossfade
             },
             AdvanceReason::NaturalEof,
-            true,
+            When::Next,
             true,
             Some(&mock::output(None).get()),
             out,
@@ -2616,7 +2628,8 @@ async fn a_changed_projected_end_only_withdraws_a_timed_handover(
     let projected = rig
         .queue
         .auto_bound(target.settings)
-        .expect("new projected bound");
+        .expect("new projected bound")
+        .map(TargetBound::Flexible);
     assert_ne!(
         projected, target.bound,
         "the owner observation changes the deadline"
@@ -2772,7 +2785,7 @@ async fn arm_next_returns_none_for_empty_slot(#[by_ref] worker_owner: &WorkerOwn
         queue.next_target(
             Transition::None,
             AdvanceReason::NaturalEof,
-            true,
+            When::Next,
             true,
             Some(&mock::output(None).get()),
             out,

@@ -19,12 +19,12 @@ pub(super) use kithara_test_utils::{TestTempDir, kithara};
 use kithara_worker::Worker;
 
 use super::*;
-use crate::mock::fixture_uri;
 pub(super) use crate::{
     QueueConfig, TrackSource,
     queue::types::SeekPosition,
     test_pools::{TestPools, pools},
 };
+use crate::{mock::fixture_uri, queue::types::TargetBound};
 
 #[kithara::test(native)]
 fn rejected_live_commands_leave_requested_values_unchanged(#[by_ref] worker_owner: &WorkerOwner) {
@@ -1022,8 +1022,9 @@ async fn a_pause_over_a_scheduled_entry_settles_current_paused(
 ) {
     let (mut queue, first, _, mut rig, dir) = pending_selection(&worker_owner.0);
     let scheduled = SessionFrame::new(256);
-    queue.target.as_mut().expect("selected target").bound =
-        Some(kithara_play::Bound::AtOrAfter(scheduled));
+    queue.target.as_mut().expect("selected target").bound = Some(TargetBound::Flexible(
+        kithara_play::Bound::AtOrAfter(scheduled),
+    ));
     answer_load(&mut queue, &mut rig, FixtureSource::Synthetic).await;
     assert!(
         queue.pending_handover.is_none(),

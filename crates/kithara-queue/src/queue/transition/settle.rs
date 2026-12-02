@@ -12,7 +12,7 @@ use super::super::{
     Queue,
     command::play_error,
     slots::Role,
-    types::{Continuation, SeekPosition, Target},
+    types::{Continuation, SeekPosition, Target, TargetBound},
 };
 use crate::{AdvanceReason, QueueEvent, TrackStatus};
 
@@ -249,11 +249,15 @@ where
             target.continued = Some(Continuation::Entry(seq));
             return Ok(());
         }
-        if matches!(reason, Rejection::Late | Rejection::Stale) {
+        if matches!(reason, Rejection::Late | Rejection::Stale)
+            && !self
+                .target
+                .is_some_and(|target| matches!(target.bound, Some(TargetBound::At(_))))
+        {
             let earliest = self.earliest()?;
             if let Some(target) = &mut self.target {
                 target.continued = Some(Continuation::Entry(seq));
-                target.bound = Some(Bound::AtOrAfter(earliest));
+                target.bound = Some(TargetBound::Flexible(Bound::AtOrAfter(earliest)));
             }
             Ok(())
         } else {

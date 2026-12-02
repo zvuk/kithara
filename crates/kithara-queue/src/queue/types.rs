@@ -2,7 +2,7 @@ use kithara_bufpool::HasPool;
 use kithara_command::Seq;
 use kithara_events::TrackId;
 use kithara_play::{Bound, CrossfadeSettings, Position, ResourceSrc, SeekBatch, Slot};
-use kithara_signal::SegmentId;
+use kithara_signal::{SegmentId, SessionFrame};
 
 use crate::{event::AdvanceReason, track::TrackSource};
 
@@ -105,11 +105,18 @@ impl Continuation {
     }
 }
 
+/// A flexible entry bound or one exact frame owned by the Queue target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TargetBound {
+    Flexible(Bound),
+    At(SessionFrame),
+}
+
 /// The transition the queue carries out, and why.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Target {
     pub(super) to: TrackId,
-    pub(super) bound: Option<Bound>,
+    pub(super) bound: Option<TargetBound>,
     pub(super) settings: CrossfadeSettings,
     pub(super) transition: Transition,
     pub(super) reason: AdvanceReason,
@@ -196,7 +203,9 @@ mod tests {
 
     #[kithara::test]
     fn a_target_carries_its_transition_and_reason() {
-        let bound = Some(Bound::AtOrAfter(kithara_signal::SessionFrame::new(64)));
+        let bound = Some(TargetBound::Flexible(Bound::AtOrAfter(SessionFrame::new(
+            64,
+        ))));
         let target = Target {
             playing: true,
             to: TrackId(5),
@@ -221,7 +230,9 @@ mod tests {
     fn select_phase_pending_carries_captured_policy() {
         let target = Target {
             to: TrackId(5),
-            bound: Some(Bound::AtOrAfter(kithara_signal::SessionFrame::new(64))),
+            bound: Some(TargetBound::Flexible(Bound::AtOrAfter(SessionFrame::new(
+                64,
+            )))),
             settings: CrossfadeSettings {
                 duration: 0.0,
                 ..CrossfadeSettings::default()

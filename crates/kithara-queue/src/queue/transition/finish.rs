@@ -10,7 +10,7 @@ use super::super::{
     Queue, Transition,
     command::play_error,
     slots::{LoadState, Role},
-    types::Target,
+    types::{Target, TargetBound},
 };
 use crate::{AdvanceReason, QueueError, RepeatMode, TrackStatus};
 
@@ -188,7 +188,7 @@ where
         self.target = Some(Target {
             playing: true,
             to,
-            bound: Some(Bound::AtOrBefore(end)),
+            bound: Some(TargetBound::Flexible(Bound::AtOrBefore(end))),
             settings: Transition::None.settings(self.config.settings.crossfade()),
             transition: Transition::None,
             reason: AdvanceReason::NaturalEof,

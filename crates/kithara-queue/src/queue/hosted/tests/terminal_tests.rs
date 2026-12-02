@@ -17,7 +17,10 @@ use kithara_test_utils::kithara;
 use super::*;
 use crate::{
     CrossfadeSettings, ItemEvent, PlaybackOrder, QueueConfig, QueueSettings, TrackSource,
-    Transition, queue::slots::Active, test_pools::TestPools, track::TrackRecord,
+    Transition,
+    queue::{slots::Active, types::TargetBound},
+    test_pools::TestPools,
+    track::TrackRecord,
 };
 
 struct SnapshotTrack(
@@ -280,7 +283,9 @@ fn entry_preparation_preserves_the_queue_target_before_any_transition_part(#[cas
     receiver.track.0.pending_lane = true;
     queue.target = Some(super::super::super::types::Target {
         to: incoming,
-        bound: Some(Bound::AtOrBefore(SessionFrame::new(512))),
+        bound: Some(TargetBound::Flexible(Bound::AtOrBefore(SessionFrame::new(
+            512,
+        )))),
         settings: CrossfadeSettings {
             duration: 0.0,
             ..CrossfadeSettings::default()
@@ -310,7 +315,9 @@ fn entry_preparation_preserves_the_queue_target_before_any_transition_part(#[cas
     assert_eq!(queue.target.expect("target remains").to, incoming);
     assert_eq!(
         queue.target.expect("target bound remains").bound,
-        Some(Bound::AtOrBefore(SessionFrame::new(512)))
+        Some(TargetBound::Flexible(Bound::AtOrBefore(SessionFrame::new(
+            512
+        ))))
     );
     assert!(queue.pending_handover.is_none());
     inbox.drain();
@@ -440,7 +447,9 @@ fn a_speed_change_on_the_current_track_withdraws_a_sent_automatic_transition(#[c
     queue.active.get_mut(1).expect("current").track.0.lane_room = 4;
     queue.target = Some(super::super::super::types::Target {
         to: incoming,
-        bound: Some(Bound::AtOrBefore(SessionFrame::new(512))),
+        bound: Some(TargetBound::Flexible(Bound::AtOrBefore(SessionFrame::new(
+            512,
+        )))),
         settings: CrossfadeSettings::default(),
         transition: Transition::None,
         reason: crate::AdvanceReason::NaturalEof,
@@ -1085,6 +1094,7 @@ fn should_arm_crossfade_cases(
                 queue
                     .auto_bound(settings)
                     .expect("auto bound")
+                    .map(TargetBound::Flexible)
                     .expect("known duration"),
             ),
             settings,

@@ -6,6 +6,7 @@ use super::*;
 use crate::{
     AdvanceReason, Transition,
     mock::{fixture_uri, loaded_request, seed_fixture},
+    queue::types::TargetBound,
 };
 
 const THRESHOLD_ITEM: TrackId = TrackId(1);
@@ -28,7 +29,7 @@ struct ThresholdRig {
     ends: usize,
     order: Vec<&'static str>,
     successor_seq: Option<Seq>,
-    target_bound: Option<Option<kithara_play::Bound>>,
+    target_bound: Option<Option<TargetBound>>,
     monitoring: bool,
 }
 
@@ -1031,6 +1032,7 @@ async fn cancel_preload_unloads_a_successor_only_while_it_preloads(
         |queue, out| {
             queue.request_transition(
                 crate::queue::transition::TransitionRequest {
+                    at: When::Next,
                     id: second,
                     transition: Transition::None,
                     reason: AdvanceReason::NaturalEof,
