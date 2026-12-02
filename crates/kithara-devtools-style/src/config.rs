@@ -27,6 +27,8 @@ pub(crate) struct ThresholdsConfig {
     #[serde(default)]
     pub(crate) dead_doc_refs: DeadDocRefsConfig,
     #[serde(default)]
+    pub(crate) doc_examples: DocExamplesConfig,
+    #[serde(default)]
     pub(crate) doc_size: DocSizeConfig,
     #[serde(default)]
     pub(crate) doc_staleness: DocStalenessConfig,
@@ -321,6 +323,37 @@ fn default_exclude_paths() -> Vec<String> {
 
 fn default_prose_markers() -> Vec<String> {
     ["WHY:", "NOTE:", "TODO:", "FIXME:", "XXX:", "HACK:"]
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect()
+}
+
+/// Markdown usage-example coverage and doctest-carrier bindings.
+#[derive(Debug, Deserialize, Clone, kithara_config::Config)]
+#[serde(deny_unknown_fields)]
+#[config(builder(none), fields(value))]
+pub(crate) struct DocExamplesConfig {
+    /// Additional non-README documents excluded from Rust-fence carrier checks.
+    #[serde(default)]
+    pub(crate) exclude_paths: Vec<String>,
+    /// Additional tracked markdown documents checked for unbound Rust fences.
+    /// Package READMEs are always checked through Cargo workspace metadata
+    /// independently of these globs.
+    #[serde(default = "default_doc_examples_include_globs")]
+    pub(crate) include_globs: Vec<String>,
+}
+
+impl Default for DocExamplesConfig {
+    fn default() -> Self {
+        Self {
+            exclude_paths: Vec::new(),
+            include_globs: default_doc_examples_include_globs(),
+        }
+    }
+}
+
+fn default_doc_examples_include_globs() -> Vec<String> {
+    ["crates/**/*.md", "docs/guides/**/*.md"]
         .iter()
         .map(|s| (*s).to_string())
         .collect()

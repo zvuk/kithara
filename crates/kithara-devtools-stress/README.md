@@ -20,6 +20,13 @@ Repeated stress-lane execution, system/pressure telemetry, evidence correlation,
 
 Consumed by `kithara-devtools` and `xtask` (`just test stress`, `just ci stress`, `just ci stress-report`).
 
+```sh
+just ci stress --help
+just ci stress-report --help
+```
+
+Runs repeated stress iterations with host pressure telemetry and prints pass/fail counts plus a Markdown evidence report.
+
 ## Key Types
 
 - `StressCommand`: Top-level CLI subcommand for local and CI stress runs.

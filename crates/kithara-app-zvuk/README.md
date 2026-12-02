@@ -22,10 +22,32 @@ Add `Source::FACTORY` to the app's source list; it mounts the source from
 its `sources.zvuk` entry. `Source::registered` builds the same registration
 over services the caller supplies.
 
-```rust
-use kithara_app_library::Factory;
+```rust,no_run
+use std::{path::PathBuf, sync::Arc};
 
-const FACTORIES: &[Factory] = &[kithara_app_zvuk::Source::FACTORY];
+use kithara_app_library::{Registration, Secrets};
+use kithara_app_zvuk::{Client, Config, Opener, Source};
+use kithara_net::{HttpClient, RetryPolicy};
+use kithara_platform::{CancelToken, tokio::runtime::Handle};
+
+fn mount_zvuk(
+    net: HttpClient,
+    open: Arc<dyn Opener>,
+    runtime: &Handle,
+    cancel: CancelToken,
+) -> Result<Registration, Box<dyn std::error::Error>> {
+    let config: Config = serde_json::from_str(r#"{"user_agent": "my-player/1.0"}"#)?;
+    let mutations = net.with_retry_policy(RetryPolicy::builder().max_retries(0).build());
+    let registration = Source::registered()
+        .client(Client::with_transports(net, mutations, &config))
+        .secrets(Secrets::native(None))
+        .open(open)
+        .runtime(runtime)
+        .cancel(cancel)
+        .settings_path(PathBuf::from("zvuk.json"))
+        .call()?;
+    Ok(registration)
+}
 ```
 
 ### Configuration

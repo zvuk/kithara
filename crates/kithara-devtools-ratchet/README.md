@@ -20,6 +20,31 @@ Shared syntax parsing, workspace source walking, exclusion filters, comment-pres
 
 Consumed by lint and analysis crates (`kithara-devtools-arch`, `kithara-devtools-idioms`, `kithara-devtools-style`, `kithara-devtools-similarity`, `kithara-devtools-quality`, `kithara-devtools-viz`).
 
+```rust
+use anyhow::Result;
+use kithara_devtools_ratchet::{
+    baseline::Baseline,
+    violation::{Report, Violation},
+};
+
+fn main() -> Result<()> {
+    let existing = Violation::deny("max_lines", "crates/demo/src/lib.rs:10:parse", "too long");
+    let mut report = Report::default();
+    report.extend([existing]);
+    let baseline = Baseline::from_report(&report);
+
+    let improved = baseline.diff(&[]);
+    assert!(!improved.has_failures());
+    assert_eq!(improved.improvements.len(), 1);
+
+    let added = [Violation::deny("no_unwrap", "crates/demo/src/lib.rs:24:open", "use ? instead")];
+    let regressed = baseline.diff(&added);
+    assert!(regressed.has_failures());
+    assert_eq!(regressed.new_violations.len(), 1);
+    Ok(())
+}
+```
+
 ## Key Types
 
 - `baseline::Baseline` and `baseline::RatchetDiff`: Persistent violation baselines and delta evaluation.

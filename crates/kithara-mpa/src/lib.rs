@@ -14,3 +14,7 @@ mod tags;
 
 pub use demuxer::MpaReader;
 mod consts;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

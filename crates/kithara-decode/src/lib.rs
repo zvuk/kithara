@@ -54,3 +54,7 @@ pub use types::{DecoderDuration, DecoderTrackInfo, GaplessProfile, PcmOrigin, Tr
 #[cfg(all(target_arch = "wasm32", feature = "webcodecs"))]
 pub use webcodecs::probe::spawn_webcodecs_probe;
 mod consts;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

@@ -55,3 +55,11 @@ pub use vector::{
     multiply_squared_in_place, narrow_f64, ramp, ratio_ramp, scale_add, scale_in_place, sub,
     sum_squares,
 };
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}
+
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/guides/performance/dsp-layout.md")]
+mod guide_perf_dsp_layout {}

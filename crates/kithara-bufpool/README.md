@@ -40,7 +40,7 @@ pub struct AppPools {
     text: PoolSlot<Text>,
 }
 
-fn build() -> Result<(), PoolError> {
+fn main() -> Result<(), PoolError> {
     let config = || PoolConfig::builder().max_buffers(32).build();
     let pools = AppPools::builder(OverallBudget(64 * 1024 * 1024))
         .bytes(config())
@@ -51,11 +51,19 @@ fn build() -> Result<(), PoolError> {
 
     let mut samples = pools.get_with_len::<f32>(1024)?;
     samples.fill(0.0);
+    assert_eq!(samples.len(), 1024);
+
     let mut commands = pools.get::<Commands>();
     commands.try_push(7)?;
+    assert_eq!(&*commands, &[7]);
+
     let mut text = pools.get::<Text>();
     text.try_push_str("ready")?;
-    let _bytes = pools.get::<u8>();
+    assert_eq!(&*text, "ready");
+
+    let mut bytes = pools.get::<u8>();
+    bytes.try_extend_from_slice(b"pcm")?;
+    assert_eq!(&*bytes, b"pcm");
     Ok(())
 }
 ```

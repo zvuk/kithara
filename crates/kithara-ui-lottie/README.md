@@ -27,9 +27,8 @@ use kithara_ui_lottie::{builtin_artwork, emit};
 
 let artwork = builtin_artwork("pulse").expect("the toolkit ships pulse");
 let mut list = DrawListBuilder::default();
-emit(artwork.composition(), artwork.frame_at(0.5, 2.0), &mut list)?;
+emit(artwork.composition(), artwork.frame_at(0.5, 2.0), &mut list).expect("valid animation frame");
 assert!(!list.finish().commands().is_empty());
-# Ok::<(), kithara_ui_lottie::LottieError>(())
 ```
 
 ## Key Types

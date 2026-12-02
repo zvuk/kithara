@@ -167,6 +167,10 @@ pub(crate) struct CiLaneConfig {
     /// branch. The client's credentials select the bucket on either host.
     #[serde(default)]
     pub(crate) publishes_sources: bool,
+    /// Whether this lane runs only for ready pull requests (`merge-request`)
+    /// and stays off draft branch pushes (`branch`).
+    #[serde(default)]
+    pub(crate) ready_only: bool,
     pub(crate) timeout_minutes: u32,
     /// Whether the lane reads the history of the commit it checks out, as a
     /// comparison against an earlier revision does. Without it the lane runs
@@ -475,6 +479,26 @@ impl CiProjectConfig {
                     && lane.kinds_github.iter().any(|listed| listed == *kind)
             }) {
                 bail!("ext.ci.lanes.{name} runs review kind `{kind}` on both providers");
+            }
+            if lane.ready_only {
+                let has_merge_request = lane
+                    .kinds_github
+                    .iter()
+                    .chain(&lane.kinds_gitlab)
+                    .any(|kind| kind == "merge-request");
+                if !has_merge_request {
+                    bail!(
+                        "ext.ci.lanes.{name} sets ready_only but does not schedule `merge-request`"
+                    );
+                }
+                if lane
+                    .kinds_github
+                    .iter()
+                    .chain(&lane.kinds_gitlab)
+                    .any(|kind| kind == "branch")
+                {
+                    bail!("ext.ci.lanes.{name} sets ready_only and must not schedule `branch`");
+                }
             }
             if lane.timeout_minutes == 0 {
                 bail!("ext.ci.lanes.{name} must declare a non-zero timeout_minutes");
@@ -1823,5 +1847,29 @@ timeout_minutes = 30
             error.to_string(),
             "ext.ci.lanes.suite runs review kind `quarantine` on both providers"
         );
+    }
+
+    #[test]
+    fn ready_only_requires_merge_request_without_branch() {
+        let validate = |kinds: &str| {
+            let toml = format!(
+                "[ext.ci]\npins = \"ci-pins.toml\"\n[ext.ci.lanes.doc]\ncache_group = \"linux\"\n\
+                 label = \"Linux\"\nos = \"linux\"\nprogram = \"just\"\n\
+                 steps = [{{ args = [\"test\"], label = \"doc\" }}]\nrole = \"gate\"\n\
+                 ready_only = true\nkinds_gitlab = []\nkinds_github = {kinds}\ntimeout_minutes = 30\n"
+            );
+            KitharaExt::from_ctx(&ctx_from_config(&toml))
+                .expect("parse ready_only config")
+                .ci
+                .validate()
+        };
+
+        validate("[\"main\", \"merge-request\", \"nightly\"]").expect("valid ready_only config");
+        let b = validate("[\"branch\", \"merge-request\"]").expect_err("branch");
+        let bs = b.to_string();
+        assert!(bs.contains("must not schedule `branch`"), "{bs}");
+        let m = validate("[\"main\"]").expect_err("merge-request");
+        let ms = m.to_string();
+        assert!(ms.contains("does not schedule `merge-request`"), "{ms}");
     }
 }

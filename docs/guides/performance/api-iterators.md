@@ -6,7 +6,7 @@
 
 **Reference param over a smart-pointer type.** `ptr_arg=deny` keeps this clean.
 
-```rust
+```text
 // bad
 fn open(s: &String, b: &Vec<u8>, p: &PathBuf) { ... }
 // good
@@ -17,7 +17,7 @@ fn open(s: &str, b: &[u8], p: &Path) { ... }
 
 **By-value param the body only reads.**
 
-```rust
+```text
 // bad
 fn score(cfg: DecodeConfig) -> f32 { cfg.gain * 2.0 }
 // good
@@ -28,7 +28,7 @@ fn score(cfg: &DecodeConfig) -> f32 { cfg.gain * 2.0 }   // take by value only t
 
 **`&mut` that never mutates.**
 
-```rust
+```text
 // bad
 fn depth(buf: &mut RingCons) -> usize { buf.len() }
 // good
@@ -39,7 +39,7 @@ fn depth(buf: &RingCons) -> usize { buf.len() }
 
 **Allocate an owned return to satisfy the borrow checker.**
 
-```rust
+```text
 // bad
 fn codec_name(&self) -> String { self.name.to_string() }
 // good
@@ -51,7 +51,7 @@ Allocate only for genuinely new data; hand back a borrow otherwise.
 
 **`&T` for a small `Copy` type.**
 
-```rust
+```text
 // bad
 fn seek(pos: &u64, idx: &SegmentIdx) { ... }
 // good
@@ -64,7 +64,7 @@ fn seek(pos: u64, idx: SegmentIdx) { ... }
 
 **Unfused adapters (`map().flatten()`, `filter().map()`).**
 
-```rust
+```text
 // bad
 segs.iter().map(|s| s.key.parse().ok())        // -> Iterator<Option<T>>
     .filter(Option::is_some).map(Option::unwrap)
@@ -78,7 +78,7 @@ segs.iter().flat_map(load_keys)
 
 **Clone before you narrow.**
 
-```rust
+```text
 // bad
 frames.iter().cloned().filter(|f| f.voiced).take(8)
 // good
@@ -97,7 +97,7 @@ Watch for: `slice.iter().count()` / `s.chars()...count()` when `.len()` is O(1) 
 
 **Stable `sort_by` on floats/primitives.** Stability is meaningless under `total_cmp`; the stable sort still pays for an O(n) scratch buffer.
 
-```rust
+```text
 // bad
 onsets.sort_by(f32::total_cmp);
 // good
@@ -113,12 +113,12 @@ Watch for: `v.sort(); &v[..k]` - use `v.select_nth_unstable_by(k, cmp)`. Not cur
 
 **`for ... { out.push(x) }` over an iterator.**
 
-```rust
+```text
 // bad
 let mut out = Vec::new();
-for s in segs.iter() { out.push(s.idx); }
+for s in segs.iter() { out.push(s.0); }
 // good
-let out: Vec<_> = segs.iter().map(|s| s.idx).collect();   // or out.extend(segs.iter().map(|s| s.idx))
+let out: Vec<_> = segs.iter().map(|s| s.0).collect();   // or out.extend(segs.iter().map(|s| s.0))
 ```
 
 *tier: warm | detector: clippy `needless_for_each` + AGENTS red-flags | already-enforced*
@@ -131,7 +131,7 @@ Watch for: `for i in 0..slice.len() { slice[i] }` - use `.iter().enumerate()` / 
 
 **Linear membership scan in a loop (O(n|m))**
 
-```rust
+```text
 // bad: retain re-scans a Vec for every key (kithara-assets flush/core.rs:155)
 let alive: Vec<usize> = live_keys().collect();
 self.non_durable.retain(|k| alive.contains(k));
@@ -145,7 +145,7 @@ Most kithara membership already uses `&HashSet` (assets LRU/pin); the flush reta
 
 **contains_key + insert double lookup**
 
-```rust
+```text
 // bad: hashes and probes k twice
 if !map.contains_key(&k) { map.insert(k, make()); }
 // good: one lookup, value built only on vacancy
@@ -156,12 +156,12 @@ map.entry(k).or_insert_with(make);
 
 **HashMap + post-sort instead of BTreeMap**
 
-```rust
+```text
 // bad: hash map re-sorted every time you need ordered output
 let mut out: Vec<_> = map.iter().collect();
 out.sort_by_key(|(k, _)| *k);
 // good: BTreeMap yields keys in order for free
-for (k, v) in &ordered { /* ... */ }
+let ordered_keys: Vec<_> = ordered.keys().copied().collect();
 ```
 
 Only switch when you *repeatedly* iterate in key order; a one-shot sort of a small Vec (abr candidates) is fine, don't over-rotate to BTreeMap.
@@ -169,7 +169,7 @@ Only switch when you *repeatedly* iterate in key order; a one-shot sort of a sma
 
 **Vec::remove(0) / insert(0,..) as a FIFO (O(n) shift)**
 
-```rust
+```text
 // bad: remove(0) shifts every remaining element on each pop
 let next = queue.remove(0);
 // good: VecDeque, O(1) at both ends

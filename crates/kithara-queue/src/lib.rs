@@ -24,3 +24,7 @@ pub use navigation::{ActionAtItemEnd, NavigationState, PlaybackOrder, RepeatMode
 pub use queue::{PlaybackView, Queue, QueueCommand, QueueControl, QueueSnapshot, Transition};
 pub use track::{TrackEntry, TrackSource};
 mod consts;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

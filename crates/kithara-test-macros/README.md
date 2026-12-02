@@ -27,14 +27,27 @@ Test-utils forwards this opt-in through its own `test` feature.
 ## Usage
 
 ```rust
-#[kithara::test(tokio, browser, timeout(std::time::Duration::from_secs(30)))]
-async fn plays_hls_in_browser() {
-    // test body
-}
+use kithara_test_utils::{
+    kithara,
+    temp_dir::{TestTempDir, temp_dir},
+};
 
 #[kithara::fixture]
-fn temp_playlist() -> String {
-    "http://127.0.0.1:3444/assets/hls/master.m3u8".to_string()
+fn playlist() -> &'static str {
+    "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-ENDLIST\n"
+}
+
+#[kithara::test(timeout(std::time::Duration::from_secs(5)))]
+#[case::master("master.m3u8")]
+#[case::variant("variant_0.m3u8")]
+fn writes_playlist_into_the_harness_dir(
+    #[case] name: &str,
+    temp_dir: TestTempDir,
+    playlist: &'static str,
+) {
+    let path = temp_dir.write(name, playlist.as_bytes());
+    assert!(path.starts_with(temp_dir.path()));
+    assert_eq!(std::fs::read_to_string(&path).ok().as_deref(), Some(playlist));
 }
 ```
 

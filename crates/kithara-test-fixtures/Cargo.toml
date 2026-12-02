@@ -9,6 +9,9 @@ description = "Build-time generated audio test assets: content-addressed store a
 publish = false
 build = "build/main.rs"
 
+[package.metadata.kithara.doc-tests]
+features = ["encoded"]
+
 [[bin]]
 name = "kithara-fixture-export"
 path = "src/bin/export.rs"

@@ -22,10 +22,10 @@ real audio hits through codec glitches, envelope divides, and unvalidated networ
 streams.
 
 ```rust
-// bad: stays a single serial fadd chain; and never reach for fadd_fast
-let energy: f32 = samples.iter().map(|s| s * s).sum();
-// good
-let energy = samples.iter().fold(0.0f32, |a, &s| a.algebraic_add(s * s));
+let samples = [1.0_f32, -2.0, 0.5];
+// Prefer algebraic_add over a serial sum() chain; never reach for fadd_fast.
+let energy = samples.iter().fold(0.0_f32, |a, &s| a.algebraic_add(s * s));
+assert!((energy - 5.25).abs() < 1e-6);
 ```
 
 Runs in offline beat and waveform analysis, not in the RT callback.

@@ -6,6 +6,9 @@
 //! dropped only after both halves are gone, so the memory is released through
 //! the owner's own drop logic and never through the ring.
 
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}
 mod ring;
 mod storage;
 

@@ -12,3 +12,7 @@ pub use draw::{
 };
 pub use geom::{Pt, Rect, Transform};
 pub use limits::{DrawPoolLimits, DrawPoolLimitsPatch};
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

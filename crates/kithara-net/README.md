@@ -18,23 +18,32 @@ HTTP client with retry, timeout, and streaming. Wraps the selected backend (`req
 
 ## Usage
 
-```rust
+Performing HTTP requests requires a reachable server, so this snippet is marked
+`no_run`:
+
+```rust,no_run
+use bytes::Bytes;
 use kithara_bufpool::{OverallBudget, Pool, PoolConfig, PoolSlot};
 use kithara_net::{HttpClient, Net, NetOptions};
-use kithara_platform::CancelToken;
+use kithara_platform::CancelScope;
+use url::Url;
 
 #[derive(Pool)]
 struct NetPools {
     bytes: PoolSlot<u8>,
 }
 
-let pools = NetPools::builder(OverallBudget(64 * 1024 * 1024))
-    .bytes(PoolConfig::builder().max_buffers(32).build())
-    .build()?;
-let client = HttpClient::new(NetOptions::default(), pools, CancelToken::never());
-let bytes = client.get_bytes(url, None).await?;        // None = no extra headers
-let created = client.post_bytes(url, body, None).await?; // POST bytes, read the response body
-let stream = client.stream(url, None).await?;
+async fn fetch(url: Url, body: Bytes) -> Result<(), Box<dyn std::error::Error>> {
+    let scope = CancelScope::new(None);
+    let pools = NetPools::builder(OverallBudget(64 * 1024 * 1024))
+        .bytes(PoolConfig::builder().max_buffers(32).build())
+        .build()?;
+    let client = HttpClient::new(NetOptions::default(), pools, scope.token());
+    let _bytes = client.get_bytes(url.clone(), None).await?;
+    let _created = client.post_bytes(url.clone(), body, None).await?;
+    let _stream = client.stream(url, None).await?;
+    Ok(())
+}
 ```
 
 Retry and the inactivity timeout come from `NetOptions`. `with_retry_policy` returns a handle with a different retry policy that shares the connection pool.

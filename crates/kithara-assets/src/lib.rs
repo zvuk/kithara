@@ -45,3 +45,7 @@ pub use store::{
     AssetWriter, ResourceAcquisition, StorageBackend,
 };
 mod consts;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

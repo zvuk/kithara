@@ -10,3 +10,7 @@ mod validate;
 pub use artwork::{Artwork, builtin_artwork};
 pub use emit::emit;
 pub use error::{ArtworkError, LottieError};
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}
