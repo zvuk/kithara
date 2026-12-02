@@ -183,6 +183,10 @@ impl Pending {
 }
 
 impl Capture {
+    pub(super) fn first_frame(&self) -> Option<i64> {
+        self.intervals.first_key_value().map(|(frame, _)| *frame)
+    }
+
     pub(super) fn for_track(item: u64, sample_rate: u32) -> Result<Self, String> {
         let events = usdt::events();
         let capture = Self::from_events(item, sample_rate, &events)?;

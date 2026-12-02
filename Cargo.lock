@@ -6927,7 +6927,6 @@ dependencies = [
  "kithara-test-macros",
  "kithara-test-utils",
  "num-traits",
- "reqwest",
  "serde",
  "serde_json",
  "tempfile",

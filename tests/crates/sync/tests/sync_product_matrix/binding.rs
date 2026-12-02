@@ -1233,14 +1233,18 @@ fn cue_prefix(
 fn owned_host_history(
     observation: &LinkObservation,
     rate: NonZeroU32,
+    frame: SessionFrame,
 ) -> Result<(usize, &TempoTrajectory), String> {
     let (host_history_input, host_history) = observation
         .owner_inputs
         .iter()
         .enumerate()
         .rev()
-        .find_map(|(index, input)| input.trajectory.as_ref().map(|host| (index, host)))
-        .ok_or_else(|| "law has no real complete Host trajectory input".to_owned())?;
+        .find_map(|(index, input)| {
+            let host = input.trajectory.as_ref()?;
+            (host.anchor_at(frame).frame() <= frame).then_some((index, host))
+        })
+        .ok_or_else(|| format!("law has no retained Host trajectory at {frame:?}"))?;
     if host_history.sample_rate() != rate {
         return Err("published Host proof and consumed source have different clocks".to_owned());
     }
@@ -1253,18 +1257,19 @@ pub(super) fn published_host_history(
     rate: NonZeroU32,
     failures: &mut Vec<String>,
 ) -> Result<usize, String> {
-    if host_grids.is_empty() {
-        return Err("law has no actual published Host execution history".to_owned());
-    }
-    let (host_history_input, host_history) = owned_host_history(observation, rate)?;
+    let (last_frame, _) = host_grids
+        .last()
+        .ok_or_else(|| "law has no actual published Host execution history".to_owned())?;
+    let (host_history_input, _) = owned_host_history(observation, rate, *last_frame)?;
     for (frame, published) in host_grids {
+        let (_, host_history) = owned_host_history(observation, rate, *frame)?;
         let expected_beat = f64::from(host_history.beat_at(*frame));
         let actual_beat = grid_beat_at(published, MapPosition::Session(*frame))?;
         if session_frame_at(published, expected_beat)? != *frame
             || grid_tempo(published, MapPosition::Session(*frame))?
                 != host_history.anchor_at(*frame).tempo_at(*frame) * 60.0
         {
-            failures.push(format!("Host execution at {:?}: complete owner trajectory beat {} differs from actual published beat {} or reached tempo", frame, expected_beat, actual_beat));
+            failures.push(format!("Host execution at {:?}: retained owner trajectory beat {} differs from actual published beat {} or reached tempo", frame, expected_beat, actual_beat));
         }
     }
     Ok(host_history_input)
@@ -2345,7 +2350,7 @@ pub(super) fn executed_law(
         configured_speed,
         mark.session,
     )?;
-    let (host_history_input, _) = owned_host_history(observation, rate)?;
+    let (host_history_input, _) = owned_host_history(observation, rate, mark.session)?;
     let mut reference =
         consumed_cue_law(model, observation, &curves, snapshot, rate, &mut failures)?;
     let source_grid = source.grid(rate)?;
@@ -3550,7 +3555,7 @@ fn media_position(media: Duration, evaluation_rate: NonZeroU32) -> Result<MapPos
         .map_err(|error| error.to_string())
 }
 
-fn grid_beat_at(grid: &BeatGridSnapshot, position: MapPosition) -> Result<f64, String> {
+pub(super) fn grid_beat_at(grid: &BeatGridSnapshot, position: MapPosition) -> Result<f64, String> {
     let point = MapPoint::new(grid.stamp(), position);
     let BeatGridQuery::Resolved(beat) = grid.beat_at(point) else {
         return Err(format!("position {:?} has no declared grid beat", position));
@@ -5338,6 +5343,81 @@ fn confirmed_targets_and_consumed_laws_have_separate_clocks() {
 }
 
 #[kithara::test]
+fn retained_host_versions_check_the_full_published_history_after_folding() {
+    let rate = NonZeroU32::new(48_000).expect("Host rate");
+    let initial = TempoTrajectory::new(
+        TempoStep {
+            frame: SessionFrame::new(0),
+            beat: SessionBeat::default(),
+            tempo: Tempo::new(100.0).expect("initial tempo"),
+        },
+        NonZeroU16::new(4).expect("meter"),
+        rate,
+    );
+    let boundary = SessionFrame::new(48_000);
+    let mut later = initial.clone();
+    later
+        .push(boundary, Tempo::new(120.0).expect("new tempo"))
+        .expect("future tempo step");
+    let mut grids = [0, 24_000, 48_000, 96_000].map(|frame| {
+        let frame = SessionFrame::new(frame);
+        let grid = BeatGridSnapshot::session(
+            BeatGridId::allocate().expect("Host grid id"),
+            BeatGridRevision::first(),
+            SessionEpoch::new(0),
+            later.anchor_at(frame),
+            None,
+        );
+        (frame, grid)
+    });
+    assert!(later.fold_before(boundary));
+    let input = |trajectory| LinkOwnerInput {
+        item: None,
+        at: Some(boundary),
+        trajectory: Some(trajectory),
+        kind: LinkOwnerInputKind::Retime,
+    };
+    let mut observation = LinkObservation {
+        owner_inputs: vec![input(initial), input(later)],
+        ..LinkObservation::default()
+    };
+    let mut failures = Vec::new();
+
+    assert_eq!(
+        published_host_history(&observation, &grids, rate, &mut failures),
+        Ok(1)
+    );
+    assert!(failures.is_empty());
+
+    let early = grids[0].1.clone();
+    grids[0].1 = BeatGridSnapshot::session(
+        BeatGridId::allocate().expect("wrong early grid id"),
+        BeatGridRevision::first(),
+        SessionEpoch::new(0),
+        SessionAnchor::new(
+            SessionFrame::new(0),
+            SessionBeat::new(1.0).expect("wrong early beat"),
+            100.0 / 60.0,
+            rate,
+        )
+        .expect("misplaced early anchor"),
+        None,
+    );
+    published_host_history(&observation, &grids, rate, &mut failures)
+        .expect("retained early owner version");
+    assert_eq!(failures.len(), 1);
+    assert!(failures[0].starts_with("Host execution at SessionFrame(0):"));
+    grids[0].1 = early;
+    failures.clear();
+    observation.owner_inputs.remove(0);
+
+    assert_eq!(
+        published_host_history(&observation, &grids, rate, &mut failures),
+        Err("law has no retained Host trajectory at SessionFrame(0)".to_owned())
+    );
+}
+
+#[kithara::test]
 fn completed_host_history_checks_early_cells_and_prior_retimes() {
     let rate = NonZeroU32::new(48_000).expect("Host rate");
     let initial = TempoTrajectory::new(
@@ -5406,7 +5486,7 @@ fn completed_host_history_checks_early_cells_and_prior_retimes() {
     assert_eq!(
         failures,
         [
-            "Host execution at SessionFrame(0): complete owner trajectory beat 0 differs from actual published beat 1 or reached tempo"
+            "Host execution at SessionFrame(0): retained owner trajectory beat 0 differs from actual published beat 1 or reached tempo"
         ]
     );
     grids[0].1 = snapshot(SessionFrame::new(0));
@@ -5435,6 +5515,6 @@ fn completed_host_history_checks_early_cells_and_prior_retimes() {
     observation.owner_inputs.clear();
     assert_eq!(
         published_host_history(&observation, &grids, rate, &mut failures),
-        Err("law has no real complete Host trajectory input".to_owned()),
+        Err("law has no retained Host trajectory at SessionFrame(96000)".to_owned()),
     );
 }

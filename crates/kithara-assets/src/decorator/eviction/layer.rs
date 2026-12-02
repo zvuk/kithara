@@ -133,13 +133,6 @@ where
         }
     }
 
-    fn evict_config(&self) -> EvictConfig {
-        EvictConfig {
-            max_assets: self.max_assets(),
-            max_bytes: self.max_bytes(),
-        }
-    }
-
     /// Check if byte limit is exceeded and run eviction if needed.
     #[kithara::probe(pinned = self.pins.snapshot().len())]
     pub fn check_and_evict_if_over_limit(&self) {
@@ -164,6 +157,13 @@ where
                 break;
             }
             self.evict_one(&pinned, &cand);
+        }
+    }
+
+    fn evict_config(&self) -> EvictConfig {
+        EvictConfig {
+            max_assets: self.max_assets(),
+            max_bytes: self.max_bytes(),
         }
     }
 

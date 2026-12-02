@@ -154,35 +154,6 @@ impl AssetDeleter for DiskAssetDeleter {
 
 #[bon::bon]
 impl DiskAssetStore {
-    fn from_policy<P: Into<PathBuf>>(
-        root_dir: P,
-        cancel: CancelToken,
-        availability: AvailabilityIndex,
-        deleter: Arc<dyn AssetDeleter>,
-        policy: Arc<dyn DiskPolicy>,
-    ) -> Self {
-        Self {
-            cancel,
-            availability,
-            deleter,
-            policy,
-            root_dir: root_dir.into(),
-        }
-    }
-
-    pub(crate) fn with_config<S>(
-        root_dir: PathBuf,
-        cancel: CancelToken,
-        availability: AvailabilityIndex,
-        deleter: Arc<dyn AssetDeleter>,
-        config: Arc<AssetStoreConfig<S>>,
-    ) -> Self
-    where
-        S: HasPool<u8> + Send + Sync + 'static,
-    {
-        Self::from_policy(root_dir, cancel, availability, deleter, config)
-    }
-
     /// Create a store rooted at `root_dir` with its own unshared
     /// [`AvailabilityIndex`]. Convenient for tests; production
     /// construction (via `AssetStore::builder(pools).build()`) uses
@@ -219,6 +190,22 @@ impl DiskAssetStore {
     /// or the atomic write fails.
     pub(crate) fn checkpoint(&self) -> AssetsResult<()> {
         self.availability.flush()
+    }
+
+    fn from_policy<P: Into<PathBuf>>(
+        root_dir: P,
+        cancel: CancelToken,
+        availability: AvailabilityIndex,
+        deleter: Arc<dyn AssetDeleter>,
+        policy: Arc<dyn DiskPolicy>,
+    ) -> Self {
+        Self {
+            cancel,
+            availability,
+            deleter,
+            policy,
+            root_dir: root_dir.into(),
+        }
     }
 
     /// Whether `key`'s bytes are known durable. The file existing is not
@@ -342,6 +329,19 @@ impl DiskAssetStore {
             deleter,
             Arc::new(segment_reservation),
         )
+    }
+
+    pub(crate) fn with_config<S>(
+        root_dir: PathBuf,
+        cancel: CancelToken,
+        availability: AvailabilityIndex,
+        deleter: Arc<dyn AssetDeleter>,
+        config: Arc<AssetStoreConfig<S>>,
+    ) -> Self
+    where
+        S: HasPool<u8> + Send + Sync + 'static,
+    {
+        Self::from_policy(root_dir, cancel, availability, deleter, config)
     }
 }
 

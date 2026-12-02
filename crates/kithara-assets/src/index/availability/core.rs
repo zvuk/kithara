@@ -123,6 +123,23 @@ impl AvailabilityIndex {
         }
     }
 
+    /// Drop uncommitted ranges when an active writer ends without committing.
+    /// A committed entry stays intact because its canonical backing remains
+    /// readable on disk even if a reactivated rewrite is discarded.
+    pub(crate) fn clear_uncommitted(&self, key: &ResourceKey) {
+        let (root, path) = Self::resolve_refs(key);
+        let Some(entry) = self.entry(root, path) else {
+            return;
+        };
+        let _ = self.update(&entry, |next| {
+            if next.committed || next.ranges.is_empty() {
+                return false;
+            }
+            next.ranges.clear();
+            true
+        });
+    }
+
     /// Called from the decode produce path (`phase_at` cascade): reads the
     /// snapshots through guards only, since writers retire what they displace.
     pub(crate) fn contains_range(&self, key: &ResourceKey, range: Range<u64>) -> bool {
@@ -195,12 +212,6 @@ impl AvailabilityIndex {
         }
     }
 
-    fn update_commit(&self, key: &ResourceKey, final_len: u64) -> bool {
-        let (root, path) = Self::resolve_refs(key);
-        let entry = self.insert_or_get_entry(root, path);
-        self.update(&entry, |next| next.mark_committed(final_len))
-    }
-
     /// Enqueue a published file before recording its committed availability.
     /// The entry guard covers enqueue and availability publication. A flush
     /// removes its cohort before any barrier, so later obligations for the
@@ -226,23 +237,6 @@ impl AvailabilityIndex {
         if self.update(&entry, |next| next.insert(range.clone())) {
             self.inner.mark_dirty();
         }
-    }
-
-    /// Drop uncommitted ranges when an active writer ends without committing.
-    /// A committed entry stays intact because its canonical backing remains
-    /// readable on disk even if a reactivated rewrite is discarded.
-    pub(crate) fn clear_uncommitted(&self, key: &ResourceKey) {
-        let (root, path) = Self::resolve_refs(key);
-        let Some(entry) = self.entry(root, path) else {
-            return;
-        };
-        let _ = self.update(&entry, |next| {
-            if next.committed || next.ranges.is_empty() {
-                return false;
-            }
-            next.ranges.clear();
-            true
-        });
     }
 
     pub(crate) fn remove(&self, key: &ResourceKey) {
@@ -309,6 +303,12 @@ impl AvailabilityIndex {
         });
         self.inner.state.retired_snapshots.lock().retire(displaced);
         changed
+    }
+
+    fn update_commit(&self, key: &ResourceKey, final_len: u64) -> bool {
+        let (root, path) = Self::resolve_refs(key);
+        let entry = self.insert_or_get_entry(root, path);
+        self.update(&entry, |next| next.mark_committed(final_len))
     }
 }
 
@@ -377,12 +377,12 @@ impl AvailabilityObserver for ScopedAvailabilityObserver {
         }
     }
 
-    fn on_write(&self, range: Range<u64>) {
-        self.index.record_write(&self.key, range);
-    }
-
     fn on_discard(&self) {
         self.index.clear_uncommitted(&self.key);
+    }
+
+    fn on_write(&self, range: Range<u64>) {
+        self.index.record_write(&self.key, range);
     }
 }
 

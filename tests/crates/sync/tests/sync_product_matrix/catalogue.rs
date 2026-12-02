@@ -2,19 +2,21 @@ use kithara::{
     link::{GridAnswer, LinkedHostCommand, SyncStatus},
     platform::sync::Arc,
     play::{ResourceConfig, ResourceSrc},
-    queue::QueueEvent,
+    queue::TrackStatus,
 };
 use kithara_integration_tests::{
     Content, Delivery, FixtureBehavior,
     cochlea::{marked_rhythm_markers, synchronization_failures},
+    event::TestEvent,
     grid::Start,
     kithara, memory_asset_store,
+    waits::wait_for_loader_done_event,
 };
 use kithara_test_fixtures::assets::rhythm_wav_deck_a_120bpm_48k;
 
 use super::{
     Audible, CHANNELS, HlsProtection, ONE_DECK, ONE_DECK_RESAMPLED, ProductHarness, Provider,
-    START_BPM, SyncCase, prepared_sources,
+    START_BPM, SyncCase, cases::LOAD_TIMEOUT, prepared_sources,
 };
 
 /// The Host tempo around the replacement.
@@ -56,7 +58,7 @@ async fn same_item_catalogue_replacement_keeps_the_linked_pcm_phase(
 
         let control = rig.decks[0].control().clone();
         let item = control.current().expect("sounding track").id;
-        let mut events = control.subscribe::<QueueEvent>();
+        let mut events = control.subscribe::<TestEvent>();
         let requested = control.position_seconds().expect("outgoing playhead");
         let original = control.current().expect("original source").url;
         let wav = rhythm_wav_deck_a_120bpm_48k();
@@ -89,6 +91,10 @@ async fn same_item_catalogue_replacement_keeps_the_linked_pcm_phase(
             assert_eq!(held.id, item);
             assert_eq!(held.url, original);
             assert!(held.source_changing);
+            assert!(matches!(
+                held.status,
+                TrackStatus::Pending | TrackStatus::Loading | TrackStatus::Slow
+            ));
             assert!(control.position_seconds().expect("outgoing audio advances") > requested);
             gate.release_body();
         }
@@ -97,6 +103,22 @@ async fn same_item_catalogue_replacement_keeps_the_linked_pcm_phase(
         }
         let model = rig.provider_grid(0);
         let mut delivered = false;
+        if replace {
+            wait_for_loader_done_event(&mut events, &control, item, LOAD_TIMEOUT)
+                .await
+                .expect("the incoming constructor finishes before its handover window");
+            rig.host
+                .send(LinkedHostCommand::Grid {
+                    deck: rig.decks[0].id(),
+                    answer: GridAnswer {
+                        item,
+                        model: Ok((*model).clone()),
+                    },
+                })
+                .await
+                .expect("known analysis reaches the incoming same-item track");
+            delivered = true;
+        }
         let mut applied = false;
         let mut frames = 5 * second;
         while frames > 0 {
@@ -119,24 +141,6 @@ async fn same_item_catalogue_replacement_keeps_the_linked_pcm_phase(
                         "Queue discarded the pending same-item source change: {current:?}"
                     );
                 }
-            }
-            if replace
-                && !delivered
-                && std::iter::from_fn(|| events.try_recv().ok()).any(|envelope| {
-                    matches!(envelope.event, QueueEvent::NextTrackReady { id, .. } if id == item)
-                })
-            {
-                rig.host
-                    .send(LinkedHostCommand::Grid {
-                        deck: rig.decks[0].id(),
-                        answer: GridAnswer {
-                            item,
-                            model: Ok((*model).clone()),
-                        },
-                    })
-                    .await
-                    .expect("known analysis reaches the incoming same-item track");
-                delivered = true;
             }
         }
         assert!(
@@ -173,6 +177,15 @@ async fn same_item_catalogue_replacement_keeps_the_linked_pcm_phase(
         drop(rig);
         captures.push(pcm);
     }
+    let held = 2 * second * usize::from(CHANNELS)..3 * second * usize::from(CHANNELS);
+    let difference = captures[1][held.clone()]
+        .iter()
+        .zip(&captures[0][held])
+        .position(|(actual, expected)| actual != expected);
+    assert_eq!(
+        difference, None,
+        "every PCM sample stays unchanged while the replacement source is held"
+    );
     let frames = (positions[1] - positions[0]).abs() * f64::from(case.sample_rate);
     let stems: Vec<_> = captures.iter().map(Vec::as_slice).collect();
     let failures = if let HostTempo::Track = tempo {

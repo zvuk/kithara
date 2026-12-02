@@ -11,6 +11,7 @@ use kithara_dsp::param::SmootherConfig;
 use kithara_platform::time::Duration;
 use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec, FrameCount, SegmentId, SourceSpan};
 use kithara_sync::SpeedCurve;
+use kithara_test_macros as kithara;
 use kithara_warp::{WarpControlsChange, WarpRenderError, WarpRenderer};
 use num_traits::ToPrimitive;
 
@@ -310,6 +311,7 @@ impl Lane {
         }
     }
 
+    #[kithara::probe(frames = self.state.cursor.frame)]
     pub(crate) fn finish_preload(&mut self) {
         self.state.preload = Preload::Ready;
         self.finish_pending(Some(self.state.cursor.segment));
