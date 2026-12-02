@@ -774,6 +774,50 @@ fn module_fan_out_uses_defaults_for_an_excluded_package_under_a_root_member() {
     check_excluded_package_threshold("module_fan_out", 4);
 }
 
+#[test]
+fn explicit_parent_components_keep_cargo_threshold_ownership() {
+    check_aliased_package_threshold("packages/renamed-directory/src/../src/lib.rs", false);
+}
+
+#[cfg(unix)]
+#[test]
+fn explicit_directory_symlinks_keep_cargo_threshold_ownership() {
+    check_aliased_package_threshold("packages/alias/src/lib.rs", true);
+}
+
+fn check_aliased_package_threshold(path: &str, symlink: bool) {
+    let temp = fixture();
+    write(
+        temp.path(),
+        "packages/renamed-directory/src/lib.rs",
+        THRESHOLD_SOURCE,
+    );
+    #[cfg(unix)]
+    if symlink {
+        std::os::unix::fs::symlink("renamed-directory", temp.path().join("packages/alias"))
+            .expect("create member directory alias");
+    }
+    #[cfg(not(unix))]
+    assert!(!symlink, "directory alias fixture requires Unix symlinks");
+    write(
+        temp.path(),
+        ".config/arch/thresholds.toml",
+        "[god_module]\nwarn=50\n[god_module.overrides]\nlsq-engine=3\n\
+         [module_fan_out]\nwarn=50\n[module_fan_out.overrides]\nlsq-engine=3\n",
+    );
+    let ctx = Ctx::load_from_manifest(&temp.path().join("Cargo.toml"))
+        .expect("load member with an explicit aliased source path");
+    for check in ["god_module", "module_fan_out"] {
+        let report = threshold_report(&ctx, check, Some(path));
+        assert!(report.contains("warn threshold 3"), "{check}: {report}");
+        assert!(
+            report.contains("- warn violations: 1\n"),
+            "{check}: {report}"
+        );
+        assert!(!report.contains("warn threshold 50"), "{check}: {report}");
+    }
+}
+
 fn check_excluded_package_threshold(check: &str, threshold: usize) {
     let temp = fixture();
     let source = "vendor/kithara-external/src/lib.rs";

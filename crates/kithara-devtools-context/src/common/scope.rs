@@ -478,14 +478,20 @@ impl Scope {
 /// Resolve ownership through the nearest ancestor Cargo manifest.
 #[must_use]
 pub fn package_for_path<'a>(metadata: &'a Metadata, path: &Path) -> Option<&'a Package> {
+    let path = path.canonicalize().ok()?;
     let manifest = path
         .ancestors()
         .map(|directory| directory.join("Cargo.toml"))
-        .find(|manifest| manifest.is_file())?;
-    metadata
-        .workspace_packages()
-        .into_iter()
-        .find(|package| package.manifest_path.as_std_path() == manifest.as_path())
+        .find(|manifest| manifest.is_file())?
+        .canonicalize()
+        .ok()?;
+    metadata.workspace_packages().into_iter().find(|package| {
+        package
+            .manifest_path
+            .as_std_path()
+            .canonicalize()
+            .is_ok_and(|path| path == manifest)
+    })
 }
 
 /// Filter cargo-metadata workspace packages by scope.
