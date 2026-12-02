@@ -1,11 +1,59 @@
-use std::num::NonZeroU16;
+use std::{fmt, num::NonZeroU16};
 
-use serde::{Deserialize, Serialize, de::Error};
+use serde::{
+    Deserialize, Deserializer, Serialize,
+    de::{Error, SeqAccess, Visitor},
+};
 
-use crate::{consts, grid::GridBeat};
+use crate::{
+    consts,
+    grid::{GridBeat, raw::check_beat_count},
+};
 
 #[derive(Deserialize, Serialize)]
 pub(super) struct BeatRun(i64, f64, f64, NonZeroU16);
+
+pub(super) struct Runs {
+    runs: Vec<BeatRun>,
+    total_beats: usize,
+}
+
+impl<'de> Deserialize<'de> for Runs {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // A wire sequence length is not an allocation budget.
+        deserializer.deserialize_seq(Self {
+            runs: Vec::new(),
+            total_beats: 0,
+        })
+    }
+}
+
+impl<'de> Visitor<'de> for Runs {
+    type Value = Self;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("bounded beat runs")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(mut self, mut sequence: A) -> Result<Self, A::Error> {
+        let mut previous_last: Option<i64> = None;
+        while let Some(run) = sequence.next_element::<BeatRun>()? {
+            let BeatRun(ordinal, start, step, count) = &run;
+            let total = self
+                .total_beats
+                .checked_add(usize::from(count.get()))
+                .ok_or_else(|| A::Error::custom("wire beat count exceeds maximum"))?;
+            check_beat_count(total).map_err(A::Error::custom)?;
+            if previous_last.is_some_and(|previous| *ordinal <= previous) {
+                return Err(A::Error::custom("beat run ordinals must strictly increase"));
+            }
+            previous_last = Some(validate_run::<A::Error>(*ordinal, *start, *step, *count)?);
+            self.runs.push(run);
+            self.total_beats = total;
+        }
+        Ok(self)
+    }
+}
 
 pub(super) fn encode(beats: &[GridBeat], bpm: f64) -> Vec<BeatRun> {
     let doc_step = positive_period(bpm);
@@ -24,21 +72,8 @@ pub(super) fn encode(beats: &[GridBeat], bpm: f64) -> Vec<BeatRun> {
     runs
 }
 
-pub(super) fn decode<E: Error>(runs: Vec<BeatRun>) -> Result<Vec<GridBeat>, E> {
-    let mut total_beats = 0_usize;
-    let mut prev_last_ordinal: Option<i64> = None;
-    for BeatRun(ordinal, start, step, count) in &runs {
-        if let Some(prev) = prev_last_ordinal
-            && *ordinal <= prev
-        {
-            return Err(E::custom("beat run ordinals must strictly increase"));
-        }
-        total_beats = total_beats
-            .checked_add(usize::from(count.get()))
-            .filter(|&total| total <= consts::MAX_WIRE_BEATS)
-            .ok_or_else(|| E::custom("wire beat count exceeds maximum"))?;
-        prev_last_ordinal = Some(validate_run::<E>(*ordinal, *start, *step, *count)?);
-    }
+pub(super) fn decode<E: Error>(runs: Runs) -> Result<Vec<GridBeat>, E> {
+    let Runs { runs, total_beats } = runs;
 
     let mut beats: Vec<GridBeat> = Vec::with_capacity(total_beats);
     for BeatRun(ordinal, start, step, count) in runs {

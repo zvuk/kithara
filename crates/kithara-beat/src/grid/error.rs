@@ -1,5 +1,7 @@
 use thiserror::Error;
 
+use crate::consts;
+
 /// Why a beat grid document does not describe a grid anyone can play to.
 #[derive(Clone, Copy, Debug, Error, PartialEq)]
 #[non_exhaustive]
@@ -30,4 +32,7 @@ pub enum BeatGridError {
     Schema { expected: u32, found: u32 },
     #[error("{seconds} s is not a position on a media timeline")]
     Time { seconds: f64 },
+    /// The wire cannot carry this many expanded beat positions.
+    #[error("beat count {count} exceeds maximum {max}", max = consts::MAX_WIRE_BEATS)]
+    TooManyBeats { count: usize },
 }

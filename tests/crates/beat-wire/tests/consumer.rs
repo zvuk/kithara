@@ -25,15 +25,15 @@ fn point_is_correctly_rounded_without_fixture_feature_unification() {
     assert_number("95.26375717042679", 0x4057_d0e1_65c1_4463);
 }
 
-fn model(bpm: f64, start: f64, step: f64) -> BeatGridModel {
+fn raw(bpm: f64, start: f64, step: f64, count: u32) -> RawBeatGrid {
     assert_eq!(SCHEMA_VERSION, 1);
-    BeatGridModel::try_from(RawBeatGrid {
+    RawBeatGrid {
         bpm,
         state: BeatGridState::Final,
         duration: None,
         meter: None,
         model_id: "data-only-consumer".to_owned(),
-        beats: (0..8)
+        beats: (0..count)
             .map(|ordinal| GridBeat {
                 at: start + f64::from(ordinal) * step,
                 ordinal: i64::from(ordinal),
@@ -41,8 +41,65 @@ fn model(bpm: f64, start: f64, step: f64) -> BeatGridModel {
             .collect(),
         schema_version: SCHEMA_VERSION,
         revision: 1,
-    })
-    .expect("finite consumer grid")
+    }
+}
+
+fn model(bpm: f64, start: f64, step: f64) -> BeatGridModel {
+    BeatGridModel::try_from(raw(bpm, start, step, 8)).expect("finite consumer grid")
+}
+
+#[kithara::test(native)]
+#[case::raw_writer(true)]
+#[case::validated_model(false)]
+fn wire_limit_applies_to_models_and_writers(#[case] writer: bool) {
+    let allowed = raw(120.0, 0.25, 0.5, 262_144);
+    if writer {
+        let bytes = serde_json::to_vec(&allowed).expect("wire limit itself is writable");
+        let back: BeatGridModel = serde_json::from_slice(&bytes).expect("own reader accepts limit");
+        assert_eq!(back.as_raw().beats.len(), 262_144);
+    } else {
+        assert!(BeatGridModel::try_from(allowed).is_ok());
+    }
+    let denied = raw(120.0, 0.25, 0.5, 262_145);
+    let rejected = if writer {
+        serde_json::to_vec(&denied).is_err()
+    } else {
+        BeatGridModel::try_from(denied).is_err()
+    };
+    assert!(
+        rejected,
+        "the wire count limit must also constrain its writer and validated model"
+    );
+}
+
+#[kithara::test(native)]
+#[case::raw(false)]
+#[case::validated(true)]
+fn wire_document_requires_an_object(#[case] validated: bool) {
+    let positional = serde_json::json!([[0, 0], "final", "track", [], 120.0, 0.0, 1, 1]);
+    let rejected = if validated {
+        serde_json::from_value::<BeatGridModel>(positional).is_err()
+    } else {
+        serde_json::from_value::<RawBeatGrid>(positional).is_err()
+    };
+    assert!(rejected, "the wire document must be an object");
+}
+
+#[kithara::test(native)]
+fn extreme_meter_origin_does_not_invent_bar_lines() {
+    let document = serde_json::json!({
+        "v": 1, "state": "final", "model": "extreme-meter", "rev": 1,
+        "bpm": 120.0, "dur": 0.0, "meter": [4, i64::MAX],
+        "beats": [[i64::MIN, 0.25, 0.5, 4]]
+    });
+    let model: BeatGridModel = serde_json::from_value(document).expect("representable ordinals");
+    let bars: Vec<_> = model
+        .geometry()
+        .downbeats()
+        .iter()
+        .map(|beat| beat.ordinal)
+        .collect();
+    assert_eq!(bars, [i64::MIN + 3]);
 }
 
 #[kithara::test(native)]

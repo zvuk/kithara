@@ -1,14 +1,14 @@
-use std::{borrow::Cow, num::NonZeroU16};
+use std::{borrow::Cow, fmt, num::NonZeroU16};
 
 use kithara_sync::Meter;
 use serde::{
     Deserialize, Deserializer, Serialize, Serializer,
-    de::Error as DeError,
+    de::{Error as DeError, MapAccess, Visitor, value::MapAccessDeserializer},
     ser::{Error as SerError, SerializeStruct},
 };
 
-use super::runs::{self, BeatRun};
-use crate::grid::{BeatGridState, RawBeatGrid};
+use super::runs::{self, Runs};
+use crate::grid::{BeatGridState, RawBeatGrid, raw::check_beat_count};
 
 #[derive(Deserialize)]
 #[serde(rename = "RawBeatGrid", deny_unknown_fields)]
@@ -16,15 +16,30 @@ struct Document<'grid> {
     meter: (u16, i64),
     state: BeatGridState,
     model: Cow<'grid, str>,
-    beats: Vec<BeatRun>,
+    beats: Runs,
     bpm: f64,
     dur: f64,
     v: u32,
     rev: u64,
 }
 
+struct DocumentVisitor;
+
+impl<'de> Visitor<'de> for DocumentVisitor {
+    type Value = Document<'de>;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a beat-grid object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+        Document::deserialize(MapAccessDeserializer::new(map))
+    }
+}
+
 impl Serialize for RawBeatGrid {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        check_beat_count(self.beats.len()).map_err(S::Error::custom)?;
         let dur = match self.duration {
             None => 0.0,
             Some(seconds) if seconds.is_finite() && seconds > 0.0 => seconds,
@@ -53,7 +68,7 @@ impl Serialize for RawBeatGrid {
 
 impl<'de> Deserialize<'de> for RawBeatGrid {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let document = Document::deserialize(deserializer)?;
+        let document = deserializer.deserialize_map(DocumentVisitor)?;
         if !document.dur.is_finite() || document.dur.is_sign_negative() {
             return Err(D::Error::custom(
                 "duration must be finite and non-negative without negative zero",

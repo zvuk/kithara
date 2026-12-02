@@ -45,13 +45,7 @@ pub(crate) fn grid(
     let downbeats = beats
         .iter()
         .copied()
-        .filter(|beat| {
-            meter.is_some_and(|meter| {
-                (beat.ordinal - meter.origin_beat_ordinal)
-                    .rem_euclid(i64::from(meter.beats_per_bar.get()))
-                    == 0
-            })
-        })
+        .filter(|beat| meter.is_some_and(|meter| meter.is_downbeat(beat.ordinal)))
         .collect();
     TrackGrid::new(
         beats,

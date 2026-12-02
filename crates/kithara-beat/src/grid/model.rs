@@ -1,7 +1,10 @@
 use kithara_sync::{TrackBeat, TrackGrid, TrackGridError};
 use serde::{Deserialize, Serialize};
 
-use super::{error::BeatGridError, raw::RawBeatGrid};
+use super::{
+    error::BeatGridError,
+    raw::{RawBeatGrid, check_beat_count},
+};
 
 /// The wire schema this build reads and writes.
 pub const SCHEMA_VERSION: u32 = 1;
@@ -38,6 +41,7 @@ impl TryFrom<RawBeatGrid> for BeatGridModel {
     type Error = BeatGridError;
 
     fn try_from(raw: RawBeatGrid) -> Result<Self, Self::Error> {
+        check_beat_count(raw.beats.len())?;
         if raw.schema_version != SCHEMA_VERSION {
             return Err(BeatGridError::Schema {
                 expected: SCHEMA_VERSION,
@@ -61,15 +65,9 @@ impl TryFrom<RawBeatGrid> for BeatGridModel {
             })
             .collect();
         let downbeats = raw.meter.map_or_else(Vec::new, |meter| {
-            let bar = i64::from(meter.beats_per_bar.get());
             beats
                 .iter()
-                .filter(|beat| {
-                    beat.ordinal
-                        .saturating_sub(meter.origin_beat_ordinal)
-                        .rem_euclid(bar)
-                        == 0
-                })
+                .filter(|beat| meter.is_downbeat(beat.ordinal))
                 .copied()
                 .collect()
         });

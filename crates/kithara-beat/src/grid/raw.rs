@@ -1,6 +1,9 @@
 use kithara_sync::Meter;
 use serde::{Deserialize, Serialize};
 
+use super::error::BeatGridError;
+use crate::consts;
+
 /// Whether the producer may still revise the grid it published.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -37,4 +40,12 @@ pub struct RawBeatGrid {
     pub bpm: f64,
     pub schema_version: u32,
     pub revision: u64,
+}
+
+pub(super) fn check_beat_count(count: usize) -> Result<(), BeatGridError> {
+    if count > consts::MAX_WIRE_BEATS {
+        Err(BeatGridError::TooManyBeats { count })
+    } else {
+        Ok(())
+    }
 }
