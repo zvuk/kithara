@@ -22,7 +22,6 @@ usdt = ["kithara/usdt", "kithara-integration-tests/usdt"]
 kithara = { workspace = true, features = ["test", "usdt", "backend-cpal", "download", "mock", "offline", "queue", "resample-rubato", "signal", "stretch-signalsmith", "tokio-net", "tokio-rt-multi-thread"] }
 kithara-command = { workspace = true }
 kithara-integration-tests = { workspace = true, features = ["all", "link"] }
-kithara-test-dylib = { workspace = true }
 kithara-test-fixtures = { workspace = true, default-features = false, features = ["hls", "signal", "wav"] }
 kithara-test-utils = { workspace = true, features = ["test", "usdt", "hang", "mock", "temp-dir"] }
 
@@ -40,7 +39,9 @@ kithara-app = { workspace = true, features = ["analysis-waveform", "beat-nn-smal
 kithara-devtools-trace-format = { workspace = true }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
+
 kithara = { workspace = true, features = ["test", "full", "symphonia", "fdk-aac"] }
+kithara-test-dylib = { workspace = true }
 
 [lints]
 workspace = true

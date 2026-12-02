@@ -92,18 +92,6 @@ report-skipped = "ignored"
 # owns its one-hour process deadline and preserves partial libtest results.
 # Nextest reports slow batches without killing an already-passed first test.
 [profile.android]
-default-filter = """
-not (
-    binary_id(=kithara-platform::flash_attr)
-    + binary_id(=kithara-platform::flash_spawn)
-    + binary_id(=kithara-integration-tests)
-    + package(kithara-ui)
-    + package(kithara-ui-gallery)
-    + package(kithara-ui-input)
-    + package(kithara-ui-shaping)
-    + (package(kithara-app) & test(/^gui::/))
-)
-"""
 test-threads = 1
 retries = 0
 fail-fast = false

@@ -91,6 +91,8 @@ emits the same probe records through `tracing`.
 
 <tr><td><code>test</code></td><td>yes</td><td>Test, fixture and asset macros, test runtime helpers and cancel-token fixtures; also enabled by <code>mock</code>, <code>http-server</code> and <code>temp-dir</code></td></tr>
 
+<tr><td><code>android</code></td><td>no</td><td>Links the Android JNI transport adapter into device test images; enabled by the Android native test builder</td></tr>
+
 <tr><td><code>flash</code></td><td>no</td><td>Forward flash virtual-time support to <code>kithara-platform</code></td></tr>
 
 <tr><td><code>hang</code></td><td>yes</td><td>Real hang-watchdog implementation (otherwise no-op)</td></tr>

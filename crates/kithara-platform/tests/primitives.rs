@@ -3,9 +3,6 @@
 //! `src/thread.rs`) when the facades died in 1.11b — they exercise the public
 //! surface, so they live against it.
 
-#[cfg(all(test, target_os = "android"))]
-use kithara_test_dylib as _;
-
 #[cfg(not(target_arch = "wasm32"))]
 mod mutex_bounds {
     use std::rc::Rc;

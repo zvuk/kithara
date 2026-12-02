@@ -1,7 +1,5 @@
 #![cfg(all(feature = "native-fixtures", not(target_arch = "wasm32")))]
 
-#[cfg(all(test, target_os = "android"))]
-use kithara_test_dylib as _;
 use kithara_test_fixtures::{asset::Asset, assets, unit_fixtures};
 use kithara_test_utils::kithara;
 

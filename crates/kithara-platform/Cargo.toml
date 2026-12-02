@@ -85,9 +85,6 @@ wasm-bindgen-test = { workspace = true }
 criterion = { workspace = true }
 metabench = { workspace = true }
 
-[target.'cfg(target_os = "android")'.dev-dependencies]
-kithara-test-dylib = { workspace = true }
-
 [lints]
 workspace = true
 

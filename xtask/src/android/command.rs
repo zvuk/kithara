@@ -671,9 +671,16 @@ fn run_tests(
         instrumentation_result?;
         let native = record.stage(
             "rust_prepare",
-            native::prepare(workspace_root, config, selected, evidence.path(), &cancel),
+            native::prepare(
+                workspace_root,
+                config,
+                selected,
+                evidence.path(),
+                filter,
+                &cancel,
+            ),
         )?;
-        let rust = record.stage("rust_tests", native.run(&device_url, filter, &cancel));
+        let rust = record.stage("rust_tests", native.run(&device_url, &cancel));
         let native_report = evidence.path().join("native/junit.xml");
         if native_report.is_file() {
             results::merge(&[instrumentation, native_report], &report)?;

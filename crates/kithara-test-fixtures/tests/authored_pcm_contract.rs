@@ -1,8 +1,6 @@
 use kithara_core_test_fixtures::{
     channel_signals, negative_pcm_ramp, pcm_ramp, silence_pcm, stereo_pair, trim_ramp,
 };
-#[cfg(all(test, target_os = "android"))]
-use kithara_test_dylib as _;
 use kithara_test_utils::kithara;
 
 fn bits(samples: Vec<f32>) -> Vec<u32> {

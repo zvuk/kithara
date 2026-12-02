@@ -145,8 +145,5 @@ assert_no_alloc = { workspace = true }
 axum = { workspace = true }
 serde_yaml_ng = { workspace = true }
 
-[target.'cfg(target_os = "android")'.dev-dependencies]
-kithara-test-dylib = { workspace = true }
-
 [lints]
 workspace = true

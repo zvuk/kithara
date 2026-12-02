@@ -25,7 +25,6 @@ kithara = { workspace = true, features = ["usdt", "backend-cpal", "download", "m
 kithara-command = { workspace = true }
 kithara-integration-tests = { workspace = true, features = ["all", "link"] }
 kithara-render = { workspace = true }
-kithara-test-dylib = { workspace = true }
 kithara-test-fixtures = { workspace = true, default-features = false, features = ["hls", "signal", "wav"] }
 kithara-test-utils = { workspace = true, features = ["usdt", "hang", "mock", "temp-dir"] }
 
@@ -35,8 +34,10 @@ tracing = { workspace = true }
 kithara = { workspace = true, features = ["download", "apple", "client-wreq"] }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
+
 kithara = { workspace = true, features = ["full", "symphonia", "fdk-aac"] }
 kithara-app = { workspace = true, features = ["analysis-waveform", "beat-nn-small", "lib-only"] }
+kithara-test-dylib = { workspace = true }
 
 [lints]
 workspace = true

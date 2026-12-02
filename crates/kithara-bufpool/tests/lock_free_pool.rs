@@ -2,8 +2,6 @@ use std::{sync::Barrier, thread};
 
 use kithara_bufpool::{OverallBudget, Pool, PoolConfig, PoolSlot};
 use kithara_platform::sync::Arc;
-#[cfg(all(test, target_os = "android"))]
-use kithara_test_dylib as _;
 use kithara_test_utils::kithara;
 
 #[derive(Pool)]

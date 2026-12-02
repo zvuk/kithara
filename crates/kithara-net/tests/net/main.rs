@@ -6,9 +6,6 @@
 
 //! Integration tests for kithara-net
 
-#[cfg(target_os = "android")]
-use kithara_test_dylib as _;
-
 mod client_contract;
 mod http_client;
 #[cfg(all(

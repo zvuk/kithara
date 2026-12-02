@@ -219,9 +219,9 @@ fn compare_component_backends(expected: &Features, actual: &Features) -> Result<
         let artifact = expected
             .get(package)
             .with_context(|| format!("Android artifact is missing {package}"))?;
-        let component = actual
-            .get(package)
-            .with_context(|| format!("Android component coverage is missing {package}"))?;
+        let Some(component) = actual.get(package) else {
+            continue;
+        };
         let artifact = relevant(package, artifact, expected);
         let component = relevant(package, component, expected);
         if artifact != component {
@@ -463,12 +463,29 @@ mod tests {
             "kithara-decode v1|android,symphonia\nkithara-net v1|client-host\n",
             "kithara-decode v1|android\nkithara-net v1|client-host,client-reqwest\n",
             "kithara-decode v1|android\nkithara-net v1|client-reqwest\n",
-            "kithara-decode v1|android\n",
-            "kithara-net v1|client-host\n",
             "kithara-decode v1|android\nkithara-net v1|client-host\nsymphonia-bundle-mp3 v1|\n",
         ] {
             assert!(compare_component_backends(&artifact, &parse(components).unwrap()).is_err());
         }
+    }
+
+    #[test]
+    fn a_scoped_component_checks_only_the_backends_it_uses() {
+        let artifact = parse("kithara-decode v1|android\nkithara-net v1|client-host\n").unwrap();
+        for components in [
+            "kithara-decode v1|android\n",
+            "kithara-net v1|client-host\n",
+            "kithara-test-utils v1|\n",
+        ] {
+            compare_component_backends(&artifact, &parse(components).unwrap()).unwrap();
+        }
+        assert!(
+            compare_component_backends(
+                &artifact,
+                &parse("kithara-net v1|client-reqwest\n").unwrap()
+            )
+            .is_err()
+        );
     }
 
     #[test]

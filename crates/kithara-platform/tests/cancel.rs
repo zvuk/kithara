@@ -10,8 +10,6 @@ use std::{
 };
 
 use kithara_platform::{CancelToken, sync::Arc};
-#[cfg(all(test, target_os = "android"))]
-use kithara_test_dylib as _;
 use kithara_test_utils::kithara;
 
 #[kithara::test(tokio, timeout(Duration::from_secs(5)))]

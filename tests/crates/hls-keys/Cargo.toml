@@ -22,7 +22,6 @@ apple-fused-src = ["kithara/apple-fused-src"]
 [dependencies]
 kithara = { workspace = true, features = ["usdt", "download", "mock", "offline", "queue", "resample-rubato", "signal", "stretch-signalsmith", "tokio-net", "tokio-rt-multi-thread"] }
 kithara-integration-tests = { workspace = true, features = ["all"] }
-kithara-test-dylib = { workspace = true }
 kithara-test-utils = { workspace = true, features = ["usdt", "hang", "mock", "temp-dir"] }
 
 bytes = { workspace = true }
@@ -33,7 +32,9 @@ url = { workspace = true }
 kithara = { workspace = true, features = ["download", "apple", "client-wreq"] }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
+
 kithara = { workspace = true, features = ["full", "symphonia", "fdk-aac"] }
+kithara-test-dylib = { workspace = true }
 
 [lints]
 workspace = true

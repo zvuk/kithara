@@ -94,9 +94,6 @@ kithara-resampler = { workspace = true }
 kithara-test-utils = { workspace = true, features = ["test", "subscriber"] }
 wasm-bindgen-test = { workspace = true }
 
-[target.'cfg(target_os = "android")'.dev-dependencies]
-kithara-test-dylib = { workspace = true }
-
 [lints]
 workspace = true
 

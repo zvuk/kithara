@@ -229,6 +229,7 @@ apple:safari:
     - if: $KITHARA_PIPELINE_KIND == "quarantine"
       changes: &safari-inputs
         paths:
+          - tests/crates/ffi-web-analysis/**/*
           - tests/wasm-runner/**/*
           - tests/wasm-runner-fixture/**/*
           - xtask/src/wasm/**/*

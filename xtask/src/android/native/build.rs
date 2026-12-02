@@ -12,9 +12,9 @@ use std::{
 use anyhow::{Context, Result, bail};
 use cargo_metadata::{Message, camino::Utf8PathBuf};
 use kithara_devtools::{
-    common::project::ProjectConfig,
+    common::project::{ProjectConfig, TestRunner},
     lock::FileLock,
-    test::{NextestAction, nextest_command_for_lane},
+    test::{NextestAction, ResolvedLane},
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -23,8 +23,9 @@ use super::{
     Prepared,
     exports::Binding,
     link, logged,
+    prepare::Batch,
     runner::{Image, Session},
-    sha256,
+    selection, sha256,
 };
 use crate::{
     android::{android_sdk_root, device::Selected, ndk_prebuilt, ndk_root},
@@ -38,6 +39,7 @@ pub(super) fn prepare(
     config: &ProjectConfig,
     device: &Selected,
     evidence_dir: &Path,
+    filter: Option<&str>,
     cancel: &child::Cancel,
 ) -> Result<Prepared> {
     let evidence = evidence_dir.join("native");
@@ -60,66 +62,61 @@ pub(super) fn prepare(
     };
     let android = KitharaExt::load(root)?.android;
     let packages = super::android_product_packages(root, target, &android.ffi_crate)?;
-    let extra = super::art_nextest_list_extra(target, &packages);
-    let mut command =
-        nextest_command_for_lane(config, &android.test_lane, &extra, NextestAction::List)?;
+    let (selections, extra) = selection::resolve(root, config, target, &packages, filter)?;
     fs::write(
         evidence.join("package-selection.json"),
         serde_json::to_vec_pretty(&serde_json::json!({
-            "scope": "component-coverage",
+            "scope": "android-declarations",
             "lane": android.test_lane,
-            "packages": super::command_packages(&command)?,
+            "arguments": extra,
+            "selections": selections.iter().map(|lane| serde_json::json!({"cargo": lane.cargo, "features": lane.features, "runner": lane.runner})).collect::<Vec<_>>(),
         }))?,
     )?;
-    let cargo_profile = command
-        .get_args()
-        .skip_while(|argument| *argument != "--cargo-profile")
-        .nth(1)
-        .unwrap_or_else(|| OsStr::new("test"));
-    let composition = crate::android::composition::verify(root, target, &command, &evidence)?;
-    let context_features = composition
-        .get("ndk-context")
-        .context("Android component graph is missing ndk-context")?;
-    let Configured {
-        ndk,
-        toolchain,
-        cargo_target,
-        environment,
-        lease: cache_lease,
-    } = configure(
+    let cargo_profile = selections
+        .first()
+        .context("Android selection is empty")?
+        .cargo
+        .profile
+        .as_deref()
+        .unwrap_or("test");
+    let context_features = BTreeSet::new();
+    let build = configure(
         root,
         &evidence,
         &abi,
         target,
-        cargo_profile,
-        context_features,
+        OsStr::new(cargo_profile),
+        &context_features,
         cancel,
     )?;
-    configure_build_command(&mut command, root, &environment, &cargo_target);
-    let list = evidence.join("binaries.json");
-    logged(&mut command, &list, &evidence.join("build.log"), cancel)?;
-    let inventory: BinaryList = serde_json::from_slice(&fs::read(&list)?)?;
-    let libraries = evidence.join("jniLibs").join(&abi);
-    fs::create_dir_all(&libraries)?;
-    let binaries = package_libraries(&list, &inventory, &libraries, &toolchain, cancel)?;
-    retain_packaged_binaries(&list, &binaries)?;
+    fs::create_dir_all(&build.libraries)?;
+    let mut binaries = BTreeMap::new();
+    let mut batches = Vec::new();
+    for selection in selections {
+        let batch = build.batch(selection, &extra, cancel)?;
+        for (image, name) in batch.1 {
+            if binaries.insert(image, name).is_some() {
+                bail!("Android build batches repeat an image");
+            }
+        }
+        batches.push(batch.0);
+    }
     fs::copy(
-        toolchain
+        build
+            .toolchain
             .join("sysroot/usr/lib")
             .join(target)
             .join("libc++_shared.so"),
-        libraries.join("libc++_shared.so"),
+        build.libraries.join("libc++_shared.so"),
     )?;
-    stage_shared(
-        &inventory.rust_build_meta,
-        target,
-        &libraries,
-        &toolchain,
+    refuse_oversized_jni_libs(&build.libraries)?;
+    let binaries = loaded_images(
+        binaries,
+        &build.toolchain.join("bin"),
+        &build.libraries,
         cancel,
     )?;
-    refuse_oversized_jni_libs(&libraries)?;
-    let binaries = loaded_images(binaries, &toolchain.join("bin"), &libraries, cancel)?;
-    let home = install(root, &evidence, &ndk, device, cancel)?;
+    let home = install(root, &evidence, &build.ndk, device, cancel)?;
     let directory = format!(
         "{}/files/{}",
         home,
@@ -155,11 +152,52 @@ pub(super) fn prepare(
         root: root.to_owned(),
         evidence,
         target: target.into(),
-        cargo_target,
-        environment,
+        cargo_target: build.cargo_target,
+        environment: build.environment,
         session,
-        _cache_lease: cache_lease,
+        batches,
+        _cache_lease: build.lease,
     })
+}
+
+impl Configured {
+    fn batch(
+        &self,
+        selection: ResolvedLane,
+        extra: &[String],
+        cancel: &child::Cancel,
+    ) -> Result<(Batch, BTreeMap<PathBuf, String>)> {
+        let [package] = selection.cargo.packages.as_slice() else {
+            bail!("Android build batch must select one package");
+        };
+        let evidence = self.evidence.join("packages").join(package);
+        fs::create_dir_all(&evidence)?;
+        let mut command = selection.command(NextestAction::List, extra)?;
+        crate::android::composition::verify(&self.root, &self.target, &command, &evidence)?;
+        configure_build_command(
+            &mut command,
+            &self.root,
+            &self.environment,
+            &self.cargo_target,
+        );
+        let list = evidence.join("binaries.json");
+        logged(&mut command, &list, &evidence.join("build.log"), cancel)?;
+        let inventory: BinaryList = serde_json::from_slice(&fs::read(&list)?)?;
+        let binaries =
+            package_libraries(&list, &inventory, &self.libraries, &self.toolchain, cancel)?;
+        retain_packaged_binaries(&list, &binaries)?;
+        stage_shared(
+            &inventory.rust_build_meta,
+            &self.target,
+            &self.libraries,
+            &self.toolchain,
+            cancel,
+        )?;
+        let TestRunner::Nextest(runner) = selection.runner else {
+            bail!("Android test batch needs nextest");
+        };
+        Ok((Batch { evidence, runner }, binaries))
+    }
 }
 
 #[derive(Deserialize)]
@@ -343,16 +381,11 @@ pub(super) fn retain_packaged_inventory(
 
 fn device_test_images(inventory: &BinaryList) -> Result<Vec<PathBuf>> {
     let mut images = Vec::new();
-    for (id, binary) in &inventory.rust_binaries {
+    for binary in inventory.rust_binaries.values() {
         match binary.build_platform.as_str() {
             "host" => continue,
             "target" => {}
             platform => bail!("unknown nextest build platform {platform}"),
-        }
-        // The nextest default filter drops this binary id at test selection,
-        // and staging applies the same rule to its image.
-        if id == "kithara-integration-tests" {
-            continue;
         }
         images.push(binary.binary_path.clone());
     }
@@ -445,6 +478,10 @@ fn is_executable(tools: &Path, image: &Path, cancel: Option<&child::Cancel>) -> 
 }
 
 struct Configured {
+    root: PathBuf,
+    target: String,
+    evidence: PathBuf,
+    libraries: PathBuf,
     lease: FileLock,
     ndk: PathBuf,
     toolchain: PathBuf,
@@ -592,6 +629,10 @@ fn configure(
     };
     fs::write(link_path, serde_json::to_vec_pretty(&link)?)?;
     Ok(Configured {
+        root: root.to_owned(),
+        target: target.to_owned(),
+        evidence: evidence.to_owned(),
+        libraries: evidence.join("jniLibs").join(abi),
         lease,
         ndk,
         toolchain,
@@ -644,6 +685,7 @@ fn install(
         .current_dir(root.join("android/native-test"))
         .env("ANDROID_HOME", android_sdk_root()?)
         .arg("assembleDebug")
+        .args(["-x", ":android:lib:generateKitharaFfi"])
         .arg("--no-daemon")
         .arg(format!("-Pkithara.nativeTestNdk={}", ndk.display()))
         .arg(format!(
@@ -724,14 +766,15 @@ mod tests {
     }
 
     #[test]
-    fn staging_leaves_out_the_integration_helper_library() {
+    fn staging_follows_the_resolved_inventory_without_package_exclusions() {
         let images = device_test_images(&inventory(&format!(
             "{INTEGRATION_LIB}, {ASSETS_TEST}",
             ASSETS_TEST = consts::ASSETS_TEST,
             INTEGRATION_LIB = consts::INTEGRATION_LIB
         )))
         .expect("the inventory names known build platforms");
-        assert_eq!(images, vec![PathBuf::from("/deps/crash_recovery-2")]);
+        assert_eq!(images.len(), 2);
+        assert!(images.contains(&PathBuf::from("/deps/crash_recovery-2")));
     }
 
     #[test]

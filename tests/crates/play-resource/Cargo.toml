@@ -25,7 +25,6 @@ network-manual = []
 [dependencies]
 kithara = { workspace = true, features = ["test", "usdt", "backend-cpal", "download", "mock", "offline", "queue", "resample-rubato", "signal", "stretch-signalsmith", "tokio-net", "tokio-rt-multi-thread"] }
 kithara-integration-tests = { workspace = true, features = ["all"] }
-kithara-test-dylib = { workspace = true }
 kithara-test-fixtures = { workspace = true, default-features = false, features = ["encoded", "signal"] }
 kithara-test-utils = { workspace = true, features = ["test", "usdt", "hang", "mock", "temp-dir"] }
 
@@ -37,7 +36,9 @@ url = { workspace = true }
 kithara = { workspace = true, features = ["test", "download", "apple", "client-wreq"] }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
+
 kithara = { workspace = true, features = ["test", "full", "symphonia", "fdk-aac"] }
+kithara-test-dylib = { workspace = true }
 
 [lints]
 workspace = true

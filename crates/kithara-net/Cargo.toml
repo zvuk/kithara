@@ -1,3 +1,4 @@
+
 [package]
 name = "kithara-net"
 version.workspace = true
@@ -106,9 +107,6 @@ kithara-test-utils = { path = "../kithara-test-utils", features = ["test", "http
 
 axum = { workspace = true }
 serde_yaml_ng = { workspace = true }
-
-[target.'cfg(target_os = "android")'.dev-dependencies]
-kithara-test-dylib = { workspace = true }
 
 [lints]
 workspace = true

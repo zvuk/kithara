@@ -4697,6 +4697,7 @@ dependencies = [
  "kithara-link",
  "kithara-net",
  "kithara-output",
+ "kithara-pack",
  "kithara-platform",
  "kithara-play",
  "kithara-queue",
@@ -4730,7 +4731,6 @@ dependencies = [
  "kithara-derive",
  "kithara-events",
  "kithara-platform",
- "kithara-test-dylib",
  "kithara-test-utils",
  "kithara-workspace-hack",
  "num-traits",
@@ -5002,7 +5002,6 @@ dependencies = [
  "kithara-events",
  "kithara-platform",
  "kithara-storage",
- "kithara-test-dylib",
  "kithara-test-macros",
  "kithara-test-utils",
  "kithara-workspace-hack",
@@ -5089,7 +5088,6 @@ dependencies = [
  "kithara-dsp",
  "kithara-platform",
  "kithara-sync",
- "kithara-test-dylib",
  "kithara-test-fixtures",
  "kithara-test-macros",
  "kithara-test-utils",
@@ -5138,7 +5136,6 @@ dependencies = [
  "kithara-resampler",
  "kithara-signal",
  "kithara-stream",
- "kithara-test-dylib",
  "kithara-test-fixtures",
  "kithara-test-utils",
  "kithara-worker",
@@ -5177,7 +5174,6 @@ dependencies = [
  "kithara-derive",
  "kithara-platform",
  "kithara-ring",
- "kithara-test-dylib",
  "kithara-test-utils",
  "serde",
  "thiserror 2.0.21",
@@ -5247,7 +5243,6 @@ dependencies = [
  "kithara-resampler",
  "kithara-signal",
  "kithara-stream",
- "kithara-test-dylib",
  "kithara-test-fixtures",
  "kithara-test-macros",
  "kithara-test-utils",
@@ -5327,7 +5322,6 @@ dependencies = [
  "kithara-config",
  "kithara-devtools-context",
  "kithara-events",
- "kithara-test-dylib",
  "kithara-test-utils",
  "proc-macro-crate",
  "proc-macro2",
@@ -5747,7 +5741,6 @@ dependencies = [
  "kithara-decode",
  "kithara-resampler",
  "kithara-stream",
- "kithara-test-dylib",
  "kithara-test-fixtures",
  "kithara-test-utils",
  "kithara-workspace-hack",
@@ -5767,7 +5760,6 @@ dependencies = [
  "fieldwork",
  "kithara-derive",
  "kithara-platform",
- "kithara-test-dylib",
  "kithara-test-utils",
  "kithara-workspace-hack",
  "portable-atomic",
@@ -6114,7 +6106,6 @@ dependencies = [
  "kithara-render",
  "kithara-signal",
  "kithara-sync",
- "kithara-test-dylib",
  "kithara-test-fixtures",
  "kithara-test-utils",
  "kithara-warp",
@@ -6252,7 +6243,6 @@ dependencies = [
  "kithara-bufpool",
  "kithara-dsp",
  "kithara-signal",
- "kithara-test-dylib",
  "kithara-test-utils",
  "kithara-workspace-hack",
  "num-traits",
@@ -6338,7 +6328,6 @@ dependencies = [
  "kithara-derive",
  "kithara-net",
  "kithara-platform",
- "kithara-test-dylib",
  "kithara-test-macros",
  "kithara-test-utils",
  "kithara-workspace-hack",
@@ -6368,6 +6357,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "kithara-pack"
+version = "0.0.1-alpha5"
+dependencies = [
+ "clap",
+ "js-sys",
+ "kithara-test-utils",
+ "sha2 0.11.1",
+ "tar",
+ "thiserror 2.0.21",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "kithara-platform"
 version = "0.0.1-alpha5"
 dependencies = [
@@ -6383,7 +6385,6 @@ dependencies = [
  "gloo-timers",
  "js-sys",
  "kithara-platform",
- "kithara-test-dylib",
  "kithara-test-utils",
  "libc",
  "loom",
@@ -6443,7 +6444,6 @@ dependencies = [
  "kithara-signal",
  "kithara-stream",
  "kithara-sync",
- "kithara-test-dylib",
  "kithara-test-fixtures",
  "kithara-test-macros",
  "kithara-test-utils",
@@ -6641,7 +6641,6 @@ dependencies = [
  "kithara-output",
  "kithara-platform",
  "kithara-signal",
- "kithara-test-dylib",
  "kithara-test-fixtures",
  "kithara-test-utils",
  "kithara-worker",
@@ -6770,7 +6769,6 @@ dependencies = [
  "kithara-derive",
  "kithara-platform",
  "kithara-storage",
- "kithara-test-dylib",
  "kithara-test-macros",
  "kithara-test-utils",
  "kithara-workspace-hack",
@@ -6799,7 +6797,6 @@ dependencies = [
  "kithara-platform",
  "kithara-storage",
  "kithara-stream",
- "kithara-test-dylib",
  "kithara-test-utils",
  "kithara-workspace-hack",
  "thiserror 2.0.21",
@@ -6835,7 +6832,6 @@ dependencies = [
  "kithara-derive",
  "kithara-resampler",
  "kithara-signal",
- "kithara-test-dylib",
  "kithara-test-fixtures",
  "kithara-test-utils",
  "kithara-workspace-hack",
@@ -6932,7 +6928,6 @@ dependencies = [
  "kithara-platform",
  "kithara-resampler",
  "kithara-stream",
- "kithara-test-dylib",
  "kithara-test-macros",
  "kithara-test-utils",
  "num-traits",
@@ -6964,6 +6959,7 @@ dependencies = [
  "axum",
  "fieldwork",
  "js-sys",
+ "kithara-android",
  "kithara-bufpool",
  "kithara-platform",
  "kithara-test-macros",
@@ -7239,7 +7235,6 @@ dependencies = [
  "kithara-dsp",
  "kithara-platform",
  "kithara-signal",
- "kithara-test-dylib",
  "kithara-test-fixtures",
  "kithara-test-utils",
  "kithara-workspace-hack",
@@ -11464,6 +11459,16 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8eab9a99a024a169fe8a903cf9d4a3b3601109bcc13bd9e3c6fff259138626c4"
 dependencies = [
+ "libc",
+]
+
+[[package]]
+name = "tar"
+version = "0.4.46"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f6221d9a6003c78398e3b239969f352578258df48c8eb051caadae0015bc840"
+dependencies = [
+ "filetime",
  "libc",
 ]
 

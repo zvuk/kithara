@@ -4,8 +4,6 @@
 use kithara_host::{Host, HostConfig, HostOwned};
 use kithara_play::{PlayError, PlayWorker, PlayWorkerConfig, ResourcePrep};
 use kithara_queue::{Queue, QueueConfig};
-#[cfg(target_os = "android")]
-use kithara_test_dylib as _;
 use kithara_test_utils::{
     bufpool::{TestPools, pools},
     kithara,

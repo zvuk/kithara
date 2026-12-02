@@ -5,8 +5,6 @@ use std::io::Cursor;
 use kithara_analysis::{AnalysisFile, AnalysisFingerprint, BeatGridModel};
 use kithara_decode::{DecoderConfig, DecoderFactory};
 use kithara_resampler::NoResamplerBackend;
-#[cfg(all(test, target_os = "android"))]
-use kithara_test_dylib as _;
 use kithara_test_fixtures::assets::{self, by_name};
 use kithara_test_utils::{
     bufpool::{TestPools, pools},

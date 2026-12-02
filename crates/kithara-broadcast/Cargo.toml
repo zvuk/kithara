@@ -1,3 +1,4 @@
+
 [package]
 name = "kithara-broadcast"
 version.workspace = true
@@ -64,9 +65,6 @@ serde_yaml_ng = { workspace = true }
 kithara-decode = { workspace = true, features = ["fdk-aac"] }
 kithara-resampler = { workspace = true }
 kithara-test-fixtures = { workspace = true, default-features = false, features = ["encoded"] }
-
-[target.'cfg(target_os = "android")'.dev-dependencies]
-kithara-test-dylib = { workspace = true }
 
 [lints]
 workspace = true

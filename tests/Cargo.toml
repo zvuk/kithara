@@ -296,9 +296,11 @@ kithara = { workspace = true, features = ["test", "download", "android"] }
 
 [dev-dependencies]
 
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dev-dependencies]
+kithara-test-dylib = { workspace = true }
+
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 kithara-render = { workspace = true }
-kithara-test-dylib = { workspace = true }
 
 criterion = { workspace = true }
 metabench = { workspace = true }

@@ -7,36 +7,16 @@ use std::{
     process::{Command, Stdio},
 };
 
-use anyhow::{Context, Result, bail};
-use kithara_devtools::{common::project::ProjectConfig, lock::FileLock, test::NextestAction};
+use anyhow::{Context, Result, bail, ensure};
+use kithara_devtools::{
+    common::project::{ProjectConfig, TestNextestRunner},
+    lock::FileLock,
+    test::NextestAction,
+};
 use sha2::{Digest, Sha256};
 
 use super::{super::device::Selected, build, runner, selection};
 use crate::child;
-
-pub(super) fn art_nextest_list_extra(target: &str, packages: &BTreeSet<String>) -> Vec<String> {
-    [
-        vec![
-            "--no-default-features".into(),
-            "--features".into(),
-            super::super::device_features(crate::BuildProfile::Debug),
-            "--tests".into(),
-            "--target".into(),
-            target.into(),
-            "--profile".into(),
-            "android".into(),
-            "--list-type".into(),
-            "binaries-only".into(),
-            "--message-format".into(),
-            "json".into(),
-        ],
-        packages
-            .iter()
-            .flat_map(|package| ["-p".to_owned(), package.clone()])
-            .collect(),
-    ]
-    .concat()
-}
 
 pub(super) fn android_product_packages(
     root: &Path,
@@ -78,35 +58,6 @@ pub(super) fn android_product_packages(
     Ok(packages)
 }
 
-pub(super) fn command_packages(command: &Command) -> Result<BTreeSet<String>> {
-    let mut packages = BTreeSet::new();
-    let mut arguments = command.get_args();
-    while let Some(argument) = arguments.next() {
-        let Some(argument) = argument.to_str() else {
-            continue;
-        };
-        match argument {
-            "-p" | "--package" => {
-                let package = arguments
-                    .next()
-                    .context("Cargo package selector has no value")?
-                    .to_str()
-                    .context("Cargo package selector is not UTF-8")?;
-                packages.insert(package.to_owned());
-            }
-            _ => {
-                if let Some(package) = argument.strip_prefix("--package=") {
-                    packages.insert(package.to_owned());
-                }
-            }
-        }
-    }
-    if packages.is_empty() {
-        bail!("Android test lane selects no Cargo packages");
-    }
-    Ok(packages)
-}
-
 fn product_packages_from_tree(root: &Path, tree: &str) -> Result<BTreeSet<String>> {
     let workspace_prefix = format!("({}/", root.display());
     let mut packages = BTreeSet::new();
@@ -127,7 +78,13 @@ pub(crate) struct Prepared {
     pub(super) cargo_target: PathBuf,
     pub(super) environment: BTreeMap<String, String>,
     pub(super) session: runner::Session,
+    pub(super) batches: Vec<Batch>,
     pub(super) _cache_lease: FileLock,
+}
+
+pub(super) struct Batch {
+    pub(super) evidence: PathBuf,
+    pub(super) runner: TestNextestRunner,
 }
 
 pub(crate) fn prepare(
@@ -135,9 +92,10 @@ pub(crate) fn prepare(
     config: &ProjectConfig,
     device: &Selected,
     evidence_dir: &Path,
+    filter: Option<&str>,
     cancel: &child::Cancel,
 ) -> Result<Prepared> {
-    build::prepare(root, config, device, evidence_dir, cancel)
+    build::prepare(root, config, device, evidence_dir, filter, cancel)
 }
 
 pub(crate) fn link(args: &[OsString]) -> Result<()> {
@@ -149,14 +107,8 @@ pub(crate) fn run_binary(session: &Path, binary: &Path, args: &[String]) -> Resu
 }
 
 impl Prepared {
-    /// `filter` is a nextest expression narrowing the run to the tests it selects.
-    pub(crate) fn run(
-        &self,
-        device_url: &str,
-        filter: Option<&str>,
-        cancel: &child::Cancel,
-    ) -> Result<()> {
-        let result = self.run_inner(device_url, filter, cancel);
+    pub(crate) fn run(&self, device_url: &str, cancel: &child::Cancel) -> Result<()> {
+        let result = self.run_inner(device_url, cancel);
         let _ = write_cache_stats(&self.session, &self.evidence);
         let _ = pull_hang_dumps(&self.session, &self.evidence);
         let stopped = self.session.stop();
@@ -179,12 +131,7 @@ impl Prepared {
         }
     }
 
-    fn run_inner(
-        &self,
-        device_url: &str,
-        filter: Option<&str>,
-        cancel: &child::Cancel,
-    ) -> Result<()> {
+    fn run_inner(&self, device_url: &str, cancel: &child::Cancel) -> Result<()> {
         let started = std::time::Instant::now();
         let mut session = self.session.clone();
         session
@@ -196,32 +143,78 @@ impl Prepared {
             started.elapsed().as_secs_f64()
         );
         session.write(&self.evidence.join("session.json"))?;
-        let mut list = self.nextest(NextestAction::List, filter)?;
-        list.args(["--message-format", "json"]);
-        logged(
-            &mut list,
-            &self.evidence.join("list.json"),
-            &self.evidence.join("list.log"),
-            cancel,
-        )?;
-        session.filters = selection::filters(&fs::read(self.evidence.join("list.json"))?)?;
+        let mut runnable = Vec::new();
+        for batch in &self.batches {
+            let mut list = self.nextest(NextestAction::List, batch)?;
+            list.args(["--message-format", "json"]);
+            logged(
+                &mut list,
+                &batch.evidence.join("list.json"),
+                &batch.evidence.join("list.log"),
+                cancel,
+            )?;
+            let filters = selection::filters(&fs::read(batch.evidence.join("list.json"))?)?;
+            if !filters.is_empty() {
+                runnable.push(batch);
+            }
+            for (image, filters) in filters {
+                ensure!(
+                    session.binaries.contains_key(&image),
+                    "selected Android image was not staged: {}",
+                    image.display()
+                );
+                ensure!(
+                    session.filters.insert(image, filters).is_none(),
+                    "Android batches select the same binary twice"
+                );
+            }
+        }
+        ensure!(
+            !runnable.is_empty(),
+            "Android selection has no runnable cases"
+        );
         session.write(&self.evidence.join("session.json"))?;
+        let mut reports = Vec::new();
+        let mut failures = Vec::new();
+        for batch in runnable {
+            let result = self.run_batch(batch, cancel);
+            let report = batch.evidence.join("junit.xml");
+            if report.is_file() {
+                reports.push(report);
+            }
+            if let Err(error) = result {
+                failures.push(format!("{error:#}"));
+            }
+            if child::check(Some(cancel)).is_err() {
+                break;
+            }
+        }
+        super::super::results::merge(&reports, &self.evidence.join("junit.xml"))?;
+        ensure!(
+            failures.is_empty(),
+            "Android test batches failed:\n{}",
+            failures.join("\n")
+        );
+        child::check(Some(cancel))
+    }
+
+    fn run_batch(&self, batch: &Batch, cancel: &child::Cancel) -> Result<()> {
         let junit = inventory_junit(&self.root);
         if junit.exists() {
             fs::remove_file(&junit)?;
         }
-        let mut run = self.nextest(NextestAction::Run, filter)?;
+        let mut run = self.nextest(NextestAction::Run, batch)?;
         let result = logged(
             &mut run,
-            &self.evidence.join("run.stdout.log"),
-            &self.evidence.join("run.log"),
+            &batch.evidence.join("run.stdout.log"),
+            &batch.evidence.join("run.log"),
             cancel,
         );
         if junit.is_file() {
-            fs::copy(&junit, self.evidence.join("junit.xml"))?;
+            fs::copy(&junit, batch.evidence.join("junit.xml"))?;
         }
         result?;
-        if !self.evidence.join("junit.xml").is_file() {
+        if !batch.evidence.join("junit.xml").is_file() {
             bail!("Android nextest run did not produce JUnit");
         }
         Ok(())
@@ -265,7 +258,7 @@ impl Prepared {
         )
     }
 
-    fn nextest(&self, action: NextestAction, filter: Option<&str>) -> Result<Command> {
+    fn nextest(&self, action: NextestAction, batch: &Batch) -> Result<Command> {
         let executable = std::env::current_exe()?;
         let runner = serde_json::to_string(&[
             executable.display().to_string(),
@@ -277,7 +270,7 @@ impl Prepared {
         let mut command = inventory_nextest_command(
             action,
             &self.target,
-            &self.evidence.join("binaries.json"),
+            &batch.evidence.join("binaries.json"),
             &self.evidence.join("cargo-metadata.json"),
             &runner,
         );
@@ -286,8 +279,14 @@ impl Prepared {
             .envs(&self.environment)
             .env_remove("FFMPEG_DIR")
             .env("CARGO_TARGET_DIR", &self.cargo_target);
-        if let Some(filter) = filter {
+        if let Some(filter) = &batch.runner.filter {
             command.args(["-E", filter]);
+        }
+        if batch.runner.ignore_default_filter {
+            command.arg("--ignore-default-filter");
+        }
+        if let (NextestAction::Run, Some(threads)) = (action, batch.runner.test_threads) {
+            command.args(["--test-threads", &threads.to_string()]);
         }
         Ok(command)
     }
@@ -509,59 +508,6 @@ kithara-stream v0.0.1 (/workspace/crates/kithara-stream)\n";
         );
     }
 
-    #[test]
-    fn art_nextest_list_extra_selects_positive_packages() {
-        let packages = BTreeSet::from(["kithara-audio".to_owned()]);
-        let extra = art_nextest_list_extra("aarch64-linux-android", &packages);
-        let (flags, tail) = extra.split_at(extra.len() - 2);
-        let features = crate::android::device_features(crate::BuildProfile::Debug);
-        assert_eq!(
-            flags,
-            [
-                "--no-default-features",
-                "--features",
-                features.as_str(),
-                "--tests",
-                "--target",
-                "aarch64-linux-android",
-                "--profile",
-                "android",
-                "--list-type",
-                "binaries-only",
-                "--message-format",
-                "json",
-            ]
-        );
-        assert_eq!(tail, ["-p", "kithara-audio"]);
-        assert!(!extra.iter().any(|argument| argument == "--exclude"));
-    }
-
-    #[test]
-    fn configured_android_lane_combines_product_and_detached_suites() {
-        let root = crate::testing::workspace::root();
-        let config = ProjectConfig::load(&root).expect("project config");
-        let product = android_product_packages(&root, "aarch64-linux-android", "kithara-ffi")
-            .expect("Android product packages");
-        let extra = art_nextest_list_extra("aarch64-linux-android", &product);
-        let command = kithara_devtools::test::nextest_command_for_lane(
-            &config,
-            "android",
-            &extra,
-            NextestAction::List,
-        )
-        .expect("Android lane command");
-        let names = command_packages(&command).expect("selected packages");
-
-        assert!(names.contains("kithara-stream"));
-        assert!(names.contains("kithara-stream-tests"));
-        // The player and warp hold the beat grid model, so the beat contract
-        // ships with the product; the detector stays behind features the device
-        // does not enable.
-        assert!(names.contains("kithara-beat"));
-        assert!(!names.contains("kithara-app"));
-        assert!(!names.contains("kithara-app-tests"));
-    }
-
     /// Features the shipped Android graph enables, per workspace package.
     fn shipped_features(root: &Path) -> BTreeMap<String, BTreeSet<String>> {
         let output = Command::new("cargo")
@@ -648,29 +594,6 @@ kithara-stream v0.0.1 (/workspace/crates/kithara-stream)\n";
         assert!(
             features.contains_key("kithara-analysis"),
             "the player reads served analysis documents"
-        );
-    }
-
-    #[test]
-    fn package_selection_evidence_reads_all_cargo_spellings() {
-        let mut command = Command::new("cargo");
-        command.args([
-            "nextest",
-            "list",
-            "-p",
-            "kithara-audio",
-            "--package",
-            "kithara-audio-tests",
-            "--package=kithara-stream-tests",
-        ]);
-
-        assert_eq!(
-            command_packages(&command).unwrap(),
-            BTreeSet::from([
-                "kithara-audio".to_owned(),
-                "kithara-audio-tests".to_owned(),
-                "kithara-stream-tests".to_owned(),
-            ])
         );
     }
 

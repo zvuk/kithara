@@ -1,7 +1,5 @@
 use kithara_encode::{ContainerSession, EncodeConfig, EncodeError, EncoderSession};
 use kithara_stream::{AudioCodec, ContainerFormat};
-#[cfg(all(test, target_os = "android"))]
-use kithara_test_dylib as _;
 
 const CHANNELS: u16 = 2;
 const SAMPLE_RATE: u32 = 48_000;

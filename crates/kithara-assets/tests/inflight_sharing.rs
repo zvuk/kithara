@@ -5,9 +5,6 @@
 //! - `RequestIdentity` differentiates inflight handles within one store.
 //! - Distinct `AssetStore` instances stay isolated by construction.
 
-#[cfg(all(test, target_os = "android"))]
-use kithara_test_dylib as _;
-
 mod support;
 
 use kithara_assets::{

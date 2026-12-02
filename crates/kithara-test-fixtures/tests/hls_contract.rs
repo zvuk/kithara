@@ -7,8 +7,6 @@ use hls_m3u8::{
 };
 use kithara_drm::{DecryptContext, aes128_cbc_process_chunk};
 use kithara_platform::time::Duration;
-#[cfg(all(test, target_os = "android"))]
-use kithara_test_dylib as _;
 use kithara_test_fixtures::{
     assets,
     hls::{HlsBundle, gapless_drm, gapless_plain, long_drm, long_plain, rss_plain, tones_plain},

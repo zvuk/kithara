@@ -7,8 +7,6 @@ use kithara_play::{
     PlayerFactory, PlayerImpl, Position, ResourceConfig, ResourcePrep, ResourceSrc, Slot,
     TrackCommand, TrackFactory, TrackSettings, TrackSettingsChange, TrackStatus, mock,
 };
-#[cfg(all(test, target_os = "android"))]
-use kithara_test_dylib as _;
 use kithara_test_utils::{
     bufpool::{TestPools, pools},
     kithara,

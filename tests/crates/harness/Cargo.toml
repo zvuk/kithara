@@ -19,7 +19,6 @@ no-block = ["kithara/no-block", "kithara-integration-tests/no-block"]
 [dependencies]
 kithara = { workspace = true, features = ["test", "platform"] }
 kithara-integration-tests = { workspace = true, features = ["all"] }
-kithara-test-dylib = { workspace = true }
 kithara-test-utils = { workspace = true, features = ["test", "usdt", "hang", "mock"] }
 num-traits = { workspace = true }
 serial_test = { workspace = true }
@@ -31,6 +30,9 @@ kithara-test-fixtures = { workspace = true, default-features = false, features =
 
 cochlea-features = { workspace = true }
 reqwest = { workspace = true, features = ["rustls"] }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+kithara-test-dylib = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = { workspace = true }
