@@ -295,6 +295,15 @@ fn oracle_parity_smoke(#[case] span: SourceSpan) {
 }
 
 enum BoundaryExpectation {
+    /// B1: prepared step ratio or common denominator overflows `u128` in
+    /// `SourceSteps::new`, returning `None` upfront while the oracle constructs.
+    ApproachNewNone,
+    /// B2/B3: prepared stepping avoids a spurious intermediate `u128` overflow
+    /// in `Ratio`, yielding exact `Some` while the oracle returns `None`.
+    ApproachStepSomeOverOracleNone { expected: (u64, u64, u64) },
+    /// B4: `delta_q * S_n` overflows `u128` without per-frame GCD pre-cancel,
+    /// returning `None` while the oracle returns `Some`.
+    ApproachStepNoneOverOracleSome,
     /// B5: `RationalSteps` with `denominator > (u128::MAX / 2) + 1` where
     /// `rest + step_rest >= 2^128` carries cleanly without panic or wrap.
     RationalExactCarry { steps: usize },
@@ -356,6 +365,83 @@ fn exact_rational_carry_sequence(rational: Rational, count: usize) -> Vec<Option
     out
 }
 
+fn b1_prepared_denominator_overflow_mapping() -> Mapping {
+    Mapping::Approach(Approach {
+        curve: ExponentialApproach::new(1.0, 2.0, 10.0).expect("curve"),
+        elapsed: 0,
+        origin: Ratio::new(1, nz128((1u128 << 100) + 1)).expect("origin"),
+        affine: Affine::identity().expect("identity"),
+    })
+}
+
+fn b2_origin_add_cancelled_by_scale_case() -> (Mapping, (u64, u64, u64)) {
+    let curve = ExponentialApproach::new(1.0, 2.0, 10.0).expect("curve");
+    let k = (1u128 << 21) + 1;
+    let p = (1u128 << 75) + 1;
+    let origin = Ratio::new(1, nz128(k * p)).expect("origin");
+    let scale = Ratio::new(p, nz128(1u128 << 72)).expect("scale");
+    let approach = Approach {
+        curve,
+        elapsed: 0,
+        origin,
+        affine: Affine {
+            scale,
+            offset: Offset::Add(Ratio::new(0, NonZeroU128::MIN).expect("zero")),
+        },
+    };
+    let adv_1 = approach.advance_at(1).expect("adv(1)");
+    let q32_1 = adv_1.at(nz128(1u128 << 32)).expect("q32 units for frame 1");
+    let expected_fraction = 1.0_f64 / (k * (1u128 << 72)).to_f64().expect("den f64");
+    let expected_advance =
+        (q32_1 * p).to_f64().expect("adv num f64") / (1u128 << 104).to_f64().expect("adv den f64");
+    (
+        Mapping::Approach(approach),
+        (0, expected_fraction.to_bits(), expected_advance.to_bits()),
+    )
+}
+
+fn b3_whole_times_denominator_overflow_case() -> (Mapping, (u64, u64, u64)) {
+    let curve = ExponentialApproach::new(1.0, 2.0, 10.0).expect("curve");
+    let o_d = (1u128 << 64) + 1;
+    let whole_offset = 1u128 << 40;
+    let approach = Approach {
+        curve,
+        elapsed: 0,
+        origin: Ratio::new(1, nz128(o_d)).expect("origin"),
+        affine: Affine {
+            scale: Ratio::new(1, NonZeroU128::MIN).expect("unit scale"),
+            offset: Offset::Add(Ratio::new(whole_offset, NonZeroU128::MIN).expect("offset")),
+        },
+    };
+    let adv_1 = approach.advance_at(1).expect("adv(1)");
+    let expected_fraction = 1.0_f64 / o_d.to_f64().expect("o_d f64");
+    let expected_advance = adv_1.numerator.to_f64().expect("adv num")
+        / adv_1.denominator.get().to_f64().expect("adv den");
+    (
+        Mapping::Approach(approach),
+        (
+            u64::try_from(whole_offset).expect("frame u64"),
+            expected_fraction.to_bits(),
+            expected_advance.to_bits(),
+        ),
+    )
+}
+
+fn b4_delta_q_times_step_num_overflow_mapping() -> Mapping {
+    let curve = ExponentialApproach::new(1.0, 2.0, 1.0).expect("curve");
+    let s_n = (1u128 << 96) + 1;
+    let s_d = (1u128 << 95) + 1;
+    Mapping::Approach(Approach {
+        curve,
+        elapsed: 1_000,
+        origin: Ratio::new(0, NonZeroU128::MIN).expect("zero"),
+        affine: Affine {
+            scale: Ratio::new(s_n, nz128(s_d)).expect("scale"),
+            offset: Offset::Add(Ratio::new(0, NonZeroU128::MIN).expect("zero")),
+        },
+    })
+}
+
 fn b5_rational_headroom_carry_mapping() -> Mapping {
     Mapping::Rational(Rational {
         numerator: (1u128 << 127) + (1u128 << 120),
@@ -366,12 +452,69 @@ fn b5_rational_headroom_carry_mapping() -> Mapping {
 }
 
 #[kithara::test]
+#[case::b1_prepared_denominator_overflow(
+    b1_prepared_denominator_overflow_mapping(),
+    BoundaryExpectation::ApproachNewNone
+)]
+#[case::b2_origin_add_cancelled_by_scale(
+    b2_origin_add_cancelled_by_scale_case().0,
+    BoundaryExpectation::ApproachStepSomeOverOracleNone {
+        expected: b2_origin_add_cancelled_by_scale_case().1,
+    }
+)]
+#[case::b3_whole_times_denominator_overflow(
+    b3_whole_times_denominator_overflow_case().0,
+    BoundaryExpectation::ApproachStepSomeOverOracleNone {
+        expected: b3_whole_times_denominator_overflow_case().1,
+    }
+)]
+#[case::b4_delta_q_times_step_num_overflow(
+    b4_delta_q_times_step_num_overflow_mapping(),
+    BoundaryExpectation::ApproachStepNoneOverOracleSome
+)]
 #[case::b5_rational_headroom_carry(
     b5_rational_headroom_carry_mapping(),
     BoundaryExpectation::RationalExactCarry { steps: 8 }
 )]
 fn non_bit_exact_boundary(#[case] mapping: Mapping, #[case] expectation: BoundaryExpectation) {
     match expectation {
+        BoundaryExpectation::ApproachNewNone => {
+            assert!(
+                OracleSteps::new(mapping).is_some(),
+                "B1 precondition: oracle must construct",
+            );
+            assert!(
+                SourceSteps::new(mapping).is_none(),
+                "B1: prepared cursor must return None when S or D overflows u128",
+            );
+        }
+        BoundaryExpectation::ApproachStepSomeOverOracleNone { expected } => {
+            let mut oracle = OracleSteps::new(mapping).expect("B2/B3 oracle constructs");
+            assert_eq!(
+                step_bits(oracle.next_step()),
+                None,
+                "B2/B3 precondition: oracle must fail on unsimplified intermediate overflow",
+            );
+            let mut actual = SourceSteps::new(mapping).expect("B2/B3 prepared cursor constructs");
+            assert_eq!(
+                step_bits(actual.next_step()),
+                Some(expected),
+                "B2/B3: prepared cursor must yield exact SourceStep",
+            );
+        }
+        BoundaryExpectation::ApproachStepNoneOverOracleSome => {
+            let mut oracle = OracleSteps::new(mapping).expect("B4 oracle constructs");
+            assert!(
+                oracle.next_step().is_some(),
+                "B4 precondition: oracle must succeed via per-frame GCD cancellation",
+            );
+            let mut actual = SourceSteps::new(mapping).expect("B4 prepared cursor constructs");
+            assert_eq!(
+                step_bits(actual.next_step()),
+                None,
+                "B4: prepared cursor must return None on delta_q * S_n overflow",
+            );
+        }
         BoundaryExpectation::RationalExactCarry { steps } => {
             let Mapping::Rational(rational) = mapping else {
                 panic!("expected rational mapping for B5");
