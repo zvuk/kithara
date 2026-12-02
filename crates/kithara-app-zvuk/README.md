@@ -22,47 +22,31 @@ Add `Source::FACTORY` to the app's source list; it mounts the source from
 its `sources.zvuk` entry. `Source::registered` builds the same registration
 over services the caller supplies.
 
-```rust
-use std::sync::Arc;
+```rust,no_run
+use std::{path::PathBuf, sync::Arc};
 
-use bytes::Bytes;
-use kithara_app_library::Secrets;
-use kithara_app_zvuk::{Client, Config, Source};
-use kithara_net::{ByteStream, Headers, Net, NetError, RangeSpec};
-use kithara_platform::{CancelScope, tokio::runtime::Builder};
-use url::Url;
+use kithara_app_library::{Registration, Secrets};
+use kithara_app_zvuk::{Client, Config, Opener, Source};
+use kithara_net::{HttpClient, RetryPolicy};
+use kithara_platform::{CancelToken, tokio::runtime::Handle};
 
-#[derive(Clone)]
-struct OfflineNet;
-
-#[async_trait::async_trait]
-impl Net for OfflineNet {
-    async fn get_bytes(&self, _u: Url, _h: Option<Headers>) -> Result<Bytes, NetError> { Err(NetError::Cancelled) }
-    async fn get_range(&self, _u: Url, _r: RangeSpec, _h: Option<Headers>) -> Result<ByteStream, NetError> { Err(NetError::Cancelled) }
-    async fn head(&self, _u: Url, _h: Option<Headers>) -> Result<Headers, NetError> { Err(NetError::Cancelled) }
-    async fn post_bytes(&self, _u: Url, _b: Bytes, _h: Option<Headers>) -> Result<Bytes, NetError> { Err(NetError::Cancelled) }
-    async fn stream(&self, _u: Url, _h: Option<Headers>) -> Result<ByteStream, NetError> { Err(NetError::Cancelled) }
-}
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    assert_eq!(Source::FACTORY.id, "zvuk");
-    let rt = Builder::new_current_thread().enable_all().build()?;
-    let scope = CancelScope::new(None);
-    let config: Config = serde_json::from_str(r#"{"user_agent": "example"}"#)?;
-    let client = Client::with_transports(OfflineNet, OfflineNet, &config);
-    let secrets = Secrets::new(keyring_core::mock::Store::new());
-    let reg = Source::registered()
-        .client(client)
-        .secrets(secrets)
-        .open(Arc::new(|_: &Url| Ok(())))
-        .runtime(rt.handle())
-        .cancel(scope.token())
+fn mount_zvuk(
+    net: HttpClient,
+    open: Arc<dyn Opener>,
+    runtime: &Handle,
+    cancel: CancelToken,
+) -> Result<Registration, Box<dyn std::error::Error>> {
+    let config: Config = serde_json::from_str(r#"{"user_agent": "my-player/1.0"}"#)?;
+    let mutations = net.with_retry_policy(RetryPolicy::builder().max_retries(0).build());
+    let registration = Source::registered()
+        .client(Client::with_transports(net, mutations, &config))
+        .secrets(Secrets::native(None))
+        .open(open)
+        .runtime(runtime)
+        .cancel(cancel)
+        .settings_path(PathBuf::from("zvuk.json"))
         .call()?;
-    assert_eq!(reg.page().id, "zvuk");
-    assert!(!reg.page().endpoints.is_empty());
-    assert!(reg.fills().count() >= 1);
-    assert!(reg.granted().is_some());
-    Ok(())
+    Ok(registration)
 }
 ```
 

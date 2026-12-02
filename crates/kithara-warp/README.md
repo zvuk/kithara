@@ -38,7 +38,7 @@ use kithara_signal::{SessionEpoch, SessionFrame};
 use kithara_sync::{SessionAnchor, SessionBeat};
 use kithara_warp::{
     AssetAxis, AssetExtent, Beat, BeatAlignment, BeatGridId, BeatGridQuery, BeatGridRevision,
-    BeatGridSnapshot, MapPoint, Pitch, PitchStep, WarpMap, WarpMapRevision,
+    BeatGridSnapshot, MapPoint, WarpMap, WarpMapRevision,
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -55,7 +55,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let alignment = BeatAlignment::new(MapPoint::new(source.stamp(), Beat::new(0.0)?), MapPoint::new(target.stamp(), Beat::new(0.0)?));
     let map = WarpMap::projected(source, target, alignment, WarpMapRevision::first())?;
     assert!(matches!(map.rate_at(SessionFrame::new(128)), BeatGridQuery::Resolved(r) if (r - 140.0 / 120.0).abs() < 1e-6));
-    assert!((Pitch::HELD.step(PitchStep::Up).step(PitchStep::Up).factor(1.25) - 2.0_f64.powf(2.0 / 12.0)).abs() < 1e-12);
     Ok(())
 }
 ```

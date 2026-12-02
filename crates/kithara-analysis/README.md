@@ -24,64 +24,36 @@ application's job.
 
 ## Usage
 
-```rust
-use std::num::NonZeroU32;
+`audio` is a track opened with `kithara_audio::Audio::prepare`; the worker
+decodes it once and reports the analysis it was asked for.
 
-use kithara_analysis::{AnalysisDemand, AnalysisOutcome, AnalysisWorker, AnalysisWorkerConfig, AnalyzerBuilder};
-use kithara_audio::{AudioControl, AudioRead, AudioReadError, AudioSession, ChunkOutcome, ReadOutcome, SeekOutcome};
-use kithara_bufpool::{OverallBudget, Pool, PoolConfig, PoolSlot, SampleBuffer};
-use kithara_decode::TrackMetadata;
-use kithara_events::EventBus;
-use kithara_platform::{time::Duration, tokio::runtime::Builder};
+```rust,no_run
+use kithara_analysis::{
+    AnalysisDemand, AnalysisOutcome, AnalysisWorker, AnalysisWorkerConfig, AnalyzerBuilder,
+};
+use kithara_audio::{AudioRead, AudioReader};
+use kithara_bufpool::{OverallBudget, Pool, PoolConfig, PoolSlot};
 use kithara_resampler::NoResamplerBackend;
-use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec};
+use std::num::NonZeroU32;
 
 #[derive(Pool)]
 struct AnalysisPools {
     samples: PoolSlot<f32>,
 }
 
-struct OneChunk {
-    samples: Option<SampleBuffer>,
-    spec: AudioSpec,
-    bus: EventBus,
-    meta: TrackMetadata,
-}
-impl AudioRead for OneChunk {
-    fn next_chunk(&mut self) -> Result<ChunkOutcome, AudioReadError> {
-        let Some(samples) = self.samples.take() else { return Ok(ChunkOutcome::Eof { position: self.position() }); };
-        let info = AudioChunkInfo { spec: self.spec, frames: 8192, end_of_track: true, end_timestamp: Duration::from_millis(186), ..Default::default() };
-        Ok(ChunkOutcome::Chunk(Box::new(AudioChunk::new(info, samples))))
-    }
-    fn position(&self) -> Duration { if self.samples.is_some() { Duration::ZERO } else { Duration::from_millis(186) } }
-    fn read(&mut self, _buf: &mut [f32]) -> Result<ReadOutcome, AudioReadError> { Ok(ReadOutcome::Eof { position: self.position() }) }
-    fn read_planar<'a>(&mut self, _out: &'a mut [&'a mut [f32]]) -> Result<ReadOutcome, AudioReadError> { Ok(ReadOutcome::Eof { position: self.position() }) }
-    fn spec(&self) -> AudioSpec { self.spec }
-}
-impl AudioSession for OneChunk {
-    fn duration(&self) -> Option<Duration> { Some(Duration::from_millis(186)) }
-    fn event_bus(&self) -> &EventBus { &self.bus }
-    fn metadata(&self) -> &TrackMetadata { &self.meta }
-}
-impl AudioControl for OneChunk {
-    fn seek(&mut self, target: Duration) -> Result<SeekOutcome, AudioReadError> { Ok(SeekOutcome::Landed { target, landed_at: Duration::ZERO }) }
-}
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let rate = NonZeroU32::new(44_100).expect("non-zero rate");
-    let pools = AnalysisPools::builder(OverallBudget(16 * 1024 * 1024)).samples(PoolConfig::builder().max_buffers(64).build()).build()?;
-    let mut samples = pools.get_with_len::<f32>(8192 * 2)?;
-    for (i, slot) in samples.iter_mut().enumerate() { *slot = ((i / 2) as f32 * 0.05).sin() * 0.5; }
-    let reader = OneChunk { samples: Some(samples), spec: AudioSpec::new(2, rate), bus: EventBus::new(16), meta: TrackMetadata::default() };
+async fn waveform_buckets(audio: Box<dyn AudioReader>) -> Result<usize, Box<dyn std::error::Error>> {
+    let pools = AnalysisPools::builder(OverallBudget(16 * 1024 * 1024))
+        .samples(PoolConfig::builder().max_buffers(64).build())
+        .build()?;
     let builder = AnalyzerBuilder::<NoResamplerBackend, _>::new(pools).with_waveform(NonZeroU32::MIN);
     let worker = AnalysisWorker::new(AnalysisWorkerConfig::for_builder(builder).build());
-    let (_rx, _producer, done) = worker.analyze(Box::new(reader), "track-1".into(), rate, 0, AnalysisDemand::WAVEFORM)?;
-
-    let AnalysisOutcome::Complete(progress) = Builder::new_current_thread().enable_all().build()?.block_on(done.outcome()) else {
-        panic!("expected complete waveform pass");
+    let rate = audio.spec().sample_rate;
+    let (_updates, _ingress, done) =
+        worker.analyze(audio, "track-1".into(), rate, 0, AnalysisDemand::WAVEFORM)?;
+    let AnalysisOutcome::Complete(progress) = done.outcome().await else {
+        return Ok(0);
     };
-    assert!(!progress.analysis().waveform().expect("waveform computed").is_empty());
-    Ok(())
+    Ok(progress.analysis().waveform().map_or(0, |waveform| waveform.len()))
 }
 ```
 

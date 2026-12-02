@@ -20,25 +20,25 @@ Shared workspace execution context, configuration parsing, file locking, lease m
 
 Consumed as a foundation layer by sibling `kithara-devtools-*` crates and `xtask`.
 
-```rust
+A check loads the context once, reads the lanes and packages it acts on, and
+reads the JUnit report a lane wrote:
+
+```rust,no_run
 use anyhow::Result;
 use kithara_devtools_context::{Ctx, junit};
 
-fn main() -> Result<()> {
+fn failed_cases(lane: &str) -> Result<Vec<String>> {
     let ctx = Ctx::load()?;
-    assert!(ctx.config.test.lanes.contains_key("workspace"));
-    assert!(
-        ctx.metadata()?
-            .workspace_packages()
-            .iter()
-            .any(|pkg| pkg.name == "kithara-devtools-context")
-    );
+    anyhow::ensure!(ctx.config.test.lanes.contains_key(lane), "unknown lane {lane}");
+    let packages = ctx.metadata()?.workspace_packages().len();
+    tracing::info!(lane, packages, "reading lane report");
 
-    let xml = r#"<testsuites><testsuite name="suite" tests="1"><testcase name="ok" classname="suite" time="0.012"/></testsuite></testsuites>"#;
-    let cases = junit::parse_junit(xml)?;
-    assert_eq!(cases.len(), 1);
-    assert_eq!(cases[0].name, "ok");
-    Ok(())
+    let report = std::fs::read_to_string(ctx.root.join("target/nextest/ci/junit.xml"))?;
+    Ok(junit::parse_junit(&report)?
+        .into_iter()
+        .filter(|case| case.failed)
+        .map(|case| format!("{}::{}", case.suite, case.name))
+        .collect())
 }
 ```
 

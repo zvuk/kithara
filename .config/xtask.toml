@@ -1317,6 +1317,7 @@ default_backend = "none"
 undeclared_toggles = ["flash", "no-block", "load"]
 cargo.packages = ["kithara-apple"]
 cargo.profile = "test-release"
+default_features = ["kithara-apple/audio-toolbox"]
 runner.cargo.doc = true
 default_flash = false
 

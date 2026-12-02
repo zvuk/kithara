@@ -79,7 +79,7 @@ usdt = { workspace = true, optional = true }
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-kithara-test-utils = { features = ["test"], path = ".", default-features = false }
+kithara-test-utils = { features = ["mock", "test"], path = ".", default-features = false }
 tempfile = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]

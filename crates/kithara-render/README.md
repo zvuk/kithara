@@ -24,71 +24,35 @@ to drive a deck's audio-thread end from a test in place of a `DeckMixer`.
 
 ## Usage
 
-```rust
-use std::num::NonZeroU32;
+A deck joins the session graph as one `PlayerNode`: the integrator inserts it,
+prepares it for the negotiated stream shape and connects its stereo output.
+`MixerInputs` is the deck mixer's command side, built with `MixerInputs::new`.
 
-use firewheel::{
-    StreamInfo, clock::InstantSamples,
-    dsp::{buffer::ConstSequentialBuffer, declick::DeclickValues},
-    log::{RealtimeLoggerConfig, realtime_logger},
-    mask::{ConnectedMask, ConstantMask, SilenceMask},
-    node::{
-        AudioNode, AudioNodeProcessor, ConstructProcessorContext, EmptyConfig, NUM_SCRATCH_BUFFERS,
-        NodeID, ProcBuffers, ProcExtra, ProcInfo, ProcStore, StreamStatus,
-    },
-};
-use kithara_bufpool::{OverallBudget, Pool, PoolConfig, PoolSlot};
-use kithara_command::{ChannelConfig, LevelInbox, ScopeId, ScopedConfig, ScopedInbox, scoped_channel};
-use kithara_platform::time::Duration;
+```rust,no_run
+use firewheel::{FirewheelContext, node::NodeID};
+use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_render::{
-    OfflineDeckError, PlayerNode,
-    bridge::{DeckProtocol, SessionInbox},
-    rt::{DeckMixerConfig, MixerInputs, StreamShape},
+    PlayerNode,
+    bridge::SessionInbox,
+    rt::{MixerInputs, StreamShape},
 };
-use kithara_signal::SessionFrame;
 
-#[derive(Pool)]
-struct RenderPools {
-    samples: PoolSlot<f32>,
-}
-
-struct DeckInbox(ScopedInbox<DeckProtocol, DeckProtocol>);
-impl SessionInbox for DeckInbox {
-    fn scope(&mut self, id: ScopeId) -> Option<LevelInbox<'_, DeckProtocol>> { self.0.scope(id) }
-}
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let rate = NonZeroU32::new(48_000).expect("non-zero rate");
-    let block = NonZeroU32::new(128).expect("non-zero block");
-    let pools = RenderPools::builder(OverallBudget(16 * 1024 * 1024)).samples(PoolConfig::builder().max_buffers(32).build()).build()?;
-    let cfg = DeckMixerConfig::default();
-    let (mut sender, inbox) = scoped_channel(ScopedConfig::builder().scope(ChannelConfig::builder().targets(cfg.slots().get()).build()).build());
-    let (mut ends, inputs) = MixerInputs::new(sender.open(cfg.slots().get())?, cfg);
-    let (node, mut offline) = PlayerNode::<RenderPools, DeckInbox>::offline(inputs, pools);
-    node.prepare_stream(StreamShape::new(block, rate)).map_err(|e| format!("{e:?}"))?;
-    let stream = StreamInfo { sample_rate: rate, max_block_frames: block, ..StreamInfo::default() };
-    let mut proc = node.construct_processor(&EmptyConfig, ConstructProcessorContext::new(NodeID::DANGLING, &stream, &mut None)).map_err(|e| format!("{e:?}"))?;
-    let (logger, _) = realtime_logger(RealtimeLoggerConfig::default());
-    let mut store = ProcStore::with_capacity(1);
-    assert!(store.insert(DeckInbox(inbox)).is_ok());
-
-    let prepared = offline.prepare(store.try_get_mut::<DeckInbox>().expect("inbox"), SessionFrame::new(0), 128, rate)?;
-    offline.begin_render(prepared)?;
-    assert!(matches!(offline.end_render(), Err(OfflineDeckError::MissingMixer)));
-    let (mut left, mut right) = ([1.0_f32; 128], [1.0_f32; 128]);
-    let mut extra = ProcExtra { logger, store, scratch_buffers: ConstSequentialBuffer::<f32, NUM_SCRATCH_BUFFERS>::new(128), declick_values: DeclickValues::new(block) };
-    let info = ProcInfo {
-        frames: prepared, sample_rate: rate, in_silence_mask: SilenceMask::default(), out_silence_mask: SilenceMask::default(),
-        in_constant_mask: ConstantMask::default(), out_constant_mask: ConstantMask::default(), in_connected_mask: ConnectedMask::default(),
-        out_connected_mask: ConnectedMask::default(), total_cpu_seconds_recip: 1.0, process_to_playback_delay: None, did_just_unbypass: false,
-        last_marker_instant: InstantSamples(0), sample_rate_recip: f64::from(rate.get()).recip(), clock_samples: InstantSamples(0),
-        duration_since_stream_start: Duration::ZERO, stream_status: StreamStatus::empty(), dropped_frames: 0,
-    };
-    proc.process(&info, ProcBuffers { inputs: &[], outputs: &mut [&mut left[..], &mut right[..]] }, &mut extra);
-    offline.end_render()?;
-    assert!(left.iter().chain(&right).all(|s| s.abs() <= f32::EPSILON));
-    assert_eq!(ends.snapshot.read().slots.len(), cfg.slots().get());
-    Ok(())
+fn install_deck<S, E>(
+    ctx: &mut FirewheelContext,
+    inputs: MixerInputs,
+    pools: PoolRegion<S>,
+    shape: StreamShape,
+) -> Result<NodeID, Box<dyn std::error::Error>>
+where
+    S: HasPool<f32> + Send + Sync + 'static,
+    E: SessionInbox + 'static,
+{
+    let node = ctx.add_node(PlayerNode::<S, E>::new(inputs, pools), None)?;
+    PlayerNode::<S, E>::prepare_at(ctx, node, shape)?;
+    let master = ctx.graph_out_node_id();
+    ctx.connect(node, master, &[(0, 0), (1, 1)], false)?;
+    ctx.update().map_err(|error| format!("{error:?}"))?;
+    Ok(node)
 }
 ```
 

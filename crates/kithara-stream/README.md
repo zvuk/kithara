@@ -22,6 +22,32 @@ Bridges async producers (network) to sync consumers (decoders). Exposes:
 
 ## Usage
 
+A consumer opens a `Stream` over a protocol's `StreamType`, such as
+`kithara_file::File`, and reads it with `std::io::Read` and `Seek`. Building the
+`FileConfig` needs an asset store and a source path, so this half is `no_run`:
+
+```rust,no_run
+use std::io::Read;
+
+use kithara_bufpool::HasPool;
+use kithara_file::{File, FileConfig};
+use kithara_platform::tokio::runtime::Handle;
+use kithara_stream::Stream;
+
+fn read_track<S>(runtime: &Handle, config: FileConfig<S>) -> Result<Vec<u8>, Box<dyn std::error::Error>>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    let mut stream = runtime.block_on(Stream::<File<S>>::new(config))?;
+    let mut bytes = Vec::new();
+    stream.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+```
+
+A protocol crate implements `StreamType` and `Source` instead. This in-memory
+source shows the contract a new protocol fills in:
+
 ```rust
 use std::{io::{Read, Seek, SeekFrom}, num::NonZeroUsize, ops::Range};
 

@@ -85,13 +85,24 @@ existing `kithara-fixture-export <accessor-name> <output-path>` exports one asse
 ## Usage
 
 ```rust
+use std::io::Cursor;
+
+use kithara_decode::{DecoderConfig, DecoderFactory};
+use kithara_resampler::NoResamplerBackend;
 use kithara_test_fixtures::fixtures::tone_mp3;
-use kithara_test_utils::kithara;
+use kithara_test_utils::{
+    bufpool::{TestPools, pools},
+    kithara,
+};
 
 #[kithara::test]
-fn decode_prepared_audio(tone_mp3: &'static [u8]) {
-    // Pass the prepared bytes to the decoder under test.
-    assert!(!tone_mp3.is_empty());
+fn prepared_mp3_opens_in_the_decoder(tone_mp3: &'static [u8]) {
+    let config = DecoderConfig::<NoResamplerBackend, TestPools>::builder()
+        .pools(pools())
+        .build();
+    let decoder = DecoderFactory::create_with_probe(Cursor::new(tone_mp3), Some("mp3"), config)
+        .expect("the prepared tone is a valid mp3");
+    assert!(decoder.duration().is_some());
 }
 ```
 

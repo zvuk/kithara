@@ -9,7 +9,7 @@ pub mod metal;
 
 #[cfg(all(
     doctest,
-    feature = "accelerate",
+    feature = "audio-toolbox",
     any(target_os = "macos", target_os = "ios")
 ))]
 #[doc = include_str!("../README.md")]
