@@ -389,7 +389,7 @@ class PlayerViewModelBase: ObservableObject {
     }
     func toggleMute() { isMuted.toggle(); player.volume = isMuted ? 0 : volume }
     func commitVolume() { player.volume = isMuted ? 0 : volume }
-    func setRate(_ rate: Float) { guard canChangeRate else { return }; player.playingRate = rate; selectedRate = player.playingRate }
+    func setRate(_ rate: Float) { guard canChangeRate, Self.availableRates.contains(rate) else { return }; selectedRate = rate; player.playingRate = rate }
     func setEqGain(band: Int, db: Float) { guard supportsDJ, let kithara, eqGains.indices.contains(band), db.isFinite, (-24...6).contains(db) else { return }; kithara.setEqGain(band: band, gainDb: db); eqGains[band] = db }
     func resetEq() { guard supportsDJ, let kithara else { return }; kithara.resetEq(); eqGains = eqGains.indices.map { _ in 0 } }
     func setAbrMode(variantIndex: UInt32?) {

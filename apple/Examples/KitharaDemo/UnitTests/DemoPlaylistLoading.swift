@@ -1,8 +1,28 @@
+import CryptoKit
 import Foundation
 import Testing
 @testable import KitharaDemo
 
 struct DemoPlaylistLoading {
+    @Test("The installed bundle carries all 48 prepared recordings in the agreed order")
+    func installedBundleContainsPreparedCatalog() throws {
+        let playlist = try DemoPlaylist.load()
+        #expect(playlist.tracks.count == 48)
+        #expect(Set(playlist.tracks.map(\.id)).count == 48)
+        let order = playlist.tracks.map(\.id).joined(separator: "\n") + "\n"
+        let digest = SHA256.hash(data: Data(order.utf8)).map { String(format: "%02x", $0) }.joined()
+        #expect(digest == "a71aa2a9ba73e3ec70f6310374993eabec19319fb2f9896d2cd3245dc155bb13")
+        var bytes = 0
+        for track in playlist.tracks {
+            let query = try #require(URLComponents(string: track.url)?.queryItems)
+            #expect(query.first(where: { $0.name == "id" })?.value == track.id)
+            let analysis = try Data(contentsOf: playlist.analysisURL(for: track))
+            #expect(!analysis.isEmpty)
+            bytes += analysis.count
+        }
+        #expect(bytes == 722_016)
+    }
+
     @Test("Playlist paths survive relocation, preserve occurrences and report missing files")
     func relocatedManifestResolvesItsOwnDirectory() throws {
         let files = FileManager.default

@@ -281,9 +281,41 @@ extension IntegrationRegressionsIOS {
     }
 
     @MainActor
-    @Test("Outgoing retirement does not depend on SYNC/current callback order", arguments: [true, false])
-    func handoverObservationsRetireOutgoingInEitherOrder(observationFirst: Bool) async throws {
-        let (model, tracks) = try makeCombineModel()
+    @Test("Switching the last or empty window preserves controls and removal", arguments: DemoBinding.allCases)
+    func switchingLastAndEmptyWindowPreservesControls(binding: DemoBinding) async throws {
+        let (model, tracks) = try makeModel(binding: binding)
+        defer { model.stop() }
+        model.volume = 0.4
+        model.commitVolume()
+        model.selectTrack(tracks[1].id)
+        try #require(await contractFact { model.currentTime > 0.1 && model.canSeek })
+        model.setRate(1.25)
+        try #require(await contractFact { model.player.playingRate == 1.25 })
+        model.player.pause()
+        try #require(await contractFact { !model.isPlaying })
+        model.setBackend(.avPlayer)
+        try #require(await contractFact { model.canSeek && model.currentTrackId == tracks[1].id })
+        #expect(!model.isPlaying)
+        #expect(model.player.playingRate == 1.25)
+        #expect(model.volume == 0.4)
+        #expect(model.player.volume == 0)
+        model.playNext()
+        #expect(model.player.currentAudioItem?.uuid == tracks[1].id)
+        #expect(model.player.items().map(\.uuid) == [tracks[1].id])
+        model.removeTrack(tracks[1].id)
+        try #require(await contractFact { model.player.currentAudioItem?.uuid == tracks[0].id })
+        model.removeTrack(tracks[0].id)
+        model.setBackend(.kithara)
+        #expect(model.playlist.isEmpty)
+        #expect(model.player.items().isEmpty)
+        #expect(model.currentTrackId == nil)
+        #expect(!model.isPlaying)
+    }
+
+    @MainActor
+    @Test("Outgoing retirement does not depend on SYNC/current callback order", arguments: DemoBinding.allCases, [true, false])
+    func handoverObservationsRetireOutgoingInEitherOrder(binding: DemoBinding, observationFirst: Bool) async throws {
+        let (model, tracks) = try makeModel(binding: binding)
         defer { model.stop() }
         let (first, second) = (tracks[0], tracks[1])
         model.togglePlayPause()
