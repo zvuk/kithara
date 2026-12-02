@@ -765,6 +765,47 @@ fn unowned_architecture_paths_use_default_thresholds_and_exclusions() {
 }
 
 #[test]
+fn god_module_uses_defaults_for_an_excluded_package_under_a_root_member() {
+    check_excluded_package_threshold("god_module", 8);
+}
+
+#[test]
+fn module_fan_out_uses_defaults_for_an_excluded_package_under_a_root_member() {
+    check_excluded_package_threshold("module_fan_out", 4);
+}
+
+fn check_excluded_package_threshold(check: &str, threshold: usize) {
+    let temp = fixture();
+    let source = "vendor/kithara-external/src/lib.rs";
+    write(
+        temp.path(),
+        source,
+        "pub struct A;\npub struct B;\npub struct C;\npub struct D;\n\
+         pub struct E;\npub struct F;\npub struct G;\npub struct H;\n\
+         use crate::{alpha::A, beta::B, gamma::C, delta::D};\n",
+    );
+    write(
+        temp.path(),
+        ".config/arch/thresholds.toml",
+        "[god_module]\nwarn=8\n[god_module.overrides]\nlsq-consumer=99\n\
+         [module_fan_out]\nwarn=4\n[module_fan_out.overrides]\nlsq-consumer=99\n",
+    );
+    let ctx = Ctx::load_from_manifest(&temp.path().join("Cargo.toml"))
+        .expect("load root member with an excluded nested package");
+    let report = threshold_report(&ctx, check, Some(source));
+    assert!(
+        report.contains(&format!("| WARN | `{source}` |")),
+        "{report}"
+    );
+    assert!(
+        report.contains(&format!("warn threshold {threshold}")),
+        "{report}"
+    );
+    assert!(report.contains("- warn violations: 1\n"), "{report}");
+    assert!(!report.contains("warn threshold 99"), "{report}");
+}
+
+#[test]
 fn cargo_threshold_selection_preserves_layout_specific_import_counting() {
     for (directory, neighbours) in [
         ("crates/another-directory", 4),
