@@ -6205,6 +6205,7 @@ dependencies = [
  "kithara-dsp",
  "kithara-encode",
  "kithara-events",
+ "kithara-integration-tests",
  "kithara-record",
  "kithara-render",
  "kithara-test-dylib",

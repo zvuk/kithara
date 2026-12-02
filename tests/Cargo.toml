@@ -295,6 +295,7 @@ web-sys = { workspace = true }
 kithara = { workspace = true, features = ["test", "download", "android"] }
 
 [dev-dependencies]
+kithara-integration-tests = { path = ".", default-features = false, features = ["all"] }
 
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dev-dependencies]
 kithara-test-dylib = { workspace = true }
