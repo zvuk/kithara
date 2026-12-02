@@ -14,7 +14,7 @@ use super::{super::config::CiPins, evidence, serve, snapshot, snapshot::Snapshot
 use crate::{
     ci::{
         build_cache,
-        environment::{ci_in, process_var},
+        environment::{CacheTrust, ci_in, process_var},
         host::mac::read_secret,
     },
     consts,
@@ -253,6 +253,12 @@ pub(crate) fn run(args: &CacheArgs) -> Result<()> {
         CacheCommand::Verify { env_file } => verify::run(env_file.as_deref()),
         CacheCommand::Record { phase } => evidence::record(phase),
         CacheCommand::Exec { phase, arguments } => {
+            let trust = CacheTrust::from_environment()?;
+            tracing::info!(
+                phase,
+                trust = trust.as_str(),
+                "resolved compiler-cache trust"
+            );
             let root = env::current_dir().context("resolve compilation checkout")?;
             let _target = crate::ci::hold_target(&root, &process_var)?;
             if ci_in(&process_var) {
@@ -297,6 +303,51 @@ mod tests {
 
     use super::*;
     use crate::testing::workspace::root as workspace_root;
+
+    #[test]
+    fn cache_exec_rejects_invalid_trust_before_bootstrap() {
+        const CHILD: &str = "KITHARA_CACHE_EXEC_INVALID_TRUST";
+        if env::var_os(CHILD).is_some() {
+            let error = run(&CacheArgs {
+                cache_env_file: None,
+                command: CacheCommand::Exec {
+                    phase: "trust-check".to_owned(),
+                    arguments: vec![OsString::from("must-not-run")],
+                },
+            })
+            .expect_err("invalid trust must not start a compilation phase");
+            assert!(
+                error
+                    .to_string()
+                    .contains("unsupported KITHARA_CACHE_TRUST value"),
+                "{error:#}"
+            );
+            return;
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let output = Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "ci::cache::client::tests::cache_exec_rejects_invalid_trust_before_bootstrap",
+                "--nocapture",
+            ])
+            .current_dir(directory.path())
+            .env(CHILD, "1")
+            .env("KITHARA_CACHE_TRUST", "public")
+            .env("CI", "true")
+            .env_remove("CARGO_TARGET_DIR")
+            .env_remove("GITLAB_CI")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
+    }
 
     #[test]
     fn the_native_cache_service_accepts_its_host_directory() {
