@@ -18,18 +18,33 @@ use super::{cases::*, imports::*, providers::*};
 const CLEANUP_BUDGET_SECS: u64 = 5;
 const CLEANUP_BUDGET: Duration = Duration::from_secs(CLEANUP_BUDGET_SECS);
 
+/// A wall deadline advances even while a native join holds a Flash slot.
+#[kithara::flash(false)]
+async fn wait_until_wall(deadline: time::WallInstant) {
+    time::sleep(deadline.saturating_duration_since(time::WallInstant::now())).await;
+}
+
 async fn join_playback_worker<E: std::fmt::Debug + Send + 'static>(
     budget: Duration,
     shutdown: impl FnOnce() -> Result<(), E> + Send + 'static,
 ) -> Result<(), time::TimeoutError> {
+    use std::pin::pin;
+
+    use futures::future::{Either, select};
+
     let _real_io = kithara::platform::flash::real_io();
-    time::timeout(budget, async move {
+    let wall_deadline = time::WallInstant::now() + budget;
+    let closing = pin!(async move {
         let owner = kithara_test_utils::off_thread::OffThread::spawn("sync-worker-close", shutdown)
             .await
             .expect("linked playback scheduler and TLS teardown");
         owner.close().await;
-    })
-    .await
+    });
+    let deadline = pin!(wait_until_wall(wall_deadline));
+    match select(closing, deadline).await {
+        Either::Left(((), _)) => Ok(()),
+        Either::Right(((), _)) => Err(time::TimeoutError),
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -2949,6 +2964,8 @@ mod tests {
     use super::{super::consumed, CLEANUP_BUDGET_SECS, SpeedProjection, stable_capture_at};
 
     const STALLED_JOIN_PROBE_BUDGET: super::Duration = super::Duration::from_secs(1);
+    const STALLED_JOIN_ESCAPE_BUDGET: super::Duration =
+        super::Duration::from_secs(CLEANUP_BUDGET_SECS - STALLED_JOIN_PROBE_BUDGET.as_secs());
 
     #[kithara::test(
         native,
@@ -2958,47 +2975,116 @@ mod tests {
         timeout(super::Duration::from_secs(CLEANUP_BUDGET_SECS))
     )]
     async fn playback_worker_join_deadline_releases_a_stalled_native_join() {
+        use std::{cell::RefCell, pin::pin};
+
         use ::kithara::platform::{
+            flash,
             sync::mpsc,
             thread::spawn_named,
-            time::{self, Duration, Instant},
+            time::{Instant, WallInstant},
             tokio::sync::oneshot,
         };
+        use futures::future::{Either, select};
 
-        let _real_io = ::kithara::platform::flash::real_io();
-        let (release, held) = mpsc::channel::<()>();
-        let held = spawn_named("sync-held-worker-exit", move || {
-            let _ = held.recv();
+        struct ExitGate {
+            entered: Option<oneshot::Sender<()>>,
+            release: mpsc::Receiver<()>,
+        }
+        impl Drop for ExitGate {
+            fn drop(&mut self) {
+                if let Some(entered) = self.entered.take() {
+                    let _ = entered.send(());
+                }
+                let _ = self.release.recv();
+            }
+        }
+        std::thread_local! {
+            static EXIT_GATE: RefCell<Option<ExitGate>> = const { RefCell::new(None) };
+        }
+
+        let _real_io = flash::real_io();
+        let ambient = flash::ambient_snapshot();
+        let ((release, held), (stop, stopped), (escaped, escape_witness)) =
+            flash::with_ambient(false, async {
+                (
+                    mpsc::channel::<()>(),
+                    mpsc::channel::<()>(),
+                    mpsc::channel::<()>(),
+                )
+            })
+            .await;
+        let (entered, tls_entered) = oneshot::channel();
+        let held = spawn_named("sync-held-worker-tls-exit", move || {
+            EXIT_GATE.with(|gate| {
+                *gate.borrow_mut() = Some(ExitGate {
+                    entered: Some(entered),
+                    release: held,
+                });
+            });
         });
-        let (stop, stopped) = mpsc::channel::<()>();
-        let escape = spawn_named("sync-join-probe-release", move || {
-            let _ = stopped.recv_timeout(Instant::now() + STALLED_JOIN_PROBE_BUDGET);
-            drop(release);
-        });
-        let (started, starting) = oneshot::channel();
-        let (finished, completion) = oneshot::channel();
-        let result = super::join_playback_worker(Duration::ZERO, move || {
-            let _ = started.send(());
-            let result = held.join().map_err(|_| ());
-            let _ = finished.send(());
-            result
+        tls_entered
+            .await
+            .expect("worker reaches its native TLS exit gate");
+        assert!(
+            held.is_finished(),
+            "the closure exit precedes the stalled native TLS join"
+        );
+        let escape_release = release.clone();
+        let escape = flash::with_ambient(false, async move {
+            spawn_named("sync-join-probe-release", move || {
+                if matches!(
+                    stopped.recv_timeout(Instant::now() + STALLED_JOIN_ESCAPE_BUDGET),
+                    Err(mpsc::RecvTimeoutError::Timeout)
+                ) {
+                    let _ = escaped.send(());
+                    let _ = escape_release.send(());
+                }
+            })
         })
         .await;
-        time::timeout(super::CLEANUP_BUDGET, starting)
-            .await
-            .expect("the native join starts within the probe budget")
-            .expect("the native join reports entry");
+        let (started, starting) = oneshot::channel();
+        let (finished, completion) = oneshot::channel();
+        let began = WallInstant::now();
+        let closing = pin!(super::join_playback_worker(
+            STALLED_JOIN_PROBE_BUDGET,
+            move || {
+                let _ = started.send(flash::ambient_snapshot());
+                let result = held.join().map_err(|_| ());
+                let _ = finished.send(());
+                result
+            }
+        ));
+        let (started_in_time, result) = match select(starting, closing).await {
+            Either::Left((started, closing)) => (started.ok(), closing.await),
+            Either::Right((result, _)) => (None, result),
+        };
+        let elapsed = began.elapsed();
+        let exit_still_held = matches!(escape_witness.try_recv(), Err(mpsc::TryRecvError::Empty));
+        let _ = release.send(());
         let _ = stop.send(());
-        time::timeout(super::CLEANUP_BUDGET, completion)
-            .await
-            .expect("the released native join completes")
-            .expect("the native join reports completion");
+        let completion_deadline = pin!(super::wait_until_wall(
+            WallInstant::now() + super::CLEANUP_BUDGET
+        ));
+        match select(completion, completion_deadline).await {
+            Either::Left((completed, _)) => completed.expect("native join reports completion"),
+            Either::Right(_) => panic!("released native join completes in wall time"),
+        }
         super::join_playback_worker(super::CLEANUP_BUDGET, move || escape.join().map_err(|_| ()))
             .await
-            .expect("the probe release thread is joined");
+            .expect("the native escape thread is joined");
+        assert_eq!(
+            started_in_time,
+            Some(ambient),
+            "join starts before its deadline and keeps Flash accounting"
+        );
         assert!(
-            result.is_err(),
-            "a stalled native join must return its deadline before the exit gate releases"
+            exit_still_held,
+            "wall deadline must fire while the native TLS exit gate remains held"
+        );
+        assert!(result.is_err(), "nonzero native join budget expires");
+        assert!(
+            elapsed >= STALLED_JOIN_PROBE_BUDGET,
+            "the deadline observes real elapsed time"
         );
     }
 
