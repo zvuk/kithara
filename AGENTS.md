@@ -1,8 +1,6 @@
 # Kithara Agent Index
 
-This file is the canonical repo-level contract for Codex, Claude Code, Cursor,
-and other coding agents. It carries only what must stop a wrong design before
-code is written. Everything else is routed to an owner.
+Canonical pre-code rules and owner routes for all coding agents.
 
 ## Authority
 
@@ -92,6 +90,8 @@ Every fact below has one owner. Link to the owner; do not restate it.
 - No lint suppressions or baseline growth. Fix verified false positives.
   Only `kithara-abr` skips smoothing_primitive_sites; see
   `docs/guides/lint-policy.md`.
+- Native threads: `.config/ast-grep/arch.thread-spawn-owner.yml`.
+  Remove legacy admissions with their threads; no list growth.
 - Optimize for performance in hot paths. See `docs/guides/performance.md`.
 - Use repo harnesses for acceptance and formatting: `just test` and `just fmt`.
   Raw `cargo test`, `cargo nextest`, or direct formatter commands are scoped
