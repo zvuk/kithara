@@ -2,7 +2,11 @@ use std::net::TcpStream;
 
 use kithara::{
     self,
-    platform::{time::Duration, tokio::task::spawn_blocking},
+    platform::{
+        flash,
+        time::{Duration, sleep},
+        tokio::task::spawn_blocking,
+    },
 };
 use kithara_test_fixtures::integration_fixtures::origin_tone;
 use kithara_test_utils::wait_until;
@@ -179,7 +183,7 @@ async fn a_live_origin_leaves_the_virtual_clock_free(origin_tone: Vec<f32>) {
     let origin = Origin::start(origin_tone);
     origin.advance_to(1).await;
 
-    kithara::platform::time::sleep(A_DAY).await;
+    sleep(A_DAY).await;
 
     assert!(origin.handle.status().is_live);
 }
@@ -203,6 +207,9 @@ async fn cancelling_the_parent_stops_the_origin_and_the_worker(origin_tone: Vec<
     .await
     .expect("broadcast drain task completes");
 
+    // The listener closes on its own OS thread in wall time; pace the probes
+    // to wall time so they cannot overflow its accept backlog meanwhile.
+    let _real_io = flash::real_io();
     wait_until(TEARDOWN_DEADLINE, "the origin stops listening", || {
         TcpStream::connect(&addr).is_err()
     })

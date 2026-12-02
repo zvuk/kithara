@@ -34,6 +34,9 @@ pub(crate) fn start(
         .local_addr()
         .and_then(|addr| listener.set_nonblocking(true).map(|()| addr))
         .map_err(|source| BroadcastError::Bind { source, addr: bind })?;
+    if token.is_cancelled() {
+        return Ok(addr);
+    }
 
     std::thread::Builder::new()
         .name(consts::THREAD.to_owned())
@@ -63,6 +66,9 @@ mod consts {
 }
 
 fn serve(listener: TcpListener, origin: Arc<Origin>, token: CancelToken) {
+    if token.is_cancelled() {
+        return;
+    }
     let runtime = match RuntimeBuilder::new_current_thread().enable_all().build() {
         Ok(runtime) => runtime,
         Err(error) => {
@@ -128,4 +134,32 @@ fn playlist(text: &str) -> Response {
         text.to_owned(),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{IpAddr, Ipv4Addr, TcpStream};
+
+    use kithara_test_utils::{bufpool::pools, cancel_token_cancelled, kithara};
+    use kithara_worker::{Worker, WorkerConfig};
+
+    use super::*;
+    use crate::{config::BroadcastConfig, window::LiveWindow};
+
+    #[kithara::test(native)]
+    fn a_cancelled_token_closes_the_origin_listener_without_serving() {
+        let config = BroadcastConfig::builder(Worker::new(WorkerConfig::new()), pools()).build();
+        let window = LiveWindow::new(&config).expect("valid default window");
+        let origin = Arc::new(Origin {
+            master: Arc::from(master_playlist(config.bit_rate)),
+            snapshot: ArcSwap::from_pointee(window.snapshot()),
+        });
+        let bind = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+        let addr = start(bind, origin, cancel_token_cancelled()).expect("bind loopback listener");
+
+        assert!(
+            TcpStream::connect(addr).is_err(),
+            "an origin started with a cancelled token must close its listener before returning"
+        );
+    }
 }
