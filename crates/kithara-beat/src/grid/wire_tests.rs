@@ -102,6 +102,8 @@ fn empty_beats_and_unset_meter_and_duration_round_trip() {
 #[case::overlapping_runs("/beats", json!([[0, 0.25, 0.5, 4], [3, 2.25, 0.5, 2]]))]
 #[case::duplicate_run_start("/beats", json!([[0, 0.25, 0.5, 4], [0, 2.25, 0.5, 2]]))]
 #[case::unrepresentable_timing("/beats", json!([[0, f64::MAX, 0.5, 2]]))]
+#[case::collapsed_times("/beats", json!([[0, 0.25, 1e-12, 65_535]]))]
+#[case::backwards_times("/beats", json!([[0, 2.0, 0.0, 1], [1, 1.0, 0.0, 1]]))]
 fn malformed_runs_and_fields_are_rejected(#[case] path: &str, #[case] value: Value) {
     let mut document = regular_document();
     *document.pointer_mut(path).expect("fixture path") = value;
@@ -176,7 +178,6 @@ fn required_fields_cannot_be_omitted(#[case] key: &str) {
 #[case::zero_bpm("/bpm", json!(0.0))]
 #[case::past_duration("/dur", json!(0.5))]
 #[case::negative_start("/beats", json!([[-4, -10.0, 0.5, 8]]))]
-#[case::backwards_runs("/beats", json!([[0, 2.0, 0.0, 1], [1, 1.0, 0.0, 1]]))]
 fn decoded_runs_still_pass_common_domain_validation(#[case] path: &str, #[case] value: Value) {
     let mut document = regular_document();
     *document.pointer_mut(path).expect("fixture path") = value;

@@ -7,7 +7,10 @@ use serde::{
 
 use crate::{
     consts,
-    grid::{GridBeat, raw::check_beat_count},
+    grid::{
+        GridBeat,
+        raw::{check_beat_count, check_wire_beat},
+    },
 };
 
 #[derive(Deserialize, Serialize)]
@@ -36,18 +39,15 @@ impl<'de> Visitor<'de> for Runs {
     }
 
     fn visit_seq<A: SeqAccess<'de>>(mut self, mut sequence: A) -> Result<Self, A::Error> {
-        let mut previous_last: Option<i64> = None;
+        let mut previous_last: Option<GridBeat> = None;
         while let Some(run) = sequence.next_element::<BeatRun>()? {
-            let BeatRun(ordinal, start, step, count) = &run;
+            let BeatRun(_, _, _, count) = &run;
             let total = self
                 .total_beats
                 .checked_add(usize::from(count.get()))
                 .ok_or_else(|| A::Error::custom("wire beat count exceeds maximum"))?;
             check_beat_count(total).map_err(A::Error::custom)?;
-            if previous_last.is_some_and(|previous| *ordinal <= previous) {
-                return Err(A::Error::custom("beat run ordinals must strictly increase"));
-            }
-            previous_last = Some(validate_run::<A::Error>(*ordinal, *start, *step, *count)?);
+            previous_last = Some(validate_run::<A::Error>(&run, previous_last)?);
             self.runs.push(run);
             self.total_beats = total;
         }
@@ -76,30 +76,31 @@ pub(super) fn decode<E: Error>(runs: Runs) -> Result<Vec<GridBeat>, E> {
     let Runs { runs, total_beats } = runs;
 
     let mut beats: Vec<GridBeat> = Vec::with_capacity(total_beats);
-    for BeatRun(ordinal, start, step, count) in runs {
-        if count.get() == 1 {
-            beats.push(GridBeat { at: start, ordinal });
-        } else {
-            for offset in 0..count.get() {
-                let beat_ordinal = ordinal
-                    .checked_add(i64::from(offset))
-                    .ok_or_else(|| E::custom("beat run ordinal overflow"))?;
-                beats.push(GridBeat {
-                    at: rounded(start, step, f64::from(offset)),
-                    ordinal: beat_ordinal,
-                });
-            }
+    for run in runs {
+        for offset in 0..run.3.get() {
+            beats.push(run.point_at::<E>(offset)?);
         }
     }
     Ok(beats)
 }
 
-fn validate_run<E: Error>(
-    ordinal: i64,
-    start: f64,
-    step: f64,
-    count: NonZeroU16,
-) -> Result<i64, E> {
+impl BeatRun {
+    fn point_at<E: Error>(&self, offset: u16) -> Result<GridBeat, E> {
+        let ordinal = self
+            .0
+            .checked_add(i64::from(offset))
+            .ok_or_else(|| E::custom("beat run ordinal overflow"))?;
+        let at = if self.3.get() == 1 {
+            self.1
+        } else {
+            rounded(self.1, self.2, f64::from(offset))
+        };
+        Ok(GridBeat { at, ordinal })
+    }
+}
+
+fn validate_run<E: Error>(run: &BeatRun, previous: Option<GridBeat>) -> Result<GridBeat, E> {
+    let &BeatRun(ordinal, start, step, count) = run;
     if !start.is_finite() {
         return Err(E::custom("beat run start must be finite"));
     }
@@ -107,20 +108,20 @@ fn validate_run<E: Error>(
         if step != 0.0 || step.is_sign_negative() {
             return Err(E::custom("single-beat run requires step 0.0"));
         }
-        return Ok(ordinal);
-    }
-    if !step.is_finite() || step <= 0.0 {
+    } else if !step.is_finite() || step <= 0.0 {
         return Err(E::custom("multi-beat run requires a finite positive step"));
     }
-    let span = i64::from(count.get() - 1);
-    let last_ordinal = ordinal
-        .checked_add(span)
-        .ok_or_else(|| E::custom("beat run ordinal overflow"))?;
-    let last_offset = f64::from(count.get() - 1);
-    if !rounded(start, step, 0.0).is_finite() || !rounded(start, step, last_offset).is_finite() {
-        return Err(E::custom("beat run timing is not representable"));
+    if ordinal.checked_add(i64::from(count.get() - 1)).is_none() {
+        return Err(E::custom("beat run ordinal overflow"));
     }
-    Ok(last_ordinal)
+    let mut last = run.point_at::<E>(0)?;
+    check_wire_beat(last, previous).map_err(E::custom)?;
+    for offset in 1..count.get() {
+        let next = run.point_at::<E>(offset)?;
+        check_wire_beat(next, Some(last)).map_err(E::custom)?;
+        last = next;
+    }
+    Ok(last)
 }
 
 fn encode_contiguous(beats: &[GridBeat], doc_step: Option<f64>, runs: &mut Vec<BeatRun>) {
@@ -138,27 +139,40 @@ fn encode_contiguous(beats: &[GridBeat], doc_step: Option<f64>, runs: &mut Vec<B
 }
 
 fn fit_prefix(slice: &[GridBeat], doc_step: Option<f64>) -> (f64, f64, usize) {
-    if slice.len() >= 2 {
-        if let Some((start, step)) = try_fit(slice, doc_step) {
-            return (start, step, slice.len());
+    search_prefix(slice.len(), |len| try_fit(&slice[..len], doc_step))
+        .map_or((slice[0].at, 0.0, 1), |(len, (start, step))| {
+            (start, step, len)
+        })
+}
+
+fn search_prefix(
+    length: usize,
+    mut fit: impl FnMut(usize) -> Option<(f64, f64)>,
+) -> Option<(usize, (f64, f64))> {
+    if length < 2 {
+        return None;
+    }
+    let mut best = (2, fit(2)?);
+    while best.0 < length {
+        let next = best.0 + (length - best.0).min(best.0);
+        if let Some(params) = fit(next) {
+            best = (next, params);
+            continue;
         }
-        let mut best_len = 1_usize;
-        let mut best_params = (slice[0].at, 0.0_f64);
-        let mut lo = 2_usize;
-        let mut hi = slice.len() - 1;
+        let mut lo = best.0 + 1;
+        let mut hi = next - 1;
         while lo <= hi {
             let mid = lo + (hi - lo) / 2;
-            if let Some((start, step)) = try_fit(&slice[..mid], doc_step) {
-                best_len = mid;
-                best_params = (start, step);
+            if let Some(params) = fit(mid) {
+                best = (mid, params);
                 lo = mid + 1;
             } else {
                 hi = mid - 1;
             }
         }
-        return (best_params.0, best_params.1, best_len);
+        break;
     }
-    (slice[0].at, 0.0, 1)
+    Some(best)
 }
 
 fn try_fit(prefix: &[GridBeat], doc_step: Option<f64>) -> Option<(f64, f64)> {
@@ -257,5 +271,48 @@ fn rounded(start: f64, step: f64, offset: f64) -> f64 {
         0.0
     } else {
         nanos / consts::NANOS_PER_SECOND
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara_test_utils::kithara;
+
+    use super::search_prefix;
+
+    #[kithara::test(native)]
+    fn prefix_probe_work_is_bounded() {
+        let mut unfit_work = 0;
+        assert!(
+            search_prefix(65_535, |len| {
+                unfit_work += len;
+                None
+            })
+            .is_none()
+        );
+        eprintln!("prefix_work: unfit={unfit_work}");
+        assert!(
+            unfit_work <= 4,
+            "unrepresentable head must require constant fit work: {unfit_work}"
+        );
+    }
+
+    #[kithara::test(native)]
+    fn short_prefixes_bound_work_over_the_whole_wire_grid() {
+        let mut remaining = 262_144_usize;
+        let mut work = 0_u64;
+        while remaining >= 2 {
+            let (len, _) = search_prefix(remaining.min(65_535), |len| {
+                work += u64::try_from(len).expect("wire prefix length");
+                (len <= 2).then_some((0.0, 0.5))
+            })
+            .expect("two representable points");
+            remaining -= len;
+        }
+        eprintln!("prefix_work: grid={work}");
+        assert!(
+            work <= 8 * 262_144,
+            "short runs must not repeatedly scan the grid tail: {work}"
+        );
     }
 }

@@ -49,3 +49,29 @@ pub(super) fn check_beat_count(count: usize) -> Result<(), BeatGridError> {
         Ok(())
     }
 }
+
+pub(super) fn check_wire_beats(beats: &[GridBeat]) -> Result<(), BeatGridError> {
+    check_beat_count(beats.len())?;
+    let mut previous = None;
+    for &beat in beats {
+        check_wire_beat(beat, previous)?;
+        previous = Some(beat);
+    }
+    Ok(())
+}
+
+pub(super) fn check_wire_beat(
+    beat: GridBeat,
+    previous: Option<GridBeat>,
+) -> Result<(), BeatGridError> {
+    if !beat.at.is_finite() {
+        return Err(BeatGridError::Time { seconds: beat.at });
+    }
+    if previous.is_some_and(|before| beat.ordinal <= before.ordinal || beat.at <= before.at) {
+        return Err(BeatGridError::Order {
+            ordinal: beat.ordinal,
+            seconds: beat.at,
+        });
+    }
+    Ok(())
+}

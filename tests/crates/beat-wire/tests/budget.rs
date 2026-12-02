@@ -1,6 +1,6 @@
 use std::{fmt::Write as _, io::Cursor};
 
-use kithara_beat::RawBeatGrid;
+use kithara_beat::{GridBeat, RawBeatGrid};
 use kithara_test_utils::{kithara, memory};
 
 #[global_allocator]
@@ -22,7 +22,7 @@ fn run_array_is_bounded_before_materializing_the_input() {
         if ordinal != 0 {
             wire.push(',');
         }
-        write!(&mut wire, "[{ordinal},0.0,0.0,1]").expect("fixture string");
+        write!(&mut wire, "[{ordinal},{ordinal},0.0,1]").expect("fixture string");
     }
     wire.push_str("]}");
     let mut reader = Cursor::new(wire.as_bytes());
@@ -43,4 +43,24 @@ fn run_array_is_bounded_before_materializing_the_input() {
         reader.position() < u64::try_from(wire.len()).expect("fixture length"),
         "the reader must reject the first excess beat before consuming the array tail"
     );
+
+    for runs in [
+        serde_json::json!([[0, 0.25, 1e-12, 65_535]]),
+        serde_json::json!([[0, 0.25, 0.5, 65_535], [65_535, 1.0, 0.5, 65_535]]),
+    ] {
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "v": 1, "state": "final", "model": "time-order", "rev": 1,
+            "bpm": 120.0, "dur": 0.0, "meter": [0, 0], "beats": runs
+        }))
+        .expect("time-order document");
+        let (result, observed) = memory::measure(|| serde_json::from_slice::<RawBeatGrid>(&bytes));
+        assert!(
+            observed.peak < 65_535 * size_of::<GridBeat>(),
+            "bad rounded time order must reject before expanding a run: {observed:?}"
+        );
+        assert!(
+            result.is_err(),
+            "invalid time order must be rejected at the wire boundary"
+        );
+    }
 }

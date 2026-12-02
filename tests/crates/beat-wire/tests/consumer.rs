@@ -103,6 +103,59 @@ fn extreme_meter_origin_does_not_invent_bar_lines() {
 }
 
 #[kithara::test(native)]
+#[case::raw(false)]
+#[case::validated(true)]
+fn wire_state_requires_a_string(#[case] validated: bool) {
+    let document = serde_json::json!({
+        "v": 1, "state": {"final": null}, "model": "state-shape", "rev": 1,
+        "bpm": 120.0, "dur": 0.0, "meter": [0, 0], "beats": []
+    });
+    let rejected = if validated {
+        serde_json::from_value::<BeatGridModel>(document).is_err()
+    } else {
+        serde_json::from_value::<RawBeatGrid>(document).is_err()
+    };
+    assert!(
+        rejected,
+        "wire state must have only the string representation"
+    );
+}
+
+#[kithara::test(native)]
+#[case::duplicate_ordinal(GridBeat { at: 0.75, ordinal: 0 })]
+#[case::decreasing_ordinal(GridBeat { at: 0.75, ordinal: -1 })]
+#[case::equal_time(GridBeat { at: 0.25, ordinal: 1 })]
+#[case::decreasing_time(GridBeat { at: 0.125, ordinal: 1 })]
+#[case::nonfinite_time(GridBeat { at: f64::NAN, ordinal: 1 })]
+fn raw_writer_rejects_unreadable_point_order(#[case] next: GridBeat) {
+    let mut document = raw(120.0, 0.25, 0.5, 2);
+    document.beats[1] = next;
+    assert!(
+        serde_json::to_vec(&document).is_err(),
+        "raw writer must obey its reader's point order"
+    );
+}
+
+#[kithara::test(native)]
+fn raw_writer_keeps_tempo_a_json_number() {
+    let mut document = raw(f64::NAN, 0.25, 0.5, 2);
+    assert!(serde_json::to_vec(&document).is_err());
+    document.bpm = f64::INFINITY;
+    assert!(serde_json::to_vec(&document).is_err());
+}
+
+#[kithara::test(native)]
+fn maximum_non_nanosecond_grid_encodes_and_preserves_every_point() {
+    let before = raw(120.0, 2.5e-10, 0.5, 262_144);
+    let bytes = serde_json::to_vec(&before).expect("bounded encoder at the wire limit");
+    let after: BeatGridModel = serde_json::from_slice(&bytes).expect("bounded exact reader");
+    assert_eq!(before.beats.len(), after.as_raw().beats.len());
+    for (a, b) in before.beats.iter().zip(&after.as_raw().beats) {
+        assert_eq!((a.at.to_bits(), a.ordinal), (b.at.to_bits(), b.ordinal));
+    }
+}
+
+#[kithara::test(native)]
 fn a_data_only_consumer_preserves_bpm_and_point_bits() {
     let before = model(
         f64::from_bits(0x405f_9aca_b427_5d49),
