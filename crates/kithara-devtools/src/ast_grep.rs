@@ -235,8 +235,11 @@ fn restrict_autofix_scope(groups: &mut BTreeMap<String, RuleGroup>, ctx: &Ctx) -
         for hit in &mut group.hits {
             hit.autofix = hit.autofix
                 && root.join(&hit.file).canonicalize().is_ok_and(|path| {
-                    path.strip_prefix(&root)
-                        .is_ok_and(|relative| !matches_any(&excludes, relative))
+                    path.strip_prefix(&root).is_ok_and(|relative| {
+                        !relative
+                            .ancestors()
+                            .any(|ancestor| matches_any(&excludes, ancestor))
+                    })
                 });
         }
     }
@@ -473,8 +476,12 @@ mod tests {
         let text = fs::read_to_string(&rule).unwrap();
         fs::write(rule, format!("{text}fix: '43'\n")).unwrap();
         ctx.config.lint_exclude.scan_all_rules = vec!["context".to_owned()];
-        let path = if excluded == "excluded" {
-            ctx.config.lint_exclude.paths = vec!["**/tests/**".to_owned()];
+        let path = if excluded != "production" {
+            ctx.config.lint_exclude.paths = vec![if excluded == "directory" {
+                "crates/example/tests".to_owned()
+            } else {
+                "**/tests/**".to_owned()
+            }];
             fs::write(root.path().join("crates/example/src/lib.rs"), "").unwrap();
             fs::create_dir_all(root.path().join("crates/example/tests")).unwrap();
             let path = root.path().join("crates/example/tests/regression.rs");
@@ -491,7 +498,7 @@ mod tests {
         super::run_native(&args, &ctx).unwrap();
         assert_eq!(
             fs::read_to_string(path).unwrap() != source,
-            excluded != "excluded",
+            excluded == "production",
             "native rewrite scope",
         );
     }
@@ -526,8 +533,13 @@ mod tests {
 
     #[test]
     fn autofix_hints_follow_native_file_scope() {
-        for case in ["production.grouped", "excluded.grouped"] {
+        for case in [
+            "production.grouped",
+            "excluded.grouped",
+            "directory.grouped",
+        ] {
             let output = autofix_output(case);
+            assert_eq!(output.matches(".rs:1:").count(), 1, "{case}: {output}");
             assert_eq!(
                 output.contains("just lint ast-grep --fix"),
                 case.starts_with("production"),

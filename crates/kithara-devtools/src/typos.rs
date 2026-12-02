@@ -1,7 +1,8 @@
 use std::process::Command;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use clap::Args;
+use serde_json::{Deserializer, Value};
 
 use crate::{
     Ctx, consts,
@@ -67,13 +68,22 @@ fn autofix_hint(
     if exit_code != Some(2) {
         return Ok(None);
     }
-    let diff = command(args, ctx)
-        .args(["--diff", "--format", "silent"])
-        .output()?;
-    Ok(
-        (matches!(diff.status.code(), Some(0 | 2)) && !diff.stdout.is_empty())
-            .then_some("just lint typos --fix"),
-    )
+    let diagnostics = command(args, ctx).args(["--format", "json"]).output()?;
+    if !matches!(diagnostics.status.code(), Some(0 | 2)) {
+        return Ok(None);
+    }
+    for finding in Deserializer::from_slice(&diagnostics.stdout).into_iter::<Value>() {
+        let finding = finding.context("parse typos diagnostic")?;
+        if finding.get("type").and_then(Value::as_str) == Some("typo")
+            && finding
+                .get("corrections")
+                .and_then(Value::as_array)
+                .is_some_and(|corrections| corrections.len() == 1)
+        {
+            return Ok(Some("just lint typos --fix"));
+        }
+    }
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -86,20 +96,20 @@ mod tests {
 
     #[test]
     fn autofix_requires_a_native_rewrite() {
-        if std::env::var_os("KITHARA_TYPOS_AUTOFIX_FIXTURE").is_some() {
+        if let Ok(filename) = std::env::var("KITHARA_TYPOS_AUTOFIX_FIXTURE") {
             let ctx = crate::Ctx::new(
                 std::env::current_dir().unwrap(),
                 crate::common::project::ProjectConfig::default(),
             );
             let args = super::TyposArgs {
-                paths: vec!["source.txt".to_owned()],
+                paths: vec![filename.clone()],
                 allow_dirty: false,
                 fix: false,
             };
             let result = super::run(&args, &ctx);
             assert_eq!(
                 result.is_err(),
-                fs::read_to_string("source.txt").unwrap() != "correct\n",
+                filename != "source.txt" || fs::read_to_string(&filename).unwrap() != "correct\n",
             );
             if let Err(error) = result {
                 assert!(error.downcast_ref::<crate::verdict::NotClean>().is_some());
@@ -108,16 +118,21 @@ mod tests {
         }
         let ambiguous = "address".replace('d', "c");
         let unique = "receive".replace("ei", "ie");
-        for (text, changes) in [
-            (format!("{ambiguous}\n"), false),
-            (format!("{unique}\n"), true),
-            (format!("{ambiguous} {unique}\n"), true),
-            ("correct\n".to_owned(), false),
+        for (filename, text, changes) in [
+            ("source.txt".to_owned(), format!("{ambiguous}\n"), false),
+            ("source.txt".to_owned(), format!("{unique}\n"), true),
+            (
+                "source.txt".to_owned(),
+                format!("{ambiguous} {unique}\n"),
+                true,
+            ),
+            ("source.txt".to_owned(), "correct\n".to_owned(), false),
+            (format!("{unique}.txt"), "correct\n".to_owned(), true),
         ] {
             let root = tempdir().unwrap();
             fs::create_dir(root.path().join(".config")).unwrap();
             fs::write(root.path().join(crate::consts::CONFIG_PATH), "").unwrap();
-            let path = root.path().join("source.txt");
+            let path = root.path().join(&filename);
             fs::write(&path, &text).unwrap();
             let output = Command::new(std::env::current_exe().unwrap())
                 .args([
@@ -125,7 +140,7 @@ mod tests {
                     "typos::tests::autofix_requires_a_native_rewrite",
                     "--nocapture",
                 ])
-                .env("KITHARA_TYPOS_AUTOFIX_FIXTURE", "1")
+                .env("KITHARA_TYPOS_AUTOFIX_FIXTURE", &filename)
                 .current_dir(root.path())
                 .output()
                 .unwrap();
@@ -137,13 +152,20 @@ mod tests {
                     crate::consts::CONFIG_PATH,
                     "--isolated",
                     "--write-changes",
-                    "source.txt",
                 ])
+                .arg(&filename)
                 .current_dir(root.path())
                 .output()
                 .unwrap();
             assert!(matches!(rewrite.status.code(), Some(0 | 2)));
-            assert_eq!(fs::read_to_string(&path).unwrap() != text, changes);
+            let changed = !path.exists() || fs::read_to_string(&path).unwrap() != text;
+            assert_eq!(changed, changes);
+            if filename != "source.txt" {
+                assert_eq!(
+                    fs::read_to_string(root.path().join("receive.txt")).unwrap(),
+                    text,
+                );
+            }
             let stderr = String::from_utf8(output.stderr).unwrap();
             assert_eq!(
                 stderr.contains("just lint typos --fix"),
