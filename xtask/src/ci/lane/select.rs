@@ -148,21 +148,31 @@ fn pool<'a>(lane: &CiLaneConfig, pools: &'a [String]) -> Option<&'a str> {
 /// A lane with the asked-for role that this pipeline kind schedules, or that
 /// `--only` named directly. `--only all` stands for a full run and leaves out
 /// a lane only narrowing pipelines schedule: its share of a suite is one the
-/// full lanes run whole. A lane with no membership belongs to a dedicated
-/// workflow and never enters this fleet's fan-out, even by name.
+/// full lanes run whole. Automatic requests honor the lane's automatic kinds.
+/// Provider membership admits an explicit name; an empty membership excludes it.
 fn is_asked_for(lane: &CiLaneConfig, name: &str, kind: &str, args: &LanesArgs) -> Result<bool> {
     if lane.role != args.role || pool(lane, &args.pools).is_none() {
         return Ok(false);
     }
-    let membership = membership(lane, args.fleet, args.profile);
+    let mut membership = membership(lane, args.fleet, args.profile);
     if membership.is_empty() {
         return Ok(false);
+    }
+    if args.only.iter().any(|only| only == name) {
+        return Ok(true);
+    }
+    if let Some(kinds) = lane
+        .semantics
+        .as_ref()
+        .and_then(|semantics| semantics.automatic_kinds.as_ref())
+    {
+        membership.retain(|kind| kinds.contains(*kind));
     }
     if !args.only.is_empty() {
         return Ok(args
             .only
             .iter()
-            .any(|only| only == name || (only == "all" && a_full_run_schedules(&membership))));
+            .any(|only| only == "all" && a_full_run_schedules(&membership)));
     }
     if !membership.contains(kind) {
         return Ok(false);
@@ -379,6 +389,87 @@ mod tests {
             program: "just".to_owned(),
             ..CiLaneConfig::default()
         }
+    }
+
+    #[test]
+    fn automatic_kinds_keep_manual_work_out_of_automatic_and_all_requests() {
+        let mut manual = lane("deep", &["nightly"], &[]);
+        manual.semantics = Some(
+            serde_json::from_value(serde_json::json!({
+                "kind": "validation", "acceptance": "native-exit", "automatic_kinds": [],
+            }))
+            .unwrap(),
+        );
+        let mut lanes = catalog();
+        lanes.insert("manual-parity".to_owned(), manual);
+        for kind in PipelineKind::value_variants() {
+            for only in [&[][..], &["all"][..]] {
+                let selected = render(&lanes, &args("deep", *kind, only)).unwrap();
+                assert!(
+                    !selected
+                        .matrix
+                        .iter()
+                        .any(|entry| entry.lane == "manual-parity")
+                );
+                let baseline = render(&catalog(), &args("deep", *kind, only)).unwrap();
+                assert_eq!(
+                    field(&selected, None).unwrap(),
+                    field(&baseline, None).unwrap()
+                );
+            }
+        }
+        let selected = render(
+            &lanes,
+            &args("deep", PipelineKind::Nightly, &["manual-parity"]),
+        )
+        .unwrap();
+        assert_eq!(selected.matrix.len(), 1);
+        assert_eq!(selected.matrix[0].lane, "manual-parity");
+        lanes.get_mut("manual-parity").unwrap().kinds_github.clear();
+        assert!(
+            render(
+                &lanes,
+                &args("deep", PipelineKind::Nightly, &["manual-parity"])
+            )
+            .unwrap()
+            .matrix
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn the_native_parity_binding_is_manual_even_with_nightly_provider_eligibility() {
+        let root = crate::testing::workspace::root();
+        let ext = KitharaExt::load(&root).unwrap();
+        let native = &ext.ci.lanes["deep-affected-parity"];
+        assert_eq!(native.kinds_github, ["nightly"]);
+        assert!(
+            native
+                .semantics
+                .as_ref()
+                .unwrap()
+                .automatic_kinds
+                .as_ref()
+                .unwrap()
+                .is_empty()
+        );
+        for only in [&[][..], &["all"][..]] {
+            let selected =
+                render(&ext.ci.lanes, &args("deep", PipelineKind::Nightly, only)).unwrap();
+            assert!(
+                !selected
+                    .matrix
+                    .iter()
+                    .any(|entry| entry.lane == "deep-affected-parity")
+            );
+        }
+        let selected = render(
+            &ext.ci.lanes,
+            &args("deep", PipelineKind::Nightly, &["deep-affected-parity"]),
+        )
+        .unwrap();
+        assert_eq!(selected.matrix.len(), 1);
+        assert_eq!(selected.matrix[0].lane, "deep-affected-parity");
     }
 
     fn catalog() -> BTreeMap<String, CiLaneConfig> {
@@ -847,7 +938,7 @@ mod tests {
     /// run is built twice for nothing, and one only a narrowing pipeline runs
     /// is never judged whole before a release.
     #[test]
-    fn a_main_push_runs_every_test_lane_a_github_lane_names_once() {
+    fn a_main_push_runs_every_automatic_test_lane_a_github_lane_names_once() {
         let root = crate::testing::workspace::root();
         let ext = KitharaExt::load(&root).expect("the project config parses");
         let mut carriers: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
@@ -890,6 +981,11 @@ mod tests {
             .filter(|lane| {
                 lane.os.iter().any(|os| os == "linux")
                     && !membership(lane, Fleet::Github, Profile::Split).is_empty()
+                    && lane
+                        .semantics
+                        .as_ref()
+                        .and_then(|semantics| semantics.automatic_kinds.as_ref())
+                        .is_none_or(|kinds| !kinds.is_empty())
             })
             .flat_map(|lane| &lane.steps)
             .flat_map(|step| step.args.iter().chain(step.args_by_kind.values().flatten()))

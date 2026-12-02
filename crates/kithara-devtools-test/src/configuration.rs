@@ -88,9 +88,15 @@ impl Configuration {
     /// # Errors
     /// Returns Cargo diagnostics on failure or rejects a malformed graph.
     pub fn graph(&self, root: &Path, cargo: &Path, targets: &[String]) -> Result<UnitGraph> {
+        UnitGraph::from_command(self.graph_command(root, cargo, targets))
+    }
+
+    /// Renders the Cargo unit-graph command for this configuration.
+    #[must_use]
+    pub fn graph_command(&self, root: &Path, cargo: &Path, targets: &[String]) -> Command {
         let mut command = self.cargo_build(root, cargo, targets);
         command.args(["--unit-graph", "-Z", "unstable-options"]);
-        UnitGraph::from_command(command)
+        command
     }
 
     /// Renders the locked Cargo build shared by native artifacts and unit graphs.

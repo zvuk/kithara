@@ -108,6 +108,53 @@ fn graph_digests_do_not_change_with_the_checkout_path() {
 }
 
 #[test]
+fn lock_resolution_and_dev_dependency_changes_reach_exactly_their_test_roots() {
+    let checkout = tempfile::tempdir().unwrap();
+    let root = checkout.path();
+    let mut library = unit("required", &[]);
+    library["mode"] = json!("build");
+    let mut development = unit("shared", &[]);
+    development["mode"] = json!("build");
+    let baseline = json!({
+        "version": 1,
+        "units": [unit("required", &[1, 2]), library, development, unit("optional", &[1])],
+        "roots": [0, 3],
+    });
+    let base = parsed(&baseline);
+    let owner = base
+        .targets()
+        .into_iter()
+        .find(|target| target.package == "required")
+        .unwrap();
+    for (field, value) in [
+        (
+            "pkg_id",
+            json!("registry+https://example.invalid/index#shared@0.2.0"),
+        ),
+        ("features", json!(["extra"])),
+    ] {
+        let mut changed = baseline.clone();
+        changed["units"][2][field] = value;
+        assert_eq!(
+            parsed(&changed).changed_targets(root, &base, root).unwrap(),
+            BTreeSet::from([owner.clone()])
+        );
+    }
+    let mut removed = baseline.clone();
+    removed["units"][0]["dependencies"] = json!([{"index": 1}]);
+    assert_eq!(
+        parsed(&removed).changed_targets(root, &base, root).unwrap(),
+        BTreeSet::from([owner])
+    );
+    let mut shared = baseline.clone();
+    shared["units"][1]["features"] = json!(["extra"]);
+    assert_eq!(
+        parsed(&shared).changed_targets(root, &base, root).unwrap(),
+        base.targets()
+    );
+}
+
+#[test]
 fn malformed_or_unknown_graph_structure_is_rejected() {
     for (path, replacement) in [
         ("/version", json!(2)),
