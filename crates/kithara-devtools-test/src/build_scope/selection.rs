@@ -40,28 +40,20 @@ fn apply_doc_test_metadata(
     root: &Path,
 ) -> Result<ResolvedLane> {
     let (metadata, _) = load_metadata(&lane, root, false)?;
-    let orig_packages = original_packages(&lane, &metadata);
     let caller_packages = caller_package_names(passthrough);
-    let selected_packages: Vec<&Package> = if caller_packages.is_empty() {
-        orig_packages
-    } else {
-        let workspace_packages = metadata.workspace_packages();
-        let mut selected = Vec::with_capacity(caller_packages.len());
-        for name in &caller_packages {
-            let Some(pkg) = workspace_packages
-                .iter()
-                .copied()
-                .find(|pkg| pkg.name == name)
-            else {
-                bail!("doc lane received unknown workspace package `{name}`");
-            };
-            selected.push(pkg);
-        }
-        let selected_names: BTreeSet<String> =
-            selected.iter().map(|pkg| pkg.name.to_string()).collect();
-        lane.features = project_features(&metadata, &selected, &selected_names, &lane.features);
-        selected
-    };
+    let selected_packages = doc_packages(&lane, &metadata, passthrough)?;
+    if !caller_packages.is_empty() {
+        let selected_names: BTreeSet<String> = selected_packages
+            .iter()
+            .map(|pkg| pkg.name.to_string())
+            .collect();
+        lane.features = project_features(
+            &metadata,
+            &selected_packages,
+            &selected_names,
+            &lane.features,
+        );
+    }
 
     let mut features: BTreeSet<String> = lane.features.iter().cloned().collect();
     for pkg in selected_packages {
@@ -87,6 +79,28 @@ fn apply_doc_test_metadata(
     }
     lane.features = features.into_iter().collect();
     Ok(lane)
+}
+
+pub(crate) fn doc_packages<'a>(
+    lane: &ResolvedLane,
+    metadata: &'a Metadata,
+    passthrough: &[String],
+) -> Result<Vec<&'a Package>> {
+    let caller = caller_package_names(passthrough);
+    if caller.is_empty() {
+        return Ok(original_packages(lane, metadata));
+    }
+    let packages = metadata.workspace_packages();
+    caller
+        .iter()
+        .map(|name| {
+            packages
+                .iter()
+                .copied()
+                .find(|pkg| pkg.name == name)
+                .with_context(|| format!("doc lane received unknown workspace package `{name}`"))
+        })
+        .collect()
 }
 
 fn caller_package_names(args: &[String]) -> Vec<String> {
@@ -294,7 +308,11 @@ fn selects_targets(args: &[String]) -> bool {
     })
 }
 
-fn load_metadata(lane: &ResolvedLane, root: &Path, with_deps: bool) -> Result<(Metadata, String)> {
+pub(crate) fn load_metadata(
+    lane: &ResolvedLane,
+    root: &Path,
+    with_deps: bool,
+) -> Result<(Metadata, String)> {
     let mut command = match lane.env.get("CARGO") {
         Some(cargo) => Command::new(cargo),
         None => Command::new(

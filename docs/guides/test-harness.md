@@ -1,5 +1,11 @@
 # Test Harness
 
+Native README examples opt into execution with a `sh,doctest` or
+`bash,doctest` fence. The Cargo/doc runner executes the document's source from
+the workspace root with the lane environment and preserves a failing command's
+exit code and README identity. These examples must be bounded and keep runtime
+outputs in temporary directories. Rust examples continue through rustdoc.
+
 Use this when adding or debugging tests, changing test utilities, or explaining
 validation scope.
 

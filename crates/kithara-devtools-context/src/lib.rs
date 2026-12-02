@@ -7,6 +7,8 @@ pub mod junit;
 pub mod lease;
 pub mod lock;
 pub mod manifest;
+/// Markdown source syntax shared by documentation checks.
+pub mod markdown;
 pub mod sccache;
 pub mod scope;
 pub mod stages;

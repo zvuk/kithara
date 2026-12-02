@@ -2072,3 +2072,141 @@ fn doc_lane_applies_and_validates_package_doc_test_metadata() {
     );
     assert!(u.contains("no-such-pkg"), "{u}");
 }
+
+#[test]
+fn doc_lane_rejects_a_built_binary_with_a_broken_readme_invocation() {
+    let temp = TempDir::new().expect("README workspace");
+    let root = temp.path();
+    fs::create_dir(root.join("src")).expect("source directory");
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname='readme-cli'\nversion='0.1.0'\nedition='2024'\n[workspace]\n",
+    )
+    .expect("manifest");
+    fs::write(root.join("src/lib.rs"), "").expect("library");
+    fs::write(
+        root.join("src/main.rs"),
+        "fn main() { std::process::exit(23); }\n",
+    )
+    .expect("binary rejects the documented invocation");
+    fs::write(
+        root.join("README.md"),
+        "```sh,doctest\ncargo run --quiet --offline --bin readme-cli -- broken\n```\n",
+    )
+    .expect("documented invocation");
+    let project = readme_project(root);
+    let request = request_of(&["--lane=doc", "--flash=off"]).expect("doc request");
+    let error = command::run_lane(
+        &project.test,
+        root,
+        "doc",
+        &request,
+        test_targets_for_platform,
+    )
+    .expect_err("a failed README invocation must fail the doc lane");
+    assert!(format!("{error:#}").contains("README.md"), "{error:#}");
+    assert_eq!(
+        error
+            .downcast_ref::<ChildFailure>()
+            .expect("native child failure")
+            .exit_code(),
+        23
+    );
+}
+
+#[test]
+fn doc_lane_executes_binary_only_examples_in_the_selected_packages() {
+    let temp = TempDir::new().expect("binary workspace");
+    let root = temp.path();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers=['good','other']\nresolver='3'\n",
+    )
+    .expect("workspace");
+    for (name, readme, main, invocation) in [
+        (
+            "good",
+            "GUIDE.md",
+            "fn main() { assert_eq!(std::env::args().nth(1).as_deref(), Some(\"verify\")); std::fs::write(\"executed\", b\"verified\").unwrap(); }",
+            "cargo run --quiet --offline -p good -- verify",
+        ),
+        (
+            "other",
+            "README.md",
+            "fn main() { std::process::exit(29); }",
+            "cargo run --quiet --offline -p other | cat",
+        ),
+    ] {
+        let package = root.join(name);
+        fs::create_dir_all(package.join("src")).expect("package directory");
+        fs::write(
+            package.join("Cargo.toml"),
+            format!(
+                "[package]\nname='{name}'\nversion='0.1.0'\nedition='2024'\nreadme='{readme}'\n"
+            ),
+        )
+        .expect("package manifest");
+        fs::write(package.join("src/main.rs"), main).expect("binary source");
+        fs::write(
+            package.join(readme),
+            format!("```sh,doctest\n{invocation}\n```\n"),
+        )
+        .expect("canonical README invocation");
+    }
+    let project = readme_project(root);
+    let run = |package: &str| {
+        let request = request_of(&["--lane=doc", "-p", package]).expect("package request");
+        command::run_lane(
+            &project.test,
+            root,
+            "doc",
+            &request,
+            test_targets_for_platform,
+        )
+    };
+    run("good").expect("a binary-only package runs without a library target");
+    assert_eq!(
+        fs::read(root.join("executed")).expect("README command ran"),
+        b"verified"
+    );
+    let error = run("other").expect_err("selecting the failing package must fail");
+    assert_eq!(
+        error
+            .downcast_ref::<ChildFailure>()
+            .expect("native child failure")
+            .exit_code(),
+        29
+    );
+    fs::write(
+        root.join("good/GUIDE.md"),
+        "```sh\ncargo run -p good\n```\n",
+    )
+    .expect("remove executable binding");
+    let error = run("good").expect_err("an unchecked binary README cannot pass an empty doc run");
+    assert!(error.to_string().contains("GUIDE.md"), "{error:#}");
+}
+
+fn readme_project(root: &Path) -> ProjectConfig {
+    let mut project = synthetic_project();
+    project.test.features.clear();
+    project.test.lanes.insert(
+        "doc".to_owned(),
+        TestLaneConfig {
+            default_flash: Some(false),
+            cargo: TestCargoOptions {
+                workspace: true,
+                ..TestCargoOptions::default()
+            },
+            runner: TestRunner::Cargo(TestCargoRunner {
+                doc: true,
+                ..TestCargoRunner::default()
+            }),
+            env: BTreeMap::from([(
+                "CARGO_TARGET_DIR".to_owned(),
+                root.join("target").to_string_lossy().into_owned(),
+            )]),
+            ..TestLaneConfig::default()
+        },
+    );
+    project
+}

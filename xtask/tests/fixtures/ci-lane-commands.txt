@@ -2658,12 +2658,18 @@
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=binary-doc
+    CARGO_BUILD_JOBS=2
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-doc / branch
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --draft --lane=doc
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
+  just test run --draft --lane=binary-doc
+    CARGO_BUILD_JOBS=2
     RUSTUP_TOOLCHAIN=1.100.0
 # linux-doc / platforms
   <require os> linux
@@ -2672,12 +2678,18 @@
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=binary-doc
+    CARGO_BUILD_JOBS=2
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-doc / merge-request
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=doc
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=binary-doc
+    CARGO_BUILD_JOBS=2
     RUSTUP_TOOLCHAIN=1.100.0
 # linux-doc / quarantine
   <require os> linux
@@ -2686,12 +2698,18 @@
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=binary-doc
+    CARGO_BUILD_JOBS=2
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-doc / main
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=doc
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=binary-doc
+    CARGO_BUILD_JOBS=2
     RUSTUP_TOOLCHAIN=1.100.0
 # linux-doc / nightly
   <require os> linux
@@ -2700,6 +2718,9 @@
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=binary-doc
+    CARGO_BUILD_JOBS=2
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-doc / weekly
   <require os> linux
   <require tools> cargo just sccache kache
@@ -2707,12 +2728,18 @@
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=binary-doc
+    CARGO_BUILD_JOBS=2
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-doc / release
   <require os> linux
   <require tools> cargo just sccache kache
   just test run --lane=doc
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=binary-doc
+    CARGO_BUILD_JOBS=2
     RUSTUP_TOOLCHAIN=1.100.0
 # linux-fixtures / bench
   <require os> linux
