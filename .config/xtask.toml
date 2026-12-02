@@ -2572,7 +2572,7 @@ steps = [
     "test",
     "run",
     "--lane=binary-doc",
-  ], label = "Binary README examples", env = { CARGO_BUILD_JOBS = "2" } },
+  ], label = "Binary README examples", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
 ]
 role = "gate"
 ready_only = true
