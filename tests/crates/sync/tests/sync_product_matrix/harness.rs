@@ -24,6 +24,11 @@ async fn wait_until_wall(deadline: time::WallInstant) {
     time::sleep(deadline.saturating_duration_since(time::WallInstant::now())).await;
 }
 
+/// Bounds the wait, without cancelling the detached native join.
+///
+/// A persistent stall can retain Flash credit after timeout. A caller that cannot
+/// release the stall must fail the test immediately; nextest process exit contains
+/// that thread. Continuing Flash work in that process after timeout is unsupported.
 async fn join_playback_worker<E: std::fmt::Debug + Send + 'static>(
     budget: Duration,
     shutdown: impl FnOnce() -> Result<(), E> + Send + 'static,
@@ -2980,7 +2985,7 @@ mod tests {
         use ::kithara::platform::{
             flash,
             sync::mpsc,
-            thread::spawn_named,
+            thread::{self, spawn_named},
             time::{Instant, WallInstant},
             tokio::sync::oneshot,
         };
@@ -3031,7 +3036,7 @@ mod tests {
         );
         let escape_release = release.clone();
         let escape = flash::with_ambient(false, async move {
-            spawn_named("sync-join-probe-release", move || {
+            thread::spawn(move || {
                 if matches!(
                     stopped.recv_timeout(Instant::now() + STALLED_JOIN_ESCAPE_BUDGET),
                     Err(mpsc::RecvTimeoutError::Timeout)
