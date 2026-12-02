@@ -3878,65 +3878,155 @@
 # live-network / bench
   <require os> macos
   <require tools> cargo just
-  just test run --lane=network
+  just test run --profile=ci --retries=0
     KITHARA_DRM_REQUIRE=1
+    KITHARA_FIXTURE_CACHE=<root>/.ci-artifacts/fixture-cold-cache
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
+  sh -eu -c cp "$CARGO_TARGET_DIR/nextest/ci/junit.xml" "$1" copy-junit <root>/.ci-artifacts/fixture-cold/workspace.xml
+    RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=network --profile=ci --retries=0
+    KITHARA_DRM_REQUIRE=1
+    KITHARA_FIXTURE_CACHE=<root>/.ci-artifacts/fixture-cold-cache
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
+  sh -eu -c cp "$CARGO_TARGET_DIR/nextest/ci/junit.xml" "$1" copy-junit <root>/.ci-artifacts/fixture-cold/network.xml
     RUSTUP_TOOLCHAIN=1.100.0
 # live-network / branch
   <require os> macos
   <require tools> cargo just
-  just test run --draft --lane=network
+  just test run --draft --profile=ci --retries=0
     KITHARA_DRM_REQUIRE=1
+    KITHARA_FIXTURE_CACHE=<root>/.ci-artifacts/fixture-cold-cache
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
+  sh -eu -c cp "$CARGO_TARGET_DIR/nextest/ci/junit.xml" "$1" copy-junit <root>/.ci-artifacts/fixture-cold/workspace.xml
+    RUSTUP_TOOLCHAIN=1.100.0
+  just test run --draft --lane=network --profile=ci --retries=0
+    KITHARA_DRM_REQUIRE=1
+    KITHARA_FIXTURE_CACHE=<root>/.ci-artifacts/fixture-cold-cache
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
+  sh -eu -c cp "$CARGO_TARGET_DIR/nextest/ci/junit.xml" "$1" copy-junit <root>/.ci-artifacts/fixture-cold/network.xml
     RUSTUP_TOOLCHAIN=1.100.0
 # live-network / platforms
   <require os> macos
   <require tools> cargo just
-  just test run --lane=network
+  just test run --profile=ci --retries=0
     KITHARA_DRM_REQUIRE=1
+    KITHARA_FIXTURE_CACHE=<root>/.ci-artifacts/fixture-cold-cache
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
+  sh -eu -c cp "$CARGO_TARGET_DIR/nextest/ci/junit.xml" "$1" copy-junit <root>/.ci-artifacts/fixture-cold/workspace.xml
+    RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=network --profile=ci --retries=0
+    KITHARA_DRM_REQUIRE=1
+    KITHARA_FIXTURE_CACHE=<root>/.ci-artifacts/fixture-cold-cache
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
+  sh -eu -c cp "$CARGO_TARGET_DIR/nextest/ci/junit.xml" "$1" copy-junit <root>/.ci-artifacts/fixture-cold/network.xml
     RUSTUP_TOOLCHAIN=1.100.0
 # live-network / merge-request
   <require os> macos
   <require tools> cargo just
-  just test run --lane=network
+  just test run --profile=ci --retries=0
     KITHARA_DRM_REQUIRE=1
+    KITHARA_FIXTURE_CACHE=<root>/.ci-artifacts/fixture-cold-cache
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
+  sh -eu -c cp "$CARGO_TARGET_DIR/nextest/ci/junit.xml" "$1" copy-junit <root>/.ci-artifacts/fixture-cold/workspace.xml
+    RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=network --profile=ci --retries=0
+    KITHARA_DRM_REQUIRE=1
+    KITHARA_FIXTURE_CACHE=<root>/.ci-artifacts/fixture-cold-cache
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
+  sh -eu -c cp "$CARGO_TARGET_DIR/nextest/ci/junit.xml" "$1" copy-junit <root>/.ci-artifacts/fixture-cold/network.xml
     RUSTUP_TOOLCHAIN=1.100.0
 # live-network / quarantine
   <require os> macos
   <require tools> cargo just
-  just test run --lane=network
+  just test run --profile=ci --retries=0
     KITHARA_DRM_REQUIRE=1
+    KITHARA_FIXTURE_CACHE=<root>/.ci-artifacts/fixture-cold-cache
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
+  sh -eu -c cp "$CARGO_TARGET_DIR/nextest/ci/junit.xml" "$1" copy-junit <root>/.ci-artifacts/fixture-cold/workspace.xml
+    RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=network --profile=ci --retries=0
+    KITHARA_DRM_REQUIRE=1
+    KITHARA_FIXTURE_CACHE=<root>/.ci-artifacts/fixture-cold-cache
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
+  sh -eu -c cp "$CARGO_TARGET_DIR/nextest/ci/junit.xml" "$1" copy-junit <root>/.ci-artifacts/fixture-cold/network.xml
     RUSTUP_TOOLCHAIN=1.100.0
 # live-network / main
   <require os> macos
   <require tools> cargo just
-  just test run --lane=network
+  just test run --profile=ci --retries=0
     KITHARA_DRM_REQUIRE=1
+    KITHARA_FIXTURE_CACHE=<root>/.ci-artifacts/fixture-cold-cache
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
+  sh -eu -c cp "$CARGO_TARGET_DIR/nextest/ci/junit.xml" "$1" copy-junit <root>/.ci-artifacts/fixture-cold/workspace.xml
+    RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=network --profile=ci --retries=0
+    KITHARA_DRM_REQUIRE=1
+    KITHARA_FIXTURE_CACHE=<root>/.ci-artifacts/fixture-cold-cache
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
+  sh -eu -c cp "$CARGO_TARGET_DIR/nextest/ci/junit.xml" "$1" copy-junit <root>/.ci-artifacts/fixture-cold/network.xml
     RUSTUP_TOOLCHAIN=1.100.0
 # live-network / nightly
   <require os> macos
   <require tools> cargo just
-  just test run --lane=network
+  just test run --profile=ci --retries=0
     KITHARA_DRM_REQUIRE=1
+    KITHARA_FIXTURE_CACHE=<root>/.ci-artifacts/fixture-cold-cache
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
+  sh -eu -c cp "$CARGO_TARGET_DIR/nextest/ci/junit.xml" "$1" copy-junit <root>/.ci-artifacts/fixture-cold/workspace.xml
+    RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=network --profile=ci --retries=0
+    KITHARA_DRM_REQUIRE=1
+    KITHARA_FIXTURE_CACHE=<root>/.ci-artifacts/fixture-cold-cache
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
+  sh -eu -c cp "$CARGO_TARGET_DIR/nextest/ci/junit.xml" "$1" copy-junit <root>/.ci-artifacts/fixture-cold/network.xml
     RUSTUP_TOOLCHAIN=1.100.0
 # live-network / weekly
   <require os> macos
   <require tools> cargo just
-  just test run --lane=network
+  just test run --profile=ci --retries=0
     KITHARA_DRM_REQUIRE=1
+    KITHARA_FIXTURE_CACHE=<root>/.ci-artifacts/fixture-cold-cache
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
+  sh -eu -c cp "$CARGO_TARGET_DIR/nextest/ci/junit.xml" "$1" copy-junit <root>/.ci-artifacts/fixture-cold/workspace.xml
+    RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=network --profile=ci --retries=0
+    KITHARA_DRM_REQUIRE=1
+    KITHARA_FIXTURE_CACHE=<root>/.ci-artifacts/fixture-cold-cache
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
+  sh -eu -c cp "$CARGO_TARGET_DIR/nextest/ci/junit.xml" "$1" copy-junit <root>/.ci-artifacts/fixture-cold/network.xml
     RUSTUP_TOOLCHAIN=1.100.0
 # live-network / release
   <require os> macos
   <require tools> cargo just
-  just test run --lane=network
+  just test run --profile=ci --retries=0
     KITHARA_DRM_REQUIRE=1
+    KITHARA_FIXTURE_CACHE=<root>/.ci-artifacts/fixture-cold-cache
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
+  sh -eu -c cp "$CARGO_TARGET_DIR/nextest/ci/junit.xml" "$1" copy-junit <root>/.ci-artifacts/fixture-cold/workspace.xml
+    RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=network --profile=ci --retries=0
+    KITHARA_DRM_REQUIRE=1
+    KITHARA_FIXTURE_CACHE=<root>/.ci-artifacts/fixture-cold-cache
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
+    RUSTUP_TOOLCHAIN=1.100.0
+  sh -eu -c cp "$CARGO_TARGET_DIR/nextest/ci/junit.xml" "$1" copy-junit <root>/.ci-artifacts/fixture-cold/network.xml
     RUSTUP_TOOLCHAIN=1.100.0
 # quality-architecture / bench
   <require os> linux

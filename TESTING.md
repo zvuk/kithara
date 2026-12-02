@@ -80,6 +80,24 @@ content-addressed cache; tests receive it through `#[kithara::fixture]`
 parameters and never encode audio themselves. `KITHARA_FIXTURE_CACHE` selects
 the cache directory and must be set before the build.
 
+Catalogue MP3 and FLAC sources come from Zvuk. On a cold cache, FLAC URLs
+are resolved through GraphQL with `KITHARA_DRM_PROD_AUTH_TOKEN` and
+`KITHARA_DRM_PROD_SP_ZV_TOKEN`; the downloaded MP4 and the losslessly
+unwrapped FLAC each have pinned lengths and SHA-256 digests. Session-rate
+48 kHz variants are resampled locally from those verified sources.
+
+Real-track HLS playlists and segments come from the Zvuk CDN. Only keyserver
+requests use the production credentials, including `KITHARA_DRM_PROD_KEY`;
+plain ladders are derived from the cached encrypted snapshot. Missing
+credentials leave optional remote assets unavailable, and a consumer that
+requires one fails rather than substituting another source. Warm builds reuse
+the verified entries without network access or credentials.
+
+Synthetic signals, packaged test streams, and the five-variant tones ladder
+are generated locally. A cold validation run selects a new empty absolute
+`KITHARA_FIXTURE_CACHE` instead of deleting a shared cache. Live network tests
+remain explicitly gated and require their declared CDN route and credentials.
+
 ## Nextest profiles
 
 - `default` — 120 s slow timeout; a hung test is killed, not retried.

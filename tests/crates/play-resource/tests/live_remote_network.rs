@@ -2,9 +2,9 @@
 #![forbid(unsafe_code)]
 
 //! The two `resource_regressions` cases that read a real remote stream instead
-//! of a fixture: one through `Resource` directly, one through the full
+//! or the prepared catalogue snapshot: one through `Resource` directly, one through the full
 //! player and queue flow the GUI uses. Their local mirrors stay in
-//! `resource_regressions.rs`; these need the internet, and the `zvq.me` URLs
+//! `resource_regressions.rs`; remote MP3 cases need the internet, and `zvq.me` URLs
 //! need the corporate VPN on top.
 //!
 //! Compiled only into `network_manual`, which needs the `network-manual` feature.
@@ -24,7 +24,9 @@ use kithara::{
     play::{PlayWorker, PlayWorkerConfig, ResourceConfig, ResourceSrc},
     queue::{TrackSource, Transition},
 };
-use kithara_integration_tests::{hls_fixture::create_test_downloader, offline::OfflinePlayer};
+use kithara_integration_tests::{
+    hls_fixture::create_test_downloader, offline::OfflinePlayer, test_server::TestServerHelper,
+};
 use kithara_test_utils::{TestTempDir, temp_dir};
 use tracing::debug;
 
@@ -49,7 +51,8 @@ fn asset_store(temp_dir: &TestTempDir, ephemeral: bool, pools: Pools) -> AssetSt
 /// Live remote streams through `ResourceConfig` — same code path as kithara-app.
 /// No hint, no extension manipulation — exactly what the app does.
 ///
-/// Requires internet (silvercomet) and corporate VPN (zvuk).
+/// MP3 requests need the Zvuk CDN route. Plain HLS uses the build-time
+/// decrypted catalogue snapshot; cold preparation requires production credentials.
 // flash(false): live-internet sockets are invisible to the flash engine; virtual
 // sleep/deadline would outrun the real download and fail spuriously.
 #[kithara::test(
@@ -58,14 +61,14 @@ fn asset_store(temp_dir: &TestTempDir, ephemeral: bool, pools: Pools) -> AssetSt
     timeout(Duration::from_secs(30)),
     hang_timeout_secs(10)
 )]
-#[case::silvercomet_mp3_symphonia(platform = not(android), "https://stream.silvercomet.top/track.mp3", DecoderBackend::Symphonia)]
-#[case::silvercomet_mp3_apple(platform = apple, "https://stream.silvercomet.top/track.mp3", DecoderBackend::Apple)]
-#[case::silvercomet_mp3_android(platform = android, "https://stream.silvercomet.top/track.mp3", DecoderBackend::Android)]
-#[case::silvercomet_hls_symphonia(platform = not(android), "https://stream.silvercomet.top/hls/master.m3u8", DecoderBackend::Symphonia)]
-#[case::silvercomet_hls_apple(platform = apple, "https://stream.silvercomet.top/hls/master.m3u8",
+#[case::zvuk_160997949_mp3_symphonia(platform = not(android), "https://cdn-edge.zvq.me/track/streamhq?id=160997949", DecoderBackend::Symphonia)]
+#[case::zvuk_160997949_mp3_apple(platform = apple, "https://cdn-edge.zvq.me/track/streamhq?id=160997949", DecoderBackend::Apple)]
+#[case::zvuk_160997949_mp3_android(platform = android, "https://cdn-edge.zvq.me/track/streamhq?id=160997949", DecoderBackend::Android)]
+#[case::prepared_zvuk_112355726_hls_symphonia(platform = not(android), "/assets/hls-zvuk-112355726/master.m3u8", DecoderBackend::Symphonia)]
+#[case::prepared_zvuk_112355726_hls_apple(platform = apple, "/assets/hls-zvuk-112355726/master.m3u8",
         DecoderBackend::Apple
     )]
-#[case::silvercomet_hls_android(platform = android, "https://stream.silvercomet.top/hls/master.m3u8", DecoderBackend::Android)]
+#[case::prepared_zvuk_112355726_hls_android(platform = android, "/assets/hls-zvuk-112355726/master.m3u8", DecoderBackend::Android)]
 #[case::zvuk_27390231_symphonia(platform = not(android), "https://cdn-edge.zvq.me/track/streamhq?id=27390231", DecoderBackend::Symphonia)]
 #[case::zvuk_27390231_apple(platform = apple, "https://cdn-edge.zvq.me/track/streamhq?id=27390231",
         DecoderBackend::Apple
@@ -88,6 +91,13 @@ async fn live_remote_resource_decodes_with_duration(
 ) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     kithara_integration_tests::apple_warmup::warm_if_apple(backend);
+
+    let server = TestServerHelper::new().await;
+    let source_url = server
+        .base_url()
+        .join(url)
+        .expect("catalogue or prepared source URL");
+    let url = source_url.as_str();
 
     let pools = pools();
     let store = asset_store(&temp_dir, true, pools.clone());
@@ -164,7 +174,8 @@ async fn live_remote_resource_decodes_with_duration(
 }
 
 /// Live MP3 metadata through the product queue and player composition.
-/// `duration_seconds()` is the observation the GUI reads.
+/// `duration_seconds()` is the observation the GUI reads. These MP3 URLs need
+/// the declared network-manual CDN route, without keyserver credentials.
 // flash(false): live-internet sockets are invisible to the flash engine; a virtual
 // 500ms pacing sleep would elapse before the real metadata fetch completes.
 #[kithara::test(
@@ -173,9 +184,9 @@ async fn live_remote_resource_decodes_with_duration(
     timeout(Duration::from_secs(30)),
     hang_timeout_secs(10)
 )]
-#[case::silvercomet_mp3_symphonia(platform = not(android), "https://stream.silvercomet.top/track.mp3", DecoderBackend::Symphonia)]
-#[case::silvercomet_mp3_apple(platform = apple, "https://stream.silvercomet.top/track.mp3", DecoderBackend::Apple)]
-#[case::silvercomet_mp3_android(platform = android, "https://stream.silvercomet.top/track.mp3", DecoderBackend::Android)]
+#[case::zvuk_160997949_mp3_symphonia(platform = not(android), "https://cdn-edge.zvq.me/track/streamhq?id=160997949", DecoderBackend::Symphonia)]
+#[case::zvuk_160997949_mp3_apple(platform = apple, "https://cdn-edge.zvq.me/track/streamhq?id=160997949", DecoderBackend::Apple)]
+#[case::zvuk_160997949_mp3_android(platform = android, "https://cdn-edge.zvq.me/track/streamhq?id=160997949", DecoderBackend::Android)]
 #[case::zvuk_125475417_symphonia(platform = not(android), "https://cdn-edge.zvq.me/track/streamhq?id=125475417", DecoderBackend::Symphonia)]
 #[case::zvuk_125475417_apple(platform = apple, "https://cdn-edge.zvq.me/track/streamhq?id=125475417",
         DecoderBackend::Apple

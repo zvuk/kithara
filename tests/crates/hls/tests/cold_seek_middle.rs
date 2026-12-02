@@ -461,7 +461,7 @@ async fn queue_seek_long_cold_cache_far_segment(
 /// during warm-up playback. Then we seek far ahead (80s) into a cold
 /// portion of the stream.
 ///
-/// Reproduces the silvercomet-style production hang: `seek past EOF:
+/// Reproduces the live multi-variant production hang: `seek past EOF:
 /// new_pos≈2GB len≈27MB seek_from=Current(≈2GB)` → decoder recreate
 /// loop every ~17ms → seek watchdog panic after 5s.
 ///

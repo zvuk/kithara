@@ -1326,7 +1326,7 @@ default_features = ["kithara-apple/audio-toolbox"]
 runner.cargo.doc = true
 default_flash = false
 
-# The network tests a runner can reach: the public zvuk CDN and silvercomet.
+# The network tests a runner can reach: the Zvuk CDN and prepared catalogue HLS.
 # The CDN is auth-gated, so this lane only says something where
 # `KITHARA_DRM_PROD_*` are in the build environment; without them it fails on
 # the key request rather than on the code, which is why it is a lane of its own
@@ -4966,8 +4966,30 @@ steps = [
   { args = [
     "test",
     "run",
+    "--profile=ci",
+    "--retries=0",
+  ], label = "cold fixture suite", env = { KITHARA_DRM_REQUIRE = "1", KITHARA_FIXTURE_CACHE = "{root}/.ci-artifacts/fixture-cold-cache", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
+  { program = "sh", args = [
+    "-eu",
+    "-c",
+    'cp "$CARGO_TARGET_DIR/nextest/ci/junit.xml" "$1"',
+    "copy-junit",
+    "{root}/.ci-artifacts/fixture-cold/workspace.xml",
+  ], label = "retain cold workspace report" },
+  { args = [
+    "test",
+    "run",
     "--lane=network",
-  ], label = "live network suite", env = { KITHARA_DRM_REQUIRE = "1", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
+    "--profile=ci",
+    "--retries=0",
+  ], label = "live network suite", env = { KITHARA_DRM_REQUIRE = "1", KITHARA_FIXTURE_CACHE = "{root}/.ci-artifacts/fixture-cold-cache", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
+  { program = "sh", args = [
+    "-eu",
+    "-c",
+    'cp "$CARGO_TARGET_DIR/nextest/ci/junit.xml" "$1"',
+    "copy-junit",
+    "{root}/.ci-artifacts/fixture-cold/network.xml",
+  ], label = "retain cold network report" },
 ]
 role = "deep"
 kinds_gitlab = ["main"]

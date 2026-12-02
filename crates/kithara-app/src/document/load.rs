@@ -489,6 +489,7 @@ mod tests {
     };
     use kithara_app_library::{AccessToken, KeyAccess, Registration, SourcePage};
     use kithara_config::Config as _;
+    use serde_yaml_ng::Value;
     use tempfile::TempDir;
     use url::Url;
 
@@ -550,17 +551,16 @@ mod tests {
 
         let config = Config::load_with(Some(&overlay), None, &|_| None)
             .expect("the browser document resolves no reference");
+        let source: Value =
+            serde_yaml_ng::from_str(&fs::read_to_string(&overlay).expect("read browser document"))
+                .expect("parse browser document as untyped YAML");
+        let expected_tracks: Vec<String> =
+            serde_yaml_ng::from_value(source["playlist"]["tracks"].clone())
+                .expect("browser document declares track URLs");
 
         assert!(config.document.drm.providers.is_empty());
-        assert_eq!(
-            config.tracks(),
-            [
-                "https://stream.silvercomet.top/track.mp3",
-                "https://stream.silvercomet.top/hls/master.m3u8",
-                "https://stream.silvercomet.top/drm/master.m3u8",
-                "https://stream.silvercomet.top/tones/master.m3u8",
-            ]
-        );
+        assert_eq!(expected_tracks.len(), 4);
+        assert_eq!(config.tracks(), expected_tracks.as_slice());
         let store = config.assets_store();
         assert_eq!(store.backend, Some(StorageBackend::Memory));
         assert_eq!(store.cache_capacity.map(NonZeroUsize::get), Some(128));

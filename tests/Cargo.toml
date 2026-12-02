@@ -36,6 +36,7 @@ all = [
 # selects this crate: its artifact carries no analysis, and the composition
 # check rejects a test build whose closure exceeds the shipped product.
 analysis = ["audio", "kithara/analysis-beat"]
+catalogue-fixtures = ["audio", "kithara-test-fixtures/remote"]
 link = ["audio", "kithara/link", "kithara/queue"]
 # Helpers used by `kithara-audio-tests`. Cross-component recording and offline
 # player coverage lives in this crate's full integration suite, so this closure

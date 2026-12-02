@@ -16,6 +16,12 @@ Audio test assets produced at build time and served from a persistent store
 on disk. A test asks for bytes and gets them; nothing is synthesized or
 encoded inside a test's wall-clock deadline.
 
+Real library tracks and HLS ladders are prepared from the Zvuk catalogue.
+FLAC container unwrapping, 48 kHz resampling, HLS decryption, and synthetic
+tones generation happen during the build. Cold remote preparation needs the
+declared production credentials and CDN access; a warm cache needs neither.
+An unavailable optional remote asset fails when a consumer requests its bytes.
+
 Every whole audio asset also has a `reference_<accessor>` record produced by
 independent FFprobe and FFmpeg during the build. `reference::audio(&asset)` reads
 its native rate, channel count, full decoded PCM and optional exact declared

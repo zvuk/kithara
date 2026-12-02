@@ -148,13 +148,98 @@ live:network:
       allow_failure: true
       interruptible: false
   script:
-    - just ci run live-network
+    - |
+      python3 -I - <<'PY'
+      import hashlib
+      import ipaddress
+      import json
+      import os
+      from pathlib import Path
+      import re
+      import socket
+      import subprocess
+
+      assert os.environ["KITHARA_PIPELINE_KIND"] == "main"
+      assert os.environ["CI_COMMIT_BRANCH"] == os.environ["CI_DEFAULT_BRANCH"]
+      assert os.environ["CI_COMMIT_REF_PROTECTED"] == "true"
+      root = Path(os.environ["CI_PROJECT_DIR"]).resolve()
+      head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+      assert head == os.environ["CI_COMMIT_SHA"]
+      subprocess.run(["git", "diff", "--quiet", "HEAD", "--"], check=True)
+      assert not os.environ.get("KITHARA_FIXTURE_ORIGIN"), "fixture replica mode is not cold preparation"
+      assert not os.environ.get("KITHARA_DISABLE_REMOTE_FIXTURES"), "remote fixture preparation is disabled"
+      proxy_names = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
+      assert not any(os.environ.get(name) for name in proxy_names), "cold proof requires direct HTTP transport"
+      proxy_config = subprocess.check_output(["/usr/sbin/scutil", "--proxy"], text=True)
+      enabled = re.findall(r"\b(HTTPEnable|HTTPSEnable|SOCKSEnable|ProxyAutoConfigEnable|ProxyAutoDiscoveryEnable)\s*:\s*1\b", proxy_config)
+      assert not enabled, enabled
+      addresses = sorted({item[4][0] for item in socket.getaddrinfo("stream.silvercomet.top", 443, type=socket.SOCK_STREAM)})
+      assert addresses and all(ipaddress.ip_address(value).is_loopback for value in addresses), addresses
+      cache = root / ".ci-artifacts/fixture-cold-cache"
+      assert not cache.exists() and not cache.is_symlink(), "cold fixture cache already exists"
+      receipt = root / ".ci-artifacts/fixture-cold"
+      receipt.mkdir(parents=True, exist_ok=False)
+      profile = "(version 1)\n(allow default)\n(deny network-outbound (remote tcp \"localhost:443\"))\n(deny network-outbound (remote tcp \"localhost:8443\"))\n"
+      (receipt / "sandbox.sb").write_text(profile)
+      (receipt / "before.json").write_text(json.dumps({"head": head, "addresses": addresses, "hosts_sha256": hashlib.sha256(Path("/etc/hosts").read_bytes()).hexdigest(), "profile_sha256": hashlib.sha256(profile.encode()).hexdigest(), "fixture_cache": str(cache), "cache_initially_absent": True}) + "\n")
+      probe = r"""import errno
+      import json
+      from pathlib import Path
+      import socket
+      import sys
+
+      stage = sys.argv[1]
+      assert stage in ("before", "after")
+      try:
+          connection = socket.create_connection(("stream.silvercomet.top", 443), timeout=3)
+      except OSError as error:
+          assert error.errno == errno.EPERM, error
+      else:
+          connection.close()
+          raise SystemExit("retired host was reachable")
+      with socket.create_connection(("cdn-hls-slicer.zvuk.com", 443), timeout=10):
+          pass
+      result = {"retired_host_blocked_errno": errno.EPERM, "catalogue_cdn_tcp_reachable": True}
+      Path(__file__).with_name(f"blocked-{stage}.json").write_text(json.dumps(result) + "\n")
+      print(json.dumps(result))
+      """
+      (receipt / "probe.py").write_text(probe)
+      PY
+    - /usr/bin/sandbox-exec -f .ci-artifacts/fixture-cold/sandbox.sb python3 -I .ci-artifacts/fixture-cold/probe.py before
+    - /usr/bin/sandbox-exec -f .ci-artifacts/fixture-cold/sandbox.sb just ci run live-network
+    - /usr/bin/sandbox-exec -f .ci-artifacts/fixture-cold/sandbox.sb python3 -I .ci-artifacts/fixture-cold/probe.py after
+    - |
+      python3 -I - <<'PY'
+      import hashlib
+      import json
+      import os
+      from pathlib import Path
+      import socket
+      import subprocess
+
+      root = Path(os.environ["CI_PROJECT_DIR"]).resolve()
+      receipt = root / ".ci-artifacts/fixture-cold"
+      before = json.loads((receipt / "before.json").read_text())
+      assert subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == before["head"]
+      subprocess.run(["git", "diff", "--quiet", "HEAD", "--"], check=True)
+      assert hashlib.sha256(Path("/etc/hosts").read_bytes()).hexdigest() == before["hosts_sha256"]
+      addresses = sorted({item[4][0] for item in socket.getaddrinfo("stream.silvercomet.top", 443, type=socket.SOCK_STREAM)})
+      assert addresses == before["addresses"]
+      cache = Path(before["fixture_cache"])
+      files = [path for path in cache.rglob("*") if path.is_file()]
+      assert files, "cold fixture cache contains no prepared files"
+      (receipt / "after.json").write_text(json.dumps({"head": before["head"], "addresses": addresses, "hosts_unchanged": True, "fixture_files": len(files), "fixture_bytes": sum(path.stat().st_size for path in files)}) + "\n")
+      PY
   artifacts:
     when: always
     expire_in: 30 days
     paths:
       - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
       - .ci-artifacts/hang/
+      - .ci-artifacts/fixture-cold/*.json
+      - .ci-artifacts/fixture-cold/*.xml
+    reports:
+      junit: .ci-artifacts/fixture-cold/*.xml
 
 .deps-job:
   extends: .linux-pool-job
