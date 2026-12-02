@@ -135,6 +135,11 @@ pub mod download {
     pub use kithara_download::*;
 }
 
+#[cfg(feature = "pack")]
+pub mod pack {
+    pub use kithara_pack::*;
+}
+
 #[cfg(feature = "stream")]
 pub mod stream {
     pub use kithara_stream::*;

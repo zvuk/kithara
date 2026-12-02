@@ -4697,6 +4697,7 @@ dependencies = [
  "kithara-link",
  "kithara-net",
  "kithara-output",
+ "kithara-pack",
  "kithara-platform",
  "kithara-play",
  "kithara-queue",
