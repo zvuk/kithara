@@ -23,7 +23,7 @@ use syn::{
     visit::{self, Visit},
 };
 
-use super::{super::config::DeadExportsThreshold, Check, Context};
+use super::{super::config::DeadExportsThreshold, Check, Context, Fixer};
 
 pub(crate) mod consts {
     pub(crate) const ID: &str = "dead_exports";
@@ -31,9 +31,15 @@ pub(crate) mod consts {
 
 pub(crate) struct DeadExports;
 
-impl Check for DeadExports {
-    fn fix(&self, ctx: &Context<'_>, apply: bool) -> Result<FixOutcome> {
+impl DeadExports {
+    fn apply_fix(ctx: &Context<'_>, apply: bool) -> Result<FixOutcome> {
         fix_dead_exports(ctx, apply)
+    }
+}
+
+impl Check for DeadExports {
+    fn fixer(&self) -> Option<Fixer> {
+        Some(Self::apply_fix)
     }
 
     fn id(&self) -> &'static str {

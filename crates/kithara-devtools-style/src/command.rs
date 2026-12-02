@@ -127,8 +127,8 @@ pub fn run(args: &StyleArgs, workspace: &Ctx) -> Result<()> {
     }
 
     let mut report = Report::default();
-    for (_, violations) in outcomes {
-        report.extend(violations);
+    for (check, (_, violations)) in selected.iter().zip(outcomes) {
+        report.extend_with_autofix(violations, check.autofix_hint().as_deref());
     }
 
     if args.update_baseline {
@@ -168,6 +168,7 @@ pub fn run(args: &StyleArgs, workspace: &Ctx) -> Result<()> {
     }
 
     if diff.has_failures() {
+        report::print_ratchet_failures(&diff);
         bail!(
             "style ratchet failed: {} regression(s), {} new violation(s)",
             diff.regressions.len(),
@@ -232,7 +233,15 @@ fn run_fix(
         {
             continue;
         }
-        let outcome = check.fix(ctx)?;
+        let Some(fix) = check.fixer() else {
+            all_skipped.push(format!(
+                "style/{}: check '{}' has no autofix",
+                check.id(),
+                check.id()
+            ));
+            continue;
+        };
+        let outcome = fix(ctx)?;
         if outcome.writes > 0 {
             println!("style/{}: patched {} file(s)", check.id(), outcome.writes);
             total_writes += outcome.writes;

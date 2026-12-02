@@ -9,7 +9,7 @@ use kithara_devtools_ratchet::{
 };
 use syn::{ImplItem, Item, ItemImpl, ItemTrait, TraitItem, spanned::Spanned};
 
-use super::{Check, Context};
+use super::{Check, Context, Fixer};
 use crate::config::TraitItemOrderConfig;
 
 pub(crate) mod consts {
@@ -18,8 +18,8 @@ pub(crate) mod consts {
 
 pub(crate) struct TraitItemOrder;
 
-impl Check for TraitItemOrder {
-    fn fix(&self, ctx: &Context<'_>) -> Result<FixOutcome> {
+impl TraitItemOrder {
+    fn apply_fix(ctx: &Context<'_>) -> Result<FixOutcome> {
         let cfg = &ctx.config.thresholds.trait_item_order;
         let mut outcome = FixOutcome::default();
         for path in ctx.scan.rs_files(ctx.scope)?.iter() {
@@ -41,6 +41,12 @@ impl Check for TraitItemOrder {
             }
         }
         Ok(outcome)
+    }
+}
+
+impl Check for TraitItemOrder {
+    fn fixer(&self) -> Option<Fixer> {
+        Some(Self::apply_fix)
     }
 
     fn id(&self) -> &'static str {

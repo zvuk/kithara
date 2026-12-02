@@ -233,8 +233,18 @@ fn without_profile(args: &[String]) -> Vec<String> {
 
 /// Whether the caller names packages, which replaces a workspace selection.
 pub(super) fn selects_packages(args: &[String]) -> bool {
+    let (args, _) = split_at_separator(args);
     args.iter()
-        .any(|arg| matches!(arg.as_str(), "-p" | "--package") || arg.starts_with("--package="))
+        .any(|arg| arg.starts_with("-p") || arg == "--package" || arg.starts_with("--package="))
+}
+
+/// Caller arguments not already consumed into the resolved lane.
+pub(super) fn runner_passthrough(lane: &ResolvedLane, caller: Vec<String>) -> Vec<String> {
+    if matches!(&lane.runner, TestRunner::Cargo(cargo) if cargo.doc) {
+        Vec::new()
+    } else {
+        caller
+    }
 }
 
 /// The caller's cargo arguments, and the ones after `--` for the test binary.

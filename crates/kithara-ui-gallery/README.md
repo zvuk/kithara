@@ -19,6 +19,12 @@ opens the pages in a window; the suites beside it check the same modules.
 
 ## Usage
 
+Inspect the built gallery's CLI without opening a window:
+
+```sh,doctest
+cargo run --locked --profile test-release -p kithara-ui-gallery --bin gallery -- --help
+```
+
 ```sh
 just gallery
 cargo run -p kithara-ui-gallery --bin gallery

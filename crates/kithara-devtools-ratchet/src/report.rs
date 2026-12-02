@@ -10,6 +10,25 @@ use crate::{
     violation::{Report, Severity, Violation},
 };
 
+#[must_use]
+/// Build guidance from the owning namespace's existing fix arguments.
+pub fn autofix_command(namespace: &str, check: &str, args: &[&str]) -> String {
+    format!("just lint {namespace} --check {check} {}", args.join(" "))
+}
+
+#[must_use]
+/// Explain that an available fixer can conservatively skip an occurrence.
+pub fn autofix_note(command: &str) -> String {
+    format!("Autofix: `{command}` (unsupported cases may be skipped; review the diff)")
+}
+
+/// Print one repair footnote after a grouped diagnostic.
+pub fn print_autofix(command: Option<&str>) {
+    if let Some(command) = command {
+        println!("  {}", dim(&autofix_note(command)));
+    }
+}
+
 /// Map a severity word (`error|deny|warning|warn|info|hint|...`) to a
 /// short emoji + colourised tag pair used in block headers.
 fn severity_glyphs(severity: &str) -> (&'static str, fn(&str) -> String) {
@@ -174,6 +193,7 @@ pub fn print_grouped(report: &Report, diff: &RatchetDiff<'_>) {
         });
 
         print_check_block(check, header_severity, &summary, description, locations);
+        print_autofix(sorted.iter().find_map(|v| v.autofix.as_deref()));
     }
 
     if !diff.improvements.is_empty() {
@@ -258,6 +278,9 @@ fn eprint_failing(v: &Violation) {
             eprintln!("      {}", dim(trimmed));
         }
     }
+    if let Some(command) = v.autofix.as_deref() {
+        eprintln!("      {}", dim(&autofix_note(command)));
+    }
 }
 
 /// Adjacent identical violations as one entry with how many there are. A check
@@ -298,6 +321,9 @@ pub fn render_markdown(report: &Report, ran: &[&'static str], diff: &RatchetDiff
 
     for (check, vs) in by_check {
         let _ = write!(out, "## {check}\n\n");
+        if let Some(command) = vs.iter().find_map(|v| v.autofix.as_deref()) {
+            let _ = writeln!(out, "{}\n", autofix_note(command));
+        }
         out.push_str("| severity | key | message |\n");
         out.push_str("| --- | --- | --- |\n");
         for (v, times) in repeated(&vs) {
@@ -358,13 +384,17 @@ pub fn render_json(report: &Report, ran: &[&'static str], diff: &RatchetDiff<'_>
             Severity::Warn => "warn",
             Severity::Deny => "deny",
         };
+        let autofix = v.autofix.as_deref().map_or_else(String::new, |command| {
+            format!(r#", "autofix": "{}""#, json_escape(command))
+        });
         let _ = writeln!(
             out,
-            r#"    {{ "check": "{}", "severity": "{}", "key": "{}", "message": "{}" }}{}"#,
+            r#"    {{ "check": "{}", "severity": "{}", "key": "{}", "message": "{}"{} }}{}"#,
             json_escape(v.check),
             sev,
             json_escape(&v.key),
             json_escape(&v.message),
+            autofix,
             sep,
         );
     }

@@ -20,7 +20,7 @@ use syn::{
 };
 
 use super::{
-    Check, Context,
+    Check, Context, Fixer,
     derivable_support::{
         attrs_match_config, cfg_tokens, crate_manifest, field_declaration_start, impl_range,
         indent_attribute, merge_derive, method_blocks,
@@ -36,16 +36,8 @@ pub(crate) mod consts {
 
 pub(crate) struct DerivableGetter;
 
-impl Check for DerivableGetter {
-    /// A getter is left alone when the architecture's redundant-accessor
-    /// check pairs it with a public field on the same declaration, which may
-    /// live in another module, so the verdict about the file holding the getter
-    /// depends on other files.
-    fn caches_by_file(&self) -> bool {
-        false
-    }
-
-    fn fix(&self, ctx: &Context<'_>) -> Result<FixOutcome> {
+impl DerivableGetter {
+    fn apply_fix(ctx: &Context<'_>) -> Result<FixOutcome> {
         let cfg = &ctx.config.thresholds.derivable_getter;
         if !cfg.enabled {
             return Ok(FixOutcome::default());
@@ -116,6 +108,20 @@ impl Check for DerivableGetter {
             ));
         }
         Ok(outcome)
+    }
+}
+
+impl Check for DerivableGetter {
+    /// A getter is left alone when the architecture's redundant-accessor
+    /// check pairs it with a public field on the same declaration, which may
+    /// live in another module, so the verdict about the file holding the getter
+    /// depends on other files.
+    fn caches_by_file(&self) -> bool {
+        false
+    }
+
+    fn fixer(&self) -> Option<Fixer> {
+        Some(Self::apply_fix)
     }
 
     fn id(&self) -> &'static str {

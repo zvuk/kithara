@@ -6,7 +6,7 @@ use cargo_metadata::Metadata;
 pub type RedundantAccessorsLookup = fn(&Metadata, &Path, &Scope) -> Result<BTreeSet<String>>;
 
 use kithara_devtools_context::common::scope::Scope;
-use kithara_devtools_ratchet::{fix::FixOutcome, scan::Scan, violation::Violation};
+use kithara_devtools_ratchet::{fix::FixOutcome, report, scan::Scan, violation::Violation};
 
 use super::{
     super::config::IdiomsConfig, accumulator_loops, arc_mutex_collection, await_under_guard,
@@ -49,7 +49,13 @@ impl CheckPolicy {
     }
 }
 
+pub(crate) type Fixer = fn(&Context<'_>) -> Result<FixOutcome>;
+
 pub(crate) trait Check: Sync {
+    fn autofix_hint(&self) -> Option<String> {
+        self.fixer()
+            .map(|_| report::autofix_command("idioms", self.id(), &["--fix"]))
+    }
     /// Whether this check's findings about a file depend on that file alone.
     ///
     /// Most checks read one file to judge it, so the driver runs a check over
@@ -66,8 +72,8 @@ pub(crate) trait Check: Sync {
     fn caches_by_file(&self) -> bool {
         true
     }
-    fn fix(&self, _ctx: &Context<'_>) -> Result<FixOutcome> {
-        Ok(FixOutcome::default())
+    fn fixer(&self) -> Option<Fixer> {
+        None
     }
     fn id(&self) -> &'static str;
     fn policy(&self) -> CheckPolicy {
@@ -283,5 +289,46 @@ mod per_file_declaration_tests {
 
         assert_eq!(together.len(), 1);
         assert!(apart.is_empty(), "alone, no file has a neighbour");
+    }
+}
+
+#[cfg(test)]
+mod autofix_tests {
+    use kithara_devtools_ratchet::violation::{Report, Violation};
+
+    use super::registry;
+
+    #[test]
+    fn registered_checks_offer_autofix_exactly_when_fixable() {
+        let mut fixable = 0;
+        let mut readonly = 0;
+        for check in registry() {
+            let can_fix = check.fixer().is_some();
+            if can_fix {
+                fixable += 1;
+            } else {
+                readonly += 1;
+            }
+            let mut report = Report::default();
+            report.extend_with_autofix(
+                [
+                    Violation::warn(check.id(), "warning.rs", "warning"),
+                    Violation::deny(check.id(), "error.rs", "error"),
+                ],
+                check.autofix_hint().as_deref(),
+            );
+            assert!(
+                report
+                    .violations
+                    .iter()
+                    .all(|finding| finding.autofix.is_some() == can_fix),
+                "{}",
+                check.id()
+            );
+            assert_eq!(report.warn_count(), 1);
+            assert_eq!(report.deny_count(), 1);
+        }
+        assert!(fixable > 0);
+        assert!(readonly > 0);
     }
 }

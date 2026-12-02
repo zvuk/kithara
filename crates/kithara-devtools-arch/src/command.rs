@@ -117,7 +117,10 @@ pub fn run(args: &ArchArgs, workspace: &Ctx) -> Result<()> {
             {
                 continue;
             }
-            let o = check.fix(&ctx, args.apply)?;
+            let Some(fix) = check.fixer() else {
+                continue;
+            };
+            let o = fix(&ctx, args.apply)?;
             outcome.writes += o.writes;
             outcome.skipped.extend(o.skipped);
             outcome.changes.extend(o.changes);
@@ -147,7 +150,7 @@ pub fn run(args: &ArchArgs, workspace: &Ctx) -> Result<()> {
         }
         ran.push(check.id());
         let violations = check.run(&ctx)?;
-        report.extend(violations);
+        report.extend_with_autofix(violations, check.autofix_hint().as_deref());
     }
 
     let project = &workspace.config;

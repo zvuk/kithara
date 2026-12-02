@@ -49,9 +49,16 @@ ordered names and bytes completely determine the resulting pack.
 
 Build an archive from explicitly ordered files (output must not already exist):
 
-```sh
-cargo run -p kithara-pack --features cli -- \
-  --root ./assets --output ./bootstrap.tar manifest.json fonts/ui.woff2 image.png
+```sh,doctest
+pack_dir=$(mktemp -d)
+trap 'rm -rf "$pack_dir"' EXIT
+printf '{}' > "$pack_dir/manifest.json"
+cargo run --locked --profile test-release -p kithara-pack --features cli -- \
+  --root "$pack_dir" --output "$pack_dir/bootstrap.tar" manifest.json
+pack_names=$(tar -tf "$pack_dir/bootstrap.tar")
+test "$pack_names" = manifest.json
+pack_payload=$(tar -xOf "$pack_dir/bootstrap.tar" manifest.json)
+test "$pack_payload" = '{}'
 ```
 
 Name the published archive by its SHA-256 and publish that digest and byte length

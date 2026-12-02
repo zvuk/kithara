@@ -6,6 +6,7 @@ mod consts;
 mod draft;
 mod inventory;
 mod package_build;
+mod readme;
 mod request;
 mod resolve;
 mod retried;

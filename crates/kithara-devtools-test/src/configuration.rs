@@ -8,6 +8,7 @@ use super::{
     build_scope::{self, PlatformScan},
     command::requested_lane,
     request::TestRequest,
+    resolve::runner_passthrough,
     selection::select_lane,
     unit_graph::cargo_test_command,
 };
@@ -43,10 +44,11 @@ impl Configuration {
         environment.append(&mut lane.env);
         lane.env = environment;
         let lane = build_scope::narrow(lane, &request, test, root, scan_platform)?;
-        let cargo_args = graph_options(&lane, &request.passthrough)?;
+        let runner_args = runner_passthrough(&lane, request.passthrough);
+        let cargo_args = graph_options(&lane, &runner_args)?;
         Ok(Self {
             lane,
-            runner_args: request.passthrough,
+            runner_args,
             cargo_args,
         })
     }
@@ -248,6 +250,49 @@ mod tests {
 
     use super::*;
     use crate::pinned_cargo;
+
+    #[test]
+    fn doc_arguments_are_consumed_for_runner_and_graph_commands() {
+        let root = crate::testing::root();
+        let project = ProjectConfig::load(&root).expect("project config");
+        let args = ["--lane=apple-doc", "--workspace"].map(str::to_owned);
+        let query = Configuration::resolve(
+            &project,
+            &root,
+            &args,
+            BTreeMap::new(),
+            test_targets_for_platform,
+        )
+        .expect("resolved documentation configuration");
+        let (lane, remaining) =
+            crate::resolve_lane_for_workspace(&project, &root, &args, test_targets_for_platform)
+                .expect("public documentation resolution");
+        assert_eq!(query.lane(), &lane);
+        assert!(remaining.is_empty());
+        assert!(query.runner_args.is_empty(), "{:?}", query.runner_args);
+        let command = query
+            .command(None, &root)
+            .expect("native documentation command");
+        let args: Vec<_> = command
+            .get_args()
+            .map(|arg| arg.to_str().expect("UTF-8 argument"))
+            .collect();
+        assert_eq!(
+            args.iter().filter(|arg| **arg == "--workspace").count(),
+            1,
+            "{args:?}"
+        );
+        let build = query.cargo_build(&root, Path::new("cargo"), &[]);
+        let args: Vec<_> = build
+            .get_args()
+            .map(|arg| arg.to_str().expect("UTF-8 argument"))
+            .collect();
+        assert_eq!(
+            args.iter().filter(|arg| **arg == "--workspace").count(),
+            1,
+            "{args:?}"
+        );
+    }
 
     #[test]
     fn graph_uses_cargo_options_without_nextest_runtime_flags() {

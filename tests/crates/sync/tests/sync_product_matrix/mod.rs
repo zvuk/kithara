@@ -4,7 +4,7 @@ mod binding;
 mod cases;
 #[cfg(not(target_arch = "wasm32"))]
 mod catalogue;
-mod consumed;
+use kithara_integration_tests::source_geometry as consumed;
 mod control;
 mod harness;
 mod imports;

@@ -26,7 +26,12 @@ library. It also builds for the browser (WebGPU).
 
 ```bash
 cargo run -p kithara-app --release -- <FILE_OR_URL> [<FILE_OR_URL> ...]
-cargo run -p kithara-app --release -- --help
+```
+
+Inspect the built application's CLI without opening a window or audio device:
+
+```sh,doctest
+cargo run --locked --profile test-release -p kithara-app --bin kithara -- --help
 ```
 
 Without arguments the app plays the playlist from its configuration.

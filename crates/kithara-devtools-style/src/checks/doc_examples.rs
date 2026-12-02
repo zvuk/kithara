@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::Result;
-use cargo_metadata::{Metadata, Package};
+use cargo_metadata::{Metadata, Package, TargetKind};
 use kithara_devtools_context::common::scope::Scope;
 use kithara_devtools_ratchet::{
     violation::Violation,
@@ -187,7 +187,37 @@ fn check_pkg(
     let fences = fenced_blocks(&src);
     let rust: Vec<&CodeFence<'_>> = fences.iter().filter(|f| is_rust_fence(f.info)).collect();
     let shell: Vec<&CodeFence<'_>> = fences.iter().filter(|f| is_shell_fence(f.info)).collect();
-    let (valid_cmds, cmd_err) = cmds.validate_shell_fences(&rel, pkg, &shell, violations);
+    let (valid_cmds, cmd_err, native, advertised_binary) =
+        cmds.validate_shell_fences(&rel, pkg, &shell, violations);
+    let binary_only = pkg
+        .targets
+        .iter()
+        .any(|target| target.kind.contains(&TargetKind::Bin))
+        && !pkg.targets.iter().any(|target| {
+            target.kind.iter().any(|kind| {
+                matches!(
+                    kind,
+                    TargetKind::Lib
+                        | TargetKind::RLib
+                        | TargetKind::DyLib
+                        | TargetKind::CDyLib
+                        | TargetKind::StaticLib
+                        | TargetKind::ProcMacro
+                )
+            })
+        });
+    if (binary_only || advertised_binary)
+        && valid_cmds > 0
+        && !cmd_err
+        && (!native || !cmds.checks_readme(pkg))
+    {
+        deny(
+            violations,
+            &rel,
+            "unchecked-binary-example",
+            "binary usage requires a shell doctest selected by a documentation lane",
+        );
+    }
 
     if !rust.is_empty() {
         let non_empty = check_rust_fences(&rel, &rust, violations);
@@ -459,7 +489,7 @@ mod tests {
             );
             fx.w(
                 ".config/xtask.toml",
-                "[test.lanes.core]\n[ext.ci.lanes.linux-doc]\n",
+                "[test.lanes.core]\n[test.lanes.doc]\ncargo.workspace=true\nrunner.cargo.doc=true\n[ext.ci.lanes.linux-doc]\n",
             );
             fx
         }
@@ -562,14 +592,47 @@ mod tests {
     }
 
     #[test]
+    fn binary_examples_need_native_execution_and_a_selected_doc_lane() {
+        let fx = Fx::new(&["crates/cli"]);
+        fx.w(
+            "crates/cli/Cargo.toml",
+            "[package]\nname='cli'\nversion='0.1.0'\nedition='2024'\n",
+        );
+        fx.w("crates/cli/src/main.rs", "fn main() {}\n");
+        let readme = "crates/cli/README.md";
+        fx.w(readme, "```sh\ncargo run -p cli -- --help\n```\n");
+        fx.tag(readme, "unchecked-binary-example");
+        fx.w(readme, "```sh,doctest\ncargo run -p cli -- --help\n```\n");
+        fx.ok(&[readme]);
+        fx.w(".config/xtask.toml", "[test.lanes.core]\n");
+        fx.tag(readme, "unchecked-binary-example");
+    }
+
+    #[test]
+    fn advertising_a_library_packages_binary_also_requires_native_coverage() {
+        let fx = Fx::demo(C, Some(OK));
+        fx.w("crates/demo/src/main.rs", "fn main() {}\n");
+        fx.w(
+            R,
+            &format!("{OK}\n```sh\ncargo run -p demo -- --help\n```\n"),
+        );
+        fx.tag(R, "unchecked-binary-example");
+        fx.w(
+            R,
+            &format!("{OK}\n```sh,doctest\ncargo run -p demo -- --help\n```\n"),
+        );
+        fx.ok(&[R]);
+    }
+
+    #[test]
     fn accepts_valid_shell_commands_without_doctest_carrier() {
         let fx = Fx::new(&["crates/cli", "tests/fuzz"]);
         fx.w("crates/cli/Cargo.toml", "[package]\nname=\"cli\"\nversion=\"0.1.0\"\nedition=\"2024\"\n[[bin]]\nname=\"cli-bin\"\npath=\"src/main.rs\"\n");
         fx.w("crates/cli/src/main.rs", "fn main() {}\n");
-        fx.w("crates/cli/README.md", "# cli\n\n```sh\njust gallery\njust lint style\njust test run --lane=core --narrow='package(cli)'\ncargo run -p cli --bin cli-bin -- --help\n```\n");
+        fx.w("crates/cli/README.md", "# cli\n\n```sh,doctest\njust gallery\njust lint style\njust test run --lane=core --narrow='package(cli)'\ncargo run -p cli --bin cli-bin -- --help\n```\n");
         fx.w("tests/fuzz/Cargo.toml", "[package]\nname=\"fuzz\"\nversion=\"0.1.0\"\nedition=\"2024\"\n[[bin]]\nname=\"hls_parse\"\npath=\"f.rs\"\n");
         fx.w("tests/fuzz/f.rs", "fn main() {}\n");
-        fx.w("tests/fuzz/README.md", "# fuzz\n\n```sh\ncargo +nightly fuzz run hls_parse\ncargo +nightly fuzz run <target>\n```\n");
+        fx.w("tests/fuzz/README.md", "# fuzz\n\n```sh,doctest\ncargo +nightly fuzz run --fuzz-dir tests/fuzz hls_parse\ncargo +nightly fuzz run <target>\n```\n");
         fx.ok(&["crates/cli/README.md", "tests/fuzz/README.md"]);
     }
 

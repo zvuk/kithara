@@ -4,6 +4,7 @@ use std::{
 };
 
 use anyhow::Result;
+use kithara_devtools_context::common::scope::package_for_path;
 use kithara_devtools_ratchet::{
     violation::Violation,
     walker::{relative_to, workspace_rs_files_scoped},
@@ -33,10 +34,8 @@ impl Check for ModuleFanOut {
             };
             let rel = relative_to(ctx.workspace_root, &path);
             let key = rel.to_string_lossy().replace('\\', "/");
-            let crate_name = crate_name_from_path(rel);
-            let warn = crate_name
-                .as_deref()
-                .and_then(|c| cfg.overrides.get(c).copied())
+            let warn = package_for_path(ctx.metadata, &path)
+                .and_then(|package| cfg.overrides.get(package.name.as_str()).copied())
                 .unwrap_or(cfg.warn);
 
             let module_path = file_module_path(rel);
@@ -61,14 +60,6 @@ impl Check for ModuleFanOut {
         }
         Ok(violations)
     }
-}
-
-fn crate_name_from_path(rel: &Path) -> Option<String> {
-    let mut comps = rel.components();
-    if comps.next()?.as_os_str() != "crates" {
-        return None;
-    }
-    Some(comps.next()?.as_os_str().to_str()?.to_string())
 }
 
 /// Module-path of a file relative to the crate root, as a vector of

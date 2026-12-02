@@ -1,6 +1,5 @@
-use std::path::Path;
-
 use anyhow::Result;
+use kithara_devtools_context::common::scope::package_for_path;
 use kithara_devtools_ratchet::{
     parse::is_pub_visibility,
     violation::Violation,
@@ -31,10 +30,8 @@ impl Check for GodModule {
             };
             let rel = relative_to(ctx.workspace_root, &path);
             let key = rel.to_string_lossy().replace('\\', "/");
-            let crate_name = crate_name_from_path(rel);
-            let warn = crate_name
-                .as_deref()
-                .and_then(|c| cfg.overrides.get(c))
+            let warn = package_for_path(ctx.metadata, &path)
+                .and_then(|package| cfg.overrides.get(package.name.as_str()))
                 .copied()
                 .unwrap_or(cfg.warn);
 
@@ -49,16 +46,6 @@ impl Check for GodModule {
         }
         Ok(violations)
     }
-}
-
-fn crate_name_from_path(rel: &Path) -> Option<String> {
-    let mut comps = rel.components();
-    let first = comps.next()?.as_os_str().to_str()?;
-    if first != "crates" {
-        return None;
-    }
-    let crate_dir = comps.next()?.as_os_str().to_str()?;
-    Some(crate_dir.to_string())
 }
 
 fn count_pub_items_top_level(file: &File) -> usize {
