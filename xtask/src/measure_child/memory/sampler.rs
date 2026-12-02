@@ -266,7 +266,7 @@ mod tests {
 
     use super::*;
 
-    #[test]
+    #[kithara::test(platform = apple)]
     fn os_observation_distinguishes_rss_and_physical_footprint() {
         let sample = usage(std::process::id()).unwrap();
         assert!(sample["rss_bytes"].as_u64().unwrap() > 0);
@@ -280,7 +280,7 @@ mod tests {
         assert_eq!(sample["cpu_scope"], "sampled process only");
     }
 
-    #[test]
+    #[kithara::test(platform = apple)]
     fn an_existing_observation_cannot_be_overwritten() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("samples.jsonl");
@@ -289,7 +289,7 @@ mod tests {
         assert_eq!(fs::read(path).unwrap(), b"original evidence");
     }
 
-    #[test]
+    #[kithara::test(platform = apple)]
     fn initialization_cleans_its_own_file_and_preserves_a_preexisting_directory() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("run.host");
@@ -301,7 +301,7 @@ mod tests {
         assert_eq!(fs::read(host.join("original")).unwrap(), b"evidence");
     }
 
-    #[test]
+    #[kithara::test(platform = apple)]
     fn host_suffix_is_appended_to_the_complete_filename() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("run.host");
@@ -321,7 +321,7 @@ mod tests {
         assert!(Sampler::create(&path, Duration::from_millis(1), &[]).is_ok());
     }
 
-    #[kithara::test(native, flash(false), timeout(Duration::from_secs(20)))]
+    #[kithara::test(platform = apple, native, flash(false), timeout(Duration::from_secs(20)))]
     #[kithara::hang_watchdog(timeout = Duration::from_secs(20))]
     #[case::success(0)]
     #[case::nonzero(7)]

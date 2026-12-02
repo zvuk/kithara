@@ -57,7 +57,7 @@ fn timing(output: &Output) {
     assert!(value["child_pid"].as_u64().expect("child PID") > 0);
 }
 
-#[kithara::test(native, flash(false), timeout(Duration::from_secs(20)))]
+#[kithara::test(platform = apple, native, flash(false), timeout(Duration::from_secs(20)))]
 #[case::short_success("/usr/bin/true", "", Some(0), None)]
 #[case::nonzero_exit("/bin/sh", "exit 7", Some(7), None)]
 #[case::signal_term("/bin/sh", "kill -TERM $$", None, Some(15))]
@@ -119,7 +119,7 @@ fn sampling_preserves_short_child_outcomes(
     assert!(directory.path().join("run.host.host").is_dir());
 }
 
-#[kithara::test(native, flash(false), timeout(Duration::from_secs(20)))]
+#[kithara::test(platform = apple, native, flash(false), timeout(Duration::from_secs(20)))]
 #[case::utf8(false)]
 #[case::non_utf8(true)]
 fn sampling_keeps_original_arguments_and_non_utf8_environment(#[case] raw: bool) {
@@ -157,7 +157,7 @@ fn sampling_keeps_original_arguments_and_non_utf8_environment(#[case] raw: bool)
     );
 }
 
-#[kithara::test(native, flash(false), timeout(Duration::from_secs(20)))]
+#[kithara::test(platform = apple, native, flash(false), timeout(Duration::from_secs(20)))]
 fn an_invalid_output_path_never_starts_the_child() {
     let directory = tempfile::tempdir().expect("evidence directory");
     let path = directory
@@ -173,7 +173,7 @@ fn an_invalid_output_path_never_starts_the_child() {
     assert!(!String::from_utf8_lossy(&output.stderr).contains("KITHARA_NATIVE_TIMING "));
 }
 
-#[kithara::test(native, flash(false), timeout(Duration::from_secs(20)))]
+#[kithara::test(platform = apple, native, flash(false), timeout(Duration::from_secs(20)))]
 fn observation_failure_kills_and_reaps_only_the_owned_child() {
     let directory = tempfile::tempdir().expect("evidence directory");
     let path = directory.path().join("failure.jsonl");
@@ -205,7 +205,7 @@ fn observation_failure_kills_and_reaps_only_the_owned_child() {
     assert_eq!(exit["observations_complete"], false);
 }
 
-#[kithara::test(native, flash(false), timeout(Duration::from_secs(20)))]
+#[kithara::test(platform = apple, native, flash(false), timeout(Duration::from_secs(20)))]
 fn incomplete_initialization_can_retry_without_overwriting_existing_data() {
     let directory = tempfile::tempdir().expect("evidence directory");
     let path = directory.path().join("run.host");
@@ -228,7 +228,7 @@ fn incomplete_initialization_can_retry_without_overwriting_existing_data() {
     assert_eq!(fs::read(&path).expect("unchanged evidence"), original);
 }
 
-#[kithara::test(native, flash(false), timeout(Duration::from_secs(20)))]
+#[kithara::test(platform = apple, native, flash(false), timeout(Duration::from_secs(20)))]
 fn a_missing_child_releases_unpublished_output_paths() {
     let directory = tempfile::tempdir().expect("evidence directory");
     let path = directory.path().join("missing.jsonl");

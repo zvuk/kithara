@@ -168,7 +168,7 @@ mod tests {
 
     use super::*;
 
-    #[kithara::test(native, flash(false), timeout(Duration::from_secs(20)))]
+    #[kithara::test(platform = apple, native, flash(false), timeout(Duration::from_secs(20)))]
     #[kithara::hang_watchdog(timeout = Duration::from_secs(20))]
     fn real_descendant_memory_is_bound_to_its_actual_parent_and_start() {
         let root = std::process::id();

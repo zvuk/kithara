@@ -203,7 +203,7 @@ mod tests {
 
     use crate::{Cli, Command};
 
-    #[kithara::test]
+    #[kithara::test(platform = apple)]
     #[case::default_interval("samples.jsonl", None, 50)]
     #[case::explicit_interval("run.host", Some("10"), 10)]
     fn process_memory_observation_keeps_child_flags_separate(
@@ -237,7 +237,7 @@ mod tests {
         );
     }
 
-    #[test]
+    #[kithara::test(platform = apple)]
     fn a_zero_observation_interval_is_rejected() {
         assert!(
             Cli::try_parse_from([
