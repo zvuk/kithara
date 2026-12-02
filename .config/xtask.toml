@@ -617,6 +617,9 @@ KITHARA_NO_BLOCK_LOG = "no-block.log"
 [affected."tests/bin/wasm_test_runner/**"]
 configurations = ["web-chromium", "web-firefox", "apple-safari"]
 
+[affected."tests/crates/ffi-web-analysis/**"]
+configurations = ["web-chromium", "web-firefox", "apple-safari"]
+
 [affected."tests/wasm-runner-fixture/**"]
 configurations = ["web-chromium", "web-firefox", "apple-safari"]
 
@@ -672,6 +675,7 @@ features = []
 # `main` run everything.
 [test.required]
 packages = [
+  "kithara-pack",
   "kithara-queue-tests",
   "kithara-queue-network-tests",
   "kithara-queue-zvuk-tests",
@@ -3597,11 +3601,12 @@ steps = [
   ], label = "Safari WASM tests" },
 ]
 role = "platforms"
-# A review runs it only for a change to what drives the browser: the runner,
-# its fixture, the xtask owner that launches it, and the target configuration.
+# Reviews run it for changes to the analysis suite, browser runner and its
+# fixtures, the launcher, or the target configuration.
 kinds_gitlab = ["branch", "quarantine", "nightly"]
 kinds_github = []
 path_globs = [
+  "tests/crates/ffi-web-analysis/**/*",
   "tests/wasm-runner/**/*",
   "tests/wasm-runner-fixture/**/*",
   "xtask/src/wasm/**/*",

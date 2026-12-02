@@ -41,6 +41,60 @@ impl FrameGrid {
         })
     }
 
+    /// Keeps part of frame `index` until the rest of it arrives.
+    fn accumulate<S>(
+        &mut self,
+        profile: &mut FrameProfile,
+        pools: &PoolRegion<S>,
+        index: u64,
+        span: Range<u64>,
+        chunk: &[f32],
+    ) -> Result<(), KeyError>
+    where
+        S: HasPool<f32>,
+    {
+        let pending = match self.pending.entry(index) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(Pending {
+                samples: pools.get_with_len::<f32>(frame_len())?,
+                written: RangeSet::new(),
+            }),
+        };
+        copy_into(&mut pending.samples, &span, chunk);
+        pending.written.insert(span);
+        if pending
+            .written
+            .gaps(&needed(self.end, index))
+            .next()
+            .is_some()
+        {
+            return Ok(());
+        }
+        if let Some(frame) = self.pending.remove(&index) {
+            self.totals.add(profile, index, &frame.samples)?;
+        }
+        Ok(())
+    }
+
+    fn add_whole(
+        &mut self,
+        profile: &mut FrameProfile,
+        index: u64,
+        span: &Range<u64>,
+        chunk: &[f32],
+    ) -> Result<(), KeyError> {
+        self.scratch.fill(0.0);
+        copy_into(&mut self.scratch, span, chunk);
+        self.totals.add(profile, index, &self.scratch)
+    }
+
+    /// Whether `span` covers all of frame `index` that the source holds and
+    /// nothing of the frame arrived before.
+    fn is_whole(&self, index: u64, span: &Range<u64>) -> bool {
+        let needed = needed(self.end, index);
+        !self.pending.contains_key(&index) && span.start <= needed.start && span.end >= needed.end
+    }
+
     pub(crate) fn push<S>(
         &mut self,
         profile: &mut FrameProfile,
@@ -92,60 +146,6 @@ impl FrameGrid {
                 .is_none()
         });
         for (index, frame) in ready {
-            self.totals.add(profile, index, &frame.samples)?;
-        }
-        Ok(())
-    }
-
-    /// Whether `span` covers all of frame `index` that the source holds and
-    /// nothing of the frame arrived before.
-    fn is_whole(&self, index: u64, span: &Range<u64>) -> bool {
-        let needed = needed(self.end, index);
-        !self.pending.contains_key(&index) && span.start <= needed.start && span.end >= needed.end
-    }
-
-    fn add_whole(
-        &mut self,
-        profile: &mut FrameProfile,
-        index: u64,
-        span: &Range<u64>,
-        chunk: &[f32],
-    ) -> Result<(), KeyError> {
-        self.scratch.fill(0.0);
-        copy_into(&mut self.scratch, span, chunk);
-        self.totals.add(profile, index, &self.scratch)
-    }
-
-    /// Keeps part of frame `index` until the rest of it arrives.
-    fn accumulate<S>(
-        &mut self,
-        profile: &mut FrameProfile,
-        pools: &PoolRegion<S>,
-        index: u64,
-        span: Range<u64>,
-        chunk: &[f32],
-    ) -> Result<(), KeyError>
-    where
-        S: HasPool<f32>,
-    {
-        let pending = match self.pending.entry(index) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => entry.insert(Pending {
-                samples: pools.get_with_len::<f32>(frame_len())?,
-                written: RangeSet::new(),
-            }),
-        };
-        copy_into(&mut pending.samples, &span, chunk);
-        pending.written.insert(span);
-        if pending
-            .written
-            .gaps(&needed(self.end, index))
-            .next()
-            .is_some()
-        {
-            return Ok(());
-        }
-        if let Some(frame) = self.pending.remove(&index) {
             self.totals.add(profile, index, &frame.samples)?;
         }
         Ok(())

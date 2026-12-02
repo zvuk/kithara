@@ -89,6 +89,7 @@ workspace-members = [
   "kithara-host-real-media-tests",
   "kithara-host-tests",
   "kithara-integration-tests",
+  "kithara-pack",
   "kithara-platform",
   "kithara-play-tests",
   "kithara-play-quality-switch-tests",

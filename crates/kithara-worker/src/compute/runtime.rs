@@ -24,23 +24,23 @@ impl ComputeRuntime {
         #[cfg(not(target_arch = "wasm32"))] threads: Arc<crate::threads::Threads>,
     ) -> Self {
         Self {
+            config,
             budget: Arc::new(Budget::default()),
             pool: ComputePool::new(
                 #[cfg(not(target_arch = "wasm32"))]
                 threads,
             ),
-            config,
         }
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn stop(&self) {
-        self.pool.stop();
     }
 
     #[cfg(all(test, not(target_arch = "wasm32")))]
     pub(crate) const fn pool(&self) -> &ComputePool {
         &self.pool
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn stop(&self) {
+        self.pool.stop();
     }
 
     pub(crate) fn submit<T, F>(

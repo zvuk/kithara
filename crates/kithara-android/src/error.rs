@@ -1,3 +1,4 @@
+use jni::errors::Error as JniError;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -21,12 +22,12 @@ pub enum AndroidBackendError {
     },
 
     #[error(transparent)]
-    Jni(#[from] jni::errors::Error),
+    Jni(#[from] JniError),
 }
 
 impl AndroidBackendError {
     /// The failure of the JNI call made for `operation`.
-    pub(crate) fn jni(operation: &'static str) -> impl FnOnce(jni::errors::Error) -> Self {
+    pub(crate) fn jni(operation: &'static str) -> impl FnOnce(JniError) -> Self {
         move |error| Self::operation(operation, error.to_string())
     }
 

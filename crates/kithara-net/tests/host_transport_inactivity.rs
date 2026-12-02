@@ -17,6 +17,8 @@ mod consts {
     pub(super) const INACTIVITY: Duration = Duration::from_millis(300);
 }
 
+static INSTALLED: OnceLock<()> = OnceLock::new();
+
 #[derive(Debug)]
 struct Paced;
 
@@ -45,7 +47,6 @@ impl HostTransport for Paced {
 #[case::silent_get_bytes(false)]
 #[case::silent_stream(true)]
 async fn host_inactivity_timeout_bounds_silence_not_total_time(#[case] streamed: bool) {
-    static INSTALLED: OnceLock<()> = OnceLock::new();
     INSTALLED.get_or_init(|| install(Arc::new(Paced)).expect("the binary installs one transport"));
     let options = NetOptions::builder()
         .inactivity_timeout(consts::INACTIVITY)

@@ -5,7 +5,7 @@ use iced::{
         self, Event as KeyboardEvent,
         key::{Code, Key as IcedKey, Named, Physical},
     },
-    mouse::{self, Button, Cursor, ScrollDelta},
+    mouse::{Button, Cursor, Event as MouseEvent, ScrollDelta},
 };
 use input_method::Event as InputMethodEvent;
 
@@ -55,26 +55,26 @@ pub fn input(event: &Event) -> Option<Input<'_>> {
             InputMethodEvent::Commit(content) => InputMethod::Commit(content),
             InputMethodEvent::Closed => InputMethod::Closed,
         })),
-        Event::Mouse(mouse::Event::ButtonPressed(Button::Left)) => {
+        Event::Mouse(MouseEvent::ButtonPressed(Button::Left)) => {
             Some(Input::Pointer(mouse_input(PointerPhase::Down, None)))
         }
-        Event::Mouse(mouse::Event::CursorMoved { position }) => Some(Input::Pointer(mouse_input(
+        Event::Mouse(MouseEvent::CursorMoved { position }) => Some(Input::Pointer(mouse_input(
             PointerPhase::Move,
             Some((*position).into()),
         ))),
-        Event::Mouse(mouse::Event::CursorLeft) => {
+        Event::Mouse(MouseEvent::CursorLeft) => {
             Some(Input::Pointer(mouse_input(PointerPhase::Leave, None)))
         }
-        Event::Mouse(mouse::Event::ButtonReleased(Button::Left)) => {
+        Event::Mouse(MouseEvent::ButtonReleased(Button::Left)) => {
             Some(Input::Pointer(mouse_input(PointerPhase::Up, None)))
         }
-        Event::Mouse(mouse::Event::ButtonPressed(Button::Right)) => {
+        Event::Mouse(MouseEvent::ButtonPressed(Button::Right)) => {
             Some(Input::Pointer(secondary(PointerPhase::Down)))
         }
-        Event::Mouse(mouse::Event::ButtonReleased(Button::Right)) => {
+        Event::Mouse(MouseEvent::ButtonReleased(Button::Right)) => {
             Some(Input::Pointer(secondary(PointerPhase::Up)))
         }
-        Event::Mouse(mouse::Event::WheelScrolled { delta }) => Some(Input::Wheel(match delta {
+        Event::Mouse(MouseEvent::WheelScrolled { delta }) => Some(Input::Wheel(match delta {
             ScrollDelta::Lines { x, y } => Scroll::Lines { x: *x, y: *y },
             ScrollDelta::Pixels { x, y } => Scroll::Pixels { x: *x, y: *y },
         })),

@@ -57,9 +57,9 @@ pub fn bake(
             .collect()
     };
     Ok(Bake {
-        document: text,
         refs,
         resolved,
+        document: text,
     })
 }
 

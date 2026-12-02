@@ -83,6 +83,8 @@ Commonly added:
 
 - `queue` — playlists and crossfade between tracks (`kithara::queue`).
 - `link` — beat sync between decks (`kithara::link`).
+- `pack` — verified static-resource archive reader and writer (`kithara::pack`),
+  disabled by default and included in `all`.
 - `apple` / `android` — hardware decoders; `apple-net` uses `NSURLSession`.
 - `fdk-aac` — HE-AAC through libfdk-aac.
 - `offline` / `record` — render without an audio device, record the output.
