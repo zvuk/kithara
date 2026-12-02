@@ -162,14 +162,17 @@ async fn slow_headers_endpoint() -> impl IntoResponse {
     "Slow headers"
 }
 
-fn chunked_body_response(chunks: &'static [&'static [u8]], pause: Duration) -> Response {
-    let mut chunks = chunks
-        .iter()
-        .copied()
-        .map(|chunk| Ok::<_, axum::BoxError>(Bytes::from_static(chunk)));
+async fn slow_body_endpoint() -> impl IntoResponse {
+    let mut chunks = vec![
+        Ok::<_, axum::BoxError>(Bytes::from("Hello")),
+        Ok(Bytes::from(", ")),
+        Ok(Bytes::from("World")),
+        Ok(Bytes::from("!")),
+    ]
+    .into_iter();
     let stream =
-        stream::iter(chunks.next()).chain(stream::unfold(chunks, move |mut chunks| async move {
-            sleep(pause).await;
+        stream::iter(chunks.next()).chain(stream::unfold(chunks, |mut chunks| async move {
+            sleep(Duration::from_millis(200)).await;
             chunks.next().map(|chunk| (chunk, chunks))
         }));
 
@@ -178,18 +181,25 @@ fn chunked_body_response(chunks: &'static [&'static [u8]], pause: Duration) -> R
         // NSURLSession buffers a tiny untyped body before reporting its response head.
         .header(header::CONTENT_TYPE, "application/octet-stream")
         .body(Body::from_stream(stream))
-        .expect("chunked response")
-}
-
-async fn slow_body_endpoint() -> impl IntoResponse {
-    chunked_body_response(
-        &[b"Hello", b", ", b"World", b"!"],
-        Duration::from_millis(200),
-    )
+        .unwrap()
 }
 
 async fn stalled_body_endpoint() -> impl IntoResponse {
-    chunked_body_response(&[b"Hello", b", World!"], Duration::from_millis(600))
+    let body = stream::unfold(Some(Bytes::from_static(b"Hello")), |chunk| async move {
+        if let Some(chunk) = chunk {
+            Some((Ok::<_, axum::BoxError>(chunk), None))
+        } else {
+            std::future::pending::<()>().await;
+            None
+        }
+    });
+
+    Response::builder()
+        .status(StatusCode::OK)
+        // NSURLSession buffers a tiny untyped body before reporting its response head.
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .body(Body::from_stream(body))
+        .expect("stalled response")
 }
 
 async fn ignore_range_endpoint() -> &'static str {
@@ -335,10 +345,7 @@ fn test_router() -> Router {
         .route("/error429", get(error_429_endpoint))
         .route("/error500", get(error_500_endpoint))
         .route("/slow-headers", get(slow_headers_endpoint))
-        .route(
-            "/slow-body",
-            get(slow_body_endpoint).post(slow_body_endpoint),
-        )
+        .route("/slow-body", get(slow_body_endpoint))
         .route(
             "/stalled-body",
             get(stalled_body_endpoint).post(stalled_body_endpoint),
@@ -709,14 +716,14 @@ impl NetObserver for HeadArrivals {
 )]
 #[case::body_silence_times_out_on_get_bytes(
     "/stalled-body",
-    Duration::from_millis(200),
+    Duration::from_millis(150),
     TimeoutOp::GetBytes,
     Err(NetError::Timeout),
     1
 )]
 #[case::body_silence_times_out_on_post_bytes(
     "/stalled-body",
-    Duration::from_millis(200),
+    Duration::from_millis(150),
     TimeoutOp::PostBytes,
     Err(NetError::Timeout),
     1
