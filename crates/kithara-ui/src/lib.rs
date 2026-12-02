@@ -41,3 +41,7 @@ mod resolve;
 mod room;
 mod shader;
 mod validate;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

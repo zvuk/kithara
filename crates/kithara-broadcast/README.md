@@ -18,42 +18,99 @@ Live HLS origin. It encodes master PCM to AAC-LC, frames the access units as ADT
 
 ## Usage
 
-```rust
+Starting a live HTTP broadcast binds a local listener socket and streams continuously,
+so this example is marked `no_run`:
+
+```rust,no_run
 use kithara_broadcast::{Broadcast, BroadcastConfig};
+use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_output::LiveOutput;
+use kithara_platform::CancelToken;
 use kithara_worker::{Worker, WorkerConfig};
 
-let worker = Worker::new(WorkerConfig::new());
-let config = BroadcastConfig::builder(worker, pools)
-    .cancel(parent)
-    .sample_rate(48_000)
-    .channels(2)
-    .build();
-let (mut output, handle) = Broadcast::start(config)?;
-
-output.write_stereo(frames, left, right);
-
-println!("on air at {}", handle.url());
-handle.stop();
+fn start_broadcast<S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static>(
+    pools: PoolRegion<S>,
+    parent: CancelToken,
+    frames: usize,
+    left: &[f32],
+    right: &[f32],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let worker = Worker::new(WorkerConfig::new());
+    let config = BroadcastConfig::builder(worker, pools)
+        .cancel(parent)
+        .sample_rate(48_000)
+        .channels(2)
+        .build();
+    let (mut output, handle) = Broadcast::start(config)?;
+    output.write_stereo(frames, left, right);
+    println!("on air at {}", handle.url());
+    handle.stop();
+    Ok(())
+}
 ```
 
 The packaging core is usable on its own - `Segmenter` and `LiveWindow` take the same config and own no threads:
 
 ```rust
 use kithara_broadcast::{BroadcastConfig, LiveWindow, Segmenter};
+use kithara_bufpool::{OverallBudget, Pool, PoolConfig, PoolSlot};
+use kithara_encode::{StreamBackend, StreamEncoder};
+use kithara_platform::time::Duration;
 use kithara_worker::{Worker, WorkerConfig};
 
-let config = BroadcastConfig::builder(Worker::new(WorkerConfig::new()), pools).build();
-let mut segmenter = Segmenter::new(&config)?;
-let mut window = LiveWindow::new(&config)?;
-
-for unit in encoder.push(&samples)? {
-    if let Some(segment) = segmenter.push(&unit)? {
-        window.push(segment);
-    }
+#[derive(Pool)]
+struct BroadcastPools {
+    bytes: PoolSlot<u8>,
+    samples: PoolSlot<f32>,
 }
 
-let snapshot = window.snapshot();
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let slot = || PoolConfig::builder().max_buffers(32).build();
+    let pools = BroadcastPools::builder(OverallBudget(16 * 1024 * 1024))
+        .bytes(slot())
+        .samples(slot())
+        .build()?;
+    let config = BroadcastConfig::builder(Worker::new(WorkerConfig::new()), pools)
+        .sample_rate(48_000)
+        .channels(2)
+        .bit_rate(128_000)
+        .segment_target(Duration::from_millis(500))
+        .build();
+
+    let mut encoder = StreamEncoder::builder()
+        .backend(StreamBackend::Fdk)
+        .sample_rate(48_000)
+        .channels(2)
+        .bit_rate(128_000)
+        .timescale(48_000)
+        .build()?;
+    let mut segmenter = Segmenter::new(&config)?;
+    let mut window = LiveWindow::new(&config)?;
+
+    let pcm = vec![0.1_f32; 48_000 * 2];
+    for unit in encoder.push(&pcm)? {
+        if let Some(segment) = segmenter.push(&unit)? {
+            window.push(segment);
+        }
+    }
+    for unit in encoder.finish()? {
+        if let Some(segment) = segmenter.push(&unit)? {
+            window.push(segment);
+        }
+    }
+    if let Some(segment) = segmenter.flush() {
+        window.push(segment);
+    }
+    window.finish();
+
+    let snapshot = window.snapshot();
+    assert!(snapshot.is_finished);
+    assert!(!snapshot.segments.is_empty());
+    assert!(snapshot.playlist.contains("#EXTM3U"));
+    assert!(snapshot.playlist.contains("#EXT-X-ENDLIST"));
+    assert!(snapshot.segment(0).is_some());
+    Ok(())
+}
 ```
 
 ## Key Types

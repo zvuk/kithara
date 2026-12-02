@@ -33,7 +33,10 @@ hydration they cannot be produced again, so the store keeps what it holds.
 
 ## Usage
 
-```rust,ignore
+Call `generate` from a crate's `build.rs` script (outside Cargo's build-script
+environment `OUT_DIR` is unset, so the snippet is `no_run`):
+
+```rust,no_run
 // build.rs of kithara-test-fixtures
 fn main() {
     kithara_fixture_gen::generate();

@@ -12,6 +12,9 @@ categories = ["development-tools::testing"]
 default-features = false
 features = ["test", "subscriber"]
 
+[package.metadata.kithara.doc-tests]
+features = ["mock"]
+
 [features]
 default = ["hang", "test"]
 test = ["kithara-test-macros/test"]
@@ -80,7 +83,7 @@ serde_json = { workspace = true }
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-kithara-test-utils = { features = ["test"], path = ".", default-features = false }
+kithara-test-utils = { features = ["mock", "test"], path = ".", default-features = false }
 tempfile = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]

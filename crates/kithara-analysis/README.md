@@ -22,6 +22,41 @@ source twice. It owns analysis state, scheduling, DSP, and pure versioned bytes;
 the source reader remains in `kithara-audio` and caching results is the
 application's job.
 
+## Usage
+
+`audio` is a track opened with `kithara_audio::Audio::prepare`; the worker
+decodes it once and reports the analysis it was asked for.
+
+```rust,no_run
+use kithara_analysis::{
+    AnalysisDemand, AnalysisOutcome, AnalysisWorker, AnalysisWorkerConfig, AnalyzerBuilder,
+};
+use kithara_audio::{AudioRead, AudioReader};
+use kithara_bufpool::{OverallBudget, Pool, PoolConfig, PoolSlot};
+use kithara_resampler::NoResamplerBackend;
+use std::num::NonZeroU32;
+
+#[derive(Pool)]
+struct AnalysisPools {
+    samples: PoolSlot<f32>,
+}
+
+async fn waveform_buckets(audio: Box<dyn AudioReader>) -> Result<usize, Box<dyn std::error::Error>> {
+    let pools = AnalysisPools::builder(OverallBudget(16 * 1024 * 1024))
+        .samples(PoolConfig::builder().max_buffers(64).build())
+        .build()?;
+    let builder = AnalyzerBuilder::<NoResamplerBackend, _>::new(pools).with_waveform(NonZeroU32::MIN);
+    let worker = AnalysisWorker::new(AnalysisWorkerConfig::for_builder(builder).build());
+    let rate = audio.spec().sample_rate;
+    let (_updates, _ingress, done) =
+        worker.analyze(audio, "track-1".into(), rate, 0, AnalysisDemand::WAVEFORM)?;
+    let AnalysisOutcome::Complete(progress) = done.outcome().await else {
+        return Ok(0);
+    };
+    Ok(progress.analysis().waveform().map_or(0, |waveform| waveform.len()))
+}
+```
+
 ## Key Types
 
 - `AnalyzerBuilder` / `AnalysisWorkerConfig` / `AnalysisWorker` — configure

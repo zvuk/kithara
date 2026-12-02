@@ -16,6 +16,9 @@ all-features = true
 default-target = "aarch64-apple-darwin"
 targets = ["aarch64-apple-darwin", "aarch64-apple-ios"]
 
+[package.metadata.kithara.doc-tests]
+features = ["accelerate"]
+
 [features]
 default = []
 accelerate = []

@@ -1,4 +1,4 @@
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, de::Error};
 use url::Url;
 
 use crate::TrackId;
@@ -59,8 +59,6 @@ fn optional_url<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Url
     match value {
         None => Ok(None),
         Some(value) if value.is_empty() => Ok(None),
-        Some(value) => Url::parse(&value)
-            .map(Some)
-            .map_err(serde::de::Error::custom),
+        Some(value) => Url::parse(&value).map(Some).map_err(Error::custom),
     }
 }

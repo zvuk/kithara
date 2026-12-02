@@ -23,9 +23,8 @@ baked document.
 use std::collections::HashMap;
 
 let env = HashMap::from([("KITHARA_KEY".to_owned(), "secret".to_owned())]);
-let baked = kithara_app_document::bake("aarch64", "key: $KITHARA_KEY\n", "key: null\n", &env)?;
+let baked = kithara_app_document::bake("aarch64", "key: $KITHARA_KEY\n", "key: null\n", &env).expect("valid config YAML");
 assert_eq!(baked.resolved, [("KITHARA_KEY".to_owned(), "secret".to_owned())]);
-# Ok::<(), serde_yaml_ng::Error>(())
 ```
 
 ## Key Types

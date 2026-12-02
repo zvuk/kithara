@@ -10,6 +10,9 @@ keywords = ["audio", "waveform", "dsp", "analysis"]
 categories = ["multimedia::audio"]
 exclude = ["tests/**"]
 
+[package.metadata.kithara.doc-tests]
+features = ["dsp"]
+
 [package.metadata.kithara.wasm-lib-tests]
 default-features = false
 features = ["dsp"]

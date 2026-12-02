@@ -35,3 +35,7 @@ pub use spec::AudioSpec;
 pub use time::{rescale_frame_ceil, rescale_frame_round};
 pub use units::{Count, FrameCount, Frames, SampleCount, Samples};
 mod consts;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

@@ -129,42 +129,66 @@ impl Session {
         Ok(())
     }
 
-    pub(crate) async fn tests_ready(&self) -> Result<bool> {
+    pub(crate) async fn page_flag(&self, name: &str) -> Result<bool> {
         let path = format!("/session/{}/execute/sync", self.id);
         let reply = self
             .call(
                 reqwest::Method::POST,
                 &path,
                 Some(json!({
-                    "script": "return window.__kithara_tests_ready === true;",
-                    "args": []
+                    "script": "return window[arguments[0]] === true;",
+                    "args": [name]
                 })),
             )
             .await?;
         reply
             .get("value")
             .and_then(Value::as_bool)
-            .context("WebDriver returned a non-boolean test readiness value")
+            .with_context(|| format!("WebDriver returned a non-boolean value for {name}"))
     }
 
-    pub(crate) async fn click(&self, id: &str) -> Result<()> {
-        let path = format!("/session/{}/element", self.id);
+    pub(crate) async fn press_start_key(&self) -> Result<()> {
+        let path = format!("/session/{}/actions", self.id);
+        let actions = json!({
+            "actions": [{
+                "type": "key",
+                "id": "keyboard",
+                "actions": [
+                    { "type": "keyDown", "value": " " },
+                    { "type": "keyUp", "value": " " },
+                ],
+            }],
+        });
+        let perform = self.call(reqwest::Method::POST, &path, Some(actions)).await;
+        let release = self.call(reqwest::Method::DELETE, &path, None).await;
+        perform?;
+        release?;
+        Ok(())
+    }
+
+    pub(crate) async fn activation_diagnostics(&self) -> Result<String> {
+        let script = "return JSON.stringify({ \
+                      ready: window.__kithara_tests_ready, \
+                      started: window.__kithara_tests_started, \
+                      visibility: document.visibilityState, \
+                      focus: document.hasFocus(), \
+                      userActive: navigator.userActivation ? navigator.userActivation.hasBeenActive : null, \
+                      viewport: [window.innerWidth, window.innerHeight], \
+                      console: (document.getElementById('console_output') || {}).textContent || '' \
+                      });";
+        let path = format!("/session/{}/execute/sync", self.id);
         let reply = self
             .call(
                 reqwest::Method::POST,
                 &path,
-                Some(json!({ "using": "css selector", "value": format!("#{id}") })),
+                Some(json!({ "script": script, "args": [] })),
             )
             .await?;
-        let element = reply
-            .pointer("/value/element-6066-11e4-a52e-4f735466cecf")
-            .or_else(|| reply.pointer("/value/ELEMENT"))
+        Ok(reply
+            .get("value")
             .and_then(Value::as_str)
-            .context("WebDriver returned no element id")?;
-        let path = format!("/session/{}/element/{element}/click", self.id);
-        self.call(reqwest::Method::POST, &path, Some(json!({})))
-            .await?;
-        Ok(())
+            .unwrap_or("unavailable")
+            .to_owned())
     }
 
     /// The text of element `id` past `offset`, and the offset after it.
@@ -305,9 +329,24 @@ mod tests {
     use std::process::{Command, Stdio};
 
     use axum::{Router, routing::post};
+    use kithara_platform::{time::sleep, tokio::sync::mpsc::unbounded_channel};
     use kithara_test_utils::{TestHttpServer, kithara};
 
     use super::*;
+
+    fn test_session(server: &TestHttpServer) -> Session {
+        let driver = Command::new(env::current_exe().unwrap())
+            .arg("--list")
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        Session {
+            http: reqwest::Client::new(),
+            base: server.base_url().as_str().trim_end_matches('/').to_owned(),
+            id: "test".into(),
+            driver,
+        }
+    }
 
     #[kithara::test(native)]
     fn driver_arguments_split_as_a_shell_splits() {
@@ -322,24 +361,14 @@ mod tests {
         assert_eq!(driver_arguments("--log-path='unclosed"), None);
     }
 
-    #[kithara::test(native, tokio, timeout(Quick))]
+    #[kithara::test(native, tokio, flash(false), timeout(Quick))]
     async fn report_deadline_bounds_a_stalled_script_call() {
         let server = TestHttpServer::new(Router::new().route(
             "/session/test/execute/sync",
             post(|| async { std::future::pending::<String>().await }),
         ))
         .await;
-        let driver = Command::new(env::current_exe().unwrap())
-            .arg("--list")
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap();
-        let session = Session {
-            http: reqwest::Client::new(),
-            base: server.base_url().as_str().trim_end_matches('/').to_owned(),
-            id: "test".into(),
-            driver,
-        };
+        let session = test_session(&server);
 
         let error = crate::report(&session, Duration::from_millis(50))
             .await
@@ -350,5 +379,125 @@ mod tests {
             ),
             "{error:#}"
         );
+    }
+
+    #[kithara::test(native, tokio, flash(false), timeout(Long))]
+    async fn timeout_reads_console_output_instead_of_expiring_on_output_poll() {
+        let (console_tx, mut console_rx) = unbounded_channel();
+        let server = TestHttpServer::new(Router::new().route(
+            "/session/test/execute/sync",
+            post(move |body: String| {
+                let console_tx = console_tx.clone();
+                async move {
+                    let payload: Value = serde_json::from_str(&body).unwrap();
+                    let target = payload
+                        .pointer("/args/0")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    match target {
+                        "output" => {
+                            sleep(Duration::from_millis(10)).await;
+                            json!({ "value": { "chunk": "", "next": 0 } }).to_string()
+                        }
+                        "console_output" => {
+                            let _ = console_tx.send(true);
+                            json!({ "value": { "chunk": "uncaught error\n", "next": 15 } })
+                                .to_string()
+                        }
+                        other => panic!("unexpected element id: {other}"),
+                    }
+                }
+            }),
+        ))
+        .await;
+        let session = test_session(&server);
+
+        for limit in [
+            Duration::from_millis(60),
+            crate::POLL + Duration::from_millis(15),
+        ] {
+            let error = crate::report(&session, limit).await.unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("the page never reported a result"),
+                "{error:#}"
+            );
+            assert!(
+                console_rx.try_recv().is_ok(),
+                "timeout after {limit:?} must still fetch #console_output"
+            );
+        }
+    }
+
+    #[kithara::test(native, tokio, flash(false), timeout(Long))]
+    async fn press_start_key_uses_w3c_key_actions_and_releases_them() {
+        #[derive(Debug, PartialEq)]
+        enum Call {
+            Perform(Value),
+            Release,
+        }
+
+        let (tx, mut rx) = unbounded_channel();
+        let server = TestHttpServer::new(
+            Router::new().route(
+                "/session/test/actions",
+                post({
+                    let tx = tx.clone();
+                    move |body: String| {
+                        let tx = tx.clone();
+                        async move {
+                            let _ = tx.send(Call::Perform(serde_json::from_str(&body).unwrap()));
+                            json!({ "value": null }).to_string()
+                        }
+                    }
+                })
+                .delete(move || {
+                    let tx = tx.clone();
+                    async move {
+                        let _ = tx.send(Call::Release);
+                        json!({ "value": null }).to_string()
+                    }
+                }),
+            ),
+        )
+        .await;
+
+        test_session(&server).press_start_key().await.unwrap();
+
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            Call::Perform(json!({
+                "actions": [{
+                    "type": "key",
+                    "id": "keyboard",
+                    "actions": [
+                        { "type": "keyDown", "value": " " },
+                        { "type": "keyUp", "value": " " },
+                    ],
+                }],
+            }))
+        );
+        assert_eq!(rx.try_recv().unwrap(), Call::Release);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[kithara::test(native, tokio, flash(false), timeout(Long))]
+    async fn wait_for_flag_returns_false_when_flag_never_becomes_true() {
+        let server = TestHttpServer::new(Router::new().route(
+            "/session/test/execute/sync",
+            post(|| async { json!({ "value": false }).to_string() }),
+        ))
+        .await;
+        let session = test_session(&server);
+
+        let started = crate::wait_for_flag(
+            &session,
+            "__kithara_tests_started",
+            Duration::from_millis(50),
+        )
+        .await
+        .unwrap();
+        assert!(!started);
     }
 }

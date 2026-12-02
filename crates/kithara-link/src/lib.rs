@@ -24,3 +24,7 @@ pub use kithara_sync::{
     entry, jump_target, phase_error, speed,
 };
 pub use linked::{LinkConfig, Linked, LinkedPlayer, LinkedSnapshot, SyncMode, SyncStatus, Waiting};
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

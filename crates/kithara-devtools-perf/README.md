@@ -20,6 +20,14 @@ Performance suite execution, benchmark dispatch/pre-flight, slow-test ranking, a
 
 Consumed by `kithara-devtools` (`just perf` and `just perf compare`).
 
+```sh
+just perf run
+just perf suite
+just perf compare
+```
+
+Runs perf targets and prints suite timings, slow-test rankings, or allocation baseline deltas.
+
 ## Key Types
 
 - `PerfArgs` and `run`: CLI arguments and execution entry point for performance suites.

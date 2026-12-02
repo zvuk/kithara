@@ -25,5 +25,53 @@ The backend is part of the type at the call site (`B: ResamplerBackend`);
 nothing picks a default or substitutes another backend at run time. Hot paths
 use caller buffers or scratch from the caller's `PoolRegion`.
 
+## Usage
+
+Enable the backend feature you instantiate (`resample-glide` for `GlideBackend`,
+or `resample-rubato` for `RubatoBackend`).
+
+```rust
+use std::num::{NonZeroU32, NonZeroUsize};
+
+use kithara_bufpool::{OverallBudget, Pool, PoolConfig, PoolSlot};
+use kithara_resampler::{
+    Resampler, ResamplerConfig, ResamplerMode, ResamplerOptions, ResamplerSettings,
+    create_resampler, glide::GlideBackend,
+};
+
+#[derive(Pool)]
+struct ResamplerPools {
+    samples: PoolSlot<f32>,
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let pools = ResamplerPools::builder(OverallBudget(16 * 1024 * 1024))
+        .samples(PoolConfig::builder().max_buffers(16).build())
+        .build()?;
+    let settings = ResamplerSettings::builder()
+        .channels(NonZeroUsize::MIN)
+        .mode(ResamplerMode::FixedRatio {
+            source_sample_rate: NonZeroU32::new(96_000).expect("non-zero"),
+            target_sample_rate: NonZeroU32::new(48_000).expect("non-zero"),
+        })
+        .options(ResamplerOptions::builder().chunk_size(64).build())
+        .pools(pools)
+        .build();
+    let config = ResamplerConfig::builder()
+        .backend(GlideBackend::new())
+        .settings(settings)
+        .build();
+
+    let mut resampler = create_resampler(&config)?;
+    let input = vec![0.5_f32; 64];
+    let mut output = vec![0.0_f32; resampler.output_frames_next()];
+    let processed = resampler.process_into_buffer(&[&input], &mut [&mut output])?;
+    assert_eq!(processed.first(), 63);
+    assert!(processed.second() > 0);
+    assert!(output[..processed.second()].iter().all(|s| s.is_finite()));
+    Ok(())
+}
+```
+
 See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-resampler) for the backend contract, allocation contract, and
 decoder integration rules.

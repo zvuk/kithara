@@ -6,7 +6,7 @@
 
 **Lock guard held across `.await`**
 
-```rust
+```text
 // bad: parking_lot guard alive at the await point -> blocks tasks, deadlock risk
 let g = self.state.lock();
 fetch(&g.url).await;
@@ -19,7 +19,7 @@ fetch(&url).await;
 
 **Blocking / heavy CPU in an async context** (same concern as `L1`)
 
-```rust
+```text
 // bad: decode/CPU or a blocking syscall on a tokio worker stalls the reactor
 async fn run(&self) { let pcm = decode_whole_file(&src); }
 // good: long-lived decode on an owned RT thread; one-shot blocking via bounded spawn_blocking
@@ -30,7 +30,7 @@ let decoder = spawn_blocking(move || Decoder::open(src)).await?;
 
 **Lock scope wider than the critical section**
 
-```rust
+```text
 // bad: guard held through unrelated work
 let g = self.map.lock();
 let v = g.get(&k).copied();
@@ -44,7 +44,7 @@ do_unrelated_work();
 
 **Sequential await of independent futures**
 
-```rust
+```text
 // bad: independent fetches serialized
 let key = load_key(u1).await?;
 let seg = load_seg(u2).await?;
@@ -57,17 +57,19 @@ let (key, seg) = try_join!(load_key(u1), load_seg(u2))?;   // or try_join_all(fu
 **Write-lock where a read-lock suffices**
 
 ```rust
-// bad
-let n = state.write().len();
-// good
-let n = state.read().len();
+use kithara_platform::sync::RwLock;
+
+let state = RwLock::new(vec![1_u8, 2, 3]);
+// Avoid state.write().len() when only reading; take a shared read guard.
+let len = state.read().len();
+assert_eq!(len, 3);
 ```
 
 *tier: warm | detector: clippy `readonly_write_lock` (default warn) | preventive*
 
 **`Mutex<bool>`/`Mutex<int>` for a lone flag**
 
-```rust
+```text
 // bad: control flag behind a mutex
 inserted: Mutex<bool>,
 // good: atomic when the flag stands alone (not coupled with other guarded state)
@@ -80,7 +82,7 @@ inserted: AtomicBool,   // store(Release) / load(Acquire)
 
 **Blocking syscalls / heavy CPU on the async worker** (anchor; E2 folds here)
 
-```rust
+```text
 // bad: heavy CPU pinned on the shared runtime
 tokio::spawn(async move { let pcm = decode_track(src); });
 // good: decode/resample on an owned RT thread; bound one-shot blocking in spawn_blocking
@@ -92,7 +94,7 @@ let decoder = spawn_blocking(move || build_decoder(src)).await?;
 
 **Unbounded try_recv drain starving siblings**
 
-```rust
+```text
 // bad: unbounded drain hogs the worker
 while let Ok(x) = rx.try_recv() { heavy(x); }
 // good: bound to control-plane volume, keep the body trivial (kithara-hls peer eviction)
@@ -103,7 +105,7 @@ while let Ok(key) = self.eviction_rx.try_recv() { self.evict(key); }
 
 **Oversized future state (large values across `.await`)**
 
-```rust
+```text
 // bad: owned buffer captured across await bloats the future
 async fn push(&self, buf: Vec<f32>) { self.sink.send(buf).await; }
 // good: pass a cheap handle; move big buffers into spawn_blocking closures, not futures
@@ -115,7 +117,7 @@ Drop large locals before the first await; `Box::pin` only at spawn/recursion bou
 
 **`select!` loop recreating stateful futures each turn**
 
-```rust
+```text
 // bad: fresh sleep()/future rebuilt every turn loses timer state
 loop { select! { _ = sleep(dt) => tick(), m = rx.recv() => on(m) } }
 // good: hoist with interval/tokio::pin!, add biased where fairness is wasted
@@ -128,7 +130,7 @@ Keep only cancel-safe ops in `select!`.
 
 **`tokio::spawn` per tiny item in a loop**
 
-```rust
+```text
 // bad: one task per micro-CPU item
 for x in items { tokio::spawn(async move { tiny(x) }); }
 // good: one long-lived worker fed by bounded mpsc; batch with recv_many
@@ -142,11 +144,13 @@ One spawn per network fetch stays fine - that is bounded IO concurrency, not per
 **Unbounded channel without backpressure** (L11 folds here)
 
 ```rust
-// bad: unbounded producer, no backpressure
-let (tx, rx) = mpsc::unbounded_channel::<ResourceKey>();
-// good: bounded to the buffering target -> send().await throttles the producer
-let (tx, rx) = mpsc::channel::<ResourceKey>(cap);
-// pick by intent: watch=latest-state, mpsc=queue, oneshot=RPC reply, broadcast=fan-out
+use kithara_platform::tokio::sync::mpsc;
+
+// Bounded to the buffering target: send().await throttles the producer.
+// Pick by intent: watch = latest-state, mpsc = queue, oneshot = RPC reply, broadcast = fan-out.
+let (tx, mut rx) = mpsc::channel::<u64>(16);
+assert!(tx.try_send(7).is_ok());
+assert_eq!(rx.try_recv(), Ok(7));
 ```
 
 Reserve `unbounded_channel` for provably rate-limited producers and justify it in a comment; at the RT edge use a fixed-capacity SPSC ring.
@@ -154,7 +158,7 @@ Reserve `unbounded_channel` for provably rate-limited producers and justify it i
 
 **`tokio::sync::Mutex` for plain data** (across-await half is E1)
 
-```rust
+```text
 // bad: async mutex guarding plain data, or a std guard held across await
 data: tokio::sync::Mutex<State>,
 // good: sync platform mutex, lock-mutate-drop before any await
@@ -165,7 +169,7 @@ data: kithara_platform::sync::Mutex<State>,   // async mutex only if the section
 
 **Thin async wrapper (needless state machine)**
 
-```rust
+```text
 // bad: fresh async state machine wrapping a single await
 async fn get(&self, k: K) -> V { self.inner.get(k).await }
 // good: forward the callee's future (std::future::ready() for constants)
