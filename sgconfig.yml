@@ -1,5 +1,7 @@
 ruleDirs:
   - .config/ast-grep
+utilDirs:
+  - .config/ast-grep-utils
 languageGlobs:
   Yaml:
     - Cargo.toml
