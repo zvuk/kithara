@@ -55,9 +55,9 @@ impl Envelope {
         let frames = column_frames * consts::WINDOW_COLUMNS;
         Ok(Self {
             filter,
-            samples: pools.get_with_len::<f32>(frames * 8)?,
             gain,
             column_frames,
+            samples: pools.get_with_len::<f32>(frames * 8)?,
         })
     }
 

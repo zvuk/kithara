@@ -80,14 +80,14 @@ impl Bins<'_> {
             .unwrap_or(0)
     }
 
+    fn hz(&self, bin: f32) -> f32 {
+        bin * self.hz_per_bin
+    }
+
     fn last_inner_peak(&self, bin: usize) -> Option<Peak> {
         let rises = self.at(bin.saturating_sub(1)) < self.at(bin);
         let falls = self.at(bin + 1) < self.at(bin);
         (bin + 1 == self.last && rises && falls && loud(self.at(bin))).then(|| self.vertex(bin))
-    }
-
-    fn hz(&self, bin: f32) -> f32 {
-        bin * self.hz_per_bin
     }
 
     fn peak(&self, start: usize, end: usize) -> Option<Peak> {

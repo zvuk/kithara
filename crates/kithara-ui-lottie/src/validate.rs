@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use kithara_ui_draw::MAX_STOPS;
 use serde_json::{Map, Value};
-use velato::Composition;
+use velato::{Composition, Error};
 
 use crate::{ArtworkError, consts};
 
@@ -15,7 +15,7 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Composition, ArtworkError> {
             max: consts::MAX_BYTES,
         });
     }
-    let document: Value = serde_json::from_slice(bytes).map_err(velato::Error::from)?;
+    let document: Value = serde_json::from_slice(bytes).map_err(Error::from)?;
     let mut remaining = consts::MAX_VALUES;
     check_value(&document, "$", 0, &mut remaining)?;
     for field in ["fr", "w", "h"] {
@@ -266,14 +266,14 @@ fn nonempty(value: &Value) -> bool {
 
 fn invalid(path: &str, reason: &'static str) -> ArtworkError {
     ArtworkError::Invalid {
-        path: path.to_owned(),
         reason,
+        path: path.to_owned(),
     }
 }
 
 fn unsupported(path: &str, feature: &'static str) -> ArtworkError {
     ArtworkError::Unsupported {
-        path: path.to_owned(),
         feature,
+        path: path.to_owned(),
     }
 }

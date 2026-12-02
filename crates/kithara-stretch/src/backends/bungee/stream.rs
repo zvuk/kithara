@@ -92,6 +92,16 @@ impl StreamCore {
         Ok(())
     }
 
+    pub(super) fn source_latency_frames(&self) -> Result<usize, ElasticError> {
+        let (history, lookahead) = self.input.requested_window(self.request.position)?;
+        if history > 0 && history == lookahead {
+            return Ok(history);
+        }
+        Err(ElasticError::EnginePreparation(
+            "Bungee reported an unsupported asymmetric input window",
+        ))
+    }
+
     /// Source frames the native stretcher advances between adjacent grains at
     /// unity speed and pitch.
     pub(super) fn unit_hop_frames(&mut self) -> Result<usize, ElasticError> {
@@ -110,16 +120,6 @@ impl StreamCore {
             .ok_or(ElasticError::EnginePreparation(
                 "Bungee reported an invalid grain hop",
             ))
-    }
-
-    pub(super) fn source_latency_frames(&self) -> Result<usize, ElasticError> {
-        let (history, lookahead) = self.input.requested_window(self.request.position)?;
-        if history > 0 && history == lookahead {
-            return Ok(history);
-        }
-        Err(ElasticError::EnginePreparation(
-            "Bungee reported an unsupported asymmetric input window",
-        ))
     }
 }
 

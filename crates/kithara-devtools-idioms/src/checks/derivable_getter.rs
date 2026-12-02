@@ -5,6 +5,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result};
+use kithara_devtools_context::manifest;
 use kithara_devtools_ratchet::{
     fix::{FixOutcome, SourceRewriter, deletion_range, line_start},
     parse::{collect_scopes, self_ty_name},
@@ -101,12 +102,8 @@ impl Check for DerivableGetter {
         for manifest in manifests {
             let source = fs::read_to_string(&manifest)
                 .with_context(|| format!("read {}", manifest.display()))?;
-            let Some(rewritten) = kithara_devtools_context::manifest::add_workspace_dependency(
-                &source,
-                "fieldwork",
-                &manifest,
-                ctx.metadata,
-            )?
+            let Some(rewritten) =
+                manifest::add_workspace_dependency(&source, "fieldwork", &manifest, ctx.metadata)?
             else {
                 continue;
             };

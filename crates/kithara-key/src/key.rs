@@ -115,8 +115,8 @@ impl MusicalKey {
         let step = semitones.rem_euclid(12).unsigned_abs();
         let tonic = PitchClass::ALL[usize::from((self.tonic.semitone() + step) % 12)];
         Self {
-            mode: self.mode,
             tonic,
+            mode: self.mode,
         }
     }
 }

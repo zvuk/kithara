@@ -73,6 +73,112 @@ impl MultichannelBiquad {
         })
     }
 
+    /// Section-major coefficients, with one five-coefficient row per channel.
+    pub fn coefficients(&self) -> impl ExactSizeIterator<Item = &[[f64; 5]]> {
+        self.table
+            .as_chunks::<5>()
+            .0
+            .chunks_exact(self.channels.get())
+    }
+
+    /// Takes over the state of `source`.
+    ///
+    /// # Errors
+    /// [`BiquadError::Shape`] when channel or section counts differ.
+    pub fn copy_state_from(&mut self, source: &Self) -> Result<(), BiquadError> {
+        if self.channels != source.channels || self.sections != source.sections {
+            return Err(BiquadError::Shape);
+        }
+        // SAFETY: both setups are live and share channel and section counts.
+        unsafe { vDSP_biquadm_CopyState(self.setup.as_ptr(), source.setup.as_ptr()) };
+        Ok(())
+    }
+
+    fn prepare<P: DerefMut<Target = [f32]>>(
+        &mut self,
+        planes: &mut [P],
+        range: Range<usize>,
+    ) -> Result<(), BiquadError> {
+        if planes.len() != self.channels.get() {
+            return Err(BiquadError::Shape);
+        }
+        for (slot, plane) in self.planes.iter_mut().zip(planes) {
+            let samples = plane.get_mut(range.clone()).ok_or(BiquadError::Shape)?;
+            *slot = samples.as_mut_ptr();
+        }
+        Ok(())
+    }
+
+    /// Filters `range` of every plane in place; an empty range is a no-op.
+    ///
+    /// # Errors
+    /// [`BiquadError::Shape`] when the plane count differs from the channel
+    /// count or a plane does not cover `range`.
+    pub fn process<P: DerefMut<Target = [f32]>>(
+        &mut self,
+        planes: &mut [P],
+        range: Range<usize>,
+    ) -> Result<(), BiquadError> {
+        self.prepare(planes, range.clone())?;
+        // A fixed native call size preserves stream prefixes across caller chunks.
+        for _ in range {
+            let table = self.planes.as_mut_ptr();
+            // SAFETY: setup is live and was created for self.channels channels.
+            // SAFETY: every validated plane has one writable sample at frame.
+            // SAFETY: X and Y name the same table, the in-place form of vDSP_biquadm.
+            unsafe {
+                vDSP_biquadm(
+                    self.setup.as_ptr(),
+                    table.cast::<*const f32>(),
+                    1,
+                    table,
+                    1,
+                    1,
+                );
+            }
+            for plane in &mut self.planes {
+                // SAFETY: each pointer advances within its checked range, at most one past its end.
+                *plane = unsafe { (*plane).add(1) };
+            }
+        }
+        Ok(())
+    }
+
+    /// Filters interleaved frames in one call, carrying history; callers own admission/reset.
+    /// Rounding and nonfinite propagation may differ from `process`.
+    ///
+    /// # Errors
+    /// [`BiquadError::Shape`] when samples do not contain whole channel frames.
+    pub fn process_window(&mut self, samples: &mut [f32]) -> Result<(), BiquadError> {
+        let channels = self.channels.get();
+        if !samples.len().is_multiple_of(channels) {
+            return Err(BiquadError::Shape);
+        }
+        if samples.is_empty() {
+            return Ok(());
+        }
+        let stride = isize::try_from(channels).map_err(|_| BiquadError::Shape)?;
+        let frames = samples.len() / channels;
+        for (slot, sample) in self.planes.iter_mut().zip(samples.iter_mut()) {
+            *slot = ptr::from_mut(sample);
+        }
+        let table = self.planes.as_mut_ptr();
+        let setup = self.setup.as_ptr();
+        let input = table.cast::<*const f32>();
+        // SAFETY: each channel pointer covers frames samples with the checked stride.
+        // SAFETY: X and Y share the table, the supported in-place form.
+        unsafe {
+            vDSP_biquadm(setup, input, stride, table, stride, frames);
+        }
+        Ok(())
+    }
+
+    /// Zeroes the state of every section and channel.
+    pub fn reset(&mut self) {
+        // SAFETY: setup is live.
+        unsafe { vDSP_biquadm_ResetState(self.setup.as_ptr()) };
+    }
+
     /// Gives `section` the same coefficients on `channels`; the state stays.
     ///
     /// # Errors
@@ -127,112 +233,6 @@ impl MultichannelBiquad {
                 channels.len(),
             );
         }
-        Ok(())
-    }
-
-    /// Filters `range` of every plane in place; an empty range is a no-op.
-    ///
-    /// # Errors
-    /// [`BiquadError::Shape`] when the plane count differs from the channel
-    /// count or a plane does not cover `range`.
-    pub fn process<P: DerefMut<Target = [f32]>>(
-        &mut self,
-        planes: &mut [P],
-        range: Range<usize>,
-    ) -> Result<(), BiquadError> {
-        self.prepare(planes, range.clone())?;
-        // A fixed native call size preserves stream prefixes across caller chunks.
-        for _ in range {
-            let table = self.planes.as_mut_ptr();
-            // SAFETY: setup is live and was created for self.channels channels.
-            // SAFETY: every validated plane has one writable sample at frame.
-            // SAFETY: X and Y name the same table, the in-place form of vDSP_biquadm.
-            unsafe {
-                vDSP_biquadm(
-                    self.setup.as_ptr(),
-                    table.cast::<*const f32>(),
-                    1,
-                    table,
-                    1,
-                    1,
-                );
-            }
-            for plane in &mut self.planes {
-                // SAFETY: each pointer advances within its checked range, at most one past its end.
-                *plane = unsafe { (*plane).add(1) };
-            }
-        }
-        Ok(())
-    }
-
-    /// Section-major coefficients, with one five-coefficient row per channel.
-    pub fn coefficients(&self) -> impl ExactSizeIterator<Item = &[[f64; 5]]> {
-        self.table
-            .as_chunks::<5>()
-            .0
-            .chunks_exact(self.channels.get())
-    }
-
-    /// Filters interleaved frames in one call, carrying history; callers own admission/reset.
-    /// Rounding and nonfinite propagation may differ from `process`.
-    ///
-    /// # Errors
-    /// [`BiquadError::Shape`] when samples do not contain whole channel frames.
-    pub fn process_window(&mut self, samples: &mut [f32]) -> Result<(), BiquadError> {
-        let channels = self.channels.get();
-        if !samples.len().is_multiple_of(channels) {
-            return Err(BiquadError::Shape);
-        }
-        if samples.is_empty() {
-            return Ok(());
-        }
-        let stride = isize::try_from(channels).map_err(|_| BiquadError::Shape)?;
-        let frames = samples.len() / channels;
-        for (slot, sample) in self.planes.iter_mut().zip(samples.iter_mut()) {
-            *slot = ptr::from_mut(sample);
-        }
-        let table = self.planes.as_mut_ptr();
-        let setup = self.setup.as_ptr();
-        let input = table.cast::<*const f32>();
-        // SAFETY: each channel pointer covers frames samples with the checked stride.
-        // SAFETY: X and Y share the table, the supported in-place form.
-        unsafe {
-            vDSP_biquadm(setup, input, stride, table, stride, frames);
-        }
-        Ok(())
-    }
-
-    fn prepare<P: DerefMut<Target = [f32]>>(
-        &mut self,
-        planes: &mut [P],
-        range: Range<usize>,
-    ) -> Result<(), BiquadError> {
-        if planes.len() != self.channels.get() {
-            return Err(BiquadError::Shape);
-        }
-        for (slot, plane) in self.planes.iter_mut().zip(planes) {
-            let samples = plane.get_mut(range.clone()).ok_or(BiquadError::Shape)?;
-            *slot = samples.as_mut_ptr();
-        }
-        Ok(())
-    }
-
-    /// Zeroes the state of every section and channel.
-    pub fn reset(&mut self) {
-        // SAFETY: setup is live.
-        unsafe { vDSP_biquadm_ResetState(self.setup.as_ptr()) };
-    }
-
-    /// Takes over the state of `source`.
-    ///
-    /// # Errors
-    /// [`BiquadError::Shape`] when channel or section counts differ.
-    pub fn copy_state_from(&mut self, source: &Self) -> Result<(), BiquadError> {
-        if self.channels != source.channels || self.sections != source.sections {
-            return Err(BiquadError::Shape);
-        }
-        // SAFETY: both setups are live and share channel and section counts.
-        unsafe { vDSP_biquadm_CopyState(self.setup.as_ptr(), source.setup.as_ptr()) };
         Ok(())
     }
 }
