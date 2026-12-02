@@ -452,18 +452,10 @@ fn copy_packet(
     copy_samples(chunk, offset, left, right, output, presented.as_ref());
     #[cfg(feature = "usdt")]
     {
-        let Some((source, _, _, transport_revision)) = presented else {
+        let Some((source, _, _, _)) = presented else {
             return;
         };
         let words: [u64; 24] = source.into();
-        kithara::probe_event!(
-            pcm_consumed_identity,
-            source_revision = chunk.meta.source_revision,
-            sample_rate = chunk.meta.spec.sample_rate.get(),
-            channels = u64::from(chunk.meta.spec.channels),
-            origin_present = chunk.meta.media_origin.is_some(),
-            transport_revision = transport_revision.map_or(0, u64::from)
-        );
         let origin = chunk.meta.media_origin.unwrap_or_default();
         kithara::probe_event!(
             pcm_consumed_origin,
@@ -498,7 +490,7 @@ fn copy_samples(
         left[output] = chunk.samples[input];
         right[output] = chunk.samples[input + usize::from(channels > 1)];
     }
-    if let Some(&(source, output_start, output_end, _)) = presented {
+    if let Some(&(source, output_start, output_end, transport_revision)) = presented {
         kithara::probe_event!(
             pcm_consumed,
             render_revision = source.render_revision(),
@@ -507,6 +499,15 @@ fn copy_samples(
             source_start = source.start(),
             source_end = source.end()
         );
+        kithara::probe_event!(
+            pcm_consumed_identity,
+            source_revision = chunk.meta.source_revision,
+            sample_rate = chunk.meta.spec.sample_rate.get(),
+            channels = u64::from(chunk.meta.spec.channels),
+            origin_present = chunk.meta.media_origin.is_some(),
+            transport_revision = transport_revision.map_or(0, u64::from)
+        );
+        kithara::probe_event!(pcm_consumed_segment, segment = chunk.meta.segment.get());
     }
 }
 

@@ -15,7 +15,7 @@ use kithara_devtools_ratchet::{
 };
 use syn::{File, ImplItem, Item, TraitItem, spanned::Spanned, visit, visit::Visit};
 
-use super::{Check, Context};
+use super::{Check, Context, Fixer};
 use crate::config::CommentHygieneConfig;
 
 pub(crate) mod consts {
@@ -24,8 +24,8 @@ pub(crate) mod consts {
 
 pub(crate) struct CommentHygiene;
 
-impl Check for CommentHygiene {
-    fn fix(&self, ctx: &Context<'_>) -> Result<FixOutcome> {
+impl CommentHygiene {
+    fn apply_fix(ctx: &Context<'_>) -> Result<FixOutcome> {
         let cfg = &ctx.config.thresholds.comment_hygiene;
         let reported = reported_category_lines(ctx)?;
         let unreported = HashSet::new();
@@ -66,6 +66,12 @@ impl Check for CommentHygiene {
             ));
         }
         Ok(outcome)
+    }
+}
+
+impl Check for CommentHygiene {
+    fn fixer(&self) -> Option<Fixer> {
+        Some(Self::apply_fix)
     }
 
     fn id(&self) -> &'static str {

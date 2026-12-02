@@ -6,8 +6,10 @@ use serde::{Deserialize, Serialize};
     Clone, Copy, Debug, Deserialize, derive_more::Display, Eq, PartialEq, Ord, PartialOrd, Serialize,
 )]
 pub enum Severity {
+    #[serde(alias = "warn")]
     #[display("WARN")]
     Warn,
+    #[serde(alias = "deny")]
     #[display("DENY")]
     Deny,
 }
@@ -15,6 +17,9 @@ pub enum Severity {
 #[derive(Clone, Debug, Deserialize, fieldwork::Fieldwork, Serialize)]
 #[fieldwork(opt_in, with)]
 pub struct Violation {
+    /// Optional repair command attached after source analysis and cache lookup.
+    #[serde(default, skip_serializing)]
+    pub autofix: Option<String>,
     /// The check that found this. A kept verdict is read back by the check
     /// that reached it, which names itself again, so it is not stored.
     #[serde(skip)]
@@ -60,6 +65,7 @@ fn build(
     message: impl Into<String>,
 ) -> Violation {
     Violation {
+        autofix: None,
         check,
         severity,
         key: key.into(),
@@ -87,6 +93,17 @@ impl Report {
         I: IntoIterator<Item = Violation>,
     {
         self.violations.extend(vs);
+    }
+
+    /// Attach repair guidance after analysis, without storing it in verdict caches.
+    pub fn extend_with_autofix<I>(&mut self, vs: I, command: Option<&str>)
+    where
+        I: IntoIterator<Item = Violation>,
+    {
+        self.extend(vs.into_iter().map(|mut violation| {
+            violation.autofix = command.map(str::to_owned);
+            violation
+        }));
     }
 
     #[must_use]

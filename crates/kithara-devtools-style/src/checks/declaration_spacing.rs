@@ -6,7 +6,7 @@ use syn::{
     visit::{self, Visit},
 };
 
-use super::{Check, Context};
+use super::{Check, Context, Fixer};
 
 pub(crate) mod consts {
     pub(crate) const ID: &str = "declaration_spacing";
@@ -20,8 +20,8 @@ pub(crate) mod consts {
 /// own.
 pub(crate) struct DeclarationSpacing;
 
-impl Check for DeclarationSpacing {
-    fn fix(&self, ctx: &Context<'_>) -> Result<FixOutcome> {
+impl DeclarationSpacing {
+    fn apply_fix(ctx: &Context<'_>) -> Result<FixOutcome> {
         let mut outcome = FixOutcome::default();
         for path in ctx.scan.rs_files(ctx.scope)?.iter() {
             let (Some(src), Ok(file)) = (ctx.scan.source(path), ctx.scan.parse_file(path)) else {
@@ -35,6 +35,12 @@ impl Check for DeclarationSpacing {
             outcome.writes += 1;
         }
         Ok(outcome)
+    }
+}
+
+impl Check for DeclarationSpacing {
+    fn fixer(&self) -> Option<Fixer> {
+        Some(Self::apply_fix)
     }
 
     fn id(&self) -> &'static str {

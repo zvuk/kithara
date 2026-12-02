@@ -51,4 +51,4 @@ pub(crate) mod retry_fallback;
 pub(crate) mod thin_wrapper_economy;
 
 pub use registry::RedundantAccessorsLookup;
-pub(crate) use registry::{Check, CheckPolicy, Context, registry};
+pub(crate) use registry::{Check, CheckPolicy, Context, Fixer, registry};

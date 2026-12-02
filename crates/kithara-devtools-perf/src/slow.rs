@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use kithara_devtools_context::junit::CaseTiming;
+use kithara_devtools_context::{consts::MAX_JUNIT_BYTES, io, junit::CaseTiming};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -304,13 +304,12 @@ fn validate_threshold(threshold_ms: f64) -> Result<()> {
 
 pub(crate) fn load_report(paths: &RunPaths, run_id: &str) -> Result<SlowReport> {
     evidence::component(run_id)?;
-    let cached: SlowReport =
-        serde_json::from_str(&kithara_devtools_context::io::read_bounded_utf8(
-            &paths.slow_json(),
-            kithara_devtools_context::consts::MAX_JUNIT_BYTES,
-            "slow report",
-        )?)
-        .context("parse slow report settings")?;
+    let cached: SlowReport = serde_json::from_str(&io::read_bounded_utf8(
+        &paths.slow_json(),
+        MAX_JUNIT_BYTES,
+        "slow report",
+    )?)
+    .context("parse slow report settings")?;
     ensure!(cached.run_id == run_id, "slow report run identity mismatch");
     validate_threshold(cached.threshold_ms)?;
     let (plan, runs) = evidence::read_matrix(paths, run_id)?;

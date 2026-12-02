@@ -1,6 +1,6 @@
 use std::{
-    collections::BTreeMap,
-    path::Path,
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
     process::{Command, Output, Stdio},
 };
 
@@ -11,7 +11,11 @@ use serde::Deserialize;
 use crate::{
     Ctx,
     ast_rules::{Rules, excluded_globs, filter_file_paths, source_paths, test_module_globs},
-    common::{exclude::cfg_test_byte_ranges, report::print_check_block, walker::matches_any},
+    common::{
+        exclude::cfg_test_byte_ranges,
+        report::{print_autofix, print_check_block},
+        walker::matches_any,
+    },
     util::ensure_clean_tree,
     verdict::NotClean,
 };
@@ -48,6 +52,7 @@ struct Match {
     rule_id: String,
     severity: String,
     metadata: Option<RuleMetadata>,
+    replacement: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -174,6 +179,7 @@ fn parse_into(stdout: &str, by_rule: &mut BTreeMap<String, RuleGroup>) -> Result
             "inconsistent severity for ast-grep category {rule_id}",
         );
         entry.hits.push(Hit {
+            autofix: m.replacement.is_some(),
             file: m.file,
             rule_id: m.rule_id,
             column: m.range.start.column + 1,
@@ -222,6 +228,44 @@ fn exclude_test_hits(groups: &mut BTreeMap<String, RuleGroup>, ctx: &Ctx) -> Res
     Ok(())
 }
 
+fn native_fixable_hits(
+    groups: &BTreeMap<String, RuleGroup>,
+    paths: &[PathBuf],
+    ctx: &Ctx,
+) -> Result<BTreeSet<(PathBuf, usize, String)>> {
+    let root = ctx.root.canonicalize()?;
+    if !paths.iter().all(|path| {
+        root.join(path)
+            .canonicalize()
+            .is_ok_and(|path| path.starts_with(&root))
+    }) {
+        return Ok(BTreeSet::new());
+    }
+    Ok(groups
+        .values()
+        .flat_map(|group| &group.hits)
+        .filter(|hit| hit.autofix)
+        .filter_map(|hit| hit.autofix_key(&root))
+        .collect())
+}
+
+fn restrict_autofix_scope(
+    groups: &mut BTreeMap<String, RuleGroup>,
+    fixable: &BTreeSet<(PathBuf, usize, String)>,
+    ctx: &Ctx,
+) -> Result<()> {
+    let root = ctx.root.canonicalize()?;
+    for group in groups.values_mut() {
+        for hit in &mut group.hits {
+            hit.autofix = hit.autofix
+                && hit
+                    .autofix_key(&root)
+                    .is_some_and(|key| fixable.contains(&key));
+        }
+    }
+    Ok(())
+}
+
 /// Runs a second pass for hard-correctness rules that must also see tests: the main scan applies
 /// `[lint_exclude].paths` (production-only), so each `scan_all` rule is re-run standalone with no
 /// exclude globs, replacing its prod-only group.
@@ -251,9 +295,11 @@ fn run_grouped(args: &AstGrepArgs, ctx: &Ctx) -> Result<()> {
     cmd.stderr(Stdio::piped());
 
     let mut by_rule: BTreeMap<String, RuleGroup> = BTreeMap::new();
+    let mut fixable = BTreeSet::new();
     if !production_paths.is_empty() {
         let output = cmd.output()?;
         parse_output(&output, &mut by_rule)?;
+        fixable = native_fixable_hits(&by_rule, &production_paths, ctx)?;
         exclude_test_hits(&mut by_rule, ctx)?;
     }
 
@@ -295,6 +341,7 @@ fn run_grouped(args: &AstGrepArgs, ctx: &Ctx) -> Result<()> {
         parse_output(&rule_out, &mut by_rule)?;
     }
 
+    restrict_autofix_scope(&mut by_rule, &fixable, ctx)?;
     if args.raw {
         for (rule, group) in &by_rule {
             for hit in &group.hits {
@@ -325,12 +372,32 @@ struct RuleGroup {
     hits: Vec<Hit>,
 }
 
+impl RuleGroup {
+    fn autofix_hint(&self) -> Option<&'static str> {
+        self.hits
+            .iter()
+            .any(|hit| hit.autofix)
+            .then_some("just lint ast-grep --fix")
+    }
+}
+
 struct Hit {
+    autofix: bool,
     file: String,
     rule_id: String,
     column: u32,
     line: u32,
     byte_offset: usize,
+}
+
+impl Hit {
+    fn autofix_key(&self, root: &Path) -> Option<(PathBuf, usize, String)> {
+        root.join(&self.file)
+            .canonicalize()
+            .ok()
+            .filter(|path| path.starts_with(root))
+            .map(|path| (path, self.byte_offset, self.rule_id.clone()))
+    }
 }
 
 fn severity_rank(s: &str) -> u8 {
@@ -372,6 +439,9 @@ fn print_failing_rules(groups: &BTreeMap<String, RuleGroup>, strict: bool) -> us
         for h in &group.hits {
             eprintln!("      ▸ {}:{}:{}", h.file, h.line, h.column);
         }
+        if let Some(command) = group.autofix_hint() {
+            eprintln!("      {}", crate::common::report::autofix_note(command));
+        }
     }
     total
 }
@@ -405,6 +475,7 @@ fn print_grouped(groups: &BTreeMap<String, RuleGroup>) {
                 (location, None)
             }),
         );
+        print_autofix(group.autofix_hint());
     }
 
     println!();
@@ -424,6 +495,144 @@ mod tests {
 
     use super::{AstGrepArgs, parse_into, run_grouped};
     use crate::{Ctx, common::project::ProjectConfig};
+
+    #[test]
+    fn autofix_output_fixture() {
+        let Ok(case) = std::env::var("KITHARA_AST_AUTOFIX_FIXTURE") else {
+            return;
+        };
+        let (excluded, raw) = case.split_once('.').unwrap();
+        let source = "fn production() -> u32 { 42 }";
+        let (root, mut ctx, mut args) = grouped_fixture(source, "warning");
+        let rule = root.path().join(".config/ast-grep/context.yml");
+        let text = fs::read_to_string(&rule).unwrap();
+        fs::write(rule, format!("{text}fix: '43'\n")).unwrap();
+        ctx.config.lint_exclude.scan_all_rules = vec!["context".to_owned()];
+        let path = if excluded == "empty" {
+            ctx.config.lint_exclude.paths = vec![String::new()];
+            args.paths = vec!["crates/example/src/lib.rs".to_owned()];
+            root.path().join("crates/example/src/lib.rs")
+        } else if excluded != "production" {
+            ctx.config.lint_exclude.paths = vec![match excluded {
+                "directory" => "crates/example/tests".to_owned(),
+                "nested" => "crates/*/tests".to_owned(),
+                _ => "**/tests/**".to_owned(),
+            }];
+            fs::write(root.path().join("crates/example/src/lib.rs"), "").unwrap();
+            let path = root.path().join(if excluded == "nested" {
+                "crates/example/nested/tests/regression.rs"
+            } else {
+                "crates/example/tests/regression.rs"
+            });
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, source).unwrap();
+            path
+        } else {
+            root.path().join("crates/example/src/lib.rs")
+        };
+        args.raw = raw == "raw";
+        println!("REPORT_START");
+        run_grouped(&args, &ctx).unwrap();
+        println!("REPORT_END");
+        args.fix = true;
+        super::run_native(&args, &ctx).unwrap();
+        assert_eq!(
+            fs::read_to_string(path).unwrap() != source,
+            matches!(excluded, "production" | "nested" | "empty"),
+            "native rewrite scope",
+        );
+    }
+
+    fn autofix_output(case: &str) -> String {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "ast_grep::tests::autofix_output_fixture",
+                "--nocapture",
+            ])
+            .env("KITHARA_AST_AUTOFIX_FIXTURE", case)
+            .env("NO_COLOR", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .split_once("REPORT_START\n")
+            .unwrap()
+            .1
+            .split_once("REPORT_END\n")
+            .unwrap()
+            .0
+            .to_owned()
+    }
+
+    #[test]
+    fn autofix_hints_follow_native_file_scope() {
+        for case in [
+            "production.grouped",
+            "excluded.grouped",
+            "directory.grouped",
+        ] {
+            let output = autofix_output(case);
+            assert_eq!(output.matches(".rs:1:").count(), 1, "{case}: {output}");
+            assert_eq!(
+                output.contains("just lint ast-grep --fix"),
+                case.starts_with("production"),
+                "{case}: {output}",
+            );
+        }
+    }
+
+    #[test]
+    fn native_fix_scope_respects_segment_wildcards() {
+        let output = autofix_output("nested.grouped");
+        assert_eq!(output.matches(".rs:1:").count(), 1, "{output}");
+        assert!(output.contains("just lint ast-grep --fix"), "{output}");
+    }
+
+    #[test]
+    fn native_fix_scope_accepts_empty_glob_with_explicit_file() {
+        let output = autofix_output("empty.grouped");
+        assert_eq!(output.matches(".rs:1:").count(), 1, "{output}");
+        assert!(output.contains("just lint ast-grep --fix"), "{output}");
+    }
+
+    #[test]
+    fn raw_autofix_output_contains_only_diagnostic_lines() {
+        for case in ["production.raw", "excluded.raw"] {
+            let output = autofix_output(case);
+            assert_eq!(output.lines().count(), 1, "{case}: {output}");
+            assert!(output.contains("warning[context]"), "{output}");
+        }
+    }
+
+    #[test]
+    fn autofix_hint_requires_a_remaining_native_replacement() {
+        for replacement in [None, Some("43"), Some("")] {
+            let mut value = serde_json::json!({
+                "file": "example.rs", "message": "number", "ruleId": "example", "severity": "warning",
+                "range": {"byteOffset": {"start": 0}, "start": {"column": 0, "line": 0}}
+            });
+            if let Some(text) = replacement {
+                value["replacement"] = text.into();
+            }
+            let mut groups = BTreeMap::new();
+            parse_into(&value.to_string(), &mut groups).unwrap();
+            let group = groups.get_mut("example").unwrap();
+            assert_eq!(group.autofix_hint().is_some(), replacement.is_some());
+            value.as_object_mut().unwrap().remove("replacement");
+            parse_into(&value.to_string(), &mut groups).unwrap();
+            let group = groups.get_mut("example").unwrap();
+            group.hits.retain(|hit| !hit.autofix);
+            assert!(!group.hits.is_empty());
+            assert!(group.autofix_hint().is_none());
+        }
+    }
 
     fn grouped_fixture(source: &str, severity: &str) -> (tempfile::TempDir, Ctx, AstGrepArgs) {
         let root = tempdir().expect("tempdir");

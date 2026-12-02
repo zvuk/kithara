@@ -17,9 +17,14 @@ use kithara::{
     },
 };
 use kithara_command::When;
-use kithara_integration_tests::offline::linked::{
-    LinkCue, LinkObservation, LinkOwnerInput, LinkOwnerInputKind, LinkPlacement, LinkReceiptOrigin,
-    LinkSpeed, LinkSyncRequest,
+use kithara_integration_tests::{
+    musical_binding::{
+        GridProjection, consumed_media_seconds, declared_source_grid, phase_axes, project,
+    },
+    offline::linked::{
+        LinkCue, LinkObservation, LinkOwnerInput, LinkOwnerInputKind, LinkPlacement,
+        LinkReceiptOrigin, LinkSpeed, LinkSyncRequest,
+    },
 };
 use kithara_render::{
     LaneFrame,
@@ -31,24 +36,14 @@ use super::{cases::*, harness::*, imports::*, providers::*};
 
 #[derive(Debug)]
 pub(super) struct GridBinding {
-    mark: SlotMark,
-    media_origin: Duration,
-    source_beat: f64,
-    host_beat: f64,
-    expected_frame: SessionFrame,
+    projection: GridProjection,
     expected_speed: f32,
     actual_speed: f32,
 }
 
 impl GridBinding {
     pub(super) fn failures(&self) -> Vec<String> {
-        let mut failures = Vec::new();
-        if self.expected_frame != self.mark.session {
-            failures.push(format!(
-                "source grid beat {:.12} binds to Host beat {:.12} at {:?}, consumed at {:?}",
-                self.source_beat, self.host_beat, self.expected_frame, self.mark.session
-            ));
-        }
+        let mut failures = self.projection.failures();
         if self.expected_speed != self.actual_speed {
             failures.push(format!(
                 "source/Host grid ratio requires speed {}, consumed track reports {}",
@@ -59,17 +54,10 @@ impl GridBinding {
     }
 
     pub(super) fn evidence(&self) -> serde_json::Value {
-        serde_json::json!({
-            "source_beat": self.source_beat,
-            "host_beat": self.host_beat,
-            "expected_frame": i64::from(self.expected_frame),
-            "consumed_session_frame": i64::from(self.mark.session),
-            "consumed_lane": format!("{:?}", self.mark.lane),
-            "consumed_raw_ns": self.mark.position.as_nanos().to_string(),
-            "media_origin_ns": self.media_origin.as_nanos().to_string(),
-            "expected_speed": self.expected_speed,
-            "actual_speed": self.actual_speed,
-        })
+        let mut evidence = self.projection.evidence();
+        evidence["expected_speed"] = serde_json::json!(self.expected_speed);
+        evidence["actual_speed"] = serde_json::json!(self.actual_speed);
+        evidence
     }
 }
 
@@ -82,27 +70,6 @@ fn plan_horizon(host: &TempoTrajectory) -> u64 {
     .expect("plan horizon fits in frames")
 }
 
-fn consumed_media_seconds(
-    span: SourceSpan,
-    output_frame: u64,
-    media_origin: Duration,
-) -> Option<f64> {
-    let (numerator, denominator) = span.source_ratio_at(output_frame)?;
-    let denominator = denominator
-        .get()
-        .checked_mul(u128::from(span.sample_rate().get()))?;
-    let numerator = numerator
-        .checked_mul(1_000_000_000)?
-        .checked_sub(media_origin.as_nanos().checked_mul(denominator)?)?;
-    let denominator = denominator.checked_mul(1_000_000_000)?;
-    let mut divisor = numerator;
-    let mut remainder = denominator;
-    while remainder != 0 {
-        (divisor, remainder) = (remainder, divisor % remainder);
-    }
-    Some((numerator / divisor).to_f64()? / (denominator / divisor).to_f64()?)
-}
-
 pub(super) fn check(
     model: &BeatGridModel,
     source_rate: NonZeroU32,
@@ -112,99 +79,18 @@ pub(super) fn check(
     host_beats_per_bar: u16,
     reference: Option<SelectedBinding>,
 ) -> Result<GridBinding, String> {
-    if consumed.state != SlotState::Playing {
-        return Err(format!(
-            "binding has no consumed playing slot: {:?}",
-            consumed.state
-        ));
-    }
-    let mark = consumed
-        .mark
-        .ok_or_else(|| "binding has no consumed PCM mark".to_owned())?;
-    let source = consumed
-        .source
-        .filter(|info| info.segment == mark.lane.segment)
-        .ok_or_else(|| "binding has no current consumed source geometry".to_owned())?;
-    let media_origin = source
-        .media_origin
-        .ok_or_else(|| "binding has no known media origin".to_owned())?;
-    let span = source
-        .source_span
-        .ok_or_else(|| "binding has no exact consumed SourceSpan".to_owned())?;
-    let offset = mark
-        .lane
-        .frame
-        .checked_sub(source.lane_frame)
-        .ok_or_else(|| "consumed mark precedes its source geometry".to_owned())?;
-    if span.position_at(offset) != Some(mark.position) {
-        return Err("consumed mark disagrees with its exact source geometry".to_owned());
-    }
-    let media = consumed_media_seconds(span, offset, media_origin)
-        .ok_or_else(|| "consumed source coordinate cannot translate to media time".to_owned())?;
-    let source_grid = BeatGridSnapshot::model(
-        BeatGridId::allocate().map_err(|error| error.to_string())?,
-        BeatGridRevision::first(),
-        model,
-        AssetAxis::new(source_rate, AssetExtent::Unknown),
-    )
-    .map_err(|error| error.to_string())?;
-    let source_frame =
-        AssetFrame::new(media * f64::from(source_rate.get())).map_err(|error| error.to_string())?;
-    let source_position = MapPoint::new(source_grid.stamp(), MapPosition::Asset(source_frame));
-    let source_query = source_grid.beat_at(source_position);
-    let BeatGridQuery::Resolved(source_beat) = source_query else {
-        return Err(format!(
-            "consumed source position has no resolved supplied-grid beat: {source_query:?}; \
-             mark={mark:?}; source={source:?}; offset={offset}; \
-             exact_source_ratio={:?}; media_seconds={media:.17}; \
-             source_frame={source_frame:?}; source_rate={source_rate}; \
-             grid_axis={:?}; grid_state={:?}; model_duration={:?}; \
-             model_bpm={}; first_beat={:?}; last_beat={:?}",
-            span.source_ratio_at(offset),
-            source_grid.axis(),
-            source_grid.state(),
-            model.as_raw().duration,
-            model.as_raw().bpm,
-            model.as_raw().beats.first(),
-            model.as_raw().beats.last(),
-        ));
+    let projection = project(model, source_rate, host_grid, consumed, host_beats_per_bar)?;
+    let expected_speed = match reference {
+        Some(reference) => binding_speed(
+            projection.source_grid(),
+            host_grid,
+            projection.consumed_frame(),
+            reference,
+        )?,
+        None => projection.local_speed(),
     };
-    let source_beat = f64::from(*source_beat.value().value());
-    let host_position = MapPoint::new(host_grid.stamp(), MapPosition::Session(mark.session));
-    let BeatGridQuery::Resolved(observed_host_beat) = host_grid.beat_at(host_position) else {
-        return Err("consumed session frame has no published Host beat".to_owned());
-    };
-    let observed_host_beat = f64::from(*observed_host_beat.value().value());
-    let (origin, source_stride, host_stride) = phase_axes(model, host_beats_per_bar)?;
-    let phase = (source_beat - origin).rem_euclid(source_stride);
-    let host_beat = ((observed_host_beat - phase) / host_stride).round() * host_stride + phase;
-    let host_target = MapPoint::new(
-        host_grid.stamp(),
-        Beat::new(host_beat).map_err(|error| error.to_string())?,
-    );
-    let BeatGridQuery::Resolved(expected_position) = host_grid.position_at(host_target) else {
-        return Err("source-grid phase has no Host target frame".to_owned());
-    };
-    let MapPosition::Session(expected_frame) = *expected_position.value().value() else {
-        return Err("published Host grid has a different coordinate axis".to_owned());
-    };
-    let BeatGridQuery::Resolved(source_tempo) = source_grid.tempo_at(source_position) else {
-        return Err("consumed source grid has no local tempo".to_owned());
-    };
-    let BeatGridQuery::Resolved(host_tempo) = host_grid.tempo_at(host_position) else {
-        return Err("consumed Host grid has no local tempo".to_owned());
-    };
-    let mut expected_speed: f32 =
-        (f64::from(*host_tempo.value()) / f64::from(*source_tempo.value())).as_();
-    if let Some(reference) = reference {
-        expected_speed = binding_speed(&source_grid, host_grid, mark.session, reference)?;
-    }
     Ok(GridBinding {
-        mark,
-        media_origin,
-        source_beat,
-        host_beat,
-        expected_frame,
+        projection,
         expected_speed,
         actual_speed,
     })
@@ -967,18 +853,18 @@ fn source_with_duration(
     rate: NonZeroU32,
     duration: Option<Duration>,
 ) -> Result<BeatGridSnapshot, String> {
-    let extent = match duration {
-        Some(duration) => AssetExtent::Bounded(
-            u64::try_from(
-                AudioSpec::new(1, rate)
-                    .frames_for(duration)
-                    .map_err(|error| error.to_string())?
-                    .get(),
-            )
-            .map_err(|error| error.to_string())?,
-        ),
-        None => AssetExtent::Unknown,
+    let Some(duration) = duration else {
+        return declared_source_grid(model, rate);
     };
+    let extent = AssetExtent::Bounded(
+        u64::try_from(
+            AudioSpec::new(1, rate)
+                .frames_for(duration)
+                .map_err(|error| error.to_string())?
+                .get(),
+        )
+        .map_err(|error| error.to_string())?,
+    );
     BeatGridSnapshot::model(
         BeatGridId::allocate().map_err(|error| error.to_string())?,
         BeatGridRevision::first(),
@@ -3524,31 +3410,6 @@ impl SelectedBinding {
     }
 }
 
-fn phase_axes(model: &BeatGridModel, host_beats_per_bar: u16) -> Result<(f64, f64, f64), String> {
-    let host_stride = NonZeroU16::new(host_beats_per_bar)
-        .ok_or_else(|| "Host meter must be non-zero".to_owned())?;
-    Ok(model.as_raw().meter.map_or((0.0, 1.0, 1.0), |meter| {
-        (
-            meter.origin_beat_ordinal.as_(),
-            f64::from(meter.beats_per_bar.get()),
-            f64::from(host_stride.get()),
-        )
-    }))
-}
-
-fn declared_source_grid(
-    model: &BeatGridModel,
-    evaluation_rate: NonZeroU32,
-) -> Result<BeatGridSnapshot, String> {
-    BeatGridSnapshot::model(
-        BeatGridId::allocate().map_err(|error| error.to_string())?,
-        BeatGridRevision::first(),
-        model,
-        AssetAxis::new(evaluation_rate, AssetExtent::Unknown),
-    )
-    .map_err(|error| error.to_string())
-}
-
 fn media_position(media: Duration, evaluation_rate: NonZeroU32) -> Result<MapPosition, String> {
     AssetFrame::new(media.as_secs_f64() * f64::from(evaluation_rate.get()))
         .map(MapPosition::Asset)
@@ -3872,9 +3733,9 @@ fn direct_grid_binding_rejects_a_frame_a_beat_and_a_missing_origin() {
     let binding = check(&model, source_rate, &host_grid, consumed, 0.9, 4, None)
         .expect("declared source and Host grids");
     assert!(binding.failures().is_empty(), "{binding:?}");
-    assert_eq!(binding.source_beat, 8.0);
-    assert_eq!(binding.host_beat, 7.0);
-    assert_eq!(binding.expected_frame, SessionFrame::new(171_500));
+    assert_eq!(binding.projection.evidence()["source_beat"], 8.0);
+    assert_eq!(binding.projection.evidence()["host_beat"], 7.0);
+    assert_eq!(binding.projection.evidence()["expected_frame"], 171_500);
 
     let shifted_mark = SlotSnapshot {
         mark: consumed.mark.map(|mark| SlotMark {
@@ -3885,8 +3746,11 @@ fn direct_grid_binding_rejects_a_frame_a_beat_and_a_missing_origin() {
     };
     let shifted = check(&model, source_rate, &host_grid, shifted_mark, 0.9, 4, None)
         .expect("shifted source mark");
-    assert_eq!(shifted.expected_frame, SessionFrame::new(171_500));
-    assert_eq!(shifted.mark.session, SessionFrame::new(171_501));
+    assert_eq!(shifted.projection.evidence()["expected_frame"], 171_500);
+    assert_eq!(
+        shifted.projection.consumed_frame(),
+        SessionFrame::new(171_501)
+    );
     assert_eq!(shifted.failures().len(), 1);
 
     let mut wrong_grid = model.as_raw().clone();
@@ -3899,7 +3763,7 @@ fn direct_grid_binding_rejects_a_frame_a_beat_and_a_missing_origin() {
     let wrong_grid = BeatGridModel::try_from(wrong_grid).expect("a valid misplaced source grid");
     let misplaced = check(&wrong_grid, source_rate, &host_grid, consumed, 0.9, 4, None)
         .expect("one-beat misplaced grid");
-    assert_eq!(misplaced.expected_frame, SessionFrame::new(147_000));
+    assert_eq!(misplaced.projection.evidence()["expected_frame"], 147_000);
     assert_eq!(misplaced.failures().len(), 1);
 
     let mut one_frame_grid = model.as_raw().clone();
@@ -3922,7 +3786,10 @@ fn direct_grid_binding_rejects_a_frame_a_beat_and_a_missing_origin() {
         None,
     )
     .expect("one-frame displaced source grid");
-    assert_eq!(misplaced_frame.expected_frame, SessionFrame::new(171_499));
+    assert_eq!(
+        misplaced_frame.projection.evidence()["expected_frame"],
+        171_499
+    );
     assert_eq!(misplaced_frame.failures().len(), 1);
 
     assert!(
@@ -3959,7 +3826,10 @@ fn direct_grid_binding_rejects_a_frame_a_beat_and_a_missing_origin() {
         None,
     )
     .expect("incorrect raw/media translation");
-    assert_eq!(ignored_origin.expected_frame, SessionFrame::new(172_088));
+    assert_eq!(
+        ignored_origin.projection.evidence()["expected_frame"],
+        172_088
+    );
     assert_eq!(ignored_origin.failures().len(), 1);
 
     let mut missed_crossing = model.as_raw().clone();
@@ -4163,7 +4033,10 @@ fn direct_grid_binding_checks_the_declared_crossing_cell() {
     });
     let binding = check(&model, rate, &host_grid, consumed, 0.88, 4, reference)
         .expect("the recorded source and Host grids cover the consumed frame");
-    assert_eq!(binding.expected_frame, at);
+    assert_eq!(
+        binding.projection.evidence()["expected_frame"],
+        i64::from(at)
+    );
     assert!(binding.failures().is_empty(), "{binding:?}");
     let shifted_reference = reference.map(|binding| SelectedBinding {
         source_beat: binding.source_beat + 1.0,
@@ -4296,7 +4169,7 @@ fn direct_grid_binding_checks_the_declared_crossing_cell() {
             reference,
         )
         .expect("declared fractional cue/Start binding");
-        assert_eq!(binding.expected_frame, SessionFrame::new(at));
+        assert_eq!(binding.projection.evidence()["expected_frame"], at);
         assert!(binding.failures().is_empty(), "{binding:?}");
         for wrong_speed in wrong {
             assert_eq!(

@@ -135,8 +135,8 @@ pub fn run(
     }
 
     let mut report = Report::default();
-    for (_, violations) in outcomes {
-        report.extend(violations);
+    for (check, (_, violations)) in selected.iter().zip(outcomes) {
+        report.extend_with_autofix(violations, check.autofix_hint().as_deref());
     }
 
     if args.update_baseline {
@@ -176,6 +176,7 @@ pub fn run(
     }
 
     if diff.has_failures() {
+        report::print_ratchet_failures(&diff);
         bail!(
             "idioms ratchet failed: {} regression(s), {} new violation(s)",
             diff.regressions.len(),
@@ -287,7 +288,10 @@ fn run_fix(
             scope: &effective_scope,
             ..*ctx
         };
-        let outcome = check.fix(&check_ctx)?;
+        let Some(fix) = check.fixer() else {
+            continue;
+        };
+        let outcome = fix(&check_ctx)?;
         writes += outcome.writes;
         changes.extend(
             outcome

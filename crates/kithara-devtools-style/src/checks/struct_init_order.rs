@@ -21,7 +21,7 @@ use syn::{
     visit::{self, Visit},
 };
 
-use super::{Check, Context};
+use super::{Check, Context, Fixer};
 use crate::config::StructInitOrderConfig;
 
 pub(crate) mod consts {
@@ -30,8 +30,8 @@ pub(crate) mod consts {
 
 pub(crate) struct StructInitOrder;
 
-impl Check for StructInitOrder {
-    fn fix(&self, ctx: &Context<'_>) -> Result<FixOutcome> {
+impl StructInitOrder {
+    fn apply_fix(ctx: &Context<'_>) -> Result<FixOutcome> {
         let cfg = &ctx.config.thresholds.struct_init_order;
         let mut outcome = FixOutcome::default();
         let files = ctx.scan.rs_files(ctx.scope)?;
@@ -81,6 +81,12 @@ impl Check for StructInitOrder {
             outcome.skipped.extend(skipped);
         }
         Ok(outcome)
+    }
+}
+
+impl Check for StructInitOrder {
+    fn fixer(&self) -> Option<Fixer> {
+        Some(Self::apply_fix)
     }
 
     fn id(&self) -> &'static str {
