@@ -4,6 +4,8 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+use kithara_devtools_context::consts::BASELINE_SCHEMA_VERSION;
+use kithara_devtools_ratchet::parse;
 use serde::Serialize;
 use syn::{Fields, GenericParam, ImplItem, Item};
 
@@ -271,7 +273,7 @@ pub(super) fn analyze_sources(
     });
     Ok(AnalysisReport {
         candidates,
-        schema_version: kithara_devtools_context::consts::BASELINE_SCHEMA_VERSION,
+        schema_version: BASELINE_SCHEMA_VERSION,
         scanned_files: sources.len(),
         abstractions: abstractions.len(),
         interned_shapes: arena.len(),
@@ -487,7 +489,7 @@ impl Collector {
             let Item::Impl(item) = item else {
                 continue;
             };
-            let Some(owner) = kithara_devtools_ratchet::parse::self_ty_name(&item.self_ty) else {
+            let Some(owner) = parse::self_ty_name(&item.self_ty) else {
                 continue;
             };
             let owner_generics = item

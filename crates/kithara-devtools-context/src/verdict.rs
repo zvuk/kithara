@@ -41,6 +41,13 @@ impl ChildFailure {
         })
     }
 
+    #[must_use]
+    pub fn exit_code(&self) -> i32 {
+        self.exit_code
+            .filter(|code| (1..=i32::from(u8::MAX)).contains(code))
+            .unwrap_or(1)
+    }
+
     /// Report a child whose failure the current process explained from what
     /// the child left behind, such as the tests a runner's report names.
     #[must_use]
@@ -50,13 +57,6 @@ impl ChildFailure {
             detail: Some(detail),
             label,
         })
-    }
-
-    #[must_use]
-    pub fn exit_code(&self) -> i32 {
-        self.exit_code
-            .filter(|code| (1..=i32::from(u8::MAX)).contains(code))
-            .unwrap_or(1)
     }
 
     /// Report a child whose output was inherited by the current process.

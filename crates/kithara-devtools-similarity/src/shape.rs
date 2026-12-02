@@ -304,35 +304,6 @@ impl ShapeArena {
     }
 
     #[must_use]
-    pub(super) fn is_scalar(&self, shape: ShapeId) -> bool {
-        if self.is_primitive(shape) {
-            return !matches!(&self.shapes[shape.0], Shape::Path { name, .. } if name == "str");
-        }
-        match &self.shapes[shape.0] {
-            Shape::Path { name, arguments }
-                if matches!(
-                    name.as_str(),
-                    "NonZeroI8"
-                        | "NonZeroI16"
-                        | "NonZeroI32"
-                        | "NonZeroI64"
-                        | "NonZeroI128"
-                        | "NonZeroIsize"
-                        | "NonZeroU8"
-                        | "NonZeroU16"
-                        | "NonZeroU32"
-                        | "NonZeroU64"
-                        | "NonZeroU128"
-                        | "NonZeroUsize"
-                ) =>
-            {
-                arguments.is_empty()
-            }
-            _ => false,
-        }
-    }
-
-    #[must_use]
     pub(super) fn is_primitive(&self, shape: ShapeId) -> bool {
         match &self.shapes[shape.0] {
             Shape::Never => true,
@@ -358,6 +329,35 @@ impl ShapeArena {
                             | "u128"
                             | "usize"
                     )
+            }
+            _ => false,
+        }
+    }
+
+    #[must_use]
+    pub(super) fn is_scalar(&self, shape: ShapeId) -> bool {
+        if self.is_primitive(shape) {
+            return !matches!(&self.shapes[shape.0], Shape::Path { name, .. } if name == "str");
+        }
+        match &self.shapes[shape.0] {
+            Shape::Path { name, arguments }
+                if matches!(
+                    name.as_str(),
+                    "NonZeroI8"
+                        | "NonZeroI16"
+                        | "NonZeroI32"
+                        | "NonZeroI64"
+                        | "NonZeroI128"
+                        | "NonZeroIsize"
+                        | "NonZeroU8"
+                        | "NonZeroU16"
+                        | "NonZeroU32"
+                        | "NonZeroU64"
+                        | "NonZeroU128"
+                        | "NonZeroUsize"
+                ) =>
+            {
+                arguments.is_empty()
             }
             _ => false,
         }

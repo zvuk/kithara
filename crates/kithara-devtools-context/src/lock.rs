@@ -1,6 +1,6 @@
 use std::{
     fs::File,
-    io::{self, Read as _, Seek as _, SeekFrom, Write as _},
+    io::{self, Error, ErrorKind, Read as _, Seek as _, SeekFrom, Write as _},
     thread,
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
@@ -61,6 +61,13 @@ impl FileLock {
             );
         }
         Ok(lock)
+    }
+
+    fn record(&self, holder: &str) -> io::Result<()> {
+        let mut file = &self.file;
+        file.set_len(0)?;
+        file.seek(SeekFrom::Start(0))?;
+        write!(file, "holder={holder}\nsince={}\n", unix_now())
     }
 
     /// Takes `file`'s shared lock, waiting out an exclusive holder.
@@ -124,13 +131,6 @@ impl FileLock {
             recorded: false,
         })
     }
-
-    fn record(&self, holder: &str) -> io::Result<()> {
-        let mut file = &self.file;
-        file.set_len(0)?;
-        file.seek(SeekFrom::Start(0))?;
-        write!(file, "holder={holder}\nsince={}\n", unix_now())
-    }
 }
 
 /// Empties a lock file of the record a holder left in it.
@@ -179,8 +179,8 @@ fn acquire(
             Some(deadline) => match deadline.checked_duration_since(Instant::now()) {
                 Some(left) if !left.is_zero() => left.min(consts::LOCK_WAIT_POLL),
                 _ => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::TimedOut,
+                    return Err(Error::new(
+                        ErrorKind::TimedOut,
                         format!(
                             "{subject} still held by {} after {} s",
                             holder_of(file),
@@ -303,15 +303,15 @@ mod tests {
     }
 
     impl io::Write for Sink {
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
             let (buffer, logged) = &*self.0;
             buffer.lock().unwrap().extend_from_slice(bytes);
             logged.notify_all();
             Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
         }
     }
 
