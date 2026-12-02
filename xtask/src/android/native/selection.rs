@@ -46,7 +46,7 @@ pub(super) fn resolve(
         "--platform=android".into(),
         "--no-default-features".into(),
         "--features".into(),
-        "kithara-test-utils/android".into(),
+        "kithara-test-utils/android,kithara-test-utils/hang".into(),
         "--target".into(),
         target.into(),
         "--profile".into(),
@@ -170,7 +170,11 @@ mod tests {
                 "runtime",
                 "[features]\nandroid=[]\nmandatory=[]\n[dependencies]\nkithara-test-utils={path=\"../support\"}\n",
             ),
-            ("support", "kithara-test-utils", "[features]\nandroid=[]\n"),
+            (
+                "support",
+                "kithara-test-utils",
+                "[features]\nandroid=[]\nhang=[]\n",
+            ),
             ("portable", "portable", ""),
             (
                 "suite",
@@ -270,11 +274,11 @@ mod tests {
                 .iter()
                 .any(|feature| feature == "runtime/android")
         );
-        assert!(
-            extra
-                .windows(2)
-                .any(|args| args == ["--features", "kithara-test-utils/android"])
-        );
+        assert!(extra.windows(2).any(|args| args
+            == [
+                "--features",
+                "kithara-test-utils/android,kithara-test-utils/hang"
+            ]));
     }
 
     #[test]
