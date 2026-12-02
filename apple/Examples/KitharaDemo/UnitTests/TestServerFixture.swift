@@ -228,7 +228,8 @@ enum TestServerFixture {
     /// an outage observable at all.
     static func pacedHlsMasterURL(
         chunk: Int = 3072,
-        delayMilliseconds: UInt64 = 250
+        delayMilliseconds: UInt64 = 250,
+        live: Bool = false
     ) async throws -> URL {
         let variant = "index-slq-a1.m3u8"
         let initialization = "init-slq-a1.mp4"
@@ -237,6 +238,7 @@ enum TestServerFixture {
         var rewritten: [String] = []
         for substring in playlist.split(separator: "\n", omittingEmptySubsequences: false) {
             let line = String(substring)
+            if live && (line == "#EXT-X-ENDLIST" || line.hasPrefix("#EXT-X-PLAYLIST-TYPE:")) { continue }
             if line.hasPrefix("#EXT-X-MAP:") {
                 rewritten.append(
                     line.replacingOccurrences(
@@ -308,6 +310,21 @@ enum TestServerFixture {
             to: "control/network",
             expectedStatus: 204
         )
+    }
+
+    static func withRestoredNetwork(
+        isolation: isolated (any Actor)? = #isolation,
+        _ operation: () async throws -> Void
+    ) async throws {
+        try await setNetwork(.online)
+        do {
+            try await operation()
+        } catch {
+            let operationError = error
+            try await setNetwork(.online)
+            throw operationError
+        }
+        try await setNetwork(.online)
     }
 
     static func registerBehavior(_ behavior: Behavior) async throws -> BehaviorHandle {

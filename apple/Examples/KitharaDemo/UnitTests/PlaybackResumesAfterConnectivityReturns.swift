@@ -7,7 +7,7 @@ import Testing
 extension IntegrationRegressionsIOS {
     @Test("Transient HTTP 503 does not fail the current item and playback resumes")
     func transient503DoesNotFailCurrentItemAndPlaybackResumes() async throws {
-        try await withRestoredFixtureNetwork {
+        try await TestServerFixture.withRestoredNetwork {
             let audioSession = AVAudioSession.sharedInstance()
             try audioSession.setCategory(.playback)
             try audioSession.setActive(true)
@@ -135,19 +135,6 @@ extension IntegrationRegressionsIOS {
         #expect(observation.activeUnderrun == nil)
     }
 
-    private func withRestoredFixtureNetwork(
-        _ operation: () async throws -> Void
-    ) async throws {
-        try await TestServerFixture.setNetwork(.online)
-        do {
-            try await operation()
-        } catch {
-            let operationError = error
-            try await TestServerFixture.setNetwork(.online)
-            throw operationError
-        }
-        try await TestServerFixture.setNetwork(.online)
-    }
 
     private func waitForConnectivityFact(
         _ description: String,

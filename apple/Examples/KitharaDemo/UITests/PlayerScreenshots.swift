@@ -23,8 +23,7 @@ final class PlayerScreenshots: XCTestCase {
         let app = XCUIApplication()
         app.launch()
         XCTAssertTrue(app.staticTexts["Kithara"].waitForExistence(timeout: 5))
-        // Tab buttons show their rawValue ("EQ", "Settings") as label.
-        let eqTab = app.buttons["EQ"]
+        let eqTab = app.buttons["Equalizer"]
         XCTAssertTrue(eqTab.waitForExistence(timeout: 5))
         eqTab.tap()
         attachScreenshot(named: "ios-eq")
