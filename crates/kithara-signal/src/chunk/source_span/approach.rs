@@ -62,10 +62,37 @@ impl Approach {
     }
 }
 
-#[derive(Clone, Copy)]
-struct Dyadic {
-    num: u128,
-    bits: u32,
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Dyadic {
+    pub(super) num: u128,
+    pub(super) bits: u32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PreparedDenominator {
+    pub(super) scale: f64,
+    pub(super) den: u128,
+    pub(super) odd: u128,
+    pub(super) shift: u32,
+}
+
+impl PreparedDenominator {
+    pub(super) fn new(den: NonZeroU128) -> Option<Self> {
+        let den = den.get();
+        let shift = den.trailing_zeros();
+        let odd = den >> shift;
+        let scale = if odd == 1 {
+            pow2_neg_f64(shift)
+        } else {
+            u128_to_f64(den)?
+        };
+        Some(Self {
+            scale,
+            den,
+            odd,
+            shift,
+        })
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -171,17 +198,17 @@ fn combine_dyadic(linear: Dyadic, correction: Dyadic, sign: TransientSign) -> Op
     }
 }
 
-/// Combines linear dyadic advance `linear_num / 2^t_bits` with signed finite
-/// `transient` and rounds ties-upward to Q32 units.
-pub(super) fn advance_q32(linear_num: u128, t_bits: u32, transient: f64) -> Option<u128> {
+/// Combines linear dyadic advance `linear.num / 2^linear.bits` with signed
+/// finite `transient` and rounds ties-upward to Q32 units.
+pub(super) fn advance_q32(linear: Dyadic, transient: f64) -> Option<u128> {
     if transient == 0.0 {
-        return nearest_q32_dyadic(linear_num, t_bits);
+        return nearest_q32_dyadic(linear.num, linear.bits);
     }
     let (c_num, c_bits) = decode_positive_dyadic(transient.abs())?;
-    let cancel = linear_num.trailing_zeros().min(t_bits);
-    let linear = Dyadic {
-        num: linear_num >> cancel,
-        bits: t_bits - cancel,
+    let cancel = linear.num.trailing_zeros().min(linear.bits);
+    let reduced_linear = Dyadic {
+        num: linear.num >> cancel,
+        bits: linear.bits - cancel,
     };
     let correction = Dyadic {
         num: c_num,
@@ -192,27 +219,27 @@ pub(super) fn advance_q32(linear_num: u128, t_bits: u32, transient: f64) -> Opti
     } else {
         TransientSign::Add
     };
-    let combined = combine_dyadic(linear, correction, sign)?;
+    let combined = combine_dyadic(reduced_linear, correction, sign)?;
     nearest_q32_dyadic(combined.num, combined.bits)
 }
 
-/// Converts `num / den` (`den = den_odd * 2^k`) to the exact `f64` bit pattern
-/// of the reduced coprime quotient `(num / g).to_f64() / (den / g).to_f64()`.
-pub(super) fn exact_ratio_f64(num: u128, den: u128, den_odd: u128, scale: f64) -> Option<f64> {
+/// Converts `num / denom.den` (`den = odd * 2^shift`) to the exact `f64` bit
+/// pattern of the reduced coprime quotient `(num / g).to_f64() / (den / g).to_f64()`.
+pub(super) fn exact_ratio_f64(num: u128, denom: PreparedDenominator) -> Option<f64> {
     const EXACT_INT_LIMIT: u128 = 1u128 << f64::MANTISSA_DIGITS;
     if num == 0 {
         return Some(0.0);
     }
-    if den_odd == 1 {
-        return Some(u128_to_f64(num)? * scale);
+    if denom.odd == 1 {
+        return Some(u128_to_f64(num)? * denom.scale);
     }
-    if den_odd < EXACT_INT_LIMIT && (num >> num.trailing_zeros()) < EXACT_INT_LIMIT {
-        return Some(u128_to_f64(num)? / scale);
+    if denom.odd < EXACT_INT_LIMIT && (num >> num.trailing_zeros()) < EXACT_INT_LIMIT {
+        return Some(u128_to_f64(num)? / denom.scale);
     }
-    let common = divisor(num, den_odd);
+    let common = divisor(num, denom.odd);
     if common == 1 {
-        Some(u128_to_f64(num)? / scale)
+        Some(u128_to_f64(num)? / denom.scale)
     } else {
-        Some(u128_to_f64(num / common)? / u128_to_f64(den / common)?)
+        Some(u128_to_f64(num / common)? / u128_to_f64(denom.den / common)?)
     }
 }

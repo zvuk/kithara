@@ -7,8 +7,8 @@ use super::{
     SourceSpan, SourceStep, SourceSteps,
     affine::{Affine, Offset},
     approach::{
-        Approach, advance_q32, decode_positive_dyadic, exact_ratio_f64, nearest_q32_dyadic,
-        pow2_neg_f64, u128_to_f64,
+        Approach, Dyadic, PreparedDenominator, advance_q32, decode_positive_dyadic,
+        exact_ratio_f64, nearest_q32_dyadic,
     },
     mapping::{Mapping, Rational},
     ratio::Ratio,
@@ -817,7 +817,16 @@ fn advance_q32_edge_cases(
     #[case] transient: f64,
     #[case] expected: Option<u128>,
 ) {
-    assert_eq!(advance_q32(linear_num, t_bits, transient), expected);
+    assert_eq!(
+        advance_q32(
+            Dyadic {
+                num: linear_num,
+                bits: t_bits,
+            },
+            transient,
+        ),
+        expected
+    );
 }
 
 #[kithara::test]
@@ -832,14 +841,8 @@ fn advance_q32_edge_cases(
 #[case::odd_gt_2p53_coprime(1, (1u128 << 53) + 1)]
 #[case::odd_gt_2p53_common_factor((1u128 << 53) + 1, 3 * ((1u128 << 53) + 1))]
 fn exact_ratio_f64_matches_reduced_ratio_bits(#[case] num: u128, #[case] den: u128) {
-    let shift = den.trailing_zeros();
-    let den_odd = den >> shift;
-    let scale = if den_odd == 1 {
-        pow2_neg_f64(shift)
-    } else {
-        u128_to_f64(den).expect("den f64")
-    };
-    let got = exact_ratio_f64(num, den, den_odd, scale).expect("exact_ratio_f64");
+    let denom = PreparedDenominator::new(nz128(den)).expect("prepared den");
+    let got = exact_ratio_f64(num, denom).expect("exact_ratio_f64");
     let reduced = Ratio::new(num, nz128(den)).expect("reduced ratio");
     let want = reduced.numerator.to_f64().expect("num f64")
         / reduced.denominator.get().to_f64().expect("den f64");
