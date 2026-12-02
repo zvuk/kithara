@@ -15,7 +15,7 @@ crate-type = ["rlib", "cdylib"]
 
 [[bin]]
 name = "kithara-pack"
-path = "src/bin/pack.rs"
+path = "bin/pack.rs"
 required-features = ["cli"]
 
 [features]
