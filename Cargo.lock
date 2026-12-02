@@ -6361,6 +6361,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "kithara-pack"
+version = "0.0.1-alpha5"
+dependencies = [
+ "clap",
+ "js-sys",
+ "kithara-test-utils",
+ "sha2 0.11.1",
+ "tar",
+ "thiserror 2.0.21",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "kithara-platform"
 version = "0.0.1-alpha5"
 dependencies = [
@@ -11455,6 +11468,16 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8eab9a99a024a169fe8a903cf9d4a3b3601109bcc13bd9e3c6fff259138626c4"
 dependencies = [
+ "libc",
+]
+
+[[package]]
+name = "tar"
+version = "0.4.46"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f6221d9a6003c78398e3b239969f352578258df48c8eb051caadae0015bc840"
+dependencies = [
+ "filetime",
  "libc",
 ]
 

@@ -53,6 +53,7 @@ members = [
     "crates/kithara-mpa",
     "crates/kithara-net",
     "crates/kithara-output",
+    "crates/kithara-pack",
     "crates/kithara-platform",
     "crates/kithara-play",
     "crates/kithara-queue",
@@ -605,6 +606,7 @@ symphonia-codec-pcm = "0.6.1"
 symphonia-core = "0.6.1"
 symphonia-format-riff = { version = "0.6.1", default-features = false, features = ["wav"] }
 syn = { version = "3", features = ["full"] }
+tar = { version = "0.4.46", default-features = false }
 tempfile = "3.27.0"
 thirtyfour = { version = "0.37.10", default-features = false, features = ["bidi", "cdp", "component", "reqwest", "rustls"] }
 thiserror = "2.0.21"
