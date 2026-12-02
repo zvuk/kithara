@@ -3,7 +3,7 @@ use std::path::Path;
 use anyhow::Result;
 use cargo_metadata::Metadata;
 use kithara_devtools_context::common::scope::Scope;
-use kithara_devtools_ratchet::{fix::FixOutcome, scan::Scan, violation::Violation};
+use kithara_devtools_ratchet::{fix::FixOutcome, report, scan::Scan, violation::Violation};
 
 use super::{
     super::config::StyleConfig, comment_hygiene, const_locality, dead_doc_refs,
@@ -20,17 +20,16 @@ pub(crate) struct Context<'a> {
     pub(crate) config: &'a StyleConfig,
 }
 
+pub(crate) type Fixer = fn(&Context<'_>) -> Result<FixOutcome>;
+
 pub(crate) trait Check: Sync {
-    /// Apply the check's autofix in place. Default: no autofix; the
-    /// violation stays in the report and the user resolves it manually.
-    /// Implementations must uphold the four invariants from
-    /// `xtask/src/common/fix/README.md` (I1-I4).
-    fn fix(&self, _ctx: &Context<'_>) -> Result<FixOutcome> {
-        Ok(FixOutcome {
-            writes: 0,
-            skipped: vec![format!("check '{}' has no autofix", self.id())],
-            changes: Vec::new(),
-        })
+    fn autofix_hint(&self) -> Option<String> {
+        self.fixer()
+            .map(|_| report::autofix_command("style", self.id(), &["--fix"]))
+    }
+    /// The executable rewrite, also used to determine repair guidance.
+    fn fixer(&self) -> Option<Fixer> {
+        None
     }
     fn id(&self) -> &'static str;
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>>;
@@ -58,4 +57,45 @@ pub(crate) fn registry() -> Vec<Box<dyn Check>> {
         Box::new(struct_init_order::StructInitOrder),
         Box::new(thin_module_dir::ThinModuleDir),
     ]
+}
+
+#[cfg(test)]
+mod autofix_tests {
+    use kithara_devtools_ratchet::violation::{Report, Violation};
+
+    use super::registry;
+
+    #[test]
+    fn registered_checks_offer_autofix_exactly_when_fixable() {
+        let mut fixable = 0;
+        let mut readonly = 0;
+        for check in registry() {
+            let can_fix = check.fixer().is_some();
+            if can_fix {
+                fixable += 1;
+            } else {
+                readonly += 1;
+            }
+            let mut report = Report::default();
+            report.extend_with_autofix(
+                [
+                    Violation::warn(check.id(), "warning.rs", "warning"),
+                    Violation::deny(check.id(), "error.rs", "error"),
+                ],
+                check.autofix_hint().as_deref(),
+            );
+            assert!(
+                report
+                    .violations
+                    .iter()
+                    .all(|finding| finding.autofix.is_some() == can_fix),
+                "{}",
+                check.id()
+            );
+            assert_eq!(report.warn_count(), 1);
+            assert_eq!(report.deny_count(), 1);
+        }
+        assert!(fixable > 0);
+        assert!(readonly > 0);
+    }
 }

@@ -37,10 +37,10 @@ impl CacheTrust {
         Self::read(&process_var)
     }
 
-    /// The trust `KITHARA_CACHE_TRUST` names; `review` when it names none.
+    /// The trust `KITHARA_CACHE_TRUST` names; `quarantine` when it names none.
     pub(super) fn read(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Self> {
         let Some(value) = var("KITHARA_CACHE_TRUST") else {
-            return Ok(Self::Review);
+            return Ok(Self::Quarantine);
         };
         match value.to_str() {
             Some("quarantine") => Ok(Self::Quarantine),
@@ -162,6 +162,7 @@ impl CiEnvironment {
         let shared_root = prepare_shared_root(config, cache_group, &home)?;
 
         let trust = CacheTrust::from_environment()?;
+        tracing::info!(trust = trust.as_str(), "resolved compiler-cache trust");
         let platform = format!("{}-{}", env::consts::OS, env::consts::ARCH);
         let cache_root = shared_root.join(trust.as_str()).join(&platform);
         // Entered before anything is reclaimed, including by this job itself:
@@ -205,6 +206,7 @@ impl CiEnvironment {
         }
         let mut vars = BTreeMap::new();
         set_path(&mut vars, &home, config)?;
+        insert(&mut vars, "KITHARA_CACHE_TRUST", trust.as_str());
         insert(&mut vars, "CARGO_INCREMENTAL", "0");
         if let Some(dir) = target.cargo_dir() {
             insert(&mut vars, "CARGO_TARGET_DIR", dir);
@@ -613,6 +615,118 @@ mod tests {
         kache_config
     }
 
+    #[cfg(unix)]
+    fn assert_prepared_gitlab_lane_cache_paths(trust: &str) {
+        let root = PathBuf::from(env::var_os(consts::CACHE_ROOT).unwrap());
+        let project = PathBuf::from(env::var_os("CI_PROJECT_DIR").unwrap());
+        let alias =
+            PathBuf::from(env::var_os("CARGO_TARGET_DIR").unwrap()).join(consts::BUILD_ALIAS);
+        let ctx = Ctx::new(project.clone(), ProjectConfig::default());
+        let mut config = super::super::config::fixture();
+        // The gate reads the volume the test runs on; one byte of room is
+        // what this job asks of it.
+        config.host.reject_bytes = config.host.quota_bytes - 1;
+
+        let environment = CiEnvironment::prepare(
+            &ctx,
+            &config,
+            CacheGroup::Macos,
+            LaneTarget {
+                name: "apple-lint",
+                window: consts::DAY,
+            },
+        )
+        .unwrap();
+        let vars = environment.vars();
+        let build = fs::read_link(&alias).unwrap();
+
+        assert_eq!(
+            vars.get(OsStr::new("KITHARA_CACHE_TRUST"))
+                .map(OsString::as_os_str),
+            Some(OsStr::new(trust))
+        );
+        assert_eq!(
+            vars.get(OsStr::new("CARGO_TARGET_DIR")),
+            Some(alias.as_os_str().to_owned()).as_ref(),
+            "Cargo is told the alias, the one path every lane's compilations share"
+        );
+        assert_eq!(build.parent(), alias.parent());
+        assert_eq!(
+            fs::canonicalize(project.join("target")).unwrap(),
+            fs::canonicalize(&build).unwrap(),
+            "artifact paths name the checkout's target"
+        );
+        assert!(
+            lease::evict(&build).unwrap().is_none(),
+            "the job holds the directory it builds in"
+        );
+        for name in [
+            "CARGO_HOME",
+            "SCCACHE_SERVER_UDS",
+            "CARGO_UNSTABLE_MTIME_ON_USE",
+        ] {
+            assert!(
+                !vars.contains_key(OsStr::new(name)),
+                "{name} is the executor's to name, or nobody's"
+            );
+        }
+        let platform = format!("{}-{}", env::consts::OS, env::consts::ARCH);
+        let cache_root = root.join(trust).join(platform);
+        let kache_config = compiles_through_kache(&vars, &ctx, &config, &cache_root);
+        assert_eq!(
+            vars.get(OsStr::new("SCCACHE_DIR")).map(OsString::as_os_str),
+            Some(cache_root.join("sccache").as_os_str())
+        );
+        assert_eq!(
+            vars.get(OsStr::new("SCCACHE_CACHE_SIZE"))
+                .map(OsString::as_os_str),
+            Some(OsStr::new(&config.host.sccache_size))
+        );
+        assert_eq!(
+            vars.get(OsStr::new("SCCACHE_IDLE_TIMEOUT"))
+                .map(OsString::as_os_str),
+            Some(OsStr::new(consts::SCCACHE_IDLE_TIMEOUT))
+        );
+        // The host named its store and left the prefix out, as every
+        // Linux host file did: the server must still write under it.
+        assert_eq!(
+            vars.get(OsStr::new("SCCACHE_S3_KEY_PREFIX"))
+                .map(OsString::as_os_str),
+            Some(OsStr::new("sccache"))
+        );
+        assert!(!vars.contains_key(OsStr::new("SCCACHE_REGION")));
+        assert_eq!(
+            vars.get(OsStr::new("KITHARA_FIXTURE_CACHE"))
+                .map(OsString::as_os_str),
+            Some(root.join(trust).join("fixtures").as_os_str())
+        );
+        let models = vars
+            .get(OsStr::new("KITHARA_BEAT_MODEL_CACHE"))
+            .expect("a job is told where the beat models live");
+        assert!(
+            PathBuf::from(models).starts_with(root.join(trust)),
+            "{models:?} is not in the shared cache of the job's trust"
+        );
+        let lease = cache_root.join(".kithara-ci-leases/job-29");
+        assert!(lease.is_file());
+        let fixture_lease = root.join(trust).join("fixtures/.kithara-ci-leases/job-29");
+        assert!(
+            fixture_lease.is_file(),
+            "fixture readers must outlive host cleanup"
+        );
+        drop(environment);
+        assert!(
+            !kache_config.exists(),
+            "a finished job's daemon directory is gone"
+        );
+        assert!(!lease.exists());
+        assert!(!fixture_lease.exists());
+        assert!(
+            lease::evict(&build).unwrap().is_some(),
+            "a finished job leaves its build to the budget"
+        );
+    }
+
     /// A GitLab lane builds in a directory of its own beside the checkout,
     /// behind the alias its executor names: Cargo is told the alias, so every
     /// compilation is keyed on one path whichever lane ran there last, and the
@@ -622,166 +736,73 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_gitlab_lane_builds_beside_its_checkout_behind_the_alias() {
+        const EXPECTED_TRUST: &str = "KITHARA_PREPARED_EXPECTED_TRUST";
         if env::var_os(consts::LANE_PREPARED).is_some() {
-            let root = PathBuf::from(env::var_os(consts::CACHE_ROOT).unwrap());
-            let project = PathBuf::from(env::var_os("CI_PROJECT_DIR").unwrap());
-            let alias =
-                PathBuf::from(env::var_os("CARGO_TARGET_DIR").unwrap()).join(consts::BUILD_ALIAS);
-            let ctx = Ctx::new(project.clone(), ProjectConfig::default());
-            let mut config = super::super::config::fixture();
-            // The gate reads the volume the test runs on; one byte of room is
-            // what this job asks of it.
-            config.host.reject_bytes = config.host.quota_bytes - 1;
-
-            let environment = CiEnvironment::prepare(
-                &ctx,
-                &config,
-                CacheGroup::Macos,
-                LaneTarget {
-                    name: "apple-lint",
-                    window: consts::DAY,
-                },
-            )
-            .unwrap();
-            let vars = environment.vars();
-            let build = fs::read_link(&alias).unwrap();
-
-            assert_eq!(
-                vars.get(OsStr::new("CARGO_TARGET_DIR")),
-                Some(alias.as_os_str().to_owned()).as_ref(),
-                "Cargo is told the alias, the one path every lane's compilations share"
-            );
-            assert_eq!(build.parent(), alias.parent());
-            assert_eq!(
-                fs::canonicalize(project.join("target")).unwrap(),
-                fs::canonicalize(&build).unwrap(),
-                "artifact paths name the checkout's target"
-            );
-            assert!(
-                lease::evict(&build).unwrap().is_none(),
-                "the job holds the directory it builds in"
-            );
-            for name in [
-                "CARGO_HOME",
-                "SCCACHE_SERVER_UDS",
-                "CARGO_UNSTABLE_MTIME_ON_USE",
-            ] {
-                assert!(
-                    !vars.contains_key(OsStr::new(name)),
-                    "{name} is the executor's to name, or nobody's"
-                );
-            }
-            let platform = format!("{}-{}", env::consts::OS, env::consts::ARCH);
-            let cache_root = root.join("review").join(platform);
-            let kache_config = compiles_through_kache(&vars, &ctx, &config, &cache_root);
-            assert_eq!(
-                vars.get(OsStr::new("SCCACHE_DIR")).map(OsString::as_os_str),
-                Some(cache_root.join("sccache").as_os_str())
-            );
-            assert_eq!(
-                vars.get(OsStr::new("SCCACHE_CACHE_SIZE"))
-                    .map(OsString::as_os_str),
-                Some(OsStr::new(&config.host.sccache_size))
-            );
-            assert_eq!(
-                vars.get(OsStr::new("SCCACHE_IDLE_TIMEOUT"))
-                    .map(OsString::as_os_str),
-                Some(OsStr::new(consts::SCCACHE_IDLE_TIMEOUT))
-            );
-            // The host named its store and left the prefix out, as every
-            // Linux host file did: the server must still write under it.
-            assert_eq!(
-                vars.get(OsStr::new("SCCACHE_S3_KEY_PREFIX"))
-                    .map(OsString::as_os_str),
-                Some(OsStr::new("sccache"))
-            );
-            assert!(!vars.contains_key(OsStr::new("SCCACHE_REGION")));
-            assert_eq!(
-                vars.get(OsStr::new("KITHARA_FIXTURE_CACHE"))
-                    .map(OsString::as_os_str),
-                Some(root.join("review/fixtures").as_os_str())
-            );
-            let models = vars
-                .get(OsStr::new("KITHARA_BEAT_MODEL_CACHE"))
-                .expect("a job is told where the beat models live");
-            assert!(
-                PathBuf::from(models).starts_with(root.join("review")),
-                "{models:?} is not in the shared cache of the job's trust"
-            );
-            let lease = cache_root.join(".kithara-ci-leases/job-29");
-            assert!(lease.is_file());
-            let fixture_lease = root.join("review/fixtures/.kithara-ci-leases/job-29");
-            assert!(
-                fixture_lease.is_file(),
-                "fixture readers must outlive host cleanup"
-            );
-            drop(environment);
-            assert!(
-                !kache_config.exists(),
-                "a finished job's daemon directory is gone"
-            );
-            assert!(!lease.exists());
-            assert!(!fixture_lease.exists());
-            assert!(
-                lease::evict(&build).unwrap().is_some(),
-                "a finished job leaves its build to the budget"
-            );
+            let trust = env::var(EXPECTED_TRUST).unwrap();
+            assert_prepared_gitlab_lane_cache_paths(&trust);
             return;
         }
 
-        let directory = tempfile::tempdir().unwrap();
-        let project = directory
-            .path()
-            .join("workspaces/gitlab/runner/0/disrupt/kithara");
-        fs::create_dir_all(&project).unwrap();
-        let init = Command::new("git")
-            .args(["init", "--quiet"])
-            .current_dir(&project)
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_INDEX_FILE")
-            .env_remove("GIT_WORK_TREE")
-            .status()
-            .unwrap();
-        assert!(init.success());
-        let root = project.with_file_name(".kithara.target");
-        let output = Command::new(env::current_exe().unwrap())
-            .arg("a_gitlab_lane_builds_beside_its_checkout_behind_the_alias")
-            .arg("--nocapture")
-            .env(consts::LANE_PREPARED, "1")
-            .env(consts::CACHE_ROOT, directory.path())
-            .env("KITHARA_CI_CACHE_ROOT", directory.path())
-            .env(consts::KACHE_LOCAL_ROOT_ENV, directory.path())
-            .env("KITHARA_CACHE_TRUST", "review")
-            .env("SCCACHE_BUCKET", "kithara-review")
-            .env("SCCACHE_ENDPOINT", "http://kithara-ci-cache:9000")
-            .env("SCCACHE_REGION", "us-east-1")
-            .env_remove("SCCACHE_S3_KEY_PREFIX")
-            .env("CI", "true")
-            .env("GITLAB_CI", "true")
-            .env("CI_PROJECT_DIR", &project)
-            .env("CARGO_TARGET_DIR", &root)
-            .env("CI_RUNNER_ID", "999")
-            .env("CI_CONCURRENT_ID", "1")
-            .env("CI_JOB_ID", "29")
-            .env("CI_JOB_URL", "https://gitlab.example/-/jobs/29")
-            .env("HOME", directory.path().join("home"))
-            .env_remove("CARGO_HOME")
-            // A GitLab executor names no slots directory; a Linux runner the
-            // suite itself runs on does.
-            .env_remove(consts::BUILD_SLOTS_ENV)
-            .env_remove("SCCACHE_SERVER_UDS")
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_INDEX_FILE")
-            .env_remove("GIT_WORK_TREE")
-            .output()
-            .unwrap();
+        for trust in [Some("review"), None] {
+            let directory = tempfile::tempdir().unwrap();
+            let project = directory
+                .path()
+                .join("workspaces/gitlab/runner/0/disrupt/kithara");
+            fs::create_dir_all(&project).unwrap();
+            let init = Command::new("git")
+                .args(["init", "--quiet"])
+                .current_dir(&project)
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_INDEX_FILE")
+                .env_remove("GIT_WORK_TREE")
+                .status()
+                .unwrap();
+            assert!(init.success());
+            let root = project.with_file_name(".kithara.target");
+            let mut command = Command::new(env::current_exe().unwrap());
+            command
+                .arg("a_gitlab_lane_builds_beside_its_checkout_behind_the_alias")
+                .arg("--nocapture")
+                .env(consts::LANE_PREPARED, "1")
+                .env(consts::CACHE_ROOT, directory.path())
+                .env("KITHARA_CI_CACHE_ROOT", directory.path())
+                .env(consts::KACHE_LOCAL_ROOT_ENV, directory.path())
+                .env(EXPECTED_TRUST, trust.unwrap_or("quarantine"))
+                .env("SCCACHE_BUCKET", "kithara-review")
+                .env("SCCACHE_ENDPOINT", "http://kithara-ci-cache:9000")
+                .env("SCCACHE_REGION", "us-east-1")
+                .env_remove("SCCACHE_S3_KEY_PREFIX")
+                .env("CI", "true")
+                .env("GITLAB_CI", "true")
+                .env("CI_PROJECT_DIR", &project)
+                .env("CARGO_TARGET_DIR", &root)
+                .env("CI_RUNNER_ID", "999")
+                .env("CI_CONCURRENT_ID", "1")
+                .env("CI_JOB_ID", "29")
+                .env("CI_JOB_URL", "https://gitlab.example/-/jobs/29")
+                .env("HOME", directory.path().join("home"))
+                .env_remove("CARGO_HOME")
+                // A GitLab executor names no slots directory; a Linux runner the
+                // suite itself runs on does.
+                .env_remove(consts::BUILD_SLOTS_ENV)
+                .env_remove("SCCACHE_SERVER_UDS")
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_INDEX_FILE")
+                .env_remove("GIT_WORK_TREE");
+            if let Some(trust) = trust {
+                command.env("KITHARA_CACHE_TRUST", trust);
+            } else {
+                command.env_remove("KITHARA_CACHE_TRUST");
+            }
+            let output = command.output().unwrap();
 
-        assert!(
-            output.status.success(),
-            "child failed:\nstdout:\n{}\nstderr:\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
+            assert!(
+                output.status.success(),
+                "child failed:\nstdout:\n{}\nstderr:\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
     }
 
     #[cfg(unix)]
@@ -842,7 +863,7 @@ mod tests {
     }
 
     #[test]
-    fn cache_trust_reads_review_when_unset_and_refuses_what_it_does_not_know() {
+    fn cache_trust_defaults_to_quarantine_and_refuses_unknown_values() {
         let named = |value: &'static str| {
             move |name: &str| -> Option<OsString> {
                 (name == "KITHARA_CACHE_TRUST").then(|| OsString::from(value))
@@ -851,7 +872,15 @@ mod tests {
 
         assert_eq!(
             CacheTrust::read(&|_: &str| -> Option<OsString> { None }).unwrap(),
+            CacheTrust::Quarantine
+        );
+        assert_eq!(
+            CacheTrust::read(&named("review")).unwrap(),
             CacheTrust::Review
+        );
+        assert_eq!(
+            CacheTrust::read(&named("quarantine")).unwrap(),
+            CacheTrust::Quarantine
         );
         assert_eq!(
             CacheTrust::read(&named("trusted")).unwrap(),

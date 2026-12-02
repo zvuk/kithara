@@ -3817,6 +3817,15 @@ fn windows_filtered_probes_route_lane_load_and_repetitions_to_the_harness() {
 }
 
 #[test]
+fn windows_jobs_explicitly_assign_review_trust_before_bootstrap() {
+    let workflow = github_workflow("windows.yml");
+    assert_eq!(
+        workflow["env"]["KITHARA_CACHE_TRUST"].as_str(),
+        Some("review")
+    );
+}
+
+#[test]
 fn windows_diagnostics_preserve_old_evidence_before_a_scoped_probe() {
     let workflow = github_workflow("windows.yml");
     let diagnostic = workflow_job(workflow_jobs(&workflow), "diagnostics");

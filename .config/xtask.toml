@@ -341,6 +341,7 @@ ui-perf = "frame-time measurements run one test at a time; under the campaign's 
 network = "it reaches the public CDN with credentials only some runners hold; a repeat measures the network"
 network-manual = "it reaches hosts only the corporate network resolves, and no runner can"
 doc = "doc-tests run under `cargo test`, which leaves no per-test verdict a campaign can count"
+binary-doc = "README commands run natively and have no nextest case inventory"
 apple-doc = "doc-tests run under `cargo test`, which leaves no per-test verdict a campaign can count"
 ui-doc = "doc-tests run under `cargo test`, which leaves no per-test verdict a campaign can count"
 selenium-firefox = "it drives a real browser under `cargo test`, which leaves no per-test verdict a campaign can count"
@@ -1323,6 +1324,14 @@ undeclared_toggles = ["flash", "no-block", "load"]
 cargo.packages = ["kithara-apple"]
 cargo.profile = "test-release"
 default_features = ["kithara-apple/audio-toolbox"]
+runner.cargo.doc = true
+default_flash = false
+
+[test.lanes.binary-doc]
+default_backend = "none"
+undeclared_toggles = ["flash", "no-block", "load"]
+cargo.packages = ["kithara-fuzz"]
+cargo.profile = "test-release"
 runner.cargo.doc = true
 default_flash = false
 
@@ -5288,6 +5297,11 @@ steps = [
     "run",
     "--lane=doc",
   ], label = "Linux doc lane", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
+  { args = [
+    "test",
+    "run",
+    "--lane=binary-doc",
+  ], label = "Binary README examples", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
 ]
 role = "gate"
 ready_only = true

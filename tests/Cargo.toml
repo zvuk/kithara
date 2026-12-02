@@ -142,6 +142,7 @@ usdt = ["dep:kithara", "kithara/usdt"]
 # Cross-platform dependencies (used by both native and WASM tests)
 [dependencies]
 kithara-command = { workspace = true, optional = true }
+kithara-derive = { workspace = true, features = ["mirror"] }
 kithara-events = { workspace = true }
 kithara-render = { workspace = true, optional = true }
 kithara-test-utils = { workspace = true, features = ["test", "usdt"] }

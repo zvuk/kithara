@@ -7,6 +7,12 @@ loopback port and runs the tests in a headless browser over `WebDriver`, on
 the page (`run_in_browser`) or in a dedicated worker
 (`run_in_dedicated_worker`).
 
+Inspect the built runner's CLI without opening a browser:
+
+```sh,doctest
+cargo run --locked --profile test-release -p kithara-wasm-test-runner --bin wasm_test_runner -- --help
+```
+
 ```sh
 CHROMEDRIVER=/path/to/chromedriver \
   cargo +nightly test --target wasm32-unknown-unknown -p <crate> -- [FILTER] [--exact] [--include-ignored]

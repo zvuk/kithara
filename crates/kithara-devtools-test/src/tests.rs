@@ -1332,19 +1332,41 @@ fn an_exclusion_needs_a_workspace_lane() {
 #[test]
 fn a_caller_package_narrows_every_workspace_lane() {
     let project = synthetic_project();
+    for caller in [
+        vec!["--package=demo-core"],
+        vec!["-p", "demo-core"],
+        vec!["-pdemo-core"],
+    ] {
+        let args =
+            args_of(&command_of(&project, "loom", NextestAction::Run, &caller).expect("command"));
+        assert!(!args.contains(&"--workspace".to_owned()), "{args:?}");
+        for arg in caller {
+            assert!(args.iter().any(|actual| actual == arg), "{args:?}");
+        }
+    }
+}
 
-    let args = args_of(
-        &command_of(
-            &project,
-            "loom",
-            NextestAction::Run,
-            &["--package=demo-core"],
-        )
-        .expect("command"),
+#[test]
+fn package_like_test_arguments_preserve_workspace_selection() {
+    let mut project = synthetic_project();
+    project
+        .test
+        .lanes
+        .get_mut("workspace")
+        .expect("workspace lane")
+        .cargo
+        .exclude = vec!["kithara-ui".to_owned()];
+    let caller = ["--", "--skip", "-pkept"];
+    let command = command_of(&project, "workspace", NextestAction::Run, &caller)
+        .expect("render workspace command");
+    let args = args_of(&command);
+    assert!(args.contains(&"--workspace".to_owned()), "{args:?}");
+    assert!(
+        args.windows(2)
+            .any(|pair| pair == ["--exclude", "kithara-ui"]),
+        "{args:?}"
     );
-
-    assert!(!args.contains(&"--workspace".to_owned()), "{args:?}");
-    assert!(args.contains(&"--package=demo-core".to_owned()), "{args:?}");
+    assert!(args.ends_with(&caller.map(str::to_owned)), "{args:?}");
 }
 
 /// The one difference between the two runners' cargo arguments is the
@@ -2055,6 +2077,8 @@ fn doc_lane_applies_and_validates_package_doc_test_metadata() {
     assert_eq!(full, ["base-feature", "pkg-a/dsp", "pkg-b/queue"]);
     let s = run(&["--lane=doc", "-p", "pkg-a"]).expect("scoped");
     assert_eq!(s.features, ["pkg-a/dsp"]);
+    let excluded = run(&["--lane=doc", "--exclude", "pkg-b"]).expect("excluded");
+    assert_eq!(excluded.features, ["pkg-a/dsp"]);
 
     write_pkg("pkg-a", "", "missing");
     let e = format!(
@@ -2067,4 +2091,342 @@ fn doc_lane_applies_and_validates_package_doc_test_metadata() {
         run(&["--lane=doc", "-p", "no-such-pkg"]).expect_err("pkg")
     );
     assert!(u.contains("no-such-pkg"), "{u}");
+}
+
+#[test]
+fn doc_lane_rejects_a_built_binary_with_a_broken_readme_invocation() {
+    let temp = TempDir::new().expect("README workspace");
+    let root = temp.path();
+    fs::create_dir(root.join("src")).expect("source directory");
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname='readme-cli'\nversion='0.1.0'\nedition='2024'\n[workspace]\n",
+    )
+    .expect("manifest");
+    fs::write(root.join("src/lib.rs"), "").expect("library");
+    fs::write(
+        root.join("src/main.rs"),
+        "fn main() { std::process::exit(23); }\n",
+    )
+    .expect("binary rejects the documented invocation");
+    fs::write(
+        root.join("README.md"),
+        "```sh,doctest\ncargo run --quiet --offline --bin readme-cli -- broken\n```\n",
+    )
+    .expect("documented invocation");
+    let project = readme_project(root);
+    let request = request_of(&["--lane=doc", "--flash=off"]).expect("doc request");
+    let error = command::run_lane(
+        &project.test,
+        root,
+        "doc",
+        &request,
+        test_targets_for_platform,
+    )
+    .expect_err("a failed README invocation must fail the doc lane");
+    assert!(format!("{error:#}").contains("README.md"), "{error:#}");
+    assert_eq!(
+        error
+            .downcast_ref::<ChildFailure>()
+            .expect("native child failure")
+            .exit_code(),
+        23
+    );
+}
+
+#[test]
+fn doc_lane_executes_binary_only_examples_in_the_selected_packages() {
+    let temp = TempDir::new().expect("binary workspace");
+    let root = temp.path();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers=['good','other']\nresolver='3'\n",
+    )
+    .expect("workspace");
+    for (name, readme, main, invocation) in [
+        (
+            "good",
+            "GUIDE.md",
+            "fn main() { assert_eq!(std::env::args().nth(1).as_deref(), Some(\"verify\")); std::fs::write(\"executed\", b\"verified\").unwrap(); }",
+            "cargo run --quiet --offline -p good -- verify",
+        ),
+        (
+            "other",
+            "README.md",
+            "fn main() { std::process::exit(29); }",
+            "cargo run --quiet --offline -p other | cat",
+        ),
+    ] {
+        let package = root.join(name);
+        fs::create_dir_all(package.join("src")).expect("package directory");
+        fs::write(
+            package.join("Cargo.toml"),
+            format!(
+                "[package]\nname='{name}'\nversion='0.1.0'\nedition='2024'\nreadme='{readme}'\n"
+            ),
+        )
+        .expect("package manifest");
+        fs::write(package.join("src/main.rs"), main).expect("binary source");
+        fs::write(
+            package.join(readme),
+            format!("```sh,doctest\n{invocation}\n```\n"),
+        )
+        .expect("canonical README invocation");
+    }
+    let project = readme_project(root);
+    let run = |package: &str| {
+        let request = request_of(&["--lane=doc", "-p", package]).expect("package request");
+        command::run_lane(
+            &project.test,
+            root,
+            "doc",
+            &request,
+            test_targets_for_platform,
+        )
+    };
+    run("good").expect("a binary-only package runs without a library target");
+    assert_eq!(
+        fs::read(root.join("executed")).expect("README command ran"),
+        b"verified"
+    );
+    let error = run("other").expect_err("selecting the failing package must fail");
+    assert_eq!(
+        error
+            .downcast_ref::<ChildFailure>()
+            .expect("native child failure")
+            .exit_code(),
+        29
+    );
+    fs::write(
+        root.join("good/GUIDE.md"),
+        "```sh\ncargo run -p good\n```\n",
+    )
+    .expect("remove executable binding");
+    let error = run("good").expect_err("an unchecked binary README cannot pass an empty doc run");
+    assert!(error.to_string().contains("GUIDE.md"), "{error:#}");
+}
+
+fn readme_project(root: &Path) -> ProjectConfig {
+    let mut project = synthetic_project();
+    project.test.features.clear();
+    project.test.lanes.insert(
+        "doc".to_owned(),
+        TestLaneConfig {
+            default_flash: Some(false),
+            cargo: TestCargoOptions {
+                workspace: true,
+                ..TestCargoOptions::default()
+            },
+            runner: TestRunner::Cargo(TestCargoRunner {
+                doc: true,
+                ..TestCargoRunner::default()
+            }),
+            env: BTreeMap::from([(
+                "CARGO_TARGET_DIR".to_owned(),
+                root.join("target").to_string_lossy().into_owned(),
+            )]),
+            ..TestLaneConfig::default()
+        },
+    );
+    project
+}
+
+#[test]
+fn doc_lane_excludes_the_same_packages_from_rustdoc_and_native_examples() {
+    let temp = TempDir::new().expect("documentation workspace");
+    let root = temp.path();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers=['kept','excluded']\nresolver='3'\n",
+    )
+    .expect("workspace");
+    for name in ["kept", "excluded"] {
+        let package = root.join(name);
+        fs::create_dir_all(package.join("src")).expect("package directory");
+        fs::write(
+            package.join("Cargo.toml"),
+            format!("[package]\nname='{name}'\nversion='0.1.0'\nedition='2024'\n"),
+        )
+        .expect("manifest");
+        fs::write(
+            package.join("src/main.rs"),
+            format!("fn main() {{ std::fs::write(\"executed-{name}\", b\"checked\").unwrap(); }}"),
+        )
+        .expect("binary");
+        fs::write(
+            package.join("src/lib.rs"),
+            format!(
+                "//! ```rust\n//! std::fs::write({:?}, b\"checked\").unwrap();\n//! ```\n",
+                root.join(format!("rustdoc-{name}"))
+            ),
+        )
+        .expect("library");
+        fs::write(
+            package.join("README.md"),
+            format!("```sh,doctest\ncargo run --quiet --offline -p {name}\n```\n"),
+        )
+        .expect("README");
+    }
+    let project = readme_project(root);
+    for selection in [
+        vec!["--exclude", "excluded"],
+        vec!["--exclude=excluded"],
+        vec!["--workspace", "--exclude", "excluded"],
+        vec!["-pkept"],
+        vec!["--package=kept"],
+    ] {
+        let mut args = vec!["--lane=doc"];
+        args.extend(selection);
+        let owned_args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        let (resolved, passthrough) =
+            resolve_lane_for_workspace(&project, root, &owned_args, test_targets_for_platform)
+                .expect("resolved documentation selection");
+        assert!(
+            passthrough.is_empty(),
+            "doc arguments were not consumed: {passthrough:?}"
+        );
+        let rendered = args_of(
+            &resolved
+                .command(NextestAction::Run, &passthrough)
+                .expect("render rustdoc command"),
+        );
+        if args.iter().any(|arg| arg.starts_with("--exclude")) {
+            assert!(resolved.cargo.workspace);
+            assert_eq!(resolved.cargo.exclude, ["excluded"]);
+            assert_eq!(
+                rendered,
+                ["test", "--doc", "--workspace", "--exclude", "excluded"]
+            );
+        } else {
+            assert!(!resolved.cargo.workspace);
+            assert_eq!(resolved.cargo.packages, ["kept"]);
+            assert!(resolved.cargo.exclude.is_empty());
+            assert_eq!(rendered, ["test", "--doc", "-p", "kept"]);
+        }
+        let request = request_of(&args).expect("doc request");
+        command::run_lane(
+            &project.test,
+            root,
+            "doc",
+            &request,
+            test_targets_for_platform,
+        )
+        .expect("only the selected package's documentation runs");
+        assert_eq!(
+            fs::read(root.join("executed-kept")).expect("kept example ran"),
+            b"checked"
+        );
+        assert_eq!(
+            fs::read(root.join("rustdoc-kept")).expect("kept rustdoc ran"),
+            b"checked"
+        );
+        assert!(
+            !root.join("executed-excluded").exists(),
+            "excluded README ran"
+        );
+        assert!(
+            !root.join("rustdoc-excluded").exists(),
+            "excluded rustdoc ran"
+        );
+        fs::remove_file(root.join("executed-kept")).expect("reset marker");
+        fs::remove_file(root.join("rustdoc-kept")).expect("reset rustdoc marker");
+    }
+}
+
+#[test]
+fn doc_lane_rejects_unsupported_arguments_before_binary_examples() {
+    let temp = TempDir::new().expect("binary workspace");
+    let root = temp.path();
+    fs::create_dir(root.join("src")).expect("source directory");
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname='readme-cli'\nversion='0.1.0'\nedition='2024'\n[workspace]\n",
+    )
+    .expect("manifest");
+    fs::write(
+        root.join("src/main.rs"),
+        "fn main() { std::fs::write(\"executed\", b\"checked\").unwrap(); }",
+    )
+    .expect("binary");
+    fs::write(
+        root.join("README.md"),
+        "```sh,doctest\ncargo run --quiet --offline --bin readme-cli\n```\n",
+    )
+    .expect("README");
+    let mut project = readme_project(root);
+    let lane = &mut project.test.lanes.get_mut("doc").expect("doc lane").cargo;
+    lane.workspace = false;
+    lane.packages = vec!["readme-cli".to_owned()];
+    let run = |arguments: &[&str]| {
+        let mut args = vec!["--lane=doc"];
+        args.extend_from_slice(arguments);
+        let request = request_of(&args).expect("doc request");
+        command::run_lane(
+            &project.test,
+            root,
+            "doc",
+            &request,
+            test_targets_for_platform,
+        )
+    };
+    run(&[]).expect("the native example is runnable");
+    fs::remove_file(root.join("executed")).expect("reset marker");
+    for args in [
+        vec!["--not-a-cargo-test-option"],
+        vec!["--no-run"],
+        vec!["--help"],
+        vec!["--package"],
+        vec!["--package="],
+        vec!["--exclude"],
+        vec!["--exclude="],
+        vec!["--profile="],
+        vec!["--exclude", "readme-cli"],
+        vec!["--workspace", "-p", "readme-cli"],
+        vec!["--narrow=package(=readme-cli)"],
+        vec!["--", "--list"],
+    ] {
+        run(&args).expect_err("unsupported arguments must fail before native execution");
+        assert!(!root.join("executed").exists(), "README ran with {args:?}");
+    }
+}
+
+#[test]
+fn doc_lane_does_not_execute_indented_literal_fences() {
+    let temp = TempDir::new().expect("literal workspace");
+    let root = temp.path();
+    fs::create_dir(root.join("src")).expect("source directory");
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname='readme-cli'\nversion='0.1.0'\nedition='2024'\n[workspace]\n",
+    )
+    .expect("manifest");
+    fs::write(
+        root.join("src/main.rs"),
+        "fn main() { std::fs::write(\"executed\", b\"checked\").unwrap(); }",
+    )
+    .expect("binary");
+    fs::write(root.join("README.md"), "```sh,doctest\ncargo run --quiet --offline --bin readme-cli\n```\n\n    ```sh,doctest\n    printf literal > indented\n    ```\n\n\t```bash,doctest\n\tprintf literal > tabbed\n\t```\n")
+        .expect("README");
+    let project = readme_project(root);
+    let request = request_of(&["--lane=doc"]).expect("doc request");
+    command::run_lane(
+        &project.test,
+        root,
+        "doc",
+        &request,
+        test_targets_for_platform,
+    )
+    .expect("the real fence runs");
+    assert_eq!(
+        fs::read(root.join("executed")).expect("real fence ran"),
+        b"checked"
+    );
+    assert!(
+        !root.join("indented").exists(),
+        "indented literal fence ran"
+    );
+    assert!(
+        !root.join("tabbed").exists(),
+        "tab-indented literal fence ran"
+    );
 }

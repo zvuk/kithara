@@ -169,7 +169,12 @@ impl ControlCapture {
         drop(recording);
         let retained = i64::from(marks.first().expect("capture has an initial mark").0)
             ..i64::from(marks.last().expect("capture has a final mark").0);
-        consumed::check_trace_negatives(self.item, first.deck.sample_rate, retained)
+        consumed::check_trace_negatives(
+            self.item,
+            first.deck.sample_rate,
+            retained,
+            usdt_trace::events(),
+        )
     }
 
     fn source_law(

@@ -12,6 +12,12 @@ Use the generic Just entry point:
 just tooling xtask <subcommand> [args...]
 ```
 
+CI compiles the native CLI and checks its documented invocation directly:
+
+```sh,doctest
+cargo run --locked --profile test-release -p xtask --bin xtask -- --help
+```
+
 All higher-level Just recipes that need xtask delegate to this entry point. It
 uses a worktree-local self-cache: a warm invocation runs an immutable cached
 binary directly, a stale invocation refreshes it once, and a missing cache uses

@@ -2251,7 +2251,12 @@ fn boundary_negative_controls(
     let info = before.source.expect("actual boundary source");
     let span = info.source_span.expect("actual boundary geometry");
     let at = frame(before.mark.expect("actual boundary mark").session);
-    let trace = super::consumed::check_trace_negatives(u64::from(*item), RATE, at..at + 1);
+    let trace = super::consumed::check_trace_negatives(
+        u64::from(*item),
+        RATE,
+        at..at + 1,
+        usdt_trace::events(),
+    );
     let mut wrong_item = after.clone();
     wrong_item.0.track.item = *data
         .selected_items

@@ -524,6 +524,15 @@ fn linux_doc_is_a_gate_in_full_scope_and_absent_from_branch() {
         !kinds.contains(&"branch"),
         "linux-doc must stay off draft branch pushes"
     );
+    let steps = lane["steps"].as_array().expect("documentation steps");
+    assert_eq!(strings(&steps[0]["args"]), ["test", "run", "--lane=doc"]);
+    assert_eq!(
+        strings(&steps[1]["args"]),
+        ["test", "run", "--lane=binary-doc"]
+    );
+    let binary = &config["test"]["lanes"]["binary-doc"];
+    assert_eq!(strings(&binary["cargo"]["packages"]), ["kithara-fuzz"]);
+    assert_eq!(binary["runner"]["cargo"]["doc"].as_bool(), Some(true));
 }
 
 /// The product suite is what a `test run` naming no lane runs. Every lane a
