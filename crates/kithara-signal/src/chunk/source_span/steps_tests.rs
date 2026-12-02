@@ -293,3 +293,95 @@ fn oracle_parity_smoke(#[case] span: SourceSpan) {
     assert_span_matches_oracle(span, 4, "smoke");
     assert_mapping_matches_oracle(mapping_of(span), 16, "smoke-mapping");
 }
+
+enum BoundaryExpectation {
+    /// B5: `RationalSteps` with `denominator > (u128::MAX / 2) + 1` where
+    /// `rest + step_rest >= 2^128` carries cleanly without panic or wrap.
+    RationalExactCarry { steps: usize },
+}
+
+fn exact_rational_carry_sequence(rational: Rational, count: usize) -> Vec<Option<(u64, u64, u64)>> {
+    let den = rational.denominator.get();
+    let scale = den.to_f64().expect("denominator f64");
+    let mut whole = rational.numerator / den;
+    let mut rest = rational.numerator % den;
+    let mut step = rational.step;
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        let frame = u64::try_from(whole).ok();
+        let fraction = if rest == 0 {
+            0.0
+        } else {
+            rest.to_f64().expect("rest f64") / scale
+        };
+        let advance = step.to_f64().expect("step f64") / scale;
+        let Some(frame) = frame else {
+            out.push(None);
+            continue;
+        };
+        let step_whole = step / den;
+        let step_rest = step % den;
+        let (sum_lo, overflow) = rest.overflowing_add(step_rest);
+        let (next_rest, carry) = if overflow {
+            (sum_lo.wrapping_sub(den), 1u128)
+        } else if sum_lo >= den {
+            (sum_lo - den, 1u128)
+        } else {
+            (sum_lo, 0u128)
+        };
+        let Some(next_whole) = whole
+            .checked_add(step_whole)
+            .and_then(|value| value.checked_add(carry))
+        else {
+            out.push(None);
+            continue;
+        };
+        whole = next_whole;
+        rest = next_rest;
+        if rational.step_change != 0 {
+            let change = rational.step_change.unsigned_abs();
+            let next_step = if rational.step_change < 0 {
+                step.checked_sub(change)
+            } else {
+                step.checked_add(change)
+            };
+            let Some(next_step) = next_step else {
+                out.push(None);
+                continue;
+            };
+            step = next_step;
+        }
+        out.push(Some((frame, fraction.to_bits(), advance.to_bits())));
+    }
+    out
+}
+
+fn b5_rational_headroom_carry_mapping() -> Mapping {
+    Mapping::Rational(Rational {
+        numerator: (1u128 << 127) + (1u128 << 120),
+        denominator: nz128(u128::MAX),
+        step: (1u128 << 127) + (1u128 << 121),
+        step_change: 17,
+    })
+}
+
+#[kithara::test]
+#[case::b5_rational_headroom_carry(
+    b5_rational_headroom_carry_mapping(),
+    BoundaryExpectation::RationalExactCarry { steps: 8 }
+)]
+fn non_bit_exact_boundary(#[case] mapping: Mapping, #[case] expectation: BoundaryExpectation) {
+    match expectation {
+        BoundaryExpectation::RationalExactCarry { steps } => {
+            let Mapping::Rational(rational) = mapping else {
+                panic!("expected rational mapping for B5");
+            };
+            let expected = exact_rational_carry_sequence(rational, steps);
+            let mut actual = SourceSteps::new(mapping).expect("B5 cursor should construct");
+            for (idx, want) in expected.into_iter().enumerate() {
+                let got = step_bits(actual.next_step());
+                assert_eq!(got, want, "B5 mismatch at step {idx}");
+            }
+        }
+    }
+}
