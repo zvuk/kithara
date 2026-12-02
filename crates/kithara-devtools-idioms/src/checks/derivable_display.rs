@@ -1,17 +1,23 @@
 use anyhow::Result;
 use kithara_devtools_ratchet::{fix::FixOutcome, violation::Violation};
 
-use super::{Check, Context, derivable_support, derivable_support::Kind};
+use super::{Check, Context, Fixer, derivable_support, derivable_support::Kind};
 
 pub(crate) struct DerivableDisplay;
 
-impl Check for DerivableDisplay {
-    fn fix(&self, ctx: &Context<'_>) -> Result<FixOutcome> {
+impl DerivableDisplay {
+    fn apply_fix(ctx: &Context<'_>) -> Result<FixOutcome> {
         derivable_support::fix(
             ctx,
             Kind::Display,
             ctx.config.thresholds.derivable_display.enabled,
         )
+    }
+}
+
+impl Check for DerivableDisplay {
+    fn fixer(&self) -> Option<Fixer> {
+        Some(Self::apply_fix)
     }
     fn id(&self) -> &'static str {
         Kind::Display.id()

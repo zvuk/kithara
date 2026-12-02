@@ -21,7 +21,7 @@ use syn::{
     visit::{self, Visit},
 };
 
-use super::{Check, Context};
+use super::{Check, Context, Fixer};
 
 pub(crate) mod consts {
     pub(crate) const ID: &str = "const_locality";
@@ -29,8 +29,8 @@ pub(crate) mod consts {
 
 pub(crate) struct ConstLocality;
 
-impl Check for ConstLocality {
-    fn fix(&self, ctx: &Context<'_>) -> Result<FixOutcome> {
+impl ConstLocality {
+    fn apply_fix(ctx: &Context<'_>) -> Result<FixOutcome> {
         let mut outcome = FixOutcome::default();
         for file in analyze(ctx)? {
             let Some(src) = ctx.scan.source(&file.path) else {
@@ -56,6 +56,12 @@ impl Check for ConstLocality {
             }
         }
         Ok(outcome)
+    }
+}
+
+impl Check for ConstLocality {
+    fn fixer(&self) -> Option<Fixer> {
+        Some(Self::apply_fix)
     }
 
     fn id(&self) -> &'static str {

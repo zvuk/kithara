@@ -27,15 +27,16 @@ count printed ahead of it.
   apply their own tools' machine-applicable suggestions.
 - `just ci audit --autofix` runs the whole chain before the read-only audit.
 
-| Namespace | Check | Rewrite |
-| --- | --- | --- |
-| `style` | `comment_hygiene` | promotes a comment above an item to `///`, deletes every other reported prose comment |
-| `style` | `struct_field_order`, `struct_init_order`, `trait_item_order` | reorders declarations and literals |
-| `style` | `qualified_path_depth` | trades a deep path for the `use` that shortens it |
-| `idioms` | `derivable_from`, `derivable_display`, `derivable_error`, `derivable_deref`, `derivable_getter`, `derivable_delegation` | collapses a hand-written impl onto an existing derive or delegation macro |
-| `idioms` | `derivable_ranged` | detect-only: choose the range and clamp policy at the type declaration |
-| `idioms` | `derivable_built_default`, `derivable_patch`, `derivable_phase` | collapses builder-backed defaults, verbose patch attributes, and closed typestate impls onto the owning derive |
-| `arch` | `dead_exports` | deletes an unused export (needs `--apply`) |
+Warnings and errors include an autofix footnote when a check exposes an
+automatic rewrite. Use that command as the source of fix availability; a
+recommendation to use a derive does not itself mean a fixer exists. Ratchet
+Markdown reports retain the footnote, and JSON findings carry the optional
+`autofix` command. Read-only checks have no repair footnote.
+
+A fixer can conservatively skip an unsupported occurrence and report its reason.
+Apply the supported fixes first, review the diff, then inspect the remaining
+findings and skips before assigning manual work. Native tool footnotes follow
+their replacement or machine-applicability information.
 
 Every `--fix` refuses to run on a dirty tree. Commit first, so the diff holds only
 what the tool did; `--allow-dirty` mixes its edits into yours. The three lint

@@ -13,6 +13,14 @@ fn fixture(case: &str) -> (Report, Baseline, Vec<&'static str>) {
     match case {
         "empty" => return (report, baseline, Vec::new()),
         "success" => {}
+        "autofix" => {
+            let command = "just lint example --check fixable --fix";
+            report.extend([
+                Violation::warn("fixable", "a.rs", "warning").with_autofix(command.to_owned()),
+                Violation::deny("fixable", "b.rs", "error").with_autofix(command.to_owned()),
+                Violation::warn("readonly", "c.rs", "manual repair"),
+            ]);
+        }
         "violations" => {
             let repeated = Violation::deny("alpha", "b.rs", "repeated deny");
             report.extend([
@@ -54,6 +62,7 @@ fn reports_preserve_cli_output() {
             (namespace != "arch").then_some(namespace),
         );
         println!("REPORT_END");
+        report::print_ratchet_failures(&diff);
         return;
     }
 
@@ -91,4 +100,62 @@ fn reports_preserve_cli_output() {
             assert_eq!(report, expected[namespace], "{namespace}.{case}");
         }
     }
+}
+
+#[test]
+fn autofix_hints_reach_human_and_structured_reports() {
+    let (report, baseline, ran) = fixture("autofix");
+    let diff = baseline.diff(&report.violations);
+    let command = report
+        .violations
+        .iter()
+        .find_map(|finding| finding.autofix.as_deref())
+        .unwrap();
+    let json: serde_json::Value =
+        serde_json::from_str(&report::render_json(&report, &ran, &diff)).unwrap();
+    let findings = json["violations"].as_array().unwrap();
+    for finding in findings {
+        assert_eq!(
+            finding.get("autofix").is_some(),
+            finding["check"] == "fixable"
+        );
+        let decoded: Violation = serde_json::from_value(finding.clone()).unwrap();
+        assert_eq!(decoded.autofix.is_some(), finding["check"] == "fixable");
+        if finding["check"] == "fixable" {
+            assert_eq!(decoded.autofix.as_deref(), Some(command));
+        }
+    }
+    assert!(report::render_markdown(&report, &ran, &diff).contains(command));
+
+    let output = Command::new(env::current_exe().unwrap())
+        .args(["--exact", "reports_preserve_cli_output", "--nocapture"])
+        .env("KITHARA_REPORT_FIXTURE", "style.autofix")
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(
+        stdout.matches(command).count(),
+        1,
+        "one hint per check group"
+    );
+    assert_eq!(
+        stderr.matches(command).count(),
+        1,
+        "denied finding keeps its hint"
+    );
+    assert_eq!(report.warn_count(), 2);
+    assert_eq!(report.deny_count(), 1);
+}
+
+#[test]
+fn autofix_guidance_is_not_stored_in_analysis_cache_records() {
+    let finding = Violation::warn("example", "example.rs", "finding")
+        .with_autofix("just lint example --fix".to_owned());
+    let stored = serde_json::to_value(&finding).unwrap();
+    assert!(stored.get("autofix").is_none());
+    let restored: Violation = serde_json::from_value(stored).unwrap();
+    assert!(restored.autofix.is_none());
 }

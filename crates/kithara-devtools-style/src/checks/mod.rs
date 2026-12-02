@@ -23,4 +23,4 @@ pub(crate) mod struct_init_order;
 pub(crate) mod thin_module_dir;
 pub(crate) mod trait_item_order;
 
-pub(crate) use registry::{Check, Context, registry};
+pub(crate) use registry::{Check, Context, Fixer, registry};

@@ -11,7 +11,11 @@ use serde::Deserialize;
 use crate::{
     Ctx,
     ast_rules::{Rules, excluded_globs, filter_file_paths, source_paths, test_module_globs},
-    common::{exclude::cfg_test_byte_ranges, report::print_check_block, walker::matches_any},
+    common::{
+        exclude::cfg_test_byte_ranges,
+        report::{print_autofix, print_check_block},
+        walker::matches_any,
+    },
     util::ensure_clean_tree,
     verdict::NotClean,
 };
@@ -48,6 +52,7 @@ struct Match {
     rule_id: String,
     severity: String,
     metadata: Option<RuleMetadata>,
+    replacement: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -174,6 +179,7 @@ fn parse_into(stdout: &str, by_rule: &mut BTreeMap<String, RuleGroup>) -> Result
             "inconsistent severity for ast-grep category {rule_id}",
         );
         entry.hits.push(Hit {
+            autofix: m.replacement.is_some(),
             file: m.file,
             rule_id: m.rule_id,
             column: m.range.start.column + 1,
@@ -307,6 +313,7 @@ fn run_grouped(args: &AstGrepArgs, ctx: &Ctx) -> Result<()> {
                     group.message.trim(),
                 );
             }
+            print_autofix(group.autofix_hint());
         }
     } else {
         print_grouped(&by_rule);
@@ -325,7 +332,17 @@ struct RuleGroup {
     hits: Vec<Hit>,
 }
 
+impl RuleGroup {
+    fn autofix_hint(&self) -> Option<&'static str> {
+        self.hits
+            .iter()
+            .any(|hit| hit.autofix)
+            .then_some("just lint ast-grep --fix")
+    }
+}
+
 struct Hit {
+    autofix: bool,
     file: String,
     rule_id: String,
     column: u32,
@@ -372,6 +389,9 @@ fn print_failing_rules(groups: &BTreeMap<String, RuleGroup>, strict: bool) -> us
         for h in &group.hits {
             eprintln!("      ▸ {}:{}:{}", h.file, h.line, h.column);
         }
+        if let Some(command) = group.autofix_hint() {
+            eprintln!("      {}", crate::common::report::autofix_note(command));
+        }
     }
     total
 }
@@ -405,6 +425,7 @@ fn print_grouped(groups: &BTreeMap<String, RuleGroup>) {
                 (location, None)
             }),
         );
+        print_autofix(group.autofix_hint());
     }
 
     println!();
@@ -424,6 +445,29 @@ mod tests {
 
     use super::{AstGrepArgs, parse_into, run_grouped};
     use crate::{Ctx, common::project::ProjectConfig};
+
+    #[test]
+    fn autofix_hint_requires_a_remaining_native_replacement() {
+        for replacement in [None, Some("43"), Some("")] {
+            let mut value = serde_json::json!({
+                "file": "example.rs", "message": "number", "ruleId": "example", "severity": "warning",
+                "range": {"byteOffset": {"start": 0}, "start": {"column": 0, "line": 0}}
+            });
+            if let Some(text) = replacement {
+                value["replacement"] = text.into();
+            }
+            let mut groups = BTreeMap::new();
+            parse_into(&value.to_string(), &mut groups).unwrap();
+            let group = groups.get_mut("example").unwrap();
+            assert_eq!(group.autofix_hint().is_some(), replacement.is_some());
+            value.as_object_mut().unwrap().remove("replacement");
+            parse_into(&value.to_string(), &mut groups).unwrap();
+            let group = groups.get_mut("example").unwrap();
+            group.hits.retain(|hit| !hit.autofix);
+            assert!(!group.hits.is_empty());
+            assert!(group.autofix_hint().is_none());
+        }
+    }
 
     fn grouped_fixture(source: &str, severity: &str) -> (tempfile::TempDir, Ctx, AstGrepArgs) {
         let root = tempdir().expect("tempdir");

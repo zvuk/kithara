@@ -47,7 +47,27 @@ pub(crate) fn run(args: &TyposArgs, ctx: &Ctx) -> Result<()> {
     }
     let status = cmd.status()?;
     if !status.success() {
+        if let Some(command) = autofix_hint(status.code()) {
+            eprintln!("{}", crate::common::report::autofix_note(command));
+        }
         return Err(NotClean::reported("typos"));
     }
     Ok(())
+}
+
+fn autofix_hint(exit_code: Option<i32>) -> Option<&'static str> {
+    (exit_code == Some(2)).then_some("just lint typos --fix")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::autofix_hint;
+
+    #[test]
+    fn autofix_is_offered_only_for_misspelling_findings() {
+        assert!(autofix_hint(Some(2)).is_some());
+        for code in [None, Some(0), Some(1), Some(78)] {
+            assert!(autofix_hint(code).is_none());
+        }
+    }
 }

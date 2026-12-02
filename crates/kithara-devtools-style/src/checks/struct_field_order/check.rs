@@ -13,7 +13,7 @@ use syn::{
 };
 
 use super::{
-    super::{Check, Context},
+    super::{Check, Context, Fixer},
     safety::{self, OrderSafety},
 };
 use crate::config::StructFieldOrderConfig;
@@ -24,8 +24,8 @@ pub(crate) mod consts {
 
 pub(crate) struct StructFieldOrder;
 
-impl Check for StructFieldOrder {
-    fn fix(&self, ctx: &Context<'_>) -> Result<FixOutcome> {
+impl StructFieldOrder {
+    fn apply_fix(ctx: &Context<'_>) -> Result<FixOutcome> {
         let cfg = &ctx.config.thresholds.struct_field_order;
         let closed_root = safety::closed_workspace_root(ctx);
         let mut outcome = FixOutcome::default();
@@ -56,6 +56,12 @@ impl Check for StructFieldOrder {
             }
         }
         Ok(outcome)
+    }
+}
+
+impl Check for StructFieldOrder {
+    fn fixer(&self) -> Option<Fixer> {
+        Some(Self::apply_fix)
     }
 
     fn id(&self) -> &'static str {
