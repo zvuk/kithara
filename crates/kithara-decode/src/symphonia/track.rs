@@ -52,8 +52,7 @@ pub(super) fn build_track_info(
     let extra_data = codec_params
         .extra_data
         .as_ref()
-        .map(|d| d.to_vec())
-        .unwrap_or_default();
+        .map_or_else(Default::default, |d| d.to_vec());
     let duration =
         calculate_track_duration(track, codec, format).map(crate::DecoderDuration::RawLength);
 
@@ -63,10 +62,17 @@ pub(super) fn build_track_info(
         extra_data,
         channels,
         sample_rate,
-        gapless: (codec == AudioCodec::Opus).then_some(crate::GaplessInfo {
-            leading_frames: u64::from(track.delay.unwrap_or(0)),
-            trailing_frames: u64::from(track.padding.unwrap_or(0)),
-        }),
+        gapless: (codec == AudioCodec::Opus)
+            .then(|| {
+                Some(crate::gapless::DeclaredGapless {
+                    info: crate::GaplessInfo {
+                        leading_frames: u64::from(track.delay.unwrap_or(0)),
+                        trailing_frames: u64::from(track.padding.unwrap_or(0)),
+                    },
+                    rate: std::num::NonZeroU32::new(sample_rate)?,
+                })
+            })
+            .flatten(),
     })
 }
 

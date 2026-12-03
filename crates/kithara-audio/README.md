@@ -23,26 +23,48 @@ crate. Host-rate changes rebuild the decoder without reopening the source.
 ## Usage
 
 ```rust
-use kithara_audio::{
-    Audio, AudioConfig, AudioDecoderConfig, DecoderResamplerSettings, ResamplerQuality,
-};
-use kithara_decode::GaplessMode;
+use kithara_assets::AssetStore;
+use kithara_audio::{Audio, AudioConfig, AudioRead, AudioSession, ChunkOutcome, NoResamplerBackend};
+use kithara_bufpool::{OverallBudget, Pool, PoolConfig, PoolSlot};
+use kithara_file::{File, FileConfig, FileSrc};
+use kithara_platform::{sync::Arc, tokio::{runtime::Builder, task::yield_now}};
+use kithara_stream::WorkerWake;
 
-let decoder_config = AudioDecoderConfig::builder()
-    .gapless_mode(GaplessMode::CodecPriming)
-    .resampler(
-        DecoderResamplerSettings::builder()
-            .quality(ResamplerQuality::High)
-            .build(),
-    )
-    .build();
-let audio_config = AudioConfig::for_stream(hls_config)
-    .host_sample_rate(sample_rate)
-    .decoder(decoder_config)
-    .build();
+#[derive(Pool)]
+struct AppPools { bytes: PoolSlot<u8>, samples: PoolSlot<f32> }
+struct NoopWake;
+impl WorkerWake for NoopWake { fn defer(&self) {} fn wake(&self) {} }
 
-let mut audio = Audio::prepare(audio_config, worker_wake, pools).await?;
-let activity_writer = audio.take_activity_writer();
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let path = std::env::temp_dir().join(format!("kithara-audio-{}.wav", std::process::id()));
+    let mut wav = Vec::from(*b"RIFF\x24\x01\0\0WAVEfmt \x10\0\0\0\x01\0\x02\0\x44\xac\0\0\x10\xb1\x02\0\x04\0\x10\0data\0\x01\0\0");
+    for i in 0..128 { wav.extend_from_slice(&(((i as f32 * 0.2).sin() * 8_000.0) as i16).to_le_bytes()); }
+    std::fs::write(&path, &wav)?;
+
+    let cfg = || PoolConfig::builder().max_buffers(64).build();
+    let pools = AppPools::builder(OverallBudget(16 * 1024 * 1024)).bytes(cfg()).samples(cfg()).build()?;
+    let store = AssetStore::builder(pools.clone()).build();
+    let audio_cfg = AudioConfig::<File<AppPools>, NoResamplerBackend>::for_stream(
+        FileConfig::for_src(FileSrc::Local(path.clone())).store(store).build(),
+    ).build();
+
+    let res: Result<(u32, u16, u64), Box<dyn std::error::Error>> = Builder::new_current_thread().enable_all().build()?.block_on(async move {
+        let mut audio = Audio::prepare(audio_cfg, Arc::new(NoopWake), pools).await?;
+        let _writer = audio.take_activity_writer();
+        let (spec, mut frames) = (audio.spec(), 0_u64);
+        loop {
+            match audio.next_chunk()? {
+                ChunkOutcome::Chunk(c) => frames += u64::from(c.meta.frames),
+                ChunkOutcome::Pending { .. } => yield_now().await,
+                ChunkOutcome::Eof { .. } => break,
+            }
+        }
+        Ok((spec.sample_rate.get(), spec.channels, frames))
+    });
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(res?, (44_100, 2, 64));
+    Ok(())
+}
 ```
 
 ## Key Types
@@ -60,51 +82,19 @@ let activity_writer = audio.take_activity_writer();
 
 ## Features
 
-<table>
-
-<tr><th>Feature</th><th>Default</th><th>Effect</th></tr>
-
-<tr><td><code>default</code></td><td>yes</td><td><code>symphonia</code> + <code>resample-rubato</code> + <code>client-reqwest</code> + <code>tls-rustls</code></td></tr>
-
-<tr><td><code>symphonia</code></td><td>yes</td><td>Symphonia software decoder path via <code>kithara-decode/symphonia</code></td></tr>
-
-<tr><td><code>resample-rubato</code></td><td>yes</td><td>Rubato sample-rate conversion via <code>kithara-resampler/resample-rubato</code>; <code>resample-glide</code> selects the Glide backend instead</td></tr>
-
-<tr><td><code>client-reqwest</code></td><td>yes</td><td>Forward the default HTTP backend selection to network-reaching deps</td></tr>
-
-<tr><td><code>tls-rustls</code></td><td>yes</td><td>Forward rustls TLS selection to network-reaching deps</td></tr>
-
-<tr><td><code>apple</code></td><td>no</td><td>Apple AudioToolbox hardware decoder via <code>kithara-decode/apple</code></td></tr>
-
-<tr><td><code>android</code></td><td>no</td><td>Android <code>MediaExtractor</code>/<code>MediaCodec</code> via <code>kithara-decode/android</code></td></tr>
-
-<tr><td><code>fdk-aac</code></td><td>no</td><td>Enable libfdk-aac HE-AAC v1/v2 decode in the software path</td></tr>
-
-<tr><td><code>client-wreq</code></td><td>no</td><td>Forward the native <code>wreq</code> HTTP backend selection to network-reaching deps</td></tr>
-
-<tr><td><code>tls-native</code></td><td>no</td><td>Forward native TLS selection to network-reaching deps</td></tr>
-
-<tr><td><code>probe</code></td><td>no</td><td>USDT probes for tracing</td></tr>
-
-<tr><td><code>mock</code></td><td>no</td><td>Generated mocks for tests</td></tr>
-
-<tr><td><code>perf</code></td><td>no</td><td>Hotpath timing instrumentation</td></tr>
-
-<tr><td><code>memprof</code></td><td>no</td><td>Allocation tracking for profiling examples</td></tr>
-
-</table>
+- `symphonia` (default), `apple`, `apple-fused-src`, `android`, `webcodecs`,
+  `fdk-aac` — decoders, forwarded to `kithara-decode`.
+- `resample-rubato` (default), `resample-glide` — sample-rate converters.
+- `client-reqwest` (default), `client-wreq`, `tls-rustls` (default),
+  `tls-native` — HTTP and TLS, forwarded to network crates.
+- `mock`, `usdt` — test mocks and USDT probes.
 
 ## Integration
 
-`kithara-audio` sits between `kithara-decode` and playback consumers. The
-downloader lives in `kithara-stream`; audio consumes stream/storage contracts
-without reconstructing protocol policy. `kithara-signal` owns `AudioSpec`,
-`AudioChunkInfo`, `AudioChunk`, and pure sample/time math, while
-`kithara-bufpool` owns their pooled sample storage. This crate owns the runtime
-`AudioReader` and `AudioSource` protocols around those values. `kithara-play` composes the prepared
-source with `kithara-warp` and `kithara-stretch`; none of those playback
-transforms are owned here. `kithara-analysis` consumes this crate's decoded
-source and observer protocols; analysis itself is not owned here.
+Sits between `kithara-decode` and the player: it consumes `kithara-stream`
+sources and produces decoded chunks whose types come from `kithara-signal`.
+Tempo, effects, and output belong to `kithara-play` and below; waveform and
+beat analysis to `kithara-analysis`, which reads this crate's decoded source.
 
 See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-audio) for detailed threading, seek/recreate, and
 prepared-source contracts. Source analysis contracts are in

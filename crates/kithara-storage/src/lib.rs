@@ -26,3 +26,7 @@ pub use error::{StorageError, StorageResult};
 pub use resource::{OpenMode, ResourceStatus, WaitOutcome};
 pub use unified::StorageResource;
 mod consts;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

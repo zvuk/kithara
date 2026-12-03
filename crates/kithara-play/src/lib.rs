@@ -21,7 +21,7 @@ pub mod wasm;
 pub mod mock;
 
 pub use api::{
-    BpmInfo, DjEvent, EngineEvent, Equalizer, InterruptionKind, ItemRole, ItemStatus, MediaTime,
+    BpmInfo, DjEvent, EngineEvent, InterruptionKind, ItemRole, ItemStatus, MediaTime,
     PlaybackDirection, PlayerEvent, PlayerStatus, PortDescription, PortType, RouteChangeReason,
     RouteDescription, SessionBeat, SessionDuckingMode, SessionEvent, SessionTransportSnapshot,
     SlotId, StretchBackendKind, SyncUnavailable, Tempo, TempoError, TimeControlStatus, TimeRange,
@@ -30,26 +30,35 @@ pub use api::{
 pub use error::PlayError;
 pub use kithara_assets::{AssetLayout, DefaultLayout};
 pub use kithara_audio::SeekOutcome;
-pub use kithara_effects::{GainDb, eq::EqBandConfig};
+pub use kithara_effects::{
+    GainDb,
+    eq::EqBandConfig,
+    filter::{Cutoff, FilterKnob, FilterSettings, Q},
+};
 pub use kithara_net::Headers;
 pub use kithara_render::{
     CrossfadeCurve, CrossfadeSettings, CrossfadeSettingsPatch, CrossfadeSettingsPatchError,
     DispatcherProtocol, EngineLoad, EngineLoadSnapshot, InvalidCrossfade, LaneId, LoadRefusal,
-    PlayWorker, PlayWorkerConfig, PlayWorkerConfigPatch, ServiceClass, TrackConfig,
+    PlayWorker, PlayWorkerConfig, PlayWorkerConfigPatch, PlayerNode, ServiceClass, TrackConfig,
     bridge::{
-        CurveShape, CurveShapeError, DeckEqChange, DeckEvent, DeckMixSettings,
-        DeckMixSettingsChange, DeckPart, DeckProtocol, DeckRefusal, DeckSnapshot, EqSnapshot,
-        FadeDir, MixTapWriter, ParameterCurveError, ParameterKnot, PlaybackFault, Returned,
-        RtMetricsSnapshot, Slot, SlotGainProgram, SlotOutputSnapshot, SlotSnapshot, TrackClock,
+        CrossfaderGain, CurveShape, CurveShapeError, DeckEqChange, DeckEvent, DeckFxChange,
+        DeckMixSettings, DeckMixSettingsChange, DeckParameter, DeckPart, DeckProgram, DeckProtocol,
+        DeckRefusal, DeckSnapshot, EqSnapshot, FadeDir, FilterSnapshot, FxMix, FxTarget,
+        LayoutRevision, MixTapWriter, ParameterCurveError, ParameterKnot, ParameterSnapshot,
+        PlaybackFault, Returned, RtMetricsSnapshot, Slot, SlotGainProgram, SlotOutputSnapshot,
+        SlotSnapshot, TrackClock, Trim,
     },
     dispatch,
     rt::{
         BufferGeometryError, DeckMixerConfig, DeckMixerConfigPatch, DeckMixerConfigPatchError,
-        PlayerNode, StreamShape,
+        StreamShape,
     },
 };
 pub use kithara_sync::MIN_SPEED;
-pub use kithara_warp::{BeatGrid, BeatGridId, BeatGridSnapshot, StretchKind};
+pub use kithara_warp::{
+    BeatGrid, BeatGridId, BeatGridSnapshot, Pitch, PitchStep, Semitones, StretchKind, WarpControls,
+    WarpControlsChange,
+};
 pub use player::{
     Bound, DeckControl, DeckPass, HostedDeck, Outbox, Player, PlayerConfig, PlayerFactory,
     PlayerImpl, Position, SeekBatch, Settled, Track, TrackCommand, TrackFactory, TrackReceipt,
@@ -57,9 +66,13 @@ pub use player::{
     TrackStatus,
 };
 pub use resource::{
-    ArtifactDocument, ArtifactFetch, ArtifactLoadError, ArtifactSource, Cover, MAX_ARTIFACT_BYTES,
-    OpenedTrack, PlaybackResamplerBackend, Resource, ResourceConfig, ResourceLane, ResourceLoad,
-    ResourcePrep, ResourcePrepPatch, ResourceSrc, SourceType,
+    ArtifactDocument, ArtifactFetch, ArtifactLoadError, ArtifactRequest, ArtifactState, Cover,
+    MAX_ARTIFACT_BYTES, OpenedTrack, PlaybackResamplerBackend, Resource, ResourceConfig,
+    ResourceLane, ResourceLoad, ResourcePrep, ResourcePrepPatch, ResourceSrc, SourceType,
 };
 pub use session::{OutputSnapshot, PlayerId, SessionError, SessionOutputView, SessionSampleRate};
 mod consts;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

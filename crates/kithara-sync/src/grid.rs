@@ -86,12 +86,7 @@ impl TrackGrid {
         }
         if let Some(meter) = meter {
             for downbeat in &downbeats {
-                if downbeat
-                    .ordinal
-                    .saturating_sub(meter.origin_beat_ordinal)
-                    .rem_euclid(i64::from(meter.beats_per_bar.get()))
-                    != 0
-                {
+                if !meter.is_downbeat(downbeat.ordinal) {
                     return Err(TrackGridError::Meter {
                         beats_per_bar: meter.beats_per_bar.get(),
                         ordinal: downbeat.ordinal,
@@ -119,9 +114,9 @@ fn check_markers(beats: &[TrackBeat], duration: Option<f64>) -> Result<(), Track
             && beat.at > duration
         {
             return Err(TrackGridError::PastDuration {
+                duration,
                 ordinal: beat.ordinal,
                 seconds: beat.at,
-                duration,
             });
         }
         if previous.is_some_and(|before| beat.at <= before.at || beat.ordinal <= before.ordinal) {
@@ -158,6 +153,30 @@ mod tests {
 
     use super::*;
     use crate::{SourceGrid, SourceGridError};
+
+    #[kithara::test]
+    fn track_meter_phase_does_not_saturate() {
+        let beats: Vec<_> = (0..4_i32)
+            .map(|offset| TrackBeat {
+                at: 0.25 + f64::from(offset) * 0.5,
+                ordinal: i64::MIN + i64::from(offset),
+            })
+            .collect();
+        let meter = Some(Meter {
+            beats_per_bar: NonZeroU16::new(4).expect("bar"),
+            origin_beat_ordinal: i64::MAX,
+        });
+        assert!(matches!(
+            TrackGrid::new(beats.clone(), vec![beats[0]], meter, 120.0, None),
+            Err(TrackGridError::Meter { .. })
+        ));
+        let grid = TrackGrid::new(beats.clone(), vec![beats[3]], meter, 120.0, None)
+            .expect("the actual bar remains valid across the signed range");
+        assert_eq!(
+            boundary(&grid, Duration::ZERO),
+            Some(Duration::from_millis(1750))
+        );
+    }
 
     #[kithara::test]
     fn track_geometry_rejects_invalid_times_order_and_source_tempo() {

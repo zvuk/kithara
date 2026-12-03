@@ -1,76 +1,83 @@
 ---
 name: commit
-description: Lint, stage, and commit changes following project conventions. Use when the user asks to commit, save changes, or says "/commit". Analyzes changes, runs linters, groups unrelated changes into separate commits, and writes conventional commit messages.
+description: Use when linting, staging, and committing changes with Conventional Commits via just fmt and lint fast.
+metadata:
+  author: kithara-team
+  version: "1.0.0"
+  tags:
+    - kithara
+    - git
+    - commit
+    - lint
 ---
 
 # Commit
 
-## When to use
+Validate formatting and project gates, group coherent changes cleanly, and record Conventional Commits without bypassing hooks.
 
-- The user asks to commit changes, make a commit, save progress, or invokes `/commit`.
+## Purpose
 
-## Commit message conventions
+Use this skill when the user asks to commit changes, split uncommitted work into clean commits, or invoke commit workflows.
 
-This project uses **Conventional Commits** with optional scope:
+Do not use this skill to write PR descriptions (use `pr`) or push branches unasked.
 
+## Prerequisites
+
+- Working tree with staged or unstaged changes inside Kithara.
+- `just`, `cargo`, and `git` available on `PATH` (pre-commit hooks invoke `just lint fast`).
+
+## Instructions
+
+### 1. Inspect and group changes
+
+1. Run `git status` (never `-uall`) and `git diff` / `git diff --cached` to inventory touched files.
+1. Propose splitting changes into separate commits when intents are unrelated (e.g., core bugfix vs documentation/CI tweak) and confirm grouping with the user before staging if ambiguous.
+
+### 2. Run repository format and lint gates
+
+Use Kithara's `just` recipes matching `AGENTS.md` and `command-guard` (never raw `cargo fmt -p` or `cargo clippy -p`):
+
+```bash
+just fmt check
+just lint fast
 ```
-type(scope): short summary in lowercase
-```
 
-### Types
+- If `just fmt check` fails, run `just fmt` to apply deterministic formatting, inspect the resulting diff, and re-run `just fmt check`.
+- If `just lint fast` fails on newly introduced code, fix all reported errors before committing.
 
-| Type | When |
-|---|---|
-| `feat` | new feature or capability |
-| `fix` | bug fix |
-| `refactor` | restructuring without behavior change |
-| `docs` | documentation only |
-| `test` | test-only changes |
-| `chore` | tooling, CI, dependencies, config |
+### 3. Stage and commit cleanly
 
-### Scope
+1. Stage explicit file paths (`git add path/to/file`). Never run `git add -A` or `git add .`, and never stage `.env`, secrets, or unrelated user modifications.
+1. Follow **Conventional Commits** (`type(scope): imperative lowercase summary` under 72 chars, no trailing period; types: `feat`, `fix`, `refactor`, `docs`, `test`, `chore`; optional comma-separated crate/area scopes such as `hls,audio` or `tooling`).
+1. Pass commit messages via HEREDOC:
 
-- Scope matches the affected crate or area: `hls`, `audio`, `test-utils`, `ci`, `apple`, `play`, `stream`, etc.
-- Multiple scopes are comma-separated: `feat(hls,audio): ...`
-- Omit scope when the change spans many areas or is purely top-level.
-
-### Message body
-
-- Subject line: imperative mood, lowercase after prefix, no period, under 72 characters.
-- If the diff is non-trivial, add a blank line and a short body listing what changed and why.
-- Use a HEREDOC to pass the message to `git commit -m` for correct formatting.
-
-## Workflow
-
-1. **Inspect changes.** Run `git status` (never `-uall`) and `git diff` (staged + unstaged) to understand what changed.
-1. **Group by intent.** If changes serve different purposes (e.g., a feature + an unrelated lint fix), propose splitting into multiple commits. Ask the user to confirm before proceeding.
-1. **Run linters on changed files.**
-
-- `cargo fmt -p <crate> -- --check` for each affected crate.
-- If formatting fails, run `cargo fmt -p <crate>` to fix, then re-check.
-- `cargo clippy -p <crate> -- -D warnings` for each affected crate.
-- If clippy fails on a **pre-existing** issue unrelated to the current changes, note it but do not block the commit.
-- If clippy fails on **new code**, fix the issue before committing.
-
-1. **Stage files.** Add specific files by name. Never use `git add -A` or `git add .`.
-1. **Commit.** Write the message following the conventions above. Use a HEREDOC:
-
-```sh
+```bash
 git commit -m "$(cat <<'EOF'
-type(scope): subject line
+fix(hls): avoid duplicate segment fetch on seek
 
-Optional body.
+Cancels superseded range requests before scheduling the post-seek window.
 EOF
 )"
 ```
 
-1. **Verify.** Run `git status` after the commit to confirm a clean state or remaining changes.
-1. If the pre-commit hook fails, fix the issue and create a **new** commit (do not amend).
+1. Verify clean state with `git status --short`. Never pass `--no-verify`, never `--amend` unasked, and never `git push` unless explicitly requested.
 
-## Rules
+## Examples
 
-- Never amend unless the user explicitly asks.
-- Never push unless the user explicitly asks.
-- Never skip hooks (`--no-verify`).
-- Never commit files that likely contain secrets (`.env`, credentials, keys).
-- Do not stage unrelated changes into the same commit without user approval.
+- **Should trigger — multi-intent split before committing**:
+  User: *"Commit my work."* (`git status` shows edits in `crates/kithara-hls/src/loader.rs` and `docs/guides/tooling.md`).
+  Action: Run `just fmt check && just lint fast`, propose two separate commits (`fix(hls): ...` and `docs(tooling): ...`), stage explicit paths per commit, verify with `git status --short`.
+- **Should trigger — formatting check fixes before commit**:
+  `just fmt check` fails -> run `just fmt` -> re-run `just lint fast` -> stage and commit.
+- **Should NOT trigger — PR body generation**:
+  *"Write a PR description for this branch"* -> use `pr`.
+
+## Limitations
+
+- `just lint fast` intentionally omits `xtask` unit tests (`just lint gate`), because pre-commit hooks set `GIT_DIR` in the environment. Run `just lint gate` separately outside a commit hook before merging.
+
+## Troubleshooting
+
+- **Pre-commit hook fails after staging**: Fix all reported diagnostics, stage the fix, and create a **new** commit rather than using `--amend` unless requested.
+- **`command-guard` rejects raw `cargo fmt -p` or `cargo clippy -p`**: Switch immediately to `just fmt`, `just fmt check`, `just check clippy`, or `just lint fast`.
+- **Pre-existing failure outside touched files**: Report the exact failure clearly to the user; do not silence lints with `#[allow(...)]` or baseline entries, and do not bypass hooks with `--no-verify`.

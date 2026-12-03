@@ -1,6 +1,6 @@
 use std::{
-    collections::BTreeMap,
-    path::Path,
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
     process::{Command, Output, Stdio},
 };
 
@@ -11,7 +11,11 @@ use serde::Deserialize;
 use crate::{
     Ctx,
     ast_rules::{Rules, excluded_globs, filter_file_paths, source_paths, test_module_globs},
-    common::{exclude::cfg_test_byte_ranges, report::print_check_block, walker::matches_any},
+    common::{
+        exclude::cfg_test_byte_ranges,
+        report::{print_autofix, print_check_block},
+        walker::matches_any,
+    },
     util::ensure_clean_tree,
     verdict::NotClean,
 };
@@ -48,6 +52,7 @@ struct Match {
     rule_id: String,
     severity: String,
     metadata: Option<RuleMetadata>,
+    replacement: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -174,6 +179,7 @@ fn parse_into(stdout: &str, by_rule: &mut BTreeMap<String, RuleGroup>) -> Result
             "inconsistent severity for ast-grep category {rule_id}",
         );
         entry.hits.push(Hit {
+            autofix: m.replacement.is_some(),
             file: m.file,
             rule_id: m.rule_id,
             column: m.range.start.column + 1,
@@ -222,6 +228,44 @@ fn exclude_test_hits(groups: &mut BTreeMap<String, RuleGroup>, ctx: &Ctx) -> Res
     Ok(())
 }
 
+fn native_fixable_hits(
+    groups: &BTreeMap<String, RuleGroup>,
+    paths: &[PathBuf],
+    ctx: &Ctx,
+) -> Result<BTreeSet<(PathBuf, usize, String)>> {
+    let root = ctx.root.canonicalize()?;
+    if !paths.iter().all(|path| {
+        root.join(path)
+            .canonicalize()
+            .is_ok_and(|path| path.starts_with(&root))
+    }) {
+        return Ok(BTreeSet::new());
+    }
+    Ok(groups
+        .values()
+        .flat_map(|group| &group.hits)
+        .filter(|hit| hit.autofix)
+        .filter_map(|hit| hit.autofix_key(&root))
+        .collect())
+}
+
+fn restrict_autofix_scope(
+    groups: &mut BTreeMap<String, RuleGroup>,
+    fixable: &BTreeSet<(PathBuf, usize, String)>,
+    ctx: &Ctx,
+) -> Result<()> {
+    let root = ctx.root.canonicalize()?;
+    for group in groups.values_mut() {
+        for hit in &mut group.hits {
+            hit.autofix = hit.autofix
+                && hit
+                    .autofix_key(&root)
+                    .is_some_and(|key| fixable.contains(&key));
+        }
+    }
+    Ok(())
+}
+
 /// Runs a second pass for hard-correctness rules that must also see tests: the main scan applies
 /// `[lint_exclude].paths` (production-only), so each `scan_all` rule is re-run standalone with no
 /// exclude globs, replacing its prod-only group.
@@ -251,9 +295,11 @@ fn run_grouped(args: &AstGrepArgs, ctx: &Ctx) -> Result<()> {
     cmd.stderr(Stdio::piped());
 
     let mut by_rule: BTreeMap<String, RuleGroup> = BTreeMap::new();
+    let mut fixable = BTreeSet::new();
     if !production_paths.is_empty() {
         let output = cmd.output()?;
         parse_output(&output, &mut by_rule)?;
+        fixable = native_fixable_hits(&by_rule, &production_paths, ctx)?;
         exclude_test_hits(&mut by_rule, ctx)?;
     }
 
@@ -295,6 +341,7 @@ fn run_grouped(args: &AstGrepArgs, ctx: &Ctx) -> Result<()> {
         parse_output(&rule_out, &mut by_rule)?;
     }
 
+    restrict_autofix_scope(&mut by_rule, &fixable, ctx)?;
     if args.raw {
         for (rule, group) in &by_rule {
             for hit in &group.hits {
@@ -325,12 +372,32 @@ struct RuleGroup {
     hits: Vec<Hit>,
 }
 
+impl RuleGroup {
+    fn autofix_hint(&self) -> Option<&'static str> {
+        self.hits
+            .iter()
+            .any(|hit| hit.autofix)
+            .then_some("just lint ast-grep --fix")
+    }
+}
+
 struct Hit {
+    autofix: bool,
     file: String,
     rule_id: String,
     column: u32,
     line: u32,
     byte_offset: usize,
+}
+
+impl Hit {
+    fn autofix_key(&self, root: &Path) -> Option<(PathBuf, usize, String)> {
+        root.join(&self.file)
+            .canonicalize()
+            .ok()
+            .filter(|path| path.starts_with(root))
+            .map(|path| (path, self.byte_offset, self.rule_id.clone()))
+    }
 }
 
 fn severity_rank(s: &str) -> u8 {
@@ -372,6 +439,9 @@ fn print_failing_rules(groups: &BTreeMap<String, RuleGroup>, strict: bool) -> us
         for h in &group.hits {
             eprintln!("      ▸ {}:{}:{}", h.file, h.line, h.column);
         }
+        if let Some(command) = group.autofix_hint() {
+            eprintln!("      {}", crate::common::report::autofix_note(command));
+        }
     }
     total
 }
@@ -405,6 +475,7 @@ fn print_grouped(groups: &BTreeMap<String, RuleGroup>) {
                 (location, None)
             }),
         );
+        print_autofix(group.autofix_hint());
     }
 
     println!();
@@ -418,12 +489,150 @@ fn print_grouped(groups: &BTreeMap<String, RuleGroup>) {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeMap, fs, process::Command};
+    use std::{collections::BTreeMap, fs, path::PathBuf, process::Command};
 
     use tempfile::tempdir;
 
     use super::{AstGrepArgs, parse_into, run_grouped};
     use crate::{Ctx, common::project::ProjectConfig};
+
+    #[test]
+    fn autofix_output_fixture() {
+        let Ok(case) = std::env::var("KITHARA_AST_AUTOFIX_FIXTURE") else {
+            return;
+        };
+        let (excluded, raw) = case.split_once('.').unwrap();
+        let source = "fn production() -> u32 { 42 }";
+        let (root, mut ctx, mut args) = grouped_fixture(source, "warning");
+        let rule = root.path().join(".config/ast-grep/context.yml");
+        let text = fs::read_to_string(&rule).unwrap();
+        fs::write(rule, format!("{text}fix: '43'\n")).unwrap();
+        ctx.config.lint_exclude.scan_all_rules = vec!["context".to_owned()];
+        let path = if excluded == "empty" {
+            ctx.config.lint_exclude.paths = vec![String::new()];
+            args.paths = vec!["crates/example/src/lib.rs".to_owned()];
+            root.path().join("crates/example/src/lib.rs")
+        } else if excluded != "production" {
+            ctx.config.lint_exclude.paths = vec![match excluded {
+                "directory" => "crates/example/tests".to_owned(),
+                "nested" => "crates/*/tests".to_owned(),
+                _ => "**/tests/**".to_owned(),
+            }];
+            fs::write(root.path().join("crates/example/src/lib.rs"), "").unwrap();
+            let path = root.path().join(if excluded == "nested" {
+                "crates/example/nested/tests/regression.rs"
+            } else {
+                "crates/example/tests/regression.rs"
+            });
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, source).unwrap();
+            path
+        } else {
+            root.path().join("crates/example/src/lib.rs")
+        };
+        args.raw = raw == "raw";
+        println!("REPORT_START");
+        run_grouped(&args, &ctx).unwrap();
+        println!("REPORT_END");
+        args.fix = true;
+        super::run_native(&args, &ctx).unwrap();
+        assert_eq!(
+            fs::read_to_string(path).unwrap() != source,
+            matches!(excluded, "production" | "nested" | "empty"),
+            "native rewrite scope",
+        );
+    }
+
+    fn autofix_output(case: &str) -> String {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "ast_grep::tests::autofix_output_fixture",
+                "--nocapture",
+            ])
+            .env("KITHARA_AST_AUTOFIX_FIXTURE", case)
+            .env("NO_COLOR", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .split_once("REPORT_START\n")
+            .unwrap()
+            .1
+            .split_once("REPORT_END\n")
+            .unwrap()
+            .0
+            .to_owned()
+    }
+
+    #[test]
+    fn autofix_hints_follow_native_file_scope() {
+        for case in [
+            "production.grouped",
+            "excluded.grouped",
+            "directory.grouped",
+        ] {
+            let output = autofix_output(case);
+            assert_eq!(output.matches(".rs:1:").count(), 1, "{case}: {output}");
+            assert_eq!(
+                output.contains("just lint ast-grep --fix"),
+                case.starts_with("production"),
+                "{case}: {output}",
+            );
+        }
+    }
+
+    #[test]
+    fn native_fix_scope_respects_segment_wildcards() {
+        let output = autofix_output("nested.grouped");
+        assert_eq!(output.matches(".rs:1:").count(), 1, "{output}");
+        assert!(output.contains("just lint ast-grep --fix"), "{output}");
+    }
+
+    #[test]
+    fn native_fix_scope_accepts_empty_glob_with_explicit_file() {
+        let output = autofix_output("empty.grouped");
+        assert_eq!(output.matches(".rs:1:").count(), 1, "{output}");
+        assert!(output.contains("just lint ast-grep --fix"), "{output}");
+    }
+
+    #[test]
+    fn raw_autofix_output_contains_only_diagnostic_lines() {
+        for case in ["production.raw", "excluded.raw"] {
+            let output = autofix_output(case);
+            assert_eq!(output.lines().count(), 1, "{case}: {output}");
+            assert!(output.contains("warning[context]"), "{output}");
+        }
+    }
+
+    #[test]
+    fn autofix_hint_requires_a_remaining_native_replacement() {
+        for replacement in [None, Some("43"), Some("")] {
+            let mut value = serde_json::json!({
+                "file": "example.rs", "message": "number", "ruleId": "example", "severity": "warning",
+                "range": {"byteOffset": {"start": 0}, "start": {"column": 0, "line": 0}}
+            });
+            if let Some(text) = replacement {
+                value["replacement"] = text.into();
+            }
+            let mut groups = BTreeMap::new();
+            parse_into(&value.to_string(), &mut groups).unwrap();
+            let group = groups.get_mut("example").unwrap();
+            assert_eq!(group.autofix_hint().is_some(), replacement.is_some());
+            value.as_object_mut().unwrap().remove("replacement");
+            parse_into(&value.to_string(), &mut groups).unwrap();
+            let group = groups.get_mut("example").unwrap();
+            group.hits.retain(|hit| !hit.autofix);
+            assert!(!group.hits.is_empty());
+            assert!(group.autofix_hint().is_none());
+        }
+    }
 
     fn grouped_fixture(source: &str, severity: &str) -> (tempfile::TempDir, Ctx, AstGrepArgs) {
         let root = tempdir().expect("tempdir");
@@ -500,6 +709,33 @@ mod tests {
                 .downcast_ref::<crate::verdict::NotClean>()
                 .expect("lint verdict");
             assert_eq!(findings.findings, Some(1));
+        }
+    }
+
+    #[test]
+    fn grouped_scan_judges_style_rules_on_production_code_only() {
+        let body = "struct Probe;\n\
+                    impl Probe { fn get_value(&self) -> u8 { 0 } }\n";
+        let rules = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.config/ast-grep");
+        for (source, findings) in [
+            (format!("#[cfg(test)]\nmod tests {{\n{body}}}\n"), None),
+            (body.to_owned(), Some(1)),
+        ] {
+            let (root, ctx, args) = grouped_fixture(&source, "error");
+            let rule = "style.no-get-prefix-getter.yml";
+            fs::copy(
+                rules.join(rule),
+                root.path().join(".config/ast-grep").join(rule),
+            )
+            .expect("copy rule");
+            let verdict = run_grouped(&args, &ctx);
+            let reported = verdict.err().map(|error| {
+                error
+                    .downcast_ref::<crate::verdict::NotClean>()
+                    .expect("lint verdict")
+                    .findings
+            });
+            assert_eq!(reported.flatten(), findings);
         }
     }
 
@@ -901,6 +1137,45 @@ mod tests {
             ),
             0
         );
+
+        let carrier = "#[cfg(doctest)]\n#[doc = include_str!(\"../README.md\")]\nmod readme {}\n";
+        assert_eq!(
+            module_root_hits("crates/kithara-ring/src/lib.rs", carrier),
+            0
+        );
+
+        let nested_carriers = [
+            "#[cfg(all(not(target_arch = \"wasm32\"), doctest))]\n#[doc = include_str!(\"../README.md\")]\nmod readme {}\n",
+            "#[cfg(all(doctest, feature = \"dsp\", not(target_os = \"ios\")))]\n#[doc = include_str!(\"../README.md\")]\nmod readme {}\n",
+            "#[doc = include_str!(\"../README.md\")]\n#[cfg(all(not(target_arch = \"wasm32\"), doctest))]\nmod readme {}\n",
+        ];
+        for nested in nested_carriers {
+            assert_eq!(
+                module_root_hits("crates/kithara-ring/src/lib.rs", nested),
+                0,
+                "{nested}"
+            );
+        }
+    }
+
+    #[test]
+    fn module_root_rule_rejects_non_carrier_or_non_empty_inline_modules() {
+        for source in [
+            "mod empty {}\n",
+            "#[cfg(test)]\nmod tests {}\n",
+            "#[cfg(doctest)]\nmod empty {}\n",
+            "#[doc = include_str!(\"../README.md\")]\nmod readme {}\n",
+            "#[cfg(not(doctest))]\n#[doc = include_str!(\"../README.md\")]\nmod readme {}\n",
+            "#[cfg(any(test, doctest))]\n#[doc = include_str!(\"../README.md\")]\nmod readme {}\n",
+            "#[cfg(all(not(doctest), feature = \"foo\"))]\n#[doc = include_str!(\"../README.md\")]\nmod readme {}\n",
+            "#[cfg(all(any(test, doctest), feature = \"foo\"))]\n#[doc = include_str!(\"../README.md\")]\nmod readme {}\n",
+            "#[cfg(doctest)]\n#[doc = include_str!(\"../README.md\")]\nmod readme {\n    fn helper() {}\n}\n",
+        ] {
+            assert!(
+                module_root_hits("crates/kithara-ring/src/lib.rs", source) > 0,
+                "{source}"
+            );
+        }
     }
 
     #[test]
@@ -935,7 +1210,265 @@ fn target_function() {
 
         assert_eq!(
             rule_hits("style.no-local-use-in-prod-functions.yml", source),
+            2
+        );
+    }
+
+    #[test]
+    fn rustfmt_skip_rule_reports_every_attribute_form() {
+        let source = r#"
+#[rustfmt::skip]
+fn outer() {}
+
+#[cfg_attr(feature = "x", rustfmt::skip)]
+fn conditional() {}
+
+mod inner {
+    #![rustfmt::skip]
+}
+
+#[allow(dead_code)]
+fn formatted() {}
+"#;
+
+        assert_eq!(rule_hits("style.no-rustfmt-skip.yml", source), 3);
+    }
+
+    #[test]
+    fn glob_import_rule_allows_reexports_inline_super_preludes_and_function_bodies() {
+        let source = r#"
+use crate::state::*;
+use crate::{geometry::*, settings};
+pub use kithara_audio::*;
+pub(crate) use crate::types::*;
+use bevy::prelude::*;
+
+mod inline {
+    use super::*;
+}
+
+fn classify(mode: Mode) {
+    use Mode::*;
+}
+"#;
+
+        assert_eq!(rule_hits("style.no-glob-import.yml", source), 2);
+    }
+
+    #[test]
+    fn prelude_rule_reports_inline_and_file_modules() {
+        let source = r#"
+pub mod prelude {
+    pub use crate::Player;
+}
+
+mod prelude;
+
+mod preludes {}
+"#;
+
+        assert_eq!(rule_hits("style.no-prelude-module.yml", source), 2);
+    }
+
+    #[test]
+    fn getter_rule_skips_lookups_and_trait_implementations() {
+        let source = r#"
+impl Ewma {
+    fn get_estimate(&self) -> f64 { 0.0 }
+    fn get_buffer(&mut self) -> &mut Vec<u8> { &mut self.buffer }
+    fn get_raw_key(&self, url: &Url) -> Key { todo!() }
+    fn estimate(&self) -> f64 { 0.0 }
+}
+
+trait Source {
+    fn get_len(&self) -> usize;
+}
+
+impl CredentialApi for Secret {
+    fn get_secret(&self) -> Vec<u8> { Vec::new() }
+}
+
+fn get_free(value: &Ewma) -> f64 { 0.0 }
+"#;
+
+        assert_eq!(rule_hits("style.no-get-prefix-getter.yml", source), 3);
+    }
+
+    #[test]
+    fn style_scan_accepts_consumers_requiring_type_information() {
+        let source = r#"
+fn parallel(items: &[Item]) {
+    items.par_iter().for_each(work);
+    let jobs = items.par_iter();
+    jobs.for_each(work);
+}
+
+fn custom(queue: JobQueue) {
+    queue.for_each(work);
+}
+
+async fn drain(stream: Stream) {
+    stream.for_each(work).await;
+}
+
+fn fallible(items: &[Item]) -> Result<(), Error> {
+    items.iter().try_for_each(check)
+}
+"#;
+
+        let (root, ctx, args) = grouped_fixture(source, "error");
+        fs::rename(
+            root.path().join("crates/example/src/lib.rs"),
+            root.path().join("crates/example/src/consumer.rs"),
+        )
+        .expect("consumer source");
+        let rules = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.config/ast-grep");
+        for entry in fs::read_dir(rules).expect("rule directory") {
+            let entry = entry.expect("rule entry");
+            if entry.file_name().to_string_lossy().starts_with("style.") {
+                fs::copy(
+                    entry.path(),
+                    root.path().join(".config/ast-grep").join(entry.file_name()),
+                )
+                .expect("copy style rule");
+            }
+        }
+        run_grouped(&args, &ctx).expect("type-dependent consumers remain valid");
+    }
+
+    #[test]
+    fn string_rules_report_text_chains_and_literal_templates_only() {
+        let source = r#"
+fn compose(prefix: String, name: &str, a: u64, b: u64, host: &str) {
+    let path = prefix + "/" + name;
+    let sum = a + b + 1;
+    let call = path + &label("x") + name;
+    let page = "{host}/api".replace("{host}", host);
+    let cleaned = name.replace("-", "_");
+}
+"#;
+
+        assert_eq!(rule_hits("style.no-string-concat-chain.yml", source), 1);
+        assert_eq!(rule_hits("style.no-literal-replace.yml", source), 1);
+    }
+
+    #[test]
+    fn lifetime_rule_reports_type_level_single_letters_only() {
+        let source = r#"
+struct Reader<'a> { buf: &'a [u8] }
+enum Token<'src> { Word(&'src str) }
+trait Visit<'a> {}
+type Slice<'a> = &'a [u8];
+struct Borrowed<'_x>;
+
+impl<'a> Reader<'a> {
+    fn peek<'b>(&'b self) -> &'b [u8] { self.buf }
+}
+
+fn split<'a>(text: &'a str) -> &'a str { text }
+"#;
+
+        assert_eq!(rule_hits("style.descriptive-type-lifetimes.yml", source), 3);
+    }
+
+    #[test]
+    fn try_new_rule_reports_fallible_new_only() {
+        let source = r#"
+impl File {
+    pub fn new(path: &Path) -> Result<Self> { todo!() }
+    fn new_io() -> io::Result<Self> { todo!() }
+    pub fn new_unchecked() -> Self { todo!() }
+}
+
+impl Config {
+    pub fn new() -> Self { Self }
+    pub fn try_new() -> Result<Self, Error> { Ok(Self) }
+}
+"#;
+
+        assert_eq!(rule_hits("style.prefer-try-new.yml", source), 1);
+    }
+
+    #[test]
+    fn for_header_rule_reports_closures_in_the_iterated_expression() {
+        let source = r#"
+fn walk(items: &[Item]) {
+    for item in items.iter().filter(|item| item.ok) {}
+    let ready = items.iter().filter(|item| item.ok);
+    for item in ready {}
+    for item in items {}
+}
+"#;
+
+        assert_eq!(rule_hits("style.no-closure-in-for-header.yml", source), 1);
+    }
+
+    #[test]
+    fn named_fields_rule_counts_positional_fields_not_commas() {
+        let source = r#"
+struct Span(u64, u64);
+struct Pair(#[serde(rename = "a")] u64, u32);
+struct Id(u64);
+pub(crate) struct Wrapper(pub(crate) Vec<(u8, u8)>);
+struct Named { start: u64, end: u64 }
+"#;
+
+        assert_eq!(rule_hits("style.prefer-named-fields.yml", source), 2);
+    }
+
+    #[test]
+    fn bool_param_rule_reports_public_functions_except_setters() {
+        let source = r#"
+pub fn open(path: &Path, create: bool) {}
+pub fn set_enabled(&mut self, enabled: bool) {}
+pub(crate) fn internal(flag: bool) {}
+fn private(flag: bool) {}
+pub fn by_mode(mode: Mode) {}
+"#;
+
+        assert_eq!(
+            rule_hits("style.prefer-enum-over-bool-param.yml", source),
             1
+        );
+    }
+
+    #[test]
+    fn turbofish_rule_reports_untyped_lets_for_inferable_conversions() {
+        let source = r#"
+fn load(rows: &[Row], text: &str) -> Result<(), Error> {
+    let ids = rows.iter().map(id).collect::<Vec<_>>();
+    let count = text.parse::<u32>()?;
+    let typed: Vec<_> = rows.iter().map(id).collect();
+    let sized = mem::size_of::<u64>();
+    let first = rows.iter().map(id).collect::<Vec<_>>().len();
+    Ok(())
+}
+"#;
+
+        assert_eq!(
+            rule_hits("style.prefer-typed-let-over-turbofish.yml", source),
+            2
+        );
+    }
+
+    #[test]
+    fn non_exhaustive_rule_reports_open_public_enums_and_named_structs() {
+        let source = r#"
+pub enum Mode { A, B }
+
+/// Settled.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum Settled { A }
+
+pub(crate) enum Internal { A }
+pub struct Config { pub rate: u32 }
+pub struct Newtype(u32);
+"#;
+
+        assert_eq!(
+            rule_hits("style.prefer-non-exhaustive-pub-type.yml", source),
+            2
         );
     }
 
@@ -1256,13 +1789,12 @@ fn local() -> u32 {
     #[test]
     fn component_pool_rule_rejects_non_owner_region_construction() {
         let source = r#"
-kithara_bufpool::pool_schema! {
-    pub LocalPools {
-        bytes: u8,
-        samples: f32,
-        commands: VecKey<DrawCmd, 1>,
-        text: StringKey<1>,
-    }
+#[derive(kithara_bufpool::Pool)]
+pub struct LocalPools {
+    bytes: PoolSlot<u8>,
+    samples: PoolSlot<f32>,
+    commands: PoolSlot<VecKey<DrawCmd, 1>>,
+    text: PoolSlot<StringKey<1>>,
 }
 
 impl HasPool<u8> for HandWrittenPools {
@@ -1302,19 +1834,27 @@ mod tests {
     #[test]
     fn local_test_pool_rule_requires_the_shared_schema() {
         let source = r#"
-pool_schema! {
-    pub(crate) TestPools {
-        bytes: u8,
-        samples: f32,
-    }
+#[derive(Pool)]
+pub(crate) struct TestPools {
+    bytes: PoolSlot<u8>,
+    samples: PoolSlot<f32>,
 }
 
-kithara_bufpool::pool_schema!(pub TestPools { bytes: u8 });
-pool_schema![TestPools { samples: f32 }];
-
-pool_schema! {
-    pub InlineTestPools { bytes: u8 }
+mod qualified {
+    #[derive(Debug, kithara_bufpool::Pool)]
+    pub struct TestPools { bytes: kithara_bufpool::PoolSlot<u8> }
 }
+
+mod renamed {
+    #[derive(Schema)]
+    struct TestPools { samples: PoolSlot<f32> }
+}
+
+#[derive(Pool)]
+pub struct InlineTestPools { bytes: PoolSlot<u8> }
+
+#[derive(Debug)]
+struct TestPools;
 
 mod test_pools;
 
@@ -1324,24 +1864,37 @@ fn local_region() {
 "#;
 
         assert_eq!(local_test_pool_hits(source), 5);
-        assert_eq!(
-            rule_hits_at(
-                "perf.no-local-test-pools.yml",
-                "crates/kithara-bufpool/src/testing.rs",
-                source,
-            ),
-            0
-        );
+        for owner in [
+            "crates/kithara-bufpool/src/testing.rs",
+            "crates/kithara-test-utils/src/bufpool.rs",
+        ] {
+            assert_eq!(
+                rule_hits_at("perf.no-local-test-pools.yml", owner, source),
+                0,
+                "shared test pool owner {owner}"
+            );
+        }
     }
 
     #[test]
-    fn component_pool_rule_covers_aliases_hidden_constructor_and_macro_delimiters() {
+    fn component_pool_rule_covers_derive_spellings_aliases_and_hidden_constructor() {
         let source = r#"
-use kithara_bufpool::{pool_schema as schema, PoolRegion as Region};
+use kithara_bufpool::{Pool as Schema, PoolRegion as Region};
+use kithara_derive::Pool as Derived;
 
-pool_schema!(pub RoundPools { bytes: u8 });
-pool_schema![pub SquarePools { samples: f32 }];
-schema!(pub AliasedPools { bytes: u8 });
+#[derive(Clone, kithara_derive::Pool, Debug)]
+pub struct ListedPools { bytes: PoolSlot<u8> }
+
+/// Documented schema.
+#[derive(Pool)]
+#[doc(hidden)]
+pub struct AttributedPools { samples: PoolSlot<f32> }
+
+#[derive(Schema)]
+pub struct RenamedPools { bytes: kithara_bufpool::PoolSlot<u8> }
+
+#[derive(Debug, PoolConfigDefaults)]
+pub struct PoolSettings { config: PoolConfig, pool: Pool }
 
 fn component() {
     let direct = Region::__build(OverallBudget(64), |_| Ok(()));
@@ -1355,16 +1908,15 @@ fn component() {
 
         assert_eq!(
             rule_hits("perf.no-component-pool-construction.yml", source),
-            5
+            7
         );
     }
 
     #[test]
     fn component_pool_rule_allows_only_exact_owner_modules() {
         let source = r#"
-pool_schema! {
-    pub AppPools { bytes: u8 }
-}
+#[derive(Pool)]
+pub struct AppPools { bytes: PoolSlot<u8> }
 
 impl HasPool<u8> for HandWrittenPools {
     fn __slot(&self) -> &PoolSlot<u8> { todo!() }
@@ -1377,8 +1929,10 @@ fn build(overall_budget: OverallBudget) {
 "#;
 
         for owner in [
+            "crates/kithara-analyze/src/pools.rs",
             "crates/kithara-app/src/pools.rs",
             "crates/kithara-ffi/src/pools.rs",
+            "crates/kithara-ui-draw/src/draw/pool/buffers.rs",
         ] {
             assert_eq!(
                 rule_hits_at("perf.no-component-pool-construction.yml", owner, source),
@@ -1404,6 +1958,83 @@ fn build(overall_budget: OverallBudget) {
                 rule_hits_at("perf.no-manual-pool-registration.yml", non_owner, source),
                 1,
                 "manual registration at {non_owner}"
+            );
+        }
+    }
+
+    #[test]
+    fn component_pool_rule_matches_the_callee_not_the_whole_call_text() {
+        // The derive crate emits `PoolRegion::__build` inside `quote!`, so the
+        // enclosing `Ok(quote! { ... })` call's text contains `::__build(`.
+        // Matching on the whole call text flags that template as construction;
+        // matching the callee alone does not, while a real `__build` call nested
+        // in another real call is still rejected exactly once.
+        let quoted = r#"
+fn expand() -> ::proc_macro2::TokenStream {
+    ::core::result::Result::Ok(::quote::quote! {
+        ::kithara_bufpool::PoolRegion::__build(overall_budget, |context| {
+            ::core::result::Result::Ok(Self { bytes: context.slot::<u8>(bytes)? })
+        })
+    })
+}
+"#;
+
+        for path in [
+            "crates/kithara-derive/src/pool.rs",
+            "crates/kithara-app/src/fixture.rs",
+        ] {
+            assert_eq!(
+                rule_hits_at("perf.no-component-pool-construction.yml", path, quoted),
+                0,
+                "quoted construction at {path}"
+            );
+        }
+
+        let real = r#"
+fn component(overall_budget: OverallBudget) {
+    let direct = PoolRegion::__build(overall_budget, |_| Ok(()));
+    let nested = Ok(PoolRegion::<LocalPools>::__build(overall_budget, |_| Ok(())));
+    let hidden = crate::RoundPools::__build_region(overall_budget, config);
+}
+"#;
+        for path in [
+            "crates/kithara-derive/src/pool.rs",
+            "crates/kithara-app/src/fixture.rs",
+        ] {
+            assert_eq!(
+                rule_hits_at("perf.no-component-pool-construction.yml", path, real),
+                3,
+                "direct and nested construction still rejected at {path}"
+            );
+        }
+    }
+
+    #[test]
+    fn primitive_pool_rule_allows_typed_non_primitive_collections() {
+        // A typed let over a non-primitive element (the derive's own style) is
+        // allowed; the primitive and inferred `Vec<_>` forms stay rejected.
+        let source = r#"
+struct Ident;
+struct Type;
+struct GenericArgument;
+
+fn collect_slots(fields: &[Ident], keys: &[Type], args: &[GenericArgument], values: &[f32]) {
+    let fields_typed: Vec<&Ident> = fields.iter().collect();
+    let keys_typed: Vec<&Type> = keys.iter().collect();
+    let args_typed: Vec<&GenericArgument> = args.iter().collect();
+    let pcm: Vec<f32> = values.iter().copied().collect();
+    let inferred = values.iter().copied().collect::<Vec<_>>();
+}
+"#;
+
+        for path in [
+            "crates/kithara-derive/src/pool.rs",
+            "crates/kithara-app/src/fixture.rs",
+        ] {
+            assert_eq!(
+                rule_hits_at("perf.prefer-primitive-pool.yml", path, source),
+                2,
+                "typed collections allowed, primitive and inferred still rejected at {path}"
             );
         }
     }
@@ -1516,7 +2147,8 @@ impl HasPool<u8> for Fixture {
 }
 
 #[cfg(test)]
-pool_schema! { pub InlineTestPools { bytes: u8 } }
+#[derive(Pool)]
+pub struct InlineTestPools { bytes: PoolSlot<u8> }
 
 #[cfg(all(feature = "usdt", test))]
 impl HasPool<f32> for AllCfgFixture {
@@ -1524,7 +2156,8 @@ impl HasPool<f32> for AllCfgFixture {
 }
 
 #[cfg(all(feature = "usdt", test))]
-pool_schema!(pub AllCfgPools { samples: f32 });
+#[derive(Pool)]
+pub struct AllCfgPools { samples: PoolSlot<f32> }
 
 #[cfg(test)]
 fn fixture() {

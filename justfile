@@ -10,8 +10,11 @@ sccache := `command -v sccache >/dev/null 2>&1 && printf sccache || true`
 # checkout's path, so worktrees on one machine reuse what each other built; a
 # machine that has it caches with it and hands sccache what it cannot cache.
 kache := `command -v kache >/dev/null 2>&1 && printf kache || true`
-export RUSTC_WRAPPER := if env_var_or_default("CI_JOB_ID", "") + env_var_or_default("GITHUB_RUN_ID", "") != "" { "kache" } else { if kache == "" { sccache } else { kache } }
+export RUSTC_WRAPPER := env_var_or_default("RUSTC_WRAPPER", if kache == "" { sccache } else { kache })
 export KACHE_FALLBACK := if kache == "" { "" } else { sccache }
+# Seal non-hermetic -sys OUT_DIRs into canonical out-dirs/v2 locally; keep off in CI
+# so target snapshot archives never capture host symlinks.
+export KACHE_BUILD_SCRIPT_HERMETIC := env_var_or_default("KACHE_BUILD_SCRIPT_HERMETIC", if env_var_or_default("CI_JOB_ID", "") + env_var_or_default("GITHUB_RUN_ID", "") != "" { "" } else { if kache == "" { "" } else { "1" } })
 
 # cc-rs puts kache in front of a build script's C compile on its own; a CMake
 # build takes it as its compiler launcher, so the compiler CMake records stays
@@ -117,7 +120,7 @@ _desktop-ready:
 [no-exit-message]
 [positional-arguments]
 _xtask *ARGS:
-    @if [[ -z "${KITHARA_XTASK_TARGET:-}" ]]; then exec just _xtask-unleased "$@"; fi; host=$(rustc --print host-tuple); runtime=$(mktemp -d "{{ bootstrap_temp }}/kithara-bootstrap.XXXXXX"); env -u KACHE_SOCKET_PATH GITHUB_ACTIONS= GITLAB_CI= KACHE_RUNTIME_DIR="$runtime" KACHE_DAEMON_IDLE_TIMEOUT=180 KACHE_PREFETCH_ENABLED=false cargo build --quiet --locked --manifest-path "$PWD/Cargo.toml" --target-dir "$PWD/.ci-bootstrap" --target "$host" -p xtask --no-default-features --bin ci-bootstrap; exec "$PWD/.ci-bootstrap/$host/debug/ci-bootstrap{{ if os_family() == "windows" { ".exe" } else { "" } }}" --bootstrap-runtime "$runtime" lease "$KITHARA_XTASK_TARGET" bootstrap just _xtask-unleased "$@"
+    @if [[ -z "${KITHARA_XTASK_TARGET:-}" ]]; then exec just _xtask-unleased "$@"; fi; bootstrap="${KITHARA_BOOTSTRAP_TARGET:-$PWD/.ci-bootstrap}"; toolchain=$(just _xtask-nightly-pin) || exit $?; host=$(RUSTUP_TOOLCHAIN="$toolchain" rustc --print host-tuple); runtime=$(mktemp -d "{{ bootstrap_temp }}/kithara-bootstrap.XXXXXX"); env -u KACHE_SOCKET_PATH GITHUB_ACTIONS= GITLAB_CI= KACHE_RUNTIME_DIR="$runtime" KACHE_DAEMON_IDLE_TIMEOUT=180 KACHE_PREFETCH_ENABLED=false RUSTUP_TOOLCHAIN="$toolchain" cargo build --quiet --locked --manifest-path "$PWD/Cargo.toml" --target-dir "$bootstrap" --target "$host" -p xtask --no-default-features --bin ci-bootstrap; exec "$bootstrap/$host/debug/ci-bootstrap{{ if os_family() == "windows" { ".exe" } else { "" } }}" --bootstrap-runtime "$runtime" lease "$KITHARA_XTASK_TARGET" bootstrap just _xtask-unleased "$@"
 
 [no-exit-message]
 [positional-arguments]
@@ -127,9 +130,9 @@ _xtask-unleased *ARGS: _xtask-ready
 
 [no-exit-message]
 _xtask-refresh:
-    @target=$(just _xtask-self-target) || exit $?; export CARGO_TARGET_DIR="$target"; \
+    @target=$(just _xtask-self-target) || exit $?; toolchain=$(just _xtask-nightly-pin) || exit $?; export CARGO_TARGET_DIR="$target" RUSTUP_TOOLCHAIN="$toolchain"; \
     if just _xtask-cached strict self-cache probe </dev/null >/dev/null 2>&1; then \
-      if just _xtask-cached strict self-cache refresh --force </dev/null; then exit 0; fi; \
+      if XTASK_SELF_CACHE_CARGO="${XTASK_SELF_CACHE_CARGO:-cargo}" just _xtask-cached strict self-cache refresh --force </dev/null; then exit 0; fi; \
       printf 'warning: cached xtask self-cache maintenance failed; rebuilding from source\n' >&2; \
     fi; exec just _xtask-bootstrap --force </dev/null
 
@@ -140,7 +143,14 @@ _xtask-ready:
     if state=$(just _xtask-cached strict self-cache status </dev/null); then \
       case "$state" in current) exit 0 ;; stale) ;; *) printf 'error: invalid xtask cache status: %s\n' "$state" >&2; exit 1 ;; esac; \
     fi; \
-    target=$(just _xtask-self-target) || exit $?; CARGO_TARGET_DIR="$target" exec just _xtask-cached strict self-cache refresh </dev/null >/dev/null
+    target=$(just _xtask-self-target) || exit $?; toolchain=$(just _xtask-nightly-pin) || exit $?; exec env RUSTUP_TOOLCHAIN="$toolchain" CARGO_TARGET_DIR="$target" XTASK_SELF_CACHE_CARGO="${XTASK_SELF_CACHE_CARGO:-cargo}" just _xtask-cached strict self-cache refresh </dev/null >/dev/null
+
+[no-exit-message]
+[private]
+_xtask-nightly-pin:
+    @pin=$(sed -nE 's/^nightly_toolchain[[:space:]]*=[[:space:]]*"(nightly-[0-9]{4}-[0-9]{2}-[0-9]{2})"[[:space:]]*(#.*)?$/\1/p' .config/ci-pins.toml); \
+    if [[ ! "$pin" =~ ^nightly-[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then printf 'error: missing or invalid nightly_toolchain in .config/ci-pins.toml\n' >&2; exit 1; fi; \
+    printf '%s\n' "$pin"
 
 # Where the self-cache builds: the directory a CI executor names, else the
 # checkout's own.
@@ -157,7 +167,7 @@ _xtask-self-target:
 [positional-arguments]
 [private]
 _xtask-bootstrap *ARGS:
-    @target=$(just _xtask-self-target) || exit $?; export CARGO_TARGET_DIR="$target"; host=$(rustc --print host-tuple); runtime=$(mktemp -d "{{ bootstrap_temp }}/kithara-bootstrap.XXXXXX"); env -u KACHE_SOCKET_PATH GITHUB_ACTIONS= GITLAB_CI= KACHE_RUNTIME_DIR="$runtime" KACHE_DAEMON_IDLE_TIMEOUT=180 KACHE_PREFETCH_ENABLED=false cargo build --quiet --locked --manifest-path "$PWD/Cargo.toml" --target-dir "$PWD/.ci-bootstrap" --target "$host" -p xtask --no-default-features --bin ci-bootstrap; exec "$PWD/.ci-bootstrap/$host/debug/ci-bootstrap{{ if os_family() == "windows" { ".exe" } else { "" } }}" --bootstrap-runtime "$runtime" cache bootstrap cargo run --locked --manifest-path "$PWD/Cargo.toml" -p xtask --bin xtask -- self-cache bootstrap "$@"
+    @target=$(just _xtask-self-target) || exit $?; toolchain=$(just _xtask-nightly-pin) || exit $?; export CARGO_TARGET_DIR="$target" RUSTUP_TOOLCHAIN="$toolchain"; bootstrap="${KITHARA_BOOTSTRAP_TARGET:-$PWD/.ci-bootstrap}"; host=$(rustc --print host-tuple); runtime=$(mktemp -d "{{ bootstrap_temp }}/kithara-bootstrap.XXXXXX"); env -u KACHE_SOCKET_PATH GITHUB_ACTIONS= GITLAB_CI= KACHE_RUNTIME_DIR="$runtime" KACHE_DAEMON_IDLE_TIMEOUT=180 KACHE_PREFETCH_ENABLED=false cargo build --quiet --locked --manifest-path "$PWD/Cargo.toml" --target-dir "$bootstrap" --target "$host" -p xtask --no-default-features --bin ci-bootstrap; exec "$bootstrap/$host/debug/ci-bootstrap{{ if os_family() == "windows" { ".exe" } else { "" } }}" --bootstrap-runtime "$runtime" cache bootstrap cargo run --locked --manifest-path "$PWD/Cargo.toml" -p xtask --bin xtask -- self-cache bootstrap "$@"
 
 # The pointer to the active generation lives beside the generations it names,
 # inside the Git directory. A CI runner cleans the working tree before every

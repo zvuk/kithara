@@ -8,7 +8,7 @@ mod observe;
 mod range_response;
 mod resumable;
 mod retry;
-#[cfg(test)]
+#[cfg(all(test, not(reqwest_backend)))]
 pub(crate) use kithara_test_utils::bufpool as test_pools;
 mod traits;
 mod transport;
@@ -30,8 +30,6 @@ pub mod host {
     };
 }
 
-use humantime_serde as _;
-
 pub use crate::{
     client::HttpClient,
     error::{NetError, NetResult, Retryability},
@@ -43,3 +41,7 @@ pub use crate::{
         RangeSpec, RetryPolicy, RetryPolicyPatch,
     },
 };
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

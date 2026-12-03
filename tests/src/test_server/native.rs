@@ -50,6 +50,15 @@ impl TestServerHelper {
         )
     }
 
+    /// Serve the process-global server's routes in memory through the normal
+    /// HTTP client policies, for callers that hold no helper.
+    #[must_use]
+    pub fn shared_client(options: NetOptions, cancel: CancelToken) -> HttpClient {
+        let shared = crate::test_server::shared();
+        Self::for_server(Arc::clone(&shared.state), shared.base_url.clone())
+            .modeled_client(options, cancel)
+    }
+
     /// Download fixture media through the modeled router with the default HTTP policy.
     #[must_use]
     pub fn modeled_downloader(&self) -> Downloader {
@@ -353,6 +362,15 @@ impl BehaviorHandle {
         }
     }
 
+    /// Wait until at least one response body is withheld at this behavior's gate.
+    pub async fn wait_until_body_pending(&self) {
+        self.state
+            .behavior_body_gate(&self.token)
+            .expect("the behavior uses gated delivery")
+            .wait_until_pending()
+            .await;
+    }
+
     /// URL that dispatches to this behavior.
     #[must_use]
     pub fn url(&self) -> Url {
@@ -399,7 +417,7 @@ pub async fn run_test_server() {
         .unwrap_or(3444);
     let state = TestServerState::new();
     let routes = router(state);
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let routes = routes.merge(crate::pcm_oracle::router());
     let mut server = TestHttpServer::bind(&format!("127.0.0.1:{port}"), routes).await;
     println!("{STARTUP_RECORD} {}", server.base_url());

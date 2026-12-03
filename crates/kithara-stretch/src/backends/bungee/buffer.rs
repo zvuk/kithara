@@ -3,7 +3,6 @@ use std::num::NonZeroU32;
 use bungee_sys::InputChunk;
 use kithara_bufpool::HasPool;
 use kithara_signal::{AudioSpec, FrameCount, PlanarBuffer, SignalError};
-use kithara_test_macros as kithara;
 use num_traits::ToPrimitive;
 
 use super::ffi::{AnalysisInput, NativeStretcher};
@@ -65,6 +64,7 @@ pub(super) struct InputBuffer {
     analysis: PlanarBuffer,
     audio: PlanarBuffer,
     begin: i32,
+    dirty_frames: usize,
     #[field(get, copy, vis = "pub(super)")]
     end: i32,
 }
@@ -82,11 +82,12 @@ impl InputBuffer {
             .checked_add(max_source_frames)
             .ok_or(ElasticError::SampleCountOverflow)?;
         Ok(Self {
+            requested: InputChunk { begin: 0, end: 0 },
             analysis: planar_buffer(config, max_input_frames)?,
             audio: planar_buffer(config, capacity)?,
             begin: 0,
+            dirty_frames: 0,
             end: 0,
-            requested: InputChunk { begin: 0, end: 0 },
         })
     }
 
@@ -96,45 +97,8 @@ impl InputBuffer {
         valid: bool,
         end_of_input: bool,
     ) -> Result<(), ElasticError> {
-        kithara::measure_block!("bungee::analysis::clear", {
-            self.analysis.as_samples_mut().fill(0.0);
-        });
-        if !valid {
-            return native.analyse(AnalysisInput {
-                samples: self.analysis.as_samples(),
-                channel_stride: self.analysis.stride().get(),
-                mute_head: 0,
-                mute_tail: 0,
-            });
-        }
-
-        let requested_frames = self.requested_frames()?;
-        if requested_frames > self.analysis.stride().get() {
-            return Err(ElasticError::EnginePreparation(
-                "Bungee requested an oversized input grain",
-            ));
-        }
-        let available_begin = self.requested.begin.max(self.begin);
-        let available_end = self.requested.end.min(self.end).max(available_begin);
-        let copied = frames_between(available_begin, available_end)?;
-        if copied > 0 {
-            self.copy_available(available_begin, copied)?;
-        }
-        let mute_head = frames_between(self.requested.begin, self.begin.max(self.requested.begin))?
-            .min(requested_frames);
-        let mute_tail = frames_between(self.end.min(self.requested.end), self.requested.end)?
-            .min(requested_frames);
-        if mute_tail > 0 && mute_head < requested_frames && !end_of_input {
-            return Err(ElasticError::EnginePreparation(
-                "Bungee requested unavailable future input",
-            ));
-        }
-        native.analyse(AnalysisInput {
-            mute_head,
-            mute_tail,
-            samples: self.analysis.as_samples(),
-            channel_stride: self.analysis.stride().get(),
-        })
+        let input = self.prepare_analysis(valid, end_of_input)?;
+        native.analyse(input)
     }
 
     pub(super) fn append(
@@ -182,20 +146,92 @@ impl InputBuffer {
         self.set_position(0);
     }
 
-    fn copy_available(&mut self, available_begin: i32, copied: usize) -> Result<(), ElasticError> {
+    fn clear_analysis_tail(&mut self, from: usize, end: usize) -> Result<(), ElasticError> {
+        if end <= from {
+            return Ok(());
+        }
+        let channels = usize::from(self.analysis.spec().channels);
+        for channel in 0..channels {
+            self.analysis.channel_mut(channel).map_err(signal_error)?[from..end].fill(0.0);
+        }
+        Ok(())
+    }
+
+    fn copy_available(
+        &mut self,
+        available_begin: i32,
+        copied: usize,
+        clear_end: usize,
+    ) -> Result<(), ElasticError> {
         let source_begin = frames_between(self.begin, available_begin)?;
         let destination_begin = frames_between(self.requested.begin, available_begin)?;
+        let written_end = destination_begin
+            .checked_add(copied)
+            .ok_or(ElasticError::SampleCountOverflow)?;
         let channels = usize::from(self.audio.spec().channels);
-        kithara::measure_block!("bungee::analysis::copy", {
-            for channel in 0..channels {
-                let source = &self.audio.channel(channel).map_err(signal_error)?
-                    [source_begin..source_begin + copied];
-                self.analysis.channel_mut(channel).map_err(signal_error)?
-                    [destination_begin..destination_begin + copied]
-                    .copy_from_slice(source);
+        for channel in 0..channels {
+            let source = &self.audio.channel(channel).map_err(signal_error)?
+                [source_begin..source_begin + copied];
+            let dst = self.analysis.channel_mut(channel).map_err(signal_error)?;
+            if destination_begin > 0 {
+                dst[..destination_begin].fill(0.0);
             }
-        });
+            dst[destination_begin..written_end].copy_from_slice(source);
+            if written_end < clear_end {
+                dst[written_end..clear_end].fill(0.0);
+            }
+        }
+        self.dirty_frames = written_end;
         Ok(())
+    }
+
+    fn prepare_analysis(
+        &mut self,
+        valid: bool,
+        end_of_input: bool,
+    ) -> Result<AnalysisInput<'_>, ElasticError> {
+        if !valid {
+            self.clear_analysis_tail(0, self.dirty_frames)?;
+            self.dirty_frames = 0;
+            return Ok(AnalysisInput {
+                samples: self.analysis.as_samples(),
+                channel_stride: self.analysis.stride().get(),
+                mute_head: 0,
+                mute_tail: 0,
+            });
+        }
+
+        let requested_frames = self.requested_frames()?;
+        if requested_frames > self.analysis.stride().get() {
+            return Err(ElasticError::EnginePreparation(
+                "Bungee requested an oversized input grain",
+            ));
+        }
+        let available_begin = self.requested.begin.max(self.begin);
+        let available_end = self.requested.end.min(self.end).max(available_begin);
+        let copied = frames_between(available_begin, available_end)?;
+        let mute_head = frames_between(self.requested.begin, self.begin.max(self.requested.begin))?
+            .min(requested_frames);
+        let mute_tail = frames_between(self.end.min(self.requested.end), self.requested.end)?
+            .min(requested_frames);
+        if mute_tail > 0 && mute_head < requested_frames && !end_of_input {
+            return Err(ElasticError::EnginePreparation(
+                "Bungee requested unavailable future input",
+            ));
+        }
+        let clear_end = requested_frames.max(self.dirty_frames);
+        if copied > 0 {
+            self.copy_available(available_begin, copied, clear_end)?;
+        } else {
+            self.clear_analysis_tail(0, self.dirty_frames)?;
+            self.dirty_frames = 0;
+        }
+        Ok(AnalysisInput {
+            mute_head,
+            mute_tail,
+            samples: self.analysis.as_samples(),
+            channel_stride: self.analysis.stride().get(),
+        })
     }
 
     pub(super) fn prepare_source_capacity(&mut self, capacity: usize) -> Result<(), ElasticError> {
@@ -328,5 +364,48 @@ mod tests {
             assert_eq!(&buffered[..expected.len()], expected.as_slice());
         }
         assert_eq!(buffer.begin, begin);
+    }
+
+    #[kithara::test]
+    fn analyse_clears_only_previously_dirty_frames_without_stale_samples() {
+        let cfg = ElasticConfig::builder()
+            .pools(pools())
+            .sample_rate(consts::SAMPLE_RATE)
+            .channels(consts::CHANNELS)
+            .max_source_frames(consts::CONTEXT_FRAMES)
+            .max_output_frames(consts::CONTEXT_FRAMES)
+            .build()
+            .expect("valid");
+        let mut buf =
+            InputBuffer::new(&cfg, consts::CONTEXT_FRAMES, consts::CONTEXT_FRAMES).expect("buf");
+        buf.append(Some(&frames(512, 1)), 512).expect("append");
+
+        for (begin, end, valid, eof, dest_begin, copied, expected_mute_head, expected_mute_tail) in [
+            (0, 256, true, false, 0, 256, 0, 0),
+            (-8, 120, true, true, 8, 120, 8, 0),
+            (-8, 120, false, true, 0, 0, 0, 0),
+            (0, 128, true, false, 0, 128, 0, 0),
+            (1_000, 1_128, true, true, 0, 0, 0, 128),
+        ] {
+            buf.set_requested(InputChunk { begin, end });
+            let (mute_head, mute_tail) = {
+                let input = buf.prepare_analysis(valid, eof).expect("prepare_analysis");
+                (input.mute_head, input.mute_tail)
+            };
+            assert_eq!(
+                (mute_head, mute_tail),
+                (expected_mute_head, expected_mute_tail),
+            );
+            for ch in 0..consts::CHANNELS {
+                let s = buf.analysis.channel(ch).expect("channel");
+                assert!(s[..dest_begin].iter().all(|v| v.to_bits() == 0));
+                assert!(
+                    s[dest_begin..dest_begin + copied]
+                        .iter()
+                        .all(|v| v.to_bits() != 0)
+                );
+                assert!(s[dest_begin + copied..].iter().all(|v| v.to_bits() == 0));
+            }
+        }
     }
 }

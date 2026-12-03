@@ -3,16 +3,54 @@ use kithara::{
         AudioDecoderConfig, DecoderBackend as EventDecoderBackend, DecoderChangeCause, DecoderEvent,
     },
     decode::DecoderBackend,
-    events::{EventBus, TrackId},
-    play::Settled,
+    events::TrackId,
+    play::{DeckMixSettingsChange, Settled, TrackSettings, TrackSnapshot},
     signal::SegmentId,
+    warp::BeatGrid,
 };
-use kithara_command::Seq;
-use kithara_integration_tests::offline::linked::{LinkReceiptOrigin, LinkSpeed};
+use kithara_command::{Seq, When};
+use kithara_integration_tests::offline::linked::{LinkCapture, LinkReceiptOrigin, LinkSpeed};
 use kithara_render::bridge::{Slot, SlotSnapshot};
 use num_traits::ToPrimitive;
 
 use super::{cases::*, imports::*, providers::*};
+
+const CLEANUP_BUDGET_SECS: u64 = 5;
+const CLEANUP_BUDGET: Duration = Duration::from_secs(CLEANUP_BUDGET_SECS);
+
+/// A wall deadline advances even while a native join holds a Flash slot.
+#[kithara::flash(false)]
+async fn wait_until_wall(deadline: time::WallInstant) {
+    time::sleep(deadline.saturating_duration_since(time::WallInstant::now())).await;
+}
+
+/// Bounds the wait, without cancelling the detached native join.
+///
+/// A persistent stall can retain Flash credit after timeout. A caller that cannot
+/// release the stall must fail the test immediately; nextest process exit contains
+/// that thread. Continuing Flash work in that process after timeout is unsupported.
+async fn join_playback_worker<E: std::fmt::Debug + Send + 'static>(
+    budget: Duration,
+    shutdown: impl FnOnce() -> Result<(), E> + Send + 'static,
+) -> Result<(), time::TimeoutError> {
+    use std::pin::pin;
+
+    use futures::future::{Either, select};
+
+    let _real_io = kithara::platform::flash::real_io();
+    let wall_deadline = time::WallInstant::now() + budget;
+    let closing = pin!(async move {
+        let owner = kithara_test_utils::off_thread::OffThread::spawn("sync-worker-close", shutdown)
+            .await
+            .expect("linked playback scheduler and TLS teardown");
+        owner.close().await;
+    });
+    let deadline = pin!(wait_until_wall(wall_deadline));
+    match select(closing, deadline).await {
+        Either::Left(((), _)) => Ok(()),
+        Either::Right(((), _)) => Err(time::TimeoutError),
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum SyncRequest {
@@ -23,8 +61,105 @@ pub(crate) enum SyncRequest {
 
 enum CaptureMode {
     SourceBoundaries,
+    Playing,
     Fixed,
     Paced,
+}
+
+fn capture_length(case: SyncCase) -> usize {
+    (f64::from(case.sample_rate) * 60.0 / case.ride.final_bpm() * 6.0)
+        .round()
+        .as_()
+}
+
+fn capture_packet_remaining(slot: &SlotSnapshot) -> u64 {
+    assert_eq!(slot.state, kithara_render::bridge::SlotState::Playing);
+    let mark = slot.mark.expect("capture has a consumed lane mark");
+    let info = slot.source.expect("capture has consumed source metadata");
+    assert_eq!(mark.lane.segment, info.segment);
+    let span = info.source_span.expect("capture has an exact source span");
+    mark.lane
+        .frame
+        .checked_sub(info.lane_frame)
+        .and_then(|offset| span.output_frames().checked_sub(offset))
+        .expect("capture mark lies within its consumed source span")
+        .max(1)
+}
+
+enum SeekProgress {
+    Ready,
+    Preparing,
+    Render,
+}
+
+struct SeekRequest {
+    item: TrackId,
+    seeks: usize,
+    placements: usize,
+    before: Option<SegmentId>,
+}
+
+impl SeekRequest {
+    fn progress(
+        &self,
+        track: &TrackSnapshot,
+        slot: &SlotSnapshot,
+        observation: &LinkObservation,
+        declick: i64,
+    ) -> SeekProgress {
+        let sounding = slot.mark.zip(slot.source).and_then(|(mark, source)| {
+            (slot.state == kithara_render::bridge::SlotState::Playing
+                && track.mark == Some(mark)
+                && source.segment == mark.lane.segment
+                && matches!(track.status, kithara::play::TrackStatus::Playing { .. }))
+            .then_some(mark)
+        });
+        if let Some(placement) = observation.placements[self.placements..]
+            .iter()
+            .find(|placement| placement.item == self.item)
+        {
+            let ready = !track.pending_lane
+                && observation
+                    .placement_applied
+                    .contains(&(self.item, placement.seq, true))
+                && sounding.is_some_and(|mark| {
+                    placement
+                        .before
+                        .mark
+                        .is_some_and(|before| before.lane.segment == mark.lane.segment)
+                        && i64::from(mark.session) >= i64::from(placement.at) + declick
+                });
+            return if ready {
+                SeekProgress::Ready
+            } else {
+                SeekProgress::Render
+            };
+        }
+        let Some(&(_, origin, seq)) = observation.seeks[self.seeks..]
+            .iter()
+            .find(|(owner, _, _)| *owner == self.item)
+        else {
+            return SeekProgress::Render;
+        };
+        let applied = match origin {
+            LinkReceiptOrigin::Lane => observation.seek_applied.contains(&(self.item, seq, true)),
+            LinkReceiptOrigin::Deck => observation.placement_receipts.iter().any(|(owner, origin, receipt)| {
+                *owner == self.item && *origin == LinkReceiptOrigin::Deck
+                    && matches!(receipt, Settled::Applied { seq: answered, .. } if *answered == seq)
+            }),
+        };
+        let playing = matches!(track.status, kithara::play::TrackStatus::Playing { .. });
+        if track.pending_lane && !playing && (origin == LinkReceiptOrigin::Lane || applied) {
+            SeekProgress::Preparing
+        } else if !track.pending_lane
+            && applied
+            && (!playing || sounding.is_some_and(|mark| Some(mark.lane.segment) != self.before))
+        {
+            SeekProgress::Ready
+        } else {
+            SeekProgress::Render
+        }
+    }
 }
 
 pub(crate) struct ProductHarness {
@@ -34,28 +169,42 @@ pub(crate) struct ProductHarness {
     pub(crate) host: OfflineHostHarness<TestPools, LinkedOwner<TestPools>>,
     /// The limited mix before the metronome: what the oracles read.
     master: TapProbe,
-    /// Keeps real renderer probes scoped to this harness.
-    _trace: usdt_trace::Scope,
     output_frames: u64,
     provider: Provider,
+    grids: Vec<Arc<BeatGridModel>>,
     worker: PlayWorker<TestPools>,
     trajectory: TempoTrajectory,
     operation_grid: Option<kithara::warp::BeatGridSnapshot>,
     capture_marks: Vec<(SessionFrame, TrackId, SlotSnapshot)>,
     host_grids: Vec<(SessionFrame, kithara::warp::BeatGridSnapshot)>,
-    decoded: Vec<Arc<Mutex<super::control::DecodedRecorder>>>,
+    pub(super) decoded: Vec<Arc<Mutex<super::control::DecodedRecorder>>>,
     source_uris: Vec<String>,
     /// The second each deck's start opens it at, before its stagger.
     cues: Vec<f64>,
     decoder_backends: Vec<EventDecoderBackend>,
     decoder_rates: Vec<Option<(u32, u32)>>,
+    track: Option<TrackSettings>,
     /// Every rendered block as `graph_out` plays it, metronome included.
     #[cfg(not(target_os = "android"))]
-    tap: kithara_integration_tests::audio_artifact::AudioArtifactTap,
+    tap: MetronomeTap,
     #[cfg(not(target_os = "android"))]
     master_tap: kithara_integration_tests::audio_artifact::AudioArtifactTap,
-    #[cfg(not(target_os = "android"))]
-    metronome_delta_peak: f32,
+    /// Declared last so observers and artifact taps drop before recording ends.
+    _trace: usdt_trace::Scope,
+}
+
+#[cfg(not(target_os = "android"))]
+struct MetronomeTap {
+    tap: kithara_integration_tests::audio_artifact::AudioArtifactTap,
+    delta_peak: f32,
+}
+
+#[cfg(not(target_os = "android"))]
+impl Drop for MetronomeTap {
+    fn drop(&mut self) {
+        self.tap
+            .evidence_typed("metronome_output_delta_peak", &self.delta_peak);
+    }
 }
 
 #[cfg(not(target_os = "android"))]
@@ -231,40 +380,102 @@ fn native_start_at(
     })
 }
 
-fn stable_capture_at(
-    observation: &LinkObservation,
-    item: TrackId,
-    start: i64,
-    declick: i64,
-) -> Option<i64> {
-    let stable = start.checked_add(declick)?;
-    let Some(speed) = observation
+/// Speed operation projected onto session frames for capture-stability checks.
+#[derive(Clone, Copy, Debug)]
+struct SpeedProjection {
+    at: When<i64>,
+    applied: Option<i64>,
+    landing: Option<i64>,
+}
+
+/// Take window checked for pending speed operations before playback is considered steady.
+#[derive(Clone, Copy, Debug)]
+enum CaptureWindow {
+    AllPending,
+    Frames(usize),
+}
+
+impl CaptureWindow {
+    fn end_at(self, session: Option<SessionFrame>) -> Option<Option<i64>> {
+        match self {
+            Self::AllPending => Some(None),
+            Self::Frames(frames) => {
+                let frames = i64::try_from(frames).ok()?;
+                Some(Some(i64::from(session?).checked_add(frames)?))
+            }
+        }
+    }
+}
+
+fn project_speeds(observation: &LinkObservation, item: TrackId) -> Vec<SpeedProjection> {
+    observation
         .speeds
         .iter()
-        .rev()
-        .find(|speed| speed.item == item)
-    else {
-        return Some(stable);
-    };
-    let applied = observation
-        .placement_receipts
-        .iter()
-        .find_map(|(owner, origin, receipt)| match receipt {
-            Settled::Applied { seq, at }
-                if *owner == item && *origin == LinkReceiptOrigin::Lane && *seq == speed.seq =>
-            {
-                Some(i64::from(*at))
+        .filter(|speed| speed.item == item)
+        .filter_map(|speed| {
+            let receipt = observation
+                .placement_receipts
+                .iter()
+                .find(|(owner, origin, receipt)| {
+                    *owner == item
+                        && *origin == LinkReceiptOrigin::Lane
+                        && matches!(
+                            receipt,
+                            Settled::Applied { seq, .. } | Settled::Rejected { seq, .. }
+                                if *seq == speed.seq
+                        )
+                });
+            let applied = match receipt {
+                Some((_, _, Settled::Applied { at, .. })) => Some(i64::from(*at)),
+                Some((_, _, Settled::Rejected { .. })) => return None,
+                _ => None,
+            };
+            let at = match speed.at {
+                When::Next => When::Next,
+                When::At(frame) => When::At(i64::from(frame)),
+                When::Deferred => When::Deferred,
+            };
+            Some(SpeedProjection {
+                at,
+                applied,
+                landing: speed.landing.map(|(_, at)| i64::from(at)),
+            })
+        })
+        .collect()
+}
+
+/// Earliest session frame from which playback is speed-stable through `window_end`,
+/// or `None` while a relevant speed operation is still pending.
+fn stable_capture_at(
+    speeds: &[SpeedProjection],
+    start: i64,
+    declick: i64,
+    window_end: Option<i64>,
+) -> Option<i64> {
+    let stable = start.checked_add(declick)?;
+    let has_pending = speeds.iter().any(|speed| {
+        speed.applied.is_none()
+            && match (speed.at, window_end) {
+                (When::At(at), Some(end)) => at <= end,
+                _ => true,
             }
-            _ => None,
-        })?;
-    let completed = if let Some((_, landing)) = speed.landing {
-        let landing = i64::from(landing);
-        let fade = landing.checked_sub(applied).filter(|frames| *frames >= 0)?;
-        landing.checked_add(fade)?
-    } else {
-        applied
-    };
-    Some(stable.max(completed))
+    });
+    if has_pending {
+        return None;
+    }
+    speeds
+        .iter()
+        .filter_map(|speed| speed.applied.map(|applied| (speed, applied)))
+        .try_fold(stable, |ready_at, (speed, applied)| {
+            let completed = match speed.landing {
+                Some(landing) => {
+                    let fade = landing.checked_sub(applied).filter(|frames| *frames >= 0)?;
+                    landing.checked_add(fade)?
+                }
+                None => applied,
+            };
+            Some(ready_at.max(completed))
+        })
 }
 
 fn segment_custody(
@@ -323,7 +534,10 @@ fn linked_mixer() -> kithara::play::DeckMixerConfig {
         .eq_bands(0)
         .mix(
             kithara::play::DeckMixSettings::builder()
-                .level(super::control::CONTROL_GAIN)
+                .crossfader(
+                    kithara::play::CrossfaderGain::checked(super::control::CONTROL_GAIN)
+                        .expect("the control gain is a crossfader gain"),
+                )
                 .build(),
         )
         .build()
@@ -335,6 +549,7 @@ fn linked_queue(
     trajectory: &TempoTrajectory,
     observation: &Arc<Mutex<LinkObservation>>,
     block_frames: usize,
+    track: Option<TrackSettings>,
 ) -> kithara_integration_tests::offline::linked::LinkedQueue<TestPools> {
     Queue::new(
         QueueConfig::with_factory(LinkedFactory::new(
@@ -345,6 +560,7 @@ fn linked_queue(
                 .build(),
         ))
         .mixer(linked_mixer())
+        .track(track.unwrap_or_default())
         .should_autoplay(false)
         .prep(
             ResourcePrep::builder()
@@ -408,9 +624,11 @@ mod artifact {
         audible: Audible,
         stream: &str,
     ) -> AudioArtifactTap {
-        let default_root = std::env::current_exe()
-            .unwrap_or_else(|error| panic!("{}: locate the test executable: {error}", case.id))
-            .with_file_name("audio-artifacts");
+        let default_root = std::env::current_dir()
+            .unwrap_or_else(|error| {
+                panic!("{}: locate the test working directory: {error}", case.id)
+            })
+            .join(".ci-artifacts/audio");
         let mut tap = AudioArtifactTap::from_env_or(
             &default_root,
             &format!(
@@ -439,7 +657,7 @@ impl ProductHarness {
         start: Start,
         audible: Audible,
     ) -> Self {
-        Self::build(case, prepared, start, audible, BLOCK_FRAMES, None).await
+        Self::build(case, prepared, start, audible, BLOCK_FRAMES, None, None).await
     }
 
     pub(crate) async fn new_for_block(
@@ -449,7 +667,7 @@ impl ProductHarness {
         audible: Audible,
         block_frames: usize,
     ) -> Self {
-        Self::build(case, prepared, start, audible, block_frames, None).await
+        Self::build(case, prepared, start, audible, block_frames, None, None).await
     }
 
     pub(crate) async fn new_with_decoder(
@@ -459,7 +677,35 @@ impl ProductHarness {
         audible: Audible,
         decoder: DecoderBackend,
     ) -> Self {
-        Self::build(case, prepared, start, audible, BLOCK_FRAMES, Some(decoder)).await
+        Self::build(
+            case,
+            prepared,
+            start,
+            audible,
+            BLOCK_FRAMES,
+            Some(decoder),
+            None,
+        )
+        .await
+    }
+
+    pub(super) async fn new_with_track(
+        case: SyncCase,
+        prepared: &PreparedSources,
+        start: Start,
+        audible: Audible,
+        track: TrackSettings,
+    ) -> Self {
+        Self::build(
+            case,
+            prepared,
+            start,
+            audible,
+            BLOCK_FRAMES,
+            None,
+            Some(track),
+        )
+        .await
     }
 
     pub(crate) fn assert_decoder_backend(&self, expected: EventDecoderBackend) {
@@ -481,10 +727,11 @@ impl ProductHarness {
         audible: Audible,
         block_frames: usize,
         decoder: Option<DecoderBackend>,
+        track: Option<TrackSettings>,
     ) -> Self {
-        let provider = prepared.0;
+        let provider = prepared.provider();
         let sources: Vec<_> = prepared
-            .2
+            .paths
             .iter()
             .cycle()
             .take(case.decks)
@@ -536,7 +783,8 @@ impl ProductHarness {
         let master = host
             .attach_tap(
                 Tap::Master,
-                case.sample_rate as usize * usize::from(CHANNELS) * MASTER_TAP_SECONDS,
+                capture_length(case).max(case.sample_rate as usize * MASTER_TAP_SECONDS)
+                    * usize::from(CHANNELS),
             )
             .await
             .unwrap_or_else(|error| panic!("{}: master tap: {error}", case.id));
@@ -546,8 +794,19 @@ impl ProductHarness {
         let mut decoded = Vec::with_capacity(sources.len());
         for (index, source) in sources.into_iter().enumerate() {
             hang_tick!(format!("{}: creating deck {index}", case.id));
-            let observation = Arc::new(Mutex::new(LinkObservation::default()));
-            let queue = linked_queue(case, &worker, &trajectory, &observation, block_frames);
+            let observation = Arc::new(Mutex::new(LinkObservation {
+                mixer: track.map(|_| kithara_render::bridge::DeckSnapshot::default()),
+                capture: Some(LinkCapture::default()),
+                ..LinkObservation::default()
+            }));
+            let queue = linked_queue(
+                case,
+                &worker,
+                &trajectory,
+                &observation,
+                block_frames,
+                track,
+            );
             let deck = host
                 .insert_linked(queue, observation)
                 .await
@@ -556,12 +815,11 @@ impl ProductHarness {
                 ResourceSrc::parse(&source)
                     .unwrap_or_else(|error| panic!("{}: parse source {source}: {error}", case.id)),
             )
-            .downloader(prepared.1.modeled_downloader())
+            .downloader(prepared.server.modeled_downloader())
             .store(memory_asset_store())
             .initial_abr_mode(AbrMode::manual(0))
-            .discriminator(format!("{}-{provider:?}-{index}", case.id))
-            .maybe_beat_grid(case.gridded.then(|| provider.beat_grid(index)));
-            let events = EventBus::default();
+            .discriminator(format!("{}-{provider:?}-{index}", case.id));
+            let events = deck.bus().scoped();
             decoder_receivers.push(events.subscribe::<DecoderEvent>());
             let config = config.events(events);
             let config = if let Some(backend) = decoder {
@@ -576,7 +834,9 @@ impl ProductHarness {
             let (reference, observer) = super::control::DecodedRecorder::open();
             let id = host
                 .run(move || {
-                    control.set_muted(muted).expect("deck mute");
+                    control
+                        .mix(When::Next, DeckMixSettingsChange::Muted(muted))
+                        .expect("deck mute");
                     let item = control.append(TrackSource::Config(Box::new(config)))?;
                     control.attach_observer(item, observer);
                     Ok::<_, kithara::queue::QueueError>(item)
@@ -596,6 +856,7 @@ impl ProductHarness {
             master,
             output_frames,
             provider,
+            grids: prepared.grids().to_vec(),
             worker,
             trajectory,
             operation_grid: None,
@@ -605,15 +866,17 @@ impl ProductHarness {
             source_uris,
             decoder_backends: Vec::new(),
             decoder_rates: Vec::new(),
+            track,
             cues: (0..case.decks)
-                .map(|deck| provider.start_seconds(deck, start))
+                .map(|deck| prepared.start_seconds(deck, start))
                 .collect(),
             #[cfg(not(target_os = "android"))]
-            tap: artifact::open_tap(case, provider, audible, "output"),
+            tap: MetronomeTap {
+                tap: artifact::open_tap(case, provider, audible, "output"),
+                delta_peak: 0.0,
+            },
             #[cfg(not(target_os = "android"))]
             master_tap: artifact::open_tap(case, provider, audible, "master"),
-            #[cfg(not(target_os = "android"))]
-            metronome_delta_peak: 0.0,
             _trace: trace,
         };
         let _ = harness.render(case, block_frames).await;
@@ -651,13 +914,71 @@ impl ProductHarness {
                 });
             harness.decoder_rates.push(rates);
         }
-        harness.deliver_grids(case).await;
+        if !case.defer_grid {
+            harness.deliver_grids(case).await;
+        }
         harness.set_tempo(case, case.start_bpm(), true).await;
         harness.warm_up_transport(case).await;
         if !case.paused {
             harness.start_staggered(case).await;
         }
         harness
+    }
+
+    #[kithara_test_utils::kithara::hang_watchdog(timeout = CLEANUP_BUDGET, ctx = String)]
+    pub(crate) async fn close(self) {
+        let Self {
+            host,
+            decks,
+            worker,
+            master,
+            decoded,
+            #[cfg(not(target_os = "android"))]
+            mut master_tap,
+            #[cfg(not(target_os = "android"))]
+            tap,
+            _trace: trace,
+            ..
+        } = self;
+        let cleanup_before = usdt_trace::count("harness_cleanup_joined");
+        drop(decks);
+        hang_tick!("linked playback: closing Host".to_owned());
+        host.close().await;
+        hang_tick!("linked playback: joining worker and TLS teardown".to_owned());
+        join_playback_worker(__hang_detector.remaining(), move || {
+            worker.shutdown_and_join()
+        })
+        .await
+        .expect("linked playback worker teardown completes within its liveness budget");
+        hang_reset!();
+        kithara_test_utils::tracing::info!(
+            target: "kithara_sync_probe",
+            probe = "harness_cleanup_joined",
+            owned_worker_joined = 1u64
+        );
+        let (events, overflowed) = usdt_trace::recorded();
+        assert!(!overflowed, "cleanup observations must remain complete");
+        assert_eq!(
+            usdt_trace::count("harness_cleanup_joined"),
+            cleanup_before + 1,
+            "this owned cleanup must be observed before the scope ends"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|event| event.target == "kithara_sync_probe"
+                    && event.probe == "harness_cleanup_joined"
+                    && event.field("owned_worker_joined") == Some(1)),
+            "the observation scope must remain armed through owned cleanup"
+        );
+        #[cfg(not(target_os = "android"))]
+        master_tap
+            .retain_native("cleanup-native", &events, overflowed)
+            .expect("retain actual cleanup tape");
+        drop((master, decoded));
+        #[cfg(not(target_os = "android"))]
+        drop((tap, master_tap));
+        drop(trace);
     }
 
     #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
@@ -667,13 +988,20 @@ impl ProductHarness {
             "{}: inserting capacity contender deck {index}",
             case.id
         ));
-        let observation = Arc::new(Mutex::new(LinkObservation::default()));
+        let observation = Arc::new(Mutex::new(LinkObservation {
+            mixer: self
+                .track
+                .map(|_| kithara_render::bridge::DeckSnapshot::default()),
+            capture: Some(LinkCapture::default()),
+            ..LinkObservation::default()
+        }));
         let queue = linked_queue(
             case,
             &self.worker,
             &self.trajectory,
             &observation,
             self.block_frames,
+            self.track,
         );
         let deck = self
             .host
@@ -783,7 +1111,6 @@ impl ProductHarness {
     /// Ticks every deck from the host owner thread, as the app update loop
     /// would.
     async fn tick_all(&self, case: SyncCase) -> kithara::warp::BeatGridSnapshot {
-        use kithara::warp::BeatGrid;
         let controls: Vec<_> = self
             .decks
             .iter()
@@ -807,26 +1134,28 @@ impl ProductHarness {
             "{}: rendering {frames} frames from {}",
             case.id, self.output_frames
         ));
-        let grid = self.tick_all(case).await;
         let start_frame = SessionFrame::new(
             i64::try_from(self.output_frames).expect("observed Host frame fits its session axis"),
         );
-        self.host_grids.push((start_frame, grid));
         let start = self.output_frames;
         let end = start
             .checked_add(u64::try_from(frames).expect("render frame count fits u64"))
             .expect("offline render timeline fits u64");
-        let samples = self.host.render(frames).await;
+        let (before, samples, grid) = self
+            .host
+            .render_observed(frames, |host| host.snapshot())
+            .await;
+        self.host_grids.push((start_frame, before));
         assert_eq!(self.host.position(), end);
         hang_reset!();
-        let grid = self.tick_all(case).await;
         let end_frame = SessionFrame::new(
             i64::try_from(end).expect("observed Host frame fits its session axis"),
         );
         self.host_grids.push((end_frame, grid));
         self.output_frames = end;
+        self.tick_all(case).await;
         #[cfg(not(target_os = "android"))]
-        self.tap.push(&samples);
+        self.tap.tap.push(&samples);
         let master = self.master.drain();
         assert_eq!(self.master.drops(), 0, "the master tap keeps every frame");
         assert_eq!(
@@ -837,15 +1166,11 @@ impl ProductHarness {
         #[cfg(not(target_os = "android"))]
         {
             self.master_tap.push(&master);
-            self.metronome_delta_peak = samples
+            self.tap.delta_peak = samples
                 .iter()
                 .zip(&master)
                 .map(|(output, master)| (output - master).abs())
-                .fold(self.metronome_delta_peak, f32::max);
-            self.tap.evidence(
-                "metronome_output_delta_peak",
-                serde_json::json!(self.metronome_delta_peak),
-            );
+                .fold(self.tap.delta_peak, f32::max);
         }
         master
     }
@@ -853,7 +1178,7 @@ impl ProductHarness {
     /// Stamps a control marker on the listening artifact.
     #[cfg(not(target_os = "android"))]
     pub(crate) fn mark(&mut self, label: &str) {
-        self.tap.mark(label);
+        self.tap.tap.mark(label);
         self.master_tap.mark(label);
     }
 
@@ -902,13 +1227,13 @@ impl ProductHarness {
         self.settle(case, 2).await;
     }
 
-    delegate::delegate! {
-        to self.provider {
-            #[call(beat_grid)]
-            pub(crate) fn provider_grid(&self, deck: usize) -> ArtifactSource<BeatGridModel>;
-            /// The second deck `deck`'s track opens at for `start`.
-            pub(crate) fn start_seconds(&self, deck: usize, start: Start) -> f64;
-        }
+    pub(crate) fn provider_grid(&self, deck: usize) -> Arc<BeatGridModel> {
+        self.grids[deck % self.grids.len()].clone()
+    }
+
+    pub(crate) fn start_seconds(&self, deck: usize, start: Start) -> f64 {
+        self.provider
+            .start_seconds(start, &self.grids[deck % self.grids.len()])
     }
 
     #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
@@ -921,20 +1246,29 @@ impl ProductHarness {
             let seconds = stagger.mul_add(stagger_seconds, self.cues[index]);
             #[cfg(not(target_os = "android"))]
             {
-                self.tap.mark(&format!("seek deck {index} to {seconds:.9}"));
+                self.tap
+                    .tap
+                    .mark(&format!("seek deck {index} to {seconds:.9}"));
                 self.master_tap
                     .mark(&format!("seek deck {index} to {seconds:.9}"));
             }
             let item = deck.current().expect("selected seek item").id;
-            let before = deck.track_snapshot(item).expect("seek track").track.mark;
+            let before = deck
+                .read_snapshot()
+                .await
+                .into_iter()
+                .find(|(snapshot, _)| snapshot.track.item == item)
+                .expect("seek track and its consumed slot")
+                .1
+                .mark;
             let (seeks, placements) =
                 deck.observe(|observation| (observation.seeks.len(), observation.placements.len()));
-            requests.push((
+            requests.push(SeekRequest {
                 item,
                 seeks,
                 placements,
-                before.map(|mark| mark.lane.segment),
-            ));
+                before: before.map(|mark| mark.lane.segment),
+            });
             let control = deck.control().clone();
             self.host
                 .run(move || control.seek(seconds))
@@ -946,66 +1280,54 @@ impl ProductHarness {
     }
 
     #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
-    async fn wait_seeks(
-        &mut self,
-        case: SyncCase,
-        requests: &[(TrackId, usize, usize, Option<SegmentId>)],
-    ) {
+    async fn wait_seeks(&mut self, case: SyncCase, requests: &[SeekRequest]) {
         let deadline = Instant::now() + LOAD_TIMEOUT;
         let rate = NonZeroU32::new(case.sample_rate).expect("seek sample rate");
         let declick = i64::try_from(linked_mixer().declick_frames(rate).get())
             .expect("declick fits the session axis");
+        let mut delivered = vec![None; self.decks.len()];
         loop {
             hang_tick!(format!(
                 "{}: waiting for applied Seek at {}",
                 case.id, self.output_frames
             ));
-            let ready = self.decks.iter().zip(requests).all(|(deck, &(item, seeks, placements, before))| {
-                if deck.current().map(|entry| entry.id) != Some(item) {
-                    return false;
-                }
-                let Some(snapshot) = deck.track_snapshot(item) else {
-                    return false;
-                };
-                if snapshot.track.pending_lane {
-                    return false;
-                }
-                deck.observe(|observation| {
-                    let consumed = observation.consumed.iter().find(|(owner, _)| *owner == item)
-                        .map(|(_, slot)| slot);
-                    let sounding = consumed.and_then(|slot| {
-                        let mark = slot.mark?;
-                        let source = slot.source?;
-                        (slot.state == kithara_render::bridge::SlotState::Playing
-                            && snapshot.track.mark == Some(mark)
-                            && source.segment == mark.lane.segment
-                            && matches!(snapshot.track.status, kithara::play::TrackStatus::Playing { .. }))
-                            .then_some(mark)
+            self.tick_all(case).await;
+            let mut ready = true;
+            let mut needs_output = false;
+            let mut preparing = Vec::new();
+            let mut admissions = Vec::with_capacity(self.decks.len());
+            for (index, (deck, request)) in self.decks.iter().zip(requests).enumerate() {
+                let admission =
+                    deck.observe(|observation| (observation.seeks.len(), observation.cues.len()));
+                admissions.push(admission);
+                let pair = deck
+                    .read_snapshot()
+                    .await
+                    .into_iter()
+                    .find(|(snapshot, _)| snapshot.track.item == request.item);
+                let progress = pair
+                    .filter(|_| deck.current().map(|entry| entry.id) == Some(request.item))
+                    .map_or(SeekProgress::Render, |(snapshot, slot)| {
+                        deck.observe(|observation| {
+                            request.progress(&snapshot.track, &slot, observation, declick)
+                        })
                     });
-                    if let Some(placement) = observation.placements[placements..].iter()
-                        .find(|placement| placement.item == item)
-                    {
-                        return observation.placement_applied.contains(&(item, placement.seq, true))
-                            && sounding.is_some_and(|mark| {
-                                placement.before.mark.is_some_and(|before| before.lane.segment == mark.lane.segment)
-                                    && i64::from(mark.session) >= i64::from(placement.at) + declick
-                            });
+                match progress {
+                    SeekProgress::Ready => {}
+                    SeekProgress::Preparing => {
+                        ready = false;
+                        if delivered[index] == Some(admission) {
+                            preparing.push((index, admission));
+                        } else {
+                            needs_output = true;
+                        }
                     }
-                    let Some(&(_, origin, seq)) = observation.seeks[seeks..].iter()
-                        .find(|(owner, _, _)| *owner == item) else {
-                            return false;
-                        };
-                    let applied = match origin {
-                        LinkReceiptOrigin::Lane => observation.seek_applied.contains(&(item, seq, true)),
-                        LinkReceiptOrigin::Deck => observation.placement_receipts.iter().any(|(owner, origin, receipt)| {
-                            *owner == item && *origin == LinkReceiptOrigin::Deck
-                                && matches!(receipt, Settled::Applied { seq: answered, .. } if *answered == seq)
-                        }),
-                    };
-                    applied && (!matches!(snapshot.track.status, kithara::play::TrackStatus::Playing { .. })
-                        || sounding.is_some_and(|mark| Some(mark.lane.segment) != before))
-                })
-            });
+                    SeekProgress::Render => {
+                        ready = false;
+                        needs_output = true;
+                    }
+                }
+            }
             if ready {
                 #[cfg(not(target_os = "android"))]
                 self.mark("seeks_applied");
@@ -1017,7 +1339,48 @@ impl ProductHarness {
                 "{}: Seek did not complete",
                 case.id
             );
-            let _ = self.render(case, self.block_frames.min(128)).await;
+            if needs_output {
+                let _ = self.render(case, self.block_frames).await;
+                for (delivered, admission) in delivered.iter_mut().zip(admissions) {
+                    *delivered = Some(admission);
+                }
+            } else {
+                let _real_io = kithara::platform::flash::real_io();
+                kithara_test_utils::wait_until(
+                    deadline.saturating_duration_since(Instant::now()),
+                    "adopted paused seek preparation",
+                    || {
+                        if preparing.iter().any(|&(index, admission)| {
+                            self.decks[index].observe(|observation| {
+                                (observation.seeks.len(), observation.cues.len()) != admission
+                            })
+                        }) {
+                            return true;
+                        }
+                        preparing.iter().all(|&(index, _)| {
+                            let deck = &self.decks[index];
+                            let pending = deck
+                                .track_snapshot(requests[index].item)
+                                .is_none_or(|snapshot| snapshot.track.pending_lane);
+                            if pending {
+                                kithara_test_utils::tracing::info!(
+                                    target: "kithara_sync_probe",
+                                    probe = "paused_seek_preparation_observed",
+                                    item = u64::from(requests[index].item),
+                                    seek = u64::try_from(requests[index].seeks)
+                                        .expect("bounded seek observation history")
+                                );
+                                let _ticket = deck
+                                    .post(kithara::queue::QueueCommand::Tick)
+                                    .expect("refresh paused preparation without rendering PCM");
+                            }
+                            !pending
+                        })
+                    },
+                )
+                .await
+                .expect("the adopted paused seek becomes ready");
+            }
             hang_reset!();
         }
     }
@@ -1050,9 +1413,7 @@ impl ProductHarness {
         for (index, deck) in self.decks.iter().enumerate() {
             hang_tick!(format!("deliver_grids: deck {index}"));
             let item = deck.current().expect("selected item").id;
-            let ArtifactSource::Value(model) = self.provider.beat_grid(index) else {
-                panic!("fixture grid must be materialized")
-            };
+            let model = self.provider_grid(index);
             let target = deck.id();
             self.host
                 .send(LinkedHostCommand::Grid {
@@ -1106,9 +1467,7 @@ impl ProductHarness {
                 "deck {deck}: selected source differs from the requested provider URI"
             ));
         }
-        let ArtifactSource::Value(grid) = self.provider.beat_grid(deck) else {
-            panic!("physical capture has a declared source grid");
-        };
+        let grid = self.provider_grid(deck);
         let marks: Vec<_> = self
             .capture_marks
             .iter()
@@ -1145,6 +1504,84 @@ impl ProductHarness {
         reference
     }
 
+    pub(crate) async fn physical_mix_failures(
+        &mut self,
+        case: SyncCase,
+        pcm: &[f32],
+        wrong_sources: &[kithara_integration_tests::pcm_oracle::Audio],
+    ) -> Vec<String> {
+        let mut inputs = Vec::with_capacity(self.decks.len());
+        let mut items = Vec::with_capacity(self.decks.len());
+        let mut ledger_points = 0usize;
+        for (deck, selected) in self.decks.iter().enumerate() {
+            let item = selected
+                .current()
+                .expect("selected physical mix capture item")
+                .id;
+            if selected
+                .track_source(item)
+                .as_ref()
+                .and_then(TrackSource::uri)
+                != Some(self.source_uris[deck].as_str())
+            {
+                return vec![format!(
+                    "deck {deck}: selected source differs from the requested provider URI"
+                )];
+            }
+            let grid = self.provider_grid(deck);
+            let marks: Vec<_> = self
+                .capture_marks
+                .iter()
+                .filter_map(|(frame, owner, slot)| (*owner == item).then_some((*frame, *slot)))
+                .collect();
+            ledger_points += marks.len();
+            let decoded = self.decoded[deck].lock().view().clone();
+            let consumed =
+                match super::consumed::Capture::for_track(u64::from(item), case.sample_rate) {
+                    Ok(consumed) => consumed,
+                    Err(error) => return vec![format!("deck {deck}: {error}")],
+                };
+            let wrong = &wrong_sources[deck];
+            let wrong_source = kithara_integration_tests::pcm_oracle::Audio {
+                samples: wrong.samples.clone(),
+                channels: wrong.channels,
+                sample_rate: wrong.sample_rate,
+            };
+            items.push(u64::from(item));
+            inputs.push(super::control::MixDeckInput {
+                deck,
+                decoded,
+                marks,
+                consumed,
+                grid,
+                wrong_source,
+            });
+        }
+        #[cfg(not(target_os = "android"))]
+        let frames = pcm.len() / usize::from(CHANNELS);
+        let pcm = pcm.to_vec();
+        let sample_rate = case.sample_rate;
+        let result = kithara::platform::tokio::task::spawn_blocking(move || {
+            super::control::check_physical_mix(&pcm, sample_rate, &inputs)
+        })
+        .await
+        .expect("physical mix PCM reference analysis must join");
+        #[cfg(not(target_os = "android"))]
+        self.master_tap.evidence(
+            "physical_capture",
+            serde_json::json!({
+                "boundary": "postdecoder/SRC PCM through actual Warp SourceSpan to Master (Audible::Mix)",
+                "sources": self.source_uris,
+                "items": items,
+                "mix_gain": super::control::CONTROL_GAIN,
+                "frames": frames,
+                "ledger_points": ledger_points,
+                "failures": result.as_ref().err().into_iter().collect::<Vec<_>>(),
+            }),
+        );
+        result.err().into_iter().collect()
+    }
+
     pub(crate) async fn command_boundary_failures(
         &self,
         issued: SessionFrame,
@@ -1152,14 +1589,12 @@ impl ProductHarness {
         first_speed: usize,
         jump: Option<SessionFrame>,
     ) -> Vec<String> {
-        use kithara::play::Settled;
+        use ::kithara::play::Settled;
         use kithara_command::When;
 
         let host_grid = self.host.session_grid().await;
         let source_rate = self.host.spec().await.sample_rate;
-        let ArtifactSource::Value(model) = self.provider.beat_grid(0) else {
-            panic!("command has a declared source grid");
-        };
+        let model = self.provider_grid(0);
         let deck = &self.decks[0];
         let mut failures = Vec::new();
         deck.observe(|observation| {
@@ -1382,7 +1817,7 @@ impl ProductHarness {
     }
 
     pub(crate) async fn grid_binding_failures(&mut self, case: SyncCase) -> Vec<String> {
-        use kithara::play::TrackStatus as OwnerTrackStatus;
+        use ::kithara::play::TrackStatus as OwnerTrackStatus;
         let host_grid = self.host.session_grid().await;
         let mut failures = Vec::new();
         let mut evidence = Vec::new();
@@ -1417,9 +1852,7 @@ impl ProductHarness {
                 case.sample_rate,
                 "the consumed DeckPass declares the grid evaluation axis"
             );
-            let ArtifactSource::Value(model) = self.provider.beat_grid(index) else {
-                panic!("materialized supplied source grid");
-            };
+            let model = self.provider_grid(index);
             let (capture_frame, initial) = self
                 .capture_marks
                 .iter()
@@ -1466,6 +1899,7 @@ impl ProductHarness {
                     continue;
                 }
             }
+            let mut declared = super::binding::DeclaredSource::new(Arc::clone(&model));
             let law = deck.observe(|observation| -> Result<_, String> {
                 let mut history_failures = Vec::new();
                 super::binding::published_host_history(
@@ -1475,7 +1909,7 @@ impl ProductHarness {
                     &mut history_failures,
                 )?;
                 let (speed, mut law_failures, evidence, reference) = super::binding::executed_law(
-                    &model,
+                    &mut declared,
                     &host_grid,
                     observation,
                     &snapshot,
@@ -1536,7 +1970,7 @@ impl ProductHarness {
         case: SyncCase,
         required_placements: Option<usize>,
     ) -> Vec<String> {
-        use kithara::play::Settled;
+        use ::kithara::play::Settled;
         use kithara_integration_tests::offline::linked::LinkReceiptOrigin;
 
         let host_grid = self.host.session_grid().await;
@@ -1548,9 +1982,7 @@ impl ProductHarness {
         let stagger_seconds = 3.0 / 8.0 * 60.0 / case.start_bpm();
         for (index, deck) in self.decks.iter().enumerate() {
             let item = deck.current().expect("selected anchor track").id;
-            let ArtifactSource::Value(model) = self.provider.beat_grid(index) else {
-                panic!("declared anchor source grid");
-            };
+            let model = self.provider_grid(index);
             let stagger: f64 = index.as_();
             let requested = Duration::from_secs_f64(self.cues[index] + stagger * stagger_seconds);
             let result = deck.observe(|observation| {
@@ -1704,7 +2136,8 @@ impl ProductHarness {
 
     #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
     pub(crate) async fn ride_tempo(&mut self, case: SyncCase) {
-        self.wait_playing(case, "tempo_ride_ready").await;
+        self.wait_playing(case, "tempo_ride_ready", CaptureWindow::AllPending)
+            .await;
         let steps_per_leg = (case.updates_hz / 2).max(1);
         let mut start = case.start_bpm();
         let mut rendered = 0_u64;
@@ -1734,7 +2167,7 @@ impl ProductHarness {
     }
 
     #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
-    async fn wait_playing(&mut self, case: SyncCase, event: &str) {
+    async fn wait_playing(&mut self, case: SyncCase, event: &str, window: CaptureWindow) {
         let deadline = Instant::now() + LOAD_TIMEOUT;
         let sample_rate = NonZeroU32::new(case.sample_rate).expect("capture sample rate");
         let declick = i64::try_from(linked_mixer().declick_frames(sample_rate).get())
@@ -1750,56 +2183,111 @@ impl ProductHarness {
             ));
             #[cfg(not(target_os = "android"))]
             let mut rejected_mark_pair = None;
-            let ready: Option<Vec<_>> = self.decks.iter().map(|deck| {
-                let item = deck.current()?.id;
-                let snapshot = deck.track_snapshot(item)?;
-                if snapshot.track.pending_lane
-                    || !matches!(snapshot.track.status, kithara::play::TrackStatus::Playing { .. })
-                {
-                    return None;
-                }
-                deck.observe(|observation| {
-                    let (_, slot) = observation.consumed.iter().find(|(owner, _)| *owner == item)?;
-                    let mark = slot.mark?;
-                    let info = slot.source?;
-                    if slot.state != kithara_render::bridge::SlotState::Playing
-                        || slot.gain != 1.0
-                        || snapshot.track.mark != Some(mark)
-                        || mark.lane.segment != info.segment
+            self.tick_all(case).await;
+            let mut ready = Vec::with_capacity(self.decks.len());
+            let mut next_boundary = None;
+            for deck in &self.decks {
+                let pair = deck.read_snapshot().await;
+                ready.push((|| {
+                    let item = deck.current()?.id;
+                    let boundary = deck
+                        .observe(|observation| {
+                            observation
+                                .play_requests
+                                .iter()
+                                .rev()
+                                .find_map(|&(owner, at)| (owner == item).then_some(at))
+                        })
+                        .and_then(|at| match at {
+                            When::At(at) => Some(i64::from(at) + declick),
+                            When::Next | When::Deferred => None,
+                        });
+                    let (snapshot, slot) = pair
+                        .iter()
+                        .find(|(snapshot, _)| snapshot.track.item == item)?;
+                    let cursor = i64::try_from(self.output_frames)
+                        .expect("output cursor fits the session axis");
+                    if !matches!(
+                        snapshot.track.status,
+                        kithara::play::TrackStatus::Playing { .. }
+                    ) && let Some(boundary) = boundary.filter(|at| *at > cursor)
                     {
-                        #[cfg(not(target_os = "android"))]
-                        if snapshot.track.mark != Some(mark) {
-                            rejected_mark_pair = Some((item, snapshot.track.mark, mark));
+                        next_boundary =
+                            Some(next_boundary.map_or(boundary, |prior: i64| prior.min(boundary)));
+                    }
+                    if snapshot.track.pending_lane
+                        || !matches!(
+                            snapshot.track.status,
+                            kithara::play::TrackStatus::Playing { .. }
+                        )
+                    {
+                        return None;
+                    }
+                    deck.observe(|observation| {
+                        let mark = slot.mark?;
+                        let info = slot.source?;
+                        if slot.state != kithara_render::bridge::SlotState::Playing
+                            || slot.gain != 1.0
+                            || snapshot.track.mark != Some(mark)
+                            || mark.lane.segment != info.segment
+                        {
+                            #[cfg(not(target_os = "android"))]
+                            if snapshot.track.mark != Some(mark) {
+                                rejected_mark_pair = Some((item, snapshot.track.mark, mark));
+                            }
+                            return None;
                         }
-                        return None;
+                        let &(_, seq) = observation
+                            .starts
+                            .iter()
+                            .rev()
+                            .find(|(owner, _)| *owner == item)?;
+                        let slot_id = snapshot.track.slot?;
+                        let at = native_start_at(observation, item, seq, slot_id)?;
+                        let window_end = window.end_at(Some(mark.session))?;
+                        let speeds = project_speeds(observation, item);
+                        let stable_at = stable_capture_at(&speeds, at, declick, window_end)?;
+                        if i64::from(mark.session) < stable_at {
+                            next_boundary = Some(
+                                next_boundary.map_or(stable_at, |prior: i64| prior.min(stable_at)),
+                            );
+                            return None;
+                        }
+                        let (custody_at, _) =
+                            segment_custody(observation, item, slot_id, info.segment)?;
+                        let owns_segment = custody_at <= i64::from(mark.session);
+                        owns_segment.then(|| {
+                            serde_json::to_string(&ReadyDeck {
+                                item: u64::from(item),
+                                start_seq: seq.get(),
+                                start_applied: at,
+                                declick_frames: declick,
+                                stable_at,
+                                consumed_at: i64::from(mark.session),
+                                segment: info.segment.get(),
+                                slot_gain: slot.gain,
+                                timeline: &observation.timeline,
+                            })
+                            .expect("serialize ready deck evidence")
+                        })
+                    })
+                })());
+            }
+            if let Some(ready) = ready.into_iter().collect::<Option<Vec<_>>>() {
+                let mut json = String::from("[");
+                for (index, item) in ready.iter().enumerate() {
+                    if index > 0 {
+                        json.push(',');
                     }
-                    let &(_, seq) = observation.starts.iter().rev().find(|(owner, _)| *owner == item)?;
-                    let slot_id = snapshot.track.slot?;
-                    let at = native_start_at(observation, item, seq, slot_id)?;
-                    let stable_at = stable_capture_at(observation, item, at, declick)?;
-                    if i64::from(mark.session) < stable_at {
-                        return None;
-                    }
-                    let (custody_at, _) = segment_custody(observation, item, slot_id, info.segment)?;
-                    let owns_segment = custody_at <= i64::from(mark.session);
-                    owns_segment.then(|| serde_json::json!({
-                        "item": u64::from(item), "start_seq": seq.get(), "start_applied": at,
-                        "declick_frames": declick, "stable_at": stable_at,
-                        "consumed_at": i64::from(mark.session), "segment": info.segment.get(), "slot_gain": slot.gain,
-                        "timeline": observation.timeline,
-                    }))
-                })
-            }).collect();
-            if let Some(ready) = ready {
+                    json.push_str(item);
+                }
+                json.push(']');
                 #[cfg(not(target_os = "android"))]
-                self.master_tap.evidence(event, serde_json::json!(ready));
+                self.master_tap.evidence_raw_json(event, json);
                 #[cfg(target_os = "android")]
                 eprintln!(
-                    "SYNC_CAPTURE_READY case={} provider={:?} event={event} output_frame={} decks={}",
-                    case.id,
-                    self.provider,
-                    self.output_frames,
-                    serde_json::json!(ready),
+                    "SYNC_CAPTURE_READY case={} provider={:?} event={event} output_frame={} decks={json}",
+                    case.id, self.provider, self.output_frames,
                 );
                 hang_reset!();
                 return;
@@ -1836,7 +2324,12 @@ impl ProductHarness {
                         Some(_) => None,
                     };
                     if let Some(event) = event {
-                        self.record_capture_readiness_failure(event, declick, rejected_mark_pair);
+                        self.record_capture_readiness_failure(
+                            event,
+                            declick,
+                            window,
+                            rejected_mark_pair,
+                        );
                     }
                 }
             }
@@ -1846,6 +2339,7 @@ impl ProductHarness {
                 self.record_capture_readiness_failure(
                     "capture_readiness_failure",
                     declick,
+                    window,
                     rejected_mark_pair,
                 );
             }
@@ -1854,7 +2348,16 @@ impl ProductHarness {
                 "{}: {event} has no real Applied Start/current Segment with a completed configured declick",
                 case.id
             );
-            let _ = self.render(case, self.block_frames.min(128)).await;
+            let quantum = self.block_frames.min(128);
+            let frames = next_boundary.map_or(quantum, |boundary| {
+                let remaining = usize::try_from(boundary)
+                    .expect("announced readiness frame is positive")
+                    .saturating_sub(
+                        usize::try_from(self.output_frames).expect("output cursor fits usize"),
+                    );
+                remaining.div_ceil(quantum) * quantum
+            });
+            let _ = self.render(case, frames).await;
             hang_reset!();
         }
     }
@@ -1864,6 +2367,7 @@ impl ProductHarness {
         &mut self,
         event: &str,
         declick: i64,
+        window: CaptureWindow,
         rejected_mark_pair: Option<(
             TrackId,
             Option<kithara_render::bridge::SlotMark>,
@@ -1883,8 +2387,11 @@ impl ProductHarness {
             let slot_id = track.and_then(|track| track.slot);
             let at = item.zip(seq).zip(slot_id)
                 .and_then(|((item, seq), slot)| native_start_at(observation, item, seq, slot));
-            let stable_at = item.zip(at)
-                .and_then(|(item, at)| stable_capture_at(observation, item, at, declick));
+            let stable_at = item.zip(at).and_then(|(item, at)| {
+                let window_end = window.end_at(mark.map(|mark| mark.session))?;
+                let speeds = project_speeds(observation, item);
+                stable_capture_at(&speeds, at, declick, window_end)
+            });
             let custody = item.zip(info).zip(slot_id)
                 .and_then(|((item, info), slot)| segment_custody(observation, item, slot, info.segment));
             let owns_segment = mark.zip(custody.as_ref()).is_some_and(|(mark, (at, _))| {
@@ -1941,18 +2448,11 @@ impl ProductHarness {
     }
 
     pub(super) async fn capture(&mut self, case: SyncCase) -> Vec<f32> {
-        self.wait_playing(case, "capture_ready").await;
-        let capture_frames: usize = (f64::from(case.sample_rate) * 60.0 / case.ride.final_bpm()
-            * 6.0)
-            .round()
-            .as_();
-        self.capture_blocks(
-            case,
-            capture_frames,
-            self.block_frames.min(128),
-            CaptureMode::SourceBoundaries,
-        )
-        .await
+        let capture_frames = capture_length(case);
+        self.wait_playing(case, "capture_ready", CaptureWindow::Frames(capture_frames))
+            .await;
+        self.capture_blocks(case, capture_frames, capture_frames, CaptureMode::Playing)
+            .await
     }
 
     pub(crate) async fn capture_source_frames(
@@ -1989,6 +2489,56 @@ impl ProductHarness {
             .await
     }
 
+    /// Native source laws on capture-relative output frames, without changing source coordinates.
+    pub(super) fn captured_source_geometry(
+        &mut self,
+        case: SyncCase,
+        frames: usize,
+    ) -> Result<Vec<std::collections::BTreeMap<i64, super::consumed::Interval>>, String> {
+        let (events, overflowed) = usdt_trace::recorded();
+        #[cfg(not(target_os = "android"))]
+        self.master_tap
+            .retain_native("source-native", &events, overflowed)
+            .map_err(|error| error.to_string())?;
+        if overflowed {
+            return Err("source correspondence requires complete native observations".to_owned());
+        }
+        let end = i64::try_from(self.output_frames).map_err(|error| error.to_string())?;
+        let start = end
+            .checked_sub(i64::try_from(frames).map_err(|error| error.to_string())?)
+            .ok_or_else(|| "capture source window underflows".to_owned())?;
+        #[cfg(not(target_os = "android"))]
+        self.master_tap.evidence(
+            "native_capture_origin",
+            serde_json::json!({
+                "first_frame": start,
+                "end_frame": end,
+                "frames": frames,
+                "coordinate_translation": "output_frame_minus_capture_origin; source mapping unchanged",
+            }),
+        );
+        eprintln!("NATIVE_CAPTURE_ORIGIN first_frame={start} end_frame={end} frames={frames}");
+        self.decks
+            .iter()
+            .map(|deck| {
+                let item = deck
+                    .current()
+                    .ok_or_else(|| "capture lost its requested item".to_owned())?
+                    .id;
+                super::consumed::Capture::from_events(u64::from(item), case.sample_rate, &events)?
+                    .trajectory(start..end)?
+                    .into_iter()
+                    .map(|(frame, interval)| {
+                        frame
+                            .checked_sub(start)
+                            .map(|relative| (relative, interval))
+                            .ok_or_else(|| "capture-relative output frame overflows".to_owned())
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
     #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
     async fn capture_blocks(
         &mut self,
@@ -1998,17 +2548,31 @@ impl ProductHarness {
         mode: CaptureMode,
     ) -> Vec<f32> {
         assert!(block_frames > 0, "capture block contains frames");
+        self.tick_all(case).await;
         let paced = matches!(mode, CaptureMode::Paced);
+        let requires_playing = matches!(mode, CaptureMode::Playing | CaptureMode::SourceBoundaries);
         let capture_kind = if paced { "paced" } else { "product" };
         let observed_frame = SessionFrame::new(
             i64::try_from(self.output_frames).expect("actual capture frame fits session axis"),
         );
-        self.capture_marks = self
-            .decks
-            .iter()
-            .flat_map(|deck| deck.observe(|observation| observation.consumed.clone()))
-            .map(|(item, slot)| (observed_frame, item, slot))
-            .collect();
+        self.capture_marks.clear();
+        for deck in &self.decks {
+            let item = deck.current().expect("capture has its selected item").id;
+            let (snapshot, slot) = deck
+                .read_snapshot()
+                .await
+                .into_iter()
+                .find(|(snapshot, _)| snapshot.track.item == item)
+                .expect("capture has its selected source snapshot");
+            if requires_playing || slot.state == kithara_render::bridge::SlotState::Playing {
+                capture_packet_remaining(&slot);
+                assert_eq!(
+                    snapshot.track.mark, slot.mark,
+                    "capture starts from one fresh Player and consumed mark"
+                );
+            }
+            self.capture_marks.push((observed_frame, item, slot));
+        }
         #[cfg(not(target_os = "android"))]
         self.mark("capture start");
         let mut pcm = Vec::with_capacity(capture_frames * usize::from(CHANNELS));
@@ -2028,14 +2592,30 @@ impl ProductHarness {
                         let item = deck
                             .current()
                             .unwrap_or_else(|| {
+                                let (consumed, speeds) = deck.observe(|observation| {
+                                    let speeds: Vec<_> = observation
+                                        .speeds
+                                        .iter()
+                                        .map(|speed| {
+                                            (
+                                                u64::from(speed.item),
+                                                speed.seq.get(),
+                                                format!("{:?}", speed.at),
+                                                speed.landing.map(|(_, at)| i64::from(at)),
+                                            )
+                                        })
+                                        .collect();
+                                    (observation.consumed.clone(), speeds)
+                                });
                                 panic!(
-                                    "{}: capture lost its selected Playing item; deck={}, output_frame={}, captured_frames={}, expected_frames={}, consumed={:?}",
+                                    "{}: capture lost its selected Playing item; deck={}, output_frame={}, captured_frames={}, expected_frames={}, consumed={:?}, speeds(item,seq,at,landing)={:?}",
                                     case.id,
                                     u64::from(deck.id()),
                                     self.output_frames,
                                     pcm.len() / usize::from(CHANNELS),
                                     capture_frames,
-                                    deck.observe(|observation| observation.consumed.clone()),
+                                    consumed,
+                                    speeds,
                                 )
                             })
                             .id;
@@ -2045,16 +2625,7 @@ impl ProductHarness {
                                 .iter()
                                 .find(|(owner, _)| *owner == item)
                                 .expect("capture has the selected consumed source");
-                            assert_eq!(slot.state, kithara_render::bridge::SlotState::Playing);
-                            let mark = slot.mark.expect("capture has a consumed lane mark");
-                            let info = slot.source.expect("capture has consumed source metadata");
-                            assert_eq!(mark.lane.segment, info.segment);
-                            let span = info.source_span.expect("capture has an exact source span");
-                            info.lane_frame
-                                .checked_add(span.output_frames())
-                                .and_then(|end| end.checked_sub(mark.lane.frame))
-                                .expect("capture mark lies within its consumed source span")
-                                .max(1)
+                            capture_packet_remaining(slot)
                         })
                     })
                     .min()
@@ -2065,15 +2636,6 @@ impl ProductHarness {
             }
             let started = paced.then(Instant::now);
             let block = self.render(case, frames).await;
-            let observed_frame = SessionFrame::new(
-                i64::try_from(self.output_frames).expect("actual capture frame fits session axis"),
-            );
-            self.capture_marks.extend(
-                self.decks
-                    .iter()
-                    .flat_map(|deck| deck.observe(|observation| observation.consumed.clone()))
-                    .map(|(item, slot)| (observed_frame, item, slot)),
-            );
             assert_eq!(
                 block.len(),
                 frames * usize::from(CHANNELS),
@@ -2088,6 +2650,55 @@ impl ProductHarness {
                 time::sleep(period.saturating_sub(started.elapsed())).await;
             }
         }
+        self.tick_all(case).await;
+        let capture_start = self.capture_marks[0].0;
+        let capture_end = SessionFrame::new(
+            i64::try_from(self.output_frames).expect("capture end fits the session axis"),
+        );
+        for deck in &self.decks {
+            let item = deck
+                .current()
+                .expect("capture retains its selected Playing item")
+                .id;
+            let (snapshot, slot) = deck
+                .read_snapshot()
+                .await
+                .into_iter()
+                .find(|(snapshot, _)| snapshot.track.item == item)
+                .expect("capture retains its selected source snapshot");
+            if requires_playing || slot.state == kithara_render::bridge::SlotState::Playing {
+                capture_packet_remaining(&slot);
+                assert_eq!(
+                    snapshot.track.mark, slot.mark,
+                    "capture ends with one fresh Player and consumed mark"
+                );
+            }
+            let marks = deck.observe(|observation| {
+                observation
+                    .capture
+                    .as_ref()
+                    .expect("native DeckPass capture")
+                    .consumed
+                    .iter()
+                    .filter_map(|(at, owner, _, slot)| {
+                        (*owner == item && *at > capture_start && *at <= capture_end)
+                            .then_some((*at, *owner, *slot))
+                    })
+                    .collect::<Vec<_>>()
+            });
+            assert_eq!(
+                marks.last().map(|(at, _, _)| *at),
+                Some(capture_end),
+                "capture retains its final native consumed frame"
+            );
+            for (_, _, slot) in &marks {
+                if requires_playing || slot.state == kithara_render::bridge::SlotState::Playing {
+                    capture_packet_remaining(slot);
+                }
+            }
+            self.capture_marks.extend(marks);
+        }
+        self.capture_marks.sort_by_key(|(at, ..)| *at);
         #[cfg(not(target_os = "android"))]
         {
             self.mark("capture end");
@@ -2096,47 +2707,527 @@ impl ProductHarness {
                 CHANNELS,
                 case.sample_rate,
             );
-            self.master_tap.evidence(
+            self.master_tap.evidence_typed(
                 "capture_markers",
-                serde_json::json!({"beats": beats, "downbeats": downbeats}),
+                &observation_evidence::CaptureMarkers { beats, downbeats },
             );
-            let mut curves = std::collections::HashMap::new();
-            let observations: Vec<_> = self
-                .decks
-                .iter()
-                .map(|deck| {
-                    deck.observe(|observation| {
-                        verify_speed_references(observation);
-                        serde_json::json!({
-                            "deck": u64::from(deck.id()),
-                            "timeline": observation.timeline,
-                            "tracks": format!("{:?}", observation.tracks),
-                            "settled": format!("{:?}", observation.settled),
-                            "sync_requests": format!("{:?}", observation.sync_requests),
-                            "owner_inputs": observation.owner_inputs.iter().enumerate().map(|(index, input)| serde_json::json!({
-                                "index": index, "item": input.item.map(u64::from), "at": input.at.map(i64::from),
-                                "kind": format!("{:?}", input.kind), "trajectory": input.trajectory.as_ref().map(|host| format!("{host:?}")),
-                            })).collect::<Vec<_>>(),
-                            "speed_inputs": observation.speeds.iter().map(|speed| serde_json::json!({
-                                "item": u64::from(speed.item), "seq": speed.seq.get(), "at": format!("{:?}", speed.at),
-                                "curve": curve_evidence(&mut curves, &speed.curve),
-                                "input": speed.input, "host_input": speed.host_input, "planned": format!("{:?}", speed.planned),
-                                "landing": format!("{:?}", speed.landing), "consumed": format!("{:?}", speed.consumed),
-                            })).collect::<Vec<_>>(),
-                            "cue_inputs": observation.cue_curves.iter().map(|cue| serde_json::json!({
-                                "item": u64::from(cue.item), "seq": cue.seq.get(), "position_ns": cue.position.as_nanos().to_string(),
-                                "host_input": cue.host_input, "consumed": format!("{:?}", cue.consumed),
-                                "native_origin": cue.native.map(|origin| format!("{origin:?}")), "adopted_segment": cue.segment.map(SegmentId::get),
-                            })).collect::<Vec<_>>(),
-                            "capture_facts": self.capture_marks.iter().filter(|(_, item, _)| observation.tracks.iter().any(|track| track.track.item == *item))
-                                .map(|(frame, item, slot)| serde_json::json!({"frame": i64::from(*frame), "item": u64::from(*item), "slot": format!("{slot:?}")})).collect::<Vec<_>>(),
-                        })
-                    })
-                })
-                .collect();
+            let observations_json =
+                observation_evidence::serialize(&self.decks, &self.capture_marks);
             self.master_tap
-                .evidence("observations", serde_json::json!(observations));
+                .evidence_raw_json("observations", observations_json);
         }
         pcm
+    }
+}
+
+#[derive(serde::Serialize)]
+struct ReadyDeck<'a> {
+    item: u64,
+    start_seq: u64,
+    start_applied: i64,
+    declick_frames: i64,
+    stable_at: i64,
+    consumed_at: i64,
+    segment: u64,
+    slot_gain: f32,
+    timeline: &'a [serde_json::Value],
+}
+
+#[cfg(not(target_os = "android"))]
+mod observation_evidence {
+    use std::{collections::HashMap, fmt};
+
+    use kithara::signal::SegmentId;
+    use kithara_integration_tests::offline::linked::{LinkObservation, LinkedQueueHandle};
+    use kithara_render::bridge::SlotSnapshot;
+    use kithara_test_utils::bufpool::TestPools;
+    use serde::{Serialize, Serializer};
+
+    use super::{Duration, SessionFrame, TrackId, curve_evidence_key, verify_speed_references};
+
+    #[derive(Serialize)]
+    pub(super) struct CaptureMarkers {
+        pub(super) beats: Vec<usize>,
+        pub(super) downbeats: Vec<usize>,
+    }
+
+    struct DebugStr<'a>(&'a dyn fmt::Debug);
+
+    impl Serialize for DebugStr<'_> {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            serializer.collect_str(&format_args!("{:?}", self.0))
+        }
+    }
+
+    struct PositionNs(Duration);
+
+    impl Serialize for PositionNs {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            serializer.collect_str(&format_args!("{}", self.0.as_nanos()))
+        }
+    }
+
+    #[derive(Serialize)]
+    struct CurveEntry<'a> {
+        curve: usize,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        definition: Option<DebugStr<'a>>,
+    }
+
+    #[derive(Serialize)]
+    struct OwnerInputRow<'a> {
+        index: usize,
+        item: Option<u64>,
+        at: Option<i64>,
+        kind: DebugStr<'a>,
+        trajectory: Option<DebugStr<'a>>,
+    }
+
+    #[derive(Serialize)]
+    struct SpeedInputRow<'a> {
+        item: u64,
+        seq: u64,
+        at: DebugStr<'a>,
+        curve: CurveEntry<'a>,
+        input: Option<usize>,
+        host_input: Option<usize>,
+        planned: DebugStr<'a>,
+        landing: DebugStr<'a>,
+        consumed: DebugStr<'a>,
+    }
+
+    #[derive(Serialize)]
+    struct CueInputRow<'a> {
+        item: u64,
+        seq: u64,
+        position_ns: PositionNs,
+        host_input: Option<usize>,
+        consumed: DebugStr<'a>,
+        native_origin: Option<DebugStr<'a>>,
+        adopted_segment: Option<u64>,
+    }
+
+    #[derive(Serialize)]
+    struct CaptureFactRow<'a> {
+        frame: i64,
+        item: u64,
+        slot: DebugStr<'a>,
+    }
+
+    struct CaptureFacts<'a> {
+        marks: &'a [(SessionFrame, TrackId, SlotSnapshot)],
+        observation: &'a LinkObservation,
+    }
+
+    impl Serialize for CaptureFacts<'_> {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            use serde::ser::SerializeSeq;
+
+            let mut seq = serializer.serialize_seq(None)?;
+            for (frame, item, slot) in self.marks {
+                if self
+                    .observation
+                    .tracks
+                    .iter()
+                    .any(|track| track.track.item == *item)
+                {
+                    seq.serialize_element(&CaptureFactRow {
+                        frame: i64::from(*frame),
+                        item: u64::from(*item),
+                        slot: DebugStr(slot),
+                    })?;
+                }
+            }
+            seq.end()
+        }
+    }
+
+    struct OwnerInputs<'a>(&'a LinkObservation);
+
+    impl Serialize for OwnerInputs<'_> {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            use serde::ser::SerializeSeq;
+
+            let mut seq = serializer.serialize_seq(Some(self.0.owner_inputs.len()))?;
+            for (index, input) in self.0.owner_inputs.iter().enumerate() {
+                seq.serialize_element(&OwnerInputRow {
+                    index,
+                    item: input.item.map(u64::from),
+                    at: input.at.map(i64::from),
+                    kind: DebugStr(&input.kind),
+                    trajectory: input.trajectory.as_ref().map(|host| DebugStr(host)),
+                })?;
+            }
+            seq.end()
+        }
+    }
+
+    struct CueInputs<'a>(&'a LinkObservation);
+
+    impl Serialize for CueInputs<'_> {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            use serde::ser::SerializeSeq;
+
+            let mut seq = serializer.serialize_seq(Some(self.0.cue_curves.len()))?;
+            for cue in &self.0.cue_curves {
+                seq.serialize_element(&CueInputRow {
+                    item: u64::from(cue.item),
+                    seq: cue.seq.get(),
+                    position_ns: PositionNs(cue.position),
+                    host_input: cue.host_input,
+                    consumed: DebugStr(&cue.consumed),
+                    native_origin: cue.native.as_ref().map(|origin| DebugStr(origin)),
+                    adopted_segment: cue.segment.map(SegmentId::get),
+                })?;
+            }
+            seq.end()
+        }
+    }
+
+    #[derive(Serialize)]
+    struct DeckObservation<'a> {
+        deck: u64,
+        timeline: &'a [serde_json::Value],
+        tracks: DebugStr<'a>,
+        settled: DebugStr<'a>,
+        sync_requests: DebugStr<'a>,
+        owner_inputs: OwnerInputs<'a>,
+        speed_inputs: Vec<SpeedInputRow<'a>>,
+        cue_inputs: CueInputs<'a>,
+        capture_facts: CaptureFacts<'a>,
+    }
+
+    pub(super) fn serialize(
+        decks: &[LinkedQueueHandle<TestPools>],
+        marks: &[(SessionFrame, TrackId, SlotSnapshot)],
+    ) -> String {
+        let mut curves: HashMap<Vec<u64>, usize> = HashMap::new();
+        let mut json = String::from("[");
+        for (index, deck) in decks.iter().enumerate() {
+            if index > 0 {
+                json.push(',');
+            }
+            let deck_json = deck.observe(|observation| {
+                verify_speed_references(observation);
+                let speed_inputs = observation
+                    .speeds
+                    .iter()
+                    .map(|speed| {
+                        let key = curve_evidence_key(&speed.curve);
+                        let next = curves.len();
+                        let curve = match curves.entry(key) {
+                            std::collections::hash_map::Entry::Occupied(entry) => CurveEntry {
+                                curve: *entry.get(),
+                                definition: None,
+                            },
+                            std::collections::hash_map::Entry::Vacant(entry) => {
+                                entry.insert(next);
+                                CurveEntry {
+                                    curve: next,
+                                    definition: Some(DebugStr(&speed.curve)),
+                                }
+                            }
+                        };
+                        SpeedInputRow {
+                            item: u64::from(speed.item),
+                            seq: speed.seq.get(),
+                            at: DebugStr(&speed.at),
+                            curve,
+                            input: speed.input,
+                            host_input: speed.host_input,
+                            planned: DebugStr(&speed.planned),
+                            landing: DebugStr(&speed.landing),
+                            consumed: DebugStr(&speed.consumed),
+                        }
+                    })
+                    .collect();
+                let entry = DeckObservation {
+                    deck: u64::from(deck.id()),
+                    timeline: &observation.timeline,
+                    tracks: DebugStr(&observation.tracks),
+                    settled: DebugStr(&observation.settled),
+                    sync_requests: DebugStr(&observation.sync_requests),
+                    owner_inputs: OwnerInputs(observation),
+                    speed_inputs,
+                    cue_inputs: CueInputs(observation),
+                    capture_facts: CaptureFacts { marks, observation },
+                };
+                serde_json::to_string(&entry).expect("serialize observation evidence")
+            });
+            json.push_str(&deck_json);
+        }
+        json.push(']');
+        json
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara_command::When;
+    use kithara_test_utils::kithara;
+
+    use super::{super::consumed, CLEANUP_BUDGET_SECS, SpeedProjection, stable_capture_at};
+
+    const STALLED_JOIN_PROBE_BUDGET: super::Duration = super::Duration::from_secs(1);
+    const STALLED_JOIN_ESCAPE_BUDGET: super::Duration =
+        super::Duration::from_secs(CLEANUP_BUDGET_SECS - STALLED_JOIN_PROBE_BUDGET.as_secs());
+
+    #[kithara::test(
+        native,
+        tokio,
+        multi_thread,
+        serial,
+        timeout(super::Duration::from_secs(CLEANUP_BUDGET_SECS))
+    )]
+    async fn playback_worker_join_deadline_releases_a_stalled_native_join() {
+        use std::{cell::RefCell, pin::pin};
+
+        use ::kithara::platform::{
+            flash,
+            sync::mpsc,
+            thread::{self, spawn_named},
+            time::{Instant, WallInstant},
+            tokio::sync::oneshot,
+        };
+        use futures::future::{Either, select};
+
+        struct ExitGate {
+            entered: Option<oneshot::Sender<()>>,
+            release: mpsc::Receiver<()>,
+        }
+        impl Drop for ExitGate {
+            fn drop(&mut self) {
+                if let Some(entered) = self.entered.take() {
+                    let _ = entered.send(());
+                }
+                let _ = self.release.recv();
+            }
+        }
+        std::thread_local! {
+            static EXIT_GATE: RefCell<Option<ExitGate>> = const { RefCell::new(None) };
+        }
+
+        let _real_io = flash::real_io();
+        let ambient = flash::ambient_snapshot();
+        let ((release, held), (stop, stopped), (escaped, escape_witness)) =
+            flash::with_ambient(false, async {
+                (
+                    mpsc::channel::<()>(),
+                    mpsc::channel::<()>(),
+                    mpsc::channel::<()>(),
+                )
+            })
+            .await;
+        let (entered, tls_entered) = oneshot::channel();
+        let held = spawn_named("sync-held-worker-tls-exit", move || {
+            EXIT_GATE.with(|gate| {
+                *gate.borrow_mut() = Some(ExitGate {
+                    entered: Some(entered),
+                    release: held,
+                });
+            });
+        });
+        tls_entered
+            .await
+            .expect("worker reaches its native TLS exit gate");
+        assert!(
+            held.is_finished(),
+            "the closure exit precedes the stalled native TLS join"
+        );
+        let escape_release = release.clone();
+        let escape = flash::with_ambient(false, async move {
+            thread::spawn(move || {
+                if matches!(
+                    stopped.recv_timeout(Instant::now() + STALLED_JOIN_ESCAPE_BUDGET),
+                    Err(mpsc::RecvTimeoutError::Timeout)
+                ) {
+                    let _ = escaped.send(());
+                    let _ = escape_release.send(());
+                }
+            })
+        })
+        .await;
+        let (started, starting) = oneshot::channel();
+        let (finished, completion) = oneshot::channel();
+        let began = WallInstant::now();
+        let closing = pin!(super::join_playback_worker(
+            STALLED_JOIN_PROBE_BUDGET,
+            move || {
+                let _ = started.send(flash::ambient_snapshot());
+                let result = held.join().map_err(|_| ());
+                let _ = finished.send(());
+                result
+            }
+        ));
+        let (started_in_time, result) = match select(starting, closing).await {
+            Either::Left((started, closing)) => (started.ok(), closing.await),
+            Either::Right((result, _)) => (None, result),
+        };
+        let elapsed = began.elapsed();
+        let exit_still_held = matches!(escape_witness.try_recv(), Err(mpsc::TryRecvError::Empty));
+        let _ = release.send(());
+        let _ = stop.send(());
+        let completion_deadline = pin!(super::wait_until_wall(
+            WallInstant::now() + super::CLEANUP_BUDGET
+        ));
+        match select(completion, completion_deadline).await {
+            Either::Left((completed, _)) => completed.expect("native join reports completion"),
+            Either::Right(_) => panic!("released native join completes in wall time"),
+        }
+        super::join_playback_worker(super::CLEANUP_BUDGET, move || escape.join().map_err(|_| ()))
+            .await
+            .expect("the native escape thread is joined");
+        assert_eq!(
+            started_in_time,
+            Some(ambient),
+            "join starts before its deadline and keeps Flash accounting"
+        );
+        assert!(
+            exit_still_held,
+            "wall deadline must fire while the native TLS exit gate remains held"
+        );
+        assert!(result.is_err(), "nonzero native join budget expires");
+        assert!(
+            elapsed >= STALLED_JOIN_PROBE_BUDGET,
+            "the deadline observes real elapsed time"
+        );
+    }
+
+    const START: i64 = 100;
+    const DECLICK: i64 = 48;
+
+    fn speed(at: When<i64>, applied: Option<i64>, landing: Option<i64>) -> SpeedProjection {
+        SpeedProjection {
+            at,
+            applied,
+            landing,
+        }
+    }
+
+    #[kithara::test(native)]
+    #[case::no_speeds(&[], Some(1_000), Some(148))]
+    #[case::pending_beyond_window(&[speed(When::At(1_001), None, None)], Some(1_000), Some(148))]
+    #[case::pending_at_window_end(&[speed(When::At(1_000), None, None)], Some(1_000), None)]
+    #[case::pending_inside_window(&[speed(When::At(600), None, None)], Some(1_000), None)]
+    #[case::pending_unbounded(&[speed(When::At(1_001), None, None)], None, None)]
+    #[case::pending_next(&[speed(When::Next, None, None)], Some(1_000), None)]
+    #[case::pending_deferred(&[speed(When::Deferred, None, None)], Some(1_000), None)]
+    #[case::applied_alignment(&[speed(When::At(200), Some(200), Some(248))], Some(1_000), Some(296))]
+    #[case::applied_retime(&[speed(When::At(400), Some(400), None)], Some(1_000), Some(400))]
+    #[case::applied_alignment_with_pending_beyond_window(
+        &[speed(When::At(200), Some(200), Some(248)), speed(When::At(200_000), None, None)],
+        Some(1_000),
+        Some(296),
+    )]
+    #[case::applied_alignment_then_earlier_retime(
+        &[speed(When::At(200), Some(200), Some(300)), speed(When::At(350), Some(350), None)],
+        Some(1_000),
+        Some(400),
+    )]
+    fn stable_capture_at_respects_take_window_and_speed_settlement(
+        #[case] speeds: &[SpeedProjection],
+        #[case] window_end: Option<i64>,
+        #[case] expected: Option<i64>,
+    ) {
+        assert_eq!(
+            stable_capture_at(speeds, START, DECLICK, window_end),
+            expected
+        );
+    }
+
+    #[kithara::test(
+        native,
+        tokio,
+        multi_thread,
+        serial,
+        timeout(super::Duration::from_secs(60))
+    )]
+    async fn new_with_track_retains_mixer_capture_source_geometry_and_cleanup() {
+        let prepared = super::prepared_sources(super::Provider::Synthetic).await;
+        let frames = 10 * super::BLOCK_FRAMES;
+        let closing = {
+            let mut harness = super::ProductHarness::new_with_track(
+                super::ONE_DECK,
+                &prepared,
+                super::Start::Seconds(0.42),
+                super::Audible::Deck(0),
+                super::TrackSettings::default(),
+            )
+            .await;
+            harness.seek_staggered(super::ONE_DECK).await;
+            let pcm = harness
+                .capture_frames(super::ONE_DECK, frames, super::BLOCK_FRAMES)
+                .await;
+            assert_eq!(pcm.len(), frames * usize::from(super::CHANNELS));
+            assert!(pcm.iter().any(|sample| *sample != 0.0));
+
+            let item = harness.decks[0].current().expect("selected deck item").id;
+            let (_, slot) = harness.decks[0]
+                .read_snapshot()
+                .await
+                .into_iter()
+                .find(|(snapshot, _)| snapshot.track.item == item)
+                .expect("active track snapshot");
+            let consumed_segment = slot.source.expect("consumed source info").segment.get();
+            assert!(
+                consumed_segment > 0,
+                "seek advances consumed segment past initial segment"
+            );
+            let (mixer, has_capture, capture_marks_len) = harness.decks[0].observe(|observation| {
+                (
+                    observation.mixer.clone(),
+                    observation.capture.is_some(),
+                    observation
+                        .capture
+                        .as_ref()
+                        .map_or(0, |capture| capture.consumed.len()),
+                )
+            });
+            let mixer = mixer.expect("new_with_track enables LinkObservation::mixer");
+            assert_eq!(mixer.sample_rate, super::ONE_DECK.sample_rate);
+            assert_eq!(mixer.metrics.underruns(), 0);
+            assert_eq!(mixer.metrics.decode_errors(), 0);
+            assert_eq!(mixer.metrics.event_overflows(), 0);
+            assert_eq!(mixer.metrics.evicted_playing(), 0);
+            assert!(has_capture, "new_with_track preserves LinkCapture");
+            assert!(
+                capture_marks_len > 0,
+                "LinkCapture records consumed marks alongside mixer snapshots"
+            );
+
+            let geometry = harness
+                .captured_source_geometry(super::ONE_DECK, frames)
+                .expect("capture-relative source geometry");
+            assert_eq!(geometry.len(), 1);
+            let mut cursor = 0_i64;
+            let total = i64::try_from(frames).expect("capture frames fit i64");
+            for (&relative_start, interval) in &geometry[0] {
+                assert_eq!(relative_start, cursor);
+                assert_eq!(
+                    interval.source.sample_rate().get(),
+                    super::ONE_DECK.sample_rate
+                );
+                assert_eq!(interval.identity.spec.channels, super::CHANNELS);
+                assert_eq!(interval.segment, consumed_segment);
+                cursor += i64::try_from(interval.source.output_frames())
+                    .expect("interval frames fit i64");
+            }
+            assert_eq!(cursor, total);
+
+            let end = i64::try_from(harness.output_frames).expect("output frames fit i64");
+            let start = end - total;
+            let direct = consumed::Capture::for_track(u64::from(item), super::ONE_DECK.sample_rate)
+                .expect("direct source capture")
+                .trajectory(start..end)
+                .expect("direct source trajectory");
+            let translated: std::collections::BTreeMap<i64, consumed::Interval> = direct
+                .into_iter()
+                .map(|(frame, interval)| (frame - start, interval))
+                .collect();
+            assert_eq!(geometry[0], translated);
+
+            super::ProductHarness::close(harness)
+        };
+        closing.await;
     }
 }

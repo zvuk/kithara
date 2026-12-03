@@ -10,39 +10,36 @@ repository = "https://github.com/zvuk/kithara"
 [features]
 default = ["lint", "viz"]
 # Enables the arch/style/idioms lint command family.
-lint = []
+lint = ["dep:kithara-devtools-idioms", "dep:kithara-devtools-style"]
 # Enables architecture visualization commands.
-viz = []
+viz = ["dep:kithara-devtools-viz"]
 
 [dependencies]
-kithara-config = { workspace = true }
-kithara-devtools-trace-format = { workspace = true }
+kithara-devtools-arch = { workspace = true }
+kithara-devtools-context = { workspace = true }
+kithara-devtools-idioms = { workspace = true, optional = true }
+kithara-devtools-perf = { workspace = true }
+kithara-devtools-quality = { workspace = true }
+kithara-devtools-ratchet = { workspace = true }
+kithara-devtools-similarity = { workspace = true }
+kithara-devtools-stress = { workspace = true }
+kithara-devtools-style = { workspace = true, optional = true }
+kithara-devtools-test = { workspace = true }
+kithara-devtools-viz = { workspace = true, optional = true }
 
 anyhow = { workspace = true }
 cargo_metadata = { workspace = true }
 clap = { workspace = true }
-delegate = { workspace = true }
-derive-where = { workspace = true }
 derive_more = { workspace = true }
 fieldwork = { workspace = true }
-fs4 = { workspace = true }
 glob = { workspace = true }
-hex = { workspace = true }
-proc-macro2 = { workspace = true, features = ["span-locations"] }
-quote = { workspace = true }
-rayon = { workspace = true }
 regex = { workspace = true }
-roxmltree = { workspace = true }
-same-file = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 serde_yaml_ng = { workspace = true }
-sha2 = { workspace = true }
 syn = { workspace = true, features = ["full", "extra-traits", "visit"] }
 toml = { workspace = true }
 tracing = { workspace = true }
-url = { workspace = true }
-which = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

@@ -19,9 +19,9 @@ use kithara::{
     download::{Downloader, DownloaderConfig},
     events::EventBus,
     hls::{Hls, HlsConfig},
-    net::{HttpClient, NetOptions},
+    net::NetOptions,
     platform::{CancelToken, time::Duration},
-    play::{PlayWorker, PlayWorkerConfig},
+    play::{PlayWorker, PlayWorkerConfig, TrackConfig},
     signal::AudioChunk,
     stream::Stream,
 };
@@ -127,11 +127,10 @@ fn abr_switched(audio: &LiveAudio) -> bool {
         .is_some_and(|variant| variant != 0)
 }
 
-fn switch_trigger_downloader(pools: &Pools, cancel: &CancelToken) -> Downloader {
+fn switch_trigger_downloader(_pools: &Pools, cancel: &CancelToken) -> Downloader {
     Downloader::new(
-        DownloaderConfig::for_client(HttpClient::new(
+        DownloaderConfig::for_client(TestServerHelper::shared_client(
             NetOptions::default(),
-            pools.clone(),
             cancel.child(),
         ))
         .runtime(kithara::platform::tokio::runtime::Handle::current())
@@ -162,11 +161,10 @@ async fn build_live_audio(
         .build();
     kithara_integration_tests::mock::load_audio(
         worker,
-        kithara::play::TrackConfig::for_audio(
+        (
             AudioConfig::<Hls<TestPools>>::for_stream(hls_config).build(),
-        )
-        .block_on_underrun(true)
-        .build(),
+            TrackConfig::builder().block_on_underrun(true).build(),
+        ),
     )
     .await
     .expect("audio creation")
@@ -353,11 +351,10 @@ async fn live_real_drm_playback_smoke(#[future(awt)] mixed_encrypted: (TestServe
     info!("creating Audio<Stream<Hls>> for DRM asset");
     let mut audio = kithara_integration_tests::mock::load_audio(
         &worker,
-        kithara::play::TrackConfig::for_audio(
+        (
             AudioConfig::<Hls<TestPools>>::for_stream(hls_config).build(),
-        )
-        .block_on_underrun(true)
-        .build(),
+            TrackConfig::builder().block_on_underrun(true).build(),
+        ),
     )
     .await
     .expect("audio creation");
@@ -415,18 +412,12 @@ async fn live_real_drm_playback_smoke(#[future(awt)] mixed_encrypted: (TestServe
         "kithara_audio=info,kithara::audio::pipeline::source=debug,kithara_hls=debug,kithara_stream=debug"
     )
 )]
-#[cfg_attr(not(target_os = "android"), case::hls_sw("HLS", DecoderBackend::Symphonia, mixed_plain().await))]
-#[cfg_attr(target_os = "android", case::hls_android("HLS", DecoderBackend::default(), mixed_plain().await))]
-#[cfg_attr(
-    any(target_os = "macos", target_os = "ios"),
-    case::hls_hw("HLS", DecoderBackend::Apple, mixed_plain().await)
-)]
-#[cfg_attr(not(target_os = "android"), case::drm_sw("DRM", DecoderBackend::Symphonia, mixed_encrypted().await))]
-#[cfg_attr(target_os = "android", case::drm_android("DRM", DecoderBackend::default(), mixed_encrypted().await))]
-#[cfg_attr(
-    any(target_os = "macos", target_os = "ios"),
-    case::drm_hw("DRM", DecoderBackend::Apple, mixed_encrypted().await)
-)]
+#[case::hls_sw(platform = not(android), "HLS", DecoderBackend::Symphonia, mixed_plain().await)]
+#[case::hls_android(platform = android, "HLS", DecoderBackend::default(), mixed_plain().await)]
+#[case::hls_hw(platform = apple, "HLS", DecoderBackend::Apple, mixed_plain().await)]
+#[case::drm_sw(platform = not(android), "DRM", DecoderBackend::Symphonia, mixed_encrypted().await)]
+#[case::drm_android(platform = android, "DRM", DecoderBackend::default(), mixed_encrypted().await)]
+#[case::drm_hw(platform = apple, "DRM", DecoderBackend::Apple, mixed_encrypted().await)]
 async fn live_ephemeral_revisit_sequence_regression(
     #[case] label: &str,
     #[case] backend: DecoderBackend,
@@ -453,7 +444,7 @@ async fn live_ephemeral_revisit_sequence_regression(
         .events(EventBus::default())
         .build();
 
-    let config = kithara::play::TrackConfig::for_audio(
+    let config = (
         AudioConfig::<Hls<TestPools>>::for_stream(hls_config)
             .decoder(
                 kithara::audio::AudioDecoderConfig::builder()
@@ -461,9 +452,8 @@ async fn live_ephemeral_revisit_sequence_regression(
                     .build(),
             )
             .build(),
-    )
-    .block_on_underrun(true)
-    .build();
+        TrackConfig::builder().block_on_underrun(true).build(),
+    );
     let mut audio = kithara_integration_tests::mock::load_audio(&worker, config)
         .await
         .expect("audio creation");
@@ -478,7 +468,7 @@ async fn live_ephemeral_revisit_sequence_regression(
         let duration_secs = audio.duration().map_or(220.0, |d| d.as_secs_f64());
         let max_seek_secs =
             capped_seek_secs((duration_secs - 2.0).max(20.0), consts::WASM_MAX_SEEK_SECS);
-        let mut rng = Xorshift64::new(0xA11C_5EED_0000_0001);
+        let mut rng = Xorshift64::new(0xa11c_5eed_0000_0001);
         let mut seek_positions = Vec::with_capacity(64);
         for _ in 0..64 {
             seek_positions.push(rng.range_f64(1.0, max_seek_secs));
@@ -544,7 +534,7 @@ async fn live_ephemeral_revisit_sequence_regression(
         let duration_secs = audio.duration().map_or(220.0, |d| d.as_secs_f64());
         let max_seek_secs =
             capped_seek_secs((duration_secs - 2.0).max(20.0), consts::WASM_MAX_SEEK_SECS);
-        let mut rng = Xorshift64::new(0xA11C_5EED_0000_0001);
+        let mut rng = Xorshift64::new(0xa11c_5eed_0000_0001);
         let mut seek_positions = Vec::with_capacity(64);
         for _ in 0..64 {
             seek_positions.push(rng.range_f64(1.0, max_seek_secs));
@@ -639,7 +629,7 @@ async fn live_real_stream_seek_regression(
                 let duration_secs = audio.duration().map_or(220.0, |d| d.as_secs_f64());
                 let max_seek_secs =
                     capped_seek_secs((duration_secs - 2.0).max(20.0), consts::WASM_MAX_SEEK_SECS);
-                let mut rng = Xorshift64::new(0xA11C_5EED_0000_0001);
+                let mut rng = Xorshift64::new(0xa11c_5eed_0000_0001);
                 (
                     "rng_prefix",
                     (0..80).map(|_| rng.range_f64(1.0, max_seek_secs)).collect(),
@@ -697,11 +687,10 @@ async fn live_real_stream_seek_resume_native(
 
     let mut audio = kithara_integration_tests::mock::load_audio(
         &worker,
-        kithara::play::TrackConfig::for_audio(
+        (
             AudioConfig::<Hls<TestPools>>::for_stream(hls_config).build(),
-        )
-        .block_on_underrun(true)
-        .build(),
+            TrackConfig::builder().block_on_underrun(true).build(),
+        ),
     )
     .await
     .expect("audio creation");
@@ -822,11 +811,10 @@ async fn live_stress_real_stream_seek_read_cache(
 
     let mut audio = kithara_integration_tests::mock::load_audio(
         &worker,
-        kithara::play::TrackConfig::for_audio(
+        (
             AudioConfig::<Hls<TestPools>>::for_stream(hls_config).build(),
-        )
-        .block_on_underrun(true)
-        .build(),
+            TrackConfig::builder().block_on_underrun(true).build(),
+        ),
     )
     .await
     .expect("audio creation");
@@ -842,7 +830,7 @@ async fn live_stress_real_stream_seek_read_cache(
         let duration_secs = audio.duration().map_or(220.0, |d| d.as_secs_f64());
         let max_seek_secs =
             capped_seek_secs((duration_secs - 2.0).max(20.0), consts::WASM_MAX_SEEK_SECS);
-        let mut rng = Xorshift64::new(0xA11C_5EED_0000_0001);
+        let mut rng = Xorshift64::new(0xa11c_5eed_0000_0001);
         let seek_positions: Vec<f64> = (0..consts::RANDOM_SEEK_OPS)
             .map(|_| rng.range_f64(1.0, max_seek_secs))
             .collect();
@@ -971,11 +959,10 @@ async fn live_ephemeral_small_cache_playback(
 
     let mut audio = kithara_integration_tests::mock::load_audio(
         &worker,
-        kithara::play::TrackConfig::for_audio(
+        (
             AudioConfig::<Hls<TestPools>>::for_stream(hls_config).build(),
-        )
-        .block_on_underrun(true)
-        .build(),
+            TrackConfig::builder().block_on_underrun(true).build(),
+        ),
     )
     .await
     .expect("audio creation");
@@ -1034,18 +1021,12 @@ async fn live_ephemeral_small_cache_playback(
     hang_timeout_secs(3),
     tracing("kithara_audio=info,kithara_hls=info,kithara_stream=info")
 )]
-#[cfg_attr(not(target_os = "android"), case::hls_sw(false, "HLS", DecoderBackend::Symphonia, mixed_plain().await))]
-#[cfg_attr(target_os = "android", case::hls_android(false, "HLS", DecoderBackend::default(), mixed_plain().await))]
-#[cfg_attr(
-    any(target_os = "macos", target_os = "ios"),
-    case::hls_hw(false, "HLS", DecoderBackend::Apple, mixed_plain().await)
-)]
-#[cfg_attr(not(target_os = "android"), case::drm_sw(true, "DRM", DecoderBackend::Symphonia, mixed_encrypted().await))]
-#[cfg_attr(target_os = "android", case::drm_android(true, "DRM", DecoderBackend::default(), mixed_encrypted().await))]
-#[cfg_attr(
-    any(target_os = "macos", target_os = "ios"),
-    case::drm_hw(true, "DRM", DecoderBackend::Apple, mixed_encrypted().await)
-)]
+#[case::hls_sw(platform = not(android), false, "HLS", DecoderBackend::Symphonia, mixed_plain().await)]
+#[case::hls_android(platform = android, false, "HLS", DecoderBackend::default(), mixed_plain().await)]
+#[case::hls_hw(platform = apple, false, "HLS", DecoderBackend::Apple, mixed_plain().await)]
+#[case::drm_sw(platform = not(android), true, "DRM", DecoderBackend::Symphonia, mixed_encrypted().await)]
+#[case::drm_android(platform = android, true, "DRM", DecoderBackend::default(), mixed_encrypted().await)]
+#[case::drm_hw(platform = apple, true, "DRM", DecoderBackend::Apple, mixed_encrypted().await)]
 async fn live_ephemeral_small_cache_seek_stress(
     #[case] encrypted: bool,
     #[case] label: &str,
@@ -1070,7 +1051,7 @@ async fn live_ephemeral_small_cache_seek_stress(
             .initial_abr_mode(auto(0))
             .build();
 
-        let config = kithara::play::TrackConfig::for_audio(
+        let config = (
             AudioConfig::<Hls<TestPools>>::for_stream(hls_config)
                 .decoder(
                     kithara::audio::AudioDecoderConfig::builder()
@@ -1078,9 +1059,8 @@ async fn live_ephemeral_small_cache_seek_stress(
                         .build(),
                 )
                 .build(),
-        )
-        .block_on_underrun(true)
-        .build();
+            TrackConfig::builder().block_on_underrun(true).build(),
+        );
         let mut audio = kithara_integration_tests::mock::load_audio(&worker, config)
             .await
             .expect("audio creation");
@@ -1102,7 +1082,7 @@ async fn live_ephemeral_small_cache_seek_stress(
                 (duration_secs - 2.0).max(10.0),
                 consts::SMALL_CACHE_MAX_SEEK_SECS,
             );
-            let mut rng = Xorshift64::new(0xCA5E_5EE4_0001_0001);
+            let mut rng = Xorshift64::new(0xca5e_5ee4_0001_0001);
             let mut total_chunks = 0usize;
             let mut seeks_done = 0usize;
 

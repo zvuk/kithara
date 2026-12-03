@@ -3,10 +3,6 @@
 # workflows too until that branch merges, so it keeps every path here where
 # main expects it. Delete this once main builds in the branch's layout.
 
-# The compiler wrapper main's justfile names, relative to the checkout.
-[repository]
-rustc_wrapper = ".config/sccache/sccache"
-
 # Path-valued variables main's Linux container tells a job, at main's values.
 # Its per-runner `SCCACHE_DIR` is left out: the compiler cache is the bucket
 # the runner's credentials name, for both layouts.
@@ -23,12 +19,7 @@ SCCACHE_BASEDIRS = "/runner/_work/kithara/kithara"
 # `<cache_root>/bootstrap/<trust>`.
 [linux.named]
 cache_root = "/cache/lanes/.kithara-ci"
-paths = [
-  "/cache/fixtures",
-  "/cache/lanes/.kithara-ci",
-  "/cache/target",
-  "/cache/target/lane-network",
-]
+paths = ["/cache/fixtures", "/cache/lanes/.kithara-ci", "/cache/target"]
 
 # The directories main's Mac jobs write under the host's cache root, each of
 # which main's cleanup keeps.

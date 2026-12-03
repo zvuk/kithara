@@ -19,17 +19,35 @@ Proc-macro crate providing unified test attributes (`#[kithara::test]`,
 emission is gated by the `usdt` feature; mock emission is gated by
 `cfg(any(test, feature = "mock"))`; flash is gated by the `flash` feature.
 
+The `test` feature enables `test`, `fixture` and `asset` macros and their
+argument parser. It is off by default; production instrumentation remains
+available without the test DSL.
+Test-utils forwards this opt-in through its own `test` feature.
+
 ## Usage
 
 ```rust
-#[kithara::test(tokio, browser, timeout(std::time::Duration::from_secs(30)))]
-async fn plays_hls_in_browser() {
-    // test body
-}
+use kithara_test_utils::{
+    kithara,
+    temp_dir::{TestTempDir, temp_dir},
+};
 
 #[kithara::fixture]
-fn temp_playlist() -> String {
-    "http://127.0.0.1:3444/assets/hls/master.m3u8".to_string()
+fn playlist() -> &'static str {
+    "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-ENDLIST\n"
+}
+
+#[kithara::test(timeout(std::time::Duration::from_secs(5)))]
+#[case::master("master.m3u8")]
+#[case::variant("variant_0.m3u8")]
+fn writes_playlist_into_the_harness_dir(
+    #[case] name: &str,
+    temp_dir: TestTempDir,
+    playlist: &'static str,
+) {
+    let path = temp_dir.write(name, playlist.as_bytes());
+    assert!(path.starts_with(temp_dir.path()));
+    assert_eq!(std::fs::read_to_string(&path).ok().as_deref(), Some(playlist));
 }
 ```
 
@@ -63,10 +81,45 @@ include `tokio`, `wasm`, `native`, `browser`, `timeout(...)`,
 `loom`, and `flash(true|false)`. `loom` is a synchronous, unit-returning,
 opt-in model marker run by `just test run --loom=on`; ordinary test lanes execute it once
 without Loom exploration. Supports `#[case]` / `#[case::name]` parameterization and
-fixture injection. `#[future]` injects an unpolled async fixture;
+fixture injection. The `miri` flag opts a test into the interpreter lane;
+unmarked tests still compile under Miri and are reported ignored. Native execution
+is unchanged. `#[future]` injects an unpolled async fixture;
 `#[future(awt)]` awaits the fixture before the test body and retains its value
 until test teardown. See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-test-macros) for per-flag semantics and the
 Flash/Loom debugging rules.
+
+`#[kithara::test]` and `#[kithara::test(platform = default)]` use the shared
+`DEFAULT_TEST_PLATFORMS` selection in `kithara-test-args`. Its initial empty
+selection preserves ordinary portable tests without an OS requirement or a
+platform prefix. A case that explicitly names `default` resets the function's
+selection; an omitted case selection inherits the function's selection.
+In `[default, android]`, default is restricted to targets not matched by the
+explicit entries, so each input is still emitted once per target.
+
+`feature = "flash"` requires a Cargo feature for the whole test;
+`#[case(feature = "name", values)]` adds a case requirement. Both guards must
+hold. `android(feature = "client-host")` qualifies only that platform entry,
+so `[default, android(feature = "client-host")]` retains default when the
+Android feature is off. Feature guards are independent of runtime `flash(...)`.
+The macro import must remain available when the guarded feature is off.
+
+`platform = all` declares a shared contract for every platform lane and emits
+each case once on the current target. `platform = [linux, android]` declares
+target-specific variants from the same cases. `platform = not(android)` excludes
+Android. A case may override the function's selection with its own leading
+`platform = ...` argument. Positive selections use `platform_<name>_` test names;
+`all` uses `platform_all_`, and exclusions use `platform_not_<name>_`.
+
+```rust
+use kithara_test_utils::kithara;
+
+#[kithara::test(tokio, platform = all)]
+#[case::short(16)]
+#[case::regular(1000)]
+async fn default_decoder_reads(#[case] frames: usize) {
+    assert!(frames > 0);
+}
+```
 
 ### `#[kithara::probe(...)]` arguments
 
@@ -75,7 +128,7 @@ A bare `#[kithara::probe]` is a marker probe (cheap auto-fields only); parenthes
 ## Integration
 
 Use the `kithara_test_utils::kithara` re-export in independent consumers as well as
-workspace tests. With test-utils default features disabled, plain, parameterized,
+workspace tests. With test-utils defaults disabled and `test` enabled, plain, parameterized,
 fixture, serialized, and current-thread async tests need no direct Tokio or
 `serial_test` dependency.
 

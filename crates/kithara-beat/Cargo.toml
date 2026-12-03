@@ -15,6 +15,9 @@ exclude = ["tests/**"]
 # expansion names it; no source line in this crate spells the crate out.
 ignored = ["kithara-workspace-hack", "unimock"]
 
+[package.metadata.kithara.doc-tests]
+features = ["dsp"]
+
 [features]
 default = []
 nn = ["dep:rten", "dep:rten-tensor"]
@@ -57,7 +60,7 @@ sha2 = { workspace = true }
 [dev-dependencies]
 kithara-bufpool = { workspace = true }
 kithara-test-fixtures = { workspace = true, default-features = false }
-kithara-test-utils = { workspace = true, features = ["temp-dir"] }
+kithara-test-utils = { workspace = true, features = ["test", "temp-dir"] }
 
 serde_json = { workspace = true }
 unimock = { workspace = true }
@@ -66,6 +69,7 @@ unimock = { workspace = true }
 kithara-test-fixtures = { workspace = true, default-features = false, features = ["native-fixtures"] }
 
 criterion = { workspace = true }
+metabench = { workspace = true }
 serde_yaml_ng = { workspace = true }
 
 [target.'cfg(target_os = "android")'.dev-dependencies]
@@ -78,3 +82,7 @@ workspace = true
 name = "spectral"
 harness = false
 required-features = ["dsp"]
+
+[[bench]]
+name = "grid"
+harness = false

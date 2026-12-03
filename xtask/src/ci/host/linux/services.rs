@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     fmt::Write as _,
     path::{Path, PathBuf},
 };
@@ -8,7 +9,10 @@ use tracing::info;
 
 use super::{
     container::{Container, container},
-    profile::{LinuxHost, LinuxRunner, RunnerFlavor},
+    cpu,
+    deployment::{self, Deployment},
+    gitlab,
+    profile::{LinuxHost, LinuxRunner, RunnerFlavor, RunnerTarget},
 };
 use crate::{
     ci::{cache::client_environment, config::CiPins, image::floating_tag, process::Process},
@@ -29,18 +33,25 @@ pub(super) fn install(
     executable: &str,
     root: &Path,
 ) -> Result<()> {
-    require_pinned_images(process, host, pins)?;
-    if Path::new(executable) != Path::new(consts::SERVICE_EXECUTABLE) {
-        std::fs::copy(executable, consts::SERVICE_EXECUTABLE)
-            .with_context(|| format!("installing {}", consts::SERVICE_EXECUTABLE))?;
-    }
-    super::permissions::set_mode(Path::new(consts::SERVICE_EXECUTABLE), consts::EXECUTABLE)
-        .with_context(|| format!("making {} executable", consts::SERVICE_EXECUTABLE))?;
-
+    super::system::require_linux()?;
+    super::system::require_devices(host)?;
+    let image_ids = require_pinned_images(process, host, pins)?;
     let cores = std::thread::available_parallelism()
         .context("reading this machine's core count")?
         .get();
-    for (index, runner) in host.runners.iter().enumerate() {
+    let cpusets = cpu::assignments(host, cores)?;
+    let deployment = deployment::stage(host, pins, Path::new(executable))?;
+    let mut keep = installed_images(host, pins)?;
+    install_slice()?;
+    if host.gitlab.is_some() {
+        super::firewall::apply(process, host)?;
+        keep.extend(gitlab::install(process, host, pins, &cpusets)?);
+    }
+
+    for (runner, cpuset) in host.runners.iter().zip(&cpusets) {
+        if !matches!(runner.target, RunnerTarget::Github { .. }) {
+            continue;
+        }
         client_environment(&runner.sccache_s3_env_file).with_context(|| {
             format!(
                 "validating S3 cache environment for Linux runner {}",
@@ -48,34 +59,36 @@ pub(super) fn install(
             )
         })?;
         let path = PathBuf::from(consts::SERVICE_SYSTEMD_ROOT).join(runner.service());
-        let cpuset = cpuset(index, runner.cpus, cores);
-        std::fs::write(
-            &path,
-            unit(host, runner, &cpuset, pins, consts::SERVICE_EXECUTABLE)?,
-        )
-        .with_context(|| format!("writing {}", path.display()))?;
+        std::fs::write(&path, unit(host, runner, cpuset, pins, &deployment)?)
+            .with_context(|| format!("writing {}", path.display()))?;
         info!(
             service = runner.service(),
             cpuset, "runner service installed"
         );
     }
-    install_slice()?;
-    install_cleanup_timer(host, &installed_images(host, pins)?)?;
+    install_cleanup_timer(host, &keep, &deployment)?;
+    install_health_timer(&deployment)?;
     if host.windows.is_some() {
-        install_renewal_timer(root)?;
+        install_renewal_timer(root, &deployment)?;
     }
     process.run("systemctl", &["daemon-reload"], "reload systemd")?;
-    for runner in &host.runners {
+    activate_github_runners(process, host, pins, &image_ids)?;
+    if let Some(manager) = &host.gitlab {
         process.run(
             "systemctl",
-            &["enable", "--now", &runner.service()],
-            "enable runner service",
+            &["enable", "--now", &manager.service],
+            "enable native GitLab manager",
         )?;
     }
     process.run(
         "systemctl",
         &["enable", "--now", consts::SERVICE_CLEANUP_TIMER],
         "enable the cleanup timer",
+    )?;
+    process.run(
+        "systemctl",
+        &["enable", "--now", consts::SERVICE_HEALTH_TIMER],
+        "enable the health timer",
     )?;
     if host.windows.is_some() {
         process.run(
@@ -87,17 +100,92 @@ pub(super) fn install(
     Ok(())
 }
 
+fn activate_github_runners(
+    process: &Process,
+    host: &LinuxHost,
+    pins: &CiPins,
+    image_ids: &BTreeMap<String, String>,
+) -> Result<()> {
+    for runner in &host.runners {
+        if !matches!(runner.target, RunnerTarget::Github { .. }) {
+            continue;
+        }
+        process.run(
+            "systemctl",
+            &["enable", "--now", &runner.service()],
+            "enable runner service",
+        )?;
+        let tag = super::container::image(runner, pins)?;
+        if let Some(expected_image) = image_ids.get(&tag) {
+            restart_if_stale_image(process, runner, expected_image)?;
+        }
+    }
+    Ok(())
+}
+
+/// Restart an already-running ephemeral runner container whose image digest no
+/// longer matches its floating tag. `systemctl enable --now` leaves active
+/// services untouched, which otherwise strands idle runners on the previous
+/// image until a job lands on them.
+fn restart_if_stale_image(
+    process: &Process,
+    runner: &LinuxRunner,
+    expected_image: &str,
+) -> Result<()> {
+    if expected_image.is_empty() {
+        return Ok(());
+    }
+    let container_name = super::container::name(runner);
+    let Ok(running_image) = process.capture(
+        "docker",
+        &[
+            "container",
+            "inspect",
+            "--format",
+            "{{.Image}}",
+            &container_name,
+        ],
+        "read running runner container image",
+    ) else {
+        return Ok(());
+    };
+    if running_image.is_empty() || running_image == expected_image {
+        return Ok(());
+    }
+    info!(
+        service = runner.service(),
+        container = %container_name,
+        running_image = %running_image,
+        expected_image,
+        "restarting runner service onto updated image"
+    );
+    process.run(
+        "systemctl",
+        &["restart", &runner.service()],
+        "restart runner service onto updated image",
+    )
+}
+
 /// The toolchain and runner image of every flavour this profile uses, each
 /// pair named once. A runner image is built on its toolchain, so a machine
 /// serving a lane depends on both.
 fn flavor_images<'a>(host: &LinuxHost, pins: &'a CiPins) -> Vec<(&'a str, &'a str)> {
     let mut images = Vec::new();
     for runner in &host.runners {
-        let pair = match runner.flavor {
-            RunnerFlavor::Plain => (pins.linux_image.as_str(), pins.linux_runner_image.as_str()),
-            RunnerFlavor::Android => (
+        let pair = match (&runner.target, runner.flavor) {
+            (RunnerTarget::Github { .. }, RunnerFlavor::Plain) => {
+                (pins.linux_image.as_str(), pins.linux_runner_image.as_str())
+            }
+            (RunnerTarget::Github { .. }, RunnerFlavor::Android) => (
                 pins.linux_android_image.as_str(),
                 pins.linux_android_runner_image.as_str(),
+            ),
+            (RunnerTarget::Gitlab { .. }, RunnerFlavor::Plain) => {
+                (pins.linux_image.as_str(), pins.linux_image.as_str())
+            }
+            (RunnerTarget::Gitlab { .. }, RunnerFlavor::Android) => (
+                pins.linux_android_image.as_str(),
+                pins.linux_android_image.as_str(),
             ),
         };
         if !images.contains(&pair) {
@@ -119,13 +207,20 @@ fn required_images(host: &LinuxHost, pins: &CiPins) -> Result<Vec<String>> {
 /// Everything the installed fleet depends on, in the order cleanup is told it.
 /// Both spellings of each image are kept: the pin is what a rebuild compares
 /// against, and the floating tag is what the running containers hold.
+/// The collector runs the first tag, so it must be the installed one.
 fn installed_images(host: &LinuxHost, pins: &CiPins) -> Result<Vec<String>> {
     let mut images = Vec::new();
     for (toolchain, runner) in flavor_images(host, pins) {
         for image in [toolchain, runner] {
-            images.push(image.to_owned());
-            images.push(floating_tag(image)?);
+            for spelling in [floating_tag(image)?, image.to_owned()] {
+                if !images.contains(&spelling) {
+                    images.push(spelling);
+                }
+            }
         }
+    }
+    if let Some(manager) = &host.gitlab {
+        images.push(manager.helper_image.clone());
     }
     Ok(images)
 }
@@ -138,19 +233,25 @@ fn installed_images(host: &LinuxHost, pins: &CiPins) -> Result<Vec<String>> {
 /// and is a missing build. The pins move with the repository and the images are
 /// built by hand here, so the two drift apart on their own; this is where the
 /// drift becomes a sentence instead of a symptom.
-fn require_pinned_images(process: &Process, host: &LinuxHost, pins: &CiPins) -> Result<()> {
-    let missing: Vec<String> = required_images(host, pins)?
-        .into_iter()
-        .filter(|image| {
-            process
-                .capture(
-                    "docker",
-                    &["image", "inspect", "--format", "{{.Id}}", image.as_str()],
-                    "look for a pinned runner image",
-                )
-                .is_err()
-        })
-        .collect();
+fn require_pinned_images(
+    process: &Process,
+    host: &LinuxHost,
+    pins: &CiPins,
+) -> Result<BTreeMap<String, String>> {
+    let mut image_ids = BTreeMap::new();
+    let mut missing = Vec::new();
+    for image in required_images(host, pins)? {
+        match process.capture(
+            "docker",
+            &["image", "inspect", "--format", "{{.Id}}", image.as_str()],
+            "look for a pinned runner image",
+        ) {
+            Ok(id) => {
+                image_ids.insert(image, id);
+            }
+            Err(_) => missing.push(image),
+        }
+    }
     if !missing.is_empty() {
         bail!(
             "this machine has no image for {}; the pins name it but nothing built it here. \
@@ -159,7 +260,37 @@ fn require_pinned_images(process: &Process, host: &LinuxHost, pins: &CiPins) -> 
             missing.join(" or ")
         );
     }
-    Ok(())
+    if let Some(manager) = &host.gitlab {
+        process.capture(
+            "docker",
+            &[
+                "image",
+                "inspect",
+                "--format",
+                "{{.Id}}",
+                &manager.helper_image,
+            ],
+            "look for pinned GitLab helper",
+        )?;
+        for runner in host
+            .runners
+            .iter()
+            .filter(|runner| matches!(runner.target, RunnerTarget::Gitlab { .. }))
+        {
+            let image = super::container::image(runner, pins)?;
+            let user = process.capture(
+                "docker",
+                &["image", "inspect", "--format", "{{.Config.User}}", &image],
+                "read native job image user",
+            )?;
+            if user != "runner" {
+                bail!(
+                    "native job image must declare USER runner so the standard Runner owns checkout and temporary files"
+                );
+            }
+        }
+    }
+    Ok(image_ids)
 }
 
 /// The host keeps every image generation it has ever built, and nothing else
@@ -179,7 +310,7 @@ fn require_pinned_images(process: &Process, host: &LinuxHost, pins: &CiPins) -> 
 /// this machine for good. `TimeoutStartSec` is what bounds a oneshot; at the
 /// profile's deadline systemd ends the unit's processes and fails the pass, so
 /// the next tick starts a fresh one.
-fn cleanup_unit(host: &LinuxHost, keep: &[String]) -> String {
+fn cleanup_unit(host: &LinuxHost, keep: &[String], deployment: &Deployment) -> String {
     format!(
         "[Unit]\n\
          Description=Kithara CI cleanup\n\
@@ -188,10 +319,11 @@ fn cleanup_unit(host: &LinuxHost, keep: &[String]) -> String {
          [Service]\n\
          Type=oneshot\n\
          TimeoutStartSec={deadline}\n\
-         ExecStart={executable} ci host linux --config {config} cleanup{keep}\n",
+         ExecStart={executable} ci host linux --config {config} --pins {pins} cleanup{keep}\n",
         deadline = host.cleanup_deadline_seconds,
-        executable = consts::SERVICE_EXECUTABLE,
-        config = consts::LINUX_CONFIG_PATH,
+        executable = deployment.binary.display(),
+        config = deployment.profile.display(),
+        pins = deployment.pins.display(),
         keep = keep
             .iter()
             .map(|image| format!(" --keep {image}"))
@@ -211,11 +343,38 @@ fn cleanup_timer() -> &'static str {
      WantedBy=timers.target\n"
 }
 
+/// Health on a timer, so its journal carries when a service stopped or the
+/// machine lost the outside world, not only what an operator asked for.
+fn health_unit(deployment: &Deployment) -> String {
+    format!(
+        "[Unit]\n\
+         Description=Kithara CI health\n\n\
+         [Service]\n\
+         Type=oneshot\n\
+         TimeoutStartSec=120\n\
+         ExecStart={executable} ci host linux --config {config} --pins {pins} health\n",
+        executable = deployment.binary.display(),
+        config = deployment.profile.display(),
+        pins = deployment.pins.display(),
+    )
+}
+
+/// Often enough that an outage of a few minutes lands between two passes.
+fn health_timer() -> &'static str {
+    "[Unit]\n\
+     Description=Kithara CI health\n\n\
+     [Timer]\n\
+     OnCalendar=*-*-* *:00/2:00\n\
+     Persistent=true\n\n\
+     [Install]\n\
+     WantedBy=timers.target\n"
+}
+
 /// The guest is built from the answers, the provisioning script and the pins
 /// the repository tracks, so the unit runs in the checkout it was installed
 /// from. The command itself decides whether the guest needs rebuilding; the
 /// timer only asks once a day.
-fn renewal_unit(root: &Path) -> Result<String> {
+fn renewal_unit(root: &Path, deployment: &Deployment) -> Result<String> {
     let root = root
         .to_str()
         .with_context(|| format!("the repository path {} is not UTF-8", root.display()))?;
@@ -227,9 +386,10 @@ fn renewal_unit(root: &Path) -> Result<String> {
          [Service]\n\
          Type=oneshot\n\
          WorkingDirectory={root}\n\
-         ExecStart={executable} ci host linux --config {config} renew-windows\n",
-        executable = consts::SERVICE_EXECUTABLE,
-        config = consts::LINUX_CONFIG_PATH,
+         ExecStart={executable} ci host linux --config {config} --pins {pins} renew-windows\n",
+        executable = deployment.binary.display(),
+        config = deployment.profile.display(),
+        pins = deployment.pins.display(),
     ))
 }
 
@@ -291,8 +451,25 @@ pub(super) fn install_slice() -> Result<()> {
     Ok(())
 }
 
-fn install_cleanup_timer(host: &LinuxHost, keep: &[String]) -> Result<()> {
-    let service = cleanup_unit(host, keep);
+fn worker_slice() -> String {
+    format!("[Slice]\nTasksMax={}\n", Container::PIDS_LIMIT)
+}
+
+pub(super) fn install_worker_slices(process: &Process, host: &LinuxHost) -> Result<()> {
+    for runner in host
+        .runners
+        .iter()
+        .filter(|r| matches!(r.target, RunnerTarget::Gitlab { .. }))
+    {
+        let path =
+            PathBuf::from(consts::SERVICE_SYSTEMD_ROOT).join(Container::cgroup_parent(runner));
+        super::system::install_configuration(process, &path, &worker_slice())?;
+    }
+    Ok(())
+}
+
+fn install_cleanup_timer(host: &LinuxHost, keep: &[String], deployment: &Deployment) -> Result<()> {
+    let service = cleanup_unit(host, keep, deployment);
     for (name, body) in [
         (consts::SERVICE_CLEANUP_UNIT, service.as_str()),
         (consts::SERVICE_CLEANUP_TIMER, cleanup_timer()),
@@ -304,8 +481,21 @@ fn install_cleanup_timer(host: &LinuxHost, keep: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn install_renewal_timer(root: &Path) -> Result<()> {
-    let service = renewal_unit(root)?;
+fn install_health_timer(deployment: &Deployment) -> Result<()> {
+    let service = health_unit(deployment);
+    for (name, body) in [
+        (consts::SERVICE_HEALTH_UNIT, service.as_str()),
+        (consts::SERVICE_HEALTH_TIMER, health_timer()),
+    ] {
+        let path = PathBuf::from(consts::SERVICE_SYSTEMD_ROOT).join(name);
+        std::fs::write(&path, body).with_context(|| format!("writing {}", path.display()))?;
+        info!(unit = name, "health unit installed");
+    }
+    Ok(())
+}
+
+fn install_renewal_timer(root: &Path, deployment: &Deployment) -> Result<()> {
+    let service = renewal_unit(root, deployment)?;
     for (name, body) in [
         (consts::SERVICE_RENEWAL_UNIT, service.as_str()),
         (consts::SERVICE_RENEWAL_TIMER, renewal_timer()),
@@ -315,24 +505,6 @@ fn install_renewal_timer(root: &Path) -> Result<()> {
         info!(unit = name, "Windows renewal unit installed");
     }
     Ok(())
-}
-
-/// Which cores this runner's jobs may use.
-///
-/// Blocks are handed out in order and wrap around the machine, so runners
-/// overlap once they outnumber the cores. The overlap is deliberate: what a set
-/// buys over a share is that `nproc` inside the container reports the size of
-/// the set, so Cargo starts that many compilations rather than one per host
-/// core. Sharing a core between two runners costs throughput; misreporting the
-/// count costs memory, and memory is what the kernel kills for.
-pub(super) fn cpuset(index: usize, cpus: u32, cores: usize) -> String {
-    let cores = u32::try_from(cores).unwrap_or(u32::MAX).max(1);
-    let cpus = cpus.clamp(1, cores);
-    let first = u32::try_from(index).unwrap_or(0).saturating_mul(cpus) % cores;
-    (0..cpus)
-        .map(|offset| ((first + offset) % cores).to_string())
-        .collect::<Vec<_>>()
-        .join(",")
 }
 
 /// The runner takes one job and exits, the container goes with it, and systemd
@@ -355,8 +527,9 @@ fn unit(
     runner: &LinuxRunner,
     cpuset: &str,
     pins: &CiPins,
-    executable: &str,
+    deployment: &Deployment,
 ) -> Result<String> {
+    let executable = deployment.binary.display();
     let mut unit = String::new();
     writeln!(
         unit,
@@ -371,11 +544,12 @@ fn unit(
          RuntimeDirectory=kithara-ci\n\
          RuntimeDirectoryMode=0700\n\
          RuntimeDirectoryPreserve=yes\n\n\
-         ExecStartPre={executable} ci host linux --config {config} firewall\n\
-         ExecStartPre={executable} ci host linux --config {config} configure --runner {name} \
+         ExecStartPre={executable} ci host linux --config {config} --pins {pins_file} firewall\n\
+         ExecStartPre={executable} ci host linux --config {config} --pins {pins_file} configure --runner {name} \
          --env-file {env_file}\n",
         name = runner.name,
-        config = consts::LINUX_CONFIG_PATH,
+        config = deployment.profile.display(),
+        pins_file = deployment.pins.display(),
         env_file = env_file(runner),
     )?;
 
@@ -422,10 +596,10 @@ fn unit(
 
     writeln!(
         unit,
-        "\nExecStopPost=-/usr/bin/docker rm -f kithara-ci-{name}\n\n\
+        "\nExecStopPost=-/usr/bin/docker rm -f {container_name}\n\n\
          [Install]\n\
          WantedBy=multi-user.target",
-        name = runner.name,
+        container_name = job.name,
     )?;
     Ok(unit)
 }
@@ -436,56 +610,149 @@ pub(super) fn env_file(runner: &LinuxRunner) -> String {
     format!("/run/kithara-ci/{}.env", runner.name)
 }
 
-/// Report what the machine is serving. A runner that is up but unregistered
-/// looks identical to a healthy one from the host's side, so the report names
-/// the service state rather than claiming a verdict it cannot reach.
+/// Report local runner services and reject stopped or failed lifecycles.
+/// Successful ephemeral transitions remain healthy between jobs. Service
+/// health alone does not establish GitHub registration readiness. A machine
+/// that cannot reach the crate index or the forge is not healthy either.
 pub(super) fn health(process: &Process, host: &LinuxHost) -> Result<()> {
-    // Without this, a missing systemctl would read as every runner being down.
     process.require_tools(&["systemctl"])?;
+    let mut unavailable = Vec::new();
     for runner in &host.runners {
-        let state = process
+        if !matches!(runner.target, RunnerTarget::Github { .. }) {
+            continue;
+        }
+        let properties = process
             .capture(
                 "systemctl",
-                &["is-active", &runner.service()],
+                &["show", "--property=ActiveState,Result", &runner.service()],
                 "read a runner service state",
             )
-            .unwrap_or_else(|_| "inactive".to_owned());
+            .with_context(|| format!("reading service state for {}", runner.name))?;
+        let state = properties
+            .lines()
+            .find_map(|line| line.strip_prefix("ActiveState="))
+            .with_context(|| format!("missing ActiveState for {}", runner.name))?;
+        let result = properties
+            .lines()
+            .find_map(|line| line.strip_prefix("Result="))
+            .with_context(|| format!("missing Result for {}", runner.name))?;
         info!(
             runner = runner.name,
             labels = runner.labels(),
             state,
+            last_result = result,
             "runner service"
         );
+        if result != "success" || !matches!(state, "active" | "activating" | "deactivating") {
+            unavailable.push(format!("{} ({state}, {result})", runner.name));
+        }
+    }
+    if let Some(manager) = &host.gitlab {
+        let properties = process.capture(
+            "systemctl",
+            &["show", "--property=ActiveState,Result", &manager.service],
+            "read native manager health",
+        )?;
+        let state = properties
+            .lines()
+            .find_map(|line| line.strip_prefix("ActiveState="))
+            .context("missing native manager ActiveState")?;
+        let result = properties
+            .lines()
+            .find_map(|line| line.strip_prefix("Result="))
+            .context("missing native manager Result")?;
+        if state != "active" || result != "success" {
+            unavailable.push(format!("{} ({state}, {result})", manager.service));
+        }
+    }
+    super::pressure::report();
+    unavailable.extend(super::reach::unreachable(
+        &consts::EXTERNAL_ENDPOINTS,
+        consts::EXTERNAL_CONNECT_TIMEOUT,
+    ));
+    if !unavailable.is_empty() {
+        bail!("CI runner is unavailable: {}", unavailable.join(", "));
     }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    fn deployment_fixture() -> Deployment {
+        Deployment {
+            binary: PathBuf::from("/reviewed-deployment/kithara-ci"),
+            profile: PathBuf::from(consts::LINUX_CONFIG_PATH),
+            pins: PathBuf::from("/etc/kithara-ci/pins.toml"),
+        }
+    }
     use clap::Parser;
 
     use super::*;
+
+    #[test]
+    fn native_workers_have_independent_aggregate_pid_slices() {
+        let mut host = super::super::profile::tests::gitlab_fixture();
+        host.runners[0].name = "worker".into();
+        host.runners[1].name = "worker-child".into();
+        let parents: Vec<_> = host.runners.iter().map(Container::cgroup_parent).collect();
+        assert_ne!(parents[0], parents[1]);
+        for parent in &parents {
+            assert!(parent.starts_with("kithara-ci-"));
+            assert_eq!(parent.matches('-').count(), 2);
+        }
+        assert_eq!(worker_slice(), "[Slice]\nTasksMax=8192\n");
+    }
     use crate::{
         Cli,
-        ci::{config::fixture, host::linux::profile::tests::host_fixture},
+        ci::{config::fixture, host::linux::profile::tests::host_fixture, process::Recording},
     };
 
-    /// The container must see as many cores as it was given, because that
-    /// count is what Cargo turns into concurrent compilations.
     #[test]
-    fn a_runner_is_given_exactly_the_cores_it_asked_for() {
-        for index in 0..12 {
-            let set = cpuset(index, 3, 32);
-            let cores = set.split(',').collect::<Vec<_>>();
-            assert_eq!(cores.len(), 3, "index {index}: {set}");
-            assert_eq!(
-                cores
-                    .iter()
-                    .collect::<std::collections::BTreeSet<_>>()
-                    .len(),
-                3,
-                "index {index} repeats a core: {set}"
+    fn health_rejects_failed_or_stopped_services() {
+        let host = host_fixture();
+        for reply in [
+            "ActiveState=activating\nResult=exit-code\n",
+            "ActiveState=failed\nResult=timeout\n",
+            "ActiveState=inactive\nResult=success\n",
+            "ActiveState=deactivating\nResult=oom-kill\n",
+        ] {
+            let process = Process::recording(
+                Path::new("/"),
+                Recording::default().with_reply(&["systemctl"], reply),
             );
+            let error = health(&process, &host).expect_err("unavailable services fail health");
+            for runner in &host.runners {
+                assert!(
+                    error.to_string().contains(&runner.name),
+                    "missing {} in {error}",
+                    runner.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn health_accepts_successful_ephemeral_transitions() {
+        let host = host_fixture();
+        for state in ["active", "activating", "deactivating"] {
+            let reply = format!("Result=success\nActiveState={state}\n");
+            let process = Process::recording(
+                Path::new("/"),
+                Recording::default().with_reply(&["systemctl"], &reply),
+            );
+            health(&process, &host).expect("successful ephemeral lifecycle");
+        }
+    }
+
+    #[test]
+    fn health_rejects_missing_service_observations() {
+        let host = host_fixture();
+        for reply in ["", "ActiveState=active\n", "Result=success\n"] {
+            let process = Process::recording(
+                Path::new("/"),
+                Recording::default().with_reply(&["systemctl"], reply),
+            );
+            assert!(health(&process, &host).is_err(), "{reply:?}");
         }
     }
 
@@ -515,6 +782,7 @@ mod tests {
         let text = cleanup_unit(
             &host,
             &installed_images(&host, pins).expect("the pins carry tags"),
+            &deployment_fixture(),
         );
 
         let command = text
@@ -528,6 +796,23 @@ mod tests {
         assert!(Cli::try_parse_from(argv).is_ok(), "{command:?}");
     }
 
+    #[test]
+    fn cleanup_runs_the_installed_toolchain_tag_when_the_pin_is_retired() {
+        let host = host_fixture();
+        let pins = &fixture().pins;
+        let text = cleanup_unit(
+            &host,
+            &installed_images(&host, pins).unwrap(),
+            &deployment_fixture(),
+        );
+        let image = text.split_once(" cleanup --keep ").unwrap().1;
+
+        assert_eq!(
+            image.split_whitespace().next(),
+            Some(floating_tag(&pins.linux_image).unwrap().as_str())
+        );
+    }
+
     /// One wedged pass must not end cleanup on the machine, and how long a
     /// pass may take is the profile's to say, not this unit's.
     #[test]
@@ -537,6 +822,7 @@ mod tests {
         let text = cleanup_unit(
             &host,
             &installed_images(&host, &fixture().pins).expect("the pins carry tags"),
+            &deployment_fixture(),
         );
 
         let deadline = text
@@ -560,7 +846,8 @@ mod tests {
     /// particular directory unless it is told one.
     #[test]
     fn the_renewal_unit_runs_a_command_this_executable_accepts_in_the_repository() {
-        let text = renewal_unit(Path::new("/srv/kithara")).expect("the unit must render");
+        let text = renewal_unit(Path::new("/srv/kithara"), &deployment_fixture())
+            .expect("the unit must render");
 
         assert!(text.contains("WorkingDirectory=/srv/kithara\n"), "{text}");
         let command = text
@@ -589,6 +876,29 @@ mod tests {
         );
     }
 
+    /// Health runs on its own every two minutes against the deployed binary
+    /// and profile, bounded so a hung probe cannot pile up passes.
+    #[test]
+    fn health_records_itself_often_enough_to_date_a_short_outage() {
+        let deployment = deployment_fixture();
+        let unit = health_unit(&deployment);
+        assert!(
+            unit.contains(&format!(
+                "ExecStart={} ci host linux --config {} --pins {} health\n",
+                deployment.binary.display(),
+                deployment.profile.display(),
+                deployment.pins.display(),
+            )),
+            "{unit}"
+        );
+        assert!(unit.contains("TimeoutStartSec=120\n"), "{unit}");
+        assert!(
+            health_timer().contains("OnCalendar=*-*-* *:00/2:00\n"),
+            "{}",
+            health_timer()
+        );
+    }
+
     /// Both lanes' images, and the toolchain each was built on. A runner image
     /// left without its base is rebuilt from scratch; a base kept without its
     /// runner is the fleet's image deleted out from under it.
@@ -599,6 +909,7 @@ mod tests {
         let text = cleanup_unit(
             &host,
             &installed_images(&host, pins).expect("the pins carry tags"),
+            &deployment_fixture(),
         );
         for pin in [
             &pins.linux_image,
@@ -632,7 +943,7 @@ mod tests {
             host.runner("kithara-ci-octocat").expect("runner"),
             "0,1,2",
             pins,
-            "/usr/local/bin/kithara-ci",
+            &deployment_fixture(),
         )
         .expect("the unit must render");
         for entry in
@@ -664,7 +975,7 @@ mod tests {
             runner,
             "0,1,2",
             &fixture().pins,
-            "/usr/local/bin/kithara-ci",
+            &deployment_fixture(),
         )
         .expect("the unit must render");
 
@@ -687,7 +998,7 @@ mod tests {
                 runner,
                 "0,1,2",
                 &fixture().pins,
-                "/usr/local/bin/kithara-ci",
+                &deployment_fixture(),
             )
             .expect("the unit must render");
             assert!(text.contains("docker run --init "), "{text}");
@@ -705,7 +1016,7 @@ mod tests {
                 runner,
                 "0,1,2",
                 &fixture().pins,
-                "/usr/local/bin/kithara-ci",
+                &deployment_fixture(),
             )
             .expect("the unit must render");
             assert!(
@@ -755,7 +1066,7 @@ mod tests {
             host.runner("kithara-ci-octocat").expect("runner"),
             "0,1,2",
             pins,
-            "/usr/local/bin/kithara-ci",
+            &deployment_fixture(),
         )
         .expect("the unit must render");
 
@@ -792,17 +1103,6 @@ mod tests {
         );
     }
 
-    /// More runners than cores is the point of the exercise: an idle listener
-    /// costs nothing, so the machine carries more of them than it has cores.
-    #[test]
-    fn the_sets_wrap_instead_of_running_out() {
-        let set = cpuset(11, 3, 32);
-        assert_eq!(set, "1,2,3", "{set}");
-        assert_eq!(cpuset(0, 4, 4), "0,1,2,3");
-        // A runner may not ask for more of the machine than it has.
-        assert_eq!(cpuset(0, 9, 4), "0,1,2,3");
-    }
-
     /// A unit is a command line, and one this crate cannot parse fails only
     /// once systemd has already started the service it belongs to.
     #[test]
@@ -814,7 +1114,7 @@ mod tests {
             host.runner("kithara-ci-octocat").unwrap(),
             "0,1,2,3",
             pins,
-            "/usr/local/bin/kithara-ci",
+            &deployment_fixture(),
         )
         .unwrap();
 
@@ -839,7 +1139,7 @@ mod tests {
             host.runner("kithara-ci-octocat").unwrap(),
             "0,1,2,3",
             pins,
-            "/usr/bin/xtask",
+            &deployment_fixture(),
         )
         .unwrap();
         let gpu = unit(
@@ -847,7 +1147,7 @@ mod tests {
             host.runner("kithara-ci-octocat-gpu").unwrap(),
             "0,1,2,3",
             pins,
-            "/usr/bin/xtask",
+            &deployment_fixture(),
         )
         .unwrap();
 
@@ -856,7 +1156,7 @@ mod tests {
             host.runner("kithara-ci-octocat-android").unwrap(),
             "0,1,2,3",
             pins,
-            "/usr/bin/xtask",
+            &deployment_fixture(),
         )
         .unwrap();
 
@@ -879,5 +1179,114 @@ mod tests {
             assert!(unit.contains("--ulimit nice=40:40"), "{unit}");
             assert!(!unit.contains("docker.sock"), "{unit}");
         }
+    }
+
+    #[test]
+    fn activate_github_runners_restarts_only_containers_running_stale_images() {
+        let host = host_fixture();
+        let pins = &fixture().pins;
+        let plain_tag = floating_tag(&pins.linux_runner_image).expect("plain floating tag");
+        let android_tag =
+            floating_tag(&pins.linux_android_runner_image).expect("android floating tag");
+
+        let fresh_plain = host.runner("kithara-ci-octocat").expect("fresh plain");
+        let stale_plain = host.runner("kithara-ci-hubot").expect("stale plain");
+        let stale_android = host
+            .runner("kithara-ci-octocat-android")
+            .expect("stale android");
+        let fresh_plain_container = super::super::container::name(fresh_plain);
+        let stale_plain_container = super::super::container::name(stale_plain);
+        let stale_android_container = super::super::container::name(stale_android);
+
+        let recording = Recording::default()
+            .with_reply(
+                &[
+                    "docker", "image", "inspect", "--format", "{{.Id}}", &plain_tag,
+                ],
+                "sha256:new-plain",
+            )
+            .with_reply(
+                &[
+                    "docker",
+                    "image",
+                    "inspect",
+                    "--format",
+                    "{{.Id}}",
+                    &android_tag,
+                ],
+                "sha256:new-android",
+            )
+            .with_reply(
+                &[
+                    "docker",
+                    "container",
+                    "inspect",
+                    "--format",
+                    "{{.Image}}",
+                    &fresh_plain_container,
+                ],
+                "sha256:new-plain",
+            )
+            .with_reply(
+                &[
+                    "docker",
+                    "container",
+                    "inspect",
+                    "--format",
+                    "{{.Image}}",
+                    &stale_plain_container,
+                ],
+                "sha256:old-plain",
+            )
+            .with_reply(
+                &[
+                    "docker",
+                    "container",
+                    "inspect",
+                    "--format",
+                    "{{.Image}}",
+                    &stale_android_container,
+                ],
+                "sha256:old-android",
+            );
+        let process = Process::recording(Path::new("/"), recording);
+
+        let image_ids =
+            require_pinned_images(&process, &host, pins).expect("pinned images resolved");
+        activate_github_runners(&process, &host, pins, &image_ids)
+            .expect("github runners activated");
+
+        let steps = process.recorded().expect("recording").steps().to_vec();
+        let enabled: Vec<&str> = steps
+            .iter()
+            .filter(|step| {
+                step.program == "systemctl"
+                    && step.args.first().map(String::as_str) == Some("enable")
+            })
+            .filter_map(|step| step.args.get(2).map(String::as_str))
+            .collect();
+        let restarted: std::collections::BTreeSet<String> = steps
+            .iter()
+            .filter(|step| {
+                step.program == "systemctl"
+                    && step.args.first().map(String::as_str) == Some("restart")
+            })
+            .filter_map(|step| step.args.get(1).cloned())
+            .collect();
+
+        for runner in &host.runners {
+            if matches!(runner.target, RunnerTarget::Github { .. }) {
+                assert!(
+                    enabled.contains(&runner.service().as_str()),
+                    "missing enable for {}: {enabled:?}",
+                    runner.service()
+                );
+            }
+        }
+        assert_eq!(
+            restarted,
+            std::collections::BTreeSet::from([stale_plain.service(), stale_android.service()]),
+            "only stale running containers should be restarted"
+        );
     }
 }

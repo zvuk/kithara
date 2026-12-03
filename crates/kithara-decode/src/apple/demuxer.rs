@@ -15,7 +15,6 @@ use num_traits::ToPrimitive;
 
 use super::{consts, converter::derive_aac_asbd_from_esds, file::AppleAudioFile, flac::StreamInfo};
 use crate::{
-    GaplessInfo,
     codec::CodecPriming,
     demuxer::{DemuxOutcome, DemuxSeekOutcome, Demuxer, Frame, PreparedPacket, TrackInfo},
     error::{DecodeError, DecodeResult},
@@ -375,7 +374,7 @@ impl AppleAudioFileDemuxer {
     /// `AudioFileServices` does not expose MP4 edit lists,
     /// so the factory probes the source separately and pipes the
     /// captured trim counts through here.
-    pub(crate) const fn set_gapless(&mut self, gapless: Option<GaplessInfo>) {
+    pub(crate) const fn set_gapless(&mut self, gapless: Option<crate::gapless::DeclaredGapless>) {
         self.track_info.gapless = gapless;
     }
 
@@ -625,7 +624,7 @@ mod tests {
         demuxer::{DemuxOutcome, DemuxSeekOutcome, Demuxer},
     };
 
-    #[kithara::test]
+    #[kithara::test(platform = apple)]
     fn open_wav_demuxer_track_info_and_first_frame(tone_wav: &'static [u8]) {
         let mut dx = AppleAudioFileDemuxer::open_for_with_mode(
             Box::new(Cursor::new(tone_wav.to_vec())),
@@ -681,7 +680,7 @@ mod tests {
     /// `Unsupported codec: Flac` the device hit on every `streamfl` track.
     /// fMP4-FLAC and container-less FLAC must stay `false` — those route
     /// through the segment-aware path, not this standalone one.
-    #[kithara::test]
+    #[kithara::test(platform = apple)]
     #[case(AudioCodec::Pcm, Some(ContainerFormat::Wav), true)]
     #[case(AudioCodec::Mp3, Some(ContainerFormat::MpegAudio), false)]
     #[case(AudioCodec::Flac, Some(ContainerFormat::Flac), true)]
@@ -708,6 +707,7 @@ mod tests {
         inner: Cursor<Vec<u8>>,
         notify_not_ready: Option<Arc<AtomicBool>>,
         ready: Arc<AtomicU64>,
+        known_size: bool,
     }
 
     impl NotReadySource {
@@ -717,6 +717,14 @@ mod tests {
                 inner,
                 notify_not_ready,
                 ready: Arc::new(AtomicU64::new(ready)),
+                known_size: true,
+            }
+        }
+
+        fn unknown_size(bytes: Vec<u8>, ready: u64) -> Self {
+            Self {
+                known_size: false,
+                ..Self::new(bytes, ready, None)
             }
         }
     }
@@ -724,30 +732,35 @@ mod tests {
     impl Read for NotReadySource {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
             let pos = self.inner.position();
+            let len = u64::try_from(self.inner.get_ref().len())
+                .map_err(|_| Error::other("NotReadySource length exceeds u64"))?;
+            let ready = self.ready.load(Ordering::Acquire);
+            if ready >= len {
+                return self.inner.read(buf);
+            }
             let want = u64::try_from(buf.len())
                 .map_err(|_| Error::other("NotReadySource request exceeds u64"))?;
             // `probe_read` waits on the whole requested range; a request crossing
             // the delivery boundary fails instead of returning a partial read.
-            let ready = self.ready.load(Ordering::Acquire);
             if pos.saturating_add(want) > ready {
                 if let Some(notify_not_ready) = &self.notify_not_ready {
                     notify_not_ready.store(true, Ordering::Release);
                 }
-                return Err(not_ready_error(
-                    pos,
-                    buf.len(),
-                    u64::try_from(self.inner.get_ref().len()).ok(),
-                ));
+                return Err(not_ready_error(pos, buf.len(), Some(len)));
             }
             self.inner.read(buf)
         }
     }
 
     impl Seek for NotReadySource {
-        delegate::delegate! {
-            to self.inner {
-                fn seek(&mut self, pos: SeekFrom) -> io::Result<u64>;
+        fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+            if !self.known_size && matches!(pos, SeekFrom::End(_)) {
+                return Err(Error::new(
+                    ErrorKind::Unsupported,
+                    "unknown streaming extent",
+                ));
             }
+            self.inner.seek(pos)
         }
     }
 
@@ -769,7 +782,7 @@ mod tests {
     /// classified `Interrupted` by the decode loop, which retries
     /// immediately — a hot spin that burns a core for as long as the
     /// stall lasts instead of parking the worker.
-    #[kithara::test]
+    #[kithara::test(platform = apple)]
     fn next_frame_surfaces_not_ready_as_pending_not_err(tone_wav: &'static [u8]) {
         let bytes = tone_wav.to_vec();
         let ready = u64::try_from(bytes.len() / 2).expect("fixture length fits in u64");
@@ -796,7 +809,7 @@ mod tests {
     /// table (the `packet_count()` query a complete open issues). The scan
     /// reads to EOF — 3–37 s of startup latency on device and a full
     /// download wait on a streamed source.
-    #[kithara::test]
+    #[kithara::test(platform = apple)]
     fn open_flac_demuxer_does_not_require_tail_bytes(flac_saw: &'static [u8]) {
         let bytes = flac_saw.to_vec();
         // A bounded streaming open reads the header + first frame (~27 KiB)
@@ -843,7 +856,7 @@ mod tests {
     /// another fraction on a manual play kick (and seeks skipped to the next
     /// track). The fix needs both the sized streaming open (`AudioFile` knows
     /// more data exists) and `read_packet` consulting the stashed error.
-    #[kithara::test]
+    #[kithara::test(platform = apple)]
     fn flac_streaming_not_ready_surfaces_pending_not_eof(flac_saw: &'static [u8]) {
         let bytes = flac_saw.to_vec();
         // Header + several frames are ready; the rest is "not downloaded".
@@ -880,7 +893,55 @@ mod tests {
         );
     }
 
-    #[kithara::test(native)]
+    #[kithara::test(platform = apple, native)]
+    fn unknown_size_flac_produces_another_packet_as_the_resource_grows(flac_saw: &'static [u8]) {
+        let bytes = flac_saw.to_vec();
+        let total = u64::try_from(bytes.len()).expect("fixture length fits in u64");
+        let source = NotReadySource::unknown_size(bytes, 64 * 1024);
+        let ready = Arc::clone(&source.ready);
+        let mut dx = AppleAudioFileDemuxer::open_for_with_mode(
+            Box::new(source),
+            AudioCodec::Flac,
+            Some(ContainerFormat::Flac),
+            SourceOpenMode::Streaming,
+        )
+        .expect("unknown-size streaming FLAC open");
+
+        let mut produced = 0_usize;
+        let mut pending_seen = false;
+        loop {
+            match dx.next_frame() {
+                Ok(DemuxOutcome::Frame(frame)) => {
+                    assert!(!frame.data.is_empty());
+                    produced += 1;
+                    assert!(produced < 5000, "fixture never reached its ready frontier");
+                }
+                Ok(DemuxOutcome::Pending(PendingReason::NotReady(_))) => {
+                    let current = ready.load(Ordering::Acquire);
+                    let next = current.saturating_add(4096).min(total);
+                    assert!(next > current, "fixture must not park at its real EOF");
+                    pending_seen = true;
+                    ready.store(next, Ordering::Release);
+                }
+                Ok(DemuxOutcome::Eof) => {
+                    assert!(pending_seen, "fixture must exercise a partial resource");
+                    assert_eq!(
+                        ready.load(Ordering::Acquire),
+                        total,
+                        "growing FLAC ended after {produced} packets"
+                    );
+                    return;
+                }
+                Ok(other) => panic!("unexpected growing FLAC outcome: {other:?}"),
+                Err(error) => panic!(
+                    "growing FLAC failed after {produced} packets at byte {}/{total}: {error}",
+                    ready.load(Ordering::Acquire)
+                ),
+            }
+        }
+    }
+
+    #[kithara::test(platform = apple, native)]
     fn flac_seek_into_a_waiting_packet_resumes_when_bytes_arrive() {
         let bytes = signal_profile_flac_flac_96000_2ch_24bit().bytes().to_vec();
         let total = u64::try_from(bytes.len()).expect("fixture length fits in u64");
@@ -955,7 +1016,7 @@ mod tests {
         assert!(frame.pts <= target && frame.pts + frame.duration > target);
     }
 
-    #[kithara::test(native)]
+    #[kithara::test(platform = apple, native)]
     fn indexed_flac_packet_resumes_when_its_bytes_are_unavailable() {
         let bytes = signal_profile_flac_flac_96000_2ch_24bit().bytes().to_vec();
         let total = u64::try_from(bytes.len()).expect("fixture length fits in u64");
@@ -996,7 +1057,7 @@ mod tests {
         assert!(frame.pts <= target && frame.pts + frame.duration > target);
     }
 
-    #[kithara::test(native)]
+    #[kithara::test(platform = apple, native)]
     fn streaming_flac_walk_and_indexed_seeks_preserve_every_packet() {
         let bytes = signal_profile_flac_flac_96000_2ch_24bit().bytes().to_vec();
         let mut complete = AppleAudioFileDemuxer::open_for_with_mode(
@@ -1103,7 +1164,7 @@ mod tests {
         }
     }
 
-    #[kithara::test]
+    #[kithara::test(platform = apple)]
     fn prepared_apple_packet_consumption_does_not_touch_source(tone_wav: &'static [u8]) {
         let calls = Arc::new(AtomicUsize::new(0));
         let mut prepared = AppleAudioFileDemuxer::open_for_with_mode(
@@ -1158,7 +1219,7 @@ mod tests {
     /// work, ballooning `step_track` to 10–77 ms and starving the audio worker
     /// (`step_track took too long`), i.e. a fresh stall. With the full length
     /// known at open, the decoder must resolve the size O(1), not O(packets).
-    #[kithara::test]
+    #[kithara::test(platform = apple)]
     fn flac_streaming_size_query_is_bounded(flac_saw: &'static [u8]) {
         let bytes = flac_saw.to_vec();
         let end_seeks = Arc::new(AtomicUsize::new(0));

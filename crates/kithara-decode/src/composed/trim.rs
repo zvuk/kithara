@@ -67,7 +67,7 @@ pub(super) fn frames_to_trim_prefix(
             detail: "seek prefix inverse geometry overflow",
         })?;
     let position =
-        u64::try_from(numerator / denominator.get()).map_err(|_| DecodeError::InvalidData {
+        u64::try_from(numerator / denominator).map_err(|_| DecodeError::InvalidData {
             detail: "seek prefix physical position overflow",
         })?;
     Ok(position.saturating_sub(first))

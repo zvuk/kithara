@@ -13,7 +13,7 @@ use syn::{
 
 const STRESS_RAW_DIR: &str = "${{ runner.temp }}/kithara-stress/raw";
 const STRESS_EXECUTE_COMMAND: &str = r#"args=(
-  --subject-root "$GITHUB_WORKSPACE/subject"
+  --subject-root "$RUNNER_TEMP/kithara-stress/subject"
   --output "$RUNNER_TEMP/kithara-stress/raw/shard-$SHARD_INDEX"
   --expected-controller-sha "$CONTROLLER_SHA"
   --expected-subject-sha "$SUBJECT_SHA"
@@ -28,7 +28,7 @@ const STRESS_EXECUTE_COMMAND: &str = r#"args=(
 # that does not exist and fail the run at argument parsing.
 for mode in $MODE; do args+=(--mode "$mode"); done
 for lane in $LANE; do args+=(--lane "$lane"); done
-just ci stress "${args[@]}""#;
+just ci cache-exec stress-execute just ci stress "${args[@]}""#;
 const STRESS_REPORT_COMMAND: &str = r#"args=()
 # One root per shard: each artifact carries its evidence under `shard-<index>`.
 for raw in "$RUNNER_TEMP"/kithara-stress/raw/shard-*; do args+=(--raw "$raw"); done
@@ -349,6 +349,10 @@ fn assert_hosted_authorization(job: &Mapping) {
         .as_mapping()
         .expect("authorization environment is a mapping");
     assert_eq!(
+        mapping_field(env, "EVENT_NAME").as_str(),
+        Some("${{ github.event_name }}")
+    );
+    assert_eq!(
         mapping_field(env, "ACTOR").as_str(),
         Some("${{ github.actor }}")
     );
@@ -361,6 +365,14 @@ fn assert_hosted_authorization(job: &Mapping) {
         Some("${{ vars.KITHARA_RUNNER_LABELS }}")
     );
     assert_eq!(
+        mapping_field(env, "GITHUB_SHA").as_str(),
+        Some("${{ github.sha }}")
+    );
+    assert_eq!(
+        mapping_field(env, "EXPECTED_SHA").as_str(),
+        Some("${{ inputs.expected_sha || '' }}")
+    );
+    assert_eq!(
         mapping_field(step, "run")
             .as_str()
             .expect("authorization step is a script")
@@ -369,14 +381,23 @@ fn assert_hosted_authorization(job: &Mapping) {
     );
 }
 
-/// Both entry points of `ci.yml` take the same two inputs, and the lane
-/// selector defaults to every lane.
+/// Both entry points of `ci.yml` take the gate inputs, with `workflow_dispatch`
+/// carrying optional `expected_sha` for bridge verification.
 fn assert_ci_entry_inputs(workflow: &Value) {
     let root = workflow.as_mapping().expect("workflow is a mapping");
     let triggers = mapping_field(root, "on")
         .as_mapping()
         .expect("workflow triggers are a mapping");
-    for trigger in ["workflow_call", "workflow_dispatch"] {
+    for (trigger, expected_keys) in [
+        (
+            "workflow_call",
+            BTreeSet::from(["fixture-refresh", "required_lanes"]),
+        ),
+        (
+            "workflow_dispatch",
+            BTreeSet::from(["expected_sha", "fixture-refresh", "required_lanes"]),
+        ),
+    ] {
         let inputs = mapping_field(
             mapping_field(triggers, trigger)
                 .as_mapping()
@@ -390,16 +411,18 @@ fn assert_ci_entry_inputs(workflow: &Value) {
                 .keys()
                 .map(|name| name.as_str().expect("input name is a string"))
                 .collect::<BTreeSet<_>>(),
-            BTreeSet::from(["fixture-refresh", "required_lanes"])
+            expected_keys
         );
-        let required_lanes = mapping_field(inputs, "required_lanes")
-            .as_mapping()
-            .expect("required_lanes is a mapping");
-        assert_eq!(
-            mapping_field(required_lanes, "type").as_str(),
-            Some("string")
-        );
-        assert_eq!(mapping_field(required_lanes, "default").as_str(), Some(""));
+        for key in ["required_lanes", "expected_sha"] {
+            if !expected_keys.contains(key) {
+                continue;
+            }
+            let input = mapping_field(inputs, key)
+                .as_mapping()
+                .unwrap_or_else(|| panic!("{key} is a mapping"));
+            assert_eq!(mapping_field(input, "type").as_str(), Some("string"));
+            assert_eq!(mapping_field(input, "default").as_str(), Some(""));
+        }
     }
 }
 
@@ -440,21 +463,15 @@ fn github_ci_is_fail_closed_and_aggregates_every_job() {
         "a runner reachability check must not add a self-hosted admission"
     );
 
-    let (selection_name, _) = ui_selection(jobs);
     for name in workflow_job_names(jobs) {
         if matches!(name.as_str(), "authorize" | "required") {
             continue;
         }
         let job = workflow_job(jobs, &name);
         assert_no_key(&Value::Mapping(job.clone()), "continue-on-error");
-        let expected_needs = if name == "ui" {
-            BTreeSet::from(["authorize".to_owned(), selection_name.to_owned()])
-        } else {
-            BTreeSet::from(["authorize".to_owned()])
-        };
         assert_eq!(
             job_needs(job),
-            expected_needs,
+            BTreeSet::from(["authorize".to_owned()]),
             "workflow job `{name}` must depend directly on hosted authorization"
         );
         let condition = job.get("if").and_then(Value::as_str).unwrap_or_default();
@@ -561,7 +578,7 @@ fn github_ci_is_fail_closed_and_aggregates_every_job() {
 }
 
 // A push to a branch whose pull request is ready for review runs the suite
-// whole, a draft's push only what it touched. Nothing here reacts to a pull
+// whole, a draft's push only the draft scope. Nothing here reacts to a pull
 // request, so the push asks: the hosted job looks the request up before any
 // job reaches the fleet, and every role reads the one kind it named instead of
 // deciding again.
@@ -578,6 +595,14 @@ fn a_ready_pull_request_is_a_merge_request_pipeline() {
         mapping_field(outputs, "kind").as_str(),
         Some("${{ steps.kind.outputs.kind }}")
     );
+    assert_eq!(
+        mapping_field(outputs, "base-sha").as_str(),
+        Some("${{ steps.kind.outputs.base-sha }}")
+    );
+    assert_eq!(
+        mapping_field(outputs, "base-repository").as_str(),
+        Some("${{ steps.kind.outputs.base-repository }}")
+    );
     let step = named_step(authorize, "Name the pipeline kind");
     assert_eq!(mapping_field(step, "id").as_str(), Some("kind"));
     let env = mapping_field(step, "env")
@@ -590,13 +615,7 @@ fn a_ready_pull_request_is_a_merge_request_pipeline() {
     let script = mapping_field(step, "run")
         .as_str()
         .expect("the kind step is a script");
-    for named in [
-        "main",
-        "merge-request",
-        "branch",
-        ".draft",
-        ".parent.full_name",
-    ] {
+    for named in ["main", ".parent.full_name", "PULLS", "github kind"] {
         assert!(
             script.contains(named),
             "the kind step never reads `{named}`"
@@ -613,6 +632,21 @@ fn a_ready_pull_request_is_a_merge_request_pipeline() {
             "role `{name}` decides the pipeline kind again"
         );
     }
+
+    let gate = mapping_field(workflow_job(jobs, "lanes"), "with")
+        .as_mapping()
+        .expect("the gate passes its comparison base");
+    assert_eq!(
+        mapping_field(gate, "base-repository").as_str(),
+        Some("${{ needs.authorize.outputs.base-repository }}")
+    );
+    let base = mapping_field(gate, "base-sha")
+        .as_str()
+        .expect("the gate has a fallback comparison base");
+    assert!(base.contains("needs.authorize.outputs.base-sha"));
+    assert!(base.contains("github.event.before"));
+    assert!(base.contains("0000000000000000000000000000000000000000"));
+    assert!(base.contains("github.event.repository.default_branch"));
 }
 
 // One entry reacts to every push. Optional suites belong inside that run so a
@@ -779,12 +813,6 @@ fn independent_roles_and_branches_do_not_share_admission() {
             assert!(job.get("concurrency").is_none(), "{name:?}");
         }
     }
-    let network = github_workflow("network.yml");
-    let group = mapping_field(workflow_concurrency(&network), "group")
-        .as_str()
-        .expect("network concurrency names a group");
-    assert!(group.starts_with("network-"), "{group}");
-    assert!(group.contains("github.ref"), "{group}");
 }
 
 // The three lanes are separate so a red one names which playback path broke,
@@ -1129,14 +1157,17 @@ fn stress_execute_runs_the_portable_command_on_the_subject() {
         BTreeSet::from([
             "Checkout controller".to_owned(),
             "Checkout subject".to_owned(),
+            "Isolate stress subject".to_owned(),
             "Execute the stress run".to_owned(),
+            "Upload test audio".to_owned(),
             "Upload the raw stress evidence".to_owned(),
+            "Upload execution compiler-cache evidence".to_owned(),
         ])
     );
 
     assert_checkout(
         named_step(execute, "Checkout controller"),
-        "controller",
+        ".",
         "${{ job.workflow_repository }}",
         "${{ job.workflow_sha }}",
     );
@@ -1153,10 +1184,7 @@ fn stress_execute_runs_the_portable_command_on_the_subject() {
     );
 
     let run = named_step(execute, "Execute the stress run");
-    assert_eq!(
-        mapping_field(run, "working-directory").as_str(),
-        Some("controller")
-    );
+    assert_eq!(mapping_field(run, "working-directory").as_str(), Some("."));
     let stress_env = mapping_field(run, "env")
         .as_mapping()
         .expect("run environment is a mapping");
@@ -1197,6 +1225,38 @@ fn stress_execute_runs_the_portable_command_on_the_subject() {
     assert_eq!(
         mapping_field(raw_upload_inputs, "if-no-files-found").as_str(),
         Some("error")
+    );
+}
+
+#[test]
+fn stress_subject_is_isolated_and_shard_cache_evidence_is_retained() {
+    let workflow = github_workflow("stress.yml");
+    let execute = workflow_job(workflow_jobs(&workflow), "execute");
+    let isolate = named_step(execute, "Isolate stress subject");
+    assert!(
+        step_position(execute, "Checkout subject")
+            < step_position(execute, "Isolate stress subject")
+    );
+    assert!(
+        step_position(execute, "Isolate stress subject")
+            < step_position(execute, "Execute the stress run")
+    );
+    assert_eq!(
+        isolate["run"].as_str().unwrap().trim(),
+        "mkdir \"$RUNNER_TEMP/kithara-stress\"\nmv \"$GITHUB_WORKSPACE/subject\" \"$RUNNER_TEMP/kithara-stress/subject\""
+    );
+    let upload = named_step(execute, "Upload execution compiler-cache evidence");
+    assert!(upload["if"].as_str().unwrap().contains("always()"));
+    assert!(upload["if"].as_str().unwrap().contains("hashFiles("));
+    assert_eq!(
+        upload["with"]["name"].as_str(),
+        Some(
+            "compiler-cache-stress-execute-${{ github.run_id }}-${{ github.run_attempt }}-shard-${{ matrix.shard }}"
+        )
+    );
+    assert_eq!(
+        upload["with"]["path"].as_str(),
+        Some(".ci-artifacts/cache/github-${{ github.run_id }}-${{ github.run_attempt }}-*.json")
     );
 }
 
@@ -1582,7 +1642,7 @@ fn the_dispatcher_has_one_cron_per_cadence() {
     // nightly, and a week's run also spent the fleet's hours on the repeated
     // run that is declared nightly-only.
     let cadence_expression = cadence_expression(cadence);
-    for name in ["network", "windows", "ui"] {
+    for name in ["windows", "ui"] {
         let condition = mapping_field(workflow_job(jobs, name), "if")
             .as_str()
             .expect("a nightly-only workflow states the cadence it runs in");
@@ -1648,9 +1708,10 @@ fn a_newer_dispatch_of_one_selection_supersedes_the_older() {
             "the dispatch group omits `{part}`: {group}"
         );
     }
+    assert!(group.ends_with("${{ (inputs.bench_preflight || '') != '' && '-preflight' || '' }}"));
     assert_eq!(
-        mapping_field(concurrency, "cancel-in-progress").as_bool(),
-        Some(true)
+        mapping_field(concurrency, "cancel-in-progress").as_str(),
+        Some("${{ (inputs.bench_preflight || '') == '' }}")
     );
 }
 
@@ -1939,6 +2000,16 @@ fn timeout_seconds(expression: &Expr, constants: &BTreeMap<String, u64>) -> Opti
                 .and_then(|argument| integer_seconds(argument, constants))
         }
         Expr::Call(call)
+            if call_name(call).as_deref() == Some("from_millis") && call.args.len() == 1 =>
+        {
+            let segments = call_path(call)?;
+            (segments.iter().rev().nth(1).map(String::as_str) == Some("Duration"))
+                .then(|| call.args.first())
+                .flatten()
+                .and_then(|argument| integer_seconds(argument, constants))
+                .map(|millis| millis.div_ceil(1000))
+        }
+        Expr::Call(call)
             if call_name(call).as_deref() == Some("browser_timeout") && call.args.len() == 2 =>
         {
             call.args
@@ -2211,6 +2282,100 @@ fn a_dispatched_narrowing_reaches_every_lane_it_runs() {
 }
 
 #[test]
+fn bench_parameters_reach_the_common_executor_as_data() {
+    let calls = local_workflow_calls();
+    let workflow = github_workflow("lane.yml");
+    let job = workflow_job(workflow_jobs(&workflow), "run");
+    let step = named_step(job, "Run the lane");
+    let env = mapping_field(step, "env").as_mapping().unwrap();
+    let forwarding: Vec<_> = calls
+        .iter()
+        .filter(|(caller, job, callee, _)| {
+            (caller == "dispatch.yml" && callee == "run.yml" && job == "deep")
+                || (caller == "run.yml" && callee == "lane.yml")
+        })
+        .collect();
+    assert!(
+        forwarding
+            .iter()
+            .any(|(caller, _, _, _)| caller == "dispatch.yml")
+    );
+    assert!(
+        forwarding
+            .iter()
+            .any(|(caller, _, _, _)| caller == "run.yml")
+    );
+    for parameter in [
+        "bench_target",
+        "bench_filter",
+        "bench_ref",
+        "bench_base_ref",
+        "bench_preflight",
+    ] {
+        let dispatch = github_workflow("dispatch.yml");
+        assert_eq!(
+            dispatch["on"]["workflow_dispatch"]["inputs"][parameter]["default"].as_str(),
+            Some("")
+        );
+        for (caller, job, _, with) in &forwarding {
+            if parameter == "bench_preflight" && caller == "run.yml" && job != "run" {
+                assert!(!with.contains_key(parameter), "{caller}/{job}");
+                continue;
+            }
+            let expected = if caller == "dispatch.yml" {
+                format!("${{{{ inputs.{parameter} || '' }}}}")
+            } else {
+                format!("${{{{ inputs.{parameter} }}}}")
+            };
+            assert_eq!(
+                with.get(parameter).and_then(Value::as_str),
+                Some(expected.as_str()),
+                "{caller}/{job}"
+            );
+        }
+        let expected = format!("${{{{ inputs.{parameter} }}}}");
+        assert_eq!(
+            env.get(parameter.to_ascii_uppercase())
+                .and_then(Value::as_str),
+            Some(expected.as_str())
+        );
+    }
+    for (parameter, default) in [
+        ("bench_mode", "timing"),
+        ("bench_allocator_policy", "system"),
+    ] {
+        let dispatch = github_workflow("dispatch.yml");
+        assert_eq!(
+            dispatch["on"]["workflow_dispatch"]["inputs"][parameter]["default"].as_str(),
+            Some(default)
+        );
+        for (caller, job, _, with) in &forwarding {
+            let expected = if caller == "dispatch.yml" {
+                format!("${{{{ inputs.{parameter} || '{default}' }}}}")
+            } else {
+                format!("${{{{ inputs.{parameter} }}}}")
+            };
+            assert_eq!(
+                with.get(parameter).and_then(Value::as_str),
+                Some(expected.as_str()),
+                "{caller}/{job}"
+            );
+        }
+        let expected = format!("${{{{ inputs.{parameter} }}}}");
+        assert_eq!(
+            env.get(parameter.to_ascii_uppercase())
+                .and_then(Value::as_str),
+            Some(expected.as_str())
+        );
+    }
+    let script = mapping_field(step, "run").as_str().unwrap();
+    assert!(script.contains(
+        r#"if [ -n "$BENCH_TARGET" ] && [ -z "$BENCH_PREFLIGHT" ]; then export RUN_BENCHMARKS=1; fi"#
+    ));
+    assert!(!script.contains("inputs.bench_"));
+}
+
+#[test]
 fn a_request_for_one_lane_starts_nothing_beside_it() {
     let workflow = github_workflow("dispatch.yml");
     let jobs = workflow_jobs(&workflow);
@@ -2244,88 +2409,26 @@ fn a_request_for_one_lane_starts_nothing_beside_it() {
     );
 }
 
-fn ui_selection(jobs: &Mapping) -> (&str, &Mapping) {
-    jobs.iter()
-        .find_map(|(name, job)| {
-            let job = job.as_mapping()?;
-            job.get("outputs")?
-                .as_mapping()?
-                .contains_key("ui_required")
-                .then(|| (name.as_str().expect("job name is a string"), job))
-        })
-        .expect("CI publishes automatic UI ownership selection")
-}
-
+// A ready pull request runs everything, the UI suite included; a draft runs
+// it only when its lane is named. Nothing selects it by path.
 #[test]
-fn ui_ownership_selection_uses_the_fleet_checkout_and_build_environment() {
-    let ci = github_workflow("ci.yml");
-    let (_, selection) = ui_selection(workflow_jobs(&ci));
-    let run = github_workflow("run.yml");
-    let reference = workflow_job(workflow_jobs(&run), "select");
-    assert_eq!(
-        mapping_field(selection, "runs-on"),
-        mapping_field(reference, "runs-on")
-    );
-    assert_eq!(
-        mapping_field(reference, "runs-on"),
-        &serde_yaml_ng::to_value(["self-hosted", "linux", "x64", "kithara-report"])
-            .expect("control runner labels"),
-        "selectors must stay schedulable when compilation runners are occupied"
-    );
-    assert_eq!(first_step(selection), first_step(reference));
-    assert_no_key(&Value::Mapping(selection.clone()), "fetch-depth");
-    for variable in [
-        "CARGO_TARGET_DIR",
-        "CARGO_HOME",
-        "KITHARA_CI_TARGET_ROOT",
-        "KITHARA_CI_CACHE_ROOT",
-        "KITHARA_XTASK_TARGET",
-    ] {
-        assert_no_key(&ci, variable);
-    }
-    let step = named_step(selection, "Select UI ownership");
-    let step_id = mapping_field(step, "id")
-        .as_str()
-        .expect("selection step has an id");
-    let outputs = mapping_field(selection, "outputs")
-        .as_mapping()
-        .expect("selection has outputs");
-    assert_eq!(
-        mapping_field(outputs, "ui_required").as_str(),
-        Some(format!("${{{{ steps.{step_id}.outputs.ui_required }}}}").as_str())
-    );
-    assert_eq!(
-        mapping_field(step, "run")
-            .as_str()
-            .expect("selection has a script")
-            .trim(),
-        "ui_required=$(just ci touched --lane ui)\necho \"ui_required=$ui_required\" >> \"$GITHUB_OUTPUT\""
-    );
-}
-
-#[test]
-fn ui_scheduling_consults_owned_path_selection() {
+fn a_ready_pull_request_schedules_the_ui_suite() {
     let ci = github_workflow("ci.yml");
     let jobs = workflow_jobs(&ci);
-    let (selection_name, _) = ui_selection(jobs);
     let ui = workflow_job(jobs, "ui");
     let condition = mapping_field(ui, "if")
         .as_str()
         .expect("UI scheduling is conditional");
     assert!(condition.contains("vars.KITHARA_GPU_RUNNER_LABELS != ''"));
-    assert!(condition.contains(&format!(
-        "needs.{selection_name}.outputs.ui_required == 'true'"
-    )));
-    assert!(job_needs(ui).contains(selection_name));
+    assert!(condition.contains("needs.authorize.outputs.kind == 'merge-request'"));
+    assert_eq!(job_needs(ui), BTreeSet::from(["authorize".to_owned()]));
 }
 
 #[test]
-fn required_aggregation_requires_an_automatically_selected_ui_verdict() {
+fn required_aggregation_requires_the_ui_verdict_of_a_ready_pull_request() {
     let ci = github_workflow("ci.yml");
     let jobs = workflow_jobs(&ci);
-    let (selection_name, _) = ui_selection(jobs);
     let required = workflow_job(jobs, "required");
-    assert!(job_needs(required).contains(selection_name));
     let step = named_step(
         required,
         "Require every CI job to have executed successfully",
@@ -2334,10 +2437,12 @@ fn required_aggregation_requires_an_automatically_selected_ui_verdict() {
         .as_mapping()
         .expect("aggregate has an environment");
     assert_eq!(
-        mapping_field(env, "TOUCHED_UI_REQUIRED").as_str(),
-        Some(format!("${{{{ vars.KITHARA_GPU_RUNNER_LABELS != '' && needs.{selection_name}.outputs.ui_required == 'true' }}}}").as_str())
+        mapping_field(env, "READY_UI_REQUIRED").as_str(),
+        Some(
+            "${{ vars.KITHARA_GPU_RUNNER_LABELS != '' && needs.authorize.outputs.kind == 'merge-request' }}"
+        )
     );
-    for (selected, lanes, result, accepted) in [
+    for (ready, lanes, result, accepted) in [
         ("true", "", "skipped", false),
         ("true", "", "failure", false),
         ("true", "", "cancelled", false),
@@ -2353,34 +2458,14 @@ fn required_aggregation_requires_an_automatically_selected_ui_verdict() {
             .args(["github", "required"])
             .env("RESULTS", results.to_string())
             .env("REQUIRED_LANES", lanes)
-            .env("TOUCHED_UI_REQUIRED", selected)
+            .env("READY_UI_REQUIRED", ready)
             .output()
             .expect("the real aggregate script executes");
         assert_eq!(
             output.status.success(),
             accepted,
-            "selected={selected}, lanes={lanes}, result={result}"
+            "ready={ready}, lanes={lanes}, result={result}"
         );
-    }
-}
-
-#[test]
-fn lane_jobs_do_not_wait_for_ui_ownership_selection() {
-    let ci = github_workflow("ci.yml");
-    let jobs = workflow_jobs(&ci);
-    let (selection_name, selection) = ui_selection(jobs);
-    assert_eq!(
-        job_needs(selection),
-        BTreeSet::from(["authorize".to_owned()])
-    );
-    for (name, job) in jobs {
-        let job = job.as_mapping().expect("job is a mapping");
-        if job.get("uses").and_then(Value::as_str) == Some("./.github/workflows/run.yml") {
-            assert!(
-                !job_needs(job).contains(selection_name),
-                "{name:?} waits for UI selection"
-            );
-        }
     }
 }
 
@@ -2422,7 +2507,7 @@ fn the_ui_workflow_names_its_lane_instead_of_repeating_it() {
     )
     .expect("xtask config is valid TOML");
     let lane = &config["ext"]["ci"]["lanes"]["deep-ui"];
-    for field in ["kinds", "kinds_github"] {
+    for field in ["kinds_gitlab", "kinds_github"] {
         let kinds = lane[field]
             .as_array()
             .unwrap_or_else(|| panic!("deep-ui.{field} is an array"));
@@ -2482,6 +2567,50 @@ fn a_checkout_never_fetches_every_branch() {
         mapping_field(history, "run").as_str().map(str::trim),
         Some(r#"git fetch --no-tags --quiet --depth=2147483647 origin "$(git rev-parse HEAD)""#),
         "a lane reads the history of the commit it checked out, not of the repository"
+    );
+}
+
+#[test]
+fn dependent_lane_downloads_only_selected_report_artifacts() {
+    let workflow = github_workflow("run.yml");
+    let dependent = workflow_job(workflow_jobs(&workflow), "dependent");
+    assert_eq!(
+        dependent["with"]["download"].as_str(),
+        Some("${{ join(matrix.download, '|') }}")
+    );
+
+    let workflow = github_workflow("lane.yml");
+    let download = named_step(
+        workflow_job(workflow_jobs(&workflow), "run"),
+        "Fetch what this lane reads",
+    );
+    assert_eq!(
+        download["if"].as_str(),
+        Some("${{ inputs.download != '' }}")
+    );
+    assert_action_repository(download, "actions/download-artifact");
+    assert_eq!(download["with"]["path"].as_str(), Some("artifacts"));
+    assert_eq!(
+        download["with"]["pattern"].as_str(),
+        Some("${{ format('@({0})-{1}-{2}', inputs.download, github.run_id, github.run_attempt) }}")
+    );
+    assert_ne!(download["with"]["merge-multiple"].as_bool(), Some(true));
+}
+
+#[test]
+fn lane_uploads_bootstrap_evidence_when_the_lane_has_not_started() {
+    let workflow = github_workflow("lane.yml");
+    let upload = named_step(
+        workflow_job(workflow_jobs(&workflow), "run"),
+        "Upload compiler-cache evidence",
+    );
+    assert_eq!(
+        mapping_field(upload, "if").as_str(),
+        Some(concat!(
+            "${{ always() && hashFiles(",
+            "format('.ci-artifacts/cache/github-{0}-{1}-{2}.json', github.run_id, github.run_attempt, inputs.lane), ",
+            "format('.ci-artifacts/cache/github-{0}-{1}-bootstrap*.json', github.run_id, github.run_attempt)) != '' }}"
+        ))
     );
 }
 
@@ -2595,8 +2724,10 @@ fn the_lane_executor_runs_a_named_lane_and_nothing_else() {
     );
     assert_eq!(
         mapping_field(job, "runs-on").as_str(),
-        Some("${{ inputs.runner || fromJSON(vars.KITHARA_RUNNER_LABELS) }}"),
-        "a lane runner label overrides only the shared pool selection"
+        Some(
+            "${{ inputs.runner || (inputs.os == 'macos' && fromJSON(vars.KITHARA_MACOS_RUNNER_LABELS)) || fromJSON(vars.KITHARA_RUNNER_LABELS) }}"
+        ),
+        "a lane runner label overrides only the pool its operating system names"
     );
     let upload = named_step(job, "Upload the lane's report");
     let upload_inputs = mapping_field(upload, "with")
@@ -2606,6 +2737,306 @@ fn the_lane_executor_runs_a_named_lane_and_nothing_else() {
         mapping_field(upload_inputs, "name").as_str(),
         Some("${{ inputs.artifact-name }}-${{ github.run_id }}-${{ github.run_attempt }}")
     );
+}
+
+/// A report lane's executor names its job's copy only once it is copied, so
+/// the upload reads that copy alone, and a wanted report it did not name fails
+/// its own step instead of being skipped or read from the shared build.
+/// Whether the report is wanted is the lane step's own outcome, and the upload
+/// takes only the path the check step passed.
+#[cfg(unix)]
+#[test]
+fn a_report_lane_uploads_its_job_copy_and_fails_a_missing_one() -> anyhow::Result<()> {
+    let workflow = github_workflow("lane.yml");
+    let job = workflow_job(workflow_jobs(&workflow), "run");
+    assert_eq!(
+        mapping_field(named_step(job, "Run the lane"), "id").as_str(),
+        Some("lane")
+    );
+    let check = named_step(job, "Check the lane's report");
+    assert_eq!(mapping_field(check, "id").as_str(), Some("report"));
+    let upload = named_step(job, "Upload the lane's report");
+    let with = mapping_field(upload, "with")
+        .as_mapping()
+        .expect("the lane upload has inputs");
+    assert_eq!(
+        mapping_field(with, "if-no-files-found").as_str(),
+        Some("error")
+    );
+    assert!(
+        step_position(job, "Run the lane") < step_position(job, "Check the lane's report")
+            && step_position(job, "Check the lane's report")
+                < step_position(job, "Upload the lane's report")
+    );
+    for step in [check, upload] {
+        assert!(
+            !mapping_field(step, "if")
+                .as_str()
+                .is_some_and(|condition| condition.contains("inputs.lane")),
+            "the executor picks a report by the catalog's field, not by a lane's name"
+        );
+    }
+
+    let copy = "/runner/temp/web-chromium-report-a1B2c3.chromium";
+    let mut cases = Vec::new();
+    for (outcome, when, failure, checked, report, uploaded) in [
+        // A failed lane wants its report and uploads only a copy that passed.
+        ("failure", "failure", true, true, "success", Some(copy)),
+        ("failure", "failure", true, true, "failure", None),
+        // A passing lane discarded the report, even when a later upload failed.
+        ("success", "failure", false, false, "skipped", None),
+        ("success", "failure", true, false, "skipped", None),
+        // A lane that never ran wrote nothing.
+        ("skipped", "failure", true, false, "skipped", None),
+        ("cancelled", "always", true, false, "skipped", None),
+        // A report wanted always is wanted from a passing lane too.
+        ("success", "always", false, true, "success", Some(copy)),
+        ("success", "always", false, true, "failure", None),
+        ("failure", "always", true, true, "success", Some(copy)),
+    ] {
+        cases.push(serde_json::json!({
+            "context": {
+                "steps.lane.outcome": outcome,
+                "steps.report.outcome": report,
+                "steps.report.outputs.path": if report == "success" { copy } else { "" },
+                // A short write left an ancestor ending as a report's name;
+                // only the check's own outcome and path decide the upload.
+                "env.KITHARA_LANE_REPORT": "/runner/job.chromium",
+                "inputs.artifact-when": when,
+                "inputs.artifact-report": "chromium",
+                "inputs.artifact-path": "",
+            },
+            "failure": failure,
+            "check": checked,
+            "uploaded": uploaded,
+        }));
+    }
+    // A path artifact keeps the job's failure as its signal.
+    for (outcome, when, failure, uploaded) in [
+        ("success", "failure", false, None),
+        ("failure", "failure", true, Some("target/log")),
+        ("success", "always", false, Some("target/log")),
+    ] {
+        cases.push(serde_json::json!({
+            "context": {
+                "steps.lane.outcome": outcome,
+                "steps.report.outcome": "skipped",
+                "steps.report.outputs.path": "",
+                "inputs.artifact-when": when,
+                "inputs.artifact-report": "",
+                "inputs.artifact-path": "target/log",
+            },
+            "failure": failure,
+            "check": false,
+            "uploaded": uploaded,
+        }));
+    }
+    let expression = |step: &Mapping, key: &str| {
+        mapping_field(step, key)
+            .as_str()
+            .expect("a workflow expression")
+            .trim_start_matches("${{ ")
+            .trim_end_matches(" }}")
+            .to_owned()
+    };
+    let output = Command::new("python3")
+        .args([
+            "-c",
+            r#"import json
+import os
+
+for case in json.loads(os.environ["CASES"]):
+    functions = {
+        "always": lambda: True,
+        "failure": lambda: case["failure"],
+    }
+
+    def evaluate(expression):
+        for name, value in case["context"].items():
+            expression = expression.replace(name, repr(value))
+        expression = expression.replace("&&", " and ").replace("||", " or ")
+        return eval(expression, {"__builtins__": {}, **functions})
+
+    assert bool(evaluate(os.environ["CHECK"])) == case["check"], case
+    uploads = bool(evaluate(os.environ["UPLOAD"]))
+    assert uploads == (case["uploaded"] is not None), case
+    if uploads:
+        assert evaluate(os.environ["UPLOAD_PATH"]) == case["uploaded"], case
+"#,
+        ])
+        .env("CHECK", expression(check, "if"))
+        .env("UPLOAD", expression(upload, "if"))
+        .env("UPLOAD_PATH", expression(with, "path"))
+        .env("CASES", serde_json::to_string(&cases)?)
+        .output()?;
+    assert!(output.status.success(), "{output:?}");
+    Ok(())
+}
+
+/// The report check passes only the whole copy the lane made in this job's
+/// `RUNNER_TEMP`, and tells the upload that path alone. The job's storage sits
+/// under directories whose names end as a report's does, so a value cut short
+/// at an ancestor ends that way too. A copy the check cannot read through is
+/// not whole, and a `RUNNER_TEMP` whose name reads as a pattern still holds
+/// a whole copy, told to the upload escaped for its glob.
+#[cfg(unix)]
+#[test]
+fn a_report_check_passes_only_the_whole_copy_in_the_jobs_storage() -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let workflow = github_workflow("lane.yml");
+    let job = workflow_job(workflow_jobs(&workflow), "run");
+    let check = named_step(job, "Check the lane's report");
+    let script = mapping_field(check, "run")
+        .as_str()
+        .expect("the report check runs a script");
+    let root = tempfile::tempdir()?;
+    let job_root = root.path().canonicalize()?.join("job.chromium");
+    let temp = job_root.join("temp.chromium");
+    let whole = temp.join("web-chromium-report-a1B2c3.chromium");
+    fs::create_dir_all(whole.join("web-chromium-netlog"))?;
+    fs::write(whole.join("web-chromium.log"), "driver")?;
+    fs::write(whole.join("web-chromium-netlog/web_observer.jsonl"), "net")?;
+    // In the job's own storage, named as a copy is, yet not a whole report.
+    let shaped = |name: &str, files: &[(&str, &str)]| -> anyhow::Result<String> {
+        let dir = temp.join(name);
+        fs::create_dir(&dir)?;
+        for (file, bytes) in files {
+            let path = dir.join(file);
+            fs::create_dir_all(path.parent().expect("a file in the copy"))?;
+            fs::write(path, bytes)?;
+        }
+        Ok(dir.display().to_string())
+    };
+    let unrelated = shaped("unrelated.chromium", &[("payload.txt", "payload")])?;
+    let no_driver = shaped(
+        "web-chromium-report-p6Q7r8.chromium",
+        &[("web-chromium-netlog/web_observer.jsonl", "net")],
+    )?;
+    let empty_driver = shaped(
+        "web-chromium-report-s9T0u1.chromium",
+        &[
+            ("web-chromium.log", ""),
+            ("web-chromium-netlog/web_observer.jsonl", "net"),
+        ],
+    )?;
+    let extra = shaped(
+        "web-chromium-report-v2W3x4.chromium",
+        &[
+            ("web-chromium.log", "driver"),
+            ("web-chromium-netlog/web_observer.jsonl", "net"),
+            ("payload.txt", "payload"),
+        ],
+    )?;
+    let empty_netlog = shaped(
+        "web-chromium-report-y5Z6a7.chromium",
+        &[
+            ("web-chromium.log", "driver"),
+            ("web-chromium-netlog/web_observer.jsonl", ""),
+        ],
+    )?;
+    let empty = temp.join("web-chromium-report-d4E5f6.chromium");
+    fs::create_dir(&empty)?;
+    let linked = temp.join("web-chromium-report-g7H8i9.chromium");
+    std::os::unix::fs::symlink(&whole, &linked)?;
+    let missing = temp.join("web-chromium-report-m3N4o5.chromium");
+    let foreign = root
+        .path()
+        .canonicalize()?
+        .join("web-chromium-report-j0K1l2.chromium");
+    fs::create_dir(&foreign)?;
+    fs::write(foreign.join("web-chromium.log"), "foreign")?;
+    // Unreadable to the check, though it holds a whole network log.
+    let unreadable = shaped(
+        "web-chromium-report-b8C9d0.chromium",
+        &[
+            ("web-chromium.log", "driver"),
+            ("web-chromium-netlog/web_observer.jsonl", "net"),
+        ],
+    )?;
+    let locked = Path::new(&unreadable).join("web-chromium-netlog");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000))?;
+    // A whole copy in a RUNNER_TEMP whose name the upload's glob would read
+    // as a pattern, told escaped so the glob reads it back as written.
+    let patterned = |name: &str, escaped: &str| -> anyhow::Result<_> {
+        let runner_temp = root.path().canonicalize()?.join(name);
+        let copy = runner_temp.join("web-chromium-report-e1F2g3.chromium");
+        fs::create_dir_all(copy.join("web-chromium-netlog"))?;
+        fs::write(copy.join("web-chromium.log"), "driver")?;
+        fs::write(copy.join("web-chromium-netlog/web_observer.jsonl"), "net")?;
+        let glob = format!(
+            "path={}/{escaped}/web-chromium-report-e1F2g3.chromium\n",
+            root.path().canonicalize()?.display()
+        );
+        Ok((runner_temp, copy.display().to_string(), Some(glob)))
+    };
+    let whole_text = whole.to_str().expect("a UTF-8 path").to_owned();
+    let cases = [
+        (whole_text.clone(), true),
+        (String::new(), false),
+        (
+            whole_text[..whole_text.len() - ".chromium".len()].to_owned(),
+            false,
+        ),
+        (whole_text[..whole_text.len() - 3].to_owned(), false),
+        (temp.display().to_string(), false),
+        (job_root.display().to_string(), false),
+        (empty.display().to_string(), false),
+        (missing.display().to_string(), false),
+        (linked.display().to_string(), false),
+        (foreign.display().to_string(), false),
+        (unrelated, false),
+        (no_driver, false),
+        (empty_driver, false),
+        (extra, false),
+        (empty_netlog, false),
+        (unreadable, false),
+    ]
+    .map(|(named, passes)| {
+        let told = passes.then(|| format!("path={named}\n"));
+        (temp.clone(), named, told)
+    })
+    .into_iter()
+    .chain([
+        patterned("temp[1]", "temp[[]1]")?,
+        patterned(r"t*e?m\p[x] y", r"t[*]e[?]m\\p[[]x] y")?,
+    ]);
+    let github_output = root.path().join("output");
+    let checked = cases
+        .map(|(runner_temp, named, expected)| {
+            fs::write(&github_output, "")?;
+            let status = Command::new("bash")
+                .args([
+                    "--noprofile",
+                    "--norc",
+                    "-e",
+                    "-o",
+                    "pipefail",
+                    "-c",
+                    script,
+                ])
+                .env("REPORT", "chromium")
+                .env("RUNNER_TEMP", &runner_temp)
+                .env("GITHUB_OUTPUT", &github_output)
+                .env("KITHARA_LANE_REPORT", &named)
+                .output()?;
+            Ok((named, expected, status, fs::read_to_string(&github_output)?))
+        })
+        .collect::<anyhow::Result<Vec<_>>>();
+    // Readable again before any case is judged, so the fixture can go.
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755))?;
+    let wrong: Vec<_> = checked?
+        .into_iter()
+        .filter(|(_, expected, status, told)| {
+            status.status.success() != expected.is_some()
+                || told != expected.as_deref().unwrap_or_default()
+        })
+        .map(|(named, expected, status, told)| {
+            format!("{named}: should tell {expected:?}, told {told:?}, {status:?}")
+        })
+        .collect();
+    assert!(wrong.is_empty(), "judged wrongly:\n{}", wrong.join("\n"));
+    Ok(())
 }
 
 #[test]
@@ -2759,6 +3190,19 @@ fn the_role_runner_reads_its_matrix_from_the_catalog() {
         ])
     );
     let select = workflow_job(jobs, "select");
+    assert_eq!(
+        first_step(select)["with"]["fetch-depth"].as_u64(),
+        Some(2147483647),
+        "merge-base needs the checked-out branch's ancestry as well as the base"
+    );
+    let fetch = named_step(select, "Fetch the comparison base");
+    assert_eq!(
+        mapping_field(fetch, "if").as_str(),
+        Some(
+            "${{ inputs.base-sha != '' && (inputs.kind == 'branch' || inputs.kind == 'merge-request' || inputs.kind == 'quarantine') }}"
+        ),
+        "main must not fetch a comparison base it never reads"
+    );
     let outputs = mapping_field(select, "outputs")
         .as_mapping()
         .expect("the selector publishes its matrices");
@@ -2791,12 +3235,45 @@ fn the_role_runner_reads_its_matrix_from_the_catalog() {
         mapping_field(env, "ONLY").as_str(),
         Some("${{ inputs.only }}")
     );
+    // A pool takes part only while its runner-label variable names runners,
+    // and the profile decides which provider runs the catalog.
+    for (name, value) in [
+        (
+            "LINUX_POOL",
+            "${{ vars.KITHARA_RUNNER_LABELS && 'linux' || '' }}",
+        ),
+        (
+            "MACOS_POOL",
+            "${{ vars.KITHARA_MACOS_RUNNER_LABELS && 'macos' || '' }}",
+        ),
+        (
+            "KITHARA_CI_PROFILE",
+            "${{ vars.KITHARA_CI_PROFILE || 'split' }}",
+        ),
+    ] {
+        assert_eq!(mapping_field(env, name).as_str(), Some(value), "{name}");
+    }
+    let render_script = mapping_field(render, "run").as_str().unwrap_or_default();
     assert!(
-        mapping_field(render, "run")
-            .as_str()
-            .unwrap_or_default()
-            .contains(r#"just ci lanes --role "$ROLE" --kind "$KIND""#),
+        render_script.contains(r#"--pool "${LINUX_POOL:-},${MACOS_POOL:-}""#),
+        "the selection renders only lanes an enabled pool can run"
+    );
+    assert!(
+        render_script.contains(r#"just ci lanes --role "$ROLE" --kind "$KIND""#),
         "the selection comes from the catalog"
+    );
+    assert!(render_script.starts_with("set -euo pipefail\n"));
+    assert!(
+        render_script.contains("set -- --base FETCH_HEAD") && !render_script.contains("${base[@]}"),
+        "empty optional arguments must not use an array, which older Bash rejects under `set -u`"
+    );
+    assert!(
+        render_script.contains("--base FETCH_HEAD"),
+        "a fetched branch name must be read through the named FETCH_HEAD ref"
+    );
+    assert!(
+        !render_script.contains("git diff"),
+        "the Rust selector owns comparison failure semantics"
     );
 
     let text = github_workflow_text("run.yml");
@@ -2816,6 +3293,11 @@ fn the_role_runner_reads_its_matrix_from_the_catalog() {
         assert!(
             with.get("isolated-target").is_none(),
             "the fan-out still decides where a lane builds"
+        );
+        assert_eq!(
+            mapping_field(with, "artifact-report").as_str(),
+            Some("${{ matrix.artifact.report || '' }}"),
+            "the fan-out loses the lane's report"
         );
     }
     assert_eq!(
@@ -2894,6 +3376,58 @@ fn failed_catalog_reads_publish_no_selection_outputs() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[test]
+fn mandatory_audio_captures_are_uploaded_even_when_tests_fail() {
+    for (workflow, job, path) in [
+        ("lane.yml", "run", "tests/crates/sync/.ci-artifacts/audio"),
+        (
+            "windows.yml",
+            "windows",
+            "tests/crates/sync/.ci-artifacts/audio",
+        ),
+        (
+            "windows.yml",
+            "diagnostics",
+            "${{ runner.temp }}/windows-diagnostics-controller/tests/crates/sync/.ci-artifacts/audio",
+        ),
+        (
+            "stress.yml",
+            "execute",
+            "${{ runner.temp }}/kithara-stress/subject/tests/crates/sync/.ci-artifacts/audio",
+        ),
+    ] {
+        let workflow = github_workflow(workflow);
+        let steps = workflow_job(workflow_jobs(&workflow), job)["steps"]
+            .as_sequence()
+            .unwrap();
+        let upload = steps
+            .iter()
+            .find(|step| step["name"].as_str() == Some("Upload test audio"))
+            .expect("mandatory recordings must leave the runner before checkout cleanup");
+        assert_eq!(upload["if"].as_str(), Some("always()"));
+        assert_eq!(upload["with"]["path"].as_str(), Some(path));
+        assert_eq!(upload["with"]["include-hidden-files"].as_bool(), Some(true));
+        assert_eq!(upload["with"]["retention-days"].as_u64(), Some(14));
+    }
+    for (file, job) in [
+        ("apple.yml", "apple:test"),
+        ("apple.yml", "apple:test-flash-off"),
+        ("windows.yml", ".windows-suite"),
+    ] {
+        let text = fs::read_to_string(workspace_root().join(".gitlab/ci").join(file)).unwrap();
+        let pipeline: Value = serde_yaml_ng::from_str(&text).unwrap();
+        let artifacts = &pipeline[job]["artifacts"];
+        assert_eq!(artifacts["when"].as_str(), Some("always"));
+        assert!(
+            artifacts["paths"]
+                .as_sequence()
+                .unwrap()
+                .iter()
+                .any(|path| path.as_str() == Some("tests/crates/sync/.ci-artifacts/audio/"))
+        );
+    }
+}
+
 /// `wreq` is the backend the Apple desktop app ships, and asking for it
 /// builds `BoringSSL` through cmake. The Windows guest carries neither that
 /// toolchain nor the product that would use the backend, so the lane names the
@@ -2933,6 +3467,9 @@ fn the_windows_lane_keeps_the_xtask_build_the_guest_keeps() {
     let xtask = mapping_field(env, "KITHARA_XTASK_TARGET")
         .as_str()
         .expect("the lane names where xtask builds itself");
+    let bootstrap = mapping_field(env, "KITHARA_BOOTSTRAP_TARGET")
+        .as_str()
+        .expect("the lane retains the lease-bootstrap build");
 
     assert!(
         xtask
@@ -2941,6 +3478,9 @@ fn the_windows_lane_keeps_the_xtask_build_the_guest_keeps() {
             .is_some_and(|name| !name.is_empty()),
         "xtask builds in `{xtask}`, outside `{kept}`, so the wiped checkout takes it"
     );
+    assert!(bootstrap.starts_with(&format!("{kept}\\")));
+    assert_ne!(bootstrap, xtask);
+    assert!(!bootstrap.starts_with(&format!("{xtask}\\")));
 }
 
 #[test]
@@ -2963,6 +3503,40 @@ fn filtered_android_runs_do_not_claim_baseline_acceptance() {
             .as_str()
             .unwrap()
             .contains("Android baseline on an emulator")
+    );
+}
+
+#[test]
+fn windows_storage_inventory_does_not_require_a_bootstrap_build() {
+    let workflow = github_workflow("windows.yml");
+    let job = workflow_job(workflow_jobs(&workflow), "diagnostics");
+    let storage = first_step(job);
+    assert_eq!(
+        storage["name"].as_str(),
+        Some("Inspect Windows storage without bootstrap")
+    );
+    assert_eq!(storage["if"].as_str(), Some("${{ inputs.diagnostics }}"));
+    let command = storage["run"].as_str().unwrap();
+    assert!(command.contains("Get-PSDrive"));
+    assert!(command.contains("Get-Process"));
+    assert!(command.contains("du.exe"));
+    assert!(command.contains("-P -x -h --max-depth=4 C:/kithara-ci"));
+    assert!(!command.contains("Remove-Item"));
+    for line in command.lines().map(str::trim) {
+        assert!(!line.starts_with("just ") && !line.starts_with("cargo "));
+    }
+    let upload = named_step(job, "Preserve bootstrap storage inventory");
+    assert_eq!(
+        upload["if"].as_str(),
+        Some("${{ always() && inputs.diagnostics }}")
+    );
+    assert_eq!(
+        upload["with"]["path"].as_str(),
+        Some("${{ runner.temp }}/windows-storage.txt")
+    );
+    assert!(
+        step_position(job, "Preserve bootstrap storage inventory")
+            < step_position(job, "Checkout diagnostics controller")
     );
 }
 
@@ -3019,6 +3593,238 @@ fn windows_runner_context_is_bound_only_after_runner_assignment() {
     }
 }
 
+const HANG_DUMP_DIR: &str = "KITHARA_HANG_DUMP_DIR";
+const HANG_PREKILL: &str = "KITHARA_HANG_PREKILL_SECS";
+
+/// Why a Linux lane would lose its hang dumps or mix in another job's.
+///
+/// A step that names a dump directory, or arms the pre-kill dump, writes
+/// dumps. They belong in the job's own checkout and in the lane's artifact.
+/// The checkout's `target` is a link into a lane slot that the job releases
+/// before its artifacts upload and that later jobs of the lane reuse.
+fn hang_dump_violations(name: &str, lane: &toml::Value) -> Vec<String> {
+    let uploaded: Vec<&Path> = lane
+        .get("artifact")
+        .and_then(|artifact| artifact.get("path"))
+        .and_then(toml::Value::as_str)
+        .into_iter()
+        .flat_map(str::lines)
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .map(Path::new)
+        .collect();
+    let mut violations = Vec::new();
+    for env in lane
+        .get("steps")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|step| step.get("env"))
+    {
+        let Some(dir) = env.get(HANG_DUMP_DIR).and_then(toml::Value::as_str) else {
+            if env.get(HANG_PREKILL).is_some() {
+                violations.push(format!(
+                    "`{name}` arms the pre-kill dump without {HANG_DUMP_DIR}"
+                ));
+            }
+            continue;
+        };
+        let Some(relative) = dir.strip_prefix("{root}/").map(Path::new) else {
+            violations.push(format!(
+                "`{name}` writes hang dumps outside its checkout: {dir}"
+            ));
+            continue;
+        };
+        if relative.starts_with("target") {
+            violations.push(format!(
+                "`{name}` writes hang dumps into the shared build slot: {dir}"
+            ));
+        }
+        if !uploaded.iter().any(|path| relative.starts_with(path)) {
+            violations.push(format!(
+                "`{name}` does not upload its hang dumps from {}",
+                relative.display()
+            ));
+        }
+    }
+    violations
+}
+
+fn runs_on_linux(lane: &toml::Value) -> bool {
+    match lane.get("os") {
+        Some(toml::Value::String(os)) => os == "linux",
+        Some(toml::Value::Array(os)) => os.iter().any(|os| os.as_str() == Some("linux")),
+        _ => false,
+    }
+}
+
+#[test]
+fn every_linux_lane_uploads_its_own_hang_dumps() {
+    let root = workspace_root();
+    let config: toml::Value = toml::from_str(
+        &fs::read_to_string(root.join(".config/xtask.toml")).expect("xtask config is readable"),
+    )
+    .expect("xtask config is valid TOML");
+    let lanes = config["ext"]["ci"]["lanes"]
+        .as_table()
+        .expect("the catalog is a table");
+
+    let mut writers = BTreeSet::new();
+    let mut violations = Vec::new();
+    for (name, lane) in lanes.iter().filter(|(_, lane)| runs_on_linux(lane)) {
+        let writes = lane
+            .get("steps")
+            .and_then(toml::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|step| step.get("env"))
+            .any(|env| env.get(HANG_DUMP_DIR).is_some() || env.get(HANG_PREKILL).is_some());
+        if writes {
+            writers.insert(name.as_str());
+        }
+        violations.extend(hang_dump_violations(name, lane));
+    }
+
+    assert!(!writers.is_empty(), "no Linux lane writes hang dumps");
+    assert!(violations.is_empty(), "{violations:#?}");
+}
+
+#[test]
+fn a_linux_lane_that_loses_or_mixes_its_hang_dumps_is_named() {
+    for (lane, expected) in [
+        (
+            r#"
+            artifact = { name = "dumps", path = ".ci-artifacts/hang", when = "failure" }
+            steps = [{ args = ["test", "run"], env = { KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang", KITHARA_HANG_PREKILL_SECS = "110" } }]
+            "#,
+            None,
+        ),
+        (
+            r#"
+            artifact = { name = "dumps", path = ".ci-artifacts/hang", when = "failure" }
+            steps = [{ args = ["test", "run"], env = { KITHARA_HANG_PREKILL_SECS = "110" } }]
+            "#,
+            Some("arms the pre-kill dump without KITHARA_HANG_DUMP_DIR"),
+        ),
+        (
+            r#"
+            artifact = { name = "dumps", path = "target/hang", when = "failure" }
+            steps = [{ args = ["test", "run"], env = { KITHARA_HANG_DUMP_DIR = "{root}/target/hang" } }]
+            "#,
+            Some("writes hang dumps into the shared build slot"),
+        ),
+        (
+            r#"
+            artifact = { name = "dumps", path = ".ci-artifacts/hang", when = "failure" }
+            steps = [{ args = ["test", "run"], env = { KITHARA_HANG_DUMP_DIR = "/tmp/hang" } }]
+            "#,
+            Some("writes hang dumps outside its checkout"),
+        ),
+        (
+            r#"
+            artifact = { name = "dumps", path = ".ci-artifacts/junit", when = "failure" }
+            steps = [{ args = ["test", "run"], env = { KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } }]
+            "#,
+            Some("does not upload its hang dumps"),
+        ),
+        (
+            r#"
+            steps = [{ args = ["test", "run"], env = { KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } }]
+            "#,
+            Some("does not upload its hang dumps"),
+        ),
+    ] {
+        let lane: toml::Value = toml::from_str(lane).expect("the case is valid TOML");
+        let violations = hang_dump_violations("case", &lane);
+        match expected {
+            None => assert!(violations.is_empty(), "{violations:#?}"),
+            Some(expected) => assert!(
+                violations
+                    .iter()
+                    .any(|violation| violation.contains(expected)),
+                "expected `{expected}` in {violations:#?}"
+            ),
+        }
+    }
+}
+
+#[test]
+fn windows_filtered_probes_route_lane_load_and_repetitions_to_the_harness() {
+    let workflow = github_workflow("windows.yml");
+    let inputs = &workflow["on"]["workflow_dispatch"]["inputs"];
+    for (name, kind, default) in [
+        ("test-lane", "string", "workspace"),
+        ("test-load", "choice", "off"),
+    ] {
+        assert_eq!(inputs[name]["type"].as_str(), Some(kind));
+        assert_eq!(inputs[name]["default"].as_str(), Some(default));
+    }
+    assert_eq!(inputs["test-count"]["type"].as_str(), Some("number"));
+    assert_eq!(inputs["test-count"]["default"].as_u64(), Some(1));
+    assert_eq!(
+        inputs["test-load"]["options"],
+        serde_yaml_ng::to_value(["off", "on"]).unwrap()
+    );
+    let job = workflow_job(workflow_jobs(&workflow), "diagnostics");
+    for (variable, input) in [
+        ("TEST_LANE", "test-lane"),
+        ("TEST_LOAD", "test-load"),
+        ("TEST_COUNT", "test-count"),
+    ] {
+        assert_eq!(
+            job["env"][variable].as_str(),
+            Some(format!("${{{{ inputs.{input} }}}}").as_str())
+        );
+    }
+    assert_eq!(
+        job["env"]["TEST_THREADS"].as_str(),
+        Some("${{ inputs.test-load == 'on' && '1' || 'num-cpus' }}")
+    );
+    let run = named_step(job, "Run diagnostic test selection")["run"]
+        .as_str()
+        .unwrap();
+    for argument in [
+        "\"--lane=$env:TEST_LANE\"",
+        "\"--load=$env:TEST_LOAD\"",
+        "\"--stress-count=$env:TEST_COUNT\"",
+        "\"--test-threads=$env:TEST_THREADS\"",
+        "--profile=ci",
+        "--retries=0",
+    ] {
+        assert!(run.split_whitespace().any(|arg| arg == argument));
+    }
+    assert_eq!(
+        named_step(
+            workflow_job(workflow_jobs(&workflow), "windows"),
+            "Run tests"
+        )["run"]
+            .as_str(),
+        Some("just ci cache-exec windows-test just test run --net-backend=none")
+    );
+    let upload = named_step(job, "Upload probe evidence")["with"]["path"]
+        .as_str()
+        .unwrap();
+    assert!(
+        upload.contains(
+            "${{ runner.temp }}/windows-diagnostics-controller/target/nextest/ci/junit.xml"
+        )
+    );
+    assert!(
+        upload.contains(
+            "${{ runner.temp }}/windows-diagnostics-controller/.ci-artifacts/cache/github-"
+        )
+    );
+}
+
+#[test]
+fn windows_jobs_explicitly_assign_review_trust_before_bootstrap() {
+    let workflow = github_workflow("windows.yml");
+    assert_eq!(
+        workflow["env"]["KITHARA_CACHE_TRUST"].as_str(),
+        Some("review")
+    );
+}
+
 #[test]
 fn windows_diagnostics_preserve_old_evidence_before_a_scoped_probe() {
     let workflow = github_workflow("windows.yml");
@@ -3033,22 +3839,31 @@ fn windows_diagnostics_preserve_old_evidence_before_a_scoped_probe() {
     let capture = index("Capture existing Windows evidence");
     let upload = index("Preserve existing Windows evidence");
     let controller = index("Checkout diagnostics controller");
+    let isolate = index("Isolate diagnostics Cargo workspace");
     let probe = index("Run diagnostic test selection");
-    assert!(controller < capture && capture < upload && upload < probe);
+    assert!(controller < isolate && isolate < capture && capture < upload && upload < probe);
     assert_eq!(
         steps[controller]["with"]["path"].as_str(),
         Some("diagnostics-controller")
     );
     assert_eq!(
-        steps[capture]["run"].as_str(),
+        steps[controller]["with"]["persist-credentials"].as_bool(),
+        Some(false)
+    );
+    assert_eq!(
+        steps[isolate]["run"].as_str(),
         Some(
-            "just --justfile diagnostics-controller/justfile ci windows-diagnostics --output \"$env:RUNNER_TEMP/windows-diagnostics\""
+            "[System.IO.Directory]::Move(\"$env:GITHUB_WORKSPACE/diagnostics-controller\", \"$env:RUNNER_TEMP/windows-diagnostics-controller\")"
         )
+    );
+    assert_eq!(
+        steps[capture]["run"].as_str(),
+        Some("just ci windows-diagnostics --output \"$env:RUNNER_TEMP/windows-diagnostics\"")
     );
     assert_eq!(
         steps[probe]["run"].as_str(),
         Some(
-            "just ci cache-exec windows-diagnostic just test run --net-backend=none \"--narrow=$env:TEST_FILTER\" --retries=0"
+            "just ci cache-exec windows-diagnostic just test run --net-backend=none \"--narrow=$env:TEST_FILTER\" \"--lane=$env:TEST_LANE\" \"--load=$env:TEST_LOAD\" \"--stress-count=$env:TEST_COUNT\" \"--test-threads=$env:TEST_THREADS\" --profile=ci --retries=0"
         )
     );
     assert_eq!(
@@ -3060,11 +3875,13 @@ fn windows_diagnostics_preserve_old_evidence_before_a_scoped_probe() {
         "Run tests",
     );
     assert!(acceptance["env"].get("KITHARA_FLASH_SYNC_TRACE").is_none());
-    for index in [index("Verify probe compiler cache"), probe] {
+    for index in [capture, index("Verify probe compiler cache"), probe] {
         assert_eq!(
             steps[index]["working-directory"].as_str(),
-            Some("diagnostics-controller")
+            Some("${{ runner.temp }}/windows-diagnostics-controller")
         );
+    }
+    for index in [index("Verify probe compiler cache"), probe] {
         assert!(
             steps[index]["if"]
                 .as_str()
@@ -3152,4 +3969,120 @@ fn the_host_provisions_itself_only_when_someone_asks_it_to() {
         Some(false),
         "a second pass would rebuild what the first is installing against"
     );
+}
+
+#[test]
+fn the_host_can_build_the_toolchain_without_provisioning_services() {
+    let workflow = github_workflow("host.yml");
+    let operation = &workflow["on"]["workflow_dispatch"]["inputs"]["operation"];
+    assert_eq!(operation["type"].as_str(), Some("choice"));
+    assert_eq!(operation["default"].as_str(), Some("provision"));
+    assert_eq!(
+        operation["options"],
+        serde_yaml_ng::from_str::<Value>("[provision, toolchain-image]").unwrap()
+    );
+    let job = workflow_job(workflow_jobs(&workflow), "provision");
+    let steps = mapping_field(job, "steps").as_sequence().unwrap();
+    for (command, condition) in [
+        (
+            "cargo run --locked -p xtask --bin xtask -- ci host provision",
+            "${{ inputs.operation == 'provision' }}",
+        ),
+        (
+            "cargo run --locked -p xtask --bin xtask -- ci host linux image toolchain",
+            "${{ inputs.operation == 'toolchain-image' }}",
+        ),
+    ] {
+        let step = steps
+            .iter()
+            .find(|step| step["run"].as_str() == Some(command))
+            .expect("explicit host operation");
+        assert_eq!(step["if"].as_str(), Some(condition));
+    }
+}
+
+#[test]
+fn declared_lanes_receive_zvuk_fixture_tokens_without_drm_cipher_key() {
+    const FIXTURE_TOKENS: [&str; 2] = [
+        "KITHARA_DRM_PROD_AUTH_TOKEN",
+        "KITHARA_DRM_PROD_SP_ZV_TOKEN",
+    ];
+    const FORBIDDEN_KEY: &str = "KITHARA_DRM_PROD_KEY";
+
+    for workflow_name in ["ci.yml", "run.yml", "lane.yml"] {
+        let workflow = github_workflow(workflow_name);
+        let call = mapping_field(
+            mapping_field(workflow.as_mapping().expect("workflow mapping"), "on")
+                .as_mapping()
+                .expect("on mapping"),
+            "workflow_call",
+        )
+        .as_mapping()
+        .expect("workflow_call mapping");
+        let secrets = mapping_field(call, "secrets")
+            .as_mapping()
+            .expect("workflow_call.secrets mapping");
+        assert!(
+            !secrets.contains_key(FORBIDDEN_KEY),
+            "{workflow_name} must not accept {FORBIDDEN_KEY}"
+        );
+        for token in FIXTURE_TOKENS {
+            let spec = mapping_field(secrets, token)
+                .as_mapping()
+                .unwrap_or_else(|| panic!("{workflow_name} secret `{token}` must be a mapping"));
+            assert_eq!(
+                spec.get("required").and_then(Value::as_bool),
+                Some(false),
+                "{workflow_name} secret `{token}` must be optional"
+            );
+        }
+    }
+
+    for (workflow_name, job_names) in [
+        ("ci.yml", &["lanes", "deep", "platforms", "quality"][..]),
+        (
+            "dispatch.yml",
+            &["gate", "platforms", "deep", "mutants", "quality"][..],
+        ),
+        ("run.yml", &["run", "dependent"][..]),
+    ] {
+        let workflow = github_workflow(workflow_name);
+        let jobs = workflow_jobs(&workflow);
+        for &job_name in job_names {
+            let job = workflow_job(jobs, job_name);
+            let secrets = mapping_field(job, "secrets")
+                .as_mapping()
+                .unwrap_or_else(|| panic!("{workflow_name} job `{job_name}` must map secrets"));
+            assert!(
+                !secrets.contains_key(FORBIDDEN_KEY),
+                "{workflow_name} job `{job_name}` must not forward {FORBIDDEN_KEY}"
+            );
+            for token in FIXTURE_TOKENS {
+                let expected = format!("${{{{ secrets.{token} }}}}");
+                assert_eq!(
+                    mapping_field(secrets, token).as_str(),
+                    Some(expected.as_str()),
+                    "{workflow_name} job `{job_name}` must forward {token}"
+                );
+            }
+        }
+    }
+
+    let lane = github_workflow("lane.yml");
+    let run_step = named_step(workflow_job(workflow_jobs(&lane), "run"), "Run the lane");
+    let env = mapping_field(run_step, "env")
+        .as_mapping()
+        .expect("Run the lane env mapping");
+    assert!(
+        !env.contains_key(FORBIDDEN_KEY),
+        "lane.yml must not expose {FORBIDDEN_KEY}"
+    );
+    for token in FIXTURE_TOKENS {
+        let expected = format!("${{{{ secrets.{token} }}}}");
+        assert_eq!(
+            mapping_field(env, token).as_str(),
+            Some(expected.as_str()),
+            "lane.yml Run the lane must expose {token}"
+        );
+    }
 }

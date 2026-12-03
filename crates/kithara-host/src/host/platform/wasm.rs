@@ -1,4 +1,4 @@
-use std::{marker::PhantomData, num::NonZeroU32};
+use std::marker::PhantomData;
 
 use kithara_bufpool::HasPool;
 use kithara_command::{Live, ScopedConfig};
@@ -10,7 +10,8 @@ use crate::host::{
     offline::{OfflineRuntime, StartedOffline},
 };
 use crate::{
-    HostCore, HostOwner, HostSettings, PlayError,
+    HostCore, HostOwner, HostSettings, PlayError, RealtimeOutput,
+    host::RealtimeStreamConfig,
     rt::SessionOutput,
     session::{HostDispatcher, HostProtocol, HostRoot, RootView, web::WebSessionState},
     wasm::{HostReceiver, HostRoute, HostSender},
@@ -31,15 +32,20 @@ impl<S, O: HostOwner<S>> Platform<S, O> {
     pub(in crate::host) fn realtime(
         root: HostRoot,
         view: RootView,
-        _block: Option<NonZeroU32>,
+        stream: RealtimeStreamConfig,
         channel_config: ScopedConfig,
-        output: SessionOutput,
+        output: SessionOutput<S>,
         settings: Live<HostSettings, HostProtocol>,
         layer: impl FnOnce(HostCore<S, O::Deck>) -> O + MaybeSend + 'static,
     ) -> Result<StartedPlatform<S, O>, PlayError>
     where
         S: HasPool<f32> + Send + Sync + 'static,
     {
+        if stream.output != RealtimeOutput::Device {
+            return Err(PlayError::Internal(
+                "device-free null realtime output is not supported on wasm32".to_owned(),
+            ));
+        }
         let (dispatcher, state, route) = crate::session::web::spawn::<S, O>(
             root,
             view,
@@ -163,7 +169,7 @@ mod tests {
         wasm::{HostRoute, HostSender},
     };
 
-    type Command = HostCommand<TestPools, dyn HostedDeck<TestPools>>;
+    type Command = HostCommand<dyn HostedDeck<TestPools>>;
 
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Outcome {
@@ -219,12 +225,12 @@ mod tests {
             DeckMixerConfig::default()
         }
 
-        fn close(&mut self, _out: &mut Outbox<'_, TestPools>) -> Result<(), PlayError> {
+        fn close(&mut self, _out: &mut Outbox<'_>) -> Result<(), PlayError> {
             self.close.result()?;
             self.detach.result()
         }
 
-        fn drain(&mut self, _pass: DeckPass<'_>, _out: &mut Outbox<'_, TestPools>) {
+        fn drain(&mut self, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {
             self.drains.fetch_add(1, Ordering::SeqCst);
         }
 
@@ -236,15 +242,15 @@ mod tests {
             self.waker.lock().take();
         }
 
-        fn tick(&mut self, _pass: DeckPass<'_>, _out: &mut Outbox<'_, TestPools>) {
+        fn tick(&mut self, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {
             self.ticks.fetch_add(1, Ordering::SeqCst);
         }
 
         fn settle(
             &mut self,
-            _receipt: TrackReceipt<'_, TestPools>,
+            _receipt: TrackReceipt<'_>,
             _pass: DeckPass<'_>,
-            _out: &mut Outbox<'_, TestPools>,
+            _out: &mut Outbox<'_>,
         ) {
         }
     }

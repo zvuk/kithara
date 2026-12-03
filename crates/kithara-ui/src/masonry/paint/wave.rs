@@ -2,7 +2,7 @@ use num_traits::cast::AsPrimitive;
 
 use crate::{
     atoms::wave::{
-        face::{Drawn, cached_extent, read_art, read_text},
+        face::{Drawn, cached_extent},
         snapshot::{OverlayData, WaveformData},
     },
     hosts::model::derived,
@@ -27,30 +27,16 @@ impl Drawn {
         changed |= std::mem::replace(&mut self.cached, cached) != cached;
         changed |= std::mem::replace(&mut self.zoom, zoom) != zoom;
         if let Some(overlay) = &mut self.overlay {
-            let next = OverlayData {
-                art: read_art(reads, scope),
-                title: read_text(reads, &derived("deck.track.title", scope))
-                    .filter(|title| !title.is_empty())
-                    .unwrap_or("No track loaded")
-                    .to_owned(),
-                artist: read_text(reads, &derived("deck.track.source_kind", scope))
-                    .unwrap_or("no source")
-                    .to_owned(),
-                bpm: overlay.bpm.clone(),
-                key: read_text(reads, &derived("deck.track.key", scope))
-                    .unwrap_or(Self::EM_DASH)
-                    .to_owned(),
-                remain: read_text(reads, &derived("deck.playback.remain", scope))
-                    .unwrap_or(Self::EM_DASH)
-                    .to_owned(),
-                badge: overlay.badge.clone(),
-            };
+            let next = OverlayData::read(reads, scope, overlay.bpm.clone(), overlay.badge.clone());
             changed |= std::mem::replace(overlay, next) != *overlay;
         }
         changed
     }
 
     pub(crate) fn set_waveform(&mut self, view: WaveformView<'_>) -> bool {
+        let bands_changed = self.waveform.as_mut().is_some_and(|waveform| {
+            std::mem::replace(&mut waveform.bands, view.bands) != view.bands
+        });
         let waveform_changed = self
             .waveform
             .as_ref()
@@ -67,7 +53,7 @@ impl Drawn {
                 true
             }
         });
-        waveform_changed || bpm_changed
+        waveform_changed || bands_changed || bpm_changed
     }
 }
 
@@ -80,6 +66,7 @@ impl WaveformData {
     /// of floats from a different producer, and are still read as they are.
     pub(crate) fn matches(&self, view: WaveformView<'_>) -> bool {
         self.revision == view.revision
+            && self.bands == view.bands
             && self.beats.as_ref() == view.beats
             && self.downbeats.as_ref() == view.downbeats
             && self.unready.as_ref() == view.unready
@@ -91,6 +78,7 @@ impl WaveformData {
 #[cfg(test)]
 mod tests {
     use kithara_test_utils::kithara;
+    use num_traits::cast::AsPrimitive;
 
     use crate::{
         atoms::wave::{
@@ -102,19 +90,20 @@ mod tests {
         },
         builtin,
         module::WaveStyle,
-        render::{ReadValue, Reads, WaveBucket, WaveformView},
+        render::{ReadValue, Reads, WaveBands, WaveBucket, WaveformView},
     };
 
     fn bucket(high: f32) -> WaveBucket {
+        let side = [1.0 - high, 0.5, 0.5, high].map(|value| (value * 255.0).round().as_());
         WaveBucket {
-            high,
-            low: 1.0 - high,
-            mid: 0.5,
+            left: side,
+            right: side,
         }
     }
 
     fn view<'a>(buckets: &'a [WaveBucket], revision: u64, beats: &'a [f32]) -> WaveformView<'a> {
         WaveformView {
+            bands: WaveBands::Three,
             buckets,
             revision,
             beats,
@@ -138,6 +127,24 @@ mod tests {
         let held = WaveformData::from(view(&[bucket(0.9)], 7, &[]));
 
         assert!(held.matches(view(&[bucket(0.2)], 7, &[])));
+    }
+
+    #[kithara::test]
+    fn switching_bands_redraws_without_replacing_the_held_buckets() {
+        let (_, mut drawn) = hero(builtin::skin());
+        let buckets = [bucket(0.9)];
+        let mut frame = view(&buckets, 7, &[]);
+        frame.bands = WaveBands::Three;
+        assert!(drawn.set_waveform(frame));
+        let held = drawn.waveform.as_ref().unwrap().buckets.as_ptr();
+        frame.bands = WaveBands::Four;
+
+        assert!(drawn.set_waveform(frame));
+        let waveform = drawn.waveform.as_ref().unwrap();
+        assert_eq!(waveform.bands, WaveBands::Four);
+        assert_eq!(waveform.buckets.as_ptr(), held);
+        assert_eq!(waveform.revision, 7);
+        assert!(!drawn.set_waveform(frame));
     }
 
     #[kithara::test]
@@ -170,7 +177,7 @@ mod tests {
             match endpoint {
                 "deck.playback.position_normalized@deck=a" => Some(ReadValue::Scalar(0.75)),
                 "deck.playback.remain@deck=a" => Some(ReadValue::Text("-00:15")),
-                "deck.track.key@deck=a" => Some(ReadValue::Text("9A")),
+                "deck.track.key@deck=a" => Some(ReadValue::Text("9m")),
                 "deck.track.source_kind@deck=a" => Some(ReadValue::Text("file")),
                 "deck.track.title@deck=a" => Some(ReadValue::Text("Updated")),
                 "deck.waveform.zoom@deck=a" => Some(ReadValue::Scalar(2.0)),
@@ -194,10 +201,24 @@ mod tests {
             .expect("a hero wave must keep its naming panel");
         assert_eq!(overlay.title, "Updated");
         assert_eq!(overlay.artist, "file");
-        assert_eq!(overlay.key, "9A");
+        assert_eq!(overlay.key, "9m");
         assert_eq!(overlay.remain, "-00:15");
         assert_eq!(data.progress, 0.75);
         assert_eq!(f32::from(data.zoom), 0.5);
+
+        struct EmptyKeyReads;
+
+        impl Reads for EmptyKeyReads {
+            fn get(&self, endpoint: &str) -> Option<ReadValue<'_>> {
+                (endpoint == "deck.track.key@deck=a").then_some(ReadValue::Text(""))
+            }
+        }
+
+        assert!(data.refresh(&EmptyKeyReads, "@deck=a", None));
+        assert_eq!(
+            data.overlay.as_ref().map(|overlay| overlay.key.as_str()),
+            Some(Drawn::EM_DASH)
+        );
     }
 
     #[kithara::test]

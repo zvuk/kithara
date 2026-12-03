@@ -7,16 +7,19 @@
 //! headless harness rasterises through a different renderer than the
 //! application does. This module rasterises instead, through the renderer the
 //! application actually uses, and looks at a pixel.
+use std::sync::{LazyLock, Mutex};
+
 use futures_lite::future::block_on;
 use iced::{
     Color, Pixels, Size, Vector,
     advanced::{
         Renderer as _,
-        graphics::{geometry::Renderer as _, text::font_system},
-        renderer::Headless,
+        graphics::{Shell, Viewport, color::GAMMA_CORRECTION, geometry::Renderer as _},
     },
     widget::canvas::Frame,
 };
+use iced_renderer::fallback::Renderer as FallbackRenderer;
+use iced_wgpu::{Engine, Renderer as WgpuRenderer, wgpu as wgpu_iced};
 use kithara_test_utils::kithara;
 use num_traits::cast::cast;
 use vello::{
@@ -24,19 +27,20 @@ use vello::{
     kurbo::Affine,
     peniko::{Color as VelloColor, color::palette::css::BLACK},
     wgpu::{
-        DeviceDescriptor, Extent3d, Instance, InstanceDescriptor, RequestAdapterOptions,
-        TextureDescriptor, TextureDimension, TextureFormat, TextureUsages, TextureViewDescriptor,
+        Device, DeviceDescriptor, Extent3d, Queue, RequestAdapterOptions, TextureDescriptor,
+        TextureDimension, TextureFormat, TextureUsages, TextureViewDescriptor,
     },
 };
 
-use super::{VelloBackend, read_back, replay_ordered};
+use super::{VelloBackend, read_back, replay_ordered, vello_instance};
 use crate::{
+    backends::finish,
     builtin,
     draw::{
         DrawList, DrawListBuilder, FillRule, LineCap, LineJoin, Paint, Path, Pen, Pt, Rect, Rgba,
         Stop, Stops, Verb, replay,
     },
-    iced::fonts::{FONT_BYTES, SANS},
+    iced::fonts::{SANS, load_once},
 };
 
 /// The one fixture both backends are asked to paint.
@@ -428,6 +432,75 @@ fn iced_runs_a_ramp_across_the_shape_it_fills() {
 }
 
 #[kithara::test]
+fn iced_linear_gradient_quarters_preserve_the_authored_fraction() {
+    let rgba = through_iced(&ramped());
+    let middle = consts::OUTER.y + consts::OUTER.h / 2.0;
+    for fraction in [0.25, 0.75] {
+        let x = consts::OUTER.x + consts::OUTER.w * fraction;
+        let expected: u8 = cast(((x + 0.5 - consts::OUTER.x) / consts::OUTER.w * 255.0).round())
+            .expect("the reference fraction is inside RGBA8");
+        let actual = sample(&rgba, x, middle);
+        assert!(
+            actual.abs_diff(expected) <= 1,
+            "{actual}, expected {expected}"
+        );
+    }
+}
+
+#[kithara::test]
+#[case::opaque([0.0, 0.25, 0.75, 1.0], [1.0; 4], [[128,128,0], [0,191,64], [0,64,191], [128,128,255]])]
+#[case::alpha([0.0, 0.25, 0.75, 1.0], [1.0, 0.5, 1.0, 0.25], [[128,64,0], [0,96,64], [0,32,191], [32,32,159]])]
+#[case::coincident([0.0, 0.5, 0.5, 1.0], [1.0; 4], [[191,64,0], [64,191,0], [64,64,255], [191,191,255]])]
+fn iced_linear_gradients_preserve_stop_intervals_and_premultiplied_alpha(
+    #[case] offsets: [f32; 4],
+    #[case] alpha: [f32; 4],
+    #[case] expected: [[u8; 3]; 4],
+) {
+    let colors = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0; 3]];
+    let stops: Vec<_> = colors
+        .into_iter()
+        .enumerate()
+        .map(|(i, [r, g, b])| Stop {
+            offset: offsets[i],
+            color: Rgba {
+                r,
+                g,
+                b,
+                a: alpha[i],
+            },
+        })
+        .collect();
+    let mut list = DrawListBuilder::default();
+    list.fill_rect(
+        consts::OUTER,
+        Paint::Linear {
+            from: Pt {
+                x: consts::OUTER.x + 0.5,
+                y: consts::OUTER.y,
+            },
+            to: Pt {
+                x: consts::OUTER.x + consts::OUTER.w + 0.5,
+                y: consts::OUTER.y,
+            },
+            stops: Stops::new(&stops).unwrap(),
+        },
+    );
+    let rgba = through_iced(&list.finish());
+    for (fraction, expected) in [0.125, 0.375, 0.625, 0.875].into_iter().zip(expected) {
+        let x = pixel_index(consts::ORIGIN.0 + consts::OUTER.x + consts::OUTER.w * fraction);
+        let y = pixel_index(consts::ORIGIN.1 + consts::OUTER.y + consts::OUTER.h / 2.0);
+        let at = (y * usize::from(consts::SURFACE.0) + x) * 4;
+        for (channel, expected) in expected.into_iter().enumerate() {
+            assert!(
+                rgba[at + channel].abs_diff(expected) <= 1,
+                "fraction {fraction}: {:?}, expected channel {channel}={expected}",
+                &rgba[at..at + 4]
+            );
+        }
+    }
+}
+
+#[kithara::test]
 fn iced_leaves_the_hole_an_outline_asked_for() {
     assert!(
         ring_has_a_hole(&through_iced(&ring())),
@@ -437,106 +510,158 @@ fn iced_leaves_the_hole_an_outline_asked_for() {
 
 #[kithara::test]
 fn iced_paints_what_a_clip_contains() {
+    let rgba = through_iced(&clipped());
+    let x = pixel_index(consts::ORIGIN.0 + consts::INSIDE.x + consts::INSIDE.w / 2.0);
+    let y = pixel_index(consts::ORIGIN.1 + consts::INSIDE.y + consts::INSIDE.h / 2.0);
+    let at = (y * usize::from(consts::SURFACE.0) + x) * 4;
     assert!(
-        clip_is_on_top(&through_iced(&clipped())),
-        "the iced backend painted its own geometry over what the clip contained"
+        clip_is_on_top(&rgba),
+        "the iced backend painted its own geometry over what the clip contained: centre={:?}, bytes={}",
+        rgba.get(at..at + 4),
+        rgba.len()
     );
 }
 
-fn through_iced(list: &DrawList) -> Vec<u8> {
-    let skin = builtin::skin();
-    let mut fonts = font_system()
-        .write()
-        .unwrap_or_else(|error| panic!("the iced font system must be available: {error}"));
-    for bytes in FONT_BYTES {
-        fonts.load_font(std::borrow::Cow::Borrowed(bytes));
-    }
-    drop(fonts);
+fn headless_iced_engine() -> Engine {
+    let instance = wgpu_iced::Instance::new(&wgpu_iced::InstanceDescriptor {
+        backends: wgpu_iced::Backends::PRIMARY,
+        ..wgpu_iced::InstanceDescriptor::default()
+    });
+    let adapter = block_on(instance.request_adapter(&wgpu_iced::RequestAdapterOptions::default()))
+        .expect("iced must give a wgpu adapter");
+    let (device, queue) = block_on(adapter.request_device(&wgpu_iced::DeviceDescriptor::default()))
+        .expect("iced must give a wgpu device");
+    let format = if GAMMA_CORRECTION {
+        wgpu_iced::TextureFormat::Rgba8UnormSrgb
+    } else {
+        wgpu_iced::TextureFormat::Rgba8Unorm
+    };
+    Engine::new(&adapter, device, queue, format, None, Shell::headless())
+}
 
-    let mut renderer = block_on(<iced::Renderer as Headless>::new(
-        SANS,
-        Pixels(14.0),
-        Some("wgpu"),
-    ))
-    .expect("iced must give a wgpu renderer without a window");
-    let mut frame = Frame::new(
-        &renderer,
-        Size::new(f32::from(consts::SURFACE.0), f32::from(consts::SURFACE.1)),
-    );
+fn through_iced(list: &DrawList) -> Vec<u8> {
+    static ENGINE: LazyLock<Mutex<Engine>> = LazyLock::new(|| Mutex::new(headless_iced_engine()));
+
+    load_once().expect("load toolkit fonts");
+    let skin = builtin::skin();
+    let surface = Size::new(f32::from(consts::SURFACE.0), f32::from(consts::SURFACE.1));
+    let engine = ENGINE.lock().expect("conformance iced engine lock");
+    let mut renderer: iced::Renderer =
+        FallbackRenderer::Primary(WgpuRenderer::new(engine.clone(), SANS, Pixels(14.0)));
+    let mut frame = Frame::new(&renderer, surface);
     replay_ordered(list, &mut frame, skin.text_resources.as_ref());
-    let geometry = frame.into_geometry();
+    let geometry = finish(frame.into_geometry());
     renderer.with_translation(
         Vector::new(consts::ORIGIN.0, consts::ORIGIN.1),
         |renderer| {
             renderer.draw_geometry(geometry);
         },
     );
-    renderer.screenshot(
-        Size::new(u32::from(consts::SURFACE.0), u32::from(consts::SURFACE.1)),
-        1.0,
+    let FallbackRenderer::Primary(wgpu) = &mut renderer else {
+        panic!("iced must draw through wgpu in conformance")
+    };
+    let pixels = wgpu.screenshot(
+        &Viewport::with_physical_size(
+            Size::new(u32::from(consts::SURFACE.0), u32::from(consts::SURFACE.1)),
+            1.0,
+        ),
         Color::from_rgb(0.0, 0.0, 0.0),
-    )
+    );
+    drop(renderer);
+    drop(engine);
+    pixels
 }
 
 /// A wgpu device with no surface, and one scene rasterised through it.
 fn rasterise(scene: &Scene) -> Result<Vec<u8>, String> {
-    rasterise_at(
+    static RASTERISER: LazyLock<Result<Mutex<Rasteriser>, String>> =
+        LazyLock::new(|| Rasteriser::new().map(Mutex::new));
+
+    let mut guard = RASTERISER
+        .as_ref()
+        .map_err(Clone::clone)?
+        .lock()
+        .unwrap_or_else(|error| panic!("vello conformance rasteriser lock: {error}"));
+    guard.rasterise_at(
         scene,
         (u32::from(consts::SURFACE.0), u32::from(consts::SURFACE.1)),
         BLACK,
     )
 }
 
-pub(crate) fn rasterise_at(
-    scene: &Scene,
-    size: (u32, u32),
-    base: VelloColor,
-) -> Result<Vec<u8>, String> {
-    let (width, height) = size;
-    let instance = Instance::new(&InstanceDescriptor::default());
-    let adapter = block_on(instance.request_adapter(&RequestAdapterOptions::default()))
-        .map_err(|error| format!("no wgpu adapter: {error}"))?;
-    let (device, queue) = block_on(adapter.request_device(&DeviceDescriptor::default()))
-        .map_err(|error| format!("no wgpu device: {error}"))?;
-    let mut renderer = Renderer::new(
-        &device,
-        RendererOptions {
-            use_cpu: false,
-            antialiasing_support: AaSupport::area_only(),
-            num_init_threads: None,
-            pipeline_cache: None,
-        },
-    )
-    .map_err(|error| format!("vello renderer: {error}"))?;
-    let texture = device.create_texture(&TextureDescriptor {
-        label: Some("clip-conformance"),
-        size: Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: TextureDimension::D2,
-        format: TextureFormat::Rgba8Unorm,
-        usage: TextureUsages::STORAGE_BINDING | TextureUsages::COPY_SRC,
-        view_formats: &[],
-    });
-    renderer
-        .render_to_texture(
+pub(crate) struct Rasteriser {
+    device: Device,
+    queue: Queue,
+    renderer: Renderer,
+}
+
+impl Rasteriser {
+    pub(crate) fn new() -> Result<Self, String> {
+        let instance = vello_instance();
+        let adapter = block_on(instance.request_adapter(&RequestAdapterOptions::default()))
+            .map_err(|error| format!("no wgpu adapter: {error}"))?;
+        let (device, queue) = block_on(adapter.request_device(&DeviceDescriptor::default()))
+            .map_err(|error| format!("no wgpu device: {error}"))?;
+        let renderer = Renderer::new(
             &device,
-            &queue,
-            scene,
-            &texture.create_view(&TextureViewDescriptor::default()),
-            &RenderParams {
-                width,
-                height,
-                base_color: base,
-                antialiasing_method: AaConfig::Area,
+            RendererOptions {
+                use_cpu: false,
+                antialiasing_support: AaSupport::area_only(),
+                num_init_threads: None,
+                pipeline_cache: None,
             },
         )
-        .map_err(|error| format!("render_to_texture: {error}"))?;
-    let mut rgba = Vec::new();
-    read_back(&device, &queue, &texture, (width, height), &mut rgba)?;
-    Ok(rgba)
+        .map_err(|error| format!("vello renderer: {error}"))?;
+        Ok(Self {
+            device,
+            queue,
+            renderer,
+        })
+    }
+
+    pub(crate) fn rasterise_at(
+        &mut self,
+        scene: &Scene,
+        size: (u32, u32),
+        base: VelloColor,
+    ) -> Result<Vec<u8>, String> {
+        let (width, height) = size;
+        let texture = self.device.create_texture(&TextureDescriptor {
+            label: Some("clip-conformance"),
+            size: Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba8Unorm,
+            usage: TextureUsages::STORAGE_BINDING | TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        self.renderer
+            .render_to_texture(
+                &self.device,
+                &self.queue,
+                scene,
+                &texture.create_view(&TextureViewDescriptor::default()),
+                &RenderParams {
+                    width,
+                    height,
+                    base_color: base,
+                    antialiasing_method: AaConfig::Area,
+                },
+            )
+            .map_err(|error| format!("render_to_texture: {error}"))?;
+        let mut rgba = Vec::new();
+        read_back(
+            &self.device,
+            &self.queue,
+            &texture,
+            (width, height),
+            &mut rgba,
+        )?;
+        Ok(rgba)
+    }
 }

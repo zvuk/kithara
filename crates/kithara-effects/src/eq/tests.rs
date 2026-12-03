@@ -1,7 +1,8 @@
 use kithara_dsp::filter::FilterError;
 use kithara_test_utils::kithara;
+use num_traits::ToPrimitive;
 
-use super::{oracle::IsolatorEq as ScalarIsolator, *};
+use super::*;
 use crate::{
     GainDb,
     consts::TEST_RATE,
@@ -15,7 +16,7 @@ use crate::{
 #[case(10)]
 fn an_initial_flat_layout_is_an_exact_identity_from_frame_zero(#[case] count: usize) {
     let config = EqConfig::builder(pools()).build();
-    let mut eq = StereoEq::with_layout(&config, TEST_RATE, layout(count)).expect("valid EQ layout");
+    let mut eq = StereoEq::with_layout(&config, TEST_RATE, layout(count));
     let input = [0.5, -0.5, 2.0, -2.0, 0.0, 0.125];
     let mut left = input;
     let mut right = input;
@@ -23,6 +24,117 @@ fn an_initial_flat_layout_is_an_exact_identity_from_frame_zero(#[case] count: us
     assert_eq!(left, input);
     assert_eq!(right, input);
     assert!(eq.crossover.has_settled());
+}
+
+#[kithara::test]
+fn ten_band_stereo_retunes_match_the_representable_band_prefix() {
+    let config = EqConfig::builder(pools()).build();
+    let mut bands = generate_log_spaced_bands(10);
+    for band in &mut bands {
+        band.set_gain_db(GainDb::checked(-6.0).expect("non-flat gain"));
+    }
+    let initial = EqLayout::new(&config, &bands, TEST_RATE).expect("ten-band layout");
+    let mut actual = StereoEq::with_layout(&config, TEST_RATE, Box::new(initial));
+    actual.process(&mut [0.25; 257], &mut [-0.125; 257]);
+
+    for rate in [8_000, 12_000, 48_000, 8_000] {
+        let rate = std::num::NonZeroU32::new(rate).expect("positive stream rate");
+        actual.update_sample_rate(rate);
+        let active = bands
+            .windows(2)
+            .take_while(|pair| {
+                f64::from((pair[0].frequency() * pair[1].frequency()).sqrt())
+                    < f64::from(rate.get()) * 0.5
+            })
+            .count()
+            + 1;
+        assert_eq!(actual.band_count(), 10, "retune retains the full layout");
+        assert_eq!(active == 10, rate.get() == 48_000);
+        let prefix = EqLayout::new(&config, &bands[..active], rate).expect("active band prefix");
+        let mut reference = StereoEq::with_layout(&config, rate, Box::new(prefix));
+
+        for frames in [0, 1, 7, 255, 256, 257] {
+            let mut left = vec![0.25; frames];
+            let mut right = vec![-0.125; frames + 3];
+            let mut expected_left = left.clone();
+            let mut expected_right = right.clone();
+            actual.process(&mut left, &mut right);
+            reference.process(&mut expected_left, &mut expected_right);
+            assert_eq!(&right[frames..], &[-0.125; 3], "unprocessed right tail");
+            assert_eq!(
+                left.iter()
+                    .map(|sample| sample.to_bits())
+                    .collect::<Vec<_>>(),
+                expected_left
+                    .iter()
+                    .map(|sample| sample.to_bits())
+                    .collect::<Vec<_>>(),
+                "left rate{rate} frames{frames}"
+            );
+            assert_eq!(
+                right
+                    .iter()
+                    .map(|sample| sample.to_bits())
+                    .collect::<Vec<_>>(),
+                expected_right
+                    .iter()
+                    .map(|sample| sample.to_bits())
+                    .collect::<Vec<_>>(),
+                "right rate{rate} frames{frames}"
+            );
+        }
+    }
+}
+
+#[kithara::test]
+#[case(3)]
+#[case(10)]
+fn summed_crossover_bands_preserve_magnitude_at_equal_nonzero_gains(#[case] count: usize) {
+    const WARMUP_FRAMES: u32 = 4096;
+
+    let gain = GainDb::checked(-6.0).expect("nonzero test gain");
+    for rate in [44_100, 48_000] {
+        let rate = std::num::NonZeroU32::new(rate).expect("test sample rate");
+        for tone in [0, 50, 250, 1_000, 8_000, 16_000] {
+            let mut bands = generate_log_spaced_bands(count);
+            for band in &mut bands {
+                band.set_gain_db(gain);
+            }
+            let config = EqConfig::builder(pools()).build();
+            let layout = EqLayout::new(&config, &bands, rate).expect("response layout");
+            let mut eq = StereoEq::with_layout(&config, rate, Box::new(layout));
+            let input: Vec<_> = (0..WARMUP_FRAMES + rate.get() / 10)
+                .map(|frame| {
+                    if tone == 0 {
+                        return 0.125;
+                    }
+                    (0.125
+                        * (std::f64::consts::TAU * f64::from(tone) * f64::from(frame)
+                            / f64::from(rate.get()))
+                        .sin())
+                    .to_f32()
+                    .expect("bounded response tone")
+                })
+                .collect();
+            let mut left = input.clone();
+            let mut right: Vec<_> = input.iter().map(|sample| -*sample).collect();
+            eq.process(&mut left, &mut right);
+            let start = usize::try_from(WARMUP_FRAMES).expect("response warmup");
+            let energy = |samples: &[f32]| {
+                samples[start..]
+                    .iter()
+                    .map(|sample| f64::from(*sample).powi(2))
+                    .sum::<f64>()
+            };
+            for output in [&left, &right] {
+                let magnitude = (energy(output) / energy(&input)).sqrt();
+                assert!(
+                    (magnitude - f64::from(gain.linear())).abs() <= 1e-5,
+                    "LR4/AP2 sum magnitude {magnitude}, bands={count}, rate={rate}, tone={tone}"
+                );
+            }
+        }
+    }
 }
 
 fn layout(bands: usize) -> Box<EqLayout> {
@@ -37,146 +149,34 @@ fn layout(bands: usize) -> Box<EqLayout> {
 }
 
 #[kithara::test]
+fn invalid_band_frequencies_are_rejected_without_panicking() {
+    for frequencies in [
+        vec![1_000.0, 0.0],
+        vec![1_000.0, -1.0],
+        vec![1_000.0, f32::NAN],
+        vec![1_000.0, f32::INFINITY],
+        vec![1_000.0, 1_000.0],
+        vec![2_000.0, 1_000.0],
+    ] {
+        let bands: Vec<_> = frequencies
+            .iter()
+            .map(|frequency| EqBandConfig::builder().frequency(*frequency).build())
+            .collect();
+        let error = EqLayout::new(&EqConfig::builder(pools()).build(), &bands, TEST_RATE)
+            .expect_err("invalid EQ design");
+        assert!(
+            matches!(error, EqError::Filter(FilterError::Parameters)),
+            "frequencies: {frequencies:?}"
+        );
+    }
+}
+
+#[kithara::test]
 fn a_layout_the_pool_cannot_afford_is_refused_where_it_is_built() {
     let config = EqConfig::builder(pools_with_budget(4)).build();
-    assert!(matches!(
-        EqLayout::new(&config, &generate_log_spaced_bands(10), TEST_RATE),
-        Err(EqError::Pool(_))
-    ));
-}
-
-#[kithara::test]
-fn invalid_design_refusal_is_distinct_from_pool_exhaustion() {
-    let config = EqConfig::builder(pools_with_budget(4)).build();
-    let bands = [
-        EqBandConfig::builder().frequency(1.0).build(),
-        EqBandConfig::builder().frequency(f32::INFINITY).build(),
-    ];
-    assert!(matches!(
-        EqLayout::new(&config, &bands, TEST_RATE),
-        Err(EqError::Filter(FilterError::Parameters))
-    ));
-    for count in [0, 1, 3] {
-        assert!(matches!(
-            IsolatorEq::new(&config, &generate_log_spaced_bands(count), 0),
-            Err(EqError::Filter(FilterError::Parameters))
-        ));
-    }
-}
-
-#[kithara::test]
-fn late_layout_refusal_keeps_all_live_channels_targets_and_smoothing() {
-    let config = EqConfig::builder(pools()).build();
-    let make = || {
-        let mut eq = StereoEq::with_layout(&config, TEST_RATE, layout(3)).expect("valid layout");
-        eq.set_gain(0, GainDb::from(-6.0));
-        take_layout(&mut eq, layout(3));
-        eq.process(&mut [0.25], &mut [-0.125]);
-        take_layout(&mut eq, layout(10));
-        eq.set_gain(2, GainDb::from(3.0));
-        eq
-    };
-    let mut actual = make();
-    let mut reference = make();
-    let rate = std::num::NonZeroU32::new(12_000).expect("positive rate");
-    actual
-        .prepare_sample_rate(std::num::NonZeroU32::new(48_000).expect("valid rate"))
-        .expect("valid preparation");
-    assert_eq!(
-        actual.prepare_sample_rate(rate),
-        Err(FilterError::Parameters)
-    );
-    assert_eq!(actual.apply_prepared_sample_rate(), None);
-    assert_eq!(
-        actual.prepare_sample_rate(rate),
-        Err(FilterError::Parameters)
-    );
-    let mut actual_gains = [GainDb::DEFAULT; 10];
-    let mut expected_gains = actual_gains;
-    actual.read_gains(&mut actual_gains);
-    reference.read_gains(&mut expected_gains);
-    assert_eq!(actual_gains, expected_gains);
-    for _ in 0..32 {
-        let (mut left, mut right) = ([0.25; 257], [-0.125; 257]);
-        let (mut expected_left, mut expected_right) = (left, right);
-        actual.process(&mut left, &mut right);
-        reference.process(&mut expected_left, &mut expected_right);
-        assert_eq!(left.map(f32::to_bits), expected_left.map(f32::to_bits));
-        assert_eq!(right.map(f32::to_bits), expected_right.map(f32::to_bits));
-    }
-}
-
-#[kithara::test]
-fn rejected_initial_layout_returns_ownership_and_keeps_the_sounding_layout() {
-    let config = EqConfig::builder(pools()).build();
-    let rate = std::num::NonZeroU32::new(12_000).expect("positive rate");
-    let mut actual =
-        StereoEq::with_layout(&config, rate, layout(3)).expect("valid sounding layout");
-    let mut reference = StereoEq::with_layout(&config, rate, layout(3)).expect("valid reference");
-    let incoming = layout(10);
-    let pointer = std::ptr::from_ref(incoming.as_ref());
-    let Err((error, returned)) = StereoEq::with_layout(&config, rate, incoming) else {
-        panic!("high bands exceed new Nyquist");
-    };
-    assert_eq!(error, FilterError::Parameters);
-    assert_eq!(std::ptr::from_ref(returned.as_ref()), pointer);
-    let (mut left, mut right) = ([0.25; 7], [-0.125; 7]);
-    let (mut expected_left, mut expected_right) = (left, right);
-    actual.process(&mut left, &mut right);
-    reference.process(&mut expected_left, &mut expected_right);
-    assert_eq!(left.map(f32::to_bits), expected_left.map(f32::to_bits));
-    assert_eq!(right.map(f32::to_bits), expected_right.map(f32::to_bits));
-}
-
-#[kithara::test]
-fn pending_and_retired_layouts_share_the_prepared_pool_budget() {
-    use kithara_bufpool::PoolConfig;
-    use kithara_test_utils::bufpool::pools_with;
-
-    const BUDGET: usize = 1024 * 1024;
-    let pools = pools_with(
-        BUDGET,
-        PoolConfig::builder().max_buffers(32).build(),
-        PoolConfig::builder()
-            .initial_buffers(16)
-            .initial_capacity(9_216)
-            .max_buffers(128)
-            .max_retained_capacity(200_000)
-            .build(),
-    );
-    let config = EqConfig::builder(pools.clone()).build();
-    let prepare = |gain| {
-        let mut bands = generate_log_spaced_bands(10);
-        bands[0].set_gain_db(GainDb::from(gain));
-        Box::new(EqLayout::new(&config, &bands, TEST_RATE).expect("shared layout budget"))
-    };
-    let mut eq = StereoEq::with_layout(&config, TEST_RATE, prepare(-3.0)).expect("valid EQ layout");
-    assert!(take_layout(&mut eq, prepare(-6.0)).is_none());
-    eq.process(&mut [0.25], &mut [-0.125]);
-    assert!(!eq.crossover.has_settled());
-    assert!(take_layout(&mut eq, prepare(-9.0)).is_none());
-    let mut gains = [GainDb::DEFAULT; 10];
-    assert_eq!(eq.read_gains(&mut gains), gains.len());
-    assert_eq!(gains[0], GainDb::from(-9.0));
-    let allocated = pools.stats().allocated_bytes;
-    cross_over(&mut eq);
-    eq.process(&mut [], &mut []);
-    assert_eq!(pools.stats().allocated_bytes, allocated);
-
-    let incoming = prepare(-12.0);
-    let allocated = pools.stats().allocated_bytes;
-    let returned = take_layout(&mut eq, incoming).expect("retired layout returned");
-    assert_eq!(returned.left.target_gain(0), Some(GainDb::from(-3.0)));
-    eq.process(&mut [0.25], &mut [-0.125]);
-    assert_eq!(pools.stats().allocated_bytes, allocated);
-    assert!(pools.stats().peak_allocated_bytes <= BUDGET);
-    assert_eq!(eq.read_gains(&mut gains), gains.len());
-    assert_eq!(gains[0], GainDb::from(-12.0));
-}
-
-fn take_layout(eq: &mut StereoEq, mut layout: Box<EqLayout>) -> Option<Box<EqLayout>> {
-    layout.prepare_sample_rate(TEST_RATE).expect("valid layout");
-    eq.take_prepared_layout(layout)
+    let error = EqLayout::new(&config, &generate_log_spaced_bands(10), TEST_RATE)
+        .expect_err("layout exceeds its pool budget");
+    assert!(matches!(error, EqError::Pool(_)));
 }
 
 /// Crosses over to the waiting layout and lets the crossover settle.
@@ -189,7 +189,7 @@ fn cross_over(eq: &mut StereoEq) {
 }
 
 fn bands(layout: Option<Box<EqLayout>>) -> Option<usize> {
-    layout.map(|layout| layout.left.band_count())
+    layout.map(|layout| layout.channels.band_count())
 }
 
 /// Every layout taken hands one back, the waiting one it displaces or the one the last
@@ -198,19 +198,15 @@ fn bands(layout: Option<Box<EqLayout>>) -> Option<usize> {
 fn a_layout_taken_hands_back_the_one_it_displaces() {
     let mut eq = StereoEq::new(&EqConfig::builder(pools()).build(), TEST_RATE);
 
-    assert_eq!(bands(take_layout(&mut eq, layout(3))), None);
-    assert_eq!(
-        bands(take_layout(&mut eq, layout(4))),
-        Some(3),
-        "the waiting one"
-    );
+    assert_eq!(bands(eq.take_layout(layout(3))), None);
+    assert_eq!(bands(eq.take_layout(layout(4))), Some(3), "the waiting one");
     cross_over(&mut eq);
-    assert_eq!(bands(take_layout(&mut eq, layout(5))), None);
+    assert_eq!(bands(eq.take_layout(layout(5))), None);
     cross_over(&mut eq);
-    assert_eq!(bands(take_layout(&mut eq, layout(6))), None);
+    assert_eq!(bands(eq.take_layout(layout(6))), None);
     cross_over(&mut eq);
     assert_eq!(
-        bands(take_layout(&mut eq, layout(7))),
+        bands(eq.take_layout(layout(7))),
         Some(4),
         "the one the last crossover retired"
     );
@@ -230,16 +226,10 @@ fn stereo_blocks_match_scalar_filters_through_gain_moves(#[case] count: usize) {
             &config,
             rate,
             Box::new(EqLayout::new(&config, &bands, rate).expect("stereo test layout")),
-        )
-        .expect("valid EQ layout");
-        let mut scalar_left =
-            ScalarIsolator::new(&config, &bands, rate.get()).expect("left filter");
-        let mut scalar_right =
-            ScalarIsolator::new(&config, &bands, rate.get()).expect("right filter");
-        for (block, frames) in [0, 1, 7, 127, 1024, 4096, 255, 256, 257]
-            .into_iter()
-            .enumerate()
-        {
+        );
+        let mut scalar_left = IsolatorEq::new(&config, &bands, rate.get()).expect("left filter");
+        let mut scalar_right = IsolatorEq::new(&config, &bands, rate.get()).expect("right filter");
+        for (block, frames) in [0, 1, 7, 127, 1024, 4096].into_iter().enumerate() {
             for band in 0..count {
                 let gain = match (block + band) % 3 {
                     0 => GainDb::MAX,
@@ -277,8 +267,8 @@ fn stereo_blocks_match_scalar_filters_through_gain_moves(#[case] count: usize) {
             let mut expected_left = left.clone();
             let mut expected_right = right.clone();
             for (left, right) in expected_left.iter_mut().zip(&mut expected_right) {
-                *left = scalar_left.process_sample(*left);
-                *right = scalar_right.process_sample(*right);
+                *left = scalar_left.process_frame([*left])[0];
+                *right = scalar_right.process_frame([*right])[0];
             }
             actual.process(&mut left, &mut right);
             assert!(
@@ -299,144 +289,163 @@ fn stereo_blocks_match_scalar_filters_through_gain_moves(#[case] count: usize) {
 }
 
 #[kithara::test]
-fn isolator_reset_and_retune_match_the_pre_move_scalar_state() {
+#[case(GainDb::DEFAULT, GainDb::DEFAULT, GainDb::MAX)]
+#[case(GainDb::DEFAULT, GainDb::MAX, GainDb::DEFAULT)]
+#[case(GainDb::MIN, GainDb::MIN, GainDb::DEFAULT)]
+#[case(GainDb::MIN, GainDb::DEFAULT, GainDb::MIN)]
+fn held_gain_program_preserves_another_bands_manual_pcm_transition(
+    #[case] held: GainDb,
+    #[case] initial: GainDb,
+    #[case] target: GainDb,
+) {
     let config = EqConfig::builder(pools()).build();
-    for count in [0, 1, 3, 10] {
-        let bands = generate_log_spaced_bands(count);
-        let mut actual = IsolatorEq::new(&config, &bands, 48_000).expect("isolator");
-        let mut expected = ScalarIsolator::new(&config, &bands, 48_000).expect("oracle");
-        for rate in [48_000, 44_100] {
-            actual.update_sample_rate(rate).expect("valid retune");
-            expected.update_sample_rate(rate);
-            for band in 0..count {
-                let gain = if band % 2 == 0 {
-                    GainDb::MAX
-                } else {
-                    GainDb::MIN
-                };
-                actual.set_gain(band, gain);
-                expected.set_gain(band, gain);
-            }
-            for input in [0.25, -0.5, 1.0, f32::MAX, f32::NAN, -0.0, f32::from_bits(1)]
-                .into_iter()
-                .chain(std::iter::repeat_n(0.0, 4096))
-            {
-                assert_eq!(
-                    actual.process_sample(input).to_bits(),
-                    expected.process_sample(input).to_bits()
-                );
-            }
-            actual.reset();
-            expected.reset();
-            for input in [0.25, -0.5, 1.0, 0.0] {
-                assert_eq!(
-                    actual.process_sample(input).to_bits(),
-                    expected.process_sample(input).to_bits()
-                );
-            }
-        }
-    }
-}
-
-#[kithara::test]
-fn isolator_reset_removes_history_before_the_next_nonflat_gain() {
-    let config = EqConfig::builder(pools()).build();
-    let bands = generate_log_spaced_bands(3);
-    let mut actual = IsolatorEq::new(&config, &bands, 48_000).expect("isolator");
-    actual.set_gain(0, GainDb::MAX);
-    actual.process_sample(1.0);
-    actual.reset();
-    let mut fresh = IsolatorEq::new(&config, &bands, 48_000).expect("fresh isolator");
-    actual.set_gain(1, GainDb::MIN);
-    fresh.set_gain(1, GainDb::MIN);
-    for _ in 0..512 {
-        assert_eq!(
-            actual.process_sample(0.0).to_bits(),
-            fresh.process_sample(0.0).to_bits()
-        );
-    }
-}
-
-#[kithara::test]
-fn a_layout_transition_preserves_pcm_and_the_retired_filters_final_state() {
-    let config = EqConfig::builder(pools()).build();
-    let old_bands = generate_log_spaced_bands(3);
-    let new_bands = generate_log_spaced_bands(10);
-    let mut old_left = ScalarIsolator::new(&config, &old_bands, TEST_RATE.get()).expect("old left");
-    let mut old_right =
-        ScalarIsolator::new(&config, &old_bands, TEST_RATE.get()).expect("old right");
-    let mut new_left = ScalarIsolator::new(&config, &new_bands, TEST_RATE.get()).expect("new left");
-    let mut new_right =
-        ScalarIsolator::new(&config, &new_bands, TEST_RATE.get()).expect("new right");
-    let mut actual = StereoEq::with_layout(&config, TEST_RATE, layout(3)).expect("valid EQ layout");
-    actual.set_gain(0, GainDb::MAX);
-    old_left.set_gain(0, GainDb::MAX);
-    old_right.set_gain(0, GainDb::MAX);
-    take_layout(&mut actual, layout(10));
-    actual.set_gain(2, GainDb::MIN);
-    new_left.set_gain(2, GainDb::MIN);
-    new_right.set_gain(2, GainDb::MIN);
-    let mut mix = kithara_dsp::param::MixDSP::new(
-        kithara_dsp::param::Mix::FULLY_DRY,
-        kithara_dsp::fade::FadeCurve::Linear,
-        config.smoothing(),
+    let mut bands = generate_log_spaced_bands(2);
+    bands[0].set_gain_db(held);
+    bands[1].set_gain_db(initial);
+    let mut actual = StereoEq::with_layout(
+        &config,
         TEST_RATE,
+        Box::new(EqLayout::new(&config, &bands, TEST_RATE).expect("program layout")),
     );
-    mix.set_mix(
-        kithara_dsp::param::Mix::FULLY_WET,
-        kithara_dsp::fade::FadeCurve::Linear,
+    let mut reference = StereoEq::with_layout(
+        &config,
+        TEST_RATE,
+        Box::new(EqLayout::new(&config, &bands, TEST_RATE).expect("manual layout")),
     );
-    for frames in [0, 1, 7, 255, 256, 257, 8192] {
-        let mut left: Vec<_> = [0.25, -0.5, f32::NAN, -0.0, f32::MIN_POSITIVE]
-            .into_iter()
-            .cycle()
-            .take(frames)
-            .collect();
-        let mut right = vec![0.125; frames + 3];
-        let mut expected_left = left.clone();
-        let mut expected_right = right.clone();
-        for (left, right) in expected_left.iter_mut().zip(&mut expected_right) {
-            let dry = (*left, *right);
-            let mut wet_left = [new_left.process_sample(*left)];
-            let mut wet_right = [new_right.process_sample(*right)];
-            if !mix.has_settled() {
-                let from_left = old_left.process_sample(dry.0);
-                let from_right = old_right.process_sample(dry.1);
-                mix.mix_dry_into_wet_stereo(
-                    &[from_left],
-                    &[from_right],
-                    &mut wet_left,
-                    &mut wet_right,
-                    1,
-                );
-            }
-            *left = wet_left[0];
-            *right = wet_right[0];
+    actual.set_gain(1, target);
+    reference.set_gain(1, target);
+    for frame in 0..1024 {
+        if frame > 0 {
+            actual
+                .advance_gains(&[[f64::from(f32::from(held))]], 1)
+                .expect("one explicit gain frame");
         }
+        let input = if frame % 3 == 0 { 0.375 } else { -0.25 };
+        let (mut left, mut right) = ([input], [-input * 0.5]);
+        let (mut expected_left, mut expected_right) = (left, right);
         actual.process(&mut left, &mut right);
+        reference.process(&mut expected_left, &mut expected_right);
         assert_eq!(
-            left.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
-            expected_left
-                .iter()
-                .map(|x| x.to_bits())
-                .collect::<Vec<_>>()
+            left[0].to_bits(),
+            expected_left[0].to_bits(),
+            "left {frame}"
         );
         assert_eq!(
-            right.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
-            expected_right
-                .iter()
-                .map(|x| x.to_bits())
-                .collect::<Vec<_>>()
+            right[0].to_bits(),
+            expected_right[0].to_bits(),
+            "right {frame}"
         );
-    }
-    assert!(mix.has_settled());
-    take_layout(&mut actual, layout(3));
-    actual.process(&mut [], &mut []);
-    let mut retired = take_layout(&mut actual, layout(2)).expect("the first layout is returned");
-    for input in [0.25, -0.5, 0.0] {
+        assert_eq!(actual.band_count(), 2);
         assert_eq!(
-            retired.left.process_sample(input).to_bits(),
-            old_left.process_sample(input).to_bits()
+            [actual.target_gain(0), actual.target_gain(1)],
+            [Some(held), Some(target)]
         );
     }
+}
+
+#[kithara::test]
+fn explicit_gain_has_no_second_ramp_at_routing_boundaries() {
+    let config = EqConfig::builder(pools()).build();
+    let mut eq = StereoEq::with_layout(&config, TEST_RATE, layout(1));
+    for gain in [GainDb::MAX, GainDb::DEFAULT, GainDb::MIN, GainDb::MAX] {
+        eq.advance_gains(&[[f64::from(f32::from(gain))]], 1)
+            .expect("one explicit gain frame");
+        let (mut left, mut right) = ([0.375; 7], [-0.125; 7]);
+        eq.process(&mut left, &mut right);
+        let linear = gain.linear();
+        let expected_left = if gain == GainDb::MIN {
+            0.0
+        } else {
+            0.375 * linear
+        };
+        let expected_right = if gain == GainDb::MIN {
+            0.0
+        } else {
+            -0.125 * linear
+        };
+        assert!(
+            left.iter()
+                .all(|value| value.to_bits() == expected_left.to_bits())
+        );
+        assert!(
+            right
+                .iter()
+                .all(|value| value.to_bits() == expected_right.to_bits())
+        );
+    }
+}
+
+#[kithara::test]
+#[case(GainDb::MAX)]
+#[case(GainDb::MIN)]
+fn an_explicit_value_takes_over_its_own_manual_routing_ramp(#[case] gain: GainDb) {
+    let config = EqConfig::builder(pools()).build();
+    let mut eq = StereoEq::with_layout(&config, TEST_RATE, layout(1));
+    let expected_left = if gain == GainDb::MIN {
+        0.0
+    } else {
+        0.375 * gain.linear()
+    };
+    let expected_right = if gain == GainDb::MIN {
+        0.0
+    } else {
+        -0.125 * gain.linear()
+    };
+    eq.set_gain(0, gain);
+    let (mut left, mut right) = ([0.375], [-0.125]);
+    eq.process(&mut left, &mut right);
+    assert_ne!(left[0].to_bits(), expected_left.to_bits());
+    eq.advance_gains(&[[f64::from(f32::from(gain))]], 1)
+        .expect("one explicit gain frame");
+    let (mut left, mut right) = ([0.375; 7], [-0.125; 7]);
+    eq.process(&mut left, &mut right);
+    assert!(
+        left.iter()
+            .all(|value| value.to_bits() == expected_left.to_bits())
+    );
+    assert!(
+        right
+            .iter()
+            .all(|value| value.to_bits() == expected_right.to_bits())
+    );
+}
+
+#[kithara::test]
+fn explicit_takeover_finishes_owned_routing_after_the_gain_has_settled() {
+    let rate = std::num::NonZeroU32::new(2).expect("exact half-step rate");
+    let config = EqConfig::builder(pools())
+        .smoothing(kithara_dsp::param::SmootherConfig {
+            smooth_seconds: 1.0,
+            settle_ratio: 0.25,
+        })
+        .build();
+    let mut eq = StereoEq::with_layout(
+        &config,
+        rate,
+        Box::new(EqLayout::new(&config, &generate_log_spaced_bands(1), rate).expect("layout")),
+    );
+    let gain = GainDb::checked(0.1).expect("small gain step");
+    let linear = gain.linear();
+    eq.set_gain(0, gain);
+    let (mut left, mut right) = ([0.375], [-0.125]);
+    eq.process(&mut left, &mut right);
+    assert_eq!(
+        left[0].to_bits(),
+        (0.375 * 0.5 + (0.375 * linear) * 0.5).to_bits(),
+        "the gain is settled but its routing is half dry"
+    );
+    assert_ne!(left[0].to_bits(), (0.375 * linear).to_bits());
+    eq.advance_gains(&[[f64::from(f32::from(gain))]], 1)
+        .expect("one explicit gain frame");
+    let (mut left, mut right) = ([0.375; 7], [-0.125; 7]);
+    eq.process(&mut left, &mut right);
+    assert!(
+        left.iter()
+            .all(|value| value.to_bits() == (0.375 * linear).to_bits())
+    );
+    assert!(
+        right
+            .iter()
+            .all(|value| value.to_bits() == (-0.125 * linear).to_bits())
+    );
 }

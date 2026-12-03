@@ -2,7 +2,7 @@ use std::num::{NonZeroU32, NonZeroUsize};
 
 use kithara_bufpool::{HasPool, SampleBuffer};
 use kithara_resampler::{
-    ResamplerBackend, ResamplerMode, ResamplerOptions, ResamplerSettings,
+    Resampler, ResamplerBackend, ResamplerMode, ResamplerOptions, ResamplerSettings,
     glide::{GlideBackend, GlideResampler},
 };
 use smallvec::SmallVec;
@@ -17,6 +17,20 @@ pub(crate) struct VarispeedElastic {
     resampler: GlideResampler,
     input: SmallVec<[SampleBuffer; 8]>,
     output: SmallVec<[SampleBuffer; 8]>,
+}
+
+impl VarispeedElastic {
+    pub(crate) fn capabilities_for<S>(
+        config: &ElasticConfig<S>,
+    ) -> Result<ElasticCapabilities, ElasticError> {
+        NonZeroUsize::new(config.channels()).ok_or(ElasticError::InvalidChannelCount)?;
+        NonZeroU32::new(config.sample_rate()).ok_or(ElasticError::InvalidSampleRate)?;
+        Ok(ElasticCapabilities::new(
+            config.shape(),
+            ElasticLatency::new(0, 0),
+            BackendCapabilities::RATE,
+        ))
+    }
 }
 
 impl ElasticEngine for VarispeedElastic {
@@ -73,15 +87,12 @@ impl ElasticEngine for VarispeedElastic {
             target.shrink_to_fit();
             output.push(target);
         }
+        let capabilities = Self::capabilities_for(&config)?;
         Ok(Self {
-            capabilities: ElasticCapabilities::new(
-                config.shape(),
-                ElasticLatency::new(0, 0),
-                BackendCapabilities::RATE,
-            ),
+            capabilities,
+            resampler,
             input,
             output,
-            resampler,
         })
     }
 
@@ -142,7 +153,6 @@ impl ElasticEngine for VarispeedElastic {
     }
 
     fn reset(&mut self) -> Result<(), ElasticError> {
-        use kithara_resampler::Resampler;
         self.resampler.reset();
         Ok(())
     }

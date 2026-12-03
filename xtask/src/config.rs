@@ -10,7 +10,60 @@ use anyhow::{Context, Result, bail};
 use kithara_devtools::{Ctx, common::project::ProjectConfig};
 use serde::{Deserialize, Serialize};
 
-use crate::consts;
+use crate::{ci::PipelineKind, consts};
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum CiCheckKind {
+    Validation,
+    PackageValidation,
+    EvidenceControl,
+    Publication,
+    Signing,
+    Provisioning,
+    Diagnostic,
+}
+
+impl CiCheckKind {
+    pub(crate) const fn validates(self) -> bool {
+        matches!(self, Self::Validation | Self::PackageValidation)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CiCheckSemantics {
+    pub(crate) kind: CiCheckKind,
+    pub(crate) acceptance: String,
+    pub(crate) automatic_kinds: Option<BTreeSet<String>>,
+    #[serde(default)]
+    pub(crate) capabilities: BTreeSet<String>,
+    #[serde(default)]
+    pub(crate) reports: BTreeSet<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CiExtraCheck {
+    pub(crate) semantics: CiCheckSemantics,
+    pub(crate) platforms: BTreeSet<String>,
+    pub(crate) kinds: BTreeSet<String>,
+    pub(crate) owner: String,
+    pub(crate) sources: BTreeSet<String>,
+    #[serde(default)]
+    pub(crate) needs: BTreeSet<String>,
+    #[serde(default)]
+    pub(crate) parameters: BTreeSet<String>,
+    pub(crate) timeout_minutes: Option<u32>,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct CiPlanningConfig {
+    pub(crate) residuals: BTreeMap<String, CiExtraCheck>,
+    pub(crate) dedicated: BTreeMap<String, CiExtraCheck>,
+    pub(crate) bindings: BTreeMap<String, BTreeSet<String>>,
+}
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -29,6 +82,7 @@ pub(crate) struct CiProjectConfig {
     pub(crate) pins: PathBuf,
     pub(crate) pr_review_line_limit: Option<NonZeroU64>,
     pub(crate) lanes: BTreeMap<String, CiLaneConfig>,
+    pub(crate) planning: CiPlanningConfig,
     pub(crate) verdict: CiVerdictConfig,
     /// How long a lane slot keeps a build unit its builds stopped using,
     /// counted back from the slot's latest use.
@@ -41,6 +95,7 @@ impl Default for CiProjectConfig {
             pins: PathBuf::new(),
             pr_review_line_limit: None,
             lanes: BTreeMap::new(),
+            planning: CiPlanningConfig::default(),
             verdict: CiVerdictConfig::default(),
             lane_unit_window_hours: consts::LANE_UNIT_WINDOW_HOURS,
         }
@@ -58,15 +113,16 @@ pub(crate) struct CiVerdictConfig {
 
 /// A CI lane that is nothing but the work it asks the executor for. Lanes that
 /// need more than parameters keep a function; this is what the rest are.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct CiLaneConfig {
+    pub(crate) semantics: Option<CiCheckSemantics>,
     /// The shared cache the lane leases, named the way the runner tags are.
     pub(crate) cache_group: String,
     /// How the lane names itself when it refuses a platform.
     pub(crate) label: String,
-    /// Every operating system the lane runs on. GitHub fan-out requires Linux;
-    /// lanes needing a dedicated pool opt out through `kinds_github`.
+    /// Every operating system the lane runs on. Either provider runs it on a
+    /// pool of that system, when the provider has one enabled.
     #[serde(deserialize_with = "one_or_many")]
     pub(crate) os: Vec<String>,
     pub(crate) tools: Vec<String>,
@@ -79,6 +135,8 @@ pub(crate) struct CiLaneConfig {
     pub(crate) left_behind_by: String,
     pub(crate) program: String,
     pub(crate) steps: Vec<CiLaneStep>,
+    /// Packages selected by the lane's interpreter test command.
+    pub(crate) test_packages: Vec<String>,
     /// Pipeline kinds this lane refuses rather than runs. A lane that is not
     /// scheduled in a pipeline never reaches this; one that is scheduled and
     /// declines has to say so where the schedule can be read against it.
@@ -87,14 +145,16 @@ pub(crate) struct CiLaneConfig {
     /// a workflow each, because five workflows differing by one string is the
     /// duplication this catalog exists to remove.
     pub(crate) role: String,
-    /// Pipeline kinds this lane runs in. Empty means the lane is reachable
+    /// Pipeline kinds GitLab runs this lane in. Every lane has a job on both
+    /// providers; these two lists decide which of them runs it, so load is
+    /// split between their pools. Empty on both means the lane is reachable
     /// only by name, through a dispatch that asks for it.
-    pub(crate) kinds: Vec<String>,
-    /// The GitHub fleet's answer where it honestly differs from `kinds`: 25
-    /// runners on one host buy a check per push that a single Mac mini can
-    /// only afford weekly. Omission uses `kinds`; an empty list leaves the
-    /// lane to its dedicated workflow.
-    pub(crate) kinds_github: Option<Vec<String>>,
+    pub(crate) kinds_gitlab: Vec<String>,
+    /// Pipeline kinds GitHub runs this lane in. Empty turns the GitHub copy off.
+    pub(crate) kinds_github: Vec<String>,
+    /// Changed paths that schedule this lane in a narrowing pipeline. Full
+    /// pipeline kinds and explicit lane requests ignore this filter.
+    pub(crate) path_globs: Vec<String>,
     /// A stable GitHub runner label for lanes whose persistent build cache
     /// must stay on one runner slot. Empty keeps the lane on the shared pool.
     pub(crate) github_runner: Option<String>,
@@ -107,6 +167,10 @@ pub(crate) struct CiLaneConfig {
     /// branch. The client's credentials select the bucket on either host.
     #[serde(default)]
     pub(crate) publishes_sources: bool,
+    /// Whether this lane runs only for ready pull requests (`merge-request`)
+    /// and stays off draft branch pushes (`branch`).
+    #[serde(default)]
+    pub(crate) ready_only: bool,
     pub(crate) timeout_minutes: u32,
     /// Whether the lane reads the history of the commit it checks out, as a
     /// comparison against an earlier revision does. Without it the lane runs
@@ -118,13 +182,6 @@ pub(crate) struct CiLaneConfig {
     /// Lanes whose artifacts this one consumes. A lane with needs runs after
     /// them and only when at least one of them was selected.
     pub(crate) needs: Vec<String>,
-}
-
-impl CiLaneConfig {
-    /// Whether the shared Linux fan-out can carry the lane.
-    pub(crate) fn runs_on_linux(&self) -> bool {
-        self.os.iter().any(|os| os == "linux")
-    }
 }
 
 fn one_or_many<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
@@ -143,7 +200,63 @@ where
     })
 }
 
-#[derive(Debug, Default, Deserialize)]
+/// What a lane has left to run in a ready verification that follows its
+/// draft's passed run of the same merge.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum AfterDraft {
+    /// The draft ran another plan, or none: the lane runs whole.
+    Whole,
+    /// The draft ran the same plan, and its suites the draft scope of it: the
+    /// lane runs again with each suite less that scope.
+    Rest,
+    /// The draft ran the same plan and nothing in it narrows to a scope.
+    Nothing,
+}
+
+impl CiLaneConfig {
+    pub(crate) fn after_draft(&self) -> AfterDraft {
+        let draft = PipelineKind::Branch.name();
+        let ready = PipelineKind::Quarantine.name();
+        if !self.kinds_gitlab.iter().any(|kind| kind == draft)
+            || self
+                .steps
+                .iter()
+                .any(|step| step.args_in(draft) != step.args_in(ready))
+        {
+            return AfterDraft::Whole;
+        }
+        if self
+            .steps
+            .iter()
+            .any(|step| step.suite_request(self, step.args_in(ready)).is_some())
+        {
+            AfterDraft::Rest
+        } else {
+            AfterDraft::Nothing
+        }
+    }
+
+    /// Whether a change of `changed` paths reaches what the lane checks: any
+    /// change does, unless the lane names the paths it reads.
+    pub(crate) fn scheduled_by(&self, name: &str, changed: &[String]) -> Result<bool> {
+        if self.path_globs.is_empty() {
+            return Ok(true);
+        }
+        for glob in &self.path_globs {
+            let glob = glob::Pattern::new(glob)
+                .with_context(|| format!("invalid path glob for CI lane `{name}`"))?;
+            if changed
+                .iter()
+                .any(|path| glob.matches_path(Path::new(path)))
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct CiLaneStep {
     pub(crate) args: Vec<String>,
@@ -188,16 +301,65 @@ impl CiLaneStep {
             _ => None,
         }
     }
+
+    pub(crate) fn miri_request<'a>(
+        &self,
+        lane: &CiLaneConfig,
+        args: &'a [String],
+    ) -> Option<&'a [String]> {
+        let program = self.program.as_deref().unwrap_or(lane.program.as_str());
+        match args {
+            [test, miri, request @ ..] if program == "just" && test == "test" && miri == "miri" => {
+                Some(request)
+            }
+            _ => None,
+        }
+    }
 }
 
-/// What a lane leaves for a human or a later lane to read.
+/// What a lane leaves for a human or a later lane to read: a `path` in the
+/// checkout, or a `report` the executor writes for this job alone.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CiLaneArtifact {
     pub(crate) name: String,
-    pub(crate) path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) path: Option<String>,
+    /// The lane's executor captures this report in a fresh directory: in a
+    /// GitHub job under the job's `RUNNER_TEMP`, where the job's own copy is
+    /// made before the build the lane ran in is released; anywhere else in
+    /// that build.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) report: Option<LaneReport>,
     #[serde(default)]
     pub(crate) when: ArtifactWhen,
+}
+
+impl CiLaneArtifact {
+    /// Whether a lane that ended this way leaves the artifact.
+    pub(crate) fn wanted(&self, failed: bool) -> bool {
+        match self.when {
+            ArtifactWhen::Always => true,
+            ArtifactWhen::Failure => failed,
+        }
+    }
+}
+
+/// A report only the executor can capture for one job.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum LaneReport {
+    /// The `chromedriver` log and the wrapper's network logs.
+    Chromium,
+}
+
+impl LaneReport {
+    /// The name the catalog and the workflow call this report by.
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Chromium => "chromium",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
@@ -209,7 +371,7 @@ pub(crate) enum ArtifactWhen {
 }
 
 /// A tool command that must succeed before the lane can build.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct CiLaneCheck {
     pub(crate) args: Vec<String>,
@@ -253,22 +415,6 @@ impl CiProjectConfig {
             {
                 bail!("ext.ci.lanes.{name}.os must be linux, macos or windows, got `{os}`");
             }
-            // `kinds_github` is a statement that GitHub schedules this lane, and
-            // GitHub's fan-out reaches one pool. A lane excluding Linux
-            // would be refused at selection and never run, which is a lane
-            // declared into a schedule it cannot reach - the failure this
-            // catalog exists to make impossible, not one to restate quietly.
-            if lane
-                .kinds_github
-                .as_ref()
-                .is_some_and(|kinds| !kinds.is_empty())
-                && !lane.runs_on_linux()
-            {
-                bail!(
-                    "ext.ci.lanes.{name}.kinds_github schedules a `{}` lane, and the GitHub fleet is Linux",
-                    lane.os.join(" or ")
-                );
-            }
             if lane.github_runner.as_deref().is_some_and(str::is_empty) {
                 bail!("ext.ci.lanes.{name}.github_runner must not be empty");
             }
@@ -292,10 +438,18 @@ impl CiProjectConfig {
             if lane.label.is_empty() {
                 bail!("ext.ci.lanes.{name} must carry a label to refuse under");
             }
+            for pattern in &lane.path_globs {
+                glob::Pattern::new(pattern).with_context(|| {
+                    format!("ext.ci.lanes.{name}.path_globs contains an invalid glob")
+                })?;
+            }
             for check in &lane.checks {
                 if check.tool.is_empty() {
                     bail!("ext.ci.lanes.{name}.checks must name a tool");
                 }
+            }
+            if let Some(artifact) = &lane.artifact {
+                validate_artifact(name, lane, artifact)?;
             }
             if !lane.left_behind.is_empty() && lane.left_behind_by.is_empty() {
                 bail!("ext.ci.lanes.{name} must name the job its left_behind paths come from");
@@ -311,16 +465,39 @@ impl CiProjectConfig {
                 );
             }
             for (field, listed) in [
-                ("kinds", lane.kinds.as_slice()),
-                (
-                    "kinds_github",
-                    lane.kinds_github.as_deref().unwrap_or_default(),
-                ),
+                ("kinds_gitlab", lane.kinds_gitlab.as_slice()),
+                ("kinds_github", lane.kinds_github.as_slice()),
             ] {
                 for kind in listed {
                     if !consts::PIPELINE_KINDS.contains(&kind.as_str()) {
                         bail!("ext.ci.lanes.{name}.{field} names unknown kind `{kind}`");
                     }
+                }
+            }
+            if let Some(kind) = consts::REVIEW_KINDS.iter().find(|kind| {
+                lane.kinds_gitlab.iter().any(|listed| listed == *kind)
+                    && lane.kinds_github.iter().any(|listed| listed == *kind)
+            }) {
+                bail!("ext.ci.lanes.{name} runs review kind `{kind}` on both providers");
+            }
+            if lane.ready_only {
+                let has_merge_request = lane
+                    .kinds_github
+                    .iter()
+                    .chain(&lane.kinds_gitlab)
+                    .any(|kind| kind == "merge-request");
+                if !has_merge_request {
+                    bail!(
+                        "ext.ci.lanes.{name} sets ready_only but does not schedule `merge-request`"
+                    );
+                }
+                if lane
+                    .kinds_github
+                    .iter()
+                    .chain(&lane.kinds_gitlab)
+                    .any(|kind| kind == "branch")
+                {
+                    bail!("ext.ci.lanes.{name} sets ready_only and must not schedule `branch`");
                 }
             }
             if lane.timeout_minutes == 0 {
@@ -365,6 +542,20 @@ impl CiProjectConfig {
             );
         }
         Ok(())
+    }
+}
+
+/// An artifact comes from one place. Only a GitHub job hands a captured
+/// report to a later step; a GitLab pipeline would run the lane and lose it.
+fn validate_artifact(name: &str, lane: &CiLaneConfig, artifact: &CiLaneArtifact) -> Result<()> {
+    match (&artifact.path, artifact.report) {
+        (Some(path), None) if !path.is_empty() => Ok(()),
+        (None, Some(_)) if lane.kinds_gitlab.is_empty() => Ok(()),
+        (None, Some(_)) => bail!(
+            "ext.ci.lanes.{name}.artifact.report reaches a later step only in a GitHub job, and \
+             GitLab does not run one; the lane must leave `kinds_gitlab` empty"
+        ),
+        _ => bail!("ext.ci.lanes.{name}.artifact must name either a non-empty path or a report"),
     }
 }
 
@@ -432,7 +623,7 @@ impl KitharaExt {
         Self::from_project_config(&config)
     }
 
-    fn from_project_config(config: &ProjectConfig) -> Result<Self> {
+    pub(crate) fn from_project_config(config: &ProjectConfig) -> Result<Self> {
         toml::Value::Table(config.ext.clone())
             .try_into()
             .context("parse project config [ext]")
@@ -920,6 +1111,63 @@ timeout_minutes = 30
         assert!(format!("{error:#}").contains("freshness"), "{error:#}");
     }
 
+    /// An artifact comes from a checkout path or from a report `ci lane`
+    /// captures, never both or neither, and GitLab runs no lane with a report.
+    #[test]
+    fn an_artifact_names_one_source_and_a_report_stays_off_gitlab() {
+        let validate = |keys: &str| {
+            KitharaExt::from_ctx(&lane_config(
+                keys,
+                r#"{ args = ["test", "wasm"], label = "suite" }"#,
+            ))
+            .expect("parse kithara extension")
+            .ci
+            .validate()
+        };
+        let parsed = KitharaExt::from_ctx(&lane_config(
+            r#"artifact = { name = "driver", report = "chromium", when = "failure" }"#,
+            r#"{ args = ["test", "wasm"], label = "suite" }"#,
+        ))
+        .expect("parse kithara extension");
+        let artifact = parsed.ci.lanes["suite"]
+            .artifact
+            .as_ref()
+            .expect("the lane names its artifact");
+        assert_eq!(artifact.report, Some(super::LaneReport::Chromium));
+        assert_eq!(artifact.path, None);
+        assert_eq!(
+            serde_json::to_value(super::LaneReport::Chromium).expect("serialize a report"),
+            super::LaneReport::Chromium.name(),
+            "the matrix carries a report under the name its executor ends a copy with"
+        );
+
+        validate(r#"artifact = { name = "driver", report = "chromium", when = "failure" }"#)
+            .expect("a GitHub-only lane captures a report");
+        validate(r#"artifact = { name = "log", path = "target/log" }"#)
+            .expect("a checkout path is an artifact");
+        for (keys, refusal) in [
+            (
+                r#"artifact = { name = "driver", path = "target/log", report = "chromium" }"#,
+                "either a non-empty path or a report",
+            ),
+            (
+                r#"artifact = { name = "driver" }"#,
+                "either a non-empty path or a report",
+            ),
+            (
+                r#"artifact = { name = "driver", path = "" }"#,
+                "either a non-empty path or a report",
+            ),
+            (
+                "kinds_gitlab = [\"main\"]\nartifact = { name = \"driver\", report = \"chromium\" }",
+                "GitLab does not run",
+            ),
+        ] {
+            let error = validate(keys).expect_err(keys);
+            assert!(format!("{error:#}").contains(refusal), "{keys}: {error:#}");
+        }
+    }
+
     /// A rebuild check repeats a `just test run` step building only; any other
     /// step has no cargo status lines to read.
     #[test]
@@ -1025,11 +1273,10 @@ steps = ["nightly_retained"]
         assert_eq!(nightly.steps, vec![PublishStep::NightlyRetained]);
     }
 
-    // A lane that names a machine and then declares GitHub schedules it is two
-    // statements that cannot both be true. Selection refuses the lane silently,
-    // so the catalog says the lane runs nightly and nothing ever runs it.
+    // Both providers carry every lane, so a macOS lane may name GitHub kinds:
+    // GitHub runs it once it has an enabled macOS pool.
     #[test]
-    fn a_lane_off_the_github_fleet_may_not_declare_a_github_schedule() {
+    fn a_macos_lane_may_declare_a_github_schedule() {
         let ctx = ctx_from_config(
             r#"
 [ext.ci]
@@ -1042,21 +1289,17 @@ os = "macos"
 program = "just"
 steps = [{ args = ["test"], label = "suite" }]
 role = "platforms"
-kinds = ["nightly"]
+kinds_gitlab = ["nightly"]
 kinds_github = ["nightly"]
 timeout_minutes = 30
 "#,
         );
 
-        let error = KitharaExt::from_ctx(&ctx)
+        KitharaExt::from_ctx(&ctx)
             .expect("parse kithara extension")
             .ci
             .validate()
-            .expect_err("a macOS lane may not claim a GitHub schedule");
-        assert!(
-            error.to_string().contains("the GitHub fleet is Linux"),
-            "the error must name the fleet: {error}"
-        );
+            .expect("a macOS lane may name GitHub kinds");
     }
 
     #[test]
@@ -1133,7 +1376,7 @@ os = ["macos", "linux"]
 program = "just"
 steps = [{ args = ["test"], label = "suite" }]
 role = "platforms"
-kinds = ["nightly"]
+kinds_gitlab = ["nightly"]
 timeout_minutes = 30
 "#,
         );
@@ -1143,7 +1386,7 @@ timeout_minutes = 30
             .ci;
         ci.validate().expect("a lane may run on two machines");
         assert_eq!(ci.lanes["device"].os, ["macos", "linux"]);
-        assert!(ci.lanes["device"].runs_on_linux());
+        assert!(ci.lanes["device"].os.iter().any(|os| os == "linux"));
     }
 
     /// The compiler cache keys every compilation on each `CARGO_*` value, so a
@@ -1492,21 +1735,21 @@ lane_unit_window_hours = 0
     }
 
     #[test]
-    fn github_membership_parsing_keeps_absence_empty_and_nonempty_distinct() {
+    fn each_provider_reads_only_its_own_membership() {
         for (declaration, expected) in [
-            ("", None),
-            ("kinds_github = []", Some(Vec::new())),
+            ("", Vec::new()),
+            ("kinds_github = []", Vec::new()),
             (
                 "kinds_github = [\"main\", \"nightly\"]",
-                Some(vec!["main".to_owned(), "nightly".to_owned()]),
+                vec!["main".to_owned(), "nightly".to_owned()],
             ),
         ] {
             let lane: super::CiLaneConfig = toml::from_str(&format!(
-                "kinds = [\"weekly\"]\nhistory = true\n{declaration}\n"
+                "kinds_gitlab = [\"weekly\"]\nhistory = true\n{declaration}\n"
             ))
             .expect("the lane parses");
             assert_eq!(lane.kinds_github, expected);
-            assert_eq!(lane.kinds, ["weekly"]);
+            assert_eq!(lane.kinds_gitlab, ["weekly"]);
             assert!(lane.history);
         }
     }
@@ -1525,7 +1768,7 @@ os = "macos"
 program = "just"
 steps = [{ args = ["test"], label = "suite" }]
 role = "platforms"
-kinds = ["weekly"]
+kinds_gitlab = ["weekly"]
 kinds_github = []
 timeout_minutes = 30
 history = true
@@ -1535,7 +1778,7 @@ history = true
             .expect("parse kithara extension")
             .ci;
         ci.validate().expect("GitLab owns the macOS schedule");
-        assert_eq!(ci.lanes["apple-thing"].kinds_github, Some(Vec::new()));
+        assert!(ci.lanes["apple-thing"].kinds_github.is_empty());
         assert!(ci.lanes["apple-thing"].history);
     }
 
@@ -1553,7 +1796,7 @@ os = "linux"
 program = "just"
 steps = [{ args = ["test"], label = "suite" }]
 role = "gate"
-kinds = ["weekly"]
+kinds_gitlab = ["weekly"]
 kinds_github = ["unknown"]
 timeout_minutes = 30
 "#,
@@ -1569,5 +1812,59 @@ timeout_minutes = 30
                 .contains("kinds_github names unknown kind"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn a_review_kind_belongs_to_one_provider() {
+        let ctx = ctx_from_config(
+            r#"
+[ext.ci]
+pins = "ci-pins.toml"
+
+[ext.ci.lanes.suite]
+cache_group = "linux"
+label = "Linux"
+os = "linux"
+program = "just"
+steps = [{ args = ["test"], label = "suite" }]
+role = "gate"
+kinds_gitlab = ["quarantine", "main"]
+kinds_github = ["main", "quarantine"]
+timeout_minutes = 30
+"#,
+        );
+        let error = KitharaExt::from_ctx(&ctx)
+            .expect("parse kithara extension")
+            .ci
+            .validate()
+            .expect_err("one review kind on both providers verifies a change twice");
+        assert_eq!(
+            error.to_string(),
+            "ext.ci.lanes.suite runs review kind `quarantine` on both providers"
+        );
+    }
+
+    #[test]
+    fn ready_only_requires_merge_request_without_branch() {
+        let validate = |kinds: &str| {
+            let toml = format!(
+                "[ext.ci]\npins = \"ci-pins.toml\"\n[ext.ci.lanes.doc]\ncache_group = \"linux\"\n\
+                 label = \"Linux\"\nos = \"linux\"\nprogram = \"just\"\n\
+                 steps = [{{ args = [\"test\"], label = \"doc\" }}]\nrole = \"gate\"\n\
+                 ready_only = true\nkinds_gitlab = []\nkinds_github = {kinds}\ntimeout_minutes = 30\n"
+            );
+            KitharaExt::from_ctx(&ctx_from_config(&toml))
+                .expect("parse ready_only config")
+                .ci
+                .validate()
+        };
+
+        validate("[\"main\", \"merge-request\", \"nightly\"]").expect("valid ready_only config");
+        let b = validate("[\"branch\", \"merge-request\"]").expect_err("branch");
+        let bs = b.to_string();
+        assert!(bs.contains("must not schedule `branch`"), "{bs}");
+        let m = validate("[\"main\"]").expect_err("merge-request");
+        let ms = m.to_string();
+        assert!(ms.contains("does not schedule `merge-request`"), "{ms}");
     }
 }

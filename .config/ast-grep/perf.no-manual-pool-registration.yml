@@ -2,8 +2,9 @@ id: perf.no-manual-pool-registration
 message: |
   Implementing typed pool registration by hand can attach forged slots or
   detach them from the owning region budget. Declare registrations only with
-  `pool_schema!`; its generated `HasPool<K>` implementations preserve region
-  provenance and keep unregistered keys as compile-time errors.
+  `#[derive(Pool)]` over private `PoolSlot<K>` fields; its generated
+  `HasPool<K>` implementations preserve region provenance and keep
+  unregistered keys as compile-time errors.
 severity: error
 language: Rust
 files:
@@ -12,6 +13,17 @@ files:
 ignores:
   - crates/kithara-bufpool/**
   - crates/kithara-devtools/**
+  - crates/kithara-devtools-arch/**
+  - crates/kithara-devtools-context/**
+  - crates/kithara-devtools-idioms/**
+  - crates/kithara-devtools-perf/**
+  - crates/kithara-devtools-quality/**
+  - crates/kithara-devtools-ratchet/**
+  - crates/kithara-devtools-similarity/**
+  - crates/kithara-devtools-stress/**
+  - crates/kithara-devtools-style/**
+  - crates/kithara-devtools-test/**
+  - crates/kithara-devtools-viz/**
   - crates/kithara-test-macros/**
   - crates/kithara-test-utils/**
   - crates/kithara-workspace-hack/**

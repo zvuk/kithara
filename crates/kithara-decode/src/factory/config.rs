@@ -80,7 +80,7 @@ mod tests {
 
     type TestDecoderConfig = DecoderConfig<NoResamplerBackend, TestPools>;
 
-    #[kithara::test]
+    #[kithara::test(platform = all)]
     fn decoder_config_selects_the_expected_backend() {
         let config: TestDecoderConfig = TestDecoderConfig::builder().pools(pools()).build();
         #[cfg(android_backend)]
@@ -101,7 +101,7 @@ mod tests {
     }
 
     #[cfg(apple_backend)]
-    #[kithara::test]
+    #[kithara::test(platform = apple)]
     fn decoder_config_custom_apple_backend_preserves_fields() {
         let handle = Arc::new(AtomicU64::new(1000));
         let builder = TestDecoderConfig::builder()

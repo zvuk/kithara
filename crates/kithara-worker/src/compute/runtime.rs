@@ -19,17 +19,28 @@ pub(crate) struct ComputeRuntime {
 }
 
 impl ComputeRuntime {
-    pub(crate) fn new(config: WorkerConfig) -> Self {
+    pub(crate) fn new(
+        config: WorkerConfig,
+        #[cfg(not(target_arch = "wasm32"))] threads: Arc<crate::threads::Threads>,
+    ) -> Self {
         Self {
-            budget: Arc::new(Budget::default()),
-            pool: ComputePool::new(),
             config,
+            budget: Arc::new(Budget::default()),
+            pool: ComputePool::new(
+                #[cfg(not(target_arch = "wasm32"))]
+                threads,
+            ),
         }
     }
 
     #[cfg(all(test, not(target_arch = "wasm32")))]
     pub(crate) const fn pool(&self) -> &ComputePool {
         &self.pool
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn stop(&self) {
+        self.pool.stop();
     }
 
     pub(crate) fn submit<T, F>(

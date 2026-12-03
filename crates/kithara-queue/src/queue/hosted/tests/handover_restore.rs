@@ -1,10 +1,11 @@
 use kithara_command::{Batch, Port, Receipt};
-use kithara_play::{DeckEvent, DeckMixSettingsChange, Position, TrackCommand};
+use kithara_play::{Bound, DeckEvent, DeckMixSettingsChange, Position, TrackCommand};
 use kithara_render::bridge::{DeckProtocol, PlaybackFault, Slot, SlotState};
+use kithara_worker::Worker;
 
 use super::*;
 use crate::{
-    AdvanceReason, QueueSettingsChange, Transition,
+    AdvanceReason, CrossfadeSettings, QueueSettingsChange, Transition,
     mock::{fixture_uri, seed_fixture},
 };
 
@@ -12,16 +13,168 @@ struct HandoverRig {
     queue: Queue<TestPools>,
     deck: mock::DeckRig<TestPools>,
     loader: mock::DeckRig<TestPools>,
-    dir: TestTempDir,
+    dir: QueueFixture,
     ids: [TrackId; 3],
     last_lane: Option<kithara_render::LaneId>,
 }
 
+#[kithara::test(tokio)]
+#[case::applied_before_cancel(true)]
+#[case::withdrawn_before_apply(false)]
+async fn a_source_change_follows_its_native_receipt_after_selection_changes(
+    #[by_ref] worker_owner: &WorkerOwner,
+    #[case] applied_before_cancel: bool,
+) {
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
+    let id = rig.ids[0];
+    let before = rig.queue.control().current().unwrap().url;
+    let alternate = fixture_uri(rig.dir.path(), "alternate.wav");
+    seed_fixture(
+        rig.queue.config.store.as_ref().unwrap(),
+        &alternate,
+        kithara_test_fixtures::assets::fixed_constant_wav_cd_half_1024().bytes(),
+    );
+    rig.apply(QueueCommand::ReplaceSource {
+        id,
+        source: alternate.clone().into(),
+    })
+    .unwrap();
+    rig.load(0, 64.295).await;
+    let pending = rig
+        .queue
+        .pending_handover
+        .expect("native source entry submitted");
+    assert!(matches!(
+        rig.apply(QueueCommand::Seek { to: Position::ZERO }),
+        Err(PlayError::NotReady)
+    ));
+    let receipts = if applied_before_cancel {
+        rig.deck.block(SessionFrame::new(128), 0.0).unwrap()
+    } else {
+        Vec::new()
+    };
+    rig.select(1, Transition::None).unwrap();
+    assert!(rig.queue.tracks.is_changing_source(id));
+    let receipts = if applied_before_cancel {
+        receipts
+    } else {
+        rig.deck.block(SessionFrame::new(128), 0.0).unwrap()
+    };
+    let entry = receipts
+        .iter()
+        .find(|receipt| receipt.seq() == pending.seq)
+        .unwrap();
+    assert_eq!(
+        matches!(entry.outcome(), Outcome::Applied { .. }),
+        applied_before_cancel
+    );
+    rig.settle(receipts);
+    assert!(!rig.queue.tracks.is_changing_source(id));
+    assert_eq!(
+        rig.queue.control().track(id).unwrap().url,
+        if applied_before_cancel {
+            Some(alternate)
+        } else {
+            before
+        }
+    );
+    assert!(rig.queue.pending_handover.is_none());
+    assert_eq!(rig.queue.target.unwrap().to, rig.ids[1]);
+    rig.finish().await;
+}
+
+#[kithara::test(tokio)]
+async fn a_changed_source_shows_its_latest_known_end(#[by_ref] worker_owner: &WorkerOwner) {
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
+    let id = rig.ids[0];
+    assert_eq!(rig.current_end(Some(64.295)), Some(64.295));
+    let alternate = fixture_uri(rig.dir.path(), "alternate.wav");
+    seed_fixture(
+        rig.queue.config.store.as_ref().unwrap(),
+        &alternate,
+        kithara_test_fixtures::assets::fixed_constant_wav_cd_half_1024().bytes(),
+    );
+    rig.apply(QueueCommand::ReplaceSource {
+        id,
+        source: alternate.clone().into(),
+    })
+    .unwrap();
+    rig.load(0, 64.295).await;
+    let receipts = rig.deck.block(SessionFrame::new(128), 0.0).unwrap();
+    rig.settle(receipts);
+    assert_eq!(rig.queue.control().track(id).unwrap().url, Some(alternate));
+    // The replacement fixture holds 1024 frames at 44.1 kHz.
+    let committed = Some(Duration::from_nanos(1024 * 1_000_000_000 / 44_100).as_secs_f64());
+    rig.queue.publish();
+    assert_eq!(
+        rig.queue.control().duration_seconds(),
+        committed,
+        "the replacement's own end replaces the transferred one",
+    );
+    assert_eq!(rig.current_end(None), committed, "no older end resurfaces");
+    assert_eq!(rig.current_end(Some(70.0)), Some(70.0), "own end wins");
+    assert_eq!(
+        rig.current_end(None),
+        Some(70.0),
+        "the old end stays replaced"
+    );
+
+    rig.select(1, Transition::None).unwrap();
+    rig.load(1, 50.0).await;
+    crate::mock::finish(&mut rig.queue, &mut rig.deck);
+    assert_eq!(rig.queue.current, Some(rig.ids[1]));
+    assert_eq!(
+        rig.current_end(None),
+        Some(50.0),
+        "another item shows only its own end"
+    );
+    rig.finish().await;
+}
+
 impl HandoverRig {
+    /// Publishes the current track after its slot reports `end` as its own
+    /// media end, returning the duration the queue shows.
+    #[track_caller]
+    fn current_end(&mut self, end: Option<f64>) -> Option<f64> {
+        let current = self.queue.active_current_index().expect("current track");
+        let slot = self.queue.active.get(current).expect("current track").slot;
+        let slots = &mut self.queue.deck.mixer.slots;
+        let declared = slots
+            .iter()
+            .find_map(|snapshot| snapshot.source)
+            .expect("declared fixture source");
+        slots[usize::from(slot.get())].source = Some(AudioChunkInfo {
+            media_end: end.map(Duration::from_secs_f64),
+            ..declared
+        });
+        with_outbox(&mut self.queue, &mut self.deck, |queue, out| {
+            queue
+                .active
+                .get_mut(current)
+                .expect("current track")
+                .track
+                .tick(SessionFrame::new(384), out);
+        });
+        self.queue.publish();
+        self.queue.control().duration_seconds()
+    }
+
+    async fn finish(self) {
+        let Self {
+            queue,
+            deck,
+            loader,
+            dir,
+            ..
+        } = self;
+        drop((queue, deck, loader));
+        dir.finish().await;
+    }
+
     fn on_pass<Value>(
         &mut self,
         now: SessionFrame,
-        run: impl FnOnce(&mut Queue<TestPools>, &mut Outbox<'_, TestPools>) -> Value,
+        run: impl FnOnce(&mut Queue<TestPools>, &mut Outbox<'_>) -> Value,
     ) -> Value {
         let output = mock::output(None).get();
         let deck = self.queue.deck.mixer.clone();
@@ -50,7 +203,9 @@ impl HandoverRig {
                 When::Next,
                 Batch {
                     basis: Vec::new(),
-                    commands: vec![DeckPart::Mix(DeckMixSettingsChange::Level(0.5))],
+                    commands: vec![DeckPart::Mix(DeckMixSettingsChange::Crossfader(
+                        kithara_play::CrossfaderGain::MIN,
+                    ))],
                 },
             )
             .expect("unrelated native sequence")
@@ -76,24 +231,29 @@ impl HandoverRig {
     }
 
     #[kithara::hang_watchdog(timeout = Duration::from_secs(1))]
-    async fn playing() -> Self {
+    async fn playing(worker: &Worker) -> Self {
         hang_tick!();
-        let rig = Self::playing_with_sources(["item-1.wav", "item-2.wav", "item-3.wav"]).await;
+        let rig =
+            Self::playing_with_sources(worker, ["item-1.wav", "item-2.wav", "item-3.wav"]).await;
         hang_reset!();
         rig
     }
 
     #[kithara::flash(io)]
     #[kithara::hang_watchdog(timeout = Duration::from_secs(1))]
-    async fn playing_with_sources(names: [&str; 3]) -> Self {
-        Self::playing_with_config(names, DeckMixerConfig::default()).await
+    async fn playing_with_sources(worker: &Worker, names: [&str; 3]) -> Self {
+        Self::playing_with_config(worker, names, DeckMixerConfig::default()).await
     }
 
     #[kithara::flash(io)]
     #[kithara::hang_watchdog(timeout = Duration::from_secs(1))]
-    async fn playing_with_config(names: [&str; 3], config: DeckMixerConfig) -> Self {
+    async fn playing_with_config(
+        worker: &Worker,
+        names: [&str; 3],
+        config: DeckMixerConfig,
+    ) -> Self {
         hang_tick!();
-        let (mut queue, _, dir) = empty_queue();
+        let (mut queue, _, dir) = empty_queue(worker);
         queue.config.mixer = config;
         queue.active = crate::queue::slots::Slots::new(config.slots().get());
         queue.deck = crate::queue::view::DeckObservation::new(config);
@@ -289,11 +449,20 @@ impl HandoverRig {
             .slot
     }
 
-    fn source(&self, index: usize) -> &str {
+    fn held_item(&self, index: usize) -> TrackId {
         self.deck
             .mixer
             .held(self.slot(index))
-            .expect("opened resource source URI")
+            .expect("opened track identity")
+    }
+
+    fn held_receiver(&self, index: usize) -> *const kithara_render::PcmReceiver {
+        std::ptr::from_ref(
+            self.deck
+                .mixer
+                .receiver(self.slot(index))
+                .expect("opened PCM"),
+        )
     }
 
     fn armed(&self) -> Option<TrackId> {
@@ -431,7 +600,9 @@ impl HandoverRig {
                 When::Next,
                 Batch {
                     basis: Vec::new(),
-                    commands: vec![DeckPart::Mix(DeckMixSettingsChange::Level(1.0))],
+                    commands: vec![DeckPart::Mix(DeckMixSettingsChange::Crossfader(
+                        kithara_play::CrossfaderGain::MAX,
+                    ))],
                 },
             )
             .expect("fill available deck capacity");
@@ -516,13 +687,16 @@ fn detached(parts: &[DeckPart]) -> Vec<Slot> {
 #[kithara::test(tokio)]
 #[case::chain_first(false)]
 #[case::stop_first(true)]
-async fn a_pause_over_a_held_native_chain_stops_the_stitched_successor(#[case] stop_first: bool) {
+async fn a_pause_over_a_held_native_chain_stops_the_stitched_successor(
+    #[by_ref] worker_owner: &WorkerOwner,
+    #[case] stop_first: bool,
+) {
     use kithara_render::bridge::Returned;
 
-    let mut rig = HandoverRig::playing().await;
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
     let outgoing = rig.slot(0);
     let incoming = rig.arm(1).await;
-    let source = rig.source(1).to_owned();
+    let source = rig.held_item(1);
     let mut observed = rig.queue.control().subscribe::<QueueEvent>();
     rig.chain();
     let expected = rig
@@ -572,7 +746,7 @@ async fn a_pause_over_a_held_native_chain_stops_the_stitched_successor(#[case] s
             .all(|part| !matches!(part,
             DeckPart::Returned(Returned::Pcm { slot, .. }) if *slot == incoming))
     );
-    assert_eq!(rig.deck.mixer.held(incoming), Some(source.as_str()));
+    assert_eq!(rig.deck.mixer.held(incoming), Some(source));
 
     if stop_first {
         rig.settle(std::mem::take(&mut stops));
@@ -588,7 +762,7 @@ async fn a_pause_over_a_held_native_chain_stops_the_stitched_successor(#[case] s
         rig.queue.current_track().expect("stitched successor owner").snapshot().as_ref().status,
         PlayingStatus::Paused { at } if at == Duration::from_millis(500)
     ));
-    assert_eq!(rig.deck.mixer.held(incoming), Some(source.as_str()));
+    assert_eq!(rig.deck.mixer.held(incoming), Some(source));
     assert!(matches!(
         rig.settle_batch(expected, &outcome, &mut batch),
         kithara_play::Settled::Pending
@@ -604,6 +778,7 @@ async fn a_pause_over_a_held_native_chain_stops_the_stitched_successor(#[case] s
         changes, 1,
         "the original Chain publishes its successor once"
     );
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
@@ -611,15 +786,16 @@ async fn a_pause_over_a_held_native_chain_stops_the_stitched_successor(#[case] s
 #[case::remove_first(true)]
 #[kithara::hang_watchdog]
 async fn removing_a_successor_over_a_held_native_chain_enters_the_next_item(
+    #[by_ref] worker_owner: &WorkerOwner,
     #[case] remove_first: bool,
 ) {
     use kithara_render::{Dispatched, DispatcherCommand, bridge::Returned};
 
-    let mut rig = HandoverRig::playing().await;
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
     let outgoing = rig.slot(0);
-    let outgoing_source = rig.source(0).to_owned();
+    let outgoing_source = rig.held_item(0);
     let incoming = rig.arm(1).await;
-    let incoming_source = rig.source(1).to_owned();
+    let incoming_source_pcm = rig.held_receiver(1);
     let source = fixture_uri(rig.dir.path(), "item-3.wav");
     rig.apply(QueueCommand::Append {
         position: Position::ZERO,
@@ -628,7 +804,7 @@ async fn removing_a_successor_over_a_held_native_chain_enters_the_next_item(
     })
     .expect("append the held successor after B");
     let following = rig.arm(2).await;
-    let following_source = rig.source(2).to_owned();
+    let following_source = rig.held_item(2);
     let following_lane = rig.last_lane.expect("opened following lane");
     let mut observed = rig.queue.control().subscribe::<QueueEvent>();
     rig.chain();
@@ -667,23 +843,21 @@ async fn removing_a_successor_over_a_held_native_chain_enters_the_next_item(
         .iter()
         .flat_map(|receipt| receipt.batch().commands.iter())
         .filter_map(|part| match part {
-            DeckPart::Returned(Returned::Pcm { slot, pcm }) => Some((*slot, &**pcm.src())),
+            DeckPart::Returned(Returned::Pcm {
+                slot,
+                pcm,
+                packet: None,
+            }) => Some((*slot, std::ptr::from_ref(pcm.as_ref()))),
             _ => None,
         })
         .collect::<Vec<_>>();
     assert_eq!(
         returned,
-        vec![(incoming, incoming_source.as_str())],
+        vec![(incoming, incoming_source_pcm)],
         "removing B returns only B's original consumer"
     );
-    assert_eq!(
-        rig.deck.mixer.held(outgoing),
-        Some(outgoing_source.as_str())
-    );
-    assert_eq!(
-        rig.deck.mixer.held(following),
-        Some(following_source.as_str())
-    );
+    assert_eq!(rig.deck.mixer.held(outgoing), Some(outgoing_source));
+    assert_eq!(rig.deck.mixer.held(following), Some(following_source));
 
     if remove_first {
         for receipt in std::mem::take(&mut removals) {
@@ -744,10 +918,7 @@ async fn removing_a_successor_over_a_held_native_chain_enters_the_next_item(
     assert_eq!(rig.queue.current, Some(rig.ids[2]));
     assert!(rig.queue.track(rig.ids[1]).is_none());
     assert_eq!(rig.slot(2), following);
-    assert_eq!(
-        rig.deck.mixer.held(following),
-        Some(following_source.as_str())
-    );
+    assert_eq!(rig.deck.mixer.held(following), Some(following_source));
 
     rig.deck.opens.drain();
     loop {
@@ -793,6 +964,7 @@ async fn removing_a_successor_over_a_held_native_chain_enters_the_next_item(
         changes, 1,
         "the native C entry publishes the surviving successor once"
     );
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
@@ -804,17 +976,18 @@ async fn removing_a_successor_over_a_held_native_chain_enters_the_next_item(
 #[case::selected_remove_first(false, true, true)]
 #[kithara::hang_watchdog]
 async fn removing_an_unstarted_chain_target_keeps_the_confirmed_current(
+    #[by_ref] worker_owner: &WorkerOwner,
     #[case] refused: bool,
     #[case] remove_first: bool,
     #[case] select_following: bool,
 ) {
     use kithara_render::bridge::{DeckRefusal, Returned};
 
-    let mut rig = HandoverRig::playing().await;
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
     let outgoing = rig.slot(0);
-    let outgoing_source = rig.source(0).to_owned();
+    let outgoing_source = rig.held_item(0);
     let incoming = rig.arm(1).await;
-    let incoming_source = rig.source(1).to_owned();
+    let incoming_source_pcm = rig.held_receiver(1);
     let following_item = rig.ids[2];
     let source = fixture_uri(rig.dir.path(), "item-3.wav");
     rig.apply(QueueCommand::Append {
@@ -824,7 +997,7 @@ async fn removing_an_unstarted_chain_target_keeps_the_confirmed_current(
     })
     .expect("append following C");
     let following = rig.arm(2).await;
-    let following_source = rig.source(2).to_owned();
+    let following_source = rig.held_item(2);
     let mut observed = rig.queue.control().subscribe::<QueueEvent>();
     rig.chain();
     let pending = rig.queue.pending_handover.expect("parked native Chain");
@@ -908,11 +1081,15 @@ async fn removing_an_unstarted_chain_target_keeps_the_confirmed_current(
         .iter()
         .flat_map(|receipt| receipt.batch().commands.iter())
         .filter_map(|part| match part {
-            DeckPart::Returned(Returned::Pcm { slot, pcm }) => Some((*slot, &**pcm.src())),
+            DeckPart::Returned(Returned::Pcm {
+                slot,
+                pcm,
+                packet: None,
+            }) => Some((*slot, std::ptr::from_ref(pcm.as_ref()))),
             _ => None,
         })
         .collect::<Vec<_>>();
-    assert_eq!(returned, vec![(incoming, incoming_source.as_str())]);
+    assert_eq!(returned, vec![(incoming, incoming_source_pcm)]);
     assert!(
         removals
             .iter()
@@ -995,13 +1172,11 @@ async fn removing_an_unstarted_chain_target_keeps_the_confirmed_current(
             && receipt.batch().commands.iter().any(|part| matches!(part, DeckPart::Start { slot, .. } if *slot == following))));
         rig.settle(entries);
         assert_eq!(rig.queue.current, Some(following_item));
-        assert_eq!(
-            rig.deck.mixer.held(following),
-            Some(following_source.as_str())
-        );
+        assert_eq!(rig.deck.mixer.held(following), Some(following_source));
         assert!(rig.queue.track(removed_item).is_none());
         assert_eq!(events(&mut observed).iter().filter(|event| matches!(event,
             QueueEvent::CurrentTrackAdvance { id: Some(id), reason: AdvanceReason::UserSelect } if *id == following_item)).count(), 1);
+        rig.finish().await;
         return;
     }
     assert!(rig.queue.target.is_none());
@@ -1016,14 +1191,8 @@ async fn removing_an_unstarted_chain_target_keeps_the_confirmed_current(
         rig.queue.active.get(preloaded).expect("C owner").slot,
         following
     );
-    assert_eq!(
-        rig.deck.mixer.held(outgoing),
-        Some(outgoing_source.as_str())
-    );
-    assert_eq!(
-        rig.deck.mixer.held(following),
-        Some(following_source.as_str())
-    );
+    assert_eq!(rig.deck.mixer.held(outgoing), Some(outgoing_source));
+    assert_eq!(rig.deck.mixer.held(following), Some(following_source));
     let next = rig
         .deck
         .block(SessionFrame::new(384), 0.5)
@@ -1038,6 +1207,7 @@ async fn removing_an_unstarted_chain_target_keeps_the_confirmed_current(
     assert_eq!(rig.queue.current, Some(rig.ids[0]));
     assert!(events(&mut observed).iter().all(|event| !matches!(event,
         QueueEvent::CurrentTrackChanged { id: Some(id) } if *id == removed_item || *id == following_item)));
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
@@ -1045,6 +1215,7 @@ async fn removing_an_unstarted_chain_target_keeps_the_confirmed_current(
 #[case::refused(true)]
 #[kithara::hang_watchdog]
 async fn removing_an_unstarted_staged_replacement_does_not_select_its_neighbor(
+    #[by_ref] worker_owner: &WorkerOwner,
     #[case] refused: bool,
 ) {
     use kithara_render::{
@@ -1055,15 +1226,19 @@ async fn removing_an_unstarted_staged_replacement_does_not_select_its_neighbor(
     let config = DeckMixerConfig::builder()
         .slots(std::num::NonZeroUsize::new(2).expect("two mixer slots"))
         .build();
-    let mut rig =
-        HandoverRig::playing_with_config(["item-1.wav", "item-2.wav", "item-3.wav"], config).await;
+    let mut rig = HandoverRig::playing_with_config(
+        &worker_owner.0,
+        ["item-1.wav", "item-2.wav", "item-3.wav"],
+        config,
+    )
+    .await;
     let old_slot = rig.slot(0);
-    let old_source = rig.source(0).to_owned();
+    let old_source_pcm = rig.held_receiver(0);
     rig.arm(1).await;
     let entry = rig.entry(1, Transition::Crossfade);
     rig.settle(entry);
     let current_slot = rig.slot(1);
-    let current_source = rig.source(1).to_owned();
+    let current_source = rig.held_item(1);
     assert_eq!(rig.queue.current, Some(rig.ids[1]));
     rig.queue.deck.mixer.slots[usize::from(old_slot.get())].state = SlotState::Playing;
     let following_item = rig.ids[2];
@@ -1141,7 +1316,7 @@ async fn removing_an_unstarted_staged_replacement_does_not_select_its_neighbor(
         },
     );
     assert_eq!(replies.iter().flat_map(|receipt| &receipt.batch().commands).filter(|part| matches!(part,
-        DeckPart::Returned(Returned::Pcm { slot, pcm }) if *slot == old_slot && &**pcm.src() == old_source.as_str())).count(), 1);
+        DeckPart::Returned(Returned::Pcm { slot, pcm, packet: None }) if *slot == old_slot && std::ptr::eq(pcm.as_ref(), old_source_pcm))).count(), 1);
     replies.push(replacement);
     rig.settle(replies);
     assert_eq!(rig.queue.current, Some(rig.ids[1]));
@@ -1149,10 +1324,7 @@ async fn removing_an_unstarted_staged_replacement_does_not_select_its_neighbor(
     assert!(rig.queue.pending_handover.is_none());
     assert!(rig.queue.track(removed_item).is_none());
     assert_eq!(rig.deck.mixer.held(old_slot), None);
-    assert_eq!(
-        rig.deck.mixer.held(current_slot),
-        Some(current_source.as_str())
-    );
+    assert_eq!(rig.deck.mixer.held(current_slot), Some(current_source));
     rig.deck.opens.drain();
     while let Some(due) = rig.deck.opens.next_due((), 1) {
         hang_tick!();
@@ -1164,6 +1336,7 @@ async fn removing_an_unstarted_staged_replacement_does_not_select_its_neighbor(
         due.apply(data);
         hang_reset!();
     }
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
@@ -1172,14 +1345,15 @@ async fn removing_an_unstarted_staged_replacement_does_not_select_its_neighbor(
 #[case::refused_explicit(false, true)]
 #[kithara::hang_watchdog]
 async fn a_rejected_removal_detach_finishes_its_custody_gate(
+    #[by_ref] worker_owner: &WorkerOwner,
     #[case] stale: bool,
     #[case] explicit: bool,
 ) {
     use kithara_render::bridge::DeckRefusal;
 
-    let mut rig = HandoverRig::playing().await;
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
     let incoming = rig.arm(1).await;
-    let incoming_source = rig.source(1).to_owned();
+    let incoming_source = rig.held_item(1);
     let following_item = rig.ids[2];
     let source = fixture_uri(rig.dir.path(), "item-3.wav");
     rig.apply(QueueCommand::Append {
@@ -1189,7 +1363,7 @@ async fn a_rejected_removal_detach_finishes_its_custody_gate(
     })
     .expect("append C");
     let following = rig.arm(2).await;
-    let following_source = rig.source(2).to_owned();
+    let following_source = rig.held_item(2);
     rig.chain();
     let pending = rig.queue.pending_handover.expect("original Chain");
     let held = rig.stitch();
@@ -1281,10 +1455,7 @@ async fn a_rejected_removal_detach_finishes_its_custody_gate(
             due.defer();
             basis
         };
-        assert_eq!(
-            rig.deck.mixer.held(incoming),
-            Some(incoming_source.as_str())
-        );
+        assert_eq!(rig.deck.mixer.held(incoming), Some(incoming_source));
         let superseded = rig
             .deck
             .ring
@@ -1398,10 +1569,7 @@ async fn a_rejected_removal_detach_finishes_its_custody_gate(
     );
     assert!(rig.queue.pending_handover.is_none());
     assert_eq!(rig.queue.current, Some(removed_item));
-    assert_eq!(
-        rig.deck.mixer.held(incoming),
-        Some(incoming_source.as_str())
-    );
+    assert_eq!(rig.deck.mixer.held(incoming), Some(incoming_source));
     if !explicit {
         let preload = rig
             .queue
@@ -1412,10 +1580,7 @@ async fn a_rejected_removal_detach_finishes_its_custody_gate(
             rig.queue.active.get(preload).expect("C owner").slot,
             following
         );
-        assert_eq!(
-            rig.deck.mixer.held(following),
-            Some(following_source.as_str())
-        );
+        assert_eq!(rig.deck.mixer.held(following), Some(following_source));
     }
     let next = rig
         .deck
@@ -1429,13 +1594,17 @@ async fn a_rejected_removal_detach_finishes_its_custody_gate(
     );
     rig.settle(next);
     assert_eq!(rig.queue.current, Some(removed_item));
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
 #[case::crossfade(false)]
 #[case::chain(true)]
-async fn a_native_handover_answers_after_its_player_changes_segment(#[case] chained: bool) {
-    let mut rig = HandoverRig::playing().await;
+async fn a_native_handover_answers_after_its_player_changes_segment(
+    #[by_ref] worker_owner: &WorkerOwner,
+    #[case] chained: bool,
+) {
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
     rig.arm(1).await;
     let incoming = rig.slot(1);
     let mut observed = rig.queue.control().subscribe::<QueueEvent>();
@@ -1488,11 +1657,14 @@ async fn a_native_handover_answers_after_its_player_changes_segment(#[case] chai
         changed, 1,
         "the native verdict changes the sounding item once"
     );
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
-async fn a_native_handover_refusal_survives_its_player_changing_segment() {
-    let mut rig = HandoverRig::playing().await;
+async fn a_native_handover_refusal_survives_its_player_changing_segment(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
     rig.arm(1).await;
     let mut observed = rig.queue.control().subscribe::<QueueEvent>();
     let seq = rig
@@ -1532,11 +1704,14 @@ async fn a_native_handover_refusal_survives_its_player_changing_segment() {
         event,
         QueueEvent::CrossfadeStarted { .. } | QueueEvent::CurrentTrackChanged { .. }
     )));
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
-async fn an_unrelated_native_receipt_cannot_publish_a_pending_handover() {
-    let mut rig = HandoverRig::playing().await;
+async fn an_unrelated_native_receipt_cannot_publish_a_pending_handover(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
     rig.arm(1).await;
     let wanted = rig
         .select(1, Transition::Crossfade)
@@ -1563,11 +1738,14 @@ async fn an_unrelated_native_receipt_cannot_publish_a_pending_handover() {
         .expect("entry block");
     rig.settle(entry);
     assert_eq!(rig.queue.current, Some(rig.ids[1]));
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
-async fn a_repeat_receipt_names_the_new_slot_of_the_same_item() {
-    let mut rig = HandoverRig::playing().await;
+async fn a_repeat_receipt_names_the_new_slot_of_the_same_item(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
     rig.apply(QueueCommand::SetRepeat(crate::RepeatMode::One))
         .expect("repeat one");
     rig.queue.config.action_at_item_end = ActionAtItemEnd::None;
@@ -1671,18 +1849,21 @@ async fn a_repeat_receipt_names_the_new_slot_of_the_same_item() {
     assert_eq!(events(&mut receiver).iter().filter(|event| matches!(event,
         QueueEvent::CurrentTrackAdvance { id: Some(id), reason: AdvanceReason::NaturalEof } if *id == rig.ids[0]
     )).count(), 1);
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
-async fn returning_to_an_outgoing_item_commits_its_new_native_slot() {
-    let mut rig = HandoverRig::playing().await;
+async fn returning_to_an_outgoing_item_commits_its_new_native_slot(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
     let old_slot = rig.slot(0);
-    let source = rig.source(0).to_owned();
+    let source = rig.held_item(0);
     rig.arm(1).await;
     let entry = rig.entry(1, Transition::Crossfade);
     rig.settle(entry);
     assert_eq!(rig.queue.current, Some(rig.ids[1]));
-    assert_eq!(rig.deck.mixer.held(old_slot), Some(source.as_str()));
+    assert_eq!(rig.deck.mixer.held(old_slot), Some(source));
     rig.select(0, Transition::Crossfade).expect("return to A");
     rig.load(0, 64.295).await;
     let incoming = rig.queue.incoming_index(rig.ids[0]).expect("new A owner");
@@ -1690,7 +1871,7 @@ async fn returning_to_an_outgoing_item_commits_its_new_native_slot() {
     assert_ne!(new_slot, old_slot);
     let pending = rig.queue.pending_handover.expect("new A native entry");
     assert_eq!(pending.slot, new_slot);
-    assert_eq!(rig.deck.mixer.held(old_slot), Some(source.as_str()));
+    assert_eq!(rig.deck.mixer.held(old_slot), Some(source));
     let mut receiver = rig.queue.control().subscribe::<QueueEvent>();
     let receipts = rig
         .deck
@@ -1725,17 +1906,21 @@ async fn returning_to_an_outgoing_item_commits_its_new_native_slot() {
             .slot,
         Some(new_slot)
     );
-    assert_eq!(rig.deck.mixer.held(new_slot), Some(source.as_str()));
+    assert_eq!(rig.deck.mixer.held(new_slot), Some(source));
     assert_eq!(events(&mut receiver).iter().filter(|event| matches!(event,
         QueueEvent::CurrentTrackAdvance { id: Some(id), reason: AdvanceReason::UserSelect } if *id == rig.ids[0]
     )).count(), 1);
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
 #[case::sequence(false)]
 #[case::basis(true)]
-async fn a_foreign_native_receipt_cannot_answer_the_queues_entry(#[case] foreign_basis: bool) {
-    let mut rig = HandoverRig::playing().await;
+async fn a_foreign_native_receipt_cannot_answer_the_queues_entry(
+    #[by_ref] worker_owner: &WorkerOwner,
+    #[case] foreign_basis: bool,
+) {
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
     rig.arm(1).await;
     let receipt = rig
         .entry(1, Transition::Crossfade)
@@ -1763,24 +1948,32 @@ async fn a_foreign_native_receipt_cannot_answer_the_queues_entry(#[case] foreign
         kithara_play::Settled::Applied { seq: answered, at }
         if answered == seq && at == SessionFrame::new(128)));
     assert_eq!(rig.queue.current, Some(rig.ids[1]));
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
 #[kithara::hang_watchdog]
-async fn returning_to_an_outgoing_item_replaces_its_old_owner_in_the_same_slot() {
+async fn returning_to_an_outgoing_item_replaces_its_old_owner_in_the_same_slot(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
     let config = DeckMixerConfig::builder()
         .slots(std::num::NonZeroUsize::new(2).expect("two mixer slots"))
         .build();
-    let mut rig =
-        HandoverRig::playing_with_config(["item-1.wav", "item-2.wav", "item-3.wav"], config).await;
+    let mut rig = HandoverRig::playing_with_config(
+        &worker_owner.0,
+        ["item-1.wav", "item-2.wav", "item-3.wav"],
+        config,
+    )
+    .await;
     let old_slot = rig.slot(0);
     let old_lane = rig.last_lane.expect("original A lane");
-    let source = rig.source(0).to_owned();
+    let source = rig.held_item(0);
+    let source_pcm = rig.held_receiver(0);
     rig.arm(1).await;
     let entry = rig.entry(1, Transition::Crossfade);
     rig.settle(entry);
     assert_eq!(rig.queue.current, Some(rig.ids[1]));
-    assert_eq!(rig.deck.mixer.held(old_slot), Some(source.as_str()));
+    assert_eq!(rig.deck.mixer.held(old_slot), Some(source));
     rig.queue.deck.mixer.slots[usize::from(old_slot.get())].state = SlotState::Playing;
     rig.select(0, Transition::Crossfade)
         .expect("return to A on a full deck");
@@ -1829,8 +2022,8 @@ async fn returning_to_an_outgoing_item_replaces_its_old_owner_in_the_same_slot()
             .commands
             .iter()
             .filter(|part| matches!(part,
-                DeckPart::Returned(Returned::Pcm { slot, pcm })
-                    if *slot == old_slot && &**pcm.src() == source.as_str()
+                DeckPart::Returned(Returned::Pcm { slot, pcm, packet: None })
+                    if *slot == old_slot && std::ptr::eq(pcm.as_ref(), source_pcm)
             ))
             .count(),
         1
@@ -1854,7 +2047,7 @@ async fn returning_to_an_outgoing_item_replaces_its_old_owner_in_the_same_slot()
             .count(),
         1
     );
-    assert_eq!(rig.deck.mixer.held(old_slot), Some(source.as_str()));
+    assert_eq!(rig.deck.mixer.held(old_slot), Some(source));
     assert_eq!(events(&mut receiver).iter().filter(|event| matches!(event,
         QueueEvent::CurrentTrackAdvance { id: Some(id), reason: AdvanceReason::UserSelect } if *id == rig.ids[0]
     )).count(), 1);
@@ -1875,23 +2068,31 @@ async fn returning_to_an_outgoing_item_replaces_its_old_owner_in_the_same_slot()
         hang_reset!();
     }
     assert_eq!(releases, 1);
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
 #[kithara::hang_watchdog]
-async fn a_held_applied_replacement_commits_its_active_owner_before_a_superseding_target() {
+async fn a_held_applied_replacement_commits_its_active_owner_before_a_superseding_target(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
     let config = DeckMixerConfig::builder()
         .slots(std::num::NonZeroUsize::new(2).expect("two mixer slots"))
         .build();
-    let mut rig =
-        HandoverRig::playing_with_config(["item-1.wav", "item-2.wav", "item-3.wav"], config).await;
+    let mut rig = HandoverRig::playing_with_config(
+        &worker_owner.0,
+        ["item-1.wav", "item-2.wav", "item-3.wav"],
+        config,
+    )
+    .await;
     let old_slot = rig.slot(0);
-    let source = rig.source(0).to_owned();
+    let source = rig.held_item(0);
+    let source_pcm = rig.held_receiver(0);
     rig.arm(1).await;
     let entry = rig.entry(1, Transition::Crossfade);
     rig.settle(entry);
     assert_eq!(rig.queue.current, Some(rig.ids[1]));
-    assert_eq!(rig.deck.mixer.held(old_slot), Some(source.as_str()));
+    assert_eq!(rig.deck.mixer.held(old_slot), Some(source));
     let outgoing = rig
         .queue
         .active
@@ -1929,8 +2130,8 @@ async fn a_held_applied_replacement_commits_its_active_owner_before_a_supersedin
             .commands
             .iter()
             .filter(|part| matches!(part,
-                DeckPart::Returned(Returned::Pcm { slot, pcm })
-                    if *slot == old_slot && &**pcm.src() == source.as_str()
+                DeckPart::Returned(Returned::Pcm { slot, pcm, packet: None })
+                    if *slot == old_slot && std::ptr::eq(pcm.as_ref(), source_pcm)
             ))
             .count(),
         1,
@@ -1987,22 +2188,30 @@ async fn a_held_applied_replacement_commits_its_active_owner_before_a_supersedin
             .count(),
         1
     );
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
 #[kithara::hang_watchdog]
-async fn a_replacement_settles_returned_pcm_before_the_queue_replaces_its_owner() {
+async fn a_replacement_settles_returned_pcm_before_the_queue_replaces_its_owner(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
     let config = DeckMixerConfig::builder()
         .slots(std::num::NonZeroUsize::new(1).expect("one mixer slot"))
         .build();
-    let mut rig =
-        HandoverRig::playing_with_config(["item-1.wav", "item-2.wav", "item-3.wav"], config).await;
+    let mut rig = HandoverRig::playing_with_config(
+        &worker_owner.0,
+        ["item-1.wav", "item-2.wav", "item-3.wav"],
+        config,
+    )
+    .await;
     let old_lane = rig.last_lane.expect("original opened lane");
     let old_slot = rig.slot(0);
-    let source = fixture_uri(rig.dir.path(), "item-1.wav");
+    let source = rig.ids[0];
+    let source_pcm = rig.held_receiver(0);
     assert_eq!(
         rig.deck.mixer.held(old_slot),
-        Some(source.as_str()),
+        Some(source),
         "the existing executor owns the original consumer"
     );
     rig.queue.deck.mixer.slots[usize::from(old_slot.get())].state = SlotState::Playing;
@@ -2028,8 +2237,8 @@ async fn a_replacement_settles_returned_pcm_before_the_queue_replaces_its_owner(
             .commands
             .iter()
             .filter(|part| matches!(part,
-                DeckPart::Returned(Returned::Pcm { slot, pcm })
-                if *slot == old_slot && &**pcm.src() == source.as_str()
+                DeckPart::Returned(Returned::Pcm { slot, pcm, packet: None })
+                if *slot == old_slot && std::ptr::eq(pcm.as_ref(), source_pcm)
             ))
             .count(),
         1,
@@ -2069,11 +2278,14 @@ async fn a_replacement_settles_returned_pcm_before_the_queue_replaces_its_owner(
         releases, 1,
         "the previous Player releases its answered lane before eviction"
     );
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
-async fn a_chain_enters_on_its_native_receipt_instead_of_a_player_observation() {
-    let mut rig = HandoverRig::playing().await;
+async fn a_chain_enters_on_its_native_receipt_instead_of_a_player_observation(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
     rig.arm(1).await;
     rig.chain();
     let receipt = rig
@@ -2116,11 +2328,209 @@ async fn a_chain_enters_on_its_native_receipt_instead_of_a_player_observation() 
         kithara_play::Settled::Applied { seq: answered, at }
         if answered == seq && at == SessionFrame::new(128)));
     assert_eq!(rig.queue.current, Some(rig.ids[1]));
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
-async fn cancelling_a_parked_chain_answers_it_before_the_predecessors_eof() {
-    let mut rig = HandoverRig::playing().await;
+#[case::two_tracks(false, false)]
+#[case::three_tracks(true, false)]
+#[case::two_tracks_chained(false, true)]
+#[case::three_tracks_chained(true, true)]
+async fn manual_next_enters_the_prepared_automatic_successor_before_eof(
+    #[by_ref] worker_owner: &WorkerOwner,
+    #[case] third: bool,
+    #[case] gapless: bool,
+) {
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
+    if third {
+        rig.queue.insert_entry(
+            rig.ids[2],
+            TrackSource::Uri(fixture_uri(rig.dir.path(), "item-3.wav")),
+            Position::ZERO,
+            crate::queue::types::Placement::Append,
+        );
+    }
+    rig.apply(QueueCommand::ConfigureQueue(
+        QueueSettingsChange::Crossfade(CrossfadeSettings {
+            duration: 0.05,
+            ..Default::default()
+        }),
+        When::Next,
+    ))
+    .expect("short crossfade");
+    if gapless {
+        rig.apply(QueueCommand::ConfigureQueue(
+            QueueSettingsChange::Gapless(true),
+            When::Next,
+        ))
+        .expect("automatic chain policy");
+    }
+    rig.arm(1).await;
+    with_outbox(&mut rig.queue, &mut rig.deck, |queue, out| {
+        queue.tick_deadlines(SessionFrame::new(0), Some(&mock::output(None).get()), out)
+    })
+    .expect("automatic successor");
+    let automatic = rig.queue.target.expect("prepared automatic target");
+    assert_eq!(automatic.to, rig.ids[1]);
+    assert!(automatic.auto);
+    assert_eq!(automatic.reason, AdvanceReason::NaturalEof);
+    assert!(matches!(automatic.bound, Some(Bound::AtOrBefore(at)) if at > SessionFrame::new(256)));
+    let pending = rig.queue.pending_handover.expect("future native entry");
+    let slot = rig.slot(1);
+    let mut receiver = rig.queue.control().subscribe::<QueueEvent>();
+    assert_eq!(rig.queue.current, Some(rig.ids[0]));
+    assert_eq!(rig.queue.navigation_cursor(), Some(rig.ids[1]));
+    assert_eq!(rig.queue.navigation.prev(&rig.ids), None);
+
+    rig.apply(QueueCommand::Next(Transition::Crossfade))
+        .expect("manual next");
+    let manual = rig.queue.target.expect("manual successor");
+    assert_eq!(
+        (manual.to, manual.auto, manual.reason),
+        (rig.ids[1], false, AdvanceReason::UserNext),
+        "Next accelerates B instead of ending the queue or skipping to C"
+    );
+    assert_eq!(rig.slot(1), slot);
+    assert_eq!(rig.queue.current, Some(rig.ids[0]));
+    assert_eq!(rig.queue.navigation.prev(&rig.ids), None);
+    assert!(
+        rig.queue
+            .active
+            .get(rig.queue.incoming_index(rig.ids[1]).expect("prepared B"))
+            .expect("incoming B")
+            .load
+            .is_none(),
+        "Next reuses B's prepared resource"
+    );
+
+    let withdrawn = rig
+        .deck
+        .block(SessionFrame::new(128), 0.0)
+        .expect("withdraw future native entry");
+    assert!(withdrawn.iter().any(|receipt| receipt.seq() == pending.seq
+        && matches!(receipt.outcome(), Outcome::Rejected(Rejection::Stale))));
+    rig.on_pass(SessionFrame::new(128), |_, _| ());
+    rig.settle(withdrawn);
+    let immediate = rig.queue.pending_handover.expect("manual native entry");
+    assert_eq!(immediate.item, rig.ids[1]);
+    assert_eq!(immediate.reason, AdvanceReason::UserNext);
+    let entered = rig
+        .deck
+        .block(SessionFrame::new(256), 0.0)
+        .expect("manual handover without EOF");
+    assert!(entered.iter().any(|receipt| receipt.seq() == immediate.seq
+        && matches!(receipt.outcome(), Outcome::Applied { at, .. } if *at == SessionFrame::new(256))));
+    rig.settle(entered);
+    assert_eq!(rig.queue.current, Some(rig.ids[1]));
+    assert_eq!(rig.slot(1), slot);
+    assert_eq!(rig.queue.navigation.prev(&rig.ids), Some(rig.ids[0]));
+    assert_eq!(
+        events(&mut receiver)
+            .iter()
+            .filter(|event| matches!(event,
+                QueueEvent::CurrentTrackAdvance { id: Some(id), reason: AdvanceReason::UserNext }
+                if *id == rig.ids[1]
+            ))
+            .count(),
+        1
+    );
+    rig.finish().await;
+}
+
+#[kithara::test(tokio)]
+async fn manual_next_uses_an_accepted_manual_target_as_its_cursor(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
+    rig.queue.insert_entry(
+        rig.ids[2],
+        TrackSource::Uri(fixture_uri(rig.dir.path(), "item-3.wav")),
+        Position::ZERO,
+        crate::queue::types::Placement::Append,
+    );
+    rig.select(1, Transition::Crossfade)
+        .expect("accepted manual B selection");
+    assert!(
+        rig.queue
+            .target
+            .is_some_and(|target| !target.auto && target.to == rig.ids[1])
+    );
+    assert_eq!(rig.queue.navigation_cursor(), Some(rig.ids[1]));
+    rig.apply(QueueCommand::Next(Transition::Crossfade))
+        .expect("next after accepted manual B");
+    assert!(
+        rig.queue
+            .target
+            .is_some_and(|target| !target.auto && target.to == rig.ids[2])
+    );
+    assert_eq!(rig.queue.navigation_cursor(), Some(rig.ids[2]));
+    assert_eq!(rig.queue.current, Some(rig.ids[0]));
+    assert_eq!(rig.queue.navigation.prev(&rig.ids), None);
+    rig.finish().await;
+}
+
+#[kithara::test(tokio)]
+async fn manual_next_preserves_an_already_applied_automatic_successor(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
+    rig.arm(1).await;
+    rig.chain();
+    let pending = rig.queue.pending_handover.expect("automatic native entry");
+    let applied = rig.stitch();
+    assert!(applied.iter().any(|receipt| receipt.seq() == pending.seq
+        && matches!(receipt.outcome(), Outcome::Applied { .. })));
+    assert_eq!(rig.queue.current, Some(rig.ids[0]));
+    let slot = rig.slot(1);
+    let mut receiver = rig.queue.control().subscribe::<QueueEvent>();
+
+    rig.apply(QueueCommand::Next(Transition::Crossfade))
+        .expect("manual next while the automatic receipt is held");
+    rig.settle(applied);
+    crate::mock::finish(&mut rig.queue, &mut rig.deck);
+
+    assert_eq!(rig.queue.current, Some(rig.ids[1]));
+    assert_eq!(rig.slot(1), slot);
+    assert!(matches!(
+        rig.queue
+            .active
+            .get(rig.queue.active_current_index().expect("current B"))
+            .expect("current resource")
+            .track
+            .snapshot()
+            .as_ref()
+            .status,
+        PlayingStatus::Playing { .. }
+    ));
+    assert_eq!(rig.queue.navigation.prev(&rig.ids), Some(rig.ids[0]));
+    let observed = events(&mut receiver);
+    assert_eq!(
+        observed
+            .iter()
+            .filter(|event| matches!(event,
+                QueueEvent::CurrentTrackChanged { id: Some(id) } if *id == rig.ids[1]
+            ))
+            .count(),
+        1
+    );
+    assert_eq!(
+        observed
+            .iter()
+            .filter(|event| matches!(event,
+                QueueEvent::CurrentTrackAdvance { id: Some(id), reason: AdvanceReason::NaturalEof }
+                if *id == rig.ids[1]
+            ))
+            .count(),
+        1
+    );
+    rig.finish().await;
+}
+
+#[kithara::test(tokio)]
+async fn cancelling_a_parked_chain_answers_it_before_the_predecessors_eof(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
     rig.arm(1).await;
     rig.queue.insert_entry(
         rig.ids[2],
@@ -2155,13 +2565,17 @@ async fn cancelling_a_parked_chain_answers_it_before_the_predecessors_eof() {
         .expect("manual entry within one block");
     rig.settle(entry);
     assert_eq!(rig.queue.current, Some(rig.ids[2]));
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
 #[case::native_chain(true)]
 #[case::timed_fade(false)]
-async fn a_changed_projected_end_only_withdraws_a_timed_handover(#[case] chained: bool) {
-    let mut rig = HandoverRig::playing().await;
+async fn a_changed_projected_end_only_withdraws_a_timed_handover(
+    #[by_ref] worker_owner: &WorkerOwner,
+    #[case] chained: bool,
+) {
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
     rig.arm(1).await;
     rig.apply(QueueCommand::ConfigureQueue(
         QueueSettingsChange::Gapless(chained),
@@ -2258,6 +2672,7 @@ async fn a_changed_projected_end_only_withdraws_a_timed_handover(#[case] chained
         assert_eq!(rig.queue.target.expect("retimed target").bound, projected);
         assert_eq!(rig.queue.current, Some(rig.ids[0]));
     }
+    rig.finish().await;
 }
 
 #[kithara::hang_watchdog]
@@ -2272,21 +2687,24 @@ fn events(receiver: &mut kithara_events::EventReceiver<QueueEvent>) -> Vec<Queue
 }
 
 #[kithara::test(tokio)]
-async fn arm_next_loads_item_and_returns_src() {
-    let mut rig = HandoverRig::playing().await;
+async fn arm_next_loads_item_and_returns_src(#[by_ref] worker_owner: &WorkerOwner) {
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
     let slot = rig.arm(1).await;
     assert_eq!(rig.armed(), Some(rig.ids[1]));
-    assert_eq!(rig.source(1), fixture_uri(rig.dir.path(), "item-2.wav"));
+    assert_eq!(rig.held_item(1), rig.ids[1]);
     assert_eq!(rig.queue.active.get(1).expect("armed track").slot, slot);
     assert_eq!(
         rig.queue.track(rig.ids[1]).expect("record").status,
         TrackStatus::Loaded
     );
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
-async fn a_rejected_retained_chain_does_not_rewrite_the_new_selection() {
-    let mut rig = HandoverRig::playing().await;
+async fn a_rejected_retained_chain_does_not_rewrite_the_new_selection(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
     rig.arm(1).await;
     rig.chain();
     let seq = rig
@@ -2317,13 +2735,14 @@ async fn a_rejected_retained_chain_does_not_rewrite_the_new_selection() {
     assert_eq!(remaining.bound, target.bound);
     assert_eq!(remaining.continued, target.continued);
     assert_eq!(remaining.stale, target.stale);
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
-async fn arm_next_idempotent_for_same_index() {
-    let mut rig = HandoverRig::playing().await;
+async fn arm_next_idempotent_for_same_index(#[by_ref] worker_owner: &WorkerOwner) {
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
     let first = rig.arm(1).await;
-    let before = rig.source(1).to_owned();
+    let before = rig.held_item(1);
     let count = rig.queue.active.len();
     with_outbox(&mut rig.queue, &mut rig.deck, |queue, out| {
         queue.load_track(
@@ -2335,7 +2754,7 @@ async fn arm_next_idempotent_for_same_index() {
     })
     .expect("repeat preload");
     assert_eq!(rig.slot(1), first);
-    assert_eq!(rig.source(1), before);
+    assert_eq!(rig.held_item(1), before);
     assert_eq!(rig.armed(), Some(rig.ids[1]));
     assert_eq!(rig.queue.active.len(), count);
     rig.deck.opens.drain();
@@ -2343,11 +2762,12 @@ async fn arm_next_idempotent_for_same_index() {
         rig.deck.opens.next_due((), 1).is_none(),
         "idempotent preload does not reopen the source"
     );
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
-async fn arm_next_returns_none_for_empty_slot() {
-    let (mut queue, mut deck, _dir) = empty_queue();
+async fn arm_next_returns_none_for_empty_slot(#[by_ref] worker_owner: &WorkerOwner) {
+    let (mut queue, mut deck, fixture_directory) = empty_queue(&worker_owner.0);
     let result = with_outbox(&mut queue, &mut deck, |queue, out| {
         queue.next_target(
             Transition::None,
@@ -2362,23 +2782,26 @@ async fn arm_next_returns_none_for_empty_slot() {
     assert!(result.is_none());
     assert!(queue.target.is_none());
     assert_eq!(queue.active.len(), 0);
+    drop((queue, deck));
+    fixture_directory.finish().await;
 }
 
 #[kithara::test(tokio)]
-async fn arm_next_replaces_previously_armed_slot() {
-    let mut rig = HandoverRig::playing().await;
+async fn arm_next_replaces_previously_armed_slot(#[by_ref] worker_owner: &WorkerOwner) {
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
     rig.arm(1).await;
-    let before = rig.source(1).to_owned();
+    let before = rig.held_item(1);
     rig.select(2, Transition::None)
         .expect("replace preload through selection");
     rig.load(2, 162.0).await;
-    assert_ne!(before, rig.source(2));
+    assert_ne!(before, rig.held_item(2));
     assert_eq!(rig.armed(), Some(rig.ids[2]));
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
-async fn commit_next_advances_index_and_publishes_event() {
-    let mut rig = HandoverRig::playing().await;
+async fn commit_next_advances_index_and_publishes_event(#[by_ref] worker_owner: &WorkerOwner) {
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
     rig.arm(1).await;
     let mut receiver = rig.queue.control().subscribe();
     let receipts = rig.entry(1, Transition::None);
@@ -2389,11 +2812,12 @@ async fn commit_next_advances_index_and_publishes_event() {
     assert!(first_eight.iter().any(|envelope| {
         matches!(envelope.event, QueueEvent::CurrentTrackChanged { id: Some(id) } if id == rig.ids[1])
     }), "the current-item announcement is among the first eight events");
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
-async fn commit_next_index_mismatch_returns_typed_error() {
-    let mut rig = HandoverRig::playing().await;
+async fn commit_next_index_mismatch_returns_typed_error(#[by_ref] worker_owner: &WorkerOwner) {
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
     rig.arm(1).await;
     let unknown = TrackId::allocate();
     let error = with_outbox(&mut rig.queue, &mut rig.deck, |queue, out| {
@@ -2410,21 +2834,26 @@ async fn commit_next_index_mismatch_returns_typed_error() {
     assert!(matches!(error, QueueError::UnknownTrackId(requested) if requested == unknown));
     assert_eq!(rig.armed(), Some(rig.ids[1]));
     assert_eq!(rig.queue.current, Some(rig.ids[0]));
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
-async fn commit_next_without_arm_returns_not_ready() {
-    let (mut queue, mut deck, _dir) = empty_queue();
+async fn commit_next_without_arm_returns_not_ready(#[by_ref] worker_owner: &WorkerOwner) {
+    let (mut queue, mut deck, fixture_directory) = empty_queue(&worker_owner.0);
     let error = with_outbox(&mut queue, &mut deck, |queue, out| {
         queue.send_transition(0, SessionFrame::new(128), out)
     })
     .expect_err("there is no prepared transition");
     assert!(matches!(error, PlayError::NotReady));
+    drop((queue, deck));
+    fixture_directory.finish().await;
 }
 
 #[kithara::test(tokio)]
-async fn commit_next_publishes_snapshot_before_current_item_changed() {
-    let mut rig = HandoverRig::playing().await;
+async fn commit_next_publishes_snapshot_before_current_item_changed(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
     rig.arm(1).await;
     let mut receiver = rig.queue.control().subscribe();
     let receipts = rig.entry(1, Transition::Crossfade);
@@ -2449,22 +2878,28 @@ async fn commit_next_publishes_snapshot_before_current_item_changed() {
     assert!(matches!(receiver.try_recv().expect("advance reason").event,
         QueueEvent::CurrentTrackAdvance { id: Some(id), reason: AdvanceReason::UserSelect } if id == rig.ids[1]));
     assert_eq!(rig.queue.control().duration_seconds(), Some(162.0));
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
-async fn committed_item_outlives_a_block_the_outgoing_item_was_rendering() {
-    let mut rig = HandoverRig::playing().await;
+async fn committed_item_outlives_a_block_the_outgoing_item_was_rendering(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
     rig.arm(1).await;
     let receipts = rig.entry(1, Transition::Crossfade);
     rig.settle(receipts);
     rig.outgoing_observation(0);
     assert_eq!(rig.queue.control().duration_seconds(), Some(162.0));
     assert_eq!(rig.queue.control().position_seconds(), Some(0.0));
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
-async fn a_rejected_fade_in_leaves_the_playhead_on_the_playing_item() {
-    let mut rig = HandoverRig::playing().await;
+async fn a_rejected_fade_in_leaves_the_playhead_on_the_playing_item(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
     rig.arm(1).await;
     rig.outgoing_observation(0);
     rig.fill_to_room(0);
@@ -2474,11 +2909,12 @@ async fn a_rejected_fade_in_leaves_the_playhead_on_the_playing_item() {
     assert!(matches!(error, PlayError::Full("deck")));
     assert_eq!(rig.queue.control().duration_seconds(), Some(64.295));
     assert_eq!(rig.queue.control().position_seconds(), Some(62.3));
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
-async fn pending_next_state_maps_activated_bool() {
-    let mut rig = HandoverRig::playing().await;
+async fn pending_next_state_maps_activated_bool(#[by_ref] worker_owner: &WorkerOwner) {
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
     rig.arm(1).await;
     assert!(!rig.queue.current.is_some_and(|id| id == rig.ids[1]));
     let receipts = rig.entry(1, Transition::None);
@@ -2494,13 +2930,14 @@ async fn pending_next_state_maps_activated_bool() {
             .role,
         Role::Current
     );
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
-async fn select_item_on_armed_index_promotes_armed_slot() {
-    let mut rig = HandoverRig::playing().await;
+async fn select_item_on_armed_index_promotes_armed_slot(#[by_ref] worker_owner: &WorkerOwner) {
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
     let armed = rig.arm(1).await;
-    let source = rig.source(1).to_owned();
+    let source = rig.held_item(1);
     let receipts = rig.entry(1, Transition::None);
     assert!(receipts.iter().all(
         |receipt| !receipt.batch().commands.iter().any(|part| matches!(
@@ -2512,41 +2949,48 @@ async fn select_item_on_armed_index_promotes_armed_slot() {
     assert_eq!(rig.queue.control().current_index(), Some(1));
     assert_eq!(rig.armed(), None);
     assert_eq!(rig.slot(1), armed);
-    assert_eq!(rig.source(1), source);
+    assert_eq!(rig.held_item(1), source);
     rig.assert_no_pending_load();
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
 #[should_panic(expected = "promotion reuses the opened lane")]
-async fn the_promotion_reuse_check_rejects_an_additional_load() {
-    let mut rig = HandoverRig::playing().await;
+async fn the_promotion_reuse_check_rejects_an_additional_load(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
     rig.arm(1).await;
     rig.select(2, Transition::None)
         .expect("another selection loads");
     rig.assert_no_pending_load();
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
-async fn unarm_next_clears_when_not_activated_and_unloads() {
-    let mut rig = HandoverRig::playing().await;
+async fn unarm_next_clears_when_not_activated_and_unloads(#[by_ref] worker_owner: &WorkerOwner) {
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
     rig.arm(1).await;
-    let source = rig.source(1).to_owned();
+    let source = rig.held_item(1);
     with_outbox(&mut rig.queue, &mut rig.deck, Queue::cancel_auto).expect("unarm preload");
     let parts = rig.pending_parts();
     assert_eq!(rig.armed(), None);
-    assert_eq!(source, fixture_uri(rig.dir.path(), "item-2.wav"));
+    assert_eq!(source, rig.ids[1]);
     assert!(
         parts
             .iter()
             .any(|part| matches!(part, DeckPart::Detach { .. }))
     );
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
-async fn select_item_clears_pending_next_and_unloads_preloaded_track() {
-    let mut rig = HandoverRig::playing().await;
+async fn select_item_clears_pending_next_and_unloads_preloaded_track(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
     let armed_slot = rig.arm(1).await;
-    let source = rig.source(1).to_owned();
+    let source = rig.held_item(1);
     rig.select(2, Transition::None)
         .expect("select another item");
     let parts = rig.pending_parts();
@@ -2555,12 +2999,15 @@ async fn select_item_clears_pending_next_and_unloads_preloaded_track() {
     crate::mock::finish(&mut rig.queue, &mut rig.deck);
     assert_eq!(rig.armed(), None);
     assert_eq!(rig.queue.control().current_index(), Some(2));
-    assert_eq!(source, fixture_uri(rig.dir.path(), "item-2.wav"));
+    assert_eq!(source, rig.ids[1]);
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
-async fn selecting_another_item_cancels_the_successor_preload_instead_of_unloading_it() {
-    let mut rig = HandoverRig::playing().await;
+async fn selecting_another_item_cancels_the_successor_preload_instead_of_unloading_it(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
     let second_slot = rig.arm(1).await;
     rig.chain();
     let stitched = rig.stitch();
@@ -2580,12 +3027,15 @@ async fn selecting_another_item_cancels_the_successor_preload_instead_of_unloadi
         Some(2),
         "the applied selection leads over the successor it fades out"
     );
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
 #[kithara::hang_watchdog]
-async fn a_refused_selection_keeps_a_successor_already_stitched_in_and_reports_it() {
-    let mut rig = HandoverRig::playing().await;
+async fn a_refused_selection_keeps_a_successor_already_stitched_in_and_reports_it(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
     rig.arm(1).await;
     rig.chain();
     let stitched = rig.stitch();
@@ -2629,11 +3079,14 @@ async fn a_refused_selection_keeps_a_successor_already_stitched_in_and_reports_i
     }
     rig.settle(stitched);
     assert_eq!(rig.queue.control().current_index(), Some(1));
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
-async fn re_arming_keeps_a_successor_already_stitched_in_and_reports_it() {
-    let mut rig = HandoverRig::playing().await;
+async fn re_arming_keeps_a_successor_already_stitched_in_and_reports_it(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
     rig.arm(1).await;
     rig.chain();
     let stitched = rig.stitch();
@@ -2642,11 +3095,14 @@ async fn re_arming_keeps_a_successor_already_stitched_in_and_reports_it() {
     rig.settle(stitched);
     assert_eq!(rig.queue.control().current_index(), Some(1));
     assert_eq!(rig.armed(), Some(rig.ids[2]));
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
-async fn a_re_armed_successor_the_audio_thread_stitched_in_is_promoted() {
-    let mut rig = HandoverRig::playing().await;
+async fn a_re_armed_successor_the_audio_thread_stitched_in_is_promoted(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
     rig.arm(1).await;
     rig.chain();
     rig.select(2, Transition::None).expect("re-arm accepted");
@@ -2662,12 +3118,15 @@ async fn a_re_armed_successor_the_audio_thread_stitched_in_is_promoted() {
     rig.settle(applied);
     assert_eq!(rig.queue.control().current_index(), Some(2));
     assert_eq!(rig.armed(), None);
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
 #[kithara::hang_watchdog]
-async fn a_chained_successor_that_ends_in_its_stitch_block_is_reported() {
-    let mut rig = HandoverRig::playing().await;
+async fn a_chained_successor_that_ends_in_its_stitch_block_is_reported(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
     let second = rig.arm(1).await;
     rig.chain();
     let applied = rig.stitch();
@@ -2682,11 +3141,14 @@ async fn a_chained_successor_that_ends_in_its_stitch_block_is_reported() {
     rig.settle(applied);
     assert_eq!(rig.queue.control().current_index(), Some(1));
     assert_eq!(rig.armed(), None);
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
-async fn a_withdrawn_successor_that_ends_in_its_stitch_block_is_reported() {
-    let mut rig = HandoverRig::playing().await;
+async fn a_withdrawn_successor_that_ends_in_its_stitch_block_is_reported(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
     let second = rig.arm(1).await;
     rig.chain();
     let applied = rig.stitch();
@@ -2702,11 +3164,14 @@ async fn a_withdrawn_successor_that_ends_in_its_stitch_block_is_reported() {
     });
     rig.settle(applied);
     assert_eq!(rig.queue.control().current_index(), Some(1));
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
-async fn a_successor_whose_cancel_the_ring_refused_is_reported_when_stitched_in_later() {
-    let mut rig = HandoverRig::playing().await;
+async fn a_successor_whose_cancel_the_ring_refused_is_reported_when_stitched_in_later(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
     rig.arm(1).await;
     rig.chain();
     rig.fill_to_room(0);
@@ -2729,11 +3194,14 @@ async fn a_successor_whose_cancel_the_ring_refused_is_reported_when_stitched_in_
     });
     rig.settle(applied);
     assert_eq!(rig.queue.control().current_index(), Some(1));
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
-async fn a_re_armed_successor_that_fails_in_its_stitch_block_is_reported() {
-    let mut rig = HandoverRig::playing().await;
+async fn a_re_armed_successor_that_fails_in_its_stitch_block_is_reported(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
     rig.arm(1).await;
     rig.chain();
     rig.select(2, Transition::None).expect("re-arm third");
@@ -2754,11 +3222,14 @@ async fn a_re_armed_successor_that_fails_in_its_stitch_block_is_reported() {
     rig.settle(applied);
     assert_eq!(rig.queue.control().current_index(), Some(2));
     assert_eq!(rig.armed(), None);
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
-async fn an_unloaded_successor_whose_cancel_the_ring_refused_leaves_the_question() {
-    let mut rig = HandoverRig::playing().await;
+async fn an_unloaded_successor_whose_cancel_the_ring_refused_leaves_the_question(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
     rig.arm(1).await;
     rig.chain();
     rig.fill_to_room(0);
@@ -2784,11 +3255,14 @@ async fn an_unloaded_successor_whose_cancel_the_ring_refused_leaves_the_question
             .iter()
             .all(|active| active.item != rig.ids[1])
     );
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
-async fn eof_playback_stopped_notification_maps_to_item_end_event() {
-    let mut rig = HandoverRig::playing().await;
+async fn eof_playback_stopped_notification_maps_to_item_end_event(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
     rig.only_current(0);
     let mut receiver = rig.queue.control().subscribe();
     rig.event(DeckEvent::Ended {
@@ -2809,11 +3283,14 @@ async fn eof_playback_stopped_notification_maps_to_item_end_event() {
     });
     assert!(rig.queue.control().current().is_none());
     assert!(events(&mut receiver).is_empty());
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
-async fn an_ended_current_keeps_its_successor_uncommitted_until_the_native_receipt() {
-    let mut rig = HandoverRig::playing().await;
+async fn an_ended_current_keeps_its_successor_uncommitted_until_the_native_receipt(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
     rig.arm(1).await;
     rig.chain();
     let pending = rig.queue.pending_handover.expect("pending native Chain");
@@ -2856,11 +3333,14 @@ async fn an_ended_current_keeps_its_successor_uncommitted_until_the_native_recei
     rig.apply(QueueCommand::Previous(Transition::None))
         .expect("native handover committed A to history");
     assert_eq!(rig.queue.target.map(|target| target.to), Some(rig.ids[0]));
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
-async fn playback_stopped_notification_does_not_map_to_item_end_event() {
-    let mut rig = HandoverRig::playing().await;
+async fn playback_stopped_notification_does_not_map_to_item_end_event(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
     rig.only_current(0);
     let mut receiver = rig.queue.control().subscribe();
     rig.apply(QueueCommand::Pause { at: When::Next })
@@ -2874,11 +3354,12 @@ async fn playback_stopped_notification_does_not_map_to_item_end_event() {
         events(&mut receiver).is_empty(),
         "ordinary stop is not a natural end"
     );
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
-async fn end_of_the_held_slot_is_the_leading_track() {
-    let mut rig = HandoverRig::playing().await;
+async fn end_of_the_held_slot_is_the_leading_track(#[by_ref] worker_owner: &WorkerOwner) {
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
     rig.only_current(0);
     let held = rig.slot(0);
     let current = rig.queue.current_track().expect("leader").snapshot();
@@ -2886,7 +3367,7 @@ async fn end_of_the_held_slot_is_the_leading_track() {
         (current.as_ref().item, current.as_ref().slot),
         (rig.ids[0], Some(held))
     );
-    assert_eq!(rig.source(0), fixture_uri(rig.dir.path(), "item-1.wav"));
+    assert_eq!(rig.held_item(0), rig.ids[0]);
     assert_eq!(
         rig.queue.active.get(0).expect("held track").role,
         Role::Current
@@ -2904,11 +3385,14 @@ async fn end_of_the_held_slot_is_the_leading_track() {
         ),
         "{observed:?}"
     );
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
-async fn end_of_a_slot_the_phase_does_not_hold_is_a_background_track() {
-    let mut rig = HandoverRig::playing().await;
+async fn end_of_a_slot_the_phase_does_not_hold_is_a_background_track(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
     let background = rig.arm(1).await;
     let active = rig
         .queue
@@ -2921,7 +3405,7 @@ async fn end_of_a_slot_the_phase_does_not_hold_is_a_background_track() {
         (rig.ids[1], background, Role::Preloaded)
     );
     assert_ne!(background, rig.slot(0));
-    assert_eq!(rig.source(1), fixture_uri(rig.dir.path(), "item-2.wav"));
+    assert_eq!(rig.held_item(1), rig.ids[1]);
     let mut receiver = rig.queue.control().subscribe();
     rig.event(DeckEvent::Ended {
         slot: background,
@@ -2929,13 +3413,16 @@ async fn end_of_a_slot_the_phase_does_not_hold_is_a_background_track() {
     });
     assert_eq!(rig.queue.current, Some(rig.ids[0]));
     assert!(events(&mut receiver).is_empty());
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
-async fn the_outgoing_half_of_a_crossfade_is_not_the_leading_track() {
-    let mut rig = HandoverRig::playing_with_sources(["item-1.wav"; 3]).await;
-    let same = rig.source(0).to_owned();
-    rig.queue.tracks.records_mut()[1].source = TrackSource::Uri(same.clone());
+async fn the_outgoing_half_of_a_crossfade_is_not_the_leading_track(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut rig = HandoverRig::playing_with_sources(&worker_owner.0, ["item-1.wav"; 3]).await;
+    let same = fixture_uri(rig.dir.path(), "item-1.wav");
+    rig.queue.tracks.records_mut()[1].source = TrackSource::Uri(same);
     rig.arm(1).await;
     let receipts = rig.entry(1, Transition::Crossfade);
     rig.settle(receipts);
@@ -2950,8 +3437,8 @@ async fn the_outgoing_half_of_a_crossfade_is_not_the_leading_track() {
         (active.item, active.slot, active.role),
         (rig.ids[0], outgoing, Role::Outgoing)
     );
-    assert_eq!(rig.source(0), same);
-    assert_eq!(rig.source(1), same);
+    assert_eq!(rig.held_item(0), rig.ids[0]);
+    assert_eq!(rig.held_item(1), rig.ids[1]);
     let mut receiver = rig.queue.control().subscribe();
     rig.event(DeckEvent::Ended {
         slot: outgoing,
@@ -2962,13 +3449,16 @@ async fn the_outgoing_half_of_a_crossfade_is_not_the_leading_track() {
         events(&mut receiver).is_empty(),
         "an outgoing end never advances a second time"
     );
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
-async fn the_promoted_half_of_a_crossfade_is_the_leading_track() {
-    let mut rig = HandoverRig::playing_with_sources(["item-1.wav"; 3]).await;
-    let same = rig.source(0).to_owned();
-    rig.queue.tracks.records_mut()[1].source = TrackSource::Uri(same.clone());
+async fn the_promoted_half_of_a_crossfade_is_the_leading_track(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut rig = HandoverRig::playing_with_sources(&worker_owner.0, ["item-1.wav"; 3]).await;
+    let same = fixture_uri(rig.dir.path(), "item-1.wav");
+    rig.queue.tracks.records_mut()[1].source = TrackSource::Uri(same);
     rig.arm(1).await;
     let receipts = rig.entry(1, Transition::Crossfade);
     rig.settle(receipts);
@@ -2983,8 +3473,8 @@ async fn the_promoted_half_of_a_crossfade_is_the_leading_track() {
         (active.item, active.slot, active.role),
         (rig.ids[1], promoted, Role::Current)
     );
-    assert_eq!(rig.source(0), same);
-    assert_eq!(rig.source(1), same);
+    assert_eq!(rig.held_item(0), rig.ids[0]);
+    assert_eq!(rig.held_item(1), rig.ids[1]);
     rig.only_current(1);
     let mut receiver = rig.queue.control().subscribe();
     rig.event(DeckEvent::Ended {
@@ -2999,11 +3489,14 @@ async fn the_promoted_half_of_a_crossfade_is_the_leading_track() {
         ),
         "{observed:?}"
     );
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
-async fn start_of_a_slot_the_phase_does_not_hold_is_a_background_item() {
-    let mut rig = HandoverRig::playing().await;
+async fn start_of_a_slot_the_phase_does_not_hold_is_a_background_item(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
     let background = rig.arm(1).await;
     let mut receiver = rig.queue.control().subscribe();
     with_outbox(&mut rig.queue, &mut rig.deck, |queue, out| {
@@ -3040,9 +3533,10 @@ async fn start_of_a_slot_the_phase_does_not_hold_is_a_background_item() {
         active.track.snapshot().as_ref().status,
         PlayingStatus::Playing { .. }
     ));
-    assert_eq!(rig.source(1), fixture_uri(rig.dir.path(), "item-2.wav"));
+    assert_eq!(rig.held_item(1), rig.ids[1]);
     assert_eq!(rig.queue.current, Some(rig.ids[0]));
     assert!(events(&mut receiver).is_empty());
+    rig.finish().await;
 }
 
 impl HandoverRig {
@@ -3076,20 +3570,23 @@ impl HandoverRig {
         assert_eq!(self.queue.current, Some(self.ids[0]));
     }
 
-    async fn with_previous_history() -> Self {
+    async fn with_previous_history(worker: &Worker) -> Self {
         let config = DeckMixerConfig::builder()
             .slots(std::num::NonZeroUsize::new(3).expect("three history slots"))
             .build();
         let mut rig =
-            Self::playing_with_config(["item-1.wav", "item-2.wav", "item-3.wav"], config).await;
+            Self::playing_with_config(worker, ["item-1.wav", "item-2.wav", "item-3.wav"], config)
+                .await;
         rig.seed_previous_history();
         rig
     }
 }
 
 #[kithara::test(tokio)]
-async fn cancelling_previous_preserves_the_uncommitted_history_entry() {
-    let mut rig = HandoverRig::with_previous_history().await;
+async fn cancelling_previous_preserves_the_uncommitted_history_entry(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut rig = HandoverRig::with_previous_history(&worker_owner.0).await;
     rig.apply(QueueCommand::Previous(Transition::None))
         .expect("previous request");
     assert_eq!(rig.queue.target.map(|target| target.to), Some(rig.ids[1]));
@@ -3104,11 +3601,14 @@ async fn cancelling_previous_preserves_the_uncommitted_history_entry() {
         Some(rig.ids[1]),
         "cancellation cannot consume the history entry"
     );
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
-async fn refused_previous_preserves_the_uncommitted_history_entry() {
-    let mut rig = HandoverRig::with_previous_history().await;
+async fn refused_previous_preserves_the_uncommitted_history_entry(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut rig = HandoverRig::with_previous_history(&worker_owner.0).await;
     rig.arm(1).await;
     let seq = rig
         .apply(QueueCommand::Previous(Transition::None))
@@ -3136,11 +3636,14 @@ async fn refused_previous_preserves_the_uncommitted_history_entry() {
         Some(rig.ids[1]),
         "a native rejection cannot consume the history entry"
     );
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
-async fn applied_previous_commits_backwards_once_without_bouncing() {
-    let mut rig = HandoverRig::with_previous_history().await;
+async fn applied_previous_commits_backwards_once_without_bouncing(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut rig = HandoverRig::with_previous_history(&worker_owner.0).await;
     rig.arm(1).await;
     rig.arm(2).await;
     let mut observed = rig.queue.control().subscribe::<QueueEvent>();
@@ -3183,11 +3686,14 @@ async fn applied_previous_commits_backwards_once_without_bouncing() {
         vec![rig.ids[1], rig.ids[2]],
         "one cursor commit per native Previous"
     );
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
-async fn a_late_applied_previous_commits_its_original_history_before_the_new_target() {
-    let mut rig = HandoverRig::with_previous_history().await;
+async fn a_late_applied_previous_commits_its_original_history_before_the_new_target(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut rig = HandoverRig::with_previous_history(&worker_owner.0).await;
     rig.arm(1).await;
     rig.arm(2).await;
     let mut observed = rig.queue.control().subscribe::<QueueEvent>();
@@ -3217,7 +3723,7 @@ async fn a_late_applied_previous_commits_its_original_history_before_the_new_tar
     let slot = rig.queue.active.get(incoming).expect("incoming C").slot;
     assert_eq!(
         rig.deck.mixer.held(slot),
-        Some(fixture_uri(rig.dir.path(), "item-1.wav").as_str()),
+        Some(rig.ids[0]),
         "the replacement victim still owns its actual PCM"
     );
     rig.queue.deck.mixer.slots[usize::from(slot.get())].state = SlotState::Playing;
@@ -3262,13 +3768,16 @@ async fn a_late_applied_previous_commits_its_original_history_before_the_new_tar
     rig.apply(QueueCommand::Previous(Transition::None))
         .expect("history after the new target");
     assert_eq!(rig.queue.target.map(|target| target.to), Some(rig.ids[1]));
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
-async fn a_current_reselect_restores_its_resource_after_a_held_applied_previous() {
-    let mut rig = HandoverRig::with_previous_history().await;
+async fn a_current_reselect_restores_its_resource_after_a_held_applied_previous(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut rig = HandoverRig::with_previous_history(&worker_owner.0).await;
     let original_slot = rig.slot(0);
-    let original_source = rig.source(0).to_owned();
+    let original_source = rig.held_item(0);
     rig.arm(1).await;
     rig.arm(2).await;
     let mut observed = rig.queue.control().subscribe::<QueueEvent>();
@@ -3315,10 +3824,7 @@ async fn a_current_reselect_restores_its_resource_after_a_held_applied_previous(
         rig.queue.active.get(restored).expect("restored A").slot,
         original_slot
     );
-    assert_eq!(
-        rig.deck.mixer.held(original_slot),
-        Some(original_source.as_str())
-    );
+    assert_eq!(rig.deck.mixer.held(original_slot), Some(original_source));
     assert_eq!(
         rig.queue
             .active
@@ -3344,15 +3850,18 @@ async fn a_current_reselect_restores_its_resource_after_a_held_applied_previous(
     rig.apply(QueueCommand::Previous(Transition::None))
         .expect("history after restored A");
     assert_eq!(rig.queue.target.map(|target| target.to), Some(rig.ids[1]));
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
-async fn reselecting_current_keeps_an_automatic_chain_owned_by_its_receipt() {
-    let mut rig = HandoverRig::playing().await;
+async fn reselecting_current_keeps_an_automatic_chain_owned_by_its_receipt(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
     rig.arm(1).await;
     rig.chain();
     let slot = rig.slot(0);
-    let source = rig.source(0).to_owned();
+    let source = rig.held_item(0);
     let pending = rig.queue.pending_handover.expect("pending automatic Chain");
     assert!(rig.queue.target.is_some_and(|target| target.auto
         && target.chained
@@ -3365,7 +3874,7 @@ async fn reselecting_current_keeps_an_automatic_chain_owned_by_its_receipt() {
         .expect("same confirmed current");
     assert_eq!(rig.queue.current, Some(rig.ids[0]));
     assert_eq!(rig.slot(0), slot);
-    assert_eq!(rig.deck.mixer.held(slot), Some(source.as_str()));
+    assert_eq!(rig.deck.mixer.held(slot), Some(source));
     assert_eq!(
         rig.queue.pending_handover.map(|pending| pending.seq),
         Some(pending.seq)
@@ -3392,13 +3901,16 @@ async fn reselecting_current_keeps_an_automatic_chain_owned_by_its_receipt() {
     rig.apply(QueueCommand::Previous(Transition::None))
         .expect("successor commits the old current to history");
     assert_eq!(rig.queue.target.map(|target| target.to), Some(rig.ids[0]));
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
-async fn reselecting_current_preserves_a_held_applied_automatic_chain_and_its_history() {
-    let mut rig = HandoverRig::playing().await;
+async fn reselecting_current_preserves_a_held_applied_automatic_chain_and_its_history(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
     let old_slot = rig.slot(0);
-    let source = rig.source(0).to_owned();
+    let source = rig.held_item(0);
     rig.arm(1).await;
     rig.chain();
     let pending = rig.queue.pending_handover.expect("pending automatic Chain");
@@ -3428,7 +3940,7 @@ async fn reselecting_current_preserves_a_held_applied_automatic_chain_and_its_hi
         rig.queue.track(rig.ids[1]).map(|entry| entry.status),
         Some(TrackStatus::Loaded)
     );
-    assert_eq!(rig.deck.mixer.held(old_slot), Some(source.as_str()));
+    assert_eq!(rig.deck.mixer.held(old_slot), Some(source));
     rig.assert_no_pending_load();
     assert!(events(&mut receiver).iter().all(|event| !matches!(
         event,
@@ -3461,15 +3973,18 @@ async fn reselecting_current_preserves_a_held_applied_automatic_chain_and_its_hi
     assert_eq!(events(&mut receiver).iter().filter(|event| matches!(event,
         QueueEvent::CurrentTrackAdvance { id: Some(id), reason: AdvanceReason::UserPrev } if *id == rig.ids[0]
     )).count(), 1);
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
-async fn reselecting_current_without_a_pending_handover_keeps_the_shortcut() {
-    let mut rig = HandoverRig::with_previous_history().await;
+async fn reselecting_current_without_a_pending_handover_keeps_the_shortcut(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut rig = HandoverRig::with_previous_history(&worker_owner.0).await;
     rig.arm(1).await;
     rig.arm(2).await;
     let slot = rig.slot(0);
-    let source = rig.source(0).to_owned();
+    let source = rig.held_item(0);
     let mut observed = rig.queue.control().subscribe::<QueueEvent>();
     rig.select(0, Transition::None).expect("same current");
     assert!(rig.queue.target.is_none());
@@ -3480,24 +3995,28 @@ async fn reselecting_current_without_a_pending_handover_keeps_the_shortcut() {
     rig.settle(applied);
     assert_eq!(rig.queue.current, Some(rig.ids[0]));
     assert_eq!(rig.slot(0), slot);
-    assert_eq!(rig.deck.mixer.held(slot), Some(source.as_str()));
+    assert_eq!(rig.deck.mixer.held(slot), Some(source));
     rig.assert_no_pending_load();
     assert!(
         events(&mut observed)
             .iter()
             .all(|event| !matches!(event, QueueEvent::CurrentTrackChanged { .. }))
     );
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
 #[case::once(false)]
 #[case::repeated(true)]
-async fn a_current_reselect_keeps_pause_control_until_the_previous_answer(#[case] repeated: bool) {
-    let mut rig = HandoverRig::with_previous_history().await;
+async fn a_current_reselect_keeps_pause_control_until_the_previous_answer(
+    #[by_ref] worker_owner: &WorkerOwner,
+    #[case] repeated: bool,
+) {
+    let mut rig = HandoverRig::with_previous_history(&worker_owner.0).await;
     rig.arm(1).await;
     rig.arm(2).await;
     let slot = rig.slot(0);
-    let source = rig.source(0).to_owned();
+    let source = rig.held_item(0);
     let original = rig
         .apply(QueueCommand::Previous(Transition::None))
         .expect("previous request")
@@ -3528,7 +4047,7 @@ async fn a_current_reselect_keeps_pause_control_until_the_previous_answer(#[case
             .target
             .is_some_and(|target| target.to == rig.ids[0] && !target.playing)
     );
-    assert_eq!(rig.deck.mixer.held(slot), Some(source.as_str()));
+    assert_eq!(rig.deck.mixer.held(slot), Some(source));
     rig.assert_no_pending_load();
     rig.settle(applied);
     assert_eq!(
@@ -3581,18 +4100,21 @@ async fn a_current_reselect_keeps_pause_control_until_the_previous_answer(#[case
         active.track.snapshot().as_ref().status,
         PlayingStatus::Paused { .. }
     ));
-    assert_eq!(rig.deck.mixer.held(slot), Some(source.as_str()));
+    assert_eq!(rig.deck.mixer.held(slot), Some(source));
     rig.assert_no_pending_load();
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
-async fn a_rejected_previous_leaves_the_reselected_current_and_history_intact() {
-    let mut rig = HandoverRig::with_previous_history().await;
+async fn a_rejected_previous_leaves_the_reselected_current_and_history_intact(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut rig = HandoverRig::with_previous_history(&worker_owner.0).await;
     rig.arm(1).await;
     let released_slot = rig.arm(2).await;
-    let released_source = rig.source(2).to_owned();
+    let released_source_pcm = rig.held_receiver(2);
     let slot = rig.slot(0);
-    let source = rig.source(0).to_owned();
+    let source = rig.held_item(0);
     let mut observed = rig.queue.control().subscribe::<QueueEvent>();
     let original = rig
         .apply(QueueCommand::Previous(Transition::None))
@@ -3608,8 +4130,8 @@ async fn a_rejected_previous_leaves_the_reselected_current_and_history_intact() 
             .iter()
             .flat_map(|receipt| &receipt.batch().commands)
             .filter(|part| matches!(part,
-                DeckPart::Returned(Returned::Pcm { slot, pcm })
-                if *slot == released_slot && &**pcm.src() == released_source.as_str()
+                DeckPart::Returned(Returned::Pcm { slot, pcm, packet: None })
+                if *slot == released_slot && std::ptr::eq(pcm.as_ref(), released_source_pcm)
             ))
             .count(),
         1,
@@ -3640,7 +4162,7 @@ async fn a_rejected_previous_leaves_the_reselected_current_and_history_intact() 
     assert_eq!(rig.queue.current, Some(rig.ids[0]));
     assert!(rig.queue.target.is_none());
     assert_eq!(rig.slot(0), slot);
-    assert_eq!(rig.deck.mixer.held(slot), Some(source.as_str()));
+    assert_eq!(rig.deck.mixer.held(slot), Some(source));
     assert!(
         events(&mut observed)
             .iter()
@@ -3650,15 +4172,18 @@ async fn a_rejected_previous_leaves_the_reselected_current_and_history_intact() 
     rig.apply(QueueCommand::Previous(Transition::None))
         .expect("uncommitted previous stays in history");
     assert_eq!(rig.queue.target.map(|target| target.to), Some(rig.ids[1]));
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
-async fn cancelling_a_current_reselect_preserves_current_until_the_original_verdict() {
-    let mut rig = HandoverRig::with_previous_history().await;
+async fn cancelling_a_current_reselect_preserves_current_until_the_original_verdict(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut rig = HandoverRig::with_previous_history(&worker_owner.0).await;
     rig.arm(1).await;
     rig.arm(2).await;
     let slot = rig.slot(0);
-    let source = rig.source(0).to_owned();
+    let source = rig.held_item(0);
     let original = rig
         .apply(QueueCommand::Previous(Transition::None))
         .expect("previous request")
@@ -3691,7 +4216,7 @@ async fn cancelling_a_current_reselect_preserves_current_until_the_original_verd
         active.load.is_none(),
         "current A did not request another Load"
     );
-    assert_eq!(rig.deck.mixer.held(slot), Some(source.as_str()));
+    assert_eq!(rig.deck.mixer.held(slot), Some(source));
     assert_eq!(rig.queue.target.map(|target| target.to), Some(rig.ids[2]));
     rig.settle(applied);
     assert_eq!(
@@ -3700,15 +4225,18 @@ async fn cancelling_a_current_reselect_preserves_current_until_the_original_verd
         "original B's actual verdict survives cancellation of A intent"
     );
     assert_eq!(rig.queue.target.map(|target| target.to), Some(rig.ids[2]));
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
-async fn a_current_reselect_can_resume_while_its_pause_answer_is_pending() {
-    let mut rig = HandoverRig::with_previous_history().await;
+async fn a_current_reselect_can_resume_while_its_pause_answer_is_pending(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut rig = HandoverRig::with_previous_history(&worker_owner.0).await;
     rig.arm(1).await;
     rig.arm(2).await;
     let slot = rig.slot(0);
-    let source = rig.source(0).to_owned();
+    let source = rig.held_item(0);
     let mut observed = rig.queue.control().subscribe::<QueueEvent>();
     let original = rig
         .apply(QueueCommand::Previous(Transition::None))
@@ -3776,8 +4304,12 @@ async fn a_current_reselect_can_resume_while_its_pause_answer_is_pending() {
                     DeckPart::Returned(Returned::Stopped { slot, resume }) => {
                         format!("Stopped({slot:?}, {resume:?})")
                     }
-                    DeckPart::Returned(Returned::Pcm { slot, pcm }) => {
-                        format!("Pcm({slot:?}, {})", &**pcm.src())
+                    DeckPart::Returned(Returned::Pcm {
+                        slot,
+                        pcm,
+                        packet: None,
+                    }) => {
+                        format!("Pcm({slot:?}, {:p})", pcm.as_ref())
                     }
                     other => format!("{other:?}"),
                 })
@@ -3805,7 +4337,7 @@ async fn a_current_reselect_can_resume_while_its_pause_answer_is_pending() {
         "A={:?}, before_resume={before_resume:?}, pause={pause:?}, entry={entry:?}, native={trace:#?}",
         active.track.snapshot().as_ref().status
     );
-    assert_eq!(rig.deck.mixer.held(slot), Some(source.as_str()));
+    assert_eq!(rig.deck.mixer.held(slot), Some(source));
     rig.assert_no_pending_load();
     let changed = events(&mut observed)
         .into_iter()
@@ -3818,15 +4350,18 @@ async fn a_current_reselect_can_resume_while_its_pause_answer_is_pending() {
     rig.apply(QueueCommand::Previous(Transition::None))
         .expect("history after resumed A");
     assert_eq!(rig.queue.target.map(|target| target.to), Some(rig.ids[1]));
+    rig.finish().await;
 }
 
 #[kithara::test(tokio)]
-async fn a_rejected_current_reselect_pause_retires_its_actual_sequence() {
-    let mut rig = HandoverRig::with_previous_history().await;
+async fn a_rejected_current_reselect_pause_retires_its_actual_sequence(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut rig = HandoverRig::with_previous_history(&worker_owner.0).await;
     rig.arm(1).await;
     rig.arm(2).await;
     let slot = rig.slot(0);
-    let source = rig.source(0).to_owned();
+    let source_pcm = rig.held_receiver(0);
     let mut observed = rig.queue.control().subscribe::<QueueEvent>();
     let original = rig
         .apply(QueueCommand::Previous(Transition::None))
@@ -3904,8 +4439,8 @@ async fn a_rejected_current_reselect_pause_retires_its_actual_sequence() {
             .iter()
             .flat_map(|receipt| &receipt.batch().commands)
             .filter(
-                |part| matches!(part, DeckPart::Returned(Returned::Pcm { slot: returned, pcm })
-            if *returned == slot && &**pcm.src() == source.as_str())
+                |part| matches!(part, DeckPart::Returned(Returned::Pcm { slot: returned, pcm, packet: None })
+            if *returned == slot && std::ptr::eq(pcm.as_ref(), source_pcm))
             )
             .count(),
         1
@@ -3923,4 +4458,124 @@ async fn a_rejected_current_reselect_pause_retires_its_actual_sequence() {
         .collect::<Vec<_>>();
     assert_eq!(changed, vec![rig.ids[1]], "refused A never becomes current");
     rig.assert_no_pending_load();
+    rig.finish().await;
+}
+
+#[kithara::test(tokio)]
+#[case::paused(false, false, false)]
+#[case::played(true, false, false)]
+#[case::played_then_paused(true, true, false)]
+#[case::played_before_the_seat(true, false, true)]
+#[case::played_then_paused_before_the_seat(true, true, true)]
+#[kithara::hang_watchdog]
+async fn a_seated_paused_replacement_owns_its_slot_until_its_receipt(
+    #[by_ref] worker_owner: &WorkerOwner,
+    #[case] played: bool,
+    #[case] repaused: bool,
+    #[case] before_seat: bool,
+) {
+    fn request(rig: &mut HandoverRig, played: bool, repaused: bool) {
+        if played {
+            rig.apply(QueueCommand::Play { at: When::Next })
+                .expect("play");
+        }
+        if repaused {
+            rig.apply(QueueCommand::Pause { at: When::Next })
+                .expect("pause again");
+        }
+    }
+
+    let config = DeckMixerConfig::builder()
+        .slots(std::num::NonZeroUsize::new(1).expect("one mixer slot"))
+        .build();
+    let mut rig = HandoverRig::playing_with_config(
+        &worker_owner.0,
+        ["item-1.wav", "item-2.wav", "item-3.wav"],
+        config,
+    )
+    .await;
+    let id = rig.ids[0];
+    let slot = rig.slot(0);
+    rig.apply(QueueCommand::Pause { at: When::Next })
+        .expect("pause");
+    let paused = rig
+        .deck
+        .block(SessionFrame::new(256), 0.0)
+        .expect("pause block");
+    rig.settle(paused);
+    rig.queue.deck.mixer.slots[usize::from(slot.get())].state = SlotState::Stopped;
+    rig.queue.clock = Some((SessionFrame::new(384), FrameCount::new(128)));
+    let alternate = fixture_uri(rig.dir.path(), "alternate.wav");
+    seed_fixture(
+        rig.queue.config.store.as_ref().expect("fixture store"),
+        &alternate,
+        kithara_test_fixtures::assets::fixed_constant_wav_cd_half_1024().bytes(),
+    );
+    rig.apply(QueueCommand::ReplaceSource {
+        id,
+        source: alternate.clone().into(),
+    })
+    .expect("source change");
+    rig.load(0, 64.295).await;
+    if before_seat {
+        request(&mut rig, played, repaused);
+    }
+    let seat = rig
+        .deck
+        .block(SessionFrame::new(512), 0.0)
+        .expect("seat block");
+    assert!(
+        seat.iter().any(|receipt| {
+            matches!(receipt.outcome(), Outcome::Applied { .. })
+                && receipt
+                    .batch()
+                    .commands
+                    .iter()
+                    .any(|part| matches!(part, DeckPart::Returned(Returned::Pcm { slot: seated, .. }) if *seated == slot))
+        }),
+        "the executor seats the replacement before its receipt settles"
+    );
+    if !before_seat {
+        request(&mut rig, played, repaused);
+    }
+
+    let seek = rig.apply(QueueCommand::Seek { to: Position::ZERO });
+    assert!(
+        matches!(seek, Err(PlayError::NotReady)),
+        "a seek waits for the seated replacement: {seek:?}"
+    );
+    assert!(rig.queue.target.is_some_and(|target| target.to == id));
+    assert!(rig.queue.tracks.is_changing_source(id));
+
+    rig.settle(seat);
+    assert_eq!(
+        rig.queue.control().track(id).and_then(|track| track.url),
+        Some(alternate)
+    );
+    assert!(!rig.queue.tracks.is_changing_source(id));
+    assert_eq!(rig.queue.current, Some(id));
+    assert!(rig.queue.target.is_none());
+    let after = rig
+        .deck
+        .block(SessionFrame::new(640), 0.0)
+        .expect("after the seat");
+    rig.settle(after);
+    let current = rig
+        .queue
+        .current_track()
+        .expect("the seated replacement owns the slot");
+    assert_eq!(
+        matches!(
+            current.snapshot().as_ref().status,
+            PlayingStatus::Playing { .. }
+        ),
+        played && !repaused,
+        "the seated replacement takes the requested play state"
+    );
+    assert_eq!(rig.deck.mixer.held(slot), Some(id));
+    assert!(matches!(
+        rig.apply(QueueCommand::Seek { to: Position::ZERO }),
+        Ok(Some(_))
+    ));
+    rig.finish().await;
 }

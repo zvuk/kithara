@@ -66,14 +66,17 @@ pub(crate) fn max_bucket(buckets: &[WaveBucket], range: Range<usize>) -> Option<
     let mut buckets = buckets.get(range)?.iter().copied();
     let first = buckets.next()?;
     Some(buckets.fold(first, |peak, bucket| WaveBucket {
-        low: peak.low.max(bucket.low),
-        mid: peak.mid.max(bucket.mid),
-        high: peak.high.max(bucket.high),
+        left: std::array::from_fn(|i| peak.left[i].max(bucket.left[i])),
+        right: std::array::from_fn(|i| peak.right[i].max(bucket.right[i])),
     }))
 }
 
 pub(crate) fn norm_to_x(norm: f32, window: &Range<f32>, width: f32) -> f32 {
-    (norm - window.start) / (window.end - window.start) * width
+    let span = f64::from(window.end) - f64::from(window.start);
+    if span <= 0.0 {
+        return 0.0;
+    }
+    ((f64::from(norm) - f64::from(window.start)) / span * f64::from(width)).as_()
 }
 
 pub(crate) fn visible_marks<'a>(marks: &'a [f32], window: &Range<f32>) -> &'a [f32] {
@@ -197,23 +200,20 @@ mod tests {
     fn resampling_takes_each_bands_maximum() {
         let buckets = [
             WaveBucket {
-                low: 0.2,
-                mid: 0.8,
-                high: 0.3,
+                left: [51, 204, 204, 77],
+                right: [51, 204, 204, 77],
             },
             WaveBucket {
-                low: 0.9,
-                mid: 0.4,
-                high: 0.7,
+                left: [230, 102, 102, 179],
+                right: [230, 102, 102, 179],
             },
         ];
 
         assert_eq!(
             max_bucket(&buckets, 0..2),
             Some(WaveBucket {
-                low: 0.9,
-                mid: 0.8,
-                high: 0.7,
+                left: [230, 204, 204, 179],
+                right: [230, 204, 204, 179]
             })
         );
         assert_eq!(max_bucket(&buckets, 1..1), None);

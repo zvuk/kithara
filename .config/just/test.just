@@ -13,6 +13,15 @@ test-utils:
 run *ARGS:
     just _xtask test "$@"
 
+# Compare complete nextest inventories through package and binary renames.
+[positional-arguments]
+census *ARGS:
+    just _xtask test-census "$@"
+
+[positional-arguments]
+affected *ARGS:
+    just _xtask affected "$@"
+
 all:
     just test
     just test run --lane=doc
@@ -42,9 +51,12 @@ audio-artifacts OUTPUT:
         --run-ignored=only \
         -E 'test(/no_sync_passthrough::record_no_sync_(unity_playback|active_keylock)_artifacts/)'
     KITHARA_AUDIO_ARTIFACT_DIR="$output" \
-      just test run -p kithara-host-tests --test host \
+      just test run -p kithara-host-real-media-tests --test host \
         --run-ignored=all \
-        -E 'test(=no_sync_real_media::matrix::record_no_sync_real_media_artifacts) | test(=metronome::the_metronome_clicks_on_every_host_beat_over_a_deck_through_a_tempo_ride)'
+        -E 'test(=no_sync_real_media::matrix::record_no_sync_real_media_artifacts)'
+    KITHARA_AUDIO_ARTIFACT_DIR="$output" \
+      just test run -p kithara-host-metronome-tests --test host \
+        -E 'test(=metronome::the_metronome_clicks_on_every_host_beat_over_a_deck_through_a_tempo_ride)'
     KITHARA_AUDIO_ARTIFACT_DIR="$output" \
       just test run -p kithara-warp-tests --test warp \
         -E 'test(=region::rendered_clicks_follow_the_integral_of_the_tempo_ramp_signalsmith) | test(/^real_track::/)'
@@ -54,7 +66,7 @@ audio-artifacts OUTPUT:
         -E 'test(/^sync_listening::record_sync_listening_wavs_/) | test(=sync_product_matrix::queue::one_queue_crossfades_five_music_tracks_and_retargets_host_during_overlap) | test(=sync_product_matrix::queue::one_queue_crossfades_five_real_tracks_through_four_public_next_requests)'
     KITHARA_AUDIO_ARTIFACT_DIR="$output" \
       just test run -p kithara-queue-tests --test queue \
-        -E 'test(/^next_crossfade_hands_over_transport::a_next_press_hands_the_transport_to_the_track_it_crossfades_in_/)'
+        -E 'test(/^next_crossfade_hands_over_transport::(platform_[a-z_]+_)?a_next_press_hands_the_transport_to_the_track_it_crossfades_in_/)'
 
 # Every UI test target, followed by both hosts drawing the same gallery and
 # shipped studio pages, and the gallery built the other way it ships. This is
@@ -68,10 +80,10 @@ audio-artifacts OUTPUT:
 # assert is that a run did the thing it claims to measure, so the numbers stay
 # a report and the censuses become a gate.
 #
-# The memory budget runs last, in its own binary and on one thread: the graphics
-# device counts bytes for the whole process, so a reading taken while another
-# test draws is a reading of that test. One thread is what makes each stage a
-# difference this test alone caused.
+# The memory budget runs in that lane too, in its own binary and on its one
+# thread: the graphics device counts bytes for the whole process, so a reading
+# taken while another test draws is a reading of that test. One thread is what
+# makes each stage a difference this test alone caused.
 #
 # The last step builds the gallery's suite with the toolkit's default features
 # - iced alone, no retained host - and runs it there. Everything above is one
@@ -88,7 +100,6 @@ ui:
     just test run --lane=ui-perf
     just test parity --dir "$dir"
     cargo test -p kithara-ui-gallery --test gallery --profile test-release
-    cargo test -p kithara-ui-gallery --test ui_memory --features kithara-ui-gallery/masonry --profile test-release -- --test-threads=1
 
 # The picture parity programme on its own. `just test ui` runs it after the UI
 # lanes; run it alone to re-check a drawing change without paying for the
@@ -258,23 +269,7 @@ fuzz SECONDS="120" *TARGETS:
 
 [positional-arguments]
 miri *ARGS:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    # Isolation hides the clock and the environment, which every one of these
-    # crates reads on the way to its first assertion.
-    MIRIFLAGS="-Zmiri-disable-isolation" \
-        cargo +nightly miri nextest run --profile miri --lib --no-default-features \
-        --features kithara-platform/tokio-rt-multi-thread \
-        --features kithara-queue/symphonia,kithara-queue/stretch-glide,kithara-queue/client-reqwest,kithara-queue/tls-rustls \
-        -p kithara-abr \
-        -p kithara-bufpool \
-        -p kithara-command \
-        -p kithara-download \
-        -p kithara-events \
-        -p kithara-queue \
-        -p kithara-ring \
-        -p kithara-stream \
-        "$@"
+    just _xtask miri -- "$@"
 
 # Two backends answer to the same annotations, chosen by KITHARA_RTSAN_BACKEND:
 #
@@ -385,7 +380,8 @@ rtsan-async FILTER="no_block": (_rtsan "-p kithara-harness-tests --test suite_li
 # `metronome` drives the Host click inserted after the limiter.
 # `analysis_offer_is_realtime_safe` puts the analysis offer where a decode tick
 # makes it. The lib case checks construction and drop of real stream terminal errors.
-rtsan FILTER="offline_harness rt_metrics mix_tap metronome analysis_offer_is_realtime_safe real_stream_terminal_error_construction_and_drop_are_rt_safe": (_rtsan "-p kithara-play -p kithara-render -p kithara-harness-tests -p kithara-host-tests -p kithara-analysis-tests --lib --test play --test suite_light --test host --test analysis" "kithara-play/apple-fused-src,kithara-host-tests/apple-fused-src" FILTER)
+# Render filter tests apply commands and EOF to resident PCM inside a checked RT entry.
+rtsan FILTER="offline_harness rt_metrics mix_tap fx_programs metronome rt::processor::tests::filter analysis_offer_is_realtime_safe real_stream_terminal_error_construction_and_drop_are_rt_safe": (_rtsan "-p kithara-play -p kithara-render -p kithara-harness-tests -p kithara-host-tests -p kithara-host-metronome-tests -p kithara-analysis-tests --lib --test play --test suite_light --test host --test analysis" "kithara-play/apple-fused-src,kithara-host-tests/apple-fused-src,kithara-host-metronome-tests/apple-fused-src" FILTER)
 
 rtsan-file FILTER="phase_continuity": (_rtsan "-p kithara-decode-tests --test decode_heavy" "apple-fused-src" FILTER)
 

@@ -21,7 +21,10 @@ use kithara_render::{
     rt::{install_render_context, read_render_context},
 };
 use kithara_signal::{FrameCount, SessionEpoch, SessionFrame};
-use kithara_test_utils::{bufpool::TestPools, kithara};
+use kithara_test_utils::{
+    bufpool::{TestPools, pools},
+    kithara,
+};
 use kithara_warp::{Beat, BeatGridId, BeatGridQuery, BeatsPerMinute, MapPoint, MapPosition};
 use triple_buffer::{Output, triple_buffer};
 
@@ -39,7 +42,7 @@ use crate::{
     host::{HostSettings, HostSettingsChange, HostSettingsExec},
     session::{
         context::SessionGraph,
-        queue::{HostPart, HostProtocol, settle_root_receipts},
+        queue::{HostPart, HostProtocol, settle_receipt, settle_root_receipts},
         state::{SessionState, SessionStream, ensure_ctx},
         tests::graph,
     },
@@ -107,9 +110,7 @@ fn proc_extra() -> (
     );
     let initial = TransportObservation::new(None, session_grid);
     let (observation_input, observation_output) = triple_buffer(&initial);
-    let config = crate::HostConfig::<TestPools>::builder()
-        .build()
-        .channel_config();
+    let config = crate::HostConfig::builder(pools()).build().channel_config();
     let (queue, inbox) = scoped_channel(config);
     let mut store = ProcStore::with_capacity(3);
     assert!(install_render_context(&mut store).is_ok());
@@ -433,26 +434,6 @@ fn the_first_block_anchors_session_beat_zero_at_the_host_tempo() {
 }
 
 #[kithara::test]
-fn transport_frame_carries_the_exact_processed_musical_context() {
-    let (_processor, mut extra, _output, _queue) = active_harness();
-    let frame = process_transport(&proc_info_at(block_frame(1)), &mut extra.store)
-        .expect("invariant: the next contiguous transport block is valid");
-    let beats = frame
-        .trajectory
-        .beat_at(SessionFrame::new(block_frame(1)))
-        .expect("finite beat")
-        ..frame
-            .trajectory
-            .beat_at(SessionFrame::new(block_frame(2)))
-            .expect("finite beat");
-
-    assert_eq!(frame.session_epoch, SessionEpoch::new(0));
-    assert_eq!(frame.transport_revision, TransportRevision::first());
-    assert!((f64::from(beats.start) - 0.02).abs() <= f64::EPSILON);
-    assert!((f64::from(beats.end) - 0.04).abs() <= f64::EPSILON);
-}
-
-#[kithara::test]
 fn pre_process_publishes_the_exact_render_context() {
     let (_processor, extra, _output, _queue) = active_harness();
     let info = proc_info_at(0);
@@ -460,20 +441,15 @@ fn pre_process_publishes_the_exact_render_context() {
         .expect("invariant: the pre-process node published this exact block");
 
     assert_eq!(
-        context.output().output_frames(),
+        context.output_frames(),
         &(SessionFrame::new(0)..SessionFrame::new(block_frame(1)))
     );
-    assert_eq!(context.output().sample_rate(), sample_rate());
-    assert_eq!(context.output().session_epoch(), SessionEpoch::new(0));
+    assert_eq!(context.sample_rate(), sample_rate());
+    assert_eq!(context.session_epoch(), SessionEpoch::new(0));
     assert_eq!(
-        context.output().transport_revision(),
+        context.transport_revision(),
         Some(TransportRevision::first())
     );
-    let beats = context
-        .session_beats()
-        .expect("invariant: active transport carries a musical range");
-    assert!(f64::from(beats.start).abs() <= f64::EPSILON);
-    assert!((f64::from(beats.end) - 0.02).abs() <= f64::EPSILON);
 }
 
 #[kithara::test]
@@ -1037,7 +1013,8 @@ fn a_refused_tempo_changes_neither_the_accepted_map_nor_the_settings() {
         .expect("invariant: the fixture queue room fits i64");
     let first = block_frame(2);
     for offset in 0..room {
-        accepted(&mut state, 60.0, at(first + offset));
+        let bpm = if offset % 2 == 0 { 60.0 } else { 75.0 };
+        accepted(&mut state, bpm, at(first + offset));
     }
     assert!(matches!(
         configure(
@@ -1147,6 +1124,164 @@ fn a_newer_tempo_replaces_what_it_can(
 }
 
 #[kithara::test]
+fn same_frame_tempo_receipts_remain_replaceable_across_owner_passes() {
+    let mut state = owned_session();
+    assert_eq!(render(&mut state, 0), Ok(()));
+    begin_pass_at(&mut state, 0);
+    let at = block_frame(1);
+    let first = accepted(&mut state, 60.0, When::At(SessionFrame::new(at)));
+    let second = accepted(&mut state, 90.0, When::At(SessionFrame::new(at)));
+    publish(&mut state);
+    assert_eq!(process(&mut state, at), Ok(()));
+
+    let receipt = state
+        .channel
+        .as_mut()
+        .expect("open Host channel")
+        .root_receipt()
+        .expect("first executed tempo receipt");
+    assert_eq!(receipt.seq(), first);
+    assert!(matches!(receipt.outcome(), Outcome::Applied { .. }));
+    settle_receipt(&mut state, &receipt, &mut Vec::new());
+    drop(receipt);
+
+    begin_pass_at(&mut state, block_frame(2));
+    let receipt = state
+        .channel
+        .as_mut()
+        .expect("open Host channel")
+        .root_receipt()
+        .expect("second executed tempo receipt");
+    assert_eq!(receipt.seq(), second);
+    assert!(matches!(receipt.outcome(), Outcome::Applied { .. }));
+    settle_receipt(&mut state, &receipt, &mut Vec::new());
+    drop(receipt);
+
+    let planned = state.timeline.trajectory().anchor_at(SessionFrame::new(at));
+    assert_eq!(
+        planned,
+        transport(&mut state).anchor(),
+        "settling the later receipt must preserve the executed tempo law"
+    );
+}
+
+#[kithara::test]
+#[case::same_target(60.0, 60.0)]
+#[case::same_law_target(62.0, 62.0_f64.next_up())]
+fn repeated_tempo_preserves_the_active_approach_before_and_after_its_receipt(
+    #[case] initial: f64,
+    #[case] repeated: f64,
+) {
+    assert_eq!(
+        tempo(initial).beats_per_second(),
+        tempo(repeated).beats_per_second()
+    );
+    let mut state = owned_session();
+    assert_eq!(render(&mut state, 0), Ok(()));
+    begin_pass_at(&mut state, 0);
+    accepted(&mut state, initial, at(block_frame(1)));
+    assert_eq!(render(&mut state, block_frame(1)), Ok(()));
+    let anchor = transport(&mut state).anchor();
+    let frame = SessionFrame::new(block_frame(3));
+    assert_ne!(anchor.tempo_at(frame), anchor.target_beats_per_second());
+
+    begin_pass_at(&mut state, block_frame(2));
+    let seq = accepted(&mut state, repeated, When::At(frame));
+    assert_eq!(state.timeline.trajectory().anchor_at(frame), anchor);
+    publish(&mut state);
+    assert_eq!(process(&mut state, block_frame(2)), Ok(()));
+    assert_eq!(process(&mut state, i64::from(frame)), Ok(()));
+    assert_eq!(transport(&mut state).anchor(), anchor);
+    assert_eq!(state.timeline.trajectory().anchor_at(frame), anchor);
+
+    settle_root_receipts(&mut state);
+    assert_eq!(state.timeline.trajectory().anchor_at(frame), anchor);
+    assert!(matches!(answer_of(&answers(&mut state), seq), Some(Ok(at)) if *at == frame));
+}
+
+#[kithara::test]
+fn accepted_tempo_no_ops_are_evaluated_in_execution_order() {
+    let mut state = owned_session();
+    assert_eq!(render(&mut state, 0), Ok(()));
+    begin_pass_at(&mut state, 0);
+    accepted(&mut state, 120.0, at(block_frame(3)));
+    accepted(&mut state, 60.0, at(block_frame(1)));
+    let reference = state.timeline.trajectory().clone();
+    assert_eq!(target(&state, block_frame(1)), 1.0);
+    assert_eq!(target(&state, block_frame(3)), 2.0);
+    for block in 1..=3 {
+        assert_eq!(render(&mut state, block_frame(block)), Ok(()));
+        let frame = SessionFrame::new(block_frame(block));
+        assert_eq!(transport(&mut state).anchor(), reference.anchor_at(frame));
+    }
+}
+
+#[kithara::test]
+#[case::alternating(150.0, 90.0)]
+#[case::unchanged(120.0, 120.0)]
+fn completed_readers_release_a_thousand_applied_tempo_steps(
+    #[case] odd_bpm: f64,
+    #[case] even_bpm: f64,
+) {
+    let mut state = owned_session();
+    assert_eq!(render(&mut state, 0), Ok(()));
+    for block in 1..=1000 {
+        begin_pass_at(&mut state, block_frame(block - 1));
+        let bpm = if block % 2 == 0 { even_bpm } else { odd_bpm };
+        accepted(&mut state, bpm, at(block_frame(block)));
+        assert_eq!(render(&mut state, block_frame(block)), Ok(()));
+        assert!(matches!(answers(&mut state).as_slice(), [(_, Ok(_))]));
+    }
+    let reference = state.timeline.trajectory().clone();
+    let from = SessionFrame::new(block_frame(1001));
+    begin_pass_at(&mut state, i64::from(from));
+
+    assert!(steps(&state).is_empty(), "only the applied base remains");
+    for offset in [0, 1, 127, 512, 48_000] {
+        let frame = SessionFrame::new(i64::from(from) + offset);
+        let planned = state.timeline.trajectory();
+        let beat = reference.beat_at(frame);
+        assert_eq!(planned.beat_at(frame), beat);
+        assert_eq!(planned.frame_at(beat), reference.frame_at(beat));
+        assert_eq!(planned.tempo_at(frame), reference.tempo_at(frame));
+    }
+
+    accepted(&mut state, 110.0, at(block_frame(1003)));
+    accepted(&mut state, 130.0, at(block_frame(1005)));
+    begin_pass_at(&mut state, i64::from(from));
+    assert_eq!(steps(&state).len(), 2, "both future steps remain");
+}
+
+#[kithara::test]
+fn a_late_applied_receipt_preserves_the_current_pass_readers() {
+    let mut state = owned_session();
+    assert_eq!(render(&mut state, 0), Ok(()));
+    begin_pass_at(&mut state, 0);
+    let at = block_frame(1) + 17;
+    accepted(&mut state, 60.0, When::At(SessionFrame::new(at)));
+    let reference = state.timeline.trajectory().clone();
+
+    assert_eq!(render(&mut state, block_frame(1)), Ok(()));
+
+    for frame in [0, 17, block_frame(1), at - 1, at, at + 1] {
+        let frame = SessionFrame::new(frame);
+        let planned = state.timeline.trajectory();
+        assert_eq!(planned.beat_at(frame), reference.beat_at(frame));
+        assert_eq!(planned.tempo_at(frame), reference.tempo_at(frame));
+    }
+    assert_eq!(steps(&state), [SessionFrame::new(at)]);
+
+    begin_pass_at(&mut state, block_frame(2));
+
+    assert!(steps(&state).is_empty(), "the previous readers finished");
+    let planned = state.timeline.trajectory();
+    assert_eq!(
+        planned.anchor_at(SessionFrame::new(block_frame(2))),
+        reference.anchor_at(SessionFrame::new(block_frame(2)))
+    );
+}
+
+#[kithara::test]
 fn an_applied_tempo_stays_the_base_of_the_next_accepted_one() {
     let mut state = owned_session();
     assert_eq!(render(&mut state, 0), Ok(()));
@@ -1159,7 +1294,15 @@ fn an_applied_tempo_stays_the_base_of_the_next_accepted_one() {
     assert!(matches!(answers(&mut state).as_slice(), [(_, Ok(_))]));
 
     begin_pass_at(&mut state, block_frame(3));
-    assert_eq!(steps(&state), [SessionFrame::new(first)]);
+    assert!(steps(&state).is_empty());
+    assert_eq!(
+        state
+            .timeline
+            .trajectory()
+            .anchor_at(SessionFrame::new(first))
+            .frame(),
+        SessionFrame::new(first)
+    );
     assert_eq!(target(&state, first), tempo(60.0).beats_per_second());
     let second = block_frame(4);
     accepted(&mut state, 90.0, at(second));
@@ -1167,10 +1310,7 @@ fn an_applied_tempo_stays_the_base_of_the_next_accepted_one() {
         assert_eq!(render(&mut state, block_frame(block)), Ok(()));
     }
 
-    assert_eq!(
-        steps(&state),
-        [SessionFrame::new(first), SessionFrame::new(second)]
-    );
+    assert_eq!(steps(&state), [SessionFrame::new(second)]);
     assert_eq!(
         transport(&mut state).anchor(),
         state
@@ -1248,7 +1388,7 @@ fn a_restart_starts_the_accepted_map_from_the_confirmed_anchor() {
     begin_pass_at(&mut state, block_frame(3));
     let asap = accepted(&mut state, 60.0, When::Next);
     let exact = accepted(&mut state, 90.0, at(block_frame(5)));
-    assert_eq!(steps(&state).len(), 3);
+    assert_eq!(steps(&state).len(), 2);
     publish(&mut state);
 
     restart_axis(&mut state);
@@ -1258,10 +1398,15 @@ fn a_restart_starts_the_accepted_map_from_the_confirmed_anchor() {
         answers(&mut state).as_slice(),
         [(answered, Err(Rejection::Late))] if *answered == exact
     ));
+    assert!(steps(&state).is_empty());
     assert_eq!(
-        steps(&state),
-        [SessionFrame::new(applied)],
-        "the applied step stands until the new axis is confirmed"
+        state
+            .timeline
+            .trajectory()
+            .anchor_at(SessionFrame::new(applied))
+            .frame(),
+        SessionFrame::new(applied),
+        "the applied base stands until the new axis is confirmed"
     );
     assert_eq!(render(&mut state, 0), Ok(()));
     assert!(matches!(
@@ -1586,7 +1731,15 @@ fn a_tempo_at_or_before_a_played_step_is_late(#[case] offset: i64) {
         ),
         Err(PlayError::Late)
     ));
-    assert_eq!(steps(&state), [SessionFrame::new(played)]);
+    assert!(steps(&state).is_empty());
+    assert_eq!(
+        state
+            .timeline
+            .trajectory()
+            .anchor_at(SessionFrame::new(played))
+            .frame(),
+        SessionFrame::new(played)
+    );
     assert_eq!(target(&state, played), tempo(60.0).beats_per_second());
 }
 

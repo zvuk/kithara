@@ -1,7 +1,10 @@
 mod host;
 mod pins;
 mod profile;
+mod staged;
 
+#[cfg(test)]
+pub(crate) use host::MacosGuest;
 pub(crate) use host::{
     WindowsGuest, default_build_cache_size, default_cleanup_deadline_seconds,
     default_job_room_wait_seconds, is_whole_gigabytes, parse_build_cache_size,
@@ -10,3 +13,4 @@ pub(crate) use pins::CiPins;
 pub(crate) use profile::CiConfig;
 #[cfg(test)]
 pub(crate) use profile::fixture;
+pub(crate) use staged::{StagedToml, stage_toml};

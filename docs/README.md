@@ -7,6 +7,7 @@ documents and reusable agent assets that should be loaded only when relevant.
   references. Open the one that matches the trigger below, and nothing else.
 - `workflows/`: task, planning, handoff, and PR-description workflows.
 - `rules/`: tool-neutral entry rules exposed through tool-specific symlinks.
+- `assets/`: images referenced from README files.
 - `agents/`: concrete subagent/scenario definitions exposed through symlinks.
 - `skills/`: reusable local agent skills.
 - `plans/`: dated implementation plans and archived planning material.
@@ -30,6 +31,7 @@ documents and reusable agent assets that should be loaded only when relevant.
 | `guides/agent-hooks.md` | tool adapters, hook behavior, or command routing |
 | `guides/review-validation.md` | before a handoff or PR notes, or after a substantial agent-written chunk |
 | `guides/ci-host.md` | the dedicated CI host and its `xtask ci` ownership |
+| `guides/ci-linux-host.md` | Linux native provider profiles, Docker worker setup or safe host deployment |
 | `guides/ci-bridge.md` | repository synchronization, PR check projection, bridge deployment or the CI verdict |
 
 Tool-specific folders such as `.claude/*`, `.cursor/*`, and top-level

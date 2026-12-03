@@ -6,7 +6,7 @@ use kithara::{
     download::{Downloader, DownloaderConfig},
     events::TrackId,
     host::HostConfig,
-    net::{HttpClient, NetOptions},
+    net::NetOptions,
     platform::{CancelToken, time::Duration},
     play::{ResourceConfig, ResourceSrc},
     queue::{Queue, QueueConfig, TrackSource, Transition},
@@ -40,11 +40,10 @@ async fn new_queue(pools: &Pools, store: AssetStore<TestPools>) -> OfflineQueue<
     .expect("create product offline queue")
 }
 
-fn new_downloader(pools: Pools) -> Downloader {
+fn new_downloader() -> Downloader {
     Downloader::new(
-        DownloaderConfig::for_client(HttpClient::new(
+        DownloaderConfig::for_client(TestServerHelper::shared_client(
             NetOptions::default(),
-            pools,
             CancelToken::never(),
         ))
         .runtime(kithara::platform::tokio::runtime::Handle::current())
@@ -82,7 +81,7 @@ async fn playback_starts_from_the_seeked_position(
         })
         .build();
     let first_queue = new_queue(&first_pools, first_store.clone()).await;
-    let first_downloader = new_downloader(first_pools);
+    let first_downloader = new_downloader();
     let mut first_tick = QueueTicker::spawn(first_queue.control(), Duration::from_millis(50));
     let mut first_rx = first_queue.subscribe();
     let first_id = append_track(&first_queue, url.as_str(), &first_downloader, &first_store).await;
@@ -133,7 +132,7 @@ async fn playback_starts_from_the_seeked_position(
         })
         .build();
     let second_queue = new_queue(&second_pools, second_store.clone()).await;
-    let second_downloader = new_downloader(second_pools);
+    let second_downloader = new_downloader();
     let mut second_tick = QueueTicker::spawn(second_queue.control(), Duration::from_millis(50));
     let mut second_rx = second_queue.subscribe();
     let second_id = append_track(

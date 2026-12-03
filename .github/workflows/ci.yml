@@ -19,8 +19,19 @@ on:
           has to replace what the store already answers for.
         default: ""
         type: string
+    secrets:
+      KITHARA_DRM_PROD_AUTH_TOKEN:
+        required: false
+      KITHARA_DRM_PROD_SP_ZV_TOKEN:
+        required: false
   workflow_dispatch:
     inputs:
+      expected_sha:
+        description: >-
+          Optional commit SHA required for bridge-dispatched runs; authorization
+          fails before self-hosted jobs if the checked-out commit differs.
+        default: ""
+        type: string
       required_lanes:
         description: Space-separated additional required lane names, or all.
         type: string
@@ -72,6 +83,9 @@ jobs:
     timeout-minutes: 5
     outputs:
       kind: ${{ steps.kind.outputs.kind }}
+      base-sha: ${{ steps.kind.outputs.base-sha }}
+      base-repository: ${{ steps.kind.outputs.base-repository }}
+      pr-tests: ${{ steps.kind.outputs.pr-tests }}
     steps:
       - name: Checkout hosted gate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -80,18 +94,23 @@ jobs:
 
       - name: Validate actor and runner labels
         env:
+          EVENT_NAME: ${{ github.event_name }}
           ACTOR: ${{ github.actor }}
           OWNER: ${{ github.repository_owner }}
           RUNNER_LABELS: ${{ vars.KITHARA_RUNNER_LABELS }}
+          GITHUB_SHA: ${{ github.sha }}
+          EXPECTED_SHA: ${{ inputs.expected_sha || '' }}
         run: cargo run --locked -p xtask --no-default-features --bin ci-bootstrap -- github authorize
 
       # The pipeline kind every role below runs under. A push to the default
       # branch is `main`. A push to a branch with a pull request open for
       # review where pull requests land - the repository this one was forked
-      # from, or this one when it is no fork - is `merge-request`; any other
-      # push, a draft's included, is `branch`. Nothing here reacts to a pull
-      # request, so marking a draft ready starts nothing: the next push, or a
-      # re-run of this one, asks again.
+      # from, or this one when it is no fork - is `merge-request` and runs
+      # everything; any other push, a draft's included, is `branch` and runs
+      # the draft scope: the required tests and the draft's `kithara-tests`
+      # block, read here from the same pulls call. Nothing here reacts to a
+      # pull request; the bridge dispatches this workflow when a draft turns
+      # ready.
       - name: Name the pipeline kind
         id: kind
         env:
@@ -103,30 +122,16 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           if [ "$REF" = "refs/heads/$DEFAULT_BRANCH" ]; then
-            kind=main
+            echo "kind=main" >> "$GITHUB_OUTPUT"
           else
             upstream=$(gh api "repos/$REPOSITORY" --jq '.parent.full_name // .full_name')
-            ready=$(gh api "repos/$upstream/pulls?head=$OWNER:$BRANCH&state=open" --jq 'map(select(.draft | not)) | length')
-            if [ "$ready" -gt 0 ]; then kind=merge-request; else kind=branch; fi
+            export BASE_REPOSITORY="$upstream"
+            # Assignment preserves an API failure: a draft whose pull request
+            # cannot be read is an error, not a full run.
+            PULLS=$(gh api "repos/$upstream/pulls?head=$OWNER:$BRANCH&state=open")
+            export PULLS
+            cargo run --locked -p xtask --no-default-features --bin ci-bootstrap -- github kind
           fi
-          echo "kind=$kind" >> "$GITHUB_OUTPUT"
-
-  ui-select:
-    name: Select UI ownership
-    needs: authorize
-    runs-on: [self-hosted, linux, x64, kithara-report]
-    timeout-minutes: 10
-    outputs:
-      ui_required: ${{ steps.ui.outputs.ui_required }}
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Select UI ownership
-        id: ui
-        run: |
-          ui_required=$(just ci touched --lane ui)
-          echo "ui_required=$ui_required" >> "$GITHUB_OUTPUT"
 
   # Every gate lane, from the one catalog. What each of them runs, how long it
   # may take, how much history it reads and what it leaves behind is declared in
@@ -137,7 +142,7 @@ jobs:
   # The kind comes from the authorization job. A `branch` or `merge-request`
   # push runs the lanes that name its kind; the two schedule the same lanes, and
   # a lane that runs the product suite runs it whole on a ready pull request and
-  # only what the push touched on any other branch push. A `main` push asks for
+  # only the draft scope on any other branch push. A `main` push asks for
   # `all`, a full run: every lane that some full kind (main, nightly, weekly,
   # release, platforms) schedules.
   lanes:
@@ -147,8 +152,14 @@ jobs:
     with:
       role: gate
       kind: ${{ needs.authorize.outputs.kind }}
+      base-sha: ${{ needs.authorize.outputs.base-sha || (github.event.before != '0000000000000000000000000000000000000000' && github.event.before) || github.event.repository.default_branch }}
+      base-repository: ${{ needs.authorize.outputs.base-repository }}
+      pr-tests: ${{ needs.authorize.outputs.pr-tests }}
       only: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && 'all' || inputs.required_lanes || '' }}
       fixture-refresh: ${{ inputs.fixture-refresh }}
+    secrets:
+      KITHARA_DRM_PROD_AUTH_TOKEN: ${{ secrets.KITHARA_DRM_PROD_AUTH_TOKEN }}
+      KITHARA_DRM_PROD_SP_ZV_TOKEN: ${{ secrets.KITHARA_DRM_PROD_SP_ZV_TOKEN }}
 
   deep:
     name: Deep
@@ -160,8 +171,12 @@ jobs:
     with:
       role: deep
       kind: ${{ needs.authorize.outputs.kind }}
+      pr-tests: ${{ needs.authorize.outputs.pr-tests }}
       only: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && 'all' || inputs.required_lanes }}
       fixture-refresh: ${{ inputs.fixture-refresh }}
+    secrets:
+      KITHARA_DRM_PROD_AUTH_TOKEN: ${{ secrets.KITHARA_DRM_PROD_AUTH_TOKEN }}
+      KITHARA_DRM_PROD_SP_ZV_TOKEN: ${{ secrets.KITHARA_DRM_PROD_SP_ZV_TOKEN }}
 
   # Mutation testing is not scheduled from here: a push to the default branch
   # asks for every lane, and the suites cost hours. `dispatch.yml` runs them
@@ -177,8 +192,12 @@ jobs:
     with:
       role: platforms
       kind: ${{ needs.authorize.outputs.kind }}
+      pr-tests: ${{ needs.authorize.outputs.pr-tests }}
       only: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && 'all' || inputs.required_lanes }}
       fixture-refresh: ${{ inputs.fixture-refresh }}
+    secrets:
+      KITHARA_DRM_PROD_AUTH_TOKEN: ${{ secrets.KITHARA_DRM_PROD_AUTH_TOKEN }}
+      KITHARA_DRM_PROD_SP_ZV_TOKEN: ${{ secrets.KITHARA_DRM_PROD_SP_ZV_TOKEN }}
 
   quality:
     name: Quality
@@ -190,18 +209,24 @@ jobs:
     with:
       role: quality
       kind: ${{ needs.authorize.outputs.kind }}
+      pr-tests: ${{ needs.authorize.outputs.pr-tests }}
       only: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && 'all' || inputs.required_lanes }}
       fixture-refresh: ${{ inputs.fixture-refresh }}
+    secrets:
+      KITHARA_DRM_PROD_AUTH_TOKEN: ${{ secrets.KITHARA_DRM_PROD_AUTH_TOKEN }}
+      KITHARA_DRM_PROD_SP_ZV_TOKEN: ${{ secrets.KITHARA_DRM_PROD_SP_ZV_TOKEN }}
 
+  # A ready pull request runs everything, the UI suite included; a draft runs
+  # it only when asked for by name.
   ui:
     name: UI
-    needs: [authorize, ui-select]
+    needs: authorize
     if: >-
       vars.KITHARA_GPU_RUNNER_LABELS != ''
       && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+      || needs.authorize.outputs.kind == 'merge-request'
       || contains(format(' {0} ', inputs.required_lanes), ' all ')
-      || contains(format(' {0} ', inputs.required_lanes), ' deep-ui ')
-      || needs.ui-select.outputs.ui_required == 'true')
+      || contains(format(' {0} ', inputs.required_lanes), ' deep-ui '))
     uses: ./.github/workflows/ui.yml
 
   # The Android baseline needs an emulator, which only the KVM runner pool
@@ -228,7 +253,6 @@ jobs:
     if: ${{ always() && (github.event.repository.fork || vars.KITHARA_RUNNER_LABELS != '') }}
     needs:
       - authorize
-      - ui-select
       - lanes
       - deep
       - platforms
@@ -247,5 +271,5 @@ jobs:
         env:
           RESULTS: ${{ toJSON(needs) }}
           REQUIRED_LANES: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && 'all' || inputs.required_lanes || '' }}
-          TOUCHED_UI_REQUIRED: ${{ vars.KITHARA_GPU_RUNNER_LABELS != '' && needs.ui-select.outputs.ui_required == 'true' }}
+          READY_UI_REQUIRED: ${{ vars.KITHARA_GPU_RUNNER_LABELS != '' && needs.authorize.outputs.kind == 'merge-request' }}
         run: cargo run --locked -p xtask --no-default-features --bin ci-bootstrap -- github required

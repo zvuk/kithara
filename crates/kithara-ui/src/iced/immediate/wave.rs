@@ -1,19 +1,33 @@
 use std::cell::RefCell;
 
 use iced::{
-    Element, Event, Length, Rectangle, Renderer, Size, Theme,
+    Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector,
+    advanced::{
+        Clipboard, Renderer as _, Shell, Widget as IcedWidget,
+        graphics::geometry::Renderer as _,
+        layout::{self, Layout, Node},
+        renderer,
+        widget::{
+            Tree,
+            tree::{State, Tag},
+        },
+    },
+    event::Status,
     keyboard::{Event as KeyboardEvent, Modifiers},
     mouse::{self, Button, Cursor, Interaction},
-    widget::canvas::{self, Action, Canvas, Geometry},
+    widget::canvas::{Action, Geometry},
+    window,
 };
 use kithara_platform::time::Instant;
 
 use crate::{
     atoms::wave::{
         face::{Drawn, Wave as Face},
+        hero::HeroCanvas,
+        strips::WaveStrips,
         zoom_math::{window_bounds, zoom_for_wheel},
     },
-    backends::replay_ordered,
+    backends::{layer_ranges, replay_slice_ordered_in},
     draw::{DrawListBuilder, Rect},
     iced::{
         controls::snapped,
@@ -60,16 +74,13 @@ impl<'a, 'skin: 'a> Widget<'a> for MiniWave<'_, 'skin> {
                 CursorShape::Pointer
             }))
             .build();
-        Canvas::new(MiniWaveCanvas {
+        Element::new(MiniWaveCanvas {
             drag,
             painter,
             data: self.data,
             path: self.path.to_owned(),
             skin: self.skin,
         })
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
     }
 }
 
@@ -82,15 +93,16 @@ struct MiniWaveCanvas<'skin> {
 }
 
 struct MiniWaveState {
-    /// Tessellated picture kept between frames. Without it every frame hands
-    /// the renderer freshly built geometry, and its buffer pool grows to the
-    /// high-water mark of all of them and never gives it back.
-    cache: canvas::Cache,
+    /// One tessellated layer cache per draw-order layer so images never paint
+    /// ahead of non-image geometry that follows them in the neutral draw list.
+    layers: RefCell<Vec<cache::Cache>>,
     modifiers: Modifiers,
     loop_start: Option<f32>,
     /// Everything the picture is built from. The cache is dropped exactly when
     /// this changes, so a reused picture can never be a stale one.
     painted: RefCell<Option<Painted>>,
+    scale: f32,
+    strips: RefCell<WaveStrips>,
     text: RefCell<Option<TextContext>>,
     drag: ScalarState,
 }
@@ -98,11 +110,13 @@ struct MiniWaveState {
 impl Default for MiniWaveState {
     fn default() -> Self {
         Self {
-            cache: cache::canvas(),
+            layers: RefCell::default(),
             drag: ScalarState::default(),
             loop_start: None,
             modifiers: Modifiers::default(),
             painted: RefCell::default(),
+            scale: 1.0,
+            strips: RefCell::default(),
             text: RefCell::default(),
         }
     }
@@ -113,22 +127,105 @@ impl Default for MiniWaveState {
 struct Painted {
     data: Drawn,
     bounds: Rectangle,
+    scale_bits: u32,
     overlay: bool,
 }
 
-impl canvas::Program<Published> for MiniWaveCanvas<'_> {
-    type State = MiniWaveState;
-
+impl IcedWidget<Published, Theme, Renderer> for MiniWaveCanvas<'_> {
     fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        _theme: &Theme,
+        _style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: Cursor,
+        _viewport: &Rectangle,
+    ) {
+        let placed = layout.bounds();
+        if placed.width < 1.0 || placed.height < 1.0 {
+            return;
+        }
+        let state = tree.state.downcast_ref::<MiniWaveState>();
+        let geometries = self.layer_geometries(state, renderer, placed, cursor);
+        let clip = Rectangle::with_size(placed.size());
+        renderer.with_translation(Vector::new(placed.x, placed.y), |renderer| {
+            for geometry in geometries {
+                renderer.with_layer(clip, |renderer| {
+                    renderer.draw_geometry(geometry);
+                });
+            }
+        });
+    }
+
+    fn layout(&mut self, _tree: &mut Tree, _renderer: &Renderer, limits: &layout::Limits) -> Node {
+        layout::atomic(limits, Length::Fill, Length::Fill)
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: Cursor,
+        _viewport: &Rectangle,
+        _renderer: &Renderer,
+    ) -> Interaction {
+        if self.data.has_waveform() {
+            let state = tree.state.downcast_ref::<MiniWaveState>();
+            self.drag
+                .cursor(&state.drag, &iced_interact::hit(layout.bounds(), cursor))
+                .into()
+        } else {
+            Interaction::default()
+        }
+    }
+
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Fill)
+    }
+
+    fn state(&self) -> State {
+        State::new(MiniWaveState::default())
+    }
+
+    fn tag(&self) -> Tag {
+        Tag::of::<MiniWaveState>()
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: Cursor,
+        _renderer: &Renderer,
+        _clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Published>,
+        _viewport: &Rectangle,
+    ) {
+        let state = tree.state.downcast_mut::<MiniWaveState>();
+        if let Some(action) = self.update_state(state, event, layout.bounds(), cursor) {
+            let (message, redraw, status) = action.into_inner();
+            shell.request_redraw_at(redraw);
+            if let Some(message) = message {
+                shell.publish(message);
+            }
+            if matches!(status, Status::Captured) {
+                shell.capture_event();
+            }
+        }
+    }
+}
+
+impl MiniWaveCanvas<'_> {
+    fn layer_geometries(
         &self,
         state: &MiniWaveState,
         renderer: &Renderer,
-        _theme: &Theme,
-        bounds: Rectangle,
+        placed: Rectangle,
         cursor: Cursor,
     ) -> Vec<Geometry> {
-        let placed = bounds;
-        let bounds = snapped(bounds);
+        let bounds = snapped(placed);
         let show_overlay = !cursor.is_over(iced_bounds(self.painter.overlay_bounds(
             &self.data,
             Rect {
@@ -139,53 +236,114 @@ impl canvas::Program<Published> for MiniWaveCanvas<'_> {
             },
         )));
         let bounds = local_bounds(&bounds, placed);
+        let scale = state.scale;
+        let scale_bits = scale.to_bits();
         let stale = state.painted.borrow().as_ref().is_none_or(|painted| {
-            painted.data != self.data || painted.bounds != placed || painted.overlay != show_overlay
+            painted.data != self.data
+                || painted.bounds != placed
+                || painted.scale_bits != scale_bits
+                || painted.overlay != show_overlay
         });
-        if stale {
-            state.cache.clear();
-            *state.painted.borrow_mut() = Some(Painted {
-                bounds: placed,
-                data: self.data.clone(),
-                overlay: show_overlay,
-            });
+        let size = Size::new(placed.width, placed.height);
+        let mut layers = state.layers.borrow_mut();
+        if !stale {
+            return layers
+                .iter()
+                .map(|cache| cache.draw(renderer, size, |_| {}))
+                .collect();
         }
-        let geometry =
-            state
-                .cache
-                .draw(renderer, Size::new(placed.width, placed.height), |frame| {
-                    let mut text = state.text.borrow_mut();
-                    let text = text.get_or_insert_with(|| self.skin.text_resources.as_ref().into());
-                    let mut list = DrawListBuilder::default();
-                    self.painter
-                        .paint(&mut list, text, &self.data, bounds, show_overlay);
-                    replay_ordered(&list.finish(), frame, self.skin.text_resources.as_ref());
-                });
-        vec![geometry]
+        let mut text = state.text.borrow_mut();
+        let text = text.get_or_insert_with(|| self.skin.text_resources.as_ref().into());
+        let mut strips = state.strips.borrow_mut();
+        let mut builder = DrawListBuilder::default();
+        let mut canvas = HeroCanvas {
+            list: &mut builder,
+            text,
+            strips: &mut strips,
+            scale,
+        };
+        self.painter
+            .paint_with_strips(&mut canvas, &self.data, bounds, show_overlay);
+        let list = builder.finish();
+        let ranges = layer_ranges(&list);
+        layers.resize_with(ranges.len(), cache::canvas);
+        let whole = Rect {
+            h: placed.height,
+            w: placed.width,
+            x: 0.0,
+            y: 0.0,
+        };
+        let geometries = layers
+            .iter()
+            .zip(ranges)
+            .map(|(cache, range)| {
+                cache.clear();
+                cache.draw(renderer, size, |frame| {
+                    replay_slice_ordered_in(
+                        &list.commands()[range],
+                        frame,
+                        self.skin.text_resources.as_ref(),
+                        whole,
+                    );
+                })
+            })
+            .collect();
+        *state.painted.borrow_mut() = Some(Painted {
+            bounds: placed,
+            data: self.data.clone(),
+            scale_bits,
+            overlay: show_overlay,
+        });
+        geometries
     }
 
-    fn mouse_interaction(
-        &self,
-        state: &MiniWaveState,
-        bounds: Rectangle,
-        cursor: Cursor,
-    ) -> Interaction {
-        if self.data.has_waveform() {
-            self.drag
-                .cursor(&state.drag, &iced_interact::hit(bounds, cursor))
-                .into()
-        } else {
-            Interaction::default()
-        }
-    }
-
-    fn update(
+    fn loop_gesture(
         &self,
         state: &mut MiniWaveState,
         event: &Event,
         bounds: Rectangle,
         cursor: Cursor,
     ) -> Option<Action<Published>> {
+        match event {
+            Event::Mouse(mouse::Event::ButtonPressed(Button::Left))
+                if state.modifiers.shift() && cursor.is_over(bounds) =>
+            {
+                let start = self.track_position(bounds, cursor)?;
+                state.loop_start = Some(start);
+                Some(scalar_child(&self.path, "loop_start", f64::from(start)))
+            }
+            Event::Mouse(mouse::Event::CursorMoved { .. }) if state.loop_start.is_some() => {
+                let end = self.track_position(bounds, cursor)?;
+                Some(scalar_child(&self.path, "loop_end", f64::from(end)))
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(Button::Left))
+                if state.loop_start.take().is_some() =>
+            {
+                Some(Action::capture())
+            }
+            _ => None,
+        }
+    }
+
+    fn track_position(&self, bounds: Rectangle, cursor: Cursor) -> Option<f32> {
+        let position = cursor.position()?;
+        let window = window_bounds(self.data.progress, self.data.zoom);
+        x_to_norm(position.x - bounds.x, &window, bounds.width)
+    }
+
+    fn update_state(
+        &self,
+        state: &mut MiniWaveState,
+        event: &Event,
+        bounds: Rectangle,
+        cursor: Cursor,
+    ) -> Option<Action<Published>> {
+        if let Event::Window(window::Event::Rescaled(scale)) = event {
+            if scale.is_finite() && *scale > 0.0 {
+                state.scale = *scale;
+            }
+            return None;
+        }
         if let Event::Keyboard(KeyboardEvent::ModifiersChanged(modifiers)) = event {
             state.modifiers = *modifiers;
             return None;
@@ -193,26 +351,10 @@ impl canvas::Program<Published> for MiniWaveCanvas<'_> {
         if !self.data.has_waveform() {
             return None;
         }
-        if self.painter.hero() {
-            match event {
-                Event::Mouse(mouse::Event::ButtonPressed(Button::Left))
-                    if state.modifiers.shift() && cursor.is_over(bounds) =>
-                {
-                    let start = self.track_position(bounds, cursor)?;
-                    state.loop_start = Some(start);
-                    return Some(scalar_child(&self.path, "loop_start", f64::from(start)));
-                }
-                Event::Mouse(mouse::Event::CursorMoved { .. }) if state.loop_start.is_some() => {
-                    let end = self.track_position(bounds, cursor)?;
-                    return Some(scalar_child(&self.path, "loop_end", f64::from(end)));
-                }
-                Event::Mouse(mouse::Event::ButtonReleased(Button::Left))
-                    if state.loop_start.take().is_some() =>
-                {
-                    return Some(Action::capture());
-                }
-                _ => {}
-            }
+        if self.painter.hero()
+            && let Some(action) = self.loop_gesture(state, event, bounds, cursor)
+        {
+            return Some(action);
         }
         if self.painter.hero()
             && let Some(Input::Wheel(scroll)) = iced_interact::input(event)
@@ -229,14 +371,6 @@ impl canvas::Program<Published> for MiniWaveCanvas<'_> {
                 .on_input(&mut state.drag, input, &hit, Instant::now())
                 .map(f64::from),
         )
-    }
-}
-
-impl MiniWaveCanvas<'_> {
-    fn track_position(&self, bounds: Rectangle, cursor: Cursor) -> Option<f32> {
-        let position = cursor.position()?;
-        let window = window_bounds(self.data.progress, self.data.zoom);
-        x_to_norm(position.x - bounds.x, &window, bounds.width)
     }
 }
 

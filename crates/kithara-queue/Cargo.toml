@@ -16,6 +16,7 @@ ignored = ["serde"]
 
 [features]
 default = ["symphonia", "stretch-signalsmith", "client-reqwest", "tls-rustls"]
+no-block = ["kithara-platform/no-block", "kithara-test-utils/no-block"]
 # HTTP backend forwarding to every kithara-net-reaching dep.
 client-reqwest = ["kithara-play/client-reqwest", "kithara-download/client-reqwest", "kithara-abr/client-reqwest"]
 client-wreq = ["kithara-play/client-wreq", "kithara-download/client-wreq", "kithara-abr/client-wreq"]
@@ -36,6 +37,8 @@ usdt = ["kithara-play/usdt", "kithara-test-utils/usdt"]
 
 [dependencies]
 kithara-abr = { workspace = true, default-features = false }
+# The analysis document reader only: no analyzer feature is enabled here.
+kithara-analysis = { workspace = true }
 kithara-assets = { workspace = true, default-features = false }
 kithara-audio = { workspace = true, default-features = false }
 kithara-bufpool = { workspace = true }
@@ -71,7 +74,6 @@ getrandom = { workspace = true, features = ["wasm_js"] }
 [dev-dependencies]
 kithara-audio = { workspace = true, features = ["mock"] }
 kithara-bufpool = { workspace = true }
-kithara-effects = { workspace = true }
 kithara-host = { workspace = true, features = ["offline"] }
 kithara-platform = { workspace = true, features = ["tokio-rt-multi-thread"] }
 kithara-play = { workspace = true, default-features = false, features = ["mock"] }
@@ -79,14 +81,16 @@ kithara-queue = { path = ".", default-features = false, features = ["usdt"] }
 kithara-render = { workspace = true }
 kithara-stream = { workspace = true, default-features = false }
 kithara-sync = { workspace = true }
-kithara-test-utils = { path = "../kithara-test-utils", features = ["usdt", "mock", "hang", "temp-dir"] }
+kithara-test-utils = { path = "../kithara-test-utils", features = ["test", "usdt", "mock", "hang", "temp-dir"] }
 kithara-warp = { workspace = true }
 kithara-worker = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 kithara-test-fixtures = { workspace = true, default-features = false, features = ["native-fixtures"] }
+kithara-test-utils = { path = "../kithara-test-utils", features = ["http-server"] }
 
 async-trait = { workspace = true }
+axum = { workspace = true }
 bytes = { workspace = true }
 http = { workspace = true }
 serde_yaml_ng = { workspace = true }

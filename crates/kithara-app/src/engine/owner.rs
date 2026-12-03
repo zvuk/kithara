@@ -20,7 +20,6 @@ use super::{
 use crate::{
     analysis::AnalysisHandle,
     broadcast::Broadcaster,
-    catalog,
     config::AppConfig,
     deck::{DeckRecord, DeckSet, EqMode},
 };
@@ -88,7 +87,7 @@ impl Engine {
     }
 
     fn apply_deck(&mut self, id: DeckId, cmd: DeckCmd) {
-        self.session.apply(id, cmd, self.eq_mode);
+        self.session.apply(id, cmd, self.eq_mode, &self.config);
     }
 
     fn apply_mix(&mut self, cmd: MixCmd) {
@@ -135,13 +134,13 @@ impl Engine {
         self.complete_stop(elapsed);
     }
 
-    fn load(&self, id: DeckId, track: &Playable) {
-        let Some(record) = self.session.record(id) else {
+    fn load(&mut self, id: DeckId, track: &Playable) {
+        let Some(record) = self.session.record_mut(id) else {
             return;
         };
 
-        if let Err(e) = catalog::load_onto(record.queue(), track, &self.config) {
-            error!(source = %track.source, deck = %id, error = %e, "load onto deck failed");
+        if let Err(e) = record.load(track, &self.config) {
+            error!(deck = %id, error = %e, "load onto deck failed");
         }
     }
 
@@ -178,12 +177,16 @@ impl Engine {
         }
 
         self.session.close();
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Err(error) = self.config.worker.shutdown_and_join() {
+            error!(%error, "playback worker shutdown failed");
+        }
         self.has_shut_down = true;
     }
 
     fn snapshot(&self) -> EngineSnapshot {
         EngineSnapshot {
-            track_bpms: Arc::clone(&self.analysis.bpms()),
+            track_facts: Arc::clone(&self.analysis.track_facts()),
             decks: self
                 .session
                 .records()
@@ -264,9 +267,11 @@ mod tests {
     };
     use kithara_test_utils::{kithara, off_thread::OffThread};
 
-    #[cfg(not(feature = "broadcast"))]
-    use crate::engine::{Command, DeckCmd, Envelope};
-    use crate::{analysis::fixtures::tone_mp3, gui::rig::Rig};
+    use crate::{
+        analysis::fixtures::tone_mp3,
+        engine::{Command, DeckCmd, Envelope},
+        gui::rig::Rig,
+    };
 
     fn close(rig: &mut Rig) {
         rig.close_window();
@@ -292,7 +297,6 @@ mod tests {
         );
     }
 
-    #[cfg(not(feature = "broadcast"))]
     #[kithara::test(native, tokio, flash(false))]
     async fn the_shutdown_command_takes_the_decks_off_the_host_and_cancels_their_tasks() {
         let rig = OffThread::spawn("engine", || Ok::<_, Infallible>(Rig::offline()))
@@ -309,7 +313,7 @@ mod tests {
     ) {
         use ::kithara::ui::render::ControlAction;
 
-        let rig = OffThread::spawn("engine", || Ok::<_, Infallible>(Rig::on_air()))
+        let rig = OffThread::spawn("engine", || Ok::<_, Infallible>(Rig::playback()))
             .await
             .expect("rig fixture is infallible");
         rig.call(move |rig| {
@@ -340,7 +344,6 @@ mod tests {
         rig.close().await;
     }
 
-    #[cfg(not(feature = "broadcast"))]
     #[kithara::test(native, tokio, flash(false))]
     async fn a_seek_lands_on_the_duration_the_queue_knows_before_the_next_tick(tone_mp3: String) {
         let rig = OffThread::spawn("engine", || Ok::<_, Infallible>(Rig::offline()))
@@ -396,7 +399,6 @@ mod tests {
         rig.close().await;
     }
 
-    #[cfg(not(feature = "broadcast"))]
     #[kithara::test(native, flash(false))]
     fn a_rung_picked_on_a_deck_without_a_ladder_publishes_the_ladder_mode() {
         let mut rig = Rig::offline();
@@ -405,7 +407,10 @@ mod tests {
         rig.engine.apply(Envelope {
             command: Command::Deck {
                 deck,
-                cmd: DeckCmd::SetQuality(Some(1)),
+                cmd: DeckCmd::SetQuality {
+                    track: ::kithara::events::TrackId::allocate(),
+                    variant: Some(1),
+                },
             },
             seq: 1,
         });

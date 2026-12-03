@@ -1,7 +1,7 @@
-use futures::future::LocalBoxFuture;
+use futures::{channel::oneshot, future::LocalBoxFuture};
 use kithara::platform::{
     sync::mpsc::{Receiver, Sender, channel},
-    thread::{keep_worker_alive, spawn_named},
+    thread::spawn_named,
     time::{Duration, timeout},
     tokio::task,
 };
@@ -12,6 +12,7 @@ use crate::offline::OfflinePlayer;
 /// Worker.
 pub struct OfflineWorker {
     commands: Sender<Command>,
+    done: oneshot::Receiver<()>,
 }
 
 /// One operation applied to the offline player wherever it lives. The future
@@ -19,18 +20,21 @@ pub struct OfflineWorker {
 type Command = Box<dyn for<'a> FnOnce(&'a OfflinePlayer) -> LocalBoxFuture<'a, ()> + Send>;
 
 impl OfflineWorker {
-    /// Build the offline player on a Web Worker that then serves commands until
-    /// this owner drops.
+    /// Build the player on a Web Worker before returning its command endpoint.
     pub async fn new<F>(build: F) -> Self
     where
         F: AsyncFnOnce() -> OfflinePlayer + Send + 'static,
     {
         let (commands, rx) = channel::<Command>();
+        let (ready, initialized) = oneshot::channel();
+        let (finished, done) = oneshot::channel();
         spawn_named("offline-harness", move || {
-            keep_worker_alive();
-            task::spawn(serve(rx, build));
+            task::spawn(serve(rx, ready, finished, build));
         });
-        Self { commands }
+        initialized
+            .await
+            .expect("offline harness Worker builds its player");
+        Self { commands, done }
     }
 
     /// Apply one operation to the offline player and return its result,
@@ -62,14 +66,30 @@ impl OfflineWorker {
             .expect("offline Worker command made no progress")
             .unwrap_or_else(|error| panic!("offline harness Worker is gone: {error}"))
     }
+
+    /// Shut down the offline player and wait for its Web Worker to finish teardown.
+    pub async fn close(self) {
+        let Self { commands, done } = self;
+        drop(commands);
+        let _ = done.await;
+    }
 }
 
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
-async fn serve<F>(rx: Receiver<Command>, build: F)
-where
+async fn serve<F>(
+    rx: Receiver<Command>,
+    ready: oneshot::Sender<()>,
+    finished: oneshot::Sender<()>,
+    build: F,
+) where
     F: AsyncFnOnce() -> OfflinePlayer + Send + 'static,
 {
     let player = build().await;
+    if ready.send(()).is_err() {
+        player.close().await;
+        let _ = finished.send(());
+        return;
+    }
     while let Ok(command) = rx.recv_async().await {
         hang_reset!();
         hang_tick!("offline Worker applies an accepted command".to_owned());
@@ -81,4 +101,6 @@ where
         completed.expect("offline Worker accepted command made no progress");
         hang_reset!();
     }
+    player.close().await;
+    let _ = finished.send(());
 }

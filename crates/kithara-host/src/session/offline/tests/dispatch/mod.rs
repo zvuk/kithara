@@ -42,7 +42,7 @@ use crate::{
         applied_spans,
         dispatch::{OwnerPosts, tick_session},
         protocol::{SessionError, SessionSampleRate},
-        state::{DeckNode, SessionStream, TapSlot, add_graph_node},
+        state::{DeckNode, OutputPhase, SessionStream, TapSlot, add_graph_node},
     },
 };
 
@@ -51,6 +51,7 @@ mod manual_crossfade;
 mod membership;
 #[cfg(feature = "mock")]
 mod mock;
+mod output_admission;
 mod restart;
 mod restored_engine_config;
 mod restored_graph;

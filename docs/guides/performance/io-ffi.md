@@ -6,7 +6,7 @@
 
 **Allocating tracing / telemetry on the audio path**
 
-```rust
+```text
 // bad: `?`/`%` field args evaluate at every callsite even when TRACE is off
 trace!(stats = ?compute_stats(&buf));
 // good: gate the expensive field, or fold per-frame data into a relaxed counter
@@ -24,7 +24,7 @@ Also floor out verbosity in ship builds via tracing's `release_max_level_info` (
 
 **Premature itoa/ryu for control-rate numbers**
 
-```rust
+```text
 // bad: pull in itoa/ryu to format a once-per-request Range header
 // good: control-rate Display is fine; reserve itoa/ryu for per-frame numeric IO (kithara has none)
 impl fmt::Display for RangeSpec { /* ... */ }        // range.to_string() once per HTTP GET
@@ -34,7 +34,7 @@ impl fmt::Display for RangeSpec { /* ... */ }        // range.to_string() once p
 
 **Fresh, un-sized buffer per IO read**
 
-```rust
+```text
 // bad: grow from empty, then hand off
 let mut buf = Vec::new();
 while let Some(c) = stream.next().await { buf.extend_from_slice(&c); }
@@ -60,7 +60,7 @@ Absent in kithara today - watch for regressions:
 
 **Chatty fine-grained FFI / wasm getters**
 
-```rust
+```text
 // bad: per-frame getter marshals a record/String across the boundary on every call
 #[uniffi::export] fn now_playing(&self) -> TrackInfo { /* String+Vec via copying RustBuffer */ }
 

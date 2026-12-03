@@ -5,10 +5,9 @@ mod offline;
 mod shape;
 
 pub use core::DeckMixer;
-pub(in crate::rt) use core::{Deck, PreparedDeck};
+pub(crate) use core::{Deck, PreparedDeck};
 
-pub use offline::{OfflineDeck, OfflineDeckError};
-pub(in crate::rt) use offline::{OfflineProcessor, ProcessorParts};
+pub(crate) use offline::OfflineProcessor;
 pub use shape::{BufferGeometryError, StreamShape};
 
 #[cfg(test)]

@@ -40,8 +40,54 @@
   tags:
     - kithara-release
 
-# Linux and browser checks run on the GitHub Linux fleet. GitLab uses native
-# Mac lanes; Android and Windows are opted into through KITHARA_PLATFORMS.
+# The native Linux pool: Docker workers whose own environment names the cache
+# roots, the build directory and the compiler-cache socket, so a job here sets
+# none of them and runs a lane with the command GitHub's `lane.yml` runs.
+#
+# The runner puts each worker's own token into the default checkout path.
+# Compiled artifacts carry the source path they were built from, for example
+# through `env!("CARGO_MANIFEST_DIR")`, and the compiler cache shares them
+# across workers. So every worker checks out at one path: a hit that one worker
+# built must name a directory that exists on the worker reusing it.
+.linux-pool-job:
+  image: kithara-ci:linux-latest
+  tags:
+    - kithara-cloud-linux
+  variables:
+    GIT_CLONE_PATH: $CI_BUILDS_DIR/$CI_PROJECT_PATH
+
+# Every Linux pool job's rules start here. Setting the project variable
+# `KITHARA_LINUX_POOL` to `off` takes the pool out: its jobs are not created,
+# rather than left pending for a worker that is not there. The profile
+# `github-only` hands every Linux lane to GitHub, which then renders both
+# providers' lists, so the pool steps aside the same way.
+.linux-pool:
+  rules:
+    - if: $KITHARA_LINUX_POOL == "off" || $KITHARA_CI_PROFILE == "github-only"
+      when: never
+
+# A ready verification that follows its draft's passed run of the same merge
+# tree carries `KITHARA_QUARANTINE_REUSED`. A job whose draft run was this very
+# plan - both kinds, the same arguments, no suite the draft scope narrows, no
+# artifacts a kept job reads - already answered on that tree, so it is not
+# created again. A job with such a suite runs it less the draft's scope.
+.reused-from-draft:
+  rules:
+    - if: $KITHARA_QUARANTINE_REUSED == "1"
+      when: never
+
+# A rejected verification the default branch moved under, reaching every job
+# that failed, is repeated on the new base with `KITHARA_QUARANTINE_JOBS`, a
+# pattern naming those jobs. No other job is created, except one whose
+# artifacts a named job reads: it cannot run without them.
+.repeated-jobs:
+  rules:
+    - if: $KITHARA_QUARANTINE_JOBS && $CI_JOB_NAME !~ $KITHARA_QUARANTINE_JOBS
+      when: never
+
+# Mac lanes run on the Mac host, the Linux lanes whose `kinds_gitlab` place
+# them on GitLab run on the Linux pool, and the Linux lanes GitHub keeps run on
+# its own fleet. Android and Windows are opted into through KITHARA_PLATFORMS.
 # A lane the verdict judges does not gate on its own: it reports, and the
 # verdict decides by comparing what failed here with what the default branch is
 # already failing. Gating on each lane means gating on a suite that is not
@@ -67,6 +113,12 @@
 # registered cannot hold the rest of the pipeline hostage.
 .rules-verify:
   interruptible: true
+  rules:
+    - !reference [.repeated-jobs, rules]
+    - !reference [.verify-kinds, rules]
+
+# The kinds that verify, for a job a repeat keeps whatever it names.
+.verify-kinds:
   rules:
     - if: $KITHARA_PIPELINE_KIND == "merge-request"
     - if: $KITHARA_PIPELINE_KIND == "quarantine"

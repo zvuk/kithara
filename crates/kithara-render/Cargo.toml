@@ -24,7 +24,6 @@ stretch-identity = ["kithara-warp/stretch-identity"]
 flash = ["kithara-platform/flash", "kithara-test-utils/flash"]
 mock = []
 no-block = ["kithara-platform/no-block", "kithara-test-utils/no-block"]
-perf = ["dep:hotpath", "hotpath/hotpath", "kithara-worker/perf"]
 usdt = ["kithara-test-utils/usdt", "kithara-worker/usdt"]
 
 [dependencies]
@@ -34,7 +33,7 @@ kithara-bufpool = { workspace = true }
 kithara-command = { workspace = true }
 kithara-config = { workspace = true }
 kithara-decode = { workspace = true, default-features = false }
-kithara-derive = { workspace = true, features = ["patch"] }
+kithara-derive = { workspace = true, features = ["built-default", "patch", "ranged"] }
 kithara-dsp = { workspace = true }
 kithara-effects = { workspace = true }
 kithara-events = { workspace = true }
@@ -55,7 +54,6 @@ derive_more = { workspace = true }
 fieldwork = { workspace = true }
 firewheel = { workspace = true }
 futures = { workspace = true }
-humantime-serde = { workspace = true }
 num-traits = { workspace = true }
 ringbuf = { workspace = true }
 serde = { workspace = true }
@@ -67,8 +65,6 @@ triple_buffer = { workspace = true }
 kithara-workspace-hack = { version = "0.0.1-alpha5", path = "../kithara-workspace-hack" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-# hotpath profiling does not build on wasm32; keep it off the wasm closure.
-hotpath = { workspace = true, optional = true }
 
 [dev-dependencies]
 kithara-assets = { workspace = true }
@@ -78,10 +74,8 @@ kithara-file = { workspace = true, default-features = false }
 kithara-render = { path = ".", default-features = false, features = ["mock", "usdt"] }
 kithara-stream = { workspace = true, default-features = false, features = ["mock"] }
 kithara-test-fixtures = { workspace = true, default-features = false }
-kithara-test-utils = { workspace = true, features = ["mock", "hang"] }
+kithara-test-utils = { workspace = true, features = ["test", "mock", "hang"] }
 kithara-worker = { workspace = true, features = ["mock"] }
-
-audioadapter-buffers = { workspace = true }
 unimock = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]

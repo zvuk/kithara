@@ -51,7 +51,12 @@ impl BungeeElastic {
     where
         S: HasPool<f32>,
     {
-        let probe_frames = config.max_source_frames().min(config.max_output_frames());
+        // One grain hop per probe fills the pipeline grain by grain; a longer
+        // probe only renders more grains of silence to the same latency.
+        let probe_frames = config
+            .max_source_frames()
+            .min(config.max_output_frames())
+            .min(core.unit_hop_frames()?);
         let request = ElasticRequest::new(probe_frames, probe_frames)?;
         for _ in 0..StreamCore::PIPELINE_GRAINS {
             core.probe_silence(request)?;
@@ -89,6 +94,48 @@ impl BungeeElastic {
         ))?;
         self.tail_remaining = Some(self.exact_tail_frames(request)?);
         Ok(())
+    }
+
+    pub(crate) fn prepare_from_config<S>(config: &ElasticConfig<S>) -> Result<Self, ElasticError>
+    where
+        S: HasPool<f32>,
+    {
+        let mut core = StreamCore::new(config, config.max_source_frames())?;
+        let latency = Self::latency(&mut core, config)?;
+        let maximum_warm_source = config.rate_envelope().max_source_frames_per_output()
+            * latency
+                .second()
+                .to_f64()
+                .ok_or(ElasticError::SampleCountOverflow)?;
+        let maximum_warm_source = maximum_warm_source
+            .ceil()
+            .to_usize()
+            .ok_or(ElasticError::SampleCountOverflow)?;
+        let prime_context = latency
+            .first()
+            .checked_add(latency.first())
+            .and_then(|frames| frames.checked_add(maximum_warm_source))
+            .ok_or(ElasticError::SampleCountOverflow)?;
+        let retained = core.max_input_frames().max(prime_context);
+        let input_capacity = config
+            .max_source_frames()
+            .checked_add(retained)
+            .ok_or(ElasticError::SampleCountOverflow)?;
+        core.prepare_input_capacity(input_capacity)?;
+        let capabilities = ElasticCapabilities::new(
+            config.shape(),
+            latency,
+            crate::BackendCapabilities::RATE.union(crate::BackendCapabilities::KEYLOCK),
+        );
+        Ok(Self {
+            core,
+            capabilities,
+            last_request: None,
+            pitch: 1.0,
+            rate_age_frames: 0,
+            tail_armed: false,
+            tail_remaining: None,
+        })
     }
 
     fn record_request(&mut self, request: ElasticRequest) -> Result<(), ElasticError> {
@@ -177,42 +224,7 @@ impl ElasticEngine for BungeeElastic {
     where
         S: HasPool<f32>,
     {
-        let mut core = StreamCore::new(&config, config.max_source_frames())?;
-        let latency = Self::latency(&mut core, &config)?;
-        let maximum_warm_source = config.rate_envelope().max_source_frames_per_output()
-            * latency
-                .second()
-                .to_f64()
-                .ok_or(ElasticError::SampleCountOverflow)?;
-        let maximum_warm_source = maximum_warm_source
-            .ceil()
-            .to_usize()
-            .ok_or(ElasticError::SampleCountOverflow)?;
-        let prime_context = latency
-            .first()
-            .checked_add(latency.first())
-            .and_then(|frames| frames.checked_add(maximum_warm_source))
-            .ok_or(ElasticError::SampleCountOverflow)?;
-        let retained = core.max_input_frames().max(prime_context);
-        let input_capacity = config
-            .max_source_frames()
-            .checked_add(retained)
-            .ok_or(ElasticError::SampleCountOverflow)?;
-        core.prepare_input_capacity(input_capacity)?;
-        let capabilities = ElasticCapabilities::new(
-            config.shape(),
-            latency,
-            crate::BackendCapabilities::RATE.union(crate::BackendCapabilities::KEYLOCK),
-        );
-        Ok(Self {
-            core,
-            capabilities,
-            last_request: None,
-            pitch: 1.0,
-            rate_age_frames: 0,
-            tail_armed: false,
-            tail_remaining: None,
-        })
+        Self::prepare_from_config(&config)
     }
 
     fn prime(
@@ -284,7 +296,57 @@ mod tests {
     use kithara_test_utils::kithara;
 
     use super::*;
-    use crate::test_pools::pools;
+    use crate::{BungeeConfig, ElasticBackendConfig, test_pools::pools};
+
+    /// A probe of one grain hop measures the latency a probe of a whole
+    /// quantum measures, at every rate, layout and grain size.
+    #[kithara::test]
+    fn a_one_hop_latency_probe_measures_the_whole_quantum_latency() {
+        const QUANTUM: usize = 8192;
+        for rate in [8_000, 22_050, 44_100, 48_000, 96_000, 192_000] {
+            for channels in [1, 2, 6] {
+                for adjust in [-1, 0, 1] {
+                    let config = || {
+                        ElasticConfig::builder()
+                            .backends(
+                                ElasticBackendConfig::builder()
+                                    .bungee(
+                                        BungeeConfig::builder()
+                                            .log2_synthesis_hop_adjust(adjust)
+                                            .build(),
+                                    )
+                                    .build(),
+                            )
+                            .pools(pools())
+                            .sample_rate(rate)
+                            .channels(channels)
+                            .max_source_frames(QUANTUM)
+                            .max_output_frames(QUANTUM)
+                            .build()
+                            .expect("valid preparation")
+                    };
+                    let engine = BungeeElastic::prepare(config()).expect("prepared Bungee");
+                    let config = config();
+                    let mut core = StreamCore::new(&config, QUANTUM).expect("probe core");
+                    let request = ElasticRequest::new(QUANTUM, QUANTUM).expect("whole quantum");
+                    for _ in 0..StreamCore::PIPELINE_GRAINS {
+                        core.probe_silence(request).expect("the probe renders");
+                    }
+                    let source = core.source_latency_frames().expect("source latency");
+                    let total = (f64::from(core.source_end())
+                        - core.output_position().expect("timed output"))
+                    .ceil()
+                    .to_usize()
+                    .expect("total latency");
+                    assert_eq!(
+                        engine.capabilities().latency(),
+                        ElasticLatency::new(source, total - source),
+                        "rate {rate}, channels {channels}, hop adjust {adjust}"
+                    );
+                }
+            }
+        }
+    }
 
     #[kithara::test]
     fn unprimed_bungee_rejects_distinct_audible_span_before_rendering() {

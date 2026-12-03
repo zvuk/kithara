@@ -3,15 +3,16 @@
 //! Beat-grid geometry, projection, and warp rendering.
 
 mod beat_grid;
+mod controls;
 mod coordinate;
 #[cfg(feature = "render")]
 mod render;
 mod segment;
-mod temporal;
 #[cfg(all(test, feature = "render"))]
 pub(crate) use kithara_test_utils::bufpool as test_pools;
 #[cfg(any(test, feature = "mock"))]
 pub mod mock;
+mod pitch;
 mod warp;
 
 pub use beat_grid::{
@@ -19,6 +20,7 @@ pub use beat_grid::{
     BeatGridQuery, BeatGridRegion, BeatGridRevision, BeatGridSnapshot, BeatGridSnapshotError,
     BeatGridStamp, BeatGridState, BeatGridUnavailable, BeatGridView, GridProjectionError,
 };
+pub use controls::{WarpControls, WarpControlsChange, WarpControlsPatch};
 pub(crate) use coordinate::AxisKind;
 pub use coordinate::{
     AssetAxis, AssetExtent, AssetFrame, Beat, BeatAlignment, BeatOrdinal, FrameUncertainty,
@@ -26,19 +28,20 @@ pub use coordinate::{
 };
 pub(crate) use kithara_signal::{SessionEpoch, SessionFrame};
 #[cfg(feature = "render")]
+pub use kithara_stretch::{BackendCapabilities as WarpCapabilities, StretchKind};
+pub use pitch::{Pitch, PitchStep, Semitones};
+#[cfg(feature = "render")]
 pub use render::{SourceTrajectory, WarpRenderError, WarpRenderer};
 pub use segment::{
     BeatEvidence, BeatMarker, BeatsPerMinute, BeatsPerMinuteError, MapRegion, MapRegionError,
     MapSegment, Meter, MeterError, MeterFacts, SegmentEndpoint, SegmentError, SegmentFacts,
     SegmentSet,
 };
-pub use temporal::{
-    ActiveRegion, GridSegment, PresentationFrontier, RegionPlan, RegionPlanError, RenderContext,
-    RenderPublisher, RenderReader, RenderSnapshot,
-};
-#[cfg(feature = "render")]
-pub use temporal::{StretchKind, WarpCapabilities};
 #[cfg(feature = "render")]
 pub use warp::{Warp, WarpConfig, WarpConfigPatch, WarpConfigPatchError};
 pub use warp::{WarpCursor, WarpMap, WarpMapRevision};
 mod consts;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

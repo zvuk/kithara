@@ -1,5 +1,8 @@
+use std::num::NonZeroU32;
+
 use kithara_bufpool::HasPool;
 use kithara_resampler::ResamplerBackend;
+use kithara_signal::rescale_frame_round;
 use kithara_stream::{AudioCodec, ContainerFormat};
 
 #[cfg(feature = "ape")]
@@ -10,7 +13,13 @@ use super::super::{
     probe::wav_container_end,
     segment::{build_fmp4_segment_decoder, should_use_segment_aware},
 };
-use crate::{DecodeError, DecodeResult, Decoder, DecoderConfig, GaplessInfo, traits::BoxedSource};
+use crate::{
+    DecodeError, DecodeResult, Decoder, DecoderConfig, GaplessInfo,
+    apple::{AppleAudioFileDemuxer, AppleCodec, SourceOpenMode},
+    demuxer::Demuxer,
+    gapless::scoped_probe,
+    traits::BoxedSource,
+};
 
 pub(in crate::factory) fn create<B, S>(
     source: BoxedSource,
@@ -22,8 +31,6 @@ where
     B: ResamplerBackend,
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
 {
-    use crate::apple::AppleCodec;
-
     #[cfg(feature = "ape")]
     if codec == AudioCodec::Ape {
         return create_ape(source, config);
@@ -58,8 +65,6 @@ where
         let target_output_rate = decoder_embedded_target_output_rate(&config);
         let gapless = config.gapless;
         return build_mpeg_decoder(source, container, config, |demuxer| {
-            use crate::demuxer::Demuxer;
-
             let output_track =
                 track_with_output_domain_gapless(demuxer.track_info(), target_output_rate)?;
             if output_track.gapless.is_some() {
@@ -69,7 +74,7 @@ where
         });
     }
 
-    if crate::apple::AppleAudioFileDemuxer::supports(codec, container) {
+    if AppleAudioFileDemuxer::supports(codec, container) {
         tracing::debug!(
             ?codec,
             ?container,
@@ -91,11 +96,6 @@ where
     B: ResamplerBackend,
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
 {
-    use crate::{
-        apple::{AppleAudioFileDemuxer, AppleCodec, SourceOpenMode},
-        demuxer::Demuxer,
-        gapless::scoped_probe,
-    };
     let probed_gapless = if config.gapless {
         scoped_probe(&mut *source, codec, &config.pools)?
     } else {
@@ -147,11 +147,19 @@ fn track_with_output_domain_gapless(
     target_output_rate: Option<u32>,
 ) -> DecodeResult<crate::demuxer::TrackInfo> {
     let mut output_track = track.clone();
-    output_track.gapless = scale_gapless_for_output_domain(
-        output_track.gapless,
-        output_track.sample_rate,
-        target_output_rate,
-    )?;
+    if let Some(declared) = track.gapless
+        && let Some(output_rate) = target_output_rate
+    {
+        let rate = NonZeroU32::new(output_rate).ok_or(DecodeError::InvalidSampleRate {
+            resource: "apple.gapless.output",
+        })?;
+        let info = scale_gapless_for_output_domain(
+            Some(declared.info),
+            declared.rate.get(),
+            Some(output_rate),
+        )?;
+        output_track.gapless = info.map(|info| crate::gapless::DeclaredGapless { info, rate });
+    }
     Ok(output_track)
 }
 
@@ -167,17 +175,6 @@ fn scale_gapless_for_output_domain(
         return Ok(Some(info));
     };
 
-    if source_rate == 0 {
-        return Err(DecodeError::InvalidSampleRate {
-            resource: "apple.gapless.source",
-        });
-    }
-    if output_rate == 0 {
-        return Err(DecodeError::InvalidSampleRate {
-            resource: "apple.gapless.output",
-        });
-    }
-
     Ok(Some(GaplessInfo {
         leading_frames: round_scaled_frames(info.leading_frames, source_rate, output_rate)?,
         trailing_frames: round_scaled_frames(info.trailing_frames, source_rate, output_rate)?,
@@ -185,11 +182,13 @@ fn scale_gapless_for_output_domain(
 }
 
 fn round_scaled_frames(count: u64, source_rate: u32, output_rate: u32) -> DecodeResult<u64> {
-    let numerator = u128::from(count)
-        .saturating_mul(u128::from(output_rate))
-        .saturating_add(u128::from(source_rate / 2));
-    let scaled = numerator / u128::from(source_rate);
-    u64::try_from(scaled).map_err(|_| DecodeError::InvalidData {
+    let source_rate = NonZeroU32::new(source_rate).ok_or(DecodeError::InvalidSampleRate {
+        resource: "apple.gapless.source",
+    })?;
+    let output_rate = NonZeroU32::new(output_rate).ok_or(DecodeError::InvalidSampleRate {
+        resource: "apple.gapless.output",
+    })?;
+    rescale_frame_round(count, source_rate, output_rate).ok_or(DecodeError::InvalidData {
         detail: "apple gapless output-domain frame count overflow",
     })
 }
@@ -205,18 +204,25 @@ mod apple_factory_tests {
     use kithara_platform::{sync::Arc, time::Duration};
     use kithara_signal::{AudioChunk, AudioSpec};
     use kithara_stream::{AudioCodec, ByteMap, MediaInfo};
-    use kithara_test_fixtures::{mock_fixtures::one_packet, unit_fixtures::trim_silence};
+    use kithara_test_fixtures::{
+        mock_fixtures::one_packet,
+        unit_fixtures::{aac_init, trim_silence},
+    };
     use kithara_test_utils::kithara;
 
     use super::{round_scaled_frames, track_with_output_domain_gapless};
     use crate::{
         DecodeError, DecoderBackend, DecoderChunkOutcome, DecoderConfig, DecoderFactory,
         DecoderTrackInfo, GaplessInfo, GaplessTrimmer,
+        apple::AppleCodec,
         codec::FrameCodec,
         composed::{ComposedDecoder, DecoderRuntime},
         demuxer::{DemuxOutcome, DemuxSeekOutcome, Demuxer, Frame, TrackInfo},
         error::DecodeResult,
-        fmp4::test_layout::{FakeSegmented, aac_one},
+        fmp4::{
+            parsing::parse_init,
+            test_layout::{FakeSegmented, aac_one},
+        },
         test_pools::{TestPools, pools},
         traits::Decoder,
     };
@@ -346,10 +352,13 @@ mod apple_factory_tests {
         Ok(frames)
     }
 
-    const fn aac_track(sample_rate: u32, gapless: Option<GaplessInfo>) -> TrackInfo {
+    fn aac_track(sample_rate: u32, gapless: Option<GaplessInfo>) -> TrackInfo {
         TrackInfo {
             sample_rate,
-            gapless,
+            gapless: gapless.map(|info| crate::gapless::DeclaredGapless {
+                info,
+                rate: NonZeroU32::new(sample_rate).expect("test declaration clock"),
+            }),
             codec: AudioCodec::AacLc,
             channels: 2,
             extra_data: Vec::new(),
@@ -364,7 +373,7 @@ mod apple_factory_tests {
             .sum()
     }
 
-    #[kithara::test]
+    #[kithara::test(platform = apple)]
     fn apple_aac_lc_metadata_probe_is_not_rejected_as_unsupported_codec(
         aac_one: (Vec<u8>, FakeSegmented),
     ) {
@@ -395,7 +404,7 @@ mod apple_factory_tests {
         );
     }
 
-    #[kithara::test]
+    #[kithara::test(platform = apple)]
     fn apple_gapless_scaling_is_identity_without_fused_src() {
         let source_gapless = Some(GaplessInfo {
             leading_frames: 1024,
@@ -408,11 +417,17 @@ mod apple_factory_tests {
         let equal_target = track_with_output_domain_gapless(&track, Some(44_100))
             .expect("BUG: output-domain track with equal target");
 
-        assert_eq!(no_target.gapless, source_gapless);
-        assert_eq!(equal_target.gapless, source_gapless);
+        assert_eq!(
+            no_target.gapless.map(|declared| declared.info),
+            source_gapless
+        );
+        assert_eq!(
+            equal_target.gapless.map(|declared| declared.info),
+            source_gapless
+        );
     }
 
-    #[kithara::test]
+    #[kithara::test(platform = apple)]
     fn apple_gapless_scaling_rounds_source_counts_to_output_rate() {
         let source_gapless = Some(GaplessInfo {
             leading_frames: 1024,
@@ -424,7 +439,7 @@ mod apple_factory_tests {
             .expect("BUG: output-domain track with fused SRC");
 
         assert_eq!(
-            output_track.gapless,
+            output_track.gapless.map(|declared| declared.info),
             Some(GaplessInfo {
                 leading_frames: 1115,
                 trailing_frames: 480,
@@ -432,7 +447,33 @@ mod apple_factory_tests {
         );
     }
 
-    #[kithara::test]
+    #[kithara::test(platform = apple)]
+    #[case::upsampled(48_000)]
+    #[case::downsampled(24_000)]
+    fn apple_codec_preserves_factory_output_domain_gapless(
+        aac_init: Vec<u8>,
+        #[case] output_rate: u32,
+    ) {
+        let init = parse_init(&aac_init, &pools()).expect("AAC init");
+        let mut source_track = aac_track(
+            init.sample_rate,
+            Some(GaplessInfo::new(u64::from(init.sample_rate), 0)),
+        );
+        source_track.channels = init.channels;
+        source_track.extra_data = init.config.as_ref().to_vec();
+        let output_track = track_with_output_domain_gapless(&source_track, Some(output_rate))
+            .expect("factory output domain");
+        let codec = AppleCodec::open_with_config(&output_track, true, Some(output_rate))
+            .expect("real Apple codec");
+
+        assert_eq!(
+            codec.track_info().gapless,
+            Some(GaplessInfo::new(u64::from(output_rate), 0)),
+            "the factory already expressed one second of trim in output frames",
+        );
+    }
+
+    #[kithara::test(platform = apple)]
     fn apple_scaled_gapless_trims_composed_resampled_output_domain(
         trim_silence: Vec<f32>,
         one_packet: &'static [u8],
@@ -449,7 +490,7 @@ mod apple_factory_tests {
         let source_track = aac_track(SOURCE_RATE, Some(source_gapless));
         let output_track = track_with_output_domain_gapless(&source_track, Some(OUTPUT_RATE))
             .expect("BUG: output-domain track with fused SRC");
-        let output_gapless = output_track.gapless.expect("BUG: scaled gapless");
+        let output_gapless = output_track.gapless.expect("BUG: scaled gapless").info;
         let frames_per_call = u32::try_from(
             round_scaled_frames(u64::from(PACKET_FRAMES), SOURCE_RATE, OUTPUT_RATE)
                 .expect("BUG: scaled packet frame count"),
@@ -523,7 +564,7 @@ mod apple_headerless_cbr_mp3_tests {
         test_pools::{TestPools, pools},
     };
 
-    #[kithara::test]
+    #[kithara::test(platform = apple)]
     fn factory_gives_the_mpeg_demuxer_the_length_behind_a_headerless_cbr_mp3() {
         let bytes = without_xing_frame(signal_mp3_track_sine440_187s().bytes());
         let total = u64::try_from(bytes.len()).expect("fixture length fits u64");
@@ -598,7 +639,7 @@ mod apple_container_identity_tests {
         test_pools::{TestPools, pools},
     };
 
-    #[kithara::test]
+    #[kithara::test(platform = apple)]
     #[case::file_metadata(true)]
     #[case::extension(false)]
     fn alac_in_mp4_decodes_through_both_factory_entries(#[case] metadata: bool) {
@@ -644,13 +685,15 @@ mod apple_output_clock_tests {
     use kithara_signal::AudioChunkInfo;
     use kithara_stream::{AudioCodec, ContainerFormat, MediaInfo};
     use kithara_test_fixtures::assets::{
-        signal_flac_saw_1s, signal_profile_m4a_alac_44100_2ch_16bit,
-        signal_profile_mp3_libmp3lame_44100_1ch, signal_wav_saw_1s,
+        signal_flac_saw_1s, signal_profile_m4a_aac_44100_2ch,
+        signal_profile_m4a_alac_44100_2ch_16bit, signal_profile_mp3_libmp3lame_44100_1ch,
+        signal_wav_saw_1s,
     };
     use kithara_test_utils::kithara;
 
     use crate::{
-        Decoder, DecoderBackend, DecoderChunkOutcome, DecoderConfig, DecoderFactory, PcmOrigin,
+        Decoder, DecoderBackend, DecoderChunkOutcome, DecoderConfig, DecoderFactory,
+        DecoderSeekOutcome, PcmOrigin,
         apple::{AppleAudioFileDemuxer, AppleCodec, SourceOpenMode},
         composed::{ComposedDecoder, DecoderRuntime},
         demuxer::Demuxer,
@@ -674,6 +717,46 @@ mod apple_output_clock_tests {
             config,
         )
         .expect("open native Apple MPEG fixture")
+    }
+
+    #[kithara::test(platform = apple)]
+    fn apple_past_eof_seek_latches_the_next_chunk_at_eof() {
+        let media = MediaInfo::builder()
+            .codec(AudioCodec::AacLc)
+            .container(ContainerFormat::Mp4)
+            .build();
+        let config: DecoderConfig<kithara_resampler::NoResamplerBackend, TestPools> =
+            DecoderConfig::builder()
+                .backend(DecoderBackend::Apple)
+                .gapless(true)
+                .pools(pools())
+                .build();
+        let mut decoder = DecoderFactory::create_from_media_info(
+            Cursor::new(signal_profile_m4a_aac_44100_2ch().bytes().to_vec()),
+            &media,
+            config,
+        )
+        .expect("open native Apple M4A fixture");
+        match decoder
+            .next_chunk()
+            .expect("decode one packet before seeking")
+        {
+            DecoderChunkOutcome::Chunk(chunk) => assert!(chunk.meta.frames > 0),
+            other => panic!("the M4A fixture must produce PCM: {other:?}"),
+        }
+
+        assert!(matches!(
+            decoder
+                .seek(Duration::from_secs(7))
+                .expect("seek past M4A duration"),
+            DecoderSeekOutcome::PastEof { .. }
+        ));
+        for _ in 0..2 {
+            assert!(matches!(
+                decoder.next_chunk().expect("read after PastEof"),
+                DecoderChunkOutcome::Eof
+            ));
+        }
     }
 
     #[kithara::hang_watchdog]
@@ -701,7 +784,7 @@ mod apple_output_clock_tests {
         (metadata, pcm)
     }
 
-    #[kithara::test]
+    #[kithara::test(platform = apple)]
     #[case::pcm_upsample(signal_wav_saw_1s().bytes(), AudioCodec::Pcm, ContainerFormat::Wav, 1, 48_000)]
     #[case::pcm_downsample(signal_wav_saw_1s().bytes(), AudioCodec::Pcm, ContainerFormat::Wav, 1, 32_000)]
     #[case::flac_upsample(signal_flac_saw_1s().bytes(), AudioCodec::Flac, ContainerFormat::Flac, 1, 48_000)]
@@ -800,7 +883,7 @@ mod apple_output_clock_tests {
         frames
     }
 
-    #[kithara::test]
+    #[kithara::test(platform = apple)]
     fn apple_mpeg_buffered_head_and_eof_share_one_raw_clock() {
         let mut decoder = decoder();
         let gapless = decoder
@@ -821,7 +904,7 @@ mod apple_output_clock_tests {
         );
     }
 
-    #[kithara::test]
+    #[kithara::test(platform = apple)]
     fn apple_mpeg_seek_preserves_original_origin_and_exact_sought_suffix() {
         let mut decoder = decoder();
         let (original, _) = drain(decoder.as_mut());
@@ -841,7 +924,7 @@ mod apple_output_clock_tests {
         );
     }
 
-    #[kithara::test]
+    #[kithara::test(platform = apple)]
     fn apple_mpeg_rewind_reanchors_the_codec_from_the_first_input() {
         let mut decoder = decoder();
         let (original, original_pcm) = drain(decoder.as_mut());

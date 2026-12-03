@@ -1,5 +1,17 @@
 # Test Harness
 
+Native README examples opt into execution with a `sh,doctest` or
+`bash,doctest` fence. The Cargo/doc runner executes the document's source from
+the workspace root with the lane environment and preserves a failing command's
+exit code and README identity. These examples must be bounded and keep runtime
+outputs in temporary directories. Rust examples continue through rustdoc.
+Documentation lanes accept exact workspace package names through `-p` or
+`--package`, `--workspace`, workspace `--exclude`, and `--profile` (the configured
+lane profile takes precedence). Package flags and `--workspace` are alternatives;
+other Cargo/test filters and execution modes are rejected before any example runs.
+Only fences with at most three leading spaces are executable; indented code
+blocks remain literal examples.
+
 Use this when adding or debugging tests, changing test utilities, or explaining
 validation scope.
 
@@ -24,10 +36,60 @@ a tab, and the full test name per line. Empty, duplicate, or malformed records
 reject before build. The harness lists the same resolved lane and caller
 selection, requires exact identity-set equality, and reports missing and
 unexpected tests before executing any test. This supports one Nextest lane
-with the default non-ignored selection; `--touched`, rerun selection, and
+with the default non-ignored selection; `--draft`, rerun selection, and
 nondefault ignored selection cannot be combined with the guard. Compilation
 still follows the configured Cargo selection, and Run reuses its normal build
 artifacts. An unguarded run keeps its existing behavior.
+
+### Platform-declared tests
+
+Declare a platform on the function with `#[kithara::test(platform = apple)]`.
+A case inherits the function's platform. Override it by placing
+`platform = ios` before the case values, as in `#[case(platform = ios, 1)]`
+or `#[case::simulator(platform = ios, 1)]`.
+
+`apple` compiles on macOS and iOS. `ios`, `android`, `linux`, and `windows`
+each compile only on the named OS. The macro prefixes the emitted test name
+with `platform_<name>_` using the case's effective declaration. A test with no
+declaration keeps its ordinary name and target rules.
+
+`just test run --platform=<name>` selects the corresponding name prefix,
+intersected with the lane, `--narrow`, and `--draft` selection.
+`[test.platforms]` in `.config/xtask.toml` defines these filtersets. Mac review
+CI uses `--lane=apple --platform=apple`.
+
+### Clock evidence in performance runs
+
+`just perf suite matrix` retains native test clock receipts in its per-run JUnit.
+`just perf suite slow` reports the number of samples and maximum wall time for
+each observed clock mode, with maximum clock elapsed time in `slow.json`.
+Tests without an unambiguous receipt are reported as unmeasured. The
+`slow --check` threshold still applies to the complete declared selection.
+
+### Package-split census
+
+Generate complete nextest JSON inventories at the base and candidate revisions
+with the same package coverage, features, target, and profile. Include ignored
+tests and disable the default filter:
+
+```sh
+cargo nextest list --ignore-default-filter --run-ignored=all --message-format=json > before.json
+```
+
+Repeat at the candidate with its successor packages, then run
+`just test census --before before.json --after after.json --renames renames.toml`.
+The rename table maps binary IDs, never individual tests:
+
+```toml
+[binaries]
+"old-package::suite" = ["new-core::suite", "new-domain::suite"]
+```
+
+Unchanged binaries need no entry. The census rejects lost, added or duplicated
+test identities, changed ignored flags, filtered inventories, and invalid
+rename entries. Record the revisions and the inventory-producing commands with
+the result; the comparator reads the generated outputs without building either
+revision.
 
 ### Axes
 

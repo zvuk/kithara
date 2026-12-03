@@ -102,7 +102,7 @@ mod tests {
         }
 
         let ext = crate::config::KitharaExt::load(&workspace_root()).unwrap();
-        for lane in ["apple-test", "apple-test-flash-off"] {
+        for lane in ["apple-test", "apple-test-flash-off", "apple-net-units"] {
             for step in &ext.ci.lanes[lane].steps {
                 assert!(
                     !step.env.contains_key("CARGO_TARGET_DIR"),
@@ -180,8 +180,8 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let host = directory.path().join("mac-host.toml");
         let pins = directory.path().join("pins.toml");
-        config.host.write(&host).unwrap();
-        config.pins.write(&pins).unwrap();
+        config.host.stage(&host).unwrap().persist().unwrap();
+        config.pins.stage(&pins).unwrap().persist().unwrap();
 
         let installed = CiConfig::load(&host, &pins).unwrap();
         assert_eq!(installed.host.host_root, config.host.host_root);

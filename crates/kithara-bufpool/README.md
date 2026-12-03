@@ -15,7 +15,7 @@
 # kithara-bufpool
 
 Typed sharded buffers behind one cloneable region facade. A composition root
-declares a closed schema, configures every pool explicitly, and shares one hard
+derives a closed schema, configures every pool explicitly, and shares one hard
 byte budget across built-in byte/sample buffers and registered vector or string
 keys.
 
@@ -23,7 +23,7 @@ keys.
 
 ```rust
 use kithara_bufpool::{
-    OverallBudget, PoolAlias, PoolConfig, PoolError, StringKey, VecKey, pool_schema,
+    OverallBudget, Pool, PoolAlias, PoolConfig, PoolError, PoolSlot, StringKey, VecKey,
 };
 
 enum CommandsTag {}
@@ -32,16 +32,15 @@ enum TextTag {}
 type Commands = PoolAlias<CommandsTag, VecKey<u32, 1>>;
 type Text = PoolAlias<TextTag, StringKey<1>>;
 
-pool_schema! {
-    pub AppPools {
-        bytes: u8,
-        samples: f32,
-        commands: Commands,
-        text: Text,
-    }
+#[derive(Pool)]
+pub struct AppPools {
+    bytes: PoolSlot<u8>,
+    samples: PoolSlot<f32>,
+    commands: PoolSlot<Commands>,
+    text: PoolSlot<Text>,
 }
 
-fn build() -> Result<(), PoolError> {
+fn main() -> Result<(), PoolError> {
     let config = || PoolConfig::builder().max_buffers(32).build();
     let pools = AppPools::builder(OverallBudget(64 * 1024 * 1024))
         .bytes(config())
@@ -52,11 +51,19 @@ fn build() -> Result<(), PoolError> {
 
     let mut samples = pools.get_with_len::<f32>(1024)?;
     samples.fill(0.0);
+    assert_eq!(samples.len(), 1024);
+
     let mut commands = pools.get::<Commands>();
     commands.try_push(7)?;
+    assert_eq!(&*commands, &[7]);
+
     let mut text = pools.get::<Text>();
     text.try_push_str("ready")?;
-    let _bytes = pools.get::<u8>();
+    assert_eq!(&*text, "ready");
+
+    let mut bytes = pools.get::<u8>();
+    bytes.try_extend_from_slice(b"pcm")?;
+    assert_eq!(&*bytes, b"pcm");
     Ok(())
 }
 ```
@@ -69,7 +76,9 @@ fn build() -> Result<(), PoolError> {
 
 <tr><td><code>PoolRegion&lt;S&gt;</code></td><td>Cloneable facade over one closed schema and shared hard budget</td></tr>
 
-<tr><td><code>pool_schema!</code></td><td>Declares the registered keys and their typestate builder</td></tr>
+<tr><td><code>#[derive(Pool)]</code></td><td>Turns a struct of private <code>PoolSlot&lt;K&gt;</code> fields into a closed schema with a module-private typestate builder</td></tr>
+
+<tr><td><code>PoolSlot&lt;K&gt;</code></td><td>Opaque storage for one registered key; only the derived builder creates it</td></tr>
 
 <tr><td><code>PoolConfig</code></td><td>Retention and initial allocation policy</td></tr>
 
@@ -93,7 +102,12 @@ fn build() -> Result<(), PoolError> {
 
 ## Integration
 
-The app and FFI composition roots own concrete schemas. Lower layers are
+The app and FFI composition roots own concrete schemas. A crate deriving
+`Pool` names the pool owner the way it already reaches it: through the facade's
+`kithara::bufpool` module when it depends on `kithara`, and through
+`kithara_bufpool` when it depends on the pool crate directly. A manifest that
+names both owners is refused, because the facade's `bufpool` module is
+optional and such a crate cannot say which owner it means. Lower layers are
 generic over only the `HasPool<u8>` and `HasPool<f32>` capabilities they use.
 Acquisition and return stay lock-free; every capacity increase is checked
 against the region limit.

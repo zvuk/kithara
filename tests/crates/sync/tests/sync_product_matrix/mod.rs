@@ -1,9 +1,14 @@
+#[cfg(not(target_arch = "wasm32"))]
+mod abr;
 mod binding;
 mod cases;
-mod consumed;
+#[cfg(not(target_arch = "wasm32"))]
+mod catalogue;
+use kithara_integration_tests::source_geometry as consumed;
 mod control;
 mod harness;
 mod imports;
+mod launch;
 mod providers;
 mod queue;
 mod rows;

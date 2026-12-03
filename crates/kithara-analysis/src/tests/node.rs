@@ -29,6 +29,10 @@ use kithara_resampler::rubato::RubatoBackend;
 #[cfg(feature = "analysis-waveform")]
 use kithara_signal::{AudioChunkInfo, AudioSpec, FrameCoverage};
 use kithara_test_fixtures::analysis_fixtures::analysis_pcm;
+#[cfg(all(feature = "analysis-beat", not(feature = "analysis-waveform")))]
+use kithara_test_utils::bufpool::pools;
+#[cfg(feature = "analysis-waveform")]
+use kithara_test_utils::bufpool::{TestPools, pools};
 #[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]
 use kithara_test_utils::kithara;
 #[cfg(all(feature = "analysis-beat", feature = "analysis-waveform"))]
@@ -54,7 +58,7 @@ use super::{
         analyzer::AnalyzerBuilder,
         worker::{AnalysisNode, Job},
     },
-    fixtures::{FakeReader, sine},
+    fixtures::{self, FakeReader, sine},
 };
 #[cfg(feature = "analysis-beat")]
 use crate::BeatState;
@@ -63,20 +67,11 @@ use crate::BeatState;
 use crate::analyzer::BeatAnalysisConfig;
 #[cfg(feature = "analysis-waveform")]
 use crate::blob::to_bytes;
-use crate::consts;
 #[cfg(feature = "analysis-waveform")]
 use crate::producer::{AnalysisProducer, ring};
-#[cfg(all(feature = "analysis-beat", not(feature = "analysis-waveform")))]
-use crate::test_pools::pools;
 #[cfg(feature = "analysis-waveform")]
 use crate::{AnalysisParams, WaveformAnalyzer};
-#[cfg(not(feature = "analysis-waveform"))]
 use crate::{AnalysisProgress, TrackAnalysis};
-#[cfg(feature = "analysis-waveform")]
-use crate::{
-    AnalysisProgress, TrackAnalysis,
-    test_pools::{TestPools, pools},
-};
 
 pub(super) struct NodeHarness<B, S>
 where
@@ -154,7 +149,7 @@ where
 
 #[cfg(feature = "analysis-waveform")]
 fn waveform_only() -> AnalyzerBuilder<NoResamplerBackend, TestPools> {
-    AnalyzerBuilder::<NoResamplerBackend, _>::new(pools()).with_waveform(consts::NODE_BUCKETS)
+    AnalyzerBuilder::<NoResamplerBackend, _>::new(pools()).with_waveform(crate::consts::NODE_FOLD)
 }
 
 #[cfg(all(feature = "analysis-beat", feature = "analysis-waveform"))]
@@ -165,7 +160,7 @@ fn beat_waveform(
 ) -> AnalyzerBuilder<NoResamplerBackend, TestPools> {
     let config = BeatAnalysisConfig::builder()
         .resampler_backend(NoResamplerBackend)
-        .target_rate(consts::FIXTURES_SR)
+        .target_rate(fixtures::consts::FIXTURES_SR)
         .detector_min_window_seconds(min_window_seconds)
         .detector_window_seconds(window_seconds)
         .detector_overlap_seconds(0)
@@ -173,7 +168,7 @@ fn beat_waveform(
     AnalyzerBuilder::<NoResamplerBackend, _>::new(pools())
         .with_beat_config(config)
         .with_beat_detector(detector, GridParams::default())
-        .with_waveform(consts::NODE_BUCKETS)
+        .with_waveform(crate::consts::NODE_FOLD)
 }
 
 #[cfg(all(feature = "analysis-beat", feature = "analysis-waveform"))]
@@ -198,8 +193,9 @@ fn enqueue(
         demand: AnalysisDemand::ALL,
         token: token.into(),
         revision: 0,
-        rate: super::fixtures::spec().sample_rate,
+        rate: fixtures::spec().sample_rate,
         resume: None,
+        report: None,
     })
     .expect("analysis node accepts the test job");
     results
@@ -245,8 +241,8 @@ fn pending_reader_yields_one_scheduler_tick(analysis_pcm: &'static [f32]) {
         demand: AnalysisDemand::ALL,
         token: "test-track".into(),
         revision: 0,
-        rate: super::fixtures::spec().sample_rate,
-        ingest: super::fixtures::idle_ingest(),
+        rate: fixtures::spec().sample_rate,
+        ingest: fixtures::idle_ingest(),
         reader: Box::new(FakeReader::chunked_with_pending(
             builder.pools(),
             sine(analysis_pcm, 1024),
@@ -254,6 +250,7 @@ fn pending_reader_yields_one_scheduler_tick(analysis_pcm: &'static [f32]) {
         )),
         cancel: CancelToken::root(),
         resume: None,
+        report: None,
     })
     .expect("analysis node accepts the test job");
     let mut node = NodeHarness::new(builder, receiver);
@@ -274,8 +271,8 @@ fn cancel_racing_finalize_publishes_partial_before_dropping_sender(analysis_pcm:
         demand: AnalysisDemand::ALL,
         token: "test-track".into(),
         revision: 0,
-        rate: super::fixtures::spec().sample_rate,
-        ingest: super::fixtures::idle_ingest(),
+        rate: fixtures::spec().sample_rate,
+        ingest: fixtures::idle_ingest(),
         reader: Box::new(FakeReader::chunked(
             builder.pools(),
             sine(analysis_pcm, 1024),
@@ -283,6 +280,7 @@ fn cancel_racing_finalize_publishes_partial_before_dropping_sender(analysis_pcm:
         )),
         cancel: cancel.clone(),
         resume: None,
+        report: None,
     })
     .expect("analysis node accepts the test job");
     let mut node = NodeHarness::new(builder, receiver);
@@ -298,7 +296,7 @@ fn cancel_racing_finalize_publishes_partial_before_dropping_sender(analysis_pcm:
 
 #[cfg(feature = "analysis-waveform")]
 fn offered(analysis_pcm: &'static [f32], ranges: &[(u64, usize)]) -> Option<TrackAnalysis> {
-    let rate = super::fixtures::spec().sample_rate;
+    let rate = fixtures::spec().sample_rate;
     let (jobs, receiver) = mpsc::channel();
     let (tx, results) = watch::channel(None);
     let (writer, ingest) = ring::open_for(&pools(), rate).expect("test ring fits the pools");
@@ -313,13 +311,14 @@ fn offered(analysis_pcm: &'static [f32], ranges: &[(u64, usize)]) -> Option<Trac
         reader: Box::new(FakeReader::stalled(ranges.len() + 2)),
         cancel: CancelToken::root(),
         resume: None,
+        report: None,
     })
     .expect("analysis node accepts the test job");
     let mut node = NodeHarness::new(waveform_only(), receiver);
 
     for (at, frames) in ranges {
         assert_eq!(
-            producer.offer(sine(analysis_pcm, *frames), &super::fixtures::info(*at)),
+            producer.offer(sine(analysis_pcm, *frames), &fixtures::info(*at)),
             Ok(()),
             "the transport takes a range on its own axis"
         );
@@ -352,7 +351,7 @@ fn offered_ranges_land_where_they_were_offered(analysis_pcm: &'static [f32]) {
 #[cfg(feature = "analysis-waveform")]
 #[kithara::test]
 fn an_offer_reaches_only_the_pass_its_handle_names(analysis_pcm: &'static [f32]) {
-    let rate = super::fixtures::spec().sample_rate;
+    let rate = fixtures::spec().sample_rate;
     let open = |token: &str| {
         let (jobs, receiver) = mpsc::channel();
         let (tx, results) = watch::channel(None);
@@ -367,6 +366,7 @@ fn an_offer_reaches_only_the_pass_its_handle_names(analysis_pcm: &'static [f32])
             reader: Box::new(FakeReader::stalled(8)),
             cancel: CancelToken::root(),
             resume: None,
+            report: None,
         })
         .expect("analysis node accepts the test job");
         (
@@ -381,7 +381,7 @@ fn an_offer_reaches_only_the_pass_its_handle_names(analysis_pcm: &'static [f32])
     let (_idle_jobs, mut idle_node, idle_results, _idle_producer) = open("track-b");
 
     assert_eq!(
-        producer.offer(sine(analysis_pcm, 1024), &super::fixtures::info(0)),
+        producer.offer(sine(analysis_pcm, 1024), &fixtures::info(0)),
         Ok(())
     );
     for _ in 0..64 {
@@ -405,9 +405,9 @@ fn an_offer_reaches_only_the_pass_its_handle_names(analysis_pcm: &'static [f32])
 #[cfg(feature = "analysis-waveform")]
 #[kithara::test]
 fn an_offer_on_another_axis_leaves_the_coverage_alone(analysis_pcm: &'static [f32]) {
-    let rate = super::fixtures::spec().sample_rate;
+    let rate = fixtures::spec().sample_rate;
     let foreign = AudioSpec {
-        channels: consts::CH,
+        channels: fixtures::consts::CH,
         sample_rate: NonZeroU32::new(48_000).expect("test rate is non-zero"),
     };
     let (jobs, receiver) = mpsc::channel();
@@ -424,12 +424,13 @@ fn an_offer_on_another_axis_leaves_the_coverage_alone(analysis_pcm: &'static [f3
         reader: Box::new(FakeReader::stalled(4)),
         cancel: CancelToken::root(),
         resume: None,
+        report: None,
     })
     .expect("analysis node accepts the test job");
     let mut node = NodeHarness::new(waveform_only(), receiver);
 
     assert_eq!(
-        producer.offer(sine(analysis_pcm, 1024), &super::fixtures::info(0)),
+        producer.offer(sine(analysis_pcm, 1024), &fixtures::info(0)),
         Ok(())
     );
     assert_eq!(
@@ -437,7 +438,7 @@ fn an_offer_on_another_axis_leaves_the_coverage_alone(analysis_pcm: &'static [f3
             sine(analysis_pcm, 1024),
             &AudioChunkInfo {
                 spec: foreign,
-                ..super::fixtures::info(4096)
+                ..fixtures::info(4096)
             }
         ),
         Err(AudioObserveError::UnsupportedSampleRate {
@@ -465,7 +466,7 @@ fn a_pass_fed_by_a_producer_publishes_as_it_goes(analysis_pcm: &'static [f32]) {
     const BLOCKS: u64 = 90;
     const STALLS: usize = 400;
 
-    let rate = super::fixtures::spec().sample_rate;
+    let rate = fixtures::spec().sample_rate;
     let (jobs, receiver) = mpsc::channel();
     let (tx, mut results) = watch::channel(None);
     let (writer, ingest) = ring::open_for(&pools(), rate).expect("test ring fits the pools");
@@ -480,6 +481,7 @@ fn a_pass_fed_by_a_producer_publishes_as_it_goes(analysis_pcm: &'static [f32]) {
         reader: Box::new(FakeReader::stalled(STALLS)),
         cancel: CancelToken::root(),
         resume: None,
+        report: None,
     })
     .expect("analysis node accepts the test job");
     let mut node = NodeHarness::new(waveform_only(), receiver);
@@ -497,7 +499,7 @@ fn a_pass_fed_by_a_producer_publishes_as_it_goes(analysis_pcm: &'static [f32]) {
 
     for block in 0..BLOCKS {
         assert_eq!(
-            producer.offer(pcm, &super::fixtures::info(block * BLOCK)),
+            producer.offer(pcm, &fixtures::info(block * BLOCK)),
             Ok(()),
             "the worker keeps the transport drained"
         );
@@ -565,7 +567,7 @@ fn refusal_run(analysis_pcm: &'static [f32], reoffer: bool) -> (TrackAnalysis, R
     const PAST: u64 = 40;
     const STALLS: usize = 200;
 
-    let rate = super::fixtures::spec().sample_rate;
+    let rate = fixtures::spec().sample_rate;
     let (jobs, receiver) = mpsc::channel();
     let (tx, results) = watch::channel(None);
     let (writer, ingest) = ring::open_for(&pools(), rate).expect("test ring fits the pools");
@@ -580,6 +582,7 @@ fn refusal_run(analysis_pcm: &'static [f32], reoffer: bool) -> (TrackAnalysis, R
         reader: Box::new(FakeReader::stalled(STALLS)),
         cancel: CancelToken::root(),
         resume: None,
+        report: None,
     })
     .expect("analysis node accepts the test job");
     let mut node = NodeHarness::new(waveform_only(), receiver);
@@ -587,7 +590,7 @@ fn refusal_run(analysis_pcm: &'static [f32], reoffer: bool) -> (TrackAnalysis, R
 
     let mut at = 0;
     let refused = loop {
-        match producer.offer(pcm, &super::fixtures::info(at)) {
+        match producer.offer(pcm, &fixtures::info(at)) {
             Ok(()) => at = at.saturating_add(BLOCK),
             Err(AudioObserveError::Full) => break at..at + BLOCK,
             Err(other) => panic!("a range on the pass axis is taken or refused, got {other:?}"),
@@ -599,7 +602,7 @@ fn refusal_run(analysis_pcm: &'static [f32], reoffer: bool) -> (TrackAnalysis, R
             let _ = node.tick();
         }
         assert_eq!(
-            producer.offer(pcm, &super::fixtures::info(refused.start + block * BLOCK)),
+            producer.offer(pcm, &fixtures::info(refused.start + block * BLOCK)),
             Ok(()),
             "a drained transport takes the next range"
         );
@@ -609,7 +612,7 @@ fn refusal_run(analysis_pcm: &'static [f32], reoffer: bool) -> (TrackAnalysis, R
             let _ = node.tick();
         }
         assert_eq!(
-            producer.offer(pcm, &super::fixtures::info(refused.start)),
+            producer.offer(pcm, &fixtures::info(refused.start)),
             Ok(()),
             "the transport has room for the range it refused"
         );
@@ -675,7 +678,7 @@ fn a_seek_order_pass_keeps_publishing_and_covers_the_union(analysis_pcm: &'stati
     // The listener starts halfway in, then seeks back to the opening.
     let order: Vec<u64> = (BLOCKS / 2..BLOCKS).chain(0..BLOCKS / 2).collect();
 
-    let rate = super::fixtures::spec().sample_rate;
+    let rate = fixtures::spec().sample_rate;
     let (jobs, receiver) = mpsc::channel();
     let (tx, mut results) = watch::channel(None);
     let (writer, ingest) = ring::open_for(&pools(), rate).expect("test ring fits the pools");
@@ -690,6 +693,7 @@ fn a_seek_order_pass_keeps_publishing_and_covers_the_union(analysis_pcm: &'stati
         reader: Box::new(FakeReader::stalled(STALLS)),
         cancel: CancelToken::root(),
         resume: None,
+        report: None,
     })
     .expect("analysis node accepts the test job");
     let mut node = NodeHarness::new(waveform_only(), receiver);
@@ -698,7 +702,7 @@ fn a_seek_order_pass_keeps_publishing_and_covers_the_union(analysis_pcm: &'stati
     let mut published: Vec<TrackAnalysis> = Vec::new();
     for block in &order {
         assert_eq!(
-            producer.offer(pcm, &super::fixtures::info(block * BLOCK)),
+            producer.offer(pcm, &fixtures::info(block * BLOCK)),
             Ok(()),
             "the worker keeps the transport drained"
         );
@@ -787,10 +791,11 @@ where
         demand: AnalysisDemand::ALL,
         token: "test-track".into(),
         revision: 0,
-        rate: super::fixtures::spec().sample_rate,
-        ingest: super::fixtures::idle_ingest(),
+        rate: fixtures::spec().sample_rate,
+        ingest: fixtures::idle_ingest(),
         cancel: cancel.clone(),
         resume: None,
+        report: None,
     })
     .expect("analysis node accepts the test job");
     let mut node = NodeHarness::new(builder, receiver);
@@ -832,16 +837,25 @@ where
 #[cfg(feature = "analysis-waveform")]
 #[kithara::test]
 async fn matches_direct_waveform_analyzer_over_chunked_stream(analysis_pcm: &'static [f32]) {
-    let samples = sine(analysis_pcm, usize::try_from(consts::FIXTURES_SR).unwrap());
-    let frames = u64::try_from(samples.len() / usize::from(consts::CH)).unwrap_or(0);
+    let samples = sine(
+        analysis_pcm,
+        usize::try_from(fixtures::consts::FIXTURES_SR).unwrap(),
+    );
+    let frames = u64::try_from(samples.len() / usize::from(fixtures::consts::CH)).unwrap_or(0);
     let builder = waveform_only();
     let pools = builder.pools().clone();
-    let mut direct = WaveformAnalyzer::new(consts::FIXTURES_SR, AnalysisParams::default(), &pools)
-        .expect("waveform buffers fit the test region");
+    let mut direct = WaveformAnalyzer::new(
+        fixtures::consts::FIXTURES_SR,
+        AnalysisParams::default(),
+        &pools,
+    )
+    .expect("waveform buffers fit the test region");
     direct
-        .push(&pools, samples, usize::from(consts::CH), 0)
+        .push(&pools, samples, usize::from(fixtures::consts::CH), 0)
         .expect("waveform buffers fit the test region");
-    let want = direct.snapshot(consts::NODE_BUCKETS, Some(frames));
+    let want = direct
+        .snapshot(crate::consts::NODE_FOLD, Some(frames))
+        .expect("finite fixture");
 
     let reader = Box::new(FakeReader::chunked(&pools, samples, 4));
     let out = stages(reader, builder, &CancelToken::root()).await;
@@ -915,8 +929,8 @@ fn a_slow_detector_does_not_stop_decoder_or_ring_progress(analysis_pcm: &'static
             })),
     )));
     let builder = beat_waveform(detector, 1, 1);
-    let rate = super::fixtures::spec().sample_rate;
-    let frames = usize::try_from(consts::FIXTURES_SR).expect("test rate fits usize");
+    let rate = fixtures::spec().sample_rate;
+    let frames = usize::try_from(fixtures::consts::FIXTURES_SR).expect("test rate fits usize");
     let (jobs, receiver) = mpsc::channel();
     let (writer, ingest) = ring::open_for(&pools(), rate).expect("test ring fits the pools");
     let mut producer = AnalysisProducer::new(writer, rate, "same-track".into());
@@ -948,12 +962,9 @@ fn a_slow_detector_does_not_stop_decoder_or_ring_progress(analysis_pcm: &'static
         "one source second reaches the detector"
     );
 
-    let offered_at = 2 * u64::from(consts::FIXTURES_SR);
+    let offered_at = 2 * u64::from(fixtures::consts::FIXTURES_SR);
     assert_eq!(
-        producer.offer(
-            sine(analysis_pcm, frames),
-            &super::fixtures::info(offered_at)
-        ),
+        producer.offer(sine(analysis_pcm, frames), &fixtures::info(offered_at)),
         Ok(())
     );
     assert_eq!(
@@ -966,17 +977,17 @@ fn a_slow_detector_does_not_stop_decoder_or_ring_progress(analysis_pcm: &'static
         .clone()
         .expect("progress is published while detection is blocked");
     assert!(
-        snapshot
-            .analysis()
-            .coverage()
-            .covers(&(u64::from(consts::FIXTURES_SR)..2 * u64::from(consts::FIXTURES_SR))),
+        snapshot.analysis().coverage().covers(
+            &(u64::from(fixtures::consts::FIXTURES_SR)
+                ..2 * u64::from(fixtures::consts::FIXTURES_SR))
+        ),
         "the decoder reached its second chunk"
     );
     assert!(
         snapshot
             .analysis()
             .coverage()
-            .covers(&(offered_at..offered_at + u64::from(consts::FIXTURES_SR))),
+            .covers(&(offered_at..offered_at + u64::from(fixtures::consts::FIXTURES_SR))),
         "the playback ring was drained"
     );
 
@@ -997,11 +1008,11 @@ fn saturation_retries_the_exact_detection_payload_once(analysis_pcm: &'static [f
             })),
     )));
     let builder = beat_waveform(detector, 1, 1);
-    let frames = usize::try_from(consts::FIXTURES_SR).expect("test rate fits usize");
+    let frames = usize::try_from(fixtures::consts::FIXTURES_SR).expect("test rate fits usize");
     let pcm = sine(analysis_pcm, frames);
     let expected: Vec<f32> = pcm
-        .chunks_exact(usize::from(consts::CH))
-        .map(|frame| frame.iter().sum::<f32>() / f32::from(consts::CH))
+        .chunks_exact(usize::from(fixtures::consts::CH))
+        .map(|frame| frame.iter().sum::<f32>() / f32::from(fixtures::consts::CH))
         .collect();
     let (jobs, receiver) = mpsc::channel();
     let results = enqueue(
@@ -1009,7 +1020,7 @@ fn saturation_retries_the_exact_detection_payload_once(analysis_pcm: &'static [f
         "saturated-track",
         Box::new(FakeReader::chunked(builder.pools(), pcm, 1)),
         CancelToken::root(),
-        super::fixtures::idle_ingest(),
+        fixtures::idle_ingest(),
     );
     let mut node = NodeHarness::with_settings(
         builder,
@@ -1086,7 +1097,7 @@ fn cancelled_late_result_cannot_contaminate_the_same_token_next_pass(analysis_pc
             })),
     )));
     let builder = beat_waveform(detector, 1, 1);
-    let frames = usize::try_from(consts::FIXTURES_SR).expect("test rate fits usize");
+    let frames = usize::try_from(fixtures::consts::FIXTURES_SR).expect("test rate fits usize");
     let (jobs, receiver) = mpsc::channel();
     let cancel_a = CancelToken::root();
     let mut results_a = enqueue(
@@ -1098,7 +1109,7 @@ fn cancelled_late_result_cannot_contaminate_the_same_token_next_pass(analysis_pc
             1,
         )),
         cancel_a.clone(),
-        super::fixtures::idle_ingest(),
+        fixtures::idle_ingest(),
     );
     let mut results_b = enqueue(
         &jobs,
@@ -1109,7 +1120,7 @@ fn cancelled_late_result_cannot_contaminate_the_same_token_next_pass(analysis_pc
             1,
         )),
         CancelToken::root(),
-        super::fixtures::idle_ingest(),
+        fixtures::idle_ingest(),
     );
     let mut node = NodeHarness::new(builder, receiver);
 
@@ -1156,11 +1167,11 @@ fn cancelled_late_result_cannot_contaminate_the_same_token_next_pass(analysis_pc
         .artifact()
         .beats();
     assert!(
-        beats.contains(&(3 * u64::from(consts::FIXTURES_SR) / 4)),
+        beats.contains(&(3 * u64::from(fixtures::consts::FIXTURES_SR) / 4)),
         "B's marker is retained: {beats:?}"
     );
     assert!(
-        !beats.contains(&(u64::from(consts::FIXTURES_SR) / 4)),
+        !beats.contains(&(u64::from(fixtures::consts::FIXTURES_SR) / 4)),
         "A's late marker cannot enter B: {beats:?}"
     );
 }
@@ -1181,7 +1192,7 @@ fn final_publication_waits_for_trailing_detection(analysis_pcm: &'static [f32]) 
             })),
     )));
     let builder = beat_waveform(detector, 2, 2);
-    let frames = usize::try_from(consts::FIXTURES_SR).expect("test rate fits usize");
+    let frames = usize::try_from(fixtures::consts::FIXTURES_SR).expect("test rate fits usize");
     let (jobs, receiver) = mpsc::channel();
     let mut results = enqueue(
         &jobs,
@@ -1192,7 +1203,7 @@ fn final_publication_waits_for_trailing_detection(analysis_pcm: &'static [f32]) 
             1,
         )),
         CancelToken::root(),
-        super::fixtures::idle_ingest(),
+        fixtures::idle_ingest(),
     );
     let mut node = NodeHarness::new(builder, receiver);
 
@@ -1236,11 +1247,100 @@ fn final_publication_waits_for_trailing_detection(analysis_pcm: &'static [f32]) 
     );
 }
 
+#[cfg(all(feature = "analysis-beat", feature = "analysis-waveform"))]
+#[kithara::test(native, flash(false))]
+fn cancel_during_trailing_detection_never_settles(analysis_pcm: &'static [f32]) {
+    let (started, started_rx) = mpsc::channel();
+    let (release, release_rx) = mpsc::channel();
+    let release_rx = Arc::new(Mutex::new(release_rx));
+    let detector = Box::new(shareable(Unimock::new(
+        BeatDetectorMock
+            .next_call(matching!(_))
+            .answers_arc(Arc::new(move |_, _| {
+                started.send(()).ok();
+                release_rx.lock().recv().ok();
+                Ok(raw_beat(0.5))
+            })),
+    )));
+    let builder = beat_waveform(detector, 2, 2);
+    let frames = usize::try_from(fixtures::consts::FIXTURES_SR).expect("test rate fits usize");
+    let (jobs, receiver) = mpsc::channel();
+    let cancel = CancelToken::root();
+    let (tx, mut results) = watch::channel(None);
+    let (report, reported) = kithara_platform::tokio::sync::oneshot::channel();
+    let completion = crate::AnalysisCompletion::new(reported, results.clone(), cancel.clone());
+    jobs.send(Job {
+        tx,
+        token: "trailing-track".into(),
+        reader: Box::new(FakeReader::chunked(
+            builder.pools(),
+            sine(analysis_pcm, frames),
+            1,
+        )),
+        cancel: cancel.clone(),
+        ingest: fixtures::idle_ingest(),
+        demand: AnalysisDemand::ALL,
+        revision: 0,
+        rate: fixtures::spec().sample_rate,
+        resume: None,
+        report: Some(report),
+    })
+    .expect("analysis node accepts the test job");
+    let mut node = NodeHarness::new(builder, receiver);
+
+    let _ = node.tick();
+    let _ = node.tick();
+    started_rx
+        .recv_timeout(Instant::now() + Duration::from_secs(2))
+        .expect("EOF starts the short trailing window");
+    assert_eq!(node.tick(), TickResult::Backpressured);
+    let progress = results
+        .borrow_and_update()
+        .clone()
+        .expect("what the pass read is published when the reading ends");
+    assert!(
+        progress.analysis().is_complete(),
+        "the end of reading publishes the whole coverage: {:?}",
+        progress.analysis().missing()
+    );
+    assert!(
+        !progress.analysis().is_settled() && progress.is_resumable(),
+        "a pass still detecting is not settled: a restart resumes the detection"
+    );
+    assert!(
+        matches!(results.has_changed(), Ok(false)),
+        "the final sender remains alive while detection runs"
+    );
+
+    cancel.cancel();
+    release.send(()).expect("release trailing detection");
+    drive_until(&mut node, || results.has_changed().is_err());
+    let progress = results
+        .borrow_and_update()
+        .clone()
+        .expect("the final publication");
+    assert!(
+        !progress.analysis().is_settled(),
+        "cancellation during trailing detection never settles the pass"
+    );
+    assert!(progress.is_resumable(), "the cancelled pass can resume");
+    let outcome = kithara_platform::tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("test runtime")
+        .block_on(completion.outcome());
+    let crate::AnalysisOutcome::Cancelled { last: Some(last) } = outcome else {
+        panic!("trailing cancellation reports the resumable publication");
+    };
+    assert!(last.is_resumable());
+    assert!(!last.analysis().is_settled());
+    assert_eq!(last.analysis().revision(), progress.analysis().revision());
+}
+
 #[cfg(feature = "analysis-waveform")]
 #[kithara::test(native, flash(false))]
 fn producer_drain_limit_bounds_one_tick(analysis_pcm: &'static [f32]) {
-    let rate = super::fixtures::spec().sample_rate;
-    let frames = usize::try_from(consts::FIXTURES_SR).expect("test rate fits usize");
+    let rate = fixtures::spec().sample_rate;
+    let frames = usize::try_from(fixtures::consts::FIXTURES_SR).expect("test rate fits usize");
     let (jobs, receiver) = mpsc::channel();
     let (writer, ingest) = ring::open_for(&pools(), rate).expect("test ring fits the pools");
     let mut producer = AnalysisProducer::new(writer, rate, "drain-track".into());
@@ -1263,7 +1363,7 @@ fn producer_drain_limit_bounds_one_tick(analysis_pcm: &'static [f32]) {
         assert_eq!(
             producer.offer(
                 pcm,
-                &super::fixtures::info(block * u64::from(consts::FIXTURES_SR))
+                &fixtures::info(block * u64::from(fixtures::consts::FIXTURES_SR))
             ),
             Ok(())
         );
@@ -1277,7 +1377,7 @@ fn producer_drain_limit_bounds_one_tick(analysis_pcm: &'static [f32]) {
             .expect("each drained source second is published");
         assert_eq!(
             snapshot.analysis().coverage().iter().collect::<Vec<_>>(),
-            &[&(0..expected * u64::from(consts::FIXTURES_SR))],
+            &[&(0..expected * u64::from(fixtures::consts::FIXTURES_SR))],
             "one tick drains exactly one descriptor"
         );
     }
@@ -1305,7 +1405,7 @@ async fn beat_slot_fills_the_beat_grid(analysis_pcm: &'static [f32]) {
         builder.pools(),
         sine(
             analysis_pcm,
-            17 * usize::try_from(consts::FIXTURES_SR).unwrap(),
+            17 * usize::try_from(fixtures::consts::FIXTURES_SR).unwrap(),
         ),
         3,
     ));
@@ -1356,7 +1456,7 @@ async fn beat_slot_fills_the_beat_grid(analysis_pcm: &'static [f32]) {
     let last = out.last().expect("at least one publication");
     assert_eq!(
         last.extent(),
-        Some(u64::from(consts::FIXTURES_SR) * 17),
+        Some(u64::from(fixtures::consts::FIXTURES_SR) * 17),
         "end of stream pins the extent to what was covered"
     );
     let grid = last
@@ -1377,7 +1477,7 @@ async fn beat_slot_fills_the_beat_grid(analysis_pcm: &'static [f32]) {
         .collect();
     gaps.sort_unstable();
     let bar_frames = gaps.get(gaps.len() / 2).copied().unwrap_or(0);
-    let bar_seconds = bar_frames.to_f64().unwrap_or(1.0) / f64::from(consts::FIXTURES_SR);
+    let bar_seconds = bar_frames.to_f64().unwrap_or(1.0) / f64::from(fixtures::consts::FIXTURES_SR);
     let bpm_from_marks = 4.0 * 60.0 / bar_seconds;
     assert!(
         (bpm_from_marks - grid.artifact().bpm()).abs() < 1e-6,
@@ -1386,7 +1486,7 @@ async fn beat_slot_fills_the_beat_grid(analysis_pcm: &'static [f32]) {
     );
     assert_eq!(
         grid.artifact().downbeats()[1],
-        u64::from(consts::FIXTURES_SR) * 2,
+        u64::from(fixtures::consts::FIXTURES_SR) * 2,
         "source frames"
     );
 }
@@ -1415,7 +1515,7 @@ async fn pending_is_tolerated_mid_stream(analysis_pcm: &'static [f32]) {
 ))]
 #[kithara::test]
 fn a_pass_with_no_detector_publishes_the_rest(analysis_pcm: &'static [f32]) {
-    let rate = super::fixtures::spec().sample_rate;
+    let rate = fixtures::spec().sample_rate;
     let (jobs, receiver) = mpsc::channel();
     let (tx, results) = watch::channel(None);
     let (writer, ingest) = ring::open_for(&pools(), rate).expect("test ring fits the pools");
@@ -1430,12 +1530,13 @@ fn a_pass_with_no_detector_publishes_the_rest(analysis_pcm: &'static [f32]) {
         reader: Box::new(FakeReader::stalled(3)),
         cancel: CancelToken::root(),
         resume: None,
+        report: None,
     })
     .expect("analysis node accepts the test job");
     let mut node = NodeHarness::new(waveform_only().with_beat(), receiver);
 
     assert_eq!(
-        producer.offer(&sine(analysis_pcm, 1024), &super::fixtures::info(0)),
+        producer.offer(&sine(analysis_pcm, 1024), &fixtures::info(0)),
         Ok(())
     );
     for _ in 0..128 {

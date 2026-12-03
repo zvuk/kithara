@@ -14,40 +14,64 @@
 
 # kithara-resampler
 
-Sample-rate resampler contracts and backend adapters for Kithara.
+Sample-rate conversion backends behind one `ResamplerBackend` trait:
 
-This crate owns the resampler backend trait, capabilities, construction config,
-error types, and portable standalone sample-rate backend implementations.
-Decoder placement and playback graph routing stay in `kithara-decode` and
-`kithara-audio`; those crates import this crate instead of owning backend
-implementations.
+- `resample-rubato` — Rubato; the algorithm is chosen by `rubato::RubatoConfig`.
+- `resample-glide` — Glide: fixed ratio, variable ratio, and gliding between
+  ratios (`glide::GlideConfig`), on `kithara-dsp` kernels.
+- Apple AudioConverter on macOS and iOS.
 
-Every resampler is built from explicit BON config. Built-in and custom backends
-all implement `ResamplerBackend`; the config carries the backend object/factory
-directly. Backends do not choose another backend when a requested mode is
-unavailable. Hot paths use caller-owned buffers or scratch acquired from an
-injected `kithara-bufpool::PoolRegion<S>`; library code must not create a hidden
-pool region.
+The backend is part of the type at the call site (`B: ResamplerBackend`);
+nothing picks a default or substitutes another backend at run time. Hot paths
+use caller buffers or scratch from the caller's `PoolRegion`.
 
-The current built-in backends are exposed by explicit crate features:
+## Usage
 
-- `resample-rubato` enables the Rubato backend; its algorithm is selected by
-  `rubato::RubatoConfig`, not by separate Kithara feature flags.
-- `resample-glide` enables the Glide backend: fixed ratio, variable ratio and
-  ratio glide through `glide::GlideConfig`. Its anti-alias biquad,
-  interpolation (linear, quadratic, Hermite, Watte) and rate-ramp positions
-  run on `kithara-dsp`.
+Enable the backend feature you instantiate (`resample-glide` for `GlideBackend`,
+or `resample-rubato` for `RubatoBackend`).
 
-Backend choice is part of the Rust type at the call site. Playback, analysis,
-and decoder integration carry `B: ResamplerBackend` through their own configs
-instead of asking this crate for a default backend handle. Platform backend
-contracts such as Apple AudioConverter live here and use concrete platform
-factories, while shared Apple ABI and safe AudioToolbox wrappers come from
-`kithara-apple`.
+```rust
+use std::num::{NonZeroU32, NonZeroUsize};
 
-The crate root denies unsafe code. The Apple AudioConverter backend uses
-`kithara-apple` wrappers instead of declaring local AudioToolbox bindings;
-Glide reaches Accelerate through `kithara-dsp`.
+use kithara_bufpool::{OverallBudget, Pool, PoolConfig, PoolSlot};
+use kithara_resampler::{
+    Resampler, ResamplerConfig, ResamplerMode, ResamplerOptions, ResamplerSettings,
+    create_resampler, glide::GlideBackend,
+};
+
+#[derive(Pool)]
+struct ResamplerPools {
+    samples: PoolSlot<f32>,
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let pools = ResamplerPools::builder(OverallBudget(16 * 1024 * 1024))
+        .samples(PoolConfig::builder().max_buffers(16).build())
+        .build()?;
+    let settings = ResamplerSettings::builder()
+        .channels(NonZeroUsize::MIN)
+        .mode(ResamplerMode::FixedRatio {
+            source_sample_rate: NonZeroU32::new(96_000).expect("non-zero"),
+            target_sample_rate: NonZeroU32::new(48_000).expect("non-zero"),
+        })
+        .options(ResamplerOptions::builder().chunk_size(64).build())
+        .pools(pools)
+        .build();
+    let config = ResamplerConfig::builder()
+        .backend(GlideBackend::new())
+        .settings(settings)
+        .build();
+
+    let mut resampler = create_resampler(&config)?;
+    let input = vec![0.5_f32; 64];
+    let mut output = vec![0.0_f32; resampler.output_frames_next()];
+    let processed = resampler.process_into_buffer(&[&input], &mut [&mut output])?;
+    assert_eq!(processed.first(), 63);
+    assert!(processed.second() > 0);
+    assert!(output[..processed.second()].iter().all(|s| s.is_finite()));
+    Ok(())
+}
+```
 
 See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-resampler) for the backend contract, allocation contract, and
 decoder integration rules.

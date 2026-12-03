@@ -19,11 +19,20 @@ opens the pages in a window; the suites beside it check the same modules.
 
 ## Usage
 
-```bash
+Inspect the built gallery's CLI without opening a window:
+
+```sh,doctest
+cargo run --locked --profile test-release -p kithara-ui-gallery --bin gallery -- --help
+```
+
+```sh
+just gallery
 cargo run -p kithara-ui-gallery --bin gallery
 cargo run -p kithara-ui-gallery --features masonry --bin gallery -- --host retained
-cargo run -p kithara-ui-gallery --bin gallery -- --help
+just test ui
 ```
+
+Opens the interactive gallery window (or runs the headless page/memory suites and writes comparison captures when capturing).
 
 ## Key Types
 

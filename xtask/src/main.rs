@@ -1,6 +1,7 @@
 use clap::{Parser, Subcommand};
-use kithara_devtools::{CoreCommand, Ctx, stress::StressCommand};
+use kithara_devtools::{CoreCommand, Ctx, lint::LintCommand, stress::StressCommand};
 
+mod affected;
 mod agent_hook;
 mod android;
 mod apple;
@@ -9,6 +10,9 @@ mod child;
 mod ci;
 mod config;
 mod job;
+#[cfg(unix)]
+mod measure_child;
+mod miri;
 mod mutants;
 mod parity;
 mod publish;
@@ -40,7 +44,11 @@ enum BuildProfile {
 }
 
 #[derive(Debug, Parser)]
-#[command(name = "xtask", about = "Workspace automation tasks for kithara")]
+#[command(
+    name = "xtask",
+    about = "Workspace automation tasks for kithara",
+    version = concat!(env!("CARGO_PKG_VERSION"), " (", env!("KITHARA_XTASK_RUSTC_VERSION"), ")")
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -67,6 +75,13 @@ enum Command {
     Ci(CiArgs),
     /// Verify test utilities outside workspace feature unification.
     TestUtils,
+    /// Explain which test builds and targets a change can affect.
+    Affected(affected::AffectedArgs),
+    /// Run or validate the declared Miri selection.
+    Miri(miri::MiriArgs),
+    /// Measure one native child without changing its execution environment.
+    #[cfg(unix)]
+    MeasureChild(measure_child::MeasureChildArgs),
     /// Publish all public crates to crates.io in dependency order.
     Publish(PublishArgs),
     /// Run explicitly scoped mutation suites.
@@ -106,6 +121,10 @@ fn work() -> anyhow::Result<()> {
         .compact()
         .try_init();
     let cli = Cli::parse();
+    #[cfg(unix)]
+    if let Command::MeasureChild(args) = &cli.command {
+        return measure_child::run(args);
+    }
     // Cargo and nextest invoke these from the crate they are building, where
     // the repository root the self-cache resolves stays out of reach.
     if let Command::Android { command } = &cli.command
@@ -125,12 +144,22 @@ fn work() -> anyhow::Result<()> {
     // leaves the shared target directory alone while work runs in it.
     let _target = ci::hold_target(&ctx.root, &|name| std::env::var_os(name))?;
 
+    if let Command::Core(CoreCommand::Lint(args)) = &cli.command
+        && (args.command.is_none() || matches!(args.command, Some(LintCommand::Arch(_))))
+    {
+        miri::check(&ctx)?;
+    }
+
     match cli.command {
         Command::Android { command } => android::run(command, &ctx),
         Command::Apple { command } => apple::run(command, &ctx),
         Command::Wasm { command } => wasm::run(command, &ctx),
         Command::Ci(ref args) => ci::run(args, &ctx),
         Command::TestUtils => test_utils::run(&ctx),
+        Command::Affected(ref args) => affected::run(args, &ctx),
+        Command::Miri(ref args) => miri::run(args, &ctx),
+        #[cfg(unix)]
+        Command::MeasureChild(ref args) => measure_child::run(args),
         Command::Publish(ref args) => publish::run(args, &ctx),
         Command::Mutants(ref args) => mutants::run(args, &ctx),
         Command::Parity(ref args) => parity::run(args, &ctx),
@@ -152,6 +181,22 @@ mod tests {
     use kithara_devtools::CoreCommand;
 
     use super::{Cli, Command};
+
+    #[test]
+    fn ci_shared_plan_is_a_read_only_command() {
+        assert!(
+            Cli::try_parse_from([
+                "xtask",
+                "ci",
+                "plan",
+                "--request",
+                "request.json",
+                "--policy",
+                "policy.json"
+            ])
+            .is_ok()
+        );
+    }
 
     #[test]
     fn agent_hook_uses_payload_without_cli_discriminator() {

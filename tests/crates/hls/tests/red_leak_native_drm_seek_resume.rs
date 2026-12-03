@@ -7,9 +7,9 @@ use kithara::{
     audio::{AudioConfig, AudioControl, AudioRead, ChunkOutcome},
     download::{Downloader, DownloaderConfig},
     hls::{Hls, HlsConfig},
-    net::{HttpClient, NetOptions},
+    net::NetOptions,
     platform::{CancelToken, time, time::Duration},
-    play::{PlayWorker, PlayWorkerConfig},
+    play::{PlayWorker, PlayWorkerConfig, TrackConfig},
     stream::Stream,
 };
 use kithara_integration_tests::{
@@ -101,7 +101,10 @@ async fn run_drm_seek_resume_cycle(
 
     let mut audio = kithara_integration_tests::mock::load_audio(
         shared_worker,
-        AudioConfig::<Hls<TestPools>>::for_stream(hls_config).build(),
+        (
+            AudioConfig::<Hls<TestPools>>::for_stream(hls_config).build(),
+            TrackConfig::default(),
+        ),
     )
     .await
     .expect("audio creation");
@@ -189,9 +192,8 @@ async fn red_leak_native_drm_seek_resume_thread_budget(
     );
 
     let downloader = Downloader::new(
-        DownloaderConfig::for_client(HttpClient::new(
+        DownloaderConfig::for_client(TestServerHelper::shared_client(
             NetOptions::default(),
-            pools.clone(),
             cancel.clone(),
         ))
         .runtime(kithara::platform::tokio::runtime::Handle::current())

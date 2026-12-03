@@ -3,9 +3,8 @@ use std::iter;
 use num_traits::cast::AsPrimitive;
 
 use crate::{
-    atoms::design::quad::snap,
     draw::{DrawListBuilder, Rect, Rgba},
-    render::WaveBucket,
+    render::{WaveBands, WaveBucket},
     skin::WaveSkin,
 };
 
@@ -42,7 +41,7 @@ impl Played {
         }
     }
 
-    pub(crate) fn colors(self, center_x: f32, colors: [Rgba; 3]) -> [Rgba; 3] {
+    pub(crate) fn colors<const N: usize>(self, center_x: f32, colors: [Rgba; N]) -> [Rgba; N] {
         if center_x >= self.end_x {
             return colors;
         }
@@ -50,7 +49,7 @@ impl Played {
     }
 }
 
-fn composite(over: Rgba, under: Rgba) -> Rgba {
+pub(crate) fn composite(over: Rgba, under: Rgba) -> Rgba {
     let over_alpha = over.a.clamp(0.0, 1.0);
     let under_alpha = under.a.clamp(0.0, 1.0);
     let under_scale = under_alpha * (1.0 - over_alpha);
@@ -71,40 +70,51 @@ fn composite(over: Rgba, under: Rgba) -> Rgba {
     }
 }
 
-/// Draws three nested, centre-aligned bands for one waveform column.
-/// Horizontal edges snap to whole pixels: half-pixel grid coverage composites
-/// three half-covered bands to `1-(1-0.5)^3`, obscuring the following gap.
-/// Height remains unsnapped because rounding would quantise the signal level.
-/// Ties snap in one direction across zero so columns from a far-left track origin
-/// share the same grid and retain their gaps.
+/// Paint taller bands first so shorter bands remain visible.
+pub(crate) fn layers<C: Copy>(
+    side: [u8; 4],
+    bands: WaveBands,
+    colors: [C; 4],
+) -> impl Iterator<Item = (u8, C)> {
+    let (levels, count) = match bands {
+        WaveBands::Three => ([side[0], side[1].max(side[2]), side[3], 0], 3),
+        WaveBands::Four => (side, 4),
+    };
+    let mut layers = std::array::from_fn::<_, 4, _>(|i| (levels[i], colors[i]));
+    layers[..count].sort_by_key(|(level, _)| std::cmp::Reverse(*level));
+    layers.into_iter().take(count)
+}
+
+/// Draws left bands above the axis and right bands below it without snapping heights.
 pub(crate) fn draw_column(
     list: &mut DrawListBuilder,
     bounds: Rect,
     center_x: f32,
     bucket: WaveBucket,
-    available_height: f32,
     metrics: WaveSkin,
-    colors: [Rgba; 3],
+    bands: WaveBands,
+    colors: [Rgba; 4],
 ) {
-    let left = snap(center_x - metrics.bar_width / 2.0);
-    let width = snap(center_x + metrics.bar_width / 2.0) - left;
-    for (level, color) in [bucket.low, bucket.mid, bucket.high]
-        .into_iter()
-        .zip(colors)
-    {
-        let height = level.clamp(0.0, 1.0) * available_height;
-        if height <= 0.0 {
-            continue;
+    let left = center_x - metrics.bar_width / 2.0;
+    let width = metrics.bar_width;
+    let available_height = (bounds.h / 2.0 - metrics.content_inset).max(0.0);
+    let axis = bounds.y + bounds.h / 2.0;
+    for (side, above) in [(bucket.left, true), (bucket.right, false)] {
+        for (level, color) in layers(side, bands, colors) {
+            let height = f32::from(level) / 255.0 * available_height;
+            if height <= 0.0 {
+                continue;
+            }
+            list.fill_rect(
+                Rect {
+                    h: height,
+                    w: width,
+                    x: left,
+                    y: if above { axis - height } else { axis },
+                },
+                color,
+            );
         }
-        list.fill_rect(
-            Rect {
-                h: height,
-                w: width,
-                x: left,
-                y: bounds.y + (bounds.h - height) / 2.0,
-            },
-            color,
-        );
     }
 }
 
@@ -316,18 +326,17 @@ mod tests {
             // that started snapping vertically would show up rather than hide
             // behind a fixture that happened to divide evenly.
             WaveBucket {
-                high: 0.31,
-                low: 0.87,
-                mid: 0.62,
+                left: [222, 158, 158, 79],
+                right: [222, 158, 158, 79],
             },
-            40.0,
             builtin::skin().wave,
+            WaveBands::Three,
             [Rgba {
                 a: 1.0,
                 b: 1.0,
                 g: 1.0,
                 r: 1.0,
-            }; 3],
+            }; 4],
         );
         list.finish()
             .commands()
@@ -340,52 +349,6 @@ mod tests {
                 _ => None,
             })
             .collect()
-    }
-
-    /// A bar landing off the pixel grid costs an area-sampling backend the gap
-    /// after it, because the three bands composite their part-covered edge into
-    /// something that reads as bar. Snapping is what keeps the comb a comb.
-    #[kithara::test]
-    fn a_column_off_the_pixel_grid_still_draws_on_it() {
-        let rects = column_at(10.5);
-
-        for rect in rects {
-            assert_eq!(rect.x, rect.x.round(), "the left edge left the pixel grid");
-        }
-    }
-
-    /// The gap is the whole point of snapping, so it is measured rather than
-    /// assumed: two neighbouring columns must not end up touching.
-    #[kithara::test]
-    fn neighbouring_columns_keep_a_whole_pixel_between_them() {
-        let step = step(builtin::skin().wave);
-        let left = column_at(10.5);
-        let right = column_at(10.5 + step);
-
-        let first = left.first().expect("a band must draw");
-        let second = right.first().expect("a band must draw");
-        assert!(
-            second.x - (first.x + first.w) >= 1.0,
-            "columns {first:?} and {second:?} left no gap"
-        );
-    }
-
-    /// A hero wave is laid out from the track's origin, so at any zoom most of
-    /// its comb sits at negative coordinates. Snapping that flipped direction
-    /// at zero would cost the column straddling the origin its gap.
-    #[kithara::test]
-    fn columns_either_side_of_the_origin_snap_the_same_way() {
-        let step = step(builtin::skin().wave);
-        let left = column_at(-step / 2.0);
-        let right = column_at(step / 2.0);
-
-        let first = left.first().expect("a band must draw");
-        let second = right.first().expect("a band must draw");
-        assert_eq!(
-            second.x - first.x,
-            step,
-            "columns {first:?} and {second:?} are one pitch apart in the grid"
-        );
     }
 
     /// The count picks which slice of the track each column summarises, so two

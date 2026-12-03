@@ -26,8 +26,8 @@ use crate::{
         solve::{Length, Size},
     },
     interact::{
-        CursorShape, Hit, Input, MOUSE, Outcome, PointerInput, PointerOwnership, PointerPhase,
-        masonry::{cursor_icon, pointer_button},
+        CursorShape, Hit, Input, Outcome, PointerInput, PointerOwnership, PointerPhase,
+        masonry::{cursor_icon, pointer_button, portable_pointer_id},
     },
     masonry::{external::ExternalImageDeclaration, shader::ShaderDeclaration},
     module::TextAlign,
@@ -35,7 +35,7 @@ use crate::{
         CustomSkin, Published, ReadValue, WindowCommand, custom::CustomWidget, document::Ctx,
     },
     shaping::TextContext,
-    skin::TextRoleSkin,
+    skin::{ColorRole, TextRoleSkin},
 };
 
 pub(crate) enum Leaf {
@@ -238,19 +238,19 @@ impl Leaf {
         }
     }
 
-    /// `transform` is every enclosing object's pose, folded into this leaf's
-    /// own box. A shader paints its own pass into the scene and is the one leaf
-    /// an object cannot move, because nothing it draws goes through the list.
-    pub(crate) fn paint(&mut self, bounds: Rect, transform: Transform, scene: &mut Scene) {
+    /// Draws in the leaf's own box. Every enclosing object's pose is the
+    /// node's Masonry transform, which moves this picture and the region that
+    /// answers the pointer as one.
+    pub(crate) fn paint(&mut self, bounds: Rect, scale: f32, scene: &mut Scene) {
         if let Self::Control(control) = self {
             replay(
-                &control.draw_list(bounds, transform),
+                &control.draw_list_at(bounds, scale),
                 &mut VelloBackend::new(scene),
             );
             return;
         }
         let mut list = DrawListBuilder::default();
-        list.transformed(transform, |list| match self {
+        match self {
             Self::Empty | Self::Control(_) | Self::Vis(_) => {}
             Self::Shader(shader) => shader.paint(bounds, scene),
             Self::Text {
@@ -279,9 +279,9 @@ impl Leaf {
             Self::Custom {
                 widget, skin, text, ..
             } => {
-                widget.paint(list, &mut TextMeasurer::new(text), bounds, skin);
+                widget.paint(&mut list, &mut TextMeasurer::new(text), bounds, skin);
             }
-        });
+        }
         let list = list.finish();
         if let Self::Custom {
             widget, pictures, ..
@@ -332,7 +332,33 @@ impl Leaf {
         widget.repaint()
     }
 
-    /// Takes what this leaf's endpoint now ctx. This is the one way a mounted
+    pub(crate) fn tint_text(
+        &mut self,
+        token: ColorRole,
+        rgba: Rgba,
+        on: bool,
+        active_uses_base: bool,
+    ) -> bool {
+        let Self::Text {
+            role, color, lit, ..
+        } = self
+        else {
+            return false;
+        };
+        if let Some(faces) = lit {
+            faces.idle.role.color = token;
+            faces.idle.color = rgba;
+            if active_uses_base {
+                faces.lit.role.color = token;
+                faces.lit.color = rgba;
+            }
+            return self.light(on);
+        }
+        role.color = token;
+        std::mem::replace(color, rgba) != rgba
+    }
+
+    /// Takes what this leaf's endpoint now reads. This is the one way a mounted
     /// leaf learns a new value without the tree being rebuilt around it.
     pub(crate) fn set_read(&mut self, value: &ReadValue<'_>) -> bool {
         match self {
@@ -465,7 +491,11 @@ where
             y: point.y.as_(),
         });
         Some(Input::Pointer(PointerInput::new(
-            MOUSE, button, phase, at, clicks,
+            portable_pointer_id(event),
+            button,
+            phase,
+            at,
+            clicks,
         )))
     }
 

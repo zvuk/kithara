@@ -5,20 +5,12 @@ schema_version = 1
 "crates/kithara-hls/src/stream/hls.rs::Hls::create" = 1
 
 [cfg_density]
-"crates/kithara-assets/src/index/availability/core.rs" = 1
-"crates/kithara-assets/src/index/lru/core.rs" = 1
 "crates/kithara-assets/src/store/builder.rs" = 1
 "crates/kithara-assets/src/store/handle.rs" = 1
 "crates/kithara-decode/src/factory/inner.rs" = 1
 "crates/kithara-encode/src/factory.rs" = 1
 "crates/kithara-ffi/src/core/item.rs" = 1
-"crates/kithara-ffi/src/core/observer.rs" = 1
-"crates/kithara-ffi/src/core/types/records.rs" = 1
-"crates/kithara-ffi/src/player/facade.rs" = 1
-"crates/kithara-net/src/client.rs" = 1
-"crates/kithara-net/src/traits.rs" = 1
 "crates/kithara-storage/src/unified.rs" = 1
-"crates/kithara/src/lib.rs" = 1
 
 [field_passthrough]
 
@@ -67,7 +59,6 @@ schema_version = 1
 "crates/kithara-storage/src/backend/mmap/io.rs::MmapDriver::commit" = 11
 
 [generic_param_count]
-"crates/kithara-net/src/retry.rs::RetryNet::retry_loop" = 1
 
 [god_module]
 "crates/kithara-queue/src/queue/types.rs" = 1
@@ -82,16 +73,13 @@ schema_version = 1
 
 [mixed_entities]
 "crates/kithara-assets/src/index/availability/core.rs" = 1
-"crates/kithara-assets/src/index/lru/core.rs" = 1
 "crates/kithara-ffi/src/core/item.rs" = 1
-"crates/kithara-net/src/client.rs" = 1
 
 [module_fan_out]
 "crates/kithara-abr/src/controller/core.rs" = 1
 "crates/kithara-decode/src/android/demuxer.rs" = 1
 "crates/kithara-decode/src/apple/demuxer.rs" = 1
 "crates/kithara-decode/src/apple/codec/core.rs" = 1
-"crates/kithara-decode/src/composed.rs" = 1
 "crates/kithara-decode/src/factory/inner.rs" = 1
 "crates/kithara-decode/src/fmp4/demuxer.rs" = 1
 "crates/kithara-file/src/session/source.rs" = 1
@@ -99,7 +87,6 @@ schema_version = 1
 "crates/kithara-hls/src/stream/hls.rs" = 1
 "crates/kithara-net/src/client.rs" = 1
 "crates/kithara-net/src/lib.rs" = 1
-"crates/kithara-net/src/traits.rs" = 1
 "crates/kithara-queue/src/queue/state.rs" = 1
 
 [multi_constructor]
@@ -121,7 +108,6 @@ schema_version = 1
 "crates/kithara-encode/src/types.rs::EncodedBytes" = 1
 "crates/kithara-encode/src/types.rs::EncodedTrack" = 1
 "crates/kithara-encode/src/types.rs::PackagedEncodeRequest" = 1
-"crates/kithara-file/src/config.rs::FileConfig" = 1
 "crates/kithara-abr/src/event/payload.rs::VariantInfo" = 1
 "crates/kithara-play/src/api/event/player.rs::BpmInfo" = 1
 "crates/kithara-play/src/api/event/player.rs::PortDescription" = 1

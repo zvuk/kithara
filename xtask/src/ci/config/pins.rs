@@ -10,7 +10,9 @@ use serde::{Deserialize, Serialize};
 #[serde(deny_unknown_fields)]
 pub(crate) struct CiPins {
     pub(crate) actions_runner_linux_amd64_sha256: String,
+    pub(crate) actions_runner_linux_amd64_url: String,
     pub(crate) actions_runner_linux_arm64_sha256: String,
+    pub(crate) actions_runner_linux_arm64_url: String,
     pub(crate) actions_runner_version: String,
     pub(crate) actions_runner_windows_sha256: String,
     pub(crate) android_avd: String,
@@ -20,6 +22,9 @@ pub(crate) struct CiPins {
     pub(crate) android_commandline_tools_version: String,
     pub(crate) android_ndk_version: String,
     pub(crate) android_platform_version: u32,
+    pub(crate) binaryen_linux_amd64_sha256: String,
+    pub(crate) binaryen_linux_arm64_sha256: String,
+    pub(crate) binaryen_version: String,
     pub(crate) brew_casks: Vec<String>,
     /// Two entries name `FFmpeg` because two consumers want different things
     /// from it. The unversioned formula keeps the `ffmpeg` binary on `PATH`
@@ -94,9 +99,16 @@ pub(crate) struct CiPins {
     pub(crate) rustfs_macos_arm64_sha256: String,
     pub(crate) rustup_version: String,
     pub(crate) rustup_windows_sha256: String,
+    pub(crate) skillevaluator_version: String,
+    pub(crate) skillspector_version: String,
     pub(crate) stable_toolchain: String,
+    pub(crate) uv_linux_amd64_sha256: String,
+    pub(crate) uv_linux_arm64_sha256: String,
+    pub(crate) uv_version: String,
     pub(crate) windows_eval_iso_sha256: String,
     pub(crate) windows_eval_iso_url: String,
+    pub(crate) xcbeautify_macos_universal_sha256: String,
+    pub(crate) xcbeautify_version: String,
     /// Serialised last: TOML requires tables after plain values.
     pub(crate) cargo_tools: BTreeMap<String, String>,
 }
@@ -111,13 +123,21 @@ impl CiPins {
         Ok(pins)
     }
 
-    pub(crate) fn write(&self, path: &Path) -> Result<()> {
+    pub(crate) fn stage(&self, path: &Path) -> Result<super::StagedToml> {
         let text = toml::to_string_pretty(self).context("serializing CI pins")?;
-        fs::write(path, text).with_context(|| format!("writing CI pins {}", path.display()))
+        super::stage_toml(path, "CI pins", &text)
     }
 
     pub(crate) fn validate(&self) -> Result<()> {
         for (name, value) in [
+            (
+                "actions_runner_linux_amd64_url",
+                self.actions_runner_linux_amd64_url.as_str(),
+            ),
+            (
+                "actions_runner_linux_arm64_url",
+                self.actions_runner_linux_arm64_url.as_str(),
+            ),
             (
                 "actions_runner_version",
                 self.actions_runner_version.as_str(),
@@ -132,6 +152,7 @@ impl CiPins {
                 self.android_commandline_tools_version.as_str(),
             ),
             ("android_ndk_version", self.android_ndk_version.as_str()),
+            ("binaryen_version", self.binaryen_version.as_str()),
             ("cache_client_image", self.cache_client_image.as_str()),
             ("cache_server_image", self.cache_server_image.as_str()),
             ("cmake_version", self.cmake_version.as_str()),
@@ -164,8 +185,15 @@ impl CiPins {
             ("rtsan_version", self.rtsan_version.as_str()),
             ("rustfs_version", self.rustfs_version.as_str()),
             ("rustup_version", self.rustup_version.as_str()),
+            (
+                "skillevaluator_version",
+                self.skillevaluator_version.as_str(),
+            ),
+            ("skillspector_version", self.skillspector_version.as_str()),
             ("stable_toolchain", self.stable_toolchain.as_str()),
+            ("uv_version", self.uv_version.as_str()),
             ("windows_eval_iso_url", self.windows_eval_iso_url.as_str()),
+            ("xcbeautify_version", self.xcbeautify_version.as_str()),
         ] {
             if value.trim().is_empty() {
                 bail!("CI pin {name} must not be empty");
@@ -194,6 +222,18 @@ impl CiPins {
 
     fn validate_hashes(&self) -> Result<()> {
         for (name, digest) in [
+            (
+                "xcbeautify_macos_universal_sha256",
+                self.xcbeautify_macos_universal_sha256.as_str(),
+            ),
+            (
+                "binaryen_linux_amd64_sha256",
+                self.binaryen_linux_amd64_sha256.as_str(),
+            ),
+            (
+                "binaryen_linux_arm64_sha256",
+                self.binaryen_linux_arm64_sha256.as_str(),
+            ),
             (
                 "kache_linux_amd64_sha256",
                 self.kache_linux_amd64_sha256.as_str(),
@@ -282,6 +322,8 @@ impl CiPins {
                 self.rustfs_macos_arm64_sha256.as_str(),
             ),
             ("rustup_windows_sha256", self.rustup_windows_sha256.as_str()),
+            ("uv_linux_amd64_sha256", self.uv_linux_amd64_sha256.as_str()),
+            ("uv_linux_arm64_sha256", self.uv_linux_arm64_sha256.as_str()),
             (
                 "windows_eval_iso_sha256",
                 self.windows_eval_iso_sha256.as_str(),
@@ -584,5 +626,41 @@ mod tests {
             (*line == "#[cfg(test)]" && opens_tests).then_some(index)
         });
         lines[..tail.unwrap_or(lines.len())].join("\n")
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn writing_pins_replaces_atomically_preserving_open_readers() {
+        use std::{io::Read as _, os::unix::fs::PermissionsExt};
+
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("pins.toml");
+        let mut initial = crate::ci::config::fixture().pins;
+        initial.stable_toolchain = "1.89.0".into();
+        initial.stage(&target).unwrap().persist().unwrap();
+
+        let mut reader = fs::File::open(&target).unwrap();
+        let mut updated = initial.clone();
+        updated.stable_toolchain = "1.99.0".into();
+        updated.stage(&target).unwrap().persist().unwrap();
+
+        let mut old_text = String::new();
+        reader.read_to_string(&mut old_text).unwrap();
+        let old_pins: CiPins = toml::from_str(&old_text).unwrap();
+        assert_eq!(
+            old_pins.stable_toolchain, "1.89.0",
+            "atomic rename must leave an already-open reader on the previous complete inode"
+        );
+        let new_pins = CiPins::load(&target).unwrap();
+        assert_eq!(new_pins.stable_toolchain, "1.99.0");
+        assert_eq!(
+            fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
+        assert_eq!(
+            fs::read_dir(directory.path()).unwrap().count(),
+            1,
+            "atomic write must not leave staged temp files beside pins.toml"
+        );
     }
 }

@@ -8,8 +8,8 @@ use clap::{Args, Subcommand};
 use tracing::info;
 
 use super::{
-    cleanup, compose, firewall,
-    profile::{LinuxHost, RunnerFlavor},
+    cleanup, compose, firewall, gitlab,
+    profile::{LinuxHost, RunnerFlavor, RunnerTarget},
     registration, services, system, windows,
 };
 use crate::{
@@ -36,6 +36,9 @@ pub(crate) struct LinuxArgs {
 
 #[derive(Debug, Subcommand)]
 enum LinuxCommand {
+    /// Build one pinned image without provisioning host services.
+    #[command(subcommand)]
+    Image(ImageCommand),
     /// Install the host packages a runner machine needs beyond Docker.
     InstallTools,
     /// Create the caches and the fenced network the runners live on.
@@ -50,6 +53,12 @@ enum LinuxCommand {
         /// File the configuration is written to, readable only by root.
         #[arg(long)]
         env_file: PathBuf,
+    },
+    /// Stage and parse native GitLab Docker configuration without changing its manager.
+    GitlabConfig {
+        /// Protected candidate configuration path, distinct from the active file.
+        #[arg(long)]
+        out: PathBuf,
     },
     /// Write and enable one service per runner in the profile.
     InstallServices,
@@ -79,7 +88,7 @@ enum LinuxCommand {
     /// Build the Windows guest again when its licence is about to run out and
     /// it runs no job. A daily timer runs this.
     RenewWindows,
-    /// Report what the machine is currently serving.
+    /// Check configured runner services and report the guest state.
     Health,
 }
 
@@ -121,11 +130,12 @@ pub(in crate::ci::host) fn provision(
 /// layered on it.
 fn required_builds(host: &LinuxHost) -> Vec<ImageCommand> {
     let mut builds = vec![ImageCommand::Toolchain];
-    if host
-        .runners
-        .iter()
-        .any(|runner| matches!(runner.flavor, RunnerFlavor::Plain))
-    {
+    if host.runners.iter().any(|runner| {
+        matches!(
+            (&runner.target, runner.flavor),
+            (RunnerTarget::Github { .. }, RunnerFlavor::Plain)
+        )
+    }) {
         builds.push(ImageCommand::Runner);
     }
     if host
@@ -134,7 +144,14 @@ fn required_builds(host: &LinuxHost) -> Vec<ImageCommand> {
         .any(|runner| matches!(runner.flavor, RunnerFlavor::Android))
     {
         builds.push(ImageCommand::Android);
-        builds.push(ImageCommand::AndroidRunner);
+        if host.runners.iter().any(|runner| {
+            matches!(
+                (&runner.target, runner.flavor),
+                (RunnerTarget::Github { .. }, RunnerFlavor::Android)
+            )
+        }) {
+            builds.push(ImageCommand::AndroidRunner);
+        }
     }
     builds
 }
@@ -142,17 +159,22 @@ fn required_builds(host: &LinuxHost) -> Vec<ImageCommand> {
 pub(crate) fn run(args: &LinuxArgs) -> Result<()> {
     let root = std::env::current_dir()?;
     let process = Process::new(&root, BTreeMap::new());
-    if matches!(args.command, LinuxCommand::InstallTools) {
-        return system::install_tools(&process);
-    }
-
     let host = LinuxHost::load(&args.config)?;
     match &args.command {
-        LinuxCommand::InstallTools => unreachable!("handled before the profile is read"),
+        LinuxCommand::Image(image) => {
+            let pins = CiPins::load(&args.pins)?;
+            image::build_pinned(&process, *image, &pins, Some(&host.image_cache_env_file))
+        }
+        LinuxCommand::InstallTools => system::install_tools(&process, &host),
         LinuxCommand::Bootstrap => system::bootstrap(&process, &host),
         LinuxCommand::Firewall => firewall::apply(&process, &host),
         LinuxCommand::Configure { runner, env_file } => {
             registration::configure(&host, host.runner(runner)?, env_file)
+        }
+        LinuxCommand::GitlabConfig { out } => {
+            let cores = std::thread::available_parallelism()?.get();
+            let cpusets = super::cpu::assignments(&host, cores)?;
+            gitlab::prepare(&process, &host, &CiPins::load(&args.pins)?, &cpusets, out)
         }
         LinuxCommand::Cleanup { keep } => cleanup::run(&process, &host, keep),
         LinuxCommand::InstallServices => {
@@ -165,14 +187,14 @@ pub(crate) fn run(args: &LinuxArgs) -> Result<()> {
         }
         LinuxCommand::Compose { out, mint } => {
             let pins = CiPins::load(&args.pins)?;
+            compose::write(&host, &pins, out)?;
             if *mint {
                 for runner in &host.runners {
                     registration::configure(&host, runner, Path::new(&services::env_file(runner)))?;
                 }
             }
             services::install_slice()?;
-            process.run("systemctl", &["daemon-reload"], "reload systemd")?;
-            compose::write(&host, &pins, out)
+            process.run("systemctl", &["daemon-reload"], "reload systemd")
         }
         LinuxCommand::InstallWindows => {
             let pins = CiPins::load(&args.pins)?;
@@ -196,6 +218,47 @@ mod tests {
 
     use super::*;
     use crate::Cli;
+
+    #[test]
+    fn an_image_build_uses_the_linux_host_profile() {
+        Cli::try_parse_from(["xtask", "ci", "host", "linux", "image", "toolchain"])
+            .expect("a host may build only its toolchain image");
+    }
+
+    #[test]
+    fn an_invalid_cpu_reservation_is_rejected_before_minting_registrations() {
+        let directory = tempfile::tempdir().expect("temporary host configuration");
+        let mut host = super::super::profile::tests::host_fixture();
+        host.runners.truncate(1);
+        host.runners[0].cpus = 1;
+        let mut stress = host.runners[0].clone();
+        stress.name = "stress".to_owned();
+        stress.labels = vec!["kithara-stress".to_owned()];
+        stress.cpus = u32::MAX;
+        host.runners.push(stress);
+        for repository in &mut host.repositories {
+            repository.token_file = directory.path().join("absent-token");
+        }
+        let config = directory.path().join("host.toml");
+        std::fs::write(&config, toml::to_string(&host).expect("serialized profile"))
+            .expect("write host profile");
+        let out = directory.path().join("compose.yml");
+        std::fs::write(&out, "previous project").expect("previous project");
+        let error = run(&LinuxArgs {
+            config,
+            pins: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.config/ci-pins.toml"),
+            command: LinuxCommand::Compose {
+                out: out.clone(),
+                mint: true,
+            },
+        })
+        .expect_err("stress reservation leaves no ordinary CPUs");
+        assert!(
+            error.to_string().contains("ordinary CPU requests"),
+            "{error:#}"
+        );
+        assert_eq!(std::fs::read_to_string(out).unwrap(), "previous project");
+    }
 
     fn parse(command: &[&str]) -> Result<Cli, clap::Error> {
         let mut argv = vec![

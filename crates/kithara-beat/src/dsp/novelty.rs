@@ -27,8 +27,8 @@ where
 {
     pub(crate) fn new(pools: PoolRegion<S>) -> Result<Self, SpectrumError> {
         Ok(Self {
-            fft: Fft::new(consts::NOVELTY_FFT)?,
             pools,
+            fft: Fft::new(consts::NOVELTY_FFT)?,
         })
     }
 

@@ -5,13 +5,14 @@ use std::{collections::BTreeMap, ops::Range};
 use kithara::{
     events::TrackId,
     link::LinkedSnapshot,
+    platform::time::WallInstant,
     play::{
         CrossfadeCurve, CrossfadeSettings, DeckMixSettings, DeckMixerConfig, Position,
-        TrackSettings, TrackSnapshot,
+        TrackSettings, TrackSnapshot, WarpControls,
     },
     queue::{QueueSettings, Transition},
     signal::{AudioChunkInfo, SegmentId, SourceSpan},
-    warp::{Beat, BeatGrid, BeatGridQuery, BeatGridSnapshot, MapPoint, MapPosition},
+    warp::{Beat, BeatGrid, BeatGridQuery, BeatGridSnapshot, MapPoint, MapPosition, Pitch},
 };
 use kithara_command::{Seq, When};
 use kithara_integration_tests::{
@@ -22,7 +23,7 @@ use kithara_render::bridge::{Fade, FadeDir, Slot, SlotSnapshot, SlotState};
 use kithara_test_utils::tracing;
 
 use super::{
-    cases::NEWTECHNO_PHRASE,
+    cases::ZVUK_176114086_PHRASE,
     consumed::{Capture, SourceIdentity},
     control::{CONTROL_GAIN, DecodedRecorder},
     imports::*,
@@ -40,11 +41,11 @@ const SOURCES: &[&str] = &[
     "rhythm_wav_breakbeat_140_aligned",
 ];
 const REAL_SOURCES: &[&str] = &[
-    "library_flac_song2",
-    "library_flac_slowtechno",
-    "library_flac_newtechno",
-    "library_flac_ryabina",
-    "library_flac_song1",
+    "library_flac_48k_zvuk_48087747",
+    "library_flac_48k_zvuk_158047584",
+    "library_flac_48k_zvuk_176114086",
+    "library_flac_48k_zvuk_113675858",
+    "library_flac_48k_zvuk_122881119",
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -98,7 +99,6 @@ fn ryabina_listening_grid(model: &BeatGridModel) -> BeatGridModel {
         state: shape.state,
         bpm: shape.bpm,
         beats: shape.beats,
-        downbeats: shape.downbeats,
         meter: shape.meter,
         ..model.as_raw().clone()
     };
@@ -129,16 +129,15 @@ fn prepared_ryabina_shape_preserves_coordinates_and_inherited_fields() {
         let frame = (seconds * 60.0 / 132.0 * f64::from(RATE)).round();
         assert_eq!(beat.at.to_bits(), (frame / f64::from(RATE)).to_bits());
         assert_eq!(beat.ordinal, ordinal);
-        assert_eq!(beat.confidence, None);
     }
     let meter = raw.meter.expect("manual meter");
     assert_eq!(meter.beats_per_bar.get(), 4);
     assert_eq!(meter.origin_beat_ordinal, 0);
-    assert_eq!(raw.downbeats.len(), 129);
-    for (downbeat, beat) in raw.downbeats.iter().zip(raw.beats.iter().step_by(4)) {
+    let downbeats = model.geometry().downbeats();
+    assert_eq!(downbeats.len(), 129);
+    for (downbeat, beat) in downbeats.iter().zip(raw.beats.iter().step_by(4)) {
         assert_eq!(downbeat.at.to_bits(), beat.at.to_bits());
-        assert_eq!(downbeat.beat_ordinal, beat.ordinal);
-        assert_eq!(downbeat.confidence, None);
+        assert_eq!(downbeat.ordinal, beat.ordinal);
     }
 }
 
@@ -148,12 +147,39 @@ type NativeSegment = (TrackId, Slot, SessionFrame, u64, u64);
 struct Voice {
     item: TrackId,
     entry: Position,
-    model: Arc<BeatGridModel>,
+    declared: super::binding::DeclaredSource,
     decoded: Arc<Mutex<DecodedRecorder>>,
-    fixture: kithara_integration_tests::pcm_oracle::Audio,
+    asset: kithara_test_fixtures::asset::Asset,
+    kind: MusicCase,
     first: BTreeMap<SegmentId, SlotSnapshot>,
     bound: Option<(SlotSnapshot, BeatGridSnapshot, f32)>,
     checks: usize,
+}
+
+impl Voice {
+    fn native_reference(&self) -> kithara_integration_tests::pcm_oracle::Audio {
+        let started = WallInstant::now();
+        let fixture = kithara_integration_tests::pcm_oracle::prepared_native(&self.asset)
+            .expect("independent native PCM of this named musical fixture");
+        let reference_secs = started.elapsed().as_secs_f64();
+        let reference_bytes = fixture.samples.len() * size_of::<f32>();
+        assert_eq!(
+            (fixture.sample_rate, fixture.channels),
+            (RATE, 2),
+            "native stereo fixture"
+        );
+        if self.kind == MusicCase::Natural {
+            assert_eq!(
+                fixture.samples.len() / 2,
+                RATE as usize * 12,
+                "the fixed fixture is twelve seconds of stereo music"
+            );
+        }
+        tracing::info!(target: "kithara_test::sync::queue321", phase = "reference_prepared",
+            item = u64::from(self.item), source = self.asset.entry().name,
+            reference_secs, reference_bytes);
+        fixture
+    }
 }
 
 struct Interval {
@@ -197,7 +223,7 @@ fn host_beat(grid: &BeatGridSnapshot, at: i64) -> f64 {
     f64::from(*beat.value().value())
 }
 
-fn envelope(capture: &LinkCapture, item: TrackId, session: i64, mixer: DeckMixerConfig) -> f32 {
+fn envelope(capture: &LinkCapture, item: TrackId, mixer: DeckMixerConfig) -> impl Fn(i64) -> f32 {
     let (_, _, start, fade) = *capture
         .starts
         .iter()
@@ -215,26 +241,98 @@ fn envelope(capture: &LinkCapture, item: TrackId, session: i64, mixer: DeckMixer
     let gain = |settings: CrossfadeSettings, at: SessionFrame, incoming: bool| {
         let rate: f32 = RATE.as_();
         let frames: u64 = (settings.duration * rate).round().as_();
-        let elapsed =
-            u64::try_from(session - frame(at)).expect("gain lies after its native command");
-        let progress = if frames <= 1 {
-            1.0
-        } else {
+        let last = frames.saturating_sub(1);
+        let start = frame(at);
+        let (out, into) = settings.gains(1.0);
+        let settled = if incoming { into } else { out };
+        move |session| {
+            let elapsed =
+                u64::try_from(session - start).expect("gain lies after its native command");
+            if elapsed >= last {
+                return settled;
+            }
             let elapsed: f32 = elapsed.as_();
-            let last: f32 = (frames - 1).as_();
-            (elapsed / last).min(1.0)
-        };
-        let (out, into) = settings.gains(progress);
-        if incoming { into } else { out }
+            let last: f32 = last.as_();
+            let (out, into) = settings.gains((elapsed / last).min(1.0));
+            if incoming { into } else { out }
+        }
     };
-    if let Some((_, _, at, settings, FadeDir::Out)) =
-        capture.fades.iter().find(|(owner, _, at, _, dir)| {
-            *owner == item && *dir == FadeDir::Out && frame(*at) <= session
-        })
-    {
-        gain(*settings, *at, false)
-    } else {
-        gain(settings, start, true)
+    let incoming = gain(settings, start, true);
+    let outgoing: Vec<_> = capture
+        .fades
+        .iter()
+        .filter(|(owner, _, _, _, dir)| *owner == item && *dir == FadeDir::Out)
+        .map(|(_, _, at, settings, _)| (frame(*at), gain(*settings, *at, false)))
+        .collect();
+    move |session| {
+        outgoing
+            .iter()
+            .find(|(at, _)| *at <= session)
+            .map_or_else(|| incoming(session), |(_, gain)| gain(session))
+    }
+}
+
+#[kithara::test]
+fn prepared_native_envelope_preserves_command_order_and_endpoints() {
+    let item = TrackId(7);
+    let rate: f32 = RATE.as_();
+    let settings = CrossfadeSettings {
+        duration: 11.0 / rate,
+        curve: CrossfadeCurve::Linear,
+        depth: 1.0,
+        position: 0.5,
+    };
+    let capture = LinkCapture {
+        starts: vec![(
+            item,
+            Slot::new(0),
+            SessionFrame::new(0),
+            Fade::Crossfade(settings),
+        )],
+        fades: vec![
+            (
+                TrackId(8),
+                Slot::new(1),
+                SessionFrame::new(1),
+                settings,
+                FadeDir::Out,
+            ),
+            (
+                item,
+                Slot::new(0),
+                SessionFrame::new(40),
+                settings,
+                FadeDir::Out,
+            ),
+            (
+                item,
+                Slot::new(0),
+                SessionFrame::new(20),
+                settings,
+                FadeDir::Out,
+            ),
+        ],
+        ..LinkCapture::default()
+    };
+    let gain = envelope(&capture, item, DeckMixerConfig::default());
+    for (session, expected) in [
+        (0, 0.0_f32),
+        (5, 0.5),
+        (10, 1.0),
+        (19, 1.0),
+        (20, 1.0),
+        (25, 0.5),
+        (30, 0.0),
+        (39, 0.0),
+        (40, 1.0),
+        (45, 0.5),
+        (50, 0.0),
+    ] {
+        assert_eq!(
+            gain(session).to_bits(),
+            expected.to_bits(),
+            "frame {session}"
+        );
     }
 }
 
@@ -256,12 +354,15 @@ fn intervals(
 }
 
 fn entry_boundary(voice: &Voice) -> Duration {
-    let raw = voice.model.as_raw();
+    let model = voice.declared.model();
+    let raw = model.as_raw();
     let at_or_after = |seconds| {
         Duration::try_from_secs_f64(seconds).expect("finite declared beat time") >= voice.entry
     };
     let seconds = if raw.meter.is_some() {
-        raw.downbeats
+        model
+            .geometry()
+            .downbeats()
             .iter()
             .find(|beat| at_or_after(beat.at))
             .expect("a declared downbeat covers the requested entry")
@@ -327,6 +428,58 @@ fn native_end(
         .expect("native terminal frame")
 }
 
+fn native_end_precludes_speed(
+    capture: Option<&LinkCapture>,
+    item: TrackId,
+    when: When<SessionFrame>,
+) -> bool {
+    let (Some(capture), When::At(at)) = (capture, when) else {
+        return false;
+    };
+    capture
+        .faded
+        .iter()
+        .chain(&capture.ended)
+        .any(|(owner, _, end)| *owner == item && at >= *end)
+}
+
+#[kithara::test]
+fn speed_settlement_retains_every_frame_before_the_native_end() {
+    let item = TrackId::allocate();
+    let other = TrackId::allocate();
+    let slot = Slot::new(0);
+    let end = SessionFrame::new(3_232_029);
+    let at = When::At(SessionFrame::new(3_232_283));
+    let mut capture = LinkCapture::default();
+    assert!(!native_end_precludes_speed(None, item, at));
+    capture
+        .fades
+        .push((item, slot, end, CrossfadeSettings::default(), FadeDir::Out));
+    assert!(!native_end_precludes_speed(Some(&capture), item, at));
+    capture.faded.push((other, slot, end));
+    assert!(!native_end_precludes_speed(Some(&capture), item, at));
+    capture.faded.push((item, slot, end));
+    assert!(native_end_precludes_speed(Some(&capture), item, at));
+    assert!(native_end_precludes_speed(
+        Some(&capture),
+        item,
+        When::At(end)
+    ));
+    assert!(!native_end_precludes_speed(
+        Some(&capture),
+        item,
+        When::At(SessionFrame::new(i64::from(end) - 1)),
+    ));
+    assert!(!native_end_precludes_speed(
+        Some(&capture),
+        item,
+        When::Next
+    ));
+    capture.faded.clear();
+    capture.ended.push((item, slot, end));
+    assert!(native_end_precludes_speed(Some(&capture), item, at));
+}
+
 fn voice_intervals(
     index: usize,
     voice: &Voice,
@@ -334,6 +487,7 @@ fn voice_intervals(
     consumed: &Capture,
     bounded_end: Option<(TrackId, SessionFrame)>,
 ) -> Vec<Interval> {
+    let fixture = voice.native_reference();
     let mut result = Vec::new();
     let &(_, slot, start, _) = capture
         .starts
@@ -394,11 +548,10 @@ fn voice_intervals(
     let initial_raw = first_span
         .source_ratio_at(0)
         .expect("first actual source span origin");
-    let (initial_origin, initial_basis) = voice
-        .decoded
-        .lock()
-        .view()
-        .physical_basis(identity, initial_raw)
+    let mut recording = voice.decoded.lock();
+    let decoded = recording.view();
+    let physical_basis = decoded.physical_basis_lookup(identity);
+    let (initial_origin, initial_basis) = physical_basis(initial_raw)
         .unwrap_or_else(|error| panic!("item {:?}: {error}", voice.item));
     let origin = residency_origin(voice, first_info);
     let initial_physical = initial_basis
@@ -421,11 +574,8 @@ fn voice_intervals(
         demand <= (2 * SOURCE_BLOCK) as u128,
         "UNSUPPORTED_ORACLE_WITNESS: first no-keylock quantum exceeds the guaranteed residency capacity"
     );
-    let physical_domain = voice
-        .decoded
-        .lock()
-        .view()
-        .fixture_domain(first_info, &voice.fixture, origin)
+    let physical_domain = decoded
+        .fixture_domain(first_info, &fixture, origin)
         .unwrap_or_else(|error| panic!("named source {:?}: {error}", voice.item));
     let slices = consumed
         .covered(frame(start)..end)
@@ -457,12 +607,8 @@ fn voice_intervals(
         let raw = span
             .source_ratio_at(u64::try_from(active.start - slice_start).expect("slice offset"))
             .expect("exact consumed interval has a raw source coordinate");
-        let (physical_origin, physical_basis) = voice
-            .decoded
-            .lock()
-            .view()
-            .physical_basis(interval.identity, raw)
-            .unwrap_or_else(|error| panic!("item {:?}: {error}", voice.item));
+        let (physical_origin, physical_basis) =
+            physical_basis(raw).unwrap_or_else(|error| panic!("item {:?}: {error}", voice.item));
         result.push(Interval {
             voice: index,
             slot,
@@ -475,6 +621,8 @@ fn voice_intervals(
             physical_domain: physical_domain.clone(),
         });
     }
+    drop(physical_basis);
+    drop(recording);
     assert_eq!(
         frontier, end,
         "every audible sample through the native end has actual source geometry"
@@ -562,6 +710,100 @@ fn source_packets(
     packets
 }
 
+fn physical_reference_span(span: SourceSpan, basis: SourceSpan, origin: u64) -> Option<SourceSpan> {
+    let pivot = basis.source_ratio_at(0)?;
+    let inverse = basis.source_inverse(origin)?;
+    let adjacent = inverse.output_at((pivot.0.checked_add(pivot.1.get())?, pivot.1))?;
+    let advance = adjacent
+        .0
+        .checked_sub(u128::from(origin).checked_mul(adjacent.1.get())?)?;
+    span.scaled_from(
+        pivot,
+        (u128::from(origin), std::num::NonZeroU128::MIN),
+        (advance, adjacent.1),
+    )
+}
+
+#[kithara::test]
+fn prepared_physical_reference_preserves_exact_coordinates_and_speed() {
+    let rate = NonZeroU32::new(RATE).expect("reference rate");
+    let denominator = std::num::NonZeroU128::new(17).expect("reference denominator");
+    let approach = SourceSpan::approaching(
+        100_001,
+        denominator,
+        kithara::signal::ExponentialApproach::new(0.73, 1.37, 48.0).expect("reference approach"),
+        5,
+        rate,
+        257,
+    )
+    .expect("analytic reference");
+    let spans = [
+        SourceSpan::try_from((100_001, 7, denominator, rate, 257)).expect("affine reference"),
+        SourceSpan::try_from((100_001, 500, -1, denominator, rate, 257))
+            .expect("accelerating reference"),
+        approach,
+        approach
+            .scaled_from(
+                (0, std::num::NonZeroU128::MIN),
+                (1 << 24, std::num::NonZeroU128::MIN),
+                (
+                    147,
+                    std::num::NonZeroU128::new(160).expect("reference scale"),
+                ),
+            )
+            .expect("transformed analytic reference"),
+    ];
+    for (step, divisor) in [(147, 49), (147, 160), (1, 1)] {
+        let basis = SourceSpan::try_from((
+            503,
+            step,
+            std::num::NonZeroU128::new(divisor).expect("decoded denominator"),
+            rate,
+            512,
+        ))
+        .expect("affine decoded basis");
+        for origin in [0, 50_000, 1 << 24] {
+            let inverse = basis.source_inverse(origin).expect("decoded inverse");
+            for source in spans {
+                for domain in [0..257, 7..251] {
+                    let clipped = source
+                        .for_output_range(domain.clone())
+                        .expect("source slice");
+                    let prepared = physical_reference_span(clipped, basis, origin)
+                        .expect("prepared physical source");
+                    let mut previous = None;
+                    for offset in 0..=clipped.output_frames() {
+                        let expected = inverse
+                            .output_at(
+                                source
+                                    .source_ratio_at(domain.start + offset)
+                                    .expect("raw source"),
+                            )
+                            .expect("pointwise physical source");
+                        let actual = prepared
+                            .source_ratio_at(offset)
+                            .expect("prepared coordinate");
+                        assert_eq!(
+                            actual, expected,
+                            "origin {origin}, domain {domain:?}, frame {offset}"
+                        );
+                        if let Some((before, prepared_before)) = previous {
+                            let expected_speed =
+                                super::control::physical_source_speed(before, expected)
+                                    .expect("pointwise speed");
+                            let actual_speed =
+                                super::control::physical_source_speed(prepared_before, actual)
+                                    .expect("prepared speed");
+                            assert_eq!(actual_speed.to_bits(), expected_speed.to_bits());
+                        }
+                        previous = Some((expected, actual));
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn reference(
     voices: &[Voice],
     capture: &LinkCapture,
@@ -576,6 +818,7 @@ fn reference(
     let mut reported = wall;
     let mut source_seen = None;
     let mut expected = vec![0.0_f32; frames * 2];
+    let mut gains = BTreeMap::new();
     for interval in intervals {
         if omit == Some(interval.voice) {
             continue;
@@ -585,6 +828,9 @@ fn reference(
             continue;
         }
         let voice = &voices[interval.voice];
+        let gain = gains
+            .entry(interval.voice)
+            .or_insert_with(|| envelope(capture, voice.item, mixer));
         if source_seen != Some(interval.voice) || reported.elapsed() >= Duration::from_secs(1) {
             tracing::info!(target: "kithara_test::sync::queue321", phase = "reference_progress",
                 wall_s = wall.elapsed().as_secs_f64(), item = u64::from(voice.item),
@@ -595,7 +841,15 @@ fn reference(
         }
         let mut recording = voice.decoded.lock();
         let decoded = recording.view();
-        let span = interval.source;
+        let source_start = u64::try_from(active.start - interval.start).expect("source offset");
+        let source_end = u64::try_from(active.end - interval.start).expect("source endpoint");
+        let span = interval
+            .source
+            .for_output_range(source_start..source_end)
+            .and_then(|source| {
+                physical_reference_span(source, interval.physical_basis, interval.physical_origin)
+            })
+            .expect("the admitted decoded basis projects the active source interval");
         {
             let mut sample_source = decoded
                 .sampler_at_domain(interval.identity, [0, 1], interval.physical_domain.clone())
@@ -605,26 +859,20 @@ fn reference(
             // A frame's endpoint is the next frame's start, so each coordinate is
             // projected once and carried into the following frame.
             let mut carried = None;
+            let mut speeds = super::control::SourceSpeeds::default();
+            let active_start = active.start;
             for session in active {
-                let offset = u64::try_from(session - interval.start).expect("source offset");
+                let offset = u64::try_from(session - active_start).expect("source offset");
                 let physical = carried.take().unwrap_or_else(|| {
-                    let raw = span
-                        .source_ratio_at(offset)
-                        .expect("physical source coordinate");
-                    interval
-                        .physical_basis
-                        .output_ratio_at_source(interval.physical_origin, raw)
+                    span.source_ratio_at(offset)
                         .expect("actual decoded physical coordinate")
                 });
-                let next = span
+                let endpoint = span
                     .source_ratio_at(offset + 1)
                     .expect("physical source endpoint");
-                let endpoint = interval
-                    .physical_basis
-                    .output_ratio_at_source(interval.physical_origin, next)
-                    .expect("actual decoded physical endpoint");
                 carried = Some(endpoint);
-                let speed = super::control::physical_source_speed(physical, endpoint)
+                let speed = speeds
+                    .between(physical, endpoint)
                     .expect("actual source speed");
                 let position = if shift == Some(interval.voice) {
                     (
@@ -637,7 +885,7 @@ fn reference(
                 } else {
                     physical
                 };
-                let gain = envelope(capture, voice.item, session, mixer);
+                let gain = gain(session);
                 let base = usize::try_from(session - domain.start).expect("reference offset") * 2;
                 let samples = sample_source(position, speed).unwrap_or_else(|error| {
                     panic!("source {:?} session {session}: {error}", voice.item)
@@ -702,10 +950,167 @@ struct CapturedMusic {
     supplied_grid_shift_rejected: bool,
 }
 
+fn cue_preparations_settled(observation: &LinkObservation) -> bool {
+    observation
+        .cue_curves
+        .iter()
+        .filter(|cue| {
+            cue.before.attached
+                && cue.native.is_none()
+                && observation
+                    .ready_cues
+                    .iter()
+                    .any(|(item, seq)| *item == cue.item && seq.get() < cue.seq.get())
+        })
+        .all(|cue| {
+            if observation.ready_cues.contains(&(cue.item, cue.seq))
+                || observation
+                    .placement_receipts
+                    .iter()
+                    .any(|(owner, origin, receipt)| {
+                        *owner == cue.item
+                            && *origin == LinkReceiptOrigin::Lane
+                            && matches!(receipt,
+                                kithara::play::Settled::Rejected { seq, .. }
+                                if *seq == cue.seq)
+                    })
+            {
+                return true;
+            }
+            let bases = usdt_trace::events_of("lane_source_ready");
+            let previous = bases
+                .iter()
+                .rev()
+                .find(|event| {
+                    event.field("item") == Some(u64::from(cue.item))
+                        && event
+                            .field("lane_seq")
+                            .is_some_and(|seq| seq < cue.seq.get())
+                })
+                .and_then(|event| event.field("segment"))
+                .expect("an acknowledged cue retains its actual Lane source basis");
+            let adopted = observation
+                .capture
+                .as_ref()
+                .expect("native capture")
+                .segments
+                .iter()
+                .rev()
+                .find(|(item, ..)| *item == cue.item)
+                .map(|(_, _, _, segment, _)| *segment);
+            // The consumer must retire the old FIFO before its producer can finish preparing.
+            adopted.is_none_or(|segment| segment <= previous)
+        })
+}
+
+#[kithara::test(native, serial)]
+fn a_pending_cue_allows_the_consumer_turn_that_releases_its_producer() {
+    use kithara::signal::FrameCount;
+    use kithara_integration_tests::offline::linked::LinkCue;
+
+    let _trace = usdt_trace::scope();
+    let item = TrackId::allocate();
+    let other = TrackId::allocate();
+    let (posts, _mailbox) = kithara_command::mailbox::<(), ()>();
+    let initial = posts.post(()).expect("initial cue").seq();
+    let replacement = posts.post(()).expect("replacement cue").seq();
+    let old_segment = SegmentId::FIRST;
+    let new_segment = old_segment.next();
+    tracing::event!(target: "kithara_play_probe", tracing::Level::TRACE,
+        probe = "lane_source_ready", item = u64::from(item),
+        lane_seq = initial.get(), segment = old_segment.get());
+    let before = TrackSnapshot {
+        output: kithara::play::SlotOutputSnapshot::default(),
+        item,
+        slot: Some(Slot::new(0)),
+        status: kithara::play::TrackStatus::Loaded,
+        speed: 1.0,
+        position: Duration::ZERO,
+        cached: Duration::ZERO,
+        duration: Some(Duration::from_secs(12)),
+        abr: None,
+        metadata: kithara::decode::TrackMetadata::default(),
+        mark: None,
+        engine_latency: FrameCount::new(0),
+        ring_depth: FrameCount::new(5631),
+        lane_room: 128,
+        pending_lane: false,
+        attached: true,
+        declick: FrameCount::new(240),
+    };
+    let mut observation = LinkObservation {
+        capture: Some(LinkCapture::default()),
+        cues: vec![(item, initial), (item, replacement)],
+        cue_curves: vec![LinkCue {
+            item,
+            seq: replacement,
+            position: Duration::ZERO,
+            curve: kithara::sync::SpeedCurve::Constant(1.2),
+            before,
+            consumed: None,
+            host_input: None,
+            native: None,
+            segment: None,
+        }],
+        ready_cues: vec![(item, initial)],
+        ..LinkObservation::default()
+    };
+    let adoption = |owner, segment: SegmentId| {
+        (
+            owner,
+            Slot::new(0),
+            SessionFrame::new(0),
+            segment.get(),
+            replacement.get(),
+        )
+    };
+    observation
+        .capture
+        .as_mut()
+        .expect("native capture")
+        .segments
+        .push(adoption(item, old_segment));
+    assert!(
+        cue_preparations_settled(&observation),
+        "the full old FIFO needs its consumer's native turn before its producer can become ready"
+    );
+    observation
+        .capture
+        .as_mut()
+        .expect("native capture")
+        .segments
+        .push(adoption(other, new_segment));
+    assert!(
+        cue_preparations_settled(&observation),
+        "another item's adoption does not move this cue's native phase"
+    );
+    observation
+        .capture
+        .as_mut()
+        .expect("native capture")
+        .segments
+        .push(adoption(item, new_segment));
+    assert!(
+        !cue_preparations_settled(&observation),
+        "after native adoption this cue must acknowledge its prepared PCM"
+    );
+    observation.ready_cues.push((other, replacement));
+    assert!(
+        !cue_preparations_settled(&observation),
+        "another item's receipt cannot settle this cue"
+    );
+    observation.ready_cues.push((item, replacement));
+    assert!(cue_preparations_settled(&observation));
+}
+
 impl QueueMusic {
     #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
-    async fn new(kind: MusicCase, track: TrackSettings) -> Self {
-        let forward_oracle = !track.keylock();
+    async fn new(
+        kind: MusicCase,
+        track: TrackSettings,
+        backend: kithara::stretch::StretchKind,
+    ) -> Self {
+        let forward_oracle = !track.controls().pitch().keylock();
         let sample_rate = NonZeroU32::new(RATE).expect("source rate");
         let pools = pools();
         let worker = PlayWorker::new(PlayWorkerConfig::builder(pools.clone()).build());
@@ -747,7 +1152,14 @@ impl QueueMusic {
             .eq_bands(0)
             .sample_rate(sample_rate)
             .slots(NonZeroUsize::new(2).expect("two actual reusable mixer slots"))
-            .mix(DeckMixSettings::builder().level(CONTROL_GAIN).build())
+            .mix(
+                DeckMixSettings::builder()
+                    .crossfader(
+                        kithara::play::CrossfaderGain::checked(CONTROL_GAIN)
+                            .expect("the control gain is a crossfader gain"),
+                    )
+                    .build(),
+            )
             .build();
         let crossfade = kind.crossfade();
         if kind == MusicCase::Natural {
@@ -758,11 +1170,12 @@ impl QueueMusic {
             ..LinkObservation::default()
         }));
         let warp = kithara::warp::WarpConfig::builder()
+            .backend(backend)
             .render_quantum_frames(NonZeroUsize::new(BLOCK).expect("one observed Warp quantum"))
             .build();
         assert!(
-            warp.region_plan().is_none() && warp.source_block_frames().get() == SOURCE_BLOCK,
-            "UNSUPPORTED_ORACLE_WITNESS: capture requires the fixed Warp geometry without a region plan"
+            warp.source_block_frames().get() == SOURCE_BLOCK,
+            "UNSUPPORTED_ORACLE_WITNESS: capture requires the fixed Warp geometry"
         );
         let queue = Queue::new(
             QueueConfig::with_factory(LinkedFactory::new(
@@ -824,37 +1237,21 @@ impl QueueMusic {
         let provider = self.kind.provider();
         for (index, (name, start)) in tracks.iter().enumerate() {
             hang_tick!(format!("queue321: append real source {index}: {name}"));
+            let path_started = WallInstant::now();
             let asset =
                 kithara_test_fixtures::assets::by_name(name).expect("existing musical fixture");
             let path = asset.path().expect("musical fixture materialized on disk");
-            let fixture = kithara_integration_tests::pcm_oracle::prepared_native(&asset)
-                .expect("independent native PCM of this named musical fixture");
-            assert_eq!(
-                (fixture.sample_rate, fixture.channels),
-                (RATE, 2),
-                "native stereo fixture"
-            );
-            if self.kind == MusicCase::Natural {
-                assert_eq!(
-                    fixture.samples.len() / 2,
-                    RATE as usize * 12,
-                    "the fixed fixture is twelve seconds of stereo music"
-                );
-            }
-            let ArtifactSource::Value(model) = provider.beat_grid(index) else {
-                panic!("declared fixture analysis");
-            };
-            let model = if !self.forward_oracle && *name == "library_flac_ryabina" {
-                Arc::new(ryabina_listening_grid(&model))
-            } else {
-                model
-            };
+            let path_secs = path_started.elapsed().as_secs_f64();
+            let grid_started = WallInstant::now();
+            let model = provider.beat_grid(index);
             let entry = Position::from_secs_f64(start.seconds(Some(&model)));
             let pinned_cue = match *name {
-                "library_flac_newtechno" => Some((64, 28.045344540)),
-                "library_flac_ryabina" if self.forward_oracle => Some((128, 38.829567771)),
-                "library_flac_ryabina" => Some((96, 43.63635416666666)),
-                "library_flac_song1" => Some((64, 31.233890663)),
+                "library_flac_48k_zvuk_176114086" => Some((64, 29.664161797)),
+                "library_flac_48k_zvuk_113675858" if self.forward_oracle => {
+                    Some((128, 58.197003289))
+                }
+                "library_flac_48k_zvuk_113675858" => Some((96, 43.651788585)),
+                "library_flac_48k_zvuk_122881119" => Some((66, 32.153970477)),
                 _ => None,
             };
             if let Some((ordinal, seconds)) = pinned_cue {
@@ -889,10 +1286,11 @@ impl QueueMusic {
             )
             .store(memory_asset_store())
             .discriminator(format!("queue321-{index}"))
-            .beat_grid(ArtifactSource::Value(model.clone()))
             .build();
             let (decoded, observer) = DecodedRecorder::open();
             let control = self.deck.control().clone();
+            let grid_secs = grid_started.elapsed().as_secs_f64();
+            let owner_started = WallInstant::now();
             let item = self
                 .host
                 .run(move || {
@@ -902,12 +1300,16 @@ impl QueueMusic {
                 })
                 .await
                 .expect("append to the same public QueueControl");
+            tracing::info!(target: "kithara_test::sync::queue321", phase = "append_prepared",
+                index, source = name, path_secs, grid_secs,
+                owner_secs = owner_started.elapsed().as_secs_f64());
             let voice = Voice {
                 item,
                 entry,
-                model,
+                declared: super::binding::DeclaredSource::new(model),
                 decoded,
-                fixture,
+                asset,
+                kind: self.kind,
                 first: BTreeMap::new(),
                 bound: None,
                 checks: 0,
@@ -947,13 +1349,37 @@ impl QueueMusic {
             );
         });
         hang_reset!();
+        let first = self.voices[0].item;
+        let prepared_at = self.host.position();
+        let control = self.deck.control().clone();
+        let mut events = control.subscribe();
+        kithara_integration_tests::waits::wait_for_loader_done_event(
+            &mut events,
+            &control,
+            first,
+            __hang_detector.remaining(),
+        )
+        .await
+        .expect("the first Queue source loads before its finite music timeline");
+        drop(events);
+        assert_eq!(
+            self.host.position(),
+            prepared_at,
+            "source preparation renders no audio frames"
+        );
+        hang_reset!();
+        let status = control.track(first).map(|entry| entry.status);
+        assert!(
+            matches!(status, Some(TrackStatus::Loaded | TrackStatus::Consumed)),
+            "the finite music clock starts after its first source loads: {first:?}: {status:?}",
+        );
         let source_count: f64 = self.kind.sources().len().as_();
         let max_frames: u64 = match self.kind {
             MusicCase::Natural => (((source_count * 4.0)
                 + self
                     .voices
                     .iter()
-                    .map(|voice| 12.0 * voice.model.as_raw().bpm / 100.0)
+                    .map(|voice| 12.0 * voice.declared.model().as_raw().bpm / 100.0)
                     .sum::<f64>())
                 * f64::from(RATE))
             .ceil()
@@ -1043,7 +1469,7 @@ impl QueueMusic {
                 .iter()
                 .map(|(track, slot)| (track.track.item, *slot))
                 .collect();
-            let law_started = Instant::now();
+            let law_started = WallInstant::now();
             self.inspect_bindings(
                 &snapshot,
                 &grid,
@@ -1092,7 +1518,7 @@ impl QueueMusic {
                 }
             }
             let (frames, boundary) = pull_frames(&consumed, &grid, now);
-            let render_started = Instant::now();
+            let render_started = WallInstant::now();
             self.render_block(frames, &mut data).await;
             render_time += render_started.elapsed();
             if next_beat == Some(frame(now))
@@ -1104,7 +1530,7 @@ impl QueueMusic {
                 })
             {
                 let copied = self.settled_snapshot().await;
-                let law_started = Instant::now();
+                let law_started = WallInstant::now();
                 self.inspect_bindings(&snapshot, &grid, (now, true), Some(&copied), &mut data);
                 law_time += law_started.elapsed();
             }
@@ -1311,14 +1737,15 @@ impl QueueMusic {
                 .iter()
                 .find(|voice| voice.item == item)
                 .expect("one of five sources")
-                .model
+                .declared
+                .model()
                 .clone();
             self.host
                 .send(LinkedHostCommand::Grid {
                     deck: target,
                     answer: GridAnswer {
                         item,
-                        model: Ok((*model).clone()),
+                        model: Ok(model),
                     },
                 })
                 .await
@@ -1371,7 +1798,7 @@ impl QueueMusic {
         self.deck.read_snapshot().await;
         kithara_test_utils::wait_until(Duration::from_secs(5), "Queue Lane outcomes", || {
             let settled = self.deck.observe(|o| {
-                o.speeds.iter().all(|speed| {
+                cue_preparations_settled(o) && o.speeds.iter().all(|speed| {
                     !matches!(
                         speed.before.status,
                         kithara::play::TrackStatus::Playing { .. }
@@ -1384,6 +1811,7 @@ impl QueueMusic {
                                     | kithara::play::Settled::Rejected { seq, .. }
                                     if *seq == speed.seq)
                         })
+                        || native_end_precludes_speed(o.capture.as_ref(), speed.item, speed.at)
                 })
             });
             if !settled {
@@ -1397,13 +1825,49 @@ impl QueueMusic {
             settled
         })
         .await
-        .expect("due Lane commands must settle before checking the consumed boundary");
+        .unwrap_or_else(|error| {
+            let state = self.deck.observe(|observation| {
+                let speeds: Vec<_> = observation
+                    .speeds
+                    .iter()
+                    .map(|speed| {
+                        (
+                            speed.item,
+                            speed.seq,
+                            &speed.at,
+                            &speed.before.status,
+                            speed.consumed.as_ref().and_then(|slot| slot.mark),
+                        )
+                    })
+                    .collect();
+                let fades = observation
+                    .capture
+                    .as_ref()
+                    .map(|capture| (&capture.fades, &capture.faded, &capture.ended));
+                format!(
+                    "frame={now:?}; receipts={:?}; speeds={speeds:?}; fades={fades:?}; consumed={:?}; cues={:?}; ready={:?}",
+                    observation.placement_receipts, observation.consumed, observation.cues, observation.ready_cues,
+                )
+            });
+            panic!(
+                "due Lane commands must settle before checking the consumed boundary: {error}; {state}"
+            );
+        });
         assert_eq!(
             self.host.position(),
             position,
             "Lane settlement renders no PCM"
         );
-        self.deck.read_snapshot().await
+        let snapshot = self.deck.read_snapshot().await;
+        self.deck.observe(|observation| {
+            assert!(
+                cue_preparations_settled(observation),
+                "adopted cue preparation must settle before offline PCM advances: cues={:?}; ready={:?}",
+                observation.cues,
+                observation.ready_cues,
+            );
+        });
+        snapshot
     }
 
     fn inspect_bindings(
@@ -1475,9 +1939,16 @@ impl QueueMusic {
             }
             let result = self.deck.observe(|o| {
                 if self.forward_oracle {
-                    super::binding::queue_observation(&voice.model, grid, o, linked, first, *slot)
+                    super::binding::queue_observation(
+                        &mut voice.declared,
+                        grid,
+                        o,
+                        linked,
+                        first,
+                        *slot,
+                    )
                 } else {
-                    super::binding::executed_law(&voice.model, grid, o, linked, first, *slot)
+                    super::binding::executed_law(&mut voice.declared, grid, o, linked, first, *slot)
                 }
             });
             let (speed, failures, mut evidence, reference) = result.unwrap_or_else(|error| {
@@ -1525,7 +1996,7 @@ impl QueueMusic {
                 && !matches!(linked.sync, kithara::link::SyncStatus::Correcting { .. })
             {
                 let binding = super::binding::check(
-                    &voice.model,
+                    voice.declared.model(),
                     sample_rate,
                     grid,
                     *slot,
@@ -1613,7 +2084,7 @@ impl QueueMusic {
         let evidence = serde_json::json!({
             "scenario": self.kind.label(),
             "sources": self.kind.sources(), "items": self.voices.iter().map(|voice| u64::from(voice.item)).collect::<Vec<_>>(),
-            "source_grids": self.voices.iter().map(|voice| serde_json::json!({"item": u64::from(voice.item), "model": voice.model.as_raw()})).collect::<Vec<_>>(),
+            "source_grids": self.voices.iter().map(|voice| serde_json::json!({"item": u64::from(voice.item), "model": voice.declared.model().as_raw()})).collect::<Vec<_>>(),
             "public_next_requests": data.next_requests.iter().map(|(item, at)| serde_json::json!({"outgoing_item": u64::from(*item), "request_frame": frame(*at)})).collect::<Vec<_>>(),
             "bounded_final_playing": data.bounded_end.map(|(item, at)| serde_json::json!({"item": u64::from(item), "capture_end": frame(at)})),
             "crossfade_settings": format!("{:?}", self.kind.crossfade()),
@@ -1781,7 +2252,12 @@ fn boundary_negative_controls(
     let info = before.source.expect("actual boundary source");
     let span = info.source_span.expect("actual boundary geometry");
     let at = frame(before.mark.expect("actual boundary mark").session);
-    let trace = super::consumed::check_trace_negatives(u64::from(*item), RATE, at..at + 1);
+    let trace = super::consumed::check_trace_negatives(
+        u64::from(*item),
+        RATE,
+        at..at + 1,
+        usdt_trace::events(),
+    );
     let mut wrong_item = after.clone();
     wrong_item.0.track.item = *data
         .selected_items
@@ -1948,6 +2424,39 @@ fn assert_entry_boundaries(o: &LinkObservation, voices: &[Voice]) {
     }
 }
 
+fn outgoing_fade_entries(o: &LinkObservation) -> Vec<&serde_json::Value> {
+    let end = o
+        .timeline
+        .iter()
+        .rposition(|event| event["event"] == "command" && event["details"]["Fade"]["dir"] == "In")
+        .unwrap_or(o.timeline.len());
+    o.timeline[..end]
+        .iter()
+        .rev()
+        .filter(|event| event["event"] == "entry")
+        .take(16)
+        .collect()
+}
+
+#[kithara::test]
+fn outgoing_fade_diagnostics_keep_recent_entries_before_the_last_incoming_fade() {
+    let mut o = LinkObservation::default();
+    let fade = serde_json::json!({"event": "command", "details": {"Fade": {"dir": "In"}}});
+    o.timeline.push(fade.clone());
+    for frame in 0..20 {
+        o.timeline
+            .push(serde_json::json!({"event": "entry", "frame": frame}));
+    }
+    assert!(outgoing_fade_entries(&o).is_empty());
+    o.timeline.push(fade);
+    o.timeline
+        .push(serde_json::json!({"event": "entry", "frame": 99}));
+    let entries = outgoing_fade_entries(&o);
+    assert_eq!(entries.len(), 16);
+    assert_eq!(entries[0]["frame"], 19);
+    assert_eq!(entries[15]["frame"], 4);
+}
+
 fn assert_transport(
     o: &LinkObservation,
     voices: &[Voice],
@@ -2000,11 +2509,11 @@ fn assert_transport(
     assert_eq!(
         capture.faded.len(),
         4,
-        "four real outgoing crossfades; starts={:?}; fades={:?}; faded={:?}; ended={:?}",
-        capture.starts,
+        "four real outgoing crossfades; fades={:?}, ended={:?}, entries={:?}, receipts={:?}",
         capture.fades,
-        capture.faded,
-        capture.ended
+        capture.ended,
+        outgoing_fade_entries(o),
+        o.placement_receipts,
     );
     match kind {
         MusicCase::Natural => {
@@ -2150,14 +2659,20 @@ fn assert_reuse(
         "slot reuse owns a distinct actual Load"
     );
     assert_ne!(
-        voices[0].model.as_raw(),
-        voices[4].model.as_raw(),
+        voices[0].declared.model().as_raw(),
+        voices[4].declared.model().as_raw(),
         "slot reuse owns the fifth source grid"
     );
 }
 
 fn assert_gains(o: &LinkObservation, mixer: DeckMixerConfig) {
     let capture = o.capture.as_ref().expect("capture");
+    let mut envelopes = BTreeMap::new();
+    for (item, _, start, _) in &capture.starts {
+        envelopes
+            .entry(*item)
+            .or_insert_with(|| (*start, envelope(capture, *item, mixer)));
+    }
     for &(at, item, _, slot) in &capture.consumed {
         if slot.state != SlotState::Playing {
             continue;
@@ -2165,14 +2680,13 @@ fn assert_gains(o: &LinkObservation, mixer: DeckMixerConfig) {
         let Some(mark) = slot.mark else {
             continue;
         };
-        let Some((_, _, start, _)) = capture.starts.iter().find(|(owner, ..)| *owner == item)
-        else {
+        let Some((start, gain)) = envelopes.get(&item) else {
             continue;
         };
         if mark.lane.frame == 0 || mark.session <= *start {
             continue;
         }
-        let expected = envelope(capture, item, frame(mark.session) - 1, mixer);
+        let expected = gain(frame(mark.session) - 1);
         assert_eq!(
             slot.gain, expected,
             "item {item:?} published gain at {at:?} follows the native envelope"
@@ -2775,21 +3289,26 @@ async fn capture_music(
     startup_seconds: u32,
 ) {
     let _trace = usdt_trace::scope();
-    let wall = Instant::now();
+    let wall = WallInstant::now();
     tracing::info!(target: "kithara_test::sync::queue321", phase = "setup_begin");
+    let backend = kithara::stretch::StretchKind::Signalsmith;
     let track = TrackSettings::builder()
-        .backend(kithara::stretch::StretchKind::Signalsmith)
-        .keylock(key_lock)
+        .maybe_controls(
+            (key_lock.then_some(Pitch::HELD))
+                .map(|pitch| WarpControls::builder().pitch(pitch).build()),
+        )
         .build();
     assert!(
-        track.backend().capabilities().contains(if key_lock {
+        backend.capabilities().contains(if key_lock {
             kithara::stretch::BackendCapabilities::KEYLOCK
         } else {
             kithara::stretch::BackendCapabilities::RATE
         }),
         "the selected backend supports the requested playback mode"
     );
-    let mut case = QueueMusic::new(kind, track).await;
+    let mut case = QueueMusic::new(kind, track, backend).await;
+    tracing::info!(target: "kithara_test::sync::queue321", phase = "owners_prepared",
+        wall_s = wall.elapsed().as_secs_f64());
     case.append_sources(tracks).await;
     tracing::info!(target: "kithara_test::sync::queue321", phase = "render_begin",
         wall_s = wall.elapsed().as_secs_f64(), frame = case.host.position());
@@ -2818,11 +3337,13 @@ async fn capture_music(
         opens, 5,
         "five Loads correspond to exactly five real source opens"
     );
+    tracing::info!(target: "kithara_test::sync::queue321", phase = "source_open_census_complete");
     assert!(
         data.output_delta > 0.0,
         "Output WAV carries actual Host metronome separately from Master"
     );
     let final_grid = case.host.session_grid().await;
+    tracing::info!(target: "kithara_test::sync::queue321", phase = "host_grid_complete");
     let voices = std::mem::take(&mut case.voices);
     let mixer = case.mixer;
     let metronome = case.metronome;
@@ -2842,7 +3363,7 @@ async fn capture_music(
                     .next()
                     .expect("retained first consumed witness");
                 super::binding::queue_law(
-                    &voice.model,
+                    voice.declared.model(),
                     o,
                     voice.item,
                     start..SessionFrame::new(native_end(&capture, voice.item, data.bounded_end)),
@@ -2859,13 +3380,11 @@ async fn capture_music(
             })
             .collect::<Vec<_>>()
     });
+    tracing::info!(target: "kithara_test::sync::queue321", phase = "queue_laws_complete");
     data.supplied_grid_shift_rejected = case.deck.observe(|o| {
         let voice = &voices[2];
-        let mut displaced = voice.model.as_raw().clone();
+        let mut displaced = voice.declared.model().as_raw().clone();
         for beat in &mut displaced.beats {
-            beat.at += 1.0 / f64::from(RATE);
-        }
-        for beat in &mut displaced.downbeats {
             beat.at += 1.0 / f64::from(RATE);
         }
         let displaced =
@@ -2895,9 +3414,11 @@ async fn capture_music(
         )
         .is_err()
     });
+    tracing::info!(target: "kithara_test::sync::queue321", phase = "negative_grid_complete");
     hang_reset!();
     let (voices, data, capture, interval_count, required_beats, final_checks, failures) =
         kithara::platform::tokio::task::spawn_blocking(move || {
+            tracing::info!(target: "kithara_test::sync::queue321", phase = "reference_task_begin");
             let consumed: BTreeMap<_, _> = voices
                 .iter()
                 .map(|voice| {
@@ -3019,25 +3540,25 @@ async fn one_queue_crossfades_five_music_tracks_and_retargets_host_during_overla
     tracing("kithara_test::sync::queue321=info")
 )]
 #[case::rate_from_start(false, &[
-    ("library_flac_song2", Start::Seconds(0.0)),
-    ("library_flac_slowtechno", Start::Seconds(0.0)),
-    ("library_flac_newtechno", Start::Seconds(0.0)),
-    ("library_flac_ryabina", Start::Seconds(0.0)),
-    ("library_flac_song1", Start::Seconds(0.0)),
+    ("library_flac_48k_zvuk_48087747", Start::Seconds(0.0)),
+    ("library_flac_48k_zvuk_158047584", Start::Seconds(0.0)),
+    ("library_flac_48k_zvuk_176114086", Start::Seconds(0.0)),
+    ("library_flac_48k_zvuk_113675858", Start::Seconds(0.0)),
+    ("library_flac_48k_zvuk_122881119", Start::Seconds(0.0)),
 ], 0)]
 #[case::keylock_with_offsets(true, &[
-    ("library_flac_song2", Start::Seconds(0.0)),
-    ("library_flac_slowtechno", Start::Seconds(0.0)),
-    ("library_flac_newtechno", NEWTECHNO_PHRASE),
-    ("library_flac_ryabina", Start::Beat(96)),
-    ("library_flac_song1", Start::Beat(64)),
+    ("library_flac_48k_zvuk_48087747", Start::Seconds(0.0)),
+    ("library_flac_48k_zvuk_158047584", Start::Seconds(0.0)),
+    ("library_flac_48k_zvuk_176114086", ZVUK_176114086_PHRASE),
+    ("library_flac_48k_zvuk_113675858", Start::Beat(96)),
+    ("library_flac_48k_zvuk_122881119", Start::Beat(66)),
 ], 0)]
 #[case::keylock_after_silent_clock(true, &[
-    ("library_flac_song2", Start::Seconds(0.0)),
-    ("library_flac_slowtechno", Start::Seconds(0.0)),
-    ("library_flac_newtechno", NEWTECHNO_PHRASE),
-    ("library_flac_ryabina", Start::Beat(96)),
-    ("library_flac_song1", Start::Beat(64)),
+    ("library_flac_48k_zvuk_48087747", Start::Seconds(0.0)),
+    ("library_flac_48k_zvuk_158047584", Start::Seconds(0.0)),
+    ("library_flac_48k_zvuk_176114086", ZVUK_176114086_PHRASE),
+    ("library_flac_48k_zvuk_113675858", Start::Beat(96)),
+    ("library_flac_48k_zvuk_122881119", Start::Beat(66)),
 ], 60)]
 async fn one_queue_crossfades_five_real_tracks_through_four_public_next_requests(
     #[case] key_lock: bool,
@@ -3162,7 +3683,7 @@ async fn check_keylock_music(case: &mut QueueMusic, data: CapturedMusic) {
             "actual_backend": "not exposed by TrackSnapshot or existing probes",
             "sources": REAL_SOURCES,
             "source_grids": voices.iter().map(|voice| serde_json::json!({
-                "item": u64::from(voice.item), "model": voice.model.as_raw(),
+                "item": u64::from(voice.item), "model": voice.declared.model().as_raw(),
                 "requested_start_seconds": voice.entry.as_secs_f64(),
             })).collect::<Vec<_>>(),
             "frames": data.pcm.len() / 2, "sample_rate": RATE, "channels": 2,
@@ -3196,11 +3717,17 @@ async fn check_keylock_music(case: &mut QueueMusic, data: CapturedMusic) {
     })
     .await
     .expect("keylocked listening capture analysis must join");
-    for tap in [&mut case.output_wav, &mut case.master_wav]
-        .into_iter()
-        .flatten()
-    {
-        tap.evidence("queue_keylock_listening", final_checks.clone());
+    if case.output_wav.is_some() || case.master_wav.is_some() {
+        let owner_timeline = case
+            .deck
+            .observe(|owner| serde_json::Value::Array(owner.timeline_evidence().collect()));
+        for tap in [&mut case.output_wav, &mut case.master_wav]
+            .into_iter()
+            .flatten()
+        {
+            tap.evidence("queue_keylock_listening", final_checks.clone());
+            tap.evidence("queue_owner_timeline", owner_timeline.clone());
+        }
     }
     assert_eq!(
         final_checks["passed"], true,
@@ -3211,7 +3738,12 @@ async fn check_keylock_music(case: &mut QueueMusic, data: CapturedMusic) {
 
 #[kithara::test(tokio, multi_thread, native, flash(false))]
 async fn queued_music_render_reports_its_engine_callback_start() {
-    let mut case = QueueMusic::new(MusicCase::Natural, TrackSettings::default()).await;
+    let mut case = QueueMusic::new(
+        MusicCase::Natural,
+        TrackSettings::default(),
+        kithara::stretch::StretchKind::default(),
+    )
+    .await;
     let (entered, waiting) = kithara::platform::tokio::sync::oneshot::channel();
     let (release, blocked) = kithara::platform::sync::mpsc::channel();
     let (finished, released) = kithara::platform::tokio::sync::oneshot::channel();

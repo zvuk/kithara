@@ -1,9 +1,8 @@
-use std::{borrow::Cow, env, fmt::Write as _, fs, path::Path};
+use std::{env, fmt::Write as _, fs, path::Path};
 
 use iced::{
     Pixels, Rectangle, Size,
     advanced::{
-        graphics::text::font_system,
         layout::{Layout, Limits},
         widget::Tree,
     },
@@ -20,9 +19,9 @@ use kithara_ui::{
     module::ChromeStyle,
     registry::{EndpointCategory, EndpointDesc, ValueKind},
     render::{
-        Badge, Clock, ReadValue, Reads, Skin, StereoLevels, TableCell, TableRow, WaveBucket,
-        WaveformView,
-        fonts::{FONT_BYTES, SANS},
+        Badge, Clock, ReadValue, Reads, Skin, StereoLevels, TableCell, TableRow, WaveBands,
+        WaveBucket, WaveformView,
+        fonts::{SANS, load_once},
         tree,
     },
     shaping::{FontPolicy, GlyphFace, GlyphSegment, TextContext},
@@ -48,34 +47,28 @@ impl Default for FixtureReads {
             placed: None,
             buckets: [
                 WaveBucket {
-                    low: 0.25,
-                    mid: 0.50,
-                    high: 0.75,
+                    left: [64, 128, 128, 191],
+                    right: [64, 128, 128, 191],
                 },
                 WaveBucket {
-                    low: 0.65,
-                    mid: 0.35,
-                    high: 0.15,
+                    left: [166, 89, 89, 38],
+                    right: [166, 89, 89, 38],
                 },
                 WaveBucket {
-                    low: 0.45,
-                    mid: 0.80,
-                    high: 0.30,
+                    left: [115, 204, 204, 77],
+                    right: [115, 204, 204, 77],
                 },
                 WaveBucket {
-                    low: 0.90,
-                    mid: 0.55,
-                    high: 0.20,
+                    left: [230, 140, 140, 51],
+                    right: [230, 140, 140, 51],
                 },
                 WaveBucket {
-                    low: 0.30,
-                    mid: 0.60,
-                    high: 0.85,
+                    left: [77, 153, 153, 217],
+                    right: [77, 153, 153, 217],
                 },
                 WaveBucket {
-                    low: 0.70,
-                    mid: 0.40,
-                    high: 0.50,
+                    left: [179, 102, 102, 128],
+                    right: [179, 102, 102, 128],
                 },
             ],
             cues: [0.25, 0.75],
@@ -173,6 +166,7 @@ impl Reads for FixtureReads {
                 volume: 0.8,
             })),
             "deck.playback.waveform" => Some(ReadValue::Waveform(WaveformView {
+                bands: WaveBands::Three,
                 buckets: &self.buckets,
                 revision: 0,
                 beats: &self.beats,
@@ -189,13 +183,7 @@ impl Reads for FixtureReads {
 }
 
 fn headless_renderer() -> iced::Renderer {
-    let mut fonts = font_system()
-        .write()
-        .expect("iced font system lock must not be poisoned");
-    for bytes in FONT_BYTES {
-        fonts.load_font(Cow::Borrowed(bytes));
-    }
-    drop(fonts);
+    load_once().expect("load toolkit fonts");
 
     FallbackRenderer::Secondary(TinySkiaRenderer::new(SANS, Pixels(14.0)))
 }

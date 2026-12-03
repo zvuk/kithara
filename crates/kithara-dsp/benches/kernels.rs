@@ -1,23 +1,205 @@
 #![forbid(unsafe_code)]
 
-mod support;
+include!("support/crossover_biquad.rs");
 
 use std::{
     f64::consts::{FRAC_1_SQRT_2, TAU},
-    hint::black_box,
-    num::NonZeroUsize,
+    num::{NonZeroU32, NonZeroU64, NonZeroUsize},
 };
 
-use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
+use criterion::{BatchSize, BenchmarkId, Criterion, Throughput};
 use kithara_dsp::{
-    filter::{Biquad, Coefficients, Crossover, Hertz, Type},
+    curve::CurveShape,
+    filter::{Biquad, Coefficients, Hertz, Response, StateVariableFilter, SvfDesign, Type},
     interp::{Interpolation, interpolate, interpolate_frame, weighted_frames},
     spectrum::{Autocorrelation, Fft, FftLen, prediction_difference},
 };
 use kithara_test_utils::bufpool::pools;
-use num_traits::ToPrimitive;
+use num_traits::{AsPrimitive, ToPrimitive};
 use realfft::{RealToComplex, RealToComplexEven};
-use support::crossover as crossover_control;
+
+fn loud_scalar(samples: &[f32], limit: f32) -> Option<usize> {
+    samples.iter().rposition(|sample| sample.abs() > limit)
+}
+
+fn last_loud(c: &mut Criterion) {
+    type Search = fn(&[f32], f32) -> Option<usize>;
+    let implementations: [(&str, Search); 2] = [
+        ("native", kithara_dsp::last_loud),
+        ("rposition", loud_scalar),
+    ];
+    let mut group = c.benchmark_group("last_loud");
+    group.sample_size(20);
+    for size in [128, 512, 4096] {
+        for shape in ["silent", "last"] {
+            let mut samples = vec![0.0_f32; size];
+            if shape == "last" {
+                *samples.last_mut().expect("nonempty") = 0.25;
+            }
+            let expected = loud_scalar(&samples, 1e-6);
+            group.throughput(Throughput::Elements(u64::try_from(size).expect("size")));
+            for (name, search) in implementations {
+                assert_eq!(search(&samples, 1e-6), expected);
+                group.bench_function(
+                    BenchmarkId::new("case", canonical_id(format!("{shape}/{name}_{size}"))),
+                    |b| {
+                        b.iter(|| {
+                            std::hint::black_box(search(
+                                std::hint::black_box(&samples),
+                                std::hint::black_box(1e-6),
+                            ))
+                        });
+                    },
+                );
+            }
+        }
+    }
+    group.finish();
+}
+
+fn scalar_svf_fixed(
+    planes: &mut [Vec<f32>; 2],
+    state: &mut [[f64; 2]; 2],
+    coefficients: &[f64; 4],
+    response: Response,
+) {
+    let [a1, a2, a3, damping] = *coefficients;
+    for (plane, memory) in planes.iter_mut().zip(state.iter_mut()) {
+        let [mut s1, mut s2] = *memory;
+        for sample in plane {
+            let x = f64::from(*sample);
+            let v3 = x - s2;
+            let v1 = a1 * s1 + a2 * v3;
+            let v2 = (s2 + a2 * s1) + a3 * v3;
+            s1 = 2.0 * v1 - s1;
+            s2 = 2.0 * v2 - s2;
+            *sample = match response {
+                Response::LowPass => v2,
+                Response::HighPass => (x - damping * v1) - v2,
+                Response::AllPass => x - 2.0 * damping * v1,
+            }
+            .as_();
+        }
+        *memory = [s1, s2];
+    }
+}
+
+fn svf_fixed(c: &mut Criterion) {
+    let mut group = c.benchmark_group("svf_fixed");
+    group.sample_size(20);
+    let rate = NonZeroU32::new(48_000).expect("rate");
+    for frames in [128, 512] {
+        let samples: Vec<_> = tone(frames)
+            .into_iter()
+            .map(|sample| 0.25 * sample)
+            .collect();
+        let template = [samples.clone(), samples];
+        let cutoffs = vec![4000.0; frames];
+        group.throughput(Throughput::Elements(
+            u64::try_from(frames * 2).expect("stereo"),
+        ));
+        for response in [Response::LowPass, Response::HighPass] {
+            let design = SvfDesign::new(rate, 4000.0, FRAC_1_SQRT_2, response).expect("design");
+            let mut fixed = template.clone();
+            let mut dynamic = template.clone();
+            StateVariableFilter::<2>::new()
+                .process_fixed(&mut fixed, 0..frames, &design)
+                .expect("shape");
+            StateVariableFilter::<2>::new()
+                .process(
+                    &mut dynamic,
+                    0..frames,
+                    &cutoffs,
+                    rate,
+                    FRAC_1_SQRT_2,
+                    response,
+                )
+                .expect("shape");
+            assert!(
+                fixed
+                    .iter()
+                    .flatten()
+                    .zip(dynamic.iter().flatten())
+                    .all(|(left, right)| left.is_finite()
+                        && right.is_finite()
+                        && (left - right).abs() <= 1e-6)
+            );
+            for prepared in [true, false] {
+                let mode = if prepared { "fixed" } else { "per_frame" };
+                group.bench_function(
+                    BenchmarkId::new(
+                        "case",
+                        canonical_id(format!("2ch_{response:?}/{mode}_{frames}")),
+                    ),
+                    |b| {
+                        b.iter_batched_ref(
+                            || (StateVariableFilter::<2>::new(), template.clone()),
+                            |(filter, planes)| {
+                                if prepared {
+                                    filter
+                                        .process_fixed(
+                                            std::hint::black_box(&mut *planes),
+                                            0..frames,
+                                            std::hint::black_box(&design),
+                                        )
+                                        .expect("shape");
+                                } else {
+                                    filter
+                                        .process(
+                                            std::hint::black_box(&mut *planes),
+                                            0..frames,
+                                            std::hint::black_box(&cutoffs),
+                                            rate,
+                                            FRAC_1_SQRT_2,
+                                            response,
+                                        )
+                                        .expect("shape");
+                                }
+                                std::hint::black_box(planes);
+                            },
+                            BatchSize::SmallInput,
+                        );
+                    },
+                );
+            }
+
+            let gain = (std::f64::consts::PI * 4000.0 / f64::from(rate.get())).tan();
+            let damping = FRAC_1_SQRT_2.recip();
+            let a1 = (1.0 + gain * (gain + damping)).recip();
+            let a2 = gain * a1;
+            let coefficients = [a1, a2, gain * a2, damping];
+            let mut scalar = template.clone();
+            scalar_svf_fixed(&mut scalar, &mut [[0.0; 2]; 2], &coefficients, response);
+            assert!(fixed.iter().flatten().zip(scalar.iter().flatten()).all(
+                |(actual, expected)| actual.is_finite()
+                    && expected.is_finite()
+                    && (actual - expected).abs() <= 1e-6
+            ));
+            group.bench_function(
+                BenchmarkId::new(
+                    "case",
+                    canonical_id(format!("2ch_{response:?}/scalar_{frames}")),
+                ),
+                |b| {
+                    b.iter_batched_ref(
+                        || (template.clone(), [[0.0_f64; 2]; 2]),
+                        |(planes, state)| {
+                            scalar_svf_fixed(
+                                std::hint::black_box(planes),
+                                std::hint::black_box(state),
+                                std::hint::black_box(&coefficients),
+                                response,
+                            );
+                            std::hint::black_box(planes);
+                        },
+                        BatchSize::SmallInput,
+                    );
+                },
+            );
+        }
+    }
+    group.finish();
+}
 
 mod consts {
     use super::NonZeroUsize;
@@ -42,12 +224,15 @@ fn kernels(c: &mut Criterion) {
         for channels in [consts::TWO, consts::SIX] {
             let mut interleaved = vec![0.0_f32; channels.get() * frames];
             group.bench_with_input(
-                BenchmarkId::new(format!("fi_interleave_{channels}ch"), frames),
+                BenchmarkId::new(
+                    "case",
+                    canonical_id(format!("fi_interleave_{channels}ch_{frames}")),
+                ),
                 &frames,
                 |b, _| {
                     b.iter(|| {
                         fast_interleave::interleave_variable(
-                            black_box(&planes[..channels.get()]),
+                            std::hint::black_box(&planes[..channels.get()]),
                             0..frames,
                             &mut interleaved,
                             channels,
@@ -56,12 +241,15 @@ fn kernels(c: &mut Criterion) {
                 },
             );
             group.bench_with_input(
-                BenchmarkId::new(format!("fi_deinterleave_{channels}ch"), frames),
+                BenchmarkId::new(
+                    "case",
+                    canonical_id(format!("fi_deinterleave_{channels}ch_{frames}")),
+                ),
                 &frames,
                 |b, _| {
                     b.iter(|| {
                         fast_interleave::deinterleave_variable(
-                            black_box(&interleaved),
+                            std::hint::black_box(&interleaved),
                             channels,
                             &mut restored,
                             0..frames,
@@ -70,12 +258,15 @@ fn kernels(c: &mut Criterion) {
                 },
             );
             group.bench_with_input(
-                BenchmarkId::new(format!("interleave_{channels}ch"), frames),
+                BenchmarkId::new(
+                    "case",
+                    canonical_id(format!("interleave_{channels}ch_{frames}")),
+                ),
                 &frames,
                 |b, _| {
                     b.iter(|| {
                         kithara_dsp::interleave_channel_major(
-                            black_box(&planar[..channels.get() * frames]),
+                            std::hint::black_box(&planar[..channels.get() * frames]),
                             stride,
                             0..frames,
                             &mut interleaved,
@@ -85,12 +276,15 @@ fn kernels(c: &mut Criterion) {
                 },
             );
             group.bench_with_input(
-                BenchmarkId::new(format!("deinterleave_{channels}ch"), frames),
+                BenchmarkId::new(
+                    "case",
+                    canonical_id(format!("deinterleave_{channels}ch_{frames}")),
+                ),
                 &frames,
                 |b, _| {
                     b.iter(|| {
                         kithara_dsp::deinterleave_variable(
-                            black_box(&interleaved),
+                            std::hint::black_box(&interleaved),
                             channels,
                             &mut restored,
                             0..frames,
@@ -100,9 +294,13 @@ fn kernels(c: &mut Criterion) {
             );
         }
         let mut noisy = vec![f32::from_bits(1); frames];
-        group.bench_with_input(BenchmarkId::new("sanitize", frames), &frames, |b, _| {
-            b.iter(|| kithara_dsp::sanitize(black_box(&mut noisy)));
-        });
+        group.bench_with_input(
+            BenchmarkId::new("case", canonical_id(format!("{}_{}", "sanitize", frames))),
+            &frames,
+            |b, _| {
+                b.iter(|| kithara_dsp::sanitize(std::hint::black_box(&mut noisy)));
+            },
+        );
     }
     group.finish();
 }
@@ -132,9 +330,297 @@ fn vector(c: &mut Criterion) {
             u64::try_from(size).expect("size fits u64"),
         ));
         let samples = tone(size);
-        group.bench_with_input(BenchmarkId::new("sum_squares", size), &size, |b, _| {
-            b.iter(|| kithara_dsp::sum_squares(black_box(&samples)));
-        });
+        group.bench_with_input(
+            BenchmarkId::new("case", canonical_id(format!("{}_{}", "sum_squares", size))),
+            &size,
+            |b, _| {
+                b.iter(|| kithara_dsp::sum_squares(std::hint::black_box(&samples)));
+            },
+        );
+    }
+    group.finish();
+}
+
+fn curve(c: &mut Criterion) {
+    for (name, shape) in [
+        ("hold", CurveShape::HOLD),
+        ("linear", CurveShape::LINEAR),
+        (
+            "cubic",
+            CurveShape::cubic(0.2, 0.6).expect("ordered handles"),
+        ),
+    ] {
+        let mut group = c.benchmark_group(format!("curve_{name}"));
+        for frames in [128_u32, 512] {
+            let positions: Vec<_> = (0..frames)
+                .map(|frame| f64::from(frame) / f64::from(frames - 1))
+                .collect();
+            for native in [true, false] {
+                group.bench_with_input(
+                    BenchmarkId::new(
+                        "case",
+                        canonical_id(format!(
+                            "{}_{}",
+                            if native { "native" } else { "scalar" },
+                            frames
+                        )),
+                    ),
+                    &positions,
+                    |b, positions| {
+                        b.iter_batched_ref(
+                            || positions.clone(),
+                            |values| {
+                                if native {
+                                    shape.process(
+                                        std::hint::black_box(values),
+                                        std::hint::black_box([0.75, 0.25]),
+                                    );
+                                } else {
+                                    scalar_curve(
+                                        name,
+                                        std::hint::black_box(values),
+                                        std::hint::black_box([0.75, 0.25]),
+                                    );
+                                }
+                            },
+                            BatchSize::SmallInput,
+                        );
+                    },
+                );
+            }
+            let hold = kithara_dsp::routes::parameter_hold::routes();
+            let linear = kithara_dsp::routes::parameter_linear::routes();
+            for (form, kernel) in hold
+                .filter(|_| name == "hold")
+                .chain(linear.filter(|_| name == "linear"))
+            {
+                group.bench_with_input(
+                    BenchmarkId::new("case", canonical_id(format!("{form}_{frames}"))),
+                    &positions,
+                    |b, positions| {
+                        b.iter_batched_ref(
+                            || positions.clone(),
+                            |values| {
+                                kernel(
+                                    std::hint::black_box(values),
+                                    std::hint::black_box([0.75, 0.25]),
+                                );
+                            },
+                            BatchSize::SmallInput,
+                        );
+                    },
+                );
+            }
+        }
+        group.finish();
+    }
+}
+
+fn scalar_curve(shape: &str, values: &mut [f64], [left, right]: [f64; 2]) {
+    let write = |time: f64, progress: f64| {
+        if time >= 1.0 {
+            right
+        } else if time <= 0.0 || left == right || progress == 0.0 {
+            left
+        } else if progress == 1.0 {
+            right
+        } else {
+            left + (right - left) * progress
+        }
+    };
+    match shape {
+        "hold" => {
+            for value in values {
+                *value = write(*value, 0.0);
+            }
+        }
+        "linear" => {
+            for value in values {
+                *value = write(*value, *value);
+            }
+        }
+        "cubic" => {
+            for value in values {
+                let time = *value;
+                let remaining = 1.0 - time;
+                let a = 3.0 * remaining * remaining * time * 0.2;
+                let b = 3.0 * remaining * time * time * 0.6;
+                *value = write(time, ((a + b) + time * time * time).clamp(0.0, 1.0));
+            }
+        }
+        _ => unreachable!("registered curve"),
+    }
+}
+
+fn ratio_ramp(c: &mut Criterion) {
+    let mut group = c.benchmark_group("ratio_ramp");
+    for frames in [128, 512] {
+        let mut output = vec![0.0; frames];
+        let native: kithara_dsp::routes::ratio_ramp::Kernel = kithara_dsp::ratio_ramp;
+        for (name, kernel) in kithara_dsp::routes::ratio_ramp::routes().chain([("native", native)])
+        {
+            group.bench_function(
+                BenchmarkId::new("case", canonical_id(format!("{}_{}", name, frames))),
+                |b| {
+                    b.iter(|| {
+                        kernel(
+                            std::hint::black_box(&mut output),
+                            std::hint::black_box((1_u64 << 25) + 3),
+                            std::hint::black_box(NonZeroU64::new(997).expect("positive")),
+                        );
+                    });
+                },
+            );
+        }
+    }
+    group.finish();
+}
+
+fn narrow_f64(c: &mut Criterion) {
+    let mut group = c.benchmark_group("narrow_f64");
+    for frames in [128, 512] {
+        let input: Vec<_> = tone(frames).into_iter().map(f64::from).collect();
+        let mut output = vec![0.0; frames];
+        for native in [true, false] {
+            group.bench_function(
+                BenchmarkId::new(
+                    "case",
+                    canonical_id(format!(
+                        "{}_{}",
+                        if native { "native" } else { "scalar" },
+                        frames
+                    )),
+                ),
+                |b| {
+                    b.iter(|| {
+                        let (input, output) = (
+                            std::hint::black_box(&input),
+                            std::hint::black_box(&mut output),
+                        );
+                        if native {
+                            kithara_dsp::narrow_f64(input, output);
+                        } else {
+                            for (value, input) in output.iter_mut().zip(input) {
+                                *value = input.as_();
+                            }
+                        }
+                    });
+                },
+            );
+        }
+    }
+    group.finish();
+}
+
+fn multiply_squared(c: &mut Criterion) {
+    let mut group = c.benchmark_group("multiply_squared_in_place");
+    for frames in [128, 512] {
+        let input = tone(frames);
+        let square = vec![0.7; frames];
+        let gains = vec![0.3; frames];
+        for native in [true, false] {
+            group.bench_function(
+                BenchmarkId::new(
+                    "case",
+                    canonical_id(format!(
+                        "{}_{}",
+                        if native { "native" } else { "scalar" },
+                        frames
+                    )),
+                ),
+                |b| {
+                    b.iter_batched_ref(
+                        || input.clone(),
+                        |output| {
+                            let (output, square, gains) = (
+                                std::hint::black_box(output),
+                                std::hint::black_box(&square),
+                                std::hint::black_box(&gains),
+                            );
+                            if native {
+                                kithara_dsp::multiply_squared_in_place(output, square, gains);
+                            } else {
+                                for ((value, square), gain) in
+                                    output.iter_mut().zip(square).zip(gains)
+                                {
+                                    *value = (*value * (square * square)) * gain;
+                                }
+                            }
+                        },
+                        BatchSize::SmallInput,
+                    );
+                },
+            );
+        }
+    }
+    group.finish();
+}
+
+fn routed_ramp(c: &mut Criterion) {
+    let mut group = c.benchmark_group("ramp");
+    for frames in [128, 512] {
+        let mut output = vec![0.0; frames];
+        for (name, kernel) in kithara_dsp::routes::ramp::routes() {
+            group.bench_function(
+                BenchmarkId::new("case", canonical_id(format!("{}_{}", name, frames))),
+                |b| {
+                    b.iter(|| {
+                        kernel(
+                            std::hint::black_box(&mut output),
+                            std::hint::black_box(0.25),
+                            std::hint::black_box(0.001),
+                        )
+                    });
+                },
+            );
+        }
+    }
+    group.finish();
+}
+
+fn routed_div(c: &mut Criterion) {
+    let mut group = c.benchmark_group("div");
+    for frames in [128, 512] {
+        let input = tone(frames);
+        for (name, kernel) in kithara_dsp::routes::div::routes() {
+            group.bench_function(
+                BenchmarkId::new("case", canonical_id(format!("{}_{}", name, frames))),
+                |b| {
+                    b.iter_batched_ref(
+                        || input.clone(),
+                        |samples| kernel(std::hint::black_box(samples), std::hint::black_box(1.25)),
+                        BatchSize::SmallInput,
+                    );
+                },
+            );
+        }
+    }
+    group.finish();
+}
+
+fn routed_mul_add(c: &mut Criterion) {
+    let mut group = c.benchmark_group("mul_add");
+    for frames in [128, 512] {
+        let input = tone(frames);
+        let acc = vec![0.25; frames];
+        for (name, kernel) in kithara_dsp::routes::mul_add::routes() {
+            group.bench_function(
+                BenchmarkId::new("case", canonical_id(format!("{}_{}", name, frames))),
+                |b| {
+                    b.iter_batched_ref(
+                        || acc.clone(),
+                        |acc| {
+                            kernel(
+                                std::hint::black_box(&input),
+                                std::hint::black_box(&input),
+                                std::hint::black_box(acc),
+                            )
+                        },
+                        BatchSize::SmallInput,
+                    );
+                },
+            );
+        }
     }
     group.finish();
 }
@@ -149,10 +635,16 @@ fn downmix(c: &mut Criterion) {
         for channels in [consts::TWO, consts::SIX] {
             let interleaved = tone(channels.get() * frames);
             group.bench_with_input(
-                BenchmarkId::new(format!("{channels}ch"), frames),
+                BenchmarkId::new("case", canonical_id(format!("{channels}ch_{frames}"))),
                 &frames,
                 |b, _| {
-                    b.iter(|| kithara_dsp::downmix(black_box(&interleaved), channels, &mut mono));
+                    b.iter(|| {
+                        kithara_dsp::downmix(
+                            std::hint::black_box(&interleaved),
+                            channels,
+                            &mut mono,
+                        )
+                    });
                 },
             );
         }
@@ -171,26 +663,37 @@ fn spectrum(c: &mut Criterion) {
         let fft =
             Fft::new(FftLen::new(len).expect("bench lengths are f·2ⁿ")).expect("the FFT builds");
         let mut bins = fft.spectrum(&region).expect("the planes fit the region");
-        group.bench_with_input(BenchmarkId::new("fft", len), &len, |b, _| {
-            b.iter(|| fft.forward(black_box(&frame), &mut bins).is_ok());
-        });
+        group.bench_with_input(
+            BenchmarkId::new("case", canonical_id(format!("{}_{}", "fft", len))),
+            &len,
+            |b, _| {
+                b.iter(|| fft.forward(std::hint::black_box(&frame), &mut bins).is_ok());
+            },
+        );
         let window = hann(len);
         let reference: RealToComplexEven<f32> =
             RealToComplexEven::new(len, &mut rustfft::FftPlanner::new());
         let mut input = reference.make_input_vec();
         let mut output = reference.make_output_vec();
         let mut scratch = reference.make_scratch_vec();
-        group.bench_with_input(BenchmarkId::new("realfft", len), &len, |b, _| {
-            b.iter(|| {
-                for ((slot, sample), weight) in input.iter_mut().zip(black_box(&frame)).zip(&window)
-                {
-                    *slot = sample * weight;
-                }
-                reference
-                    .process_with_scratch(&mut input, &mut output, &mut scratch)
-                    .is_ok()
-            });
-        });
+        group.bench_with_input(
+            BenchmarkId::new("case", canonical_id(format!("{}_{}", "realfft", len))),
+            &len,
+            |b, _| {
+                b.iter(|| {
+                    for ((slot, sample), weight) in input
+                        .iter_mut()
+                        .zip(std::hint::black_box(&frame))
+                        .zip(&window)
+                    {
+                        *slot = sample * weight;
+                    }
+                    reference
+                        .process_with_scratch(&mut input, &mut output, &mut scratch)
+                        .is_ok()
+                });
+            },
+        );
     }
     group.finish();
 }
@@ -202,14 +705,20 @@ fn prediction(c: &mut Criterion) {
         let re = tone(size);
         let im: Vec<f32> = re.iter().rev().copied().collect();
         let mut history: [Vec<f32>; 4] = std::array::from_fn(|_| vec![0.0; size + 1]);
-        group.bench_with_input(BenchmarkId::from_parameter(size), &size, |b, _| {
-            b.iter(|| {
-                prediction_difference(
-                    [black_box(&re), black_box(&im)],
-                    black_box(&mut history).each_mut().map(Vec::as_mut_slice),
-                )
-            });
-        });
+        group.bench_with_input(
+            BenchmarkId::new("case", canonical_id(size)),
+            &size,
+            |b, _| {
+                b.iter(|| {
+                    prediction_difference(
+                        [std::hint::black_box(&re), std::hint::black_box(&im)],
+                        std::hint::black_box(&mut history)
+                            .each_mut()
+                            .map(Vec::as_mut_slice),
+                    )
+                });
+            },
+        );
     }
     group.finish();
 }
@@ -228,9 +737,13 @@ fn autocorrelation(c: &mut Criterion) {
         )
         .expect("the padding fits the region");
         let mut output = vec![0.0_f32; size];
-        group.bench_with_input(BenchmarkId::new("process", size), &size, |b, _| {
-            b.iter(|| acf.process(black_box(&frame), &mut output));
-        });
+        group.bench_with_input(
+            BenchmarkId::new("case", canonical_id(format!("{}_{}", "process", size))),
+            &size,
+            |b, _| {
+                b.iter(|| acf.process(std::hint::black_box(&frame), &mut output));
+            },
+        );
     }
     group.finish();
 }
@@ -264,10 +777,73 @@ fn biquad(c: &mut Criterion) {
             }
             let mut planes = vec![vec![0.25_f32; FRAMES]; channels];
             group.bench_with_input(
-                BenchmarkId::new(format!("{channels}ch"), sections),
+                BenchmarkId::new("case", canonical_id(format!("{channels}ch_{sections}"))),
                 &sections,
                 |b, _| {
-                    b.iter(|| filter.process(black_box(&mut planes), 0..FRAMES).is_ok());
+                    b.iter(|| {
+                        filter
+                            .process(std::hint::black_box(&mut planes), 0..FRAMES)
+                            .is_ok()
+                    });
+                },
+            );
+        }
+    }
+    group.finish();
+}
+
+fn svf(c: &mut Criterion) {
+    let mut group = c.benchmark_group("svf");
+    let rate = NonZeroU32::new(48_000).expect("bench rate");
+    for frames in [128_usize, 1_024] {
+        let tone: Vec<f32> =
+            std::iter::successors(Some(0.0_f32), |phase| Some(phase + consts::TONE_STEP))
+                .take(frames)
+                .map(|phase| 0.25 * phase.sin())
+                .collect();
+        let template = [tone.clone(), tone];
+        let cutoffs = vec![4_000.0; frames];
+        group.throughput(Throughput::Elements(
+            u64::try_from(frames * 2).expect("stereo frame count fits u64"),
+        ));
+        for response in [Response::LowPass, Response::HighPass] {
+            let mut filter = StateVariableFilter::<2>::new();
+            let mut probe = template.clone();
+            assert!(
+                filter
+                    .process(
+                        &mut probe,
+                        0..frames,
+                        &cutoffs,
+                        rate,
+                        FRAC_1_SQRT_2,
+                        response
+                    )
+                    .is_ok()
+            );
+            assert!(probe.iter().flatten().all(|sample| sample.is_finite()));
+            assert!(probe.iter().flatten().any(|sample| *sample != 0.0));
+            filter.reset();
+            group.bench_with_input(
+                BenchmarkId::new("case", canonical_id(format!("2ch_{response:?}_{frames}"))),
+                &frames,
+                |b, &frames| {
+                    b.iter_batched_ref(
+                        || template.clone(),
+                        |planes| {
+                            let result = filter.process(
+                                std::hint::black_box(&mut *planes),
+                                0..frames,
+                                std::hint::black_box(&cutoffs),
+                                rate,
+                                FRAC_1_SQRT_2,
+                                response,
+                            );
+                            std::hint::black_box(result.is_ok());
+                            std::hint::black_box(planes);
+                        },
+                        BatchSize::SmallInput,
+                    );
                 },
             );
         }
@@ -289,61 +865,18 @@ fn biquad_decay(c: &mut Criterion) {
         .collect();
     let template = vec![burst; consts::TWO.get()];
     let mut planes = template.clone();
-    group.bench_function("burst_into_silence_2ch", |b| {
-        b.iter(|| {
-            planes.clone_from(&template);
-            for start in (0..FRAMES).step_by(64) {
-                let _ = black_box(filter.process(&mut planes, start..start + 64));
-            }
-        });
-    });
+    group.bench_function(
+        BenchmarkId::new("case", canonical_id("burst_into_silence_2ch")),
+        |b| {
+            b.iter(|| {
+                planes.clone_from(&template);
+                for start in (0..FRAMES).step_by(64) {
+                    let _ = std::hint::black_box(filter.process(&mut planes, start..start + 64));
+                }
+            });
+        },
+    );
     group.finish();
-}
-
-fn crossover(c: &mut Criterion) {
-    for frequencies in [
-        &[250.0, 2_500.0][..],
-        &[
-            100.0, 250.0, 500.0, 1_000.0, 2_000.0, 4_000.0, 6_000.0, 9_000.0, 12_000.0,
-        ][..],
-    ] {
-        let frequencies_hz: Vec<_> = frequencies
-            .iter()
-            .map(|&frequency| Hertz::from_hz(frequency).expect("positive benchmark frequency"))
-            .collect();
-        let mut filter = Crossover::new(
-            &frequencies_hz,
-            Hertz::from_hz(48_000.0_f32).expect("benchmark rate"),
-        )
-        .expect("valid benchmark crossover");
-        let mut original = crossover_control::Original::new(frequencies);
-        for input in [tone(257), vec![f32::MIN_POSITIVE; 257], vec![f32::MAX; 257]] {
-            let mut actual = vec![vec![0.0; input.len()]; frequencies.len() + 1];
-            let mut expected = actual.clone();
-            assert_eq!(filter.split(&input, &mut actual), input.len());
-            assert_eq!(original.split(&input, &mut expected), input.len());
-            assert!(
-                actual
-                    .iter()
-                    .flatten()
-                    .zip(expected.iter().flatten())
-                    .all(|(a, b)| a.to_bits() == b.to_bits()),
-                "original crossover control must preserve every band"
-            );
-        }
-    }
-    crossover_control::bench(c, |frequencies| {
-        let frequencies_hz: Vec<_> = frequencies
-            .iter()
-            .map(|&frequency| Hertz::from_hz(frequency).expect("positive benchmark frequency"))
-            .collect();
-        let mut filter = Crossover::new(
-            &frequencies_hz,
-            Hertz::from_hz(48_000.0_f32).expect("benchmark rate"),
-        )
-        .expect("valid benchmark crossover");
-        move |input: &[f32], bands: &mut [Vec<f32>]| filter.split(input, bands)
-    });
 }
 
 fn interp(c: &mut Criterion) {
@@ -370,14 +903,14 @@ fn interp(c: &mut Criterion) {
             Interpolation::Watte,
         ] {
             group.bench_with_input(
-                BenchmarkId::new(format!("{method:?}"), ratio),
+                BenchmarkId::new("case", canonical_id(format!("{method:?}_{ratio}"))),
                 &ratio,
                 |b, _| {
                     b.iter(|| {
                         interpolate(
                             method,
-                            black_box(&window),
-                            black_box(&positions),
+                            std::hint::black_box(&window),
+                            std::hint::black_box(&positions),
                             &mut output,
                         )
                         .is_ok()
@@ -453,7 +986,7 @@ fn crossfade(c: &mut Criterion) {
             let old = vec![old_sample; frames * channels.get() + tail];
             let apply = |output: &mut [f32]| {
                 let mut processed = 0;
-                for (outgoing, incoming) in black_box(&old)
+                for (outgoing, incoming) in std::hint::black_box(&old)
                     .chunks(chunk * channels.get())
                     .zip(output.chunks_mut(chunk * channels.get()))
                 {
@@ -478,13 +1011,16 @@ fn crossfade(c: &mut Criterion) {
             group.throughput(Throughput::Elements(
                 u64::try_from(frames).expect("frame count"),
             ));
-            group.bench_function(BenchmarkId::new(format!("{channels}ch"), shape), |b| {
-                b.iter_batched_ref(
-                    || vec![input_sample; old.len()],
-                    |output| black_box(apply(black_box(output))),
-                    BatchSize::SmallInput,
-                );
-            });
+            group.bench_function(
+                BenchmarkId::new("case", canonical_id(format!("{channels}ch_{shape}"))),
+                |b| {
+                    b.iter_batched_ref(
+                        || vec![input_sample; old.len()],
+                        |output| std::hint::black_box(apply(std::hint::black_box(output))),
+                        BatchSize::SmallInput,
+                    );
+                },
+            );
         }
         group.finish();
     }
@@ -501,47 +1037,113 @@ fn source_frames(c: &mut Criterion) {
         group.throughput(Throughput::Elements(
             u64::try_from(channels).expect("channels"),
         ));
-        group.bench_function(BenchmarkId::new("interpolate", channels), |b| {
-            b.iter(|| {
-                interpolate_frame(
-                    black_box(&samples[..channels]),
-                    black_box(&samples[channels..2 * channels]),
-                    black_box(0.531_589_7),
-                    &mut frame,
-                );
-                black_box(&frame);
-            });
-        });
-        group.bench_function(BenchmarkId::new("weighted", channels), |b| {
-            b.iter(|| {
-                weighted_frames(
-                    black_box(&samples),
-                    black_box(&offsets),
-                    black_box(&weights),
-                    channels,
-                    &mut sums,
-                )
-                .expect("resolved taps");
-                black_box(&sums);
-            });
-        });
+        group.bench_function(
+            BenchmarkId::new(
+                "case",
+                canonical_id(format!("{}_{}", "interpolate", channels)),
+            ),
+            |b| {
+                b.iter(|| {
+                    interpolate_frame(
+                        std::hint::black_box(&samples[..channels]),
+                        std::hint::black_box(&samples[channels..2 * channels]),
+                        std::hint::black_box(0.531_589_7),
+                        &mut frame,
+                    );
+                    std::hint::black_box(&frame);
+                });
+            },
+        );
+        group.bench_function(
+            BenchmarkId::new("case", canonical_id(format!("{}_{}", "weighted", channels))),
+            |b| {
+                b.iter(|| {
+                    weighted_frames(
+                        std::hint::black_box(&samples),
+                        std::hint::black_box(&offsets),
+                        std::hint::black_box(&weights),
+                        channels,
+                        &mut sums,
+                    )
+                    .expect("resolved taps");
+                    std::hint::black_box(&sums);
+                });
+            },
+        );
     }
     group.finish();
 }
 
-criterion_group!(
-    benches,
-    crossfade,
-    kernels,
-    vector,
-    downmix,
-    biquad,
-    biquad_decay,
-    crossover,
-    interp,
-    source_frames,
-    spectrum,
-    prediction,
-    autocorrelation
+fn criterion_benchmarks(c: &mut Criterion) {
+    last_loud(c);
+    svf_fixed(c);
+    crossfade(c);
+    kernels(c);
+    vector(c);
+    curve(c);
+    ratio_ramp(c);
+    narrow_f64(c);
+    multiply_squared(c);
+    routed_ramp(c);
+    routed_div(c);
+    routed_mul_add(c);
+    downmix(c);
+    biquad(c);
+    bench(c);
+    biquad_decay(c);
+    svf(c);
+    interp(c);
+    source_frames(c);
+    spectrum(c);
+    prediction(c);
+    autocorrelation(c);
+}
+
+fn canonical_id(value: impl std::fmt::Display) -> String {
+    let suffix: String = value
+        .to_string()
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || character == '_' {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("case_{}", suffix.to_ascii_lowercase())
+}
+
+include!("support/kernels.rs");
+
+metabench::main!(
+    criterion = criterion_benchmarks,
+    benchmarks = [
+        KERNEL_LAST_LOUD,
+        KERNEL_SVF_FIXED,
+        KERNEL_CROSSFADE_LINEAR,
+        KERNEL_CROSSFADE_PREVIOUS,
+        KERNEL_LAYOUT,
+        KERNEL_VECTOR,
+        KERNEL_CURVE_HOLD,
+        KERNEL_CURVE_LINEAR,
+        KERNEL_CURVE_CUBIC,
+        KERNEL_RATIO_RAMP,
+        KERNEL_NARROW,
+        KERNEL_MULTIPLY_SQUARED,
+        KERNEL_RAMP,
+        KERNEL_DIV,
+        KERNEL_MUL_ADD,
+        KERNEL_DOWNMIX,
+        KERNEL_BIQUAD,
+        KERNEL_CROSSOVER,
+        KERNEL_DECAY,
+        KERNEL_SVF,
+        KERNEL_INTERP,
+        KERNEL_SOURCE_FRAMES,
+        KERNEL_SPECTRUM,
+        KERNEL_PREDICTION,
+        KERNEL_AUTOCORRELATION,
+    ],
+    allocator = std::alloc::System,
 );
-criterion_main!(benches);

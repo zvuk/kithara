@@ -20,31 +20,26 @@ flash = ["kithara/flash", "kithara-integration-tests/flash"]
 load = ["kithara-integration-tests/load"]
 no-block = ["kithara/no-block", "kithara-integration-tests/no-block"]
 usdt = ["kithara/usdt", "kithara-integration-tests/usdt"]
-network = []
-network-manual = []
 
 [dependencies]
-kithara = { workspace = true, features = ["usdt", "backend-cpal", "download", "dsp", "mock", "offline", "queue", "resample-rubato", "signal", "stretch-signalsmith", "tokio-net", "tokio-rt-multi-thread"] }
+kithara = { workspace = true, features = ["test", "usdt", "backend-cpal", "download", "dsp", "mock", "offline", "queue", "resample-rubato", "signal", "stretch-signalsmith", "tokio-net", "tokio-rt-multi-thread"] }
 kithara-command = { workspace = true }
 kithara-config = { workspace = true }
 kithara-integration-tests = { workspace = true, features = ["all"] }
 kithara-render = { workspace = true }
 kithara-test-dylib = { workspace = true }
-kithara-test-fixtures = { workspace = true, default-features = false, features = ["encoded", "library", "packaged", "rhythm", "signal"] }
-kithara-test-utils = { workspace = true, features = ["usdt", "hang", "mock", "temp-dir"] }
+kithara-test-fixtures = { workspace = true, default-features = false, features = ["encoded", "rhythm", "signal", "wav"] }
+kithara-test-utils = { workspace = true, features = ["test", "usdt", "hang", "mock", "temp-dir"] }
 
-cochlea-features = { workspace = true }
-derive_more = { workspace = true }
 num-traits = { workspace = true }
-rustfft = { workspace = true }
 tracing = { workspace = true }
 url = { workspace = true }
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
-kithara = { workspace = true, features = ["download", "apple", "client-wreq"] }
+kithara = { workspace = true, features = ["test", "download", "apple", "client-wreq"] }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
-kithara = { workspace = true, features = ["full", "symphonia", "fdk-aac"] }
+kithara = { workspace = true, features = ["test", "full", "symphonia", "fdk-aac"] }
 
 [lints]
 workspace = true
@@ -52,17 +47,3 @@ workspace = true
 [[test]]
 name = "play"
 path = "tests/suite.rs"
-
-[[test]]
-name = "play_stress"
-path = "tests/stress.rs"
-
-[[test]]
-name = "network"
-path = "tests/network.rs"
-required-features = ["network"]
-
-[[test]]
-name = "network_manual"
-path = "tests/network_manual.rs"
-required-features = ["network-manual"]

@@ -3,21 +3,26 @@
 # but nothing may be red here that the default branch has not already been
 # failing.
 #
-# It runs on macOS because the journal has to outlive the job that writes it and
-# that lane is the host itself, so its cache directory is the host's. It used to
-# run on Linux for that reason, back when a macOS job meant a throwaway guest —
-# and the Linux guest is no longer up between nightly runs. It carries no
-# platform rule for the same reason a lint gate carries none.
+# It runs on the Linux pool rather than macOS so verdict aggregation never
+# consumes a Mac build slot. Every `kithara-cloud-linux` worker mounts the
+# shared `kithara-ci-fixtures` volume at `/cache/fixtures`, giving the verdict
+# journal persistent storage across jobs and workers.
 verdict:
-  extends:
-    - .macos-job
-    - .rules-verify-and-branch
+  extends: .linux-pool-job
   stage: verdict
   interruptible: true
+  rules:
+    - !reference [.linux-pool, rules]
+    - !reference [.rules-verify-and-branch, rules]
+  variables:
+    KITHARA_VERDICT_JOURNAL: /cache/fixtures/verdict/journal.json
   # Every lane it judges, and every one of them optional: platforms are opt-in,
   # so a pipeline that did not ask for Android has no Android job to wait for.
   needs:
     - job: apple:test
+      artifacts: true
+      optional: true
+    - job: apple:net-units
       artifacts: true
       optional: true
     - job: apple:test-flash-off
@@ -36,7 +41,7 @@ verdict:
   # after a failure rather than instead of one.
   when: always
   script:
-    - just ci run verdict
+    - just ci lane verdict --kind "$KITHARA_PIPELINE_KIND"
   artifacts:
     when: always
     paths:

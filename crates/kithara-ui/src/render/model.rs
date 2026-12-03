@@ -10,18 +10,34 @@ pub struct StereoLevels {
     pub volume: f32,
 }
 
-/// One normalized waveform column.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// Four quantized band heights per channel, in frequency order.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct WaveBucket {
-    pub high: f32,
-    pub low: f32,
-    pub mid: f32,
+    pub left: [u8; 4],
+    pub right: [u8; 4],
+}
+
+impl From<[u8; 8]> for WaveBucket {
+    fn from([l0, l1, l2, l3, r0, r1, r2, r3]: [u8; 8]) -> Self {
+        Self {
+            left: [l0, l1, l2, l3],
+            right: [r0, r1, r2, r3],
+        }
+    }
+}
+
+/// Frequency bands displayed by a waveform, matching its deck's EQ mode.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum WaveBands {
+    Three,
+    Four,
 }
 
 /// Borrowed waveform data exposed to renderers.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WaveformView<'a> {
     pub buckets: &'a [WaveBucket],
+    pub bands: WaveBands,
     /// Track fractions the analysis has not covered, as `[start, end]` pairs.
     pub unready: &'a [[f32; 2]],
     pub beats: &'a [f32],
@@ -246,6 +262,7 @@ impl<'a> TableRow<'a> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum ReadValue<'a> {
+    Color(crate::skin::ColorRole),
     Text(&'a str),
     Image(&'a crate::draw::Image),
     Bool(bool),

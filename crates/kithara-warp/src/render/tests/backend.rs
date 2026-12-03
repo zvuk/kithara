@@ -7,7 +7,7 @@ use super::{
 };
 #[cfg(feature = "stretch-glide")]
 use crate::WarpCapabilities;
-use crate::{WarpConfig, consts};
+use crate::{Pitch, WarpConfig, WarpControls, consts};
 
 #[cfg(feature = "stretch-glide")]
 #[kithara::test]
@@ -15,14 +15,14 @@ fn glide_masks_unsupported_keylock_from_its_prepared_engine() {
     let renderer = renderer(
         &WarpConfig::builder()
             .backend(StretchKind::Glide)
-            .keylock(true)
+            .controls(WarpControls::builder().pitch(Pitch::HELD).build())
             .speed(0.5)
             .build(),
     );
 
-    assert!(renderer.requested_keylock);
+    assert!(renderer.requested_pitch.keylock());
     assert_eq!(renderer.current_kind, StretchKind::Glide);
-    assert!(!renderer.current_keylock);
+    assert!(!renderer.current_pitch_engine);
     assert_eq!(
         renderer
             .engine
@@ -36,11 +36,8 @@ fn glide_masks_unsupported_keylock_from_its_prepared_engine() {
 
 #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-glide"))]
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith)
-)]
-#[cfg_attr(feature = "stretch-glide", case::glide(StretchKind::Glide))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::glide(StretchKind::Glide; cfg(feature = "stretch-glide"))]
 fn vinyl_varispeed_preserves_periodic_attack_positions(#[case] backend: StretchKind) {
     const SPEED: f32 = 1.25;
     const SPEED_NUMERATOR: usize = 5;

@@ -19,11 +19,40 @@ pub(super) struct Snapshot {
     pub(super) target_url: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::ci::bridge) enum GitlabTarget {
+    Untrusted,
+    Pending,
+    Pipeline(u64),
+}
+
+/// What GitHub CI reports on a pull request's head, read once a tick for both
+/// the verification and the checks it publishes.
+pub(in crate::ci::bridge) struct SourceCi(Result<Snapshot>);
+
+impl SourceCi {
+    pub(in crate::ci::bridge) fn observe(github: &Github, pull: &PullRequest) -> Self {
+        Self(github::observe(github, pull))
+    }
+
+    /// Whether the finished GitHub CI of the head is red. A run still going or
+    /// one that could not be read says nothing yet.
+    pub(in crate::ci::bridge) fn failed(&self) -> bool {
+        self.0.as_ref().is_ok_and(|snapshot| {
+            snapshot
+                .statuses
+                .iter()
+                .any(|status| status.context == "kithara/github-ci" && status.state == "failure")
+        })
+    }
+}
+
 pub(in crate::ci::bridge) fn report_pull(
     github: &Github,
     gitlab: &Gitlab,
     pull: &PullRequest,
-    pipeline_id: Option<u64>,
+    source: SourceCi,
+    gitlab_target: GitlabTarget,
     scope: Scope,
 ) -> Result<()> {
     let latest = match github.latest_statuses(&pull.head_sha) {
@@ -48,15 +77,11 @@ pub(in crate::ci::bridge) fn report_pull(
         }
     };
     let sources = [
-        (
-            "GitHub / ",
-            "kithara/github-ci",
-            github::observe(github, pull),
-        ),
+        ("GitHub / ", "kithara/github-ci", source.0),
         (
             "GitLab / ",
             "GitLab / pipeline",
-            gitlab::observe(gitlab, pipeline_id, scope),
+            gitlab::observe(gitlab, gitlab_target, scope),
         ),
     ];
     let mut statuses = Vec::new();
@@ -193,6 +218,21 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn only_a_finished_red_github_ci_holds_the_verification() {
+        let source = |state| {
+            SourceCi(Ok(Snapshot {
+                statuses: vec![check("kithara/github-ci", state, "", None)],
+                complete: state != "pending",
+                target_url: None,
+            }))
+        };
+        assert!(source("failure").failed());
+        assert!(!source("pending").failed());
+        assert!(!source("success").failed());
+        assert!(!SourceCi(Err(anyhow!("unreadable"))).failed());
+    }
 
     #[test]
     fn source_read_errors_log_the_transport_cause_and_remain_errors() {

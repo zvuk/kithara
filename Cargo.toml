@@ -4,6 +4,7 @@ members = [
     "crates/kithara",
     "crates/kithara-abr",
     "crates/kithara-analysis",
+    "crates/kithara-analyze",
     "crates/kithara-android",
     "crates/kithara-app",
     "crates/kithara-app-document",
@@ -21,7 +22,18 @@ members = [
     "crates/kithara-decode",
     "crates/kithara-derive",
     "crates/kithara-devtools",
+    "crates/kithara-devtools-arch",
+    "crates/kithara-devtools-context",
+    "crates/kithara-devtools-idioms",
+    "crates/kithara-devtools-perf",
+    "crates/kithara-devtools-quality",
+    "crates/kithara-devtools-ratchet",
+    "crates/kithara-devtools-similarity",
+    "crates/kithara-devtools-stress",
+    "crates/kithara-devtools-style",
+    "crates/kithara-devtools-test",
     "crates/kithara-devtools-trace-format",
+    "crates/kithara-devtools-viz",
     "crates/kithara-download",
     "crates/kithara-drm",
     "crates/kithara-dsp",
@@ -35,11 +47,13 @@ members = [
     "crates/kithara-fixture-media",
     "crates/kithara-hls",
     "crates/kithara-host",
+    "crates/kithara-key",
     "crates/kithara-link",
     "crates/kithara-mp4",
     "crates/kithara-mpa",
     "crates/kithara-net",
     "crates/kithara-output",
+    "crates/kithara-pack",
     "crates/kithara-platform",
     "crates/kithara-play",
     "crates/kithara-queue",
@@ -52,6 +66,7 @@ members = [
     "crates/kithara-stream",
     "crates/kithara-stretch",
     "crates/kithara-sync",
+    "crates/kithara-test-args",
     "crates/kithara-test-fixtures",
     "crates/kithara-test-macros",
     "crates/kithara-test-utils",
@@ -70,9 +85,12 @@ members = [
     "tests/crates/analysis",
     "tests/crates/app",
     "tests/crates/audio",
+    "tests/crates/beat-wire",
     "tests/crates/broadcast",
     "tests/crates/core",
     "tests/crates/decode",
+    "tests/crates/decode-gapless",
+    "tests/crates/decode-seek",
     "tests/crates/dsp",
     "tests/crates/effects",
     "tests/crates/ffi-web",
@@ -80,19 +98,32 @@ members = [
     "tests/crates/file",
     "tests/crates/harness",
     "tests/crates/hls",
+    "tests/crates/hls-keys",
     "tests/crates/host",
+    "tests/crates/host-metronome",
+    "tests/crates/host-real-media",
     "tests/crates/play",
+    "tests/crates/play-quality-switch",
+    "tests/crates/play-resource",
+    "tests/crates/play-seek",
+    "tests/crates/play-stress",
     "tests/crates/queue",
+    "tests/crates/queue-network",
+    "tests/crates/queue-zvuk",
     "tests/crates/stream",
     "tests/crates/sync",
+    "tests/crates/sync-oracle",
     "tests/crates/warp",
     "tests/fuzz",
+    "tests/wasm-runner",
+    "tests/wasm-runner-fixture",
     "xtask",
 ]
 default-members = [
     "crates/kithara",
     "crates/kithara-abr",
     "crates/kithara-analysis",
+    "crates/kithara-analyze",
     "crates/kithara-android",
     "crates/kithara-apple",
     "crates/kithara-assets",
@@ -114,6 +145,7 @@ default-members = [
     "crates/kithara-fixture-media",
     "crates/kithara-hls",
     "crates/kithara-host",
+    "crates/kithara-key",
     "crates/kithara-derive",
     "crates/kithara-mp4",
     "crates/kithara-mpa",
@@ -132,6 +164,7 @@ default-members = [
     "crates/kithara-download",
     "crates/kithara-stream",
     "crates/kithara-sync",
+    "crates/kithara-test-args",
     "crates/kithara-test-fixtures",
     "crates/kithara-test-macros",
     "crates/kithara-test-utils",
@@ -149,9 +182,12 @@ default-members = [
     "tests/crates/analysis",
     "tests/crates/app",
     "tests/crates/audio",
+    "tests/crates/beat-wire",
     "tests/crates/broadcast",
     "tests/crates/core",
     "tests/crates/decode",
+    "tests/crates/decode-gapless",
+    "tests/crates/decode-seek",
     "tests/crates/dsp",
     "tests/crates/effects",
     "tests/crates/ffi-web",
@@ -159,9 +195,18 @@ default-members = [
     "tests/crates/file",
     "tests/crates/harness",
     "tests/crates/hls",
+    "tests/crates/hls-keys",
     "tests/crates/host",
+    "tests/crates/host-metronome",
+    "tests/crates/host-real-media",
     "tests/crates/play",
+    "tests/crates/play-quality-switch",
+    "tests/crates/play-resource",
+    "tests/crates/play-seek",
+    "tests/crates/play-stress",
     "tests/crates/queue",
+    "tests/crates/queue-network",
+    "tests/crates/queue-zvuk",
     "tests/crates/stream",
     "tests/crates/warp",
 ]
@@ -265,11 +310,7 @@ edition = "2024"
 rust-version = "1.95"
 authors = ["kithara contributors"]
 license = "MIT OR Apache-2.0"
-description = "Networking + decoding building blocks for audio playback (not a full player)"
-keywords = ["audio", "streaming", "hls", "decoder", "playback"]
-categories = ["multimedia::audio"]
 repository = "https://github.com/zvuk/kithara"
-homepage = "https://github.com/zvuk/kithara"
 
 [workspace.dependencies]
 # Backend-bearing crates: default-features disabled at the workspace
@@ -306,7 +347,18 @@ kithara-core-test-fixtures = { path = "tests/crates/core" }
 kithara-decode = { path = "crates/kithara-decode", version = "0.0.1-alpha5", default-features = false }
 kithara-derive = { path = "crates/kithara-derive", version = "0.0.1-alpha5", default-features = false }
 kithara-devtools = { path = "crates/kithara-devtools", version = "0.0.1-alpha5" }
+kithara-devtools-arch = { path = "crates/kithara-devtools-arch", version = "0.0.1-alpha5" }
+kithara-devtools-context = { path = "crates/kithara-devtools-context", version = "0.0.1-alpha5" }
+kithara-devtools-idioms = { path = "crates/kithara-devtools-idioms", version = "0.0.1-alpha5" }
+kithara-devtools-perf = { path = "crates/kithara-devtools-perf", version = "0.0.1-alpha5" }
+kithara-devtools-quality = { path = "crates/kithara-devtools-quality", version = "0.0.1-alpha5" }
+kithara-devtools-ratchet = { path = "crates/kithara-devtools-ratchet", version = "0.0.1-alpha5" }
+kithara-devtools-similarity = { path = "crates/kithara-devtools-similarity", version = "0.0.1-alpha5" }
+kithara-devtools-stress = { path = "crates/kithara-devtools-stress", version = "0.0.1-alpha5" }
+kithara-devtools-style = { path = "crates/kithara-devtools-style", version = "0.0.1-alpha5" }
+kithara-devtools-test = { path = "crates/kithara-devtools-test", version = "0.0.1-alpha5" }
 kithara-devtools-trace-format = { path = "crates/kithara-devtools-trace-format", version = "0.0.1-alpha5" }
+kithara-devtools-viz = { path = "crates/kithara-devtools-viz", version = "0.0.1-alpha5" }
 kithara-download = { path = "crates/kithara-download", version = "0.0.1-alpha5", default-features = false }
 kithara-drm = { path = "crates/kithara-drm", version = "0.0.1-alpha5" }
 kithara-dsp = { path = "crates/kithara-dsp", version = "0.0.1-alpha5" }
@@ -321,11 +373,13 @@ kithara-fixture-media = { path = "crates/kithara-fixture-media", version = "0.0.
 kithara-hls = { path = "crates/kithara-hls", version = "0.0.1-alpha5", default-features = false }
 kithara-host = { path = "crates/kithara-host", version = "0.0.1-alpha5", default-features = false }
 kithara-integration-tests = { path = "tests", default-features = false }
+kithara-key = { path = "crates/kithara-key", version = "0.0.1-alpha5" }
 kithara-link = { path = "crates/kithara-link", version = "0.0.1-alpha5", default-features = false }
 kithara-mp4 = { path = "crates/kithara-mp4", version = "0.0.1-alpha5" }
 kithara-mpa = { path = "crates/kithara-mpa", version = "0.0.1-alpha5" }
 kithara-net = { path = "crates/kithara-net", version = "0.0.1-alpha5", default-features = false }
 kithara-output = { path = "crates/kithara-output", version = "0.0.1-alpha5" }
+kithara-pack = { path = "crates/kithara-pack", version = "0.0.1-alpha5", default-features = false }
 kithara-platform = { path = "crates/kithara-platform", version = "0.0.1-alpha5" }
 kithara-play = { path = "crates/kithara-play", version = "0.0.1-alpha5", default-features = false }
 kithara-queue = { path = "crates/kithara-queue", version = "0.0.1-alpha5", default-features = false }
@@ -338,6 +392,7 @@ kithara-storage = { path = "crates/kithara-storage", version = "0.0.1-alpha5", d
 kithara-stream = { path = "crates/kithara-stream", version = "0.0.1-alpha5", default-features = false }
 kithara-stretch = { path = "crates/kithara-stretch", version = "0.0.1-alpha5", default-features = false }
 kithara-sync = { path = "crates/kithara-sync", version = "0.0.1-alpha5", default-features = false }
+kithara-test-args = { path = "crates/kithara-test-args", version = "0.0.1-alpha5" }
 kithara-test-dylib = { path = "tests/crates/dylib", version = "0.0.1-alpha5" }
 kithara-test-fixtures = { path = "crates/kithara-test-fixtures", version = "0.0.1-alpha5", default-features = false }
 kithara-test-macros = { path = "crates/kithara-test-macros", version = "0.0.1-alpha5" }
@@ -351,7 +406,6 @@ kithara-ui-shaping = { path = "crates/kithara-ui-shaping", version = "0.0.1-alph
 kithara-warp = { path = "crates/kithara-warp", version = "0.0.1-alpha5", default-features = false }
 kithara-waveform = { path = "crates/kithara-waveform", version = "0.0.1-alpha5", default-features = false }
 kithara-worker = { path = "crates/kithara-worker", version = "0.0.1-alpha5" }
-kithara-workspace-hack = { path = "crates/kithara-workspace-hack", version = "0.0.1-alpha5" }
 
 # misc
 aes = "0.9.3"
@@ -372,7 +426,7 @@ arc-swap = "1.9"
 arrayvec = "0.7"
 
 # memory profiling
-assert_no_alloc = "1.1"
+assert_no_alloc = { version = "1.1", default-features = false }
 
 # async traits
 async-trait = "0.1.92"
@@ -398,6 +452,7 @@ block2 = "0.6.2"
 bon = "3.10"
 brotli = "8.0.4"
 bungee-sys = "0.1.1"
+bytemuck = "1.25.2"
 bytes = "1.12.1"
 cargo_metadata = "0.23"
 cbc = "0.2.1"
@@ -421,6 +476,7 @@ dbus-secret-service-keyring-store = { version = "1.0.1", features = ["crypto-rus
 delegate = "0.13"
 derive-where = "1.7"
 derive_more = { version = "2.1", features = ["debug", "deref", "deref_mut", "display", "error", "from", "into"] }
+dirs-next = "2.0"
 fast-interleave = "0.1"
 fdk-aac-sys = "0.5.0"
 fearless_simd = "1.0"
@@ -429,10 +485,10 @@ fieldwork = "0.5"
 filetime = "0.2.29"
 firewheel = { version = "0.14.0", default-features = false, features = ["scheduled_events", "std", "tracing"] }
 firewheel-core = { version = "0.14.0", default-features = false, features = ["std", "serde"] }
-firewheel-web-audio = { version = "0.6.0", default-features = false }
 flate2 = "1.1.10"
 foldhash = { version = "0.2", default-features = false }
 fs4 = "1.1.0"
+fundu-core = { version = "=0.4.1", default-features = false }
 futures = "0.3.34"
 
 # proc macros
@@ -440,6 +496,9 @@ futures-lite = "2"
 getrandom = "0.4.3"
 glob = "0.3"
 gloo-timers = { version = "0.4", features = ["futures"] }
+# The package graph `nextest-filtering` parses a filterset against.
+guppy = "0.19.1"
+half = "2.7.1"
 
 # hex encoding
 hex = "0.4"
@@ -447,8 +506,6 @@ hls_m3u8 = "0.7.0"
 # 0.23.2 introduced an Android thread-profiler compilation regression.
 hotpath = "=0.23.1"
 http = "1.5.0"
-humantime = "2.4.0"
-humantime-serde = "1.1.1"
 # Optional: unify lint settings later via workspace.metadata or deny.toml.
 
 # UI frameworks
@@ -478,9 +535,14 @@ lru = "0.18"
 lucide-icons = { version = "1.52", default-features = false }
 masonry = "0.4"
 memory-stats = "1.2"
+metabench = "0.3.0"
+mimalloc = { version = "0.1.52", default-features = false }
 mmap-io = { version = "1.0", default-features = false }
 naga = { version = "27", features = ["wgsl-in", "termcolor"] }
 ndk-context = "0.1.1"
+# The filterset parser of the pinned `cargo-nextest` (`.config/ci-pins.toml`),
+# so a filterset is rejected exactly when the runner would reject it.
+nextest-filtering = "=0.23.0"
 nix = { version = "0.31", features = ["poll", "resource", "signal"] }
 num-traits = { version = "0.2", default-features = false }
 obfstr = "0.4.6"
@@ -497,6 +559,7 @@ plist = "1"
 png = "0.18"
 pollster = "1.0"
 portable-atomic = { version = "1.15.0", default-features = false, features = ["fallback", "float"] }
+proc-macro-crate = "3.5"
 proc-macro2 = "1"
 proptest = "1"
 quote = "1"
@@ -527,12 +590,13 @@ rustfft = "6.4"
 same-file = "1.0.6"
 send_wrapper = "0.6"
 serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
 # `serde_yml` is unsound and unmaintained (RUSTSEC-2025-0068). This is the
 # maintained continuation of `serde_yaml`, which `serde_yml` itself forked.
 serde_yaml_ng = { package = "yaml_serde", version = "0.10.7" }
 serial_test = "4.0.1"
 sha2 = "0.11.1"
+shlex = "2.0.1"
 signal-hook = "0.4"
 # Time-stretch backends: C++ FFI, native-only, behind `stretch-*` features.
 signalsmith-stretch = "0.1.3"
@@ -545,10 +609,12 @@ symphonia-codec-pcm = "0.6.1"
 symphonia-core = "0.6.1"
 symphonia-format-riff = { version = "0.6.1", default-features = false, features = ["wav"] }
 syn = { version = "3", features = ["full"] }
+tar = { version = "0.4.46", default-features = false }
 tempfile = "3.27.0"
 thirtyfour = { version = "0.37.10", default-features = false, features = ["bidi", "cdp", "component", "reqwest", "rustls"] }
 thiserror = "2.0.21"
 thunderdome = { version = "0.6.1", default-features = false }
+time = { version = "0.3.55", default-features = false, features = ["parsing"] }
 tiny_http = "0.12.0"
 tokio = { version = "1.53.3", default-features = false }
 tokio_with_wasm = { version = "0.9.2", features = ["full"] }
@@ -566,7 +632,7 @@ unicode-segmentation = "1.13.3"
 uniffi = { version = "0.31.2", default-features = false }
 uniffi_bindgen = "0.31.2"
 unimock = { version = "0.6", features = ["std"] }
-url = { version = "2.5.8", features = ["serde"] }
+url = { version = "2.5.9", features = ["serde"] }
 usdt = { version = "0.6", default-features = false, features = ["asm"] }
 uuid = { version = "1", features = ["v5"] }
 # Held at 0.6 for the masonry host: masonry 0.4 hands a widget a `Scene` from its own
@@ -578,13 +644,16 @@ velato = { version = "0.8", default-features = false }
 vello = { version = "0.6", default-features = false }
 # Dev-only scene inspector; must stay on the vello fork rev patched in .cargo/config.toml.
 vello_encoding = { version = "0.6", default-features = false }
+walrus = "0.26.1"
 # Exact, because `wasm-bindgen` refuses a Wasm file whose bindgen schema differs from the
-# CLI's, and the CI image carries `wasm-bindgen-cli` 0.2.120. The UI stack added here
-# (wgpu 27, winit, softbuffer, bevy_platform) accepts `js-sys`/`web-sys` 0.3.103, which
-# pulls bindgen 0.2.126; the browser lane then rejects every Wasm file it is handed and
-# reports nothing rather than failing loudly. Caret ranges cannot express "whatever the
-# image installed", so the three move together and only with the image.
+# generator's, and the browser test runner generates with `wasm-bindgen-cli-support`. The UI
+# stack added here (wgpu 27, winit, softbuffer, bevy_platform) accepts `js-sys`/`web-sys`
+# 0.3.103, which pulls bindgen 0.2.126; the browser lane then rejects every Wasm file it is
+# handed and reports nothing rather than failing loudly. The runner's lock test fails when
+# `wasm-bindgen`, `wasm-bindgen-test` and the generator resolve to different bindgen
+# versions, so they move together.
 wasm-bindgen = "=0.2.120"
+wasm-bindgen-cli-support = "=0.2.120"
 wasm-bindgen-futures = "=0.4.70"
 wasm-bindgen-test = "=0.3.70"
 wasm_safe_thread = "0.1.1"
@@ -606,7 +675,19 @@ winit = "0.30"
 wreq = "=6.0.0-rc.31"
 
 # Source lint gates run from the cached dev binary and spend most CPU in analysis and parsing.
-[profile.dev.package.kithara-devtools]
+[profile.dev.package.kithara-devtools-ratchet]
+opt-level = 2
+[profile.dev.package.kithara-devtools-arch]
+opt-level = 2
+[profile.dev.package.kithara-devtools-idioms]
+opt-level = 2
+[profile.dev.package.kithara-devtools-style]
+opt-level = 2
+[profile.dev.package.kithara-devtools-similarity]
+opt-level = 2
+[profile.dev.package.kithara-devtools-viz]
+opt-level = 2
+[profile.dev.package.kithara-devtools-quality]
 opt-level = 2
 [profile.dev.package.syn]
 opt-level = 2
@@ -646,6 +727,16 @@ opt-level = 2
 [profile.dev.package.kithara-decode]
 opt-level = 2
 [profile.dev.package.kithara-dsp]
+opt-level = 2
+[profile.dev.package.kithara-render]
+opt-level = 2
+[profile.dev.package.kithara-resampler]
+opt-level = 2
+[profile.dev.package.kithara-stretch]
+opt-level = 2
+[profile.dev.package.kithara-warp]
+opt-level = 2
+[profile.dev.package.kithara-worker]
 opt-level = 2
 [profile.dev.package.kithara-workspace-hack]
 opt-level = 2
@@ -706,6 +797,25 @@ opt-level = 3
 [profile.release.package.kithara-dsp]
 opt-level = 3
 
+# The source kernel of time-stretch and varispeed runs once per output frame;
+# at "z" its window and tap bookkeeping outline and stay scalar.
+[profile.release.package.kithara-warp]
+opt-level = 3
+
+# The waveform analyzer folds every filtered window into column peaks; at "z"
+# the per-frame lane copy, peak scan and finite check stay scalar.
+[profile.release.package.kithara-waveform]
+opt-level = 3
+
+[profile.bench]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+debug = false
+debug-assertions = false
+overflow-checks = false
+strip = "symbols"
+
 # Best-of-both-worlds profile for maximum testing speed.
 # Combines release-grade runtime performance (opt-level 3) with fast
 # parallel compilation (codegen-units 16, LTO off).
@@ -732,6 +842,9 @@ opt-level = 1
 [profile.test-release.package.kithara-audio-tests]
 opt-level = 1
 
+[profile.test-release.package.kithara-beat-wire-tests]
+opt-level = 1
+
 [profile.test-release.package.kithara-broadcast-tests]
 opt-level = 1
 
@@ -739,6 +852,12 @@ opt-level = 1
 opt-level = 1
 
 [profile.test-release.package.kithara-decode-tests]
+opt-level = 1
+
+[profile.test-release.package.kithara-decode-gapless-tests]
+opt-level = 1
+
+[profile.test-release.package.kithara-decode-seek-tests]
 opt-level = 1
 
 [profile.test-release.package.kithara-dsp-tests]
@@ -762,22 +881,52 @@ opt-level = 1
 [profile.test-release.package.kithara-hls-tests]
 opt-level = 1
 
+[profile.test-release.package.kithara-hls-keys-tests]
+opt-level = 1
+
 [profile.test-release.package.kithara-integration-tests]
 opt-level = 1
 
 [profile.test-release.package.kithara-host-tests]
 opt-level = 1
 
+[profile.test-release.package.kithara-host-metronome-tests]
+opt-level = 1
+
+[profile.test-release.package.kithara-host-real-media-tests]
+opt-level = 1
+
 [profile.test-release.package.kithara-play-tests]
 opt-level = 1
 
+[profile.test-release.package.kithara-play-quality-switch-tests]
+opt-level = 1
+
+[profile.test-release.package.kithara-play-resource-tests]
+opt-level = 1
+
+[profile.test-release.package.kithara-play-seek-tests]
+opt-level = 1
+
+[profile.test-release.package.kithara-play-stress-tests]
+opt-level = 1
+
 [profile.test-release.package.kithara-queue-tests]
+opt-level = 1
+
+[profile.test-release.package.kithara-queue-network-tests]
+opt-level = 1
+
+[profile.test-release.package.kithara-queue-zvuk-tests]
 opt-level = 1
 
 [profile.test-release.package.kithara-stream-tests]
 opt-level = 1
 
 [profile.test-release.package.kithara-sync-tests]
+opt-level = 1
+
+[profile.test-release.package.kithara-sync-oracle-tests]
 opt-level = 1
 
 [profile.test-release.package.kithara-warp-tests]

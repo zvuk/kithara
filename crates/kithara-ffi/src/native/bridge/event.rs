@@ -312,7 +312,9 @@ mod tests {
             sync::{Arc, Mutex},
             tokio::task::spawn_blocking,
         },
-        play::{ItemRole, PlayWorkerConfig, PlaybackFault, ResourcePrep, TrackRef},
+        play::{
+            ItemRole, PlayWorkerConfig, PlaybackFault, ResourcePrep, TrackRef, TrackSettingsChange,
+        },
         queue::{AdvanceReason, QueueConfig, QueueEvent, QueueRepeatMode, TrackStatus, Transition},
     };
     use kithara_file::{FileError, FileEvent};
@@ -974,7 +976,9 @@ mod tests {
         let queue = owner.control().clone();
         let mut events = queue.subscribe();
         queue.set_repeat(kithara::queue::RepeatMode::One);
-        queue.set_rate(1.0).expect("a finite rate is accepted");
+        queue
+            .configure_track(TrackSettingsChange::Speed(1.0))
+            .expect("a finite rate is accepted");
         let track = assets::sine_wav_a440_100_frames()
             .path()
             .expect("the short decoder WAV lives on disk");
@@ -1036,18 +1040,14 @@ mod tests {
     async fn the_process_host_replays_a_consumed_repeat_one_track_after_eof() {
         crate::mock::offline();
         let store = crate::asset::FfiAssetStore::for_test();
-        let worker = FfiWorker::new(PlayWorkerConfig::builder(store.pools().clone()).build());
-        let prep = ResourcePrep::builder().worker(worker).build();
-        let queue = FfiQueue::new(
-            QueueConfig::builder()
-                .prep(prep)
-                .store(store.handle().clone())
-                .build(),
-        );
+        let queue_store = store.handle().clone();
         // The FFI surface calls the session from the caller's thread, never
         // from a runtime worker.
         let owner = completed(spawn_blocking(move || {
-            crate::native::session::insert(queue)
+            crate::native::session::insert_with(|worker| {
+                let prep = ResourcePrep::builder().worker(worker).build();
+                FfiQueue::new(QueueConfig::builder().prep(prep).store(queue_store).build())
+            })
         }))
         .await
         .expect("INVARIANT: the FFI test Host accepts its allocated Queue");
@@ -1059,7 +1059,9 @@ mod tests {
         let setup = queue.clone();
         let id = completed(spawn_blocking(move || {
             setup.set_repeat(kithara::queue::RepeatMode::One);
-            setup.set_rate(1.0).expect("a finite rate is accepted");
+            setup
+                .configure_track(TrackSettingsChange::Speed(1.0))
+                .expect("a finite rate is accepted");
             let id = setup.append(track.to_string_lossy().into_owned())?;
             setup.select(id, Transition::None)?;
             Ok::<_, kithara::queue::QueueError>(id)

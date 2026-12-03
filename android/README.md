@@ -25,6 +25,10 @@ just platform android test                     # tests on an emulator
 Run the build once before the first IDE sync: the generated Kotlin bindings are
 a source directory of the `lib` module.
 
+The test command streams instrumentation case names, outcomes and durations
+alongside Gradle output. Each run keeps its Gradle log, device log and native
+test reports in the printed `target/android-test/run-*` evidence directory.
+
 ## Installation
 
 An AAR carries no dependency metadata, so the application declares them:

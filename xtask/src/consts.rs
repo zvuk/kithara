@@ -3,7 +3,22 @@ use std::{
     time::Duration,
 };
 
+pub(crate) use xtask::ci::cache_report::INPUT_LIMIT as CACHE_EVIDENCE_INPUT_LIMIT;
+
 pub(crate) const INPUT_BYTES: usize = 32 * 1024 * 1024;
+
+pub(crate) const DRAFT_FLAG: &str = "--draft";
+pub(crate) const REST_OF_DRAFT_FLAG: &str = "--rest-of-draft";
+
+/// Set on a ready verification that follows its draft's passed run of the
+/// same merge: it runs only what that draft left.
+pub(crate) const QUARANTINE_REUSED_ENV: &str = "KITHARA_QUARANTINE_REUSED";
+/// Set on a verification that repeats the jobs a rejected run of the same
+/// head failed: a GitLab regular expression naming them.
+pub(crate) const QUARANTINE_JOBS_ENV: &str = "KITHARA_QUARANTINE_JOBS";
+/// The GitLab job that judges the lanes reporting to it, which fail without
+/// gating on their own.
+pub(crate) const VERDICT_JOB: &str = "verdict";
 
 pub(crate) const WINDOWS_DIAGNOSTIC_REPORTS: usize = 64;
 pub(crate) const WINDOWS_DIAGNOSTIC_TIMEOUT: Duration = Duration::from_secs(30);
@@ -32,6 +47,28 @@ pub(crate) const WASM_TEST_ARGS: &[&str] = &[
     "build-std=std,panic_abort,core,alloc",
     "-Z",
     "build-std-features=optimize_for_size",
+];
+
+/// The minimal `wasm-bindgen-test` binaries, one per runner mode, that the
+/// runner's protocol test drives, and the variables that name them to it.
+pub(crate) const WASM_RUNNER_FIXTURES: &[&str] = &[
+    "-p",
+    "kithara-wasm-runner-fixture",
+    "--test",
+    "browser",
+    "--test",
+    "worker",
+];
+pub(crate) const WASM_RUNNER_FIXTURE_VARIABLES: &[(&str, &str)] = &[
+    ("browser", "KITHARA_WASM_RUNNER_FIXTURE_BROWSER"),
+    ("worker", "KITHARA_WASM_RUNNER_FIXTURE_WORKER"),
+];
+pub(crate) const WASM_RUNNER_PROTOCOL_TEST: &[&str] = &[
+    "test",
+    "-p",
+    "kithara-wasm-test-runner",
+    "--test",
+    "protocol",
 ];
 
 pub(crate) const WASM_ENCODER_TEST: &[&str] = &[
@@ -200,7 +237,7 @@ pub(crate) const RELEASE_RUSTFLAGS: &[&str] =
 /// slices list every arch and are recombined with `lipo -create`.
 pub(crate) const SLICE_TARGETS: &[(&str, &[&str])] = &[
     ("ios-arm64", &["aarch64-apple-ios"]),
-    (IOS_SIMULATOR_SLICE, &["aarch64-apple-ios-sim"]),
+    (IOS_SIMULATOR_SLICE, &[IOS_SIMULATOR_TARGET]),
     (
         "macos-arm64_x86_64",
         &["aarch64-apple-darwin", "x86_64-apple-darwin"],
@@ -211,11 +248,16 @@ pub(crate) const SLICE_TARGETS: &[(&str, &[&str])] = &[
 /// `crates/kithara-ffi/.cargo/config.toml` for every release slice.
 pub(crate) const RELEASE_CARGO_ARGS: &[&str] = &["+nightly"];
 
+pub(crate) const MACOS_APP_ARCHIVE: &str = "Kithara-macos-universal.zip";
+pub(crate) const MACOS_APP_MINIMUM_OS: &str = "13.0";
+pub(crate) const MACOS_APP_TARGETS: [&str; 2] = ["aarch64-apple-darwin", "x86_64-apple-darwin"];
+
 /// Slice subdirectories inside the `*.xcframework` we expect to find.
 pub(crate) const XCFRAMEWORK_SLICES: &[&str] =
     &["ios-arm64", IOS_SIMULATOR_SLICE, "macos-arm64_x86_64"];
 
 pub(crate) const IOS_SIMULATOR_SLICE: &str = "ios-arm64-simulator";
+pub(crate) const IOS_SIMULATOR_TARGET: &str = "aarch64-apple-ios-sim";
 
 pub(crate) const CHILD_POLL: Duration = Duration::from_millis(20);
 
@@ -226,38 +268,28 @@ pub(crate) const STATUS_CONTEXT: &str = "kithara/gitlab-verification";
 
 pub(crate) const EPOCH: &str = "1970-01-01T00:00:00Z";
 
-/// Paths that define the trusted `GitLab` judge. Pull-request product content is
-/// tested with these paths restored from the synchronized default branch.
-///
-/// Restoring them keeps a pull request from grading itself, and nothing else:
-/// keeping a branch in step with the host is the merge's job, not this one.
-/// That separation was learned the hard way — while the two were the same
-/// mechanism, exempting trusted authors from the first also took the second
-/// away, and their older branches died on the host profile before a test ran.
-/// A trusted author's pull request keeps its own control paths on top of the
-/// merged base, because a change to the judge has nowhere else to be tested.
-///
-/// Being listed here is not by itself a reason to reject a pull request. What a
-/// change does to the judge decides that, and `control::classify` is where it is
-/// decided: an entry added beside the existing ones promises nothing new about
-/// the old ones, while an edited or deleted entry can turn a run green without
-/// the code earning it.
-pub(crate) const CONTROL_PATHS: &[&str] = &[
+/// Files outside every workspace member that every member builds with. A
+/// change to one reaches every member, whichever side of a merge made it.
+pub(crate) const WORKSPACE_INPUTS: &[&str] = &["Cargo.toml", "Cargo.lock", ".cargo/"];
+
+/// Repository-wide CI and tooling paths whose movement on the default branch
+/// reaches every open pull request when deciding whether to re-verify.
+pub(crate) const GLOBAL_CI_INPUTS: &[&str] = &[
     ".gitlab-ci.yml",
     ".gitlab/",
-    ".config/ci-pins.toml",
-    ".config/just/",
-    ".config/mutation-suites.toml",
-    ".config/nextest.toml",
-    // `production/main`'s compiler wrapper, judged from the base while a host
-    // deployed from this branch serves main.
-    ".config/sccache/",
-    ".config/xtask.toml",
+    ".config/",
     "ci/",
+    "clippy.toml",
+    "deny.toml",
     "docker/",
     "justfile",
+    "rustfmt.toml",
+    "sgconfig.yml",
     "xtask/",
 ];
+
+/// The file name of a package manifest.
+pub(crate) const CARGO_MANIFEST: &str = "Cargo.toml";
 
 #[cfg(test)]
 pub(crate) const CURRENT_BASE: &str = "04fcb5a0a1978c3d1f0e2b3a4c5d6e7f80910111";
@@ -529,11 +561,14 @@ pub(crate) const API_VERSION: &str = "X-GitHub-Api-Version";
 /// machine's, so it is written beside the code that mounts into that image.
 pub(crate) const JOB_USER: u32 = 1000;
 
-pub(crate) const HOST_PACKAGES: [&str; 10] = [
-    "iptables",
+/// Kernel switch routing bridge-local `IPv4` through the host filter.
+pub(crate) const HOST_BRIDGE_IPV4_FILTER: &str = "net.bridge.bridge-nf-call-iptables";
+
+pub(crate) const HOST_PACKAGES: [&str; 3] = ["iptables", "kmod", "procps"];
+
+pub(crate) const HOST_VM_PACKAGES: [&str; 8] = [
     "dnsmasq-base",
     "qemu-utils",
-    "nvidia-container-toolkit",
     "qemu-system-x86",
     "libvirt-daemon-system",
     "ovmf",
@@ -622,14 +657,13 @@ pub(crate) const APFS_LIST: &str = "\
 |       Capacity Quota:            300000002048 B (300.0 GB) (9.6% reached)\n\
 |       Sealed:                    No\n";
 
-/// The simulator shares the host network stack, so it reaches the server
-/// over loopback. The port is fixed because Apple simulator suites are
-/// serialized on the host, so another CI lane cannot bind it concurrently.
-pub(crate) const TEST_SERVER_PORT: u16 = 3444;
-
 /// Where `ci lane` tells the job's later steps the timing reports its build wrote are: the
 /// job's own temporary copy, told only when that build wrote one.
 pub(crate) const LANE_TIMINGS_ENV: &str = "KITHARA_LANE_TIMINGS";
+
+/// Where `ci lane` tells the job's later steps its copy of a lane's report
+/// is, told only once every file of it is copied.
+pub(crate) const LANE_REPORT_ENV: &str = "KITHARA_LANE_REPORT";
 
 /// Cargo's timing reports at the top of each target directory.
 pub(crate) const CARGO_TIMINGS_DIR: &str = "cargo-timings";
@@ -734,13 +768,6 @@ pub(crate) const SCCACHE_MISSING_UDS_CODE: Option<&str> = if cfg!(unix) {
 
 pub(crate) const SCCACHE_STOP_MESSAGE: &str = "Stopping sccache server...";
 
-pub(crate) const CACHE_EVIDENCE_INPUT_LIMIT: usize = 8 * 1024 * 1024;
-
-pub(crate) const CACHE_EVIDENCE_RECORD_LIMIT: usize = 128;
-
-pub(crate) const CACHE_EVIDENCE_KEY_GROUPS: &str =
-    "compiler args sources env_deps externs link env_cfg remap crate";
-
 /// How `simctl delete` refuses a device that does not exist.
 pub(crate) const SIMCTL_INVALID_DEVICE: &str = "Invalid device";
 
@@ -793,12 +820,19 @@ pub(crate) const REMEMBERED_RUNS: usize = 5;
 /// travel between runners at their own paths, so one directory is what makes a
 /// report from the simulator and a report from a container comparable.
 pub(crate) const REPORT_DIR: &str = ".ci-artifacts/junit";
+pub(crate) const IOS_ARTIFACTS_DIR: &str = ".ci-artifacts/ios";
+pub(crate) const IOS_RESULT_BUNDLE: &str = "ios-test.xcresult";
+pub(crate) const IOS_SWIFT_JUNIT: &str = "target/xcresult/ios-test.junit.xml";
+pub(crate) const IOS_RUST_JUNIT: &str = "target/nextest/ios/junit.xml";
+pub(crate) const IOS_RUST_REPORT: &str = "apple-ios-test-rust";
+pub(crate) const XCBEAUTIFY_DOWNLOAD_TIMEOUT_SECS: &str = "120";
 
 /// The pipeline kinds a lane may name. Kept beside the cache groups, which the
 /// catalog already validates by name for the same reason: the executor's enum
 /// lives in `ci::run`, and a lane is refused at configuration load, before any
 /// executor is consulted. `lane_config.rs` pins the two lists together.
-pub(crate) const PIPELINE_KINDS: [&str; 8] = [
+pub(crate) const PIPELINE_KINDS: [&str; 9] = [
+    "bench",
     "branch",
     "platforms",
     "merge-request",
@@ -808,6 +842,10 @@ pub(crate) const PIPELINE_KINDS: [&str; 8] = [
     "weekly",
     "release",
 ];
+
+/// The kinds that verify a change under review. Each provider owns a lane's
+/// run of one of them alone, so one change is never verified twice.
+pub(crate) const REVIEW_KINDS: [&str; 3] = ["branch", "merge-request", "quarantine"];
 
 pub(crate) const LANE_ROLES: [&str; 6] =
     ["gate", "platforms", "deep", "mutants", "quality", "release"];
@@ -853,6 +891,10 @@ pub(crate) const STUDIO_CAPTURE: &str = "KITHARA_STUDIO_CAPTURE";
 /// User-agent used for registry availability checks when the project
 /// config leaves `publish.user_agent` empty.
 pub(crate) const DEFAULT_USER_AGENT: &str = "xtask-publish";
+
+/// The directory under the workspace target where a publication dry run
+/// verifies its packaged crates.
+pub(crate) const PUBLISH_VERIFICATION_DIR: &str = "publish-verify";
 
 /// Who every commit the release makes is recorded as. The commits land in a
 /// public repository, so they carry no person's name or address.
@@ -1043,17 +1085,23 @@ pub(crate) const GUEST_CARGO_TOOLS: [&str; 3] = ["cargo-nextest", "just", "sccac
 /// Where the Linux host's services live.
 pub(crate) const SERVICE_SYSTEMD_ROOT: &str = "/etc/systemd/system";
 
-/// What the services call. The executable is copied out of the build tree:
-/// run from there it expects to find the repository around it, and a service
-/// starting from no particular directory would not.
-pub(crate) const SERVICE_EXECUTABLE: &str = "/usr/local/bin/kithara-ci";
-
 /// The slice every runner container is started under, which caps the fleet.
 pub(crate) const SERVICE_SLICE: &str = "kithara-ci.slice";
 
 pub(crate) const SERVICE_CLEANUP_UNIT: &str = "kithara-ci-cleanup.service";
 
 pub(crate) const SERVICE_CLEANUP_TIMER: &str = "kithara-ci-cleanup.timer";
+
+pub(crate) const SERVICE_HEALTH_UNIT: &str = "kithara-ci-health.service";
+
+pub(crate) const SERVICE_HEALTH_TIMER: &str = "kithara-ci-health.timer";
+
+/// Outside endpoints every lane reaches: the crate index and the forge.
+pub(crate) const EXTERNAL_ENDPOINTS: [&str; 2] = ["index.crates.io:443", "github.com:443"];
+
+/// How long one TCP connect to an outside endpoint may take before health
+/// reports it unreachable.
+pub(crate) const EXTERNAL_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(crate) const SERVICE_RENEWAL_UNIT: &str = "kithara-ci-windows-renewal.service";
 
@@ -1066,3 +1114,40 @@ pub(crate) const PROBE_MANIFEST: &str =
 
 /// How far back from a CI bootstrap unit's newest build to keep its other builds.
 pub(crate) const GARBAGE_WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// The token file of the Mac control registration: `runner-<this>.token`.
+pub(crate) const MAC_CONTROL_RUNNER: &str = "macos-control";
+/// The tag control jobs select, and the only one the control registration carries.
+pub(crate) const MAC_CONTROL_TAG: &str = "kithara-macos-control";
+/// The name the Mac control registration is issued and configured under.
+pub(crate) const MAC_CONTROL_DESCRIPTION: &str = "kithara-mac-mini-control";
+/// The `GitLab` token scope that may issue a runner registration.
+pub(crate) const CREATE_RUNNER_SCOPE: &str = "create_runner";
+/// Rustup components installed on the pinned stable toolchain and verified by
+/// Mac host preflight. Each entry pairs the `rustup component add` argument
+/// with the prefix `rustup component list --installed` reports.
+pub(crate) const MAC_STABLE_COMPONENTS: [(&str, &str); 4] = [
+    ("clippy", "clippy"),
+    ("llvm-tools-preview", "llvm-tools"),
+    ("rustfmt", "rustfmt"),
+    ("rust-src", "rust-src"),
+];
+/// How long one `GitLab` REST call made while provisioning may take.
+pub(crate) const GITLAB_API_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Cgroup v2 `cpu.stat` keys captured in Linux host health telemetry.
+pub(crate) const HOST_PRESSURE_CPU_STAT_KEYS: &[&str] =
+    &["usage_usec", "nr_periods", "nr_throttled", "throttled_usec"];
+
+/// Cgroup v2 `memory.events` keys captured in Linux host health telemetry.
+pub(crate) const HOST_PRESSURE_MEMORY_EVENT_KEYS: &[&str] =
+    &["low", "high", "max", "oom", "oom_kill", "oom_group_kill"];
+
+/// Top-level macOS VM fields removed when the host profile moved to native-only.
+/// Provisioning strips these once while rewriting the installed profile.
+pub(crate) const REMOVED_MACOS_GUEST_KEYS: [&str; 4] = [
+    "macos_guest_shared_root",
+    "macos_guest_user",
+    "macos_guest_xcode_developer_dir",
+    "macos_vm_bundle",
+];

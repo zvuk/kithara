@@ -6,7 +6,7 @@ use kithara::{
     decode::DecoderBackend,
     hls::{AbrMode, Hls, HlsConfig},
     platform::{CancelToken, sync::Arc, time::Duration, tokio::task::spawn_blocking},
-    play::{PlayWorker, PlayWorkerConfig},
+    play::{PlayWorker, PlayWorkerConfig, TrackConfig},
     signal::SourceSpan,
     stream::{AudioCodec, ContainerFormat, MediaInfo, Stream},
 };
@@ -438,7 +438,7 @@ fn random_seek_reads(
     max_seek_secs: f64,
 ) -> ChurnSnapshot {
     check_fractional_saw_controls();
-    let mut rng = Xorshift64::new(0xDEAD_BEEF_CAFE_1337);
+    let mut rng = Xorshift64::new(0xdead_beef_cafe_1337);
     let seek_positions: Vec<f64> = (0..consts::SEEK_ITERATIONS)
         .map(|_| rng.range_f64(0.001, max_seek_secs))
         .collect();
@@ -563,109 +563,86 @@ fn resume_after_eof(audio: &mut HlsAudio, buf: &mut [f32], total_secs: f64) {
 ///    - Level 3: position (decoded phase ≈ expected phase)
 /// 5. Final seek near the end → read to EOF
 #[kithara::test(tokio, native, serial, timeout(Duration::from_secs(30)))]
-#[cfg_attr(
-    any(target_os = "macos", target_os = "ios"),
-    case::wav_apple_ephemeral(
-        true,
+#[case::wav_apple_ephemeral(platform = apple, true,
         DecoderBackend::Apple,
         SeekAudioFixture::WavFileLike,
         100,
         Some(110),
         wav_hundred().await
-    )
-)]
+    )]
 #[cfg(not(target_arch = "wasm32"))]
-#[cfg_attr(not(target_os = "android"), case::wav_symphonia_ephemeral(
-    true,
+#[case::wav_symphonia_ephemeral(platform = not(android), true,
     DecoderBackend::Symphonia,
     SeekAudioFixture::WavFileLike,
     100,
     Some(110),
-    wav_hundred().await
-))]
-#[cfg_attr(target_os = "android", case::wav_android_ephemeral(
+    wav_hundred().await)]
+#[case::wav_android_ephemeral(platform = android,
     true,
     DecoderBackend::default(),
     SeekAudioFixture::WavFileLike,
     100,
     Some(110),
-    wav_hundred().await
-))]
-#[cfg_attr(not(target_os = "android"), case::wav_symphonia_mmap(
-    false,
+    wav_hundred().await)]
+#[case::wav_symphonia_mmap(platform = not(android), false,
     DecoderBackend::Symphonia,
     SeekAudioFixture::WavFileLike,
     100,
     None,
-    wav_hundred().await
-))]
-#[cfg_attr(target_os = "android", case::wav_android_mmap(
+    wav_hundred().await)]
+#[case::wav_android_mmap(platform = android,
     false,
     DecoderBackend::default(),
     SeekAudioFixture::WavFileLike,
     100,
     None,
-    wav_hundred().await
-))]
-#[cfg_attr(not(target_os = "android"), case::wav_symphonia_full_cache(
-    false,
+    wav_hundred().await)]
+#[case::wav_symphonia_full_cache(platform = not(android), false,
     DecoderBackend::Symphonia,
     SeekAudioFixture::WavFileLike,
     48,
     Some(56),
-    wav_forty_eight().await
-))]
-#[cfg_attr(target_os = "android", case::wav_android_full_cache(
+    wav_forty_eight().await)]
+#[case::wav_android_full_cache(platform = android,
     false,
     DecoderBackend::default(),
     SeekAudioFixture::WavFileLike,
     48,
     Some(56),
-    wav_forty_eight().await
-))]
-#[cfg_attr(not(target_os = "android"), case::flac_fmp4_symphonia_ephemeral(
-    true,
+    wav_forty_eight().await)]
+#[case::flac_fmp4_symphonia_ephemeral(platform = not(android), true,
     DecoderBackend::Symphonia,
     SeekAudioFixture::FlacFmp4,
     100,
     Some(110),
-    flac_hundred().await
-))]
-#[cfg_attr(target_os = "android", case::flac_fmp4_android_ephemeral(
+    flac_hundred().await)]
+#[case::flac_fmp4_android_ephemeral(platform = android,
     true,
     DecoderBackend::default(),
     SeekAudioFixture::FlacFmp4,
     100,
     Some(110),
-    flac_hundred().await
-))]
-#[cfg_attr(not(target_os = "android"), case::flac_fmp4_symphonia_mmap(
-    false,
+    flac_hundred().await)]
+#[case::flac_fmp4_symphonia_mmap(platform = not(android), false,
     DecoderBackend::Symphonia,
     SeekAudioFixture::FlacFmp4,
     100,
     None,
-    flac_hundred().await
-))]
-#[cfg_attr(target_os = "android", case::flac_fmp4_android_mmap(
+    flac_hundred().await)]
+#[case::flac_fmp4_android_mmap(platform = android,
     false,
     DecoderBackend::default(),
     SeekAudioFixture::FlacFmp4,
     100,
     None,
-    flac_hundred().await
-))]
-#[cfg_attr(
-    any(target_os = "macos", target_os = "ios"),
-    case::wav_apple_mmap(
-        false,
+    flac_hundred().await)]
+#[case::wav_apple_mmap(platform = apple, false,
         DecoderBackend::Apple,
         SeekAudioFixture::WavFileLike,
         100,
         None,
         wav_hundred().await
-    )
-)]
+    )]
 async fn stress_seek_audio_hls(
     #[case] ephemeral: bool,
     #[case] backend: DecoderBackend,
@@ -714,7 +691,7 @@ async fn stress_seek_audio_hls(
         .initial_abr_mode(AbrMode::manual(0))
         .build();
 
-    let config = kithara::play::TrackConfig::for_audio(
+    let config = (
         AudioConfig::<Hls<TestPools>>::for_stream(hls_config)
             .media_info(fixture.media_info())
             .decoder(
@@ -723,9 +700,8 @@ async fn stress_seek_audio_hls(
                     .build(),
             )
             .build(),
-    )
-    .block_on_underrun(true)
-    .build();
+        TrackConfig::builder().block_on_underrun(true).build(),
+    );
     let trace = usdt_trace::scope();
 
     let mut audio = kithara_integration_tests::mock::load_audio(&worker, config)

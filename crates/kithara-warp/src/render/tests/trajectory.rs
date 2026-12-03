@@ -371,12 +371,14 @@ fn a_source_discontinuity_rebases_an_approach_at_its_reached_rate() {
         .expect("exact postseek phase");
     let after = trajectory.span(50, rate, 128).expect("after backward seek");
     assert_eq!(after.source_ratio_at(0), Some(position));
-    let expected_curve = ExponentialApproach::new(
-        first.rate_at(97.0).expect("independent reached rate"),
-        first.target(),
-        first.time_constant(),
-    )
-    .expect("remaining approach");
+    let expected_curve = first
+        .resumed(97)
+        .expect("the course entered at the discontinuity");
+    assert_eq!(
+        expected_curve.rate_at(0.0),
+        first.rate_at(97.0),
+        "the rebased course starts at the independent reached rate"
+    );
     let expected = kithara_signal::SourceSpan::approaching(
         position.0,
         position.1,
@@ -538,5 +540,52 @@ fn invalid_analytic_segment_order_rejects_without_replacing_the_speed() {
         );
         assert_eq!(trajectory.speed().expect("unchanged speed"), 1.0);
         assert!(trajectory.constant_unity());
+    }
+}
+
+#[kithara::test]
+fn cached_speed_bounds_and_linear_at_offset_match_advance_by() {
+    let rate = NonZeroU32::new(44_100).expect("sr");
+    let mut t = Trajectory::new(1.0);
+    assert_eq!(t.speed_bounds(), (1.0, 1.0));
+    let steps = SpeedCurve::Steps(vec![(0, 0.75), (64, 1.25), (190, 0.5), (500, 1.5)].into());
+    t.replace(steps).expect("steps");
+    assert_eq!(t.speed_bounds(), (0.5, 1.5));
+    assert!(t.replace(SpeedCurve::Constant(9.0)).is_err());
+    assert_eq!(t.speed_bounds(), (0.5, 1.5));
+    for offset in [0, 1, 63, 64, 65, 189, 190, 191, 499, 500, 1_200] {
+        let mut cursor = t.clone();
+        cursor.advance_by(500, rate, offset).expect("advance_by");
+        let expected = cursor.span(500, rate, 1).expect("span").source_ratio_at(0);
+        assert_eq!(t.at_offset(500, rate, offset).ok(), expected);
+    }
+    t.replace(SpeedCurve::Constant(1.375)).expect("constant");
+    assert_eq!(t.speed_bounds(), (1.375, 1.375));
+    for offset in [0, 1, 257, 10_000] {
+        let span = t
+            .span(1_024, rate, usize::try_from(offset.max(1)).expect("usize"))
+            .expect("span");
+        assert_eq!(
+            t.at_offset(1_024, rate, offset).ok(),
+            span.source_ratio_at(offset)
+        );
+    }
+}
+
+#[kithara::test]
+fn binary_fraction_reduction_matches_rational_identities() {
+    let cases = [
+        (1u128 << 40, 1u128 << 41, (1u128, 2u128)),
+        (0, 123_456, (0, 1)),
+        (
+            3 * 7 * 11 * (1u128 << 50),
+            3 * 13 * 11 * (1u128 << 48),
+            (28, 13),
+        ),
+        (u128::from(u64::MAX) * 3, u128::from(u64::MAX) * 5, (3, 5)),
+    ];
+    for (num, den, expected) in cases {
+        let fraction = Fraction::new(num, den).expect("valid");
+        assert_eq!((fraction.numerator, fraction.denominator.get()), expected);
     }
 }

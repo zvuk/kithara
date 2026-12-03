@@ -1,12 +1,13 @@
-use std::{cell::RefCell, collections::HashMap};
+use std::{cell::RefCell, collections::HashMap, ops::Range};
 
 use iced::{
     Color, Font, Point, Radians, Rectangle, Size,
     advanced::{
         graphics::{Gradient, gradient::Linear},
-        image::{Handle, Image as IcedImage},
+        image::{FilterMethod, Handle, Image as IcedImage},
     },
     font::{Family, Stretch, Style, Weight},
+    gradient::ColorStop,
     widget::canvas::{
         Fill, Frame, Path, Stroke as IcedStroke, fill,
         fill::Rule,
@@ -14,7 +15,7 @@ use iced::{
         stroke::{LineCap as IcedCap, LineJoin as IcedJoin},
     },
 };
-use kithara_test_macros as kithara;
+use kithara_platform::sync::{Arc as Shared, Weak};
 use skrifa::{
     FontRef, GlyphId,
     instance::{LocationRef, NormalizedCoord, Size as FontSize},
@@ -68,26 +69,78 @@ pub(crate) fn replay_ordered(list: &DrawList, frame: &mut Frame, resources: &Tex
 /// be told the one its caller opened: read back off the frame it would say
 /// `0, 0`, and a posed control — one whose drawing the pose carried above or
 /// left of its box — would lose exactly the part that left.
-pub(crate) fn replay_ordered_in(
-    list: &DrawList,
-    frame: &mut Frame,
-    resources: &TextResources,
-    region: Rect,
-) {
+fn replay_ordered_in(list: &DrawList, frame: &mut Frame, resources: &TextResources, region: Rect) {
     if let Err(error) = <IcedBackend<'_> as Backend>::CAPS.accepts(Needs::from(list)) {
         tracing::error!(%error, "the iced backend refused a draw list it cannot draw");
         return;
     }
-    ordered(list, frame, resources, region);
+    ordered(list.commands(), frame, resources, region);
 }
 
-fn ordered(list: &DrawList, frame: &mut Frame, resources: &TextResources, bounds: Rect) {
+/// Splits `list` into contiguous command slices so an image never shares an
+/// iced layer with non-image commands that follow it.
+///
+/// Inside one iced layer, `iced_wgpu` draws every mesh before every image;
+/// starting a fresh layer when non-image geometry follows an image keeps the
+/// draw order identical to the neutral list and to Vello.
+pub(crate) fn layer_ranges(list: &DrawList) -> Vec<Range<usize>> {
+    if let Err(error) = <IcedBackend<'_> as Backend>::CAPS.accepts(Needs::from(list)) {
+        tracing::error!(%error, "the iced backend refused a draw list it cannot draw");
+        return Vec::new();
+    }
+    let commands = list.commands();
+    let mut ranges: Vec<Range<usize>> = Vec::new();
+    let mut start = 0;
+    let mut saw_image = false;
+    for (index, command) in commands.iter().enumerate() {
+        let has_image = command_has_image(command);
+        let has_mesh = command_has_mesh(command);
+        if saw_image && has_mesh && index > start {
+            ranges.push(start..index);
+            start = index;
+            saw_image = false;
+        }
+        saw_image |= has_image;
+    }
+    if start < commands.len() {
+        ranges.push(start..commands.len());
+    }
+    ranges
+}
+
+/// Replays one slice of a validated [`DrawList`] into `frame` in order.
+pub(crate) fn replay_slice_ordered_in(
+    commands: &[DrawCmd],
+    frame: &mut Frame,
+    resources: &TextResources,
+    region: Rect,
+) {
+    ordered(commands, frame, resources, region);
+}
+
+fn command_has_image(command: &DrawCmd) -> bool {
+    match command {
+        DrawCmd::Image { .. } => true,
+        DrawCmd::Clip { list, .. } => list.commands().iter().any(command_has_image),
+        DrawCmd::Fill { .. } | DrawCmd::Stroke { .. } | DrawCmd::Text { .. } => false,
+    }
+}
+
+fn command_has_mesh(command: &DrawCmd) -> bool {
+    match command {
+        DrawCmd::Fill { .. } | DrawCmd::Stroke { .. } | DrawCmd::Text { .. } => true,
+        DrawCmd::Clip { list, .. } => list.commands().iter().any(command_has_mesh),
+        DrawCmd::Image { .. } => false,
+    }
+}
+
+fn ordered(commands: &[DrawCmd], frame: &mut Frame, resources: &TextResources, bounds: Rect) {
     let mut run: Vec<&DrawCmd> = Vec::new();
-    for command in list.commands() {
+    for command in commands {
         if let DrawCmd::Clip { region, list } = command {
             flush(&mut run, frame, resources, bounds);
             frame.with_clip(region_of(*region), |frame| {
-                ordered(list, frame, resources, *region);
+                ordered(list.commands(), frame, resources, *region);
             });
         } else {
             run.push(command);
@@ -127,16 +180,34 @@ fn flush(run: &mut Vec<&DrawCmd>, frame: &mut Frame, resources: &TextResources, 
 /// every frame. One handle per picture is kept here instead — a rasteriser-side
 /// memo of what has already been uploaded, keyed by the identity the neutral
 /// list carries, and holding nothing the document can see.
+struct UploadedHandle {
+    pixels: Weak<[u8]>,
+    handle: Handle,
+}
+
 fn handle(image: &Image) -> Option<Handle> {
     thread_local! {
-        static UPLOADED: RefCell<HashMap<ImageId, Handle>> = RefCell::new(HashMap::new());
+        static UPLOADED: RefCell<HashMap<ImageId, UploadedHandle>> =
+            RefCell::new(HashMap::new());
     }
     let rgba = image.rgba()?;
+    let weak = Shared::downgrade(rgba);
     Some(UPLOADED.with_borrow_mut(|uploaded| {
-        uploaded
-            .entry(image.id().clone())
-            .or_insert_with(|| Handle::from_rgba(image.width(), image.height(), rgba.to_vec()))
-            .clone()
+        if let Some(entry) = uploaded.get(image.id())
+            && entry.pixels.ptr_eq(&weak)
+        {
+            return entry.handle.clone();
+        }
+        uploaded.retain(|_, entry| entry.pixels.strong_count() > 0);
+        let handle = Handle::from_rgba(image.width(), image.height(), rgba.to_vec());
+        uploaded.insert(
+            image.id().clone(),
+            UploadedHandle {
+                pixels: weak,
+                handle: handle.clone(),
+            },
+        );
+        handle
     }))
 }
 
@@ -160,7 +231,7 @@ impl Backend for IcedBackend<'_> {
     };
 
     fn clip(&mut self, region: Rect, list: &DrawList) {
-        ordered(list, self.frame, self.resources, region);
+        ordered(list.commands(), self.frame, self.resources, region);
     }
 
     fn fill(&mut self, geom: &Geom, paint: Paint) {
@@ -194,15 +265,16 @@ impl Backend for IcedBackend<'_> {
         };
         self.frame.draw_image(
             region_of(rect),
-            IcedImage::new(handle).rotation(Radians(turn)),
+            IcedImage::new(handle)
+                .filter_method(FilterMethod::Linear)
+                .snap(false)
+                .rotation(Radians(turn)),
         );
     }
 
     fn stroke(&mut self, geom: &Geom, color: Rgba, pen: Pen) {
         self.frame.stroke(&path(geom), stroke(color, pen));
     }
-
-    #[kithara::measure(label = "iced.text.run")]
     fn text(&mut self, run: &GlyphRun, _content: &str, transform: Transform, color: Rgba) {
         let resources = self.resources;
         let path = Path::new(|builder| {
@@ -237,8 +309,6 @@ impl Backend for IcedBackend<'_> {
         self.frame.fill(&path, Color::from(color));
     }
 }
-
-#[kithara::measure(label = "iced.text.outline")]
 fn draw_segment(
     builder: &mut Builder,
     segment: &GlyphSegment,
@@ -299,8 +369,11 @@ fn style(paint: Paint) -> Option<fill::Style> {
     match paint {
         Paint::Linear { from, stops, to } => {
             let mut gradient = Linear::new(from.into(), to.into());
-            for stop in stops.as_slice() {
-                gradient = gradient.add_stop(stop.offset, Color::from(stop.color));
+            for (slot, stop) in gradient.stops.iter_mut().zip(stops.as_slice()) {
+                *slot = Some(ColorStop {
+                    offset: stop.offset,
+                    color: Color::from(stop.color),
+                });
             }
             Some(fill::Style::Gradient(Gradient::Linear(gradient)))
         }

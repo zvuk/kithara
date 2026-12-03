@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+
 use num_traits::cast::AsPrimitive;
 
 use super::{
@@ -5,20 +7,21 @@ use super::{
     overlay::{Overlay, OverlayPalette},
     paint::{WavePaint, WavePalette},
     snapshot::{OverlayData, WaveformData},
+    strips::WaveStrips,
 };
 use crate::{
     draw::{DrawListBuilder, Rect, Rgba},
     hosts::model::derived,
     module::WaveStyle,
-    render::{ReadValue, Reads, Skin, WaveformView, Zoom},
+    render::{ReadValue, Reads, Skin, WaveformView, Zoom, theme::RenderPalette},
     shaping::TextContext,
-    skin::WaveSkin,
+    skin::{ColorRole, WaveSkin},
 };
 
 /// The waveform a deck shows: the track's shape, where the playhead is in it,
 /// and — on the hero wave — the panel naming what is loaded.
-#[derive(Clone, PartialEq)]
 pub(crate) struct Wave {
+    render_palette: kithara_platform::sync::Arc<RenderPalette>,
     overlay_palette: OverlayPalette,
     background: Rgba,
     border: Rgba,
@@ -27,7 +30,41 @@ pub(crate) struct Wave {
     cue_text: Rgba,
     palette: WavePalette,
     metrics: WaveSkin,
+    strips: RefCell<WaveStrips>,
     pub(crate) style: WaveStyle,
+}
+
+impl Clone for Wave {
+    fn clone(&self) -> Self {
+        Self {
+            render_palette: kithara_platform::sync::Arc::clone(&self.render_palette),
+            overlay_palette: self.overlay_palette,
+            background: self.background,
+            border: self.border,
+            cache_strip: self.cache_strip,
+            cue_badge: self.cue_badge,
+            cue_text: self.cue_text,
+            palette: self.palette,
+            metrics: self.metrics,
+            strips: RefCell::default(),
+            style: self.style,
+        }
+    }
+}
+
+impl PartialEq for Wave {
+    fn eq(&self, other: &Self) -> bool {
+        self.render_palette == other.render_palette
+            && self.overlay_palette == other.overlay_palette
+            && self.background == other.background
+            && self.border == other.border
+            && self.cache_strip == other.cache_strip
+            && self.cue_badge == other.cue_badge
+            && self.cue_text == other.cue_text
+            && self.palette == other.palette
+            && self.metrics == other.metrics
+            && self.style == other.style
+    }
 }
 
 /// What the wave is handed each frame.
@@ -45,6 +82,7 @@ impl Wave {
     pub(crate) fn new(style: WaveStyle, skin: &Skin) -> Self {
         Self {
             style,
+            render_palette: kithara_platform::sync::Arc::clone(&skin.palette),
             background: skin.rgba(skin.wave.background),
             border: skin.rgba(skin.wave.frame.border),
             cache_strip: Rgba {
@@ -54,6 +92,7 @@ impl Wave {
             cue_badge: skin.rgba(skin.wave.cue_badge_background),
             cue_text: skin.rgba(skin.wave.cue_badge_text.color),
             metrics: skin.wave,
+            strips: RefCell::default(),
             overlay_palette: overlay_palette(skin),
             palette: WavePalette {
                 coverage: CoveragePalette {
@@ -67,6 +106,8 @@ impl Wave {
                 band_low: skin.rgba(skin.wave.band_low_color),
                 band_mid: skin.rgba(skin.wave.band_mid_color),
                 band_high: skin.rgba(skin.wave.band_high_color),
+                band_low_mid: skin.rgba(skin.wave.band_low_mid_color),
+                band_high_mid: skin.rgba(skin.wave.band_high_mid_color),
             },
         }
     }
@@ -88,13 +129,19 @@ impl Wave {
                 key: &overlay.key,
                 remain: &overlay.remain,
                 badge: &overlay.badge,
-                palette: self.overlay_palette,
+                palette: OverlayPalette {
+                    key: overlay
+                        .key_color
+                        .map_or(self.overlay_palette.key, |role| self.render_palette[role]),
+                    ..self.overlay_palette
+                },
             }),
             palette: self.palette,
             progress: data.progress,
             style: self.style,
             waveform: data.waveform.as_ref().map(|waveform| WaveformView {
                 buckets: &waveform.buckets,
+                bands: waveform.bands,
                 revision: waveform.revision,
                 beats: &waveform.beats,
                 downbeats: &waveform.downbeats,
@@ -115,7 +162,38 @@ impl Wave {
         bounds: Rect,
         show_overlay: bool,
     ) {
-        self.face(data).paint(list, text, bounds, show_overlay);
+        self.paint_at_scale(list, text, data, bounds, show_overlay, 1.0);
+    }
+
+    pub(crate) fn paint_at_scale(
+        &self,
+        list: &mut DrawListBuilder,
+        text: &mut TextContext,
+        data: &Drawn,
+        bounds: Rect,
+        show_overlay: bool,
+        scale: f32,
+    ) {
+        let mut strips = self.strips.borrow_mut();
+        self.face(data)
+            .paint_with_strips(list, text, bounds, show_overlay, scale, &mut strips);
+    }
+
+    pub(crate) fn paint_with_strips(
+        &self,
+        canvas: &mut super::hero::HeroCanvas<'_>,
+        data: &Drawn,
+        bounds: Rect,
+        show_overlay: bool,
+    ) {
+        self.face(data).paint_with_strips(
+            canvas.list,
+            canvas.text,
+            bounds,
+            show_overlay,
+            canvas.scale,
+            canvas.strips,
+        );
     }
 }
 
@@ -144,29 +222,40 @@ impl Drawn {
         };
         Self {
             cached: cached_extent(reads, scope, progress),
-            overlay: (style == WaveStyle::Hero).then(|| OverlayData {
-                art: read_art(reads, scope),
-                title: read_text(reads, &derived("deck.track.title", scope))
-                    .filter(|title| !title.is_empty())
-                    .unwrap_or("No track loaded")
-                    .to_owned(),
-                artist: read_text(reads, &derived("deck.track.source_kind", scope))
-                    .unwrap_or("no source")
-                    .to_owned(),
-                bpm: waveform
+            overlay: (style == WaveStyle::Hero).then(|| {
+                let bpm = waveform
                     .and_then(|view| view.bpm)
-                    .map_or_else(|| Self::EM_DASH.to_owned(), |value| format!("{value:.2}")),
-                key: read_text(reads, &derived("deck.track.key", scope))
-                    .unwrap_or(Self::EM_DASH)
-                    .to_owned(),
-                remain: read_text(reads, &derived("deck.playback.remain", scope))
-                    .unwrap_or(Self::EM_DASH)
-                    .to_owned(),
-                badge: badge.unwrap_or_default().to_owned(),
+                    .map_or_else(|| Self::EM_DASH.to_owned(), |value| format!("{value:.2}"));
+                OverlayData::read(reads, scope, bpm, badge.unwrap_or_default().to_owned())
             }),
             progress,
             waveform: waveform.map(WaveformData::from),
             zoom: zoom.into(),
+        }
+    }
+}
+
+impl OverlayData {
+    pub(crate) fn read(reads: &dyn Reads, scope: &str, bpm: String, badge: String) -> Self {
+        Self {
+            art: read_art(reads, scope),
+            title: read_text(reads, &derived("deck.track.title", scope))
+                .filter(|title| !title.is_empty())
+                .unwrap_or("No track loaded")
+                .to_owned(),
+            artist: read_text(reads, &derived("deck.track.source_kind", scope))
+                .unwrap_or("no source")
+                .to_owned(),
+            bpm,
+            key_color: track_key_color(reads, scope),
+            key: read_text(reads, &derived("deck.track.key", scope))
+                .filter(|key| !key.is_empty())
+                .unwrap_or(Drawn::EM_DASH)
+                .to_owned(),
+            remain: read_text(reads, &derived("deck.playback.remain", scope))
+                .unwrap_or(Drawn::EM_DASH)
+                .to_owned(),
+            badge,
         }
     }
 }
@@ -209,14 +298,21 @@ pub(crate) fn cached_extent(reads: &dyn Reads, scope: &str, progress: f32) -> f3
     }
 }
 
-pub(crate) fn read_text<'a>(reads: &'a dyn Reads, endpoint: &str) -> Option<&'a str> {
+fn track_key_color(reads: &dyn Reads, scope: &str) -> Option<ColorRole> {
+    match reads.get(&derived("deck.track.key_color", scope)) {
+        Some(ReadValue::Color(role)) => Some(role),
+        _ => None,
+    }
+}
+
+fn read_text<'a>(reads: &'a dyn Reads, endpoint: &str) -> Option<&'a str> {
     match reads.get(endpoint) {
         Some(ReadValue::Text(value)) => Some(value),
         _ => None,
     }
 }
 
-pub(crate) fn read_art(reads: &dyn Reads, scope: &str) -> Option<crate::draw::Image> {
+fn read_art(reads: &dyn Reads, scope: &str) -> Option<crate::draw::Image> {
     match reads.get(&derived("deck.track.artwork", scope)) {
         Some(ReadValue::Image(image)) => Some(image.clone()),
         _ => None,
@@ -233,7 +329,7 @@ pub(crate) mod tests {
         builtin,
         draw::{DrawCmd, DrawListBuilder, Geom, Image, ImageId, Paint, Pt, Rgba},
         ids::SourceUri,
-        render::{ReadValue, Reads, WaveBucket, WaveformView},
+        render::{ReadValue, Reads, WaveBands, WaveBucket, WaveformView},
         shaping::TextContext,
         skin::parse_skin_over,
     };
@@ -284,6 +380,7 @@ pub(crate) mod tests {
             let endpoint = endpoint.split_once('@').map_or(endpoint, |(id, _)| id);
             match endpoint {
                 "deck.playback.waveform" => Some(ReadValue::Waveform(WaveformView {
+                    bands: WaveBands::Three,
                     buckets: &self.buckets,
                     revision: 0,
                     beats: &[0.25],
@@ -296,7 +393,7 @@ pub(crate) mod tests {
                 "deck.playback.position_normalized" => Some(ReadValue::Scalar(0.3)),
                 "deck.track.title" => Some(ReadValue::Text("Track")),
                 "deck.track.source_kind" => Some(ReadValue::Text("Source")),
-                "deck.track.key" => Some(ReadValue::Text("8A")),
+                "deck.track.key" => Some(ReadValue::Text("4m")),
                 "deck.playback.remain" => Some(ReadValue::Text("-01:00")),
                 _ => None,
             }
@@ -307,14 +404,12 @@ pub(crate) mod tests {
         WaveReads {
             buckets: [
                 WaveBucket {
-                    low: 0.25,
-                    mid: 0.5,
-                    high: 0.75,
+                    left: [64, 128, 128, 191],
+                    right: [64, 128, 128, 191],
                 },
                 WaveBucket {
-                    low: 0.75,
-                    mid: 0.5,
-                    high: 0.25,
+                    left: [191, 128, 128, 64],
+                    right: [191, 128, 128, 64],
                 },
             ],
         }
@@ -487,16 +582,16 @@ pub(crate) mod tests {
                 ..
             }
         )));
-        let grid = Rgba {
+        let grid = super::super::strips::rgba_bytes(Rgba {
             a: skin.wave.grid_alpha,
             ..skin.rgba(skin.wave.grid_color)
-        };
+        });
         assert!(list.commands().iter().any(|command| matches!(
             command,
-            DrawCmd::Fill {
-                geom: Geom::Rect(rect),
-                paint: Paint::Solid(found),
-            } if *found == grid && rect.h > rect.w
+            DrawCmd::Image { image, .. }
+                if image
+                    .rgba()
+                    .is_some_and(|rgba| rgba.as_chunks::<4>().0.contains(&grid))
         )));
         assert!(list.commands().iter().any(|command| matches!(
             command,
@@ -570,5 +665,74 @@ pub(crate) mod tests {
             .expect("the patched document resolves");
 
         assert_eq!(playhead_color(&skin), skin.palette.danger);
+    }
+
+    #[kithara::test]
+    fn the_hero_strip_colours_open_key_labels_and_draws_an_empty_or_absent_key_as_a_dash() {
+        struct StripKeyReads(Option<&'static str>);
+
+        impl Reads for StripKeyReads {
+            fn get(&self, endpoint: &str) -> Option<ReadValue<'_>> {
+                match endpoint {
+                    "deck.track.key@deck=a" => Some(ReadValue::Text(self.0?)),
+                    "deck.track.key_color@deck=a" if self.0 == Some("11d") => {
+                        Some(ReadValue::Color(crate::skin::ColorRole::Key11d))
+                    }
+                    _ => None,
+                }
+            }
+        }
+
+        let skin = builtin::skin();
+        let painter = Wave::new(WaveStyle::Hero, skin);
+        let bounds = Rect {
+            h: 120.0,
+            w: 640.0,
+            x: 0.0,
+            y: 0.0,
+        };
+        let drawn_key = |data: &Drawn| {
+            let mut text = TextContext::from(skin.text_resources.as_ref());
+            let mut list = DrawListBuilder::default();
+            painter.paint(&mut list, &mut text, data, bounds, true);
+            list.finish()
+                .commands()
+                .iter()
+                .filter_map(|command| match command {
+                    DrawCmd::Text { content, color, .. } => Some((content.to_string(), *color)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+
+        let known = Drawn::read(
+            WaveStyle::Hero,
+            1.0,
+            Some("A"),
+            None,
+            &StripKeyReads(Some("11d")),
+            "@deck=a",
+        );
+        assert!(
+            drawn_key(&known).contains(&("11d".to_owned(), skin.palette.key_11d)),
+            "11d must paint in key_11d"
+        );
+
+        let fallback = skin.rgba(skin.wave.overlay.key_color);
+        for missing in [None, Some("")] {
+            let reads = StripKeyReads(missing);
+            let immediate = Drawn::read(WaveStyle::Hero, 1.0, Some("A"), None, &reads, "@deck=a");
+            assert_eq!(
+                immediate
+                    .overlay
+                    .as_ref()
+                    .map(|overlay| overlay.key.as_str()),
+                Some(Drawn::EM_DASH),
+            );
+            assert!(
+                drawn_key(&immediate).contains(&(Drawn::EM_DASH.to_owned(), fallback)),
+                "missing {missing:?} must paint a dash in the overlay key_color"
+            );
+        }
     }
 }

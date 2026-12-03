@@ -2,8 +2,8 @@ use kithara_stream::id3v2_tag_len;
 
 pub(super) mod consts {
     pub(super) const MPEG_HEADER_LEN: usize = 4;
-    pub(super) const SYNC_MASK: u32 = 0xFFE0_0000;
-    pub(super) const SYNC_VALUE: u32 = 0xFFE0_0000;
+    pub(super) const SYNC_MASK: u32 = 0xffe0_0000;
+    pub(super) const SYNC_VALUE: u32 = 0xffe0_0000;
     pub(in crate::gapless) const LAME_TRIM_SPAN: usize = MPEG_HEADER_LEN + 32 + 120 + 24;
 }
 
@@ -12,6 +12,8 @@ pub(super) mod consts {
 pub(crate) struct LameTrim {
     pub(crate) enc_delay: u32,
     pub(crate) enc_padding: u32,
+    /// Rate of the stream the counts are in, from the tag's frame header.
+    pub(crate) sample_rate: u32,
 }
 
 /// Read raw `enc_delay`/`enc_padding` from a Xing/Info+LAME tag in `data`.
@@ -28,15 +30,17 @@ pub(crate) fn read_lame_trim(data: &[u8]) -> Option<LameTrim> {
     }
     let trim_word = u32::from_be_bytes([0, lame[21], lame[22], lame[23]]);
     let enc_delay = trim_word >> 12;
-    let enc_padding = trim_word & 0xFFF;
+    let enc_padding = trim_word & 0xfff;
     Some(LameTrim {
         enc_delay,
         enc_padding,
+        sample_rate: tag.sample_rate,
     })
 }
 struct XingTag<'a> {
     tag: &'a [u8],
     flags: u32,
+    sample_rate: u32,
 }
 
 fn read_xing_tag(data: &[u8]) -> Option<XingTag<'_>> {
@@ -63,7 +67,11 @@ fn read_xing_tag(data: &[u8]) -> Option<XingTag<'_>> {
         return None;
     }
     let flags = u32::from_be_bytes([tag[4], tag[5], tag[6], tag[7]]);
-    Some(XingTag { tag, flags })
+    Some(XingTag {
+        tag,
+        flags,
+        sample_rate: header.sample_rate,
+    })
 }
 
 fn xing_lame_cursor(flags: u32) -> Option<usize> {
@@ -113,6 +121,7 @@ pub(super) fn skip_id3v2(data: &[u8]) -> usize {
 struct FrameHeader {
     side_info_mono: bool,
     samples_per_frame: u32,
+    sample_rate: u32,
 }
 
 fn parse_header(word: u32) -> Option<FrameHeader> {
@@ -121,16 +130,19 @@ fn parse_header(word: u32) -> Option<FrameHeader> {
     if layer_bits != 0b01 {
         return None;
     }
-    let samples_per_frame = match version_bits {
-        0b11 => 1152,
-        0b10 | 0b00 => 576,
+    let (samples_per_frame, rates) = match version_bits {
+        0b11 => (1152, [44_100, 48_000, 32_000]),
+        0b10 => (576, [22_050, 24_000, 16_000]),
+        0b00 => (576, [11_025, 12_000, 8_000]),
         _ => return None,
     };
+    let sample_rate = *rates.get(usize::try_from((word >> 10) & 0x3).ok()?)?;
     let channel_mode = (word >> 6) & 0x3;
     let mono = channel_mode == 0b11;
     Some(FrameHeader {
         samples_per_frame,
         side_info_mono: mono,
+        sample_rate,
     })
 }
 
@@ -151,22 +163,22 @@ mod tests {
 
     fn build_mpeg1_stereo_xing(enc_delay: u32, enc_padding: u32) -> Vec<u8> {
         let mut buf = vec![0u8; 384];
-        buf[0] = 0xFF;
-        buf[1] = 0xFB;
+        buf[0] = 0xff;
+        buf[1] = 0xfb;
         buf[2] = 0x90;
         buf[3] = 0x00;
         let tag_off = 36;
         buf[tag_off..tag_off + 4].copy_from_slice(b"Xing");
-        buf[tag_off + 4..tag_off + 8].copy_from_slice(&0x0000_000Fu32.to_be_bytes());
+        buf[tag_off + 4..tag_off + 8].copy_from_slice(&0x0000_000fu32.to_be_bytes());
         buf[tag_off + 8..tag_off + 12].copy_from_slice(&100u32.to_be_bytes());
         buf[tag_off + 12..tag_off + 16].copy_from_slice(&38400u32.to_be_bytes());
         buf[tag_off + 116..tag_off + 120].copy_from_slice(&0u32.to_be_bytes());
         let lame_off = tag_off + 120;
         buf[lame_off..lame_off + 4].copy_from_slice(b"LAME");
-        let trim = (enc_delay << 12) | (enc_padding & 0xFFF);
-        buf[lame_off + 21] = ((trim >> 16) & 0xFF) as u8;
-        buf[lame_off + 22] = ((trim >> 8) & 0xFF) as u8;
-        buf[lame_off + 23] = (trim & 0xFF) as u8;
+        let trim = (enc_delay << 12) | (enc_padding & 0xfff);
+        buf[lame_off + 21] = ((trim >> 16) & 0xff) as u8;
+        buf[lame_off + 22] = ((trim >> 8) & 0xff) as u8;
+        buf[lame_off + 23] = (trim & 0xff) as u8;
         buf
     }
 
@@ -176,11 +188,12 @@ mod tests {
         let lame = read_lame_trim(&buf).expect("BUG: lame");
         assert_eq!(lame.enc_delay, 576);
         assert_eq!(lame.enc_padding, 960);
+        assert_eq!(lame.sample_rate, 44_100);
     }
 
     #[kithara::test(native, flash(false))]
     fn returns_none_when_tag_missing() {
-        let buf = vec![0xFF, 0xFB, 0x90, 0x00, 0, 0, 0, 0];
+        let buf = vec![0xff, 0xfb, 0x90, 0x00, 0, 0, 0, 0];
         assert!(read_lame_trim(&buf).is_none());
     }
 }

@@ -1,29 +1,32 @@
-use std::num::{NonZeroU32, NonZeroU64, NonZeroU128};
+use std::{
+    cell::RefCell,
+    collections::{HashSet, VecDeque},
+    num::{NonZeroU32, NonZeroU64, NonZeroU128},
+};
 
 use kithara_abr::AbrHandle;
-use kithara_audio::TrackFailureKind;
-use kithara_command::{Rejection, Seq, When};
+use kithara_command::{Receipt, Sender, Seq, When};
 use kithara_decode::TrackMetadata;
 use kithara_events::TrackId;
 use kithara_platform::time::Duration;
 use kithara_render::{
-    CrossfadeSettings, LaneCommand, LaneFrame,
+    CrossfadeSettings, LaneCommand, LaneFrame, LaneId, LaneProtocol, LaneTarget, PcmReceiver,
     bridge::{FadeDir, PlaybackFault, Slot, SlotMark, TrackClock},
 };
 use kithara_signal::{AudioChunkInfo, FrameCount, SegmentId, SessionFrame};
 use kithara_sync::SpeedCurve;
 
 use super::super::settings::TrackSettingsChange;
-use crate::{OpenedTrack, PlayError, ResourceLoad};
+use crate::{ResourceLoad, Settled};
 
 /// A position in a track's media.
 pub type Position = Duration;
 
 /// What a track is told to do.
-pub enum TrackCommand<S> {
+pub enum TrackCommand {
     GainProgram(kithara_render::bridge::SlotGainProgram),
     Load {
-        item: ResourceLoad<S>,
+        item: ResourceLoad,
         position: Position,
     },
     Play {
@@ -47,6 +50,7 @@ pub enum TrackCommand<S> {
         at: SessionFrame,
     },
     Configure(TrackSettingsChange, When<SessionFrame>),
+    /// Replaces the speed programme and retires older dependent future programmes.
     SetSpeed {
         speed: SpeedCurve,
         at: When<SessionFrame>,
@@ -123,6 +127,8 @@ pub struct TrackSnapshot {
     pub position: Position,
     /// End of the track on the same media clock as its grid and cues.
     pub duration: Option<Duration>,
+    /// Source-cached coverage, independent of the rendered PCM frontier.
+    pub cached: Duration,
     pub abr: Option<AbrHandle>,
     pub metadata: TrackMetadata,
     pub mark: Option<SlotMark>,
@@ -145,6 +151,7 @@ impl std::fmt::Debug for TrackSnapshot {
             .field("speed", &self.speed)
             .field("position", &self.position)
             .field("duration", &self.duration)
+            .field("cached", &self.cached)
             .field("abr", &self.abr.is_some())
             .field("metadata", &self.metadata)
             .field("mark", &self.mark)
@@ -164,42 +171,160 @@ impl AsRef<Self> for TrackSnapshot {
     }
 }
 
+/// Where the track's media lies on its source's raw clock.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Extent {
+    /// End of the track on the media clock.
+    pub(super) duration: Option<Duration>,
+    /// Raw source time of content zero.
+    pub(super) media_origin: Option<Duration>,
+}
+
+impl Extent {
+    pub(super) fn of(source: Option<AudioChunkInfo>) -> Self {
+        Self {
+            duration: source.and_then(|info| info.media_end),
+            media_origin: source.and_then(|info| info.media_origin),
+        }
+    }
+}
+
+/// Admission and dispatcher retirement of one source channel.
+#[derive(Default)]
+pub(super) enum Lane {
+    #[default]
+    None,
+    Opening(Sender<LaneProtocol>),
+    Registered {
+        id: LaneId,
+        sender: Sender<LaneProtocol>,
+    },
+    RetiringOpen(Sender<LaneProtocol>),
+    Retiring {
+        id: LaneId,
+        sender: Sender<LaneProtocol>,
+        release: Option<Seq>,
+    },
+}
+
+impl Lane {
+    pub(super) fn sender(&self) -> Option<&Sender<LaneProtocol>> {
+        match self {
+            Self::Opening(sender) | Self::Registered { sender, .. } => Some(sender),
+            _ => None,
+        }
+    }
+
+    pub(super) fn sender_mut(&mut self) -> Option<&mut Sender<LaneProtocol>> {
+        match self {
+            Self::Opening(sender) | Self::Registered { sender, .. } => Some(sender),
+            _ => None,
+        }
+    }
+
+    pub(super) fn available(&self) -> usize {
+        self.sender().map_or(0, Sender::available)
+    }
+
+    pub(super) fn receipt(&mut self) -> Option<Receipt<LaneProtocol>> {
+        match self {
+            Self::None => None,
+            Self::Opening(sender)
+            | Self::Registered { sender, .. }
+            | Self::RetiringOpen(sender)
+            | Self::Retiring { sender, .. } => sender.receipts().next(),
+        }
+    }
+
+    pub(super) fn resident(&self) -> Option<LaneId> {
+        match self {
+            Self::Registered { id, .. } => Some(*id),
+            _ => None,
+        }
+    }
+
+    pub(super) fn loaded(&mut self, id: LaneId) {
+        *self = match std::mem::take(self) {
+            Self::Opening(sender) => Self::Registered { id, sender },
+            Self::RetiringOpen(sender) => Self::Retiring {
+                id,
+                sender,
+                release: None,
+            },
+            state => state,
+        };
+    }
+
+    pub(super) fn retire(&mut self) {
+        *self = match std::mem::take(self) {
+            Self::Opening(sender) => Self::RetiringOpen(sender),
+            Self::Registered { id, sender } => Self::Retiring {
+                id,
+                sender,
+                release: None,
+            },
+            state => state,
+        };
+    }
+
+    pub(super) fn retiring(&self) -> bool {
+        matches!(self, Self::RetiringOpen(_) | Self::Retiring { .. })
+    }
+
+    pub(super) fn release_needed(&self) -> Option<LaneId> {
+        match self {
+            Self::Retiring {
+                id, release: None, ..
+            } => Some(*id),
+            _ => None,
+        }
+    }
+
+    pub(super) fn release_seq(&self) -> Option<Seq> {
+        match self {
+            Self::Retiring { release, .. } => *release,
+            _ => None,
+        }
+    }
+
+    pub(super) fn releasing(&mut self, seq: Option<Seq>) {
+        if let Self::Retiring { release, .. } = self {
+            *release = seq;
+        }
+    }
+}
+
 pub(super) struct Loading {
     pub(super) seq: Seq,
-    pub(super) opened: Option<OpenedTrack>,
+    /// The opened source's consumer, until a deck batch takes it.
+    pub(super) opened: Option<Box<PcmReceiver>>,
     pub(super) speed: Option<(SpeedCurve, f32)>,
-}
-
-pub(super) struct Adoption {
-    pub(super) seq: Seq,
-    pub(super) caller: Seq,
-    pub(super) segment: SegmentId,
-    pub(super) parked: Option<(SegmentId, Position)>,
-    pub(super) cancelled: bool,
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct Attaching {
-    pub(super) seq: Option<Seq>,
-    pub(super) caller: Seq,
-    pub(super) at: When<SessionFrame>,
-    pub(super) replacement: bool,
-    pub(super) play: Option<When<SessionFrame>>,
-    pub(super) obsolete: bool,
 }
 
 pub(super) struct LaneOperation {
     pub(super) seq: Seq,
+    pub(super) basis: Vec<(LaneTarget, Option<Seq>)>,
+    /// Position inside the native batch.
+    pub(super) ordinal: usize,
     pub(super) when: When<LaneFrame>,
     pub(super) segment: SegmentId,
-    pub(super) session: Option<SessionFrame>,
     pub(super) command: LaneCommand,
-    pub(super) verdict: Option<Result<(), Rejection<TrackFailureKind>>>,
+    pub(super) applied: bool,
 }
 
 impl LaneOperation {
-    pub(super) fn applied(&self) -> Option<bool> {
-        self.verdict.map(|verdict| verdict.is_ok())
+    pub(super) fn is_projected(&self, current: &HashSet<Seq>) -> bool {
+        self.applied || self.basis.is_empty() || current.contains(&self.seq)
+    }
+
+    pub(super) fn frame_for(&self, segment: SegmentId) -> Option<u64> {
+        match self.command {
+            LaneCommand::Segment { id, .. } if id == segment => Some(0),
+            _ => match self.when {
+                When::At(at) if at.segment == segment => Some(at.frame),
+                _ => None,
+            },
+        }
     }
 }
 
@@ -227,11 +352,6 @@ pub(super) struct PlaybackOperation {
     pub(super) transparent: Option<Seq>,
 }
 
-pub(super) type SpeedAnswer = (
-    Seq,
-    Result<(LaneFrame, Option<SessionFrame>), Rejection<PlayError>>,
-);
-
 pub(super) enum Configuring {
     Apply(TrackSettingsChange),
     Unchanged,
@@ -248,13 +368,95 @@ pub(super) struct EndPlan {
     pub(super) endpoint: (u128, NonZeroU128),
     pub(super) speed: u32,
     pub(super) sample_rate: NonZeroU32,
-    pub(super) commands: Vec<(u64, Seq)>,
+    pub(super) declick: FrameCount,
 }
 
 /// The lane frame where the source reaches its endpoint under one plan.
 pub(super) struct ProjectedEnd {
     pub(super) plan: EndPlan,
     pub(super) frame: u64,
+}
+
+/// Live operations ordered for the selected segment, with one-shot feedback.
+#[derive(Default)]
+pub(super) struct LaneCommands {
+    commands: Vec<LaneOperation>,
+    pub(super) receipts: VecDeque<Settled<LaneFrame>>,
+    projected_end: RefCell<Option<ProjectedEnd>>,
+}
+
+impl LaneCommands {
+    pub(super) fn operations(&self) -> &[LaneOperation] {
+        self.commands.as_slice()
+    }
+
+    pub(super) fn cached_end(&self, plan: &EndPlan, after: u64) -> Option<u64> {
+        self.projected_end
+            .borrow()
+            .as_ref()
+            .filter(|projected| &projected.plan == plan && projected.frame >= after)
+            .map(|projected| projected.frame)
+    }
+
+    pub(super) fn cache_end(&self, plan: EndPlan, frame: u64) {
+        *self.projected_end.borrow_mut() = Some(ProjectedEnd { plan, frame });
+    }
+
+    pub(super) fn select(&mut self, segment: SegmentId) {
+        self.commands.sort_unstable_by_key(|operation| {
+            (
+                operation.frame_for(segment),
+                operation.seq,
+                operation.ordinal,
+            )
+        });
+        *self.projected_end.get_mut() = None;
+    }
+
+    pub(super) fn submit(
+        &mut self,
+        segment: SegmentId,
+        operations: impl IntoIterator<Item = LaneOperation>,
+    ) {
+        self.commands.extend(operations);
+        self.select(segment);
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.commands.clear();
+        *self.projected_end.get_mut() = None;
+    }
+
+    pub(super) fn retain(&mut self, keep: impl FnMut(&LaneOperation) -> bool) {
+        let before = self.commands.len();
+        self.commands.retain(keep);
+        if self.commands.len() != before {
+            *self.projected_end.get_mut() = None;
+        }
+    }
+
+    pub(super) fn applied(
+        &mut self,
+        seq: Seq,
+        at: LaneFrame,
+        segment: SegmentId,
+    ) -> impl Iterator<Item = (When<LaneFrame>, &LaneOperation)> {
+        // One Seq names one batch, so its commands share the request clock.
+        let mut requested = None;
+        for operation in self
+            .commands
+            .iter_mut()
+            .filter(|operation| operation.seq == seq)
+        {
+            requested = Some(std::mem::replace(&mut operation.when, When::At(at)));
+            operation.applied = true;
+        }
+        self.select(segment);
+        self.commands
+            .iter()
+            .filter(move |operation| operation.seq == seq)
+            .filter_map(move |operation| requested.map(|when| (when, operation)))
+    }
 }
 
 pub(super) enum PlannedChange<'a> {

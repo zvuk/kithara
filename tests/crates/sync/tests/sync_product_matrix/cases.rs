@@ -9,7 +9,7 @@ pub(crate) const BLOCK_FRAMES: usize = 512;
 pub(crate) const WARM_UP_BLOCKS: usize = 24;
 pub(crate) const CHANNELS: u16 = 2;
 pub(crate) const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
-/// Room in the master tap for one `render`, which renders at most a second.
+/// Minimum master tap capacity before reserving a complete take.
 pub(crate) const MASTER_TAP_SECONDS: usize = 2;
 pub(crate) const START_BPM: f64 = 120.0;
 /// The metronome over the scenario music: the duck takes a fifth of the mix
@@ -28,18 +28,16 @@ pub(crate) const SECONDS_PER_MINUTE: f64 = 60.0;
 pub(crate) const CUE: Start = Start::Seconds(3.25);
 
 /// The beat grid every synthetic rhythm fixture was rendered on.
-pub(crate) fn synthetic_grid() -> ArtifactSource<BeatGridModel> {
+pub(crate) fn synthetic_grid() -> Arc<BeatGridModel> {
     let model =
         serde_json::from_slice(kithara_test_fixtures::assets::synthetic_grid_default().bytes())
             .expect("prepared synthetic rhythm grid");
-    ArtifactSource::Value(Arc::new(model))
+    Arc::new(model)
 }
 
 #[kithara::test(native)]
 fn prepared_synthetic_grid_preserves_the_authored_score() {
-    let ArtifactSource::Value(model) = synthetic_grid() else {
-        panic!("synthetic grid is a prepared value");
-    };
+    let model = synthetic_grid();
     let raw = model.as_raw();
     assert_eq!(raw.schema_version, SCHEMA_VERSION);
     assert_eq!(raw.model_id, "synthetic-rhythm");
@@ -54,19 +52,18 @@ fn prepared_synthetic_grid_preserves_the_authored_score() {
             (f64::from(ordinal) * SECONDS_PER_MINUTE / START_BPM).to_bits()
         );
         assert_eq!(beat.ordinal, i64::from(ordinal));
-        assert_eq!(beat.confidence, Some(1.0));
     }
     let meter = raw.meter.expect("synthetic meter");
     assert_eq!(meter.beats_per_bar.get(), 4);
     assert_eq!(meter.origin_beat_ordinal, 1);
-    assert_eq!(raw.downbeats.len(), 6);
-    for (beat, ordinal) in raw.downbeats.iter().zip((1..SYNTHETIC_BEATS).step_by(4)) {
+    let downbeats = model.geometry().downbeats();
+    assert_eq!(downbeats.len(), 6);
+    for (beat, ordinal) in downbeats.iter().zip((1..SYNTHETIC_BEATS).step_by(4)) {
         assert_eq!(
             beat.at.to_bits(),
             (f64::from(ordinal) * SECONDS_PER_MINUTE / START_BPM).to_bits()
         );
-        assert_eq!(beat.beat_ordinal, i64::from(ordinal));
-        assert_eq!(beat.confidence, Some(1.0));
+        assert_eq!(beat.ordinal, i64::from(ordinal));
     }
 }
 
@@ -77,9 +74,7 @@ fn prepared_synthetic_grid_covers_the_complete_authored_pcm() {
         BeatGridRevision, BeatGridSnapshot, MapPoint, MapPosition,
     };
 
-    let ArtifactSource::Value(model) = synthetic_grid() else {
-        panic!("synthetic grid is a prepared value");
-    };
+    let model = synthetic_grid();
     let rate = NonZeroU32::new(48_000).expect("authored sample rate");
     let media = Duration::from_nanos(11_930_854_167) - Duration::from_nanos(23_020_833);
     assert_eq!(media, Duration::from_nanos(11_907_833_334));
@@ -201,6 +196,7 @@ pub(crate) struct SyncCase {
     pub(super) capacity: Option<NonZeroUsize>,
     /// Each deck's track carries its beat grid, so a group can prepare it.
     pub(super) gridded: bool,
+    pub(super) defer_grid: bool,
     /// Each player's control-to-audio deadline; `None` keeps it unbounded.
     pub(super) response_budget: Option<NonZeroUsize>,
 }
@@ -222,12 +218,18 @@ impl SyncCase {
             updates_hz: 60,
             capacity: None,
             gridded: false,
+            defer_grid: false,
             response_budget: None,
         }
     }
 
     pub(crate) const fn response_budget(mut self, frames: NonZeroUsize) -> Self {
         self.response_budget = Some(frames);
+        self
+    }
+
+    pub(crate) const fn defer_grid(mut self) -> Self {
+        self.defer_grid = true;
         self
     }
 
@@ -241,7 +243,7 @@ impl SyncCase {
         self
     }
 
-    const fn paused(mut self) -> Self {
+    pub(crate) const fn paused(mut self) -> Self {
         self.paused = true;
         self
     }
@@ -314,6 +316,13 @@ pub(crate) const TEMPO_DOWN_30: SyncCase =
         .ride(TempoRide::Down, 30);
 pub(crate) const ONE_DECK: SyncCase =
     SyncCase::running("one-deck-runtime", 1, 48_000, OperationOrder::PlaySyncSeek);
+/// [`ONE_DECK`] on a host whose rate differs from the fixtures' 48 kHz.
+pub(crate) const ONE_DECK_RESAMPLED: SyncCase = SyncCase::running(
+    "one-deck-resampled",
+    1,
+    44_100,
+    OperationOrder::PlaySyncSeek,
+);
 /// A paused deck on a host whose rate differs from the fixtures' 48 kHz.
 pub(crate) const STAGED_CUE: SyncCase =
     SyncCase::running("staged-cue", 1, 44_100, OperationOrder::SyncPlaySeek)
@@ -455,10 +464,10 @@ pub(crate) const CROSS_STYLE: &[&str] = &[
 /// Richie Hawtin - The Tunnel, a straight-kick track with a steady grid.
 pub(crate) const TUNNEL: &[&str] = &["library_mp3_zvuk_27390231"];
 /// A straight 48 kHz techno track, the Tunnel's counterpart at the session rate.
-pub(crate) const NEWTECHNO: &[&str] = &["library_flac_newtechno"];
-/// Newtechno's grid states no bars: its detected downbeats disagree on the
+pub(crate) const ZVUK_176114086: &[&str] = &["library_flac_48k_zvuk_176114086"];
+/// Zvuk 176114086's grid states no bars: its detected downbeats disagree on the
 /// bar phase. Its second phrase, where the full groove enters, opens on
 /// analysed beat 64.
-pub(crate) const NEWTECHNO_PHRASE: Start = Start::Beat(64);
+pub(crate) const ZVUK_176114086_PHRASE: Start = Start::Beat(64);
 /// The Tunnel's fifth bar: a cue well inside the track, on its kick.
 pub(crate) const TUNNEL_CUE: Start = Start::bar(4);

@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 
-use super::projection::{Snapshot, check, job_contexts};
+use super::projection::{GitlabTarget, Snapshot, check, job_contexts};
 use crate::ci::bridge::{
     api::Gitlab,
     model::{CheckStatus, PipelineObservation, Scope, dispatcher, pipeline_observation},
@@ -13,9 +13,18 @@ struct Pipeline {
     child: Option<Value>,
 }
 
-pub(super) fn observe(gitlab: &Gitlab, pipeline_id: Option<u64>, scope: Scope) -> Result<Snapshot> {
-    let Some(id) = pipeline_id else {
-        return Ok(pending(None, "Waiting for a GitLab verification pipeline"));
+pub(super) fn observe(gitlab: &Gitlab, target: GitlabTarget, scope: Scope) -> Result<Snapshot> {
+    let id = match target {
+        GitlabTarget::Untrusted => {
+            return Ok(pending(
+                None,
+                "GitLab verification skipped: pull request is not in trusted_authors",
+            ));
+        }
+        GitlabTarget::Pending => {
+            return Ok(pending(None, "Waiting for a GitLab verification pipeline"));
+        }
+        GitlabTarget::Pipeline(id) => id,
     };
     observe_current_pipeline(
         scope,
@@ -310,31 +319,54 @@ mod tests {
 
     #[test]
     fn optional_manual_jobs_do_not_hold_a_completed_pipeline_pending() {
-        for (allowed, expected) in [(true, "success"), (false, "pending")] {
-            let observed = observe_current_pipeline(
-                Scope::Full,
-                || Ok(pipeline(2, "success")),
-                |id| {
-                    Ok(if id == 2 {
-                        vec![json!({
-                            "name": "deep:rtsan",
-                            "status": "manual",
-                            "allow_failure": allowed,
-                        })]
-                    } else {
-                        success_jobs(id)
+        let ext = crate::config::KitharaExt::load(&crate::testing::workspace::root()).unwrap();
+        let manual_jobs: Vec<String> = ext
+            .ci
+            .planning
+            .bindings
+            .iter()
+            .filter_map(|(entrypoint, targets)| {
+                let (_, job) = entrypoint.strip_prefix(".gitlab/ci/")?.split_once("::")?;
+                let is_optional_deep = targets.iter().any(|lane_name| {
+                    ext.ci.lanes.get(lane_name).is_some_and(|lane| {
+                        lane.role == "deep"
+                            && lane.kinds_gitlab.iter().any(|kind| kind == "quarantine")
                     })
-                },
-            )
-            .unwrap();
-            assert_eq!(observed.statuses[0].state, expected);
-            let manual = observed
-                .statuses
-                .iter()
-                .find(|status| status.context.starts_with("GitLab / deep:rtsan ["))
+                });
+                is_optional_deep.then(|| job.to_owned())
+            })
+            .collect();
+        assert!(
+            !manual_jobs.is_empty(),
+            "catalog must bind optional quarantine deep GitLab jobs"
+        );
+        for name in &manual_jobs {
+            for (allowed, expected) in [(true, "success"), (false, "pending")] {
+                let observed = observe_current_pipeline(
+                    Scope::Full,
+                    || Ok(pipeline(2, "success")),
+                    |id| {
+                        Ok(if id == 2 {
+                            vec![json!({
+                                "name": name,
+                                "status": "manual",
+                                "allow_failure": allowed,
+                            })]
+                        } else {
+                            success_jobs(id)
+                        })
+                    },
+                )
                 .unwrap();
-            assert_eq!(manual.state, expected);
-            assert_eq!(manual.description, "manual");
+                assert_eq!(observed.statuses[0].state, expected);
+                let manual = observed
+                    .statuses
+                    .iter()
+                    .find(|status| status.context.starts_with(&format!("GitLab / {name} [")))
+                    .unwrap();
+                assert_eq!(manual.state, expected);
+                assert_eq!(manual.description, "manual");
+            }
         }
     }
 
@@ -394,5 +426,46 @@ mod tests {
                 "{child}"
             );
         }
+    }
+
+    #[test]
+    fn untrusted_and_pending_targets_report_pending_without_api_calls() {
+        let directory = tempfile::tempdir().unwrap();
+        let token = directory.path().join("gitlab.token");
+        std::fs::write(&token, "token\n").unwrap();
+        let config = crate::ci::bridge::command::BridgeConfig {
+            github_repo: "owner/repo".into(),
+            github_token_file: token.clone(),
+            gitlab_url: "https://gitlab.example/".parse().unwrap(),
+            gitlab_project_id: 1,
+            gitlab_project_path: "group/repo".into(),
+            gitlab_username: "sync".into(),
+            gitlab_token_file: token,
+            github_branch: "main".into(),
+            gitlab_branch: "develop".into(),
+            state_dir: directory.path().to_path_buf(),
+            trusted_authors: Vec::new(),
+        };
+        let gitlab = Gitlab::new(&config).unwrap();
+
+        let untrusted = observe(&gitlab, GitlabTarget::Untrusted, Scope::Full).unwrap();
+        assert!(!untrusted.complete);
+        assert_eq!(untrusted.statuses[0].context, "GitLab / pipeline");
+        assert_eq!(untrusted.statuses[0].state, "pending");
+        assert!(
+            untrusted.statuses[0]
+                .description
+                .contains("trusted_authors")
+        );
+
+        let pending_run = observe(&gitlab, GitlabTarget::Pending, Scope::Full).unwrap();
+        assert!(!pending_run.complete);
+        assert_eq!(pending_run.statuses[0].context, "GitLab / pipeline");
+        assert_eq!(pending_run.statuses[0].state, "pending");
+        assert!(
+            pending_run.statuses[0]
+                .description
+                .contains("Waiting for a GitLab verification pipeline")
+        );
     }
 }

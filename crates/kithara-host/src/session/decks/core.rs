@@ -1,7 +1,8 @@
 use kithara_command::{Live, ScopeId, Seq};
 use kithara_play::{HostedDeck, PlayError};
-use kithara_render::bridge::{
-    DeckEvents, DeckMixSettings, DeckProtocol, DeckSnapshot, MixerInputs, scope_channels,
+use kithara_render::{
+    bridge::{DeckEvents, DeckMixSettings, DeckProtocol, DeckSnapshot},
+    rt::MixerInputs,
 };
 use triple_buffer::Output;
 
@@ -22,15 +23,14 @@ pub(crate) struct Deck<S, D: ?Sized> {
 }
 
 impl<S, D: ?Sized + HostedDeck<S>> Deck<S, D> {
-    pub(crate) fn new(deck: Box<D>, scope: ScopeId) -> Result<(Self, MixerInputs), PlayError> {
+    pub(crate) fn new(deck: Box<D>, scope: ScopeId) -> (Self, MixerInputs) {
         let config = deck.mixer_config();
-        let mix =
-            Live::new(config.mix()).map_err(|error| PlayError::Internal(error.to_string()))?;
-        let (ends, inputs) = scope_channels(scope, config);
+        let Ok(mix) = Live::new(config.mix());
+        let (ends, inputs) = MixerInputs::new(scope, config);
         let session_bus = deck
             .resource_prep()
             .map_or_else(kithara_events::EventBus::default, |prep| prep.bus.clone());
-        Ok((
+        (
             Self {
                 deck,
                 scope,
@@ -44,7 +44,7 @@ impl<S, D: ?Sized + HostedDeck<S>> Deck<S, D> {
                 marker: std::marker::PhantomData,
             },
             inputs,
-        ))
+        )
     }
 }
 

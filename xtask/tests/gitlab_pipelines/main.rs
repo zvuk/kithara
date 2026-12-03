@@ -6,7 +6,9 @@ use std::{
 
 use serde_yaml_ng::{Mapping, Value};
 
+mod changes;
 mod deps_deny;
+mod throughput;
 
 fn workspace_root() -> PathBuf {
     PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("Cargo test package directory"))
@@ -20,6 +22,12 @@ const MERGE_REQUEST_KIND: &str = "merge-request";
 const JUST_LANE: &str = "just ci run ";
 /// How the Windows guest, which carries no `just`, runs one.
 const CARGO_LANE: &str = "cargo run --locked -p xtask -- ci run ";
+/// The tags of the Mac registrations that build.
+const MAC_BUILD_TAGS: [&str; 3] = ["kithara-macos", "kithara-macos-1", "kithara-macos-2"];
+/// How a Linux pool job runs one: the command GitHub's `lane.yml` runs.
+const POOL_LANE: &str = "just ci lane ";
+/// The tag every Linux pool worker registers under.
+const POOL_TAG: &str = "kithara-cloud-linux";
 const VERDICT_REPORT_DIR: &str = ".ci-artifacts/junit/";
 
 struct GitlabConfig {
@@ -55,11 +63,11 @@ impl GitlabConfig {
     }
 
     /// Every job that runs a declared lane, as (job name, lane name). The
-    /// Windows host carries no `just`, so it reaches xtask through cargo;
-    /// both spellings name the same lane, and the lane name is the first
-    /// word after the subcommand.
+    /// Windows host carries no `just`, so it reaches xtask through cargo, and
+    /// the Linux pool runs the command GitHub runs; every spelling names the
+    /// same lane, and the lane name is the first word after the subcommand.
     fn lane_jobs(&self) -> Vec<(String, String)> {
-        const INVOCATIONS: [&str; 2] = [JUST_LANE, CARGO_LANE];
+        const INVOCATIONS: [&str; 3] = [JUST_LANE, CARGO_LANE, POOL_LANE];
 
         let mut jobs = Vec::new();
         for document in &self.documents {
@@ -93,11 +101,24 @@ impl GitlabConfig {
     /// `!reference` to wherever the rules actually live.
     fn admitted_kinds(&self, job: &str) -> BTreeSet<String> {
         self.rules_owner(job).map_or_else(BTreeSet::new, |owner| {
-            self.admitted_kinds_inner(&owner, &mut Vec::new())
+            self.admitted_kinds_inner(&owner, false, &mut Vec::new())
         })
     }
 
-    fn admitted_kinds_inner(&self, owner: &str, stack: &mut Vec<String>) -> BTreeSet<String> {
+    /// The kinds a job admits when `KITHARA_CI_PROFILE` gives GitLab the
+    /// whole catalog.
+    fn admitted_kinds_alone(&self, job: &str) -> BTreeSet<String> {
+        self.rules_owner(job).map_or_else(BTreeSet::new, |owner| {
+            self.admitted_kinds_inner(&owner, true, &mut Vec::new())
+        })
+    }
+
+    fn admitted_kinds_inner(
+        &self,
+        owner: &str,
+        alone: bool,
+        stack: &mut Vec<String>,
+    ) -> BTreeSet<String> {
         assert!(
             !stack.iter().any(|seen| seen == owner),
             "GitLab rule cycle through `{owner}`"
@@ -117,17 +138,11 @@ impl GitlabConfig {
                 // a platform filter, the release-lane switch - admits no kind of
                 // its own. It only ever refuses one the referenced sets admit.
                 Value::Mapping(rule) => {
-                    let Some(kind) = rule
-                        .get("if")
-                        .and_then(Value::as_str)
-                        .and_then(declared_kind)
-                    else {
-                        continue;
-                    };
                     if rule.get("when").and_then(Value::as_str) == Some("never") {
                         continue;
                     }
-                    kinds.insert(kind.to_owned());
+                    let condition = rule.get("if").and_then(Value::as_str).unwrap_or_default();
+                    kinds.extend(rule_kinds(condition, alone).into_iter().map(str::to_owned));
                 }
                 Value::Tagged(reference) => {
                     assert!(reference.tag == "reference", "unknown GitLab YAML tag");
@@ -140,7 +155,7 @@ impl GitlabConfig {
                     let target = target[0]
                         .as_str()
                         .expect("GitLab reference owner is a string");
-                    kinds.extend(self.admitted_kinds_inner(target, stack));
+                    kinds.extend(self.admitted_kinds_inner(target, alone, stack));
                 }
                 _ => panic!("`{owner}` has an invalid rule"),
             }
@@ -274,6 +289,13 @@ impl GitlabConfig {
                     let condition = rule
                         .get("if")
                         .unwrap_or_else(|| panic!("`{rules_owner}` has an unconditional rule"));
+                    // A refusal guarded on another variable - the pool switch,
+                    // a reused draft - decides no kind; it only takes a job out.
+                    if rule.get("when").and_then(Value::as_str) == Some("never")
+                        && condition.as_str().and_then(declared_kind).is_none()
+                    {
+                        continue;
+                    }
                     let matches = pipeline_kind(condition, rules_owner) == kind;
                     if matches {
                         return Some(RuleDecision {
@@ -373,6 +395,28 @@ fn pipeline_kind<'a>(condition: &'a Value, owner: &str) -> &'a str {
         .unwrap_or_else(|| panic!("`{owner}` has an unknown rule condition"))
 }
 
+/// The kinds a rule condition admits. A rule guarded by the GitLab-only
+/// profile admits its kinds only when that profile is asked about.
+fn rule_kinds(condition: &str, alone: bool) -> Vec<&str> {
+    if let Some(kind) = declared_kind(condition) {
+        return vec![kind];
+    }
+    let Some(rest) = condition
+        .strip_prefix("$KITHARA_CI_PROFILE == \"gitlab-only\" && ")
+        .filter(|_| alone)
+    else {
+        return Vec::new();
+    };
+    declared_kind(rest).map_or_else(
+        || {
+            rest.strip_prefix("$KITHARA_PIPELINE_KIND =~ /^(")
+                .and_then(|kinds| kinds.strip_suffix(")$/"))
+                .map_or_else(Vec::new, |kinds| kinds.split('|').collect())
+        },
+        |kind| vec![kind],
+    )
+}
+
 /// The pipeline kind a rule condition names, when it names one at all.
 fn declared_kind(condition: &str) -> Option<&str> {
     condition
@@ -393,7 +437,7 @@ fn lane_catalog(root: &Path) -> toml::Table {
 }
 
 fn declared_kinds(lane: &toml::Value) -> BTreeSet<String> {
-    lane.get("kinds")
+    lane.get("kinds_gitlab")
         .and_then(toml::Value::as_array)
         .map(|kinds| {
             kinds
@@ -468,33 +512,27 @@ fn merge_request_dispatch_is_admitted_without_duplicate_push_pipelines() {
         .get("rules")
         .and_then(Value::as_sequence)
         .expect("dispatch workflow rules are a sequence");
-    assert!(workflow_rules.len() >= 5);
     assert_exact_rule(
         mapping(&workflow_rules[0], "the merge-request admission rule"),
         "$CI_PIPELINE_SOURCE == \"merge_request_event\"",
         None,
     );
+    // A pull request's quarantine ref, a merge request's branch and every
+    // other branch are verified by the pipeline made for them; a push of the
+    // same commit would start a second one.
+    let pushes: Vec<_> = workflow_rules
+        .iter()
+        .map(|rule| mapping(rule, "a workflow rule"))
+        .filter(|rule| {
+            rule.get("if")
+                .and_then(Value::as_str)
+                .is_some_and(|condition| condition.contains("\"push\""))
+        })
+        .collect();
+    assert_eq!(pushes.len(), 1, "{pushes:?}");
     assert_exact_rule(
-        mapping(&workflow_rules[1], "the default-branch push rule"),
+        pushes[0],
         "$CI_PIPELINE_SOURCE == \"push\" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH",
-        None,
-    );
-    assert_exact_rule(
-        mapping(&workflow_rules[2], "the quarantine-push suppression rule"),
-        "$CI_PIPELINE_SOURCE == \"push\" && $CI_COMMIT_BRANCH =~ /^quarantine\\//",
-        Some("never"),
-    );
-    assert_exact_rule(
-        mapping(
-            &workflow_rules[3],
-            "the open-merge-request suppression rule",
-        ),
-        "$CI_PIPELINE_SOURCE == \"push\" && $CI_OPEN_MERGE_REQUESTS",
-        Some("never"),
-    );
-    assert_exact_rule(
-        mapping(&workflow_rules[4], "the branch push rule"),
-        "$CI_PIPELINE_SOURCE == \"push\"",
         None,
     );
 
@@ -577,6 +615,80 @@ fn merge_request_dispatch_is_admitted_without_duplicate_push_pipelines() {
 }
 
 #[test]
+fn bench_preview_is_optional_and_outside_the_verdict() {
+    let config = GitlabConfig::load(&workspace_root());
+    for name in ["deep:rtsan", "deep:bench", "deep:bench-macos"] {
+        let rules = config
+            .definition(name)
+            .get("rules")
+            .and_then(Value::as_sequence)
+            .unwrap();
+        for kind in ["branch", "merge-request", "quarantine"] {
+            let condition = format!("$KITHARA_PIPELINE_KIND == \"{kind}\"");
+            let rule = rules
+                .iter()
+                .filter_map(Value::as_mapping)
+                .find(|rule| rule.get("if").and_then(Value::as_str) == Some(condition.as_str()))
+                .unwrap();
+            assert_eq!(rule.get("when").and_then(Value::as_str), Some("manual"));
+            assert_eq!(
+                rule.get("allow_failure").and_then(Value::as_bool),
+                Some(true)
+            );
+            assert_eq!(
+                rule.get("interruptible").and_then(Value::as_bool),
+                Some(true)
+            );
+        }
+    }
+    let needs = config
+        .definition("verdict")
+        .get("needs")
+        .and_then(Value::as_sequence)
+        .unwrap();
+    for name in ["deep:bench", "deep:bench-macos"] {
+        assert!(
+            !needs
+                .iter()
+                .any(|need| need.get("job").and_then(Value::as_str) == Some(name))
+        );
+    }
+}
+
+#[test]
+fn bench_pipeline_is_admitted_only_on_the_native_default_branch() {
+    let dispatch = yaml(workspace_root().join(".gitlab-ci.yml"));
+    let expected = "($CI_PIPELINE_SOURCE == \"web\" || $CI_PIPELINE_SOURCE == \"api\") && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $BENCH_TARGET && $RUN_BENCHMARKS == \"1\"";
+    let rules = dispatch["dispatch:bench"]["rules"].as_sequence().unwrap();
+    assert_eq!(rules.len(), 1);
+    assert_exact_rule(rules[0].as_mapping().unwrap(), expected, None);
+    let workflow = &dispatch["workflow"];
+    let admission = workflow["rules"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .find(|rule| rule.get("if").and_then(Value::as_str) == Some(expected))
+        .expect("the workflow admits benchmark requests");
+    assert_eq!(
+        workflow["auto_cancel"]["on_new_commit"].as_str(),
+        Some("interruptible")
+    );
+    assert_eq!(
+        admission["auto_cancel"]["on_new_commit"].as_str(),
+        Some("none"),
+        "a queued benchmark must survive unrelated controller commits"
+    );
+    assert_eq!(
+        dispatch["dispatch:bench"]["variables"]["KITHARA_PIPELINE_KIND"].as_str(),
+        Some("bench")
+    );
+    assert_eq!(
+        dispatch["dispatch:bench"]["interruptible"].as_bool(),
+        Some(false)
+    );
+}
+
+#[test]
 fn child_pipeline_includes_apple_lanes_and_the_blocking_verdict() {
     let pipeline = yaml(workspace_root().join(".gitlab/ci/pipeline.yml"));
     let pipeline = mapping(&pipeline, "the child pipeline");
@@ -610,7 +722,7 @@ fn child_pipeline_includes_apple_lanes_and_the_blocking_verdict() {
 }
 
 #[test]
-fn the_branch_verdict_expects_only_the_apple_test_producer() {
+fn the_branch_verdict_downloads_both_apple_test_producers() {
     let config = GitlabConfig::load(&workspace_root());
     let jobs = config.lane_jobs();
     let producers: BTreeSet<&str> = config.definition("verdict")["needs"]
@@ -626,7 +738,7 @@ fn the_branch_verdict_expects_only_the_apple_test_producer() {
                 .expect("a verdict producer runs a lane")
         })
         .collect();
-    assert_eq!(producers, BTreeSet::from(["apple-test"]));
+    assert_eq!(producers, BTreeSet::from(["apple-net-units", "apple-test"]));
 }
 
 #[test]
@@ -672,6 +784,75 @@ fn judged_jobs_stage_only_checkout_cleaned_verdict_evidence() {
         .and_then(Value::as_str)
         .expect("child pipeline defines checkout cleanup");
     assert!(!clean.contains(".ci-artifacts"));
+}
+
+/// A suite run on a native host writes its hang dumps where the job uploads
+/// them. Left unnamed, the harness falls back to the host's scratch root,
+/// which every job of the same trust shares and no job uploads; `target` is
+/// no better here, since it links to the lane's build and outlives the job.
+/// The checkout-cleaned evidence directory holds only this job's dumps.
+#[test]
+fn every_gitlab_suite_run_uploads_its_own_hang_dumps() {
+    const DUMP_DIR: &str = "KITHARA_HANG_DUMP_DIR";
+    const ROOT: &str = "{root}/";
+    let root = workspace_root();
+    let config = GitlabConfig::load(&root);
+    let lanes = lane_catalog(&root);
+
+    let mut checked = 0;
+    for (job, lane_name) in config.lane_jobs() {
+        let Some(lane) = lanes.get(&lane_name) else {
+            continue;
+        };
+        let suites = lane
+            .get("steps")
+            .and_then(toml::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|step| {
+                step.get("args")
+                    .and_then(toml::Value::as_array)
+                    .is_some_and(|args| {
+                        args.iter()
+                            .take(2)
+                            .filter_map(toml::Value::as_str)
+                            .eq(["test", "run"])
+                    })
+            });
+        for step in suites {
+            let dir = step
+                .get("env")
+                .and_then(|env| env.get(DUMP_DIR))
+                .and_then(toml::Value::as_str)
+                .unwrap_or_else(|| panic!("lane `{lane_name}` runs a suite without {DUMP_DIR}"));
+            let relative = dir
+                .strip_prefix(ROOT)
+                .filter(|relative| relative.starts_with(".ci-artifacts/"))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "lane `{lane_name}` writes hang dumps outside the cleaned checkout: {dir}"
+                    )
+                });
+            let artifacts = config
+                .effective_value(&job, "artifacts")
+                .unwrap_or_else(|| panic!("job `{job}` uploads no artifacts"));
+            assert_eq!(
+                artifacts["when"].as_str(),
+                Some("always"),
+                "job `{job}` drops its hang dumps when it fails"
+            );
+            let uploaded = format!("{}/", relative.trim_end_matches('/'));
+            assert!(
+                artifacts["paths"]
+                    .as_sequence()
+                    .is_some_and(|paths| paths.iter().any(|path| path.as_str() == Some(&uploaded))),
+                "job `{job}` does not upload `{uploaded}`"
+            );
+            checked += 1;
+        }
+    }
+
+    assert!(checked > 0, "no GitLab job runs a suite lane");
 }
 
 /// A lane on a host that carries `just` builds in a build root of its own
@@ -739,7 +920,12 @@ fn macos_review_jobs_can_use_either_native_registration() {
         ["kithara-macos", "kithara-macos-1"],
         ["kithara-macos", "kithara-macos-2"],
     ];
-    for job in ["apple:lint", "apple:test", "apple:xcframework", "verdict"] {
+    for job in [
+        "apple:lint",
+        "apple:net-units",
+        "apple:test",
+        "apple:xcframework",
+    ] {
         let tags = config.effective_value(job, "tags").expect("job has tags");
         let tags = tags.as_sequence().expect("job tags are a sequence");
         assert!(!tags.is_empty(), "`{job}` must select the native pool");
@@ -754,6 +940,94 @@ fn macos_review_jobs_can_use_either_native_registration() {
 }
 
 #[test]
+fn verdict_runs_on_the_linux_pool_with_persistent_journal() {
+    let config = GitlabConfig::load(&workspace_root());
+    assert_eq!(
+        job_tags(&config, "verdict"),
+        vec![POOL_TAG.to_owned()],
+        "verdict must run on the Linux pool rather than consuming a Mac slot"
+    );
+    assert_eq!(
+        config
+            .variables("verdict")
+            .get("KITHARA_VERDICT_JOURNAL")
+            .and_then(Value::as_str),
+        Some("/cache/fixtures/verdict/journal.json"),
+        "verdict must point its journal at the persistent shared volume"
+    );
+}
+
+/// The tags a job takes, following `extends`.
+fn job_tags(config: &GitlabConfig, job: &str) -> Vec<String> {
+    config
+        .effective_value(job, "tags")
+        .and_then(|tags| tags.as_sequence().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The host's executable is what its periodic agents and the control
+/// registration run, so only reviewed default-branch code replaces it, and it
+/// is built on a build registration.
+#[test]
+fn only_a_merge_replaces_the_host_executable_and_a_build_slot_builds_it() {
+    let config = GitlabConfig::load(&workspace_root());
+    let job = "host:replace-binary";
+    assert_eq!(
+        config.admitted_kinds(job),
+        BTreeSet::from(["main".to_owned()]),
+        "only reviewed default-branch code replaces the host's executable"
+    );
+    let tags = job_tags(&config, job);
+    assert!(
+        tags.iter()
+            .all(|tag| MAC_BUILD_TAGS.contains(&tag.as_str())),
+        "`{job}` builds the executable, so it takes a build registration: {tags:?}"
+    );
+    let script = config
+        .effective_value(job, "script")
+        .and_then(|lines| lines.as_sequence().cloned())
+        .unwrap_or_default();
+    assert_eq!(
+        script.iter().filter_map(Value::as_str).collect::<Vec<_>>(),
+        ["just ci host mac --pins .config/ci-pins.toml replace-binary"]
+    );
+}
+
+/// A Mac build slot is spent only on work the lane catalog places on macOS.
+#[test]
+fn mac_build_registrations_run_only_lanes_the_catalog_places_on_macos() {
+    let config = GitlabConfig::load(&workspace_root());
+    let lanes = lane_catalog(&workspace_root());
+    let mut checked = 0;
+    for (job, lane) in config.lane_jobs() {
+        if !job_tags(&config, &job)
+            .iter()
+            .any(|tag| MAC_BUILD_TAGS.contains(&tag.as_str()))
+        {
+            continue;
+        }
+        let Some(declared) = lanes.get(&lane) else {
+            continue;
+        };
+        let os = match declared.get("os") {
+            Some(toml::Value::String(os)) => vec![os.as_str()],
+            Some(toml::Value::Array(os)) => os.iter().filter_map(toml::Value::as_str).collect(),
+            _ => panic!("ext.ci.lanes.{lane} declares no os"),
+        };
+        assert!(
+            os.contains(&"macos"),
+            "`{job}` spends a Mac build slot on `{lane}`, which runs on {os:?}"
+        );
+        checked += 1;
+    }
+    assert!(checked > 0, "no Mac build job runs a catalog lane");
+}
+
+#[test]
 fn each_independent_store_has_a_default_branch_source_publisher() {
     let lanes = lane_catalog(&workspace_root());
     let gitlab = GitlabConfig::load(&workspace_root());
@@ -762,6 +1036,7 @@ fn each_independent_store_has_a_default_branch_source_publisher() {
         assert_eq!(lanes[name]["os"].as_str(), Some(os));
     }
     assert!(gitlab.admitted_kinds("apple:lint").contains("main"));
+    assert!(gitlab.admitted_kinds("linux:lint").contains("main"));
     assert!(
         lanes["linux-lint"]["kinds_github"]
             .as_array()
@@ -827,6 +1102,7 @@ fn verdict_downloads_every_judged_apple_report() {
         })
         .collect();
     for job in [
+        "apple:net-units",
         "apple:test",
         "apple:test-flash-off",
         "apple:swift-test",
@@ -844,6 +1120,8 @@ fn an_open_merge_request_runs_the_complete_apple_review_matrix() {
         "apple:ios-test",
         "apple:lint",
         "apple:msrv",
+        "apple:net-units",
+        "apple:pr-tests",
         "apple:safari",
         "apple:swift-test",
         "apple:test",
@@ -857,9 +1135,12 @@ fn an_open_merge_request_runs_the_complete_apple_review_matrix() {
     assert_eq!(actual_jobs, expected_jobs);
 
     for (job, owner, judged) in [
-        ("apple:lint", ".rules-verify-and-branch", false),
+        ("apple:lint", "apple:lint", false),
+        ("apple:net-units", ".rules-verify-and-branch", true),
         ("apple:test", ".rules-verify-and-branch", true),
-        ("apple:xcframework", ".rules-verify-and-branch", false),
+        // The jobs that read the framework need it in a repeat of failed
+        // jobs too, so it keeps the kinds without the repeat's refusal.
+        ("apple:xcframework", "apple:xcframework", false),
         ("apple:ios", ".rules-verify", false),
         // The simulator suite blocks rather than reports: no other host can
         // answer for the iOS surface. A draft is a branch and leaves it to the
@@ -871,21 +1152,109 @@ fn an_open_merge_request_runs_the_complete_apple_review_matrix() {
 }
 
 #[test]
-fn safari_stays_out_of_merge_requests_and_runs_nightly() {
+fn apple_network_units_upload_their_own_verdict_evidence() {
     let config = GitlabConfig::load(&workspace_root());
+    let leaf = config.definition("apple:net-units");
+    let artifacts = &leaf["artifacts"];
     assert_eq!(
-        config.rules_owner("apple:safari").as_deref(),
-        Some(".rules-nightly")
+        artifacts["reports"]["junit"].as_str(),
+        Some(".ci-artifacts/junit/apple-net-units.xml")
     );
+    let paths: BTreeSet<&str> = artifacts["paths"]
+        .as_sequence()
+        .expect("the producer names its artifacts")
+        .iter()
+        .map(|value| value.as_str().expect("an artifact path"))
+        .collect();
+    assert_eq!(
+        paths,
+        BTreeSet::from([
+            ".ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json",
+            ".ci-artifacts/junit/apple-net-units.xml",
+            ".ci-artifacts/junit/apple-net-units.selection.json",
+            ".ci-artifacts/junit/apple-net-units.failed",
+            ".ci-artifacts/hang/",
+        ])
+    );
+    assert_eq!(
+        leaf["needs"],
+        serde_yaml_ng::from_str::<Value>("[{job: apple:pr-tests, optional: true}]").unwrap(),
+        "the suite waits only for the draft's test block check"
+    );
+}
+
+/// PR #1043 changed `tests/wasm-runner` to fix Safari, and its merge ran no
+/// Safari at all; the nightly after it hung in the runner. A change to what
+/// drives the browser now brings Safari into the review that judges it.
+#[test]
+fn a_change_to_the_browser_runner_brings_safari_into_review() {
+    let root = workspace_root();
+    let config = GitlabConfig::load(&root);
+    let lanes = lane_catalog(&root);
+    let globs = lanes["apple-safari"]["path_globs"]
+        .as_array()
+        .expect("Safari names the paths a review runs it for");
     assert!(
-        config
-            .decision_for_kind(".rules-nightly", MERGE_REQUEST_KIND)
-            .is_none()
+        globs.iter().filter_map(toml::Value::as_str).any(|glob| {
+            glob::Pattern::new(glob)
+                .expect("a valid path glob")
+                .matches("tests/wasm-runner/src/driver.rs")
+        }),
+        "a runner change does not schedule Safari"
     );
-    let nightly = config
-        .decision_for_kind(".rules-nightly", "nightly")
-        .expect("Safari runs nightly");
-    assert_automatic_when(nightly.when.as_deref(), "apple:safari");
+    let kinds = config.admitted_kinds_alone("apple:safari");
+    for kind in ["branch", "quarantine", "nightly"] {
+        assert!(kinds.contains(kind), "Safari does not run in {kind}");
+    }
+    assert!(!kinds.contains(MERGE_REQUEST_KIND));
+}
+
+/// A review job gated on changed paths names exactly its lane's
+/// `path_globs`, the paths the lane selection reads as well.
+#[test]
+fn a_path_gated_review_job_names_its_lanes_paths() {
+    let root = workspace_root();
+    let config = GitlabConfig::load(&root);
+    let lanes = lane_catalog(&root);
+    let mut checked = 0;
+    for (job, lane_name) in config.lane_jobs() {
+        let Some(globs) = lanes
+            .get(&lane_name)
+            .and_then(|lane| lane.get("path_globs"))
+            .and_then(toml::Value::as_array)
+        else {
+            continue;
+        };
+        let globs = globs
+            .iter()
+            .filter_map(toml::Value::as_str)
+            .collect::<BTreeSet<_>>();
+        let owner = config
+            .rules_owner(&job)
+            .unwrap_or_else(|| panic!("`{job}` has no rules"));
+        let rules = config.definition(&owner)["rules"]
+            .as_sequence()
+            .expect("rules are a sequence");
+        for kind in ["branch", "quarantine"] {
+            let condition = format!("$KITHARA_PIPELINE_KIND == \"{kind}\"");
+            let rule = rules
+                .iter()
+                .filter_map(Value::as_mapping)
+                .find(|rule| rule.get("if").and_then(Value::as_str) == Some(condition.as_str()))
+                .unwrap_or_else(|| panic!("`{job}` has no {kind} rule"));
+            let paths = rule
+                .get("changes")
+                .and_then(|changes| changes.get("paths"))
+                .and_then(Value::as_sequence)
+                .unwrap_or_else(|| panic!("`{job}` runs every {kind} change"))
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<BTreeSet<_>>();
+            assert_eq!(paths, globs, "`{job}` in {kind}");
+        }
+        checked += 1;
+    }
+    assert!(checked >= 2, "no path-gated review job was checked");
 }
 
 // The one deep lane a review may ask for by hand. Offered there, it must never
@@ -920,6 +1289,45 @@ fn the_apple_sanitizer_is_offered_to_review_pipelines_without_blocking_them() {
             review.allow_failure,
             Some(true),
             "and a {kind} pipeline neither waits on it nor fails with it"
+        );
+    }
+}
+
+#[test]
+fn the_live_network_lane_is_manual_on_main_only_and_never_blocks_it() {
+    let config = GitlabConfig::load(&workspace_root());
+    assert_eq!(
+        config.rules_owner("live:network").as_deref(),
+        Some("live:network")
+    );
+    assert_eq!(
+        config.effective_value("live:network", "allow_failure"),
+        None
+    );
+    assert_eq!(
+        config.effective_value("live:network", "interruptible"),
+        Some(Value::Bool(false))
+    );
+
+    let main = config
+        .decision_for_kind("live:network", "main")
+        .expect("a default-branch pipeline offers the live network lane");
+    assert_eq!(main.when.as_deref(), Some("manual"));
+    assert_eq!(main.allow_failure, Some(true));
+
+    for kind in [
+        "bench",
+        "branch",
+        "platforms",
+        MERGE_REQUEST_KIND,
+        "quarantine",
+        "nightly",
+        "weekly",
+        "release",
+    ] {
+        assert!(
+            config.decision_for_kind("live:network", kind).is_none(),
+            "a {kind} pipeline must not offer live:network"
         );
     }
 }
@@ -963,7 +1371,7 @@ fn semver_audit_blocks_release_builds_but_not_other_pipeline_kinds() {
         BTreeSet::from(["release".to_owned(), "weekly".to_owned()])
     );
 
-    for job in ["release:xcframework", "release:android"] {
+    for job in ["release:xcframework", "release:android", "release:app"] {
         let needs = config
             .effective_value(job, "needs")
             .expect("release build declares its prerequisites");
@@ -977,6 +1385,39 @@ fn semver_audit_blocks_release_builds_but_not_other_pipeline_kinds() {
             "{job} must wait for semver when a release schedules it"
         );
     }
+}
+
+#[test]
+fn the_application_archive_reaches_the_release_publisher() {
+    let config = GitlabConfig::load(&workspace_root());
+    assert_eq!(
+        config.effective_value("release:app", "tags"),
+        Some(serde_yaml_ng::from_str::<Value>("[kithara-release]").unwrap()),
+        "signing belongs to the protected release runner"
+    );
+    let paths = config.definition("release:app")["artifacts"]["paths"]
+        .as_sequence()
+        .expect("application artifacts");
+    for name in [
+        "Kithara-macos-universal.zip",
+        "Kithara-macos-universal.zip.sha256",
+    ] {
+        assert!(
+            paths.iter().any(|path| path.as_str() == Some(name)),
+            "{name}"
+        );
+    }
+    let needs = config
+        .effective_value("release:publish", "needs")
+        .expect("publish prerequisites");
+    assert!(
+        needs
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .any(|need| need["job"].as_str() == Some("release:app")
+                && need["artifacts"].as_bool() == Some(true))
+    );
 }
 
 // The other direction. A lane that names the pipelines it belongs to and that no
@@ -999,6 +1440,39 @@ fn every_lane_that_names_a_gitlab_pipeline_has_a_job_that_runs_it() {
         assert!(
             scheduled.contains(&name),
             "lane `{name}` names GitLab pipelines but no job runs it"
+        );
+    }
+}
+
+/// Both providers carry every lane. Under `KITHARA_CI_PROFILE=gitlab-only`
+/// GitLab takes the whole catalog, so a job here must admit every kind either
+/// provider's list names; a lane GitHub runs that no job here can take would
+/// stop running the day GitHub loses its runners.
+#[test]
+fn the_gitlab_only_profile_runs_every_kind_either_provider_names() {
+    let root = workspace_root();
+    let config = GitlabConfig::load(&root);
+    let jobs = config.lane_jobs();
+    for (name, lane) in lane_catalog(&root) {
+        let wanted: BTreeSet<String> = ["kinds_gitlab", "kinds_github"]
+            .into_iter()
+            .filter_map(|field| lane.get(field).and_then(toml::Value::as_array))
+            .flatten()
+            .filter_map(toml::Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        if wanted.is_empty() {
+            continue;
+        }
+        let admitted: BTreeSet<String> = jobs
+            .iter()
+            .filter(|(_, job_lane)| *job_lane == name)
+            .flat_map(|(job, _)| config.admitted_kinds_alone(job))
+            .collect();
+        let missing: Vec<&String> = wanted.difference(&admitted).collect();
+        assert!(
+            missing.is_empty(),
+            "lane `{name}` has no GitLab job for {missing:?} under the gitlab-only profile"
         );
     }
 }
@@ -1045,7 +1519,13 @@ fn dispatch_does_not_reserve_the_host_while_children_run() {
         );
     }
     let config = GitlabConfig::load(&workspace_root());
-    for job in ["apple:test", "apple:test-flash-off", "apple:ios-test"] {
+    for job in [
+        "apple:net-units",
+        "apple:test",
+        "apple:test-flash-off",
+        "apple:ios-test",
+        "apple:safari",
+    ] {
         assert_eq!(
             config
                 .effective_value(job, "resource_group")
@@ -1103,15 +1583,30 @@ fn a_draft_pull_request_runs_as_a_branch_under_quarantine_trust() {
     );
 }
 
-/// `--touched` measures a branch from the default branch, which on `GitLab` is
-/// not `main`.
+/// A draft's test block fails the pipeline before the suite that would run
+/// it: the check runs only when a draft carries a block, and the suite waits
+/// for it.
 #[test]
-fn a_touched_run_measures_from_the_default_branch() {
-    let pipeline = yaml(workspace_root().join(".gitlab/ci/pipeline.yml"));
+fn a_draft_test_block_is_checked_before_the_suite_runs() {
+    let apple = yaml(workspace_root().join(".gitlab/ci/apple.yml"));
+    let check = &apple["apple:pr-tests"];
     assert_eq!(
-        pipeline["variables"]["KITHARA_TOUCHED_BASE"].as_str(),
-        Some("$CI_DEFAULT_BRANCH")
+        check["rules"][0]["if"].as_str(),
+        Some("$KITHARA_PIPELINE_KIND == \"branch\" && $KITHARA_PR_TESTS")
     );
+    assert_eq!(check["script"][0].as_str(), Some("just ci pr-tests"));
+    for suite in ["apple:test", "apple:net-units"] {
+        let needs = apple[suite]["needs"]
+            .as_sequence()
+            .expect("the suite names what it waits for");
+        assert!(
+            needs
+                .iter()
+                .any(|need| need["job"].as_str() == Some("apple:pr-tests")
+                    && need["optional"].as_bool() == Some(true)),
+            "{suite} does not wait for the block check: {needs:?}"
+        );
+    }
 }
 
 #[test]
@@ -1178,17 +1673,31 @@ fn superseded_review_checks_are_cancelable_in_the_child_pipeline() {
     assert_eq!(rules[1]["when"].as_str(), Some("always"));
     let config = GitlabConfig::load(&root);
     // A rule inherits the block's `interruptible` unless it overrides it, and
-    // the kinds a review ref runs under are spread over the two blocks that
+    // the kinds a review ref runs under are spread over the blocks that
     // declare them: a branch on `.rules-verify-and-branch`, a merge request on
-    // the `.rules-verify` rules it references.
-    for (owner, kind) in [
-        (".rules-verify-and-branch", "branch"),
-        (".rules-verify", "merge-request"),
-        (".rules-review-or-nightly", "branch"),
-        (".rules-review-or-nightly", "merge-request"),
+    // the `.verify-kinds` rules that `.rules-verify` references.
+    for (holder, owner, kind) in [
+        (
+            ".rules-verify-and-branch",
+            ".rules-verify-and-branch",
+            "branch",
+        ),
+        (".verify-kinds", ".rules-verify", "merge-request"),
+        (
+            ".rules-review-or-nightly",
+            ".rules-review-or-nightly",
+            "branch",
+        ),
+        (
+            ".rules-review-or-nightly",
+            ".rules-review-or-nightly",
+            "merge-request",
+        ),
     ] {
         let block = config.definition(owner);
-        let rules = block["rules"].as_sequence().expect("job rules");
+        let rules = config.definition(holder)["rules"]
+            .as_sequence()
+            .expect("job rules");
         let condition = format!("$KITHARA_PIPELINE_KIND == \"{kind}\"");
         let rule = rules
             .iter()
@@ -1216,12 +1725,12 @@ fn superseded_review_checks_are_cancelable_in_the_child_pipeline() {
     }
     // `.rules-verify-and-branch` spells the same policy the other way round:
     // the set is cancelable, and the kinds that guard a landed commit opt out
-    // rule by rule inside `.rules-verify`.
+    // rule by rule inside the `.verify-kinds` that `.rules-verify` references.
     assert_eq!(
         config.definition(".rules-verify-and-branch")["interruptible"].as_bool(),
         Some(true)
     );
-    let verify = config.definition(".rules-verify")["rules"]
+    let verify = config.definition(".verify-kinds")["rules"]
         .as_sequence()
         .expect("job rules");
     for kind in ["main", "nightly", "release"] {
@@ -1326,23 +1835,76 @@ fn a_provisioning_run_on_the_default_branch_reaches_the_mac_roll_out_alone() {
     );
 }
 
+/// Linux work runs on the native pool, never on a guest of the Mac host. A
+/// job runs a lane the way GitHub does exactly when it is on the pool, since
+/// only the pool's workers carry their cache roots in their own environment,
+/// and the pool switch comes first in its rules so it removes every one.
 #[test]
-fn mac_pipeline_requires_no_linux_guest() {
+fn linux_lanes_run_on_the_native_pool_behind_its_switch() {
     let config = GitlabConfig::load(&workspace_root());
-    for job in config.job_names() {
-        assert!(
-            !job.starts_with("linux:") && !job.starts_with("web:"),
-            "{job} requires the retired guest"
-        );
-    }
-    assert!(!config.job_names().any(|job| job == ".linux-job"));
     assert!(
-        config.definition(".deps-job")["extends"]
-            .as_sequence()
-            .unwrap()
-            .iter()
-            .any(|base| base.as_str() == Some(".macos-job"))
+        !config.job_names().any(|job| job == ".linux-job"),
+        "the retired guest's template is back"
     );
+    let switch = config.definition(".linux-pool")["rules"]
+        .as_sequence()
+        .expect("the pool switch is a rule list");
+    assert_eq!(switch.len(), 1, "the pool switch only refuses");
+    assert_exact_rule(
+        switch[0].as_mapping().expect("the pool switch is a rule"),
+        "$KITHARA_LINUX_POOL == \"off\" || $KITHARA_CI_PROFILE == \"github-only\"",
+        Some("never"),
+    );
+
+    let pool = Value::Sequence(vec![Value::String(POOL_TAG.to_owned())]);
+    let mut checked = 0;
+    for (job, _) in config.lane_jobs() {
+        let pooled = config.effective_value(&job, "tags") == Some(pool.clone());
+        let native = config.definition(&job)["script"]
+            .as_sequence()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .any(|line| line.trim().starts_with(POOL_LANE));
+        assert_eq!(
+            pooled, native,
+            "`{job}` must run a lane through `{POOL_LANE}` exactly when it is on the pool"
+        );
+        if !pooled {
+            continue;
+        }
+        assert_eq!(
+            config.effective_value(&job, "image"),
+            Some(Value::String("kithara-ci:linux-latest".to_owned())),
+            "`{job}` runs outside the CI image"
+        );
+        assert_eq!(
+            config
+                .variables(&job)
+                .get("GIT_CLONE_PATH")
+                .and_then(Value::as_str),
+            Some("$CI_BUILDS_DIR/$CI_PROJECT_PATH"),
+            "`{job}` checks out under its worker's token, so a cached artifact names a path \
+             another worker does not have"
+        );
+        let owner = config
+            .rules_owner(&job)
+            .unwrap_or_else(|| panic!("`{job}` has no effective rules"));
+        let first = config.definition(&owner)["rules"]
+            .as_sequence()
+            .and_then(|rules| rules.first())
+            .unwrap_or_else(|| panic!("`{owner}` has no rules"));
+        let Value::Tagged(reference) = first else {
+            panic!("`{job}` does not start with the pool switch");
+        };
+        assert_eq!(
+            reference.value,
+            serde_yaml_ng::from_str::<Value>("[.linux-pool, rules]").unwrap(),
+            "`{job}` does not start with the pool switch"
+        );
+        checked += 1;
+    }
+    assert!(checked > 0, "no GitLab job runs on the Linux pool");
 }
 
 #[test]
@@ -1350,6 +1912,7 @@ fn native_dependency_audits_retain_the_linux_fleet_and_host_cache() {
     let lanes = lane_catalog(&workspace_root());
     for name in [
         "deps-deny",
+        "deps-advisories",
         "deps-unused",
         "deps-shear",
         "deps-features-full",
@@ -1373,4 +1936,394 @@ fn native_dependency_audits_retain_the_linux_fleet_and_host_cache() {
             .collect::<Vec<_>>(),
         ["nightly"]
     );
+}
+
+#[test]
+fn host_independent_apple_jobs_wait_for_full_kinds() {
+    let config = GitlabConfig::load(&workspace_root());
+    assert_eq!(
+        config.admitted_kinds("deps:publish"),
+        BTreeSet::from(["weekly".to_owned()])
+    );
+    assert!(
+        !config.job_names().any(|job| job == "apple:test-utils"),
+        "portable test-utils checks run on Linux rather than duplicating on macOS"
+    );
+}
+
+#[test]
+fn non_sdk_deep_jobs_run_on_the_linux_pool_while_apple_deep_routes_stay_on_mac() {
+    let config = GitlabConfig::load(&workspace_root());
+    for job in ["deep:perf", "deep:bench"] {
+        assert_eq!(
+            job_tags(&config, job),
+            vec![POOL_TAG.to_owned()],
+            "`{job}` must run on the Linux pool rather than occupying Mac slots"
+        );
+        let paths: Vec<String> = config
+            .effective_value(job, "artifacts")
+            .and_then(|artifacts| artifacts.get("paths").cloned())
+            .and_then(|paths| {
+                paths.as_sequence().map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+            })
+            .unwrap_or_default();
+        assert!(
+            paths.iter().any(|path| path == "bench-results.txt")
+                && paths.iter().any(|path| path == "bench-results/"),
+            "`{job}` must publish the actual bench-results artifacts, found {paths:?}"
+        );
+    }
+    for job in ["deep:rtsan", "deep:bench-macos"] {
+        assert!(
+            job_tags(&config, job)
+                .iter()
+                .any(|tag| MAC_BUILD_TAGS.contains(&tag.as_str())),
+            "`{job}` must stay on macOS for Apple SDK/Accelerate/AudioConverter coverage"
+        );
+    }
+    for job in ["deep:bench", "deep:bench-macos"] {
+        let script = config.definition(job)["script"]
+            .as_sequence()
+            .expect("script sequence");
+        assert!(
+            script.iter().filter_map(Value::as_str).any(|line| {
+                line == r#"if [ -n "${BENCH_TARGET:-}" ] && [ -z "${BENCH_PREFLIGHT:-}" ]; then export RUN_BENCHMARKS="${RUN_BENCHMARKS:-1}"; fi"#
+            }),
+            "`{job}` must match GitHub lane.yml: compile-only when BENCH_TARGET is empty (scheduled nightly), execute when BENCH_TARGET is set without BENCH_PREFLIGHT"
+        );
+    }
+    assert!(
+        !config
+            .admitted_kinds("deep:bench-macos")
+            .contains("nightly"),
+        "macOS benchmark route is explicit/manual so nightly stays on Linux"
+    );
+    let linux_rules = config.definition("deep:bench")["rules"]
+        .as_sequence()
+        .unwrap();
+    assert!(
+        linux_rules
+            .iter()
+            .filter_map(Value::as_mapping)
+            .any(|rule| {
+                rule.get("if").and_then(Value::as_str)
+                    == Some("$KITHARA_PIPELINE_KIND == \"bench\" && $BENCH_HOST == \"macos\"")
+                    && rule.get("when").and_then(Value::as_str) == Some("never")
+            })
+    );
+    let macos_rules = config.definition("deep:bench-macos")["rules"]
+        .as_sequence()
+        .unwrap();
+    assert!(
+        macos_rules
+            .iter()
+            .filter_map(Value::as_mapping)
+            .any(|rule| {
+                rule.get("if").and_then(Value::as_str)
+                    == Some("$KITHARA_PIPELINE_KIND == \"bench\" && $BENCH_HOST != \"macos\"")
+                    && rule.get("when").and_then(Value::as_str) == Some("never")
+            })
+    );
+}
+
+fn flatten_job_rules<'a>(
+    config: &'a GitlabConfig,
+    owner: &str,
+    stack: &mut Vec<String>,
+) -> Vec<&'a Mapping> {
+    assert!(
+        !stack.iter().any(|seen| seen == owner),
+        "GitLab rule cycle through `{owner}`"
+    );
+    stack.push(owner.to_owned());
+    let mut flattened = Vec::new();
+    let rules = config
+        .definition(owner)
+        .get("rules")
+        .unwrap_or_else(|| panic!("`{owner}` owns no rules"))
+        .as_sequence()
+        .unwrap_or_else(|| panic!("`{owner}` rules are not a sequence"));
+    for rule in rules {
+        match rule {
+            Value::Mapping(mapping) => flattened.push(mapping),
+            Value::Tagged(reference) => {
+                let target = reference
+                    .value
+                    .as_sequence()
+                    .expect("GitLab reference target is a sequence");
+                let target_owner = target[0]
+                    .as_str()
+                    .expect("GitLab reference owner is a string");
+                flattened.extend(flatten_job_rules(config, target_owner, stack));
+            }
+            _ => panic!("`{owner}` has an invalid rule"),
+        }
+    }
+    stack.pop();
+    flattened
+}
+
+fn is_gitlab_var(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
+fn eval_gitlab_if(expr: &str, env: &std::collections::BTreeMap<&str, &str>) -> bool {
+    let expr = expr.trim();
+    if expr.is_empty() {
+        return true;
+    }
+    // Strip balanced outer parentheses.
+    if expr.starts_with('(') && expr.ends_with(')') {
+        let mut depth = 0_usize;
+        let mut wraps_all = true;
+        for (index, ch) in expr.char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 && index + 1 < expr.len() {
+                        wraps_all = false;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if wraps_all {
+            return eval_gitlab_if(&expr[1..expr.len() - 1], env);
+        }
+    }
+    // Split at lowest-precedence top-level operator (`||` before `&&`).
+    for op in ["||", "&&"] {
+        let mut depth = 0_usize;
+        let mut in_quote = false;
+        let bytes = expr.as_bytes();
+        let mut index = 0;
+        while index + 1 < bytes.len() {
+            match bytes[index] {
+                b'"' => in_quote = !in_quote,
+                b'(' if !in_quote => depth += 1,
+                b')' if !in_quote => depth -= 1,
+                _ if !in_quote && depth == 0 && &expr[index..index + 2] == op => {
+                    let left = eval_gitlab_if(&expr[..index], env);
+                    return if op == "||" {
+                        left || eval_gitlab_if(&expr[index + 2..], env)
+                    } else {
+                        left && eval_gitlab_if(&expr[index + 2..], env)
+                    };
+                }
+                _ => {}
+            }
+            index += 1;
+        }
+    }
+    if expr.contains("=~") || expr.contains("!~") {
+        panic!("unsupported GitLab rule operator in expression: {expr}");
+    }
+    if let Some((lhs, rhs)) = expr.split_once("==") {
+        let var = lhs.trim().strip_prefix('$').unwrap_or_else(|| {
+            panic!("unsupported GitLab rule LHS in expression: {expr}");
+        });
+        assert!(
+            is_gitlab_var(var),
+            "unsupported GitLab variable in expression: {expr}"
+        );
+        let lit = rhs.trim().trim_matches('"');
+        return env.get(var).copied().unwrap_or("") == lit;
+    }
+    if let Some((lhs, rhs)) = expr.split_once("!=") {
+        let var = lhs.trim().strip_prefix('$').unwrap_or_else(|| {
+            panic!("unsupported GitLab rule LHS in expression: {expr}");
+        });
+        assert!(
+            is_gitlab_var(var),
+            "unsupported GitLab variable in expression: {expr}"
+        );
+        let lit = rhs.trim().trim_matches('"');
+        return env.get(var).copied().unwrap_or("") != lit;
+    }
+    if let Some(var) = expr.strip_prefix('$') {
+        let var = var.trim();
+        assert!(
+            is_gitlab_var(var),
+            "unsupported GitLab rule expression: {expr}"
+        );
+        return !env.get(var).copied().unwrap_or("").is_empty();
+    }
+    panic!("unsupported GitLab rule expression: {expr}");
+}
+
+fn job_admitted_for_env(
+    config: &GitlabConfig,
+    job: &str,
+    env: &std::collections::BTreeMap<&str, &str>,
+) -> bool {
+    let Some(owner) = config.rules_owner(job) else {
+        return false;
+    };
+    for rule in flatten_job_rules(config, &owner, &mut Vec::new()) {
+        let matched = rule
+            .get("if")
+            .and_then(Value::as_str)
+            .is_none_or(|condition| eval_gitlab_if(condition, env));
+        if matched {
+            return rule.get("when").and_then(Value::as_str) != Some("never");
+        }
+    }
+    false
+}
+
+#[test]
+fn deep_linux_pool_and_profile_matrix_preserves_coverage_and_refuses_invalid_combinations() {
+    use std::collections::BTreeMap;
+
+    let root = workspace_root();
+    let config = GitlabConfig::load(&root);
+    let lanes = lane_catalog(&root);
+    for lane in ["deep-perf", "deep-bench"] {
+        let github_kinds: Vec<&str> = lanes[lane]["kinds_github"]
+            .as_array()
+            .expect("kinds_github array")
+            .iter()
+            .filter_map(toml::Value::as_str)
+            .collect();
+        assert!(
+            github_kinds.contains(&"nightly"),
+            "`{lane}` must keep GitHub nightly coverage when the GitLab Linux pool is disabled"
+        );
+    }
+
+    // Evaluate actual GitLab YAML rules against real variable combinations for
+    // nightly and bench pipelines, rather than mirroring them in test code.
+    let watched_jobs = [
+        "deep:perf",
+        "deep:bench",
+        "deep:bench-macos",
+        "deep:bench-unavailable",
+        "linux:pool-unavailable",
+    ];
+
+    for (kind, profile, pool, host, expected_jobs) in [
+        (
+            "nightly",
+            "split",
+            "on",
+            "",
+            &["deep:perf", "deep:bench"][..],
+        ),
+        ("nightly", "split", "off", "", &[][..]),
+        (
+            "nightly",
+            "gitlab-only",
+            "on",
+            "",
+            &["deep:perf", "deep:bench"][..],
+        ),
+        (
+            "nightly",
+            "gitlab-only",
+            "off",
+            "",
+            &["linux:pool-unavailable"][..],
+        ),
+        ("nightly", "github-only", "on", "", &[][..]),
+        ("nightly", "github-only", "off", "", &[][..]),
+        ("bench", "split", "on", "", &["deep:bench"][..]),
+        ("bench", "split", "off", "", &["deep:bench-unavailable"][..]),
+        ("bench", "split", "off", "macos", &["deep:bench-macos"][..]),
+        (
+            "bench",
+            "gitlab-only",
+            "off",
+            "",
+            &["deep:bench-unavailable", "linux:pool-unavailable"][..],
+        ),
+        (
+            "bench",
+            "github-only",
+            "on",
+            "",
+            &["deep:bench-unavailable"][..],
+        ),
+    ] {
+        let env = BTreeMap::from([
+            ("KITHARA_PIPELINE_KIND", kind),
+            ("KITHARA_CI_PROFILE", profile),
+            ("KITHARA_LINUX_POOL", pool),
+            ("BENCH_HOST", host),
+        ]);
+        let actual: Vec<&str> = watched_jobs
+            .into_iter()
+            .filter(|job| job_admitted_for_env(&config, job, &env))
+            .collect();
+        assert_eq!(
+            actual, expected_jobs,
+            "kind={kind} profile={profile} pool={pool} host={host}"
+        );
+    }
+
+    // Verify scheduled nightly parity between GitHub lane.yml and GitLab deep.yml:
+    // both leave RUN_BENCHMARKS unset when BENCH_TARGET is empty (compile-only),
+    // and both export RUN_BENCHMARKS=1 when BENCH_TARGET is set without BENCH_PREFLIGHT.
+    let lane_yml = fs::read_to_string(root.join(".github/workflows/lane.yml")).unwrap();
+    let github_line = r#"if [ -n "$BENCH_TARGET" ] && [ -z "$BENCH_PREFLIGHT" ]; then export RUN_BENCHMARKS=1; fi"#;
+    assert!(
+        lane_yml.contains(github_line),
+        "GitHub lane.yml must keep the scheduled-nightly benchmark guard"
+    );
+    let gitlab_line = r#"if [ -n "${BENCH_TARGET:-}" ] && [ -z "${BENCH_PREFLIGHT:-}" ]; then export RUN_BENCHMARKS="${RUN_BENCHMARKS:-1}"; fi"#;
+    #[cfg(unix)]
+    for (surface, snippet) in [("github", github_line), ("gitlab", gitlab_line)] {
+        for (target, preflight, expected) in [
+            ("", "", ""),
+            ("kithara-dsp:kernels", "", "1"),
+            ("kithara-dsp:kernels", "{}", ""),
+        ] {
+            let output = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(format!("{snippet}; printf '%s' \"${{RUN_BENCHMARKS:-}}\""))
+                .env_clear()
+                .env("BENCH_TARGET", target)
+                .env("BENCH_PREFLIGHT", preflight)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{surface}: {output:?}");
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout),
+                expected,
+                "{surface}: target={target:?} preflight={preflight:?}"
+            );
+        }
+    }
+
+    for job in ["host:provision", "host:replace-binary"] {
+        assert_eq!(
+            config.definition(job)["resource_group"].as_str(),
+            Some("kithara-host-mac-mutation"),
+            "{job} must share resource_group to serialize concurrent Mac host mutations"
+        );
+    }
+}
+
+#[test]
+fn gitlab_rule_evaluator_panics_on_unsupported_regex_operators() {
+    use std::{collections::BTreeMap, panic};
+
+    let env = BTreeMap::from([("A", "foo"), ("B", "bar")]);
+    for expr in ["$A =~ /foo/", "$A !~ $B"] {
+        let caught = panic::catch_unwind(|| eval_gitlab_if(expr, &env));
+        assert!(
+            caught.is_err(),
+            "eval_gitlab_if must panic on unsupported operator in `{expr}`"
+        );
+    }
 }

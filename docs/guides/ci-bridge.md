@@ -86,6 +86,22 @@ its matching trusted target policy and activate its bridge. Policy changes use
 the normal target-branch review path. Keep the size requirement in place and
 report rollout as incomplete until the required statuses are produced again.
 
+GitLab verification runs only for open PRs from trusted numeric GitHub user IDs
+in `trusted_authors` whose head is in `github_repo` or their fork. Dispatch sends
+`inputs.expected_sha`, cancels mismatched runs before/after posting, and
+`CI authorization` checks `github.sha` before self-hosted jobs. Entries take
+positive IDs or `$VAR_NAME` GitLab project variables read per open-PR tick
+(logins appear in status text only). A JSON `404` blocks new runs without
+sweeping existing quarantine refs, while API or parse errors fail closed for
+open PRs before status updates or sweeps (default-branch sync and status run
+separately).
+
+Untrusted PRs skip GitLab push, ledger writes, and dispatch, reporting `pending`
+on `kithara/gitlab-verification` and `GitLab / pipeline` even if `kithara/pr-size`
+fails, while source checks keep mirroring unless a trusted PR shares that head
+SHA. Removing an ID in HTTP `200` data cancels and sweeps its quarantine refs
+next tick; restoring trust restores recorded ledger verdicts without re-running.
+
 The trusted target must contain the required positive review-limit setting
 before activating an executable that reads it. A candidate PR's setting does
 not supply target policy. Verify Actions, checks and status access for each
@@ -125,19 +141,23 @@ is holding.
 
 ## The verdict
 
-Judged lanes set `allow_failure: true`; the verdict holds only failures absent
-from the default branch.
+Judged lanes set `allow_failure: true`. The verdict compares regressions with
+the default branch and checks the Apple network producer before updating or
+reading the journal.
 
-The lane dispatcher clears expected reports before execution because build
-directories persist, then collects outputs in `.ci-artifacts/junit/`. A lane
-that cannot name a test leaves its own failure marker: GitLab exposes no
+The lane dispatcher clears checkout staging and records early failures. Each
+test producer clears its raw report and stages fresh XML while it holds its
+build slot. A failure leaves the lane's marker because GitLab exposes no
 needed-job status.
 
-Branch's only test producer, `apple-test`, writes its canonical plan's selected
-lane names to `.ci-artifacts/junit/apple-test.selection.json` before running it.
-Only valid `[]` proves no suite applies. Nonempty lists need its own report
-with test cases. Failure markers and invalid or failing XML retain their behavior;
-other pipeline kinds require reports or failure markers.
+On Branch, `apple-test` writes its selected lanes to
+`.ci-artifacts/junit/apple-test.selection.json`. The Apple network producer
+writes its own selection on every scheduled kind. Only a Draft plan that
+excludes the Apple cases may omit its JUnit. When a PR filter can decide the
+selection, the harness confirms the configured namespace is present before
+checking the filtered inventory. A selected Apple network job must report
+an executed Apple case and zero failed attempts. On `main` and nightly, an
+invalid Apple network report prevents that run from updating the journal.
 
 Executors use their runner environment's `<shared cache root>/verdict/journal.json`
 as one Linux/macOS baseline. `main` and nightly runs record; branch, merge-request

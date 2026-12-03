@@ -2,61 +2,57 @@ use std::{marker::PhantomData, num::NonZeroU32, ops::Range};
 
 use firewheel::{
     StreamInfo,
-    node::{
-        AudioNodeProcessor, NodeError, ProcBuffers, ProcExtra, ProcInfo, ProcStreamCtx,
-        ProcessStatus,
-    },
+    node::{AudioNodeProcessor, ProcBuffers, ProcExtra, ProcInfo, ProcStreamCtx, ProcessStatus},
 };
 use kithara_bufpool::{HasPool, PoolRegion, SampleBuffer};
 use kithara_command::{LevelInbox, ScopeId, Target};
 use kithara_dsp::param::SmootherConfig;
-use kithara_effects::eq::EqError;
-use kithara_signal::{FrameCount, SegmentId, SessionEpoch, SessionFrame};
+use kithara_effects::eq::{EqError, GainShapeError};
+use kithara_signal::{FrameCount, OutputContext, SegmentId, SessionEpoch, SessionFrame};
 use kithara_test_utils::kithara;
-use kithara_warp::RenderContext;
 use ringbuf::HeapProd;
 use triple_buffer::Input;
 
 use super::{
     super::{
-        command::{Armed, answer_stop, output_curve},
+        command::{Armed, DeckPrograms, answer_stop, output_curve},
         context::read_render_context,
         tail::SlotTail,
-        track::{PlayerTrack, RtSink, TrackBuffers},
+        track::{PlayerResource, PlayerTrack, RtSink, TrackBuffers},
     },
     shape::StreamShape,
 };
 use crate::{
     bridge::{
-        DeckEvent, DeckMixSettings, DeckPart, DeckProtocol, DeckSnapshot, MixerInputs, RtMetrics,
-        SessionInbox, Slot, SlotSnapshot, SlotState,
+        DeckEvent, DeckProtocol, DeckSnapshot, RtMetrics, SessionInbox, Slot, SlotSnapshot,
+        SlotState,
     },
-    rt::{RenderPass, TrackSlots},
+    rt::{MixerInputs, RenderPass, TrackSlots},
 };
 
 /// The realtime executor of one generation of a session's deck scope.
 pub struct DeckMixer<E: SessionInbox> {
-    pub(super) scope: ScopeId,
-    pub(super) deck: Deck,
+    pub(crate) scope: ScopeId,
+    pub(crate) deck: Deck,
     scratch: [SampleBuffer; crate::consts::MIN_STEREO],
-    capacity: usize,
+    pub(crate) capacity: usize,
     snapshot: Input<DeckSnapshot>,
     blocks: u64,
     recycle_per_block: usize,
-    retired: bool,
+    pub(crate) retired: bool,
     session: PhantomData<fn() -> E>,
 }
 
-pub(in crate::rt) struct Deck {
-    pub(in crate::rt) tracks: TrackSlots,
+pub(crate) struct Deck {
+    pub(crate) tracks: TrackSlots,
     pub(in crate::rt) armed: Vec<Option<Armed>>,
     pub(in crate::rt) tails: Vec<SlotTail>,
     pub(in crate::rt) held: Vec<Option<SegmentId>>,
-    pub(in crate::rt) recycle: Vec<usize>,
+    pub(crate) recycle: Vec<usize>,
     pub(in crate::rt) declick_frames: usize,
     pub(in crate::rt) evict_frames: usize,
-    pub(in crate::rt) mix: DeckMixSettings,
     pub(in crate::rt) render: RenderPass,
+    pub(in crate::rt) programs: DeckPrograms,
     events: HeapProd<DeckEvent>,
     pub(in crate::rt) metrics: RtMetrics,
     pub(in crate::rt) sample_rate: NonZeroU32,
@@ -64,12 +60,8 @@ pub(in crate::rt) struct Deck {
     pub(in crate::rt) epoch: Option<SessionEpoch>,
 }
 
-#[derive(Debug, thiserror::Error)]
-#[error("the negotiated stream exceeds the deck's prepared buffer capacity")]
-pub(in crate::rt) struct StreamCapacityExceeded;
-
-pub(in crate::rt) struct PreparedDeck {
-    pub(in crate::rt) shape: StreamShape,
+pub(crate) struct PreparedDeck {
+    pub(crate) shape: StreamShape,
     scratch: [SampleBuffer; crate::consts::MIN_STEREO],
     tracks: TrackSlots,
     armed: Vec<Option<Armed>>,
@@ -77,14 +69,15 @@ pub(in crate::rt) struct PreparedDeck {
     held: Vec<Option<SegmentId>>,
     recycle: Vec<usize>,
     render: RenderPass,
+    programs: DeckPrograms,
 }
 
 impl<E: SessionInbox> DeckMixer<E> {
     /// Allocates every slot tail and the fixed render scratch before stream processing.
-    /// The scope snapshot stays unchanged until the first actual render.
+    /// The scope snapshot is published by the first actual render.
     ///
     /// # Errors
-    /// Returns the design or pool refusal before stream processing.
+    /// Returns an EQ error for an invalid crossover design or an allocation failure.
     pub fn new<S>(
         inputs: MixerInputs,
         shape: StreamShape,
@@ -97,7 +90,7 @@ impl<E: SessionInbox> DeckMixer<E> {
         Ok(Self::assemble(inputs, prepared))
     }
 
-    pub(in crate::rt) fn prepare<S>(
+    pub(crate) fn prepare<S>(
         inputs: &MixerInputs,
         shape: StreamShape,
         pools: &PoolRegion<S>,
@@ -123,7 +116,12 @@ impl<E: SessionInbox> DeckMixer<E> {
                 pools.get_with_len::<f32>(capacity)?,
                 pools.get_with_len::<f32>(capacity)?,
             ],
-            render: RenderPass::new(pools, shape, config.mix().gain(), config)?,
+            render: RenderPass::new(pools, shape, config)?,
+            programs: DeckPrograms::new(
+                inputs.scope,
+                [config.eq_bands(), config.fx_units(), config.fx_parameters()],
+                capacity,
+            ),
             tracks: TrackSlots::new(slots),
             armed: vec![None; slots.get()],
             held: vec![None; slots.get()],
@@ -131,7 +129,7 @@ impl<E: SessionInbox> DeckMixer<E> {
         })
     }
 
-    pub(in crate::rt) fn assemble(inputs: MixerInputs, prepared: PreparedDeck) -> Self {
+    pub(crate) fn assemble(inputs: MixerInputs, prepared: PreparedDeck) -> Self {
         let shape = prepared.shape;
         let MixerInputs {
             scope,
@@ -142,7 +140,6 @@ impl<E: SessionInbox> DeckMixer<E> {
         let capacity = usize::try_from(shape.max_block_frames.get()).unwrap_or(usize::MAX);
         let declick_frames = config.declick_frames(shape.sample_rate).get();
         let evict_frames = config.evict_fade().get();
-        let mix = config.mix();
         Self {
             scope,
             snapshot,
@@ -161,7 +158,7 @@ impl<E: SessionInbox> DeckMixer<E> {
                 declick_frames,
                 evict_frames,
                 render: prepared.render,
-                mix,
+                programs: prepared.programs,
                 events,
                 metrics: RtMetrics::default(),
                 sample_rate: shape.sample_rate,
@@ -171,90 +168,8 @@ impl<E: SessionInbox> DeckMixer<E> {
         }
     }
 
-    pub(in crate::rt) fn prepare_stream(&mut self, shape: StreamShape) -> Result<(), NodeError> {
-        self.deck.render.discard_prepared_sample_rate();
-        let capacity = usize::try_from(shape.max_block_frames.get()).unwrap_or(usize::MAX);
-        let declick_frames =
-            super::super::config::declick_frame_count(self.deck.declick, shape.sample_rate).get();
-        if capacity > self.capacity
-            || self
-                .deck
-                .tails
-                .iter()
-                .any(|tail| tail.capacity() < declick_frames.max(self.deck.evict_frames))
-        {
-            return Err(NodeError(Box::new(StreamCapacityExceeded)));
-        }
-        if self.deck.sample_rate != shape.sample_rate {
-            self.deck
-                .render
-                .prepare_sample_rate(shape.sample_rate)
-                .map_err(|error| NodeError(Box::new(EqError::from(error))))?;
-        }
-        Ok(())
-    }
-
-    pub(in crate::rt) fn commit_stream(&mut self) {
-        self.deck.apply_prepared_host_sample_rate();
-    }
-
-    pub(in crate::rt) fn prepare_offline(
-        &mut self,
-        level: Option<LevelInbox<'_, DeckProtocol>>,
-        start: SessionFrame,
-        frames: usize,
-    ) -> usize {
-        let frames = frames.min(self.capacity);
-        let Some(mut level) = level.filter(|_| !self.retired) else {
-            return frames;
-        };
-        let waits = self
-            .deck
-            .tracks
-            .iter_mut()
-            .any(|(_, track)| track.waits_offline())
-            || level.pending_commands().any(|part| match part {
-                DeckPart::Attach { pcm, .. } | DeckPart::Replace { pcm, .. } => pcm.waits_offline(),
-                _ => false,
-            });
-        if !waits {
-            return frames;
-        }
-        self.deck.recycle.fill(usize::MAX);
-        self.deck.arrivals(&mut level);
-        loop {
-            let Some(due) = level.next_due(start, 1) else {
-                break;
-            };
-            self.deck.take_due(due, true, true);
-            self.deck.resolve_armed(&mut level, start, start);
-        }
-        loop {
-            self.deck.maintain();
-            for (_, track) in self.deck.tracks.iter_mut() {
-                track.prepare_offline();
-            }
-            let ended = self.deck.observe_ends(0, start, &mut level);
-            self.deck.fire_ended(&mut level, start, start, true, true);
-            if !ended {
-                break;
-            }
-        }
-        let commands = level
-            .frames_until_due(start)
-            .and_then(|frames| usize::try_from(frames).ok())
-            .unwrap_or(frames);
-        self.deck
-            .tracks
-            .iter_mut()
-            .filter_map(|(_, track)| {
-                track
-                    .prepare_offline()
-                    .then(|| track.frames_until_boundary(start))
-                    .flatten()
-            })
-            .fold(frames.min(commands), usize::min)
-            .max(1)
+    pub(crate) fn update_sample_rate(&mut self, rate: NonZeroU32) {
+        self.deck.update_host_sample_rate(rate);
     }
 
     #[must_use]
@@ -269,7 +184,7 @@ impl<E: SessionInbox> DeckMixer<E> {
     pub(super) fn render_block(
         &mut self,
         level: Option<LevelInbox<'_, DeckProtocol>>,
-        context: Option<&RenderContext>,
+        context: Option<&OutputContext>,
         start: SessionFrame,
         buffers: &mut ProcBuffers,
         frames: usize,
@@ -280,8 +195,18 @@ impl<E: SessionInbox> DeckMixer<E> {
         let mut sounded = false;
         if !self.retired {
             if let Some(mut level) = level {
-                sounded = self.render_block_in(&mut level, context, start, buffers, frames);
+                sounded = if let Ok(sounded) =
+                    self.render_block_in(&mut level, context, start, buffers, frames)
+                {
+                    sounded
+                } else {
+                    for channel in buffers.outputs.iter_mut() {
+                        channel.fill(0.0);
+                    }
+                    false
+                };
                 if level.is_closing() && self.deck.tails_quiet() {
+                    self.deck.cancel_program_epoch(&mut level);
                     level.retire();
                     self.retired = true;
                 }
@@ -305,15 +230,15 @@ impl<E: SessionInbox> DeckMixer<E> {
     pub(super) fn render_block_in(
         &mut self,
         level: &mut LevelInbox<'_, DeckProtocol>,
-        context: Option<&RenderContext>,
+        context: Option<&OutputContext>,
         start: SessionFrame,
         buffers: &mut ProcBuffers,
         frames: usize,
-    ) -> bool {
+    ) -> Result<bool, GainShapeError> {
         self.deck.recycle.fill(self.recycle_per_block);
         if let Some(context) = context {
             self.deck
-                .observe_output_epoch(level, context.output().session_epoch(), start);
+                .observe_output_epoch(level, context.session_epoch(), start);
         }
         self.deck.arrivals(level);
         let mut sounded = false;
@@ -326,7 +251,8 @@ impl<E: SessionInbox> DeckMixer<E> {
                 let Some(due) = level.next_due(start, cursor.saturating_add(1)) else {
                     break;
                 };
-                self.deck.take_due(due, context.is_some(), false);
+                self.deck
+                    .take_due(due, context.is_some(), PlayerResource::read);
                 self.deck.resolve_armed(level, start, at);
             }
             self.deck.maintain();
@@ -334,7 +260,11 @@ impl<E: SessionInbox> DeckMixer<E> {
                 self.deck.observe_ends(cursor, start, level);
             }
             self.deck
-                .fire_ended(level, start, at, context.is_some(), false);
+                .fire_ended(level, start, at, context.is_some(), PlayerResource::read);
+            if cursor == 0 {
+                self.deck
+                    .resume_continuations(level, start, context.is_some());
+            }
             let command_frames = level
                 .frames_until_due(at)
                 .and_then(|count| usize::try_from(count).ok())
@@ -359,12 +289,12 @@ impl<E: SessionInbox> DeckMixer<E> {
                 cursor..end,
                 start,
                 level,
-            );
+            )?;
             self.deck.advance(cursor..end, start, level);
             cursor = end;
         }
         self.deck.maintain();
-        sounded
+        Ok(sounded)
     }
 
     pub(super) fn publish(&mut self, at: SessionFrame) {
@@ -381,11 +311,26 @@ impl<E: SessionInbox> DeckMixer<E> {
                     })
             };
         }
+        snapshot.at = at;
         snapshot.sample_rate = self.deck.sample_rate.get();
         snapshot.blocks = self.blocks;
         snapshot.metrics = self.deck.metrics.snapshot();
-        let bands = self.deck.render.read_eq(snapshot.eq.gains_mut());
-        snapshot.eq.set_bands(bands);
+        let active = self.deck.render.eq_bands();
+        for (band, record) in snapshot.eq.bands_mut().iter_mut().enumerate().take(active) {
+            if let Some(gain) = self.deck.render.eq_target_gain(band) {
+                record.gain = gain;
+            }
+            record.killed = self.deck.render.eq_killed(band).unwrap_or(false);
+        }
+        snapshot.eq.set_active(active);
+        self.deck.programs.publish(
+            snapshot,
+            if self.retired { None } else { self.deck.epoch },
+            self.deck.render.control_values(),
+            self.deck.render.filter_knob(),
+            self.deck.render.fx_mixes(),
+            self.deck.render.fx_delivered(),
+        );
         self.snapshot.publish();
     }
 }
@@ -404,7 +349,6 @@ fn slot_snapshot(
         position,
         source: track.source_info(),
         frontier: track.decoded_frontier().max(position),
-        cached: track.cached_span(),
         gain: track.gain(),
     }
 }
@@ -453,13 +397,13 @@ impl Deck {
         }
     }
 
-    fn maintain(&mut self) {
+    pub(crate) fn maintain(&mut self) {
         for (slot, track) in self.tracks.iter_mut() {
             track.recycle_obsolete(&mut self.recycle[slot.index()]);
         }
     }
 
-    fn observe_ends(
+    pub(crate) fn observe_ends(
         &mut self,
         cursor: usize,
         start: SessionFrame,
@@ -485,29 +429,31 @@ impl Deck {
 
     fn render_range(
         &mut self,
-        context: Option<&RenderContext>,
+        context: Option<&OutputContext>,
         buffers: &mut ProcBuffers,
         scratch: &mut [SampleBuffer; crate::consts::MIN_STEREO],
         range: Range<usize>,
         start: SessionFrame,
         level: &mut LevelInbox<'_, DeckProtocol>,
-    ) -> bool {
+    ) -> Result<bool, GainShapeError> {
         let [scratch_left, scratch_right] = scratch;
         let capacity = scratch_left.len().min(scratch_right.len());
-        if context.is_none()
-            || range.end > capacity
-            || buffers.outputs.len() < crate::consts::MIN_STEREO
-            || buffers
-                .outputs
-                .iter()
-                .take(crate::consts::MIN_STEREO)
-                .any(|channel| range.end > channel.len())
-        {
+        if context.is_none() {
             for tail in &mut self.tails {
                 tail.advance(range.len());
             }
-            return false;
+            return Ok(false);
         }
+        if !output_covers(buffers, range.end, capacity) {
+            for tail in &mut self.tails {
+                tail.advance(range.len());
+            }
+            return Ok(false);
+        }
+        let at = SessionFrame::new(
+            i64::from(start).saturating_add(i64::try_from(range.start).unwrap_or(i64::MAX)),
+        );
+        self.programs.write(level, at, range.len());
         if self.render.take_priming() {
             for (_, track) in self.tracks.iter_mut() {
                 track.snap_gate();
@@ -557,35 +503,37 @@ impl Deck {
                 sounded = true;
             }
         }
-        if sounded {
-            self.render
-                .finish(&mut left[range.clone()], &mut right[range]);
-        } else {
-            self.render.idle();
-        }
-        sounded
+        sounded |= self.render.ringing(Some(&self.programs), range.len());
+        self.finish_range(
+            level,
+            start,
+            range.clone(),
+            sounded.then_some([&mut left[range.clone()], &mut right[range]]),
+        )?;
+        Ok(sounded)
     }
 
     fn tails_quiet(&self) -> bool {
         self.tails.iter().all(|tail| !tail.is_sounding())
     }
 
-    fn apply_prepared_host_sample_rate(&mut self) {
-        let Some(sample_rate) = self.render.apply_prepared_sample_rate() else {
+    fn update_host_sample_rate(&mut self, sample_rate: NonZeroU32) {
+        if self.sample_rate == sample_rate {
             return;
-        };
+        }
         self.sample_rate = sample_rate;
         self.declick_frames =
-            super::super::config::declick_frame_count(self.declick, sample_rate).get();
+            FrameCount::for_seconds(self.declick.smooth_seconds, sample_rate).get();
         for (_, track) in self.tracks.iter_mut() {
             track.set_host_sample_rate(sample_rate);
         }
+        self.render.update_sample_rate(sample_rate);
     }
 }
 
 impl<E: SessionInbox> AudioNodeProcessor for DeckMixer<E> {
-    fn new_stream(&mut self, _stream_info: &StreamInfo, _context: &mut ProcStreamCtx) {
-        self.commit_stream();
+    fn new_stream(&mut self, stream_info: &StreamInfo, _context: &mut ProcStreamCtx) {
+        self.deck.update_host_sample_rate(stream_info.sample_rate);
     }
 
     #[kithara::rtsan_forbid_blocking]
@@ -596,13 +544,7 @@ impl<E: SessionInbox> AudioNodeProcessor for DeckMixer<E> {
         extra: &mut ProcExtra,
     ) -> ProcessStatus {
         let start = SessionFrame::new(info.clock_samples.0);
-        let geometry_valid = info.frames <= self.capacity
-            && buffers.outputs.len() >= crate::consts::MIN_STEREO
-            && buffers
-                .outputs
-                .iter()
-                .take(crate::consts::MIN_STEREO)
-                .all(|channel| channel.len() >= info.frames)
+        let geometry_valid = output_covers(&buffers, info.frames, self.capacity)
             && self.deck.tails.iter().all(|tail| {
                 tail.capacity() >= self.deck.declick_frames.max(self.deck.evict_frames)
             });
@@ -621,4 +563,14 @@ impl<E: SessionInbox> AudioNodeProcessor for DeckMixer<E> {
             ProcessStatus::ClearAllOutputs
         }
     }
+}
+
+fn output_covers(buffers: &ProcBuffers, end: usize, capacity: usize) -> bool {
+    end <= capacity
+        && buffers.outputs.len() >= crate::consts::MIN_STEREO
+        && buffers
+            .outputs
+            .iter()
+            .take(crate::consts::MIN_STEREO)
+            .all(|channel| channel.len() >= end)
 }

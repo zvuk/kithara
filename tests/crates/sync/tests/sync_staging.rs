@@ -8,7 +8,7 @@ use kithara::{
     hls::AbrMode,
     link::{GridAnswer, LinkedHostCommand, SyncStatus},
     platform::time::{Duration, Instant},
-    play::{ArtifactSource, Position, ResourceConfig, ResourceSrc, TrackCommand, TrackStatus},
+    play::{Position, ResourceConfig, ResourceSrc, TrackCommand, TrackStatus},
     queue::TrackSource,
     signal::SessionFrame,
 };
@@ -24,10 +24,10 @@ use num_traits::{AsPrimitive, ToPrimitive};
 use super::{
     sync_listening::render_frames,
     sync_product_matrix::{
-        Audible, BLOCK_FRAMES, CHANNELS, NEWTECHNO_PHRASE, PreparedSources, ProductHarness,
-        STAGED_BESIDE_PLAYBACK, STAGED_BESIDE_PLAYBACK_CONTROL, STAGED_CUE,
-        STAGED_CUE_BESIDE_A_DECK, STAGED_UNDER_LOOSE_DEADLINE, STAGED_WITHOUT_CAPACITY, SyncCase,
-        SyncRequest, TUNNEL_CUE, newtechno_sources, tunnel_sources,
+        Audible, BLOCK_FRAMES, CHANNELS, PreparedSources, ProductHarness, STAGED_BESIDE_PLAYBACK,
+        STAGED_BESIDE_PLAYBACK_CONTROL, STAGED_CUE, STAGED_CUE_BESIDE_A_DECK,
+        STAGED_UNDER_LOOSE_DEADLINE, STAGED_WITHOUT_CAPACITY, SyncCase, SyncRequest, TUNNEL_CUE,
+        ZVUK_176114086_PHRASE, tunnel_sources, zvuk_176114086_sources,
     },
 };
 
@@ -63,12 +63,12 @@ const WINDOW_BLOCK_BUDGET: usize = 1024;
 const TUNNEL_WEAK_CUE: Start = Start::Bar { bar: 4, beat: 1 };
 /// A second Tunnel cue that supersedes the first.
 const TUNNEL_SUPERSEDING_CUE: Start = Start::bar(8);
-/// Newtechno's third phrase, a second cue that supersedes its second.
-const NEWTECHNO_SUPERSEDING_CUE: Start = Start::Beat(128);
+/// Zvuk 176114086's third phrase, a second cue that supersedes its second.
+const ZVUK_176114086_SUPERSEDING_CUE: Start = Start::Beat(128);
 /// Recording rate of The Tunnel, the frame rate its cues index.
 const TUNNEL_RATE: f64 = 44_100.0;
-/// Recording rate of newtechno.
-const NEWTECHNO_RATE: f64 = 48_000.0;
+/// Recording rate of the resampled Zvuk 176114086 fixture.
+const ZVUK_176114086_RATE: f64 = 48_000.0;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Operation {
@@ -162,12 +162,11 @@ async fn render_until(
 /// The source second Prepare maps deck 0's cue to: the next downbeat of a
 /// metered grid, the next beat of an unmetered one, which has no downbeats.
 fn prepared_mark(harness: &ProductHarness, cue: Start) -> f64 {
-    let ArtifactSource::Value(grid) = harness.provider_grid(0) else {
-        panic!("fixture grid is materialized");
-    };
+    let grid = harness.provider_grid(0);
     let seconds = harness.start_seconds(0, cue);
     let raw = grid.as_raw();
-    raw.downbeats
+    grid.geometry()
+        .downbeats()
         .iter()
         .filter(|_| raw.meter.is_some())
         .map(|beat| beat.at)
@@ -295,9 +294,7 @@ async fn release_incoming_grid(harness: &ProductHarness, operation: Operation) {
     let Operation::Load { item, .. } = operation else {
         panic!("incoming load sequence")
     };
-    let ArtifactSource::Value(model) = harness.provider_grid(0) else {
-        panic!("materialized fixture grid")
-    };
+    let model = harness.provider_grid(0);
     let deck = harness.decks[0].id();
     harness
         .host
@@ -362,16 +359,16 @@ async fn schedule_start(harness: &mut ProductHarness, case: SyncCase) -> Operati
     STAGED_UNDER_LOOSE_DEADLINE
 )]
 #[case::tunnel_weak_beat(tunnel_sources().await, TUNNEL_RATE, TUNNEL_WEAK_CUE, STAGED_CUE)]
-#[case::newtechno_unbounded_deadline(
-    newtechno_sources().await,
-    NEWTECHNO_RATE,
-    NEWTECHNO_PHRASE,
+#[case::zvuk_176114086_unbounded_deadline(
+    zvuk_176114086_sources().await,
+    ZVUK_176114086_RATE,
+    ZVUK_176114086_PHRASE,
     STAGED_CUE
 )]
-#[case::newtechno_deadline_looser_than_the_ring(
-    newtechno_sources().await,
-    NEWTECHNO_RATE,
-    NEWTECHNO_PHRASE,
+#[case::zvuk_176114086_deadline_looser_than_the_ring(
+    zvuk_176114086_sources().await,
+    ZVUK_176114086_RATE,
+    ZVUK_176114086_PHRASE,
     STAGED_UNDER_LOOSE_DEADLINE
 )]
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
@@ -488,7 +485,11 @@ async fn a_cued_sync_installs_mapped_pcm_before_anything_sounds(
 #[kithara::test(native, tokio, multi_thread, serial, timeout(Duration::from_secs(60)))]
 #[case::tunnel(tunnel_sources().await, TUNNEL_RATE, TUNNEL_CUE)]
 #[case::tunnel_weak_beat(tunnel_sources().await, TUNNEL_RATE, TUNNEL_WEAK_CUE)]
-#[case::newtechno(newtechno_sources().await, NEWTECHNO_RATE, NEWTECHNO_PHRASE)]
+#[case::zvuk_176114086(
+    zvuk_176114086_sources().await,
+    ZVUK_176114086_RATE,
+    ZVUK_176114086_PHRASE
+)]
 async fn unloading_the_track_reports_its_installed_lane_cancelled(
     #[case] sources: PreparedSources,
     #[case] rate: f64,
@@ -530,7 +531,11 @@ async fn unloading_the_track_reports_its_installed_lane_cancelled(
 #[kithara::test(native, tokio, multi_thread, serial, timeout(Duration::from_secs(60)))]
 #[case::tunnel(tunnel_sources().await, TUNNEL_RATE, TUNNEL_CUE)]
 #[case::tunnel_weak_beat(tunnel_sources().await, TUNNEL_RATE, TUNNEL_WEAK_CUE)]
-#[case::newtechno(newtechno_sources().await, NEWTECHNO_RATE, NEWTECHNO_PHRASE)]
+#[case::zvuk_176114086(
+    zvuk_176114086_sources().await,
+    ZVUK_176114086_RATE,
+    ZVUK_176114086_PHRASE
+)]
 async fn a_lane_the_worker_cannot_hold_is_refused_for_capacity(
     #[case] sources: PreparedSources,
     #[case] rate: f64,
@@ -568,11 +573,11 @@ async fn a_lane_the_worker_cannot_hold_is_refused_for_capacity(
     TUNNEL_WEAK_CUE,
     TUNNEL_SUPERSEDING_CUE
 )]
-#[case::newtechno(
-    newtechno_sources().await,
-    NEWTECHNO_RATE,
-    NEWTECHNO_PHRASE,
-    NEWTECHNO_SUPERSEDING_CUE
+#[case::zvuk_176114086(
+    zvuk_176114086_sources().await,
+    ZVUK_176114086_RATE,
+    ZVUK_176114086_PHRASE,
+    ZVUK_176114086_SUPERSEDING_CUE
 )]
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
 async fn the_sounding_lane_plays_on_while_its_staged_lane_is_superseded(

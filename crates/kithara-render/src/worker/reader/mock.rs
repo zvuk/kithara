@@ -1,10 +1,11 @@
-use kithara_decode::TrackMetadata;
+use std::num::NonZeroUsize;
+
 use kithara_platform::{
-    sync::{Arc, ThreadGate, WaitGate},
+    sync::{Arc, ThreadGate, WaitGate, Weak},
     time::Duration,
 };
 use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec, SegmentId, SourceSpan};
-use kithara_stream::{PlayheadRead, PlayheadState, PlayheadWrite, WorkerWake};
+use kithara_stream::{PlayheadRead, PlayheadState, PlayheadWrite};
 use kithara_test_utils::{
     bufpool::{pools, sample_buffer},
     kithara,
@@ -12,15 +13,15 @@ use kithara_test_utils::{
 use kithara_worker::{DispatcherConfig, Wake, Worker, WorkerConfig};
 use ringbuf::{
     HeapRb,
-    traits::{Consumer, Observer, Producer, Split},
+    traits::{Consumer, Observer, Split},
 };
 use triple_buffer::triple_buffer;
 
 use super::{
     PcmPacket, PcmReceiver,
     core::{FinalWake, PcmProducer},
+    lead::PcmLead,
 };
-use crate::worker::scheduler::StreamWake;
 
 pub struct PacketRing {
     pub receiver: Option<PcmReceiver>,
@@ -32,14 +33,7 @@ pub struct PacketRing {
 impl PacketRing {
     #[must_use]
     pub fn new(spec: AudioSpec, duration: Duration, capacity: usize) -> Self {
-        Self::with_wake(
-            spec,
-            duration,
-            capacity,
-            capacity,
-            false,
-            StreamWake::new(Wake::default()),
-        )
+        Self::with_wake(spec, duration, capacity, capacity, false, Wake::default())
     }
 
     pub(crate) fn with_wake(
@@ -48,7 +42,7 @@ impl PacketRing {
         capacity: usize,
         reverse_capacity: usize,
         blocking: bool,
-        wake: StreamWake,
+        wake: Wake,
     ) -> Self {
         Self::with_wake_and_origin(
             spec,
@@ -74,7 +68,7 @@ impl PacketRing {
             capacity,
             capacity,
             false,
-            StreamWake::new(Wake::default()),
+            Wake::default(),
             origin,
         )
     }
@@ -88,7 +82,7 @@ impl PacketRing {
             capacity,
             capacity,
             false,
-            StreamWake::new(Wake::default()),
+            Wake::default(),
             Duration::ZERO,
         )
     }
@@ -99,7 +93,27 @@ impl PacketRing {
         capacity: usize,
         reverse_capacity: usize,
         blocking: bool,
-        wake: StreamWake,
+        wake: Wake,
+        origin: Duration,
+    ) -> Self {
+        Self::with_lead(
+            spec,
+            duration,
+            (capacity, reverse_capacity),
+            unframed(capacity),
+            blocking,
+            wake,
+            origin,
+        )
+    }
+
+    fn with_lead(
+        spec: AudioSpec,
+        duration: Option<Duration>,
+        (capacity, reverse_capacity): (usize, usize),
+        lead: PcmLead,
+        blocking: bool,
+        wake: Wake,
         origin: Duration,
     ) -> Self {
         let (forward_tx, forward_rx) = HeapRb::new(capacity).split();
@@ -111,22 +125,19 @@ impl PacketRing {
 
         Self {
             receiver: Some(PcmReceiver {
-                render_publisher: None,
                 spec,
                 forward: forward_rx,
                 reverse: reverse_tx,
                 playing: playing_tx,
-                ready: ready.clone(),
+                ready: ready.as_ref().map(Arc::downgrade),
                 wake,
-                playhead: playhead.clone(),
                 position: Duration::ZERO,
                 frontier: Duration::ZERO,
-                metadata: TrackMetadata::default(),
-                abr: None,
             }),
             producer: PcmProducer {
                 forward: forward_tx,
                 reverse: reverse_rx,
+                lead,
                 playing: playing_rx,
                 ready: FinalWake(ready),
                 events: kithara_events::EventBus::default(),
@@ -139,6 +150,11 @@ impl PacketRing {
 
     pub(in crate::worker) fn into_ends(mut self) -> (PcmReceiver, PcmProducer) {
         (self.receiver.take().expect("receiver"), self.producer)
+    }
+
+    #[must_use]
+    pub fn playhead(&self) -> Arc<PlayheadState> {
+        self.playhead.clone()
     }
 
     pub fn playing(&mut self) -> bool {
@@ -185,15 +201,12 @@ impl PacketRing {
                 .and_then(|(origin, length)| origin.checked_add(length))
                 .and_then(|end| end.checked_sub(chunk.meta.media_origin?));
         }
-        self.producer
-            .forward
-            .try_push(packet)
-            .expect("packet ring space");
+        self.producer.push(packet).expect("packet ring space");
         self.producer.signal();
     }
 
     pub fn returned(&mut self) -> Option<PcmPacket> {
-        self.producer.reverse.try_pop()
+        self.producer.reclaim()
     }
 }
 
@@ -252,22 +265,19 @@ pub(in crate::worker) fn packet_fixture(
         worker.dispatcher(DispatcherConfig::builder().name("terminal-fixture").build());
     (
         PcmReceiver {
-            render_publisher: None,
             playing,
             spec,
             forward: received,
             reverse: returned,
-            ready: ready.clone(),
-            wake: StreamWake::new(dispatcher.wake_handle()),
-            playhead: Arc::new(PlayheadState::new()),
+            ready: ready.as_ref().map(Arc::downgrade),
+            wake: dispatcher.wake_handle(),
             position: Duration::ZERO,
             frontier: Duration::ZERO,
-            metadata: TrackMetadata::default(),
-            abr: None,
         },
         PcmProducer {
             forward,
             reverse,
+            lead: unframed(8),
             playing: activity,
             ready: FinalWake(ready),
             events: kithara_events::EventBus::default(),
@@ -276,10 +286,19 @@ pub(in crate::worker) fn packet_fixture(
     )
 }
 
+/// A packet-count ring: the lead never binds before the slots do.
+fn unframed(capacity: usize) -> PcmLead {
+    PcmLead::new(
+        NonZeroUsize::new(capacity).expect("nonzero fixture ring"),
+        NonZeroUsize::new(usize::MAX / capacity.saturating_add(1))
+            .expect("nonzero fixture quantum"),
+    )
+}
+
 /// Waits for fixture PCM or producer closure under the test liveness policy.
 #[kithara::hang_watchdog(ctx = String)]
 pub fn wait_for_packet(receiver: &PcmReceiver) {
-    let Some(ready) = &receiver.ready else {
+    let Some(ready) = receiver.ready.as_ref().and_then(Weak::upgrade) else {
         return;
     };
     let context = |stage: &str, waited: Option<(u64, bool)>| {
@@ -291,36 +310,23 @@ pub fn wait_for_packet(receiver: &PcmReceiver) {
         format!(
             "{stage}: waited={waited:?}, gate_before={gate_before}, gate_after={gate_after}, \
              packet_ready={packet_ready}, producer_held={producer_held}, \
-             next_chunk={next_chunk:?}, position={:?}, frontier={:?}, spec={:?}, \
-             playhead_position={:?}, decoded_frontier={:?}, cached={:?}, duration={:?}, \
-             abr_variant={:?}",
-            receiver.position,
-            receiver.frontier,
-            receiver.spec,
-            receiver.playhead.position(),
-            receiver.playhead.decoded_frontier(),
-            receiver.playhead.cached(),
-            receiver.playhead.duration(),
-            receiver
-                .abr
-                .as_ref()
-                .and_then(kithara_abr::AbrHandle::current_variant_index),
+             next_chunk={next_chunk:?}, position={:?}, frontier={:?}, spec={:?}",
+            receiver.position, receiver.frontier, receiver.spec,
         )
     };
+    let mut waited = None;
     loop {
-        hang_tick!(context("before_predicate", None));
         let since = ready.current();
+        let expired = __hang_detector.remaining().is_zero();
         if receiver.forward.try_peek().is_some() || !receiver.forward.write_is_held() {
             hang_reset!();
             return;
         }
+        if expired {
+            hang_tick!(context("expired_without_packet", waited));
+        }
         receiver.wake.wake();
-        let mut edge_moved = false;
-        hang_park!(
-            |remaining: Duration| {
-                edge_moved = ready.wait_timeout(since, remaining);
-            },
-            context("after_wait_before_predicate", Some((since, edge_moved)))
-        );
+        let edge_moved = ready.wait_timeout(since, __hang_detector.remaining());
+        waited = Some((since, edge_moved));
     }
 }

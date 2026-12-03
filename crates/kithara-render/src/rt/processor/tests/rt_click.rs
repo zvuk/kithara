@@ -8,21 +8,16 @@ use std::num::NonZeroU32;
 use firewheel::node::ProcBuffers;
 use kithara_audio::mock::TEST_PCM_DEFAULT_VALUE;
 use kithara_command::{Outcome, Receipt, ScopedReceipt, Seq, When};
-use kithara_platform::{sync::Arc, time::Duration};
+use kithara_platform::time::Duration;
 use kithara_signal::{AudioSpec, FaderValue, OutputContext, SegmentId, SessionEpoch, SessionFrame};
 use kithara_test_fixtures::integration_fixtures::{constant_half, constant_quarter};
 use kithara_test_utils::kithara;
-use kithara_warp::RenderContext;
 
 use super::{TestEnds, TestMixer, frame_at, mixer_with_shape, send as send_batch};
 use crate::{
     CrossfadeSettings,
     bridge::{DeckMixSettingsChange, DeckPart, DeckProtocol, Fade, FadeDir, Returned, Slot},
-    rt::{
-        DeckMixerConfig, StreamShape,
-        track::{PcmConsumer, PlayerResource, PlayerTrack},
-    },
-    test_pools::pools,
+    rt::{DeckMixerConfig, StreamShape, track::PlayerTrack},
     worker::{
         PcmPacket,
         packet_tests::{PacketRing, chunk},
@@ -76,7 +71,7 @@ fn samples(input: &'static [u8], frames: usize) -> Vec<f32> {
         .collect()
 }
 
-fn load(control: &mut ClickControl, src: &str, input: &'static [u8]) -> Slot {
+fn load(control: &mut ClickControl, input: &'static [u8]) -> Slot {
     let slot = Slot::new(u16::try_from(control.packets.len()).expect("fixture slot"));
     let mut packets = PacketRing::new(spec(), Duration::from_secs(60), 4);
     packets.push(PcmPacket::Chunk(Box::new(chunk(
@@ -86,14 +81,7 @@ fn load(control: &mut ClickControl, src: &str, input: &'static [u8]) -> Slot {
         0,
         &samples(input, 160_000),
     ))));
-    let pcm = Box::new(
-        PlayerResource::new(
-            PcmConsumer::new(packets.receiver.take().expect("receiver")),
-            Arc::from(src),
-            &pools(),
-        )
-        .expect("resource"),
-    );
+    let pcm = Box::new(packets.receiver.take().expect("receiver"));
     control.packets.push(packets);
     push(
         control,
@@ -149,17 +137,13 @@ fn block_from(processor: &mut TestMixer, start: SessionFrame) -> (Vec<f32>, bool
         .0
         .scope(processor.mixer.scope)
         .expect("scope");
-    let context = RenderContext::new_linear(
-        OutputContext::new(
-            start..SessionFrame::new(i64::from(start) + 128),
-            spec().sample_rate,
-            SessionEpoch::new(0),
-            None,
-        )
-        .expect("output"),
+    let context = OutputContext::new(
+        start..SessionFrame::new(i64::from(start) + 128),
+        spec().sample_rate,
+        SessionEpoch::new(0),
         None,
     )
-    .expect("context");
+    .expect("output");
     let read = processor.mixer.render_block(
         Some(level),
         Some(&context),
@@ -209,7 +193,7 @@ fn across(before: &[f32], after: &[f32]) -> Vec<f32> {
 #[kithara::test]
 fn pausing_fades_the_output_out(constant_half: &'static [u8]) {
     let (mut processor, mut control) = processor();
-    let item_id = load(&mut control, "a.mp3", constant_half);
+    let item_id = load(&mut control, constant_half);
     push(
         &mut control,
         DeckPart::Start {
@@ -266,7 +250,7 @@ fn pausing_fades_the_output_out(constant_half: &'static [u8]) {
 #[kithara::test]
 fn resuming_fades_the_output_in(constant_half: &'static [u8]) {
     let (mut processor, mut control) = processor();
-    let item_id = load(&mut control, "a.mp3", constant_half);
+    let item_id = load(&mut control, constant_half);
     push(
         &mut control,
         DeckPart::Start {
@@ -321,7 +305,7 @@ fn resuming_fades_the_output_in(constant_half: &'static [u8]) {
 #[kithara::test]
 fn a_start_inside_a_block_sounds_from_its_frame(constant_half: &'static [u8]) {
     let (mut processor, mut control) = processor();
-    let item_id = load(&mut control, "a.mp3", constant_half);
+    let item_id = load(&mut control, constant_half);
     block(&mut processor);
     assert!(
         pump(&mut processor, 2, None)
@@ -378,8 +362,8 @@ fn stopping_one_track_inside_a_block_holds_it_from_its_frame(
     constant_quarter: &'static [u8],
 ) {
     let (mut processor, mut control) = processor();
-    let first = load(&mut control, "a.mp3", constant_half);
-    let second = load(&mut control, "b.mp3", constant_quarter);
+    let first = load(&mut control, constant_half);
+    let second = load(&mut control, constant_quarter);
     push(
         &mut control,
         DeckPart::Start {
@@ -494,8 +478,8 @@ fn stopping_one_track_inside_a_block_holds_it_from_its_frame(
 
 /// Half the fader, a quarter of the amplitude: the deck sounds at the square of its volume.
 const HALF_FADER_GAIN: f32 = 0.25;
-/// Half the fader at half the mix level: the level scales what the volume leaves.
-const HALF_FADER_HALF_LEVEL_GAIN: f32 = 0.125;
+/// Half the fader at half the crossfader: the crossfader scales what the volume leaves.
+const HALF_FADER_HALF_CROSSFADER_GAIN: f32 = 0.125;
 
 fn mix(change: DeckMixSettingsChange) -> DeckPart {
     DeckPart::Mix(change)
@@ -508,7 +492,7 @@ fn half_volume() -> DeckPart {
 #[kithara::test]
 fn a_volume_change_inside_a_block_moves_the_gain_from_its_frame(constant_half: &'static [u8]) {
     let (mut processor, mut control) = processor();
-    let item_id = load(&mut control, "a.mp3", constant_half);
+    let item_id = load(&mut control, constant_half);
     push(
         &mut control,
         DeckPart::Start {
@@ -561,9 +545,11 @@ fn a_volume_change_inside_a_block_moves_the_gain_from_its_frame(constant_half: &
 }
 
 #[kithara::test]
-fn a_level_change_inside_a_block_scales_the_volume_from_its_frame(constant_half: &'static [u8]) {
+fn a_crossfader_change_inside_a_block_scales_the_volume_from_its_frame(
+    constant_half: &'static [u8],
+) {
     let (mut processor, mut control) = processor();
-    let item_id = load(&mut control, "a.mp3", constant_half);
+    let item_id = load(&mut control, constant_half);
     push(
         &mut control,
         DeckPart::Start {
@@ -579,41 +565,47 @@ fn a_level_change_inside_a_block_scales_the_volume_from_its_frame(constant_half:
     let quarter = TEST_PCM_DEFAULT_VALUE * HALF_FADER_GAIN;
     assert!(
         (last(&half) - quarter).abs() < EXACT,
-        "the deck plays at the square of its volume before its level changes ({})",
+        "the deck plays at the square of its volume before its crossfader changes ({})",
         last(&half)
     );
 
     let origin = i64::try_from(BLOCK_FRAMES).expect("a block fits the clock");
     let offset = BLOCK_FRAMES / 2;
     let at = SessionFrame::new(origin + i64::try_from(offset).expect("an offset fits the clock"));
-    let seq = send_at(&mut control, at, mix(DeckMixSettingsChange::Level(0.5)));
+    let seq = send_at(
+        &mut control,
+        at,
+        mix(DeckMixSettingsChange::Crossfader(
+            crate::bridge::CrossfaderGain::checked(0.5).expect("half is a crossfader gain"),
+        )),
+    );
     let (changed, _) = block_from(&mut processor, SessionFrame::new(origin));
 
     assert!(
         changed[..offset]
             .iter()
             .all(|sample| (*sample - quarter).abs() < EXACT),
-        "the deck keeps its gain before the frame the level applies on"
+        "the deck keeps its gain before the frame the crossfader applies on"
     );
     assert!(
         changed[offset] < quarter,
-        "the gain moves from the frame the level applies on"
+        "the gain moves from the frame the crossfader applies on"
     );
     let answer = answer(&mut control, seq);
     assert!(
         matches!(answer.outcome(), Outcome::Applied { at: applied, .. } if *applied == at),
-        "the level is applied at its frame"
+        "the crossfader is applied at its frame"
     );
 
     let settled = pump(&mut processor, SETTLE_BLOCKS, None);
     let step = max_step(&across(&half, &[changed, settled.clone()].concat()));
     assert!(
         step <= MAX_STEP,
-        "a level change ramps the gain, it does not step it (step {step})"
+        "a crossfader change ramps the gain, it does not step it (step {step})"
     );
     assert!(
-        (last(&settled) - TEST_PCM_DEFAULT_VALUE * HALF_FADER_HALF_LEVEL_GAIN).abs() < EXACT,
-        "the deck settles at the square of its volume times its level ({})",
+        (last(&settled) - TEST_PCM_DEFAULT_VALUE * HALF_FADER_HALF_CROSSFADER_GAIN).abs() < EXACT,
+        "the deck settles at the square of its volume times its crossfader ({})",
         last(&settled)
     );
 }
@@ -621,7 +613,7 @@ fn a_level_change_inside_a_block_scales_the_volume_from_its_frame(constant_half:
 #[kithara::test]
 fn a_muted_deck_is_silent_at_any_volume_and_unmutes_to_it(constant_half: &'static [u8]) {
     let (mut processor, mut control) = processor();
-    let item_id = load(&mut control, "a.mp3", constant_half);
+    let item_id = load(&mut control, constant_half);
     push(
         &mut control,
         DeckPart::Start {
@@ -661,7 +653,7 @@ fn a_muted_deck_is_silent_at_any_volume_and_unmutes_to_it(constant_half: &'stati
 
 fn fading_in(constant_half: &'static [u8]) -> (TestMixer, ClickControl, Vec<f32>, Slot) {
     let (mut processor, mut control) = processor();
-    let item_id = load(&mut control, "a.mp3", constant_half);
+    let item_id = load(&mut control, constant_half);
     push(
         &mut control,
         DeckPart::Start {
@@ -802,7 +794,7 @@ fn each_fade_runs_under_its_own_settings(
         last(&settled)
     );
 
-    let second_id = load(&mut control, "b.mp3", constant_quarter);
+    let second_id = load(&mut control, constant_quarter);
     push(
         &mut control,
         DeckPart::Fade {
@@ -833,7 +825,7 @@ fn a_track_started_without_a_crossfade_is_instant(
     constant_half: &'static [u8],
 ) {
     let (mut processor, mut control) = processor();
-    let first_id = load(&mut control, "a.mp3", constant_half);
+    let first_id = load(&mut control, constant_half);
     push(
         &mut control,
         DeckPart::Start {
@@ -851,7 +843,7 @@ fn a_track_started_without_a_crossfade_is_instant(
         last(&playing)
     );
 
-    let second_id = load(&mut control, "b.mp3", constant_quarter);
+    let second_id = load(&mut control, constant_quarter);
     block(&mut processor);
     start(&mut processor, second_id);
     let handover = pump(&mut processor, 1, None);

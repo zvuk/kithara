@@ -10,7 +10,7 @@ use kithara_ui::{
     registry::{EndpointCategory, EndpointDesc, EndpointRegistry, ValueKind},
     render::{
         CustomSkin, PortalMapView, PortalTarget, ReadValue, Reads, ScalarRange, StereoLevels,
-        TableCell, TableRow, TreeRow, UiEvent, WaveBucket, WaveformView, WindowCommand,
+        TableCell, TableRow, TreeRow, UiEvent, WaveBands, WaveBucket, WaveformView, WindowCommand,
         custom::{CustomKinds, CustomWidget, Size2, SizeLimits, TextMeasurer},
     },
     source::{MemResolver, UiConfig},
@@ -24,6 +24,7 @@ use crate::scenarios::consts;
 pub(crate) struct CensusReads {
     flag: Cell<bool>,
     level: Cell<f32>,
+    position: Cell<f64>,
     scalar: Cell<f64>,
     text: Cell<&'static str>,
 }
@@ -33,6 +34,7 @@ impl Default for CensusReads {
         Self {
             flag: Cell::new(true),
             level: Cell::new(0.4),
+            position: Cell::new(0.15),
             scalar: Cell::new(0.25),
             text: Cell::new("All Tracks"),
         }
@@ -46,6 +48,12 @@ impl CensusReads {
             .set(if scalar > 0.9 { 0.1 } else { scalar + 0.05 });
         let level = self.level.get();
         self.level.set(if level > 0.9 { 0.1 } else { level + 0.05 });
+        let position = self.position.get();
+        self.position.set(if position > 0.85 {
+            0.15
+        } else {
+            position + 0.0002
+        });
         self.flag.set(!self.flag.get());
         self.text.set(if self.flag.get() {
             "All Tracks"
@@ -68,11 +76,42 @@ impl Reads for CensusReads {
             },
         ];
 
-        static WAVE: [WaveBucket; 4] = [WaveBucket {
-            high: 0.8,
-            low: 0.2,
-            mid: 0.5,
-        }; 4];
+        static WAVE: LazyLock<Vec<WaveBucket>> = LazyLock::new(|| {
+            (0..4_000_u32)
+                .map(|i| {
+                    let idx = num_traits::cast::AsPrimitive::<f32>::as_(i);
+                    let side = [
+                        (idx * 0.043).sin().mul_add(0.35, 0.55),
+                        (idx * 0.113).cos().mul_add(0.30, 0.45),
+                        (idx * 0.157).sin().mul_add(0.25, 0.4),
+                        (idx * 0.237).sin().mul_add(0.25, 0.35),
+                    ]
+                    .map(|value| {
+                        num_traits::cast::AsPrimitive::<u8>::as_(
+                            (value.clamp(0.0, 1.0) * 255.0).round(),
+                        )
+                    });
+                    WaveBucket {
+                        left: side,
+                        right: side,
+                    }
+                })
+                .collect()
+        });
+
+        static BEATS: LazyLock<Vec<f32>> = LazyLock::new(|| {
+            (1..256_u32)
+                .map(|i| num_traits::cast::AsPrimitive::<f32>::as_(i) / 256.0)
+                .collect()
+        });
+
+        static DOWNBEATS: LazyLock<Vec<f32>> = LazyLock::new(|| {
+            (1..64_u32)
+                .map(|i| num_traits::cast::AsPrimitive::<f32>::as_(i) / 64.0)
+                .collect()
+        });
+
+        static CUES: [f32; 4] = [0.2, 0.4, 0.6, 0.8];
 
         static TREE_ROWS: [TreeRow<'static>; 8] = [TreeRow {
             label: "Folder",
@@ -99,22 +138,22 @@ impl Reads for CensusReads {
             | "deck.playback.synced"
             | "ui.menu.open" => Some(ReadValue::Bool(self.flag.get())),
             "deck.playback.reverse" => Some(ReadValue::Bool(!self.flag.get())),
-            "deck.playback.position_normalized"
-            | "deck.view.zoom"
-            | "library.scope"
-            | "player.output.volume"
-            | "vis.preset" => Some(ReadValue::Scalar(self.scalar.get())),
+            "deck.playback.position_normalized" => Some(ReadValue::Scalar(self.position.get())),
+            "deck.view.zoom" | "library.scope" | "player.output.volume" | "vis.preset" => {
+                Some(ReadValue::Scalar(self.scalar.get()))
+            }
             "library.tree" => Some(ReadValue::Tree(&TREE_ROWS)),
             "library.visible_tracks" => Some(ReadValue::Table(&TABLE_ROWS[..])),
             "deck.playback.waveform" | "demo.wave" => Some(ReadValue::Waveform(WaveformView {
-                beats: &[],
+                bands: WaveBands::Four,
+                beats: &BEATS,
                 buckets: &WAVE,
-                revision: 0,
-                cues: &[],
-                downbeats: &[],
+                revision: 1,
+                cues: &CUES,
+                downbeats: &DOWNBEATS,
                 unready: &[],
-                bpm: None,
-                r#loop: None,
+                bpm: Some(128.0),
+                r#loop: Some([0.25, 0.35]),
             })),
             "player.output.levels" => Some(ReadValue::Stereo(StereoLevels {
                 l: self.level.get(),

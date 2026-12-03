@@ -13,12 +13,6 @@ path = "bin/test_server.rs"
 test = false
 required-features = ["all"]
 
-[[bin]]
-name = "wasm_test_runner"
-path = "bin/wasm_test_runner.rs"
-test = false
-required-features = ["all"]
-
 [features]
 default = ["all", "usdt"]
 # The complete cross-component suite keeps the feature graph it had before the
@@ -47,9 +41,22 @@ link = ["audio", "kithara/link", "kithara/queue"]
 # player coverage lives in this crate's full integration suite, so this closure
 # excludes the app, analysis, queue and user-simulation support.
 audio = [
+    "dep:axum",
+    "dep:firewheel",
     "dep:kithara-command",
+    "dep:kithara-dsp",
     "dep:kithara-render",
+    "dep:kithara-test-fixtures",
     "dep:kithara",
+    "dep:reqwest",
+    "dep:tower-http",
+    "dep:tower-service",
+    "dep:unimock",
+    "kithara-test-utils/hang",
+    "kithara-test-utils/http-server",
+    "kithara-test-utils/mock",
+    "kithara-test-utils/subscriber",
+    "kithara-test-utils/temp-dir",
     "kithara/abr",
     "kithara/assets",
     "kithara/audio",
@@ -78,12 +85,19 @@ audio = [
 ]
 # Helpers used by `kithara-stream-tests`: the in-memory source only.
 stream = ["dep:kithara", "kithara/events", "kithara/platform", "kithara/storage", "kithara/stream"]
+# Static PCM synchronization oracle only, without pulling in the player facade.
+cochlea = []
 # Browser targets deliberately name their closure instead of inheriting the
 # native default: native C++ decoder and stretch backends cannot compile there.
 wasm = [
     "dep:kithara-command",
     "dep:kithara-render",
+    "dep:kithara-test-fixtures",
     "dep:kithara",
+    "dep:reqwest",
+    "kithara-test-utils/hang",
+    "kithara-test-utils/mock",
+    "kithara-test-utils/subscriber",
     "kithara/full",
     "kithara/worker",
     "kithara/download",
@@ -98,7 +112,7 @@ wasm = [
     "kithara/client-reqwest",
     "kithara/tls-rustls",
 ]
-perf = ["dep:hotpath", "hotpath/hotpath", "kithara/perf"]
+perf = ["dep:hotpath", "dep:memory-stats", "hotpath/hotpath"]
 client-wreq = ["kithara/client-wreq"]
 # Regression tests for the player bugs QA filed against the zvooq-ios
 # integration. Some reproduce an open bug and are red on purpose; the rest
@@ -128,9 +142,10 @@ usdt = ["dep:kithara", "kithara/usdt"]
 # Cross-platform dependencies (used by both native and WASM tests)
 [dependencies]
 kithara-command = { workspace = true, optional = true }
+kithara-derive = { workspace = true, features = ["mirror"] }
 kithara-events = { workspace = true }
 kithara-render = { workspace = true, optional = true }
-kithara-test-utils = { workspace = true, features = ["usdt", "mock", "hang", "http-server", "subscriber", "temp-dir"] }
+kithara-test-utils = { workspace = true, features = ["test", "usdt"] }
 
 # Crypto (for HLS encryption tests)
 aes = { workspace = true }
@@ -173,7 +188,7 @@ uuid = { workspace = true }
 # `FDK_archdef.h` has no branch for MSVC on ARM64 and stops at `fatal error
 # C1021: invalid preprocessor command`, so that one target goes without.
 [target.'cfg(all(not(target_arch = "wasm32"), not(all(target_os = "windows", target_arch = "aarch64"))))'.dependencies]
-kithara = { workspace = true, default-features = false, optional = true }
+kithara = { features = ["test"], workspace = true, default-features = false, optional = true }
 
 # `bungee-sys` builds through `cmake`/MSVC and fails there; `kithara-stretch`
 # already drops the dependency for that target (see its `Cargo.toml`), so
@@ -181,24 +196,28 @@ kithara = { workspace = true, default-features = false, optional = true }
 # exist, the same failure wasm32 gets if it asks for the feature that block
 # above never lists.
 [target.'cfg(all(not(target_arch = "wasm32"), not(all(target_os = "windows", target_env = "msvc"))))'.dependencies]
-kithara = { workspace = true, default-features = false, optional = true }
+kithara = { features = ["test"], workspace = true, default-features = false, optional = true }
 
 [target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))'.dependencies]
-kithara = { workspace = true, default-features = false, optional = true, features = ["full", "encode", "fdk-aac", "ffmpeg", "symphonia", "opus", "ape", "client-reqwest", "tls-rustls"] }
+kithara = { workspace = true, default-features = false, optional = true, features = ["test", "full", "encode", "fdk-aac", "symphonia", "opus", "ape", "client-reqwest", "tls-rustls"] }
+
+[target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "android"), not(target_os = "ios")))'.dependencies]
+kithara = { workspace = true, default-features = false, optional = true, features = ["test", "ffmpeg"] }
 kithara-app = { workspace = true, default-features = false, optional = true }
 kithara-app-library = { workspace = true, optional = true }
 kithara-devtools-trace-format = { workspace = true, optional = true }
 
-keyring-core = { workspace = true, optional = true, features = ["sample"] }
+keyring-core = { workspace = true, optional = true }
 
-# `bungee-sys` fails through `cmake`/MSVC and its build script refuses Android
-# by target triple. Android stretches through Signalsmith, the backend
-# `kithara-ffi`'s `android` feature selects.
-[target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "android"), not(all(target_os = "windows", target_env = "msvc"))))'.dependencies]
-kithara = { workspace = true, default-features = false, optional = true, features = ["stretch-bungee"] }
+# `bungee-sys` fails through `cmake`/MSVC, its build script refuses Android
+# by target triple, and iOS simulator builds have no cross-sysroot wiring here.
+# Android and iOS stretch through Signalsmith/Glide, the backends `kithara-ffi`'s
+# `android` and `apple` features select.
+[target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "android"), not(target_os = "ios"), not(all(target_os = "windows", target_env = "msvc"))))'.dependencies]
+kithara = { workspace = true, default-features = false, optional = true, features = ["test", "stretch-bungee"] }
 
 [target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))'.dependencies]
-kithara = { workspace = true, default-features = false, optional = true }
+kithara = { features = ["test"], workspace = true, default-features = false, optional = true }
 
 # --- Apple hardware backend (macOS/iOS only) ---
 # Forwarded so `DecoderBackend::Apple` is in scope for tests that
@@ -206,29 +225,29 @@ kithara = { workspace = true, default-features = false, optional = true }
 # `feature = "apple"` + matching `target_os`, so without these entries
 # the test crate cannot reference it.
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
-kithara = { workspace = true, default-features = false, optional = true, features = ["apple"] }
+kithara = { workspace = true, default-features = false, optional = true, features = ["test", "apple"] }
 
 # --- Native-only dependencies ---
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-kithara = { workspace = true, default-features = false, optional = true }
-kithara-dsp = { workspace = true }
+kithara = { features = ["test"], workspace = true, default-features = false, optional = true }
+kithara-dsp = { workspace = true, optional = true }
 kithara-encode = { workspace = true, default-features = false, optional = true }
 kithara-record = { workspace = true, features = ["assets"], optional = true }
-kithara-test-fixtures = { workspace = true, default-features = false, features = ["encoded", "hls", "hls-inputs", "signal"] }
+kithara-test-fixtures = { workspace = true, default-features = false, features = ["encoded", "hls", "hls-inputs", "signal"], optional = true }
 
 async-trait = { workspace = true }
 
 # HTTP server. The axum stack is not available on WASM, which is the whole
 # reason these are declared per target rather than plainly.
-axum = { workspace = true }
+axum = { workspace = true, optional = true }
 cochlea-features = { workspace = true }
-firewheel = { workspace = true }
+firewheel = { workspace = true, optional = true }
 
 # Performance monitoring (optional)
 hotpath = { workspace = true, optional = true }
 
 # RSS memory profiling
-memory-stats = { workspace = true }
+memory-stats = { workspace = true, optional = true }
 # Storage
 
 # Seeded RNG for user-simulation e2e scenarios. Tests in
@@ -236,13 +255,13 @@ memory-stats = { workspace = true }
 # random stream so failures stay reproducible across CI re-runs.
 rand = { workspace = true }
 
-reqwest = { workspace = true, features = ["json", "rustls", "stream"] }
+reqwest = { workspace = true, features = ["json", "rustls", "stream"], optional = true }
 tokio = { workspace = true, features = ["process"] }
-tower-http = { workspace = true }
-tower-service = { workspace = true }
+tower-http = { workspace = true, optional = true }
+tower-service = { workspace = true, optional = true }
 
 # Mocking
-unimock = { workspace = true }
+unimock = { workspace = true, optional = true }
 
 # `v4` mints the random tokens the test server hands out; the workspace
 # default carries only `v5`. It stays off wasm: `v4` needs an RNG, and
@@ -253,16 +272,16 @@ uuid = { workspace = true, features = ["v4"] }
 # --- WASM-only dependencies ---
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # Native C++ stretchers are unavailable on wasm.
-kithara = { workspace = true, default-features = false, optional = true }
+kithara = { features = ["test"], workspace = true, default-features = false, optional = true }
 
 # Only `signal` reaches wasm: the store and its accessors are a host
 # filesystem, and the wasm lane names assets through `SignalAsset` instead,
 # fetching their bytes from the native test server.
-kithara-test-fixtures = { workspace = true, default-features = false }
+kithara-test-fixtures = { workspace = true, default-features = false, optional = true }
 
 # WASM-specific
 js-sys = { workspace = true }
-reqwest = { workspace = true }
+reqwest = { workspace = true, optional = true }
 
 # The Web Audio backend reports its own start-up failures through `log`; without
 # the bridge a silent audio node is silent in the lane output too.
@@ -274,7 +293,7 @@ web-sys = { workspace = true }
 
 # --- Android hardware backend (android only) ---
 [target.'cfg(target_os = "android")'.dependencies]
-kithara = { workspace = true, features = ["download", "android"] }
+kithara = { workspace = true, features = ["test", "download", "android"] }
 
 [dev-dependencies]
 
@@ -283,9 +302,7 @@ kithara-render = { workspace = true }
 kithara-test-dylib = { workspace = true }
 
 criterion = { workspace = true }
-
-[lints]
-workspace = true
+metabench = { workspace = true }
 
 [[test]]
 name = "suite_light"
@@ -309,18 +326,15 @@ path = "crates/integration/tests/suite_integration_regressions.rs"
 required-features = ["integration-regressions"]
 
 [[test]]
-name = "suite_perf"
-path = "perf/suite_perf.rs"
-required-features = ["perf"]
-
-[[test]]
 name = "memory_rss"
 path = "perf/memory_rss.rs"
 required-features = ["perf"]
 
+[lints]
+workspace = true
+
 [[bench]]
 name = "refactor_hotpaths"
-path = "benches/refactor_hotpaths/main.rs"
 harness = false
 
 [[bench]]
@@ -337,4 +351,8 @@ harness = false
 
 [[bench]]
 name = "rt_block_budget"
+harness = false
+
+[[bench]]
+name = "session_perf"
 harness = false

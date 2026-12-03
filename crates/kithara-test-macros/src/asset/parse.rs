@@ -30,6 +30,23 @@ pub(crate) fn case_names(fn_name: &Ident, cases: &[Case]) -> syn::Result<Vec<Str
                 )
             })?
             .to_string();
+        if !case.args.platform().is_empty() {
+            return Err(Error::new(
+                fn_name.span(),
+                format!("asset case `{name}` cannot declare a platform"),
+            ));
+        }
+        let args = &case.args;
+        if args.feature().is_some()
+            || args.cfg().is_some()
+            || args.ignore().is_some()
+            || args.miri()
+        {
+            return Err(Error::new(
+                fn_name.span(),
+                format!("asset case `{name}` takes values only, not test options"),
+            ));
+        }
         if names.contains(&name) {
             return Err(Error::new(
                 fn_name.span(),
@@ -190,6 +207,8 @@ impl Parse for AssetArgs {
 
 #[cfg(test)]
 mod tests {
+    use kithara_test_args::CaseArgs;
+
     use super::{AssetArgs, case_names};
     use crate::test::case::Case;
 
@@ -374,7 +393,8 @@ mod tests {
     fn named_case(name: &str) -> Case {
         Case {
             name: Some(ident(name)),
-            values: vec![],
+            index: 0,
+            args: CaseArgs::default(),
         }
     }
 
@@ -392,9 +412,20 @@ mod tests {
     fn an_unnamed_case_is_rejected() {
         let unnamed = Case {
             name: None,
-            values: vec![],
+            index: 0,
+            args: CaseArgs::default(),
         };
         assert!(case_names(&ident("sine_wav"), &[unnamed]).is_err());
+    }
+
+    #[test]
+    fn a_platform_case_is_rejected() {
+        let case = Case {
+            name: Some(ident("a440")),
+            index: 0,
+            args: syn::parse_str("platform = apple").expect("valid platform case"),
+        };
+        assert!(case_names(&ident("sine_wav"), &[case]).is_err());
     }
 
     #[test]

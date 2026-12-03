@@ -1,4 +1,4 @@
-use kithara_command::{Batch, Outcome, Sender, Seq, Target, When};
+use kithara_command::{Batch, Outcome, Seq, Target, When};
 use kithara_config::ConfigOwner;
 use kithara_render::{
     CrossfadeSettings, LaneCommand,
@@ -11,12 +11,16 @@ use tracing::warn;
 use super::{
     super::outbox::{Bound, Outbox, Player, Settled, TrackReceipt},
     core::PlayerImpl,
-    state::*,
+    segment::{Adoption, Segment},
+    state::{
+        PlaybackAction, PlaybackOperation, PlaybackQuery, Position, TrackCommand, TrackSnapshot,
+        TrackStatus,
+    },
 };
 use crate::PlayError;
 
-impl<S> Player<S> for PlayerImpl<S> {
-    type Command = TrackCommand<S>;
+impl Player for PlayerImpl {
+    type Command = TrackCommand;
     type Snapshot = TrackSnapshot;
 
     fn entry(&self, bound: Bound) -> Option<SessionFrame> {
@@ -29,7 +33,7 @@ impl<S> Player<S> for PlayerImpl<S> {
                 | TrackStatus::Loaded
                 | TrackStatus::Paused { .. }
                 | TrackStatus::Faded { .. }
-        ) && self.ready != Some(self.segment)
+        ) && !self.segment.ready
         {
             return None;
         }
@@ -40,8 +44,8 @@ impl<S> Player<S> for PlayerImpl<S> {
 
     fn apply(
         &mut self,
-        command: TrackCommand<S>,
-        out: &mut Outbox<'_, S>,
+        command: TrackCommand,
+        out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, PlayError> {
         self.observe(out);
         self.settle_lane();
@@ -73,7 +77,7 @@ impl<S> Player<S> for PlayerImpl<S> {
         }
     }
 
-    fn settle(&mut self, receipt: TrackReceipt<'_, S>, out: &mut Outbox<'_, S>) -> Settled {
+    fn settle(&mut self, receipt: TrackReceipt<'_>, out: &mut Outbox<'_>) -> Settled {
         match receipt {
             TrackReceipt::Loaded(receipt) => {
                 self.observe(out);
@@ -83,11 +87,14 @@ impl<S> Player<S> for PlayerImpl<S> {
                 seq,
                 outcome,
                 batch,
-            } if batch.basis.iter().any(|&(slot, _)| Some(slot) == self.slot)
+            } if batch.basis.iter().any(|&(slot, _)| Some(slot) == self.seat.slot())
                 || batch.commands.iter().any(|part| matches!(part,
-                    DeckPart::GainProgram { slot, binding, .. } if Some(*slot) == self.slot && binding.item() == self.item)) => {
-                let attaching = self.attaching.is_some_and(|attach| attach.seq == Some(seq));
-                let adopting = self.adopting.iter().any(|adopt| adopt.seq == seq);
+                    DeckPart::GainProgram { slot, binding, .. } if Some(*slot) == self.seat.slot() && binding.item() == self.item)) => {
+                let attaching = self
+                    .seat
+                    .attaching()
+                    .is_some_and(|attach| attach.seq == Some(seq));
+                let adopting = self.adoptions.includes(seq);
                 let playback = self.playback_commands.iter().position(|operation| {
                     operation.seq == Some(seq)
                         && operation
@@ -96,11 +103,14 @@ impl<S> Player<S> for PlayerImpl<S> {
                             .all(|basis| batch.basis.contains(basis))
                 });
                 if !attaching && !adopting && playback.is_none() {
-                    self.settle_returned(batch, out);
+                    if matches!(outcome, Outcome::Applied { .. }) {
+                        self.settle_returned(seq, batch, out);
+                    }
                     return Settled::Pending;
                 }
                 let mut transport_current = self
-                    .attaching
+                    .seat
+                    .attaching()
                     .filter(|attach| attach.seq == Some(seq))
                     .is_none_or(|attach| !attach.obsolete);
                 if let Some(index) = playback {
@@ -120,23 +130,26 @@ impl<S> Player<S> for PlayerImpl<S> {
         }
     }
 
-    fn tick(&mut self, now: SessionFrame, out: &mut Outbox<'_, S>) {
+    fn tick(&mut self, now: SessionFrame, out: &mut Outbox<'_>) {
         self.observe(out);
         self.settle_lane();
         self.fail_preparation(now);
         self.adopt_newest_epoch(out);
         self.promote(out);
         self.retry_clock(out);
-        if self.status == TrackStatus::Released {
+        if self.lane.retiring() {
             if let Err(error) = self.release_lane(out) {
                 warn!(%error, "lane release waits for room");
             }
-        } else if self.releasing && self.attaching.is_none() && self.playback_commands.is_empty() {
+        } else if self.seat.releasing()
+            && self.seat.attaching().is_none()
+            && self.playback_commands.is_empty()
+        {
             if let Err(error) = self.release_track(out) {
                 warn!(%error, "released replacement waits to detach");
             }
         } else if self.attached()
-            && self.ready == Some(self.segment)
+            && self.segment.ready
             && let Some(at) = self.play
         {
             match self.play(at, out) {
@@ -151,37 +164,42 @@ impl<S> Player<S> for PlayerImpl<S> {
         TrackSnapshot {
             output: self.output,
             item: self.item,
-            slot: self.slot,
+            slot: self.seat.slot(),
             status: self.status,
             speed: self
                 .consumed_speed()
                 .unwrap_or_else(|_| self.settings.config().speed()),
             position: self.position,
-            duration: self.duration,
+            duration: self.extent.duration,
+            cached: self
+                .playhead
+                .as_ref()
+                .map_or(Position::ZERO, |playhead| playhead.cached()),
             abr: self.abr.clone(),
             metadata: self.metadata.clone(),
             mark: self.mark,
             engine_latency: self.engine_latency,
-            ring_depth: self.ring_depth,
-            lane_room: self.lane.as_ref().map_or(0, Sender::available),
+            ring_depth: self.geometry.ring_depth,
+            lane_room: self.lane.available(),
             pending_lane: self
                 .lane_commands
+                .operations()
                 .iter()
-                .any(|operation| operation.applied().is_none())
+                .any(|operation| !operation.applied)
                 || self
                     .loading
                     .as_ref()
                     .is_some_and(|loading| loading.speed.is_some()),
             attached: self.attached(),
-            declick: self.declick,
+            declick: self.geometry.declick,
         }
     }
 }
 
-impl<S> PlayerImpl<S> {
+impl PlayerImpl {
     /// Sends a clock the seated slot has not taken yet, such as one a full
     /// deck queue refused on an earlier pass.
-    fn retry_clock(&mut self, out: &mut Outbox<'_, S>) {
+    fn retry_clock(&mut self, out: &mut Outbox<'_>) {
         if let Err(error) = self.sync_clock(out) {
             warn!(%error, "track clock waits for deck room");
         }
@@ -189,8 +207,8 @@ impl<S> PlayerImpl<S> {
 
     fn apply_transport(
         &mut self,
-        command: TrackCommand<S>,
-        out: &mut Outbox<'_, S>,
+        command: TrackCommand,
+        out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, PlayError> {
         match command {
             TrackCommand::Play { at } => self.play(at, out),
@@ -222,7 +240,7 @@ impl<S> PlayerImpl<S> {
         at: When<SessionFrame>,
         settings: CrossfadeSettings,
         dir: FadeDir,
-        out: &mut Outbox<'_, S>,
+        out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, PlayError> {
         let slot = self.seat()?;
         if !self.joins_staged_attachment(at, dir, out) {
@@ -255,17 +273,18 @@ impl<S> PlayerImpl<S> {
         &self,
         at: When<SessionFrame>,
         dir: FadeDir,
-        out: &Outbox<'_, S>,
+        out: &Outbox<'_>,
     ) -> bool {
         dir == FadeDir::In
             && out.is_grouped()
             && self
-                .attaching
+                .seat
+                .attaching()
                 .is_some_and(|attach| attach.seq.is_none() && attach.replacement && attach.at == at)
     }
 
     /// Whether the slot's admitted playback at `at` ends in a stop.
-    fn stop_pending(&self, slot: Slot, at: When<SessionFrame>, out: &Outbox<'_, S>) -> bool {
+    fn stop_pending(&self, slot: Slot, at: When<SessionFrame>, out: &Outbox<'_>) -> bool {
         let basis = out.deck_basis(slot, at);
         self.pending_playback_action(slot, basis, PlaybackQuery::Admission)
             .is_some_and(|(_, action)| action == PlaybackAction::Stop)
@@ -277,7 +296,7 @@ impl<S> PlayerImpl<S> {
         &mut self,
         at: When<SessionFrame>,
         fade: DeckPart,
-        out: &mut Outbox<'_, S>,
+        out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, PlayError> {
         let start_outstanding = self
             .playback_commands
@@ -295,12 +314,8 @@ impl<S> PlayerImpl<S> {
         Ok(sent)
     }
 
-    fn play_after(
-        &mut self,
-        track: Slot,
-        out: &mut Outbox<'_, S>,
-    ) -> Result<Option<Seq>, PlayError> {
-        if Some(track) == self.slot {
+    fn play_after(&mut self, track: Slot, out: &mut Outbox<'_>) -> Result<Option<Seq>, PlayError> {
+        if Some(track) == self.seat.slot() {
             return self.repeat_after(out);
         }
         self.send_playback(
@@ -313,42 +328,46 @@ impl<S> PlayerImpl<S> {
         )
     }
 
-    fn repeat_after(&mut self, out: &mut Outbox<'_, S>) -> Result<Option<Seq>, PlayError> {
+    fn repeat_after(&mut self, out: &mut Outbox<'_>) -> Result<Option<Seq>, PlayError> {
         let slot = self.seat()?;
         if out.is_grouped() {
             return Err(PlayError::Internal(
                 "a repeat adoption cannot join a timed group".into(),
             ));
         }
-        if self.lane.as_ref().is_none_or(|lane| lane.available() == 0) {
+        if self.lane.available() == 0 {
             return Err(PlayError::Full("lane"));
         }
         if out.deck_available() == 0 {
             return Err(PlayError::Full("deck"));
         }
         let parked_position = match self.resume.or(self.mark) {
-            Some(mark) if mark.lane.segment == self.segment => mark.position,
+            Some(mark) if mark.lane.segment == self.segment.id => mark.position,
             _ => self.raw_position(self.position)?,
         };
-        let parked = (self.segment, parked_position);
+        let parked = (self.segment.id, parked_position);
         let segment = self.issued_segment.next();
-        self.send_lane(
+        let lane_seq = self.send_lane(
             LaneCommand::Segment {
                 id: segment,
                 from: Position::ZERO,
-                speed: SpeedCurve::Constant(self.settings.projected().speed()),
+                speed: SpeedCurve::Constant(self.projected_settings().speed()),
             },
             When::Deferred,
         )?;
         self.issued_segment = segment;
         let seq = out.deferred(vec![DeckPart::Adopt { slot, segment }])?;
-        self.segment = segment;
-        self.segment_origin = Some(Position::ZERO);
+        self.select_segment(
+            Segment::issued(
+                segment,
+                Some(Position::ZERO),
+                self.projected_settings().speed(),
+            )
+            .with_request(lane_seq),
+        );
         self.playback_commands.clear();
-        self.segment_speed = self.settings.projected().speed();
-        self.ready = None;
         self.repeat = true;
-        self.adopting.push(Adoption {
+        self.adoptions.inflight.push(Adoption {
             seq,
             caller: seq,
             segment,
@@ -358,46 +377,32 @@ impl<S> PlayerImpl<S> {
         Ok(Some(seq))
     }
 
-    fn supersede(&mut self, out: &mut Outbox<'_, S>) -> Result<Option<Seq>, PlayError> {
-        if self
-            .adopting
-            .iter()
-            .any(|adoption| adoption.parked.is_some())
-            && self.lane.as_ref().is_none_or(|lane| lane.available() == 0)
-        {
+    fn supersede(&mut self, out: &mut Outbox<'_>) -> Result<Option<Seq>, PlayError> {
+        if self.adoptions.parking() && self.lane.available() == 0 {
             return Err(PlayError::Full("lane"));
         }
         out.supersede(self.seat()?)?;
-        for adoption in &mut self.adopting {
-            if adoption.parked.is_some() {
-                adoption.cancelled = true;
-            }
-        }
-        self.newest_epoch_pending = None;
+        self.adoptions.cancel_parked();
+        self.adoptions.newest_epoch = None;
         self.repeat = false;
         Ok(None)
     }
 
-    fn settle_returned(&mut self, batch: &Batch<DeckProtocol>, out: &mut Outbox<'_, S>) {
-        if self.attached()
-            && self.attaching.is_none()
+    fn settle_returned(&mut self, seq: Seq, batch: &Batch<DeckProtocol>, out: &mut Outbox<'_>) {
+        // A batch sent before this attachment cannot return its consumer.
+        if self.seat.attachment().is_some_and(|birth| seq > birth)
             && self.status != TrackStatus::Released
             && batch.commands.iter().any(|part| {
                 matches!(part, DeckPart::Returned(Returned::Pcm { slot, .. })
-                if Some(*slot) == self.slot)
+                if Some(*slot) == self.seat.slot())
             })
         {
             if !self.preparation_closed() {
                 self.status = TrackStatus::Released;
             }
-            self.attach_at = None;
-            self.releasing = false;
+            self.seat.detached();
             self.mark = None;
-            self.play = None;
-            self.ready = None;
-            self.playback_commands.clear();
-            self.adopting.clear();
-            self.newest_epoch_pending = None;
+            self.leave_deck();
             if let Err(error) = self.release_lane(out) {
                 warn!(%error, "lane release waits for dispatcher room");
             }
@@ -412,7 +417,7 @@ impl<S> PlayerImpl<S> {
         seq: Seq,
     ) {
         if matches!(outcome, Outcome::Applied { .. })
-            && let Some(slot) = self.slot
+            && let Some(slot) = self.seat.slot()
             && let Some((_, basis)) = operation.basis.iter().find(|(named, _)| *named == slot)
         {
             if operation.action.is_some() {
@@ -429,29 +434,34 @@ impl<S> PlayerImpl<S> {
         }
     }
 
-    fn settle_event(&mut self, event: DeckEvent, out: &mut Outbox<'_, S>) -> Settled {
+    fn settle_event(&mut self, event: DeckEvent, out: &mut Outbox<'_>) -> Settled {
         if !self.attached() || matches!(self.status, TrackStatus::Failed { .. }) {
             return Settled::Pending;
         }
         match event {
-            DeckEvent::Failed { slot, at, fault } if Some(slot) == self.slot => {
+            DeckEvent::Failed { slot, at, fault } if Some(slot) == self.seat.slot() => {
                 if let TrackStatus::Playing { since } = self.status
                     && at.frames_since(since).is_some()
                 {
                     self.status = TrackStatus::Failed { at, fault };
                 }
             }
-            DeckEvent::Ended { slot, at } if Some(slot) == self.slot && !self.repeat => {
+            DeckEvent::Ended { slot, at } if Some(slot) == self.seat.slot() && !self.repeat => {
                 self.status = TrackStatus::Ended { at }
             }
             DeckEvent::Faded { slot, at }
-                if Some(slot) == self.slot && !matches!(self.status, TrackStatus::Ended { .. }) =>
+                if Some(slot) == self.seat.slot()
+                    && !matches!(self.status, TrackStatus::Ended { .. })
+                    && !matches!(self.status, TrackStatus::Playing { since }
+                        if at.frames_since(since).is_none()) =>
             {
                 self.status = TrackStatus::Faded { at }
             }
             DeckEvent::UnderrunStarted { slot, item, .. }
             | DeckEvent::UnderrunEnded { slot, item, .. }
-                if Some(slot) == self.slot && item == self.item && self.loading.is_none() =>
+                if Some(slot) == self.seat.slot()
+                    && item == self.item
+                    && self.loading.is_none() =>
             {
                 self.mark = out
                     .pass()
@@ -474,11 +484,11 @@ impl<S> PlayerImpl<S> {
                     fault: PlaybackFault::Source(failure),
                 };
             }
-            self.ready = None;
+            self.segment.ready = false;
             self.withdraw_play();
-            self.newest_epoch_pending = None;
+            self.adoptions.newest_epoch = None;
             self.repeat = false;
-            if let Some(attaching) = self.attaching.as_mut() {
+            if let Some(attaching) = self.seat.attaching_mut() {
                 attaching.obsolete = true;
             }
         }

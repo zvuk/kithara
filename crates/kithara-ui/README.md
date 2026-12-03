@@ -39,7 +39,82 @@ compiler producing a normalized UI tree for renderers.
   the existing app, while the optional `masonry` feature mounts the same compiled document and
   neutral solver into retained Masonry widgets with a public custom-content seam, typed actions,
   portable pointer capture, and native popover/window layers.
+- Content an application installs with `MasonryHost::with_custom` hears every pointer under its
+  own id, button and click count, and is hit in the local space it was painted in under any
+  object pose with an inverse; a pose without one is refused, and a gesture it held is
+  cancelled. It paints only when told: `MasonryRoot::invalidate(path)` schedules one redraw
+  for state the application keeps, `CustomWidget::repaint` keeps frames coming only while it
+  asks, and a window drives `MasonryRoot::needs_frame` and `complete_frame` the way the window
+  runner does. Masonry holds one pointer capture at a time, so a second pointer's release ends
+  the first one's capture too; the widget tells its pointers apart by id.
+
+## Usage
+
+```rust
+use kithara_ui::{
+    builtin::{skin_doc, text_doc},
+    compile::{CompiledNode, compile},
+    expand::{ControlSpec, ExpandedNode},
+    registry::MapEndpoints,
+    skin::ColorRole,
+    source::{MemResolver, UiConfig},
+    view,
+};
+
+fn main() -> Result<(), kithara_ui::error::UiDocError> {
+    let mut resolver = MemResolver::default();
+    resolver.insert(
+        "deck.klayout.ron",
+        r#"(schema: "kithara.layout", version: 1, id: "deck",
+            root: Module(instance: "deck", source: "deck.kmodule.ron"))"#,
+    );
+    resolver.insert(
+        "deck.kmodule.ron",
+        r#"(schema: "kithara.module", version: 1, id: "deck",
+            root: Swatch(id: "accent", role: Accent, label: "DECK A"))"#,
+    );
+
+    let ui = compile(
+        "deck.klayout.ron",
+        &resolver,
+        &MapEndpoints::default(),
+        skin_doc(),
+        text_doc(),
+        &UiConfig::default(),
+        &view::EMPTY,
+    )?;
+    let CompiledNode::Module { root, .. } = &ui.root else {
+        panic!("expected compiled module root");
+    };
+    let ExpandedNode::Control { spec: ControlSpec::Swatch { role, label }, .. } = &**root else {
+        panic!("expected swatch control");
+    };
+    assert_eq!(*role, ColorRole::Accent);
+    assert_eq!(ui.resolve(*label), "DECK A");
+    Ok(())
+}
+```
 
 ## Integration
+
+A skin supplies caller-owned Lottie JSON through its ordinary resolver:
+
+```ron
+(schema: "kithara.skin", version: 1, id: "caller",
+ artworks: {"caller": "art/picture.json"})
+```
+
+`parse_skin_over`/`load_skin` retain the declaring origin through inheritance and
+overlays. `Skin::resolve_with_font_policy` loads and admits each declared artwork
+once; cloned skins share it. With `render` enabled, `compile` checks required
+`Lottie.artwork` and present `active_artwork` names after parameter substitution,
+returning `UiDocError::UnknownArtwork` with the declaring document and control
+path. An absent optional active artwork remains absent, and direct optional
+`Skin::artwork` lookup retains its `Option` contract. The resolved resource is
+replayed by both hosts without source reads or JSON parsing during frames.
+
+The Iced drawing adapter preserves linear interpolation, coincident stops and
+premultiplied opacity with native vertex-colour meshes. Geometry is prepared
+before caching, so unchanged controls reuse it without retessellation.
 
 [Crate contracts](https://github.com/zvuk/kithara/wiki/kithara-ui).

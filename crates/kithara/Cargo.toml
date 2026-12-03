@@ -9,6 +9,9 @@ description = "Cross-platform streaming audio player: HLS + progressive, gapless
 keywords = ["audio", "streaming", "hls", "player", "dj"]
 categories = ["multimedia::audio"]
 
+[package.metadata.kithara.doc-tests]
+features = ["queue"]
+
 [features]
 default = [
     "audio",
@@ -61,6 +64,7 @@ all = [
     "link",
     "offline",
     "output",
+    "pack",
     "platform",
     "play",
     "queue",
@@ -100,6 +104,7 @@ hls = ["abr", "assets", "drm", "net", "dep:kithara-hls"]
 host = ["effects", "dep:kithara-host"]
 net = ["dep:kithara-net"]
 output = ["dep:kithara-output"]
+pack = ["dep:kithara-pack"]
 platform = ["dep:kithara-platform"]
 play = ["effects", "dep:kithara-play"]
 queue = ["dep:kithara-queue"]
@@ -305,6 +310,7 @@ beat-dsp = ["analysis", "beat", "kithara-analysis/beat-dsp"]
 ui-capture = ["ui", "kithara-ui/capture"]
 ui-iced = ["ui", "kithara-ui/iced"]
 ui-masonry = ["ui", "kithara-ui/masonry"]
+test = ["kithara-test-macros/test", "kithara-test-utils/test"]
 flash = [
     "platform",
     "dep:kithara-test-utils",
@@ -355,17 +361,6 @@ mock = [
     "kithara-stream?/mock",
     "kithara-test-utils/mock",
     "kithara-warp?/mock",
-]
-perf = [
-    "kithara-audio?/perf",
-    "kithara-decode?/perf",
-    "kithara-play?/perf",
-    "kithara-storage?/perf",
-    "kithara-stream?/perf",
-    "kithara-bufpool?/perf",
-    "kithara-file?/perf",
-    "kithara-hls?/perf",
-    "kithara-net?/perf",
 ]
 # Apple HW decoder. Does NOT include `fdk-aac` — Apple AudioToolbox
 # decodes HE-AAC v1/v2 natively via kAudioFormatMPEG4AAC_HE / _HE_V2
@@ -446,6 +441,7 @@ kithara-host = { workspace = true, optional = true, default-features = false }
 kithara-link = { workspace = true, optional = true, default-features = false }
 kithara-net = { workspace = true, optional = true, default-features = false }
 kithara-output = { workspace = true, optional = true }
+kithara-pack = { workspace = true, optional = true }
 kithara-platform = { workspace = true, optional = true }
 kithara-play = { workspace = true, optional = true, default-features = false }
 kithara-queue = { workspace = true, optional = true, default-features = false }
@@ -467,7 +463,7 @@ kithara-worker = { workspace = true, optional = true }
 kithara-workspace-hack = { version = "0.0.1-alpha5", path = "../kithara-workspace-hack", optional = true }
 
 [dev-dependencies]
-kithara = { path = ".", default-features = false }
+kithara = { features = ["test"], path = ".", default-features = false }
 
 [lints]
 workspace = true

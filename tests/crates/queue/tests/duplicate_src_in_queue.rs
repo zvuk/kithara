@@ -30,7 +30,7 @@ use kithara_integration_tests::{
     mock::InjectedFactory,
     offline::{
         OfflinePlayer, OfflinePlayerOptions, append_source_loaded, asset_source,
-        offline_queue_fixture,
+        offline_queue_fixture_with_options,
     },
     waits::wait_for_loader_done_event,
 };
@@ -53,9 +53,7 @@ fn is_leading(role: &ItemRole) -> bool {
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
 async fn render_loop(
     queue: &QueueControl<TestPools>,
-    harness: &OfflinePlayer<
-        impl kithara::play::TrackFactory<TestPools, Track: Send> + Send + 'static,
-    >,
+    harness: &OfflinePlayer<impl kithara::play::TrackFactory<Track: Send> + Send + 'static>,
     block_budget: usize,
 ) -> Vec<f32> {
     let mut output = Vec::with_capacity(block_budget * BLOCK_FRAMES * 2);
@@ -93,7 +91,14 @@ struct SecondCopyPlaying {
 }
 
 async fn fixture_playing_the_second_copy(track: &Asset) -> SecondCopyPlaying {
-    let (harness, queue) = offline_queue_fixture(SAMPLE_RATE).await;
+    let (harness, queue) = offline_queue_fixture_with_options(
+        OfflinePlayerOptions::builder()
+            .crossfade_duration(0.0)
+            .block_on_underrun(true)
+            .build(),
+        SAMPLE_RATE,
+    )
+    .await;
     let source = asset_source(track);
     let first = append_source_loaded(&harness, &queue, source.clone()).await;
     let playing = append_source_loaded(&harness, &queue, source.clone()).await;
@@ -111,7 +116,7 @@ async fn fixture_playing_the_second_copy(track: &Asset) -> SecondCopyPlaying {
     }
 }
 
-#[kithara::test(tokio, flash(false))]
+#[kithara::test(tokio, flash(false), platform = all)]
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
 async fn a_real_source_cancellation_reaches_only_its_queue_entry_once() {
     let asset = assets::constant_wav_loud_30s();
@@ -150,12 +155,15 @@ async fn a_real_source_cancellation_reaches_only_its_queue_entry_once() {
         config.cancel().is_none(),
         "only the file source owns this cancellation"
     );
-    let track = TrackConfig::for_audio(config)
-        .audio_buffer_chunks(NonZeroUsize::new(2).expect("lane capacity"))
-        .preload_chunks(NonZeroUsize::MIN)
-        .block_on_underrun(true)
-        .warp(warp)
-        .build();
+    let track = (
+        config,
+        TrackConfig::builder()
+            .audio_buffer_chunks(NonZeroUsize::new(2).expect("lane capacity"))
+            .preload_chunks(NonZeroUsize::MIN)
+            .block_on_underrun(true)
+            .warp(warp)
+            .build(),
+    );
     factory.insert(
         playing,
         kithara::play::mock::track_load(
@@ -163,8 +171,8 @@ async fn a_real_source_cancellation_reaches_only_its_queue_entry_once() {
             Arc::from(source.clone()),
             harness.worker().clone(),
             NonZeroU32::new(SAMPLE_RATE).expect("deck rate"),
-            |worker, config, position, start, inbox| {
-                Box::pin(async move { worker.load(config, position, start, inbox).await })
+            |worker, audio, config, position, start, inbox| {
+                Box::pin(async move { worker.load(audio, config, position, start, inbox).await })
             },
         ),
     );
@@ -325,7 +333,7 @@ async fn a_real_source_cancellation_reaches_only_its_queue_entry_once() {
     harness.close().await;
 }
 
-#[kithara::test(tokio, flash(false))]
+#[kithara::test(tokio, flash(false), platform = all)]
 async fn second_entry_with_the_same_source_owns_its_real_eof() {
     let SecondCopyPlaying {
         harness,
@@ -335,6 +343,11 @@ async fn second_entry_with_the_same_source_owns_its_real_eof() {
     } = fixture_playing_the_second_copy(&assets::constant_wav_loud_0_5s()).await;
     render_loop(&queue, &harness, EOF_BLOCK_BUDGET).await;
 
+    assert_eq!(
+        harness.metrics().underruns(),
+        0,
+        "EOF fixture must render without producer starvation"
+    );
     assert_eq!(
         status_of(&queue, playing),
         TrackStatus::Consumed,

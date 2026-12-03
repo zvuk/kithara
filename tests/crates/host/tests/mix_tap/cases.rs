@@ -4,12 +4,12 @@ use kithara::{
     self,
     events::TrackId,
     host::Tap,
-    play::{PlayError, Resource, SessionError},
+    play::{PlayError, SessionError},
     queue::TrackSource,
 };
-use kithara_integration_tests::{
-    bufpool_ext::TestPools,
-    offline::{OfflinePlayer, OfflinePlayerOptions, asset_source},
+use kithara_integration_tests::offline::{OfflinePlayer, OfflinePlayerOptions, asset_source};
+pub(crate) use kithara_integration_tests::offline::{
+    ROOMY_CAPACITY, load_source, play_source, playing_harness, render_blocks,
 };
 use kithara_test_fixtures::assets;
 
@@ -18,9 +18,8 @@ use crate::underrun;
 pub(super) const SAMPLE_RATE: u32 = 44_100;
 pub(super) const BLOCK_FRAMES: usize = 512;
 const BLOCKS: usize = 20;
-pub(crate) const ROOMY_CAPACITY: usize = 65_536;
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 async fn deck_eq_processes_the_crossfade_sum() {
     use std::num::NonZeroU32;
 
@@ -44,8 +43,7 @@ async fn deck_eq_processes_the_crossfade_sum() {
         rate,
     )
     .expect("pool fits the reference layout");
-    let mut reference =
-        StereoEq::with_layout(&config, rate, Box::new(layout)).expect("valid reference layout");
+    let mut reference = StereoEq::with_layout(&config, rate, Box::new(layout));
     reference.set_gain(0, GainDb::MIN);
     let mut expected = Vec::with_capacity(flat.len());
     for block in flat.chunks(64 * 2) {
@@ -70,12 +68,15 @@ async fn deck_eq_processes_the_crossfade_sum() {
 /// Bands of the deck's default equalizer layout.
 const DECK_EQ_BANDS: usize = 10;
 
-/// Plays one constant, crossfades to a second, and captures everything the
+/// Plays one constant, manually crossfades to a second, and captures everything the
 /// deck sounded from its first block, with `cut` on the deck's lowest band.
 async fn crossfade_take(cut: Option<kithara::effects::GainDb>) -> Vec<f32> {
     use std::num::{NonZeroU32, NonZeroUsize};
 
-    use kithara::warp::WarpConfig;
+    use kithara::{
+        queue::{ActionAtItemEnd, Transition},
+        warp::WarpConfig,
+    };
 
     let harness = OfflinePlayer::with_sample_rate(
         OfflinePlayerOptions::builder()
@@ -91,6 +92,9 @@ async fn crossfade_take(cut: Option<kithara::effects::GainDb>) -> Vec<f32> {
         SAMPLE_RATE,
     )
     .await;
+    harness
+        .with_queue(|queue| queue.set_action_at_item_end(ActionAtItemEnd::None))
+        .await;
     if let Some(gain) = cut {
         harness
             .with_queue(move |queue| queue.set_eq_gain(0, f32::from(gain)))
@@ -102,6 +106,11 @@ async fn crossfade_take(cut: Option<kithara::effects::GainDb>) -> Vec<f32> {
         asset_source(&assets::fixed_constant_wav_cd_half_44100()).into(),
     )
     .await;
+    assert_eq!(
+        harness.player().action_at_item_end(),
+        ActionAtItemEnd::None,
+        "the take uses a manual crossfade"
+    );
     let next = harness
         .with_queue(|queue| {
             queue
@@ -112,10 +121,6 @@ async fn crossfade_take(cut: Option<kithara::effects::GainDb>) -> Vec<f32> {
         })
         .await;
     let mut take = render_effect_window(&harness, 2048).await;
-    harness
-        .with_queue(|queue| queue.next(kithara::queue::Transition::Crossfade))
-        .await
-        .expect("the queue crossfades to the next track");
     kithara_integration_tests::waits::wait_for_loader_done(
         harness.player(),
         next,
@@ -123,6 +128,10 @@ async fn crossfade_take(cut: Option<kithara::effects::GainDb>) -> Vec<f32> {
     )
     .await
     .expect("the incoming track loads");
+    harness
+        .with_queue(|queue| queue.next(Transition::Crossfade))
+        .await
+        .expect("the queue crossfades to the next track");
     take.extend_from_slice(&render_effect_window(&harness, 44_100).await);
     assert_eq!(harness.metrics().underruns(), 0);
     harness.close().await;
@@ -149,14 +158,173 @@ pub(super) async fn render_effect_window(harness: &OfflinePlayer, frames: usize)
 }
 
 #[cfg(not(rtsan))]
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 async fn deck_multiband_eq_keeps_pcm_and_settings_across_a_host_rate_change() {
     deck_eq_format_change(true).await;
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(
+    tokio,
+    tracing(
+        "kithara_render_probe=trace,kithara_decode_probe=trace,kithara_audio_probe=trace,kithara_worker_probe=trace,kithara_test::host_rate_telemetry=info,host_rate_feed_intervals=info,warp_target_cost=debug"
+    ),
+    platform = all,
+)]
 async fn nonblocking_deck_multiband_eq_keeps_pcm_and_settings_across_a_host_rate_change() {
+    #[cfg(not(any(feature = "flash", feature = "no-block", rtsan)))]
+    let sampling = kithara::platform::tokio::task::spawn(trace_native_feeds());
     deck_eq_format_change(false).await;
+    #[cfg(not(any(feature = "flash", feature = "no-block", rtsan)))]
+    {
+        sampling.abort();
+        let _ = sampling.await;
+    }
+}
+
+#[cfg(not(any(feature = "flash", feature = "no-block", rtsan)))]
+async fn trace_native_feeds() {
+    use std::fs;
+
+    use kithara::platform::time::{self, Duration, WallInstant};
+
+    let started = WallInstant::now();
+    for sample in 0..1024 {
+        let Ok(tasks) = fs::read_dir("/proc/self/task") else {
+            return;
+        };
+        for task in tasks.take(128).flatten() {
+            let path = task.path();
+            let Ok(name) = fs::read_to_string(path.join("comm")) else {
+                continue;
+            };
+            if !name.starts_with("kithara-play-") && !name.starts_with("kithara-native-") {
+                continue;
+            }
+            let read = |field| {
+                fs::read_to_string(path.join(field)).map_or_else(
+                    |error| format!("unavailable: {error}"),
+                    |value| value.trim().to_owned(),
+                )
+            };
+            let read_start_ns = started.elapsed().as_nanos();
+            let stat = read("stat");
+            let schedstat = read("schedstat");
+            let syscall = read("syscall");
+            let wchan = read("wchan");
+            let cpu_read_start_ns = started.elapsed().as_nanos();
+            #[cfg(target_os = "linux")]
+            let live_cpu_ns = native_thread_cpu_ns(&task.file_name().to_string_lossy());
+            #[cfg(not(target_os = "linux"))]
+            let live_cpu_ns: Option<u128> = None;
+            let cpu_read_end_ns = started.elapsed().as_nanos();
+            tracing::info!(
+                target: "host_rate_feed_intervals",
+                sample,
+                read_start_ns,
+                elapsed_ns = started.elapsed().as_nanos(),
+                tid = %task.file_name().to_string_lossy(),
+                thread = name.trim(),
+                stat, schedstat, syscall, wchan,
+                cpu_read_start_ns,
+                cpu_read_end_ns,
+                live_cpu_ns = ?live_cpu_ns,
+                "native feed interval snapshot"
+            );
+        }
+        time::sleep(Duration::from_millis(2)).await;
+    }
+    tracing::info!(
+        target: "host_rate_feed_intervals",
+        "native feed interval snapshot limit reached"
+    );
+}
+
+#[cfg(all(
+    target_os = "linux",
+    not(any(feature = "flash", feature = "no-block", rtsan))
+))]
+fn native_thread_cpu_ns(tid: &str) -> Option<u128> {
+    let tid: i32 = tid.parse().ok()?;
+    if tid <= 0 || tid > i32::MAX >> 3 {
+        return None;
+    }
+    // Linux encodes the TID above the per-thread scheduler-clock selector bits.
+    let time = nix::time::ClockId::from_raw((!tid << 3) | 6).now().ok()?;
+    u128::try_from(time.tv_sec())
+        .ok()?
+        .checked_mul(1_000_000_000)?
+        .checked_add(u128::try_from(time.tv_nsec()).ok()?)
+}
+
+#[cfg(all(
+    target_os = "linux",
+    not(any(feature = "flash", feature = "no-block", rtsan))
+))]
+#[kithara::test(native)]
+fn native_cpu_clock_observes_the_selected_worker() {
+    use std::{fs, hint::black_box, sync::mpsc};
+
+    use kithara::platform::{
+        thread,
+        time::{Duration, ThreadTime},
+    };
+
+    let burn_cpu = || {
+        let start = ThreadTime::try_now().expect("current thread CPU clock");
+        while start.elapsed() < Duration::from_millis(20) {
+            black_box(7_u64.wrapping_mul(6_364_136_223_846_793_005));
+        }
+    };
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let (go_tx, go_rx) = mpsc::channel();
+    let (done_tx, done_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let worker = thread::spawn_named("cpu-clock-witness", move || {
+        let path = fs::read_link("/proc/thread-self").expect("worker proc identity");
+        let tid = path
+            .file_name()
+            .expect("worker TID")
+            .to_string_lossy()
+            .into_owned();
+        ready_tx.send(tid).expect("publish worker identity");
+        go_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("start worker CPU interval");
+        burn_cpu();
+        done_tx.send(()).expect("worker CPU interval ends");
+        release_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("retain live worker through reading");
+    });
+    let tid = ready_rx
+        .recv_timeout(Duration::from_secs(1))
+        .expect("worker starts");
+    let parked_start = native_thread_cpu_ns(&tid).expect("live worker CPU clock");
+    burn_cpu();
+    let parked_end = native_thread_cpu_ns(&tid).expect("parked worker CPU clock");
+    assert!(
+        parked_end - parked_start < 2_000_000,
+        "sampler CPU must not enter the worker clock"
+    );
+    let sampler_start = ThreadTime::try_now().expect("sampler CPU clock");
+    go_tx.send(()).expect("start worker CPU use");
+    done_rx
+        .recv_timeout(Duration::from_secs(1))
+        .expect("worker finishes CPU use");
+    let worker_end = native_thread_cpu_ns(&tid).expect("worker remains live");
+    assert!(
+        worker_end - parked_end >= 20_000_000,
+        "observe actual worker CPU use"
+    );
+    assert!(
+        sampler_start.elapsed() < Duration::from_millis(10),
+        "worker CPU must not enter the sampler clock"
+    );
+    release_tx.send(()).expect("release worker");
+    worker.join().expect("worker exits");
+    for invalid in ["", "0", "-1", "2147483647", "not-a-tid"] {
+        assert_eq!(native_thread_cpu_ns(invalid), None);
+    }
 }
 
 async fn deck_eq_format_change(block_on_underrun: bool) {
@@ -192,8 +360,9 @@ async fn deck_eq_format_change(block_on_underrun: bool) {
     )
     .await;
     let _ = render_effect_window(&harness, 4096).await;
-    assert_eq!(harness.metrics().underruns(), 0, "initial deck playback");
-    underruns.checkpoint(harness.metrics(), true, "initial ready playback");
+    let metrics = harness.metrics();
+    underruns.checkpoint(metrics, true, "initial ready playback");
+    assert_eq!(metrics.underruns(), 0, "initial deck playback");
     assert_eq!(harness.player().eq_gain(1), Some(6.0));
     let mut tap = harness
         .host()
@@ -243,74 +412,220 @@ async fn deck_eq_format_change(block_on_underrun: bool) {
     harness.close().await;
 }
 
-async fn play_constant(harness: OfflinePlayer) -> OfflinePlayer {
-    play_source(
-        harness,
-        asset_source(&assets::fixed_constant_wav_cd_half_4410()).into(),
+/// Installs, changes and clears a deck effect while the deck plays. Under the
+/// realtime sanitizer the callback must neither allocate nor free: the cleared
+/// effect leaves through the receipt.
+#[kithara::test(tokio, platform = all)]
+async fn deck_fx_install_change_and_clear_during_playback() {
+    use kithara::play::{DeckFxChange, FxMix};
+    use kithara_command::When;
+
+    use crate::deck_fx::{Echo, insert};
+
+    const ECHO: usize = 16 * BLOCK_FRAMES;
+    let level = 0.2_f32.to_bits();
+    let steady = |take: &[f32]| take.iter().all(|sample| sample.to_bits() == level);
+    let harness = play_source(
+        OfflinePlayer::with_sample_rate(
+            OfflinePlayerOptions::builder()
+                .block_on_underrun(true)
+                .build(),
+            SAMPLE_RATE,
+        )
+        .await,
+        asset_source(&assets::fixed_constant_wav_cd_fifth_1323000()).into(),
     )
+    .await;
+    let send =
+        |changes: Vec<DeckFxChange>| harness.with_queue(move |queue| queue.fx(When::Next, changes));
+    assert!(steady(&render_blocks(&harness, 2).await), "the dry deck");
+
+    send(insert(0, Echo::new(ECHO)))
+        .await
+        .expect("install the echo");
+    let wet = render_blocks(&harness, 2 * ECHO / BLOCK_FRAMES).await;
+    assert!(wet.contains(&0.0), "the fully wet echo starts silent");
+    assert!(
+        steady(&wet[wet.len() - BLOCK_FRAMES * 2..]),
+        "the echo repeats the deck"
+    );
+
+    let half = FxMix::checked(0.5).expect("half is a dry/wet");
+    send(vec![DeckFxChange::Mix {
+        unit: 0,
+        value: half,
+    }])
     .await
+    .expect("change the dry/wet");
+    let mixed = render_blocks(&harness, 4).await;
+    assert!(
+        steady(&mixed[mixed.len() - BLOCK_FRAMES * 2..]),
+        "half dry, half echo"
+    );
+
+    send(vec![DeckFxChange::Clear { unit: 0 }])
+        .await
+        .expect("clear the unit");
+    assert!(
+        steady(&render_blocks(&harness, 2).await),
+        "the cleared deck is dry"
+    );
+    assert_eq!(harness.metrics().underruns(), 0);
+    harness.close().await;
 }
 
-/// Queues the resource `make` builds on `harness`'s player, plays it and
-/// renders the first block.
-pub(crate) async fn play_resource(
-    harness: OfflinePlayer,
-    make: impl FnOnce() -> Resource + Send + 'static,
-) -> OfflinePlayer {
-    let deck_source = harness.pcm_deck((make()).into());
-    play_source(harness, deck_source).await
-}
+/// Installs the feedback delay, changes its time and feedback and clears it
+/// while the deck plays. Under the realtime sanitizer the callback must
+/// neither allocate nor free: the delay arrives with its history and leaves
+/// through the receipt.
+#[kithara::test(tokio, platform = all)]
+async fn deck_fx_delay_install_change_and_clear_during_playback() {
+    use kithara::{
+        effects::{
+            FxParamChange,
+            delay::{Feedback, FeedbackHighPass},
+        },
+        play::DeckFxChange,
+    };
+    use kithara_command::When;
 
-pub(crate) async fn play_source(
-    harness: OfflinePlayer,
-    deck_source: TrackSource<TestPools>,
-) -> OfflinePlayer {
-    let harness = load_source(harness, deck_source).await;
-    harness.render(BLOCK_FRAMES).await;
-    let _ = harness.tick_and_drain().await;
-    harness
-}
+    use crate::deck_fx::{delay_time, feedback_delay, insert};
 
-pub(super) async fn load_source(
-    harness: OfflinePlayer,
-    deck_source: TrackSource<TestPools>,
-) -> OfflinePlayer {
-    let deck_id = harness
-        .with_queue(move |player| {
-            let deck_id = TrackId::allocate();
-            player
-                .append_with_id(deck_id, deck_source)
-                .expect("append PCM deck");
-            player
-                .select(deck_id, kithara::queue::Transition::None)
-                .expect("select the item");
-            player.play();
-            deck_id
-        })
-        .await;
-    kithara_integration_tests::waits::wait_for_loader_done(
-        harness.player(),
-        deck_id,
-        kithara::platform::time::Duration::from_secs(30),
+    const ECHO: usize = 16 * BLOCK_FRAMES;
+    let level = 0.2_f32.to_bits();
+    let steady = |take: &[f32]| take.iter().all(|sample| sample.to_bits() == level);
+    let harness = play_source(
+        OfflinePlayer::with_sample_rate(
+            OfflinePlayerOptions::builder()
+                .block_on_underrun(true)
+                .build(),
+            SAMPLE_RATE,
+        )
+        .await,
+        asset_source(&assets::fixed_constant_wav_cd_fifth_1323000()).into(),
     )
+    .await;
+    let send =
+        |changes: Vec<DeckFxChange>| harness.with_queue(move |queue| queue.fx(When::Next, changes));
+    assert!(steady(&render_blocks(&harness, 2).await), "the dry deck");
+
+    send(insert(0, feedback_delay(ECHO)))
+        .await
+        .expect("install the delay");
+    let wet = render_blocks(&harness, 2 * ECHO / BLOCK_FRAMES).await;
+    assert!(wet.contains(&0.0), "the fully wet delay starts silent");
+    assert!(
+        steady(&wet[wet.len() - BLOCK_FRAMES * 2..]),
+        "the first echo repeats the deck"
+    );
+
+    let param = |index, value| DeckFxChange::Param {
+        unit: 0,
+        change: FxParamChange { index, value },
+    };
+    send(vec![
+        param(0, f64::from(delay_time(ECHO / 2))),
+        param(1, f64::from(f32::from(Feedback::MIN))),
+        param(2, f64::from(f32::from(FeedbackHighPass::MAX))),
+    ])
     .await
-    .expect("PCM deck loads before the first render");
-    harness
+    .expect("change the time, the feedback and the high-pass");
+    let changed = render_blocks(&harness, ECHO / BLOCK_FRAMES - 1).await;
+    assert!(
+        !steady(&changed[..BLOCK_FRAMES * 2]),
+        "the echoes fed back before the change still sound"
+    );
+    assert!(
+        steady(&changed[changed.len() - BLOCK_FRAMES * 2..]),
+        "the shorter delay, feeding nothing back, repeats the deck"
+    );
+
+    send(vec![DeckFxChange::Clear { unit: 0 }])
+        .await
+        .expect("clear the unit");
+    assert!(
+        steady(&render_blocks(&harness, 2).await),
+        "the cleared deck is dry"
+    );
+    assert_eq!(harness.metrics().underruns(), 0);
+    harness.close().await;
 }
 
-pub(crate) async fn playing_harness() -> OfflinePlayer {
-    let harness =
-        OfflinePlayer::with_sample_rate(OfflinePlayerOptions::builder().build(), SAMPLE_RATE).await;
-    play_constant(harness).await
-}
+/// Installs the reverb, moves decay and damping to both extremes and clears it
+/// while the deck plays. Under the realtime sanitizer the callback must neither
+/// allocate nor free: the reverb arrives with every ring and leaves through the
+/// receipt.
+#[kithara::test(tokio, platform = all)]
+async fn deck_fx_reverb_install_change_and_clear_during_playback() {
+    use std::num::NonZeroU32;
 
-pub(crate) async fn render_blocks(harness: &OfflinePlayer, blocks: usize) -> Vec<f32> {
-    let mut rendered = Vec::with_capacity(blocks * BLOCK_FRAMES * 2);
-    for _ in 0..blocks {
-        rendered.extend_from_slice(&harness.render(BLOCK_FRAMES).await);
-        let _ = harness.tick_and_drain().await;
+    use kithara::{
+        effects::{
+            FxParamChange,
+            reverb::{Damping, Decay, Reverb, ReverbConfig},
+        },
+        play::DeckFxChange,
+    };
+    use kithara_command::When;
+    use kithara_test_utils::bufpool::pools;
+
+    use crate::deck_fx::insert;
+
+    let level = 0.2_f32.to_bits();
+    let steady = |take: &[f32]| take.iter().all(|sample| sample.to_bits() == level);
+    let sounds = |take: &[f32]| {
+        take.iter().all(|sample| sample.is_finite()) && take.iter().any(|sample| *sample != 0.0)
+    };
+    let harness = play_source(
+        OfflinePlayer::with_sample_rate(
+            OfflinePlayerOptions::builder()
+                .block_on_underrun(true)
+                .build(),
+            SAMPLE_RATE,
+        )
+        .await,
+        asset_source(&assets::fixed_constant_wav_cd_fifth_1323000()).into(),
+    )
+    .await;
+    let send =
+        |changes: Vec<DeckFxChange>| harness.with_queue(move |queue| queue.fx(When::Next, changes));
+    assert!(steady(&render_blocks(&harness, 2).await), "the dry deck");
+
+    let rate = NonZeroU32::new(SAMPLE_RATE).expect("fixture rate");
+    let reverb = Reverb::new(rate, rate, ReverbConfig::default(), &pools())
+        .expect("the reverb fits the test pools");
+    send(insert(0, reverb)).await.expect("install the reverb");
+    assert!(
+        sounds(&render_blocks(&harness, 8).await),
+        "the installed reverb washes the deck"
+    );
+
+    let param = |index, value| DeckFxChange::Param {
+        unit: 0,
+        change: FxParamChange { index, value },
+    };
+    for (decay, damping) in [(Decay::MAX, Damping::MIN), (Decay::MIN, Damping::MAX)] {
+        send(vec![
+            param(0, f64::from(decay)),
+            param(1, f64::from(damping)),
+        ])
+        .await
+        .expect("change the decay and the damping");
+        assert!(
+            sounds(&render_blocks(&harness, 4).await),
+            "the retuned reverb keeps washing the deck"
+        );
     }
-    rendered
+
+    send(vec![DeckFxChange::Clear { unit: 0 }])
+        .await
+        .expect("clear the unit");
+    assert!(
+        steady(&render_blocks(&harness, 2).await),
+        "the cleared deck is dry"
+    );
+    assert_eq!(harness.metrics().underruns(), 0);
+    harness.close().await;
 }
 
 async fn render_with_tap() -> (Vec<f32>, Vec<f32>, u64) {
@@ -327,7 +642,7 @@ async fn render_with_tap() -> (Vec<f32>, Vec<f32>, u64) {
     (rendered, tapped, drops)
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 async fn zero_output_sink_is_processed_beside_graph_out() {
     let (rendered, tapped, drops) = render_with_tap().await;
 
@@ -344,7 +659,7 @@ async fn zero_output_sink_is_processed_beside_graph_out() {
     assert_eq!(drops, 0);
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 async fn mix_tap_matches_graph_out_bit_exactly() {
     let (rendered, tapped, _) = render_with_tap().await;
 
@@ -359,7 +674,7 @@ async fn mix_tap_matches_graph_out_bit_exactly() {
     assert_eq!(tapped, rendered, "mix tap must be bit-exact with graph_out");
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 async fn a_tap_armed_before_playback_reaches_the_graph_it_waits_for() {
     let harness =
         OfflinePlayer::with_sample_rate(OfflinePlayerOptions::builder().build(), SAMPLE_RATE).await;
@@ -401,7 +716,7 @@ async fn a_tap_armed_before_playback_reaches_the_graph_it_waits_for() {
     harness.close().await;
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 async fn the_tap_keeps_feeding_across_a_device_route_restart() {
     let harness = playing_harness().await;
     let mut tap = harness
@@ -431,7 +746,7 @@ async fn the_tap_keeps_feeding_across_a_device_route_restart() {
     harness.close().await;
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 async fn mix_tap_overflow_drops_exactly_the_capacity_deficit() {
     const TIGHT_CAPACITY: usize = 2_048;
 
@@ -459,7 +774,7 @@ async fn mix_tap_overflow_drops_exactly_the_capacity_deficit() {
     harness.close().await;
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 async fn second_enable_is_rejected_and_disable_releases_the_writer() {
     let harness = playing_harness().await;
     let tap = harness
@@ -499,7 +814,7 @@ async fn second_enable_is_rejected_and_disable_releases_the_writer() {
     harness.close().await;
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 async fn the_master_and_output_taps_run_together() {
     let harness = playing_harness().await;
     let mut master = harness

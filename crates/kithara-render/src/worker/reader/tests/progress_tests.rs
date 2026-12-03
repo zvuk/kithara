@@ -3,19 +3,18 @@ use kithara_test_utils::kithara;
 use kithara_worker::{
     DispatcherConfig, Event, Observer, Task, TaskConfig, TickResult, Wake, Worker, WorkerConfig,
 };
-use ringbuf::traits::{Consumer, Producer};
 
 use super::transport_tests::receive_notice;
 use crate::{
     mock::pcm_fixture::{PcmFixture, chunk},
-    worker::{PcmPacket, reader::PcmProducer, scheduler::StreamWake},
+    worker::{PcmPacket, reader::PcmProducer, wait_for_packet},
 };
 
 struct ProducerTask {
     producer: PcmProducer,
     started: bool,
     next: usize,
-    first_output: std::sync::mpsc::Sender<()>,
+    produced: std::sync::mpsc::Sender<()>,
 }
 
 impl Task for ProducerTask {
@@ -23,7 +22,7 @@ impl Task for ProducerTask {
         if !std::mem::replace(&mut self.started, true) {
             return TickResult::Backpressured;
         }
-        if let Some(packet) = self.producer.reverse.try_pop() {
+        if let Some(packet) = self.producer.reclaim() {
             drop(packet);
         }
         if self.next == 32 {
@@ -32,8 +31,7 @@ impl Task for ProducerTask {
         let samples = vec![f32::from(u16::try_from(self.next).expect("packet index")); 480];
         if self
             .producer
-            .forward
-            .try_push(PcmPacket::Chunk(Box::new(chunk(
+            .push(PcmPacket::Chunk(Box::new(chunk(
                 kithara_signal::SegmentId::FIRST,
                 &samples,
             ))))
@@ -44,9 +42,7 @@ impl Task for ProducerTask {
         self.producer.signal();
         self.producer.flush();
         self.next += 1;
-        if self.next == 1 {
-            self.first_output.send(()).expect("first output notice");
-        }
+        self.produced.send(()).expect("output notice");
         TickResult::Progress
     }
 }
@@ -71,7 +67,7 @@ impl Observer for DemandObserver {
 
 #[kithara::flash(io)]
 #[kithara::hang_watchdog]
-fn wait_for_demand(wake: &Wake, baseline: u64) {
+pub(super) fn wait_for_demand(wake: &Wake, baseline: u64) {
     loop {
         hang_tick!();
         let (signals, pending) = kithara_worker::mock::wake_state(wake);
@@ -90,6 +86,8 @@ fn wait_for_demand(wake: &Wake, baseline: u64) {
 #[case::blocking_offline(true)]
 #[case::paced_nonblocking(false)]
 async fn a_live_producer_serves_consumed_packets_without_underruns(#[case] blocking: bool) {
+    const INITIAL_LEAD: usize = 4;
+
     let wake_slot = std::sync::Arc::new(std::sync::OnceLock::new());
     let (parked, empty) = std::sync::mpsc::channel();
     let (produced, output) = std::sync::mpsc::channel();
@@ -105,14 +103,14 @@ async fn a_live_producer_serves_consumed_packets_without_underruns(#[case] block
     );
     let wake = dispatcher.wake_handle();
     assert!(wake_slot.set(wake.clone()).is_ok());
-    let mut fixture = PcmFixture::with_wake(4, blocking, StreamWake::new(wake.clone())).await;
+    let mut fixture = PcmFixture::with_wake(INITIAL_LEAD, blocking, wake.clone()).await;
     let producer = fixture.producer.take().expect("producer owner");
     let _task = dispatcher
         .register(TaskConfig::new(), move |_| ProducerTask {
             producer,
             started: false,
             next: 0,
-            first_output: produced,
+            produced,
         })
         .expect("register live producer");
     receive_notice(&empty);
@@ -120,7 +118,7 @@ async fn a_live_producer_serves_consumed_packets_without_underruns(#[case] block
     let mut receiver = fixture.receiver.take().expect("receiver");
     if blocking {
         receiver = kithara_platform::tokio::task::spawn_sync(move || {
-            receiver.wait_for_packet();
+            wait_for_packet(&receiver);
             receiver
         })
         .await
@@ -128,7 +126,9 @@ async fn a_live_producer_serves_consumed_packets_without_underruns(#[case] block
     } else {
         assert!(receiver.pop().is_none(), "the first poll states demand");
     }
-    receive_notice(&output);
+    for _ in 0..INITIAL_LEAD {
+        receive_notice(&output);
+    }
     assert_eq!(
         kithara_worker::mock::wake_state(&wake).0,
         baseline + u64::from(blocking),
@@ -140,7 +140,7 @@ async fn a_live_producer_serves_consumed_packets_without_underruns(#[case] block
         hang_tick!();
         if blocking {
             receiver = kithara_platform::tokio::task::spawn_sync(move || {
-                receiver.wait_for_packet();
+                wait_for_packet(&receiver);
                 receiver
             })
             .await

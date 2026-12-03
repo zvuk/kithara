@@ -58,17 +58,12 @@ where
     P: DeckControl + HostedDeck<S>,
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
 {
-    fn drain(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_, S>) {
+    fn drain(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
         *self.snapshot.lock() = pass.deck.clone();
         self.inner.drain(pass, out);
     }
 
-    fn settle(
-        &mut self,
-        receipt: TrackReceipt<'_, S>,
-        pass: DeckPass<'_>,
-        out: &mut Outbox<'_, S>,
-    ) {
+    fn settle(&mut self, receipt: TrackReceipt<'_>, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
         *self.snapshot.lock() = pass.deck.clone();
         if let Some(underruns) = &self.underruns
             && let TrackReceipt::Event(event) = &receipt
@@ -83,7 +78,7 @@ where
         self.inner.settle(receipt, pass, out);
     }
 
-    fn tick(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_, S>) {
+    fn tick(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
         *self.snapshot.lock() = pass.deck.clone();
         self.inner.tick(pass, out);
     }
@@ -92,7 +87,7 @@ where
         to self.inner {
             fn worker(&self) -> Option<&PlayWorker<S>>;
             fn mixer_config(&self) -> DeckMixerConfig;
-            fn close(&mut self, out: &mut Outbox<'_, S>) -> Result<(), PlayError>;
+            fn close(&mut self, out: &mut Outbox<'_>) -> Result<(), PlayError>;
             fn hold(&mut self, waker: std::task::Waker);
             fn release(&mut self);
         }
@@ -432,7 +427,7 @@ where
         answer
     }
 
-    /// Runs controls on the native owner or a blocking browser worker.
+    /// Runs controls on the native owner or the harness's persistent browser control worker.
     pub async fn run<R>(&self, f: impl FnOnce() -> R + Send + 'static) -> R
     where
         R: Send + 'static,
@@ -440,9 +435,7 @@ where
         #[cfg(not(target_arch = "wasm32"))]
         return self.call(move |_| f()).await;
         #[cfg(target_arch = "wasm32")]
-        kithara::platform::tokio::task::spawn_blocking(f)
-            .await
-            .expect("offline control call completes")
+        self.off.run(f).await
     }
 
     /// Samples an observation and the render cursor between completed blocks.
@@ -458,6 +451,25 @@ where
     /// Render the next finite block through the product offline protocol.
     pub async fn render(&self, frames: usize) -> Vec<f32> {
         self.call(move |state| render_on(state, frames)).await
+    }
+
+    /// Render the next finite block with `observe` run on the owner thread
+    /// directly before and after it, all in one owner turn.
+    pub async fn render_observed<R>(
+        &self,
+        frames: usize,
+        mut observe: impl FnMut(&mut Host<S, RenderClock<O>>) -> R + MaybeSend + 'static,
+    ) -> (R, Vec<f32>, R)
+    where
+        R: MaybeSend + 'static,
+    {
+        self.call(move |state| {
+            let before = observe(&mut state.host);
+            let samples = render_on(state, frames);
+            let after = observe(&mut state.host);
+            (before, samples, after)
+        })
+        .await
     }
 
     /// Render one callback and return its engine-thread start time beside its samples.
@@ -521,17 +533,10 @@ where
         self.call(move |state| state.host.detach_outputs(tap)).await
     }
 
-    /// The callback transport revision after a renderer commit was recorded.
+    /// The transport revision the callback last presented PCM under.
     #[cfg(not(target_arch = "wasm32"))]
     pub async fn transport_revision(&self) -> Result<TransportRevision, PlayError> {
-        usdt_trace::last("render_committed")
-            .and_then(|event| event.field("transport_revision"))
-            .and_then(NonZeroU64::new)
-            .ok_or(PlayError::Session(SessionError::TransportNotProcessed))?;
-        kithara_test_utils::test::usdt::events_of("publish")
-            .into_iter()
-            .rev()
-            .find(|event| event.target == "kithara_warp_probe")
+        usdt_trace::last("pcm_consumed_identity")
             .and_then(|event| event.field("transport_revision"))
             .and_then(NonZeroU64::new)
             .map(TransportRevision::from)

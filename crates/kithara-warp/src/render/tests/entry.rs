@@ -6,8 +6,12 @@ use kithara_sync::SpeedCurve;
 use kithara_test_utils::kithara;
 use num_traits::ToPrimitive;
 
-use super::{WarpRenderer, chunk, spec};
-use crate::{Warp, WarpConfig, consts, test_pools::pools};
+use super::{
+    WarpRenderer, chunk,
+    fixtures::{LaneFeed, samples},
+    spec,
+};
+use crate::{Pitch, Warp, WarpConfig, WarpControls, WarpControlsChange, consts, test_pools::pools};
 
 const CUE_BEAT: f64 = 4.0;
 
@@ -19,7 +23,7 @@ fn entered_renderer(
 ) -> (WarpRenderer, u64, u64) {
     let config = WarpConfig::builder()
         .backend(backend)
-        .keylock(keylock)
+        .maybe_controls(keylock.then_some(WarpControls::builder().pitch(Pitch::HELD).build()))
         .build();
     let mut renderer = Warp::new((), &config).renderer(spec(), pools());
     renderer.prepare(spec());
@@ -95,26 +99,11 @@ fn source_span(renderer: &WarpRenderer, start: u64, frames: usize) -> AudioChunk
 
 #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-glide"))]
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith_keylocked(consts::SR, StretchKind::Signalsmith, true)
-)]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith_keylocked_host_rate_differs(48_000, StretchKind::Signalsmith, true)
-)]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith_varispeed(consts::SR, StretchKind::Signalsmith, false)
-)]
-#[cfg_attr(
-    feature = "stretch-glide",
-    case::glide(consts::SR, StretchKind::Glide, false)
-)]
-#[cfg_attr(
-    feature = "stretch-glide",
-    case::glide_host_rate_differs(48_000, StretchKind::Glide, false)
-)]
+#[case::signalsmith_keylocked(consts::SR, StretchKind::Signalsmith, true; cfg(feature = "stretch-signalsmith"))]
+#[case::signalsmith_keylocked_host_rate_differs(48_000, StretchKind::Signalsmith, true; cfg(feature = "stretch-signalsmith"))]
+#[case::signalsmith_varispeed(consts::SR, StretchKind::Signalsmith, false; cfg(feature = "stretch-signalsmith"))]
+#[case::glide(consts::SR, StretchKind::Glide, false; cfg(feature = "stretch-glide"))]
+#[case::glide_host_rate_differs(48_000, StretchKind::Glide, false; cfg(feature = "stretch-glide"))]
 #[kithara::hang_watchdog]
 fn an_entered_plan_presents_its_activation_source_after_exact_history(
     #[case] host_rate: u32,
@@ -173,11 +162,8 @@ fn an_entered_plan_presents_its_activation_source_after_exact_history(
 
 #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-glide"))]
 #[kithara::test]
-#[cfg_attr(
-    feature = "stretch-signalsmith",
-    case::signalsmith(StretchKind::Signalsmith, true)
-)]
-#[cfg_attr(feature = "stretch-glide", case::glide(StretchKind::Glide, false))]
+#[case::signalsmith(StretchKind::Signalsmith, true; cfg(feature = "stretch-signalsmith"))]
+#[case::glide(StretchKind::Glide, false; cfg(feature = "stretch-glide"))]
 fn an_entered_plan_refuses_a_landing_after_its_activation_source(
     #[case] backend: StretchKind,
     #[case] keylock: bool,
@@ -196,4 +182,32 @@ fn an_entered_plan_refuses_a_landing_after_its_activation_source(
         .expect("a landing after the cue can never present its first frame");
     assert_eq!(refused.meta.frame_offset, cue + 1);
     assert_eq!(refused.frames(), frames);
+}
+
+#[kithara::test]
+fn starting_controls_and_live_controls_render_the_same_samples() {
+    for backend in StretchKind::all() {
+        for pitch in [
+            Pitch::HELD,
+            Pitch::Vinyl {
+                shift: crate::Semitones::MAX,
+            },
+        ] {
+            let controls = WarpControls::builder().pitch(pitch).build();
+            let config = WarpConfig::builder().backend(*backend).speed(0.8).build();
+            let mut started =
+                Warp::new((), &config.starting_at(0.8, controls)).renderer(spec(), pools());
+            let mut changed = Warp::new((), &config).renderer(spec(), pools());
+            changed.apply(WarpControlsChange::Pitch(pitch));
+            let mut started_feed = LaneFeed::default();
+            let mut changed_feed = LaneFeed::default();
+            let frames = 32_768;
+            let initial = started_feed.feed(&mut started, source_span(&changed, 0, frames));
+            let updated = changed_feed.feed(&mut changed, source_span(&started, 0, frames));
+            let initial = samples(&initial);
+            let updated = samples(&updated);
+            assert!(!initial.is_empty(), "{backend:?}: fixture renders audio");
+            assert_eq!(initial, updated, "{backend:?}: {pitch:?}");
+        }
+    }
 }

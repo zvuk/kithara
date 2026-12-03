@@ -1,6 +1,7 @@
 use kithara_effects::GainDb;
 use kithara_play::{
-    DeckEqChange, DeckMixSettings, DeckMixSettingsChange, DeckMixerConfig, HostedDeck,
+    CrossfaderGain, DeckEqChange, DeckMixSettings, DeckMixSettingsChange, DeckMixerConfig,
+    HostedDeck,
 };
 use kithara_test_utils::off_thread::OffThread;
 
@@ -10,7 +11,9 @@ fn mix_level(state: &mut TestState, id: BeatGridId) -> f32 {
     let mut level = None;
     state
         .owner
-        .with_deck(id, &mut |_, _, pass| level = Some(pass.mix.level()))
+        .with_deck(id, &mut |_, _, pass| {
+            level = Some(f32::from(pass.mix.crossfader()));
+        })
         .expect("held deck");
     level.expect("owner lent the confirmed mix")
 }
@@ -20,9 +23,10 @@ fn apply_level(
     id: BeatGridId,
     level: f32,
 ) -> Result<kithara_command::Seq, PlayError> {
+    let level = CrossfaderGain::checked(level).expect("fixture levels are crossfader gains");
     let mut result = Err(PlayError::NotReady);
     state.owner.with_deck(id, &mut |_, out, _| {
-        result = out.mix(When::Next, DeckMixSettingsChange::Level(level));
+        result = out.mix(When::Next, DeckMixSettingsChange::Crossfader(level));
     })?;
     result
 }
@@ -83,7 +87,10 @@ async fn a_default_deck_renders_at_unity_gain() {
                 .block_on_underrun(true)
                 .build();
             let deck = Queue::new(QueueConfig::builder().prep(prep).build());
-            assert_eq!(deck.mixer_config().mix().level(), 1.0);
+            assert_eq!(
+                deck.mixer_config().mix().crossfader(),
+                CrossfaderGain::DEFAULT
+            );
             assert!(state.stream.is_none());
             let id = BeatGridId::allocate().expect("fixture deck id");
             ask(
@@ -129,19 +136,6 @@ fn independent_deck_levels_publish_only_after_rendering() {
 }
 
 #[kithara::test]
-fn invalid_levels_send_no_batch_or_mutation() {
-    let mut state = test_state(start_route_loss_stream);
-    let id = insert(&mut state);
-    for bad in [f32::NAN, f32::INFINITY, 1.5, -0.1] {
-        let error = apply_level(&mut state, id, bad).expect_err("invalid level");
-        assert!(matches!(error, PlayError::MixLevel { .. }));
-        assert_eq!(mix_level(&mut state, id), 1.0);
-    }
-    assert_applied(settle_block(&mut state, &mut 0), []);
-    assert_eq!(mix_level(&mut state, id), 1.0);
-}
-
-#[kithara::test]
 fn registration_adopts_the_decks_configured_level() {
     let mut state = test_state(start_route_loss_stream);
     let prep = ResourcePrep::builder()
@@ -152,12 +146,16 @@ fn registration_adopts_the_decks_configured_level() {
             .prep(prep)
             .mixer(
                 DeckMixerConfig::builder()
-                    .mix(DeckMixSettings::builder().level(0.2).build())
+                    .mix(
+                        DeckMixSettings::builder()
+                            .crossfader(CrossfaderGain::checked(0.2).expect("a crossfader gain"))
+                            .build(),
+                    )
                     .build(),
             )
             .build(),
     );
-    assert_eq!(deck.mixer_config().mix().level(), 0.2);
+    assert_eq!(f32::from(deck.mixer_config().mix().crossfader()), 0.2);
     let id = BeatGridId::allocate().expect("fixture deck id");
     ask(
         &mut state,
@@ -217,7 +215,7 @@ fn independent_levels_for_one_deck_apply_in_send_order() {
 
 #[kithara::test]
 fn a_refused_group_sends_none_of_its_staged_eq_changes() {
-    fn stage(out: &mut kithara_play::Outbox<'_, TestPools>) -> Result<(), PlayError> {
+    fn stage(out: &mut kithara_play::Outbox<'_>) -> Result<(), PlayError> {
         for (band, gain) in [(0, -6.0), (1, 3.0)] {
             assert_eq!(
                 out.eq(vec![DeckEqChange::Gain {
@@ -270,28 +268,6 @@ fn a_refused_group_sends_none_of_its_staged_eq_changes() {
 }
 
 #[kithara::test]
-fn an_invalid_deck_level_does_not_cancel_an_independent_valid_level() {
-    for bad in [f32::NAN, f32::INFINITY, 1.5, -0.1] {
-        let mut state = test_state(start_route_loss_stream);
-        let first = insert(&mut state);
-        let second = insert(&mut state);
-        state.owner.begin_pass();
-        let valid = apply_level(&mut state, first, 0.5).expect("independent valid level");
-        let error = apply_level(&mut state, second, bad).expect_err("invalid level");
-        assert!(matches!(error, PlayError::MixLevel { .. }));
-        assert_eq!(mix_level(&mut state, first), 1.0);
-        assert_eq!(mix_level(&mut state, second), 1.0);
-        assert_applied(settle_block(&mut state, &mut 0), [valid]);
-        assert_eq!(mix_level(&mut state, first), 0.5);
-        assert_eq!(
-            mix_level(&mut state, second),
-            1.0,
-            "level {bad} leaked a mutation"
-        );
-    }
-}
-
-#[kithara::test]
 fn a_foreign_deck_level_sends_no_batch_or_mutation() {
     let mut state = test_state(start_route_loss_stream);
     let known = insert(&mut state);
@@ -322,4 +298,86 @@ fn a_foreign_deck_refusal_does_not_cancel_a_known_decks_pending_level() {
     assert_eq!(mix_level(&mut state, known), 1.0);
     assert_applied(settle_block(&mut state, &mut 0), [valid]);
     assert_eq!(mix_level(&mut state, known), 0.2);
+}
+
+#[kithara::test]
+fn a_program_admitted_from_a_stale_snapshot_returns_its_late_owner_receipt() {
+    use kithara_command::{ChannelConfig, Rejection, channel};
+    use kithara_play::{CurveShape, DeckParameter, DeckPass, DeckProgram, Outbox, ParameterKnot};
+    use kithara_signal::FrameCount;
+
+    let mut state = test_state(start_route_loss_stream);
+    let id = insert(&mut state);
+    let mut clock = 0;
+    settle_block(&mut state, &mut clock);
+    let mut observed = None;
+    state
+        .owner
+        .with_deck(id, &mut |_, _, pass| {
+            observed = Some((pass.deck.clone(), pass.mix));
+        })
+        .expect("registered deck");
+    let (snapshot, mix) = observed.expect("observed deck");
+    let scope = snapshot.eq.layout().expect("mixer scope").scope();
+    let first = snapshot.at;
+    settle_block(&mut state, &mut clock);
+    state
+        .owner
+        .with_deck(id, &mut |_, _, pass| {
+            assert!(
+                pass.deck.at > first,
+                "audio has advanced beyond the retained snapshot"
+            );
+        })
+        .expect("advanced deck");
+    let program = DeckProgram::new(
+        DeckParameter::Trim,
+        vec![ParameterKnot::new(first, 0.5, CurveShape::HOLD).expect("native value")],
+    )
+    .expect("program on the observed frontier");
+    let output = state.root_view.output.get();
+    let tempo = state.timeline.trajectory().clone();
+    let (mut dispatcher, _dispatcher_inbox) = channel(ChannelConfig::builder().build());
+    let seq = {
+        let mut port = state
+            .channel
+            .as_mut()
+            .expect("session channel")
+            .scope(scope)
+            .expect("same deck scope");
+        let pass = DeckPass {
+            mix,
+            suspended: false,
+            now: first,
+            delivery: FrameCount::new(128),
+            deck_delivery: FrameCount::new(128),
+            output: &output,
+            deck: &snapshot,
+            planned_tempo: &tempo,
+        };
+        Outbox::new(&mut port, &mut dispatcher)
+            .in_pass(pass)
+            .deck_programs(vec![program])
+            .expect("synchronous admission uses the published frontier")
+            .expect("sent batch")
+    };
+    let receipts = settle_block(&mut state, &mut clock);
+    let late = receipts.iter().any(|receipt| {
+        matches!(receipt,
+            crate::HostSettled::Batch { seq: named, outcome: Err(Rejection::Late) } if *named == seq
+        )
+    });
+    state
+        .owner
+        .with_deck(id, &mut |_, _, pass| {
+            let trim = pass.deck.parameter(DeckParameter::Trim).expect("trim");
+            assert_eq!(trim.value(), Some(1.0));
+            assert_eq!(trim.program(), None);
+        })
+        .expect("unchanged deck");
+    drop(state);
+    assert!(
+        late,
+        "the owner must return the exact refused program receipt"
+    );
 }

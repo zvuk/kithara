@@ -5,7 +5,7 @@ use kithara::{
     download::{Downloader, DownloaderConfig},
     events::{EventReceiver, TrackId},
     host::HostConfig,
-    net::{HttpClient, NetOptions, RetryPolicy},
+    net::{NetOptions, RetryPolicy},
     platform::{
         CancelToken,
         sync::Arc,
@@ -71,7 +71,7 @@ async fn wait_for_failed(
 /// (`inactivity_timeout` × retries), never park it in `Loading` forever.
 /// Pins the production hang where `Resource::new` blocked indefinitely on
 /// an unbounded playlist body read.
-#[kithara::test(tokio, timeout(Duration::from_secs(60)))]
+#[kithara::test(tokio, timeout(Duration::from_secs(60)), platform = all)]
 async fn stalled_master_playlist_fails_load(
     temp_dir: TestTempDir,
     #[future(awt)] stalled_playlist: (TestServerHelper, Url),
@@ -90,7 +90,7 @@ async fn stalled_master_playlist_fails_load(
         .build();
     let pools = pools();
     let downloader = Downloader::new(
-        DownloaderConfig::for_client(HttpClient::new(net, pools.clone(), CancelToken::never()))
+        DownloaderConfig::for_client(TestServerHelper::shared_client(net, CancelToken::never()))
             .runtime(kithara::platform::tokio::runtime::Handle::current())
             .build(),
     );

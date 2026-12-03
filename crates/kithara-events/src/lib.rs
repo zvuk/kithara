@@ -27,3 +27,7 @@ pub use kithara_platform::tokio::{
 pub use meta::{Envelope, EventMeta, ScopeLabel};
 pub use receiver::{EventReceiver, TopicReceiver};
 pub use scope::BusScope;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

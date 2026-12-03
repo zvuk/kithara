@@ -3,12 +3,12 @@
 use std::{fmt, num::NonZeroUsize, path::Path};
 
 use dashmap::DashSet;
-use kithara_platform::sync::{Arc, Mutex, Weak};
+use kithara_platform::sync::{Arc, Mutex};
 use kithara_storage::ResourceStatus;
 use lru::LruCache;
 
 use super::{
-    handle::{CachedReader, CachedWriter, EnforceCapacity},
+    handle::{CachedReader, CachedWriter, EnforceCapacity, WriterLive, WriterWatch},
     policy::CachePolicy,
 };
 use crate::{
@@ -51,8 +51,7 @@ struct CacheKey {
 #[derive(Clone, Debug)]
 struct CacheEntry<R> {
     reader: R,
-    hits: usize,
-    writer: Weak<()>,
+    writer: WriterWatch,
 }
 
 impl<R: ReadSide> CacheEntry<R> {
@@ -65,7 +64,7 @@ impl<R: ReadSide> CacheEntry<R> {
     }
 
     fn is_writing(&self) -> bool {
-        self.writer.strong_count() > 0
+        self.writer.is_live()
     }
 }
 
@@ -220,20 +219,14 @@ where
             .count()
     }
 
-    /// The victim is chosen by fewest hits, with ties falling to the least-recently-used end, since
-    /// iteration yields most- to least-recently-used and a later equal candidate is the better
-    /// victim.
+    /// The victim is the least recently used evictable entry: iteration yields most- to
+    /// least-recently-used, so the last candidate is the one to drop.
     fn pop_evictable(&self, cache: &mut CacheMap<A>) -> Option<CacheKey> {
         let key = cache
             .iter()
-            .filter_map(|(key, entry)| {
-                if Self::is_protected_resource(entry) || self.is_pinned_key(key) {
-                    return None;
-                }
-                Some((key.clone(), entry.hits))
-            })
-            .reduce(|best, cand| if cand.1 <= best.1 { cand } else { best })
-            .map(|(key, _)| key)?;
+            .filter(|(key, entry)| !Self::is_protected_resource(entry) && !self.is_pinned_key(key))
+            .map(|(key, _)| key.clone())
+            .last()?;
         cache.pop(&key)?;
         Some(key)
     }
@@ -255,21 +248,12 @@ where
         while Self::retained_bytes(cache, pinned) > max_bytes {
             let Some(key) = cache
                 .iter()
-                .filter_map(|(key, entry)| {
-                    let bytes = Self::committed_bytes(entry)?;
-                    if bytes == 0 || Self::is_pinned(pinned, key) {
-                        return None;
-                    }
-                    Some((key.clone(), entry.hits))
+                .filter(|(key, entry)| {
+                    Self::committed_bytes(entry).is_some_and(|bytes| bytes > 0)
+                        && !Self::is_pinned(pinned, key)
                 })
-                .reduce(|best, candidate| {
-                    if candidate.1 <= best.1 {
-                        candidate
-                    } else {
-                        best
-                    }
-                })
-                .map(|(key, _)| key)
+                .map(|(key, _)| key.clone())
+                .last()
             else {
                 break;
             };
@@ -323,11 +307,11 @@ where
         &self,
         key: &ResourceKey,
         acq: AcquisitionResult<A::ActiveRes, A::ReadyRes>,
-        writing: Arc<()>,
+        live: WriterLive,
     ) -> AcquisitionResult<CachedWriter<A::ActiveRes>, CachedReader<A::ReadyRes>> {
         match acq {
             AcquisitionResult::Pending(w) => {
-                AcquisitionResult::Pending(self.wrap_writer(key, w, writing))
+                AcquisitionResult::Pending(self.wrap_writer(key, w, live))
             }
             AcquisitionResult::Ready(r) => AcquisitionResult::Ready(self.wrap_reader(key, r)),
             AcquisitionResult::Joined(r) => AcquisitionResult::Joined(self.wrap_reader(key, r)),
@@ -335,11 +319,22 @@ where
     }
 
     fn wrap_reader(&self, key: &ResourceKey, inner: A::ReadyRes) -> CachedReader<A::ReadyRes> {
+        self.wrap_joined(key, inner, WriterWatch::none())
+    }
+
+    /// Wrap a reader of the generation `writer` watches.
+    fn wrap_joined(
+        &self,
+        key: &ResourceKey,
+        inner: A::ReadyRes,
+        writer: WriterWatch,
+    ) -> CachedReader<A::ReadyRes> {
         CachedReader::new(
             Arc::clone(&self.pinned),
             key.clone(),
             inner,
             self.enforce_capacity.clone(),
+            writer,
         )
     }
 
@@ -347,14 +342,14 @@ where
         &self,
         key: &ResourceKey,
         inner: A::ActiveRes,
-        writing: Arc<()>,
+        live: WriterLive,
     ) -> CachedWriter<A::ActiveRes> {
         CachedWriter::new(
             Arc::clone(&self.pinned),
             key.clone(),
             inner,
             self.enforce_capacity.clone(),
-            writing,
+            live,
         )
     }
 }
@@ -406,7 +401,7 @@ where
             return Ok(self.wrap_acq(
                 key,
                 self.inner.acquire_resource_with_ctx(key, identity, ctx)?,
-                Arc::new(()),
+                WriterLive::new().0,
             ));
         }
 
@@ -417,47 +412,46 @@ where
         };
         let mut cache = self.cache.lock();
 
-        let hit = cache.get_mut(&cache_key).map(|entry| {
-            entry.hits = entry.hits.saturating_add(1);
-            entry.clone()
-        });
+        let hit = cache.get(&cache_key).cloned();
         if let Some(hit) = hit {
             if hit.is_writing() {
                 drop(cache);
-                return Ok(AcquisitionResult::Joined(self.wrap_reader(key, hit.reader)));
+                return Ok(AcquisitionResult::Joined(
+                    self.wrap_joined(key, hit.reader, hit.writer),
+                ));
             }
             if hit.is_committed() {
                 drop(cache);
                 return Ok(AcquisitionResult::Ready(self.wrap_reader(key, hit.reader)));
             }
             let writer = hit.reader.reactivate()?;
-            let writing = Arc::new(());
+            let (live, watch) = WriterLive::new();
             cache.put(
                 cache_key,
                 CacheEntry {
                     reader: writer.reader(),
-                    hits: hit.hits,
-                    writer: Arc::downgrade(&writing),
+                    writer: watch,
                 },
             );
             drop(cache);
             return Ok(AcquisitionResult::Pending(
-                self.wrap_writer(key, writer, writing),
+                self.wrap_writer(key, writer, live),
             ));
         }
 
         let acq = self.inner.acquire_resource_with_ctx(key, identity, ctx)?;
-        let writing = Arc::new(());
+        let (live, watch) = WriterLive::new();
         let (reader_for_cache, writer) = match &acq {
-            AcquisitionResult::Pending(w) => (w.reader(), Arc::downgrade(&writing)),
-            AcquisitionResult::Ready(r) | AcquisitionResult::Joined(r) => (r.clone(), Weak::new()),
+            AcquisitionResult::Pending(w) => (w.reader(), watch),
+            AcquisitionResult::Ready(r) | AcquisitionResult::Joined(r) => {
+                (r.clone(), WriterWatch::none())
+            }
         };
         let displaced = self.cache_entry(
             &mut cache,
             cache_key,
             CacheEntry {
                 reader: reader_for_cache,
-                hits: 1,
                 writer,
             },
         );
@@ -473,7 +467,7 @@ where
             enforce();
         }
 
-        Ok(self.wrap_acq(key, acq, writing))
+        Ok(self.wrap_acq(key, acq, live))
     }
 
     fn delete_asset(&self, asset_root: &str) -> AssetsResult<()> {
@@ -515,8 +509,7 @@ where
         let mut cache = self.cache.lock();
 
         let dead = cache.peek(&cache_key).is_some_and(CacheEntry::is_dead);
-        if !dead && let Some(entry) = cache.get_mut(&cache_key) {
-            entry.hits = entry.hits.saturating_add(1);
+        if !dead && let Some(entry) = cache.get(&cache_key) {
             return Ok(self.wrap_reader(key, entry.reader.clone()));
         }
 
@@ -539,8 +532,7 @@ where
             cache_key,
             CacheEntry {
                 reader: res.clone(),
-                hits: 1,
-                writer: Weak::new(),
+                writer: WriterWatch::none(),
             },
         );
         let on_invalidated = self.on_invalidated.clone();
@@ -645,8 +637,8 @@ mod tests {
     /// neither directly nor via `CacheKey`'s derived `Debug`.
     #[kithara::test(native, flash(false))]
     fn debug_redacts_identity_bytes() {
-        let key = [0xAB_u8; 16];
-        let iv = [0xCD_u8; 16];
+        let key = [0xab_u8; 16];
+        let iv = [0xcd_u8; 16];
         let bytes: Vec<u8> = key.iter().chain(iv.iter()).copied().collect();
         let identity = CtxIdentity::from(bytes.as_slice());
 
@@ -846,6 +838,39 @@ mod tests {
     }
 
     #[kithara::test(timeout(Duration::from_secs(5)))]
+    fn an_unread_arrival_outlives_entries_read_before_it() {
+        let mem = Arc::new(MemAssetStore::new(
+            CancelToken::never(),
+            None,
+            crate::test_pools::pools(),
+        ));
+        let (mut invalidations, cb) = record_invalidations();
+        let cached = CachedAssets::new(mem, NonZeroUsize::new(3).unwrap(), Some(cb), true);
+        let keys: Vec<ResourceKey> = (0..5)
+            .map(|i| ResourceKey::relative(consts::LAYER_ROOT, format!("seg_{i}.m4s")))
+            .collect();
+        let mut readers = Vec::new();
+        for key in &keys[..3] {
+            commit_writer(cached.acquire_resource(key, None).unwrap(), b"data");
+            readers.push(cached.acquire_resource(key, None).unwrap());
+        }
+
+        commit_writer(cached.acquire_resource(&keys[3], None).unwrap(), b"data");
+        commit_writer(cached.acquire_resource(&keys[4], None).unwrap(), b"data");
+
+        // A prefetched segment the reader has not reached yet is the newest
+        // data in an ephemeral store; displacing it ahead of segments already
+        // played makes the next arrival evict it again, and the refetches
+        // never let the reader catch up.
+        assert_eq!(
+            drained(&mut invalidations),
+            [keys[0].clone(), keys[1].clone()],
+            "the least recently used entries must go first"
+        );
+        drop(readers);
+    }
+
+    #[kithara::test(timeout(Duration::from_secs(5)))]
     fn byte_limit_is_enforced_when_retained_resource_is_released() {
         let mem = Arc::new(MemAssetStore::new(
             CancelToken::never(),
@@ -945,6 +970,75 @@ mod tests {
         };
 
         assert_eq!(writer.reader().path(), joined.path());
+    }
+
+    /// Acquires the key the moment it is woken and records what the store
+    /// handed out then.
+    struct AcquireOnWake {
+        cached: CachedAssets<DiskAssetStore>,
+        key: ResourceKey,
+        seen: Mutex<Option<&'static str>>,
+    }
+
+    impl std::task::Wake for AcquireOnWake {
+        fn wake(self: Arc<Self>) {
+            let seen = match self.cached.acquire_resource(&self.key, None).unwrap() {
+                AcquisitionResult::Pending(_) => "a fresh writer",
+                AcquisitionResult::Ready(_) => "the stored resource",
+                AcquisitionResult::Joined(_) => "the generation that ended",
+            };
+            *self.seen.lock() = Some(seen);
+        }
+    }
+
+    /// A reader that joined a writer is woken only once that writer is gone:
+    /// an acquire made the moment it wakes gets the stored resource after a
+    /// commit and a fresh writer after a failure, never the generation that
+    /// ended.
+    #[kithara::test(timeout(Duration::from_secs(5)))]
+    #[case::committed(true)]
+    #[case::failed(false)]
+    fn a_joined_reader_wakes_only_after_its_writer_lets_go(#[case] commits: bool) {
+        use std::{
+            future::Future,
+            pin::pin,
+            task::{Context, Waker},
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let key = ResourceKey::relative(consts::LAYER_ROOT, "doc.bin");
+        let woken = Arc::new(AcquireOnWake {
+            cached: make_cached(dir.path(), NonZeroUsize::new(5).unwrap()),
+            key: key.clone(),
+            seen: Mutex::new(None),
+        });
+        let writer = pending(woken.cached.acquire_resource(&key, None).unwrap());
+        let AcquisitionResult::Joined(joined) = woken.cached.acquire_resource(&key, None).unwrap()
+        else {
+            panic!("a second acquire must join the live writer");
+        };
+        let waker = Waker::from(Arc::clone(&woken));
+        let mut cx = Context::from_waker(&waker);
+        let mut released = pin!(joined.writer_released());
+        assert!(
+            released.as_mut().poll(&mut cx).is_pending(),
+            "the writer still holds the resource"
+        );
+
+        if commits {
+            writer.write_at(0, b"data").unwrap();
+            drop(writer.commit(Some(4)).unwrap());
+        } else {
+            writer.fail("the download ended".to_owned());
+        }
+
+        let expected = if commits {
+            "the stored resource"
+        } else {
+            "a fresh writer"
+        };
+        assert_eq!(*woken.seen.lock(), Some(expected));
+        assert!(released.as_mut().poll(&mut cx).is_ready());
     }
 
     #[kithara::test(timeout(Duration::from_secs(5)))]

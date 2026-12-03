@@ -14,25 +14,18 @@
 
 # kithara-dsp
 
-Vector DSP kernels over planar `f32` slices. The layout functions match
-`fast_interleave` for `f32`: Apple builds run the stereo pair on Accelerate,
-every other target runs it on `fearless_simd` at the best SIMD level the CPU
-reports, and other channel counts take a bit-exact strided copy. `filter`
-runs multichannel biquad cascades and ordered FIR reconstruction; `envelope` links
-interval peaks and releases gains before clamping. `interp` reads a window at fractional
-positions and `spectrum` takes the real FFT of a Hann-windowed frame on the
-same backends; `downmix` folds interleaved frames to mono and `sum_squares`
-reduces a slice. The FFT, the bin kernels and the autocorrelation build only
-with the `spectrum` feature, off by default, so a build that runs no analysis
-compiles no FFT; `spectrum::FftLen` and `SpectrumError` are always
-available. `filter::Crossover` splits mono blocks into LR4 bands with allpass
-compensation using the EQ's exact f32 recurrence and sample-local denormal reset.
-No kernel panics; only `filter::Biquad::new`, `filter::Crossover::new`,
-`spectrum::Fft::new` and, off Apple, `Fft::spectrum` allocate.
-`Fft::spectrum` takes its sample planes, `spectrum::Autocorrelation::new`
-its padding and `delay::DelayLine::new` its frame history from the caller's
-`kithara-bufpool` region; off Apple the complex planes of the transform are
-the FFT library's own.
+SIMD kernels over planar `f32` audio: interleave and deinterleave, downmix,
+biquad and FIR filters, envelopes, fractional-position interpolation, delay
+lines, and a real FFT with spectral helpers. Apple builds use Accelerate, other
+targets `fearless_simd` at the best level the CPU supports.
+
+No kernel panics. Only constructors allocate (`Biquad::new`, `Fft::new`, and
+`Fft::spectrum` off Apple); delay lines, autocorrelation, the lookahead
+minimum window, and FFT planes take their memory from the caller's
+`kithara-bufpool` region. The FFT builds only
+with the `spectrum` feature.
+
+`filter::Crossover` prepares LR4 split and allpass state off the audio thread.
 
 ## Usage
 
@@ -71,13 +64,19 @@ assert_eq!(samples, [0.0, 0.5]);
 
 <tr><td><code>downmix</code></td><td>Averages the channels of each whole interleaved frame into one mono sample; two channels run the pair kernel, more channels sum the frame and scale by <code>1/N</code>, bit-identical to that scalar formula</td></tr>
 
+<tr><td><code>last_loud</code></td><td>Last sample index with magnitude above a limit, through the native SIMD backend</td></tr>
+
 <tr><td><code>sum_squares</code></td><td>Sum of the squares of a slice; an empty slice is <code>+0.0</code></td></tr>
 
 <tr><td><code>filter::Biquad</code></td><td>Biquad sections in cascade over planar channels; <code>new</code> allocates, <code>retune</code>, <code>process</code>, <code>settle</code> and <code>copy_state</code> do not, and silence resets the state</td></tr>
 
+<tr><td><code>filter::SvfDesign</code></td><td>Checked LP/HP fixed-cutoff design and its strict cutoff ceiling; <code>StateVariableFilter::process_fixed</code> runs prepared gains without carrying policy</td></tr>
+
+<tr><td><code>filter::decay_frames</code></td><td>Geometric decay count from unit amplitude at the largest pole radius of a prepared SVF design</td></tr>
+
 <tr><td><code>filter::Coefficients</code></td><td>The <code>biquad</code> crate's RBJ cookbook designs (with <code>Type</code>, <code>Hertz</code> and <code>Errors</code>), re-exported as the one import path</td></tr>
 
-<tr><td><code>filter::Crossover</code></td><td>Mono LR4/allpass state; <code>split</code> writes ascending bands, <code>sum</code> applies fused per-frame gains; reset and rate changes clear history without allocation</td></tr>
+<tr><td><code>filter::Crossover</code></td><td>Planar LR4/allpass state; <code>split</code> writes ascending bands of channel planes; reset and rate changes clear history without allocation</td></tr>
 
 <tr><td><code>interp::interpolate</code></td><td>Reads a window at fractional positions with an <code>interp::Interpolation</code> method (linear, quadratic, Hermite, Watte); a position outside the window is an error and leaves the output untouched</td></tr>
 
@@ -97,6 +96,8 @@ assert_eq!(samples, [0.0, 0.5]);
 
 <tr><td><code>delay::DelayLine</code></td><td>Planar frame history with one cursor for every channel, read before each write at a <code>Tap</code> of <code>1..=capacity</code> frames, integer or as the chord toward the older frame, in spans no longer than the delay; <code>new</code> takes the history from the caller's pool region, <code>read</code>, <code>write</code> and <code>reset</code> do not allocate</td></tr>
 
+<tr><td><code>delay::DelayDiffuser</code></td><td>Freeverb-form diffusion on prepared delay storage; <code>retime</code> changes the tap within that capacity without allocation or clearing history</td></tr>
+
 <tr><td><code>fade::FadeCurve</code></td><td>firewheel's fade curve, re-exported as the one import path</td></tr>
 
 <tr><td><code>param::*</code></td><td>firewheel's parameter smoother, smoothing filter and A/B mix, re-exported as the one import path</td></tr>
@@ -105,19 +106,9 @@ assert_eq!(samples, [0.0, 0.5]);
 
 ## Integration
 
-`kithara-signal` interleaves and deinterleaves its buffers through the layout
-functions; its pooled planar buffer goes through the channel-major ones, so
-no channel count allocates. `kithara-resampler`'s Glide backend filters
-through `filter::Biquad`, interpolates through `interp::interpolate` and places
-its positions with `interp::RateRamp`. `kithara-decode` sanitizes resampled
-planes. `kithara-beat`'s spectral detector reads novelty from `spectrum::Fft`
-and `prediction_difference` and its tempo period from `spectrum::Autocorrelation`;
-`kithara-waveform` sums band energy with `sum_squares` over an `Fft`, and it,
-`kithara-analysis`'s producer and its beat analyzer downmix through `downmix`.
-The build target picks the backend at compile time; on x86 the SIMD level is
-detected once per process, so a call costs one load before the kernel runs.
-
-Warp uses the scalar frame operations for its mapped source-window arithmetic;
-source coordinates, residency, tap selection and normalization remain in Warp.
+The shared kernel layer under `kithara-signal`, `kithara-resampler`,
+`kithara-decode`, `kithara-effects`, `kithara-warp`, and the analysis crates.
+The backend is chosen at compile time; on x86 the SIMD level is detected once
+per process.
 
 See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-dsp) for detailed contracts, invariants, and internals.

@@ -31,7 +31,7 @@ fn mp3_media_info() -> MediaInfo {
         .build()
 }
 
-#[kithara::test]
+#[kithara::test(platform = all)]
 #[case::wav(true, "wav")]
 #[case::mp3(false, "mp3")]
 fn decode_with_probe(
@@ -56,7 +56,7 @@ fn decode_with_probe(
     assert!(!chunk.samples.is_empty());
 }
 
-#[kithara::test]
+#[kithara::test(platform = all)]
 #[case::wav(true, "wav")]
 #[case::mp3(false, "mp3")]
 fn decode_complete(
@@ -82,7 +82,7 @@ fn decode_complete(
     assert!(chunk_count > 0, "Should have at least one chunk");
 }
 
-#[kithara::test]
+#[kithara::test(platform = all)]
 #[case::wav(true)]
 #[case::mp3(false)]
 fn from_media_info(
@@ -128,7 +128,7 @@ fn assert_spec(spec: AudioSpec, ext: &str) {
     }
 }
 
-#[kithara::test]
+#[kithara::test(platform = all)]
 #[case::wav("wav")]
 #[case::mp3("mp3")]
 fn spec_properties(#[case] ext: &str, tone_wav: &'static [u8], tone_mp3: &'static [u8]) {
@@ -139,7 +139,7 @@ fn spec_properties(#[case] ext: &str, tone_wav: &'static [u8], tone_mp3: &'stati
     assert_spec(decoder.spec(), ext);
 }
 
-#[kithara::test]
+#[kithara::test(platform = default)]
 #[case::invalid(vec![0u8; 100])]
 #[case::empty(vec![])]
 fn invalid_data_fails(#[case] data: Vec<u8>) {
@@ -148,7 +148,7 @@ fn invalid_data_fails(#[case] data: Vec<u8>) {
     assert!(result.is_err());
 }
 
-#[kithara::test]
+#[kithara::test(platform = all)]
 fn truncated_data_handles_gracefully(tone_wav: &'static [u8]) {
     let truncated: Vec<u8> = tone_wav.iter().take(1000).copied().collect();
     let reader = Cursor::new(truncated);
@@ -160,7 +160,7 @@ fn truncated_data_handles_gracefully(tone_wav: &'static [u8]) {
     }
 }
 
-#[kithara::test]
+#[kithara::test(platform = all)]
 fn chunk_has_valid_samples(tone_wav: &'static [u8]) {
     let reader = Cursor::new(tone_wav);
 
@@ -190,7 +190,7 @@ fn chunk_has_valid_samples(tone_wav: &'static [u8]) {
     );
 }
 
-#[kithara::test]
+#[kithara::test(platform = all)]
 fn multiple_chunks_consistent(tone_mp3: &'static [u8]) {
     let reader = Cursor::new(tone_mp3);
 
@@ -223,7 +223,7 @@ fn multiple_chunks_consistent(tone_mp3: &'static [u8]) {
     }
 }
 
-#[kithara::test]
+#[kithara::test(platform = all)]
 fn consecutive_chunks_differ(tone_wav: &'static [u8]) {
     let reader = Cursor::new(tone_wav);
 

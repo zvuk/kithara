@@ -27,6 +27,14 @@ impl<'inbox, P: Protocol> LevelInbox<'inbox, P> {
             .flat_map(|sent| &sent.batch.commands)
     }
 
+    /// Borrows batches held by the executor for a later firing moment.
+    pub fn parked_batches(&self) -> impl Iterator<Item = &[P::Command]> {
+        self.docket
+            .parked
+            .iter()
+            .map(|sent| sent.batch.commands.as_slice())
+    }
+
     pub(super) fn reborrow(&mut self) -> LevelInbox<'_, P> {
         LevelInbox {
             docket: self.docket,
@@ -44,6 +52,9 @@ impl<'inbox, P: Protocol> LevelInbox<'inbox, P> {
             /// Whether this level still holds the parked batch.
             #[must_use]
             pub fn is_parked(&self, seq: Seq) -> bool;
+            /// Borrows one committed batch without changing its custody.
+            #[must_use]
+            pub fn committed(&self, seq: Seq) -> Option<&[P::Command]>;
             /// Edits a committed batch in place without taking it out of this level.
             pub fn committed_mut(&mut self, seq: Seq) -> Option<&mut [P::Command]>;
         }

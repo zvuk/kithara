@@ -9,6 +9,7 @@ mod entrypoints;
 mod event;
 mod mirror;
 mod phase;
+mod pool;
 mod ranged;
 mod ui;
 mod vocabulary;
@@ -46,6 +47,8 @@ pub fn phase(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     phase::expand(input)
 }
 
+pool_derives!();
+
 /// Declares a bounded numeric newtype.
 ///
 /// `checked` and `Deserialize` refuse out-of-range values; the optional
@@ -68,3 +71,13 @@ vocabulary_derives!();
 
 #[cfg(feature = "event")]
 event_derives!();
+
+#[cfg(all(
+    doctest,
+    feature = "event",
+    feature = "patch",
+    feature = "pool",
+    feature = "ranged"
+))]
+#[doc = include_str!("../README.md")]
+mod readme {}

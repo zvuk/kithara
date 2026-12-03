@@ -3,7 +3,7 @@ use kithara::{
     bufpool::{PoolError, SampleBuffer},
     download::Downloader,
     effects::LimiterConfig,
-    play::{DeckMixSettings, Position, Settled},
+    play::{DeckMixSettings, Position, Settled, TrackSettingsChange},
     signal::{AudioChunk, AudioChunkInfo, SourceInverse, SourceSpan},
 };
 use kithara_integration_tests::{
@@ -169,7 +169,12 @@ impl ControlCapture {
         drop(recording);
         let retained = i64::from(marks.first().expect("capture has an initial mark").0)
             ..i64::from(marks.last().expect("capture has a final mark").0);
-        consumed::check_trace_negatives(self.item, first.deck.sample_rate, retained)
+        consumed::check_trace_negatives(
+            self.item,
+            first.deck.sample_rate,
+            retained,
+            usdt_trace::events(),
+        )
     }
 
     fn source_law(
@@ -468,7 +473,7 @@ impl ControlCapture {
         let mut expected = Vec::with_capacity(self.pcm.len());
         for frame in 0..frames {
             let position = (origin + frame as u128 * rate.0, rate.1);
-            for sample in source_samples(reference, position, self.rate, [0, 1])? {
+            for sample in source_samples(reference, position, self.rate)? {
                 expected.push(output_sample(sample * CONTROL_GAIN)?);
             }
         }
@@ -527,41 +532,24 @@ fn scalar_ratio(rate: f32) -> Result<(u128, u128), String> {
     .ok_or_else(|| "control scalar rational overflows".to_owned())
 }
 
-fn source_sample(
+fn source_samples(
     reference: &Audio,
     position: (u128, u128),
     speed: f32,
-    channel: usize,
-) -> Result<f32, String> {
-    source_samples(reference, position, speed, [channel]).map(|[sample]| sample)
-}
-
-fn source_samples<const N: usize>(
-    reference: &Audio,
-    position: (u128, u128),
-    speed: f32,
-    channels: [usize; N],
-) -> Result<[f32; N], String> {
+) -> Result<[f32; 2], String> {
     let source = i64::try_from(position.0 / position.1).map_err(|error| error.to_string())?;
+    let (frames, partial) = reference.samples.as_chunks::<2>();
+    if reference.channels != CHANNELS || !partial.is_empty() {
+        return Err("native reference requires complete stereo frames".to_owned());
+    }
     mapped_samples(position, f64::from(speed), |offset| {
-        let frame = source
+        source
             .checked_add(offset)
-            .and_then(|frame| usize::try_from(frame).ok());
-        let mut samples = [0.0; N];
-        for (sample, channel) in samples.iter_mut().zip(channels) {
-            *sample = frame
-                .and_then(|frame| frame.checked_mul(usize::from(reference.channels)))
-                .and_then(|index| index.checked_add(channel))
-                .and_then(|index| reference.samples.get(index))
-                .copied()
-                .filter(|sample| sample.is_finite())
-                .ok_or_else(|| {
-                    format!(
-                        "native source does not cover frame {source}+{offset}, channel {channel}"
-                    )
-                })?;
-        }
-        Ok(samples)
+            .and_then(|frame| usize::try_from(frame).ok())
+            .and_then(|frame| frames.get(frame))
+            .copied()
+            .filter(|samples| samples.iter().all(|sample| sample.is_finite()))
+            .ok_or_else(|| format!("native source has no finite stereo frame {source}+{offset}"))
     })
 }
 
@@ -650,7 +638,7 @@ fn check_content_guards(
                 origin * wrong_rate.1 + frame as u128 * wrong_rate.0 * rate.1,
                 rate.1 * wrong_rate.1,
             );
-            for sample in source_samples(reference, position, wrong_speed, [0, 1])? {
+            for sample in source_samples(reference, position, wrong_speed)? {
                 wrong.push(output_sample(sample * CONTROL_GAIN)?);
             }
         }
@@ -677,7 +665,7 @@ fn check_content_guards(
         let mut wrong = Vec::with_capacity(window * channels);
         for frame in 0..window {
             let position = (source_origin + frame as u128 * rate.0, rate.1);
-            for sample in source_samples(source, position, speed, [0, 1])? {
+            for sample in source_samples(source, position, speed)? {
                 wrong.push(output_sample(sample * CONTROL_GAIN)?);
             }
         }
@@ -751,7 +739,14 @@ pub(in super::super) async fn capture(
     let harness = OfflinePlayer::with_factory(
         OfflinePlayerOptions::builder()
             .eq_layout(Vec::new())
-            .mix(DeckMixSettings::builder().level(CONTROL_GAIN).build())
+            .mix(
+                DeckMixSettings::builder()
+                    .crossfader(
+                        kithara::play::CrossfaderGain::checked(CONTROL_GAIN)
+                            .expect("the control gain is a crossfader gain"),
+                    )
+                    .build(),
+            )
             .crossfade_duration(0.0)
             .block_on_underrun(true)
             .warp(
@@ -767,7 +762,7 @@ pub(in super::super) async fn capture(
     let _ = harness.render(BLOCK_FRAMES).await;
     let rate: f32 = (target_bpm / native_bpm).as_();
     harness
-        .with_queue(move |control| control.set_default_rate(rate))
+        .with_queue(move |control| control.configure_track(TrackSettingsChange::Speed(rate)))
         .await
         .expect("control rate");
     let config = ResourceConfig::for_src(ResourceSrc::parse(&source).expect("control source"))
@@ -938,7 +933,7 @@ type SampleResult<const N: usize> = Result<[f32; N], String>;
 
 #[derive(Clone, Default)]
 pub(in super::super) struct DecodedCapture {
-    chunks: std::collections::BTreeMap<(u64, u64), DecodedChunk>,
+    pub(in super::super) chunks: std::collections::BTreeMap<(u64, u64), DecodedChunk>,
     samples: usize,
     rejected: bool,
 }
@@ -1036,6 +1031,7 @@ impl DecodedRecorder {
                         incoming = ?info,
                         previous_samples = samples.len(),
                         incoming_samples = pcm.len(),
+                        first_pcm_mismatch = ?samples.iter().zip(pcm.iter()).position(|(previous, incoming)| previous != incoming),
                         "decoder observation has conflicting source chunks"
                     );
                 }
@@ -1122,36 +1118,30 @@ impl DecodedCapture {
         &self,
         info: consumed::SourceIdentity,
     ) -> impl FnMut(i64, usize) -> Result<f32, String> + '_ {
-        let mut covering = None::<(&DecodedChunk, u64)>;
+        let mut covering: Option<(&DecodedChunk, std::ops::Range<u64>)> = None;
         move |frame, channel| {
             let frame = u64::try_from(frame).map_err(|error| error.to_string())?;
-            let known = covering.filter(|(chunk, _)| chunk.0.frame_range().contains(&frame));
-            let known = if let Some((chunk, mut end)) = known {
-                if frame >= end {
-                    end = self
-                        .chunks
-                        .range((
-                            std::ops::Bound::Excluded((info.source_revision, end - 1)),
-                            std::ops::Bound::Unbounded,
-                        ))
-                        .next()
-                        .filter(|((revision, _), _)| *revision == info.source_revision)
-                        .map_or_else(
-                            || chunk.0.frame_range().end,
-                            |((_, start), _)| (*start).min(chunk.0.frame_range().end),
-                        );
-                }
-                (frame < end).then_some((chunk, end))
-            } else {
-                None
-            };
-            let (chunk, end) = if let Some(known) = known {
-                known
-            } else {
-                // A single read proves coverage only through its authoritative floor lookup.
-                (self.chunk(info, frame)?, frame + 1)
-            };
-            covering = Some((chunk, end));
+            if let Some((chunk, range)) = &covering
+                && range.contains(&frame)
+            {
+                return Self::read(chunk, frame, channel);
+            }
+
+            let chunk = self.chunk(info, frame)?;
+            let mut range = chunk.0.frame_range();
+            if let Some((&(revision, start), _)) = self
+                .chunks
+                .range((
+                    std::ops::Bound::Excluded((info.source_revision, range.start)),
+                    std::ops::Bound::Unbounded,
+                ))
+                .next()
+                && revision == info.source_revision
+            {
+                // A later chunk wins the floor lookup from its first frame.
+                range.end = range.end.min(start);
+            }
+            covering = Some((chunk, range));
             Self::read(chunk, frame, channel)
         }
     }
@@ -1283,12 +1273,21 @@ impl DecodedCapture {
             .collect()
     }
 
+    pub(in super::super) fn physical_basis_lookup(
+        &self,
+        info: consumed::SourceIdentity,
+    ) -> impl Fn(SourcePosition) -> Result<(u64, SourceSpan), String> + '_ {
+        let candidates = self.physical_candidates();
+        move |position| self.physical_basis_among(&candidates, info, position)
+    }
+
     fn physical_basis_among<'a>(
         &self,
         candidates: impl IntoIterator<Item = impl std::borrow::Borrow<PhysicalCandidate<'a>>>,
         info: consumed::SourceIdentity,
         position: (u128, std::num::NonZeroU128),
     ) -> Result<(u64, SourceSpan), String> {
+        let mut mapped_frame = None::<(SourceInverse, u64)>;
         for candidate in candidates {
             let candidate = candidate.borrow();
             let decoded = candidate.decoded;
@@ -1296,13 +1295,21 @@ impl DecodedCapture {
                 continue;
             }
             let (basis, inverse) = candidate.basis.as_ref().map_err(Clone::clone)?;
-            let Some((frame, denominator)) =
-                inverse.and_then(|inverse| inverse.output_at(position))
-            else {
+            let Some(inverse) = inverse else {
                 continue;
             };
-            let frame =
-                u64::try_from(frame / denominator.get()).map_err(|error| error.to_string())?;
+            let frame = match mapped_frame.as_ref() {
+                Some((previous, frame)) if previous == inverse => *frame,
+                _ => {
+                    let Some((frame, denominator)) = inverse.output_at(position) else {
+                        continue;
+                    };
+                    let frame =
+                        u64::try_from(frame / denominator).map_err(|error| error.to_string())?;
+                    mapped_frame = Some((*inverse, frame));
+                    frame
+                }
+            };
             if decoded.frame_range().contains(&frame) {
                 return Ok((decoded.frame_offset, *basis));
             }
@@ -1369,8 +1376,7 @@ impl DecodedCapture {
         if self.rejected {
             return Err("decoder observer rejected or conflicted while capturing PCM".to_owned());
         }
-        let source =
-            i64::try_from(position.0 / position.1.get()).map_err(|error| error.to_string())?;
+        let source = i64::try_from(position.0 / position.1).map_err(|error| error.to_string())?;
         kernel.samples(|offset| {
             let frame = source
                 .checked_add(offset)
@@ -1392,8 +1398,7 @@ impl DecodedCapture {
         if self.rejected {
             return Err("decoder observer rejected or conflicted while capturing PCM".to_owned());
         }
-        let source =
-            i64::try_from(position.0 / position.1.get()).map_err(|error| error.to_string())?;
+        let source = i64::try_from(position.0 / position.1).map_err(|error| error.to_string())?;
         let mut window = [[0.0; 2]; (2 * SINC_RADIUS + 1) as usize];
         let mut through = 0;
         let expected = kernel.samples(|offset| {
@@ -1413,7 +1418,7 @@ impl DecodedCapture {
             .ok_or_else(|| "wrong-cue negative coordinate overflows".to_owned())?;
         // Shifted taps start one frame later, so reused taps were already admitted above.
         let prepared = &window[..through];
-        let wrong_cue = i64::try_from(shifted / position.1.get())
+        let wrong_cue = i64::try_from(shifted / position.1)
             .map_err(|error| error.to_string())
             .and_then(|source| {
                 kernel.samples(|offset| {
@@ -1533,17 +1538,25 @@ impl DecodedCapture {
         let first = i64::try_from(domain.start).map_err(|error| error.to_string())?;
         let last = i64::try_from(domain.end - 1).map_err(|error| error.to_string())?;
         let mut read = self.sampler(info);
+        let mut window = [None::<(i64, [f32; N])>; (2 * SINC_RADIUS + 1) as usize];
         Ok(move |position: SourcePosition, speed: f64| {
             let source =
-                i64::try_from(position.0 / position.1.get()).map_err(|error| error.to_string())?;
+                i64::try_from(position.0 / position.1).map_err(|error| error.to_string())?;
             mapped_samples((position.0, position.1.get()), speed, |offset| {
                 let frame = source
                     .checked_add(offset)
-                    .ok_or_else(|| "fixture sample coordinate overflows".to_owned())?;
+                    .ok_or_else(|| "fixture sample coordinate overflows".to_owned())?
+                    .clamp(first, last);
+                let index = usize::try_from(frame % (2 * i64::from(SINC_RADIUS) + 1))
+                    .expect("bounded sample cache slot");
+                if let Some((_, samples)) = window[index].filter(|(cached, _)| *cached == frame) {
+                    return Ok(samples);
+                }
                 let mut samples = [0.0; N];
                 for (sample, channel) in samples.iter_mut().zip(channels) {
-                    *sample = read(frame.clamp(first, last), channel)?;
+                    *sample = read(frame, channel)?;
                 }
+                window[index] = Some((frame, samples));
                 Ok(samples)
             })
         })
@@ -1601,6 +1614,21 @@ impl DecodedCapture {
         wrong_source: &Audio,
         jump: Option<(SessionFrame, SessionFrame)>,
     ) -> Result<Vec<f32>, String> {
+        let frames = pcm.len() / usize::from(CHANNELS);
+        let reference =
+            self.build_physical_reference(pcm, marks, consumed, grid, wrong_source, jump)?;
+        reference.check(pcm, consumed.sample_rate, frames)
+    }
+
+    fn build_physical_reference(
+        &self,
+        pcm: &[f32],
+        marks: &[(SessionFrame, kithara_render::bridge::SlotSnapshot)],
+        consumed: &consumed::Capture,
+        grid: &BeatGridModel,
+        wrong_source: &Audio,
+        jump: Option<(SessionFrame, SessionFrame)>,
+    ) -> Result<PhysicalReference, String> {
         let (capture_start, frames) = self.physical_capture_clock(pcm, marks)?;
         let sample_rate = consumed.sample_rate;
         check_physical_marks(marks, sample_rate)?;
@@ -1616,9 +1644,14 @@ impl DecodedCapture {
                     .ok_or_else(|| "physical source interval has no raw origin".to_owned())?;
                 let (inverse, first) = self.physical_inverse(&candidates, info, position)?;
                 let samplers = [self.sampler(info), self.sampler(info)];
-                Ok((start, (inverse, first, samplers)))
+                Ok((start, interval, inverse, first, samplers))
             })
-            .collect::<Result<std::collections::BTreeMap<_, _>, String>>()?;
+            .collect::<Result<Vec<_>, String>>()?
+            .into_iter()
+            .peekable();
+        let mut active = physical_bases
+            .next()
+            .ok_or_else(|| "physical capture has no covered interval".to_owned())?;
         let mut reference = PhysicalReference {
             expected: Vec::with_capacity(pcm.len()),
             wrong_cue: Vec::with_capacity(pcm.len()),
@@ -1627,16 +1660,26 @@ impl DecodedCapture {
             supplied_beats: Vec::new(),
         };
         let mut next_position = None;
+        let mut speeds = SourceSpeeds::default();
+        let beats = &grid.as_raw().beats;
+        let mut remaining_beats = &beats[..0];
+        let mut origin_seconds = 0.0;
+        let rate = f64::from(sample_rate);
         for frame in 0..frames {
             let session = i64::from(capture_start) + frame as i64;
             let gain = physical_jump_gain(SessionFrame::new(session), jump);
             if !gain.is_finite() || !(0.0..=1.0).contains(&gain) {
                 return Err("physical capture has an invalid commanded lane gain".to_owned());
             }
-            let (&start, interval) = intervals.range(..=session).next_back().ok_or_else(|| {
-                format!("physical capture has an uncovered output frame {session}")
-            })?;
-            let offset = u64::try_from(session - start).map_err(|error| error.to_string())?;
+            while physical_bases
+                .peek()
+                .is_some_and(|(start, ..)| *start <= session)
+            {
+                active = physical_bases.next().expect("next interval was peeked");
+                next_position = None;
+            }
+            let (start, interval, inverse, first, samplers) = &mut active;
+            let offset = u64::try_from(session - *start).map_err(|error| error.to_string())?;
             let info = interval.identity;
             let span = interval.source;
             if offset >= span.output_frames() {
@@ -1652,23 +1695,25 @@ impl DecodedCapture {
             let raw_next = span
                 .source_ratio_at(offset + 1)
                 .ok_or_else(|| "physical capture has an unmapped source endpoint".to_owned())?;
-            let (inverse, first, samplers) = physical_bases
-                .get_mut(&start)
-                .ok_or_else(|| "physical source interval lost its decoded basis".to_owned())?;
             let (inverse, first) = (*inverse, *first);
             let [expected_source, tempo_source] = samplers;
-            let (raw_position, (numerator, denominator)) = if let Some((_, raw, physical)) =
-                next_position.filter(|(previous_start, _, _)| *previous_start == start)
-            {
-                (raw, physical)
+            let (numerator, denominator) = if let Some(physical) = next_position {
+                physical
             } else {
                 let raw = span
                     .source_ratio_at(offset)
                     .ok_or_else(|| "physical capture has an unmapped source frame".to_owned())?;
-                let physical = inverse.output_at(raw).ok_or_else(|| {
+                origin_seconds = info
+                    .media_origin
+                    .ok_or_else(|| "physical capture lost media zero".to_owned())?
+                    .as_secs_f64();
+                let source_start = beat_source_frame(raw)?;
+                let begin =
+                    beats.partition_point(|beat| (beat.at + origin_seconds) * rate < source_start);
+                remaining_beats = &beats[begin..];
+                inverse.output_at(raw).ok_or_else(|| {
                     "raw source coordinate has no physical PCM position".to_owned()
-                })?;
-                (raw, physical)
+                })?
             };
             if offset == 0 && (numerator, denominator) != first {
                 return Err(
@@ -1678,21 +1723,13 @@ impl DecodedCapture {
             let physical_next = inverse
                 .output_at(raw_next)
                 .ok_or_else(|| "raw source endpoint has no physical PCM position".to_owned())?;
-            next_position = Some((start, raw_next, physical_next));
-            let speed = physical_source_speed((numerator, denominator), physical_next)?;
+            next_position = Some(physical_next);
+            let speed = speeds.between((numerator, denominator), physical_next)?;
             let kernel = sampling::SampleKernel::new((numerator, denominator.get()), speed)?;
             let [expected, wrong_cue] =
                 self.samples_with_wrong_cue((numerator, denominator), &kernel, expected_source)?;
-            let wrong_denominator = denominator
-                .get()
-                .checked_mul(first.1.get())
-                .and_then(|value| value.checked_mul(2))
-                .and_then(std::num::NonZeroU128::new)
-                .ok_or_else(|| "wrong-tempo negative denominator overflows".to_owned())?;
-            let wrong_numerator = numerator
-                .checked_mul(first.1.get())
-                .and_then(|value| value.checked_add(first.0.checked_mul(denominator.get())?))
-                .ok_or_else(|| "wrong-tempo negative coordinate overflows".to_owned())?;
+            let (wrong_numerator, wrong_denominator) =
+                wrong_tempo_position((numerator, denominator), first)?;
             let wrong_tempo = sampling::SampleKernel::new(
                 (wrong_numerator, wrong_denominator.get()),
                 speed * 0.5,
@@ -1706,6 +1743,9 @@ impl DecodedCapture {
                 )
             })
             .map_err(|error| format!("wrong-tempo negative: {error}"))?;
+            let wrong_frame =
+                (frame as u128 * u128::from(wrong_source.sample_rate)) / u128::from(sample_rate);
+            let wrong_payload = source_samples(wrong_source, (wrong_frame, 1), 1.0)?;
             for (channel, sample) in expected.into_iter().enumerate() {
                 reference
                     .expected
@@ -1718,25 +1758,22 @@ impl DecodedCapture {
                 reference
                     .wrong_tempo
                     .push(output_sample(wrong_tempo[channel] * gain * CONTROL_GAIN)?);
-                let wrong_frame = (frame as u128 * u128::from(wrong_source.sample_rate))
-                    / u128::from(sample_rate);
-                reference.wrong_payload.push(output_sample(
-                    source_sample(wrong_source, (wrong_frame, 1), 1.0, channel)?
-                        * gain
-                        * CONTROL_GAIN,
-                )?);
+                reference
+                    .wrong_payload
+                    .push(output_sample(wrong_payload[channel] * gain * CONTROL_GAIN)?);
             }
-            physical_supplied_beats(
-                &mut reference.supplied_beats,
-                info,
-                raw_position,
-                raw_next,
-                grid,
-                sample_rate,
-                frame,
-            )?;
+            if !remaining_beats.is_empty() {
+                let source_end = beat_source_frame(raw_next)?;
+                while let Some((beat, rest)) = remaining_beats.split_first() {
+                    if (beat.at + origin_seconds) * rate >= source_end {
+                        break;
+                    }
+                    reference.supplied_beats.push((beat.ordinal, frame));
+                    remaining_beats = rest;
+                }
+            }
         }
-        reference.check(pcm, sample_rate, frames)
+        Ok(reference)
     }
 }
 
@@ -1758,41 +1795,29 @@ fn physical_intervals(
     Ok(intervals)
 }
 
-fn physical_supplied_beats(
-    supplied_beats: &mut Vec<(i64, usize)>,
-    info: consumed::SourceIdentity,
-    raw_position: (u128, std::num::NonZeroU128),
-    raw_next: (u128, std::num::NonZeroU128),
-    grid: &BeatGridModel,
-    sample_rate: u32,
-    frame: usize,
-) -> Result<(), String> {
-    let media_origin = info
-        .media_origin
-        .ok_or_else(|| "physical capture lost media zero".to_owned())?;
-    let source_start = raw_position
-        .0
+fn wrong_tempo_position(
+    (numerator, denominator): SourcePosition,
+    origin: SourcePosition,
+) -> Result<SourcePosition, String> {
+    let wrong_denominator = denominator
+        .get()
+        .checked_mul(origin.1.get())
+        .and_then(|value| value.checked_mul(2))
+        .and_then(std::num::NonZeroU128::new)
+        .ok_or_else(|| "wrong-tempo negative denominator overflows".to_owned())?;
+    let wrong_numerator = numerator
+        .checked_mul(origin.1.get())
+        .and_then(|value| value.checked_add(origin.0.checked_mul(denominator.get())?))
+        .ok_or_else(|| "wrong-tempo negative coordinate overflows".to_owned())?;
+    Ok((wrong_numerator, wrong_denominator))
+}
+
+fn beat_source_frame((numerator, denominator): SourcePosition) -> Result<f64, String> {
+    numerator
         .to_f64()
-        .zip(raw_position.1.get().to_f64())
-        .map(|(n, d)| n / d)
-        .ok_or_else(|| "supplied beat has no source coordinate".to_owned())?;
-    let source_end = raw_next
-        .0
-        .to_f64()
-        .zip(raw_next.1.get().to_f64())
-        .map(|(n, d)| n / d)
-        .ok_or_else(|| "supplied beat has no source endpoint".to_owned())?;
-    let beats = &grid.as_raw().beats;
-    let first = beats.partition_point(|beat| {
-        (beat.at + media_origin.as_secs_f64()) * f64::from(sample_rate) < source_start
-    });
-    for beat in &beats[first..] {
-        if (beat.at + media_origin.as_secs_f64()) * f64::from(sample_rate) >= source_end {
-            break;
-        }
-        supplied_beats.push((beat.ordinal, frame));
-    }
-    Ok(())
+        .zip(denominator.get().to_f64())
+        .map(|(numerator, denominator)| numerator / denominator)
+        .ok_or_else(|| "supplied beat has no source coordinate".to_owned())
 }
 
 fn physical_jump_gain(frame: SessionFrame, jump: Option<(SessionFrame, SessionFrame)>) -> f32 {
@@ -1814,30 +1839,72 @@ fn physical_jump_gain(frame: SessionFrame, jump: Option<(SessionFrame, SessionFr
     }
 }
 
-pub(in super::super) fn physical_source_speed(
-    (numerator, denominator): (u128, std::num::NonZeroU128),
-    (next, next_denominator): (u128, std::num::NonZeroU128),
-) -> Result<f64, String> {
-    let step = next
-        .checked_mul(denominator.get())
-        .and_then(|next| next.checked_sub(numerator.checked_mul(next_denominator.get())?))
-        .ok_or_else(|| "physical source advance overflows or reverses".to_owned())?;
-    let step_denominator = next_denominator
-        .get()
-        .checked_mul(denominator.get())
-        .ok_or_else(|| "physical source denominator overflows".to_owned())?;
-    let mut divisor = step;
-    let mut remainder = step_denominator;
-    while remainder != 0 {
-        (divisor, remainder) = (remainder, divisor % remainder);
+/// Stein's algorithm: shifts and subtractions instead of the `u128` divisions
+/// a Euclidean loop needs at every step.
+fn binary_gcd(mut a: u128, mut b: u128) -> u128 {
+    if a == 0 {
+        return b;
     }
-    let speed = (step / divisor)
-        .to_f64()
-        .zip((step_denominator / divisor).to_f64())
-        .map(|(advance, period)| advance / period)
-        .filter(|speed| speed.is_finite() && *speed > 0.0)
-        .ok_or_else(|| "physical source speed cannot be represented".to_owned())?;
-    Ok(speed)
+    if b == 0 {
+        return a;
+    }
+    let shift = (a | b).trailing_zeros();
+    a >>= a.trailing_zeros();
+    loop {
+        b >>= b.trailing_zeros();
+        if a > b {
+            std::mem::swap(&mut a, &mut b);
+        }
+        b -= a;
+        if b == 0 {
+            return a << shift;
+        }
+    }
+}
+
+pub(in super::super) fn physical_source_speed(
+    position: (u128, std::num::NonZeroU128),
+    next: (u128, std::num::NonZeroU128),
+) -> Result<f64, String> {
+    SourceSpeeds::default().between(position, next)
+}
+
+/// Speeds of consecutive physical source frames. A frame that advances by the
+/// same rational step as the frame before it reuses that frame's reduced speed.
+#[derive(Default)]
+pub(in super::super) struct SourceSpeeds {
+    last: Option<((u128, u128), f64)>,
+}
+
+impl SourceSpeeds {
+    pub(in super::super) fn between(
+        &mut self,
+        (numerator, denominator): (u128, std::num::NonZeroU128),
+        (next, next_denominator): (u128, std::num::NonZeroU128),
+    ) -> Result<f64, String> {
+        let step = next
+            .checked_mul(denominator.get())
+            .and_then(|next| next.checked_sub(numerator.checked_mul(next_denominator.get())?))
+            .ok_or_else(|| "physical source advance overflows or reverses".to_owned())?;
+        let step_denominator = next_denominator
+            .get()
+            .checked_mul(denominator.get())
+            .ok_or_else(|| "physical source denominator overflows".to_owned())?;
+        if let Some((last, speed)) = self.last
+            && last == (step, step_denominator)
+        {
+            return Ok(speed);
+        }
+        let divisor = binary_gcd(step, step_denominator);
+        let speed = (step / divisor)
+            .to_f64()
+            .zip((step_denominator / divisor).to_f64())
+            .map(|(advance, period)| advance / period)
+            .filter(|speed| speed.is_finite() && *speed > 0.0)
+            .ok_or_else(|| "physical source speed cannot be represented".to_owned())?;
+        self.last = Some(((step, step_denominator), speed));
+        Ok(speed)
+    }
 }
 
 fn check_physical_marks(
@@ -1880,6 +1947,250 @@ fn check_physical_marks(
     Ok(())
 }
 
+pub(in super::super) struct MixDeckInput {
+    pub(in super::super) deck: usize,
+    pub(in super::super) decoded: DecodedCapture,
+    pub(in super::super) marks: Vec<(SessionFrame, kithara_render::bridge::SlotSnapshot)>,
+    pub(in super::super) consumed: consumed::Capture,
+    pub(in super::super) grid: Arc<BeatGridModel>,
+    pub(in super::super) wrong_source: Audio,
+}
+
+fn check_limiter_headroom(expected: &[f32], sample_rate: u32) -> Result<(), String> {
+    let mut limited: Vec<Vec<f32>> = (0..usize::from(CHANNELS))
+        .map(|channel| {
+            expected
+                .chunks_exact(usize::from(CHANNELS))
+                .map(|frame| frame[channel])
+                .collect()
+        })
+        .collect();
+    let rate = NonZeroU32::new(sample_rate)
+        .ok_or_else(|| "physical capture has a zero output rate".to_owned())?;
+    let mut limiter = kithara::effects::PeakLimiter::new(
+        rate,
+        rate,
+        NonZeroUsize::new(usize::from(CHANNELS)).expect("fixture channels"),
+        LimiterConfig::default(),
+        &pools(),
+    )
+    .map_err(|error| error.to_string())?;
+    let mut channels: Vec<_> = limited.iter_mut().map(Vec::as_mut_slice).collect();
+    limiter.process_planar(&mut channels);
+    for (channel, limited) in limited.iter().enumerate() {
+        let original: Vec<_> = expected
+            .chunks_exact(usize::from(CHANNELS))
+            .map(|frame| frame[channel])
+            .collect();
+        compare_pcm(limited, &original).map_err(|error| {
+            format!("physical reference exceeds default limiter headroom: {error}")
+        })?;
+    }
+    Ok(())
+}
+
+/// Solves `G * g = b` for per-deck linear gains `g` in `candidate` given
+/// expected stems `stems`. Returns `None` when stems are linearly dependent.
+fn estimate_deck_gains(candidate: &[f32], stems: &[&[f32]]) -> Option<Vec<f64>> {
+    let count = stems.len();
+    if count == 0 || stems.iter().any(|stem| stem.len() != candidate.len()) {
+        return None;
+    }
+    let mut system = vec![vec![0.0_f64; count + 1]; count];
+    let mut max_diag = 0.0_f64;
+    for row in 0..count {
+        for column in 0..count {
+            let dot: f64 = stems[row]
+                .iter()
+                .zip(stems[column])
+                .map(|(left, right)| f64::from(*left) * f64::from(*right))
+                .sum();
+            system[row][column] = dot;
+        }
+        max_diag = max_diag.max(system[row][row].abs());
+        system[row][count] = stems[row]
+            .iter()
+            .zip(candidate)
+            .map(|(stem, actual)| f64::from(*stem) * f64::from(*actual))
+            .sum();
+    }
+    let pivot_floor = (max_diag * 1e-9).max(f64::EPSILON);
+    for pivot in 0..count {
+        let resolved = (pivot..count).max_by(|left, right| {
+            system[*left][pivot]
+                .abs()
+                .total_cmp(&system[*right][pivot].abs())
+        })?;
+        if system[resolved][pivot].abs() <= pivot_floor {
+            return None;
+        }
+        system.swap(pivot, resolved);
+        let divisor = system[pivot][pivot];
+        for value in &mut system[pivot][pivot..=count] {
+            *value /= divisor;
+        }
+        let pivot_row = system[pivot].clone();
+        for (row, values) in system.iter_mut().enumerate() {
+            if row == pivot {
+                continue;
+            }
+            let factor = values[pivot];
+            for (value, pivot_value) in values[pivot..=count]
+                .iter_mut()
+                .zip(&pivot_row[pivot..=count])
+            {
+                *value -= factor * pivot_value;
+            }
+        }
+    }
+    Some(system.into_iter().map(|row| row[count]).collect())
+}
+
+fn check_mix_separation(pcm: &[f32], stems: &[&[f32]]) -> Result<(), String> {
+    const GAIN_TOL: f64 = 1e-3;
+    let gains = estimate_deck_gains(pcm, stems)
+        .ok_or_else(|| "physical mix stems are not linearly separable by signal".to_owned())?;
+    for (deck, gain) in gains.iter().enumerate() {
+        if (*gain - 1.0).abs() > GAIN_TOL {
+            return Err(format!(
+                "deck {deck}: mix signal separation estimated gain {gain:.6}, expected 1.0"
+            ));
+        }
+    }
+    for (dropped, stem) in stems.iter().enumerate() {
+        let without: Vec<f32> = pcm
+            .iter()
+            .zip(*stem)
+            .map(|(mix, contribution)| mix - contribution)
+            .collect();
+        let dropped_gains = estimate_deck_gains(&without, stems)
+            .ok_or_else(|| format!("deck {dropped}: dropped-deck Gram separation failed"))?;
+        if dropped_gains[dropped].abs() > GAIN_TOL {
+            return Err(format!(
+                "deck {dropped}: mix separation failed to detect dropped deck (gain {:.6})",
+                dropped_gains[dropped]
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn check_mix_deck_negatives(
+    deck: usize,
+    reference: &PhysicalReference,
+    frames: usize,
+) -> Result<(), String> {
+    let channels = usize::from(CHANNELS);
+    for (name, wrong) in [
+        ("wrong source payload", &reference.wrong_payload),
+        ("wrong source cue", &reference.wrong_cue),
+        ("wrong tempo payload", &reference.wrong_tempo),
+    ] {
+        if compare_pcm(wrong, &reference.expected).is_ok() {
+            return Err(format!(
+                "deck {deck}: physical mix cannot reject {name} with unchanged consumed metadata"
+            ));
+        }
+    }
+    if !reference.expected.iter().any(|sample| *sample != 0.0) {
+        return Err(format!("deck {deck}: physical mix stem is entirely silent"));
+    }
+    if reference.expected.len() < channels * 3 {
+        return Err(format!(
+            "deck {deck}: physical mix has no one-frame negative domain"
+        ));
+    }
+    let interior = &reference.expected[channels..reference.expected.len() - channels];
+    for shifted in [
+        &reference.expected[..reference.expected.len() - channels * 2],
+        &reference.expected[channels * 2..],
+    ] {
+        if compare_pcm(shifted, interior).is_ok() {
+            return Err(format!(
+                "deck {deck}: physical mix cannot reject a one-frame PCM shift"
+            ));
+        }
+    }
+    if reference.supplied_beats.is_empty() {
+        return Err(format!(
+            "deck {deck}: physical mix contains no crossing from the supplied beat grid"
+        ));
+    }
+    for &(ordinal, frame) in &reference.supplied_beats {
+        let start = frame.saturating_sub(64) * channels;
+        let end = (frame + 64).min(frames) * channels;
+        if !reference.expected[start..end]
+            .iter()
+            .any(|sample| *sample != 0.0)
+        {
+            return Err(format!(
+                "deck {deck}: physical mix cannot reject removed supplied beat {ordinal}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(in super::super) fn check_physical_mix(
+    pcm: &[f32],
+    sample_rate: u32,
+    decks: &[MixDeckInput],
+) -> Result<(), String> {
+    if decks.is_empty() {
+        return Err("physical mix has no decks".to_owned());
+    }
+    let frames = pcm.len() / usize::from(CHANNELS);
+    let references: Vec<(usize, PhysicalReference)> = decks
+        .iter()
+        .map(|input| {
+            input
+                .decoded
+                .build_physical_reference(
+                    pcm,
+                    &input.marks,
+                    &input.consumed,
+                    &input.grid,
+                    &input.wrong_source,
+                    None,
+                )
+                .map(|reference| (input.deck, reference))
+                .map_err(|error| format!("deck {}: {error}", input.deck))
+        })
+        .collect::<Result<_, _>>()?;
+    let mut expected_mix = vec![0.0_f32; pcm.len()];
+    for (_, reference) in &references {
+        for (sum, sample) in expected_mix.iter_mut().zip(&reference.expected) {
+            *sum += *sample;
+        }
+    }
+    for (index, sample) in expected_mix.iter_mut().enumerate() {
+        *sample = output_sample(*sample).map_err(|_| {
+            format!(
+                "physical mix reference has no limiter headroom at frame {}",
+                index / usize::from(CHANNELS)
+            )
+        })?;
+    }
+    compare_pcm(pcm, &expected_mix)?;
+    check_limiter_headroom(&expected_mix, sample_rate)?;
+    let stems: Vec<&[f32]> = references
+        .iter()
+        .map(|(_, reference)| reference.expected.as_slice())
+        .collect();
+    check_mix_separation(pcm, &stems)?;
+    for (deck, reference) in &references {
+        check_mix_deck_negatives(*deck, reference, frames)?;
+    }
+    let mut shifted = pcm.to_vec();
+    shifted.rotate_left(usize::from(CHANNELS));
+    if compare_pcm(&shifted, &expected_mix).is_ok() {
+        return Err(
+            "physical mix oracle accepted shifted PCM with unchanged native metadata".to_owned(),
+        );
+    }
+    Ok(())
+}
+
 struct PhysicalReference {
     expected: Vec<f32>,
     wrong_cue: Vec<f32>,
@@ -1898,32 +2209,7 @@ impl PhysicalReference {
             supplied_beats,
         } = self;
         compare_pcm(pcm, &expected)?;
-        let mut limited: Vec<Vec<f32>> = (0..usize::from(CHANNELS))
-            .map(|channel| {
-                expected
-                    .chunks_exact(usize::from(CHANNELS))
-                    .map(|frame| frame[channel])
-                    .collect()
-            })
-            .collect();
-        let mut limiter = kithara::effects::PeakLimiter::new(
-            NonZeroU32::new(sample_rate)
-                .ok_or_else(|| "physical capture has a zero output rate".to_owned())?,
-            NonZeroUsize::new(usize::from(CHANNELS)).expect("fixture channels"),
-            LimiterConfig::default(),
-        )
-        .map_err(|error| error.to_string())?;
-        let mut channels: Vec<_> = limited.iter_mut().map(Vec::as_mut_slice).collect();
-        limiter.process_planar(&mut channels);
-        for (channel, limited) in limited.iter().enumerate() {
-            let original: Vec<_> = expected
-                .chunks_exact(usize::from(CHANNELS))
-                .map(|frame| frame[channel])
-                .collect();
-            compare_pcm(limited, &original).map_err(|error| {
-                format!("physical reference exceeds default limiter headroom: {error}")
-            })?;
-        }
+        check_limiter_headroom(&expected, sample_rate)?;
         for (name, wrong) in [
             ("wrong source payload", wrong_payload),
             ("wrong source cue", wrong_cue),
@@ -2002,10 +2288,13 @@ fn output_reference_keeps_the_limiter_sample_domain_and_strict_pcm_checks() {
         -0.25,
     ];
     let mut actual = source;
+    let rate = NonZeroU32::new(48_000).expect("output rate");
     let mut limiter = kithara::effects::PeakLimiter::new(
-        NonZeroU32::new(48_000).expect("output rate"),
+        rate,
+        rate,
         NonZeroUsize::MIN,
         LimiterConfig::default(),
+        &pools(),
     )
     .expect("output limiter");
     limiter.process_planar(&mut [&mut actual]);
@@ -2069,7 +2358,7 @@ fn native_stereo_sampling_preserves_scalar_bits_and_coverage_errors() {
                         }
                     }
                 }
-                let actual = source_samples(&reference, position, speed, [0, 1]);
+                let actual = source_samples(&reference, position, speed);
                 match (actual, error) {
                     (Ok(actual), None) => assert_eq!(actual.map(f32::to_bits), expected),
                     (Err(_), Some(_)) => {}
@@ -2160,6 +2449,38 @@ fn check_persistent_physical_sampling(
     capture: &DecodedCapture,
     identity: consumed::SourceIdentity,
 ) {
+    for channels in [[0, 1], [1, 0], [0, 0], [0, 2]] {
+        let bounded = capture.sampler_at_domain(identity, channels, 0..96);
+        if let Ok(mut bounded) = bounded {
+            for frame in (0..96_u128).chain((0..96).rev()) {
+                for speed in [0.5, 1.0, 1.25, 8.0] {
+                    let position = (
+                        frame * 4 + 1,
+                        std::num::NonZeroU128::new(4).expect("quarter-frame phase"),
+                    );
+                    let source = i64::try_from(frame).expect("small fixture coordinate");
+                    let expected =
+                        mapped_samples((position.0, position.1.get()), speed, |offset| {
+                            let at = (source + offset).clamp(0, 95);
+                            Ok([
+                                capture.sample(identity, at, channels[0])?,
+                                capture.sample(identity, at, channels[1])?,
+                            ])
+                        });
+                    assert_eq!(
+                        bounded(position, speed).map(|pcm| pcm.map(f32::to_bits)),
+                        expected.map(|pcm| pcm.map(f32::to_bits)),
+                        "bounded source window: {position:?}, {speed}, {channels:?}",
+                    );
+                }
+            }
+        } else {
+            assert!(
+                capture.rejected,
+                "only a rejected capture has no bounded sampler"
+            );
+        }
+    }
     let mut readers = [
         capture.sampler(identity),
         capture.sampler(identity),
@@ -2271,6 +2592,7 @@ fn physical_basis_preserves_subframe_positions_above_f64_precision() {
         let candidates = capture.physical_candidates();
         let retained = capture.physical_basis_among(&candidates, identity, position);
         assert_eq!(fresh, retained);
+        assert_eq!(fresh, capture.physical_basis_lookup(identity)(position));
         let (offset, basis) =
             fresh.expect("an exact half-frame position belongs to the captured chunk");
         assert_eq!(offset, origin);
@@ -2279,6 +2601,74 @@ fn physical_basis_preserves_subframe_positions_above_f64_precision() {
             basis.output_ratio_at_source(offset, position),
             Some(expected)
         );
+    }
+}
+
+#[kithara::test(native)]
+fn physical_basis_reuse_preserves_geometry_and_error_order() {
+    let rate = NonZeroU32::new(48_000).expect("sample rate");
+    let fact = |frame_offset, raw: u128| AudioChunkInfo {
+        spec: AudioSpec::new(CHANNELS, rate),
+        source_revision: 7,
+        media_origin: Some(Duration::ZERO),
+        frame_offset,
+        frames: 1,
+        source_span: Some(
+            SourceSpan::try_from((raw, 1, std::num::NonZeroU128::MIN, rate, 1))
+                .expect("exact native source span"),
+        ),
+        ..AudioChunkInfo::default()
+    };
+    let first = fact(0, 0);
+    let identity = consumed::SourceIdentity {
+        spec: first.spec,
+        source_revision: first.source_revision,
+        media_origin: first.media_origin,
+    };
+    let capture = DecodedCapture::default();
+    let half = std::num::NonZeroU128::new(2).expect("half frame");
+    for raw in [1, 10] {
+        let second = fact(1, raw);
+        let candidates = [
+            PhysicalCandidate::new(&first),
+            PhysicalCandidate::new(&second),
+        ];
+        let position = (raw * 2 + 1, half);
+        let (offset, basis) = capture
+            .physical_basis_among(&candidates, identity, position)
+            .expect("the second source chunk covers its own raw origin");
+        assert_eq!(offset, 1);
+        assert_eq!(
+            basis.output_ratio_at_source(offset, position),
+            Some((3, half))
+        );
+    }
+    let second = fact(1, 1);
+    let third = fact(2, 2);
+    let foreign = AudioChunkInfo {
+        source_revision: 8,
+        ..second
+    };
+    for (middle, expected) in [(&second, false), (&foreign, true)] {
+        let candidates = [
+            PhysicalCandidate::new(&first),
+            PhysicalCandidate {
+                decoded: middle,
+                basis: Err("invalid decoded source basis".to_owned()),
+            },
+            PhysicalCandidate::new(&third),
+        ];
+        let found = capture.physical_basis_among(&candidates, identity, (5, half));
+        if expected {
+            assert_eq!(
+                found
+                    .expect("foreign invalid geometry is not this source")
+                    .0,
+                2
+            );
+        } else {
+            assert_eq!(found, Err("invalid decoded source basis".to_owned()));
+        }
     }
 }
 
@@ -2328,6 +2718,44 @@ fn bounded_sinc_reads_preserve_chunk_edges_and_source_identity() {
     let mut missing_chunk = capture.clone();
     missing_chunk.chunks.remove(&(7, 32));
     check_persistent_physical_sampling(&missing_chunk, identity);
+    let mut overflowing = capture.clone();
+    overflowing
+        .chunks
+        .first_entry()
+        .expect("first chunk")
+        .get_mut()
+        .0
+        .source_span = Some(
+        SourceSpan::try_from((
+            u128::from(u64::MAX) - 32,
+            1,
+            std::num::NonZeroU128::MIN,
+            NonZeroU32::new(24_000).expect("different source clock"),
+            32,
+        ))
+        .expect("valid source span whose clock normalization overflows"),
+    );
+    for captured in [&capture, &missing_chunk, &overflowing] {
+        for identity in [
+            identity,
+            consumed::SourceIdentity {
+                source_revision: 8,
+                ..identity
+            },
+        ] {
+            let lookup = captured.physical_basis_lookup(identity);
+            for numerator in [0, 1, 127, 128, 129, 255, 256, 383, 384] {
+                let position = (
+                    numerator,
+                    std::num::NonZeroU128::new(4).expect("quarter frame"),
+                );
+                assert_eq!(
+                    lookup(position),
+                    captured.physical_basis(identity, position)
+                );
+            }
+        }
+    }
     let denominator = std::num::NonZeroU128::new(4).expect("quarter-frame phase");
     let domain = 0..96;
     let mut across_frames = capture
@@ -2813,4 +3241,78 @@ fn decoded_capture_reader_drop_closes_observer() {
     let chunk = decoded_test_chunk(0, &[0.125, -0.25, 0.5, -0.75]);
     drop(recording);
     assert_eq!(observer.try_observe(&chunk), Err(AudioObserveError::Closed));
+}
+
+#[kithara::test]
+fn binary_gcd_reduces_like_the_euclidean_loop() {
+    fn euclid(mut a: u128, mut b: u128) -> u128 {
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        a
+    }
+    let values = [
+        0,
+        1,
+        2,
+        3,
+        12,
+        18,
+        44_100,
+        48_000,
+        1 << 64,
+        (1 << 64) - 1,
+        u128::MAX,
+        u128::MAX - 1,
+        3 << 100,
+        44_100 << 90,
+    ];
+    for a in values {
+        for b in values.into_iter().filter(|&b| b != 0) {
+            assert_eq!(binary_gcd(a, b), euclid(a, b), "gcd({a}, {b})");
+        }
+    }
+}
+
+#[kithara::test]
+fn mix_separation_recovers_four_orthogonal_decks_and_rejects_singular_or_dropped_decks() {
+    let freqs = [220.0_f64, 880.0, 1760.0, 3520.0];
+    let frames = 2400_u32;
+    let stems: Vec<Vec<f32>> = freqs
+        .iter()
+        .map(|&hz| {
+            (0..frames)
+                .flat_map(|frame| {
+                    let phase = 2.0 * std::f64::consts::PI * hz * f64::from(frame) / 48_000.0;
+                    let sample = (phase.sin() * 0.25)
+                        .to_f32()
+                        .expect("finite orthogonal tone sample");
+                    [sample, sample]
+                })
+                .collect()
+        })
+        .collect();
+    let stem_slices: Vec<&[f32]> = stems.iter().map(Vec::as_slice).collect();
+    let mut mix = vec![0.0_f32; (frames as usize) * 2];
+    for stem in &stems {
+        for (acc, sample) in mix.iter_mut().zip(stem) {
+            *acc += *sample;
+        }
+    }
+    assert!(check_mix_separation(&mix, &stem_slices).is_ok());
+
+    for (dropped, stem) in stems.iter().enumerate() {
+        let without: Vec<f32> = mix.iter().zip(stem).map(|(m, s)| m - s).collect();
+        assert!(
+            check_mix_separation(&without, &stem_slices).is_err(),
+            "dropping deck {dropped} must fail mix separation"
+        );
+    }
+
+    let duplicate = [stems[0].as_slice(), stems[0].as_slice()];
+    let doubled: Vec<f32> = stems[0].iter().map(|s| s * 2.0).collect();
+    assert!(
+        check_mix_separation(&doubled, &duplicate).is_err(),
+        "identical deck signals must be rejected as linearly dependent"
+    );
 }

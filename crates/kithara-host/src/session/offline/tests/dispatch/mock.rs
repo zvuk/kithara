@@ -1,10 +1,8 @@
-use kithara_play::DeckMixerConfig;
-
 use super::*;
 pub(super) use crate::mock::{
-    Command, TestState, ask, constant_fixture, deck_snapshot, fixture_command, fixture_pass,
-    mix_registration, occupied_slots, play_fixture, probe_owner, registration, render_block,
-    test_state,
+    Command, TestState, ask, ask_for_seq, constant_fixture, deck_snapshot, fixture_command,
+    fixture_pass, mix_registration, occupied_slots, play_fixture, probe_owner, registration,
+    render_block, test_state,
 };
 use crate::session::context::SessionGraph;
 
@@ -132,25 +130,6 @@ pub(super) fn insert(state: &mut TestState) -> BeatGridId {
     }
 }
 
-/// Three neutral bands remain valid at the tempo fixtures' lowest sample rate.
-pub(super) fn insert_neutral_low_rate(state: &mut TestState) -> BeatGridId {
-    let id = BeatGridId::allocate().expect("fixture player grid id");
-    let prep = ResourcePrep::builder()
-        .worker(PlayWorker::new(PlayWorkerConfig::builder(pools()).build()))
-        .build();
-    let mixer = DeckMixerConfig::builder().eq_bands(3).build();
-    let config = QueueConfig::builder().prep(prep).mixer(mixer).build();
-    ask(
-        state,
-        HostCommand::Register {
-            id,
-            deck: Box::new(Queue::new(config)),
-        },
-    )
-    .expect("neutral low-rate deck starts");
-    id
-}
-
 /// Stops the deck `grid_id` and removes it from the session.
 pub(super) fn remove(state: &mut TestState, grid_id: BeatGridId) {
     assert!(matches!(ask(state, HostCommand::Close(grid_id)), Ok(())));
@@ -159,11 +138,13 @@ pub(super) fn remove(state: &mut TestState, grid_id: BeatGridId) {
 /// Asks the session for `rate` from the next block on.
 pub(super) fn configure_sample_rate(state: &mut TestState, rate: u32) {
     let rate = NonZeroU32::new(rate).expect("a fixture rate is not zero");
-    let result = ask(
-        state,
-        HostCommand::Configure(HostSettingsChange::SampleRate(rate), When::Next),
-    );
-    assert!(matches!(result, Ok(())), "rate change: {result:?}");
+    assert!(matches!(
+        ask(
+            state,
+            HostCommand::Configure(HostSettingsChange::SampleRate(rate), When::Next)
+        ),
+        Ok(())
+    ));
 }
 
 /// Moves the session's output to a new platform route.

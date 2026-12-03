@@ -1,14 +1,16 @@
 #![cfg(not(target_arch = "wasm32"))]
 #![forbid(unsafe_code)]
 
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU32, NonZeroUsize};
 
 use assert_no_alloc::{AllocDisabler, assert_no_alloc};
 #[cfg(feature = "spectrum")]
 use kithara_dsp::spectrum::{Autocorrelation, Fft, FftLen, prediction_difference};
 use kithara_dsp::{
     fade::{self, FadeCurve},
-    filter::{Biquad, Coefficients, Hertz, Type},
+    filter::{
+        Biquad, Coefficients, Crossover, FilterError, Hertz, Response, StateVariableFilter, Type,
+    },
     interp::{InterpError, Interpolation, interpolate, interpolate_frame, weighted_frames},
 };
 use kithara_test_utils::{bufpool::pools, kithara};
@@ -16,11 +18,27 @@ use kithara_test_utils::{bufpool::pools, kithara};
 #[global_allocator]
 static ALLOCATOR: AllocDisabler = AllocDisabler;
 
+#[kithara::test(native)]
+fn one_pole_process_and_reset_never_allocate() {
+    let mut filter = kithara_dsp::filter::OnePoleLowPass::<8>::new(0.875).unwrap();
+    let mut planes: [Vec<f32>; 8] = std::array::from_fn(|_| vec![0.25; 513]);
+    assert_no_alloc(|| {
+        for frames in [0, 1, 7, 255, 256, 257, 513] {
+            filter.retune(0.4).unwrap();
+            filter.process(&mut planes, 0..frames).unwrap();
+        }
+        filter.reset();
+        filter.process(&mut planes, 0..513).unwrap();
+    });
+    assert!(planes.iter().flatten().all(|sample| sample.is_finite()));
+}
+
 const FRAMES: usize = 1024;
 const TWO: NonZeroUsize = NonZeroUsize::MIN.saturating_add(1);
 const SIX: NonZeroUsize = NonZeroUsize::MIN.saturating_add(5);
 const TWELVE: NonZeroUsize = NonZeroUsize::MIN.saturating_add(11);
 const PLANE: NonZeroUsize = NonZeroUsize::MIN.saturating_add(FRAMES + 7);
+const WINDOW: NonZeroUsize = NonZeroUsize::MIN.saturating_add(299);
 #[cfg(feature = "spectrum")]
 const LAGS: NonZeroUsize = NonZeroUsize::MIN.saturating_add(511);
 
@@ -104,9 +122,18 @@ fn biquad_never_allocates_after_construction() {
     )
     .expect("valid low-pass");
     let mut planes = vec![vec![0.25_f32; FRAMES]; TWO.get()];
+    let mut window =
+        Biquad::new(NonZeroUsize::MIN.saturating_add(7), TWO).expect("eight window lanes");
+    let mut window_samples = vec![0.25_f32; FRAMES * 8];
     assert_no_alloc(|| {
+        window
+            .process_window(&mut window_samples, 0..FRAMES)
+            .expect("finite window");
         for section in 0..four.get() {
             filter.retune(section, low_pass).expect("section in range");
+            filter
+                .retune_plane(1, section, low_pass)
+                .expect("plane in range");
             lookahead
                 .retune(section, low_pass)
                 .expect("section in range");
@@ -136,37 +163,72 @@ fn biquad_never_allocates_after_construction() {
 }
 
 #[kithara::test(native)]
-fn crossover_never_allocates_after_construction() {
-    let hz = |value: f32| Hertz::from_hz(value).expect("positive test Hz");
-    let mut filter = kithara_dsp::filter::Crossover::new(&[hz(250.0), hz(2_500.0)], hz(48_000.0))
-        .expect("valid crossover");
-    let input = [0.25; FRAMES];
-    let mut bands = vec![vec![0.0; FRAMES]; 3];
-    let gains = vec![vec![0.5; 2]; 3];
-    let mut summed = input;
+fn state_variable_filter_construction_and_processing_never_allocate() {
+    let mut filter = assert_no_alloc(StateVariableFilter::<2>::new);
+    let cutoffs: Vec<_> = (0..FRAMES)
+        .map(|frame| 200.0 + 4.0 * f64::from(u16::try_from(frame).expect("frame")))
+        .collect();
+    let rate = NonZeroU32::new(48_000).expect("nonzero rate");
+    let mut planes = vec![vec![0.25_f32; FRAMES]; 2];
     assert_no_alloc(|| {
-        assert_eq!(filter.split(&input, &mut bands), FRAMES);
+        filter
+            .process(
+                &mut planes,
+                0..FRAMES,
+                &cutoffs,
+                rate,
+                1.0,
+                Response::LowPass,
+            )
+            .expect("shape matches");
         filter.reset();
-        assert_eq!(filter.sum(&mut summed, &gains), 2);
-        assert_eq!(&summed[2..], &input[2..]);
-        filter.reset();
         filter
-            .prepare_sample_rate(hz(44_100.0))
-            .expect("prepared retune");
-        filter
-            .update_sample_rate(hz(44_100.0))
-            .expect("valid retune");
-        filter
-            .prepare_sample_rate(hz(48_000.0))
-            .expect("prepared design");
-        assert_eq!(filter.apply_prepared_sample_rate(), Some(hz(48_000.0)));
-        assert_eq!(filter.apply_prepared_sample_rate(), None);
-        assert_eq!(
-            filter.update_sample_rate(hz(4_000.0)),
-            Err(kithara_dsp::filter::FilterError::Parameters)
-        );
-        assert_eq!(filter.split(&input, &mut bands), FRAMES);
+            .process(
+                &mut planes,
+                0..FRAMES,
+                &cutoffs,
+                rate,
+                1.0,
+                Response::HighPass,
+            )
+            .expect("shape matches");
     });
+}
+
+#[kithara::test(native)]
+fn crossover_split_reset_and_retune_never_allocate() {
+    let rate = Hertz::from_hz(48_000.0).expect("positive rate");
+    let retuned_rate = Hertz::from_hz(96_000.0).expect("positive rate");
+    let invalid_rate = Hertz::from_dt(f64::INFINITY).expect("zero rate from public Hz constructor");
+    let input = [[0.25; 128], [-0.125; 128]];
+    let input = input.each_ref().map(<[f32; 128]>::as_slice);
+    for frequencies in [
+        &[][..],
+        &[200.0][..],
+        &[
+            100.0, 250.0, 500.0, 1_000.0, 2_000.0, 4_000.0, 6_000.0, 9_000.0, 12_000.0,
+        ][..],
+    ] {
+        let cutoffs: Vec<_> = frequencies
+            .iter()
+            .map(|&frequency| Hertz::from_hz(frequency).expect("positive cutoff"))
+            .collect();
+        let mut filter = Crossover::new(TWO, &cutoffs, rate).expect("valid design");
+        let mut output = std::array::from_fn::<_, 2, _>(|_| vec![0.0; 128 * (cutoffs.len() + 1)]);
+        let mut bands = output.each_mut().map(Vec::as_mut_slice);
+        assert_no_alloc(|| {
+            assert_eq!(filter.split(&input, &mut bands), 128);
+            assert_eq!(
+                filter.update_sample_rate(invalid_rate),
+                Err(FilterError::Parameters)
+            );
+            filter.reset();
+            filter
+                .update_sample_rate(retuned_rate)
+                .expect("valid design");
+            assert_eq!(filter.split(&input, &mut bands), 128);
+        });
+    }
 }
 
 #[kithara::test(native)]
@@ -251,7 +313,7 @@ fn elementwise_kernels_and_fade_gains_never_allocate() {
         for channels in [NonZeroUsize::MIN, TWO, SIX] {
             assert_eq!(
                 kithara_dsp::crossfade_linear(&input, &mut acc, channels, 1, FRAMES),
-                FRAMES / channels.get()
+                FRAMES / channels
             );
         }
         assert_eq!(kithara_dsp::multiply_in_place(&mut acc, &input), FRAMES);
@@ -308,6 +370,39 @@ fn spectral_prediction_never_allocates() {
 }
 
 #[kithara::test(native)]
+fn minimum_window_process_set_len_and_reset_never_allocate() {
+    let mut window = kithara_dsp::envelope::MinimumWindow::new(WINDOW, &pools())
+        .expect("the older targets fit the region");
+    let mut targets = [0.0_f32; FRAMES];
+    assert_no_alloc(|| {
+        for frames in [
+            FRAMES,
+            0,
+            1,
+            WINDOW.get() - 2,
+            WINDOW.get() - 1,
+            WINDOW.get(),
+            FRAMES,
+        ] {
+            let ascending = std::iter::successors(Some(0.0_f32), |value| Some(value + 1.0));
+            for (target, value) in targets.iter_mut().zip(ascending) {
+                *target = value;
+            }
+            assert_eq!(window.process(&mut targets[..frames]), frames);
+        }
+        window.reset();
+        window
+            .set_len(NonZeroUsize::MIN)
+            .expect("one target fits every window");
+        assert_eq!(window.process(&mut targets), FRAMES);
+        window
+            .set_len(WINDOW)
+            .expect("the capacity fits its own window");
+        assert_eq!(window.process(&mut targets), FRAMES);
+    });
+}
+
+#[kithara::test(native)]
 fn delay_reads_writes_and_reset_never_allocate() {
     let mut line = kithara_dsp::delay::DelayLine::new(TWO, PLANE, &pools()).expect("line fits");
     let integer = line.tap(512.0).expect("tap in range");
@@ -328,6 +423,26 @@ fn delay_reads_writes_and_reset_never_allocate() {
         line.reset();
     });
     assert!(output.iter().all(|sample| *sample == 0.25));
+}
+
+#[kithara::test(native)]
+fn diffuser_process_and_reset_never_allocate() {
+    let line = kithara_dsp::delay::DelayLine::new(TWO, PLANE, &pools()).expect("line fits");
+    let mut section = kithara_dsp::delay::DelayDiffuser::<2>::new(line, 0.5).unwrap();
+    let mut left = [0.125; FRAMES];
+    let mut right = [-0.25; FRAMES];
+    assert_no_alloc(|| {
+        for range in [0..0, 0..1, 1..513, 513..FRAMES, 0..FRAMES] {
+            section
+                .process(&mut [&mut left[..], &mut right[..]], range)
+                .unwrap();
+        }
+        section.reset();
+        section
+            .process(&mut [&mut left[..], &mut right[..]], 0..FRAMES)
+            .unwrap();
+    });
+    assert!(left.iter().chain(&right).all(|sample| sample.is_finite()));
 }
 
 #[kithara::test(native)]

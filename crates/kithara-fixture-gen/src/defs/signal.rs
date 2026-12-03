@@ -8,6 +8,7 @@ use crate::signal::{Pcm, SweepMode, Wave, wav};
 mod consts {
     /// Amplitude of every tone the signal route serves: full scale.
     pub(super) const FRAMES_120MS_44K1: usize = 5_292;
+    pub(super) const FRAMES_12S_44K1: usize = 529_200;
     pub(super) const FRAMES_162S_48K: usize = 7_776_000;
     pub(super) const FRAMES_187S_44K1: usize = 8_246_700;
     pub(super) const FRAMES_1S_44K1: usize = 44_100;
@@ -23,11 +24,6 @@ mod consts {
     pub(super) const RATE_44K1: u32 = 44_100;
     pub(super) const RATE_48K: u32 = 48_000;
     pub(super) const STEREO: u16 = 2;
-    /// The sample count occupies the low 36 bits of that field.
-    pub(super) const STREAMINFO_COUNT_MASK: u64 = 0x0000_000F_FFFF_FFFF;
-    /// Offset of STREAMINFO's packed rate/channels/depth/sample-count field:
-    /// `fLaC` and the metablock header, then ten bytes into the body.
-    pub(super) const STREAMINFO_COUNT_OFFSET: usize = 18;
 }
 
 /// Renders the waveform and hands it to one of the byte encoders.
@@ -50,7 +46,14 @@ fn encode(
 }
 
 macro_rules! encode_signal {
-    ($target:ident, $wave:ident, $sample_rate:ident, $channels:ident, $total_frames:ident, $bit_rate:ident) => {
+    (
+        $target:ident,
+        $wave:ident,
+        $sample_rate:ident,
+        $channels:ident,
+        $total_frames:ident,
+        $bit_rate:ident
+    ) => {
         encode(
             BytesEncodeTarget::$target,
             $wave,
@@ -60,20 +63,6 @@ macro_rules! encode_signal {
             $bit_rate,
         )
     };
-}
-
-/// Writes the frame count into STREAMINFO, which the streaming encoder leaves
-/// at zero. A decoder that reads zero there reports an unknown duration.
-pub(super) fn backfill_flac_frame_count(bytes: &mut [u8], total_frames: usize) {
-    let field = consts::STREAMINFO_COUNT_OFFSET;
-    let Some(slot) = bytes.get_mut(field..field + size_of::<u64>()) else {
-        panic!("kithara-test-fixtures: FLAC output is too short to hold a STREAMINFO block");
-    };
-    let packed = u64::from_be_bytes(slot.try_into().expect("invariant: the slot is eight bytes"));
-    let count = u64::try_from(total_frames).expect("invariant: a fixture is under 2^64 frames");
-    let updated =
-        (packed & !consts::STREAMINFO_COUNT_MASK) | (count & consts::STREAMINFO_COUNT_MASK);
-    slot.copy_from_slice(&updated.to_be_bytes());
 }
 
 /// Uncompressed bodies the `/signal` route serves.
@@ -260,6 +249,32 @@ fn signal_mp3(
     encode_signal!(Mp3, wave, sample_rate, channels, total_frames, bit_rate)
 }
 
+mod clicks126_12s {
+    use kithara_test_macros as kithara;
+
+    use super::{Wave, consts};
+
+    fn channel_layout() -> Vec<u8> {
+        consts::STEREO.to_le_bytes().to_vec()
+    }
+
+    #[kithara::asset(ext = "mp3", content_type = "audio/mpeg", format = channel_layout)]
+    #[case::clicks126_12s()]
+    fn signal_mp3() -> Vec<u8> {
+        super::signal_mp3(
+            Wave::clicks(
+                1_000.0,
+                consts::FRAMES_PER_BEAT_126BPM_44K1,
+                consts::FRAMES_CLICK_BURST_44K1,
+            ),
+            consts::RATE_44K1,
+            consts::STEREO,
+            consts::FRAMES_12S_44K1,
+            None,
+        )
+    }
+}
+
 /// The full-length MPEG clip in-process decoders read: minutes rather than
 /// seconds, so duration, seek-by-ratio, and range tests have room to work.
 ///
@@ -326,7 +341,8 @@ fn signal_flac(wave: Wave, sample_rate: u32, channels: u16, total_frames: usize)
         total_frames,
         None,
     );
-    backfill_flac_frame_count(&mut bytes, total_frames);
+    crate::flac::try_backfill_flac_frame_count(&mut bytes, total_frames)
+        .unwrap_or_else(|error| panic!("kithara-test-fixtures: {error}"));
     bytes
 }
 

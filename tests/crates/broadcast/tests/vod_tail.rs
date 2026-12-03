@@ -5,14 +5,19 @@ use kithara::{
     assets::{AssetStore, StorageBackend},
     audio::{AudioConfig, AudioControl, AudioRead, ReadOutcome},
     decode::DecoderBackend,
+    download::{Downloader, DownloaderConfig},
     hls::{Hls, HlsConfig},
-    platform::{CancelToken, time::Duration, tokio::task::spawn_blocking},
-    play::{PlayWorker, PlayWorkerConfig},
+    net::{HttpClient, NetOptions},
+    platform::{
+        CancelToken,
+        time::Duration,
+        tokio::{runtime::Handle, task::spawn_blocking},
+    },
+    play::{PlayWorker, PlayWorkerConfig, TrackConfig},
     stream::Stream,
 };
 use kithara_integration_tests::{
     bufpool_ext::{TestPools, pools},
-    hls_fixture::create_test_downloader,
     mock::LaneAudio,
 };
 use kithara_test_fixtures::integration_fixtures::origin_tone;
@@ -42,8 +47,14 @@ async fn the_production_client_plays_the_stopped_broadcast(origin_tone: Vec<f32>
         .cache_capacity(NonZeroUsize::new(32).expect("nonzero"))
         .build();
     let master = Url::parse(origin.handle.url()).expect("the handle reports a URL");
+    let client = HttpClient::new(NetOptions::default(), pools.clone(), CancelToken::never());
+    let downloader = Downloader::new(
+        DownloaderConfig::for_client(client)
+            .runtime(Handle::current())
+            .build(),
+    );
     let hls_config = HlsConfig::for_url(master)
-        .downloader(create_test_downloader())
+        .downloader(downloader)
         .store(store)
         .pools(pools.clone())
         .cancel(CancelToken::never())
@@ -57,9 +68,12 @@ async fn the_production_client_plays_the_stopped_broadcast(origin_tone: Vec<f32>
         .build();
     let worker = PlayWorker::new(PlayWorkerConfig::builder(pools).build());
 
-    let mut audio = kithara_integration_tests::mock::load_audio(&worker, audio_config)
-        .await
-        .expect("open the stopped broadcast as HLS");
+    let mut audio = kithara_integration_tests::mock::load_audio(
+        &worker,
+        (audio_config, TrackConfig::default()),
+    )
+    .await
+    .expect("open the stopped broadcast as HLS");
     audio.preload().expect("preload the VOD tail");
 
     let channels = usize::from(audio.spec().channels);

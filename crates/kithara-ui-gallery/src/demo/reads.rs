@@ -3,7 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use kithara_ui::{
     builtin,
     render::{
-        ReadValue, Reads, Scope, Skin, StereoLevels, TreeRow, WaveBucket, WaveformView, WriteValue,
+        ReadValue, Reads, Scope, Skin, StereoLevels, TreeRow, WaveBands, WaveBucket, WaveformView,
+        WriteValue,
     },
 };
 use num_traits::cast::AsPrimitive;
@@ -596,6 +597,7 @@ impl Reads for DemoReads {
             "deck.playback.synced" | "demo.button.sync" => ReadValue::Bool(self.button_sync),
             "deck.playback.tempo" => ReadValue::Text(consts::TEMPO),
             "deck.playback.waveform" => ReadValue::Waveform(WaveformView {
+                bands: WaveBands::Three,
                 buckets: &self.waveform,
                 revision: 0,
                 beats: &self.wave_beats,
@@ -611,7 +613,7 @@ impl Reads for DemoReads {
             "engine.load" => ReadValue::Scalar(consts::ENGINE_LOAD),
             "engine.latency" => ReadValue::Text(consts::LATENCY),
             "ui.set.record_time" => ReadValue::Text(consts::RECORD_TIME),
-            "deck.track.key" | "demo.key" => ReadValue::Text(consts::KEY),
+            "demo.key" => ReadValue::Text(consts::KEY),
             "deck.view.zoom" => ReadValue::Scalar(self.transport.zoom()),
             "player.output.levels" => ReadValue::Stereo(StereoLevels {
                 l: if self.showing == "vis" {
@@ -674,11 +676,15 @@ fn waveform() -> Vec<WaveBucket> {
             {
                 return WaveBucket::default();
             }
-            WaveBucket {
-                low: ((0.25 + low / 100.0) * envelope).clamp(0.0, 1.0),
-                mid: ((0.18 + mid / 100.0) * envelope).clamp(0.0, 1.0),
-                high: ((0.12 + high / 100.0) * envelope).clamp(0.0, 1.0),
-            }
+            let left = [
+                (0.25 + low / 100.0) * envelope,
+                (0.18 + mid / 100.0) * envelope,
+                (0.14 + high / 120.0) * envelope,
+                (0.12 + high / 100.0) * envelope,
+            ]
+            .map(|value| (value.clamp(0.0, 1.0) * 255.0).round().as_());
+            let right = [left[0], left[2], left[1], left[3] / 2];
+            WaveBucket { left, right }
         })
         .collect()
 }

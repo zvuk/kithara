@@ -2,7 +2,7 @@
 
 use std::ops::RangeInclusive;
 
-use kithara_beat::{BeatGridModel, BeatGridState as WireState, RawBeatGrid};
+use kithara_beat::{BeatGridModel, BeatGridState as WireState};
 use kithara_sync::{SourceGrid, SourceGridError};
 
 use super::{
@@ -69,13 +69,22 @@ impl BeatGridSnapshot {
                     .map(|value| value.with_downbeat(BeatOrdinal::new(meter.origin_beat_ordinal)))
             })
             .transpose()?;
+        let rate = f64::from(axis.sample_rate().get());
+        let charted_frames = model
+            .geometry()
+            .beats()
+            .first()
+            .zip(model.geometry().beats().last())
+            .map(|(first, last)| (first.at * rate)..=(last.at * rate));
+        let has_downbeats = !model.geometry().downbeats().is_empty();
         Self::freeze(ModelGridView {
             id,
             revision,
             axis,
             state,
             source,
-            raw: raw.clone(),
+            charted_frames,
+            has_downbeats,
             meter,
         })
         .map_err(BeatGridModelError::from)
@@ -128,7 +137,8 @@ struct ModelGridView {
     axis: AssetAxis,
     state: BeatGridState,
     source: SourceGrid,
-    raw: RawBeatGrid,
+    charted_frames: Option<RangeInclusive<f64>>,
+    has_downbeats: bool,
     meter: Option<Meter>,
 }
 
@@ -173,62 +183,27 @@ impl ModelGridView {
         }
     }
 
-    fn evidence_at(&self, frame: f64) -> Option<BeatEvidence> {
-        let rate = f64::from(self.axis.sample_rate().get());
-        // Checked marker times stay ordered after scaling by a positive rate.
-        let index = self
-            .raw
-            .beats
-            .partition_point(|beat| beat.at * rate < frame);
-        self.raw
-            .beats
-            .get(index)
-            .filter(|beat| beat.at * rate == frame)
-            .map(|beat| {
-                if beat.confidence.is_some() {
-                    BeatEvidence::Observed
-                } else {
-                    BeatEvidence::Interpolated
-                }
-            })
-    }
-
-    fn frame_evidence(&self, frame: f64, frames: &RangeInclusive<f64>) -> BeatEvidence {
-        if let Some(evidence) = self.evidence_at(frame) {
-            return evidence;
-        }
-        match (
-            self.evidence_at(*frames.start()),
-            self.evidence_at(*frames.end()),
-        ) {
-            (Some(BeatEvidence::Observed), Some(BeatEvidence::Observed)) => BeatEvidence::Observed,
-            (Some(_), Some(_)) => BeatEvidence::Interpolated,
-            _ => BeatEvidence::Extrapolated,
+    fn frame_evidence(&self, frame: f64) -> BeatEvidence {
+        if self
+            .charted_frames
+            .as_ref()
+            .is_some_and(|span| span.contains(&frame))
+        {
+            BeatEvidence::Observed
+        } else {
+            BeatEvidence::Extrapolated
         }
     }
 
     fn interval_evidence(&self, frames: &RangeInclusive<f64>) -> BeatEvidence {
-        let first = self
-            .raw
-            .beats
-            .first()
-            .map(|beat| beat.at * f64::from(self.axis.sample_rate().get()));
-        let last = self
-            .raw
-            .beats
-            .last()
-            .map(|beat| beat.at * f64::from(self.axis.sample_rate().get()));
-        if first.is_none_or(|first| *frames.start() < first)
-            || last.is_none_or(|last| *frames.end() > last)
-        {
-            return BeatEvidence::Extrapolated;
-        }
-        if self.evidence_at(*frames.start()) == Some(BeatEvidence::Observed)
-            && self.evidence_at(*frames.end()) == Some(BeatEvidence::Observed)
+        if self
+            .charted_frames
+            .as_ref()
+            .is_some_and(|span| *frames.start() >= *span.start() && *frames.end() <= *span.end())
         {
             BeatEvidence::Observed
         } else {
-            BeatEvidence::Interpolated
+            BeatEvidence::Extrapolated
         }
     }
 
@@ -276,12 +251,9 @@ impl BeatGridView for ModelGridView {
         else {
             return self.missing_position(*position.value());
         };
-        let Some((frames, _)) = self.source.interval_at_frame(frame) else {
-            return self.missing_position(*position.value());
-        };
         BeatGridQuery::Resolved(BeatEstimate::new(
             MapPoint::new(self.stamp(), beat),
-            self.frame_evidence(frame, &frames),
+            self.frame_evidence(frame),
             FrameUncertainty::ZERO,
             self.stamp(),
         ))
@@ -306,9 +278,9 @@ impl BeatGridView for ModelGridView {
                 .unwrap_or_else(|_| unreachable!("prepared beat resolves on its native axis")),
         );
         let evidence = if value == *beats.start() {
-            self.frame_evidence(*frames.start(), &frames)
+            self.frame_evidence(*frames.start())
         } else if value == *beats.end() {
-            self.frame_evidence(*frames.end(), &frames)
+            self.frame_evidence(*frames.end())
         } else {
             self.interval_evidence(&frames)
         };
@@ -374,24 +346,12 @@ impl BeatGridView for ModelGridView {
                 BeatGridQuery::Unavailable(BeatGridUnavailable::NoMeter)
             };
         };
-        let stated = if self
-            .raw
-            .downbeats
-            .iter()
-            .any(|beat| beat.confidence.is_some())
+        let evidence = if self.has_downbeats
+            && self.interval_evidence(&frames) != BeatEvidence::Extrapolated
         {
             BeatEvidence::Observed
-        } else if self.raw.downbeats.is_empty() {
-            BeatEvidence::Extrapolated
         } else {
-            BeatEvidence::Interpolated
-        };
-        let evidence = if stated == BeatEvidence::Extrapolated
-            || self.interval_evidence(&frames) == BeatEvidence::Extrapolated
-        {
             BeatEvidence::Extrapolated
-        } else {
-            stated
         };
         BeatGridQuery::Resolved(BeatEstimate::new(
             meter,
@@ -418,7 +378,7 @@ impl BeatGridView for ModelGridView {
 mod tests {
     use std::num::{NonZeroU16, NonZeroU32};
 
-    use kithara_beat::{GridBeat, GridDownbeat};
+    use kithara_beat::{GridBeat, RawBeatGrid};
     use kithara_sync::Meter as WireMeter;
     use kithara_test_utils::kithara;
     use num_traits::ToPrimitive;
@@ -433,11 +393,10 @@ mod tests {
         NonZeroU32::new(value).expect("invariant: fixture sample rate is non-zero")
     }
 
-    fn beat(ordinal: i64, confidence: Option<f32>) -> GridBeat {
+    fn beat(ordinal: i64) -> GridBeat {
         GridBeat {
             at: ordinal.to_f64().unwrap_or_default() * consts::SECONDS_PER_BEAT,
             ordinal,
-            confidence,
         }
     }
 
@@ -450,7 +409,6 @@ mod tests {
             state: WireState::Final,
             duration: None,
             bpm: consts::BPM,
-            downbeats: Vec::new(),
             meter: None,
         }
     }
@@ -492,23 +450,11 @@ mod tests {
     #[kithara::test]
     fn a_served_grid_answers_through_the_canonical_query_path() {
         let raw = RawBeatGrid {
-            downbeats: vec![
-                GridDownbeat {
-                    at: 1.0,
-                    beat_ordinal: 2,
-                    confidence: Some(0.9),
-                },
-                GridDownbeat {
-                    at: 3.0,
-                    beat_ordinal: 6,
-                    confidence: Some(0.9),
-                },
-            ],
             meter: Some(WireMeter {
                 beats_per_bar: NonZeroU16::new(4).expect("invariant: fixture bar is non-zero"),
                 origin_beat_ordinal: 2,
             }),
-            ..served((0..8).map(|ordinal| beat(ordinal, Some(1.0))).collect())
+            ..served((0..8).map(beat).collect())
         };
         let json = serde_json::to_string(&checked(raw)).expect("a checked grid serializes");
         let model: BeatGridModel =
@@ -540,7 +486,7 @@ mod tests {
         };
         assert_eq!(f64::from(*tempo.value()), consts::BPM);
         let BeatGridQuery::Resolved(meter) = grid.meter_at(beat_point) else {
-            panic!("a grid whose downbeats were heard must carry its meter");
+            panic!("a grid whose downbeats were derived must carry its meter");
         };
         assert_eq!(meter.value().beats_per_bar(), 4);
         assert_eq!(
@@ -552,55 +498,20 @@ mod tests {
     }
 
     #[kithara::test]
-    fn a_fitted_beat_is_no_observation_of_one() {
-        let grid = grid(
-            RawBeatGrid {
-                state: WireState::Provisional,
-                ..served(vec![
-                    beat(0, Some(1.0)),
-                    beat(1, None),
-                    beat(2, Some(1.0)),
-                    beat(3, Some(1.0)),
-                ])
-            },
-            bounded(consts::SAMPLE_RATE, 2.0),
-        );
-
-        let BeatGridQuery::Resolved(fitted) = beat_at_estimate(&grid, 6_000.0) else {
-            panic!("a provisional grid with anchors answers inside them");
-        };
-        assert_eq!(
-            fitted,
-            BeatEvidence::Interpolated,
-            "a beat carrying no confidence was placed by fitting, not heard"
-        );
-        let BeatGridQuery::Resolved(observed) = beat_at_estimate(&grid, 60_000.0) else {
-            panic!("the span between two heard beats answers");
-        };
-        assert_eq!(observed, BeatEvidence::Observed);
-    }
-
-    #[kithara::test]
     fn long_served_grids_preserve_marker_and_interval_evidence() {
         let beats: Vec<_> = (0..2_048_u16)
             .map(|index| GridBeat {
                 at: 0.123_456_789 + f64::from(index) * 0.5,
                 ordinal: i64::from(index),
-                confidence: [Some(1.0), None, Some(0.0)][usize::from(index) % 3],
             })
             .collect();
         for sample_rate in [44_100, 48_000] {
             let grid = grid(served(beats.clone()), bounded(sample_rate, 1_025.0));
             let scale = f64::from(sample_rate);
             for beat in &beats {
-                let expected = if beat.confidence.is_some() {
-                    BeatEvidence::Observed
-                } else {
-                    BeatEvidence::Interpolated
-                };
                 assert_eq!(
                     beat_at_estimate(&grid, beat.at * scale),
-                    BeatGridQuery::Resolved(expected),
+                    BeatGridQuery::Resolved(BeatEvidence::Observed),
                     "marker {} at rate {sample_rate}",
                     beat.ordinal,
                 );
@@ -611,19 +522,14 @@ mod tests {
                     grid.stamp(),
                     MapPosition::Asset(AssetFrame::new(frame).expect("finite midpoint")),
                 );
-                let expected = if pair.iter().all(|beat| beat.confidence.is_some()) {
-                    BeatEvidence::Observed
-                } else {
-                    BeatEvidence::Interpolated
-                };
                 assert_eq!(
                     beat_at_estimate(&grid, frame),
-                    BeatGridQuery::Resolved(expected)
+                    BeatGridQuery::Resolved(BeatEvidence::Observed)
                 );
                 let BeatGridQuery::Resolved(tempo) = grid.tempo_at(position) else {
                     panic!("a prepared interval resolves its tempo");
                 };
-                assert_eq!(tempo.evidence(), expected);
+                assert_eq!(tempo.evidence(), BeatEvidence::Observed);
             }
             for frame in [0.0, 1_024.5 * scale] {
                 assert_eq!(
@@ -675,10 +581,7 @@ mod tests {
 
     #[kithara::test]
     fn one_marked_beat_fixes_the_phase_the_tempo_extends() {
-        let original = grid(
-            served(vec![beat(4, Some(1.0))]),
-            bounded(consts::SAMPLE_RATE, 4.0),
-        );
+        let original = grid(served(vec![beat(4)]), bounded(consts::SAMPLE_RATE, 4.0));
 
         assert_eq!(
             beat_at(&original, 96_000.0),
@@ -695,7 +598,6 @@ mod tests {
                 ..served(vec![GridBeat {
                     ordinal: 0,
                     at: first_frame / 48_000.0,
-                    confidence: Some(1.0),
                 }])
             },
             bounded(48_000, 12.0),
@@ -727,12 +629,7 @@ mod tests {
     #[kithara::test]
     fn a_sparse_grid_keeps_the_ordinals_its_gaps_span() {
         let grid = grid(
-            served(vec![
-                beat(0, Some(1.0)),
-                beat(1, Some(1.0)),
-                beat(4, Some(1.0)),
-                beat(5, Some(1.0)),
-            ]),
+            served(vec![beat(0), beat(1), beat(4), beat(5)]),
             bounded(consts::SAMPLE_RATE, 4.0),
         );
 
@@ -746,7 +643,7 @@ mod tests {
 
     #[kithara::test]
     fn a_beat_past_the_decoded_asset_is_a_contradiction_not_a_clamp() {
-        let raw = served(vec![beat(0, Some(1.0)), beat(8, Some(1.0))]);
+        let raw = served(vec![beat(0), beat(8)]);
 
         assert_eq!(
             BeatGridSnapshot::model(
@@ -765,7 +662,7 @@ mod tests {
         let grid = grid(
             RawBeatGrid {
                 state: WireState::Final,
-                ..served(vec![beat(0, Some(1.0)), beat(2, Some(1.0))])
+                ..served(vec![beat(0), beat(2)])
             },
             AssetAxis::new(rate(consts::SAMPLE_RATE), AssetExtent::Unknown),
         );
@@ -784,7 +681,7 @@ mod tests {
     #[kithara::test]
     fn a_known_extent_stays_the_bound_the_grid_answers_inside() {
         let grid = grid(
-            served(vec![beat(0, Some(1.0)), beat(2, Some(1.0))]),
+            served(vec![beat(0), beat(2)]),
             bounded(consts::SAMPLE_RATE, 2.0),
         );
 
@@ -798,7 +695,7 @@ mod tests {
         let grid = grid(
             RawBeatGrid {
                 duration: Some(1.0),
-                ..served(vec![beat(0, Some(1.0)), beat(2, Some(1.0))])
+                ..served(vec![beat(0), beat(2)])
             },
             bounded(consts::SAMPLE_RATE, 4.0),
         );
@@ -813,10 +710,7 @@ mod tests {
     #[kithara::test]
     fn the_same_media_beat_round_trips_on_every_decoded_rate() {
         for sample_rate in consts::RATES {
-            let grid = grid(
-                served(vec![beat(0, Some(1.0)), beat(4, Some(1.0))]),
-                bounded(sample_rate, 4.0),
-            );
+            let grid = grid(served(vec![beat(0), beat(4)]), bounded(sample_rate, 4.0));
             let beat = MapPoint::new(
                 grid.stamp(),
                 Beat::new(2.5).expect("invariant: fixture beat is finite"),
@@ -842,7 +736,7 @@ mod tests {
 
     #[kithara::test]
     fn an_output_rate_change_leaves_the_served_model_and_its_source_frames_alone() {
-        let raw = served(vec![beat(0, Some(1.0)), beat(2, Some(1.0))]);
+        let raw = served(vec![beat(0), beat(2)]);
         let model = checked(raw);
         let first = BeatGridSnapshot::model(
             BeatGridId::allocate().expect("invariant: fixture grid id can be allocated"),
@@ -859,34 +753,14 @@ mod tests {
         );
         assert_eq!(
             model,
-            checked(served(vec![beat(0, Some(1.0)), beat(2, Some(1.0))])),
+            checked(served(vec![beat(0), beat(2)])),
             "materialization reads the served model and never rewrites it"
         );
     }
 
     #[kithara::test]
-    fn a_grid_whose_downbeat_misses_its_beats_is_refused_by_the_wire_contract() {
-        let raw = RawBeatGrid {
-            downbeats: vec![GridDownbeat {
-                at: 0.25,
-                beat_ordinal: 0,
-                confidence: None,
-            }],
-            ..served(vec![beat(0, Some(1.0)), beat(1, Some(1.0))])
-        };
-
-        assert!(
-            BeatGridModel::try_from(raw).is_err(),
-            "a downbeat that sits on no beat is rejected where the document is checked"
-        );
-    }
-
-    #[kithara::test]
     fn a_grid_of_one_beat_states_the_geometry_its_tempo_gives_it() {
-        let grid = grid(
-            served(vec![beat(0, None)]),
-            bounded(consts::SAMPLE_RATE, 2.0),
-        );
+        let grid = grid(served(vec![beat(0)]), bounded(consts::SAMPLE_RATE, 2.0));
 
         assert_eq!(
             beat_at(&grid, 24_000.0),
@@ -901,7 +775,7 @@ mod tests {
             SourceGrid::new(
                 checked(RawBeatGrid {
                     bpm: f64::MIN_POSITIVE,
-                    ..served(vec![beat(0, Some(1.0))])
+                    ..served(vec![beat(0)])
                 })
                 .geometry(),
                 rate(consts::SAMPLE_RATE),
@@ -920,7 +794,7 @@ mod tests {
     #[kithara::test]
     fn an_unavailable_geometry_stays_typed_on_the_materialized_grid() {
         let grid = grid(
-            served(vec![beat(0, Some(1.0)), beat(2, Some(1.0))]),
+            served(vec![beat(0), beat(2)]),
             bounded(consts::SAMPLE_RATE, 2.0),
         );
         let beat = MapPoint::new(
@@ -1013,11 +887,7 @@ mod tests {
                     state,
                     beats: beats
                         .into_iter()
-                        .map(|(at, ordinal)| GridBeat {
-                            at,
-                            ordinal,
-                            confidence: Some(1.0),
-                        })
+                        .map(|(at, ordinal)| GridBeat { at, ordinal })
                         .collect(),
                     ..served(Vec::new())
                 };
@@ -1038,7 +908,6 @@ mod tests {
                     beats: vec![GridBeat {
                         at: first,
                         ordinal: 0,
-                        confidence: Some(1.0),
                     }],
                     ..served(Vec::new())
                 },
@@ -1052,12 +921,10 @@ mod tests {
                 GridBeat {
                     at: 0.0,
                     ordinal: 9_007_199_254_740_993,
-                    confidence: None,
                 },
                 GridBeat {
                     at: 0.5,
                     ordinal: 9_007_199_254_740_994,
-                    confidence: None,
                 },
             ],
             ..served(Vec::new())
@@ -1079,12 +946,10 @@ mod tests {
                 GridBeat {
                     at: 0.24324324324324326,
                     ordinal: 0,
-                    confidence: None,
                 },
                 GridBeat {
                     at: 0.24324324324324328,
                     ordinal: 1,
-                    confidence: None,
                 },
             ],
             ..served(Vec::new())
@@ -1106,12 +971,10 @@ mod tests {
                 GridBeat {
                     at: 1.0,
                     ordinal: 0,
-                    confidence: None,
                 },
                 GridBeat {
                     at: 1.5,
                     ordinal: 1,
-                    confidence: Some(1.0),
                 },
             ],
             ..served(Vec::new())
@@ -1122,7 +985,7 @@ mod tests {
             &model,
             axis,
         )
-        .expect("mixed evidence");
+        .expect("charted span");
         let point = MapPoint::new(
             grid.stamp(),
             Beat::new(f64::from_bits(1.0_f64.to_bits() - 1)).expect("interior beat"),
@@ -1130,7 +993,7 @@ mod tests {
         let BeatGridQuery::Resolved(position) = grid.position_at(point) else {
             panic!("interior inverse resolves");
         };
-        assert_eq!(position.evidence(), BeatEvidence::Interpolated);
+        assert_eq!(position.evidence(), BeatEvidence::Observed);
         assert_eq!(
             *position.value().value(),
             MapPosition::Asset(AssetFrame::new(72_000.0).expect("rounded endpoint"))
@@ -1140,12 +1003,10 @@ mod tests {
                 GridBeat {
                     at: 1e20,
                     ordinal: 0,
-                    confidence: None,
                 },
                 GridBeat {
                     at: 1e20 + 32_768.0,
                     ordinal: 1,
-                    confidence: None,
                 },
             ],
             ..served(Vec::new())

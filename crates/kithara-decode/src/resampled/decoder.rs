@@ -8,6 +8,7 @@ use kithara_resampler::{
 };
 use kithara_signal::{
     AudioChunk, AudioChunkInfo, AudioSpec, FrameCount, InterleavedView, PlanarBuffer,
+    rescale_frame_round,
 };
 use kithara_stream::{AudioCodec, PendingReason};
 use kithara_test_utils::kithara;
@@ -62,6 +63,7 @@ where
     source_frames_seen: u64,
     output_skip_frames: usize,
     prepared: Option<DecodeResult<DecoderChunkOutcome>>,
+    past_eof: bool,
 }
 
 impl<B, S> ResampledDecoder<B, S>
@@ -101,6 +103,7 @@ where
             output_skip_frames: resampler.output_delay(),
             pending_meta: None,
             prepared: None,
+            past_eof: false,
             pools: pools.clone(),
             reanchor: Some(Reanchor::Landing),
             resampler,
@@ -121,6 +124,7 @@ where
             self.observing_initial_pcm = false;
         }
         let outcome = self.decoder.seek_prefix_with_wait(native_bound, wait)?;
+        self.past_eof = matches!(outcome, DecoderSeekOutcome::PastEof { .. });
         self.prepared = None;
         self.reset_resampler_state();
         self.reanchor = Some(reanchor);
@@ -254,7 +258,6 @@ where
     B: ResamplerBackend,
     S: HasPool<f32>,
 {
-    #[kithara::measure(label = "decode.resampled.next")]
     fn prepare_chunk(&mut self, wait: PrepareWait) -> DecodeResult<DecoderChunkOutcome> {
         if let Some(output) = self.drain_ready()? {
             return Ok(DecoderChunkOutcome::Chunk(Box::new(output)));
@@ -560,6 +563,9 @@ where
     }
 
     fn next_chunk_prepared(&mut self) -> DecodeResult<DecoderChunkOutcome> {
+        if self.past_eof {
+            return Ok(DecoderChunkOutcome::Eof);
+        }
         self.prepared.take().ok_or(DecodeError::InvalidData {
             detail: "resampled decoder output was not prepared",
         })?
@@ -576,6 +582,9 @@ where
     }
 
     fn prepare_next_chunk_with_wait(&mut self, wait: PrepareWait) {
+        if self.past_eof {
+            return;
+        }
         if !self.has_prepared_result() {
             self.prepared = Some(self.prepare_chunk(wait));
         }
@@ -706,21 +715,13 @@ pub(super) fn round_scaled_frames(
     source_rate: u32,
     target_rate: u32,
 ) -> DecodeResult<u64> {
-    if source_rate == 0 {
-        return Err(DecodeError::InvalidSampleRate {
-            resource: "decoder.resampler.source",
-        });
-    }
-    if target_rate == 0 {
-        return Err(DecodeError::InvalidSampleRate {
-            resource: "decoder.resampler.target",
-        });
-    }
-    let numerator = u128::from(count)
-        .saturating_mul(u128::from(target_rate))
-        .saturating_add(u128::from(source_rate / 2));
-    let scaled = numerator / u128::from(source_rate);
-    u64::try_from(scaled).map_err(|_| DecodeError::InvalidData {
+    let source_rate = NonZeroU32::new(source_rate).ok_or(DecodeError::InvalidSampleRate {
+        resource: "decoder.resampler.source",
+    })?;
+    let target_rate = NonZeroU32::new(target_rate).ok_or(DecodeError::InvalidSampleRate {
+        resource: "decoder.resampler.target",
+    })?;
+    rescale_frame_round(count, source_rate, target_rate).ok_or(DecodeError::InvalidData {
         detail: "decoder resampler frame count overflow",
     })
 }
@@ -772,7 +773,7 @@ mod origin_tests {
             );
             Ok(RepeatResampler {
                 mode: settings.mode,
-                factor: usize::try_from(target_sample_rate.get() / source_sample_rate.get())
+                factor: usize::try_from(target_sample_rate.get() / source_sample_rate)
                     .expect("small integer rate conversion"),
             })
         }
@@ -1064,7 +1065,7 @@ mod origin_tests {
                 .expect("actual SRC wrapper");
             let first = first_pcm(&mut decoder);
             let factor =
-                usize::try_from(output_rate.get() / native_rate.get()).expect("integer SRC ratio");
+                usize::try_from(output_rate.get() / native_rate).expect("integer SRC ratio");
             let anchor = decoder
                 .spec()
                 .frame_at(raw_origin)
@@ -1805,6 +1806,39 @@ mod tests {
         );
         decoder.flush_reader_signals();
         assert_eq!(calls.lock().expect("calls").flushes, 1);
+    }
+
+    #[kithara::test]
+    fn past_eof_latches_prepared_and_repeated_resampled_reads() {
+        let pools = pools();
+        let (mut decoder, calls) = scripted_resampled(
+            &pools,
+            vec![completed(&pools, Completion::Chunk)],
+            Some(vec![completed(&pools, Completion::Chunk)]),
+        );
+        decoder.prepare_next_chunk();
+        assert!(matches!(
+            consume_prepared(&mut decoder).expect("initial PCM"),
+            DecoderChunkOutcome::Chunk(_)
+        ));
+        calls.lock().expect("calls").seek_script = vec![DecoderSeekOutcome::PastEof {
+            duration: Duration::from_secs(2),
+        }]
+        .into();
+        assert!(matches!(
+            decoder.seek(Duration::from_secs(3)).expect("past-end seek"),
+            DecoderSeekOutcome::PastEof { .. }
+        ));
+        for _ in 0..2 {
+            assert!(matches!(
+                consume_prepared(&mut decoder).expect("prepared terminal read"),
+                DecoderChunkOutcome::Eof
+            ));
+        }
+        assert!(matches!(
+            decoder.next_chunk().expect("repeated terminal read"),
+            DecoderChunkOutcome::Eof
+        ));
     }
 
     #[kithara::test]

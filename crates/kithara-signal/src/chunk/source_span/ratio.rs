@@ -1,4 +1,4 @@
-use std::num::NonZeroU128;
+use std::{cmp::Ordering, num::NonZeroU128};
 
 use num_traits::Float;
 
@@ -18,7 +18,7 @@ pub(super) fn divisor(first: u128, second: u128) -> u128 {
     if second == 0 {
         return first;
     }
-    if second.is_power_of_two() {
+    if first.is_power_of_two() || second.is_power_of_two() {
         return 1u128 << first.trailing_zeros().min(second.trailing_zeros());
     }
     let shift = first.trailing_zeros().min(second.trailing_zeros());
@@ -37,10 +37,10 @@ pub(super) fn divisor(first: u128, second: u128) -> u128 {
 }
 
 fn quotient(numerator: u128, denominator: NonZeroU128) -> u128 {
-    if denominator.get().is_power_of_two() {
-        numerator >> denominator.get().trailing_zeros()
+    if denominator.is_power_of_two() {
+        numerator >> denominator.trailing_zeros()
     } else {
-        numerator / denominator.get()
+        numerator / denominator
     }
 }
 
@@ -63,18 +63,80 @@ impl Ratio {
         NonZeroU128::new(quotient(first.get(), common).checked_mul(second.get())?)
     }
 
+    fn combine_dyadic(
+        self,
+        other: Self,
+        numerator: fn(u128, u128) -> Option<u128>,
+    ) -> Option<Self> {
+        let first_bits = self.denominator.trailing_zeros();
+        let other_bits = other.denominator.trailing_zeros();
+        match first_bits.cmp(&other_bits) {
+            Ordering::Equal => {
+                let combined = numerator(self.numerator, other.numerator)?;
+                if combined == 0 {
+                    return Self::new(0, NonZeroU128::MIN);
+                }
+                let reduction = combined.trailing_zeros().min(first_bits);
+                Some(Self {
+                    numerator: combined >> reduction,
+                    denominator: NonZeroU128::new(1u128 << (first_bits - reduction))?,
+                })
+            }
+            Ordering::Greater => {
+                let scaled = other
+                    .numerator
+                    .checked_mul(1u128 << (first_bits - other_bits))?;
+                Some(Self {
+                    numerator: numerator(self.numerator, scaled)?,
+                    denominator: self.denominator,
+                })
+            }
+            Ordering::Less => {
+                let scaled = self
+                    .numerator
+                    .checked_mul(1u128 << (other_bits - first_bits))?;
+                Some(Self {
+                    numerator: numerator(scaled, other.numerator)?,
+                    denominator: other.denominator,
+                })
+            }
+        }
+    }
+
+    fn combine_same_den(
+        self,
+        other: Self,
+        numerator: fn(u128, u128) -> Option<u128>,
+    ) -> Option<Self> {
+        let den = self.denominator.get();
+        let combined = numerator(self.numerator, other.numerator)?;
+        if combined == 0 {
+            return Self::new(0, NonZeroU128::MIN);
+        }
+        let reduction = NonZeroU128::new(divisor(combined, den))?;
+        Some(Self {
+            numerator: quotient(combined, reduction),
+            denominator: NonZeroU128::new(quotient(den, reduction))?,
+        })
+    }
+
     /// Combines coprime fractions over their least common denominator. Only the
     /// shared factor of the denominators can divide the combined numerator, so
     /// the result is reduced by a divisor of that factor instead of the whole
     /// common denominator.
     fn combine(self, other: Self, numerator: fn(u128, u128) -> Option<u128>) -> Option<Self> {
-        let shared = NonZeroU128::new(divisor(self.denominator.get(), other.denominator.get()))?;
+        let first_den = self.denominator.get();
+        let other_den = other.denominator.get();
+        if first_den.is_power_of_two() && other_den.is_power_of_two() {
+            return self.combine_dyadic(other, numerator);
+        }
+        if first_den == other_den {
+            return self.combine_same_den(other, numerator);
+        }
+        let shared = NonZeroU128::new(divisor(first_den, other_den))?;
         let combined = numerator(
-            self.numerator
-                .checked_mul(quotient(other.denominator.get(), shared))?,
-            other
-                .numerator
-                .checked_mul(quotient(self.denominator.get(), shared))?,
+            self.numerator.checked_mul(quotient(other_den, shared))?,
+            other.numerator.checked_mul(quotient(first_den, shared))?,
         )?;
         if combined == 0 {
             return Self::new(0, NonZeroU128::MIN);
@@ -83,8 +145,7 @@ impl Ratio {
         Some(Self {
             numerator: quotient(combined, reduction),
             denominator: NonZeroU128::new(
-                quotient(self.denominator.get(), shared)
-                    .checked_mul(quotient(other.denominator.get(), reduction))?,
+                quotient(first_den, shared).checked_mul(quotient(other_den, reduction))?,
             )?,
         })
     }
@@ -107,20 +168,39 @@ impl Ratio {
     }
 
     pub(super) fn mul(self, other: Self) -> Option<Self> {
+        if self.numerator == 0 || other.numerator == 0 {
+            return Self::new(0, NonZeroU128::MIN);
+        }
         if self.numerator == self.denominator.get() {
             return Some(other);
         }
         if other.numerator == other.denominator.get() {
             return Some(self);
         }
-        let first = NonZeroU128::new(divisor(self.numerator, other.denominator.get()))?;
-        let second = NonZeroU128::new(divisor(other.numerator, self.denominator.get()))?;
+        let first_den = self.denominator.get();
+        let other_den = other.denominator.get();
+        if first_den.is_power_of_two() && other_den.is_power_of_two() {
+            let first_bits = first_den.trailing_zeros();
+            let other_bits = other_den.trailing_zeros();
+            let cancel_first = self.numerator.trailing_zeros().min(other_bits);
+            let cancel_other = other.numerator.trailing_zeros().min(first_bits);
+            let exp = (first_bits - cancel_other) + (other_bits - cancel_first);
+            if exp >= u128::BITS {
+                return None;
+            }
+            return Some(Self {
+                numerator: (self.numerator >> cancel_first)
+                    .checked_mul(other.numerator >> cancel_other)?,
+                denominator: NonZeroU128::new(1u128 << exp)?,
+            });
+        }
+        let first = NonZeroU128::new(divisor(self.numerator, other_den))?;
+        let second = NonZeroU128::new(divisor(other.numerator, first_den))?;
         Some(Self {
             numerator: quotient(self.numerator, first)
                 .checked_mul(quotient(other.numerator, second))?,
             denominator: NonZeroU128::new(
-                quotient(self.denominator.get(), second)
-                    .checked_mul(quotient(other.denominator.get(), first))?,
+                quotient(first_den, second).checked_mul(quotient(other_den, first))?,
             )?,
         })
     }
@@ -160,6 +240,30 @@ impl Ratio {
 
     pub(super) fn source_frame(self) -> Option<u64> {
         u64::try_from(quotient(self.numerator, self.denominator)).ok()
+    }
+
+    /// Exact order by continued-fraction terms: no cross product can overflow.
+    pub(super) fn compare(self, other: Self) -> Ordering {
+        let mut first = (self.numerator, self.denominator.get());
+        let mut second = (other.numerator, other.denominator.get());
+        let mut reversed = false;
+        loop {
+            let order = (first.0 / first.1).cmp(&(second.0 / second.1));
+            let rests = (first.0 % first.1, second.0 % second.1);
+            let order = match (order, rests) {
+                (Ordering::Equal, (0, 0)) => Ordering::Equal,
+                (Ordering::Equal, (0, _)) => Ordering::Less,
+                (Ordering::Equal, (_, 0)) => Ordering::Greater,
+                (Ordering::Equal, (rest, other_rest)) => {
+                    first = (first.1, rest);
+                    second = (second.1, other_rest);
+                    reversed = !reversed;
+                    continue;
+                }
+                (order, _) => order,
+            };
+            return if reversed { order.reverse() } else { order };
+        }
     }
 }
 
@@ -213,7 +317,7 @@ mod tests {
             ]) {
                 assert_eq!(
                     quotient(numerator, denominator),
-                    numerator / denominator.get(),
+                    numerator / denominator,
                     "numerator={numerator}, denominator={denominator}",
                 );
             }
@@ -221,12 +325,40 @@ mod tests {
         for denominator in [3, 5, 44100, u128::from(u64::MAX), u128::MAX] {
             let denominator = NonZeroU128::new(denominator).expect("positive general divisor");
             for numerator in numerators {
-                assert_eq!(
-                    quotient(numerator, denominator),
-                    numerator / denominator.get()
-                );
+                assert_eq!(quotient(numerator, denominator), numerator / denominator);
             }
         }
+    }
+
+    #[kithara::test]
+    fn compare_matches_cross_products_without_overflowing_them() {
+        let ratio = |numerator, denominator| {
+            Ratio::new(
+                numerator,
+                NonZeroU128::new(denominator).expect("denominator"),
+            )
+            .expect("ratio")
+        };
+        for (first, second) in (0..12).flat_map(|numerator| {
+            (1..12).flat_map(move |denominator| {
+                (0..12).flat_map(move |other| {
+                    (1..12).map(move |other_denominator| {
+                        ((numerator, denominator), (other, other_denominator))
+                    })
+                })
+            })
+        }) {
+            assert_eq!(
+                ratio(first.0, first.1).compare(ratio(second.0, second.1)),
+                (first.0 * second.1).cmp(&(second.0 * first.1)),
+                "{first:?} against {second:?}"
+            );
+        }
+        let wide = ratio(u128::MAX, u128::MAX - 1);
+        let wider = ratio(u128::MAX - 1, u128::MAX - 2);
+        assert_eq!(wide.compare(wider), Ordering::Less);
+        assert_eq!(wider.compare(wide), Ordering::Greater);
+        assert_eq!(wide.compare(wide), Ordering::Equal);
     }
 
     #[kithara::test]
@@ -253,11 +385,11 @@ mod tests {
             u128::MAX - 1,
             u128::MAX,
         ];
-        let mut state = 0x9E37_79B9_7F4A_7C15_F39C_C060_5CED_C834_u128;
+        let mut state = 0x9e37_79b9_7f4a_7c15_f39c_c060_5ced_c834_u128;
         for _ in 0..64 {
             state = state
-                .wrapping_mul(0x2360_ED05_1FC6_5DA4_4385_DF64_9FCC_F645)
-                .wrapping_add(0x5851_F42D_4C95_7F2D_1405_7B7E_F767_814F);
+                .wrapping_mul(0x2360_ed05_1fc6_5da4_4385_df64_9fcc_f645)
+                .wrapping_add(0x5851_f42d_4c95_7f2d_1405_7b7e_f767_814f);
             values.push(state >> (state % 127));
             values.push((state >> 96) * 44_100 * 48_000);
         }
@@ -297,11 +429,11 @@ mod tests {
             u128::MAX >> 1,
             u128::MAX,
         ];
-        let mut state = 0x2545_F491_4F6C_DD1D_9E37_79B9_7F4A_7C15_u128;
+        let mut state = 0x2545_f491_4f6c_dd1d_9e37_79b9_7f4a_7c15_u128;
         for _ in 0..24 {
             state = state
-                .wrapping_mul(0x2360_ED05_1FC6_5DA4_4385_DF64_9FCC_F645)
-                .wrapping_add(0x5851_F42D_4C95_7F2D_1405_7B7E_F767_814F);
+                .wrapping_mul(0x2360_ed05_1fc6_5da4_4385_df64_9fcc_f645)
+                .wrapping_add(0x5851_f42d_4c95_7f2d_1405_7b7e_f767_814f);
             components.push((state >> (state % 125)).max(1));
         }
         let ratios: Vec<_> = components

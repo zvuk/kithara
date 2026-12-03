@@ -1,15 +1,17 @@
-use std::num::{NonZeroU32, NonZeroUsize};
+use std::num::{NonZeroU32, NonZeroU128, NonZeroUsize};
 
-use kithara_audio::{AudioReadError, AudioSource, SeekOutcome, TrackFailureKind, TrackStep};
+use kithara_audio::{
+    AudioReadError, AudioSource, FailureSource, SeekOutcome, TrackFailureKind, TrackStep,
+};
 use kithara_command::{Batch, ChannelConfig, Outcome, Rejection, Sender, Seq, When, channel};
 use kithara_platform::time::Duration;
 use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec, SegmentId, SourceSpan};
 use kithara_sync::SpeedCurve;
 use kithara_test_utils::kithara;
-use kithara_warp::{Warp, WarpConfig, WarpRenderer};
+use kithara_warp::{Pitch, Warp, WarpConfig, WarpControlsChange, WarpRenderer};
 
 use crate::{
-    LaneCommand, LaneFrame, LaneProtocol,
+    LaneCommand, LaneFrame, LaneProtocol, LaneTarget,
     lane::Lane,
     test_pools::{TestPools, pools, sample_buffer},
 };
@@ -17,6 +19,7 @@ use crate::{
 struct ReadySource {
     position: Duration,
     pending: bool,
+    failure: Option<TrackFailureKind>,
     seeks: Vec<Duration>,
 }
 
@@ -25,6 +28,12 @@ impl AudioSource for ReadySource {
 
     fn seek(&mut self, target: Duration) -> Result<SeekOutcome, AudioReadError> {
         self.seeks.push(target);
+        if let Some(failure) = self.failure {
+            return Err(AudioReadError::Stream {
+                what: "seek",
+                source: FailureSource::Producer { failure },
+            });
+        }
         if self.pending {
             return Ok(SeekOutcome::Pending {
                 target,
@@ -80,7 +89,7 @@ fn entering(spec: AudioSpec, seq: Seq, from: Duration) -> AudioChunkInfo {
 
 impl LaneFixture {
     fn new() -> Self {
-        let (sender, inbox) = channel(ChannelConfig::builder().build());
+        let (sender, inbox) = channel(ChannelConfig::builder().targets(1).build());
         let spec = AudioSpec::new(2, NonZeroU32::new(48_000).expect("test rate"));
         let warp = Warp::new((), &WarpConfig::builder().build());
         Self {
@@ -93,6 +102,7 @@ impl LaneFixture {
             source: ReadySource {
                 position: Duration::ZERO,
                 pending: false,
+                failure: None,
                 seeks: Vec::new(),
             },
             renderer: warp.renderer(spec, pools()),
@@ -153,6 +163,159 @@ impl LaneFixture {
     }
 }
 
+#[kithara::test]
+fn an_earlier_alignment_rejects_old_future_speed_and_keeps_fresh_controls() {
+    let mut fixture = LaneFixture::new();
+    let segment = SegmentId::FIRST.next();
+    fixture.begin(segment);
+    fixture.admit_preload();
+    assert!(fixture.sender.receipts().next().is_some());
+    let send = |fixture: &mut LaneFixture, frame, commands: Vec<LaneCommand>| {
+        let when = When::At(LaneFrame { segment, frame });
+        let basis = commands
+            .iter()
+            .any(|command| matches!(command, LaneCommand::SetSpeed(_)))
+            .then(|| {
+                (
+                    LaneTarget::Speed,
+                    fixture.sender.basis(LaneTarget::Speed, when),
+                )
+            })
+            .into_iter()
+            .collect();
+        fixture
+            .sender
+            .send(when, Batch { basis, commands })
+            .expect("lane credit")
+    };
+    let old = send(
+        &mut fixture,
+        1_024,
+        vec![LaneCommand::SetSpeed(SpeedCurve::Constant(1.5))],
+    );
+    let keylock = send(
+        &mut fixture,
+        768,
+        vec![LaneCommand::Warp(WarpControlsChange::Pitch(
+            Pitch::default(),
+        ))],
+    );
+    let aligned = send(
+        &mut fixture,
+        256,
+        vec![
+            LaneCommand::SetSpeed(SpeedCurve::Constant(1.25)),
+            LaneCommand::Jump {
+                to: Duration::from_secs(2),
+            },
+        ],
+    );
+    let fresh = send(
+        &mut fixture,
+        1_280,
+        vec![LaneCommand::SetSpeed(SpeedCurve::Constant(1.3))],
+    );
+    let advance = |fixture: &mut LaneFixture, frames| {
+        let mut chunk = AudioChunk::new(
+            AudioChunkInfo {
+                spec: fixture.spec,
+                frames,
+                ..AudioChunkInfo::default()
+            },
+            sample_buffer(
+                &pools(),
+                &vec![0.25; usize::try_from(frames).expect("small block") * 2],
+            ),
+        );
+        fixture.lane.stamp(&mut chunk);
+        fixture
+            .lane
+            .execute_due(&mut fixture.source, &mut fixture.renderer, fixture.spec)
+            .expect("native lane executes the reached frame");
+    };
+    advance(&mut fixture, 256);
+    assert_eq!(fixture.renderer.render_revision(), aligned.get());
+    assert!(
+        !fixture
+            .lane
+            .anticipate_speed(&mut fixture.renderer)
+            .expect("next command is keylock")
+    );
+    advance(&mut fixture, 512);
+    advance(&mut fixture, 256);
+    assert_eq!(
+        fixture.renderer.render_revision(),
+        aligned.get(),
+        "old-source speed never reaches Warp"
+    );
+    assert_eq!(fixture.source.seeks.last(), Some(&Duration::from_secs(2)));
+    let receipts: Vec<_> = fixture.sender.receipts().collect();
+    assert_eq!(
+        receipts
+            .iter()
+            .filter(|receipt| receipt.seq() == old)
+            .count(),
+        1
+    );
+    assert!(receipts.iter().any(|receipt| receipt.seq() == old
+        && matches!(receipt.outcome(), Outcome::Rejected(Rejection::Stale))));
+    assert!(
+        receipts.iter().any(|receipt| receipt.seq() == keylock
+            && matches!(receipt.outcome(), Outcome::Applied { .. }))
+    );
+    advance(&mut fixture, 256);
+    assert_eq!(fixture.renderer.render_revision(), fresh.get());
+    let receipt = fixture
+        .sender
+        .receipts()
+        .next()
+        .expect("fresh speed outcome");
+    assert_eq!(receipt.seq(), fresh);
+    assert!(matches!(receipt.outcome(), Outcome::Applied { .. }));
+}
+
+/// A terminal seek error ends the executing segment command with its cause,
+/// instead of leaving the batch unanswered.
+#[kithara::test]
+fn a_terminal_seek_error_refuses_the_segment_command_it_executes() {
+    let mut fixture = LaneFixture::new();
+    fixture.source.failure = Some(TrackFailureKind::SourceCancelled);
+    let seq = fixture
+        .sender
+        .send(
+            When::Next,
+            Batch {
+                basis: Vec::new(),
+                commands: vec![LaneCommand::Segment {
+                    id: SegmentId::FIRST.next(),
+                    from: Duration::from_secs(1),
+                    speed: SpeedCurve::Constant(1.0),
+                }],
+            },
+        )
+        .expect("segment command fits the channel");
+
+    let result = fixture
+        .lane
+        .execute_due(&mut fixture.source, &mut fixture.renderer, fixture.spec);
+
+    assert!(matches!(result, Err(TrackFailureKind::SourceCancelled)));
+    let receipt = fixture
+        .sender
+        .receipts()
+        .next()
+        .expect("the executing batch is answered");
+    assert_eq!(receipt.seq(), seq);
+    assert!(
+        matches!(
+            receipt.outcome(),
+            Outcome::Rejected(Rejection::Refused(TrackFailureKind::SourceCancelled))
+        ),
+        "{:?}",
+        receipt.outcome()
+    );
+}
+
 /// Media has no PCM before its visible origin, so a segment positioned ahead of
 /// it enters at that origin. Inside the media a segment still enters exactly
 /// where it was positioned.
@@ -187,6 +350,128 @@ fn a_segment_positioned_ahead_of_the_visible_origin_enters_there(
              {outcome:?}"
         ),
     }
+}
+
+#[kithara::test]
+fn a_speed_change_during_preparation_admits_only_its_q32_entry() {
+    let mut fixture = LaneFixture::new();
+    let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("trace sample rate"));
+    fixture.spec = spec;
+    fixture.renderer = Warp::new((), &WarpConfig::builder().build()).renderer(spec, pools());
+    let from = Duration::from_nanos(98_329_848_902);
+    let segment = SegmentId::FIRST.next();
+    let segment_seq = fixture.begin_at(segment, from);
+    fixture
+        .lane
+        .observe_input(&mut fixture.renderer, fixture.entry, None)
+        .expect("exact source entry");
+
+    let exact_origin = (
+        21_681_731_682_891,
+        NonZeroU128::new(5_000_000).expect("exact entry denominator"),
+    );
+    let exact_span =
+        SourceSpan::try_from((exact_origin.0, 1, exact_origin.1, spec.sample_rate, 16))
+            .expect("exact entry span")
+            .with_render_revision(segment_seq.get());
+    fixture
+        .lane
+        .check_admission(&AudioChunkInfo {
+            spec,
+            frames: 16,
+            segment,
+            render_revision: segment_seq.get(),
+            source_span: Some(exact_span),
+            ..AudioChunkInfo::default()
+        })
+        .expect("the original preparation accepts its exact entry");
+
+    let speed_seq = fixture
+        .sender
+        .send(
+            When::Next,
+            Batch {
+                basis: Vec::new(),
+                commands: vec![LaneCommand::SetSpeed(SpeedCurve::Constant(0.72))],
+            },
+        )
+        .expect("speed command fits the channel");
+    fixture
+        .lane
+        .execute_due(&mut fixture.source, &mut fixture.renderer, spec)
+        .expect("speed replaces the pending entry law");
+    let q32_span = SourceSpan::try_from((
+        9_312_232_849_866_389,
+        1_546_188_288,
+        NonZeroU128::new(2_147_483_648).expect("Q32 denominator"),
+        spec.sample_rate,
+        512,
+    ))
+    .expect("rendered Q32 entry span")
+    .with_render_revision(speed_seq.get());
+    let q32_entry = AudioChunkInfo {
+        spec,
+        frames: 512,
+        segment,
+        render_revision: speed_seq.get(),
+        source_span: Some(q32_span),
+        ..AudioChunkInfo::default()
+    };
+    fixture
+        .lane
+        .check_admission(&q32_entry)
+        .expect("a pending speed replacement admits its rendered Q32 entry");
+
+    let projected_span = q32_span
+        .scaled_from(
+            q32_span.source_ratio_at(0).expect("Q32 origin"),
+            exact_origin,
+            (1, NonZeroU128::MIN),
+        )
+        .expect("fabricated exact projection");
+    fixture
+        .lane
+        .check_admission(&AudioChunkInfo {
+            source_span: Some(projected_span),
+            ..q32_entry
+        })
+        .expect_err("an unquantized projection cannot replace the rendered Q32 entry");
+
+    let mut before_source = LaneFixture::new();
+    before_source.spec = spec;
+    before_source.renderer = Warp::new((), &WarpConfig::builder().build()).renderer(spec, pools());
+    before_source.begin_at(segment, from);
+    let before_source_speed = before_source
+        .sender
+        .send(
+            When::Next,
+            Batch {
+                basis: Vec::new(),
+                commands: vec![LaneCommand::SetSpeed(SpeedCurve::Constant(0.72))],
+            },
+        )
+        .expect("early speed command fits the channel");
+    before_source
+        .lane
+        .execute_due(&mut before_source.source, &mut before_source.renderer, spec)
+        .expect("speed precedes the first source chunk");
+    before_source
+        .lane
+        .observe_input(&mut before_source.renderer, before_source.entry, None)
+        .expect("the later source entry is reanchored exactly");
+    before_source
+        .lane
+        .check_admission(&AudioChunkInfo {
+            render_revision: before_source_speed.get(),
+            source_span: Some(exact_span.with_render_revision(before_source_speed.get())),
+            ..AudioChunkInfo {
+                spec,
+                frames: 16,
+                segment,
+                ..AudioChunkInfo::default()
+            }
+        })
+        .expect("a speed command before the source keeps the exact entry");
 }
 
 #[kithara::test]

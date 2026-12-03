@@ -9,6 +9,9 @@ description = "Serializable modular UI model: layout and module documents, regis
 keywords = ["ui", "layout", "modular", "serde", "ron"]
 categories = ["gui", "config"]
 
+[package.metadata.kithara.doc-tests]
+features = ["gpu", "masonry"]
+
 [features]
 default = ["iced"]
 # Tests that need a graphics device. Off by default: a machine without one
@@ -39,7 +42,6 @@ masonry = [
 ]
 # Test doubles the integration suites share: a hand-filled endpoint registry.
 mock = []
-perf = ["dep:hotpath", "hotpath/hotpath"]
 usdt = ["dep:kithara-test-utils", "kithara-test-utils/usdt"]
 # Hand the no-block gate the platform layer the toolkit draws through, so a
 # lane that runs this package under the gate detects a blocking call made
@@ -60,7 +62,17 @@ render = [
     "kithara-ui-draw/list",
     "kithara-ui-shaping/shape",
 ]
-iced = ["render", "dep:iced", "iced/advanced", "kithara-ui-draw/iced", "kithara-ui-input/iced"]
+iced = [
+    "render",
+    "dep:bytemuck",
+    "dep:half",
+    "dep:iced",
+    "dep:iced_renderer",
+    "dep:iced_wgpu",
+    "iced/advanced",
+    "kithara-ui-draw/iced",
+    "kithara-ui-input/iced",
+]
 vello = ["render", "dep:lucide-icons", "dep:num-traits", "dep:tracing", "dep:vello"]
 
 [dependencies]
@@ -75,11 +87,13 @@ kithara-ui-lottie = { workspace = true, optional = true }
 kithara-ui-shaping = { workspace = true }
 
 bon = { workspace = true }
+bytemuck = { workspace = true, optional = true }
 delegate = { workspace = true }
 derive-where = { workspace = true }
 derive_more = { workspace = true }
 fieldwork = { workspace = true }
 futures-lite = { workspace = true, optional = true }
+half = { workspace = true, optional = true }
 iced = { workspace = true, optional = true }
 iced_renderer = { workspace = true, optional = true }
 iced_runtime = { workspace = true, optional = true }
@@ -108,14 +122,13 @@ winit = { workspace = true, optional = true }
 kithara-apple = { workspace = true, features = ["metal"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-# hotpath (perf/memprof profiling) does not build on wasm32; keep it off the wasm closure.
-hotpath = { workspace = true, optional = true }
 iced = { workspace = true, optional = true, features = ["tiny-skia"] }
 
 [dev-dependencies]
 kithara-platform = { path = "../kithara-platform" }
 kithara-test-fixtures = { workspace = true, default-features = false }
 kithara-test-utils = { path = "../kithara-test-utils", features = [
+    "test",
     "usdt",
     "client-reqwest",
     "tls-rustls",
@@ -129,6 +142,7 @@ iced_renderer = { workspace = true }
 iced_runtime = { workspace = true }
 iced_tiny_skia = { workspace = true }
 iced_wgpu = { workspace = true }
+metabench = { workspace = true }
 png = { workspace = true }
 ron = { workspace = true }
 serde_yaml_ng = { workspace = true }
@@ -146,9 +160,15 @@ required-features = ["masonry"]
 test = true
 
 [[test]]
+name = "frame_perf_oracle"
+path = "perf/frame/oracle.rs"
+required-features = ["iced", "masonry"]
+
+[[bench]]
 name = "frame_perf"
 path = "perf/frame/main.rs"
-required-features = ["perf", "iced", "masonry"]
+harness = false
+required-features = ["iced", "masonry"]
 
 [[bench]]
 name = "ui"

@@ -5,7 +5,7 @@ use kithara::{
     download::{Downloader, DownloaderConfig, DownloaderEvent},
     file::FileConfigPatch,
     host::HostConfig,
-    net::{HttpClient, NetOptions},
+    net::NetOptions,
     platform::{CancelToken, sync::Arc, time, time::Duration},
     play::{ResourceConfig, ResourceSrc},
     queue::{Queue, QueueConfig, QueueControl, TrackSource, Transition},
@@ -88,9 +88,8 @@ async fn progressive_download_fills_the_buffer_bar(tone_mp3: &'static [u8], temp
 
     let pools = pools();
     let downloader = Downloader::new(
-        DownloaderConfig::for_client(HttpClient::new(
+        DownloaderConfig::for_client(TestServerHelper::shared_client(
             NetOptions::default(),
-            pools.clone(),
             CancelToken::never(),
         ))
         .runtime(kithara::platform::tokio::runtime::Handle::current())

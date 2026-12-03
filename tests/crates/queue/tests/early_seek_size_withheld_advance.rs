@@ -24,7 +24,7 @@ use kithara::{
     decode::DecoderBackend,
     download::{Downloader, DownloaderConfig},
     host::{HostConfig, HostSettings},
-    net::{HttpClient, NetOptions},
+    net::NetOptions,
     platform::{CancelToken, time::Duration},
     play::{PlayWorker, PlayWorkerConfig, PlayerEvent, ResourceConfig, ResourcePrep, ResourceSrc},
     queue::{Queue, QueueConfig, QueueControl, TrackSource, Transition},
@@ -126,7 +126,6 @@ fn build_hls_source(
     master: &url::Url,
     downloader: &Downloader,
     store: &AssetStore<TestPools>,
-    worker: &PlayWorker<TestPools>,
 ) -> TrackSource<TestPools> {
     let cfg: ResourceConfig<TestPools> =
         ResourceConfig::for_src(ResourceSrc::parse(master.as_str()).expect("valid master URL"))
@@ -138,7 +137,6 @@ fn build_hls_source(
                     .build(),
             )
             .initial_abr_mode(AbrMode::manual(GATED_VARIANT))
-            .worker(worker.clone())
             .build();
     TrackSource::Config(Box::new(cfg))
 }
@@ -173,7 +171,8 @@ enum Trigger {
     serial,
     timeout(Duration::from_secs(60)),
     hang_timeout_secs(1),
-    tracing("kithara_hls=debug,kithara_stream=debug,kithara_audio=debug,kithara_queue=debug")
+    tracing("kithara_hls=debug,kithara_stream=debug,kithara_audio=debug,kithara_queue=debug"),
+    platform = all,
 )]
 #[case::size_withheld(GateMode { withhold_head: true, withhold_body: false })]
 #[case::size_and_body_withheld(GateMode { withhold_head: true, withhold_body: true })]
@@ -225,9 +224,8 @@ async fn run_case(gated_source: (CreatedHls, SegmentGateHandle), mode: GateMode)
         })
         .build();
     let downloader = Downloader::new(
-        DownloaderConfig::for_client(HttpClient::new(
+        DownloaderConfig::for_client(TestServerHelper::shared_client(
             NetOptions::default(),
-            pools.clone(),
             CancelToken::never(),
         ))
         .runtime(kithara::platform::tokio::runtime::Handle::current())
@@ -238,9 +236,9 @@ async fn run_case(gated_source: (CreatedHls, SegmentGateHandle), mode: GateMode)
 
     // Track 0 = the gated HLS track. Track 1 = a second HLS track so a forward
     // auto-advance has somewhere to land (observable as current_index 0 -> 1).
-    let target = build_hls_source(&master, &downloader, &store, &harness.worker);
+    let target = build_hls_source(&master, &downloader, &store);
     let target_src = kithara::platform::sync::Arc::from(master.as_str());
-    let next = build_hls_source(&master, &downloader, &store, &harness.worker);
+    let next = build_hls_source(&master, &downloader, &store);
     let queue = harness
         .host
         .insert_control(Queue::new(

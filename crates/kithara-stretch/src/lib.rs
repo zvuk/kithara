@@ -14,7 +14,7 @@ mod kind;
 pub use kind::{BackendCapabilities, StretchKind};
 
 mod factory;
-pub use factory::{build_engine, build_varispeed_engine};
+pub use factory::{backend_capabilities, build_engine, build_varispeed_engine};
 
 mod backends;
 
@@ -29,3 +29,7 @@ pub use elastic::{
 #[cfg(test)]
 pub(crate) use kithara_test_utils::bufpool as test_pools;
 mod consts;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

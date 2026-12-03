@@ -11,29 +11,32 @@
 //! `wasm-bindgen-test` picks its thread from a link-section flag that covers a
 //! whole binary, and `kithara::test` sets that flag to a dedicated worker. The
 //! product web session opens its `AudioContext` on the main thread only, so its
-//! tests get a binary whose flag says so and open one session at a time.
+//! tests get a binary whose flag says so and run through one locally owned
+//! browser session with explicit teardown.
 
 use std::num::NonZeroU32;
 
 use kithara::{
     assets::{AssetStore, StorageBackend},
-    host::{
-        CrossfaderBus, Host, HostConfig, HostOwned, HostSettings, HostSettingsControl, Tap,
-        crossfader_gain, wasm,
-    },
+    host::{CrossfaderBus, Host, HostConfig, HostOwned, HostSettings, Tap, crossfader_gain, wasm},
     output::OutputGroup,
     platform::{
         sync::{
             Arc,
             atomic::{AtomicU32, AtomicU64, Ordering},
+            mpsc,
         },
         thread::{keep_worker_alive, spawn_named},
         time::{Duration, sleep},
         tokio::task,
     },
-    play::{MixTapWriter, PlayWorker, PlayWorkerConfig, PlayerFactory, ResourcePrep},
+    play::{
+        CrossfaderGain, DeckMixSettingsChange, MixTapWriter, PlayWorker, PlayWorkerConfig,
+        PlayerFactory, ResourcePrep,
+    },
     queue::{Queue, QueueConfig, Transition},
 };
+use kithara_command::When;
 use kithara_integration_tests::{
     TestServerHelper,
     bufpool_ext::{TestPools, pools},
@@ -47,7 +50,7 @@ use ringbuf::{
     HeapCons, HeapRb,
     traits::{Consumer, Split},
 };
-use wasm_bindgen::{JsCast, JsValue, closure::Closure, prelude::wasm_bindgen};
+use wasm_bindgen::{JsValue, prelude::wasm_bindgen};
 use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
 
 wasm_bindgen_test_configure!(run_in_browser);
@@ -65,6 +68,8 @@ const CHANNELS: usize = 2;
 /// Eight seconds of stereo headroom, so a frame that arrives late still finds
 /// the ring with room.
 const TAP_CAPACITY: usize = 8 * 44_100 * CHANNELS;
+/// The cadence the main-thread driver pumps the browser session at.
+const PUMP_INTERVAL: Duration = Duration::from_millis(16);
 /// The cadence the product Worker ticks its queue at.
 const WORKER_TICK: Duration = Duration::from_millis(100);
 /// How long the tap may take to carry its second of audio.
@@ -99,18 +104,33 @@ fn stage_name(stage: u64) -> &'static str {
 }
 
 /// One player on the fixture sine, owned by the Worker the wasm Host requires
-/// for insertion. It keeps ticking until the test's Host route closes.
-fn spawn_player_worker(sender: wasm::HostSender<TestPools>, stage: Arc<AtomicU64>) {
+/// for insertion. It keeps ticking until the test signals teardown or the Host
+/// closes.
+fn spawn_player_worker(
+    sender: wasm::HostSender<TestPools>,
+    stage: Arc<AtomicU64>,
+    outputs: OutputGroup,
+    stop: mpsc::Receiver<()>,
+    done: mpsc::Sender<()>,
+) {
     spawn_named("live-web-audio-player", move || {
         keep_worker_alive();
-        task::spawn(run_player_worker(sender, stage));
+        task::spawn(run_player_worker(sender, stage, outputs, stop, done));
     });
 }
 
 #[kithara_test_utils::kithara::hang_watchdog]
-async fn run_player_worker(sender: wasm::HostSender<TestPools>, stage: Arc<AtomicU64>) {
+async fn run_player_worker(
+    sender: wasm::HostSender<TestPools>,
+    stage: Arc<AtomicU64>,
+    outputs: OutputGroup,
+    stop: mpsc::Receiver<()>,
+    done: mpsc::Sender<()>,
+) {
     stage.store(1, Ordering::Relaxed);
     let mut host = wasm::remote_host(sender);
+    host.attach_outputs(Tap::Master, outputs)
+        .expect("install the mix tap");
     let region = pools();
     let worker = PlayWorker::new(PlayWorkerConfig::builder(region.clone()).build());
     let store = AssetStore::builder(region)
@@ -131,7 +151,7 @@ async fn run_player_worker(sender: wasm::HostSender<TestPools>, stage: Arc<Atomi
     control.play();
     stage.store(6, Ordering::Relaxed);
     let mut position = control.position_seconds();
-    while !control.is_closed() {
+    while !control.is_closed() && matches!(stop.try_recv(), Err(mpsc::TryRecvError::Empty)) {
         hang_tick!();
         sleep(WORKER_TICK).await;
         let current = control.position_seconds();
@@ -141,26 +161,30 @@ async fn run_player_worker(sender: wasm::HostSender<TestPools>, stage: Arc<Atomi
         }
     }
     stage.store(7, Ordering::Relaxed);
+    host.detach_outputs(Tap::Master)
+        .expect("detach the mix tap");
+    host.remove(&owner).expect("remove the deck from the Host");
+    let _ = done.send(());
 }
 
-/// One `requestAnimationFrame` turn, the cadence `tick_and_poll` documents.
-#[kithara::flash(io)]
 #[kithara_test_utils::kithara::hang_watchdog]
-async fn next_frame(window: &web_sys::Window) {
-    let promise = js_sys::Promise::new(&mut |resolve, _| {
-        let frame = Closure::once_into_js(move |_: JsValue| {
-            let _ = resolve.call0(&JsValue::NULL);
-        });
-        window
-            .request_animation_frame(frame.unchecked_ref())
-            .expect("schedule the next animation frame");
-    });
-    let mut budget = Duration::ZERO;
-    hang_park!(|remaining| budget = remaining);
-    kithara::platform::time::timeout(budget, wasm_bindgen_futures::JsFuture::from(promise))
-        .await
-        .expect("browser animation frame must arrive")
-        .expect("animation frame resolves");
+async fn finish_worker(
+    receiver: &wasm::HostReceiver<TestPools>,
+    stop: mpsc::Sender<()>,
+    done: mpsc::Receiver<()>,
+) {
+    let _ = stop.send(());
+    let deadline = js_sys::Date::now() + AUDIO_BUDGET_MS;
+    while js_sys::Date::now() < deadline {
+        hang_tick!();
+        wasm::tick_and_poll(receiver);
+        if !matches!(done.try_recv(), Err(mpsc::TryRecvError::Empty)) {
+            hang_reset!();
+            return;
+        }
+        sleep(PUMP_INTERVAL).await;
+    }
+    panic!("the Worker did not finish cleaning up before the deadline");
 }
 
 /// Append what the tap holds, starting the window at the first audible frame.
@@ -207,31 +231,23 @@ fn zero_crossing_hz(mono: &[f32], sample_rate: f64) -> f64 {
     periods * sample_rate / span
 }
 
-#[wasm_bindgen_test]
 #[kithara_test_utils::kithara::hang_watchdog]
-async fn live_web_audio_plays_at_session_rate() {
-    init_diagnostics();
-
-    let host: Host<TestPools> = Host::new(
-        HostConfig::builder()
-            .settings(HostSettings::builder().sample_rate(RATE).build())
-            .build(),
-    )
-    .expect("build the product web Host");
-    let (sender, receiver) = wasm::worker_host_channel(&host).expect("open the Worker route");
+async fn verify_single_deck_plays_at_session_rate(host: &Host<TestPools>) {
+    let (sender, receiver) = wasm::worker_host_channel(host).expect("open the Worker route");
 
     let (pcm_tx, mut pcm_rx) = HeapRb::<f32>::new(TAP_CAPACITY).split();
     let drops = Arc::new(AtomicU64::new(0));
     let mut outputs = OutputGroup::new();
     outputs.push(MixTapWriter::new(pcm_tx, Arc::clone(&drops)));
-    host.attach_outputs(Tap::Master, outputs)
-        .expect("install the mix tap");
-
     let stage = Arc::new(AtomicU64::new(0));
-    spawn_player_worker(sender, Arc::clone(&stage));
+    let (stop_tx, stop_rx) = mpsc::channel();
+    let (done_tx, done_rx) = mpsc::channel();
+    spawn_player_worker(sender, Arc::clone(&stage), outputs, stop_rx, done_tx);
 
-    let page = web_sys::window().expect("the browser main thread owns a window");
-    let document = page.document().expect("the runner page owns a document");
+    let document = web_sys::window()
+        .expect("the browser main thread owns a window")
+        .document()
+        .expect("the runner page owns a document");
     let target = usize::try_from(RATE.get()).unwrap() * CHANNELS;
     let mut window: Vec<f32> = Vec::with_capacity(target);
     let mut frames_pumped = 0u64;
@@ -245,7 +261,7 @@ async fn live_web_audio_plays_at_session_rate() {
         // interaction event, and the Worker installs that listener mid-run.
         let click = web_sys::Event::new("click").expect("build a click event");
         document.dispatch_event(&click).expect("dispatch the click");
-        next_frame(&page).await;
+        sleep(PUMP_INTERVAL).await;
         let previous = window.len();
         let collected = collect_tap(&mut pcm_rx, &mut window);
         tapped += collected;
@@ -255,7 +271,7 @@ async fn live_web_audio_plays_at_session_rate() {
         frames_pumped += 1;
         // A session that reported its rate and then stopped has lost its stream,
         // and waiting out the budget would report silence instead of the drop.
-        if session_is_live(&host) {
+        if session_is_live(host) {
             opened = true;
         } else if opened {
             break;
@@ -266,6 +282,8 @@ async fn live_web_audio_plays_at_session_rate() {
     let dropped = drops.load(Ordering::Relaxed);
     let stage = stage_name(stage.load(Ordering::Relaxed));
     let rates = host.output_sample_rate();
+    finish_worker(&receiver, stop_tx, done_rx).await;
+
     assert_eq!(
         (rates.requested, rates.measured),
         (RATE.get(), Some(RATE.get())),
@@ -376,17 +394,31 @@ fn open_deck(
     owner
 }
 
-fn spawn_deck_pair_worker(sender: wasm::HostSender<TestPools>, pair: Arc<DeckPair>) {
+fn spawn_deck_pair_worker(
+    sender: wasm::HostSender<TestPools>,
+    pair: Arc<DeckPair>,
+    outputs: OutputGroup,
+    stop: mpsc::Receiver<()>,
+    done: mpsc::Sender<()>,
+) {
     spawn_named("live-web-audio-decks", move || {
         keep_worker_alive();
-        task::spawn(run_deck_pair_worker(sender, pair));
+        task::spawn(run_deck_pair_worker(sender, pair, outputs, stop, done));
     });
 }
 
 #[kithara_test_utils::kithara::hang_watchdog]
-async fn run_deck_pair_worker(sender: wasm::HostSender<TestPools>, pair: Arc<DeckPair>) {
+async fn run_deck_pair_worker(
+    sender: wasm::HostSender<TestPools>,
+    pair: Arc<DeckPair>,
+    outputs: OutputGroup,
+    stop: mpsc::Receiver<()>,
+    done: mpsc::Sender<()>,
+) {
     pair.stage.store(1, Ordering::Relaxed);
     let mut host = wasm::remote_host(sender);
+    host.attach_outputs(Tap::Master, outputs)
+        .expect("install the mix tap");
     let region = pools();
     let worker = PlayWorker::new(PlayWorkerConfig::builder(region.clone()).build());
     let store = AssetStore::builder(region)
@@ -401,7 +433,7 @@ async fn run_deck_pair_worker(sender: wasm::HostSender<TestPools>, pair: Arc<Dec
 
     let mut applied = DeckPair::UNAPPLIED;
     let mut positions = [None; 2];
-    loop {
+    'tick: while matches!(stop.try_recv(), Err(mpsc::TryRecvError::Empty)) {
         hang_tick!();
         let requested = pair.requested.load(Ordering::Acquire);
         if requested != applied {
@@ -409,8 +441,9 @@ async fn run_deck_pair_worker(sender: wasm::HostSender<TestPools>, pair: Arc<Dec
             let levels = [CrossfaderBus::A, CrossfaderBus::B]
                 .map(|bus| crossfader_gain(bus, position).expect("a valid position"));
             for (deck, level) in decks.iter().zip(levels) {
+                let level = CrossfaderGain::checked(level).expect("a crossfader gain");
                 deck.control()
-                    .set_level(level)
+                    .mix(When::Next, DeckMixSettingsChange::Crossfader(level))
                     .expect("set the crossfader level");
             }
             if applied == DeckPair::UNAPPLIED {
@@ -424,8 +457,7 @@ async fn run_deck_pair_worker(sender: wasm::HostSender<TestPools>, pair: Arc<Dec
         }
         for ((deck, position), previous) in decks.iter().zip(&pair.positions).zip(&mut positions) {
             if deck.control().is_closed() {
-                pair.stage.store(3, Ordering::Relaxed);
-                return;
+                break 'tick;
             }
             let current = deck.control().position_seconds();
             if current != *previous {
@@ -437,6 +469,13 @@ async fn run_deck_pair_worker(sender: wasm::HostSender<TestPools>, pair: Arc<Dec
         }
         sleep(WORKER_TICK).await;
     }
+    pair.stage.store(3, Ordering::Relaxed);
+    host.detach_outputs(Tap::Master)
+        .expect("detach the mix tap");
+    for deck in &decks {
+        host.remove(deck).expect("remove the deck from the Host");
+    }
+    let _ = done.send(());
 }
 
 #[kithara_test_utils::kithara::hang_watchdog]
@@ -446,8 +485,10 @@ async fn hear(
     frames: usize,
     deadline: f64,
 ) -> Vec<f32> {
-    let page = web_sys::window().expect("the browser main thread owns a window");
-    let document = page.document().expect("the runner page owns a document");
+    let document = web_sys::window()
+        .expect("the browser main thread owns a window")
+        .document()
+        .expect("the runner page owns a document");
     let target = frames * CHANNELS;
     let mut window: Vec<f32> = Vec::with_capacity(target);
     while js_sys::Date::now() < deadline && window.len() < target {
@@ -455,7 +496,7 @@ async fn hear(
         wasm::tick_and_poll(receiver);
         let click = web_sys::Event::new("click").expect("build a click event");
         document.dispatch_event(&click).expect("dispatch the click");
-        next_frame(&page).await;
+        sleep(PUMP_INTERVAL).await;
         let previous = window.len();
         collect_tap(tap, &mut window);
         if window.len() > previous {
@@ -471,21 +512,17 @@ async fn until_applied(
     pair: &DeckPair,
     position: f32,
     deadline: f64,
-) {
-    let page = web_sys::window().expect("the browser main thread owns a window");
+) -> bool {
     while js_sys::Date::now() < deadline && !pair.is_applied(position) {
         hang_tick!();
         wasm::tick_and_poll(receiver);
-        next_frame(&page).await;
+        sleep(PUMP_INTERVAL).await;
     }
-    if pair.is_applied(position) {
+    let applied = pair.is_applied(position);
+    if applied {
         hang_reset!();
     }
-    assert!(
-        pair.is_applied(position),
-        "the Worker did not apply crossfader position {position} while it was {}",
-        pair.stage()
-    );
+    applied
 }
 
 fn tone_and_level(window: &[f32], measured: u32) -> (f64, f32) {
@@ -497,56 +534,55 @@ fn tone_and_level(window: &[f32], measured: u32) -> (f64, f32) {
     )
 }
 
-#[wasm_bindgen_test]
-async fn two_decks_in_one_host_follow_the_crossfader() {
-    init_diagnostics();
-
-    let host: Host<TestPools> = Host::new(
-        HostConfig::builder()
-            .settings(HostSettings::builder().sample_rate(RATE).build())
-            .build(),
-    )
-    .expect("build the product web Host");
-    let (sender, receiver) = wasm::worker_host_channel(&host).expect("open the Worker route");
+async fn verify_two_decks_follow_the_crossfader(host: &Host<TestPools>) {
+    let (sender, receiver) = wasm::worker_host_channel(host).expect("open the Worker route");
 
     let (pcm_tx, mut pcm_rx) = HeapRb::<f32>::new(TAP_CAPACITY).split();
     let drops = Arc::new(AtomicU64::new(0));
     let mut outputs = OutputGroup::new();
     outputs.push(MixTapWriter::new(pcm_tx, Arc::clone(&drops)));
-    host.attach_outputs(Tap::Master, outputs)
-        .expect("install the mix tap");
-
     let pair = Arc::new(DeckPair::new(0.0));
-    spawn_deck_pair_worker(sender, Arc::clone(&pair));
+    let (stop_tx, stop_rx) = mpsc::channel();
+    let (done_tx, done_rx) = mpsc::channel();
+    spawn_deck_pair_worker(sender, Arc::clone(&pair), outputs, stop_rx, done_tx);
     let deadline = js_sys::Date::now() + 2.0 * AUDIO_BUDGET_MS;
     let second = usize::try_from(RATE.get()).unwrap();
 
-    until_applied(&receiver, &pair, 0.0, deadline).await;
+    let applied_a = until_applied(&receiver, &pair, 0.0, deadline).await;
     let toward_a = hear(&receiver, &mut pcm_rx, second, deadline).await;
     let at_a = pair.positions();
 
     pair.requested.store(1.0_f32.to_bits(), Ordering::Release);
-    until_applied(&receiver, &pair, 1.0, deadline).await;
+    let applied_b = until_applied(&receiver, &pair, 1.0, deadline).await;
     let _ = pcm_rx.pop_iter().count();
     let toward_b = hear(&receiver, &mut pcm_rx, second, deadline).await;
     let at_b = pair.positions();
 
     let dropped = drops.load(Ordering::Relaxed);
     let rates = host.output_sample_rate();
+    let stage = pair.stage();
+    finish_worker(&receiver, stop_tx, done_rx).await;
+
+    assert!(
+        applied_a,
+        "the Worker did not apply crossfader position 0.0 while it was {stage}"
+    );
+    assert!(
+        applied_b,
+        "the Worker did not apply crossfader position 1.0 while it was {stage}"
+    );
     assert_eq!(
         (rates.requested, rates.measured),
         (RATE.get(), Some(RATE.get())),
-        "the session lost the rate it asked for while the Worker was {}",
-        pair.stage()
+        "the session lost the rate it asked for while the Worker was {stage}"
     );
     let measured = rates.output();
     for (label, window) in [("A", &toward_a), ("B", &toward_b)] {
         assert!(
             window.len() / CHANNELS >= second,
             "toward {label} the tap carried {} frames of {second}, {dropped} dropped, while the \
-             Worker was {}",
+             Worker was {stage}",
             window.len() / CHANNELS,
-            pair.stage()
         );
     }
     assert_eq!(dropped, 0, "tap dropped samples");
@@ -575,6 +611,22 @@ async fn two_decks_in_one_host_follow_the_crossfader() {
             at_b[deck]
         );
     }
+}
+
+#[wasm_bindgen_test]
+async fn live_web_audio_session_plays_at_rate_and_crossfades() {
+    init_diagnostics();
+
+    let host: Host<TestPools> = Host::new(
+        HostConfig::builder(pools())
+            .settings(HostSettings::builder().sample_rate(RATE).build())
+            .build(),
+    )
+    .expect("build the product web Host");
+
+    verify_single_deck_plays_at_session_rate(&host).await;
+    verify_two_decks_follow_the_crossfader(&host).await;
+    drop(host);
 }
 
 /// A diagnostic that spans several `String.fromCharCode` calls and puts a

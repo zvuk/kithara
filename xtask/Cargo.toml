@@ -24,6 +24,8 @@ path = "bin/fake-tool/main.rs"
 default = ["cli"]
 cli = [
     "dep:kithara-devtools",
+    "dep:kithara-test-args",
+    "dep:syn",
     "dep:anyhow",
     "dep:base64",
     "dep:cargo_metadata",
@@ -34,8 +36,7 @@ cli = [
     "dep:filetime",
     "dep:fs4",
     "dep:glob",
-    "dep:hex",
-    "dep:humantime",
+    "dep:time",
     "dep:plist",
     "dep:regex",
     "dep:reqwest",
@@ -43,7 +44,6 @@ cli = [
     "dep:rustdoc-types",
     "dep:serde",
     "dep:serde_yaml_ng",
-    "dep:sha2",
     "dep:signal-hook",
     "dep:tiny_http",
     "dep:toml",
@@ -54,6 +54,7 @@ cli = [
 
 [dependencies]
 kithara-devtools = { workspace = true, optional = true }
+kithara-test-args = { workspace = true, optional = true }
 
 anyhow = { workspace = true, optional = true }
 base64 = { workspace = true, optional = true }
@@ -65,8 +66,7 @@ fieldwork = { workspace = true, optional = true }
 filetime = { workspace = true, optional = true }
 fs4 = { workspace = true, optional = true }
 glob = { workspace = true, optional = true }
-hex = { workspace = true, optional = true }
-humantime = { workspace = true, optional = true }
+hex = { workspace = true }
 plist = { workspace = true, optional = true }
 regex = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true, features = ["blocking", "form", "json", "rustls"] }
@@ -75,9 +75,11 @@ rustdoc-types = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true }
 serde_yaml_ng = { workspace = true, optional = true }
-sha2 = { workspace = true, optional = true }
+sha2 = { workspace = true }
 signal-hook = { workspace = true, optional = true }
+syn = { workspace = true, optional = true, features = ["visit"] }
 tempfile = { workspace = true }
+time = { workspace = true, optional = true }
 tiny_http = { workspace = true, optional = true }
 toml = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
@@ -85,9 +87,10 @@ tracing-subscriber = { workspace = true, optional = true }
 uniffi_bindgen = { workspace = true, optional = true }
 
 # The descriptor ceiling this raises is a Unix concept; Windows hands out
-# handles from a pool with no per-process limit to lift.
+# handles from a pool with no per-process limit to lift. A lane's report is
+# read through the directory descriptors held since its capture began.
 [target.'cfg(unix)'.dependencies]
-nix = { workspace = true }
+nix = { workspace = true, features = ["dir", "fs"] }
 socket2 = { workspace = true }
 
 # kache names its Windows daemon pipe after a BLAKE3 hash of the socket path.
@@ -132,6 +135,10 @@ required-features = ["cli"]
 
 [[test]]
 name = "portable_policy"
+required-features = ["cli"]
+
+[[test]]
+name = "measure_child"
 required-features = ["cli"]
 
 [[test]]

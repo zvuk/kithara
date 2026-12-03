@@ -3,34 +3,32 @@
 use std::{
     collections::{BTreeMap, HashMap},
     fs::{File, OpenOptions},
-    io::{self, ErrorKind},
+    io::{self, Error, ErrorKind},
     path::{Path, PathBuf},
 };
 
 use arc_swap::ArcSwap;
 use kithara_bufpool::ByteBuffer;
-use kithara_platform::sync::{Arc, Mutex};
-use kithara_storage::StorageError;
-use rkyv::rancor::Error;
+use kithara_platform::sync::Arc;
 use same_file::Handle;
 
 use super::core::{AssetTree, Availability, AvailabilityIndex, Entry, InnerIndex};
 use crate::{
-    error::{AssetsError, AssetsResult},
+    error::AssetsResult,
     index::persistence::{
-        IndexFile,
+        FlushHub, IndexFile, flush_source, read_archived,
         schema::{AssetAvailabilityFile, AvailabilityFile, ResourceAvailabilityFile},
+        write_record,
     },
 };
 
-pub(super) struct AvailabilityPersist {
-    file: IndexFile,
-    /// One writer at a time for `availability.bin`: the snapshot and the
-    /// atomic rename that publishes it are one step.
-    writing: Mutex<()>,
-}
-
 impl AvailabilityIndex {
+    /// Bind this aggregate to a [`FlushHub`] for coordinated flushing.
+    /// Called once per `AssetStore` build; subsequent calls are no-ops.
+    pub(crate) fn attach_to(&self, hub: &Arc<FlushHub>) {
+        self.inner.attach_to(hub);
+    }
+
     /// Enable disk persistence rooted at `path`. Hydrates the in-memory
     /// aggregate from the existing on-disk snapshot (if any). Idempotent.
     ///
@@ -41,27 +39,30 @@ impl AvailabilityIndex {
         if let Err(e) = self.load_from(&file, &mut buffer) {
             tracing::debug!("read existing availability.bin failed: {e}");
         }
-        let _ = self.inner.persist.set(AvailabilityPersist {
-            file,
-            writing: Mutex::new(()),
-        });
+        self.inner.persist_to(file, InnerIndex::write_manifest);
+    }
+
+    /// Force a synchronous flush. Routes through [`FlushHub::flush_now`]
+    /// when a hub is attached, or runs the inline serialise+write path
+    /// otherwise.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the first per-source flush error encountered.
+    pub(crate) fn flush(&self) -> AssetsResult<()> {
+        if let Some(hub) = self.inner.hub() {
+            return hub.flush_now();
+        }
+        flush_source(&*self.inner, false, false).map(|_| ())
     }
 
     /// Load the availability index from a persistent resource.
     pub(crate) fn load_from(&self, file: &IndexFile, buf: &mut ByteBuffer) -> AssetsResult<()> {
-        file.read_into(buf)?;
-        if buf.is_empty() {
+        let Some(archived) =
+            read_archived::<crate::index::schema::ArchivedAvailabilityFile>(file, buf)?
+        else {
             return Ok(());
-        }
-
-        let archived =
-            match rkyv::access::<crate::index::schema::ArchivedAvailabilityFile, Error>(buf) {
-                Ok(archived) => archived,
-                Err(e) => {
-                    tracing::debug!("Failed to validate availability index: {}", e);
-                    return Ok(());
-                }
-            };
+        };
 
         let mut loaded = AssetTree::new();
         for (root, asset_record) in archived.assets.iter() {
@@ -69,9 +70,9 @@ impl AvailabilityIndex {
 
             for (path, res_record) in asset_record.resources.iter() {
                 let mut avail = Availability::default();
-                res_record.ranges.iter().for_each(|r| {
+                for r in res_record.ranges.iter() {
                     avail.insert(r.0.to_native()..r.1.to_native());
-                });
+                }
 
                 let final_len: Option<u64> = res_record.final_len.as_ref().map(|l| l.to_native());
 
@@ -95,10 +96,10 @@ impl AvailabilityIndex {
     }
 
     /// Persist the aggregate index to a caller-supplied index file. Used by the cross-instance roundtrip tests; the
-    /// production flush path goes through [`super::Flushable::flush`].
+    /// production flush path goes through [`flush_source`].
     #[cfg(test)]
     pub(crate) fn persist_to(&self, file: &IndexFile) -> AssetsResult<()> {
-        write_aggregate(&snapshot_aggregate(&self.inner), file, false)
+        write_record(file, &snapshot_aggregate(&self.inner.state), false)
     }
 }
 
@@ -147,14 +148,10 @@ impl InnerIndex {
 
     /// Committed files are forced onto the medium before the manifest names them; reversed, a crash
     /// could leave the manifest vouching for bytes that never landed.
-    pub(super) fn flush_with_durability(&self, durable: bool) -> AssetsResult<()> {
-        let Some(p) = self.persist.get() else {
-            return Ok(());
-        };
-        let _writing = p.writing.lock();
+    pub(super) fn write_manifest(&self, file: &IndexFile, durable: bool) -> AssetsResult<()> {
         let index = snapshot_aggregate(self);
         self.barrier_pending_files(&index)?;
-        write_aggregate(&index, &p.file, durable)
+        write_record(file, &index, durable)
     }
 }
 
@@ -176,7 +173,7 @@ fn sync_selected_file(
             && record.ranges.iter().all(|(_, end)| *end <= synced_len)
     });
     if synced != canonical || synced_len != canonical_len || !extent_matches {
-        return Err(io::Error::other(format!(
+        return Err(Error::other(format!(
             "availability file changed during durability barrier: {}",
             path.display()
         )));
@@ -215,12 +212,6 @@ fn snapshot_aggregate(inner: &InnerIndex) -> AvailabilityFile {
     AvailabilityFile { assets, version: 1 }
 }
 
-fn write_aggregate(index: &AvailabilityFile, file: &IndexFile, durable: bool) -> AssetsResult<()> {
-    let bytes = rkyv::to_bytes::<Error>(index)
-        .map_err(|e| AssetsError::Storage(StorageError::Failed(e.to_string())))?;
-    file.write(&bytes, durable)
-}
-
 #[cfg(test)]
 mod tests {
     use std::{fs, ops::Range};
@@ -234,7 +225,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::{index::ScopedAvailabilityObserver, layout::ResourceKey};
+    use crate::{error::AssetsError, index::ScopedAvailabilityObserver, layout::ResourceKey};
 
     struct CheckpointOnCommit {
         observer: Arc<ScopedAvailabilityObserver>,
@@ -432,11 +423,11 @@ mod tests {
         let resource = open_observed_resource(canonical.clone(), index.clone(), key);
         resource.write_at(0, b"payload").unwrap();
         resource.commit(Some(7)).unwrap();
-        let selected = snapshot_aggregate(&index.inner);
+        let selected = snapshot_aggregate(&index.inner.state);
         let opened = OpenOptions::new().write(true).open(&canonical).unwrap();
 
         resource.reactivate().unwrap();
-        let replacement = vec![0xAB; final_len];
+        let replacement = vec![0xab; final_len];
         resource.write_at(0, &replacement).unwrap();
         resource.commit(Some(final_len as u64)).unwrap();
         assert_eq!(fs::read(&canonical).unwrap(), replacement);
@@ -463,15 +454,15 @@ mod tests {
         resource.write_at(0, b"payload").unwrap();
         resource.commit(Some(7)).unwrap();
         index.flush().unwrap();
-        let selected = snapshot_aggregate(&index.inner);
+        let selected = snapshot_aggregate(&index.inner.state);
         let previous = fs::read(&manifest).unwrap();
 
         resource.reactivate().unwrap();
-        resource.write_at(0, &vec![0xAB; final_len]).unwrap();
+        resource.write_at(0, &vec![0xab; final_len]).unwrap();
         resource.commit(Some(final_len as u64)).unwrap();
         assert_eq!(fs::metadata(&canonical).unwrap().len(), final_len as u64);
 
-        assert!(index.inner.barrier_pending_files(&selected).is_err());
+        assert!(index.inner.state.barrier_pending_files(&selected).is_err());
         assert_eq!(fs::read(&manifest).unwrap(), previous);
         index.flush().unwrap();
 

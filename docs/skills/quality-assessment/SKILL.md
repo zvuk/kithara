@@ -1,143 +1,85 @@
 ---
 name: quality-assessment
-description: "Build and interpret evidence-backed repository quality assessments for a Rust workspace, crate, or canonical module. Use when asked for code health, architecture complexity, refactor signals, technical-debt status, a full or deep analysis, comparison with an earlier report, or a decision-oriented report that combines architecture, similarity, lint baselines, CRAP, Quality Lab, tests, dependencies, concurrency, performance, and platform evidence."
+description: Use when building or interpreting repository quality assessments with just quality assess for crates or modules.
+metadata:
+  author: kithara-team
+  version: "1.0.0"
+  tags:
+    - kithara
+    - quality
+    - architecture
+    - assessment
 ---
 
 # Quality Assessment
 
-Build the deterministic repository assessment first, then add source-aware
-interpretation. Keep the tool verdict and agent interpretation separate.
+Produce deterministic workspace, crate, or module health assessments via `just quality assess` and separate verified tool telemetry from agent interpretation.
 
-## Select the command
+## Purpose
 
-Use the exact route below. Never spend time discovering it with `just --list`.
+Use this skill when asked for code health, architecture complexity, duplication signals, technical debt status, deep analyzer sweeps, or comparisons against an earlier assessment.
 
-```text
-just quality assess [OPTIONS]
-```
+Do not use this skill merely to strip redundant comments in a diff (use `code-hygiene`) or run a quick commit check (`just lint fast`).
 
-Map the request to options:
+## Prerequisites
 
-| Request | Options |
-| --- | --- |
-| Production workspace, normal health report | no options |
-| Every workspace surface, including integration tests and tooling | `--profile complete` |
-| Rare heavyweight analyzers, coverage/CRAP, perf, concurrency, and platforms | `--depth deep` |
-| One crate | `--crate <cargo-package>` |
-| One module subtree | `--module <cargo-package>::<module-path>` |
-| Compare with an earlier assessment | `--baseline <assessment.json-or-directory>` |
-| Re-render only from existing compatible artifacts | `--reuse-existing` |
+- Canonical Kithara checkout with `just` and compiled `xtask` / `kithara-devtools`.
+- Codex UI metadata in `agents/openai.yaml` displays this skill cleanly in Codex pickers; keep frontmatter `name` synchronized with the directory name.
 
-Interpret "full", "deep", or "all tools" as `--depth deep`. Add
-`--profile complete` only when the user asks for the entire workspace,
-integration tests, test utilities, xtask/devtools, or every source surface.
-An explicitly selected crate or module is included even if project defaults
-normally exclude it.
+## Instructions
 
-Do not use `--reuse-existing` for a requested fresh or deep analysis. It is for
-an explicit artifact-only request or a deliberate re-render.
+### 1. Map the request to exact `just quality assess` options
 
-Project policy marks workspace-wide `cargo-mutants` as `not-applicable`.
-Never run it automatically. If mutation testing is explicitly requested,
-require a bounded crate or module scope first.
+Never spend turns discovering subcommands with `just --list`. Map directly:
 
-## Build and verify the assessment
+| Scope / depth requested | Options |
+|---|---|
+| Standard production health report | *(no options)* |
+| Full workspace incl. integration tests and tooling | `--profile complete` |
+| Deep heavyweight analyzers, CRAP, perf, concurrency, platforms | `--depth deep` |
+| Single crate | `--crate <cargo-package>` |
+| Single module subtree | `--module <cargo-package>::<module-path>` |
+| Delta against previous report | `--baseline <assessment.json-or-dir>` |
+| Render from existing compatible artifacts only | `--reuse-existing` |
 
-1. Confirm the exact checkout and worktree before running anything.
-1. Run the mapped `just quality assess` command and retain the printed report
-  path.
+- Interpret `"full"`, `"deep"`, or `"all tools"` as `--depth deep`; add `--profile complete` only when tests, tooling, or all workspace surfaces are explicitly requested.
+- Never auto-run workspace-wide `cargo-mutants` (`not-applicable` by policy; bounded crate/module only if requested).
 
-- Standard runs portable gates as separate attributable stages.
-- Deep runs the full health pipeline and every applicable configured
-  heavyweight stage.
+### 2. Execute and verify artifacts
 
-1. Read `manifest.json` in the same directory first.
+1. Confirm checkout path/worktree and run `just quality assess <OPTIONS>`.
+1. Read `manifest.json` in the printed output directory first:
 
-- `complete`: continue.
-- `partial`: report the broken stages from `stages/*.json` and their logs;
-  do not make a complete health claim.
+- `complete`: all required stages succeeded.
+- `partial`: report every failing stage in `stages/*.json` + logs; never claim complete health.
 
-1. Read `assessment.json` for exact values and `assessment.md` for the
-  decision-oriented view.
-1. Verify the tool coverage matrix. Every relevant tool must be classified as
-  `executed`, `reused`, `covered-by`, `not-applicable`, or `evidence-gap`.
-  Never silently omit a gap.
-1. Follow evidence links to the canonical owner instead of recomputing its
-  metric:
+1. Read `assessment.json` for exact values and `assessment.md` for summary findings; inspect canonical artifact owners (`target/architecture/<revision>/`, `target/similarity/<revision>/`, `target/health-report.md`, `target/quality-report.md`, `target/quality-lab/<revision>/`, `stages/`, `logs/`).
+1. Verify tool coverage classification (`executed`, `reused`, `covered-by`, `not-applicable`, `evidence-gap`) without omitting gaps. Do not claim that a committed SHA artifact covers dirty uncommitted edits—revisions embed a working-tree digest.
 
-- architecture: `target/architecture/<revision>/`;
-- similarity: `target/similarity/<revision>/`;
-- health and test structure: `target/health-report.md` and
-  `target/quality-report.md`;
-- heavyweight analyzers and CRAP:
-  `target/quality-lab/<revision>/`;
-- stage commands and logs: the assessment's `stages/` and `logs/`.
+### 3. Interpret verdicts strictly
 
-The assessment revision includes a content/diff digest for a dirty worktree.
-Do not claim that a committed Cha artifact covers dirty content. Trust the
-assessment coverage status. Do not treat an unversioned global report as
-current merely because it exists; fresh declared artifacts must be created or
-updated by their stage.
+- Workspace refactor threshold: `100` debt units; crate/module threshold: `max(1, ceil(100 * scope_LOC / workspace_LOC))`. Target debt is `0`; any baseline increase is a regression.
+- `refactor` requires a hard invariant violation, threshold/regression breach, or independent two-tool corroboration at the same location (`ACI` or similarity alone only yields `investigate`).
+- Lead reports with: deterministic verdict & status, scope/revision, debt vs threshold/delta, corroborated hotspots, top architecture contours, smallest refactor boundaries, evidence gaps, and a separate **Agent Interpretation** section.
 
-## Interpret the deterministic verdict
+## Examples
 
-Existing arch/style/idioms baseline entries are technical debt, not accepted
-quality. The target is zero.
+- **Should trigger — single-crate deep health check**:
+  User: *"Run a deep quality assessment on `kithara-hls` compared with last week's report."*
+  Command: `just quality assess --crate kithara-hls --depth deep --baseline <prev-assessment.json>`
+- **Should trigger — complete workspace incl. tests & xtask**:
+  User: *"Assess full workspace code health including integration tests and tooling."*
+  Command: `just quality assess --profile complete`
+- **Should NOT trigger — diff-only comment cleanup**:
+  *"Clean up AI comments in my current diff"* -> invoke `code-hygiene`.
 
-- Workspace refactor threshold: 100 debt units.
-- Crate/module threshold:
-  `max(1, ceil(100 * scope_LOC / workspace_LOC))`.
-- Any baseline growth is a debt regression.
-- A hard invariant, a debt threshold/regression, or corroboration at the same
-  source location by two independent tools can produce `refactor`.
-- A single diagnostic tool produces `investigate`, not proof that a refactor is
-  correct.
-- `evidence-gap` means evidence must be restored before a health claim.
-- `stable-with-debt` means the scope is below its proportional threshold, not
-  that the debt may grow.
-- `healthy` requires zero debt and complete applicable evidence.
+## Limitations
 
-ACI and its component metrics are diagnostic. Do not invent an ACI threshold or
-turn one high score into a gate. Use ACI to rank contours, then corroborate with
-cycles, ownership, propagation, similarity, lint debt, CRAP, test failures, or
-another independent signal.
+- `--reuse-existing` refuses stale or unversioned reports when source or dirty diffs no longer match the artifact digest.
+- Do not modify lint baselines, refactor production code, or commit changes unless explicitly asked after presenting the assessment.
 
-Similarity scores are candidates, not behavioral equivalence. Check the
-reported type substitutions, caveats, field matches, shared behavior, and real
-source before proposing merge, composition, or generic extraction.
+## Troubleshooting
 
-## Deep contextual analysis
-
-When the user requests deep analysis, do more than repeat the generated
-Markdown:
-
-1. Start from the highest-debt files, highest-ACI contours, hard invariants,
-  baseline regressions, CRAP risks, and independently corroborated locations.
-1. Inspect the top ambiguous source locations and their canonical owner,
-  callers, owned resources, data flow, and public boundary.
-1. Prefer a bounded refactor boundary where multiple signals overlap.
-1. Distinguish a confirmed issue from an inference, and name the evidence for
-  each conclusion.
-1. Use the complete tool coverage matrix, including baseline findings. Missing
-  or skipped tools are part of the result.
-
-Do not update lint baselines, edit production code, start a refactor, commit, or
-push unless the user explicitly requests that next action.
-
-## Report back
-
-Lead with:
-
-1. deterministic tool verdict and assessment status;
-1. scope/profile/depth and revision;
-1. debt versus threshold and baseline delta;
-1. hard invariants and corroborated hotspots;
-1. highest architecture contours and the metrics that make them worth
-  inspecting;
-1. the smallest useful refactor boundaries;
-1. evidence gaps or broken stages;
-1. a separate section labelled as agent interpretation.
-
-Link the assessment report, its JSON, the relevant Mermaid architecture page,
-and the canonical source artifacts. Preserve the distinction between an
-automatic signal and a source-level judgment.
+- **`manifest.json` reports `partial` status**: Open the failed `stages/*.json` and referenced log files immediately; report the broken stage as an `evidence-gap` rather than extrapolating missing metrics.
+- **Missing deep analyzer tools (`cargo-geiger`, `lockbud`, `similarity-rs`)**: Verify pinned versions in `.config/ci-pins.toml` and `just tooling` setup before re-running `--depth deep`.
+- **Stale digest on dirty worktree**: Clean unrelated untracked scratch files or omit `--reuse-existing` so `just quality assess` computes a fresh dirty-tree revision digest.

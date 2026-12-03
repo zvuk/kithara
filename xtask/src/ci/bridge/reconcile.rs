@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
     path::Path,
 };
@@ -9,14 +9,15 @@ use kithara_devtools::lock::{FileLock, Wait};
 use tracing::{info, warn};
 
 use super::{
-    api::{Github, Gitlab},
-    checks,
-    command::BridgeConfig,
+    api::{Github, Gitlab, Run},
+    checks::{self, GitlabTarget},
+    command::{BridgeConfig, TrustedAuthors},
     git::{GitRepo, Judged},
-    ledger::{DefaultBranchStatus, Ledger, LedgerEntry},
+    intersection::{self, Workspace},
+    ledger::{DefaultBranchStatus, Latest, Ledger, LedgerEntry},
     model::{
         Branches, Direction, PipelineObservation, PullRequest, Scope, VerificationState,
-        direction_for, validate_sha,
+        direction_for, simple_repository, validate_sha,
     },
 };
 use crate::ci::run::PipelineKind;
@@ -37,6 +38,9 @@ struct VerificationAttempt<'a> {
     attempt: u64,
     scope: Scope,
     config: &'a BridgeConfig,
+    /// A draft's run whose pull request turned ready: a pass leaves the
+    /// full run of the same merge to follow, not a verdict.
+    ready_follows: bool,
 }
 
 /// A verification an open pull request stands on: its head, the base it is
@@ -57,6 +61,190 @@ impl LiveVerification {
             && reference.contains(abbreviate(&self.base_sha))
             && reference.contains(&format!("/{}-", attempt_name(Scope::Draft)))
                 == (self.scope == Scope::Draft)
+    }
+}
+
+/// Quarantine branches protected from sweeping on this tick.
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum LiveRef {
+    Exact(LiveVerification),
+    /// Kept when trust resolution hit a JSON `404` on a GitLab variable so a
+    /// temporary missing variable blocks new runs without cancelling live refs.
+    PreservedHead(String),
+}
+
+impl LiveRef {
+    fn names(&self, reference: &str) -> bool {
+        match self {
+            Self::Exact(verification) => verification.names(reference),
+            Self::PreservedHead(head_sha) => reference.contains(abbreviate(head_sha)),
+        }
+    }
+}
+
+struct JudgeInput<'a> {
+    pull: &'a PullRequest,
+    verified_base: Option<String>,
+    base_sha: &'a str,
+    trusted: &'a TrustedAuthors,
+    trusted_shas: &'a BTreeSet<&'a str>,
+}
+
+#[derive(Clone, Copy)]
+struct StartAttempt<'a> {
+    pull: &'a PullRequest,
+    base_sha: &'a str,
+    entry: &'a LedgerEntry,
+    attempt: &'a VerificationAttempt<'a>,
+}
+
+#[derive(Clone, Copy)]
+struct VerifyOptions<'a> {
+    target_sha: &'a str,
+    source_failed: bool,
+}
+
+trait PullBridge {
+    type Source;
+
+    fn config(&self) -> &BridgeConfig;
+    fn open_pull_requests(&self) -> Result<Vec<PullRequest>>;
+    fn resolve_trusted_authors(&self) -> Result<TrustedAuthors>;
+    fn observe_source(&self, pull: &PullRequest) -> (bool, Self::Source);
+    fn report_review_size(&self, pull: &PullRequest, target_sha: &str) -> Result<()>;
+    fn report_status(&self, sha: &str, state: &str, detail: &str, url: Option<&str>) -> Result<()>;
+    fn report_pull_checks(
+        &self,
+        pull: &PullRequest,
+        source: Self::Source,
+        target: GitlabTarget,
+        scope: Scope,
+    ) -> Result<()>;
+    fn workspace(&self, commit: &str) -> Result<Workspace>;
+    fn moved_paths(&self, from: &str, to: &str) -> Result<Vec<String>>;
+    fn pull_paths(&self, base: &str, head: &str) -> Result<Vec<String>>;
+    fn fetch_pull_head(&self, pull_number: u64, head_sha: &str) -> Result<()>;
+    fn judged_commit(&self, base: &str, head: &str) -> Result<Judged>;
+    fn tree_of(&self, commit: &str) -> Result<String>;
+    fn push_gitlab(&self, commit: &str, reference: &str) -> Result<()>;
+    fn dispatch_ci(&self, repository: &str, branch: &str, expected_sha: &str) -> Result<()>;
+    fn failed_downstream_jobs(&self, pipeline_id: u64) -> Result<Vec<String>>;
+    fn unpassed_downstream_jobs(&self, pipeline_id: u64) -> Result<Vec<String>>;
+    fn pipeline_observation(
+        &self,
+        pipeline_id: u64,
+        kind: PipelineKind,
+    ) -> Result<PipelineObservation>;
+    fn verification_pipelines(
+        &self,
+        reference: &str,
+        head_sha: &str,
+        base_sha: &str,
+    ) -> Result<Vec<u64>>;
+    fn create_pipeline(&self, reference: &str, key: (&str, &str), run: Run<'_>) -> Result<u64>;
+    fn cancel_pipelines(&self, reference: &str) -> Result<()>;
+    fn gitlab_quarantine_refs(&self) -> Result<Vec<String>>;
+    fn delete_gitlab(&self, refs: &[&str]) -> Result<()>;
+}
+
+impl PullBridge for Bridge {
+    type Source = checks::SourceCi;
+
+    fn config(&self) -> &BridgeConfig {
+        &self.config
+    }
+
+    delegate::delegate! {
+        to self.github {
+            fn open_pull_requests(&self) -> Result<Vec<PullRequest>>;
+            fn report_status(&self, sha: &str, state: &str, detail: &str, url: Option<&str>) -> Result<()>;
+            fn dispatch_ci(&self, repository: &str, branch: &str, expected_sha: &str) -> Result<()>;
+        }
+        to self.repo {
+            fn workspace(&self, commit: &str) -> Result<Workspace>;
+            fn moved_paths(&self, from: &str, to: &str) -> Result<Vec<String>>;
+            fn pull_paths(&self, base: &str, head: &str) -> Result<Vec<String>>;
+            fn judged_commit(&self, base: &str, head: &str) -> Result<Judged>;
+            fn tree_of(&self, commit: &str) -> Result<String>;
+        }
+        to self.gitlab {
+            #[expr($?.failed())]
+            #[call(downstream_jobs)]
+            fn failed_downstream_jobs(&self, pipeline_id: u64) -> Result<Vec<String>>;
+            #[expr($?.unpassed())]
+            #[call(downstream_jobs)]
+            fn unpassed_downstream_jobs(&self, pipeline_id: u64) -> Result<Vec<String>>;
+            fn pipeline_observation(
+                &self,
+                pipeline_id: u64,
+                kind: PipelineKind,
+            ) -> Result<PipelineObservation>;
+            fn verification_pipelines(
+                &self,
+                reference: &str,
+                head_sha: &str,
+                base_sha: &str,
+            ) -> Result<Vec<u64>>;
+            fn cancel_pipelines(&self, reference: &str) -> Result<()>;
+        }
+    }
+
+    fn resolve_trusted_authors(&self) -> Result<TrustedAuthors> {
+        TrustedAuthors::resolve(&self.config.trusted_authors, |key| {
+            self.gitlab.project_variable(key)
+        })
+    }
+
+    fn observe_source(&self, pull: &PullRequest) -> (bool, Self::Source) {
+        let source = checks::SourceCi::observe(&self.github, pull);
+        (source.failed(), source)
+    }
+
+    fn report_review_size(&self, pull: &PullRequest, target_sha: &str) -> Result<()> {
+        let review_lines = self
+            .repo
+            .fetch_pull_head(&self.github, pull.number, &pull.head_sha)
+            .and_then(|()| self.repo.review_size(target_sha, &pull.head_sha));
+        self.github
+            .report_check_status(&pull.head_sha, &checks::review_size(&review_lines))?;
+        review_lines.map(|_| ())
+    }
+
+    fn report_pull_checks(
+        &self,
+        pull: &PullRequest,
+        source: Self::Source,
+        target: GitlabTarget,
+        scope: Scope,
+    ) -> Result<()> {
+        checks::report_pull(&self.github, &self.gitlab, pull, source, target, scope)
+    }
+
+    fn fetch_pull_head(&self, pull_number: u64, head_sha: &str) -> Result<()> {
+        self.repo
+            .fetch_pull_head(&self.github, pull_number, head_sha)
+    }
+
+    fn push_gitlab(&self, commit: &str, reference: &str) -> Result<()> {
+        self.repo.push_gitlab(&self.gitlab, commit, reference)
+    }
+
+    fn create_pipeline(
+        &self,
+        reference: &str,
+        (head_sha, base_sha): (&str, &str),
+        run: Run<'_>,
+    ) -> Result<u64> {
+        self.gitlab
+            .create_pipeline(reference, head_sha, base_sha, run)
+    }
+
+    fn gitlab_quarantine_refs(&self) -> Result<Vec<String>> {
+        self.repo.gitlab_quarantine_refs(&self.gitlab)
+    }
+
+    fn delete_gitlab(&self, refs: &[&str]) -> Result<()> {
+        self.repo.delete_gitlab(&self.gitlab, refs)
     }
 }
 
@@ -206,182 +394,550 @@ impl Bridge {
 
     fn verify_open_pulls(&self, base_sha: &str) -> Result<()> {
         let ledger = Ledger::new(&self.config.state_dir)?;
-        let pulls = self.github.open_pull_requests()?;
-        let mut live = Vec::with_capacity(pulls.len());
-        for pull in &pulls {
-            let verified_base =
-                verification_base(pull.scope, ledger.latest_base(&pull.head_sha)?, base_sha);
-            if let Err(error) = self.verify_pull(&ledger, pull, &verified_base, base_sha) {
-                warn!(
-                    pull_number = pull.number,
-                    head_sha = %pull.head_sha,
-                    base_sha = %verified_base,
-                    %error,
-                    "GitLab verification tick failed without changing its verdict"
-                );
-            }
-            let entry = ledger.get(&pull.head_sha, &verified_base)?;
-            let scope = entry.as_ref().map_or(pull.scope, |entry| entry.scope);
-            if let Err(error) = checks::report_pull(
-                &self.github,
-                &self.gitlab,
-                pull,
-                entry.as_ref().and_then(|entry| entry.pipeline_id),
-                scope,
-            ) {
-                warn!(
-                    pull_number = pull.number,
-                    head_sha = %pull.head_sha,
-                    %error,
-                    "pull-request job statuses could not be published"
-                );
-            }
-            live.push(LiveVerification {
-                head_sha: pull.head_sha.clone(),
-                base_sha: verified_base,
-                scope,
-            });
-        }
-        if let Err(error) = sweep_quarantine_refs(
-            &live,
-            || self.repo.gitlab_quarantine_refs(&self.gitlab),
-            |reference| self.gitlab.cancel_pipelines(reference),
-            |refs| self.repo.delete_gitlab(&self.gitlab, refs),
-        ) {
-            warn!(
-                %base_sha,
-                %error,
-                "verification branches left behind by a moved base were not removed"
-            );
-        }
-        Ok(())
+        verify_open_pulls_with(self, &ledger, base_sha)
     }
+}
 
-    fn verify_pull(
-        &self,
-        ledger: &Ledger,
-        pull: &PullRequest,
-        base_sha: &str,
-        target_sha: &str,
-    ) -> Result<()> {
-        require_sha("GitHub pull request", &pull.head_sha)?;
-        let review_lines = self
-            .repo
-            .fetch_pull_head(&self.github, pull.number, &pull.head_sha)
-            .and_then(|()| self.repo.review_size(target_sha, &pull.head_sha));
-        self.github
-            .report_check_status(&pull.head_sha, &checks::review_size(&review_lines))?;
-        review_lines?;
-        // A trusted author answers for the CI configuration the same way they
-        // answer for the code, so their pull request is never rejected for
-        // touching it. For everyone else the rule stands, and a contributor who
-        // cannot open a GitLab merge request is not the one it is aimed at —
-        // see the follow-up in `model`.
-        let trusted = self
-            .config
-            .trusted_authors
-            .iter()
-            .any(|author| author == &pull.author);
-        let changed_controls = if trusted {
-            Vec::new()
-        } else {
-            self.repo
-                .weakening_control_paths(base_sha, &pull.head_sha)?
-        };
-        let entry = ledger.reserve(&pull.head_sha, base_sha, pull.scope)?;
-        if reject_control_changes(
-            pull.number,
-            &pull.head_sha,
-            &entry,
-            &changed_controls,
-            |sha, state, detail, url| self.github.report_status(sha, state, detail, url),
-            |attempt, detail| ledger.reject(&pull.head_sha, base_sha, attempt, detail),
-        )? {
-            return Ok(());
-        }
-        if entry.state != VerificationState::Testing && entry.pipeline_id.is_none() {
-            return Ok(());
-        }
+fn is_trusted_pull(pull: &PullRequest, trusted: &TrustedAuthors, target_repo: &str) -> bool {
+    trusted.contains(pull.author_id) && is_trusted_head_repository(pull, target_repo)
+}
 
-        let attempt = VerificationAttempt {
-            head_sha: &pull.head_sha,
-            base_sha,
-            attempt: entry.attempt,
-            scope: entry.scope,
-            config: &self.config,
-        };
-        let Some(pipeline_id) = entry.pipeline_id else {
-            let reference = quarantine_ref(&pull.head_sha, base_sha, entry.attempt, entry.scope);
-            // The base is merged in either way; trust decides only whether the
-            // pull request keeps its own CI configuration on top of it.
-            let judged = match self
-                .repo
-                .judged_commit(base_sha, &pull.head_sha, !trusted)?
-            {
-                Judged::Commit(judged) => judged,
-                Judged::Conflict => {
-                    return reject_unmergeable(
-                        pull.number,
-                        &pull.head_sha,
-                        base_sha,
-                        &entry,
-                        |sha, state, detail, url| {
-                            self.github.report_status(sha, state, detail, url)
-                        },
-                        |attempt, detail| ledger.reject(&pull.head_sha, base_sha, attempt, detail),
-                    );
-                }
-            };
-            self.repo.push_gitlab(&self.gitlab, &judged, &reference)?;
-            let discovered =
-                self.gitlab
-                    .verification_pipelines(&reference, &pull.head_sha, base_sha)?;
-            start_verification(
-                &attempt,
-                &discovered,
-                ledger.last_pass(&pull.head_sha, base_sha)?.as_deref(),
-                || {
-                    self.gitlab
-                        .create_pipeline(&reference, &pull.head_sha, base_sha, entry.scope)
-                },
-                |attempt, pipeline_id| {
-                    ledger.attach(&pull.head_sha, base_sha, attempt, pipeline_id)
-                },
-                |sha, state, detail, url| self.github.report_status(sha, state, detail, url),
-                |attempt, pipeline_id| {
-                    ledger.announce(&pull.head_sha, base_sha, attempt, pipeline_id)
-                },
-            )?;
-            return Ok(());
-        };
+fn is_trusted_head_repository(pull: &PullRequest, target_repo: &str) -> bool {
+    let Some(repository) = pull.head_repository.as_deref() else {
+        return false;
+    };
+    if !simple_repository(repository) {
+        return false;
+    }
+    (pull.head_is_base_repository && repository.eq_ignore_ascii_case(target_repo))
+        || pull.head_repository_owner_id == Some(pull.author_id)
+}
 
-        if !entry.announced {
-            let last_pass = ledger.last_pass(&pull.head_sha, base_sha)?;
-            self.github.report_status(
-                &pull.head_sha,
-                "pending",
-                &scoped(
-                    entry.scope,
-                    pending_description(&self.config.github_branch, base_sha, last_pass.as_deref()),
-                ),
-                Some(&self.config.gitlab_pipeline_url(pipeline_id)),
-            )?;
-            ledger.announce(&pull.head_sha, base_sha, entry.attempt, pipeline_id)?;
-            return Ok(());
-        }
-
-        observe_verification(
-            &attempt,
-            pipeline_id,
-            entry.state,
-            |id| self.gitlab.pipeline_observation(id, entry.scope.kind()),
-            |sha, state, detail, url| self.github.report_status(sha, state, detail, url),
-            |id, state, detail| {
-                ledger.finish(&pull.head_sha, base_sha, entry.attempt, id, state, detail)
-            },
-            |id| ledger.release(&pull.head_sha, base_sha, entry.attempt, id),
+fn untrusted_reason(pull: &PullRequest, trusted: &TrustedAuthors) -> String {
+    if !trusted.contains(pull.author_id) {
+        format!(
+            "GitLab verification skipped: author '{}' (id {}) is not in trusted_authors",
+            pull.author, pull.author_id
+        )
+    } else {
+        format!(
+            "GitLab verification skipped: head repository for '{}' is not trusted",
+            pull.author
         )
     }
+}
+
+fn verify_open_pulls_with<B: PullBridge>(
+    bridge: &B,
+    ledger: &Ledger,
+    base_sha: &str,
+) -> Result<()> {
+    let pulls = bridge.open_pull_requests()?;
+    let trusted = if pulls.is_empty() {
+        TrustedAuthors::default()
+    } else {
+        bridge.resolve_trusted_authors()?
+    };
+    let target_repo = &bridge.config().github_repo;
+    let trusted_shas: BTreeSet<&str> = pulls
+        .iter()
+        .filter(|pull| is_trusted_pull(pull, &trusted, target_repo))
+        .map(|pull| pull.head_sha.as_str())
+        .collect();
+    let mut workspace = None;
+    let live = judge_each(
+        &pulls,
+        |pull| {
+            if is_trusted_pull(pull, &trusted, target_repo) {
+                base_for(bridge, ledger, &mut workspace, pull, base_sha).map(Some)
+            } else {
+                Ok(None)
+            }
+        },
+        |pull, verified_base| {
+            judge_pull(
+                bridge,
+                ledger,
+                JudgeInput {
+                    pull,
+                    verified_base,
+                    base_sha,
+                    trusted: &trusted,
+                    trusted_shas: &trusted_shas,
+                },
+            )
+        },
+        |pull, error| {
+            warn!(
+                pull_number = pull.number,
+                head_sha = %pull.head_sha,
+                %error,
+                "GitLab verification tick failed without changing its verdict"
+            );
+        },
+    )?;
+    let Some(live) = live else {
+        return Ok(());
+    };
+    if let Err(error) = sweep_quarantine_refs(
+        &live,
+        || bridge.gitlab_quarantine_refs(),
+        |reference| bridge.cancel_pipelines(reference),
+        |refs| bridge.delete_gitlab(refs),
+    ) {
+        warn!(
+            %base_sha,
+            %error,
+            "verification branches left behind by a moved base were not removed"
+        );
+    }
+    Ok(())
+}
+
+fn judge_pull<B: PullBridge>(
+    bridge: &B,
+    ledger: &Ledger,
+    input: JudgeInput<'_>,
+) -> Result<Option<LiveRef>> {
+    let pull = input.pull;
+    let Some(verified_base) = input.verified_base else {
+        let live_ref = input
+            .trusted
+            .is_incomplete()
+            .then(|| LiveRef::PreservedHead(pull.head_sha.clone()));
+        if input.trusted_shas.contains(pull.head_sha.as_str()) {
+            return Ok(live_ref);
+        }
+        let (_, source) = bridge.observe_source(pull);
+        let reason = untrusted_reason(pull, input.trusted);
+        if let Err(error) = report_untrusted_pull(bridge, pull, &reason, input.base_sha) {
+            warn!(
+                pull_number = pull.number,
+                head_sha = %pull.head_sha,
+                author = %pull.author,
+                author_id = pull.author_id,
+                %error,
+                "GitLab untrusted-author status tick failed"
+            );
+        }
+        if let Err(error) =
+            bridge.report_pull_checks(pull, source, GitlabTarget::Untrusted, pull.scope)
+        {
+            warn!(
+                pull_number = pull.number,
+                head_sha = %pull.head_sha,
+                %error,
+                "pull-request job statuses could not be published"
+            );
+        }
+        return Ok(live_ref);
+    };
+
+    let (source_failed, source) = bridge.observe_source(pull);
+    if let Err(error) = verify_pull(
+        bridge,
+        ledger,
+        pull,
+        &verified_base,
+        VerifyOptions {
+            target_sha: input.base_sha,
+            source_failed,
+        },
+    ) {
+        warn!(
+            pull_number = pull.number,
+            head_sha = %pull.head_sha,
+            base_sha = %verified_base,
+            %error,
+            "GitLab verification tick failed without changing its verdict"
+        );
+    }
+    let entry = ledger.get(&pull.head_sha, &verified_base)?;
+    let scope = entry.as_ref().map_or(pull.scope, |entry| entry.scope);
+    let target = ledger
+        .answering_pipeline(&pull.head_sha, &verified_base)?
+        .map_or(GitlabTarget::Pending, GitlabTarget::Pipeline);
+    if let Err(error) = bridge.report_pull_checks(pull, source, target, scope) {
+        warn!(
+            pull_number = pull.number,
+            head_sha = %pull.head_sha,
+            %error,
+            "pull-request job statuses could not be published"
+        );
+    }
+    Ok(Some(LiveRef::Exact(LiveVerification {
+        head_sha: pull.head_sha.clone(),
+        base_sha: verified_base,
+        scope,
+    })))
+}
+
+/// The base this tick judges `pull` against. When weighing a moved base
+/// cannot prove the move is disjoint, the designed decision is to
+/// re-verify against `current` rather than leave the pull request pending.
+fn base_for<B: PullBridge>(
+    bridge: &B,
+    ledger: &Ledger,
+    workspace: &mut Option<Workspace>,
+    pull: &PullRequest,
+    current: &str,
+) -> Result<String> {
+    match verification_base(pull.scope, ledger.latest_base(&pull.head_sha)?, current) {
+        BaseChoice::On(base) => Ok(base),
+        BaseChoice::Moved(latest) => {
+            moved_base_for(bridge, ledger, workspace, pull, latest, current)
+        }
+    }
+}
+
+fn moved_base_for<B: PullBridge>(
+    bridge: &B,
+    ledger: &Ledger,
+    workspace: &mut Option<Workspace>,
+    pull: &PullRequest,
+    latest: Latest,
+    current: &str,
+) -> Result<String> {
+    let from = latest.base.clone();
+    let branch = &bridge.config().github_branch;
+    let (reach, moved) =
+        if latest.state == VerificationState::Verified && latest.scope == Scope::Full {
+            (MoveReach::Disjoint, None)
+        } else {
+            weigh_move(bridge, workspace, pull, &from, current)
+        };
+    moved_base(
+        current,
+        latest,
+        reach,
+        || {
+            bridge.fetch_pull_head(pull.number, &pull.head_sha)?;
+            Ok(matches!(
+                bridge.judged_commit(current, &pull.head_sha)?,
+                Judged::Commit(_)
+            ))
+        },
+        || {
+            let (Some(workspace), Some(moved)) = (workspace.as_ref(), moved.as_deref()) else {
+                return Ok(Repeatable::Reverify);
+            };
+            let Some(pipeline) = ledger.answering_pipeline(&pull.head_sha, &from)? else {
+                return Ok(Repeatable::Keep);
+            };
+            match repeatable_jobs(bridge, pipeline, moved, workspace) {
+                Ok(Some(jobs)) => Ok(Repeatable::Repeat(jobs)),
+                Ok(None) => Ok(Repeatable::Keep),
+                Err(error) => {
+                    warn!(
+                        pull_number = pull.number,
+                        head_sha = %pull.head_sha,
+                        pipeline,
+                        %error,
+                        "could not determine repeatable failed jobs after main moved; \
+                         re-verifying against the new main"
+                    );
+                    Ok(Repeatable::Reverify)
+                }
+            }
+        },
+        || {
+            let detail = format!(
+                "GitLab verification with {branch} {from} stands: {branch} {current} merges cleanly"
+            );
+            bridge.report_status(&pull.head_sha, "success", &detail, None)?;
+            ledger.carry_forward(&pull.head_sha, &from, current, detail)
+        },
+        |jobs| ledger.repeat_failed(&pull.head_sha, &from, current, jobs),
+    )
+}
+
+fn weigh_move<B: PullBridge>(
+    bridge: &B,
+    workspace: &mut Option<Workspace>,
+    pull: &PullRequest,
+    from: &str,
+    current: &str,
+) -> (MoveReach, Option<Vec<String>>) {
+    let workspace = match workspace {
+        Some(workspace) => workspace,
+        None => match bridge.workspace(current) {
+            Ok(loaded) => workspace.insert(loaded),
+            Err(error) => {
+                warn!(
+                    pull_number = pull.number,
+                    head_sha = %pull.head_sha,
+                    %current,
+                    %error,
+                    "could not read workspace while weighing main move; \
+                     re-verifying against the new main"
+                );
+                return (MoveReach::Undecidable, None);
+            }
+        },
+    };
+    let moved = match bridge.moved_paths(from, current) {
+        Ok(moved) => moved,
+        Err(error) => {
+            warn!(
+                pull_number = pull.number,
+                head_sha = %pull.head_sha,
+                %from,
+                %current,
+                %error,
+                "could not diff moved default-branch paths; re-verifying against the new main"
+            );
+            return (MoveReach::Undecidable, None);
+        }
+    };
+    let pr_paths = match bridge.pull_paths(from, &pull.head_sha) {
+        Ok(paths) => paths,
+        Err(error) => {
+            warn!(
+                pull_number = pull.number,
+                head_sha = %pull.head_sha,
+                %from,
+                %error,
+                "could not diff pull-request paths while weighing main move; \
+                 re-verifying against the new main"
+            );
+            return (MoveReach::Undecidable, Some(moved));
+        }
+    };
+    let reach = if intersection::reaches(
+        &moved,
+        &pr_paths,
+        &workspace.members,
+        &workspace.tooling_paths,
+    ) {
+        MoveReach::Reaches
+    } else {
+        MoveReach::Disjoint
+    };
+    (reach, Some(moved))
+}
+
+fn repeatable_jobs<B: PullBridge>(
+    bridge: &B,
+    pipeline: u64,
+    moved: &[String],
+    workspace: &Workspace,
+) -> Result<Option<Vec<String>>> {
+    let jobs = bridge.failed_downstream_jobs(pipeline)?;
+    for job in &jobs {
+        if !intersection::touches(job, moved, workspace)? {
+            return Ok(None);
+        }
+    }
+    Ok((!jobs.is_empty()).then_some(jobs))
+}
+
+fn report_untrusted_pull<B: PullBridge>(
+    bridge: &B,
+    pull: &PullRequest,
+    reason: &str,
+    target_sha: &str,
+) -> Result<()> {
+    require_sha("GitHub pull request", &pull.head_sha)?;
+    let status = report_untrusted_author(pull, reason, |sha, state, detail, url| {
+        bridge.report_status(sha, state, detail, url)
+    });
+    let size = bridge.report_review_size(pull, target_sha);
+    status?;
+    size
+}
+
+fn settled_status(entry: &LedgerEntry) -> Option<(&'static str, &str)> {
+    let detail = entry.detail.as_deref()?;
+    let state = match entry.state {
+        VerificationState::Testing => return None,
+        VerificationState::Verified => {
+            if entry.turned_ready {
+                "pending"
+            } else {
+                "success"
+            }
+        }
+        VerificationState::Rejected => "failure",
+        VerificationState::Cancelled => "error",
+    };
+    Some((state, detail))
+}
+
+fn verify_pull<B: PullBridge>(
+    bridge: &B,
+    ledger: &Ledger,
+    pull: &PullRequest,
+    base_sha: &str,
+    options: VerifyOptions<'_>,
+) -> Result<()> {
+    require_sha("GitHub pull request", &pull.head_sha)?;
+    let size = bridge.report_review_size(pull, options.target_sha);
+    if let Some(entry) = ledger.get(&pull.head_sha, base_sha)?
+        && entry.state != VerificationState::Testing
+        && !(entry.scope == Scope::Draft && pull.scope == Scope::Full)
+        && (entry.pipeline_id.is_none() || size.is_err())
+    {
+        if let Some((state, detail)) = settled_status(&entry) {
+            let url = entry
+                .pipeline_id
+                .map(|id| bridge.config().gitlab_pipeline_url(id));
+            bridge.report_status(&pull.head_sha, state, detail, url.as_deref())?;
+        }
+        return size;
+    }
+    size?;
+    let entry = admit_pull(
+        ledger,
+        pull,
+        base_sha,
+        |repository, branch, expected_sha| bridge.dispatch_ci(repository, branch, expected_sha),
+    )?;
+
+    let config = bridge.config();
+    let attempt = VerificationAttempt {
+        head_sha: &pull.head_sha,
+        base_sha,
+        attempt: entry.attempt,
+        scope: entry.scope,
+        config,
+        ready_follows: entry.turned_ready,
+    };
+    let release = |id| {
+        let unpassed = bridge.unpassed_downstream_jobs(id)?;
+        ledger.release(&pull.head_sha, base_sha, entry.attempt, id, unpassed)
+    };
+    if options.source_failed
+        && hold_for_source(
+            &attempt,
+            entry.pipeline_id,
+            |id| bridge.pipeline_observation(id, entry.scope.kind()),
+            |reference| bridge.cancel_pipelines(reference),
+            release,
+            |sha, state, detail, url| bridge.report_status(sha, state, detail, url),
+        )?
+    {
+        return Ok(());
+    }
+    let Some(pipeline_id) = entry.pipeline_id else {
+        return start_pull(
+            bridge,
+            ledger,
+            StartAttempt {
+                pull,
+                base_sha,
+                entry: &entry,
+                attempt: &attempt,
+            },
+        );
+    };
+
+    let last_pass = ledger.last_pass(&pull.head_sha, base_sha)?;
+    if !entry.announced {
+        bridge.report_status(
+            &pull.head_sha,
+            "pending",
+            &scoped(
+                entry.scope,
+                pending_description(&config.github_branch, base_sha, last_pass.as_deref()),
+            ),
+            Some(&config.gitlab_pipeline_url(pipeline_id)),
+        )?;
+        ledger.announce(&pull.head_sha, base_sha, entry.attempt, pipeline_id)?;
+        return Ok(());
+    }
+
+    if let Some((github_state, detail)) = observe_verification(
+        &attempt,
+        pipeline_id,
+        entry.state,
+        |id| bridge.pipeline_observation(id, entry.scope.kind()),
+        |sha, state, detail, url| bridge.report_status(sha, state, detail, url),
+        |id, state, detail| {
+            ledger.finish(&pull.head_sha, base_sha, entry.attempt, id, state, detail)
+        },
+    )? {
+        let detail = detail.unwrap_or_else(|| {
+            entry.detail.clone().unwrap_or_else(|| {
+                scoped(
+                    entry.scope,
+                    pending_description(&config.github_branch, base_sha, last_pass.as_deref()),
+                )
+            })
+        });
+        let url = config.gitlab_pipeline_url(pipeline_id);
+        bridge.report_status(&pull.head_sha, github_state, &detail, Some(&url))?;
+    }
+    Ok(())
+}
+
+/// Push the merge an open attempt judges and start its pipeline, unless
+/// the attempt is settled before that: a draft whose test block cannot be
+/// read, a merge that conflicts, or a tree already verified.
+fn start_pull<B: PullBridge>(bridge: &B, ledger: &Ledger, start: StartAttempt<'_>) -> Result<()> {
+    let StartAttempt {
+        pull,
+        base_sha,
+        entry,
+        attempt,
+    } = start;
+    let pr_tests = match (entry.scope, &pull.tests) {
+        (Scope::Full, _) => None,
+        (Scope::Draft, Ok(tests)) => tests.as_deref(),
+        (Scope::Draft, Err(error)) => {
+            let detail = format!("GitHub PR #{}: {error}", pull.number);
+            bridge.report_status(&pull.head_sha, "failure", &detail, None)?;
+            return ledger.reject(&pull.head_sha, base_sha, entry.attempt, detail);
+        }
+    };
+    let reference = quarantine_ref(&pull.head_sha, base_sha, entry.attempt, entry.scope);
+    let judged = match bridge.judged_commit(base_sha, &pull.head_sha)? {
+        Judged::Commit(judged) => judged,
+        Judged::Conflict => {
+            return reject_unmergeable(
+                pull.number,
+                &pull.head_sha,
+                base_sha,
+                entry,
+                |sha, state, detail, url| bridge.report_status(sha, state, detail, url),
+                |attempt, detail| ledger.reject(&pull.head_sha, base_sha, attempt, detail),
+            );
+        }
+    };
+    let tree = bridge.tree_of(&judged)?;
+    ledger.record_tree(&pull.head_sha, base_sha, entry.attempt, &tree)?;
+    if let Some(tests) = pr_tests {
+        ledger.record_tests(&pull.head_sha, base_sha, entry.attempt, tests)?;
+    }
+    if carry_verified_tree(
+        attempt,
+        ledger.verified_tree(&tree)?,
+        |sha, state, detail, url| bridge.report_status(sha, state, detail, url),
+        |from, detail| ledger.carry(&pull.head_sha, base_sha, entry.attempt, from, detail),
+    )? {
+        return Ok(());
+    }
+    bridge.push_gitlab(&judged, &reference)?;
+    let discovered = bridge.verification_pipelines(&reference, &pull.head_sha, base_sha)?;
+    start_verification(
+        attempt,
+        &discovered,
+        ledger.last_pass(&pull.head_sha, base_sha)?.as_deref(),
+        || {
+            bridge.create_pipeline(
+                &reference,
+                (&pull.head_sha, base_sha),
+                Run {
+                    scope: entry.scope,
+                    pr_tests,
+                    repeat: entry.repeats.as_ref(),
+                },
+            )
+        },
+        |attempt, pipeline_id| ledger.attach(&pull.head_sha, base_sha, attempt, pipeline_id),
+        |sha, state, detail, url| bridge.report_status(sha, state, detail, url),
+        |attempt, pipeline_id| ledger.announce(&pull.head_sha, base_sha, attempt, pipeline_id),
+    )?;
+    Ok(())
 }
 
 /// Report and verify only while both default branches name the same commit:
@@ -543,22 +1099,146 @@ const fn attempt_name(scope: Scope) -> &'static str {
     }
 }
 
-/// The base a pull request is judged against. One ready for review follows
-/// the default branch; a draft stays on the base it was last judged against
-/// until its author pushes, so a moving default branch does not queue every
-/// draft again.
-fn verification_base(scope: Scope, latest: Option<String>, current: &str) -> String {
-    match (scope, latest) {
-        (Scope::Draft, Some(latest)) => latest,
-        (Scope::Draft, None) | (Scope::Full, _) => current.to_owned(),
+/// Where a pull request's verification stands before this tick judges it.
+#[derive(Debug, Eq, PartialEq)]
+enum BaseChoice {
+    /// The verification against this base goes on, or opens.
+    On(String),
+    /// The default branch moved past a ready head's settled verdict; whether
+    /// the move reaches what the head changed decides.
+    Moved(Latest),
+}
+
+/// The base a pull request is judged against.
+///
+/// A verification runs to its verdict against the base it started on: a full
+/// run outlasts the default branch's pace, so following every move would leave
+/// a pull request without a verdict. A draft stays where it was judged until
+/// its author pushes, and a passed draft that turns ready runs its full
+/// verification of the same merge there. Only a settled full verdict on an
+/// older base is weighed against the move.
+fn verification_base(scope: Scope, latest: Option<Latest>, current: &str) -> BaseChoice {
+    let Some(latest) = latest else {
+        return BaseChoice::On(current.to_owned());
+    };
+    match (scope, latest.state, latest.scope) {
+        (Scope::Draft, ..)
+        | (Scope::Full, VerificationState::Testing | VerificationState::Cancelled, _)
+        | (Scope::Full, VerificationState::Verified, Scope::Draft) => BaseChoice::On(latest.base),
+        _ if latest.base == current => BaseChoice::On(latest.base),
+        (Scope::Full, ..) => BaseChoice::Moved(latest),
     }
+}
+
+/// Whether a default-branch move reaches what a pull request changed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum MoveReach {
+    Disjoint,
+    Reaches,
+    Undecidable,
+}
+
+/// How a full rejection is handled when a default-branch move reaches it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum Repeatable {
+    Repeat(Vec<String>),
+    Keep,
+    Reverify,
+}
+
+/// The base a ready head moves to when the default branch moved past its
+/// settled verdict.
+///
+/// A full pass stands on the new base whenever the pull request still merges
+/// cleanly into it — advancing the default branch alone must not re-queue a
+/// full pipeline on an already-verified ready head. If the new base conflicts,
+/// the head moves to `current` without carrying forward so `start_pull` rejects
+/// it as unmergeable.
+///
+/// For rejections, a move that reaches none of what the head changed leaves the
+/// rejection waiting for its author. One that reaches a full rejection runs
+/// again only the jobs that failed, and only when it reached every one of them:
+/// the others would fail the same way, so the rejection waits for its author,
+/// whose next push runs everything. A draft rejected before its pull request
+/// turned ready never ran the full set, so it runs whole. When weighing a
+/// rejection genuinely cannot decide, the designed decision is to re-verify
+/// against the new base rather than hold pending.
+fn moved_base(
+    current: &str,
+    latest: Latest,
+    reach: MoveReach,
+    merges_cleanly: impl FnOnce() -> Result<bool>,
+    repeatable: impl FnOnce() -> Result<Repeatable>,
+    carry_forward: impl FnOnce() -> Result<()>,
+    repeat_failed: impl FnOnce(Vec<String>) -> Result<()>,
+) -> Result<String> {
+    match (latest.state, latest.scope) {
+        (VerificationState::Verified, Scope::Full) => {
+            if merges_cleanly()? {
+                carry_forward()?;
+            }
+            Ok(current.to_owned())
+        }
+        (VerificationState::Verified, Scope::Draft) => match reach {
+            MoveReach::Disjoint => {
+                carry_forward()?;
+                Ok(current.to_owned())
+            }
+            MoveReach::Reaches | MoveReach::Undecidable => Ok(current.to_owned()),
+        },
+        (VerificationState::Rejected, Scope::Full) => match reach {
+            MoveReach::Disjoint => Ok(latest.base),
+            MoveReach::Undecidable => Ok(current.to_owned()),
+            MoveReach::Reaches => match repeatable()? {
+                Repeatable::Repeat(jobs) => {
+                    repeat_failed(jobs)?;
+                    Ok(current.to_owned())
+                }
+                Repeatable::Keep => Ok(latest.base),
+                Repeatable::Reverify => Ok(current.to_owned()),
+            },
+        },
+        (_, Scope::Draft) => match reach {
+            MoveReach::Reaches | MoveReach::Undecidable => Ok(current.to_owned()),
+            MoveReach::Disjoint => Ok(latest.base),
+        },
+        (VerificationState::Testing | VerificationState::Cancelled, Scope::Full) => Ok(latest.base),
+    }
+}
+
+/// Judges every pull request on the base its verdict moves to. If a transient
+/// ledger or API error prevents resolving one pull request on this tick, it is
+/// logged without overwriting its GitHub status, and what is live is then
+/// unknown so no verification branch is swept (`None`).
+fn judge_each<P, B>(
+    pulls: &[P],
+    mut base_for: impl FnMut(&P) -> Result<B>,
+    mut judge: impl FnMut(&P, B) -> Result<Option<LiveRef>>,
+    mut on_error: impl FnMut(&P, &anyhow::Error),
+) -> Result<Option<Vec<LiveRef>>> {
+    let mut live = Vec::with_capacity(pulls.len());
+    let mut complete = true;
+    for pull in pulls {
+        match base_for(pull) {
+            Ok(base) => {
+                if let Some(verified) = judge(pull, base)? {
+                    live.push(verified);
+                }
+            }
+            Err(error) => {
+                complete = false;
+                on_error(pull, &error);
+            }
+        }
+    }
+    Ok(complete.then_some(live))
 }
 
 /// A status description, marked when it speaks for a draft's narrower run.
 fn scoped(scope: Scope, detail: String) -> String {
     match scope {
         Scope::Full => detail,
-        Scope::Draft => format!("Draft, touched tests only: {detail}"),
+        Scope::Draft => format!("Draft, required and named tests only: {detail}"),
     }
 }
 
@@ -578,7 +1258,7 @@ fn abbreviate(sha: &str) -> &str {
 /// takes one job at a time, ahead of the runs people were waiting on. A draft
 /// keeps the base it was judged against, and once it is ready its draft run is
 /// left behind too.
-fn superseded_quarantine_refs<'a>(refs: &'a [String], live: &[LiveVerification]) -> Vec<&'a str> {
+fn superseded_quarantine_refs<'a>(refs: &'a [String], live: &[LiveRef]) -> Vec<&'a str> {
     refs.iter()
         .map(String::as_str)
         .filter(|reference| {
@@ -604,7 +1284,7 @@ fn superseded_quarantine_refs<'a>(refs: &'a [String], live: &[LiveVerification])
 /// its pipeline still queues is the state this exists to prevent, and the ref
 /// left in place is what the next tick finds it by.
 fn sweep_quarantine_refs(
-    live: &[LiveVerification],
+    live: &[LiveRef],
     list: impl FnOnce() -> Result<Vec<String>>,
     cancel: impl Fn(&str) -> Result<()>,
     delete: impl FnOnce(&[&str]) -> Result<()>,
@@ -623,6 +1303,28 @@ fn sweep_quarantine_refs(
         "verification branches nothing will name again cancelled and removed"
     );
     Ok(())
+}
+
+/// Settle a verification whose merge tree already passed in full, without a
+/// pipeline. The same tree is the same code under the same CI, whichever head
+/// and base produced it.
+fn carry_verified_tree(
+    attempt: &VerificationAttempt<'_>,
+    verified: Option<String>,
+    report: impl FnOnce(&str, &str, &str, Option<&str>) -> Result<()>,
+    carry: impl FnOnce(&str, String) -> Result<()>,
+) -> Result<bool> {
+    let Some(from) = verified else {
+        return Ok(false);
+    };
+    let detail = format!(
+        "GitLab verification of {from} judged the same merge with {} {} and passed",
+        attempt.config.github_branch,
+        abbreviate(attempt.base_sha)
+    );
+    report(attempt.head_sha, "success", &detail, None)?;
+    carry(&from, detail)?;
+    Ok(true)
 }
 
 fn resolve_pipeline(pipeline_ids: &[u64]) -> Result<Option<u64>> {
@@ -660,10 +1362,24 @@ fn start_verification(
     announce(attempt.attempt, pipeline_id)
 }
 
-/// A branch that will not merge into the base cannot be verified against it,
-/// and guessing at the conflict is not the bridge's to do. The author gets a
-/// verdict they can act on instead of a run of whatever their branch was built
-/// against months ago.
+/// Starts the full GitHub run of a pull request that left draft, on its head
+/// branch in the repository it lives in, bound to `pull.head_sha`. A deleted
+/// head repository has no workflow left to start.
+fn dispatch_ready(
+    pull: &PullRequest,
+    dispatch: impl FnOnce(&str, &str, &str) -> Result<()>,
+) -> Result<()> {
+    let Some(repository) = &pull.head_repository else {
+        return Ok(());
+    };
+    info!(
+        pull = pull.number,
+        head = %pull.head_sha,
+        "draft turned ready; starting its full GitHub run"
+    );
+    dispatch(repository, &pull.head_branch, &pull.head_sha)
+}
+
 fn reject_unmergeable(
     pull_number: u64,
     head_sha: &str,
@@ -680,44 +1396,138 @@ fn reject_unmergeable(
     reject(entry.attempt, detail)
 }
 
-fn reject_control_changes(
-    pull_number: u64,
-    head_sha: &str,
-    entry: &LedgerEntry,
-    paths: &[String],
+fn report_untrusted_author(
+    pull: &PullRequest,
+    reason: &str,
     report: impl FnOnce(&str, &str, &str, Option<&str>) -> Result<()>,
-    reject: impl FnOnce(u64, String) -> Result<()>,
-) -> Result<bool> {
-    if paths.is_empty() {
-        return Ok(false);
-    }
-    if entry.state == VerificationState::Rejected {
-        return Ok(true);
-    }
+) -> Result<()> {
+    report(&pull.head_sha, "pending", reason, None)
+}
 
-    let detail = format!(
-        "GitHub PR #{pull_number} weakens the trusted CI judge in {}: an entry that already existed was changed or removed. Port these changes through a reviewed GitLab merge request",
-        paths.join(", ")
-    );
-    report(head_sha, "failure", &detail, None)?;
-    if entry.state == VerificationState::Verified {
-        bail!(
-            "verification {head_sha} attempt {} was already verified before its protected control-path change was rejected",
-            entry.attempt
-        );
+fn admit_pull(
+    ledger: &Ledger,
+    pull: &PullRequest,
+    base_sha: &str,
+    dispatch: impl FnOnce(&str, &str, &str) -> Result<()>,
+) -> Result<LedgerEntry> {
+    if ledger.turns_ready(&pull.head_sha, base_sha, pull.scope)? {
+        dispatch_ready(pull, dispatch)?;
     }
-    reject(entry.attempt, detail)?;
+    ledger.reserve(&pull.head_sha, base_sha, pull.scope)
+}
+
+/// Keep a head whose GitHub CI failed off the GitLab hosts.
+///
+/// Its verdict is already red, and a GitLab run of it only holds a macOS slot
+/// the heads still in review wait for. A running pipeline is stopped and
+/// released with what it had not passed, so a GitHub CI that passes again
+/// resumes the same merge tree instead of starting it over; no new one starts
+/// meanwhile. A pipeline that is no longer running is left to be read, since
+/// what it settled is a verdict. Returns whether the tick ends here.
+fn hold_for_source(
+    attempt: &VerificationAttempt<'_>,
+    pipeline_id: Option<u64>,
+    observe: impl FnOnce(u64) -> Result<PipelineObservation>,
+    cancel: impl FnOnce(&str) -> Result<()>,
+    release: impl FnOnce(u64) -> Result<()>,
+    report: impl FnOnce(&str, &str, &str, Option<&str>) -> Result<()>,
+) -> Result<bool> {
+    if let Some(id) = pipeline_id {
+        if observe(id)? != PipelineObservation::Running {
+            return Ok(false);
+        }
+        cancel(&quarantine_ref(
+            attempt.head_sha,
+            attempt.base_sha,
+            attempt.attempt,
+            attempt.scope,
+        ))?;
+        release(id)?;
+    }
+    let detail = scoped(
+        attempt.scope,
+        format!(
+            "GitHub CI failed on this head; GitLab verification merged with {} {} resumes once \
+             it passes",
+            attempt.config.github_branch,
+            abbreviate(attempt.base_sha)
+        ),
+    );
+    report(attempt.head_sha, "pending", &detail, None)?;
     Ok(true)
+}
+
+fn observed_status(
+    attempt: &VerificationAttempt<'_>,
+    pipeline_id: u64,
+    observation: PipelineObservation,
+) -> (VerificationState, &'static str, String) {
+    let branch = &attempt.config.github_branch;
+    let base = abbreviate(attempt.base_sha);
+    match observation {
+        PipelineObservation::Running => (
+            VerificationState::Testing,
+            "pending",
+            scoped(
+                attempt.scope,
+                format!("GitLab pipeline {pipeline_id} retry running merged with {branch} {base}"),
+            ),
+        ),
+        PipelineObservation::Succeeded => {
+            let detail = scoped(
+                attempt.scope,
+                format!("GitLab pipeline {pipeline_id} passed merged with {branch} {base}"),
+            );
+            // A ready pull request is never green on its draft's narrower run.
+            if attempt.ready_follows {
+                (
+                    VerificationState::Verified,
+                    "pending",
+                    format!("{detail}; the full run of the same merge follows"),
+                )
+            } else {
+                (VerificationState::Verified, "success", detail)
+            }
+        }
+        PipelineObservation::Cancelled => (
+            VerificationState::Cancelled,
+            "error",
+            scoped(
+                attempt.scope,
+                format!(
+                    "GitLab pipeline {pipeline_id} was stopped; push a new commit or retry in \
+                     GitLab to verify against {branch} {base}"
+                ),
+            ),
+        ),
+        PipelineObservation::Failed(status) => {
+            let github_state = if status == "failed" {
+                "failure"
+            } else {
+                "error"
+            };
+            (
+                VerificationState::Rejected,
+                github_state,
+                scoped(
+                    attempt.scope,
+                    format!(
+                        "GitLab pipeline {pipeline_id} finished with {status} merged with {branch} \
+                         {base}"
+                    ),
+                ),
+            )
+        }
+        PipelineObservation::Invalid(detail) => (VerificationState::Rejected, "error", detail),
+    }
 }
 
 /// One tick of a verification that already owns a pipeline.
 ///
-/// A stopped run is released rather than recorded. Six pull requests were
-/// marked failed at once when the queue holding their runs was emptied: nothing
-/// had been judged, yet every entry went terminal and no later tick addressed
-/// them again. What a cancellation reports is that the branch is still
-/// unverified, which is what the pull request is told while the next attempt
-/// opens.
+/// Returns `Ok(None)` when the verification transitioned state (having already
+/// posted and recorded the new state), or `Ok(Some((github_state, detail)))`
+/// when the ledger state stayed unchanged so callers can refresh overwritten
+/// commit statuses without recording a new transition.
 fn observe_verification(
     attempt: &VerificationAttempt<'_>,
     pipeline_id: u64,
@@ -725,72 +1535,17 @@ fn observe_verification(
     observe: impl FnOnce(u64) -> Result<PipelineObservation>,
     mut report: impl FnMut(&str, &str, &str, Option<&str>) -> Result<()>,
     mut finish: impl FnMut(u64, VerificationState, Option<String>) -> Result<()>,
-    release: impl FnOnce(u64) -> Result<()>,
-) -> Result<()> {
+) -> Result<Option<(&'static str, Option<String>)>> {
     let url = attempt.config.gitlab_pipeline_url(pipeline_id);
-    let branch = &attempt.config.github_branch;
-    let base = abbreviate(attempt.base_sha);
     let observation = observe(pipeline_id)?;
-    let state = match &observation {
-        PipelineObservation::Running => Some(VerificationState::Testing),
-        PipelineObservation::Succeeded => Some(VerificationState::Verified),
-        PipelineObservation::Failed(_) | PipelineObservation::Invalid(_) => {
-            Some(VerificationState::Rejected)
-        }
-        PipelineObservation::Cancelled => None,
-    };
-    if state == Some(previous) {
-        return Ok(());
+    let (state, github_state, detail) = observed_status(attempt, pipeline_id, observation);
+    if state == previous {
+        let steady_detail = (state != VerificationState::Testing).then_some(detail);
+        return Ok(Some((github_state, steady_detail)));
     }
-    match observation {
-        PipelineObservation::Running => {
-            let detail = scoped(
-                attempt.scope,
-                format!("GitLab pipeline {pipeline_id} retry running merged with {branch} {base}"),
-            );
-            report(attempt.head_sha, "pending", &detail, Some(&url))?;
-            finish(pipeline_id, VerificationState::Testing, Some(detail))
-        }
-        PipelineObservation::Succeeded => {
-            let detail = scoped(
-                attempt.scope,
-                format!("GitLab pipeline {pipeline_id} passed merged with {branch} {base}"),
-            );
-            report(attempt.head_sha, "success", &detail, Some(&url))?;
-            finish(pipeline_id, VerificationState::Verified, Some(detail))
-        }
-        PipelineObservation::Cancelled => {
-            let detail = scoped(
-                attempt.scope,
-                format!(
-                    "GitLab pipeline {pipeline_id} was stopped; a new run against {branch} {base} \
-                     will be started"
-                ),
-            );
-            report(attempt.head_sha, "pending", &detail, Some(&url))?;
-            release(pipeline_id)
-        }
-        PipelineObservation::Failed(status) => {
-            let detail = scoped(
-                attempt.scope,
-                format!(
-                    "GitLab pipeline {pipeline_id} finished with {status} merged with {branch} \
-                     {base}"
-                ),
-            );
-            let github_state = if status == "failed" {
-                "failure"
-            } else {
-                "error"
-            };
-            report(attempt.head_sha, github_state, &detail, Some(&url))?;
-            finish(pipeline_id, VerificationState::Rejected, Some(detail))
-        }
-        PipelineObservation::Invalid(detail) => {
-            report(attempt.head_sha, "error", &detail, Some(&url))?;
-            finish(pipeline_id, VerificationState::Rejected, Some(detail))
-        }
-    }
+    report(attempt.head_sha, github_state, &detail, Some(&url))?;
+    finish(pipeline_id, state, Some(detail))?;
+    Ok(None)
 }
 
 fn fast_forward_github_import(
@@ -853,6 +1608,51 @@ mod tests {
         config
     }
 
+    fn ready_pull() -> PullRequest {
+        PullRequest {
+            number: 7,
+            head_sha: "a".repeat(40),
+            head_repository: Some("fork/kithara".into()),
+            head_repository_owner_id: Some(42),
+            head_is_base_repository: false,
+            head_branch: "feature".into(),
+            scope: Scope::Full,
+            author_id: 42,
+            author: "fork".into(),
+            tests: Ok(None),
+        }
+    }
+
+    #[test]
+    fn a_draft_that_turns_ready_dispatches_its_head_branch_once() {
+        let pull = ready_pull();
+        let mut dispatched = Vec::new();
+
+        dispatch_ready(&pull, |repository, branch, expected_sha| {
+            dispatched.push((
+                repository.to_owned(),
+                branch.to_owned(),
+                expected_sha.to_owned(),
+            ));
+            Ok(())
+        })
+        .unwrap();
+
+        assert_eq!(
+            dispatched,
+            [(
+                "fork/kithara".to_owned(),
+                "feature".to_owned(),
+                pull.head_sha.clone(),
+            )]
+        );
+        let gone = PullRequest {
+            head_repository: None,
+            ..pull
+        };
+        dispatch_ready(&gone, |_, _, _| panic!("a deleted fork has no workflow")).unwrap();
+    }
+
     #[test]
     fn pending_without_an_older_pass_names_the_branch_and_abbreviated_base() {
         assert_eq!(
@@ -884,6 +1684,7 @@ mod tests {
                     attempt: 1,
                     scope: Scope::Full,
                     config: &status_config(),
+                    ready_follows: false,
                 },
                 &discovered,
                 None,
@@ -934,6 +1735,7 @@ mod tests {
                     attempt: 1,
                     scope: Scope::Full,
                     config: &status_config(),
+                    ready_follows: false,
                 },
                 &discovered,
                 Some(consts::STATUS_OLD_BASE),
@@ -978,6 +1780,7 @@ mod tests {
                 attempt: 1,
                 scope: Scope::Full,
                 config: &status_config(),
+                ready_follows: false,
             },
             42,
             VerificationState::Testing,
@@ -992,7 +1795,6 @@ mod tests {
                 Ok(())
             },
             |_, _, _| Ok(()),
-            |_| Ok(()),
         )
         .unwrap();
         reports
@@ -1042,13 +1844,13 @@ mod tests {
     }
 
     #[test]
-    fn a_stopped_pr_pipeline_names_the_next_merge_base_and_stays_pending() {
+    fn a_stopped_pr_pipeline_reports_error_and_waits_for_new_head_or_retry() {
         assert_eq!(
             observed_pr_reports(PipelineObservation::Cancelled),
             [(
                 "head".into(),
-                "pending".into(),
-                "GitLab pipeline 42 was stopped; a new run against release 0123456789ab will be started".into(),
+                "error".into(),
+                "GitLab pipeline 42 was stopped; push a new commit or retry in GitLab to verify against release 0123456789ab".into(),
                 Some(consts::STATUS_URL.into()),
             )]
         );
@@ -1456,6 +2258,7 @@ mod tests {
         Finish(VerificationState),
         Release(u64),
         Reject(u64),
+        Cancel(String),
     }
 
     #[test]
@@ -1536,6 +2339,7 @@ mod tests {
                 attempt: 3,
                 scope: Scope::Full,
                 config: &status_config(),
+                ready_follows: false,
             },
             &[],
             None,
@@ -1586,6 +2390,7 @@ mod tests {
                 attempt: 1,
                 scope: Scope::Full,
                 config: &status_config(),
+                ready_follows: false,
             },
             42,
             VerificationState::Testing,
@@ -1596,7 +2401,6 @@ mod tests {
             },
             |_, _, _, _| panic!("running is not a new commit-status transition"),
             |_, _, _| panic!("running must stay Testing"),
-            |_| panic!("a running pipeline was not stopped"),
         )
         .unwrap();
         assert_eq!(*calls.borrow(), 1);
@@ -1630,6 +2434,7 @@ mod tests {
                     attempt: entry.attempt,
                     scope: entry.scope,
                     config: &config,
+                    ready_follows: false,
                 },
                 42,
                 entry.state,
@@ -1641,7 +2446,6 @@ mod tests {
                     Ok(())
                 },
                 |id, state, detail| ledger.finish("head", "base", 1, id, state, detail),
-                |_| panic!("a job retry must keep its pipeline"),
             )
             .unwrap();
         }
@@ -1657,41 +2461,101 @@ mod tests {
         assert_eq!(entry.attempt, 1);
     }
 
+    /// A draft's pass is posted as success before it is recorded, unless its
+    /// pull request turned ready: then the full run of the same merge still
+    /// follows, and the pull request is never green on the draft's narrower run.
     #[test]
     fn success_is_posted_before_verified() {
-        let actions = RefCell::new(Vec::new());
-        observe_verification(
-            &VerificationAttempt {
-                head_sha: "head",
-                base_sha: "base",
-                attempt: 1,
-                scope: Scope::Full,
-                config: &status_config(),
-            },
-            42,
-            VerificationState::Testing,
-            |id| {
-                actions.borrow_mut().push(VerificationAction::Observe(id));
-                Ok(PipelineObservation::Succeeded)
-            },
-            |sha, state, _, _| {
-                actions
-                    .borrow_mut()
-                    .push(VerificationAction::Report(sha.into(), state.into()));
-                Ok(())
-            },
-            |_, state, _| {
-                actions.borrow_mut().push(VerificationAction::Finish(state));
-                Ok(())
-            },
-            |_| panic!("a passing pipeline was not stopped"),
-        )
-        .unwrap();
+        for (ready_follows, github_state) in [(false, "success"), (true, "pending")] {
+            let actions = RefCell::new(Vec::new());
+            observe_verification(
+                &VerificationAttempt {
+                    head_sha: "head",
+                    base_sha: "base",
+                    attempt: 1,
+                    scope: Scope::Full,
+                    config: &status_config(),
+                    ready_follows,
+                },
+                42,
+                VerificationState::Testing,
+                |id| {
+                    actions.borrow_mut().push(VerificationAction::Observe(id));
+                    Ok(PipelineObservation::Succeeded)
+                },
+                |sha, state, _, _| {
+                    actions
+                        .borrow_mut()
+                        .push(VerificationAction::Report(sha.into(), state.into()));
+                    Ok(())
+                },
+                |_, state, _| {
+                    actions.borrow_mut().push(VerificationAction::Finish(state));
+                    Ok(())
+                },
+            )
+            .unwrap();
 
+            assert_eq!(
+                *actions.borrow(),
+                [
+                    VerificationAction::Observe(42),
+                    VerificationAction::Report("head".into(), github_state.into()),
+                    VerificationAction::Finish(VerificationState::Verified),
+                ],
+                "ready follows: {ready_follows}"
+            );
+        }
+    }
+
+    /// A rebased head whose merge equals one already verified is the same code
+    /// under the same CI: it passes without a pipeline, and only then.
+    #[test]
+    fn a_verified_merge_tree_is_carried_without_a_pipeline() {
+        let config = status_config();
+        let attempt = VerificationAttempt {
+            head_sha: "head",
+            base_sha: "base",
+            attempt: 1,
+            scope: Scope::Full,
+            config: &config,
+            ready_follows: false,
+        };
+        let actions = RefCell::new(Vec::new());
+
+        assert!(
+            !carry_verified_tree(
+                &attempt,
+                None,
+                |_, _, _, _| panic!("an unverified tree reports nothing"),
+                |_, _| panic!("an unverified tree carries nothing"),
+            )
+            .unwrap()
+        );
+        assert!(
+            carry_verified_tree(
+                &attempt,
+                Some("other:base".into()),
+                |sha, state, _, url| {
+                    assert_eq!(url, None);
+                    actions
+                        .borrow_mut()
+                        .push(VerificationAction::Report(sha.into(), state.into()));
+                    Ok(())
+                },
+                |from, _| {
+                    assert_eq!(from, "other:base");
+                    actions
+                        .borrow_mut()
+                        .push(VerificationAction::Finish(VerificationState::Verified));
+                    Ok(())
+                },
+            )
+            .unwrap()
+        );
         assert_eq!(
             *actions.borrow(),
             [
-                VerificationAction::Observe(42),
                 VerificationAction::Report("head".into(), "success".into()),
                 VerificationAction::Finish(VerificationState::Verified),
             ]
@@ -1715,6 +2579,7 @@ mod tests {
                     attempt: 1,
                     scope: Scope::Full,
                     config: &status_config(),
+                    ready_follows: false,
                 },
                 42,
                 VerificationState::Testing,
@@ -1729,7 +2594,6 @@ mod tests {
                     actions.borrow_mut().push(VerificationAction::Finish(state));
                     Ok(())
                 },
-                |_| panic!("a verdict is not a stopped run"),
             )
             .unwrap();
             assert_eq!(
@@ -1742,26 +2606,100 @@ mod tests {
         }
     }
 
-    /// Six pull requests were marked failed at once when the queue they sat in was
-    /// emptied. Nothing had run, so nothing had been judged, yet the ledger held
-    /// every one of them terminal and no tick addressed them again. A cancellation
-    /// is the absence of a verdict: the verification stays open and says so.
     #[test]
-    fn a_cancelled_pipeline_reopens_the_verification_instead_of_rejecting_it() {
+    fn a_cancelled_pipeline_stays_cancelled_until_new_head_or_retry() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let config = status_config();
+        ledger
+            .reserve("head-1", consts::OLDER_BASE, Scope::Full)
+            .unwrap();
+        ledger.attach("head-1", consts::OLDER_BASE, 1, 42).unwrap();
+        ledger
+            .announce("head-1", consts::OLDER_BASE, 1, 42)
+            .unwrap();
+
+        let mut reports = Vec::new();
+        for _ in 0..2 {
+            let entry = ledger.get("head-1", consts::OLDER_BASE).unwrap().unwrap();
+            observe_verification(
+                &VerificationAttempt {
+                    head_sha: "head-1",
+                    base_sha: consts::OLDER_BASE,
+                    attempt: entry.attempt,
+                    scope: entry.scope,
+                    config: &config,
+                    ready_follows: false,
+                },
+                42,
+                entry.state,
+                |_| Ok(PipelineObservation::Cancelled),
+                |sha, state, _, _| {
+                    reports.push((sha.to_owned(), state.to_owned()));
+                    Ok(())
+                },
+                |id, state, detail| {
+                    ledger.finish("head-1", consts::OLDER_BASE, 1, id, state, detail)
+                },
+            )
+            .unwrap();
+        }
+        assert_eq!(reports, [("head-1".into(), "error".into())]);
+        let cancelled = ledger.get("head-1", consts::OLDER_BASE).unwrap().unwrap();
+        assert_eq!(cancelled.state, VerificationState::Cancelled);
+        assert_eq!(cancelled.attempt, 1);
+        assert_eq!(cancelled.pipeline_id, Some(42));
+        assert_eq!(
+            verification_base(
+                Scope::Full,
+                ledger.latest_base("head-1").unwrap(),
+                consts::CURRENT_BASE
+            ),
+            BaseChoice::On(consts::OLDER_BASE.to_owned()),
+            "a cancelled head must not spawn a new pipeline when main advances"
+        );
+
+        let next_head = ledger
+            .reserve("head-2", consts::CURRENT_BASE, Scope::Full)
+            .unwrap();
+        assert_eq!(next_head.state, VerificationState::Testing);
+        assert_eq!(next_head.attempt, 1);
+        assert_eq!(next_head.pipeline_id, None);
+
+        let retried = ledger.retry("head-1", consts::OLDER_BASE).unwrap();
+        assert_eq!(retried.state, VerificationState::Testing);
+        assert_eq!(retried.attempt, 2);
+        assert_eq!(retried.pipeline_id, None);
+    }
+
+    fn held(
+        pipeline_id: Option<u64>,
+        observation: PipelineObservation,
+    ) -> (bool, Vec<VerificationAction>) {
         let actions = RefCell::new(Vec::new());
-        observe_verification(
+        let ends = hold_for_source(
             &VerificationAttempt {
                 head_sha: "head",
                 base_sha: "base",
                 attempt: 1,
                 scope: Scope::Full,
                 config: &status_config(),
+                ready_follows: false,
             },
-            42,
-            VerificationState::Testing,
+            pipeline_id,
             |id| {
                 actions.borrow_mut().push(VerificationAction::Observe(id));
-                Ok(PipelineObservation::Cancelled)
+                Ok(observation)
+            },
+            |reference| {
+                actions
+                    .borrow_mut()
+                    .push(VerificationAction::Cancel(reference.into()));
+                Ok(())
+            },
+            |id| {
+                actions.borrow_mut().push(VerificationAction::Release(id));
+                Ok(())
             },
             |sha, state, _, _| {
                 actions
@@ -1769,21 +2707,54 @@ mod tests {
                     .push(VerificationAction::Report(sha.into(), state.into()));
                 Ok(())
             },
-            |_, _, _| panic!("a cancellation is not a verdict"),
-            |id| {
-                actions.borrow_mut().push(VerificationAction::Release(id));
-                Ok(())
-            },
         )
         .unwrap();
+        (ends, actions.into_inner())
+    }
 
+    /// A head whose GitHub CI is red keeps no macOS slot: its running GitLab
+    /// run is stopped and released with what it had not passed.
+    #[test]
+    fn a_red_github_ci_stops_the_running_verification() {
         assert_eq!(
-            *actions.borrow(),
-            [
-                VerificationAction::Observe(42),
-                VerificationAction::Report("head".into(), "pending".into()),
-                VerificationAction::Release(42),
-            ]
+            held(Some(42), PipelineObservation::Running),
+            (
+                true,
+                vec![
+                    VerificationAction::Observe(42),
+                    VerificationAction::Cancel(quarantine_ref("head", "base", 1, Scope::Full)),
+                    VerificationAction::Release(42),
+                    VerificationAction::Report("head".into(), "pending".into()),
+                ]
+            )
+        );
+    }
+
+    /// Pipeline 2338577 was stopped by hand on a head whose GitHub CI had
+    /// failed, and the bridge opened attempt-2 on it a minute later. The
+    /// released attempt now waits for GitHub CI instead of starting a run.
+    #[test]
+    fn a_stopped_head_whose_github_ci_failed_gets_no_new_attempt() {
+        assert_eq!(
+            held(Some(42), PipelineObservation::Cancelled),
+            (false, vec![VerificationAction::Observe(42)]),
+            "the stopped run is released the usual way"
+        );
+        assert_eq!(
+            held(None, PipelineObservation::Running),
+            (
+                true,
+                vec![VerificationAction::Report("head".into(), "pending".into())]
+            ),
+            "the released attempt starts nothing"
+        );
+    }
+
+    #[test]
+    fn a_settled_run_is_read_even_when_github_ci_failed() {
+        assert_eq!(
+            held(Some(42), PipelineObservation::Succeeded),
+            (false, vec![VerificationAction::Observe(42)])
         );
     }
 
@@ -1796,13 +2767,13 @@ mod tests {
                 attempt: 1,
                 scope: Scope::Full,
                 config: &status_config(),
+                ready_follows: false,
             },
             42,
             VerificationState::Testing,
             |_| bail!("temporary GitLab API failure"),
             |_, _, _, _| panic!("an API error is not a verdict"),
             |_, _, _| panic!("an API error must leave Testing unchanged"),
-            |_| panic!("an API error did not stop the pipeline"),
         )
         .unwrap_err();
         assert!(error.to_string().contains("temporary GitLab API failure"));
@@ -1887,61 +2858,136 @@ mod tests {
     }
 
     #[test]
-    fn control_path_changes_post_failure_and_reject_without_a_pipeline() {
+    fn untrusted_author_reports_pending_without_touching_ledger_or_dispatch() {
         let directory = tempfile::tempdir().unwrap();
         let ledger = Ledger::new(directory.path()).unwrap();
-        let entry = ledger.reserve("head", "base", Scope::Full).unwrap();
-        let actions = RefCell::new(Vec::new());
+        let pull = ready_pull();
+        let trusted = TrustedAuthors::default();
+        let reason = untrusted_reason(&pull, &trusted);
+        let mut reported = Vec::new();
 
-        let handled = reject_control_changes(
-            427,
-            "head",
-            &entry,
-            &[".gitlab-ci.yml".into()],
-            |sha, state, _, _| {
-                actions
-                    .borrow_mut()
-                    .push(VerificationAction::Report(sha.into(), state.into()));
-                Ok(())
+        report_untrusted_author(&pull, &reason, |sha, state, detail, url| {
+            reported.push((
+                sha.to_owned(),
+                state.to_owned(),
+                detail.to_owned(),
+                url.map(str::to_owned),
+            ));
+            Ok(())
+        })
+        .unwrap();
+
+        assert_eq!(reported.len(), 1);
+        assert_eq!(reported[0].0, pull.head_sha);
+        assert_eq!(reported[0].1, "pending");
+        assert!(reported[0].2.contains("fork"));
+        assert!(reported[0].2.contains("id 42"));
+        assert!(reported[0].2.contains("trusted_authors"));
+        assert_eq!(reported[0].3, None);
+        assert!(ledger.get(&pull.head_sha, "base").unwrap().is_none());
+
+        let entry = admit_pull(&ledger, &pull, "base", |_, _, _| Ok(())).unwrap();
+        assert_eq!(entry.scope, Scope::Full);
+        assert_eq!(entry.state, VerificationState::Testing);
+    }
+
+    #[test]
+    fn judge_each_omits_untrusted_pulls_from_live_set_while_sweeping() {
+        let errors = RefCell::new(Vec::new());
+        let live = judge_each(
+            &["trusted", "untrusted"],
+            |author| Ok((*author == "trusted").then(|| consts::CURRENT_BASE.to_owned())),
+            |author, base| {
+                Ok(base.map(|base_sha| {
+                    LiveRef::Exact(LiveVerification {
+                        head_sha: (*author).to_owned(),
+                        base_sha,
+                        scope: Scope::Full,
+                    })
+                }))
             },
-            |attempt, detail| {
-                actions
-                    .borrow_mut()
-                    .push(VerificationAction::Reject(attempt));
-                ledger.reject("head", "base", attempt, detail)
+            |author, error| errors.borrow_mut().push((*author, error.to_string())),
+        )
+        .unwrap()
+        .unwrap();
+
+        assert!(errors.into_inner().is_empty());
+        assert_eq!(
+            live,
+            [LiveRef::Exact(LiveVerification {
+                head_sha: "trusted".into(),
+                base_sha: consts::CURRENT_BASE.into(),
+                scope: Scope::Full,
+            })]
+        );
+    }
+
+    #[test]
+    fn admitted_ready_pulls_dispatch_before_reserving_the_full_scope() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let pull = ready_pull();
+        ledger
+            .reserve(&pull.head_sha, "base", Scope::Draft)
+            .unwrap();
+        let dispatched = RefCell::new(Vec::new());
+
+        let admitted = admit_pull(
+            &ledger,
+            &pull,
+            "base",
+            |repository, branch, expected_sha| {
+                assert_eq!(
+                    ledger.get(&pull.head_sha, "base").unwrap().unwrap().scope,
+                    Scope::Draft
+                );
+                dispatched.borrow_mut().push((
+                    repository.to_owned(),
+                    branch.to_owned(),
+                    expected_sha.to_owned(),
+                ));
+                Ok(())
             },
         )
         .unwrap();
 
-        assert!(handled);
+        assert_eq!(admitted.scope, Scope::Full);
         assert_eq!(
-            *actions.borrow(),
-            [
-                VerificationAction::Report("head".into(), "failure".into()),
-                VerificationAction::Reject(1),
-            ]
+            *dispatched.borrow(),
+            [(
+                "fork/kithara".to_owned(),
+                "feature".to_owned(),
+                pull.head_sha.clone(),
+            )]
         );
-        let rejected = ledger.get("head", "base").unwrap().unwrap();
-        assert_eq!(rejected.state, VerificationState::Rejected);
-        assert_eq!(rejected.pipeline_id, None);
+        let second = admit_pull(&ledger, &pull, "base", |_, _, _| {
+            panic!("the full reservation already dispatched")
+        })
+        .unwrap();
+        assert_eq!(second.scope, Scope::Full);
     }
 
     #[test]
-    fn product_only_changes_continue_to_quarantine() {
+    fn a_failed_ready_dispatch_preserves_the_draft_reservation() {
         let directory = tempfile::tempdir().unwrap();
         let ledger = Ledger::new(directory.path()).unwrap();
-        let entry = ledger.reserve("head", "base", Scope::Full).unwrap();
+        let pull = ready_pull();
+        ledger
+            .reserve(&pull.head_sha, "base", Scope::Draft)
+            .unwrap();
 
+        let admitted = admit_pull(&ledger, &pull, "base", |_, _, _| {
+            Err(anyhow::anyhow!("source dispatch failed"))
+        });
+        assert!(admitted.is_err());
+        assert_eq!(
+            ledger.get(&pull.head_sha, "base").unwrap().unwrap().scope,
+            Scope::Draft
+        );
         assert!(
-            !reject_control_changes(
-                427,
-                "head",
-                &entry,
-                &[],
-                |_, _, _, _| panic!("product-only changes must not report a policy failure"),
-                |_, _| panic!("product-only changes must not be rejected"),
-            )
-            .unwrap()
+            ledger
+                .turns_ready(&pull.head_sha, "base", pull.scope)
+                .unwrap()
         );
     }
 
@@ -2102,16 +3148,16 @@ mod tests {
         );
     }
 
-    fn open_pulls() -> Vec<LiveVerification> {
+    fn open_pulls() -> Vec<LiveRef> {
         vec![verification(consts::CURRENT_BASE, Scope::Full)]
     }
 
-    fn verification(base: &str, scope: Scope) -> LiveVerification {
-        LiveVerification {
+    fn verification(base: &str, scope: Scope) -> LiveRef {
+        LiveRef::Exact(LiveVerification {
             head_sha: consts::PULL_HEAD.to_owned(),
             base_sha: base.to_owned(),
             scope,
-        }
+        })
     }
 
     #[test]
@@ -2126,31 +3172,316 @@ mod tests {
         );
     }
 
+    fn latest(base: &str, state: VerificationState, scope: Scope) -> Latest {
+        Latest {
+            base: base.to_owned(),
+            state,
+            scope,
+        }
+    }
+
+    fn on(base: &str) -> BaseChoice {
+        BaseChoice::On(base.to_owned())
+    }
+
     /// The default branch moving re-queued every open pull request on the one
     /// Mac host, drafts included. A draft stays where it was judged until its
     /// author pushes.
     #[test]
     fn a_draft_stays_on_the_base_it_was_judged_against() {
-        assert_eq!(
-            verification_base(
-                Scope::Draft,
-                Some(consts::OLDER_BASE.into()),
-                consts::CURRENT_BASE
-            ),
-            consts::OLDER_BASE
-        );
+        for state in [
+            VerificationState::Testing,
+            VerificationState::Verified,
+            VerificationState::Rejected,
+            VerificationState::Cancelled,
+        ] {
+            assert_eq!(
+                verification_base(
+                    Scope::Draft,
+                    Some(latest(consts::OLDER_BASE, state, Scope::Draft)),
+                    consts::CURRENT_BASE
+                ),
+                on(consts::OLDER_BASE)
+            );
+        }
         assert_eq!(
             verification_base(Scope::Draft, None, consts::CURRENT_BASE),
-            consts::CURRENT_BASE
+            on(consts::CURRENT_BASE)
+        );
+    }
+
+    /// A full verification runs 75-85 minutes and main moves every 30-90, so
+    /// restarting it on every move left a long-lived pull request without a
+    /// verdict all day. A verification runs to its verdict against the base it
+    /// started on, and a passed draft turning ready completes the same merge.
+    /// Only a settled full verdict on an older base is weighed against the
+    /// move.
+    #[test]
+    fn a_ready_verification_keeps_its_base_until_its_verdict_is_settled() {
+        for (state, scope) in [
+            (VerificationState::Testing, Scope::Full),
+            (VerificationState::Testing, Scope::Draft),
+            (VerificationState::Cancelled, Scope::Full),
+            (VerificationState::Cancelled, Scope::Draft),
+            (VerificationState::Verified, Scope::Draft),
+        ] {
+            assert_eq!(
+                verification_base(
+                    Scope::Full,
+                    Some(latest(consts::OLDER_BASE, state, scope)),
+                    consts::CURRENT_BASE
+                ),
+                on(consts::OLDER_BASE),
+                "{state:?} {scope:?}"
+            );
+        }
+        for (state, scope) in [
+            (VerificationState::Verified, Scope::Full),
+            (VerificationState::Rejected, Scope::Full),
+            (VerificationState::Rejected, Scope::Draft),
+        ] {
+            assert_eq!(
+                verification_base(
+                    Scope::Full,
+                    Some(latest(consts::OLDER_BASE, state, scope)),
+                    consts::CURRENT_BASE
+                ),
+                BaseChoice::Moved(latest(consts::OLDER_BASE, state, scope)),
+                "{state:?} {scope:?}"
+            );
+            assert_eq!(
+                verification_base(
+                    Scope::Full,
+                    Some(latest(consts::CURRENT_BASE, state, scope)),
+                    consts::CURRENT_BASE
+                ),
+                on(consts::CURRENT_BASE),
+                "a verdict on the current base has nothing to weigh"
+            );
+        }
+        assert_eq!(
+            verification_base(Scope::Full, None, consts::CURRENT_BASE),
+            on(consts::CURRENT_BASE)
+        );
+    }
+
+    /// A ready head that already passed full verification stands on a moved
+    /// default branch whenever the merge stays conflict-free; only a conflict
+    /// moves it without carrying forward so `start_pull` rejects it. Rejections
+    /// still move only when the default-branch change reaches what failed.
+    #[test]
+    fn a_settled_verdict_moves_only_with_a_move_that_reaches_it() {
+        let choose =
+            |state, scope, reach: MoveReach, merges_cleanly: bool, repeatable: Repeatable| {
+                let settled = RefCell::new(Vec::new());
+                let base = moved_base(
+                    consts::CURRENT_BASE,
+                    latest(consts::OLDER_BASE, state, scope),
+                    reach,
+                    || Ok(merges_cleanly),
+                    || Ok(repeatable),
+                    || {
+                        settled.borrow_mut().push("carried".to_owned());
+                        Ok(())
+                    },
+                    |jobs| {
+                        settled.borrow_mut().push(jobs.join(","));
+                        Ok(())
+                    },
+                )
+                .unwrap();
+                (base, settled.into_inner())
+            };
+        let lint = || Repeatable::Repeat(vec!["linux:lint".to_owned(), "verdict".to_owned()]);
+        let (verified, rejected) = (VerificationState::Verified, VerificationState::Rejected);
+        let current = consts::CURRENT_BASE.to_owned();
+        let older = consts::OLDER_BASE.to_owned();
+
+        assert_eq!(
+            choose(
+                verified,
+                Scope::Full,
+                MoveReach::Disjoint,
+                true,
+                Repeatable::Keep
+            ),
+            (current.clone(), vec!["carried".to_owned()]),
+            "a full pass that merges cleanly stands on the new base"
         );
         assert_eq!(
-            verification_base(
+            choose(
+                verified,
                 Scope::Full,
-                Some(consts::OLDER_BASE.into()),
-                consts::CURRENT_BASE
+                MoveReach::Reaches,
+                true,
+                Repeatable::Keep
             ),
-            consts::CURRENT_BASE
+            (current.clone(), vec!["carried".to_owned()]),
+            "a full pass stands on a moved base even when shared workspace files moved, provided it merges cleanly"
         );
+        assert_eq!(
+            choose(
+                verified,
+                Scope::Full,
+                MoveReach::Undecidable,
+                true,
+                Repeatable::Keep
+            ),
+            (current.clone(), vec!["carried".to_owned()]),
+            "a full pass stands on a moved base without re-running when clean merge succeeds"
+        );
+        assert_eq!(
+            choose(
+                verified,
+                Scope::Full,
+                MoveReach::Disjoint,
+                false,
+                Repeatable::Keep
+            ),
+            (current.clone(), Vec::new()),
+            "a full pass that conflicts with the new base moves without carrying forward so start_pull rejects it"
+        );
+        assert_eq!(
+            choose(rejected, Scope::Full, MoveReach::Disjoint, true, lint()),
+            (older.clone(), Vec::new()),
+            "a rejection the move does not reach waits for its author"
+        );
+        assert_eq!(
+            choose(rejected, Scope::Full, MoveReach::Reaches, true, lint()),
+            (current.clone(), vec!["linux:lint,verdict".to_owned()]),
+            "a rejection the move reaches runs again only the jobs that failed"
+        );
+        assert_eq!(
+            choose(
+                rejected,
+                Scope::Full,
+                MoveReach::Reaches,
+                true,
+                Repeatable::Keep
+            ),
+            (older.clone(), Vec::new()),
+            "a failed job the move did not reach would fail again"
+        );
+        assert_eq!(
+            choose(
+                rejected,
+                Scope::Full,
+                MoveReach::Reaches,
+                true,
+                Repeatable::Reverify
+            ),
+            (current.clone(), Vec::new()),
+            "an undecidable failed-job check re-verifies in full against the new base"
+        );
+        assert_eq!(
+            choose(
+                rejected,
+                Scope::Full,
+                MoveReach::Undecidable,
+                true,
+                Repeatable::Keep
+            ),
+            (current.clone(), Vec::new()),
+            "an undecidable move re-verifies a full rejection against the new base"
+        );
+        assert_eq!(
+            choose(rejected, Scope::Draft, MoveReach::Reaches, true, lint()),
+            (current.clone(), Vec::new()),
+            "a rejected draft turned ready never ran the full set"
+        );
+        assert_eq!(
+            choose(rejected, Scope::Draft, MoveReach::Undecidable, true, lint()),
+            (current, Vec::new()),
+            "an undecidable move re-verifies a rejected draft turned ready"
+        );
+        assert_eq!(
+            choose(rejected, Scope::Draft, MoveReach::Disjoint, true, lint()),
+            (older, Vec::new())
+        );
+    }
+
+    /// Weighing a moved base that genuinely cannot decide must never hold the
+    /// pull request pending with an error string; it moves the verification to
+    /// the new base so a real pipeline runs and produces a verdict.
+    #[test]
+    fn an_undecidable_move_re_verifies_on_the_new_base_and_sweeps_normally() {
+        let judged = RefCell::new(Vec::new());
+        let errors = RefCell::new(Vec::new());
+        let live = judge_each(
+            &[consts::PULL_HEAD, consts::RETIRED_HEAD],
+            |head| {
+                let (state, reach) = if *head == consts::PULL_HEAD {
+                    (VerificationState::Rejected, MoveReach::Undecidable)
+                } else {
+                    (VerificationState::Verified, MoveReach::Disjoint)
+                };
+                moved_base(
+                    consts::CURRENT_BASE,
+                    latest(consts::OLDER_BASE, state, Scope::Full),
+                    reach,
+                    || Ok(true),
+                    || Ok(Repeatable::Keep),
+                    || Ok(()),
+                    |_| Ok(()),
+                )
+            },
+            |head, base| {
+                judged.borrow_mut().push((*head, base.clone()));
+                Ok(Some(LiveRef::Exact(LiveVerification {
+                    head_sha: (*head).to_owned(),
+                    base_sha: base,
+                    scope: Scope::Full,
+                })))
+            },
+            |head, error| errors.borrow_mut().push((*head, error.to_string())),
+        )
+        .unwrap();
+
+        assert!(errors.into_inner().is_empty());
+        assert_eq!(
+            judged.into_inner(),
+            [
+                (consts::PULL_HEAD, consts::CURRENT_BASE.to_owned()),
+                (consts::RETIRED_HEAD, consts::CURRENT_BASE.to_owned()),
+            ]
+        );
+        assert!(
+            live.is_some(),
+            "all pulls were judged, so sweeping proceeds"
+        );
+    }
+
+    /// A transient error outside weighing (for example, reading the ledger)
+    /// logs the failure and skips sweeping without posting a stuck pending
+    /// status on the head.
+    #[test]
+    fn a_transient_base_resolution_error_skips_sweeping_for_that_tick() {
+        let judged = RefCell::new(Vec::new());
+        let errors = RefCell::new(Vec::new());
+        let live = judge_each(
+            &[consts::PULL_HEAD, consts::RETIRED_HEAD],
+            |head| {
+                if *head == consts::RETIRED_HEAD {
+                    Ok(consts::CURRENT_BASE.to_owned())
+                } else {
+                    bail!("ledger busy")
+                }
+            },
+            |head, base| {
+                judged.borrow_mut().push(*head);
+                Ok(Some(LiveRef::Exact(LiveVerification {
+                    head_sha: (*head).to_owned(),
+                    base_sha: base,
+                    scope: Scope::Full,
+                })))
+            },
+            |head, error| errors.borrow_mut().push((*head, error.to_string())),
+        )
+        .unwrap();
+
+        assert_eq!(judged.into_inner(), [consts::RETIRED_HEAD]);
+        assert_eq!(errors.into_inner().len(), 1);
+        assert!(live.is_none(), "an unknown live set sweeps no branch");
     }
 
     #[test]
@@ -2186,9 +3517,12 @@ mod tests {
     }
 
     #[test]
-    fn a_draft_reports_that_it_ran_only_what_it_touched() {
+    fn a_draft_reports_that_it_ran_only_the_draft_scope() {
         assert_eq!(scoped(Scope::Full, "passed".into()), "passed");
-        assert!(scoped(Scope::Draft, "passed".into()).starts_with("Draft, touched tests only:"));
+        assert!(
+            scoped(Scope::Draft, "passed".into())
+                .starts_with("Draft, required and named tests only:")
+        );
     }
 
     #[test]
@@ -2350,5 +3684,588 @@ mod tests {
         .unwrap();
 
         assert_eq!(*cancelled.borrow(), [stale]);
+    }
+
+    #[derive(Clone)]
+    enum FakeVariable {
+        Value(Option<String>),
+        Error(&'static str),
+    }
+
+    type RecordedStatus = (String, String, Option<String>);
+    type StatusLogEntry = (String, RecordedStatus);
+
+    struct FakeBridge {
+        config: BridgeConfig,
+        pulls: RefCell<Vec<PullRequest>>,
+        variable: RefCell<FakeVariable>,
+        review_size_error: Cell<Option<&'static str>>,
+        pipeline_state: RefCell<PipelineObservation>,
+        next_pipeline_id: Cell<u64>,
+        quarantine_refs: RefCell<Vec<String>>,
+        statuses: RefCell<BTreeMap<String, RecordedStatus>>,
+        status_log: RefCell<Vec<StatusLogEntry>>,
+        pull_checks: RefCell<Vec<(String, GitlabTarget, Scope)>>,
+        pushes: RefCell<Vec<(String, String)>>,
+        dispatches: RefCell<Vec<(String, String, String)>>,
+        created_pipelines: RefCell<Vec<(String, String, String)>>,
+        cancelled_refs: RefCell<Vec<String>>,
+        deleted_refs: RefCell<Vec<String>>,
+        sweep_list_calls: Cell<usize>,
+        review_size_calls: Cell<usize>,
+        tree_counter: Cell<u64>,
+        tree_per_head: RefCell<BTreeMap<String, String>>,
+    }
+
+    impl FakeBridge {
+        fn new(trusted_authors: Vec<super::super::command::TrustedAuthorValue>) -> Self {
+            let mut config = status_config();
+            config.github_repo = "owner/repo".into();
+            config.trusted_authors = trusted_authors;
+            Self {
+                config,
+                pulls: RefCell::new(Vec::new()),
+                variable: RefCell::new(FakeVariable::Value(None)),
+                review_size_error: Cell::new(None),
+                pipeline_state: RefCell::new(PipelineObservation::Running),
+                next_pipeline_id: Cell::new(42),
+                quarantine_refs: RefCell::new(Vec::new()),
+                statuses: RefCell::new(BTreeMap::new()),
+                status_log: RefCell::new(Vec::new()),
+                pull_checks: RefCell::new(Vec::new()),
+                pushes: RefCell::new(Vec::new()),
+                dispatches: RefCell::new(Vec::new()),
+                created_pipelines: RefCell::new(Vec::new()),
+                cancelled_refs: RefCell::new(Vec::new()),
+                deleted_refs: RefCell::new(Vec::new()),
+                sweep_list_calls: Cell::new(0),
+                review_size_calls: Cell::new(0),
+                tree_counter: Cell::new(1),
+                tree_per_head: RefCell::new(BTreeMap::new()),
+            }
+        }
+    }
+
+    impl PullBridge for FakeBridge {
+        type Source = ();
+
+        fn config(&self) -> &BridgeConfig {
+            &self.config
+        }
+
+        fn open_pull_requests(&self) -> Result<Vec<PullRequest>> {
+            Ok(self.pulls.borrow().clone())
+        }
+
+        fn resolve_trusted_authors(&self) -> Result<TrustedAuthors> {
+            TrustedAuthors::resolve(&self.config.trusted_authors, |_| {
+                match &*self.variable.borrow() {
+                    FakeVariable::Value(value) => Ok(value.clone()),
+                    FakeVariable::Error(message) => bail!("{message}"),
+                }
+            })
+        }
+
+        fn observe_source(&self, _pull: &PullRequest) -> (bool, Self::Source) {
+            (false, ())
+        }
+
+        fn report_review_size(&self, _pull: &PullRequest, _target_sha: &str) -> Result<()> {
+            self.review_size_calls.set(self.review_size_calls.get() + 1);
+            if let Some(error) = self.review_size_error.get() {
+                bail!("{error}");
+            }
+            Ok(())
+        }
+
+        fn report_status(
+            &self,
+            sha: &str,
+            state: &str,
+            detail: &str,
+            url: Option<&str>,
+        ) -> Result<()> {
+            let next = (state.to_owned(), detail.to_owned(), url.map(str::to_owned));
+            let mut statuses = self.statuses.borrow_mut();
+            if statuses.get(sha) == Some(&next) {
+                return Ok(());
+            }
+            statuses.insert(sha.to_owned(), next.clone());
+            self.status_log.borrow_mut().push((sha.to_owned(), next));
+            Ok(())
+        }
+
+        fn report_pull_checks(
+            &self,
+            pull: &PullRequest,
+            _source: Self::Source,
+            target: GitlabTarget,
+            scope: Scope,
+        ) -> Result<()> {
+            self.pull_checks
+                .borrow_mut()
+                .push((pull.head_sha.clone(), target, scope));
+            Ok(())
+        }
+
+        fn workspace(&self, _commit: &str) -> Result<Workspace> {
+            Ok(Workspace {
+                members: Vec::new(),
+                tooling_paths: Vec::new(),
+                jobs: BTreeMap::new(),
+                lanes: BTreeMap::new(),
+            })
+        }
+
+        fn moved_paths(&self, _from: &str, _to: &str) -> Result<Vec<String>> {
+            Ok(Vec::new())
+        }
+
+        fn pull_paths(&self, _base: &str, _head: &str) -> Result<Vec<String>> {
+            Ok(Vec::new())
+        }
+
+        fn fetch_pull_head(&self, _pull_number: u64, _head_sha: &str) -> Result<()> {
+            Ok(())
+        }
+
+        fn judged_commit(&self, base: &str, head: &str) -> Result<Judged> {
+            Ok(Judged::Commit(format!("{base}:{head}")))
+        }
+
+        fn tree_of(&self, commit: &str) -> Result<String> {
+            let (_, head) = commit.split_once(':').unwrap_or((commit, commit));
+            if let Some(tree) = self.tree_per_head.borrow().get(head) {
+                return Ok(tree.clone());
+            }
+            let id = self.tree_counter.get();
+            self.tree_counter.set(id + 1);
+            Ok(format!("tree-{id}"))
+        }
+
+        fn push_gitlab(&self, commit: &str, reference: &str) -> Result<()> {
+            self.pushes
+                .borrow_mut()
+                .push((commit.to_owned(), reference.to_owned()));
+            self.quarantine_refs.borrow_mut().push(reference.to_owned());
+            Ok(())
+        }
+
+        fn dispatch_ci(&self, repository: &str, branch: &str, expected_sha: &str) -> Result<()> {
+            self.dispatches.borrow_mut().push((
+                repository.to_owned(),
+                branch.to_owned(),
+                expected_sha.to_owned(),
+            ));
+            Ok(())
+        }
+
+        fn failed_downstream_jobs(&self, _pipeline_id: u64) -> Result<Vec<String>> {
+            Ok(Vec::new())
+        }
+
+        fn unpassed_downstream_jobs(&self, _pipeline_id: u64) -> Result<Vec<String>> {
+            Ok(Vec::new())
+        }
+
+        fn pipeline_observation(
+            &self,
+            _pipeline_id: u64,
+            _kind: PipelineKind,
+        ) -> Result<PipelineObservation> {
+            Ok(self.pipeline_state.borrow().clone())
+        }
+
+        fn verification_pipelines(
+            &self,
+            _reference: &str,
+            _head_sha: &str,
+            _base_sha: &str,
+        ) -> Result<Vec<u64>> {
+            Ok(Vec::new())
+        }
+
+        fn create_pipeline(
+            &self,
+            reference: &str,
+            (head_sha, base_sha): (&str, &str),
+            _run: Run<'_>,
+        ) -> Result<u64> {
+            let id = self.next_pipeline_id.get();
+            self.next_pipeline_id.set(id + 1);
+            self.created_pipelines.borrow_mut().push((
+                reference.to_owned(),
+                head_sha.to_owned(),
+                base_sha.to_owned(),
+            ));
+            Ok(id)
+        }
+
+        fn cancel_pipelines(&self, reference: &str) -> Result<()> {
+            self.cancelled_refs.borrow_mut().push(reference.to_owned());
+            Ok(())
+        }
+
+        fn gitlab_quarantine_refs(&self) -> Result<Vec<String>> {
+            self.sweep_list_calls.set(self.sweep_list_calls.get() + 1);
+            Ok(self.quarantine_refs.borrow().clone())
+        }
+
+        fn delete_gitlab(&self, refs: &[&str]) -> Result<()> {
+            self.deleted_refs
+                .borrow_mut()
+                .extend(refs.iter().map(|reference| (*reference).to_owned()));
+            self.quarantine_refs
+                .borrow_mut()
+                .retain(|existing| !refs.contains(&existing.as_str()));
+            Ok(())
+        }
+    }
+
+    fn pull_with(
+        number: u64,
+        head_sha: &str,
+        author_id: u64,
+        author: &str,
+        head_repository: Option<&str>,
+        head_repository_owner_id: Option<u64>,
+        head_is_base_repository: bool,
+    ) -> PullRequest {
+        PullRequest {
+            number,
+            head_sha: head_sha.to_owned(),
+            head_repository: head_repository.map(str::to_owned),
+            head_repository_owner_id,
+            head_is_base_repository,
+            head_branch: format!("feature-{number}"),
+            scope: Scope::Full,
+            author_id,
+            author: author.to_owned(),
+            tests: Ok(None),
+        }
+    }
+
+    #[test]
+    fn verify_open_pulls_blocks_untrusted_author_id_even_if_login_matches() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let bridge = FakeBridge::new(vec![super::super::command::TrustedAuthorValue::Id(1001)]);
+        let head = consts::PULL_HEAD;
+        *bridge.pulls.borrow_mut() = vec![pull_with(
+            1,
+            head,
+            2002,
+            "trusted_login",
+            Some("attacker/kithara"),
+            Some(2002),
+            false,
+        )];
+
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+
+        assert!(bridge.pushes.borrow().is_empty());
+        assert!(bridge.dispatches.borrow().is_empty());
+        assert!(bridge.created_pipelines.borrow().is_empty());
+        assert!(ledger.get(head, consts::CURRENT_BASE).unwrap().is_none());
+        let (state, detail, url) = &bridge.statuses.borrow()[head];
+        assert_eq!(state, "pending");
+        assert!(
+            detail.contains("trusted_login") && detail.contains("id 2002"),
+            "{detail}"
+        );
+        assert_eq!(*url, None);
+        assert_eq!(
+            *bridge.pull_checks.borrow(),
+            [(head.to_owned(), GitlabTarget::Untrusted, Scope::Full)]
+        );
+    }
+
+    #[test]
+    fn verify_open_pulls_requires_trusted_head_repository_and_dispatches_exact_sha() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let bridge = FakeBridge::new(vec![super::super::command::TrustedAuthorValue::Id(1001)]);
+        let third_party_sha = "1111111111111111111111111111111111111111";
+        let deleted_fork_sha = "2222222222222222222222222222222222222222";
+        let own_fork_sha = "3333333333333333333333333333333333333333";
+        let upstream_sha = "4444444444444444444444444444444444444444";
+
+        *bridge.pulls.borrow_mut() = vec![
+            pull_with(
+                10,
+                third_party_sha,
+                1001,
+                "trusted",
+                Some("stranger/kithara"),
+                Some(9999),
+                false,
+            ),
+            pull_with(11, deleted_fork_sha, 1001, "trusted", None, None, false),
+            pull_with(
+                12,
+                own_fork_sha,
+                1001,
+                "trusted",
+                Some("trusted/kithara"),
+                Some(1001),
+                false,
+            ),
+            pull_with(
+                13,
+                upstream_sha,
+                1001,
+                "trusted",
+                Some("owner/repo"),
+                Some(500),
+                true,
+            ),
+        ];
+        ledger
+            .reserve(own_fork_sha, consts::CURRENT_BASE, Scope::Draft)
+            .unwrap();
+
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+
+        assert!(
+            ledger
+                .get(third_party_sha, consts::CURRENT_BASE)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            ledger
+                .get(deleted_fork_sha, consts::CURRENT_BASE)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(bridge.statuses.borrow()[third_party_sha].0, "pending");
+        assert_eq!(bridge.statuses.borrow()[deleted_fork_sha].0, "pending");
+        assert_eq!(
+            *bridge.dispatches.borrow(),
+            [(
+                "trusted/kithara".to_owned(),
+                "feature-12".to_owned(),
+                own_fork_sha.to_owned(),
+            )]
+        );
+        assert_eq!(bridge.created_pipelines.borrow().len(), 2);
+        assert!(
+            bridge
+                .created_pipelines
+                .borrow()
+                .iter()
+                .all(|(_, head, _)| head == own_fork_sha || head == upstream_sha)
+        );
+    }
+
+    #[test]
+    fn verify_open_pulls_fails_closed_before_statuses_and_sweep_on_variable_error() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let bridge = FakeBridge::new(vec![super::super::command::TrustedAuthorValue::Text(
+            "$TRUSTED_AUTHOR_IDS".into(),
+        )]);
+        *bridge.variable.borrow_mut() = FakeVariable::Error("HTTP 502 Bad Gateway");
+        *bridge.pulls.borrow_mut() = vec![pull_with(
+            1,
+            consts::PULL_HEAD,
+            1001,
+            "trusted",
+            Some("owner/repo"),
+            Some(1001),
+            true,
+        )];
+        bridge.quarantine_refs.borrow_mut().push(quarantine_ref(
+            consts::PULL_HEAD,
+            consts::CURRENT_BASE,
+            1,
+            Scope::Full,
+        ));
+
+        let error = verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap_err();
+        assert!(error.to_string().contains("502"), "{error}");
+        assert!(bridge.status_log.borrow().is_empty());
+        assert!(bridge.pull_checks.borrow().is_empty());
+        assert!(bridge.pushes.borrow().is_empty());
+        assert!(bridge.dispatches.borrow().is_empty());
+        assert_eq!(bridge.sweep_list_calls.get(), 0);
+        assert!(bridge.cancelled_refs.borrow().is_empty());
+        assert!(bridge.deleted_refs.borrow().is_empty());
+    }
+
+    #[test]
+    fn verify_open_pulls_preserves_refs_on_404_variable_and_sweeps_on_200_removal() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let bridge = FakeBridge::new(vec![super::super::command::TrustedAuthorValue::Text(
+            "$TRUSTED_AUTHOR_IDS".into(),
+        )]);
+        let live_head = consts::PULL_HEAD;
+        let retired_ref =
+            quarantine_ref(consts::RETIRED_HEAD, consts::CURRENT_BASE, 1, Scope::Full);
+        bridge
+            .quarantine_refs
+            .borrow_mut()
+            .push(retired_ref.clone());
+        *bridge.pulls.borrow_mut() = vec![pull_with(
+            1,
+            live_head,
+            1001,
+            "trusted",
+            Some("owner/repo"),
+            Some(1001),
+            true,
+        )];
+
+        // Tick 1: trusted via variable -> creates quarantine ref and sweeps closed PR ref.
+        *bridge.variable.borrow_mut() = FakeVariable::Value(Some("1001".into()));
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+        let live_ref = quarantine_ref(live_head, consts::CURRENT_BASE, 1, Scope::Full);
+        assert_eq!(*bridge.deleted_refs.borrow(), [retired_ref]);
+        assert!(bridge.quarantine_refs.borrow().contains(&live_ref));
+
+        // Tick 2: variable returns 404 (None) -> stops new pushes/dispatches, skips sweep on open PR.
+        bridge.cancelled_refs.borrow_mut().clear();
+        bridge.deleted_refs.borrow_mut().clear();
+        let extra_retired =
+            quarantine_ref(consts::RETIRED_HEAD, consts::CURRENT_BASE, 2, Scope::Full);
+        bridge
+            .quarantine_refs
+            .borrow_mut()
+            .push(extra_retired.clone());
+        *bridge.variable.borrow_mut() = FakeVariable::Value(None);
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+        assert_eq!(bridge.pushes.borrow().len(), 1);
+        assert_eq!(bridge.statuses.borrow()[live_head].0, "pending");
+        assert!(bridge.quarantine_refs.borrow().contains(&live_ref));
+        assert_eq!(
+            bridge.cancelled_refs.borrow().as_slice(),
+            std::slice::from_ref(&extra_retired)
+        );
+        assert_eq!(*bridge.deleted_refs.borrow(), [extra_retired]);
+
+        // Tick 3: variable returns 200 without 1001 -> open PR ref is cancelled and swept.
+        bridge.cancelled_refs.borrow_mut().clear();
+        bridge.deleted_refs.borrow_mut().clear();
+        *bridge.variable.borrow_mut() = FakeVariable::Value(Some(String::new()));
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+        assert_eq!(
+            bridge.cancelled_refs.borrow().as_slice(),
+            std::slice::from_ref(&live_ref)
+        );
+        assert_eq!(*bridge.deleted_refs.borrow(), [live_ref]);
+        assert!(bridge.quarantine_refs.borrow().is_empty());
+    }
+
+    #[test]
+    fn verify_open_pulls_same_sha_trusted_wins_and_revocation_restores_across_size_error() {
+        for trusted_first in [true, false] {
+            let directory = tempfile::tempdir().unwrap();
+            let ledger = Ledger::new(directory.path()).unwrap();
+            let bridge = FakeBridge::new(vec![super::super::command::TrustedAuthorValue::Text(
+                "$TRUSTED_AUTHOR_IDS".into(),
+            )]);
+            let shared_sha = consts::PULL_HEAD;
+            let carried_sha = "5555555555555555555555555555555555555555";
+            bridge
+                .tree_per_head
+                .borrow_mut()
+                .insert(shared_sha.to_owned(), "shared-tree".to_owned());
+            bridge
+                .tree_per_head
+                .borrow_mut()
+                .insert(carried_sha.to_owned(), "shared-tree".to_owned());
+
+            let trusted_pull = pull_with(
+                1,
+                shared_sha,
+                1001,
+                "trusted",
+                Some("owner/repo"),
+                Some(1001),
+                true,
+            );
+            let untrusted_same_sha = pull_with(
+                2,
+                shared_sha,
+                2002,
+                "untrusted",
+                Some("untrusted/kithara"),
+                Some(2002),
+                false,
+            );
+            let carried_pull = pull_with(
+                3,
+                carried_sha,
+                1001,
+                "trusted",
+                Some("owner/repo"),
+                Some(1001),
+                true,
+            );
+
+            // Tick 1: trusted PR succeeds (shared_sha via pipeline);
+            // untrusted PR on shared_sha stays behind in both iteration orders.
+            *bridge.variable.borrow_mut() = FakeVariable::Value(Some("1001".into()));
+            *bridge.pipeline_state.borrow_mut() = PipelineObservation::Succeeded;
+            *bridge.pulls.borrow_mut() = if trusted_first {
+                vec![trusted_pull.clone(), untrusted_same_sha.clone()]
+            } else {
+                vec![untrusted_same_sha.clone(), trusted_pull.clone()]
+            };
+
+            // Start pipeline (Testing), then observe Succeeded.
+            verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+            assert_eq!(bridge.statuses.borrow()[shared_sha].0, "pending");
+            verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+            assert_eq!(bridge.statuses.borrow()[shared_sha].0, "success");
+            assert!(
+                bridge
+                    .pull_checks
+                    .borrow()
+                    .iter()
+                    .all(|(sha, target, _)| sha != shared_sha
+                        || *target == GitlabTarget::Pipeline(42)),
+                "untrusted PR must not publish GitlabTarget::Untrusted checks for shared SHA"
+            );
+
+            // Second PR on the same verified tree settles cleanly via carry_verified_tree.
+            *bridge.pulls.borrow_mut() = vec![
+                trusted_pull.clone(),
+                untrusted_same_sha.clone(),
+                carried_pull.clone(),
+            ];
+            verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+            assert_eq!(bridge.statuses.borrow()[carried_sha].0, "success");
+            assert_eq!(bridge.created_pipelines.borrow().len(), 1);
+
+            // Tick 2: revoke 1001 AND fail review_size -> pending MUST still overwrite success.
+            *bridge.variable.borrow_mut() = FakeVariable::Value(Some(String::new()));
+            bridge.review_size_error.set(Some("git object missing"));
+            *bridge.pulls.borrow_mut() = vec![trusted_pull.clone(), carried_pull.clone()];
+            verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+            assert_eq!(bridge.statuses.borrow()[shared_sha].0, "pending");
+            assert_eq!(bridge.statuses.borrow()[carried_sha].0, "pending");
+
+            // Tick 3: restore 1001 while review_size STILL fails -> settled verdicts
+            // (both pipeline-backed and carried) MUST restore success before size?.
+            *bridge.variable.borrow_mut() = FakeVariable::Value(Some("1001".into()));
+            verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+            assert_eq!(bridge.statuses.borrow()[shared_sha].0, "success");
+            assert_eq!(
+                bridge.statuses.borrow()[shared_sha].2.as_deref(),
+                Some(bridge.config.gitlab_pipeline_url(42).as_str())
+            );
+            assert_eq!(bridge.statuses.borrow()[carried_sha].0, "success");
+            assert_eq!(bridge.statuses.borrow()[carried_sha].2, None);
+            assert_eq!(bridge.created_pipelines.borrow().len(), 1);
+
+            // Tick 4: clear review_size error -> steady-state stays green with no extra pipeline.
+            bridge.review_size_error.set(None);
+            verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+            assert_eq!(bridge.statuses.borrow()[shared_sha].0, "success");
+            assert_eq!(bridge.statuses.borrow()[carried_sha].0, "success");
+            assert_eq!(bridge.created_pipelines.borrow().len(), 1);
+        }
     }
 }

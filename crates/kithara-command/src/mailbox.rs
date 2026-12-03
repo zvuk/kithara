@@ -1,5 +1,7 @@
 use std::{mem, task::Waker};
 
+#[cfg(target_arch = "wasm32")]
+use kithara_platform::time::timeout;
 use kithara_platform::{
     sync::{Arc, Mutex, mpsc},
     time::Instant,
@@ -133,6 +135,25 @@ impl<R> Ticket<R> {
             Err(_) => Ok(Err(Refused::Unanswered)),
         }
     }
+
+    /// Awaits an owner reply on WASM without blocking the browser executor.
+    ///
+    /// # Errors
+    /// Returns the ticket intact at `deadline`, the owner's refusal, or
+    /// [`Refused::Unanswered`] when the reply channel closes.
+    #[cfg(target_arch = "wasm32")]
+    pub async fn wait_until_async(self, deadline: Instant) -> Result<Result<(), Refused<R>>, Self> {
+        match timeout(
+            deadline.saturating_duration_since(Instant::now()),
+            self.answered.recv_async(),
+        )
+        .await
+        {
+            Ok(Ok(answer)) => Ok(answer.map_err(Refused::Owner)),
+            Ok(Err(_)) => Ok(Err(Refused::Unanswered)),
+            Err(_) => Err(self),
+        }
+    }
 }
 
 /// One command an owner drained, with the answer its poster waits for.
@@ -161,6 +182,12 @@ pub struct Mailbox<C, R> {
 }
 
 impl<C, R> Mailbox<C, R> {
+    /// Whether the mailbox has no queued posts.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.state.lock().posts.is_empty()
+    }
+
     /// Wakes `waker` after each post from now on, so the executor behind it
     /// drains the owner. Posts that waited for a holder are the executor's
     /// to drain once it holds the owner.
@@ -199,6 +226,69 @@ mod tests {
     use super::{PostError, Refused, mailbox};
     use crate::wakes::waker;
 
+    #[cfg(target_arch = "wasm32")]
+    #[kithara::test(wasm, flash(false))]
+    async fn async_tickets_preserve_pending_deadlines_and_owner_outcomes() {
+        use std::{pin::pin, task::Poll};
+
+        use kithara_platform::time::{Duration, Instant};
+
+        for outcome in [Ok(()), Err("refused")] {
+            let (postbox, mut mailbox) = mailbox::<(), &str>();
+            let ticket = postbox.post(()).unwrap();
+            let waiting = ticket.wait_until_async(Instant::now() + Duration::from_secs(1));
+            let mut waiting = pin!(waiting);
+            assert!(matches!(futures::poll!(waiting.as_mut()), Poll::Pending));
+            mailbox.drain().next().unwrap().answer.answer(outcome);
+            assert_eq!(waiting.await.ok(), Some(outcome.map_err(Refused::Owner)));
+        }
+
+        let (postbox, mut mailbox) = mailbox::<(), &str>();
+        let ticket = postbox.post(()).unwrap();
+        let seq = ticket.seq();
+        let pending = match ticket.wait_until_async(Instant::now()).await {
+            Err(pending) => pending,
+            Ok(_) => panic!("an unanswered ticket must reach its deadline"),
+        };
+        assert_eq!(pending.seq(), seq);
+        mailbox.drain().next().unwrap().answer.answer(Ok(()));
+        assert_eq!(
+            pending.wait_until_async(Instant::now()).await.ok(),
+            Some(Ok(()))
+        );
+
+        let ticket = postbox.post(()).unwrap();
+        drop(mailbox.drain().next().unwrap().answer);
+        assert_eq!(
+            ticket.wait_until_async(Instant::now()).await.ok(),
+            Some(Err(Refused::Unanswered))
+        );
+
+        let ticket = postbox.post(()).unwrap();
+        let mut waiting =
+            Box::pin(ticket.wait_until_async(Instant::now() + Duration::from_secs(1)));
+        assert!(matches!(futures::poll!(waiting.as_mut()), Poll::Pending));
+        drop(waiting);
+        assert_eq!(
+            mailbox.drain().count(),
+            1,
+            "canceling a wait keeps its post"
+        );
+    }
+
+    #[kithara::test]
+    fn is_empty_tracks_posts_without_taking_them() {
+        let (postbox, mut mailbox) = mailbox::<u32, ()>();
+        assert!(mailbox.is_empty());
+        let ticket = postbox.post(7).expect("post into an empty mailbox");
+        assert!(!mailbox.is_empty());
+        let posts: Vec<_> = mailbox.drain().collect();
+        assert!(mailbox.is_empty());
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts.first().expect("one posted command").command, 7);
+        drop(ticket);
+    }
+
     #[kithara::test]
     fn a_post_made_before_a_holder_waits_for_it() {
         let (postbox, mut mailbox) = mailbox::<u32, ()>();
@@ -211,7 +301,7 @@ mod tests {
         assert_eq!(commands(&mut mailbox), [1]);
     }
 
-    #[kithara::test]
+    #[kithara::test(miri)]
     fn a_post_wakes_the_holder() {
         let (postbox, mut mailbox) = mailbox::<u32, ()>();
         let (waker, wakes) = waker();
@@ -333,7 +423,7 @@ mod tests {
         assert_eq!(commands(&mut mailbox), [1]);
     }
 
-    #[kithara::test]
+    #[kithara::test(miri)]
     fn a_dropped_mailbox_leaves_its_posts_unanswered_and_closes_its_postboxes() {
         let (postbox, mailbox) = mailbox::<u32, ()>();
         let ticket = postbox.post(1).expect("an open mailbox takes the post");

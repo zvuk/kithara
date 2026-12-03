@@ -25,7 +25,8 @@ pub mod apple_warmup;
 #[cfg(all(
     feature = "all",
     not(target_arch = "wasm32"),
-    not(target_os = "android")
+    not(target_os = "android"),
+    not(target_os = "ios")
 ))]
 pub mod architecture_trace;
 #[cfg(all(feature = "all", not(target_arch = "wasm32")))]
@@ -36,7 +37,7 @@ pub mod assets_ext;
 pub mod audio_artifact;
 #[cfg(any(feature = "all", feature = "audio", feature = "wasm"))]
 pub use kithara_test_utils::bufpool as bufpool_ext;
-#[cfg(all(feature = "all", not(target_arch = "wasm32")))]
+#[cfg(all(any(feature = "all", feature = "cochlea"), not(target_arch = "wasm32")))]
 pub mod cochlea;
 #[cfg(any(feature = "all", feature = "audio", feature = "wasm"))]
 pub mod consts;
@@ -79,6 +80,13 @@ pub mod memory_source;
 #[cfg(any(feature = "all", feature = "audio", feature = "wasm"))]
 pub mod mock;
 #[cfg(all(
+    feature = "all",
+    feature = "analysis",
+    feature = "link",
+    not(target_arch = "wasm32")
+))]
+pub mod musical_binding;
+#[cfg(all(
     any(feature = "all", feature = "audio", feature = "wasm"),
     not(target_arch = "wasm32")
 ))]
@@ -91,7 +99,7 @@ pub mod output_continuity;
 pub mod packed_audio;
 #[cfg(all(any(feature = "all", feature = "audio"), not(target_arch = "wasm32")))]
 pub mod pcm_oracle;
-#[cfg(all(feature = "all", not(target_arch = "wasm32")))]
+#[cfg(all(any(feature = "all", feature = "audio"), not(target_arch = "wasm32")))]
 pub mod phase_continuity;
 #[cfg(any(feature = "all", feature = "audio", feature = "wasm"))]
 pub mod reads;
@@ -101,6 +109,8 @@ pub mod rfc6381;
 pub mod server_url;
 #[cfg(all(any(feature = "all", feature = "wasm"), not(target_arch = "wasm32")))]
 pub mod smoothing;
+#[cfg(all(feature = "all", not(target_arch = "wasm32")))]
+pub mod source_geometry;
 #[cfg(all(feature = "all", not(target_arch = "wasm32")))]
 pub mod swallow_detector;
 #[cfg(any(feature = "all", feature = "audio", feature = "wasm"))]
@@ -147,6 +157,11 @@ pub use hls_url::{
 };
 #[cfg(any(feature = "all", feature = "audio", feature = "wasm"))]
 pub use kithara;
+#[cfg(all(
+    feature = "cochlea",
+    not(any(feature = "all", feature = "audio", feature = "wasm"))
+))]
+pub use kithara_test_utils::kithara;
 #[cfg(feature = "all")]
 pub use log_filter::rust_log_filter;
 #[cfg(all(
@@ -162,8 +177,8 @@ pub use server_url::join_server_url;
     not(target_arch = "wasm32")
 ))]
 pub use test_server::{
-    BehaviorHandle, Content, Delivery, FixtureBehavior, InitGateHandle, PrivateTestServer,
-    SegmentGateHandle,
+    BehaviorHandle, Content, Delivery, FixtureBehavior, InitGateHandle, ModeledServer,
+    PrivateTestServer, SegmentGateHandle,
 };
 #[cfg(any(feature = "all", feature = "audio", feature = "wasm"))]
 pub use test_server::{CreateHlsError, CreatedHls, HlsFixtureBuilder, TestServerHelper};

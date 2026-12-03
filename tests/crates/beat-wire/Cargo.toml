@@ -1,0 +1,34 @@
+[package]
+name = "kithara-beat-wire-tests"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+default = []
+dsp = ["kithara-beat/dsp"]
+flash = ["kithara-test-utils/flash"]
+nn = ["kithara-beat/nn"]
+no-block = ["kithara-test-utils/no-block"]
+
+[dependencies]
+kithara-beat = { workspace = true }
+
+serde_json = { workspace = true }
+toml = { workspace = true }
+
+[dev-dependencies]
+kithara-test-utils = { workspace = true, features = ["test"] }
+
+criterion = { workspace = true }
+metabench = { workspace = true }
+
+[lints]
+workspace = true
+
+[[bench]]
+name = "grid"
+path = "../../../crates/kithara-beat/benches/grid.rs"
+harness = false

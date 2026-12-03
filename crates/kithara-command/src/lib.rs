@@ -28,7 +28,7 @@ mod receipt;
 mod wakes;
 
 pub use channel::{
-    Deferred, Due, Inbox, LevelInbox, Port, SendError, Sender, Step, channel, scoped,
+    Deferred, Due, Inbox, LevelInbox, Port, SendError, Sender, Step, Timed, channel, scoped,
 };
 pub use config::ChannelConfig;
 pub use live::{Live, LiveError, SettledChange};
@@ -39,3 +39,7 @@ pub use scoped::{
     Closed, OpenError, ScopeId, ScopeSender, ScopedConfig, ScopedInbox, ScopedReceipt,
     ScopedSender, StaleScope, scoped_channel,
 };
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

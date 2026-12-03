@@ -1,8 +1,6 @@
 use std::num::{NonZeroU16, NonZeroU32};
 
-use kithara_beat::{
-    BeatGridModel, BeatGridState, GridBeat, GridDownbeat, RawBeatGrid, SCHEMA_VERSION,
-};
+use kithara_beat::{BeatGridModel, BeatGridState, GridBeat, RawBeatGrid, SCHEMA_VERSION};
 use kithara_platform::time::Duration;
 use kithara_sync::Meter;
 use kithara_test_utils::kithara;
@@ -482,15 +480,7 @@ fn the_bar_the_downbeats_keep_becomes_the_meter() {
         BeatState::Final,
     ));
 
-    assert_eq!(
-        model
-            .as_raw()
-            .downbeats
-            .iter()
-            .map(|downbeat| downbeat.beat_ordinal)
-            .collect::<Vec<_>>(),
-        [0, 4, 8]
-    );
+    assert_eq!(downbeat_ordinals(&model), [0, 4, 8]);
     assert_eq!(
         model
             .as_raw()
@@ -513,7 +503,7 @@ fn one_placed_bar_line_measures_no_bar() {
         BeatState::Provisional,
     ));
 
-    assert!(model.as_raw().downbeats.is_empty());
+    assert!(model.geometry().downbeats().is_empty());
     assert_eq!(model.as_raw().meter, None);
     assert_eq!(
         model.as_raw().beats.len(),
@@ -524,10 +514,10 @@ fn one_placed_bar_line_measures_no_bar() {
 
 fn downbeat_ordinals(model: &BeatGridModel) -> Vec<i64> {
     model
-        .as_raw()
-        .downbeats
+        .geometry()
+        .downbeats()
         .iter()
-        .map(|downbeat| downbeat.beat_ordinal)
+        .map(|downbeat| downbeat.ordinal)
         .collect()
 }
 
@@ -555,7 +545,7 @@ fn a_bar_line_on_the_wrong_beat_is_outvoted() {
 }
 
 /// A bar the detector skipped is still a bar: the phase the others agree
-/// on states it, claiming no confidence of its own.
+/// on states it on the agreed meter.
 #[kithara::test(native, flash(false))]
 fn a_bar_the_detector_skipped_is_stated_on_the_agreed_phase() {
     let beats: Vec<u64> = (0..17).map(|beat| beat * consts::PERIOD_48).collect();
@@ -568,15 +558,6 @@ fn a_bar_the_detector_skipped_is_stated_on_the_agreed_phase() {
     ));
 
     assert_eq!(downbeat_ordinals(&model), [0, 4, 8, 12, 16]);
-    assert_eq!(
-        model
-            .as_raw()
-            .downbeats
-            .iter()
-            .map(|downbeat| downbeat.confidence)
-            .collect::<Vec<_>>(),
-        [Some(0.9), Some(0.9), None, Some(0.9), Some(0.9)]
-    );
 }
 
 /// Bar lines split evenly between two phases prove neither.
@@ -591,7 +572,7 @@ fn bar_lines_split_between_two_phases_state_no_bar() {
         BeatState::Final,
     ));
 
-    assert!(model.as_raw().downbeats.is_empty());
+    assert!(model.geometry().downbeats().is_empty());
     assert_eq!(model.as_raw().meter, None);
 }
 
@@ -618,16 +599,8 @@ fn a_raw_grid_with_an_origin_matches_the_imported_media_grid() {
             .map(|ordinal| GridBeat {
                 at: f64::from(ordinal) * 0.5,
                 ordinal: i64::from(ordinal),
-                confidence: Some(1.0),
             })
             .collect(),
-        downbeats: [0, 4, 8]
-            .map(|ordinal| GridDownbeat {
-                at: f64::from(ordinal) * 0.5,
-                beat_ordinal: i64::from(ordinal),
-                confidence: Some(0.9),
-            })
-            .to_vec(),
         meter: Some(Meter {
             beats_per_bar: NonZeroU16::new(4).expect("four beats form a bar"),
             origin_beat_ordinal: 0,
@@ -728,7 +701,7 @@ fn only_the_public_projection_omits_markers_before_media_zero() {
     let public = grid(&analysis);
     assert_eq!(times(&public), [(0, 0.0), (1, 0.5), (2, 1.0)]);
     assert_eq!(public.as_raw().duration, Some(1.5));
-    assert!(public.as_raw().downbeats.is_empty());
+    assert!(public.geometry().downbeats().is_empty());
     assert_eq!(
         analysis.beat().expect("raw artifact survives").artifact(),
         &raw

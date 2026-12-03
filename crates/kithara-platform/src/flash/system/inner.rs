@@ -122,17 +122,6 @@ pub(in crate::flash) struct Registry {
     /// dump lists it so a quiescence pin reports WHICH task pins it (and where
     /// it was spawned) instead of a bare `active_async=N`.
     pub(super) active_async_holders: BTreeMap<u64, &'static Location<'static>>,
-    /// SYNC counterpart of [`active_async_holders`](Self::active_async_holders):
-    /// the dedicated-pacer OS threads currently counted as `Running` in `active`
-    /// (audio worker, downloader runtime, flush hub, …), keyed by `ThreadKey`
-    /// and named by the thread name. Inserted when a pacer claims/resumes
-    /// `Running` (`mark_dedicated` / dedicated `resume_after_wait`), removed when
-    /// it parks (`enter_wait_locked` `Running` arm) or exits
-    /// (`on_participant_exit`). It names the PERSISTENT clock pinners; `active`
-    /// may briefly exceed it by transient reserve / wake-handoff units (a parent
-    /// `pre_count_dedicated` slot not yet claimed, or a just-fired wake bump
-    /// before its thread resumes) — the dump annotates that gap.
-    pub(super) active_sync_holders: BTreeMap<ThreadKey, SyncHolder>,
     /// Provenance of every engine-backed primitive minted via
     /// [`Registry::fresh_cv`] (Condvar/Notify/channel halves/…), keyed by the raw
     /// cvid. Populated at construction by [`FlashInner::describe_cvid`] only under
@@ -179,23 +168,20 @@ pub(super) struct TaskRecord {
     pub(super) grants: usize,
 }
 
-/// Diagnostic identity of a sync `active` holder — a dedicated pacer thread.
-/// Purely for the hang dump (see
-/// [`Registry::active_sync_holders`](Registry::active_sync_holders)).
+/// Per-thread diagnostic state for a dedicated sync pacer. Lives outside
+/// [`Core`] so waking a dedicated thread updates its diagnostic record without
+/// contending on the scheduler mutex.
 pub(in crate::flash) struct SyncHolder {
-    /// Where the pacer last re-entered `Running` — its claim site the first
-    /// time, the wait it came back from after that. A pacer that pins
-    /// quiescence has been running since, so this is the last thing it is
-    /// known to have finished waiting on; without it the dump names a thread
-    /// and says nothing about what it is doing.
+    /// Immutable OS thread name captured once at registration.
+    pub(super) name: Option<Box<str>>,
+    /// Uncontended per-thread state (read by another thread only during a hang dump).
+    pub(super) state: Mutex<SyncHolderState>,
+}
+
+/// Mutable part of [`SyncHolder`].
+pub(in crate::flash) struct SyncHolderState {
+    pub(super) running: bool,
     pub(super) resumed_from: &'static Location<'static>,
-    /// The OS thread name, if it was named (`spawn_named` pacers always are).
-    pub(super) name: Option<String>,
-    /// REAL time at that resume. Deliberately not the virtual clock: a holder
-    /// that pins quiescence is exactly a holder the virtual clock cannot move
-    /// past, so a virtual age reads 0 in the one case the dump exists for. The
-    /// real age is what separates "claimed microseconds before the dump" from
-    /// "has held the engine for ten minutes".
     pub(super) resumed_at_real_ns: u64,
 }
 
@@ -333,7 +319,6 @@ impl Core {
                 bridged: BTreeSet::new(),
                 cv_desc: BTreeMap::new(),
                 active_async_holders: BTreeMap::new(),
-                active_sync_holders: BTreeMap::new(),
                 task_diag: BTreeMap::new(),
             },
             sched: Scheduler {
@@ -364,6 +349,9 @@ impl Core {
 pub(in crate::flash) struct FlashInner {
     /// The ONE engine lock (former global `SCHED`).
     pub(super) core: Mutex<Core>,
+    /// Diagnostic records for dedicated sync pacers, keyed by thread.
+    /// Mutated only on thread claim, exit, and hang dump — never on per-wait resume.
+    pub(super) sync_holders: Mutex<BTreeMap<ThreadKey, Arc<SyncHolder>>>,
     /// Real-I/O pacer state + its lazily-spawned eternal thread. The scheduler
     /// wakes it lock-free via `Thread::unpark` from under `core`.
     pub(super) pacer: Pacer,
@@ -375,6 +363,7 @@ impl FlashInner {
         Arc::new_cyclic(|weak| Self {
             clock: Clock::new(),
             core: Mutex::new(Core::new()),
+            sync_holders: Mutex::new(BTreeMap::new()),
             pacer: Pacer::new(Weak::clone(weak)),
         })
     }
@@ -394,6 +383,7 @@ impl FlashInner {
     #[cfg(any(test, feature = "loom"))]
     pub(in crate::flash) fn reset(&self) {
         self.clock.reset();
+        self.sync_holders.lock().clear();
         let mut core = self.core.lock();
         let wake = core.sched.pacer_wake.take();
         *core = Core::new();

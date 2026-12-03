@@ -1,9 +1,12 @@
 mod arena_contracts;
-mod cold;
 mod core;
+mod eq_programs;
+mod filter;
+mod filter_programs;
 mod legacy_fixture;
 mod no_sync_deadline;
 mod player_processor_internal;
+mod programs;
 mod rt_click;
 mod rt_metrics;
 mod snapshot_contracts;

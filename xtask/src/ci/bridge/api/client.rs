@@ -2,18 +2,26 @@ use std::fs;
 
 use anyhow::{Context, Result, bail};
 use base64::{Engine, engine::general_purpose::STANDARD};
+use kithara_devtools::test::PR_TESTS_ENV;
 use reqwest::{Method, Url};
 use serde_json::Value;
 
 use super::{
     super::{
         command::BridgeConfig,
-        model::{PipelineObservation, PullRequest, Scope, pipeline_observation},
+        ledger::Repeat,
+        model::{
+            PipelineObservation, PullRequest, Scope, pipeline_observation, simple_repository,
+            validate_sha,
+        },
     },
     http::{Api, Payload, paginated},
     sources::pull_request,
 };
-use crate::ci::run::PipelineKind;
+use crate::{
+    ci::{partial, run::PipelineKind},
+    consts,
+};
 
 pub(in crate::ci::bridge) struct Github {
     pub(super) config: BridgeConfig,
@@ -85,6 +93,69 @@ impl Github {
         }
     }
 
+    /// Starts the `CI` workflow of the repository a pull request's head lives
+    /// in on `branch`, verifying before and after dispatch that the branch
+    /// resolves to `expected_sha` and cancelling any active mismatched dispatch
+    /// runs on that branch.
+    pub(in crate::ci::bridge) fn dispatch_ci(
+        &self,
+        repository: &str,
+        branch: &str,
+        expected_sha: &str,
+    ) -> Result<()> {
+        dispatch_verified_ci(
+            DispatchTarget {
+                repository,
+                branch,
+                expected_sha,
+            },
+            || self.branch_head(repository, branch),
+            |payload| {
+                if !simple_repository(repository) || !safe_branch_path(branch) {
+                    bail!("invalid GitHub workflow dispatch target {repository}:{branch}");
+                }
+                self.request(
+                    &Method::POST,
+                    &format!("/repos/{repository}/actions/workflows/ci.yml/dispatches"),
+                    Some(payload),
+                )
+                .map(drop)
+            },
+            || self.workflow_dispatch_runs(repository, branch),
+            |run_id| self.cancel_workflow_run(repository, run_id),
+        )
+    }
+
+    fn branch_head(&self, repository: &str, branch: &str) -> Result<String> {
+        if !simple_repository(repository) || !safe_branch_path(branch) {
+            bail!("invalid GitHub branch reference {repository}:{branch}");
+        }
+        let response = self.request(
+            &Method::GET,
+            &format!("/repos/{repository}/git/ref/heads/{branch}"),
+            None,
+        )?;
+        string_field(&response, &["object", "sha"], "GitHub branch head SHA")
+    }
+
+    fn workflow_dispatch_runs(&self, repository: &str, branch: &str) -> Result<Vec<Value>> {
+        workflow_dispatch_runs_pages(repository, branch, |url| {
+            self.request_url(&Method::GET, url, None)
+        })
+    }
+
+    fn cancel_workflow_run(&self, repository: &str, run_id: u64) -> Result<()> {
+        if !simple_repository(repository) {
+            bail!("invalid GitHub repository {repository}");
+        }
+        self.request(
+            &Method::POST,
+            &format!("/repos/{repository}/actions/runs/{run_id}/cancel"),
+            None,
+        )
+        .map(drop)
+    }
+
     pub(in crate::ci::bridge) fn git_header(&self) -> String {
         let basic = STANDARD.encode(format!("x-access-token:{}", self.token));
         format!("Authorization: Basic {basic}")
@@ -98,10 +169,14 @@ impl Github {
     ) -> Result<Value> {
         let url = Url::parse(&format!("https://api.github.com{path}"))
             .with_context(|| format!("building GitHub API URL for {path}"))?;
+        self.request_url(method, &url, body)
+    }
+
+    fn request_url(&self, method: &Method, url: &Url, body: Option<&Value>) -> Result<Value> {
         let payload = body.map(Payload::Json);
         self.api.request(
             method,
-            &url,
+            url,
             ("Authorization", &format!("Bearer {}", self.token)),
             payload.as_ref(),
         )
@@ -138,9 +213,9 @@ impl Gitlab {
         reference: &str,
         head_sha: &str,
         base_sha: &str,
-        scope: Scope,
+        run: Run<'_>,
     ) -> Result<u64> {
-        let form = pipeline_form(reference, head_sha, base_sha, scope);
+        let form = pipeline_form(reference, head_sha, base_sha, run);
         let payload = Payload::Form(&form);
         let response = self.request(&Method::POST, "pipeline", Some(&payload))?;
         response["id"]
@@ -309,6 +384,14 @@ impl Gitlab {
         Ok(())
     }
 
+    pub(in crate::ci::bridge) fn project_variable(&self, key: &str) -> Result<Option<String>> {
+        let url = self.project_url(&format!("variables/{key}"))?;
+        let response =
+            self.api
+                .request_optional(&Method::GET, &url, ("PRIVATE-TOKEN", &self.token), None)?;
+        parse_project_variable(response, key)
+    }
+
     pub(in crate::ci::bridge) fn git_header(&self) -> String {
         let basic = STANDARD.encode(format!("{}:{}", self.config.gitlab_username, self.token));
         format!("Authorization: Basic {basic}")
@@ -336,13 +419,27 @@ impl Gitlab {
     }
 }
 
+/// What one verification run checks.
+#[derive(Clone, Copy, Default)]
+pub(in crate::ci::bridge) struct Run<'a> {
+    pub(in crate::ci::bridge) scope: Scope,
+    /// A draft's test block.
+    pub(in crate::ci::bridge) pr_tests: Option<&'a str>,
+    /// What an earlier run of the same head already answered for.
+    pub(in crate::ci::bridge) repeat: Option<&'a Repeat>,
+}
+
 /// The form that starts a verification run. A draft says so, and the parent
-/// pipeline dispatches it as a branch.
+/// pipeline dispatches it as a branch; its test block, when it has one, reaches
+/// every job of the run as `KITHARA_PR_TESTS`. A full run that follows its
+/// passed draft says so and hands down the draft's block, so the jobs that
+/// draft ran whole are not created and its suites run less its scope. A repeat
+/// of failed jobs names them, and no other job is created.
 fn pipeline_form(
     reference: &str,
     head_sha: &str,
     base_sha: &str,
-    scope: Scope,
+    run: Run<'_>,
 ) -> Vec<(String, String)> {
     let mut form = vec![
         ("ref".into(), reference.into()),
@@ -354,9 +451,27 @@ fn pipeline_form(
         ),
         ("variables[][value]".into(), base_sha.into()),
     ];
-    if scope == Scope::Draft {
-        form.push(("variables[][key]".into(), "KITHARA_QUARANTINE_DRAFT".into()));
-        form.push(("variables[][value]".into(), "1".into()));
+    let mut variable = |key: &str, value: &str| {
+        form.push(("variables[][key]".into(), key.into()));
+        form.push(("variables[][value]".into(), value.into()));
+    };
+    if run.scope == Scope::Draft {
+        variable("KITHARA_QUARANTINE_DRAFT", "1");
+        if let Some(block) = run.pr_tests {
+            variable(PR_TESTS_ENV, block);
+        }
+    }
+    match (run.scope, run.repeat) {
+        (_, Some(Repeat::Failed { jobs, .. })) => {
+            variable(consts::QUARANTINE_JOBS_ENV, &partial::pattern(jobs));
+        }
+        (Scope::Full, Some(Repeat::RestOfDraft { tests })) => {
+            variable(consts::QUARANTINE_REUSED_ENV, "1");
+            if let Some(block) = tests {
+                variable(PR_TESTS_ENV, block);
+            }
+        }
+        (_, None) | (Scope::Draft, Some(Repeat::RestOfDraft { .. })) => {}
     }
     form
 }
@@ -446,6 +561,151 @@ pub(super) fn string_field(value: &Value, path: &[&str], label: &str) -> Result<
         .as_str()
         .map(str::to_string)
         .with_context(|| format!("{label} is not a string"))
+}
+
+#[derive(Clone, Copy)]
+struct DispatchTarget<'a> {
+    repository: &'a str,
+    branch: &'a str,
+    expected_sha: &'a str,
+}
+
+fn safe_branch_path(branch: &str) -> bool {
+    !branch.is_empty()
+        && !branch.starts_with('/')
+        && !branch.ends_with('/')
+        && branch
+            .split('/')
+            .all(|segment| !segment.is_empty() && segment != "." && segment != "..")
+        && !branch.bytes().any(|byte| {
+            byte.is_ascii_control()
+                || byte.is_ascii_whitespace()
+                || matches!(byte, b'?' | b'#' | b'\\' | b'%')
+        })
+}
+
+fn workflow_dispatch_runs_pages(
+    repository: &str,
+    branch: &str,
+    mut fetch: impl FnMut(&Url) -> Result<Value>,
+) -> Result<Vec<Value>> {
+    if !simple_repository(repository) || !safe_branch_path(branch) {
+        bail!("invalid GitHub workflow run query {repository}:{branch}");
+    }
+    paginated(
+        |page| {
+            let mut url = Url::parse(&format!(
+                "https://api.github.com/repos/{repository}/actions/workflows/ci.yml/runs"
+            ))
+            .with_context(|| format!("building GitHub Actions runs URL for {repository}"))?;
+            url.query_pairs_mut()
+                .append_pair("branch", branch)
+                .append_pair("event", "workflow_dispatch")
+                .append_pair("per_page", "100")
+                .append_pair("page", &page.to_string());
+            fetch(&url)
+        },
+        Some("workflow_runs"),
+    )
+    .context("reading GitHub workflow_dispatch runs")
+}
+
+fn dispatch_payload(branch: &str, expected_sha: &str) -> Value {
+    serde_json::json!({
+        "ref": branch,
+        "inputs": {
+            "expected_sha": expected_sha,
+        },
+    })
+}
+
+fn cancel_mismatched_runs(
+    runs: Vec<Value>,
+    expected_sha: &str,
+    cancel_run: &mut impl FnMut(u64) -> Result<()>,
+) -> Result<Vec<u64>> {
+    let mut cancelled = Vec::new();
+    for run in runs {
+        if run["status"].as_str() == Some("completed")
+            || run["head_sha"].as_str() == Some(expected_sha)
+        {
+            continue;
+        }
+        let id = run["id"]
+            .as_u64()
+            .context("GitHub workflow run has no numeric id")?;
+        cancel_run(id)?;
+        cancelled.push(id);
+    }
+    Ok(cancelled)
+}
+
+fn dispatch_verified_ci(
+    target: DispatchTarget<'_>,
+    mut read_head: impl FnMut() -> Result<String>,
+    dispatch: impl FnOnce(&Value) -> Result<()>,
+    mut list_runs: impl FnMut() -> Result<Vec<Value>>,
+    mut cancel_run: impl FnMut(u64) -> Result<()>,
+) -> Result<()> {
+    if !simple_repository(target.repository)
+        || !safe_branch_path(target.branch)
+        || !validate_sha(target.expected_sha)
+    {
+        bail!(
+            "invalid GitHub dispatch target {} branch {:?} sha {:?}",
+            target.repository,
+            target.branch,
+            target.expected_sha
+        );
+    }
+    let before_sha = read_head()?;
+    if before_sha != target.expected_sha {
+        bail!(
+            "GitHub branch {}:{} moved from verified head {} to {} before dispatch",
+            target.repository,
+            target.branch,
+            target.expected_sha,
+            before_sha
+        );
+    }
+    let pre_cancelled = cancel_mismatched_runs(list_runs()?, target.expected_sha, &mut cancel_run)?;
+    if !pre_cancelled.is_empty() {
+        bail!(
+            "GitHub branch {}:{} has active workflow_dispatch runs on unverified commits before \
+             dispatch (cancelled runs={:?})",
+            target.repository,
+            target.branch,
+            pre_cancelled
+        );
+    }
+    dispatch(&dispatch_payload(target.branch, target.expected_sha))?;
+    let after_sha = read_head()?;
+    let post_cancelled =
+        cancel_mismatched_runs(list_runs()?, target.expected_sha, &mut cancel_run)?;
+    if after_sha != target.expected_sha || !post_cancelled.is_empty() {
+        bail!(
+            "GitHub branch {}:{} diverged from verified head {} after dispatch (head={}, \
+             cancelled runs={:?})",
+            target.repository,
+            target.branch,
+            target.expected_sha,
+            after_sha,
+            post_cancelled
+        );
+    }
+    Ok(())
+}
+
+fn parse_project_variable(response: Option<Value>, key: &str) -> Result<Option<String>> {
+    response
+        .map(|value| {
+            string_field(
+                &value,
+                &["value"],
+                &format!("GitLab project variable {key}"),
+            )
+        })
+        .transpose()
 }
 
 #[cfg(test)]
@@ -608,25 +868,64 @@ mod tests {
     }
 
     #[test]
-    fn pull_head_is_taken_from_the_api_response_exactly() {
+    fn pull_head_and_repository_identity_come_from_api_response() {
         let head = "0123456789abcdef0123456789abcdef01234567";
         assert_eq!(
             pull_request(&json!({
                 "number": 427,
                 "draft": false,
-                "head": {"sha": head, "ref": "feature", "repo": {"full_name": "octocat/kithara"}},
-                "user": {"login": "octocat"}
+                "head": {
+                    "sha": head,
+                    "ref": "feature",
+                    "repo": {"id": 900, "full_name": "octocat/kithara", "owner": {"id": 55}}
+                },
+                "base": {"ref": "main", "repo": {"id": 100}},
+                "user": {"id": 55, "login": "octocat"}
             }))
             .unwrap(),
             PullRequest {
                 number: 427,
                 head_sha: head.into(),
                 head_repository: Some("octocat/kithara".into()),
+                head_repository_owner_id: Some(55),
+                head_is_base_repository: false,
                 head_branch: "feature".into(),
                 scope: Scope::Full,
+                author_id: 55,
                 author: "octocat".into(),
+                tests: Ok(None),
             }
         );
+
+        let same_repo = pull_request(&json!({
+            "number": 428,
+            "draft": false,
+            "head": {
+                "sha": head,
+                "ref": "feature",
+                "repo": {"id": 100, "full_name": "zvuk/kithara", "owner": {"id": 999}}
+            },
+            "base": {"ref": "main", "repo": {"id": 100}},
+            "user": {"id": 55, "login": "octocat"}
+        }))
+        .unwrap();
+        assert!(same_repo.head_is_base_repository);
+        assert_eq!(same_repo.head_repository_owner_id, Some(999));
+
+        for invalid_user in [
+            json!({"login": "octocat"}),
+            json!({"id": 0, "login": "octocat"}),
+        ] {
+            assert!(
+                pull_request(&json!({
+                    "number": 429,
+                    "draft": false,
+                    "head": {"sha": head, "ref": "feature"},
+                    "user": invalid_user
+                }))
+                .is_err()
+            );
+        }
     }
 
     #[test]
@@ -635,17 +934,20 @@ mod tests {
             "number": 427,
             "draft": true,
             "head": {"sha": "0123456789abcdef0123456789abcdef01234567", "ref": "feature"},
-            "user": {"login": "octocat"}
+            "user": {"id": 55, "login": "octocat"}
         }))
         .unwrap();
 
         assert_eq!(pull.scope, Scope::Draft);
         assert_eq!(pull.head_repository, None);
+        assert_eq!(pull.head_repository_owner_id, None);
+        assert!(!pull.head_is_base_repository);
+        assert_eq!(pull.author_id, 55);
         assert!(
             pull_request(&json!({
                 "number": 427,
                 "head": {"sha": "0123456789abcdef0123456789abcdef01234567", "ref": "feature"},
-                "user": {"login": "octocat"}
+                "user": {"id": 55, "login": "octocat"}
             }))
             .is_err()
         );
@@ -657,21 +959,85 @@ mod tests {
             "number": 427,
             "draft": false,
             "head": {"sha": "a".repeat(40), "ref": "feature", "repo": null},
-            "user": {"login": "octocat"}
+            "user": {"id": 55, "login": "octocat"}
         }))
         .unwrap();
         assert_eq!(pull.head_repository, None);
+        assert_eq!(pull.head_repository_owner_id, None);
+        assert!(!pull.head_is_base_repository);
         assert_eq!(pull.head_branch, "feature");
+    }
+
+    #[test]
+    fn a_description_test_block_is_read_and_a_second_one_is_an_error() {
+        let pull = |body: &str| {
+            pull_request(&json!({
+                "number": 427,
+                "draft": true,
+                "body": body,
+                "head": {"sha": "a".repeat(40), "ref": "feature"},
+                "user": {"id": 55, "login": "octocat"}
+            }))
+            .unwrap()
+            .tests
+        };
+
+        assert_eq!(
+            pull("Text\n```kithara-tests\npackages = [\"a\"]\n```\n"),
+            Ok(Some("packages = [\"a\"]".to_owned()))
+        );
+        assert!(pull("```kithara-tests\n```\n```kithara-tests\n```\n").is_err());
+    }
+
+    #[test]
+    fn a_draft_run_carries_its_test_block() {
+        let form = pipeline_form(
+            "ref",
+            "head",
+            "base",
+            Run {
+                scope: Scope::Draft,
+                pr_tests: Some("filter = \"x\""),
+                ..Run::default()
+            },
+        );
+        let keys: Vec<&str> = form.iter().map(|(_, value)| value.as_str()).collect();
+
+        assert!(
+            keys.windows(2)
+                .any(|pair| pair == ["KITHARA_PR_TESTS", "filter = \"x\""])
+        );
+        assert!(
+            !pipeline_form(
+                "ref",
+                "head",
+                "base",
+                Run {
+                    pr_tests: Some("filter = \"x\""),
+                    ..Run::default()
+                }
+            )
+            .iter()
+            .any(|(_, value)| value == "KITHARA_PR_TESTS")
+        );
     }
 
     #[test]
     fn a_draft_run_is_marked_for_the_dispatcher() {
         assert_eq!(
-            pipeline_form("ref", "head", "base", Scope::Draft)
-                .iter()
-                .filter(|(key, _)| key == "variables[][key]")
-                .map(|(_, value)| value.as_str())
-                .collect::<Vec<_>>(),
+            pipeline_form(
+                "ref",
+                "head",
+                "base",
+                Run {
+                    scope: Scope::Draft,
+                    ..Run::default()
+                }
+            )
+            .iter()
+            .filter(|(key, _)| key == "variables[][key]")
+            .map(|(_, value)| value.as_str())
+            .collect::<Vec<_>>(),
             [
                 "KITHARA_QUARANTINE_SHA",
                 "KITHARA_QUARANTINE_BASE_SHA",
@@ -679,9 +1045,78 @@ mod tests {
             ]
         );
         assert!(
-            !pipeline_form("ref", "head", "base", Scope::Full)
+            !pipeline_form("ref", "head", "base", Run::default())
                 .iter()
                 .any(|(_, value)| value == "KITHARA_QUARANTINE_DRAFT")
+        );
+    }
+
+    #[test]
+    fn only_a_full_run_names_what_an_earlier_run_answered_for() {
+        let variables = |run| {
+            pipeline_form("ref", "head", "base", run)[1..]
+                .chunks(2)
+                .map(|pair| (pair[0].1.clone(), pair[1].1.clone()))
+                .collect::<Vec<_>>()
+        };
+        let named = |key: &str, value: &str| (key.to_owned(), value.to_owned());
+        let rest = Repeat::RestOfDraft {
+            tests: Some("filter = \"x\"".into()),
+        };
+        let failed = Repeat::Failed {
+            from: "head:old".into(),
+            jobs: vec!["apple:test".into(), "verdict".into()],
+        };
+
+        assert_eq!(
+            variables(Run {
+                repeat: Some(&rest),
+                ..Run::default()
+            }),
+            [
+                named("KITHARA_QUARANTINE_SHA", "head"),
+                named("KITHARA_QUARANTINE_BASE_SHA", "base"),
+                named("KITHARA_QUARANTINE_REUSED", "1"),
+                named("KITHARA_PR_TESTS", "filter = \"x\""),
+            ]
+        );
+        assert_eq!(
+            variables(Run {
+                repeat: Some(&failed),
+                ..Run::default()
+            }),
+            [
+                named("KITHARA_QUARANTINE_SHA", "head"),
+                named("KITHARA_QUARANTINE_BASE_SHA", "base"),
+                named("KITHARA_QUARANTINE_JOBS", "/^(apple:test|verdict)$/"),
+            ]
+        );
+        assert_eq!(
+            variables(Run {
+                scope: Scope::Draft,
+                repeat: Some(&rest),
+                ..Run::default()
+            }),
+            [
+                named("KITHARA_QUARANTINE_SHA", "head"),
+                named("KITHARA_QUARANTINE_BASE_SHA", "base"),
+                named("KITHARA_QUARANTINE_DRAFT", "1"),
+            ],
+            "a draft leaves nothing out"
+        );
+        assert_eq!(
+            variables(Run {
+                scope: Scope::Draft,
+                repeat: Some(&failed),
+                ..Run::default()
+            }),
+            [
+                named("KITHARA_QUARANTINE_SHA", "head"),
+                named("KITHARA_QUARANTINE_BASE_SHA", "base"),
+                named("KITHARA_QUARANTINE_DRAFT", "1"),
+                named("KITHARA_QUARANTINE_JOBS", "/^(apple:test|verdict)$/"),
+            ],
+            "a stopped draft runs again only what it had not passed"
         );
     }
 
@@ -694,5 +1129,250 @@ mod tests {
         verification_variables(&variables, "head", "base").unwrap();
         assert!(verification_variables(&variables, "other", "base").is_err());
         assert!(verification_variables(&json!([]), "head", "base").is_err());
+    }
+
+    #[test]
+    fn project_variable_parsing_handles_missing_valid_and_malformed_responses() {
+        assert_eq!(
+            parse_project_variable(None, "TRUSTED_AUTHOR_LIST").unwrap(),
+            None
+        );
+        assert_eq!(
+            parse_project_variable(
+                Some(json!({"key": "TRUSTED_AUTHOR_LIST", "value": "alice, bob"})),
+                "TRUSTED_AUTHOR_LIST"
+            )
+            .unwrap(),
+            Some("alice, bob".to_owned())
+        );
+        assert!(
+            parse_project_variable(
+                Some(json!({"key": "TRUSTED_AUTHOR_LIST"})),
+                "TRUSTED_AUTHOR_LIST"
+            )
+            .is_err()
+        );
+        assert!(
+            parse_project_variable(
+                Some(json!({"key": "TRUSTED_AUTHOR_LIST", "value": 42})),
+                "TRUSTED_AUTHOR_LIST"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn project_variable_url_targets_project_variables_endpoint() {
+        let directory = tempfile::tempdir().unwrap();
+        let token = directory.path().join("gitlab.token");
+        fs::write(&token, "token\n").unwrap();
+        let config = BridgeConfig {
+            github_repo: "owner/repo".into(),
+            github_token_file: token.clone(),
+            gitlab_url: "https://gitlab.example/".parse().unwrap(),
+            gitlab_project_id: 42,
+            gitlab_project_path: "group/repo".into(),
+            gitlab_username: "sync".into(),
+            gitlab_token_file: token,
+            github_branch: "main".into(),
+            gitlab_branch: "develop".into(),
+            state_dir: directory.path().to_path_buf(),
+            trusted_authors: Vec::new(),
+        };
+        let gitlab = Gitlab::new(&config).unwrap();
+        let url = gitlab.project_url("variables/TRUSTED_AUTHOR_LIST").unwrap();
+        assert_eq!(
+            url.as_str(),
+            "https://gitlab.example/api/v4/projects/42/variables/TRUSTED_AUTHOR_LIST"
+        );
+    }
+
+    #[test]
+    fn dispatch_verified_ci_binds_dispatch_to_exact_sha_and_cancels_drifted_runs() {
+        let expected = "a".repeat(40);
+        let drifted = "b".repeat(40);
+        let target = DispatchTarget {
+            repository: "octocat/kithara",
+            branch: "feature/topic",
+            expected_sha: &expected,
+        };
+
+        // Pre-dispatch drift rejects before listing runs or posting workflow_dispatch.
+        let mut listed = false;
+        let mut dispatched = false;
+        let pre_err = dispatch_verified_ci(
+            target,
+            || Ok(drifted.clone()),
+            |_| {
+                dispatched = true;
+                Ok(())
+            },
+            || {
+                listed = true;
+                Ok(Vec::new())
+            },
+            |_| Ok(()),
+        )
+        .unwrap_err();
+        assert!(!listed);
+        assert!(!dispatched);
+        assert!(pre_err.to_string().contains("before dispatch"), "{pre_err}");
+
+        // Active mismatched run before POST cancels the run and fails closed without dispatching.
+        let mut pre_cancelled = Vec::new();
+        dispatched = false;
+        let active_err = dispatch_verified_ci(
+            target,
+            || Ok(expected.clone()),
+            |_| {
+                dispatched = true;
+                Ok(())
+            },
+            || {
+                Ok(vec![
+                    json!({"id": 5, "status": "in_progress", "head_sha": drifted}),
+                    json!({"id": 6, "status": "completed", "head_sha": drifted}),
+                ])
+            },
+            |id| {
+                pre_cancelled.push(id);
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(!dispatched);
+        assert_eq!(pre_cancelled, [5]);
+        assert!(
+            active_err.to_string().contains("before dispatch"),
+            "{active_err}"
+        );
+
+        // Clean match passes inputs.expected_sha and ignores completed runs for older commits.
+        let mut cancelled = Vec::new();
+        let mut captured_payload = None;
+        dispatch_verified_ci(
+            target,
+            || Ok(expected.clone()),
+            |payload| {
+                captured_payload = Some(payload.clone());
+                Ok(())
+            },
+            || {
+                Ok(vec![
+                    json!({"id": 1, "status": "completed", "head_sha": drifted}),
+                    json!({"id": 2, "status": "queued", "head_sha": expected}),
+                ])
+            },
+            |id| {
+                cancelled.push(id);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(cancelled.is_empty());
+        assert_eq!(
+            captured_payload,
+            Some(json!({
+                "ref": "feature/topic",
+                "inputs": {
+                    "expected_sha": expected,
+                },
+            }))
+        );
+
+        // Post-dispatch drift or active mismatched run cancels mismatched runs and fails.
+        let mut reads = [expected.clone(), drifted.clone()].into_iter();
+        let mut list_calls = 0usize;
+        let post_err = dispatch_verified_ci(
+            DispatchTarget {
+                repository: "octocat/kithara",
+                branch: "feature/topic",
+                expected_sha: &expected,
+            },
+            || Ok(reads.next().unwrap()),
+            |_| Ok(()),
+            || {
+                list_calls += 1;
+                if list_calls == 1 {
+                    Ok(Vec::new())
+                } else {
+                    Ok(vec![
+                        json!({"id": 10, "status": "in_progress", "head_sha": drifted}),
+                        json!({"id": 11, "status": "completed", "head_sha": drifted}),
+                        json!({"id": 12, "status": "queued", "head_sha": expected}),
+                    ])
+                }
+            },
+            |id| {
+                cancelled.push(id);
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert_eq!(cancelled, [10]);
+        assert!(
+            post_err.to_string().contains("after dispatch"),
+            "{post_err}"
+        );
+
+        // ABA case: head pushed back to expected_sha while a post-POST mismatched run appears.
+        cancelled.clear();
+        let mut aba_calls = 0usize;
+        let aba_err = dispatch_verified_ci(
+            DispatchTarget {
+                repository: "octocat/kithara",
+                branch: "feature/topic",
+                expected_sha: &expected,
+            },
+            || Ok(expected.clone()),
+            |_| Ok(()),
+            || {
+                aba_calls += 1;
+                if aba_calls == 1 {
+                    Ok(Vec::new())
+                } else {
+                    Ok(vec![
+                        json!({"id": 20, "status": "queued", "head_sha": drifted}),
+                    ])
+                }
+            },
+            |id| {
+                cancelled.push(id);
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert_eq!(cancelled, [20]);
+        assert!(aba_err.to_string().contains("after dispatch"), "{aba_err}");
+    }
+
+    #[test]
+    fn workflow_dispatch_runs_paginates_all_pages() {
+        let mut requested = Vec::new();
+        let runs = workflow_dispatch_runs_pages("octocat/kithara", "feature/topic", |url| {
+            requested.push(url.to_string());
+            let page: usize = url
+                .query_pairs()
+                .find_map(|(k, v)| (k == "page").then(|| v.parse().unwrap()))
+                .unwrap();
+            let count = if page == 1 { 100 } else { 1 };
+            let page_runs = (0..count)
+                .map(|index| json!({"id": (page - 1) * 100 + index + 1}))
+                .collect::<Vec<_>>();
+            Ok(json!({
+                "total_count": 101,
+                "workflow_runs": page_runs,
+            }))
+        })
+        .unwrap();
+
+        assert_eq!(requested.len(), 2);
+        assert!(requested[0].contains("branch=feature%2Ftopic"));
+        assert!(requested[0].contains("event=workflow_dispatch"));
+        assert!(requested[0].contains("per_page=100"));
+        assert!(requested[0].contains("page=1"));
+        assert!(requested[1].contains("page=2"));
+        assert_eq!(runs.len(), 101);
+        assert_eq!(runs[100]["id"], 101);
     }
 }

@@ -10,7 +10,7 @@ keywords = ["audio", "decoder", "codec", "pcm", "hls"]
 categories = ["multimedia::audio"]
 
 [package.metadata.cargo-machete]
-ignored = ["hotpath", "unimock"]
+ignored = ["unimock"]
 
 [features]
 # Default pulls in Symphonia + fdk-aac so `cargo build` on any platform
@@ -19,7 +19,6 @@ ignored = ["hotpath", "unimock"]
 # and enable just the platform feature; consumers explicitly avoiding
 # libfdk-aac (LGPL + patent constraints) keep `["symphonia"]` only.
 default = ["symphonia", "fdk-aac", "resample-rubato", "client-reqwest", "tls-rustls"]
-perf = ["dep:hotpath", "hotpath/hotpath"]
 apple = [
     "dep:core-foundation",
     "dep:core-foundation-sys",
@@ -104,9 +103,6 @@ core-foundation-sys = { workspace = true, optional = true }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 kithara-fdk = { workspace = true, optional = true }
 
-# hotpath (perf/memprof profiling) does not build on wasm32; keep it off the wasm closure.
-hotpath = { workspace = true, optional = true }
-
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = { workspace = true, optional = true }
 wasm-bindgen = { workspace = true, optional = true }
@@ -120,9 +116,13 @@ kithara-android = { workspace = true }
 kithara-bufpool = { workspace = true }
 kithara-decode = { path = ".", default-features = false, features = ["usdt"] }
 kithara-test-fixtures = { workspace = true, default-features = false }
-kithara-test-utils = { path = "../kithara-test-utils", features = ["usdt", "mock", "hang", "subscriber"] }
+kithara-test-utils = { path = "../kithara-test-utils", features = ["test", "usdt", "mock", "hang", "subscriber"] }
 unimock = { workspace = true }
 wasm-bindgen-test = { workspace = true }
+
+# Apple-declared test cases run the Apple decoder, so Apple test builds always carry it.
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dev-dependencies]
+kithara-decode = { path = ".", default-features = false, features = ["apple"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 kithara-test-fixtures = { workspace = true, default-features = false, features = ["encoded", "hls", "signal"] }

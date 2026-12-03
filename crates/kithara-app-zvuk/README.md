@@ -13,7 +13,7 @@
 # kithara-app-zvuk
 
 Workspace crate (`publish = false`) providing the Zvuk library source and page.
-Supports search, liked tracks, playlists, HLS stream resolution, and like/unlike
+Supports search, liked tracks, playlists, HLS/progressive stream resolution, and like/unlike
 requests on native and WASM targets.
 
 ## Usage
@@ -22,10 +22,32 @@ Add `Source::FACTORY` to the app's source list; it mounts the source from
 its `sources.zvuk` entry. `Source::registered` builds the same registration
 over services the caller supplies.
 
-```rust
-use kithara_app_library::Factory;
+```rust,no_run
+use std::{path::PathBuf, sync::Arc};
 
-const FACTORIES: &[Factory] = &[kithara_app_zvuk::Source::FACTORY];
+use kithara_app_library::{Registration, Secrets};
+use kithara_app_zvuk::{Client, Config, Opener, Source};
+use kithara_net::{HttpClient, RetryPolicy};
+use kithara_platform::{CancelToken, tokio::runtime::Handle};
+
+fn mount_zvuk(
+    net: HttpClient,
+    open: Arc<dyn Opener>,
+    runtime: &Handle,
+    cancel: CancelToken,
+) -> Result<Registration, Box<dyn std::error::Error>> {
+    let config: Config = serde_json::from_str(r#"{"user_agent": "my-player/1.0"}"#)?;
+    let mutations = net.with_retry_policy(RetryPolicy::builder().max_retries(0).build());
+    let registration = Source::registered()
+        .client(Client::with_transports(net, mutations, &config))
+        .secrets(Secrets::native(None))
+        .open(open)
+        .runtime(runtime)
+        .cancel(cancel)
+        .settings_path(PathBuf::from("zvuk.json"))
+        .call()?;
+    Ok(registration)
+}
 ```
 
 ### Configuration
@@ -60,5 +82,33 @@ no request. The token stays out of `Debug` output, errors and logs.
 Catalogue reads keep the shared client's retry policy; like and unlike requests
 go out once.
 
+### Search
+
+Search offers Tracks, Artists and Albums scopes over one trimmed query. Changing
+scope keeps that query and replaces the previous result set; up to three service
+suggestions can replace it explicitly. Load more follows the accepted opaque
+cursor and appends each stable result identity at most once. Artist and album
+rows open their track lists through their stable identities, and Back restores
+the retained search without another request.
+
+Track metadata appears before stream resolution. Pending, unavailable or failed
+stream rows stay visible but carry no drag data; changing the query, scope,
+entity, account or shutting down cancels the obsolete request and enrichment.
+
 See [library sources](https://github.com/zvuk/kithara/wiki/kithara-app#library-sources)
 for the source contract.
+
+### Streaming
+
+Adaptive streaming chooses the initial URL for new resources: adaptive HLS
+when enabled, progressive MP3 or FLAC when disabled. New fixed loads prefer
+available High MP3, then Mid MP3, then lossless FLAC. The source supplies its
+available quality URLs and stable catalogue identity in the drag snapshot;
+changing the source preference leaves earlier snapshots intact. A deck's
+explicit AUTO or fixed-quality choice governs its loaded track independently.
+
+The native application stores the preference in `kithara/zvuk.json` under the
+operating system's user configuration directory. Writes finish before the
+switch accepts its new value; a failure is shown and preserves the accepted
+value. The sidecar does not modify the secret overlay. A caller supplying
+`Source::registered` without `settings_path` explicitly gets a session preference.

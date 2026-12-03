@@ -87,6 +87,23 @@ impl Picture {
             _ => panic!("one host answers in one kind of picture"),
         }
     }
+
+    fn save(&self, host: Host, page: Shot, draw: usize) {
+        let rgba = match self {
+            Self::Pixels(rgba) => rgba,
+            #[cfg(feature = "masonry")]
+            Self::Scene(_) => return,
+        };
+        let Some(dir) = std::env::var_os("KITHARA_UI_SCENARIO_CAPTURE") else {
+            return;
+        };
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).expect("create steady capture directory");
+        let path = dir.join(format!("steady-{}-{page}-{draw}.png", host.name()));
+        let (width, height) = physical();
+        kithara_ui::capture::write_png(&path, width, height, std::iter::once(rgba.as_slice()))
+            .unwrap_or_else(|error| panic!("save {}: {error}", path.display()));
+    }
 }
 
 /// How many pixels two readbacks disagree on, and where the first of them is.
@@ -180,14 +197,17 @@ fn moves(page: Shot) -> bool {
 
 /// The immediate host, which is the one the gallery's own window runs.
 mod immediate {
-    use std::{borrow::Cow, mem};
+    use std::{
+        mem,
+        sync::{LazyLock, Mutex},
+    };
 
     use futures_lite::future::block_on;
     use iced::{
         Pixels, Size,
         advanced::{
             clipboard,
-            graphics::{Shell, Viewport, text::font_system},
+            graphics::{Shell, Viewport},
             mouse::Cursor,
             renderer::Style,
         },
@@ -203,7 +223,7 @@ mod immediate {
             TextureFormat,
         },
     };
-    use kithara_ui::render::fonts::{FONT_BYTES, SANS};
+    use kithara_ui::render::fonts::{SANS, load_once};
 
     use super::{Between, Picture, Shot, physical};
     use crate::app::Message;
@@ -220,12 +240,15 @@ mod immediate {
         let theme = crate::app::theme(gallery.skin());
         let base = theme.base();
         let logical = Size::from(crate::cli::WINDOW);
-        let mut renderer = renderer();
+        load_once().expect("load toolkit fonts");
+        let engine = shared_engine().lock().expect("gallery iced engine lock");
+        let mut renderer: iced::Renderer =
+            FallbackRenderer::Primary(WgpuRenderer::new(engine.clone(), SANS, Pixels(14.0)));
         let mut cache = Cache::default();
         let (width, height) = physical();
         let viewport = Viewport::with_physical_size(Size::new(width, height), 1.0);
 
-        (0..draws)
+        let pictures = (0..draws)
             .map(|draw| {
                 if draw > 0 {
                     run(&mut gallery, between);
@@ -257,7 +280,11 @@ mod immediate {
                 };
                 Picture::Pixels(wgpu.screenshot(&viewport, base.background_color))
             })
-            .collect()
+            .collect();
+        drop(renderer);
+        // Engine clones share the primitive storage and atlas across submissions.
+        drop(engine);
+        pictures
     }
 
     /// The gallery's own clock is run by the message its subscription sends,
@@ -273,34 +300,26 @@ mod immediate {
         }
     }
 
-    /// A renderer with the gallery's own faces registered, drawing into a
-    /// texture rather than into a surface.
-    fn renderer() -> iced::Renderer {
-        let mut fonts = font_system()
-            .write()
-            .unwrap_or_else(|error| panic!("iced font system lock: {error}"));
-        for bytes in FONT_BYTES {
-            fonts.load_font(Cow::Borrowed(bytes));
-        }
-        drop(fonts);
-
-        let instance = Instance::new(&InstanceDescriptor {
-            backends: Backends::PRIMARY,
-            ..InstanceDescriptor::default()
+    fn shared_engine() -> &'static Mutex<Engine> {
+        static ENGINE: LazyLock<Mutex<Engine>> = LazyLock::new(|| {
+            let instance = Instance::new(&InstanceDescriptor {
+                backends: Backends::PRIMARY,
+                ..InstanceDescriptor::default()
+            });
+            let adapter = block_on(instance.request_adapter(&RequestAdapterOptions::default()))
+                .unwrap_or_else(|error| panic!("no wgpu adapter: {error}"));
+            let (device, queue) = block_on(adapter.request_device(&DeviceDescriptor::default()))
+                .unwrap_or_else(|error| panic!("no wgpu device: {error}"));
+            Mutex::new(Engine::new(
+                &adapter,
+                device,
+                queue,
+                TextureFormat::Rgba8UnormSrgb,
+                None,
+                Shell::headless(),
+            ))
         });
-        let adapter = block_on(instance.request_adapter(&RequestAdapterOptions::default()))
-            .unwrap_or_else(|error| panic!("no wgpu adapter: {error}"));
-        let (device, queue) = block_on(adapter.request_device(&DeviceDescriptor::default()))
-            .unwrap_or_else(|error| panic!("no wgpu device: {error}"));
-        let engine = Engine::new(
-            &adapter,
-            device,
-            queue,
-            TextureFormat::Rgba8UnormSrgb,
-            None,
-            Shell::headless(),
-        );
-        FallbackRenderer::Primary(WgpuRenderer::new(engine, SANS, Pixels(14.0)))
+        &ENGINE
     }
 }
 
@@ -386,18 +405,30 @@ fn a_page_held_at_one_moment_rasterises_the_same_twice() {
     let unsteady: Vec<String> = hosts()
         .iter()
         .flat_map(|host| {
-            Shot::all().into_iter().filter_map(move |page| {
+            Shot::all().into_iter().flat_map(move |page| {
                 let shots = host.pictures(page, DRAWS, Between::Held);
-                (1..DRAWS).find_map(|draw| {
-                    shots[draw - 1].against(&shots[draw]).map(|difference| {
-                        format!(
-                            "{}: {}: draw {draw} differs from draw {} by {difference}",
-                            host.name(),
-                            page,
-                            draw + 1,
-                        )
+                let differences: Vec<String> = shots
+                    .windows(2)
+                    .enumerate()
+                    .filter_map(|(draw, pair)| {
+                        pair[0].against(&pair[1]).map(|difference| {
+                            format!(
+                                "{}: {}: draw {} differs from draw {} by {difference}",
+                                host.name(),
+                                page,
+                                draw + 1,
+                                draw + 2,
+                            )
+                        })
                     })
-                })
+                    .collect();
+                if !differences.is_empty() {
+                    eprintln!("steady comparison failed: {differences:#?}");
+                    for (draw, shot) in shots.iter().enumerate() {
+                        shot.save(*host, page, draw + 1);
+                    }
+                }
+                differences
             })
         })
         .collect();

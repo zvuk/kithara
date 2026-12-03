@@ -17,14 +17,14 @@ use kithara::{
     audio::AudioConfig,
     download::{Downloader, DownloaderConfig},
     hls::{Hls, HlsConfig},
-    net::{HttpClient, NetOptions, RetryPolicy},
+    net::{NetOptions, RetryPolicy},
     platform::{
         CancelToken,
         sync::Arc,
         time::{Duration, Instant, WallInstant},
         tokio,
     },
-    play::{LoadRefusal, PlayWorker, PlayWorkerConfig},
+    play::{LoadRefusal, PlayWorker, PlayWorkerConfig, TrackConfig},
     stream::{AudioCodec, ContainerFormat, MediaInfo},
 };
 use kithara_integration_tests::{
@@ -85,7 +85,7 @@ fn audio_config(
         .cancel(cancel.clone())
         .initial_abr_mode(auto(0))
         .downloader(Downloader::new(
-            DownloaderConfig::for_client(HttpClient::new(net, pools.clone(), cancel.child()))
+            DownloaderConfig::for_client(TestServerHelper::shared_client(net, cancel.child()))
                 .runtime(tokio::runtime::Handle::current())
                 .build(),
         ))
@@ -123,7 +123,10 @@ async fn audio_new_is_bounded_when_first_segment_withheld(fixture_config: HlsFix
     let started = WallInstant::now();
     let result = kithara_integration_tests::mock::load_audio(
         &worker,
-        audio_config(&server, &pools, &cancel),
+        (
+            audio_config(&server, &pools, &cancel),
+            TrackConfig::default(),
+        ),
     )
     .await;
     let elapsed = started.elapsed();
@@ -190,7 +193,10 @@ async fn audio_new_succeeds_when_first_segment_released_during_probe(
 
     let result = kithara_integration_tests::mock::load_audio(
         &worker,
-        audio_config(&server, &pools, &cancel),
+        (
+            audio_config(&server, &pools, &cancel),
+            TrackConfig::default(),
+        ),
     )
     .await;
     releaser.await.expect("releaser joins");

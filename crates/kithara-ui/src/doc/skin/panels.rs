@@ -12,10 +12,10 @@ use crate::size::SizeSpec;
 pub struct WaveSkin {
     pub background: ColorRole,
     pub band_high_color: ColorRole,
-    /// The three levels a band nests by, the ground under them, the grid
-    /// over them, and the part already played.
     pub band_low_color: ColorRole,
     pub band_mid_color: ColorRole,
+    pub band_low_mid_color: ColorRole,
+    pub band_high_mid_color: ColorRole,
     /// Extent cached ahead of the playhead; the played part takes the accent.
     pub cache_strip_color: ColorRole,
     /// Rails and boundaries of a range the analysis has not covered.
@@ -72,6 +72,8 @@ pub struct WavePatch {
     pub band_high_color: Option<ColorRole>,
     pub band_low_color: Option<ColorRole>,
     pub band_mid_color: Option<ColorRole>,
+    pub band_low_mid_color: Option<ColorRole>,
+    pub band_high_mid_color: Option<ColorRole>,
     pub bar_gap: Option<f32>,
     pub bar_width: Option<f32>,
     pub cache_strip_alpha: Option<f32>,
@@ -116,6 +118,8 @@ impl WaveSkin {
         super::patch::patch_field(&mut self.background, patch.background);
         super::patch::patch_field(&mut self.band_low_color, patch.band_low_color);
         super::patch::patch_field(&mut self.band_mid_color, patch.band_mid_color);
+        super::patch::patch_field(&mut self.band_low_mid_color, patch.band_low_mid_color);
+        super::patch::patch_field(&mut self.band_high_mid_color, patch.band_high_mid_color);
         super::patch::patch_field(&mut self.band_high_color, patch.band_high_color);
         super::patch::patch_field(&mut self.trough_color, patch.trough_color);
         super::patch::patch_field(&mut self.grid_color, patch.grid_color);

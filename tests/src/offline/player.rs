@@ -14,13 +14,14 @@ use kithara::{
         tokio::sync::broadcast::{self, error::TryRecvError},
     },
     play::{
-        CrossfadeSettings, DeckMixSettings, DeckMixerConfig, HostedDeck, PlayWorker,
-        PlayWorkerConfig, PlayerEvent, PlayerFactory, Resource, ResourcePrep, TrackFactory,
-        TrackSettings,
+        CrossfadeSettings, DeckMixSettings, DeckMixSettingsChange, DeckMixerConfig, HostedDeck,
+        PlayWorker, PlayWorkerConfig, PlayerEvent, PlayerFactory, Resource, ResourcePrep,
+        TrackFactory, TrackSettings,
     },
     queue::{Queue, QueueConfig, QueueControl, QueueError, QueueSettings, TrackSource, Transition},
     warp::WarpConfig,
 };
+use kithara_command::When;
 use kithara_render::bridge::{DeckEvent, DeckSnapshot, RtMetricsSnapshot};
 
 use super::{
@@ -36,7 +37,7 @@ use crate::{
 /// Product queue on an offline Host, rendered deterministically by the test.
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
-pub struct OfflinePlayer<F: TrackFactory<TestPools> = PlayerFactory> {
+pub struct OfflinePlayer<F: TrackFactory = PlayerFactory> {
     events: Mutex<EventReceiver<TestEvent>>,
     underruns: broadcast::Sender<DeckEvent>,
     host: OfflineHostHarness<TestPools>,
@@ -62,6 +63,10 @@ pub struct OfflinePlayerOptions {
     gapless_mode: GaplessMode,
     #[builder(default)]
     mix: DeckMixSettings,
+    /// FX units the deck is built with; the mixer default when unset.
+    fx_units: Option<usize>,
+    /// Effect parameters each FX unit has program room for; the mixer default when unset.
+    fx_parameters: Option<usize>,
     /// Await producer PCM during offline preparation, before graph processing.
     /// PCM suites opt in so decoder underruns cannot appear as rendered silence.
     /// Decoder stalls still fail the existing no-progress watchdog.
@@ -125,7 +130,7 @@ impl OfflinePlayer {
 
 impl<F> OfflinePlayer<F>
 where
-    F: TrackFactory<TestPools> + Send + 'static,
+    F: TrackFactory + Send + 'static,
     F::Track: Send,
 {
     pub async fn with_factory(
@@ -141,8 +146,7 @@ where
             .map_or_else(TrackSettings::default, |warp| {
                 TrackSettings::builder()
                     .speed(warp.speed())
-                    .keylock(warp.keylock())
-                    .backend(warp.backend())
+                    .controls(warp.available_controls(warp.controls()).unwrap_or_default())
                     .build()
             });
         let prep = ResourcePrep::builder()
@@ -163,7 +167,21 @@ where
             QueueConfig::with_factory(factory)
                 .prep(prep.clone())
                 .track(track)
-                .mixer(DeckMixerConfig::builder().mix(options.mix).build())
+                .mixer(
+                    DeckMixerConfig::builder()
+                        .mix(options.mix)
+                        .fx_units(
+                            options
+                                .fx_units
+                                .unwrap_or_else(|| DeckMixerConfig::default().fx_units()),
+                        )
+                        .fx_parameters(
+                            options
+                                .fx_parameters
+                                .unwrap_or_else(|| DeckMixerConfig::default().fx_parameters()),
+                        )
+                        .build(),
+                )
                 .settings(settings)
                 .store(memory_asset_store())
                 .maybe_downloader(options.downloader)
@@ -246,8 +264,10 @@ where
     /// # Errors
     /// Returns the player's refusal of the change.
     pub async fn set_volume(&self, volume: f32) -> Result<(), QueueError> {
-        self.with_queue(move |control| control.set_volume(volume))
-            .await
+        self.with_queue(move |control| {
+            control.mix(When::Next, DeckMixSettingsChange::Volume(volume.into()))
+        })
+        .await
     }
 
     /// Current playback position in seconds.

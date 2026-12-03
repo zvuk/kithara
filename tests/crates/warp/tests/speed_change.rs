@@ -9,12 +9,12 @@ use kithara::{
         HostConfig, HostSettings, HostSettingsControl, MetronomeConfig, MetronomeConfigControl, Tap,
     },
     platform::time::{self, Duration, Instant},
-    play::{ResourceConfig, ResourceSrc},
+    play::{ResourceConfig, ResourceSrc, TrackSettingsChange, WarpControls},
     queue::Transition,
-    warp::{StretchKind, WarpConfig},
+    warp::{Pitch, StretchKind, WarpConfig},
 };
 use kithara_integration_tests::{
-    audio_artifact::{AudioArtifactTap, DeckSnapshot, artifact_label, block_evidence},
+    audio_artifact::{AudioArtifactTap, artifact_label},
     bufpool_ext::{TestPools, pools},
     disk_asset_store, kithara,
     offline::{OfflinePlayer, OfflinePlayerOptions},
@@ -72,8 +72,6 @@ struct Take {
     underruns: u64,
     /// Sources the deck opened from the load to its last block.
     opened: usize,
-    blocks: Vec<(usize, u64, DeckSnapshot)>,
-    probe_start: usize,
 }
 
 fn session() -> HostConfig<TestPools> {
@@ -109,7 +107,10 @@ async fn playing_deck(
                 WarpConfig::builder()
                     .speed(START_SPEED)
                     .backend(backend)
-                    .keylock(keylock)
+                    .maybe_controls(
+                        (keylock.then_some(Pitch::HELD))
+                            .map(|pitch| WarpControls::builder().pitch(pitch).build()),
+                    )
                     .build(),
             )
             .build(),
@@ -118,7 +119,9 @@ async fn playing_deck(
     .await;
     let queue = harness.player();
     harness
-        .run(queue, |q| q.set_default_rate(START_SPEED))
+        .run(queue, |q| {
+            q.configure_track(TrackSettingsChange::Speed(START_SPEED))
+        })
         .await
         .expect("a finite rate is accepted");
     let path = rhythm_wav_deck_b_120bpm_48k()
@@ -154,12 +157,8 @@ async fn playing_deck(
 /// lane's, not the machine's.
 #[kithara::flash(true)]
 #[kithara_test_utils::kithara::hang_watchdog]
-async fn play(
-    temp_dir: &TestTempDir,
-    backend: StretchKind,
-    keylock: bool,
-    trace: &usdt_trace::Scope,
-) -> Take {
+async fn play(temp_dir: &TestTempDir, backend: StretchKind, keylock: bool) -> Take {
+    let trace = usdt_trace::scope();
     let harness = playing_deck(temp_dir, backend, keylock).await;
     let queue = harness.player();
     let mut master = harness
@@ -181,18 +180,15 @@ async fn play(
     let period = Duration::from_secs_f64(
         BLOCK_FRAMES.to_f64().expect("block fits f64") / f64::from(SAMPLE_RATE),
     );
-    let probe_start = usdt_trace::recorded().0.len();
-    let mut blocks = Vec::with_capacity(TOTAL_BLOCKS.checked_add(1).expect("capture anchor"));
-    if !keylock {
-        blocks.push((0, harness.host().position(), harness.deck_snapshot()));
-    }
     let mut warmed = None;
     for block in 0..TOTAL_BLOCKS {
         hang_tick!();
         if let Some((_, speed)) = CHANGES.iter().find(|(at, _)| *at == block) {
             let speed = *speed;
             harness
-                .run(queue, move |q| q.set_rate(speed))
+                .run(queue, move |q| {
+                    q.configure_track(TrackSettingsChange::Speed(speed))
+                })
                 .await
                 .expect("a finite rate is accepted");
             if let Some(recording) = recording.as_mut() {
@@ -212,13 +208,6 @@ async fn play(
         }
         let started = Instant::now();
         let output = harness.render(BLOCK_FRAMES).await;
-        if !keylock {
-            let captured = blocks
-                .len()
-                .checked_mul(BLOCK_FRAMES)
-                .expect("bounded capture");
-            blocks.push((captured, harness.host().position(), harness.deck_snapshot()));
-        }
         if let Some(recording) = recording.as_mut() {
             recording.push(&output);
         }
@@ -226,6 +215,7 @@ async fn play(
         hang_reset!();
     }
     let opened = trace.events_of("source_opened").len();
+    drop(trace);
     let underruns = harness
         .metrics()
         .underruns()
@@ -242,8 +232,6 @@ async fn play(
         master,
         underruns,
         opened,
-        blocks,
-        probe_start,
     }
 }
 
@@ -360,21 +348,14 @@ fn beat_failures(onsets: &[Onset]) -> Vec<String> {
 
 #[kithara::test(tokio, serial, timeout(Duration::from_secs(120)), hang_timeout_secs(5))]
 #[case::signalsmith(StretchKind::Signalsmith, true)]
-#[cfg_attr(
-    all(
-        not(target_os = "android"),
-        not(all(target_os = "windows", target_env = "msvc"))
-    ),
-    case::bungee(StretchKind::Bungee, true)
-)]
+#[case::bungee(StretchKind::Bungee, true; cfg(all( not(android), not(all(target_os = "windows", target_env = "msvc")) )))]
 #[case::varispeed(StretchKind::Signalsmith, false)]
 async fn a_speed_change_keeps_every_beat_on_the_source_it_opened(
     temp_dir: TestTempDir,
     #[case] backend: StretchKind,
     #[case] keylock: bool,
 ) {
-    let trace = usdt_trace::scope();
-    let take = play(&temp_dir, backend, keylock, &trace).await;
+    let take = play(&temp_dir, backend, keylock).await;
     let onsets = onsets(&take.master);
     let deck = if keylock {
         format!("{backend} keylock")
@@ -382,28 +363,9 @@ async fn a_speed_change_keeps_every_beat_on_the_source_it_opened(
         format!("{backend} varispeed")
     };
 
-    let mut evidence = (!keylock).then(|| {
-        let mut tap = AudioArtifactTap::in_hang_dir(&artifact_label(), SAMPLE_RATE, 2)
-            .expect("required varispeed evidence");
-        tap.record_probe_evidence(take.probe_start);
-        tap.push(&take.master);
-        tap.evidence(
-            "capture",
-            serde_json::json!({
-                "probe_start": take.probe_start,
-                "blocks": take.blocks.iter().map(|(frame, cursor, snapshot)|
-                    block_evidence(*frame, *cursor, snapshot)).collect::<Vec<_>>(),
-                "onsets": onsets.iter().map(|onset| onset.frame).collect::<Vec<_>>(),
-            }),
-        );
-        tap
-    });
     assert_eq!(take.opened, 1, "{deck}: a speed change opens no source");
     assert_eq!(take.underruns, 0, "{deck}: the ring ran dry");
     let failures = beat_failures(&onsets);
-    if let Some(tap) = evidence.as_mut() {
-        tap.evidence("beat_failures", serde_json::json!(&failures));
-    }
     let frames: Vec<usize> = onsets.iter().map(|onset| onset.frame).collect();
     assert!(
         failures.is_empty(),
@@ -419,6 +381,4 @@ async fn a_speed_change_keeps_every_beat_on_the_source_it_opened(
             >= BEATS_PER_BAR,
         "{deck}: a bar sounds at the last speed: onsets {frames:?}",
     );
-    drop(evidence);
-    drop(trace);
 }

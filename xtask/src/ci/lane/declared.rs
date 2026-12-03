@@ -14,10 +14,13 @@ use kithara_devtools::{
 use toml::Value;
 use tracing::warn;
 
-use super::nextest;
+use super::{bench, nextest};
 use crate::{
-    ci::{cache::snapshot, config::CiPins, process::Process, run::PipelineKind},
-    config::{CiLaneConfig, CiLaneStep},
+    ci::{
+        cache::snapshot, config::CiPins, environment::CacheTrust, partial, process::Process,
+        run::PipelineKind,
+    },
+    config::{AfterDraft, CiLaneConfig, CiLaneStep},
     consts,
 };
 
@@ -36,6 +39,7 @@ pub(crate) fn run(
     kind: PipelineKind,
     narrow: Option<&str>,
 ) -> Result<()> {
+    let share = share_flag(lane, kind);
     let kind = kind_name(kind);
     admit(lane, &kind, narrow)?;
     if !lane.os.is_empty() {
@@ -82,17 +86,29 @@ pub(crate) fn run(
             .iter()
             .map(|arg| resolve(arg, process, pins))
             .collect::<Result<Vec<_>>>()?;
-        if let Some(filterset) = narrow
-            && let Some(request) = step.suite_request(lane, declared)
+        if let Some(request) = step.suite_request(lane, declared) {
+            let at = declared.len() - request.len();
+            if let Some(filterset) = narrow {
+                args.insert(at, format!("--narrow={filterset}"));
+            }
+            if let Some(flag) = share {
+                args.insert(at, flag.to_owned());
+            }
+        } else if let Some(filterset) = narrow
+            && step.miri_request(lane, declared).is_some()
         {
-            args.insert(
-                declared.len() - request.len(),
-                format!("--narrow={filterset}"),
-            );
+            args.extend(["-E".to_owned(), filterset.to_owned()]);
         }
         let vars = step_vars(step, process, pins)?;
         let mut command = process.command(&program);
         command.args(&args).envs(&vars);
+        bench::prepare(
+            process,
+            pins,
+            tools.program("cargo"),
+            declared,
+            &mut command,
+        )?;
         if let Some(bin) = &nextest_bin {
             nextest::prepend(&mut command, bin)?;
         }
@@ -131,28 +147,49 @@ pub(crate) fn run(
     Ok(())
 }
 
-/// Whether the lane has anything to run in `kind`: any step but a suite that
-/// selects no test lane on this branch. A lane with nothing to run has nothing
-/// to build either.
+/// Whether the lane has anything to run in `kind`: any step but a suite with
+/// nothing of the draft scope `pr_tests` names to run - in a draft, a lane that
+/// holds none of it; after a passed draft, one whose draft ran it whole. A
+/// lane with nothing to run has nothing to build either.
 pub(crate) fn runs_anything(
     lane: &CiLaneConfig,
     kind: PipelineKind,
     narrow: Option<&str>,
     root: &Path,
     project: &ProjectConfig,
-    base: &str,
+    pr_tests: Option<&str>,
 ) -> Result<bool> {
+    let share = share_flag(lane, kind);
     let kind = kind_name(kind);
     admit(lane, &kind, narrow)?;
     for step in &lane.steps {
         let Some(request) = step.suite_request(lane, step.args_in(&kind)) else {
             return Ok(true);
         };
-        if selects_any_lane(root, project, request, base)? {
+        let request: Vec<String> = share
+            .map(str::to_owned)
+            .into_iter()
+            .chain(request.iter().cloned())
+            .collect();
+        if selects_any_lane(root, project, &request, pr_tests)? {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+/// The share of the draft scope the lane's suites run: in a draft, that
+/// scope; after a passed draft of the same merge, what the draft left.
+fn share_flag(lane: &CiLaneConfig, kind: PipelineKind) -> Option<&'static str> {
+    match kind {
+        PipelineKind::Branch => Some(consts::DRAFT_FLAG),
+        PipelineKind::Quarantine
+            if partial::follows_draft() && lane.after_draft() == AfterDraft::Rest =>
+        {
+            Some(consts::REST_OF_DRAFT_FLAG)
+        }
+        _ => None,
+    }
 }
 
 /// Refuses what the lane declines before anything runs: a pipeline kind it
@@ -161,10 +198,20 @@ fn admit(lane: &CiLaneConfig, kind: &str, narrow: Option<&str>) -> Result<()> {
     if let Some(reason) = lane.kinds_refused.get(kind) {
         bail!("{reason}");
     }
-    let has_suite = lane
-        .steps
-        .iter()
-        .any(|step| step.suite_request(lane, step.args_in(kind)).is_some());
+    let mut has_suite = false;
+    for step in &lane.steps {
+        let args = step.args_in(kind);
+        has_suite |= step.suite_request(lane, args).is_some();
+        if let Some(request) = step.miri_request(lane, args) {
+            has_suite = true;
+            if narrow.is_some() && !request.is_empty() {
+                bail!(
+                    "lane `{}` cannot narrow a Miri step with existing arguments",
+                    lane.label
+                );
+            }
+        }
+    }
     if narrow.is_some() && !has_suite {
         bail!(
             "lane `{}` runs no test suite a filterset could narrow",
@@ -271,8 +318,13 @@ fn kind_name(kind: PipelineKind) -> String {
 /// `Cargo.lock` has no object yet is the ordinary case and says so; only a
 /// lane that could not ask warns.
 fn restore_source_layer(process: &Process, tools: &ToolsConfig) {
-    let Some((cargo_home, rc)) = source_layer_access(process, tools) else {
-        return;
+    let (cargo_home, rc) = match source_layer_access(process, tools) {
+        Ok(access) => access,
+        Err(error) => {
+            process.note_cache("dependency sources", "unavailable", format!("{error:#}"));
+            warn!(%error, "could not access the dependency source cache");
+            return;
+        }
     };
     let started = Instant::now();
     let outcome =
@@ -307,19 +359,29 @@ fn restore_source_layer(process: &Process, tools: &ToolsConfig) {
     }
 }
 
-/// Record what the lane ended up with, once its steps have fetched whatever
-/// the restored layer did not carry. Only the default branch publishes, into
-/// its own scope's bucket, so a branch never changes what its scope reads.
-///
-/// A publisher's failure fails the lane. The defect this repairs is that it did
-/// not: the publish was refused on every run for weeks and the lane stayed
-/// green, so the layer read as a working cache that happened to always miss.
+/// Publish fetched sources from Review/Trusted main jobs into their own bucket.
+/// Missing local prerequisites remain nonfatal; an attempted publication must succeed.
 fn publish_source_layer(process: &Process, tools: &ToolsConfig, kind: &str) -> Result<()> {
-    if !is_source_publisher(kind) {
+    let trust = CacheTrust::read(&|name| process.environment_var(name))?;
+    let context = format!("kind={kind} trust={}", trust.as_str());
+    if !is_source_publisher(kind, trust) {
+        process.note_cache(
+            "dependency sources",
+            "skipped",
+            format!("{context}; reason=publication requires main with review/trusted trust"),
+        );
         return Ok(());
     }
-    let Some((cargo_home, rc)) = source_layer_access(process, tools) else {
-        return Ok(());
+    let (cargo_home, rc) = match source_layer_access(process, tools) {
+        Ok(access) => access,
+        Err(error) => {
+            process.note_cache(
+                "dependency sources",
+                "unavailable",
+                format!("{context}; reason={error:#}"),
+            );
+            return Ok(());
+        }
     };
     let started = Instant::now();
     let published =
@@ -328,33 +390,36 @@ fn publish_source_layer(process: &Process, tools: &ToolsConfig, kind: &str) -> R
     let took = format!("{:.1} s", started.elapsed().as_secs_f64());
     match &published {
         Ok(()) => {
-            process.note_cache("dependency sources", "published", format!("in {took}"));
+            process.note_cache(
+                "dependency sources",
+                "published",
+                format!("{context}; in {took}"),
+            );
         }
         Err(error) => {
-            process.note_cache("dependency sources", "publish failed", format!("{error}"));
+            process.note_cache(
+                "dependency sources",
+                "publish failed",
+                format!("{context}; {error:#}"),
+            );
         }
     }
     published
 }
 
-fn is_source_publisher(kind: &str) -> bool {
-    kind == PipelineKind::Main.name()
+fn is_source_publisher(kind: &str, trust: CacheTrust) -> bool {
+    kind == PipelineKind::Main.name() && matches!(trust, CacheTrust::Review | CacheTrust::Trusted)
 }
 
-fn source_layer_access(process: &Process, tools: &ToolsConfig) -> Option<(PathBuf, PathBuf)> {
-    let cargo_home = process.cargo_home()?;
-    match process.resolve_program(tools.program("rc")) {
-        Ok(rc) => Some((cargo_home, rc)),
-        Err(error) => {
-            warn!(%error, "no cache client; the lane carries its own sources");
-            None
-        }
-    }
+fn source_layer_access(process: &Process, tools: &ToolsConfig) -> Result<(PathBuf, PathBuf)> {
+    let cargo_home = process.cargo_home().context("CARGO_HOME is unavailable")?;
+    let rc = process.resolve_program(tools.program("rc"))?;
+    Ok((cargo_home, rc))
 }
 
 /// Fill in the things a lane cannot spell for itself: where the checkout is
 /// and what a reviewed pin currently holds.
-fn resolve(value: &str, process: &Process, pins: &CiPins) -> Result<String> {
+pub(crate) fn resolve(value: &str, process: &Process, pins: &CiPins) -> Result<String> {
     let mut filled = value.replace(
         consts::ROOT_PLACEHOLDER,
         &process.root().display().to_string(),
@@ -374,7 +439,7 @@ fn resolve(value: &str, process: &Process, pins: &CiPins) -> Result<String> {
 }
 
 /// The step's own variables, resolved against the checkout and the pins.
-fn step_vars(
+pub(crate) fn step_vars(
     step: &CiLaneStep,
     process: &Process,
     pins: &CiPins,
@@ -434,13 +499,22 @@ mod tests {
 
     /// The steps a lane asks for when its suite is narrowed to `narrow`.
     fn recorded_narrowed(lane: &CiLaneConfig, narrow: Option<&str>) -> Result<Vec<Step>> {
+        recorded_in(lane, PipelineKind::Main, narrow)
+    }
+
+    /// The steps a lane asks for in a `kind` pipeline.
+    fn recorded_in(
+        lane: &CiLaneConfig,
+        kind: PipelineKind,
+        narrow: Option<&str>,
+    ) -> Result<Vec<Step>> {
         let process = Process::recording(Path::new("/checkout"), Recording::default());
         run(
             &process,
             lane,
             &fixture().pins,
             &ToolsConfig::default(),
-            PipelineKind::Branch,
+            kind,
             narrow,
         )?;
         Ok(process.recorded().unwrap().steps().to_vec())
@@ -476,6 +550,57 @@ mod tests {
                 "test run --narrow=test(seek) --no-run --cargo-verbose --color never",
                 "fmt",
             ]
+        );
+    }
+
+    /// A branch pipeline is a draft: its suite runs the default branch's
+    /// command asking for the draft scope, and nothing else changes.
+    #[test]
+    fn a_branch_lane_runs_the_main_command_as_a_draft() {
+        let mut lane = suite_lane();
+        lane.steps[0].args.push("--timings".to_owned());
+        lane.steps.push(formatting_step());
+
+        let main = recorded_in(&lane, PipelineKind::Main, None).unwrap();
+        let branch = recorded_in(&lane, PipelineKind::Branch, Some("test(seek)")).unwrap();
+
+        let args = |steps: &[Step]| -> Vec<String> {
+            steps.iter().map(|step| step.args.join(" ")).collect()
+        };
+        assert_eq!(args(&main), ["test run --timings", "fmt"]);
+        assert_eq!(
+            args(&branch),
+            ["test run --draft --narrow=test(seek) --timings", "fmt"]
+        );
+    }
+
+    #[test]
+    fn a_miri_lane_hands_one_filter_argument_to_nextest() {
+        let mut lane = suite_lane();
+        lane.steps[0].args = vec!["test".to_owned(), "miri".to_owned()];
+        let filter = "package(kithara-queue) & test(selected)";
+
+        let steps = recorded_narrowed(&lane, Some(filter)).unwrap();
+
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].args, ["test", "miri", "-E", filter]);
+        assert_eq!(recorded(&lane)[0].args, ["test", "miri"]);
+    }
+
+    #[test]
+    fn a_miri_lane_with_a_legacy_selection_refuses_an_extra_filter() {
+        let mut lane = suite_lane();
+        lane.steps[0].args = ["test", "miri", "-E", "test(existing)"]
+            .map(str::to_owned)
+            .into();
+        lane.steps.extend(suite_lane().steps);
+
+        let error = recorded_narrowed(&lane, Some("test(other)")).unwrap_err();
+
+        assert!(error.to_string().contains("existing arguments"));
+        assert_eq!(
+            recorded(&lane)[0].args,
+            ["test", "miri", "-E", "test(existing)"]
         );
     }
 
@@ -613,7 +738,7 @@ mod tests {
         let (directory, process, pins, _) = nextest_fixture();
         let root = directory.path();
         let fixture = crate::testing::workspace::root()
-            .join("crates/kithara-devtools/tests/fixtures/nextest-stress");
+            .join("crates/kithara-devtools-test/tests/fixtures/nextest-stress");
         for file in ["Cargo.toml", "stress.rs"] {
             std::fs::copy(fixture.join(file), root.join(file)).expect("copy stress contract");
         }
@@ -863,13 +988,117 @@ test "$1" = install
         FileLock::try_exclusive(lock).expect("per-pin lock released before lane steps");
     }
 
-    /// Each scope records the sources its own branches read, so the default
-    /// branch publishes whichever scope it runs in, and a branch never does.
     #[test]
-    fn only_the_default_branch_publishes_the_source_layer() {
-        assert!(is_source_publisher(PipelineKind::Main.name()));
-        assert!(!is_source_publisher(PipelineKind::Branch.name()));
-        assert!(!is_source_publisher(PipelineKind::MergeRequest.name()));
-        assert!(!is_source_publisher(PipelineKind::Quarantine.name()));
+    fn only_review_and_trusted_main_publish_the_source_layer() {
+        for (trust, publishes) in [
+            (CacheTrust::Quarantine, false),
+            (CacheTrust::Review, true),
+            (CacheTrust::Trusted, true),
+        ] {
+            assert_eq!(
+                is_source_publisher(PipelineKind::Main.name(), trust),
+                publishes
+            );
+            for kind in [
+                PipelineKind::Branch,
+                PipelineKind::MergeRequest,
+                PipelineKind::Quarantine,
+            ] {
+                assert!(!is_source_publisher(kind.name(), trust));
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn source_publication_obeys_resolved_trust_and_reports_outcomes() {
+        const CASE: &str = "KITHARA_SOURCE_PUBLICATION_CASE";
+        const ROOT: &str = "KITHARA_SOURCE_PUBLICATION_TEST_ROOT";
+        let cases = [
+            ("main", None, "available", "skipped"),
+            ("main", Some("quarantine"), "available", "skipped"),
+            ("main", Some("review"), "available", "published"),
+            ("main", Some("trusted"), "available", "published"),
+            ("branch", Some("review"), "available", "skipped"),
+            ("merge-request", Some("trusted"), "available", "skipped"),
+            ("main", Some("review"), "missing", "unavailable"),
+            ("main", Some("trusted"), "failing", "publish failed"),
+        ];
+        if let Some(case) = env::var_os(CASE) {
+            let index: usize = case.to_str().unwrap().parse().unwrap();
+            let (kind, trust, client, event) = cases[index];
+            let root = PathBuf::from(env::var_os(ROOT).unwrap());
+            std::fs::write(root.join("Cargo.lock"), "version = 4\n").unwrap();
+            let rc = if client == "missing" {
+                root.join("missing/rc")
+            } else {
+                crate::testing::install_scripted_double(
+                    &root.join("bin"),
+                    "rc",
+                    r#"set -eu
+printf '%s\n' "$*" >> "$KITHARA_SOURCE_PUBLICATION_TEST_ROOT/rc-calls"
+if [ "$1" = alias ]; then exit 0; fi
+if [ "$KITHARA_SOURCE_PUBLICATION_CASE" = 7 ]; then exit 19; fi
+printf '%s\n' '{"items":[{"key":"existing.tar"}]}'
+"#,
+                )
+            };
+            let tools: ToolsConfig = toml::from_str(&format!(
+                "[rc]\nprogram = {}\n",
+                Value::String(rc.to_str().unwrap().to_owned())
+            ))
+            .unwrap();
+            let vars = trust.map_or_else(BTreeMap::new, |value| {
+                BTreeMap::from([(OsString::from("KITHARA_CACHE_TRUST"), OsString::from(value))])
+            });
+            let process = Process::new(&root, vars);
+            let result = publish_source_layer(&process, &tools, kind);
+            process.report_journal("source-publication");
+            assert_eq!(result.is_err(), event == "publish failed", "{result:?}");
+            return;
+        }
+
+        let mut failures = Vec::new();
+        for (index, (kind, trust, _client, event)) in cases.into_iter().enumerate() {
+            let directory = tempfile::tempdir().unwrap();
+            let mut command = std::process::Command::new(env::current_exe().unwrap());
+            command
+                .args([
+                    "--exact",
+                    "ci::lane::declared::tests::source_publication_obeys_resolved_trust_and_reports_outcomes",
+                    "--nocapture",
+                ])
+                .env(CASE, index.to_string())
+                .env(ROOT, directory.path())
+                .env("CARGO_HOME", directory.path().join("cargo"))
+                .env("SCCACHE_BUCKET", "kithara-test-shared")
+                .env("SCCACHE_ENDPOINT", "http://cache.invalid:9000")
+                .env("AWS_ACCESS_KEY_ID", "test-key")
+                .env("AWS_SECRET_ACCESS_KEY", "test-secret");
+            if trust.is_some() {
+                command.env("KITHARA_CACHE_TRUST", "quarantine");
+            } else {
+                command.env_remove("KITHARA_CACHE_TRUST");
+            }
+            let output = command.output().unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let called = directory.path().join("rc-calls").exists();
+            let expected_call = matches!(event, "published" | "publish failed");
+            let context = format!("kind={kind} trust={}", trust.unwrap_or("quarantine"));
+            if !output.status.success()
+                || called != expected_call
+                || !stdout.contains("dependency sources")
+                || !stdout.contains(event)
+                || !stdout.contains(&context)
+                || (matches!(event, "skipped" | "unavailable") && !stdout.contains("; reason="))
+            {
+                failures.push(format!(
+                    "case {index} {context}: rc_called={called}, status={}\n{stdout}\n{}",
+                    output.status,
+                    String::from_utf8_lossy(&output.stderr)
+                ));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 }

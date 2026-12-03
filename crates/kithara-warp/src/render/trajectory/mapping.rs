@@ -1,11 +1,36 @@
 use std::num::{NonZeroU32, NonZeroU128};
 
-use kithara_signal::{ExponentialApproach, SourceSpan};
+use kithara_signal::SourceSpan;
 use kithara_stretch::ElasticError;
 use kithara_sync::SpeedCurve;
-use num_traits::ToPrimitive;
 
-use super::{Fraction, Phase, Trajectory, core::divisor};
+use super::{
+    Fraction, Phase, Trajectory,
+    core::{div_u128, divisor},
+};
+
+fn advance_fraction_linear(
+    position: Fraction,
+    speed: Fraction,
+    frames: u64,
+) -> Result<Fraction, ElasticError> {
+    let common = position
+        .common(speed)
+        .ok_or(ElasticError::SampleCountOverflow)?;
+    let delta = speed
+        .at(common)
+        .and_then(|step| step.checked_mul(u128::from(frames)))
+        .ok_or(ElasticError::SampleCountOverflow)?;
+    let numerator = position
+        .at(common)
+        .and_then(|base| base.checked_add(delta))
+        .ok_or(ElasticError::SampleCountOverflow)?;
+    let next = Fraction::new(numerator, common).ok_or(ElasticError::SampleCountOverflow)?;
+    let whole = div_u128(next.numerator, next.denominator.get())
+        .ok_or(ElasticError::SampleCountOverflow)?;
+    u64::try_from(whole).map_err(|_| ElasticError::SampleCountOverflow)?;
+    Ok(next)
+}
 
 impl Phase {
     pub(super) fn ratio(self) -> Option<Fraction> {
@@ -40,23 +65,6 @@ impl Trajectory {
     pub fn reset(&mut self) {
         self.position = None;
         self.curve_origin = None;
-    }
-
-    pub(in crate::render) fn snap_position(&mut self) -> Result<(), ElasticError> {
-        if let Some(position) = self.position {
-            self.position = Some(
-                position
-                    .on_lattice()
-                    .ok_or(ElasticError::SampleCountOverflow)?,
-            );
-        }
-        if self.approach_at(self.elapsed).is_some() {
-            self.curve_origin = self
-                .position
-                .and_then(Phase::ratio)
-                .map(|position| (position, self.elapsed));
-        }
-        Ok(())
     }
 
     pub(in crate::render) fn snap_to_frame(&mut self) -> Result<(), ElasticError> {
@@ -98,26 +106,42 @@ impl Trajectory {
         .ok_or(ElasticError::SampleCountOverflow)
     }
 
-    /// Projects an output boundary through the renderer's exact source law.
-    ///
-    /// # Errors
-    /// Returns an error for unrepresentable source or output coordinates.
-    pub(in crate::render) fn at_offset(
+    fn stepped_at_offset(
+        &self,
+        start: u64,
+        steps: &[(u64, f32)],
+        offset: u64,
+    ) -> Result<(u128, NonZeroU128), ElasticError> {
+        let mut position = self.source_position(start)?;
+        let mut elapsed = self.elapsed;
+        let mut remaining = offset;
+        let mut index = steps.partition_point(|(frame, _)| *frame <= elapsed);
+        while remaining > 0 {
+            let speed = if index == 0 {
+                self.origin_speed
+            } else {
+                Fraction::speed(steps[index - 1].1)?
+            };
+            let next_frame = steps.get(index).map(|(frame, _)| *frame);
+            let piece = next_frame.map_or(remaining, |next| remaining.min(next - elapsed));
+            position = advance_fraction_linear(position, speed, piece)?;
+            elapsed = elapsed
+                .checked_add(piece)
+                .ok_or(ElasticError::SampleCountOverflow)?;
+            remaining -= piece;
+            if next_frame.is_some_and(|next| elapsed == next) {
+                index += 1;
+            }
+        }
+        Ok((position.numerator, position.denominator))
+    }
+
+    fn cursor_at_offset(
         &self,
         start: u64,
         rate: NonZeroU32,
         offset: u64,
     ) -> Result<(u128, NonZeroU128), ElasticError> {
-        if matches!(&self.curve, SpeedCurve::Approach(_)) {
-            let elapsed = self
-                .elapsed
-                .checked_add(offset)
-                .ok_or(ElasticError::SampleCountOverflow)?;
-            return self
-                .approach_span(start, rate, elapsed, 1)?
-                .source_ratio_at(0)
-                .ok_or(ElasticError::SampleCountOverflow);
-        }
         let mut cursor = self.clone();
         if offset > 0 {
             cursor.advance_by(start, rate, offset)?;
@@ -132,17 +156,38 @@ impl Trajectory {
         Ok((position.numerator, position.denominator))
     }
 
-    pub(in crate::render) fn mapping_origin(
+    /// Projects an output boundary through the renderer's exact source law.
+    ///
+    /// # Errors
+    /// Returns an error for unrepresentable source or output coordinates.
+    pub(in crate::render) fn at_offset(
         &self,
         start: u64,
+        rate: NonZeroU32,
+        offset: u64,
     ) -> Result<(u128, NonZeroU128), ElasticError> {
-        let position = if self.approach_at(self.elapsed).is_some() {
-            self.curve_origin
-                .map_or_else(|| self.source_position(start), |(position, _)| Ok(position))?
-        } else {
-            self.source_position(start)?
-        };
-        Ok((position.numerator, position.denominator))
+        match &self.curve {
+            SpeedCurve::Constant(speed) => {
+                let mut position = self.source_position(start)?;
+                if offset > 0 {
+                    position = advance_fraction_linear(position, Fraction::speed(*speed)?, offset)?;
+                }
+                Ok((position.numerator, position.denominator))
+            }
+            SpeedCurve::Steps(steps) => self.stepped_at_offset(start, steps, offset),
+            SpeedCurve::Approach(_) => {
+                let elapsed = self
+                    .elapsed
+                    .checked_add(offset)
+                    .ok_or(ElasticError::SampleCountOverflow)?;
+                self.approach_span(start, rate, elapsed, 1)?
+                    .source_ratio_at(0)
+                    .ok_or(ElasticError::SampleCountOverflow)
+            }
+            SpeedCurve::ApproachSteps(_) | SpeedCurve::Ramp { .. } => {
+                self.cursor_at_offset(start, rate, offset)
+            }
+        }
     }
 
     /// Advances the accepted law across its own segment boundaries.
@@ -205,8 +250,7 @@ impl Trajectory {
             .checked_mul(u128::from(duration))
             .and_then(|value| value.checked_mul(2))
             .ok_or(ElasticError::SampleCountOverflow)?;
-        let denominator = common
-            .checked_div(divisor(common, ramp_denominator))
+        let denominator = div_u128(common, divisor(common, ramp_denominator))
             .and_then(|value| value.checked_mul(ramp_denominator))
             .ok_or(ElasticError::SampleCountOverflow)?;
         let scaled_delta = delta
@@ -291,18 +335,17 @@ impl Trajectory {
             },
             Ok,
         )?;
-        let shifted = basis
+        // The origin is recorded inside the segment's course: the course resumes
+        // there, so its rounded advance stays on the lattice of the segment
+        // start that every other rendering of the same law shares.
+        let resumed = basis
             .checked_sub(segment)
-            .and_then(|elapsed| elapsed.to_f64())
-            .and_then(|elapsed| curve.rate_at(elapsed))
-            .and_then(|initial| {
-                ExponentialApproach::new(initial, curve.target(), curve.time_constant())
-            })
+            .and_then(|entered| curve.resumed(entered))
             .ok_or(ElasticError::SampleCountOverflow)?;
         SourceSpan::approaching(
             origin.numerator,
             origin.denominator,
-            shifted,
+            resumed,
             elapsed
                 .checked_sub(basis)
                 .ok_or(ElasticError::SampleCountOverflow)?,

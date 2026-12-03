@@ -1,76 +1,62 @@
-use std::{cell::RefCell, collections::VecDeque, marker::PhantomData};
-
 use kithara_abr::AbrHandle;
-use kithara_command::{Live, Sender, Seq, Target, When};
+use kithara_command::{Live, Seq, Target, When};
+use kithara_config::ConfigOwner;
 use kithara_decode::TrackMetadata;
 use kithara_events::TrackId;
-use kithara_platform::time::Duration;
+use kithara_platform::sync::Arc;
 use kithara_render::{
-    LaneCommand, LaneFrame, LaneId, LaneProtocol, ServiceClass,
+    LaneFrame, LaneProtocol, ServiceClass,
     bridge::{DeckPart, Fade, Slot, SlotMark, TrackClock},
 };
 use kithara_signal::{AudioChunkInfo, FrameCount, SegmentId, SessionFrame};
-use kithara_sync::SpeedCurve;
+use kithara_stream::PlayheadRead;
 
 use super::{
     super::{
         outbox::Outbox,
-        settings::{PlayerConfig, TrackSettings, TrackSettingsChange},
+        settings::{PlayerConfig, TrackSettings},
     },
-    geometry::*,
-    state::*,
+    seat::Seat,
+    segment::{Adoptions, Segment},
+    state::{Extent, Lane, LaneCommands, Loading, PlaybackOperation, Position, TrackStatus},
 };
-use crate::PlayError;
+use crate::{PlayError, resource::LaneGeometry};
 
 /// The sole segment issuer and command producer for one track.
-pub struct PlayerImpl<S> {
+pub struct PlayerImpl {
     pub(super) item: TrackId,
-    pub(super) slot: Option<Slot>,
+    pub(super) seat: Seat,
     pub(super) class: ServiceClass,
-    pub(super) lane: Option<Sender<LaneProtocol>>,
-    pub(super) lane_id: Option<LaneId>,
+    pub(super) lane: Lane,
     pub(super) settings: Live<TrackSettings, LaneProtocol>,
     pub(super) output: kithara_render::bridge::SlotOutputSnapshot,
     pub(super) status: TrackStatus,
     pub(super) loading: Option<Loading>,
-    pub(super) attaching: Option<Attaching>,
-    pub(super) segment: SegmentId,
-    pub(super) ready: Option<SegmentId>,
+    pub(super) segment: Segment,
     pub(super) issued_segment: SegmentId,
-    pub(super) adopting: Vec<Adoption>,
-    pub(super) newest_epoch_pending: Option<Seq>,
-    pub(super) lane_commands: Vec<LaneOperation>,
+    pub(super) adoptions: Adoptions,
+    pub(super) lane_commands: LaneCommands,
     pub(super) playback_commands: Vec<PlaybackOperation>,
-    pub(super) speed_answers: VecDeque<SpeedAnswer>,
-    pub(super) segment_speed: f32,
     pub(super) play: Option<When<SessionFrame>>,
     pub(super) repeat: bool,
     /// The clock the track keeps through a dropout.
     pub(super) clock: TrackClock,
     /// The clock its seated RT track was last sent.
     pub(super) seated_clock: TrackClock,
-    pub(super) releasing: bool,
     pub(super) resume: Option<SlotMark>,
     pub(super) mark: Option<SlotMark>,
-    pub(super) attach_at: Option<SessionFrame>,
-    pub(super) ring_depth: FrameCount,
+    pub(super) geometry: LaneGeometry,
     pub(super) engine_latency: FrameCount,
-    pub(super) declick: FrameCount,
     pub(super) position: Position,
-    pub(super) segment_origin: Option<Position>,
     pub(super) source_basis: Option<AudioChunkInfo>,
     pub(super) observed_source: Option<AudioChunkInfo>,
-    pub(super) projected_end: RefCell<Option<ProjectedEnd>>,
-    pub(super) duration: Option<Duration>,
-    pub(super) visible_origin: Option<Duration>,
-    pub(super) media_origin: Option<Duration>,
+    pub(super) extent: Extent,
+    pub(super) playhead: Option<Arc<dyn PlayheadRead>>,
     pub(super) abr: Option<AbrHandle>,
     pub(super) metadata: TrackMetadata,
-    pub(super) release: Option<Seq>,
-    pub(super) marker: PhantomData<fn() -> S>,
 }
 
-impl<S> PlayerImpl<S> {
+impl PlayerImpl {
     /// Builds an idle track for its assigned item and mixer slot.
     ///
     /// # Errors
@@ -78,47 +64,33 @@ impl<S> PlayerImpl<S> {
     pub fn new(config: PlayerConfig) -> Result<Self, PlayError> {
         Ok(Self {
             item: config.item,
-            slot: config.slot,
+            seat: config.slot.map_or(Seat::Unseated, Seat::Named),
             class: ServiceClass::default(),
-            lane: None,
-            lane_id: None,
+            lane: Lane::None,
             settings: Live::new(config.settings)?,
             output: kithara_render::bridge::SlotOutputSnapshot::default(),
             status: TrackStatus::Idle,
             loading: None,
-            attaching: None,
-            segment: SegmentId::FIRST,
-            ready: None,
+            segment: Segment::issued(SegmentId::FIRST, None, config.settings.speed()),
             issued_segment: SegmentId::FIRST,
-            adopting: Vec::new(),
-            newest_epoch_pending: None,
-            lane_commands: Vec::new(),
+            adoptions: Adoptions::default(),
+            lane_commands: LaneCommands::default(),
             playback_commands: Vec::new(),
-            speed_answers: VecDeque::new(),
-            segment_speed: config.settings.speed(),
             play: None,
             repeat: false,
             clock: TrackClock::Media,
             seated_clock: TrackClock::Media,
-            releasing: false,
             resume: None,
             mark: None,
-            attach_at: None,
-            ring_depth: FrameCount::new(0),
+            geometry: LaneGeometry::default(),
             engine_latency: FrameCount::new(0),
-            declick: FrameCount::new(0),
             position: Position::ZERO,
-            segment_origin: None,
             source_basis: None,
             observed_source: None,
-            projected_end: RefCell::new(None),
-            duration: None,
-            visible_origin: None,
-            media_origin: None,
+            extent: Extent::default(),
+            playhead: None,
             abr: None,
             metadata: TrackMetadata::default(),
-            release: None,
-            marker: PhantomData,
         })
     }
 
@@ -127,36 +99,81 @@ impl<S> PlayerImpl<S> {
         self.status
     }
 
+    pub(super) fn close_lane_admission(&mut self) {
+        if self.lane.sender().is_none() {
+            return;
+        }
+        self.settle_lane();
+        self.settings.abandon();
+        self.lane.retire();
+        self.playhead = None;
+        self.lane_commands.clear();
+        self.segment.ready = false;
+        self.source_basis = None;
+        self.observed_source = None;
+        self.mark = None;
+        self.resume = None;
+    }
+
+    pub(super) fn finish_lane(&mut self) {
+        self.settle_lane();
+        self.lane = Lane::None;
+    }
+
+    pub(super) fn select_segment(&mut self, segment: Segment) {
+        self.segment = segment;
+        self.lane_commands.select(self.segment.id);
+    }
+
+    pub(super) fn reset_segments(&mut self) {
+        self.select_segment(Segment::issued(
+            SegmentId::FIRST,
+            None,
+            self.settings.config().speed(),
+        ));
+        self.issued_segment = SegmentId::FIRST;
+    }
+
     pub(super) fn seat(&self) -> Result<Slot, PlayError> {
-        self.slot.ok_or(PlayError::NoActiveSlot)
+        self.seat.slot().ok_or(PlayError::NoActiveSlot)
     }
 
     #[must_use]
     pub fn attached(&self) -> bool {
-        self.attaching.is_some() || self.attach_at.is_some()
+        matches!(self.seat, Seat::Attaching { .. } | Seat::Attached { .. })
     }
 
     /// Content position of a raw source time. A raw time read from the
     /// source keeps the observed source's frame grid across the subtraction.
     pub(super) fn content_position(&self, raw: Position) -> Option<Position> {
-        let origin = self.media_origin?;
-        Some(self.observed_source.map_or_else(
+        Some(self.content_position_from(self.extent.media_origin?, raw))
+    }
+
+    /// Content position of a raw source time measured from `origin`.
+    pub(super) fn content_position_from(&self, origin: Position, raw: Position) -> Position {
+        self.observed_source.map_or_else(
             || raw.saturating_sub(origin),
             |source| source.spec.elapsed_since(origin, raw),
-        ))
+        )
     }
 
     pub(super) fn content_mark_position(&self, mark: SlotMark) -> Option<Position> {
         if mark.lane.frame == 0 {
-            self.media_origin
-                .map(|origin| mark.position.saturating_sub(origin))
+            self.extent.media_origin.map(|origin| {
+                if self.segment.load_entry && self.segment.origin == Some(mark.position) {
+                    self.position
+                } else {
+                    mark.position.saturating_sub(origin)
+                }
+            })
         } else {
             self.content_position(mark.position)
         }
     }
 
     pub(super) fn raw_position(&self, position: Position) -> Result<Position, PlayError> {
-        self.media_origin
+        self.extent
+            .media_origin
             .and_then(|origin| origin.checked_add(position))
             .ok_or(PlayError::Untimed)
     }
@@ -165,40 +182,39 @@ impl<S> PlayerImpl<S> {
         if let Some(mark) = self
             .resume
             .or(self.mark)
-            .filter(|mark| mark.lane.segment == self.segment)
+            .filter(|mark| mark.lane.segment == self.segment.id)
         {
             return Ok(mark.position);
         }
-        self.segment_origin.ok_or(PlayError::Untimed)
+        self.segment.origin.ok_or(PlayError::Untimed)
     }
 
-    pub(super) fn observe(&mut self, out: &Outbox<'_, S>) {
-        if self.loading.is_some() {
+    pub(super) fn observe(&mut self, out: &Outbox<'_>) {
+        if self.loading.is_some() || self.seat.attached_at().is_none() {
             return;
         }
-        if let Some(seat) = self.slot
+        if let Some(seat) = self.seat.slot()
             && let Some(pass) = out.pass()
             && let Some(slot) = pass.deck.slots.get(seat.index())
         {
             self.mark = slot.mark;
             if slot.binding.is_some_and(|binding| {
-                binding.item() == self.item && binding.segment() == self.segment
+                binding.item() == self.item && binding.segment() == self.segment.id
             }) {
                 self.output = slot.output;
             }
-            if let Some(source) = slot.source.filter(|info| info.segment == self.segment)
-                && self.attach_at.is_some()
+            if let Some(source) = slot.source.filter(|info| info.segment == self.segment.id)
                 && !matches!(self.status, TrackStatus::Released)
             {
-                if self.segment_origin.is_none() {
-                    self.segment_origin = Some(source.timestamp);
+                if self.segment.origin.is_none() {
+                    self.segment.origin = Some(source.timestamp);
                 }
                 self.observed_source = Some(source);
-                self.visible_origin = source.visible_origin;
-                self.media_origin = source.media_origin;
-                self.duration = source.media_end;
+                self.extent = Extent::of(Some(source));
             }
-            if let Some(mark) = slot.mark.filter(|mark| mark.lane.segment == self.segment)
+            if let Some(mark) = slot
+                .mark
+                .filter(|mark| mark.lane.segment == self.segment.id)
                 && slot.position.is_finite()
                 && slot.position >= 0.0
                 && let Some(position) = self.content_mark_position(mark)
@@ -211,19 +227,13 @@ impl<S> PlayerImpl<S> {
     pub(super) fn check_when(
         &self,
         at: When<SessionFrame>,
-        out: &Outbox<'_, S>,
+        out: &Outbox<'_>,
     ) -> Result<(), PlayError> {
-        if let When::At(frame) = at {
-            let pass = out.pass().ok_or(PlayError::Untimed)?;
-            let origin = self
-                .attach_at
-                .map_or(pass.now, |attach| attach.max(pass.now));
-            if frame < origin + pass.deck_delivery {
-                return Err(PlayError::Late);
-            }
-            if self.attach_at.is_none() {
-                return Err(PlayError::Untimed);
-            }
+        out.check_when(at)?;
+        if let When::At(_) = at
+            && self.seat.attached_at().is_none()
+        {
+            return Err(PlayError::Untimed);
         }
         Ok(())
     }
@@ -231,7 +241,7 @@ impl<S> PlayerImpl<S> {
     pub(super) fn lane_when(
         &self,
         at: When<SessionFrame>,
-        out: &Outbox<'_, S>,
+        out: &Outbox<'_>,
     ) -> Result<When<LaneFrame>, PlayError> {
         match at {
             When::Next => Ok(When::Next),
@@ -241,11 +251,11 @@ impl<S> PlayerImpl<S> {
             When::At(frame) => {
                 self.check_when(at, out)?;
                 let pass = out.pass().ok_or(PlayError::Untimed)?;
-                if frame < pass.earliest() + self.ring_depth + self.engine_latency {
+                if frame < pass.earliest() + self.geometry.ring_depth + self.engine_latency {
                     return Err(PlayError::Late);
                 }
                 let mark = self.mark.ok_or(PlayError::Untimed)?;
-                if mark.lane.segment != self.segment
+                if mark.lane.segment != self.segment.id
                     || !matches!(self.status, TrackStatus::Playing { .. })
                 {
                     return Err(PlayError::Untimed);
@@ -255,82 +265,14 @@ impl<S> PlayerImpl<S> {
         }
     }
 
-    pub(super) fn send_lane(
-        &mut self,
-        command: LaneCommand,
-        when: When<LaneFrame>,
-    ) -> Result<Seq, PlayError> {
-        self.send_lane_batch(vec![command], when)
-    }
-
-    pub(super) fn send_lane_batch(
-        &mut self,
-        commands: Vec<LaneCommand>,
-        when: When<LaneFrame>,
-    ) -> Result<Seq, PlayError> {
-        if self.adopting.iter().any(|adoption| adoption.cancelled) {
-            return Err(PlayError::NotReady);
-        }
-        let session = match when {
-            When::At(frame) => self.mark.and_then(|mark| session_at(mark, frame)),
-            When::Next | When::Deferred => None,
-        };
-        let lane = self.lane.as_mut().ok_or(PlayError::NotReady)?;
-        let seq = Outbox::<S>::lane(lane, when, commands.clone())?;
-        self.lane_commands
-            .extend(commands.into_iter().map(|command| {
-                tracing::debug!(
-                    item = u64::from(self.item),
-                    seq = seq.get(),
-                    current_segment = self.segment.get(),
-                    requested_when = ?when,
-                    paused_resume = ?self.resume,
-                    mark = ?self.mark,
-                    command = ?command,
-                    "lane command submitted"
-                );
-                #[cfg(feature = "usdt")]
-                {
-                    let target_speed = match &command {
-                        LaneCommand::SetSpeed(
-                            SpeedCurve::Constant(speed) | SpeedCurve::Ramp { to: speed, .. },
-                        ) => Some(*speed),
-                        LaneCommand::SetSpeed(SpeedCurve::Steps(steps)) => {
-                            steps.last().map(|(_, speed)| *speed)
-                        }
-                        _ => None,
-                    };
-                    if let Some(speed) = target_speed
-                        && let Some(mark) = self.mark
-                    {
-                        kithara_test_macros::probe_event!(
-                            rate_requested,
-                            request_revision = seq.get(),
-                            target_rate_bits = speed.to_bits(),
-                            session_frame = i64::from(mark.session)
-                        );
-                    }
-                }
-                LaneOperation {
-                    seq,
-                    when,
-                    segment: self.segment,
-                    session,
-                    command,
-                    verdict: None,
-                }
-            }));
-        Ok(seq)
-    }
-
     pub(super) fn jump_when(
         &self,
         at: SessionFrame,
-        out: &Outbox<'_, S>,
+        out: &Outbox<'_>,
     ) -> Result<When<LaneFrame>, PlayError> {
         let start = i64::from(at)
             .checked_sub(
-                i64::try_from(self.declick.get())
+                i64::try_from(self.geometry.declick.get())
                     .map_err(|error| PlayError::Internal(error.to_string()))?,
             )
             .map(SessionFrame::new)
@@ -341,7 +283,7 @@ impl<S> PlayerImpl<S> {
     /// Drops the start this track still owes, with its pending attachment's.
     pub(super) fn withdraw_play(&mut self) {
         self.play = None;
-        if let Some(attaching) = self.attaching.as_mut() {
+        if let Some(attaching) = self.seat.attaching_mut() {
             attaching.play = None;
         }
     }
@@ -349,7 +291,7 @@ impl<S> PlayerImpl<S> {
     pub(super) fn pause(
         &mut self,
         at: When<SessionFrame>,
-        out: &mut Outbox<'_, S>,
+        out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, PlayError> {
         self.check_when(at, out)?;
         self.withdraw_play();
@@ -365,19 +307,67 @@ impl<S> PlayerImpl<S> {
             out,
         )
     }
+}
 
-    pub(super) fn set_speed(
-        &mut self,
-        mut speed: SpeedCurve,
-        at: When<SessionFrame>,
-        out: &mut Outbox<'_, S>,
-    ) -> Result<Option<Seq>, PlayError> {
-        if let SpeedCurve::Constant(speed) = speed {
-            return self.configure(TrackSettingsChange::Speed(speed), at, out);
-        }
-        let final_speed = check_curve(&mut speed)?;
-        self.speed_admission(at, out)?;
-        let when = self.lane_when(at, out)?;
-        self.execute_speed(speed, final_speed, when, out)
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroU32;
+
+    use kithara_signal::AudioSpec;
+    use kithara_test_utils::kithara;
+
+    use super::*;
+
+    #[kithara::test]
+    fn unconsumed_source_retains_exact_entry_before_native_frame_progress() {
+        let mut track = PlayerImpl::new(PlayerConfig {
+            item: TrackId::allocate(),
+            slot: None,
+            settings: TrackSettings::default(),
+        })
+        .expect("valid track");
+        let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("native rate"));
+        let origin = Position::from_millis(12);
+        let raw = Position::from_nanos(512_009_070);
+        track.position = Position::from_millis(500);
+        track.status = TrackStatus::Loaded;
+        track.segment.origin = Some(raw);
+        track.segment.load_entry = true;
+        track.extent.media_origin = Some(origin);
+        track.observed_source = Some(AudioChunkInfo {
+            spec,
+            media_origin: Some(origin),
+            ..AudioChunkInfo::default()
+        });
+        let mut mark = SlotMark {
+            session: SessionFrame::new(15_872),
+            lane: LaneFrame {
+                segment: SegmentId::FIRST,
+                frame: 0,
+            },
+            position: raw,
+        };
+        assert_ne!(raw - origin, track.position);
+        assert_eq!(track.content_mark_position(mark), Some(track.position));
+        mark.lane.frame = 1;
+        mark.position = raw + spec.duration_for(1).expect("one native frame");
+        assert_eq!(
+            track.content_mark_position(mark),
+            Some(Position::from_nanos(500_031_745))
+        );
+        mark.lane.frame = 0;
+        mark.position = origin + Position::from_secs(8);
+        assert_eq!(
+            track.content_mark_position(mark),
+            Some(Position::from_secs(8))
+        );
+
+        track.select_segment(Segment::issued(SegmentId::FIRST.next(), Some(raw), 1.0));
+        mark.lane.segment = track.segment.id;
+        mark.position = raw;
+        assert_eq!(
+            track.content_mark_position(mark),
+            Some(Position::from_nanos(500_009_070))
+        );
     }
 }

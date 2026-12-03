@@ -1,18 +1,18 @@
 //! Commands executed at segment-relative output frames.
 use std::{
     cmp::Ordering,
-    convert::Infallible,
     num::{NonZeroU32, NonZeroU128, NonZeroUsize},
 };
 
 use kithara_audio::{AudioSource, TrackFailureKind};
 use kithara_bufpool::HasPool;
-use kithara_command::{Inbox, Protocol, Seq};
+use kithara_command::{Inbox, Protocol, Seq, Target};
 use kithara_dsp::param::SmootherConfig;
 use kithara_platform::time::Duration;
 use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec, FrameCount, SegmentId, SourceSpan};
 use kithara_sync::SpeedCurve;
-use kithara_warp::{StretchKind, WarpRenderError, WarpRenderer};
+use kithara_test_macros as kithara;
+use kithara_warp::{WarpControlsChange, WarpRenderError, WarpRenderer};
 use num_traits::ToPrimitive;
 
 #[path = "commands.rs"]
@@ -21,6 +21,18 @@ mod commands;
 /// Commands and receipts of one producer lane.
 #[derive(Debug)]
 pub enum LaneProtocol {}
+
+/// A lane programme whose later commands depend on its preceding law.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LaneTarget {
+    Speed,
+}
+
+impl Target for LaneTarget {
+    fn index(self) -> usize {
+        self as usize
+    }
+}
 
 /// An output frame within a lane segment.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -42,8 +54,8 @@ pub enum LaneCommand {
         from: Duration,
         speed: SpeedCurve,
     },
-    SetKeylock(bool),
-    SetBackend(StretchKind),
+    /// Renderer controls from here on.
+    Warp(WarpControlsChange),
     SetHostRate {
         id: SegmentId,
         rate: NonZeroU32,
@@ -64,7 +76,7 @@ impl Protocol for LaneProtocol {
     type Clock = LaneFrame;
     type Command = LaneCommand;
     type Refusal = TrackFailureKind;
-    type Target = Infallible;
+    type Target = LaneTarget;
 
     fn frames_since(at: LaneFrame, start: LaneFrame) -> Option<u64> {
         match at.segment.cmp(&start.segment) {
@@ -138,6 +150,7 @@ struct Preparation {
     source: Option<AudioChunkInfo>,
     requested_entry: Option<Duration>,
     render_revision: u64,
+    source_position: Option<(u128, NonZeroU128)>,
     latency: FrameCount,
 }
 
@@ -155,25 +168,12 @@ impl Preparation {
             return false;
         }
         self.source.is_some_and(|source| {
-            let expected = source.source_geometry().and_then(|basis| {
-                let (numerator, denominator) =
-                    source_entry(basis, self.requested_entry, source.visible_origin)?;
-                Some((
-                    numerator.checked_mul(u128::from(source.spec.sample_rate.get()))?,
-                    NonZeroU128::new(
-                        denominator
-                            .get()
-                            .checked_mul(u128::from(basis.sample_rate().get()))?,
-                    )?,
-                ))
-            });
             span.sample_rate() == source.spec.sample_rate
-                && expected
-                    .and_then(|position| {
-                        span.scaled_from(position, (0, NonZeroU128::MIN), (1, NonZeroU128::MIN))
-                    })
-                    .and_then(|relative| relative.source_ratio_at(0))
-                    == Some((0, NonZeroU128::MIN))
+                && self.source_position.is_some_and(|position| {
+                    span.scaled_from(position, (0, NonZeroU128::MIN), (1, NonZeroU128::MIN))
+                        .and_then(|relative| relative.source_ratio_at(0))
+                        == Some((0, NonZeroU128::MIN))
+                })
         })
     }
 }
@@ -229,7 +229,7 @@ impl Lane {
     }
 
     pub(crate) fn declick_frames(&self, sample_rate: NonZeroU32) -> FrameCount {
-        crate::rt::declick_frame_count(self.state.declick, sample_rate)
+        FrameCount::for_seconds(self.state.declick.smooth_seconds, sample_rate)
     }
 
     pub(crate) fn is_preloaded(&self) -> bool {
@@ -271,6 +271,7 @@ impl Lane {
             if let Some(to) = pending.requested_entry {
                 self.state.position = Some(reanchor_source(warp, meta, to, visible_origin)?);
             }
+            pending.source_position = warp.published_source_entry(meta);
             pending.source = Some(meta);
         }
         Ok(())
@@ -310,6 +311,7 @@ impl Lane {
         }
     }
 
+    #[kithara::probe(frames = self.state.cursor.frame)]
     pub(crate) fn finish_preload(&mut self) {
         self.state.preload = Preload::Ready;
         self.finish_pending(Some(self.state.cursor.segment));
@@ -477,7 +479,7 @@ fn reanchor_source<S: HasPool<f32>>(
             );
             WarpRenderError::InvalidSourceGeometry
         })?;
-    if position.0 / position.1.get() < u128::from(meta.frame_offset) {
+    if position.0 / position.1 < u128::from(meta.frame_offset) {
         tracing::error!(
             ?meta,
             ?to,

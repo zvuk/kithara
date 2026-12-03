@@ -1,5 +1,7 @@
 use arc_swap::ArcSwap;
 use iced::window::Id;
+#[cfg(feature = "broadcast")]
+use kithara::worker::{Worker, WorkerConfig};
 use kithara::{
     host::{HostConfig, HostOwned},
     platform::{
@@ -15,6 +17,7 @@ use kithara::{
             },
         },
     },
+    queue::QueueConfigPatch,
     signal::AudioSpec,
     ui::render::{ControlAction, Published, ReadValue, Reads, Walk},
 };
@@ -64,7 +67,6 @@ pub(crate) struct Rig {
     /// The device the output plays on; without one the rig renders as fast
     /// as it is asked to.
     pub(crate) device: Option<Device>,
-    #[cfg(not(feature = "broadcast"))]
     states: Vec<(
         kithara::host::DeckId,
         Arc<kithara::platform::sync::Mutex<crate::state::UiState>>,
@@ -155,7 +157,6 @@ impl Rig {
             commands,
             queues,
             deck_tokens,
-            #[cfg(not(feature = "broadcast"))]
             states: Vec::new(),
             shutdown: config.shutdown.clone(),
             rendered_frames: if config.eq_bands > 3 { 128 } else { 0 },
@@ -170,7 +171,6 @@ impl Rig {
     }
 
     /// The host id of the deck the engine published under `letter`.
-    #[cfg(not(feature = "broadcast"))]
     pub(crate) fn deck(&self, letter: &str) -> kithara::host::DeckId {
         self.snapshots
             .load()
@@ -200,13 +200,6 @@ impl Rig {
 
     pub(crate) fn message(&mut self, message: Message) {
         assert_eq!(update(&mut self.ui, message).units(), 0);
-    }
-
-    /// Uses an offline host because broadcast/window tests need a measured stream,
-    /// without depending on a device.
-    #[cfg(feature = "broadcast")]
-    pub(crate) fn on_air() -> Self {
-        Self::playback()
     }
 
     /// Applies the commands the UI sent and returns their sequence numbers.
@@ -247,12 +240,25 @@ impl Rig {
     }
 
     pub(crate) fn playback() -> Self {
-        Self::playback_with(AnalysisHandle::channel(watch::channel(Arc::default()).1).0)
+        Self::playback_on(QueueConfigPatch::default())
+    }
+
+    /// A playback rig whose decks apply `queue` over the default queue config.
+    pub(crate) fn playback_on(queue: QueueConfigPatch) -> Self {
+        Self::playback_rig(
+            AnalysisHandle::channel(watch::channel(Arc::default()).1).0,
+            queue,
+        )
     }
 
     /// A playback rig whose decks ask `analysis` for their tracks.
     pub(crate) fn playback_with(analysis: AnalysisHandle) -> Self {
-        let (runtime, config) = test_fixture::runtime_and_config();
+        Self::playback_rig(analysis, QueueConfigPatch::default())
+    }
+
+    fn playback_rig(analysis: AnalysisHandle, queue: QueueConfigPatch) -> Self {
+        let (runtime, mut config) = test_fixture::runtime_and_config();
+        config.queue = queue;
         let host = crate::pools::host(HostConfig::offline(config.worker.pools().clone()).build())
             .expect("test host");
         Self::with_host(
@@ -289,7 +295,6 @@ impl Rig {
         )
     }
 
-    #[cfg(not(feature = "broadcast"))]
     pub(crate) fn scalar(&self, key: &str) -> f64 {
         let root = ReadRoot::new(&self.ui);
         match Walk::new(&root).get(key) {
@@ -305,7 +310,6 @@ impl Rig {
         }));
     }
 
-    #[cfg(not(feature = "broadcast"))]
     pub(crate) fn shows(&mut self, letter: &str, change: impl FnOnce(&mut crate::state::UiState)) {
         let id = self.deck(letter);
         let (_, state) = self
@@ -386,10 +390,7 @@ impl Rig {
             thread::paced_backoff(__hang_detector.remaining().min(Duration::from_millis(5)));
         }
     }
-}
 
-#[cfg(not(feature = "broadcast"))]
-impl Rig {
     pub(crate) fn offline() -> Self {
         Self::offline_with(|_| {})
     }
@@ -405,7 +406,7 @@ impl Rig {
             runtime,
             &config,
             host,
-            Broadcaster::new(AppBroadcastConfig::default()),
+            Broadcaster::new(idle_broadcast(&config)),
             AnalysisHandle::channel(watch::channel(Arc::default()).1).0,
             |queue, cancel, _grids| {
                 let state = Arc::new(kithara::platform::sync::Mutex::new(
@@ -436,8 +437,6 @@ impl Rig {
 
 #[cfg(feature = "broadcast")]
 fn idle_broadcast(config: &AppConfig) -> AppBroadcastConfig {
-    use kithara::worker::{Worker, WorkerConfig};
-
     AppBroadcastConfig::builder(
         Worker::new(WorkerConfig::new()),
         config.worker.pools().clone(),

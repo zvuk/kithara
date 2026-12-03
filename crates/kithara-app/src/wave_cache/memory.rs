@@ -136,10 +136,15 @@ impl TrackAnalysisCache {
     }
 
     /// An analysis with no meaningful slots would otherwise be served as emptiness forever on later
-    /// hits, so it is skipped rather than memoized in either tier.
+    /// hits, so it is skipped rather than memoized in either tier. A key tag is a meaningful slot:
+    /// it settles the key whether or not the pass heard one.
     pub(crate) fn put(&mut self, target: AnalysisTarget, progress: AnalysisProgress) {
         let analysis = progress.analysis();
-        if analysis.waveform().is_none() && analysis.beat().is_none() && !progress.is_resumable() {
+        if analysis.waveform().is_none()
+            && analysis.beat().is_none()
+            && analysis.fingerprint().key().is_none()
+            && !progress.is_resumable()
+        {
             return;
         }
         self.remember(target, progress);
@@ -202,21 +207,27 @@ mod tests {
         },
         bufpool::{OverallBudget, PoolConfig},
         file::File,
-        prelude::ResourceSrc,
+        play::ResourceSrc,
     };
     use kithara_test_utils::kithara;
 
     use super::{AnalysisTarget, TrackAnalysisCache, consts};
-    use crate::pools::{self, AppPools, AppResourceConfig, AppStore, Pools};
+    use crate::{
+        analysis::fixtures::one_bucket_wave as wave,
+        pools::{self, AppPools, AppResourceConfig, AppStore, Pools},
+    };
 
     fn fingerprint(wave: &str, beat: &str) -> AnalysisFingerprint {
-        AnalysisFingerprint::new(Some(beat), Some(wave))
+        AnalysisFingerprint::builder()
+            .beat(beat)
+            .waveform(wave)
+            .build()
     }
 
     fn fp() -> AnalysisFingerprint {
         const BEAT_TAG: &str = "beat:test:v1";
 
-        fingerprint("wave:native:max1500:v1", BEAT_TAG)
+        fingerprint("wave:fold1:v3", BEAT_TAG)
     }
 
     fn rate() -> NonZeroU32 {
@@ -245,12 +256,6 @@ mod tests {
 
     fn progress(analysis: TrackAnalysis) -> AnalysisProgress {
         AnalysisProgress::try_from(analysis).expect("settled fixture is valid progress")
-    }
-
-    fn wave() -> Waveform {
-        // version 1 + one bucket of three 0.5 band heights (0.5 = 0x3F000000).
-        Waveform::try_from([1, 0, 0, 0, 0, 0, 0, 63, 0, 0, 0, 63, 0, 0, 0, 63].as_slice())
-            .expect("hand-built blob is valid")
     }
 
     fn grid() -> BeatArtifact {
@@ -603,6 +608,26 @@ mod tests {
             cache.get(&target, rate()).is_none(),
             "an analysis with no slots must not be served from the cache"
         );
+    }
+
+    #[kithara::test]
+    fn a_settled_key_answer_without_a_key_is_memoized() {
+        let store = memory_store();
+        let target = target(&store, "root_silent");
+        let mut cache = analysis_cache();
+        let silent = TrackAnalysis::builder()
+            .token("assets/track.analysis".into())
+            .revision(7)
+            .source_sample_rate(rate())
+            .extent(1_000)
+            .settled(true)
+            .fingerprint(AnalysisFingerprint::builder().key("key:test:v1").build())
+            .build();
+        cache.put(target.clone(), progress(silent));
+        let served = cache
+            .get(&target, rate())
+            .expect("a settled key answer is served, so the silent track is not analysed again");
+        assert_eq!(served.analysis().key(), None);
     }
 
     #[kithara::test]

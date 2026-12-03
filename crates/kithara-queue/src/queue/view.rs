@@ -4,9 +4,9 @@ use kithara_bufpool::HasPool;
 use kithara_events::{EventReceiver, EventSet, TrackId};
 use kithara_platform::sync::Arc;
 use kithara_play::{
-    DeckMixSettings, DeckMixerConfig, DeckSnapshot, EngineLoadSnapshot, Player, PlayerStatus,
-    Position, SlotSnapshot, StretchKind, Track, TrackFactory, TrackSettings, TrackSnapshot,
-    TrackStatus as PlayingStatus,
+    DeckMixSettings, DeckMixerConfig, DeckSnapshot, EngineLoadSnapshot, LayoutRevision, Player,
+    PlayerStatus, Position, SlotSnapshot, Track, TrackFactory, TrackSettings, TrackSnapshot,
+    TrackStatus as PlayingStatus, WarpControls,
 };
 
 use super::{PlaybackView, Queue, QueueControl, types::SeekPosition};
@@ -27,7 +27,12 @@ impl DeckObservation {
     pub(super) fn new(config: DeckMixerConfig) -> Self {
         Self {
             mix: config.mix(),
-            mixer: DeckSnapshot::new(config),
+            mixer: DeckSnapshot::new(
+                config.slots(),
+                config.eq_bands(),
+                config.fx_units(),
+                config.fx_parameters(),
+            ),
             suspended: false,
         }
     }
@@ -50,6 +55,7 @@ where
     repeat: RepeatMode,
     action: ActionAtItemEnd,
     initial: TrackSettings,
+    controls: Option<WarpControls>,
     slot: Option<SlotSnapshot>,
     sample_rate: u32,
     held_position: Option<Position>,
@@ -87,6 +93,7 @@ where
         navigation: &NavigationState,
         settings: QueueSettings,
         initial: TrackSettings,
+        controls: Option<WarpControls>,
         action: ActionAtItemEnd,
         deck: DeckObservation,
     ) -> Self {
@@ -102,6 +109,7 @@ where
             repeat: navigation.repeat_mode(),
             action,
             initial,
+            controls,
             slot: None,
             sample_rate: 0,
             held_position: None,
@@ -128,7 +136,7 @@ where
 impl<S, F> Queue<S, F>
 where
     S: HasPool<u8> + Send + Sync + 'static,
-    F: TrackFactory<S>,
+    F: TrackFactory,
 {
     /// The transition target, or the track navigation advances to.
     fn upcoming(&mut self) -> Option<TrackId> {
@@ -149,6 +157,9 @@ where
         let follows_host = shown.map(Track::follows_host);
         let mut track = shown.map(|track| track.snapshot().as_ref().clone());
         if let Some(track) = &mut track {
+            if self.current == Some(track.item) {
+                track.duration = self.tracks.known_duration(track.item, track.duration);
+            }
             match self.held_position {
                 Some(SeekPosition::Held(to)) => track.position = to,
                 Some(SeekPosition::Pending { item, to, .. }) if track.item == item => {
@@ -179,6 +190,7 @@ where
             repeat: self.navigation.repeat_mode(),
             action: self.config.action_at_item_end,
             initial: self.config.track,
+            controls: self.config.warp_controls(),
             slot,
             sample_rate: self.deck.mixer.sample_rate,
             held_position: self.held_position.and_then(SeekPosition::held),
@@ -348,14 +360,6 @@ where
             #[call(read)]
             pub fn engine_load(&self) -> EngineLoadSnapshot;
         }
-        to self.view.read().deck.mix {
-            #[must_use]
-            #[expr(f32::from($))]
-            pub fn volume(&self) -> f32;
-            #[must_use]
-            #[call(muted)]
-            pub fn is_muted(&self) -> bool;
-        }
         to self.view.read().deck.mixer.eq {
             #[must_use]
             #[call(bands)]
@@ -364,6 +368,14 @@ where
             #[expr($.map(f32::from))]
             #[call(gain)]
             pub fn eq_gain(&self, band: usize) -> Option<f32>;
+            /// The revision of the latest executed EQ layout, which addresses `set_eq_kill`.
+            #[must_use]
+            #[call(layout)]
+            pub fn eq_layout(&self) -> Option<LayoutRevision>;
+            /// Whether kill is engaged for `band` in that layout.
+            #[must_use]
+            #[call(killed)]
+            pub fn eq_killed(&self, band: usize) -> Option<bool>;
         }
     }
 
@@ -397,18 +409,26 @@ where
             .map_or_else(|| snapshot.initial.speed(), |track| track.speed)
     }
 
-    /// The deck's keylock setting: the one its sounding and next tracks are given.
+    /// Settings inherited by this deck's active and later tracks.
     #[must_use]
-    pub fn keylock(&self) -> bool {
-        self.view.read().initial.keylock()
+    pub fn track_settings(&self) -> TrackSettings {
+        self.view.read().initial
     }
 
-    /// The stretch backend the deck's tracks render with.
+    /// Renderer controls available on this deck's fixed backend.
     #[must_use]
-    pub fn backend(&self) -> StretchKind {
-        self.view.read().initial.backend()
+    pub fn warp_controls(&self) -> Option<WarpControls> {
+        self.view.read().controls
     }
 
+    /// Mix settings applied by the deck's last receipt.
+    #[must_use]
+    pub fn mix_settings(&self) -> DeckMixSettings {
+        self.view.read().deck.mix
+    }
+
+    /// Current queue transport position, in seconds. Held and pending seeks
+    /// report their target; otherwise the position comes from confirmed render.
     #[must_use]
     pub fn position_seconds(&self) -> Option<f64> {
         let snapshot = self.view.read();
@@ -475,7 +495,9 @@ where
             return PlaybackView::default();
         };
         PlaybackView {
-            buffered: snapshot.slot.map(|slot| slot.frontier.max(slot.cached)),
+            buffered: snapshot
+                .slot
+                .map(|slot| slot.frontier.max(track.cached.as_secs_f64())),
             duration: track.duration.map(|duration| duration.as_secs_f64()),
             position: Some(track.position.as_secs_f64()),
             playing: !snapshot.deck.suspended
@@ -504,7 +526,7 @@ mod tests {
             .worker(PlayWorker::new(PlayWorkerConfig::builder(pools()).build()))
             .build();
         let queue = Queue::new(QueueConfig::builder().prep(prep).build());
-        let player: PlayerImpl<TestPools> = PlayerFactory
+        let player: PlayerImpl = PlayerFactory
             .track(PlayerConfig {
                 item: TrackId::allocate(),
                 slot: Some(Slot::new(0)),
@@ -514,10 +536,10 @@ mod tests {
         let mut snapshot = (*queue.view.read()).clone();
         let mut track = player.snapshot();
         track.duration = Some(Duration::from_secs(200));
+        track.cached = Duration::from_secs_f64(cached);
         snapshot.track = Some(track);
         snapshot.slot = Some(SlotSnapshot {
             frontier,
-            cached,
             ..SlotSnapshot::default()
         });
         queue.view.publish(snapshot);
@@ -570,7 +592,7 @@ mod tests {
             .worker(PlayWorker::new(PlayWorkerConfig::builder(pools()).build()))
             .build();
         let queue: Queue<TestPools> = Queue::new(QueueConfig::builder().prep(prep).build());
-        let player: PlayerImpl<TestPools> = PlayerFactory
+        let player: PlayerImpl = PlayerFactory
             .track(PlayerConfig {
                 item: TrackId::allocate(),
                 slot: Some(Slot::new(0)),

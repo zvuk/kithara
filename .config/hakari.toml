@@ -29,6 +29,9 @@ platforms = [
 # env-filter (and its regex/regex-automata/aho-corasick) out of the shared hack.
 # xtask and kithara-devtools are host-side tooling and should not inherit the
 # application dependency union through the generated workspace hack.
+# The shared test-attribute parser stays in that same host-only closure.
+# The Wasm browser test runner and its protocol fixture are host-side test
+# tooling too: the runner's bindgen generator stays out of the shared hack.
 # kithara-app's desktop deps (incl env-filter) are gated to non-iOS in its own
 # manifest, and aarch64-apple-ios is a hakari platform, so env-filter resolves
 # only for the desktop platforms — the iOS device closure never requests
@@ -38,23 +41,39 @@ platforms = [
 # kithara-ui is the desktop/UI surface that no device closure (FFI for iOS,
 # Android, wasm) builds; traversed, its winit/iced/wgpu/vello stack landed in
 # the base dependencies and Android compiled android-activity with no backend.
-# Profiling belongs to each crate's perf/memprof features. Traversing hotpath
+# Profiling stays in the tests crate's perf feature. Traversing hotpath
 # unifies allocation instrumentation into timing-only builds and pulls its
 # profiling dependencies into device builds that never requested them.
-# Portable consumers must not inherit the application dependency union.
+# Portable and Apple UI consumers must not inherit the application dependency union.
 [traversal-excludes]
 workspace-members = [
   "kithara-analysis-tests",
+  "kithara-analyze",
+  "kithara-apple",
   "kithara-app-tests",
   "kithara-audio-tests",
+  "kithara-beat-wire-tests",
   "kithara-broadcast-tests",
   "kithara-bufpool",
   "kithara-config",
   "kithara-core-test-fixtures",
+  "kithara-decode-gapless-tests",
+  "kithara-decode-seek-tests",
   "kithara-decode-tests",
   "kithara-derive",
   "kithara-devtools",
+  "kithara-devtools-arch",
+  "kithara-devtools-context",
+  "kithara-devtools-idioms",
+  "kithara-devtools-perf",
+  "kithara-devtools-quality",
+  "kithara-devtools-ratchet",
+  "kithara-devtools-similarity",
+  "kithara-devtools-stress",
+  "kithara-devtools-style",
+  "kithara-devtools-test",
   "kithara-devtools-trace-format",
+  "kithara-devtools-viz",
   "kithara-dsp-tests",
   "kithara-effects-tests",
   "kithara-ffi",
@@ -65,15 +84,27 @@ workspace-members = [
   "kithara-fixture-media",
   "kithara-fuzz",
   "kithara-harness-tests",
+  "kithara-hls-keys-tests",
   "kithara-hls-tests",
+  "kithara-host-metronome-tests",
+  "kithara-host-real-media-tests",
   "kithara-host-tests",
   "kithara-integration-tests",
+  "kithara-pack",
   "kithara-platform",
   "kithara-play-tests",
+  "kithara-play-quality-switch-tests",
+  "kithara-play-resource-tests",
+  "kithara-play-seek-tests",
+  "kithara-play-stress-tests",
+  "kithara-queue-network-tests",
   "kithara-queue-tests",
+  "kithara-queue-zvuk-tests",
   "kithara-ring",
   "kithara-stream-tests",
   "kithara-sync-tests",
+  "kithara-sync-oracle-tests",
+  "kithara-test-args",
   "kithara-test-dylib",
   "kithara-test-fixtures",
   "kithara-test-macros",
@@ -86,6 +117,8 @@ workspace-members = [
   "kithara-ui-lottie",
   "kithara-ui-shaping",
   "kithara-warp-tests",
+  "kithara-wasm-runner-fixture",
+  "kithara-wasm-test-runner",
   "xtask",
 ]
 third-party = [

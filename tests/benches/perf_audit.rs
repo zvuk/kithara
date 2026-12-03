@@ -2,14 +2,11 @@
 
 use std::{
     fs,
-    hint::black_box,
     num::{NonZeroU32, NonZeroU64, NonZeroUsize},
     path::Path,
 };
 
-use criterion::{
-    BatchSize, BenchmarkId, Criterion, SamplingMode, Throughput, criterion_group, criterion_main,
-};
+use criterion::{BatchSize, BenchmarkId, Criterion, SamplingMode, Throughput};
 use kithara::{
     abr::{AbrEvent, AbrReason},
     analysis::{
@@ -29,12 +26,15 @@ use kithara::{
             task::spawn,
         },
     },
-    play::{PlayWorker, PlayWorkerConfig, PlaybackResamplerBackend},
+    play::{
+        PlayWorker, PlayWorkerConfig, PlaybackResamplerBackend, TrackConfig, WarpControls,
+        WarpControlsChange,
+    },
     signal::{AudioChunk, AudioChunkInfo, AudioSpec},
     stream::{AudioCodec, ContainerFormat, MediaInfo},
     stretch::{ElasticConfig, ElasticEngine, ElasticRequest, StretchKind, build_engine},
     sync::SpeedCurve,
-    warp::{Warp, WarpConfig, WarpRenderer},
+    warp::{Pitch, Warp, WarpConfig, WarpRenderer},
 };
 use kithara_integration_tests::{
     CreatedHls, HlsFixtureBuilder, TestServerHelper,
@@ -52,7 +52,6 @@ use tempfile::TempDir;
 mod consts {
     pub(super) const CHANNELS: usize = 2;
     pub(super) const SAMPLE_RATE: u32 = 44_100;
-    pub(super) const ANALYSIS_BUCKETS: usize = 2_000;
     pub(super) const ANALYSIS_CHUNK_SECONDS: u64 = 16;
     pub(super) const DECODE_READ_LIMIT: usize = 16_384;
     pub(super) const STRETCH_FRAMES: usize = 8_192;
@@ -202,9 +201,12 @@ fn bench_gapless_trim(c: &mut Criterion) {
                     .hint("mp3".to_string())
                     .build();
                 let worker = PlayWorker::new(PlayWorkerConfig::builder(pools).build());
-                let mut audio = kithara_integration_tests::mock::load_audio(&worker, config)
-                    .await
-                    .unwrap_or_else(|e| panic!("audio init failed: {e}"));
+                let mut audio = kithara_integration_tests::mock::load_audio(
+                    &worker,
+                    (config, TrackConfig::default()),
+                )
+                .await
+                .unwrap_or_else(|e| panic!("audio init failed: {e}"));
                 let mut buf = [0.0_f32; 8_192];
                 let mut total = 0_usize;
                 let mut reached_eof = false;
@@ -220,7 +222,7 @@ fn bench_gapless_trim(c: &mut Criterion) {
                     }
                 }
                 assert!(reached_eof, "decode exceeded its bounded read budget");
-                black_box(total);
+                std::hint::black_box(total);
             });
         });
     });
@@ -241,11 +243,12 @@ async fn analyze_track(
     let config = AudioConfig::<File<TestPools>>::for_stream(file_config)
         .hint("mp3".to_owned())
         .build();
-    let reader = kithara_integration_tests::mock::load_audio(play_worker, config)
-        .await
-        .unwrap_or_else(|error| panic!("analysis benchmark reader failed to open: {error}"));
+    let reader =
+        kithara_integration_tests::mock::load_audio(play_worker, (config, TrackConfig::default()))
+            .await
+            .unwrap_or_else(|error| panic!("analysis benchmark reader failed to open: {error}"));
     let rate = reader.spec().sample_rate;
-    let (mut results, _producer) = analysis_worker
+    let (mut results, _producer, _completion) = analysis_worker
         .analyze(
             Box::new(reader),
             token.clone(),
@@ -307,7 +310,7 @@ fn bench_analysis_worker(c: &mut Criterion) {
     let builder = AnalyzerBuilder::<PlaybackResamplerBackend, TestPools>::new(pools.clone())
         .with_beat_config(BeatAnalysisConfig::default())
         .with_beat()
-        .with_waveform(consts::ANALYSIS_BUCKETS);
+        .with_waveform(NonZeroU32::MIN);
     let analysis_worker = AnalysisWorker::new(AnalysisWorkerConfig::for_builder(builder).build());
     let token = AnalysisToken::from("perf-audit-track");
 
@@ -333,12 +336,12 @@ fn bench_analysis_worker(c: &mut Criterion) {
                 let progress = rt.block_on(analyze_track(
                     &analysis_worker,
                     &play_worker,
-                    black_box(&file_path),
+                    std::hint::black_box(&file_path),
                     &store,
                     &token,
                 ));
                 assert_complete_analysis(&analysis_worker, &progress);
-                black_box(progress)
+                std::hint::black_box(progress)
             });
         });
 
@@ -359,9 +362,12 @@ fn bench_analysis_worker(c: &mut Criterion) {
     checkpoint.throughput(Throughput::Elements(source_frames));
     checkpoint.bench_function("serialize_full_update", |b| {
         b.iter_with_large_drop(|| {
-            black_box(
-                AnalysisFile::create(black_box(&file_spec), black_box(&warm))
-                    .unwrap_or_else(|error| panic!("analysis checkpoint encoding failed: {error}")),
+            std::hint::black_box(
+                AnalysisFile::create(
+                    std::hint::black_box(&file_spec),
+                    std::hint::black_box(&warm),
+                )
+                .unwrap_or_else(|error| panic!("analysis checkpoint encoding failed: {error}")),
             )
         });
     });
@@ -378,7 +384,7 @@ fn bench_stretch_prepare(c: &mut Criterion) {
 
     for &backend in StretchKind::all() {
         group.bench_with_input(
-            BenchmarkId::new("prepare", backend),
+            BenchmarkId::new("prepare", backend.to_string().to_ascii_lowercase()),
             &backend,
             |b, &backend| {
                 b.iter_batched(
@@ -420,21 +426,24 @@ fn bench_stretch_backends(c: &mut Criterion) {
         let mut prime_target = stretch_engine(backend, &pools);
         let mut prime_buffers = prime_fixture(prime_target.as_ref());
         group.throughput(frame_throughput(prime_buffers.request.output_frames()));
-        group.bench_function(BenchmarkId::new("prime", backend), |b| {
-            b.iter(|| {
-                prime_target
-                    .prime(
-                        prime_buffers.request,
-                        black_box(&prime_buffers.source_history),
-                        black_box(&prime_buffers.source_lookahead),
-                        black_box(&prime_buffers.source),
-                        black_box(&mut prime_buffers.discarded_output),
-                    )
-                    .unwrap_or_else(|error| {
-                        panic!("failed to prime {backend} benchmark engine: {error}")
-                    });
-            });
-        });
+        group.bench_function(
+            BenchmarkId::new("prime", backend.to_string().to_ascii_lowercase()),
+            |b| {
+                b.iter(|| {
+                    prime_target
+                        .prime(
+                            prime_buffers.request,
+                            std::hint::black_box(&prime_buffers.source_history),
+                            std::hint::black_box(&prime_buffers.source_lookahead),
+                            std::hint::black_box(&prime_buffers.source),
+                            std::hint::black_box(&mut prime_buffers.discarded_output),
+                        )
+                        .unwrap_or_else(|error| {
+                            panic!("failed to prime {backend} benchmark engine: {error}")
+                        });
+                });
+            },
+        );
         drop(prime_target);
 
         let mut steady_target = stretch_engine(backend, &pools);
@@ -442,19 +451,22 @@ fn bench_stretch_backends(c: &mut Criterion) {
         prime_engine(steady_target.as_mut(), &mut steady_prime);
         let mut steady_output = vec![0.0; steady_request.output_frames() * consts::CHANNELS];
         group.throughput(frame_throughput(steady_request.output_frames()));
-        group.bench_function(BenchmarkId::new("steady_process", backend), |b| {
-            b.iter(|| {
-                steady_target
-                    .process(
-                        steady_request,
-                        black_box(&steady_source),
-                        black_box(&mut steady_output),
-                    )
-                    .unwrap_or_else(|error| {
-                        panic!("failed to process {backend} steady benchmark block: {error}")
-                    });
-            });
-        });
+        group.bench_function(
+            BenchmarkId::new("steady_process", backend.to_string().to_ascii_lowercase()),
+            |b| {
+                b.iter(|| {
+                    steady_target
+                        .process(
+                            steady_request,
+                            std::hint::black_box(&steady_source),
+                            std::hint::black_box(&mut steady_output),
+                        )
+                        .unwrap_or_else(|error| {
+                            panic!("failed to process {backend} steady benchmark block: {error}")
+                        });
+                });
+            },
+        );
         drop(steady_target);
 
         let mut control_target = stretch_engine(backend, &pools);
@@ -464,29 +476,86 @@ fn bench_stretch_backends(c: &mut Criterion) {
         let mut control_index = 0_usize;
         let pitch_scales = [1.0, 1.122_462_048_309_373];
         group.throughput(frame_throughput(consts::CONTROL_OUTPUT_FRAMES));
-        group.bench_function(BenchmarkId::new("live_control_change", backend), |b| {
-            b.iter(|| {
-                control_index ^= 1;
-                let request = control_requests[control_index];
-                control_target
-                    .set_pitch(black_box(pitch_scales[control_index]))
-                    .unwrap_or_else(|error| {
-                        panic!("failed to set {backend} benchmark pitch: {error}")
-                    });
-                control_target
-                    .process(
-                        request,
-                        black_box(&control_source[..request.source_frames() * consts::CHANNELS]),
-                        black_box(&mut control_output),
-                    )
-                    .unwrap_or_else(|error| {
-                        panic!("failed to process {backend} live-control block: {error}")
-                    });
-            });
-        });
+        group.bench_function(
+            BenchmarkId::new(
+                "live_control_change",
+                backend.to_string().to_ascii_lowercase(),
+            ),
+            |b| {
+                b.iter(|| {
+                    control_index ^= 1;
+                    let request = control_requests[control_index];
+                    control_target
+                        .set_pitch(std::hint::black_box(pitch_scales[control_index]))
+                        .unwrap_or_else(|error| {
+                            panic!("failed to set {backend} benchmark pitch: {error}")
+                        });
+                    control_target
+                        .process(
+                            request,
+                            std::hint::black_box(
+                                &control_source[..request.source_frames() * consts::CHANNELS],
+                            ),
+                            std::hint::black_box(&mut control_output),
+                        )
+                        .unwrap_or_else(|error| {
+                            panic!("failed to process {backend} live-control block: {error}")
+                        });
+                });
+            },
+        );
     }
 
     group.finish();
+}
+
+/// Renders every source window `pcm` covers through prepared quanta, the way
+/// the render lane does, and returns the source frame after the last window.
+fn render_windows(
+    renderer: &mut WarpRenderer<TestPools>,
+    pools: &Pools,
+    spec: AudioSpec,
+    pcm: &[f32],
+) -> u64 {
+    let total = pcm.len() / consts::CHANNELS;
+    let mut source = 0;
+    loop {
+        let start = usize::try_from(source).expect("source frame fits usize");
+        if start == total {
+            return source;
+        }
+        renderer.prepare(spec);
+        renderer
+            .prepare_engine_latency(spec)
+            .expect("renderer service");
+        let meta = AudioChunkInfo {
+            spec,
+            frame_offset: source,
+            ..AudioChunkInfo::default()
+        };
+        let frames = renderer
+            .prepare_source_window(meta, total - start, usize::MAX)
+            .expect("source window")
+            .get();
+        if start + frames > total {
+            return source;
+        }
+        let mut input = make_chunk(
+            pools,
+            &pcm[start * consts::CHANNELS..(start + frames) * consts::CHANNELS],
+        );
+        input.meta = AudioChunkInfo {
+            frames: u32::try_from(frames).expect("window size"),
+            ..meta
+        };
+        std::hint::black_box(
+            renderer
+                .render_quantum(input)
+                .continue_value()
+                .expect("prepared quantum"),
+        );
+        source += u64::try_from(frames).expect("source advance");
+    }
 }
 
 fn bench_stretch_process(c: &mut Criterion) {
@@ -506,23 +575,44 @@ fn bench_stretch_process(c: &mut Criterion) {
         let config = WarpConfig::builder()
             .speed(0.8)
             .backend(backend)
-            .keylock(true)
+            .controls(WarpControls::builder().pitch(Pitch::HELD).build())
             .build();
         let backend_label = backend.to_string().to_ascii_lowercase();
-        group.bench_function(format!("{backend_label}_ratio_1_25"), |b| {
-            b.iter_batched(
-                || {
-                    let warp = Warp::new((), &config);
-                    let renderer = warp.renderer(spec, pools.clone());
-                    let chunk = make_chunk(&pools, &pcm);
-                    (renderer, chunk)
-                },
-                |(mut renderer, chunk): (WarpRenderer<TestPools>, AudioChunk)| {
-                    black_box(renderer.render(chunk))
-                },
-                BatchSize::SmallInput,
-            );
-        });
+        group.bench_function(
+            BenchmarkId::new("process", format!("{backend_label}_ratio_1_25")),
+            |b| {
+                b.iter_batched(
+                    || {
+                        let warp = Warp::new((), &config);
+                        let renderer = warp.renderer(spec, pools.clone());
+                        let chunk = make_chunk(&pools, &pcm);
+                        (renderer, chunk)
+                    },
+                    |(mut renderer, chunk): (WarpRenderer<TestPools>, AudioChunk)| {
+                        let source = render_windows(&mut renderer, &pools, spec, &chunk.samples);
+                        let start = usize::try_from(source).expect("source frame fits usize");
+                        let held = chunk.frames() - start;
+                        if held > 0 {
+                            let frames = renderer
+                                .prepare_terminal_quantum(held)
+                                .expect("terminal quantum")
+                                .get();
+                            let mut input =
+                                make_chunk(&pools, &chunk.samples[start * consts::CHANNELS..]);
+                            input.meta.frame_offset = source;
+                            input.meta.frames = u32::try_from(frames).expect("window size");
+                            std::hint::black_box(
+                                renderer
+                                    .render_quantum(input)
+                                    .continue_value()
+                                    .expect("terminal input"),
+                            );
+                        }
+                    },
+                    BatchSize::SmallInput,
+                );
+            },
+        );
     }
 
     group.finish();
@@ -555,9 +645,10 @@ async fn quality_switch(helper: &TestServerHelper, server: &CreatedHls) -> usize
         )
         .events(bus)
         .build();
-    let config = kithara::play::TrackConfig::for_audio(config)
-        .block_on_underrun(true)
-        .build();
+    let config = (
+        config,
+        TrackConfig::builder().block_on_underrun(true).build(),
+    );
     let worker = PlayWorker::new(PlayWorkerConfig::builder(pools).build());
     let audio = kithara_integration_tests::mock::load_audio(&worker, config)
         .await
@@ -637,7 +728,7 @@ fn bench_quality_switch(c: &mut Criterion) {
     group.warm_up_time(Duration::from_secs(1));
     group.measurement_time(Duration::from_secs(4));
     group.bench_function("manual_hls_join", |b| {
-        b.iter(|| black_box(rt.block_on(quality_switch(&helper, &server))));
+        b.iter(|| std::hint::black_box(rt.block_on(quality_switch(&helper, &server))));
     });
     group.finish();
 }
@@ -658,7 +749,7 @@ fn bench_warp_transition(c: &mut Criterion) {
                     (),
                     &WarpConfig::builder()
                         .speed(0.5)
-                        .keylock(true)
+                        .controls(WarpControls::builder().pitch(Pitch::HELD).build())
                         .backend(StretchKind::Signalsmith)
                         .build(),
                 )
@@ -669,10 +760,10 @@ fn bench_warp_transition(c: &mut Criterion) {
                 let mut produced = 0;
                 for block in 0..12 {
                     if block == 4 {
-                        renderer.set_keylock(false);
+                        renderer.apply(WarpControlsChange::Pitch(Pitch::default()));
                     }
                     if block == 8 {
-                        renderer.set_keylock(true);
+                        renderer.apply(WarpControlsChange::Pitch(Pitch::HELD));
                     }
                     renderer.prepare(spec);
                     renderer
@@ -699,40 +790,51 @@ fn bench_warp_transition(c: &mut Criterion) {
                         .expect("mapped output");
                     produced += output.frames();
                     source += u64::try_from(frames).expect("source advance");
-                    black_box(output);
+                    std::hint::black_box(output);
                 }
                 drop(renderer);
                 let mut replacement = Warp::new(
                     (),
                     &WarpConfig::builder()
                         .speed(0.5)
-                        .keylock(true)
+                        .controls(WarpControls::builder().pitch(Pitch::HELD).build())
                         .backend(StretchKind::Signalsmith)
                         .build(),
                 )
                 .renderer(spec, pools.clone());
-                black_box(
-                    replacement
-                        .render(make_chunk(&pools, &pcm[..8192]))
-                        .continue_value()
-                        .expect("unprepared source"),
-                );
+                let resumed = render_windows(&mut replacement, &pools, spec, &pcm[..16_384]);
                 replacement.prepare(spec);
-                replacement.set_keylock(false);
+                replacement.apply(WarpControlsChange::Pitch(Pitch::default()));
                 replacement
                     .set_speed(SpeedCurve::Constant(1.0), 1)
                     .expect("unity replacement rate");
                 replacement
                     .prepare_engine_latency(spec)
                     .expect("replacement service");
-                let mut input = make_chunk(&pools, &pcm[8192..8320]);
-                input.meta.frame_offset = 4096;
+                let meta = AudioChunkInfo {
+                    spec,
+                    frame_offset: resumed,
+                    ..AudioChunkInfo::default()
+                };
+                let frames = replacement
+                    .prepare_source_window(meta, 128, 128)
+                    .expect("replacement window")
+                    .get();
+                let start = usize::try_from(resumed).expect("source frame fits usize");
+                let mut input = make_chunk(
+                    &pools,
+                    &pcm[start * consts::CHANNELS..(start + frames) * consts::CHANNELS],
+                );
+                input.meta = AudioChunkInfo {
+                    frames: u32::try_from(frames).expect("window size"),
+                    ..meta
+                };
                 let output = replacement
-                    .render(input)
+                    .render_quantum(input)
                     .continue_value()
                     .expect("replacement input")
                     .expect("replacement output");
-                black_box((produced, output));
+                std::hint::black_box((produced, output));
             },
             BatchSize::SmallInput,
         );
@@ -745,6 +847,7 @@ fn bench_limiter_detector(c: &mut Criterion) {
     group.sample_size(20);
     group.warm_up_time(Duration::from_secs(1));
     group.measurement_time(Duration::from_secs(3));
+    let pools = pools();
     for (frames, tail) in [
         (1, 0),
         (7, 0),
@@ -765,14 +868,21 @@ fn bench_limiter_detector(c: &mut Criterion) {
                     .map(|sample| sample * amplitude)
                     .collect()
             });
-            let mut limiter = PeakLimiter::new(
-                NonZeroU32::new(48_000).expect("bench rate"),
-                NonZeroUsize::new(2).expect("stereo"),
-                LimiterConfig::default(),
-            )
-            .expect("stereo detector");
-            let [mut left, mut right] = input.clone();
-            limiter.process_planar(&mut [&mut left, &mut right]);
+            let primed = || {
+                let rate = NonZeroU32::new(48_000).expect("bench rate");
+                let mut limiter = PeakLimiter::new(
+                    rate,
+                    rate,
+                    NonZeroUsize::new(2).expect("stereo"),
+                    LimiterConfig::default(),
+                    &pools,
+                )
+                .expect("stereo detector");
+                let [mut left, mut right] = input.clone();
+                limiter.process_planar(&mut [&mut left, &mut right]);
+                (limiter, [left, right])
+            };
+            let (_, [left, right]) = primed();
             let reduced = [&left, &right]
                 .into_iter()
                 .zip(&input)
@@ -797,19 +907,25 @@ fn bench_limiter_detector(c: &mut Criterion) {
             } else {
                 format!("{frames}+{tail}")
             };
-            group.bench_function(BenchmarkId::new(label, shape), |b| {
-                b.iter_batched_ref(
-                    || (limiter.clone(), input.clone()),
-                    |(limiter, [left, right])| {
-                        limiter.process_planar(&mut [
-                            black_box(left.as_mut_slice()),
-                            black_box(right.as_mut_slice()),
-                        ]);
-                        black_box((left.as_slice(), right.as_slice()));
-                    },
-                    BatchSize::SmallInput,
-                );
-            });
+            group.bench_function(
+                BenchmarkId::new(
+                    "process",
+                    format!("{label}_{}", shape.replace('+', "_tail_")),
+                ),
+                |b| {
+                    b.iter_batched_ref(
+                        || (primed().0, input.clone()),
+                        |(limiter, [left, right])| {
+                            limiter.process_planar(&mut [
+                                std::hint::black_box(left.as_mut_slice()),
+                                std::hint::black_box(right.as_mut_slice()),
+                            ]);
+                            std::hint::black_box((left.as_slice(), right.as_slice()));
+                        },
+                        BatchSize::SmallInput,
+                    );
+                },
+            );
         }
     }
     group.finish();
@@ -828,7 +944,6 @@ fn sampler_fixture(
     );
     let config = WarpConfig::builder()
         .backend(StretchKind::Signalsmith)
-        .keylock(false)
         .speed(speed)
         .render_quantum_frames(NonZeroUsize::new(output_frames).expect("output quantum"))
         .build();
@@ -895,34 +1010,55 @@ fn bench_source_window(c: &mut Criterion) {
             assert_eq!(output.frames(), expected_frames);
             let span = output.meta.source_span.expect("exact sampler mapping");
             let (numerator, denominator) = span.source_ratio_at(1).expect("fractional frame");
-            assert_ne!(numerator % denominator.get(), 0);
+            assert_ne!(numerator % denominator, 0);
             assert!(output.samples.iter().any(|value| *value != 0.0));
-            group.bench_function(BenchmarkId::new(label, shape), |b| {
-                b.iter_batched_ref(
-                    || sampler_fixture(speed, &pcm, frames, terminal),
-                    |(renderer, chunk)| {
-                        black_box(
-                            renderer
-                                .render_quantum(black_box(chunk.take().expect("prepared input"))),
-                        )
-                    },
-                    BatchSize::PerIteration,
-                );
-            });
+            group.bench_function(
+                BenchmarkId::new("render", format!("{label}_{shape}")),
+                |b| {
+                    b.iter_batched_ref(
+                        || sampler_fixture(speed, &pcm, frames, terminal),
+                        |(renderer, chunk)| {
+                            std::hint::black_box(renderer.render_quantum(std::hint::black_box(
+                                chunk.take().expect("prepared input"),
+                            )))
+                        },
+                        BatchSize::PerIteration,
+                    );
+                },
+            );
         }
     }
     group.finish();
 }
-criterion_group!(
-    benches,
-    bench_quality_switch,
-    bench_warp_transition,
-    bench_gapless_trim,
-    bench_analysis_worker,
-    bench_stretch_prepare,
-    bench_stretch_backends,
-    bench_stretch_process,
-    bench_limiter_detector,
-    bench_source_window
+fn criterion_benchmarks(c: &mut Criterion) {
+    bench_quality_switch(c);
+    bench_warp_transition(c);
+    bench_gapless_trim(c);
+    bench_analysis_worker(c);
+    bench_stretch_prepare(c);
+    bench_stretch_backends(c);
+    bench_stretch_process(c);
+    bench_limiter_detector(c);
+    bench_source_window(c);
+}
+
+include!("support/perf_audit.rs");
+
+metabench::main!(
+    criterion = criterion_benchmarks,
+    benchmarks = [
+        AUDIT_STRETCH_PREPARE,
+        AUDIT_STRETCH_PRIME,
+        AUDIT_STRETCH_STEADY,
+        AUDIT_STRETCH_CONTROL,
+        AUDIT_STRETCH_PROCESS,
+        AUDIT_LIMITER,
+        AUDIT_SOURCE_WINDOW,
+        AUDIT_GAPLESS,
+        AUDIT_ANALYSIS,
+        AUDIT_CHECKPOINT,
+        AUDIT_QUALITY,
+        AUDIT_WARP,
+    ],
+    allocator = std::alloc::System,
 );
-criterion_main!(benches);

@@ -30,10 +30,14 @@ use ::kithara::{
         time::{self, Duration},
         tokio::task,
     },
-    play::{PlayerFactory, ResourceConfig, ResourceSrc, TrackFactory},
+    play::{
+        CrossfaderGain, DeckMixSettingsChange, PlayerFactory, ResourceConfig, ResourceSrc,
+        TrackFactory,
+    },
     queue::{AdvanceReason, Queue, QueueConfig, QueueControl, QueueEvent, TrackSource, Transition},
     stream::AudioCodec,
 };
+use kithara_command::When;
 use kithara_integration_tests::{
     Content, Delivery, FixtureBehavior, HlsFixtureBuilder, TestServerHelper,
     cochlea::CochleaReport,
@@ -303,7 +307,7 @@ impl Census {
     }
 }
 
-fn census_queue<F: TrackFactory<TestPools>>(
+fn census_queue<F: TrackFactory>(
     harness: &OfflinePlayer,
     seam: Seam,
     factory: F,
@@ -359,7 +363,15 @@ async fn build_queue(
             .await
     };
     harness
-        .run(&queue, |control| control.set_level(CENSUS_LEVEL))
+        .run(&queue, |control| {
+            control.mix(
+                When::Next,
+                DeckMixSettingsChange::Crossfader(
+                    CrossfaderGain::checked(CENSUS_LEVEL)
+                        .expect("the census level is a crossfader gain"),
+                ),
+            )
+        })
         .await
         .expect("set the mix level");
 
@@ -491,18 +503,6 @@ async fn play_to_the_end(census: &Census) -> (Vec<f32>, QueueLog) {
     let mut observed = (None, None, 0, 0, false);
 
     for _ in 0..BLOCK_BUDGET {
-        hang_tick!(format!(
-            "queue census awaiting owner tick: index={:?}, position={:?}, advances={}, \
-             crossfades={}, ended={}, playing={}, status={:?}, rendered={} frames",
-            observed.0,
-            observed.1,
-            observed.2,
-            observed.3,
-            observed.4,
-            census.queue.is_playing(),
-            census.queue.status(),
-            rendered.len() / 2,
-        ));
         let _ = census.harness.run(&census.queue, QueueControl::tick).await;
         rendered.extend(census.harness.render(BLOCK_FRAMES).await);
 
@@ -515,7 +515,6 @@ async fn play_to_the_end(census: &Census) -> (Vec<f32>, QueueLog) {
         }
 
         while let Ok(envelope) = receiver.try_recv() {
-            hang_tick!(format!("queue census drains events at {observed:?}"));
             match envelope.event {
                 TestEvent::Queue(QueueEvent::CurrentTrackAdvance { id, reason }) => {
                     log.advances.push((id, reason));
@@ -535,6 +534,19 @@ async fn play_to_the_end(census: &Census) -> (Vec<f32>, QueueLog) {
         if progress != observed {
             observed = progress;
             hang_reset!();
+        } else {
+            hang_tick!(format!(
+                "queue census stalled: index={:?}, position={:?}, advances={}, \
+                 crossfades={}, ended={}, playing={}, status={:?}, rendered={} frames",
+                observed.0,
+                observed.1,
+                observed.2,
+                observed.3,
+                observed.4,
+                census.queue.is_playing(),
+                census.queue.status(),
+                rendered.len() / 2,
+            ));
         }
 
         pace_block().await;
@@ -623,7 +635,7 @@ fn constant_clock_firings(raw_origin: u64, contributed: usize) -> Vec<Firing> {
         .collect()
 }
 
-#[kithara::test]
+#[kithara::test(platform = all)]
 fn census_counts_a_healthy_track_from_its_nonzero_raw_origin() {
     let built = Origin::RemoteFlac.built_frames();
     let slack = i64::try_from(BLOCK_FRAMES).expect("fixture block fits") * 4;
@@ -638,7 +650,7 @@ fn census_counts_a_healthy_track_from_its_nonzero_raw_origin() {
     }
 }
 
-#[kithara::test]
+#[kithara::test(platform = all)]
 fn census_does_not_count_requested_ranges_without_clock_progress() {
     let firings = [
         Firing {
@@ -670,7 +682,7 @@ fn census_does_not_count_requested_ranges_without_clock_progress() {
     assert!(active_windows(&firings[..2]).is_empty());
 }
 
-#[kithara::test]
+#[kithara::test(platform = all)]
 fn census_rejects_a_shortened_contribution_hidden_by_its_raw_origin() {
     let built = Origin::RemoteFlac.built_frames();
     let slack = i64::try_from(BLOCK_FRAMES).expect("fixture block fits") * 4;
@@ -685,7 +697,7 @@ fn census_rejects_a_shortened_contribution_hidden_by_its_raw_origin() {
     assert!(window.last - window.first < built - slack);
 }
 
-#[kithara::test]
+#[kithara::test(platform = all)]
 fn census_rejects_excess_physical_contribution_with_a_nonzero_raw_origin() {
     let built = Origin::RemoteFlac.built_frames();
     let slack = i64::try_from(BLOCK_FRAMES).expect("fixture block fits") * 4;
@@ -1093,7 +1105,8 @@ async fn run_census(prepared: PreparedTracks, seam: Seam, temp_dir: &TestTempDir
     native,
     tokio,
     timeout(Duration::from_secs(180)),
-    hang_timeout_secs(20)
+    hang_timeout_secs(20),
+    platform = all,
 )]
 #[case::gapless_hls(HLS_QUEUE, Seam::Gapless)]
 #[case::crossfaded_hls(HLS_QUEUE, Seam::Crossfade)]
@@ -1120,7 +1133,8 @@ async fn a_queue_plays_every_track_end_to_end(
     native,
     tokio,
     timeout(Duration::from_secs(180)),
-    hang_timeout_secs(20)
+    hang_timeout_secs(20),
+    platform = all,
 )]
 #[case::gapless(MPEG_QUEUE, Seam::Gapless)]
 #[case::crossfaded(MPEG_QUEUE, Seam::Crossfade)]
@@ -1234,13 +1248,12 @@ async fn prepare_tracks(origins: [Origin; 3]) -> PreparedTracks {
     }
 }
 
-#[cfg(not(target_os = "android"))]
 #[kithara::test(
     native,
     tokio,
     timeout(Duration::from_secs(180)),
     hang_timeout_secs(20)
-)]
+, platform = not(android))]
 #[case::profile_mp3_libmp3lame_44100_1ch_gapless(SignalAsset::PROFILE_MP3_LIBMP3LAME_44100_1CH)]
 #[case::profile_mp3_libmp3lame_11025_1ch_gapless(SignalAsset::PROFILE_MP3_LIBMP3LAME_11025_1CH)]
 async fn symphonia_mpeg_uses_the_same_full_playthrough_oracles(
@@ -1252,13 +1265,12 @@ async fn symphonia_mpeg_uses_the_same_full_playthrough_oracles(
     let _ = census_provenance(prepared, Seam::Gapless, &temp_dir).await;
 }
 
-#[cfg(not(target_os = "android"))]
 #[kithara::test(
     native,
     tokio,
     timeout(Duration::from_secs(180)),
     hang_timeout_secs(20)
-)]
+, platform = not(android))]
 #[case::gapless(Seam::Gapless)]
 #[case::crossfade(Seam::Crossfade)]
 async fn symphonia_aac_uses_the_same_full_playthrough_oracles(

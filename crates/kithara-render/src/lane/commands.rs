@@ -47,6 +47,9 @@ impl Lane {
                 .is_none_or(|frames| frames > 0)
     }
 
+    /// Executes the batches due at the cursor. A control keeps the renderer on
+    /// `spec`, the format the stage renders; only a new source entry takes the
+    /// decoder's format.
     pub(crate) fn execute_due<T, S>(
         &mut self,
         source: &mut T,
@@ -70,8 +73,16 @@ impl Lane {
             }
             let at = due.at();
             let effects =
-                self.state
-                    .execute_commands(&due, source, warp, deferred, declick_frames)?;
+                match self
+                    .state
+                    .execute_commands(&due, source, warp, deferred, declick_frames)
+                {
+                    Ok(effects) => effects,
+                    Err(failure) => {
+                        due.refuse(failure);
+                        return Err(failure);
+                    }
+                };
             let CommandEffects {
                 segment,
                 requested_entry,
@@ -86,10 +97,16 @@ impl Lane {
                 due.refuse(failure);
                 return Err(failure);
             }
-            let next_spec = source.prepare_deferred().unwrap_or(spec);
-            let latency = warp
-                .prepare_engine_latency(next_spec)
-                .map_err(|_| TrackFailureKind::Render)?;
+            let deferred = source.prepare_deferred();
+            let next_spec = if segment.is_some() {
+                deferred.unwrap_or(spec)
+            } else {
+                spec
+            };
+            let Ok(latency) = warp.prepare_engine_latency(next_spec) else {
+                due.refuse(TrackFailureKind::Render);
+                return Err(TrackFailureKind::Render);
+            };
             if segment.is_some() {
                 let seq = due.defer();
                 self.finish_pending(None);
@@ -101,10 +118,12 @@ impl Lane {
                     source: None,
                     requested_entry,
                     render_revision: warp.render_revision(),
+                    source_position: None,
                     latency,
                 });
             } else {
                 due.apply(self.state.controls_applied(
+                    warp,
                     restored_same,
                     warp.render_revision(),
                     latency,
@@ -119,6 +138,37 @@ impl Lane {
         }
         Ok(changed)
     }
+
+    /// Shows the renderer the speed law of the next timed batch of this segment
+    /// ahead of its frame, so that a live keylock engine can render through the
+    /// step the law opens with, and returns whether the renderer's law changed.
+    /// The batch stays in the inbox and applies whole on its frame; the
+    /// renderer decides whether the lead lets it take the step.
+    pub(crate) fn anticipate_speed<S: HasPool<f32>>(
+        &self,
+        warp: &mut WarpRenderer<S>,
+    ) -> Result<bool, TrackFailureKind> {
+        let cursor = self.state.cursor;
+        let Some(timed) = self.inbox.next_timed() else {
+            return Ok(false);
+        };
+        let at = timed.at();
+        let lead = at.frame.saturating_sub(cursor.frame);
+        let speed = timed
+            .commands()
+            .iter()
+            .rev()
+            .find_map(|command| match command {
+                LaneCommand::SetSpeed(curve) => Some(curve),
+                _ => None,
+            });
+        match speed {
+            Some(curve) if at.segment == cursor.segment && lead > 0 => warp
+                .anticipate_speed(curve, lead)
+                .map_err(|_| TrackFailureKind::Render),
+            _ => Ok(false),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -131,8 +181,9 @@ struct CommandEffects {
 }
 
 impl LaneState {
-    fn controls_applied(
+    fn controls_applied<S: HasPool<f32>>(
         &mut self,
+        warp: &WarpRenderer<S>,
         restored_same: bool,
         revision: u64,
         latency: FrameCount,
@@ -141,6 +192,9 @@ impl LaneState {
             && let Some(pending) = &mut self.pending
             && pending.entry == self.cursor
         {
+            pending.source_position = pending
+                .source
+                .and_then(|source| warp.published_source_entry(source));
             pending.render_revision = revision;
             pending.latency = latency;
         }
@@ -181,8 +235,7 @@ impl LaneState {
                 LaneCommand::SetSpeed(curve) => warp
                     .set_speed(curve.clone(), revision)
                     .map_err(|_| TrackFailureKind::Render)?,
-                LaneCommand::SetKeylock(on) => warp.set_keylock(*on),
-                LaneCommand::SetBackend(kind) => warp.set_backend(*kind),
+                LaneCommand::Warp(change) => warp.apply(*change),
                 LaneCommand::Jump { to } => {
                     let gain = self.jump.map_or(1.0, |jump| jump.gain(self.cursor.frame));
                     self.jump = Some(Jump::Down {

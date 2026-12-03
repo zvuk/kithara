@@ -1,6 +1,6 @@
 //! A local axum HTTP server bound to a free loopback port for one test.
 
-use std::io;
+use std::{io, net};
 
 use axum::Router;
 use kithara_platform::{
@@ -12,6 +12,16 @@ use kithara_platform::{
     },
 };
 use url::Url;
+
+/// A loopback port free at the time of the call, for a child process that
+/// binds its own listener and takes the port as an argument.
+///
+/// # Errors
+///
+/// Returns the error when no loopback port can be bound.
+pub fn free_loopback_port() -> io::Result<u16> {
+    Ok(net::TcpListener::bind("127.0.0.1:0")?.local_addr()?.port())
+}
 
 /// Lightweight HTTP test server wrapper.
 pub struct TestHttpServer {
@@ -82,8 +92,6 @@ impl TestHttpServer {
             let _ = done_tx.send(true);
         });
 
-        tokio_sleep(Duration::from_millis(100)).await;
-
         Self {
             done_rx,
             base_url: Url::parse(&format!("http://{}", addr)).expect("parse base URL"),
@@ -116,5 +124,47 @@ impl Drop for TestHttpServer {
         if let Some(shutdown_tx) = self.shutdown_tx.take() {
             let _ = shutdown_tx.send(());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::{Router, routing::get};
+    use kithara_platform::{
+        time::Instant,
+        tokio::{
+            io::{AsyncReadExt as _, AsyncWriteExt as _},
+            net::TcpStream,
+        },
+    };
+
+    use super::*;
+    use crate::kithara;
+
+    #[kithara::test(native, tokio)]
+    async fn a_new_server_answers_once_its_listener_is_bound() {
+        let started = Instant::now();
+        let server = TestHttpServer::new(Router::new().route("/", get(|| async { "ok" }))).await;
+        assert!(
+            started.elapsed() < Duration::from_millis(100),
+            "a bound listener accepts at once, so startup adds no settling delay"
+        );
+
+        let address = server
+            .base_url()
+            .socket_addrs(|| None)
+            .expect("server address");
+        let mut stream = TcpStream::connect(address[0]).await.expect("connect");
+        stream
+            .write_all(b"GET / HTTP/1.0\r\n\r\n")
+            .await
+            .expect("send request");
+        let mut response = String::new();
+        stream
+            .read_to_string(&mut response)
+            .await
+            .expect("read response");
+        assert!(response.starts_with("HTTP/1.0 200"), "{response}");
+        assert!(response.ends_with("ok"), "{response}");
     }
 }

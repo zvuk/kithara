@@ -5,8 +5,8 @@ use super::lint;
 #[cfg(feature = "viz")]
 use super::viz;
 use super::{
-    ast_grep, audit_clippy, ci_report, clippy, ctx::Ctx, format, health, init, manifest, orphans,
-    perf, perf_compare, powerset, quality, scope, semver, similarity, stress, test, typos,
+    Ctx, ast_grep, audit_clippy, ci_report, clippy, format, health, init, manifest, orphans, perf,
+    perf_compare, powerset, quality, scope, semver, similarity, stress, test, typos,
 };
 
 #[derive(Debug, clap::Subcommand)]
@@ -24,8 +24,10 @@ pub enum CoreCommand {
     AuditClippy(audit_clippy::AuditClippyArgs),
     /// Thin wrapper around `typos` that pins the workspace config.
     Typos(typos::TyposArgs),
-    /// Workspace Clippy gate, cached the way the machine it runs on wants.
-    Clippy,
+    /// Workspace or lane-scoped `cargo check` gate.
+    Check(clippy::CheckArgs),
+    /// Workspace or lane-scoped Clippy gate, cached the way the machine it runs on wants.
+    Clippy(clippy::ClippyArgs),
     /// Analyze structural and behavioral similarity, then run similarity-rs.
     Similarity(similarity::SimilarityArgs),
     /// Cargo manifest hygiene checks.
@@ -52,6 +54,8 @@ pub enum CoreCommand {
     Semver(semver::SemverArgs),
     /// Run workspace tests through `cargo nextest`.
     Test(test::TestArgs),
+    /// Compare nextest test identities across a package split.
+    TestCensus(test::CensusArgs),
     /// Execute or independently verify a repeated-test evidence run.
     Stress {
         #[command(subcommand)]
@@ -80,7 +84,8 @@ pub fn run(cmd: &CoreCommand, ctx: &Ctx) -> anyhow::Result<()> {
         CoreCommand::AstGrep(args) => ast_grep::run(args, ctx),
         CoreCommand::AuditClippy(args) => audit_clippy::run(args, ctx),
         CoreCommand::Typos(args) => typos::run(args, ctx),
-        CoreCommand::Clippy => clippy::run(ctx),
+        CoreCommand::Check(args) => clippy::run_check(args, ctx),
+        CoreCommand::Clippy(args) => clippy::run(args, ctx),
         CoreCommand::Similarity(args) => similarity::run(args, ctx),
         CoreCommand::Manifest(args) => manifest::run(args, ctx),
         CoreCommand::Orphans(args) => orphans::run(args, ctx),
@@ -92,8 +97,11 @@ pub fn run(cmd: &CoreCommand, ctx: &Ctx) -> anyhow::Result<()> {
         CoreCommand::Quality { command } => quality::run(command, ctx),
         CoreCommand::Scope(args) => scope::run(args),
         CoreCommand::Semver(args) => semver::run(args, ctx),
-        CoreCommand::Test(args) => test::run(args, ctx),
-        CoreCommand::Stress { command } => stress::run(command, ctx),
+        CoreCommand::Test(args) => {
+            test::run(args, ctx, kithara_devtools_arch::test_targets_for_platform)
+        }
+        CoreCommand::TestCensus(args) => test::census(args),
+        CoreCommand::Stress { command } => stress::run_command(command, ctx),
         CoreCommand::Health(args) => health::run(args, ctx),
         CoreCommand::CiReport(args) => ci_report::run(args, ctx),
         #[cfg(feature = "viz")]

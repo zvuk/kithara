@@ -9,7 +9,7 @@ use kithara::{
     decode::DecoderBackend,
     download::{Downloader, DownloaderConfig},
     host::HostConfig,
-    net::{HttpClient, NetOptions},
+    net::NetOptions,
     platform::{CancelToken, sync::Arc, time::Duration},
     play::{PlayWorker, PlayWorkerConfig, ResourceConfig, ResourceSrc},
     queue::{Queue, QueueConfig, QueueControl, TrackSource, Transition},
@@ -81,9 +81,8 @@ async fn build_session(cache_path: &Path) -> Session {
     .expect("create product offline queue");
     let tick = QueueTicker::spawn(queue.control(), Duration::from_millis(50));
     let downloader = Downloader::new(
-        DownloaderConfig::for_client(HttpClient::new(
+        DownloaderConfig::for_client(TestServerHelper::shared_client(
             NetOptions::default(),
-            pools,
             CancelToken::never(),
         ))
         .runtime(kithara::platform::tokio::runtime::Handle::current())
@@ -167,7 +166,7 @@ async fn play_one_session(url: &Url, cache_path: &Path, min_play_secs: f64, labe
 /// `hls` exercises the HLS branch in the same restart shape so we catch
 /// any regression in `track_replay_after_switch.rs`-adjacent code paths
 /// when the cold-replay fix lands.
-#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(180)))]
+#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(180)), platform = all)]
 #[case::mp3_with_extension(mp3_with_extension().await)]
 #[case::mp3_no_extension(mp3_no_extension().await)]
 #[case::hls(hls().await)]

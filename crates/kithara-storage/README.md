@@ -19,16 +19,22 @@ Storage primitives for kithara. Provides a unified `StorageResource` enum (`Mmap
 ## Usage
 
 ```rust
-use kithara_storage::{MmapResource, MmapOptions, OpenMode, StorageResource};
+use kithara_platform::CancelScope;
+use kithara_storage::{MmapOptions, MmapResource, OpenMode, StorageResource, WaitOutcome};
 
-// File-backed (mmap)
-let mmap = MmapResource::open(
-    cancel_token,
-    MmapOptions::for_path(path.into()).mode(OpenMode::Auto).build(),
-)?;
-let resource = StorageResource::from(mmap);
-resource.write_at(0, &data)?;
-let outcome = resource.wait_range(0..1024)?;
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let scope = CancelScope::new(None);
+    let mmap = MmapResource::open(scope.token(), MmapOptions::for_path(dir.path().join("seg.bin")).mode(OpenMode::Auto).build())?;
+    let resource = StorageResource::from(mmap);
+    resource.write_at(0, b"kithara")?;
+    resource.commit(Some(7))?;
+    assert_eq!(resource.wait_range(0..7)?, WaitOutcome::Ready);
+    let mut buf = [0_u8; 7];
+    assert_eq!(resource.read_at(0, &mut buf)?, 7);
+    assert_eq!(&buf, b"kithara");
+    Ok(())
+}
 ```
 
 ## Key Types
@@ -60,7 +66,6 @@ let outcome = resource.wait_range(0..1024)?;
 ## Features
 
 - `client-reqwest` / `client-wreq` and `tls-rustls` / `tls-native` — forward network backend selection for standalone test-utils builds.
-- `probe` — enables USDT probes for tracing.
 - `mock` — enables generated mocks for tests.
 - `perf` — enables `hotpath` instrumentation.
 

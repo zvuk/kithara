@@ -29,7 +29,7 @@ task, plan, or PR description.
 - Avoid accumulator loops, `for` plus `if` plus `push`, flag loops, parallel
   collection passes, and manual `match` forwarding instead of `?`.
 
-```rust
+```text
 let active: Vec<_> = items
     .iter()
     .filter(|item| item.is_active())
@@ -45,12 +45,12 @@ let active: Vec<_> = items
   compiler.
 - Prefer typed errors and `?`; manual `match` is for domain work, not forwarding.
 
-```rust
+```text
 let media = parse_media(input)?;
 let stream = open_stream(media)?;
 ```
 
-```rust
+```text
 let session = Session::new(SessionConfig {
     timeout,
     cancel,

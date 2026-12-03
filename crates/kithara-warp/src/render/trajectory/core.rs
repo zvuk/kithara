@@ -7,14 +7,39 @@ use num_traits::ToPrimitive;
 
 use super::{Fraction, Phase, Trajectory};
 
+pub(super) fn div_u128(value: u128, divisor: u128) -> Option<u128> {
+    if divisor == 0 {
+        return None;
+    }
+    if divisor.is_power_of_two() {
+        Some(value >> divisor.trailing_zeros())
+    } else {
+        Some(value / divisor)
+    }
+}
+
 pub(super) fn divisor(mut first: u128, mut second: u128) -> u128 {
-    if second.is_power_of_two() {
+    if first == 0 {
+        return second;
+    }
+    if second == 0 {
+        return first;
+    }
+    if first.is_power_of_two() || second.is_power_of_two() {
         return 1u128 << first.trailing_zeros().min(second.trailing_zeros());
     }
-    while second != 0 {
-        (first, second) = (second, first % second);
+    let shift = (first | second).trailing_zeros();
+    first >>= first.trailing_zeros();
+    loop {
+        second >>= second.trailing_zeros();
+        if first > second {
+            std::mem::swap(&mut first, &mut second);
+        }
+        second -= first;
+        if second == 0 {
+            return first << shift;
+        }
     }
-    first
 }
 
 fn check_precise_speed(value: f64) -> Result<(), ElasticError> {
@@ -104,8 +129,8 @@ impl Fraction {
     pub(in crate::render) fn new(numerator: u128, denominator: u128) -> Option<Self> {
         let common = divisor(numerator, denominator);
         Some(Self {
-            numerator: numerator.checked_div(common)?,
-            denominator: NonZeroU128::new(denominator.checked_div(common)?)?,
+            numerator: div_u128(numerator, common)?,
+            denominator: NonZeroU128::new(div_u128(denominator, common)?)?,
         })
     }
 
@@ -148,14 +173,13 @@ impl Fraction {
 
     pub(in crate::render) fn common(self, other: Self) -> Option<u128> {
         let first = self.denominator.get();
-        first
-            .checked_div(divisor(first, other.denominator.get()))?
+        div_u128(first, divisor(first, other.denominator.get()))?
             .checked_mul(other.denominator.get())
     }
 
     pub(in crate::render) fn at(self, denominator: u128) -> Option<u128> {
         self.numerator
-            .checked_mul(denominator.checked_div(self.denominator.get())?)
+            .checked_mul(div_u128(denominator, self.denominator.get())?)
     }
 
     fn value(self) -> Result<f32, ElasticError> {
@@ -172,25 +196,6 @@ impl Fraction {
         .ok_or(ElasticError::SampleCountOverflow)
     }
 
-    pub(in crate::render) fn correction(value: f64) -> Option<Self> {
-        if !value.is_finite() || value <= 0.0 {
-            return None;
-        }
-        let value = value.to_f32()?;
-        if !value.is_finite() || value <= 0.0 {
-            return None;
-        }
-        let bits = value.to_bits();
-        let exponent = i32::try_from((bits >> 23) & 255).ok()? - 150;
-        let mantissa = u128::from((bits & 0x7f_ffff) | 0x80_0000);
-        let (numerator, denominator) = if exponent >= 0 {
-            (mantissa.checked_shl(exponent.unsigned_abs())?, 1)
-        } else {
-            (mantissa, 1u128.checked_shl(exponent.unsigned_abs())?)
-        };
-        Self::new(numerator, denominator)
-    }
-
     pub(in crate::render) fn add(self, other: Self) -> Option<Self> {
         let common = self.common(other)?;
         Self::new(self.at(common)?.checked_add(other.at(common)?)?, common)
@@ -199,22 +204,6 @@ impl Fraction {
     pub(in crate::render) fn sub(self, other: Self) -> Option<Self> {
         let common = self.common(other)?;
         Self::new(self.at(common)?.checked_sub(other.at(common)?)?, common)
-    }
-
-    pub(in crate::render) fn mul(self, other: Self) -> Option<Self> {
-        let first = divisor(self.numerator, other.denominator.get());
-        let second = divisor(other.numerator, self.denominator.get());
-        Self::new(
-            (self.numerator / first).checked_mul(other.numerator / second)?,
-            (self.denominator.get() / second).checked_mul(other.denominator.get() / first)?,
-        )
-    }
-
-    pub(in crate::render) fn div(self, other: Self) -> Option<Self> {
-        self.mul(Self {
-            numerator: other.denominator.get(),
-            denominator: NonZeroU128::new(other.numerator)?,
-        })
     }
 
     pub(in crate::render) fn as_f64(self) -> Option<f64> {
@@ -232,6 +221,7 @@ impl Trajectory {
                 numerator: 1,
                 denominator: NonZeroU128::MIN,
             },
+            speed_bounds: (speed, speed),
             elapsed: 0,
             position: None,
             curve_origin: None,
@@ -339,6 +329,7 @@ impl Trajectory {
             SpeedCurve::Approach(_) | SpeedCurve::ApproachSteps(_) => self.speed_at()?,
             _ => Fraction::speed(self.speed_at()?.value()?)?,
         };
+        let speed_bounds = compute_speed_bounds(origin_speed, &curve)?;
         let position = match self.position {
             Some(position) => Some(
                 position
@@ -349,10 +340,12 @@ impl Trajectory {
         };
         let previous = std::mem::replace(&mut self.curve, curve);
         let previous_origin = self.origin_speed;
+        let previous_bounds = self.speed_bounds;
         let previous_elapsed = self.elapsed;
         let previous_position = self.position;
         let previous_curve_origin = self.curve_origin;
         self.origin_speed = origin_speed;
+        self.speed_bounds = speed_bounds;
         self.position = position;
         self.curve_origin = position
             .and_then(Phase::ratio)
@@ -369,6 +362,7 @@ impl Trajectory {
         if result.is_err() {
             self.curve = previous;
             self.origin_speed = previous_origin;
+            self.speed_bounds = previous_bounds;
             self.elapsed = previous_elapsed;
             self.position = previous_position;
             self.curve_origin = previous_curve_origin;
@@ -393,72 +387,68 @@ impl Trajectory {
         }
     }
 
+    /// Whether the law keeps its current speed on every later output frame.
+    pub(in crate::render) fn holds_speed(&self) -> bool {
+        match &self.curve {
+            SpeedCurve::Constant(_) => true,
+            SpeedCurve::Steps(_) => self.frames_to_step().is_none(),
+            SpeedCurve::Ramp { frames, .. } => self.elapsed >= frames.get(),
+            SpeedCurve::Approach(_) | SpeedCurve::ApproachSteps(_) => false,
+        }
+    }
+
+    /// Output frames until the next step of a stepped law.
+    pub(in crate::render) fn frames_to_step(&self) -> Option<u64> {
+        let SpeedCurve::Steps(steps) = &self.curve else {
+            return None;
+        };
+        steps
+            .get(steps.partition_point(|(frame, _)| *frame <= self.elapsed))
+            .map(|(frame, _)| *frame - self.elapsed)
+    }
+
     pub(in crate::render) fn speed(&self) -> Result<f32, ElasticError> {
         self.speed_at()?.value()
     }
 
-    pub(in crate::render) fn speed_bounds(&self) -> Result<(f32, f32), ElasticError> {
-        let origin = self.origin_speed.value()?;
-        Ok(match &self.curve {
-            SpeedCurve::Constant(speed) => (*speed, *speed),
-            SpeedCurve::Approach(curve) => {
-                let initial = curve
-                    .initial()
-                    .to_f32()
-                    .ok_or(ElasticError::SampleCountOverflow)?;
-                let target = curve
-                    .target()
-                    .to_f32()
-                    .ok_or(ElasticError::SampleCountOverflow)?;
-                (initial.min(target), initial.max(target))
-            }
-            SpeedCurve::ApproachSteps(steps) => {
-                let mut minimum = origin;
-                let mut maximum = origin;
-                for (_, curve) in steps.iter() {
-                    let initial = curve
-                        .initial()
-                        .to_f32()
-                        .ok_or(ElasticError::SampleCountOverflow)?;
-                    let target = curve
-                        .target()
-                        .to_f32()
-                        .ok_or(ElasticError::SampleCountOverflow)?;
-                    minimum = minimum.min(initial).min(target);
-                    maximum = maximum.max(initial).max(target);
-                }
-                (minimum, maximum)
-            }
-            SpeedCurve::Ramp { to, .. } => (origin.min(*to), origin.max(*to)),
-            SpeedCurve::Steps(steps) => steps
-                .iter()
-                .fold((origin, origin), |(minimum, maximum), (_, speed)| {
-                    (minimum.min(*speed), maximum.max(*speed))
-                }),
-        })
+    pub(in crate::render) const fn speed_bounds(&self) -> (f32, f32) {
+        let _ = self.origin_speed;
+        self.speed_bounds
     }
+}
 
-    pub(in crate::render) fn projection_stages(
-        &self,
-        correction: f64,
-    ) -> Result<usize, ElasticError> {
-        let (minimum, maximum) = self.speed_bounds()?;
-        let mut pitch = correction / f64::from(minimum);
-        let mut stages = 1;
-        while pitch > 4.0 {
-            pitch /= 4.0;
-            stages += 1;
-        }
-        let mut pitch = correction / f64::from(maximum);
-        let mut fast_stages = 1;
-        while pitch < 0.25 {
-            pitch *= 4.0;
-            fast_stages += 1;
-        }
-        stages = stages.max(fast_stages);
-        if stages > 3 {
-            return Err(ElasticError::InvalidRate(f64::from(minimum) / correction));
-        }
-        Ok(stages)
-    }
+fn approach_bounds(curve: &ExponentialApproach) -> Result<(f32, f32), ElasticError> {
+    let initial = curve
+        .initial()
+        .to_f32()
+        .ok_or(ElasticError::SampleCountOverflow)?;
+    let target = curve
+        .target()
+        .to_f32()
+        .ok_or(ElasticError::SampleCountOverflow)?;
+    Ok((initial.min(target), initial.max(target)))
+}
+
+fn compute_speed_bounds(
+    origin_speed: Fraction,
+    curve: &SpeedCurve,
+) -> Result<(f32, f32), ElasticError> {
+    let origin = origin_speed.value()?;
+    Ok(match curve {
+        SpeedCurve::Constant(speed) => (*speed, *speed),
+        SpeedCurve::Approach(curve) => approach_bounds(curve)?,
+        SpeedCurve::ApproachSteps(steps) => steps.iter().try_fold(
+            (origin, origin),
+            |(minimum, maximum), (_, curve)| -> Result<_, ElasticError> {
+                let (low, high) = approach_bounds(curve)?;
+                Ok((minimum.min(low), maximum.max(high)))
+            },
+        )?,
+        SpeedCurve::Ramp { to, .. } => (origin.min(*to), origin.max(*to)),
+        SpeedCurve::Steps(steps) => steps
+            .iter()
+            .fold((origin, origin), |(minimum, maximum), (_, speed)| {
+                (minimum.min(*speed), maximum.max(*speed))
+            }),
+    })
 }

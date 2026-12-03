@@ -23,51 +23,6 @@ pub(super) struct EventThrottleCache {
 }
 
 impl AbrController {
-    /// Record a bandwidth sample for `peer_id`. Called by the Downloader
-    /// when a fetch completes. Also evaluates the peer at the sample timestamp.
-    pub fn record_bandwidth(
-        self: &Arc<Self>,
-        peer_id: AbrPeerId,
-        bytes: u64,
-        fetch_duration: Duration,
-        source: BandwidthSource,
-    ) {
-        if fetch_duration.is_zero() {
-            debug!(
-                ?peer_id,
-                bytes, "ABR: bandwidth sample dropped — zero fetch duration"
-            );
-            return;
-        }
-        self.estimator.push_sample(bytes, fetch_duration, source);
-
-        let Some(entry) = self.peer_entry(peer_id) else {
-            return;
-        };
-
-        entry.bytes_downloaded.fetch_add(bytes, Ordering::AcqRel);
-
-        let now = Instant::now();
-        let bus = entry.bus();
-        if let Some(ref bus) = bus {
-            let mut throttle = entry.throttle.lock();
-            let emit = throttle.last_throughput_sample_at.is_none_or(|t| {
-                now.duration_since(t) >= self.settings.throughput_sample_min_interval
-            });
-            if emit {
-                throttle.last_throughput_sample_at = Some(now);
-                drop(throttle);
-                let bps = bytes_per_second(bytes, fetch_duration);
-                bus.publish(AbrEvent::ThroughputSample {
-                    source,
-                    bytes_per_second: bps,
-                });
-            }
-        }
-
-        self.run_tick(peer_id, now);
-    }
-
     pub(super) fn emit_throttled(
         &self,
         entry: &PeerEntry,
@@ -118,6 +73,51 @@ impl AbrController {
                 ahead: buffer_ahead,
             });
         }
+    }
+
+    /// Record a bandwidth sample for `peer_id`. Called by the Downloader
+    /// when a fetch completes. Also evaluates the peer at the sample timestamp.
+    pub fn record_bandwidth(
+        self: &Arc<Self>,
+        peer_id: AbrPeerId,
+        bytes: u64,
+        fetch_duration: Duration,
+        source: BandwidthSource,
+    ) {
+        if fetch_duration.is_zero() {
+            debug!(
+                ?peer_id,
+                bytes, "ABR: bandwidth sample dropped — zero fetch duration"
+            );
+            return;
+        }
+        self.estimator.push_sample(bytes, fetch_duration, source);
+
+        let Some(entry) = self.peer_entry(peer_id) else {
+            return;
+        };
+
+        entry.bytes_downloaded.fetch_add(bytes, Ordering::AcqRel);
+
+        let now = Instant::now();
+        let bus = entry.bus();
+        if let Some(ref bus) = bus {
+            let mut throttle = entry.throttle.lock();
+            let emit = throttle.last_throughput_sample_at.is_none_or(|t| {
+                now.duration_since(t) >= self.settings.throughput_sample_min_interval
+            });
+            if emit {
+                throttle.last_throughput_sample_at = Some(now);
+                drop(throttle);
+                let bps = bytes_per_second(bytes, fetch_duration);
+                bus.publish(AbrEvent::ThroughputSample {
+                    source,
+                    bytes_per_second: bps,
+                });
+            }
+        }
+
+        self.run_tick(peer_id, now);
     }
 }
 

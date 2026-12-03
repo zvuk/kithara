@@ -1,7 +1,9 @@
 use std::{cell::Cell, marker::PhantomData, rc::Rc};
 
+use kithara_platform::sync::Arc;
 use kithara_test_macros as kithara;
 use masonry::{
+    app::RenderRoot,
     core::{NewWidget, Widget, WidgetId, WidgetPod},
     kurbo::Rect as MasonryRect,
 };
@@ -11,8 +13,9 @@ use super::{
     spot::Spot,
 };
 use crate::{
+    backends::affine,
     draw::{Pt, Rgba, Transform},
-    expand::Binding,
+    expand::{Binding, ColorSpec},
     hosts::{hosted::HostedControlPlan, solve},
     ids::InternId,
     layout::{FrameCorners, FrameSides},
@@ -23,10 +26,10 @@ use crate::{
             menu::PickerLayer,
             node::{Detent, Face, Faces, Node},
             picker::{EngineTarget, HostedEngine},
-            popover::PopoverState,
+            popover::{PopoverState, SurfaceKind},
         },
     },
-    render::{Published, Skin},
+    render::{Published, Skin, document::Ctx, theme::RenderPalette},
     size::SizeSpec,
 };
 
@@ -247,6 +250,37 @@ pub(crate) struct WindowTracker {
     pub(crate) carrying: bool,
     pub(crate) drops: bool,
 }
+pub(crate) enum ColorTarget {
+    ActiveBackground { alpha: f32 },
+    Text { active_uses_base: bool },
+}
+
+/// A document colour binding retained only by the widget that declares it.
+pub(crate) struct BoundColor {
+    source: ColorSpec,
+    flag: Option<Binding>,
+    palette: Arc<RenderPalette>,
+    target: ColorTarget,
+}
+
+impl BoundColor {
+    pub(crate) fn apply(&self, ctx: Ctx<'_, '_>, node: &mut Node) -> bool {
+        let Some(role) = ctx.color_role(Some(&self.source)) else {
+            return false;
+        };
+        let color = self.palette[role];
+        let on = ctx.flag(self.flag.as_ref());
+        match self.target {
+            ColorTarget::ActiveBackground { alpha } => {
+                node.tint_background(Rgba { a: alpha, ..color }, on)
+            }
+            ColorTarget::Text { active_uses_base } => {
+                node.tint_text(role, color, on, active_uses_base)
+            }
+        }
+    }
+}
+
 /// One mounted leaf and the document source it re-reads without rebuilding.
 pub(crate) enum Watched {
     Read {
@@ -276,10 +310,103 @@ pub(crate) enum Watched {
         id: WidgetId,
         flag: Binding,
     },
+    Color {
+        id: WidgetId,
+        appearance: Box<BoundColor>,
+    },
+    /// Content the application installed at a path, repainted when the
+    /// application says the state it shows changed.
+    Custom {
+        id: WidgetId,
+        path: String,
+    },
     Zone {
         id: WidgetId,
         path: String,
     },
+}
+
+impl Watched {
+    pub(crate) fn show(&self, root: &mut RenderRoot, ctx: Ctx<'_, '_>) -> bool {
+        match self {
+            Self::Read { id, binding } => show_read(root, *id, binding, ctx),
+            Self::Snapshot { id } => show_snapshot(root, *id, ctx),
+            Self::Spot { id, binding } => show_spot(root, *id, binding, ctx),
+            Self::Lit { id, flag } => show_lit(root, *id, flag, ctx),
+            Self::Color { id, appearance } => show_color(root, *id, appearance, ctx),
+            Self::Custom { .. } | Self::Placed { .. } | Self::Zone { .. } => false,
+        }
+    }
+}
+
+fn show_read(root: &mut RenderRoot, id: WidgetId, binding: &Binding, ctx: Ctx<'_, '_>) -> bool {
+    let Some(value) = ctx.read(binding) else {
+        return false;
+    };
+    root.edit_widget(id, |mut widget| {
+        let mut node = widget.downcast::<Node>();
+        let before = node.widget.text_size();
+        let shown = node.widget.show_live(&value);
+        if shown && node.widget.text_size() != before {
+            node.ctx.request_layout();
+        } else if shown {
+            node.ctx.request_paint_only();
+        }
+        shown
+    })
+}
+
+fn show_snapshot(root: &mut RenderRoot, id: WidgetId, ctx: Ctx<'_, '_>) -> bool {
+    root.edit_widget(id, |mut widget| {
+        let mut node = widget.downcast::<Node>();
+        let shown = node.widget.refresh(ctx);
+        if shown {
+            node.ctx.request_paint_only();
+        }
+        shown
+    })
+}
+
+fn show_spot(root: &mut RenderRoot, id: WidgetId, binding: &Binding, ctx: Ctx<'_, '_>) -> bool {
+    let Some(at) = ctx.point(Some(binding)) else {
+        return false;
+    };
+    root.edit_widget(id, |mut widget| {
+        let mut node = widget.downcast::<Node>();
+        let moved = node.widget.move_spot(at);
+        if moved {
+            node.ctx.request_layout();
+        }
+        moved
+    })
+}
+
+fn show_lit(root: &mut RenderRoot, id: WidgetId, flag: &Binding, ctx: Ctx<'_, '_>) -> bool {
+    let on = ctx.flag(Some(flag));
+    root.edit_widget(id, |mut widget| {
+        let mut node = widget.downcast::<Node>();
+        let lit = node.widget.light(on);
+        if lit {
+            node.ctx.request_paint_only();
+        }
+        lit
+    })
+}
+
+fn show_color(
+    root: &mut RenderRoot,
+    id: WidgetId,
+    appearance: &BoundColor,
+    ctx: Ctx<'_, '_>,
+) -> bool {
+    root.edit_widget(id, |mut widget| {
+        let mut node = widget.downcast::<Node>();
+        let changed = appearance.apply(ctx, node.widget);
+        if changed {
+            node.ctx.request_paint_only();
+        }
+        changed
+    })
 }
 /// Where one node stands, as the root reads it out of the tree.
 ///
@@ -615,20 +742,27 @@ impl<Action> MasonryNode<Action> {
         self.widget.id()
     }
 
+    /// Stands the mounted leaf in every enclosing object's pose. The pose is
+    /// the node's Masonry transform, so what the leaf draws and the region
+    /// that answers the pointer move as one, and a press lands in the leaf's
+    /// own space through the inverse of the very transform it was painted
+    /// with. A pose with no inverse is reported here: such a leaf still
+    /// paints, but the node refuses every pointer it is offered.
+    pub(crate) fn place(&mut self, path: &str, transform: Transform) {
+        if !transform.is_invertible() {
+            tracing::warn!(%path, "`{path}` will not take the pointer: its pose has no inverse");
+        }
+        self.widget.options.transform = affine(transform);
+        self.widget.widget.place(transform);
+    }
+
     delegate::delegate! {
         to self.widget.widget {
-            /// What this node runs when pressed, and with the other button.
-            pub(crate) fn set_actions(
-                &mut self,
-                primary: Option<Box<dyn Fn() -> HostAction>>,
-                secondary: Option<Box<dyn Fn() -> HostAction>>,
-            );
-            /// Offsets everything the mounted leaf draws, without moving the
-            /// box the layout gave it or the region that answers the pointer.
-            /// Nothing is standing yet at mount, so the answer is discarded.
-            pub(crate) fn place(&mut self, transform: Transform) -> bool;
+            /// What this node runs when it is pressed.
+            pub(crate) fn set_primary(&mut self, primary: Box<dyn Fn() -> HostAction>);
             /// The stepping surface this flow carries over itself.
             pub(crate) fn set_detent(&mut self, detent: Detent);
+            pub(crate) fn set_faces(&mut self, faces: Faces);
             /// Where this placement of a stage stands, and what carries it.
             pub(crate) fn set_spot(&mut self, spot: Spot);
         }
@@ -657,6 +791,24 @@ impl<Action> MasonryNode<Action> {
         self.block = Some((hidden, Rc::clone(state)));
     }
 
+    pub(crate) fn watch_color(
+        &mut self,
+        source: &ColorSpec,
+        flag: Option<&Binding>,
+        skin: &Skin,
+        target: ColorTarget,
+    ) {
+        self.registrations.watch(Watched::Color {
+            id: self.widget.id(),
+            appearance: Box::new(BoundColor {
+                source: source.clone(),
+                flag: flag.cloned(),
+                palette: Arc::clone(&skin.palette),
+                target,
+            }),
+        });
+    }
+
     pub(crate) fn lights(&mut self, flag: Binding, faces: Option<Faces>) {
         if let Some(faces) = faces {
             self.widget.widget.set_faces(faces);
@@ -669,6 +821,12 @@ impl<Action> MasonryNode<Action> {
         let id = self.widget.id();
         let binding = binding.clone();
         self.registrations.watch(Watched::Read { id, binding });
+    }
+
+    pub(crate) fn watch_custom(&mut self, path: &str) {
+        let id = self.widget.id();
+        let path = path.to_owned();
+        self.registrations.watch(Watched::Custom { id, path });
     }
 
     pub(crate) fn watch_placement(&mut self, path: InternId) {
@@ -729,4 +887,37 @@ fn merge_window(
         (Some(window), None) | (None, Some(window)) => Some(window),
         (None, None) => None,
     }
+}
+
+/// Stacks every modal above the other surfaces and layers, under only the
+/// window's own layer, whatever its place in the document: the layer order is
+/// the paint order, and the surface order is the order input finds them in.
+pub(crate) fn stack_modals_on_top(
+    layers: &mut [NewWidget<dyn Widget>],
+    popovers: &mut [Within<PopoverRegistration>],
+    window: Option<&WindowTracker>,
+) {
+    popovers.sort_by_key(|popover| matches!(popover.item.state.kind(), SurfaceKind::Modal));
+    let modals: Vec<WidgetId> = popovers
+        .iter()
+        .filter(|popover| matches!(popover.item.state.kind(), SurfaceKind::Modal))
+        .map(|popover| popover.item.layer)
+        .collect();
+    let edges = window.and_then(|window| window.layer);
+    layers.sort_by_key(|layer| {
+        let id = layer.id();
+        (Some(id) == edges, modals.contains(&id))
+    });
+}
+
+/// The widgets the application installed its own content in at `path`; the
+/// branches of an adaptive block can mount one path more than once.
+pub(crate) fn installed_at(watched: &[Within<Watched>], path: &str) -> Vec<WidgetId> {
+    watched
+        .iter()
+        .filter_map(|watched| match &watched.item {
+            Watched::Custom { id, path: at } if at == path => Some(*id),
+            _ => None,
+        })
+        .collect()
 }

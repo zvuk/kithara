@@ -87,7 +87,48 @@ crates = ["kithara"]
 [[layer]]
 index = 13
 name = "apps"
-crates = ["kithara-app", "kithara-ffi"]
+crates = ["kithara-analyze", "kithara-app", "kithara-ffi"]
+
+[[layer]]
+index = 100
+name = "devtools-base"
+isolated = true
+crates = ["kithara-devtools-context", "kithara-devtools-trace-format"]
+
+[[layer]]
+index = 101
+name = "devtools-engines"
+isolated = true
+crates = ["kithara-devtools-ratchet", "kithara-devtools-test"]
+
+[[layer]]
+index = 102
+name = "devtools-families"
+isolated = true
+crates = [
+  "kithara-devtools-arch",
+  "kithara-devtools-idioms",
+  "kithara-devtools-quality",
+  "kithara-devtools-similarity",
+  "kithara-devtools-stress",
+  "kithara-devtools-style",
+  "kithara-devtools-viz",
+]
+
+[[layer]]
+index = 103
+name = "devtools-perf"
+crates = ["kithara-devtools-perf"]
+
+[[layer]]
+index = 104
+name = "devtools-facade"
+crates = ["kithara-devtools"]
+
+[[layer]]
+index = 105
+name = "xtask"
+crates = ["xtask"]
 
 # Transitional edges that must shrink to zero. Format: "from -> to" = "reason".
 [exemptions]

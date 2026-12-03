@@ -9,7 +9,10 @@ use kithara_platform::{CancelToken, tokio::sync::watch};
 use kithara_resampler::NoResamplerBackend;
 use kithara_signal::{AudioSpec, FrameSpan};
 use kithara_test_fixtures::analysis_fixtures::analysis_silence;
-use kithara_test_utils::kithara;
+use kithara_test_utils::{
+    bufpool::{Pools, TestPools, pools},
+    kithara,
+};
 use kithara_worker::TickResult;
 
 use super::{
@@ -23,11 +26,8 @@ use super::{
     track::Track,
 };
 use crate::{
-    AnalysisProgress, BeatAnalysisConfig, BeatSnapshot, BeatState, TrackAnalysis,
-    beat::GridParams,
-    consts,
-    slots::beat::detect,
-    test_pools::{Pools, TestPools, pools},
+    AnalysisProgress, BeatAnalysisConfig, BeatSnapshot, BeatState, TrackAnalysis, beat::GridParams,
+    consts, slots::beat::detect,
 };
 
 fn rate() -> NonZeroU32 {
@@ -44,7 +44,7 @@ struct Livelock {
 
 fn builder(pools: Pools) -> AnalyzerBuilder<NoResamplerBackend, TestPools> {
     AnalyzerBuilder::<NoResamplerBackend, _>::new(pools)
-        .with_waveform(consts::HOLD_BUCKETS)
+        .with_waveform(consts::HOLD_FOLD)
         .with_beat_config(
             BeatAnalysisConfig::builder()
                 .resampler_backend(NoResamplerBackend)
@@ -89,6 +89,7 @@ fn run(
         token: "hold".into(),
         revision: 0,
         resume: None,
+        report: None,
         demand: AnalysisDemand::ALL,
     };
     let mut task = AnalysisTask::new(
@@ -306,7 +307,7 @@ async fn a_checkpoint_past_the_end_resumes_on_a_source_claiming_more(analysis_si
     let (mut rx, _producer, pass) = worker
         .open_resume(checkpoint.clone())
         .expect("a checkpoint past the end is a valid resume");
-    worker.start(pass, Box::new(claiming(&analysis_silence, pools)));
+    let _completion = worker.start(pass, Box::new(claiming(&analysis_silence, pools)));
 
     while rx.changed().await.is_ok() {}
     let held = rx.borrow().clone().expect("the resume publishes");

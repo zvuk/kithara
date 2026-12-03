@@ -1,3 +1,5 @@
+#[cfg(feature = "symphonia")]
+use std::io::{Seek, SeekFrom};
 use std::{
     io,
     num::{NonZeroU16, NonZeroU64},
@@ -167,6 +169,7 @@ impl Packets {
         let (completed, completion) = mpsc::channel();
         let worker_control = control.clone();
         drop(thread::spawn_named("kithara-native-parser", move || {
+            drop(thread::set_current_class(thread::ThreadClass::AudioFeed));
             run(
                 reader,
                 native_geometry.as_ref(),
@@ -323,14 +326,11 @@ impl Packets {
                 {
                     return InputState::Busy;
                 }
-                Ok(None) => {
-                    self.control.cancel();
-                    if let Some(requests) = &self.requests {
-                        drop(requests.send(Request::Retire));
-                    }
-                    self.operation = Operation::Retiring;
-                }
+                Ok(None) => self.retire(),
             }
+        }
+        if matches!(self.operation, Operation::Idle) && self.control.is_cancelled() {
+            self.retire();
         }
         if matches!(self.operation, Operation::Retiring) {
             for _ in 0..2 {
@@ -351,6 +351,15 @@ impl Packets {
             Operation::Retiring => InputState::Retiring,
         }
     }
+
+    /// The parser thread drops its input before it replies `Retired`.
+    fn retire(&mut self) {
+        self.control.cancel();
+        if let Some(requests) = &self.requests {
+            drop(requests.send(Request::Retire));
+        }
+        self.operation = Operation::Retiring;
+    }
 }
 
 impl Drop for Packets {
@@ -367,13 +376,38 @@ fn run(
     completed: &mpsc::Sender<Reply>,
     control: &ReaderControl,
 ) {
+    #[cfg(feature = "symphonia")]
+    let mut exhausted_isomp4 = false;
     while let Ok(request) = requests.recv() {
         if control.is_cancelled() || matches!(request, Request::Retire) {
             break;
         }
         let reply = match request {
-            Request::Read => Reply::Read(read_packet(reader.as_mut(), geometry)),
-            Request::Seek { mode, to } => Reply::Seek(reader.seek(mode, to)),
+            Request::Read => {
+                let read = read_packet(reader.as_mut(), geometry);
+                #[cfg(feature = "symphonia")]
+                {
+                    exhausted_isomp4 = matches!(read, Ok(None))
+                        && reader.format_info().format
+                            == symphonia_core::formats::well_known::FORMAT_ID_ISOMP4;
+                }
+                Reply::Read(read)
+            }
+            Request::Seek { mode, to } => {
+                #[cfg(feature = "symphonia")]
+                if std::mem::take(&mut exhausted_isomp4) {
+                    match rewind_isomp4(reader) {
+                        Ok(rewound) => reader = rewound,
+                        Err(error) => {
+                            drop(completed.send(Reply::Seek(Err(error))));
+                            drop(completed.send(Reply::Retired));
+                            control.wake_worker();
+                            return;
+                        }
+                    }
+                }
+                Reply::Seek(reader.seek(mode, to))
+            }
             Request::Retire => break,
         };
         if control.is_cancelled() {
@@ -395,6 +429,20 @@ fn run(
     drop(reader);
     drop(completed.send(Reply::Retired));
     control.wake_worker();
+}
+
+/// The isomp4 reader drops its atom cursor once it reads past the last atom,
+/// after which no packet read can resynchronize it, even behind a seek. An
+/// exhausted isomp4 reader is rebuilt over the same stream before it seeks.
+#[cfg(feature = "symphonia")]
+fn rewind_isomp4(reader: Box<dyn FormatReader>) -> Result<Box<dyn FormatReader>> {
+    let mut stream = reader.into_inner();
+    stream.seek(SeekFrom::Start(0))?;
+    let reader = symphonia::default::formats::IsoMp4Reader::try_new(
+        stream,
+        symphonia_core::formats::FormatOptions::default(),
+    )?;
+    Ok(Box::new(reader))
 }
 
 fn read_packet(
@@ -681,5 +729,112 @@ mod tests {
                 .expect("MPEG track uses its packet clock")
                 .is_none()
         );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    mod linux_tests {
+        use std::io::Cursor;
+
+        use kithara_platform::thread::{self, ThreadClass};
+        use symphonia_core::{
+            codecs::audio::well_known::CODEC_ID_MP3,
+            formats::{
+                FormatInfo, FormatReader, MediaInfo, SeekMode, SeekTo, SeekedTo, Track,
+                well_known::FORMAT_ID_MP3,
+            },
+            io::{MediaSourceStream, MediaSourceStreamOptions},
+            meta::{Metadata, MetadataLog},
+        };
+
+        use super::*;
+
+        struct NiceProbeReader {
+            format: FormatInfo,
+            media: MediaInfo,
+            metadata: MetadataLog,
+            reported: Option<mpsc::Sender<i32>>,
+        }
+
+        fn current_nice() -> i32 {
+            let stat =
+                std::fs::read_to_string("/proc/thread-self/stat").expect("readable thread stat");
+            let (_, fields) = stat.rsplit_once(')').expect("stat command name");
+            fields
+                .split_whitespace()
+                .nth(16)
+                .and_then(|value| value.parse::<i32>().ok())
+                .expect("stat nice field")
+        }
+
+        impl FormatReader for NiceProbeReader {
+            fn format_info(&self) -> &FormatInfo {
+                &self.format
+            }
+
+            fn media_info(&self) -> &MediaInfo {
+                &self.media
+            }
+
+            fn metadata(&mut self) -> Metadata<'_> {
+                self.metadata.metadata()
+            }
+
+            fn seek(&mut self, _mode: SeekMode, _to: SeekTo) -> Result<SeekedTo> {
+                Err(Error::Unsupported("stub seek"))
+            }
+
+            fn tracks(&self) -> &[Track] {
+                &[]
+            }
+
+            fn next_packet(&mut self) -> Result<Option<Packet>> {
+                if let Some(reported) = self.reported.take() {
+                    reported
+                        .send(current_nice())
+                        .expect("receiver waits for parser nice");
+                }
+                Ok(None)
+            }
+
+            fn into_inner<'s>(self: Box<Self>) -> MediaSourceStream<'s>
+            where
+                Self: 's,
+            {
+                MediaSourceStream::new(
+                    Box::new(Cursor::new(Vec::<u8>::new())),
+                    MediaSourceStreamOptions::default(),
+                )
+            }
+        }
+
+        #[kithara::test(native)]
+        fn native_parser_thread_claims_audio_feed_class() {
+            let (tx, rx) = mpsc::channel();
+            let reader = NiceProbeReader {
+                format: FormatInfo {
+                    format: FORMAT_ID_MP3,
+                    short_name: "mp3",
+                    long_name: "MPEG Audio Layer 3",
+                },
+                media: MediaInfo::default(),
+                metadata: MetadataLog::default(),
+                reported: Some(tx),
+            };
+            let mut params = AudioCodecParameters::new();
+            params.for_codec(CODEC_ID_MP3);
+            let mut packets =
+                Packets::new(Box::new(reader), 0, &params, None, ReaderControl::new(None))
+                    .expect("native parser starts");
+
+            assert!(packets.read(PrepareWait::Wait).expect("EOF").is_none());
+            let actual = rx.recv().expect("parser thread reported nice value");
+            let expected = thread::spawn(|| {
+                drop(thread::set_current_class(ThreadClass::AudioFeed));
+                current_nice()
+            })
+            .join()
+            .expect("probe thread joins");
+            assert_eq!(actual, expected);
+        }
     }
 }

@@ -1,7 +1,14 @@
-use std::num::NonZeroU32;
+use std::{
+    future::{Future, poll_fn},
+    num::NonZeroU32,
+    task::Poll,
+};
 
 use ::kithara::{
-    analysis::{AnalysisFile, AnalysisProgress, FrameCoverage, FrameSpan, TrackAnalysis, Waveform},
+    analysis::{
+        AnalysisFile, AnalysisFingerprint, AnalysisProgress, FrameCoverage, FrameSpan, KeyEstimate,
+        Mode, MusicalKey, PitchClass, RangeSet, TrackAnalysis,
+    },
     assets::{
         AssetLayout, AssetLayoutRegistry, AssetResource, AssetSource, ReadSide, StorageBackend,
     },
@@ -9,12 +16,11 @@ use ::kithara::{
     file::File,
     platform::{
         CancelToken,
-        flash::real_io,
         sync::Arc,
         time::{self, Duration},
         tokio::sync::watch,
     },
-    play::PlayWorkerConfig,
+    play::{ArtifactState, PlayWorkerConfig},
 };
 use kithara_test_utils::{TestTempDir, kithara, off_thread::OffThread, temp_dir};
 
@@ -22,20 +28,19 @@ use super::{
     AnalysisService, GridState, TrackArtifacts,
     entry::Stage,
     fixtures::{
-        analysis, app_config, axis, beats_only, document, fingerprint, grid, long_wav,
-        memory_store, other_axis, persistence, progress, queue_off, queue_off_named, revision_held,
-        revision_of, rhythm_a_mp3, rhythm_b_mp3, served_grid, served_waveform, short_wav, snapshot,
-        test_pools, tone_mp3, track, track_prepared, track_sourced,
+        analysis, app_config, axis, beats_only, fingerprint, grid, long_wav, memory_store,
+        other_axis, persistence, progress, queue_off, queue_off_named, revision_held, revision_of,
+        rhythm_a_mp3, rhythm_a_short_mp3, rhythm_b_mp3, short_wav, snapshot, test_pools, tone_mp3,
+        tone_short_mp3, track,
     },
-    run::{Activity, Run},
+    run::{Activity, Run, settled},
     service::{Owner, resource_config_from_source},
-    supply::{Prepared, Supply},
 };
 use crate::{
     pools::{
         self, AppHost, AppPools, AppQueueControl, AppStore, AppTrackSource, AppWorker, PoolsSection,
     },
-    wave_cache::{AnalysisTarget, token_for},
+    wave_cache::{AnalysisTarget, TrackAnalysisCache, token_for},
 };
 
 fn owner_in(cancel: &CancelToken, store: AppStore) -> Owner {
@@ -123,17 +128,19 @@ async fn a_settled_hit_with_a_gap_is_served_without_a_pass(tone_mp3: String) {
     assert_eq!(revision_held(&rx), Some(3), "the hit is served as final");
     assert_eq!(
         owner
-            .bpms()
-            .get(&crate::catalog::canonical_source(&tone_mp3)),
-        Some(&128.0)
+            .track_facts()
+            .get(&crate::catalog::canonical_source(&tone_mp3))
+            .and_then(|facts| facts.bpm),
+        Some(128.0)
     );
     drop(rx);
     owner.entries[0].release();
     assert_eq!(
         owner
-            .bpms()
-            .get(&crate::catalog::canonical_source(&tone_mp3)),
-        Some(&128.0)
+            .track_facts()
+            .get(&crate::catalog::canonical_source(&tone_mp3))
+            .and_then(|facts| facts.bpm),
+        Some(128.0)
     );
     assert!(owner.active.is_none(), "nothing is left to analyse");
     assert!(owner.pending.is_empty());
@@ -141,7 +148,7 @@ async fn a_settled_hit_with_a_gap_is_served_without_a_pass(tone_mp3: String) {
     handle.warm(queue, vec![track_id], axis()).await;
     for _ in 0..2_000 {
         if handle
-            .bpms()
+            .track_facts()
             .contains_key(&crate::catalog::canonical_source(&tone_mp3))
         {
             break;
@@ -150,10 +157,96 @@ async fn a_settled_hit_with_a_gap_is_served_without_a_pass(tone_mp3: String) {
     }
     assert_eq!(
         handle
-            .bpms()
-            .get(&crate::catalog::canonical_source(&tone_mp3)),
-        Some(&128.0)
+            .track_facts()
+            .get(&crate::catalog::canonical_source(&tone_mp3))
+            .and_then(|facts| facts.bpm),
+        Some(128.0)
     );
+    cancel.cancel();
+    host.close().await;
+}
+
+#[kithara::test(native, tokio)]
+async fn a_cached_key_is_a_track_fact_after_the_deck_lets_go(tone_mp3: String) {
+    let cancel = CancelToken::root();
+    let mut owner = owner(&cancel);
+    let (host, queue) = queue_off().await;
+    let (track_id, source) = track(&host, 1, &tone_mp3).await;
+    let a_minor = MusicalKey {
+        tonic: PitchClass::A,
+        mode: Mode::Minor,
+    };
+    let mut coverage = RangeSet::new();
+    coverage.insert(0..1_000);
+    let settled = TrackAnalysis::builder()
+        .token("test-track".into())
+        .revision(3)
+        .source_sample_rate(axis())
+        .extent(1_000)
+        .settled(true)
+        .coverage(coverage)
+        .fingerprint(owner.runner.fingerprint().clone())
+        .key(KeyEstimate::new(a_minor, 0.9).expect("a fixture strength is in range"))
+        .build();
+    owner
+        .cache
+        .put(target_of(&owner, &source), progress(settled));
+    let known = crate::catalog::canonical_source(&tone_mp3);
+
+    let rx = owner.subscribe(queue, track_id, source, axis());
+    assert_eq!(
+        owner.track_facts().get(&known).and_then(|facts| facts.key),
+        Some(a_minor)
+    );
+    drop(rx);
+    owner.entries[0].release();
+    assert_eq!(
+        owner.track_facts().get(&known).and_then(|facts| facts.key),
+        Some(a_minor),
+        "the key stays on the row once the deck lets go"
+    );
+    cancel.cancel();
+    host.close().await;
+}
+
+#[kithara::test(native, tokio)]
+#[case::v1("wave:native:max524288:v1")]
+#[case::v2("wave:fold1:v2")]
+async fn an_earlier_waveform_cache_miss_starts_a_native_column_pass(
+    #[case] old_tag: &str,
+    tone_mp3: String,
+) {
+    let cancel = CancelToken::root();
+    let mut owner = owner(&cancel);
+    assert_eq!(owner.config.waveform_fold, NonZeroU32::MIN);
+    let fingerprint = owner.runner.fingerprint();
+    assert_eq!(fingerprint.waveform(), Some("wave:fold1:v3"));
+    let (host, queue) = queue_off().await;
+    let (track_id, source) = track(&host, 1, &tone_mp3).await;
+    let target = target_of(&owner, &source);
+    let old = AnalysisFingerprint::builder()
+        .maybe_beat(fingerprint.beat())
+        .maybe_key(fingerprint.key())
+        .waveform(old_tag)
+        .build();
+    let cached = snapshot("test-track".into(), 7, 1_000, old.clone(), Some(grid()));
+    owner
+        .persistence
+        .store(target.clone(), progress(cached))
+        .await
+        .expect("earlier tag committed");
+    let mut old_cache =
+        TrackAnalysisCache::new(old, &test_pools(), owner.config.analysis_chunk_seconds);
+    assert!(
+        old_cache.get(&target, axis()).is_some(),
+        "earlier entry is readable under its tag"
+    );
+    let rx = owner.subscribe(queue, track_id, source, axis());
+    assert!(
+        rx.borrow().is_none(),
+        "earlier tag is not served as a v3 hit"
+    );
+    assert_eq!(running_track(&owner), Some(track_id));
     cancel.cancel();
     host.close().await;
 }
@@ -248,6 +341,21 @@ async fn every_revision_reaches_the_deck_that_holds_the_track(
     );
     let rx = owner.subscribe(queue, held, source, axis());
     let tx = take_over_run(&mut owner, None);
+
+    {
+        let mut waiting = std::pin::pin!(owner.drive());
+        assert!(
+            poll_fn(|cx| Poll::Ready(waiting.as_mut().poll(cx)))
+                .await
+                .is_pending(),
+            "a held pass waits for a publication"
+        );
+    }
+    assert_eq!(
+        running_track(&owner),
+        Some(held),
+        "cancelling the wait does not claim that the pass completed"
+    );
 
     tx.send(Some(progress(revision_of(1))))
         .expect("run publishes");
@@ -934,24 +1042,43 @@ async fn settle(owner: &mut Owner) {
     }
 }
 
-#[kithara::hang_watchdog(timeout = Duration::from_secs(2), ctx = String)]
-async fn drive_once(owner: &mut Owner) {
-    let _real_io = real_io();
-    let result = {
-        let progress = time::timeout(
-            Duration::from_secs(2).min(__hang_detector.remaining()),
-            owner.drive(),
+#[kithara::test(native, tokio)]
+async fn a_stalled_analysis_pass_uses_the_virtual_progress_budget() {
+    let (_publisher, mut publications) = watch::channel(None::<AnalysisProgress>);
+    let virtual_mode = ::kithara::platform::flash::ambient_snapshot();
+    let started = time::Instant::now();
+    let real_started = time::WallInstant::now();
+
+    let result = try_drive_once(async { publications.changed().await.is_ok() }).await;
+    let elapsed = started.elapsed();
+    let real_elapsed = real_started.elapsed();
+    assert!(
+        result.is_err(),
+        "a pass with no publication must time out: {result:?}"
+    );
+    assert!(
+        publications.borrow().is_none(),
+        "timeout must leave the pass unpublished"
+    );
+    assert!(
+        !publications.has_changed().expect("the publisher is held"),
+        "timeout must not invent a publication"
+    );
+    if virtual_mode {
+        assert_eq!(
+            elapsed,
+            Duration::from_secs(2),
+            "retain the progress budget"
         );
-        ::kithara::platform::tokio::pin!(progress);
-        loop {
-            hang_tick!("analysis pass awaits executor progress".to_owned());
-            ::kithara::platform::tokio::select! {
-                result = &mut progress => break result,
-                () = time::sleep(Duration::from_millis(100).min(__hang_detector.remaining())) => {}
-            }
-        }
-    };
-    if let Err(error) = result {
+        assert!(
+            real_elapsed < Duration::from_secs(1),
+            "a virtual progress budget must not park the host: {real_elapsed:?}"
+        );
+    }
+}
+
+async fn drive_once(owner: &mut Owner) {
+    if let Err(error) = try_drive_once(owner.drive()).await {
         match owner.active.as_ref() {
             Some(Activity::Running(run)) => {
                 let changed = run.rx.has_changed();
@@ -975,7 +1102,18 @@ async fn drive_once(owner: &mut Owner) {
             None => panic!("the pass progresses: {error:?}; phase=idle"),
         }
     }
+}
+
+#[kithara::hang_watchdog(timeout = Duration::from_secs(2), ctx = String)]
+async fn try_drive_once(progress: impl Future<Output = bool>) -> Result<bool, time::TimeoutError> {
+    hang_tick!("analysis pass awaits executor progress".to_owned());
+    let result = time::timeout(
+        Duration::from_secs(2).min(__hang_detector.remaining()),
+        progress,
+    )
+    .await;
     hang_reset!();
+    result
 }
 
 #[kithara::test(native, tokio, flash(false))]
@@ -1049,25 +1187,24 @@ async fn an_invalid_layout_yields_no_analysis(tone_mp3: String) {
 #[kithara::test(
     native,
     tokio,
-    flash(false),
     tracing(
         "kithara_app::analysis=debug,kithara_app::waveform=debug,kithara_analysis=trace,kithara_audio=trace,kithara_decode=debug,kithara_file=trace"
     )
 )]
-async fn a_track_shorter_than_its_header_claims_is_done(tone_mp3: String) {
-    the_source_gave_everything_it_can(&tone_mp3).await;
+async fn a_track_shorter_than_its_header_claims_is_done(tone_short_mp3: String) {
+    the_source_gave_everything_it_can(&tone_short_mp3).await;
 }
 
 #[kithara::test(
     native,
     tokio,
-    flash(false),
     tracing(
         "kithara_app::analysis=debug,kithara_app::waveform=debug,kithara_analysis=trace,kithara_audio=trace,kithara_decode=debug,kithara_file=trace"
     )
 )]
-async fn a_resampled_track_is_covered_from_its_first_frame(rhythm_a_mp3: String) {
-    the_source_gave_everything_it_can(&rhythm_a_mp3).await;
+async fn a_resampled_track_is_covered_from_its_first_frame(rhythm_a_short_mp3: String) {
+    // Keep the rate-conversion geometry while bounding unrelated NN work.
+    the_source_gave_everything_it_can(&rhythm_a_short_mp3).await;
 }
 
 async fn the_source_gave_everything_it_can(url: &str) {
@@ -1103,7 +1240,7 @@ async fn the_source_gave_everything_it_can(url: &str) {
         "only the priming the decoder cannot deliver is missing: {missing:?}"
     );
     assert!(
-        Prepared::default().settled_for(
+        settled(
             &owner
                 .cache
                 .get(&target_of(&owner, &source), axis())
@@ -1122,176 +1259,28 @@ async fn the_source_gave_everything_it_can(url: &str) {
 }
 
 const MPEG_FRAME_SAMPLES: u64 = 1152;
-#[kithara::test(native, tokio)]
-async fn a_track_opened_with_every_artifact_is_not_analysed(tone_mp3: String) {
-    let cancel = CancelToken::root();
-    let mut owner = owner(&cancel);
-    let (host, queue) = queue_off().await;
-    let (track_id, source) = track_prepared(
-        &host,
-        1,
-        &tone_mp3,
-        &owner.config.clone(),
-        Some(served_grid()),
-        Some(served_waveform()),
-    )
-    .await;
-
-    let rx = owner.subscribe(queue, track_id, source, axis());
-
+#[kithara::test]
+fn a_settled_pass_owes_the_key_until_its_tag_is_published() {
+    let active = AnalysisFingerprint::builder()
+        .waveform("wave:test:v1")
+        .key("key:test:v1")
+        .build();
+    let without_key = progress(snapshot("test-track".into(), 1, 1_000, fingerprint(), None));
     assert!(
-        owner.active.is_none() && owner.pending.is_empty(),
-        "nothing the caller already handed over is analysed again"
+        !settled(&without_key, &active),
+        "a pass opened without key demand leaves the key owed"
     );
-    let held = rx.borrow().clone().expect("the deck is served at once");
-    assert!(held.grid().is_some(), "the served grid reaches the deck");
-    assert!(held.waveform().is_some(), "and so does the served waveform");
-    assert!(
-        held.analysis().is_none(),
-        "with no local pass invented behind them"
-    );
-    cancel.cancel();
-    host.close().await;
-}
-
-#[kithara::test(
-    native,
-    tokio,
-    flash(false),
-    tracing(
-        "kithara_app::analysis=debug,kithara_app::waveform=debug,kithara_analysis=trace,kithara_audio=trace,kithara_decode=debug,kithara_file=trace"
-    )
-)]
-async fn a_served_waveform_leaves_only_the_beats_to_analyse(tone_mp3: String) {
-    let cancel = CancelToken::root();
-    let mut owner = owner(&cancel);
-    assert!(
-        owner.runner.fingerprint().waveform().is_some(),
-        "fixture runtime analyses waveforms at all"
-    );
-    let (host, queue) = queue_off().await;
-    let (track_id, source) = track_prepared(
-        &host,
-        1,
-        &tone_mp3,
-        &owner.config.clone(),
-        None,
-        Some(served_waveform()),
-    )
-    .await;
-
-    let rx = owner.subscribe(queue, track_id, source, axis());
-    assert_eq!(
-        running_track(&owner),
-        Some(track_id),
-        "the beats are still missing, so a pass opens"
-    );
-    settle(&mut owner).await;
-
-    let held = rx.borrow().clone().expect("the deck holds the publication");
-    assert!(
-        held.waveform().is_some(),
-        "the served waveform is published beside the pass"
-    );
-    let analysis = held.analysis().expect("the pass published");
-    assert!(
-        analysis.waveform().is_none(),
-        "and the pass itself analysed no waveform"
-    );
-    assert!(analysis.beat().is_some(), "only the beats were analysed");
-    cancel.cancel();
-    host.close().await;
-}
-
-/// Two origins cover the two artifacts between them: the grid the caller
-/// handed over and a waveform this track was analysed for once before. There
-/// is nothing left for a pass to do, so none opens.
-#[kithara::test(native, tokio)]
-async fn a_supplied_grid_over_a_cached_waveform_opens_no_pass(tone_mp3: String) {
-    let cancel = CancelToken::root();
-    let mut owner = owner(&cancel);
-    let (host, queue) = queue_off().await;
-    let (track_id, source) = track_prepared(
-        &host,
-        1,
-        &tone_mp3,
-        &owner.config.clone(),
-        Some(served_grid()),
-        None,
-    )
-    .await;
-    let cached = snapshot(
+    let with_key = progress(snapshot(
         "test-track".into(),
-        6,
+        2,
         1_000,
-        owner.runner.fingerprint().clone(),
+        active.clone(),
         None,
-    );
-    owner
-        .cache
-        .put(target_of(&owner, &source), progress(cached));
-
-    let rx = owner.subscribe(queue, track_id, source, axis());
-
-    assert!(
-        owner.active.is_none() && owner.pending.is_empty(),
-        "between the caller and the cache both artifacts are covered"
-    );
-    let held = rx.borrow().clone().expect("the deck is served at once");
-    assert_eq!(
-        held.grid().expect("a grid is published").as_raw().model_id,
-        served_grid().as_raw().model_id,
-        "the grid is the caller's"
-    );
-    assert!(
-        held.waveform().is_some(),
-        "and the waveform is the cached pass's"
-    );
-    cancel.cancel();
-    host.close().await;
+    ));
+    assert!(with_key.analysis().key().is_none(), "the pass heard no key");
+    assert!(settled(&with_key, &active), "and still settles it");
 }
 
-/// The same the other way round: the waveform was handed over and the beats
-/// are in the cache from an earlier pass.
-#[kithara::test(native, tokio)]
-async fn a_supplied_waveform_over_cached_beats_opens_no_pass(tone_mp3: String) {
-    let cancel = CancelToken::root();
-    let mut owner = owner(&cancel);
-    let (host, queue) = queue_off().await;
-    let (track_id, source) = track_prepared(
-        &host,
-        1,
-        &tone_mp3,
-        &owner.config.clone(),
-        None,
-        Some(served_waveform()),
-    )
-    .await;
-    let cached = beats_only(owner.runner.fingerprint().clone());
-    owner
-        .cache
-        .put(target_of(&owner, &source), progress(cached));
-
-    let rx = owner.subscribe(queue, track_id, source, axis());
-
-    assert!(
-        owner.active.is_none() && owner.pending.is_empty(),
-        "the beats are cached and the waveform was handed over"
-    );
-    let held = rx.borrow().clone().expect("the deck is served at once");
-    assert!(held.grid().is_some(), "the cached beats are published");
-    assert_eq!(
-        held.waveform().map(Waveform::buckets),
-        Some(served_waveform().buckets()),
-        "and the waveform is the one the caller handed over, bucket for bucket"
-    );
-    cancel.cancel();
-    host.close().await;
-}
-
-/// A revision the deck already holds is not a new publication. The run may
-/// state it again — a checkpoint, a resumed pass, a repeated send — and the
-/// entry answers that nothing moved.
 #[kithara::test(native, tokio)]
 async fn a_repeated_revision_is_published_once(tone_mp3: String) {
     let cancel = CancelToken::root();
@@ -1319,280 +1308,8 @@ async fn a_repeated_revision_is_published_once(tone_mp3: String) {
     host.close().await;
 }
 
-/// A cache hit is a pass result like any other, and a pass result never
-/// outranks what the caller handed over. The cached grid was analysed for
-/// this very track, and it is still the supplied one the deck reads.
-#[kithara::test(native, tokio)]
-async fn a_cached_pass_never_replaces_the_grid_the_caller_supplied(tone_mp3: String) {
-    let cancel = CancelToken::root();
-    let mut owner = owner(&cancel);
-    let (host, queue) = queue_off().await;
-    let (track_id, source) = track_prepared(
-        &host,
-        1,
-        &tone_mp3,
-        &owner.config.clone(),
-        Some(served_grid()),
-        Some(served_waveform()),
-    )
-    .await;
-    let cached = snapshot(
-        "test-track".into(),
-        5,
-        1_000,
-        owner.runner.fingerprint().clone(),
-        Some(grid()),
-    );
-    owner
-        .cache
-        .put(target_of(&owner, &source), progress(cached));
-
-    let rx = owner.subscribe(queue, track_id, source, axis());
-
-    let held = rx.borrow().clone().expect("the deck is served at once");
-    assert_eq!(
-        revision_held(&rx),
-        Some(5),
-        "the cached pass is published, as a pass result"
-    );
-    assert_eq!(
-        held.grid().expect("a grid is published").as_raw().model_id,
-        served_grid().as_raw().model_id,
-        "but the grid the deck reads is the one the caller handed over"
-    );
-    assert!(
-        owner.active.is_none() && owner.pending.is_empty(),
-        "and nothing reopens to reconcile the two"
-    );
-    cancel.cancel();
-    host.close().await;
-}
-
-/// The mirror of the served-waveform case: one publication carries a grid the
-/// caller handed over and a waveform this build analysed, and neither origin
-/// is visible to the consumer that reads them.
-#[kithara::test(
-    native,
-    tokio,
-    flash(false),
-    tracing(
-        "kithara_app::analysis=debug,kithara_app::waveform=debug,kithara_analysis=trace,kithara_audio=trace,kithara_decode=debug,kithara_file=trace"
-    )
-)]
-async fn a_supplied_grid_is_published_beside_a_locally_analysed_waveform(tone_mp3: String) {
-    let cancel = CancelToken::root();
-    let mut owner = owner(&cancel);
-    let (host, queue) = queue_off().await;
-    let (track_id, source) = track_prepared(
-        &host,
-        1,
-        &tone_mp3,
-        &owner.config.clone(),
-        Some(served_grid()),
-        None,
-    )
-    .await;
-
-    let rx = owner.subscribe(queue, track_id, source, axis());
-    assert_eq!(
-        running_track(&owner),
-        Some(track_id),
-        "the waveform is still missing, so a pass opens"
-    );
-    settle(&mut owner).await;
-
-    let held = rx.borrow().clone().expect("the deck holds the publication");
-    let grid = held.grid().expect("the supplied grid is published");
-    assert_eq!(
-        grid.as_raw()
-            .beats
-            .iter()
-            .map(|beat| beat.ordinal)
-            .collect::<Vec<_>>(),
-        served_grid()
-            .as_raw()
-            .beats
-            .iter()
-            .map(|beat| beat.ordinal)
-            .collect::<Vec<_>>(),
-        "the pass that filled in the waveform renamed no beat of the grid it was handed"
-    );
-    assert!(
-        held.waveform().is_some(),
-        "and the waveform the pass produced is published beside it"
-    );
-    let analysis = held.analysis().expect("the pass published");
-    assert!(
-        analysis.beat().is_none(),
-        "the pass analysed no beats: the track already had a grid"
-    );
-    assert!(
-        analysis.waveform().is_some(),
-        "only the waveform was analysed"
-    );
-    cancel.cancel();
-    host.close().await;
-}
-
-/// A prepared artifact publishes on its own, before any pass has run. What is
-/// settled belongs to the pass and to nothing else, so a publication carrying
-/// only supplied artifacts states no settled result at all.
-#[kithara::test(native, tokio, flash(false))]
-async fn a_supplied_artifact_publishes_without_claiming_a_settled_pass(tone_mp3: String) {
-    let cancel = CancelToken::root();
-    let mut owner = owner(&cancel);
-    let (host, queue) = queue_off().await;
-    let (track_id, source) = track_prepared(
-        &host,
-        1,
-        &tone_mp3,
-        &owner.config.clone(),
-        Some(served_grid()),
-        None,
-    )
-    .await;
-
-    let rx = owner.subscribe(queue, track_id, source, axis());
-
-    let held = rx.borrow().clone().expect("the grid publishes at once");
-    assert!(
-        held.grid().is_some(),
-        "the supplied grid is usable immediately"
-    );
-    assert!(
-        held.analysis().is_none(),
-        "no pass has finished, so the publication claims nothing a pass would claim"
-    );
-    assert!(
-        held.waveform().is_none(),
-        "and it invents no waveform to go with the grid it has"
-    );
-    cancel.cancel();
-    host.close().await;
-}
-
-/// Wait until the entry holds the artifact its source answers with. The owner
-/// is driven by hand here, the way every other test in this file drives it.
-async fn read_artifacts(owner: &mut Owner, reads: usize) {
-    for _ in 0..reads {
-        time::timeout(Duration::from_secs(5), owner.drive())
-            .await
-            .expect("the artifact read answers");
-    }
-}
-
-#[kithara::test(native, tokio, flash(false))]
-async fn a_grid_read_from_a_source_reaches_the_deck_unanalysed(tone_mp3: String) {
-    let cancel = CancelToken::root();
-    let mut owner = owner(&cancel);
-    let (host, queue) = queue_off().await;
-    let bytes = serde_json::to_vec(served_grid().as_raw()).expect("the grid serializes");
-    let (track_id, source) = track_sourced(
-        &host,
-        1,
-        &tone_mp3,
-        &owner.config.clone(),
-        Some(document("grid.json", &bytes).into()),
-        Some(Arc::new(served_waveform()).into()),
-    )
-    .await;
-
-    let rx = owner.subscribe(queue, track_id, source, axis());
-    assert!(
-        owner.active.is_none() && owner.pending.is_empty(),
-        "an artifact still being read is not a reason to analyse one"
-    );
-    read_artifacts(&mut owner, 1).await;
-
-    let held = rx.borrow().clone().expect("the deck is served");
-    assert_eq!(
-        held.grid().map(|grid| grid.as_raw().model_id.clone()),
-        Some("served".to_owned()),
-        "the grid the source served reaches the deck"
-    );
-    assert!(
-        held.analysis().is_none(),
-        "with no local pass invented behind it"
-    );
-    cancel.cancel();
-    host.close().await;
-}
-
-/// A source the caller named is a request for that artifact. Bytes that are
-/// not a grid are reported as such and leave the track without one — they
-/// never turn into a local pass nobody asked for.
-#[kithara::test(native, tokio, flash(false))]
-async fn a_grid_source_that_does_not_parse_never_becomes_local_work(tone_mp3: String) {
-    let cancel = CancelToken::root();
-    let mut owner = owner(&cancel);
-    let (host, queue) = queue_off().await;
-    let (track_id, source) = track_sourced(
-        &host,
-        1,
-        &tone_mp3,
-        &owner.config.clone(),
-        Some(document("broken.json", b"{}").into()),
-        Some(Arc::new(served_waveform()).into()),
-    )
-    .await;
-
-    let rx = owner.subscribe(queue, track_id, source, axis());
-    read_artifacts(&mut owner, 1).await;
-
-    let held = rx.borrow().clone().expect("the deck is served");
-    assert!(held.grid().is_none(), "no grid was served");
-    assert!(
-        held.waveform().is_some(),
-        "and the waveform beside it is unharmed"
-    );
-    assert!(
-        owner.active.is_none() && owner.pending.is_empty(),
-        "a grid the caller asked a source for is not analysed instead"
-    );
-    cancel.cancel();
-    host.close().await;
-}
-
-/// An artifact answering for a load that is over belongs to no track: the
-/// entry has been re-pointed and must keep what it holds now.
-#[kithara::test(native, tokio, flash(false))]
-async fn an_artifact_answering_a_closed_load_is_dropped(tone_mp3: String) {
-    let cancel = CancelToken::root();
-    let mut owner = owner(&cancel);
-    let (host, queue) = queue_off().await;
-    let bytes = serde_json::to_vec(served_grid().as_raw()).expect("the grid serializes");
-    let (first, source) = track_sourced(
-        &host,
-        1,
-        &tone_mp3,
-        &owner.config.clone(),
-        Some(document("late.json", &bytes).into()),
-        None,
-    )
-    .await;
-    let rx = owner.subscribe(queue.clone(), first, source, axis());
-    // The same resource re-pointed at another track: one entry, a new load.
-    let (second, plain) = track(&host, 2, &tone_mp3).await;
-    let _ = owner.subscribe(queue, second, plain, axis());
-
-    read_artifacts(&mut owner, 1).await;
-
-    assert!(
-        rx.borrow()
-            .as_ref()
-            .is_none_or(|held| held.grid().is_none()),
-        "the entry moved on, so the late grid is dropped"
-    );
-    cancel.cancel();
-    host.close().await;
-}
-
 #[kithara::test]
 fn a_publication_answers_its_grid_once_nothing_more_can_come() {
-    let prepared = |beat_grid| Prepared {
-        beat_grid,
-        waveform: Supply::Missing,
-    };
     let running = TrackAnalysis::builder()
         .token("running".into())
         .revision(1)
@@ -1604,30 +1321,47 @@ fn a_publication_answers_its_grid_once_nothing_more_can_come() {
         GridState::Refused(refusal) => Some(Err(refusal)),
     };
 
-    assert_eq!(
-        answer(TrackArtifacts::new(None, prepared(Supply::Pending), false)),
-        None,
-        "a supplied grid still being read"
-    );
     assert_eq!(answer(running.into()), None, "a pass still running");
+    let gridded = beats_only(fingerprint());
     assert_eq!(
-        answer(TrackArtifacts::new(
-            None,
-            prepared(Supply::Ready(Arc::new(served_grid()))),
-            false,
-        )),
-        Some(Ok(served_grid())),
-        "a supplied grid"
-    );
-    assert!(
-        matches!(
-            answer(TrackArtifacts::new(None, prepared(Supply::Failed), false)),
-            Some(Err(_))
-        ),
-        "a supplied grid that failed to load"
+        answer(gridded.clone().into()),
+        gridded.grid().cloned().map(Ok),
+        "a pass that found a grid"
     );
     assert!(
         matches!(answer(analysis().into()), Some(Err(_))),
         "a settled pass that found no grid"
     );
+    assert!(
+        matches!(answer(TrackArtifacts::new(None, true)), Some(Err(_))),
+        "a pass that failed"
+    );
+}
+
+/// The local build gives no analysis request: a queued track it analyses
+/// requests no document.
+#[kithara::test(native, tokio)]
+async fn a_queued_track_in_the_local_build_requests_no_document(tone_mp3: String) {
+    let cancel = CancelToken::root();
+    let mut owner = owner(&cancel);
+    let (host, queue) = queue_off().await;
+    let (track_id, source) = track(&host, 1, &tone_mp3).await;
+
+    owner.warm(&queue, &[track_id], axis());
+
+    assert!(
+        resource_config_from_source(source, &owner.config)
+            .expect("the source yields a resource")
+            .analysis()
+            .is_none(),
+        "the local build put an analysis request in the track's settings"
+    );
+    let entry = queue
+        .tracks()
+        .into_iter()
+        .find(|entry| entry.id == track_id)
+        .expect("the track is queued");
+    assert!(matches!(entry.analysis(), ArtifactState::NotRequested));
+    cancel.cancel();
+    host.close().await;
 }

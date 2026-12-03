@@ -2,7 +2,7 @@ use firewheel::node::NodeID;
 use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_events::EventBus;
 use kithara_output::OutputGroup;
-use kithara_render::bridge::MixerInputs;
+use kithara_render::rt::MixerInputs;
 use kithara_warp::MapAxis;
 use tracing::{debug, warn};
 
@@ -10,7 +10,9 @@ use super::{
     SessionError,
     context::GraphError,
     queue::settle_root_receipts,
-    state::{DeckNode, RetiredDeck, SessionState, TapSlot, add_graph_node, ensure_ctx},
+    state::{
+        DeckNode, OutputPhase, RetiredDeck, SessionState, TapSlot, add_graph_node, ensure_ctx,
+    },
     transport::TransportState,
 };
 use crate::{
@@ -38,13 +40,17 @@ where
         .ok_or(SessionError::NoContext)?;
     let ctx = state.ctx.as_mut().ok_or(SessionError::NoContext)?;
     #[cfg(feature = "offline")]
-    let (player, owner) = if matches!(state.stream, Some(super::state::SessionStream::Offline(_))) {
-        PlayerNode::<S, TransportState>::offline(inputs, pools)
+    let (player, offline) = if matches!(state.stream, Some(super::state::SessionStream::Offline(_)))
+    {
+        {
+            let (player, offline) = PlayerNode::<S, TransportState>::offline(inputs, pools);
+            (player, Some(offline))
+        }
     } else {
-        PlayerNode::<S, TransportState>::native(inputs, pools)
+        (PlayerNode::<S, TransportState>::new(inputs, pools), None)
     };
     #[cfg(not(feature = "offline"))]
-    let (player, owner) = PlayerNode::<S, TransportState>::native(inputs, pools);
+    let player = PlayerNode::<S, TransportState>::new(inputs, pools);
     let shape = ctx.negotiated_shape().ok_or(SessionError::NoContext)?;
     let node = add_graph_node(ctx, player)?;
     let installed = PlayerNode::<S, TransportState>::prepare_at(ctx, node, shape)
@@ -67,7 +73,8 @@ where
                 id,
                 node,
                 bus,
-                owner,
+                #[cfg(feature = "offline")]
+                offline,
             },
             staged: true,
         });
@@ -77,7 +84,8 @@ where
         id,
         node,
         bus,
-        owner,
+        #[cfg(feature = "offline")]
+        offline,
     });
     Ok(())
 }
@@ -92,8 +100,15 @@ pub(crate) fn remove_deck<T, S>(
         .iter()
         .position(|deck| deck.id == id)
         .ok_or(SessionError::DeckNotFound(id))?;
+    let removed = state.deck_nodes.remove(index);
+    #[cfg(feature = "offline")]
+    let removed = {
+        let mut removed = removed;
+        removed.offline.take();
+        removed
+    };
     state.retired_decks.push(RetiredDeck {
-        deck: state.deck_nodes.remove(index),
+        deck: removed,
         staged: false,
     });
     flush_retired(state)?;
@@ -119,16 +134,15 @@ pub(crate) fn flush_retired<T, S>(state: &mut SessionState<T, S>) -> Result<(), 
     if ctx.quiescent() {
         ctx.update()
             .map_err(|error| SessionError::Graph(error.to_string()))?;
+        state.retired_decks.retain(|retired| !retired.staged);
     }
-    state
-        .retired_decks
-        .retain_mut(|retired| !retired.staged || !retired.deck.owner.reclaim_stopped());
     tap::flush(state)
 }
 
 /// Stops the stream while retaining its context, scopes and applied settings.
+/// A session that retains its output keeps its live stream while idle.
 pub(crate) fn idle<T, S>(state: &mut SessionState<T, S>) -> Result<(), SessionError> {
-    if state.ctx.is_none() {
+    if state.retains_output || state.ctx.is_none() {
         return Ok(());
     }
     let observed = state
@@ -167,28 +181,33 @@ pub(crate) fn idle<T, S>(state: &mut SessionState<T, S>) -> Result<(), SessionEr
         .as_mut()
         .ok_or(SessionError::NoContext)?
         .request_deactivate();
-    state.stream_needs_restart = false;
+    state.output_phase = OutputPhase::Idle;
     state.publish_root();
     Ok(())
 }
 
-/// Drops an empty, stopped context after every scope is Closed and its owner
-/// has settled the root receipts. Only a retained output keeps the context alive.
+/// Detaches an empty, stopped context after every scope is Closed and its owner
+/// has settled the root receipts. Processor return gates physical reclamation.
 pub(crate) fn drop_idle_context<T, S>(state: &mut SessionState<T, S>) -> Result<(), SessionError> {
+    if state.retains_output {
+        return Ok(());
+    }
     if !state.deck_nodes.is_empty() || state.stream.is_some() {
         return Err(SessionError::Graph(
             "cannot drop a context with deck nodes or a running stream".to_owned(),
         ));
     }
-    if state.retains_output || state.ctx.is_none() {
+    if state.ctx.is_none() {
         return Ok(());
     }
     settle_root_receipts(state);
     state.settings.abandon();
     let abandoned = state.timeline.abandon();
     state.settled.extend(abandoned);
-    state.ctx.take();
     state.retired_decks.clear();
+    state
+        .retired_contexts
+        .extend(state.ctx.take().filter(|ctx| ctx.is_active()));
     state.channel = None;
     state.transport_observation = None;
     state.session_output_node_id = None;

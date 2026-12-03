@@ -4,7 +4,6 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license = "Apache-2.0"
-license-file = "../../LICENSE-APACHE"
 repository.workspace = true
 description = "Streaming HTTP for audio: retry, timeout, byte ranges."
 keywords = ["http", "networking", "streaming", "audio", "download"]
@@ -34,7 +33,6 @@ tls-native = ["reqwest?/native-tls"]
 mock = ["dep:unimock"]
 flash = ["kithara-platform/flash"]
 no-block = ["kithara-platform/no-block"]
-perf = ["dep:hotpath", "hotpath/hotpath"]
 
 [dependencies]
 kithara-bufpool = { workspace = true }
@@ -53,7 +51,6 @@ derive_more = { workspace = true }
 fieldwork = { workspace = true }
 futures = { workspace = true }
 http = { workspace = true }
-humantime-serde = { workspace = true }
 num-traits = { workspace = true }
 # `client-reqwest` backend (native + wasm). reqwest gates its own TLS /
 # compression deps behind `cfg(not(wasm32))`, so the compression / cookie / TLS
@@ -80,9 +77,7 @@ kithara-apple = { workspace = true, optional = true }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 brotli = { workspace = true, optional = true }
 flate2 = { workspace = true, optional = true }
-# hotpath drives the `perf`/`memprof` profiling knobs and does not build on
 # wasm32; gate it here so the `perf` feature stays inert on wasm.
-hotpath = { workspace = true, optional = true }
 tower-layer = { workspace = true, optional = true }
 tower-service = { workspace = true, optional = true }
 # `client-wreq` backend (native only — BoringSSL has no wasm target).
@@ -100,14 +95,14 @@ wreq = { workspace = true, optional = true, features = [
 [dev-dependencies]
 kithara-bufpool = { workspace = true }
 kithara-net = { path = ".", default-features = false, features = ["mock"] }
-kithara-test-utils = { path = "../kithara-test-utils", features = ["usdt", "mock", "hang"] }
+kithara-test-utils = { path = "../kithara-test-utils", features = ["test", "usdt", "mock", "hang"] }
 
 futures = { workspace = true }
 wasm-bindgen-test = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 kithara-platform = { workspace = true, features = ["tokio-rt-multi-thread"] }
-kithara-test-utils = { path = "../kithara-test-utils", features = ["http-server"] }
+kithara-test-utils = { path = "../kithara-test-utils", features = ["test", "http-server"] }
 
 axum = { workspace = true }
 serde_yaml_ng = { workspace = true }

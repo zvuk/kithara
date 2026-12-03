@@ -1,5 +1,161 @@
 use super::*;
 
+fn assert_consumed_speed_twice(track: &Track, expected: f32) {
+    for _ in 0..2 {
+        assert_eq!(
+            track.consumed_speed().expect("consumed speed").to_bits(),
+            expected.to_bits()
+        );
+    }
+}
+
+#[kithara::test]
+fn speed_projection_keeps_frame_admission_fresh_after_warming() {
+    let (mut track, _inbox) = prepared_track();
+    assert_consumed_speed_twice(&track, 1.0);
+    track.status = TrackStatus::Playing { since: frame(0) };
+    assert!(matches!(track.consumed_speed(), Err(PlayError::Untimed)));
+    let mark = SlotMark {
+        session: frame(0),
+        lane: LaneFrame {
+            segment: track.segment.id,
+            frame: 0,
+        },
+        position: Duration::ZERO,
+    };
+    track.mark = Some(mark);
+    assert_consumed_speed_twice(&track, 1.0);
+    let foreign = SlotMark {
+        lane: LaneFrame {
+            segment: track.segment.id.next(),
+            frame: 0,
+        },
+        ..mark
+    };
+    track.resume = Some(foreign);
+    assert!(matches!(track.consumed_speed(), Err(PlayError::Untimed)));
+    track.resume = None;
+    track.mark = Some(foreign);
+    assert!(matches!(track.consumed_speed(), Err(PlayError::Untimed)));
+}
+
+#[kithara::test]
+fn speed_projection_keeps_same_frame_submissions_visible() {
+    let (mut track, _inbox) = prepared_track();
+    assert_consumed_speed_twice(&track, 1.0);
+    track
+        .send_lane(
+            LaneCommand::SetSpeed(SpeedCurve::Constant(1.75)),
+            When::At(LaneFrame {
+                segment: track.segment.id,
+                frame: 0,
+            }),
+        )
+        .expect("same-frame speed");
+    assert_consumed_speed_twice(&track, 1.75);
+}
+
+#[kithara::test]
+fn speed_projection_observes_applied_and_refused_receipts() {
+    let (mut track, mut inbox) = prepared_track();
+    let at = LaneFrame {
+        segment: track.segment.id,
+        frame: 0,
+    };
+    track
+        .send_lane(
+            LaneCommand::SetSpeed(SpeedCurve::Constant(1.75)),
+            When::Next,
+        )
+        .expect("unresolved speed");
+    assert_consumed_speed_twice(&track, 1.0);
+    inbox.drain();
+    inbox
+        .next_due(at, 1)
+        .expect("due next-frame speed")
+        .apply(kithara_render::LaneApplied {
+            source_basis: None,
+            engine_latency: FrameCount::new(0),
+            ready: None,
+        });
+    track.settle_lane();
+    assert_consumed_speed_twice(&track, 1.75);
+    track
+        .send_lane(
+            LaneCommand::SetSpeed(SpeedCurve::Constant(2.0)),
+            When::At(at),
+        )
+        .expect("second speed");
+    assert_consumed_speed_twice(&track, 2.0);
+    inbox.drain();
+    inbox
+        .next_due(at, 1)
+        .expect("due refused speed")
+        .refuse(kithara_audio::TrackFailureKind::Render);
+    track.settle_lane();
+    assert_consumed_speed_twice(&track, 1.75);
+}
+
+#[kithara::test]
+fn speed_projection_tracks_frame_segment_and_initial_rate() {
+    let (mut track, _inbox) = prepared_track();
+    track.segment.speed = 1.25;
+    track
+        .send_lane(
+            LaneCommand::SetSpeed(SpeedCurve::Ramp {
+                to: 2.0,
+                frames: std::num::NonZeroU64::new(40).expect("ramp length"),
+            }),
+            When::At(LaneFrame {
+                segment: track.segment.id,
+                frame: 0,
+            }),
+        )
+        .expect("relative ramp");
+    assert_consumed_speed_twice(&track, 1.25);
+    track.status = TrackStatus::Playing { since: frame(0) };
+    track.mark = Some(SlotMark {
+        session: frame(20),
+        lane: LaneFrame {
+            segment: track.segment.id,
+            frame: 20,
+        },
+        position: Duration::from_micros(20),
+    });
+    assert_consumed_speed_twice(&track, 1.625);
+    track.select_segment(Segment::issued(
+        track.segment.id.next(),
+        track.segment.origin,
+        track.segment.speed,
+    ));
+    track.mark.as_mut().expect("consumed mark").lane.segment = track.segment.id;
+    assert_consumed_speed_twice(&track, 1.25);
+    track.segment.speed = 1.5;
+    assert_consumed_speed_twice(&track, 1.5);
+}
+
+#[kithara::test]
+fn speed_projection_preserves_future_jump_overflow_after_declick_changes() {
+    let (mut track, _inbox) = prepared_track();
+    track.geometry.declick = FrameCount::new(0);
+    track
+        .send_lane(
+            LaneCommand::Jump { to: Duration::ZERO },
+            When::At(LaneFrame {
+                segment: track.segment.id,
+                frame: u64::MAX,
+            }),
+        )
+        .expect("future jump");
+    assert_consumed_speed_twice(&track, 1.0);
+    track.geometry.declick = FrameCount::new(1);
+    for _ in 0..2 {
+        assert!(matches!(track.consumed_speed(), Err(PlayError::Untimed)));
+    }
+    track.geometry.declick = FrameCount::new(0);
+    assert_consumed_speed_twice(&track, 1.0);
+}
+
 #[kithara::test]
 #[case::constant(SpeedCurve::Constant(1.75), 1.75)]
 #[case::approach(SpeedCurve::Approach(kithara_signal::ExponentialApproach::new(1.5, 2.0, 100.0).expect("approach")), (2.0 - 0.5 * (-0.1_f64).exp()).to_f32().expect("finite approach speed"))]
@@ -27,7 +183,7 @@ fn consumed_speed_preserves_the_origin_needed_by_each_curve(
             .send_lane(
                 LaneCommand::SetSpeed(curve),
                 When::At(LaneFrame {
-                    segment: track.segment,
+                    segment: track.segment.id,
                     frame: at,
                 }),
             )
@@ -37,22 +193,19 @@ fn consumed_speed_preserves_the_origin_needed_by_each_curve(
         .send_lane(
             LaneCommand::SetSpeed(SpeedCurve::Constant(3.5)),
             When::At(LaneFrame {
-                segment: track.segment,
+                segment: track.segment.id,
                 frame: 15,
             }),
         )
         .expect("accepted before rejection");
     track
         .lane_commands
-        .iter_mut()
-        .find(|operation| operation.seq == rejected)
-        .expect("recorded rejected curve")
-        .verdict = Some(Err(Rejection::Stale));
+        .retain(|operation| operation.seq != rejected);
     track.status = TrackStatus::Playing { since: frame(0) };
     track.mark = Some(SlotMark {
         session: frame(20),
         lane: LaneFrame {
-            segment: track.segment,
+            segment: track.segment.id,
             frame: 20,
         },
         position: Duration::from_millis(20),
@@ -82,23 +235,23 @@ async fn load_track_propagates_host_sample_rate() {
         ))
         .build();
     let output = crate::SessionOutputView::new(rate);
-    let config = ResourceConfig::for_src(ResourceSrc::Path(path))
+    let config = ResourceConfig::<TestPools>::for_src(ResourceSrc::Path(path))
         .store(
             AssetStore::builder(pools)
                 .backend(kithara_assets::StorageBackend::Memory)
                 .build(),
         )
         .build();
-    let prepared = prep
-        .prepare(config, &output.get())
+    let (_, load) = prep
+        .prepare(
+            config,
+            &output.get(),
+            Box::new(AudioObserverSlot::default().relay()),
+        )
         .expect("prepared source");
     let mut rig = DeckRig::new(DeckMixerConfig::default()).expect("deck scope");
     let loaded = rig
-        .load_fixture(
-            &prep.worker,
-            ResourceLoad::new(prepared, Box::new(AudioObserverSlot::default().relay())),
-            Duration::ZERO,
-        )
+        .load_fixture(&prep.worker, load, Duration::ZERO)
         .await
         .expect("worker opened source");
     assert_eq!(loaded.opened.pcm.spec().sample_rate.get(), host_rate);
@@ -129,17 +282,13 @@ fn consumed_speed_matches_the_full_piecewise_schedule() {
                 .send_lane(
                     LaneCommand::SetSpeed(curve.clone()),
                     When::At(LaneFrame {
-                        segment: track.segment,
+                        segment: track.segment.id,
                         frame: at,
                     }),
                 )
                 .expect("scheduled curve");
             if index % 5 == 0 {
-                track
-                    .lane_commands
-                    .last_mut()
-                    .expect("recorded curve")
-                    .verdict = Some(Err(Rejection::Stale));
+                track.lane_commands.retain(|operation| operation.seq != seq);
             } else {
                 schedule.push((at, seq, curve));
             }
@@ -147,9 +296,9 @@ fn consumed_speed_matches_the_full_piecewise_schedule() {
         schedule.sort_by_key(|(at, seq, _)| (*at, *seq));
         track.status = TrackStatus::Playing { since: frame(0) };
         for consumed in 0..128 {
-            let base = SpeedCurve::Constant(track.segment_speed);
+            let base = SpeedCurve::Constant(track.segment.speed);
             let mut curve = &base;
-            let mut origin = f64::from(track.segment_speed);
+            let mut origin = f64::from(track.segment.speed);
             let mut start = 0;
             for (at, _, next) in schedule.iter().filter(|(at, _, _)| *at <= consumed) {
                 origin = curve_speed(curve, origin, at - start).expect("prior curve boundary");
@@ -163,16 +312,18 @@ fn consumed_speed_matches_the_full_piecewise_schedule() {
             track.mark = Some(SlotMark {
                 session: frame(consumed.to_i64().expect("consumed frame fits i64")),
                 lane: LaneFrame {
-                    segment: track.segment,
+                    segment: track.segment.id,
                     frame: consumed,
                 },
                 position: Duration::from_micros(consumed),
             });
-            assert_eq!(
-                track.consumed_speed().expect("consumed rate").to_bits(),
-                expected.to_bits(),
-                "schedule {shift} at frame {consumed}"
-            );
+            for read in 0..2 {
+                assert_eq!(
+                    track.consumed_speed().expect("consumed rate").to_bits(),
+                    expected.to_bits(),
+                    "schedule {shift} at frame {consumed}, read {read}"
+                );
+            }
         }
     }
 }

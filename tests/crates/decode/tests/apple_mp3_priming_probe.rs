@@ -42,17 +42,17 @@ fn read_enc_delay_padding(bytes: &[u8], lame_tag_off: usize) -> Option<(u32, u32
     let triple = bytes.get(s..s + 3)?;
     let val = (u32::from(triple[0]) << 16) | (u32::from(triple[1]) << 8) | u32::from(triple[2]);
     let enc_delay = val >> 12;
-    let enc_padding = val & 0xFFF;
+    let enc_padding = val & 0xfff;
     Some((enc_delay, enc_padding))
 }
 
 fn write_enc_delay(bytes: &mut [u8], lame_tag_off: usize, new_enc_delay: u32) {
     let s = lame_tag_off + 21;
     let (_, old_padding) = read_enc_delay_padding(bytes, lame_tag_off).unwrap_or((0, 0));
-    let val = ((new_enc_delay & 0xFFF) << 12) | (old_padding & 0xFFF);
-    bytes[s] = ((val >> 16) & 0xFF) as u8;
-    bytes[s + 1] = ((val >> 8) & 0xFF) as u8;
-    bytes[s + 2] = (val & 0xFF) as u8;
+    let val = ((new_enc_delay & 0xfff) << 12) | (old_padding & 0xfff);
+    bytes[s] = ((val >> 16) & 0xff) as u8;
+    bytes[s + 1] = ((val >> 8) & 0xff) as u8;
+    bytes[s + 2] = (val & 0xff) as u8;
 }
 
 /// Decode the given MP3 bytes via the chosen backend at the requested
@@ -111,18 +111,15 @@ async fn measure_leading_silence(
     timeout(Duration::from_secs(30)),
     hang_timeout_secs(1)
 )]
-#[cfg_attr(not(target_os = "android"), case::symphonia_default(DecoderBackend::Symphonia, SignalAsset::MP3_SAW_2S, saw().await))]
-#[cfg_attr(target_os = "android", case::android_default(DecoderBackend::default(), SignalAsset::MP3_SAW_2S, saw().await))]
-#[cfg_attr(not(target_os = "android"), case::symphonia_320k(DecoderBackend::Symphonia, SignalAsset::MP3_SAW_2S_320K, saw_320k().await))]
-#[cfg_attr(target_os = "android", case::android_320k(DecoderBackend::default(), SignalAsset::MP3_SAW_2S_320K, saw_320k().await))]
-#[cfg_attr(not(target_os = "android"), case::symphonia_64k(DecoderBackend::Symphonia, SignalAsset::MP3_SAW_2S_64K, saw_64k().await))]
-#[cfg_attr(target_os = "android", case::android_64k(DecoderBackend::default(), SignalAsset::MP3_SAW_2S_64K, saw_64k().await))]
-#[cfg_attr(
-    any(target_os = "macos", target_os = "ios"),
-    case::apple_default(DecoderBackend::Apple, SignalAsset::MP3_SAW_2S, saw().await),
-    case::apple_320k(DecoderBackend::Apple, SignalAsset::MP3_SAW_2S_320K, saw_320k().await),
-    case::apple_64k(DecoderBackend::Apple, SignalAsset::MP3_SAW_2S_64K, saw_64k().await)
-)]
+#[case::symphonia_default(platform = not(android), DecoderBackend::Symphonia, SignalAsset::MP3_SAW_2S, saw().await)]
+#[case::android_default(platform = android, DecoderBackend::default(), SignalAsset::MP3_SAW_2S, saw().await)]
+#[case::symphonia_320k(platform = not(android), DecoderBackend::Symphonia, SignalAsset::MP3_SAW_2S_320K, saw_320k().await)]
+#[case::android_320k(platform = android, DecoderBackend::default(), SignalAsset::MP3_SAW_2S_320K, saw_320k().await)]
+#[case::symphonia_64k(platform = not(android), DecoderBackend::Symphonia, SignalAsset::MP3_SAW_2S_64K, saw_64k().await)]
+#[case::android_64k(platform = android, DecoderBackend::default(), SignalAsset::MP3_SAW_2S_64K, saw_64k().await)]
+#[case::apple_default(platform = apple, DecoderBackend::Apple, SignalAsset::MP3_SAW_2S, saw().await)]
+#[case::apple_320k(platform = apple, DecoderBackend::Apple, SignalAsset::MP3_SAW_2S_320K, saw_320k().await)]
+#[case::apple_64k(platform = apple, DecoderBackend::Apple, SignalAsset::MP3_SAW_2S_64K, saw_64k().await)]
 async fn mp3_raw_decoder_shift_vs_reference(
     #[case] backend: DecoderBackend,
     #[case] asset: SignalAsset,
@@ -157,12 +154,9 @@ async fn mp3_raw_decoder_shift_vs_reference(
     timeout(Duration::from_secs(30)),
     hang_timeout_secs(1)
 )]
-#[cfg_attr(not(target_os = "android"), case::symphonia(DecoderBackend::Symphonia))]
-#[cfg_attr(target_os = "android", case::android(DecoderBackend::default()))]
-#[cfg_attr(
-    any(target_os = "macos", target_os = "ios"),
-    case::apple(DecoderBackend::Apple)
-)]
+#[case::symphonia(platform = not(android), DecoderBackend::Symphonia)]
+#[case::android(platform = android, DecoderBackend::default())]
+#[case::apple(platform = apple, DecoderBackend::Apple)]
 async fn mp3_decoder_reads_lame_enc_delay_or_not(
     #[case] backend: DecoderBackend,
     #[future(awt)] saw: (TestServerHelper, Vec<u8>),

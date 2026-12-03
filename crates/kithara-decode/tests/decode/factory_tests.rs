@@ -17,7 +17,7 @@ use kithara_test_utils::{
 
 type TestDecoderConfig = DecoderConfig<NoResamplerBackend, TestPools>;
 
-#[kithara::test]
+#[kithara::test(platform = all)]
 #[case::without_hint(None)]
 #[case::mp3_hint(Some("mp3"))]
 fn create_with_probe_uses_hint(#[case] hint: Option<&str>, tone_mp3: &'static [u8]) {
@@ -38,7 +38,7 @@ fn create_with_probe_uses_hint(#[case] hint: Option<&str>, tone_mp3: &'static [u
     assert!(chunk.samples.iter().all(|sample| sample.is_finite()));
 }
 
-#[kithara::test]
+#[kithara::test(platform = all)]
 fn create_from_media_info_surfaces_error_without_native_probe_fallback(tone_mp3: &'static [u8]) {
     let media_info = MediaInfo::builder()
         .maybe_codec(Some(AudioCodec::AacLc))
@@ -76,7 +76,7 @@ fn apple_mp3_decoder(
 /// A host rate that differs from the source rate must therefore be served by
 /// the codec itself, which is what a route change asks for at runtime.
 #[cfg(feature = "apple-codec-embedded-resampler")]
-#[kithara::test]
+#[kithara::test(platform = apple)]
 fn apple_fused_src_decodes_at_the_requested_host_rate(tone_mp3: &'static [u8]) {
     let media_info = MediaInfo::builder()
         .maybe_codec(Some(AudioCodec::Mp3))

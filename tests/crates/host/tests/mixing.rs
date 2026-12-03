@@ -9,7 +9,10 @@ use kithara::{
         MetronomeConfigControl, Tap,
     },
     platform::time::{self, Duration},
-    play::{PlayError, PlayWorker, PlayWorkerConfig, ResourcePrep, SessionDuckingMode},
+    play::{
+        CrossfaderGain, CurveShape, DeckMixSettingsChange, DeckParameter, DeckProgram,
+        ParameterKnot, PlayError, PlayWorker, PlayWorkerConfig, ResourcePrep, SessionDuckingMode,
+    },
     queue::{Queue, QueueConfig, QueueControl, QueueError, QueueSettings, TrackSource, Transition},
     signal::SessionFrame,
 };
@@ -47,7 +50,7 @@ const HARD_DUCKED: f32 = 0.04;
 /// More parts than a deck's ring holds between two blocks.
 const RING_OVERFILL: usize = 64;
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 async fn removing_a_non_last_offline_deck_settles_without_render_and_preserves_the_survivor(
     constant_two: Asset,
 ) {
@@ -74,7 +77,7 @@ async fn removing_a_non_last_offline_deck_settles_without_render_and_preserves_t
     harness.close().await;
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 async fn two_decks_keep_separate_effects() {
     let cut_alone = steady_level(&[assets::fixed_constant_wav_cd_fifth_1323000()], true).await;
     let other_alone = steady_level(
@@ -97,6 +100,99 @@ async fn two_decks_keep_separate_effects() {
             .all(|sample| sample.to_bits() == (cut_alone + other_alone).to_bits()),
         "deck B sounds exactly as alone beside deck A's cut: {cut_alone} + {other_alone}"
     );
+}
+
+#[kithara::test(tokio, platform = all)]
+async fn deck_fx_other_deck_is_unaffected() {
+    let halved = || crate::deck_fx::insert(0, crate::deck_fx::Curve(|sample| sample * 0.5));
+    let alone = MixHarness::new(1).await;
+    alone.fx(0, halved()).await;
+    alone
+        .play(&[assets::fixed_constant_wav_cd_fifth_1323000()])
+        .await;
+    let fx_alone = alone.steady().await[0];
+    alone.close().await;
+    let other_alone = steady_level(
+        &[assets::fixed_constant_wav_cd_three_tenths_1323000()],
+        false,
+    )
+    .await;
+    let both = MixHarness::new(2).await;
+    both.fx(0, halved()).await;
+    both.play(&[
+        assets::fixed_constant_wav_cd_fifth_1323000(),
+        assets::fixed_constant_wav_cd_three_tenths_1323000(),
+    ])
+    .await;
+    let mixed = both.steady().await;
+    both.close().await;
+    assert!(
+        mixed
+            .iter()
+            .all(|sample| sample.to_bits() == (fx_alone + other_alone).to_bits()),
+        "deck B sounds exactly as alone beside deck A's effect: {fx_alone} + {other_alone}"
+    );
+}
+
+/// Frames after the steady state a bass swap starts on, inside a block.
+const SWAP_OFFSET: u64 = 100;
+/// Frames a bass swap moves its low bands over.
+const SWAP_FRAMES: u64 = 4096;
+/// Blocks a bass swap take captures: the swap and its held end.
+const SWAP_BLOCKS: usize = 12;
+
+#[kithara::test(tokio, platform = all)]
+async fn a_bass_swap_moves_each_deck_low_band_on_its_own_program() {
+    let decks = [
+        assets::fixed_constant_wav_cd_fifth_1323000(),
+        assets::fixed_constant_wav_cd_three_tenths_1323000(),
+    ];
+    let out = bass_swap(&decks, &[true, false]).await;
+    let into = bass_swap(&decks, &[false, true]).await;
+    let both = bass_swap(&decks, &[true, true]).await;
+    let ends = |take: &[f32]| (take[0], take[take.len() - 1]);
+    let (out_start, out_end) = ends(&out);
+    let (into_start, into_end) = ends(&into);
+    assert_near(out_start, 0.2, "deck A's low band starts open");
+    assert_near(out_end, 0.0, "deck A's low band ends cut");
+    assert_near(into_start, 0.0, "deck B's low band starts cut");
+    assert_near(into_end, 0.3, "deck B's low band ends open");
+    let first = both
+        .iter()
+        .zip(out.iter().zip(&into))
+        .position(|(both, (out, into))| both.to_bits() != (out + into).to_bits());
+    assert_eq!(
+        first, None,
+        "each deck follows its own program beside the other's"
+    );
+}
+
+/// The master output of a bass swap on two decks, the first deck's low band
+/// cut from 0 dB to its minimum and the second's restored the other way over
+/// the same frames. Only the decks `playing` names sound and take their program.
+async fn bass_swap(decks: &[Asset], playing: &[bool]) -> Vec<f32> {
+    let harness = MixHarness::new(decks.len()).await;
+    let sources: Vec<_> = decks
+        .iter()
+        .zip(playing)
+        .map(|(asset, playing)| playing.then_some(asset))
+        .collect();
+    harness.play_decks(&sources).await;
+    let _ = harness.steady().await;
+    let start = harness.host.position() + SWAP_OFFSET;
+    let low = f64::from(f32::from(kithara::effects::GainDb::MIN));
+    for (deck, ends) in [[0.0, low], [low, 0.0]].into_iter().enumerate() {
+        if playing[deck] {
+            harness.swap_band(deck, start, ends).await;
+        }
+    }
+    let mut take = Vec::new();
+    for _ in 0..SWAP_BLOCKS {
+        take.extend_from_slice(&harness.render_block().await);
+    }
+    harness.close().await;
+    let offset = usize::try_from(SWAP_OFFSET).expect("offset fits usize") * CHANNELS;
+    take.split_off(offset)
 }
 
 /// The settled sample of `values` played on their own decks, the first deck's
@@ -181,6 +277,43 @@ impl MixHarness {
             .expect("the deck takes the band cut");
     }
 
+    /// Moves `deck`'s lowest EQ band linearly `from` one dB value `to` another
+    /// over [`SWAP_FRAMES`] frames from session frame `start`.
+    async fn swap_band(&self, deck: usize, start: u64, [from, to]: [f64; 2]) {
+        let player = self.players[deck].control().clone();
+        self.host
+            .run(move || {
+                let layout = player.eq_layout().expect("the deck reports its EQ layout");
+                let knot = |at: u64, db, shape| {
+                    ParameterKnot::new(
+                        SessionFrame::new(i64::try_from(at).expect("a test frame")),
+                        db,
+                        shape,
+                    )
+                    .expect("a finite dB knot")
+                };
+                let program = DeckProgram::new(
+                    DeckParameter::EqBand { band: 0, layout },
+                    vec![
+                        knot(start, from, CurveShape::LINEAR),
+                        knot(start + SWAP_FRAMES, to, CurveShape::HOLD),
+                    ],
+                )
+                .expect("a low band program");
+                player.deck_programs(vec![program])
+            })
+            .await
+            .expect("the deck takes the low band program");
+    }
+
+    async fn fx(&self, deck: usize, changes: Vec<kithara::play::DeckFxChange>) {
+        let player = self.players[deck].control().clone();
+        self.host
+            .run(move || player.fx(When::Next, changes))
+            .await
+            .expect("the deck takes the FX batch");
+    }
+
     async fn set_ducking(&self, mode: SessionDuckingMode) {
         self.host
             .with(move |host| host.set_ducking(mode))
@@ -189,15 +322,25 @@ impl MixHarness {
     }
 
     async fn play(&self, values: &[Asset]) {
-        let players: Vec<_> = self
+        self.play_decks(&values.iter().map(Some).collect::<Vec<_>>())
+            .await;
+    }
+
+    /// Plays each deck given a value; a deck given none stays empty.
+    async fn play_decks(&self, values: &[Option<&Asset>]) {
+        let (players, sources): (Vec<_>, Vec<_>) = self
             .players
             .iter()
-            .map(|player| player.control().clone())
-            .collect();
-        let sources: Vec<_> = values
-            .iter()
-            .map(|asset| TrackSource::Uri(asset_source(asset)))
-            .collect();
+            .zip(values)
+            .filter_map(|(player, asset)| {
+                asset.map(|asset| {
+                    (
+                        player.control().clone(),
+                        TrackSource::Uri(asset_source(asset)),
+                    )
+                })
+            })
+            .unzip();
         let selected = self
             .host
             .run(move || {
@@ -249,10 +392,12 @@ impl MixHarness {
         let levels = levels.to_vec();
         self.host
             .run(move || {
-                players
-                    .iter()
-                    .zip(levels)
-                    .try_for_each(|(player, level)| player.set_level(level))
+                players.iter().zip(levels).try_for_each(|(player, level)| {
+                    player.mix(
+                        When::Next,
+                        DeckMixSettingsChange::Crossfader(crossfader(level)),
+                    )
+                })
             })
             .await
     }
@@ -326,6 +471,10 @@ fn constant_unity() -> Asset {
     assets::fixed_constant_wav_cd_unity_1323000()
 }
 
+fn crossfader(level: f32) -> CrossfaderGain {
+    CrossfaderGain::checked(level).expect("fixture levels are crossfader gains")
+}
+
 fn assert_near(actual: f32, expected: f32, what: &str) {
     assert!(
         (actual - expected).abs() < TOL,
@@ -342,15 +491,19 @@ async fn a_deck_mix_shows_once_its_mixer_applies_it() {
     harness
         .host
         .run(move || {
-            control.set_volume(0.5).expect("send volume");
-            control.set_muted(true).expect("send mute");
+            control
+                .mix(When::Next, DeckMixSettingsChange::Volume(0.5.into()))
+                .expect("send volume");
+            control
+                .mix(When::Next, DeckMixSettingsChange::Muted(true))
+                .expect("send mute");
         })
         .await;
-    assert_eq!(player.volume(), 1.0);
-    assert!(!player.is_muted());
+    assert_eq!(f32::from(player.mix_settings().volume()), 1.0);
+    assert!(!player.mix_settings().muted());
     harness.render_block().await;
-    assert_eq!(player.volume(), 0.5);
-    assert!(player.is_muted());
+    assert_eq!(f32::from(player.mix_settings().volume()), 0.5);
+    assert!(player.mix_settings().muted());
     assert!(matches!(
         events.try_recv().expect("volume event").event,
         kithara::play::PlayerEvent::VolumeChanged { volume: 0.5 }
@@ -359,14 +512,6 @@ async fn a_deck_mix_shows_once_its_mixer_applies_it() {
         events.try_recv().expect("mute event").event,
         kithara::play::PlayerEvent::MuteChanged { muted: true }
     ));
-    let control = player.clone();
-    let error = harness.host.run(move || control.set_level(2.0)).await;
-    assert!(matches!(
-        error,
-        Err(QueueError::Play(PlayError::MixLevel { level: 2.0 }))
-    ));
-    harness.render_block().await;
-    assert_eq!(player.volume(), 0.5);
     harness.close().await;
 }
 
@@ -411,14 +556,12 @@ async fn an_eq_layout_and_gain_show_once_the_mixer_applies_them() {
     harness.close().await;
 }
 
-#[kithara::test(native, tokio, timeout(Duration::from_secs(60)))]
+#[kithara::test(native, tokio, timeout(Duration::from_secs(60)), platform = all)]
 #[case::two(vec![constant_four(), constant_two()], &[0.4, 0.2], &[0.5, 0.25], "two-player sum")]
-#[case::four(
-    vec![constant_four(), constant_three(), constant_two(), constant_quiet()],
+#[case::four(vec![constant_four(), constant_three(), constant_two(), constant_quiet()],
     &[0.4, 0.3, 0.2, 0.1],
     &[0.5, 0.5, 0.25, 0.25],
-    "four-player sum"
-)]
+    "four-player sum")]
 async fn players_render_exact_weighted_sum(
     #[case] sources: Vec<Asset>,
     #[case] values: &[f32],
@@ -434,7 +577,7 @@ async fn players_render_exact_weighted_sum(
     harness.close().await;
 }
 
-#[kithara::test(native, tokio, timeout(Duration::from_secs(60)))]
+#[kithara::test(native, tokio, timeout(Duration::from_secs(60)), platform = all)]
 async fn zeroed_players_are_silent_and_gains_are_independent(
     constant_four: Asset,
     constant_three: Asset,
@@ -452,7 +595,7 @@ async fn zeroed_players_are_silent_and_gains_are_independent(
     harness.close().await;
 }
 
-#[kithara::test(native, tokio, timeout(Duration::from_secs(60)))]
+#[kithara::test(native, tokio, timeout(Duration::from_secs(60)), platform = all)]
 async fn limiter_holds_the_ceiling_when_players_overload_the_sum() {
     let values = [(); 4].map(|()| constant_unity());
     let levels = [1.0_f32; 4];
@@ -492,7 +635,7 @@ async fn limiter_holds_the_ceiling_when_players_overload_the_sum() {
     harness.close().await;
 }
 
-#[kithara::test(native, tokio, timeout(Duration::from_secs(60)))]
+#[kithara::test(native, tokio, timeout(Duration::from_secs(60)), platform = all)]
 async fn sub_threshold_mix_passes_through_untouched(constant_four: Asset) {
     let harness = MixHarness::new(1).await;
     harness.apply(&[1.0]).await.expect("apply mix");
@@ -513,7 +656,7 @@ async fn sub_threshold_mix_passes_through_untouched(constant_four: Asset) {
     harness.close().await;
 }
 
-#[kithara::test(native, tokio, timeout(Duration::from_secs(60)))]
+#[kithara::test(native, tokio, timeout(Duration::from_secs(60)), platform = all)]
 async fn single_player_without_a_mix_is_unchanged(constant_four: Asset) {
     let harness = MixHarness::new(1).await;
     harness.play(&[constant_four]).await;
@@ -525,30 +668,7 @@ async fn single_player_without_a_mix_is_unchanged(constant_four: Asset) {
     harness.close().await;
 }
 
-#[kithara::test(native, tokio, timeout(Duration::from_secs(60)))]
-async fn rejected_mix_changes_no_rendered_gain(constant_four: Asset, constant_two: Asset) {
-    let values = [constant_four, constant_two];
-    let harness = MixHarness::new(values.len()).await;
-    harness.apply(&[0.5, 0.25]).await.expect("apply mix");
-    harness.play(&values).await;
-
-    let expected = 0.4 * 0.5 + 0.2 * 0.25;
-    assert_near(harness.steady_peak().await, expected, "baseline mix");
-
-    let err = harness
-        .apply(&[0.5, 2.0])
-        .await
-        .expect_err("invalid level must be rejected");
-    assert!(matches!(err, QueueError::Play(PlayError::MixLevel { .. })));
-    assert_near(
-        harness.steady_peak().await,
-        expected,
-        "rejected mix changed a gain",
-    );
-    harness.close().await;
-}
-
-#[kithara::test(native, tokio, timeout(Duration::from_secs(60)))]
+#[kithara::test(native, tokio, timeout(Duration::from_secs(60)), platform = all)]
 async fn a_mix_level_outlives_clearing_the_deck(constant_four: Asset) {
     let harness = MixHarness::new(1).await;
     harness.play(std::slice::from_ref(&constant_four)).await;
@@ -570,7 +690,7 @@ async fn a_mix_level_outlives_clearing_the_deck(constant_four: Asset) {
 }
 
 /// Closing a player silences its deck though the Host still holds it.
-#[kithara::test(native, tokio, timeout(Duration::from_secs(60)))]
+#[kithara::test(native, tokio, timeout(Duration::from_secs(60)), platform = all)]
 async fn closing_a_playing_deck_silences_it(constant_four: Asset) {
     let harness = MixHarness::new(1).await;
     harness.play(&[constant_four]).await;
@@ -592,7 +712,7 @@ async fn closing_a_playing_deck_silences_it(constant_four: Asset) {
 
 /// A deck that refuses the clear a close sends keeps its player open and
 /// playing, so a later close still silences it.
-#[kithara::test(native, tokio, timeout(Duration::from_secs(60)))]
+#[kithara::test(native, tokio, timeout(Duration::from_secs(60)), platform = all)]
 async fn a_refused_close_leaves_the_player_open(constant_four: Asset) {
     let harness = MixHarness::new(1).await;
     harness.play(&[constant_four]).await;
@@ -633,7 +753,7 @@ async fn a_refused_close_leaves_the_player_open(constant_four: Asset) {
 
 /// Removing every item takes effect only when the deck takes the clear: a
 /// refused clear leaves the player its track and the deck playing it.
-#[kithara::test(native, tokio, timeout(Duration::from_secs(60)))]
+#[kithara::test(native, tokio, timeout(Duration::from_secs(60)), platform = all)]
 async fn a_refused_clear_keeps_the_track_the_deck_plays(constant_four: Asset) {
     let harness = MixHarness::new(1).await;
     harness.play(&[constant_four]).await;
@@ -675,14 +795,14 @@ async fn a_refused_clear_keeps_the_track_the_deck_plays(constant_four: Asset) {
     harness.close().await;
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, platform = all)]
 async fn session_mix_does_not_mirror_player_content_volume(constant_four: Asset) {
     let harness = MixHarness::new(1).await;
     harness.play(&[constant_four]).await;
     harness.apply(&[0.5]).await.expect("apply mix");
 
     assert_eq!(
-        harness.players[0].volume(),
+        f32::from(harness.players[0].mix_settings().volume()),
         1.0,
         "session mix must not mirror player content volume"
     );
@@ -691,7 +811,7 @@ async fn session_mix_does_not_mirror_player_content_volume(constant_four: Asset)
 
 /// Ducking set for a frame inside a block leaves every frame of the block
 /// before it as it was and lowers the output after it.
-#[kithara::test(native, tokio, timeout(Duration::from_secs(60)))]
+#[kithara::test(native, tokio, timeout(Duration::from_secs(60)), platform = all)]
 async fn ducking_set_for_a_frame_inside_a_block_leaves_the_frames_before_it_alone(
     constant_four: Asset,
 ) {
@@ -732,7 +852,7 @@ async fn ducking_set_for_a_frame_inside_a_block_leaves_the_frames_before_it_alon
 /// Ducking lowers the whole session output to its share, `Soft` 16 dB and
 /// `Hard` 28 dB down, under the Host metronome, and `Off` restores the
 /// undocked level on a playing session.
-#[kithara::test(native, tokio, timeout(Duration::from_secs(60)))]
+#[kithara::test(native, tokio, timeout(Duration::from_secs(60)), platform = all)]
 async fn ducking_lowers_and_restores_the_session_output(sine_440_long: Vec<f32>) {
     let segment_samples = TAKE_BLOCKS * BLOCK_FRAMES * CHANNELS;
     let tone: Vec<f32> = sine_440_long.into_iter().step_by(CHANNELS).collect();

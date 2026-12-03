@@ -16,8 +16,9 @@ use kithara::{
             task,
         },
     },
-    play::{BpmInfo, DjEvent, EngineEvent, MediaTime, PlayerEvent, SessionEvent},
-    prelude::EngineLoadSnapshot,
+    play::{
+        BpmInfo, DjEvent, EngineEvent, EngineLoadSnapshot, MediaTime, PlayerEvent, SessionEvent,
+    },
     queue::{QueueEvent, TrackEntry, TrackStatus},
     stream::AudioCodec,
 };
@@ -78,7 +79,7 @@ impl UiState {
     pub(crate) fn new(queue: &AppQueueControl) -> Self {
         let tracks = queue.tracks();
         let current_track_index = tracks.first().map(|_| 0usize);
-        let track_name = tracks.first().map(caption).unwrap_or_default();
+        let track_name = tracks.first().map_or_else(Default::default, caption);
         let beat_marks = empty_marks();
         let downbeat_marks = empty_marks();
 
@@ -94,7 +95,7 @@ impl UiState {
             playing: queue.is_playing(),
             position: queue.position_seconds().unwrap_or(0.0),
             duration: queue.duration_seconds().unwrap_or(0.0),
-            volume: queue.volume(),
+            volume: f32::from(queue.mix_settings().volume()),
             speed: queue.default_rate(),
             analysis: None,
             unready_ranges: Arc::default(),
@@ -139,7 +140,10 @@ impl UiState {
             let seconds = raw.duration.unwrap_or(self.duration);
             return Some(Marks {
                 beats: seconds_to_fractions(raw.beats.iter().map(|beat| beat.at), seconds),
-                downbeats: seconds_to_fractions(raw.downbeats.iter().map(|beat| beat.at), seconds),
+                downbeats: seconds_to_fractions(
+                    grid.geometry().downbeats().iter().map(|beat| beat.at),
+                    seconds,
+                ),
             });
         }
         let analysis = artifacts.analysis()?;
@@ -315,11 +319,13 @@ impl StateController {
         let queue = &self.queue;
         let abr = queue.current_abr_handle();
         let current_variant = abr.as_ref().and_then(AbrHandle::current_variant);
-        let variants = abr.as_ref().map(AbrHandle::variants).unwrap_or_default();
+        let variants = abr
+            .as_ref()
+            .map_or_else(Default::default, AbrHandle::variants);
         let mode = abr.as_ref().and_then(AbrHandle::mode);
         let mut st = self.state.lock();
         st.playing = queue.is_playing();
-        st.volume = queue.volume();
+        st.volume = f32::from(queue.mix_settings().volume());
         st.speed = queue.default_rate();
         st.position = position;
         st.duration = duration;

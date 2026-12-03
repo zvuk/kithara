@@ -46,22 +46,6 @@ impl RegionBudget {
         self.reclaimers.slots.set(reclaimers)
     }
 
-    pub(crate) fn release(&self, amount: usize) {
-        if amount > 0 {
-            let _ = self.counter.release(amount, "buffer region");
-        }
-    }
-
-    pub(crate) fn reserve(&self, amount: usize) -> Result<Reservation<'_>, BudgetSnapshot> {
-        if amount > 0 {
-            self.counter.try_acquire(amount)?;
-        }
-        Ok(Reservation {
-            amount,
-            budget: self,
-        })
-    }
-
     pub(crate) fn reclaim(&self, target: usize) -> usize {
         if target == 0 {
             return 0;
@@ -85,6 +69,22 @@ impl RegionBudget {
             }
         }
         released
+    }
+
+    pub(crate) fn release(&self, amount: usize) {
+        if amount > 0 {
+            let _ = self.counter.release(amount, "buffer region");
+        }
+    }
+
+    pub(crate) fn reserve(&self, amount: usize) -> Result<Reservation<'_>, BudgetSnapshot> {
+        if amount > 0 {
+            self.counter.try_acquire(amount)?;
+        }
+        Ok(Reservation {
+            amount,
+            budget: self,
+        })
     }
 
     pub(crate) fn same_region(&self, other: &Self) -> bool {
@@ -163,7 +163,7 @@ mod tests {
         }
     }
 
-    #[kithara::test]
+    #[kithara::test(miri)]
     fn underflow_release_keeps_the_charge() {
         let counter = BudgetCounter::new(16);
         counter
@@ -174,7 +174,7 @@ mod tests {
         assert_eq!(counter.current(), 8);
     }
 
-    #[kithara::test]
+    #[kithara::test(miri)]
     fn region_reclaims_the_exact_deficit_and_rotates_the_first_slot() {
         let budget = RegionBudget::new(1);
         let first = Arc::new(RecordingReclaimer::default());

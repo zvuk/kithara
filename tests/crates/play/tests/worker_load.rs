@@ -10,7 +10,6 @@ use kithara::{
         DispatcherProtocol, LoadRefusal, PlayWorker, PlayWorkerConfig, ResourceConfig,
         ResourceLoad, ResourceSrc,
     },
-    sync::SpeedCurve,
     warp::WarpConfig,
 };
 use kithara_command::{Batch, ChannelConfig, Outcome, Receipt, Rejection, Sender, When, channel};
@@ -25,7 +24,7 @@ fn opened(trace: &Scope) -> usize {
     trace.events_of("source_opened").len()
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(30)))]
+#[kithara::test(tokio, timeout(Duration::from_secs(30)), platform = all)]
 async fn a_load_opens_its_source_once_and_a_load_past_capacity_opens_nothing(
     temp_dir: TestTempDir,
 ) {
@@ -105,7 +104,7 @@ async fn a_load_opens_its_source_once_and_a_load_past_capacity_opens_nothing(
     assert_eq!(opened(&trace), 2, "the next load opens its own source");
 }
 
-type Loads = DispatcherProtocol<ResourceLoad<TestPools>>;
+type Loads = DispatcherProtocol<ResourceLoad>;
 
 /// A one-load batch opening a local MP3 from its own file under `dir`.
 fn load(worker: &PlayWorker<TestPools>, dir: &TestTempDir, name: &str) -> Batch<Loads> {
@@ -116,21 +115,25 @@ fn load(worker: &PlayWorker<TestPools>, dir: &TestTempDir, name: &str) -> Batch<
         })
         .build();
     let warp = WarpConfig::builder().build();
-    let start = LaneStart {
-        speed: SpeedCurve::Constant(warp.speed()),
-        keylock: warp.keylock(),
-        backend: warp.backend(),
-    };
-    let config = ResourceConfig::for_src(ResourceSrc::Path(path))
+    let start = LaneStart::new(warp.speed(), warp.controls());
+    let config = ResourceConfig::<TestPools>::for_src(ResourceSrc::Path(path))
         .store(store)
-        .worker(worker.clone())
-        .warp(warp)
         .build();
     Batch {
         basis: Vec::new(),
         commands: vec![DispatcherCommand::Load(Box::new(LoadRequest {
             class: ServiceClass::Warm,
-            item: ResourceLoad::new(config, Box::new(AudioObserverSlot::default().relay())),
+            item: kithara::play::ResourcePrep::builder()
+                .worker(worker.clone())
+                .warp(warp)
+                .build()
+                .prepare(
+                    config,
+                    &kithara::play::mock::output(None).get(),
+                    Box::new(AudioObserverSlot::default().relay()),
+                )
+                .expect("prepared source load")
+                .1,
             position: Duration::ZERO,
             start,
             inbox: worker.lane_channel().1,
@@ -156,7 +159,7 @@ async fn answered(sender: &mut Sender<Loads>) -> Receipt<Loads> {
     receipt
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(30)))]
+#[kithara::test(tokio, timeout(Duration::from_secs(30)), platform = all)]
 async fn the_dispatcher_opens_each_load_once_and_answers_a_load_past_capacity_for_capacity(
     temp_dir: TestTempDir,
 ) {
@@ -233,7 +236,7 @@ async fn the_dispatcher_opens_each_load_once_and_answers_a_load_past_capacity_fo
 /// The worker refills every deck's ring, and a ring drains while its worker
 /// waits for a CPU, so the worker asks the OS to run it ahead of ordinary work.
 /// Whether the OS grants that is the machine's policy, not the worker's.
-#[kithara::test(tokio, flash(false), timeout(Duration::from_secs(30)))]
+#[kithara::test(tokio, flash(false), timeout(Duration::from_secs(30)), platform = all)]
 async fn the_play_worker_asks_the_os_to_schedule_it_as_an_audio_feed() {
     let trace = usdt_trace::scope();
     let _worker = PlayWorker::new(PlayWorkerConfig::builder(pools()).build());
@@ -248,8 +251,7 @@ async fn the_play_worker_asks_the_os_to_schedule_it_as_an_audio_feed() {
     drop(trace);
 }
 
-#[cfg(not(target_os = "android"))]
-#[kithara::test(native, tokio, timeout(Duration::from_secs(30)))]
+#[kithara::test(native, tokio, timeout(Duration::from_secs(30)), platform = not(android))]
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
 async fn a_nonzero_initial_media_load_reaches_its_raw_source_target_without_reopening() {
     use std::num::NonZeroU32;
@@ -276,7 +278,7 @@ async fn a_nonzero_initial_media_load_reaches_its_raw_source_target_without_reop
         dispatcher: &mut Sender<Loads>,
         output: &OutputSnapshot,
         now: SessionFrame,
-        run: impl FnOnce(&mut Outbox<'_, TestPools>) -> R,
+        run: impl FnOnce(&mut Outbox<'_>) -> R,
     ) -> R {
         let deck = mixer.ends.snapshot.read();
         let mut scope = mixer.ring.scope(mixer.scope).expect("live mixer scope");
@@ -315,7 +317,6 @@ async fn a_nonzero_initial_media_load_reaches_its_raw_source_target_without_reop
             .backend(StorageBackend::Memory)
             .build(),
     )
-    .worker(worker.clone())
     .host_sample_rate(rate)
     .events(bus)
     .decoder(
@@ -325,7 +326,17 @@ async fn a_nonzero_initial_media_load_reaches_its_raw_source_target_without_reop
             .build(),
     )
     .build();
-    let item = ResourceLoad::new(config, Box::new(AudioObserverSlot::default().relay()));
+    let item = kithara::play::ResourcePrep::builder()
+        .worker(worker.clone())
+        .gapless_mode(GaplessMode::MediaOnly)
+        .build()
+        .prepare(
+            config,
+            &SessionOutputView::new(rate).get(),
+            Box::new(AudioObserverSlot::default().relay()),
+        )
+        .expect("prepared source load")
+        .1;
     let (mut dispatcher, inbox) = channel::<Loads>(ChannelConfig::builder().build());
     let _driver = worker
         .start_dispatcher(inbox)
@@ -335,7 +346,7 @@ async fn a_nonzero_initial_media_load_reaches_its_raw_source_target_without_reop
     let mut mixer =
         mock::MixerRig::new(DeckMixerConfig::default(), shape, worker.pools()).expect("real mixer");
     let slot = Slot::new(0);
-    let mut player = PlayerImpl::<TestPools>::new(PlayerConfig {
+    let mut player = PlayerImpl::new(PlayerConfig {
         item: TrackId::allocate(),
         slot: Some(slot),
         settings: TrackSettings::default(),
@@ -530,8 +541,7 @@ async fn a_nonzero_initial_media_load_reaches_its_raw_source_target_without_reop
     );
 }
 
-#[cfg(not(target_os = "android"))]
-#[kithara::test(native, tokio, timeout(Duration::from_secs(30)))]
+#[kithara::test(native, tokio, timeout(Duration::from_secs(30)), platform = not(android))]
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
 async fn a_nonzero_initial_hls_load_returns_while_its_segment_is_pending_and_admits_only_real_pcm()
 {
@@ -571,11 +581,7 @@ async fn a_nonzero_initial_hls_load_returns_while_its_segment_is_pending_and_adm
                     class: ServiceClass::Warm,
                     item: initial_hls::ObservedLoad { item, returned },
                     position: target,
-                    start: LaneStart {
-                        speed: SpeedCurve::Constant(warp.speed()),
-                        keylock: warp.keylock(),
-                        backend: warp.backend(),
-                    },
+                    start: LaneStart::new(warp.speed(), warp.controls()),
                     inbox: lane_inbox,
                 }))],
             },
@@ -705,7 +711,7 @@ mod initial_hls {
     };
 
     pub(super) struct ObservedLoad {
-        pub(super) item: ResourceLoad<TestPools>,
+        pub(super) item: ResourceLoad,
         pub(super) returned: oneshot::Sender<()>,
     }
 
@@ -719,8 +725,8 @@ mod initial_hls {
     }
 
     impl Open for ObservedLoad {
-        type Opened = <ResourceLoad<TestPools> as Open>::Opened;
-        type Lane = <ResourceLoad<TestPools> as Open>::Lane;
+        type Opened = <ResourceLoad as Open>::Opened;
+        type Lane = <ResourceLoad as Open>::Lane;
 
         async fn open(
             self,
@@ -801,14 +807,13 @@ mod initial_hls {
         path: &Path,
         rate: NonZeroU32,
         bus: EventBus,
-    ) -> ResourceLoad<TestPools> {
+    ) -> ResourceLoad {
         let config: ResourceConfig<TestPools> = ResourceConfig::for_src(
             ResourceSrc::parse(hls.master_url().as_str()).expect("HLS master URL"),
         )
         .store(kithara_integration_tests::disk_asset_store(path))
         .downloader(create_test_downloader())
         .initial_abr_mode(AbrMode::manual(0))
-        .worker(worker.clone())
         .host_sample_rate(rate)
         .events(bus)
         .decoder(
@@ -818,7 +823,17 @@ mod initial_hls {
                 .build(),
         )
         .build();
-        ResourceLoad::new(config, Box::new(AudioObserverSlot::default().relay()))
+        kithara::play::ResourcePrep::builder()
+            .worker(worker.clone())
+            .gapless_mode(GaplessMode::Disabled)
+            .build()
+            .prepare(
+                config,
+                &kithara::play::SessionOutputView::new(rate).get(),
+                Box::new(AudioObserverSlot::default().relay()),
+            )
+            .expect("prepared source load")
+            .1
     }
 
     pub(super) fn assert_held_events(events: &mut EventReceiver<AudioEvent>) {

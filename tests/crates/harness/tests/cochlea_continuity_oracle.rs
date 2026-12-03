@@ -3,10 +3,12 @@
 use cochlea_features::{Audio as CochleaAudio, SegmentOpts, segment_timeline};
 use kithara::{
     platform::time::{Duration, WallInstant},
+    play::TrackSettingsChange,
     queue::TrackSource,
     warp::{StretchKind, WarpConfig},
 };
 use kithara_integration_tests::{
+    audio_artifact::{AudioArtifactTap, artifact_label},
     cochlea::{marked_rhythm_markers, synchronization_failures},
     offline::{OfflinePlayer, OfflinePlayerOptions, append_source_loaded, asset_source},
 };
@@ -36,7 +38,7 @@ async fn render_tempo_control(
         .with_queue(move |player| {
             if !live_rate {
                 player
-                    .set_default_rate((played_bpm / 120.0).as_())
+                    .configure_track(TrackSettingsChange::Speed((played_bpm / 120.0).as_()))
                     .expect("control playback rate");
             }
             let id = player.append(deck).expect("append tempo control");
@@ -56,7 +58,9 @@ async fn render_tempo_control(
         .await;
     if live_rate {
         harness
-            .with_queue(move |player| player.set_default_rate((played_bpm / 120.0).as_()))
+            .with_queue(move |player| {
+                player.configure_track(TrackSettingsChange::Speed((played_bpm / 120.0).as_()))
+            })
             .await
             .expect("live playback rate");
     }
@@ -74,6 +78,11 @@ async fn render_tempo_control(
     }
     captured.truncate(capture_frames * usize::from(CHANNELS));
     harness.close().await;
+    if let Some(mut artifact) = AudioArtifactTap::from_env(&artifact_label(), sample_rate, CHANNELS)
+        .expect("tempo control artifact")
+    {
+        artifact.push(&captured);
+    }
     captured
 }
 
@@ -139,18 +148,6 @@ async fn tempo_oracle_distinguishes_a_decorated_capture(
     #[case] accepted: bool,
 ) {
     let capture = render_tempo_control(sample_rate, played_bpm, true, false).await;
-    let failures = synchronization_failures(
-        "decorated tempo control",
-        &[&capture],
-        CHANNELS,
-        sample_rate,
-        127.0,
-    );
-    assert_eq!(
-        failures.is_empty(),
-        accepted,
-        "{played_bpm} BPM at {sample_rate}: {failures:?}"
-    );
     if accepted {
         let shifted = [vec![0.0; usize::from(CHANNELS)], capture.clone()].concat();
         let failures = synchronization_failures(
@@ -163,10 +160,28 @@ async fn tempo_oracle_distinguishes_a_decorated_capture(
         assert!(
             failures
                 .iter()
+                .all(|failure| failure == "one frame: beat phase spread is 1 frame"),
+            "{played_bpm} BPM at {sample_rate}: {failures:?}"
+        );
+        assert!(
+            failures
+                .iter()
                 .any(|failure| failure.contains("beat phase spread is 1 frame")),
             "{failures:?}"
         );
     } else {
+        let failures = synchronization_failures(
+            "decorated tempo control",
+            &[&capture],
+            CHANNELS,
+            sample_rate,
+            127.0,
+        );
+        assert_eq!(
+            failures.is_empty(),
+            accepted,
+            "{played_bpm} BPM at {sample_rate}: {failures:?}"
+        );
         assert!(
             failures.iter().any(|failure| failure.contains("tempo")),
             "wrong-rate decorated control must fail its tempo measurement: {failures:?}"

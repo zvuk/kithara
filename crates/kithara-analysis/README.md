@@ -14,65 +14,91 @@
 
 # kithara-analysis
 
-Progressive per-track waveform and beat analysis over decoded source audio.
+Progressive per-track waveform, beat and musical key analysis over decoded
+source audio.
 It accepts both a dedicated `AudioReader` and already-decoded chunks through
 `AudioObserver`, so playback warms the same analysis pass without decoding its
 source twice. It owns analysis state, scheduling, DSP, and pure versioned bytes;
-the source reader remains in `kithara-audio` and cache I/O/policy remains in the
-consumer (currently `kithara-app`).
+the source reader remains in `kithara-audio` and caching results is the
+application's job.
+
+## Usage
+
+`audio` is a track opened with `kithara_audio::Audio::prepare`; the worker
+decodes it once and reports the analysis it was asked for.
+
+```rust,no_run
+use kithara_analysis::{
+    AnalysisDemand, AnalysisOutcome, AnalysisWorker, AnalysisWorkerConfig, AnalyzerBuilder,
+};
+use kithara_audio::{AudioRead, AudioReader};
+use kithara_bufpool::{OverallBudget, Pool, PoolConfig, PoolSlot};
+use kithara_resampler::NoResamplerBackend;
+use std::num::NonZeroU32;
+
+#[derive(Pool)]
+struct AnalysisPools {
+    samples: PoolSlot<f32>,
+}
+
+async fn waveform_buckets(audio: Box<dyn AudioReader>) -> Result<usize, Box<dyn std::error::Error>> {
+    let pools = AnalysisPools::builder(OverallBudget(16 * 1024 * 1024))
+        .samples(PoolConfig::builder().max_buffers(64).build())
+        .build()?;
+    let builder = AnalyzerBuilder::<NoResamplerBackend, _>::new(pools).with_waveform(NonZeroU32::MIN);
+    let worker = AnalysisWorker::new(AnalysisWorkerConfig::for_builder(builder).build());
+    let rate = audio.spec().sample_rate;
+    let (_updates, _ingress, done) =
+        worker.analyze(audio, "track-1".into(), rate, 0, AnalysisDemand::WAVEFORM)?;
+    let AnalysisOutcome::Complete(progress) = done.outcome().await else {
+        return Ok(0);
+    };
+    Ok(progress.analysis().waveform().map_or(0, |waveform| waveform.len()))
+}
+```
 
 ## Key Types
 
 - `AnalyzerBuilder` / `AnalysisWorkerConfig` / `AnalysisWorker` — configure
   analysis and run progressive per-track passes on a domain dispatcher.
+  `with_key()` turns on the key estimate.
 - `AnalysisProducer` — non-blocking decoded-chunk ingress for an open pass.
 - `TrackAnalysis` — self-contained published snapshot: token, revision, source
-  axis, coverage, fingerprint, waveform, and beat artifact.
+  axis, coverage, fingerprint, waveform, beat artifact, and key estimate
+  (`KeyEstimate` from `kithara-key`, final once the snapshot is settled).
 - `Waveform` / `BeatArtifact` — analysis artifacts with versioned byte codecs.
 - `BlobError` - format, corruption, and pooled restore errors from the artifact
   and composite byte codecs.
 
 ## Features
 
-<table>
+- `analysis-waveform` (default) — three-band waveform analyzer.
+- `analysis-beat` (default) — beat-analysis pass; pick a detector with
+  `beat-dsp` (no model) or `beat-nn` (neural network). `beat-nn-small`,
+  `beat-nn-full`, `beat-nn-full-int8` embed a model; `beat-cuda` runs it on
+  CUDA.
+- `symphonia` (default), `apple`, `android`, `webcodecs`, `fdk-aac` — decoder
+  for the reader this crate opens.
+- `client-reqwest` (default), `client-wreq`, `tls-rustls` (default),
+  `tls-native` — HTTP and TLS.
+- `mock`, `usdt` — test mocks and USDT probes.
 
-<tr><th>Feature</th><th>Default</th><th>Effect</th></tr>
-
-<tr><td><code>default</code></td><td>yes</td><td><code>symphonia</code> + <code>client-reqwest</code> + <code>tls-rustls</code> for the supplied decoded-reader dependency closure</td></tr>
-
-<tr><td><code>analysis-waveform</code></td><td>no</td><td>Waveform analyzer on <code>kithara-dsp</code>'s FFT</td></tr>
-
-<tr><td><code>analysis-beat</code></td><td>no</td><td>Beat-analysis pipeline with a caller-selected mono resampler backend</td></tr>
-
-<tr><td><code>beat-nn</code></td><td>no</td><td>NN beat/downbeat detector backend through <code>kithara-beat</code></td></tr>
-
-<tr><td><code>beat-cuda</code></td><td>no</td><td>CUDA NN construction with a caller-owned native ONNX Runtime environment</td></tr>
-
-<tr><td><code>apple</code> / <code>android</code> / <code>webcodecs</code></td><td>no</td><td>Forward an alternate decoder backend to the supplied <code>kithara-audio</code> reader contract</td></tr>
-
-<tr><td><code>client-wreq</code> / <code>tls-native</code></td><td>no</td><td>Forward alternate network and TLS selections through the reader and watchdog dependencies</td></tr>
-
-</table>
+Either analyzer feature compiles the analysis engine: the worker, analyzers,
+resume state, `AnalysisFile` and the key estimator. A build without both
+(`default-features = false`) holds only `TrackAnalysis`, its artifacts and the
+document reader `TrackAnalysis::try_from(&[u8])`: it reads analysis documents
+and computes nothing.
 
 ## Integration
 
-`kithara-analysis` consumes `kithara-audio`'s `AudioReader`, `AudioObserver`,
-and decoded-signal values. It does not own decoder lifecycle, source readiness,
-or playback scheduling. `AnalyzerBuilder<B, S>` receives the caller's typed
-`PoolRegion<S>`; the schema must implement `HasPool<f32>`, so a missing sample
-pool is rejected at compile time. Analysis scratch and
-`kithara-resampler::MonoStream` buffers therefore compete under the same hard
-region budget as the rest of the application instead of receiving a separate
-pool. Persisting a `TrackAnalysis` through `AssetStore`, choosing cache keys,
-and eviction policy remain application responsibilities. `write_to` appends to
-caller-owned `Vec<u8>` output.
-
-With `beat-cuda`, `BeatAnalysisConfig::builder().cuda_environment(environment.clone())`
-passes the caller's SDK environment to NN detector construction. Load it once
-from the retained `BeatConfig` library path and keep the caller handle alive
-across detector replacement. The native handle is a construction resource;
-configuration documents cannot set it and analysis fingerprints exclude it.
-CPU defaults require no native environment.
+Reads decoded audio through `kithara-audio`'s `AudioReader` or observes the
+chunks playback already decodes (`AudioObserver`). Scratch buffers come from
+the caller's `PoolRegion`, so analysis shares the application's memory budget.
+Storing a `TrackAnalysis`, its cache key, and eviction are up to the
+application; `write_to` serializes it as an analysis document, and
+`TrackAnalysis::try_from(&[u8])` reads every artifact under the tag it was
+written with. With `beat-cuda`, pass the caller-owned
+ONNX Runtime environment through `BeatAnalysisConfig::builder().cuda_environment(...)`.
 
 See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-analysis) for the scheduling, ingest, waveform, and codec
 contracts.

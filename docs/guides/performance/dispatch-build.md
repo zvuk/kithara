@@ -6,7 +6,7 @@
 
 **Per-sample virtual dispatch** - hoist `dyn`/`Box<dyn>` calls to block or track granularity so the concrete impl's inner loop can inline and vectorize.
 
-```rust
+```text
 // bad: one vtable call per sample
 for x in buf.iter_mut() { *x = effect.process_sample(*x); }
 // good: one vtable call per block, monomorphic loop inside the impl
@@ -18,7 +18,7 @@ Closed sets -> `enum` + `match`; keep `dyn` only where the backend is runtime-se
 
 **Monomorphization bloat** - split a large generic fn so a tiny type-parametric shell delegates to one non-generic core; only the shell is duplicated per instantiation.
 
-```rust
+```text
 // bad: whole 500-line body monomorphized for every <D, C>
 fn run<D: Demux, C: Codec>(d: D, c: C) -> Pcm { /* 500 lines */ }
 // good: thin generic shell, one core compiled once
@@ -31,7 +31,7 @@ Relevant only to the iOS-size axis and only after `cargo llvm-lines` / `cargo bl
 
 **Recomputing statics per call** - cache registries/tables once, don't rebuild them on the hot path.
 
-```rust
+```text
 // bad: rebuild the codec registry every call
 fn registry() -> CodecRegistry { CodecRegistry::build() }
 // good
@@ -73,7 +73,7 @@ What the glob costs, measured rather than argued:
 Two things the glob reaches that a named list would not. The rebuilt sysroot under `-Z build-std` is non-workspace, so its codegen moves to 3 while `build-std-features = ["optimize_for_size"]` in `crates/kithara-ffi/.cargo/config.toml` still applies. And the TLS natives grow without any symmetric-crypto gain: their AES, ChaCha20-Poly1305 and SHA kernels are hand-written assembly (123 assembled `.S` objects in `btls-sys`, 98 in `aws-lc-sys`), and those objects are byte-identical at `-Os` and `-O3` - assembling is transliteration, not compilation. The growth is all C glue: BoringSSL `libcrypto` `__TEXT` +55%. `[profile.release.package.<name>]` beats the glob, so pinning one back is a three-line change; `build-override` does *not* beat it and cannot be used to keep build scripts cheap.
 
 Verify kernels vectorize with `cargo-show-asm`. Cargo caveat: a per-package override sets `opt-level` but *not* `lto`/`panic`.
-*tier: hot | detector: manual (Cargo.toml census) | every third-party package is at 3, including the pure-Rust DSP (`rubato`, `rustfft`, `symphonia*`) the `[profile.dev.package.*]` block names as hot. `kithara-dsp` is at 3 by name: its 206 Criterion benches run 1.54x faster (geometric mean, Mac), Apple release build CPU goes 835 -> 829 s (run-to-run noise), linked `__text` moves 2142868 -> 2142076 bytes, the `web-size` dist moves 4207 -> 4201 KiB, and `test-release` is untouched because it already builds every unit at 3. Its generic kernels still monomorphize in the calling crate and take that crate's level. The other workspace crates (`kithara-audio`, `-decode`, `-resampler`) stay at `"z"` - moving them is a separate measured change*
+*tier: hot | detector: manual (Cargo.toml census) | every third-party package is at 3, including the pure-Rust DSP (`rubato`, `rustfft`, `symphonia*`) the `[profile.dev.package.*]` block names as hot. `kithara-dsp` is at 3 by name: its 206 Criterion benches run 1.54x faster (geometric mean, Mac), Apple release build CPU goes 835 -> 829 s (run-to-run noise), linked `__text` moves 2142868 -> 2142076 bytes, the `web-size` dist moves 4207 -> 4201 KiB, and `test-release` is untouched because it already builds every unit at 3. Its generic kernels still monomorphize in the calling crate and take that crate's level. `kithara-warp` is at 3 by name too: its per-frame varispeed source kernel goes 225-263 -> 192-211 ns per output frame above unity and 31-33 -> 22-23 ns below it (Linux x86-64 release, 48 kHz stereo) at +21 KiB of `libkithara_ffi.so` `.text` (+0.17%); the window and tap bookkeeping around the `kithara-dsp` kernels otherwise outline and stay scalar. The other workspace crates (`kithara-audio`, `-decode`, `-resampler`) stay at `"z"` - moving them is a separate measured change*
 
 **wasm ships scalar** (pairs with the above) - no wasm lane enables `+simd128` and the trunk `wasm-opt` params omit `--enable-simd`.
 
@@ -86,7 +86,7 @@ rustflags = ["-C", "target-feature=+atomics,+bulk-memory,+mutable-globals,+simd1
 Also add `--enable-simd` to the `wasm-opt` params. Only pays off *with* the opt-3 fix above (opt-z otherwise defeats the autovectorizer).
 *tier: hot | detector: manual (build-config census) | present in kithara (.cargo/config.toml + kithara-ffi index.html)*
 
-**Benchmarking a binary nobody ships** - no `[profile.bench]` is defined, so `cargo bench` runs opt-3 / LTO-off / cgu=16 while the shipped artifact is opt-z / fat-LTO / cgu=1.
+**Benchmarking a binary nobody ships** - keep the benchmark profile pinned to the shipping opt-level, LTO and codegen-unit settings. The workspace now declares those settings explicitly; inspect the actual compiler commands when qualifying a result.
 
 ```toml
 # good: pin the bench profile to the shipping knobs, then assert it in CI
@@ -99,7 +99,7 @@ overflow-checks = false
 ```
 
 At opt-3 the `tests/benches/perf_audit.rs` gate can never surface the opt-z vectorization loss above.
-*tier: n/a | detector: manual (Cargo.toml census) | present in kithara (no `[profile.bench]`)*
+*tier: n/a | detector: manual (Cargo.toml and compiler-command census) | bench codegen settings match release*
 
 **Distributed `target-cpu=native`** - never on a shipped binary; pin an explicit floor matching the deploy target instead.
 

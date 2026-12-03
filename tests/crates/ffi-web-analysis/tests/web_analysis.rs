@@ -5,13 +5,14 @@ use std::{cell::RefCell, rc::Rc, sync::Once};
 use js_sys::{Array, Float32Array, Float64Array, Object, Reflect};
 use kithara::{
     platform::{
-        sync::Arc,
+        sync::{Arc, Notify},
         thread,
-        time::{Duration, sleep},
+        time::{Duration, timeout},
     },
     queue::QueueError,
 };
 use kithara_ffi::{item::AudioPlayerItem, player::AudioPlayer, types::FfiItemConfig};
+use kithara_test_utils::test::OutputStartupProbe;
 use wasm_bindgen::{JsCast, JsValue, prelude::Closure};
 use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
 use web_sys::{BroadcastChannel, MessageEvent};
@@ -19,12 +20,52 @@ use web_sys::{BroadcastChannel, MessageEvent};
 wasm_bindgen_test_configure!(run_in_browser);
 
 const SERVER_URL: &str = "http://127.0.0.1:3444";
-const CLICKS_PATH: &str = "/signal/signal_mp3_clicks126_30s.mp3";
-const POLL_MS: u64 = 50;
-const DEADLINE_MS: u64 = 30_000;
-const RESTART_SAMPLE: usize = 3;
+const CLICKS_PATH: &str = "/signal/signal_mp3_clicks126_12s.mp3";
+const DEADLINE: Duration = Duration::from_secs(30);
 
 type Events = Rc<RefCell<Vec<JsValue>>>;
+
+struct Observations {
+    diagnostics: [BroadcastObservation; 2],
+    changed: Rc<Notify>,
+}
+
+impl Observations {
+    fn new() -> Self {
+        Self {
+            diagnostics: [
+                BroadcastObservation::new("kithara-reply"),
+                BroadcastObservation::new("kithara-events"),
+            ],
+            changed: Rc::new(Notify::new()),
+        }
+    }
+
+    fn observer(&self) -> (Events, JsValue) {
+        let events: Events = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::downgrade(&events);
+        let changed = Rc::downgrade(&self.changed);
+        let observer = Closure::<dyn FnMut(JsValue)>::new(move |event| {
+            if let Some(changed) = changed.upgrade() {
+                if let Some(sink) = sink.upgrade() {
+                    sink.borrow_mut().push(event);
+                }
+                changed.notify_one();
+            }
+        });
+        (events, observer.into_js_value())
+    }
+
+    async fn until(&self, done: impl Fn() -> bool) -> bool {
+        timeout(DEADLINE, async {
+            while !done() {
+                self.changed.notified().await;
+            }
+        })
+        .await
+        .is_ok()
+    }
+}
 
 struct BroadcastObservation {
     channel: BroadcastChannel,
@@ -94,6 +135,13 @@ fn boolean(value: &JsValue, key: &str) -> bool {
     get(value, key).as_bool().expect("analysis boolean field")
 }
 
+fn has_track_event(events: &Events, kind: &str, item_id: f64) -> bool {
+    events.borrow().iter().any(|event| {
+        get(event, "kind").as_string().as_deref() == Some(kind)
+            && number(event, "item_id") == item_id
+    })
+}
+
 /// What a pass that never reached its end managed to publish, so a deadline
 /// says whether the analysis stalled at the start or merely ran out of budget.
 fn progress_report(events: &Events, diagnostics: &[BroadcastObservation; 2]) -> String {
@@ -124,28 +172,22 @@ fn revisions(events: &Events) -> Vec<f64> {
         .collect()
 }
 
-fn observed_player() -> (AudioPlayer, Events, [BroadcastObservation; 2]) {
+fn observed_player(observations: &Observations) -> (AudioPlayer, Events, Events) {
     static BINDINGS: Once = Once::new();
     BINDINGS.call_once(|| {
         thread::set_wasm_shim_name("wasm-bindgen-test");
         kithara_ffi::web::bindings::setup().expect("browser bindings initialized");
     });
-    let diagnostics = [
-        BroadcastObservation::new("kithara-reply"),
-        BroadcastObservation::new("kithara-events"),
-    ];
-    let events: Events = Rc::new(RefCell::new(Vec::new()));
     let player = AudioPlayer::new_js();
-
-    let sink = Rc::clone(&events);
-    let observer = Closure::wrap(Box::new(move |event: JsValue| {
-        sink.borrow_mut().push(event);
-    }) as Box<dyn FnMut(JsValue)>);
+    let (events, observer) = observations.observer();
     player
-        .set_analysis_observer_js(observer.as_ref().clone())
+        .set_analysis_observer_js(observer)
         .expect("analysis observer accepted");
-    observer.forget();
-    (player, events, diagnostics)
+    let (player_events, observer) = observations.observer();
+    player
+        .set_observer_js(observer)
+        .expect("player observer accepted");
+    (player, events, player_events)
 }
 
 fn clicks_url() -> String {
@@ -154,45 +196,53 @@ fn clicks_url() -> String {
 
 #[wasm_bindgen_test]
 async fn analysis_observers_ignore_other_players_tracks() {
-    let (other, other_events, _) = observed_player();
-    let (analyzed, events, diagnostics) = observed_player();
+    let observed = Observations::new();
+    let (other, other_events, other_player_events) = observed_player(&observed);
+    let (analyzed, events, analyzed_player_events) = observed_player(&observed);
     let other_id = other.append_js(clicks_url()).expect("append other item");
     let analyzed_id = analyzed
         .append_js(clicks_url())
         .expect("append analyzed item");
     assert_ne!(other_id, analyzed_id);
     assert!(
-        drive(&analyzed, &events, |_| {
-            other.item_count() == 1 && analyzed.item_count() == 1
-        })
-        .await
-        .is_some(),
+        observed
+            .until(|| {
+                has_track_event(&other_player_events, "TrackAdded", other_id)
+                    && has_track_event(&analyzed_player_events, "TrackAdded", analyzed_id)
+            })
+            .await,
         "both owners must admit their items; {}",
-        progress_report(&events, &diagnostics)
+        progress_report(&events, &observed.diagnostics)
     );
+    assert_eq!(other.item_count(), 1);
+    assert_eq!(analyzed.item_count(), 1);
     analyzed.analyze_js(analyzed_id).expect("analyze accepted");
     assert!(
-        drive(&analyzed, &events, |received| {
-            received
-                .last()
-                .is_some_and(|event| boolean(event, "settled") && boolean(event, "beatFinal"))
-        })
-        .await
-        .is_some(),
+        observed
+            .until(|| {
+                events
+                    .borrow()
+                    .last()
+                    .is_some_and(|event| boolean(event, "settled") && boolean(event, "beatFinal"))
+            })
+            .await,
         "the analyzed player must publish its result; {}",
-        progress_report(&events, &diagnostics)
+        progress_report(&events, &observed.diagnostics)
     );
     assert_decoded_clicks(&events, analyzed_id);
     other.remove_all_items();
     analyzed.remove_all_items();
     assert!(
-        drive(&analyzed, &events, |_| {
-            other.item_count() == 0 && analyzed.item_count() == 0
-        })
-        .await
-        .is_some(),
+        observed
+            .until(|| {
+                has_track_event(&other_player_events, "TrackRemoved", other_id)
+                    && has_track_event(&analyzed_player_events, "TrackRemoved", analyzed_id)
+            })
+            .await,
         "both owners must remove their items"
     );
+    assert_eq!(other.item_count(), 0);
+    assert_eq!(analyzed.item_count(), 0);
     let foreign_publications = other_events.borrow().len();
     assert_eq!(
         foreign_publications, 0,
@@ -202,23 +252,25 @@ async fn analysis_observers_ignore_other_players_tracks() {
 
 #[wasm_bindgen_test]
 async fn a_queued_track_publishes_analysis_until_the_pass_settles() {
-    let (player, events, diagnostics) = observed_player();
+    let observed = Observations::new();
+    let (player, events, _) = observed_player(&observed);
     let track_id = player.append_js(clicks_url()).expect("append");
     player.analyze_js(track_id).expect("analyze accepted");
 
-    let settled = drive(&player, &events, |received| {
-        received
-            .last()
-            .is_some_and(|e| boolean(e, "settled") && boolean(e, "beatFinal"))
-    })
-    .await;
+    let settled = observed
+        .until(|| {
+            events
+                .borrow()
+                .last()
+                .is_some_and(|e| boolean(e, "settled") && boolean(e, "beatFinal"))
+        })
+        .await;
 
-    let Some(waited) = settled else {
-        panic!(
-            "no publication carries a final grid; {}",
-            progress_report(&events, &diagnostics)
-        );
-    };
+    assert!(
+        settled,
+        "no publication carries a final grid; {}",
+        progress_report(&events, &observed.diagnostics)
+    );
 
     let received = events.borrow();
     let last = received.last().expect("at least one publication");
@@ -265,7 +317,7 @@ async fn a_queued_track_publishes_analysis_until_the_pass_settles() {
     }
     let bpm = number(last, "bpm");
     web_sys::console::log_1(&JsValue::from_str(&format!(
-        "measured bpm {bpm} over {} beats, settled after {waited} ms",
+        "measured bpm {bpm} over {} beats",
         beats.length()
     )));
     let _ = boolean(last, "beatFinal");
@@ -320,16 +372,24 @@ fn assert_decoded_clicks(events: &Events, track_id: f64) {
 
 #[wasm_bindgen_test]
 async fn partial_replacement_keeps_the_accepted_target_and_publishes_its_analysis() {
-    let (player, events, diagnostics) = observed_player();
+    let startup = OutputStartupProbe::new().expect("observe browser output startup");
+    let observed = Observations::new();
+    let (player, events, player_events) = observed_player(&observed);
     let player = Arc::new(player);
-    player.append_js(clicks_url()).expect("append old item");
-    assert!(
-        drive(&player, &events, |_| player.item_count() == 1)
-            .await
-            .is_some(),
-        "the owner never admitted the old item; {}",
-        progress_report(&events, &diagnostics)
-    );
+    let old_raw = player.append_js(clicks_url()).expect("append old item");
+    if !observed
+        .until(|| has_track_event(&player_events, "TrackAdded", old_raw))
+        .await
+    {
+        let progress = progress_report(&events, &observed.diagnostics);
+        let snapshot = startup.snapshot().await;
+        panic!(
+            "the owner never admitted the old item; {progress}; \
+             output startup snapshot taken after the deadline={snapshot:?}"
+        );
+    }
+    drop(startup);
+    assert_eq!(player.item_count(), 1);
     let old = player.items().pop().expect("published old item");
     let old_id = old.queue_id();
     let old_ref = Arc::downgrade(&old);
@@ -338,15 +398,6 @@ async fn partial_replacement_keeps_the_accepted_target_and_publishes_its_analysi
     let replacement_raw =
         f64::from(u32::try_from(replacement_id.as_u64()).expect("fixture routing id fits u32"));
     let replacement_ref = Arc::downgrade(&replacement);
-    let player_events: Events = Rc::new(RefCell::new(Vec::new()));
-    let sink = Rc::clone(&player_events);
-    let observer = Closure::wrap(Box::new(move |event: JsValue| {
-        sink.borrow_mut().push(event);
-    }) as Box<dyn FnMut(JsValue)>);
-    player
-        .set_observer_js(observer.as_ref().clone())
-        .expect("player observer accepted");
-    observer.forget();
 
     player
         .replace_item(0, replacement)
@@ -370,32 +421,29 @@ async fn partial_replacement_keeps_the_accepted_target_and_publishes_its_analysi
 
     let expected = QueueError::UnknownTrackId(old_id).to_string();
     assert!(
-        drive(&player, &events, |received| {
-            let replacement_is_present = player
-                .items()
-                .as_slice()
-                .first()
-                .is_some_and(|item| item.queue_id() == replacement_id)
-                && player.item_count() == 1;
-            let refused_second_remove = player_events.borrow().iter().any(|event| {
-                get(event, "kind").as_string().as_deref() == Some("Error")
-                    && get(event, "error").as_string().as_deref() == Some(expected.as_str())
-            });
-            replacement_is_present
-                && refused_second_remove
-                && old_ref.upgrade().is_none()
-                && received.last().is_some_and(|event| {
-                    number(event, "trackId") == replacement_raw
-                        && boolean(event, "settled")
-                        && boolean(event, "beatFinal")
-                })
-        })
-        .await
-        .is_some(),
+        observed
+            .until(|| {
+                let refused_second_remove = player_events.borrow().iter().any(|event| {
+                    get(event, "kind").as_string().as_deref() == Some("Error")
+                        && get(event, "error").as_string().as_deref() == Some(expected.as_str())
+                });
+                has_track_event(&player_events, "TrackAdded", replacement_raw)
+                    && has_track_event(&player_events, "TrackRemoved", old_raw)
+                    && refused_second_remove
+                    && events.borrow().last().is_some_and(|event| {
+                        number(event, "trackId") == replacement_raw
+                            && boolean(event, "settled")
+                            && boolean(event, "beatFinal")
+                    })
+            })
+            .await,
         "partial replacement did not retain and analyze its accepted target; {}; player events={:?}",
-        progress_report(&events, &diagnostics),
+        progress_report(&events, &observed.diagnostics),
         &*player_events.borrow()
     );
+    assert_eq!(player.item_count(), 1);
+    assert_eq!(player.items()[0].queue_id(), replacement_id);
+    assert!(old_ref.upgrade().is_none(), "old item custody released");
     assert!(
         replacement_ref.upgrade().is_some(),
         "confirmed replacement custody"
@@ -415,57 +463,74 @@ async fn partial_replacement_keeps_the_accepted_target_and_publishes_its_analysi
 
     player.remove_all_items();
     assert!(
-        drive(&player, &events, |_| {
-            player.item_count() == 0 && replacement_ref.upgrade().is_none()
-        })
-        .await
-        .is_some(),
+        observed
+            .until(|| has_track_event(&player_events, "TrackRemoved", replacement_raw))
+            .await,
+        "the accepted replacement must publish its removal"
+    );
+    assert_eq!(player.item_count(), 0);
+    assert!(
+        replacement_ref.upgrade().is_none(),
         "published removal releases the accepted replacement object"
     );
 }
 
 #[wasm_bindgen_test]
 async fn analyzing_again_starts_a_new_revision_sequence_and_silences_the_old_pass() {
-    let (player, events, diagnostics) = observed_player();
+    let startup = OutputStartupProbe::new().expect("observe browser output startup");
+    let observed = Observations::new();
+    let (player, events, _) = observed_player(&observed);
     let track_id = player.append_js(clicks_url()).expect("append");
     player.analyze_js(track_id).expect("analyze accepted");
 
-    let settled = drive(&player, &events, |received| {
-        received.last().is_some_and(|e| boolean(e, "settled"))
-    })
-    .await;
-    assert!(
-        settled.is_some(),
-        "the first pass never settled after {DEADLINE_MS} ms; {}",
-        progress_report(&events, &diagnostics)
-    );
+    let settled = observed
+        .until(|| {
+            events
+                .borrow()
+                .last()
+                .is_some_and(|e| boolean(e, "settled"))
+        })
+        .await;
+    if !settled {
+        let progress = progress_report(&events, &observed.diagnostics);
+        let snapshot = startup.snapshot().await;
+        panic!(
+            "the first pass never settled within {DEADLINE:?}; {progress}; \
+             output startup snapshot taken after the deadline={snapshot:?}"
+        );
+    }
+    drop(startup);
 
-    let before = events.borrow().len();
+    let (before, first_source_frames) = {
+        let received = events.borrow();
+        let settled = received.last().expect("settled first pass");
+        (received.len(), number(settled, "sourceFrames"))
+    };
     player
         .analyze_js(track_id)
         .expect("second analyze accepted");
-    let restarted = drive(&player, &events, |received| {
-        received.len() >= before + RESTART_SAMPLE
-    })
-    .await;
+    let restarted = observed
+        .until(|| {
+            let received = events.borrow();
+            received.len() > before && received.last().is_some_and(|e| boolean(e, "settled"))
+        })
+        .await;
     assert!(
-        restarted.is_some(),
-        "the restarted pass published {} time(s); {}",
+        restarted,
+        "the restarted pass never settled after publishing {} time(s); {}",
         events.borrow().len() - before,
-        progress_report(&events, &diagnostics)
+        progress_report(&events, &observed.diagnostics)
     );
+    assert_decoded_clicks(&events, track_id);
+    let restarted_source_frames = number(
+        events.borrow().last().expect("settled restarted pass"),
+        "sourceFrames",
+    );
+    assert_eq!(restarted_source_frames, first_source_frames);
 
     let revisions = revisions(&events);
     let suffix = &revisions[before..];
-    let steps_down: Vec<usize> = (1..suffix.len())
-        .filter(|&index| suffix[index] < suffix[index - 1])
-        .collect();
-    assert!(
-        steps_down.len() <= 1,
-        "a restart begins one new revision sequence: {suffix:?}"
-    );
-    let restart_at = steps_down.first().copied().unwrap_or(0);
-    for pair in suffix[restart_at..].windows(2) {
+    for pair in suffix.windows(2) {
         assert!(
             pair[1] > pair[0],
             "the restarted pass only moves forward: {suffix:?}"
@@ -481,22 +546,4 @@ fn keys(value: &JsValue) -> Vec<String> {
         .collect::<Vec<_>>();
     keys.sort_unstable();
     keys
-}
-
-async fn drive<F>(player: &AudioPlayer, events: &Events, done: F) -> Option<u64>
-where
-    F: Fn(&[JsValue]) -> bool,
-{
-    let mut waited = 0;
-    while waited < DEADLINE_MS {
-        player.tick_js();
-        sleep(Duration::from_millis(POLL_MS)).await;
-        waited += POLL_MS;
-
-        let received = events.borrow();
-        if done(&received) {
-            return Some(waited);
-        }
-    }
-    None
 }

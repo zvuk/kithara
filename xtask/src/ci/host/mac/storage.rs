@@ -83,6 +83,9 @@ struct Health<'a> {
     /// suffix. Watching only the `gitlab-runner` agent missed the one whose death
     /// stops the work without stopping anything else.
     agents: BTreeMap<&'a str, &'static str>,
+    /// macOS does not expose Linux `/proc/stat` steal, PSI, or cgroup v2
+    /// counters, so health records their absence explicitly.
+    host_pressure: &'static str,
     timestamp: u64,
 }
 
@@ -192,7 +195,30 @@ impl<'a> HostStorage<'a> {
             bail!("missing CI directory: {}", workspaces.display());
         }
         writable_probe(&workspaces)?;
-        self.process.require_tools(&["git", "kache", "sccache"])?;
+        self.process
+            .require_tools(&["git", "kache", "rustup", "sccache"])?;
+        let requested_toolchain = self
+            .process
+            .environment_var("RUSTUP_TOOLCHAIN")
+            .and_then(|value| value.into_string().ok())
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        let is_provision = self
+            .process
+            .environment_var("KITHARA_PIPELINE_KIND")
+            .is_some_and(|kind| kind == "provision");
+        if let Err(error) = super::toolchain::ToolchainInstaller::new(self.config, self.process)
+            .verify_rust(requested_toolchain.as_deref())
+        {
+            if is_provision {
+                warn!(
+                    %error,
+                    "host toolchain does not match pins; continuing because this is a provision run"
+                );
+            } else {
+                return Err(error);
+            }
+        }
         info!(free_bytes = free, ?pressure, "host preflight passed");
         Ok(())
     }
@@ -229,7 +255,9 @@ impl<'a> HostStorage<'a> {
         self.prune_host_trees("vm/android/avd", Self::DAY)?;
         self.prune_abandoned_job_vms(Self::DAY);
         self.prune_host_files("logs", 14 * Self::DAY)?;
-        self.rotate_logs()?;
+        let rotation = self.rotate_logs().inspect_err(|error| {
+            warn!(error = %format_args!("{error:#}"), "continuing CI storage cleanup after log rotation failed");
+        });
         self.prune_retired_caches(7 * Self::DAY)?;
         let build_roots = self.prune_build_caches()?;
 
@@ -313,7 +341,7 @@ impl<'a> HostStorage<'a> {
                 name_holders(&holders)
             );
         }
-        Ok(())
+        rotation
     }
 
     fn prune_build_caches(&self) -> Result<Vec<PathBuf>> {
@@ -354,6 +382,7 @@ impl<'a> HostStorage<'a> {
                 pressure,
                 volumes,
                 agents,
+                host_pressure: "unavailable",
                 timestamp: unix_time()?,
             },
         )
@@ -647,6 +676,10 @@ impl<'a> HostStorage<'a> {
             {
                 continue;
             }
+            let log = OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .with_context(|| format!("opening log for rotation {}", path.display()))?;
             let numbered = |number| PathBuf::from(format!("{}.{number}", path.display()));
             self.remove_path(&numbered(5))?;
             for number in (1..=4).rev() {
@@ -658,10 +691,7 @@ impl<'a> HostStorage<'a> {
             }
             fs::copy(&path, numbered(1))
                 .with_context(|| format!("copying rotated log {}", path.display()))?;
-            OpenOptions::new()
-                .write(true)
-                .truncate(true)
-                .open(&path)
+            log.set_len(0)
                 .with_context(|| format!("truncating rotated log {}", path.display()))?;
         }
         Ok(())
@@ -822,7 +852,7 @@ impl<'a> HostStorage<'a> {
     /// waiting for work writes nothing to its bundle for hours.
     fn prune_abandoned_job_vms(&self, age: Duration) {
         let tart = self.config.host.brew_tool("tart");
-        let Ok(home) = self.config.host.tart_home() else {
+        let Ok(Some(home)) = self.config.host.tart_home() else {
             return;
         };
         let bundle = home.join("vms").join(consts::JOB_VM_NAME);
@@ -903,9 +933,11 @@ impl<'a> HostStorage<'a> {
         let label = "measure the largest CI trees";
         info!(step = label, "starting");
         let started = Instant::now();
-        let mut command = self.process.command("du");
-        command.args(["-k", "-d", "2"]).args(&roots);
-        let output = crate::child::output(&mut command, None, consts::CONTROL_TIMEOUT);
+        let output = self.process.resolve_program("du").and_then(|du| {
+            let mut command = self.process.command(du);
+            command.args(["-k", "-d", "2"]).args(&roots);
+            crate::child::output(&mut command, None, consts::CONTROL_TIMEOUT)
+        });
         info!(
             step = label,
             seconds = started.elapsed().as_secs_f64(),
@@ -1101,7 +1133,7 @@ mod tests {
 
     use super::*;
     #[cfg(unix)]
-    use crate::testing::install_script;
+    use crate::testing::{install_script, install_scripted_double};
     use crate::{
         ci::{config::fixture, previous_layout::previous_layout},
         testing::install_double,
@@ -1180,6 +1212,32 @@ mod tests {
         }
     }
 
+    fn rustup_recording(cfg: &CiConfig) -> Recording {
+        let stable = format!("{}-aarch64-apple-darwin", cfg.pins.stable_toolchain);
+        let components = consts::MAC_STABLE_COMPONENTS
+            .iter()
+            .map(|(_, prefix)| {
+                if *prefix == "rust-src" {
+                    (*prefix).to_owned()
+                } else {
+                    format!("{prefix}-aarch64-apple-darwin")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let targets = super::super::toolchain::stable_targets().join("\n");
+        Recording::default()
+            .with_env("RUSTUP_TOOLCHAIN", "")
+            .with_env("KITHARA_PIPELINE_KIND", "")
+            .with_reply(&["rustup", "default"], &format!("{stable} (default)\n"))
+            .with_reply(
+                &["rustup", "toolchain", "list"],
+                &format!("{stable} (default)\n"),
+            )
+            .with_reply(&["rustup", "component", "list"], &components)
+            .with_reply(&["rustup", "target", "list"], &targets)
+    }
+
     #[test]
     fn preflight_reclaims_before_its_final_capacity_check() {
         let directory = tempfile::tempdir().unwrap();
@@ -1189,7 +1247,7 @@ mod tests {
         let stale = scratch_entry(directory.path(), "trusted", 4 * HostStorage::DAY);
         let live = scratch_entry(directory.path(), "review", Duration::from_secs(60));
         let cfg = config(directory.path());
-        let process = Process::recording(directory.path(), Recording::default());
+        let process = Process::recording(directory.path(), rustup_recording(&cfg));
         let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
         storage.set_available_sequence([0, 61, 61, 61]);
 
@@ -1206,7 +1264,7 @@ mod tests {
             fs::create_dir_all(directory.path().join(name)).unwrap();
         }
         let cfg = config(directory.path());
-        let process = Process::recording(directory.path(), Recording::default());
+        let process = Process::recording(directory.path(), rustup_recording(&cfg));
         let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
         // Cleanup cannot restore its soft floor.
         storage.set_available_sequence([30, 30, 30, 30, 61]);
@@ -1231,7 +1289,7 @@ mod tests {
             fs::create_dir_all(directory.path().join(name)).unwrap();
         }
         let cfg = config(directory.path());
-        let process = Process::recording(directory.path(), Recording::default());
+        let process = Process::recording(directory.path(), rustup_recording(&cfg));
         let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
         storage.set_available_sequence([0; 6]);
 
@@ -1249,7 +1307,7 @@ mod tests {
         let open = || fs::File::open(directory.path()).unwrap();
         let peer = FileLock::try_exclusive(open()).unwrap();
         let cfg = config(directory.path());
-        let process = Process::recording(directory.path(), Recording::default());
+        let process = Process::recording(directory.path(), rustup_recording(&cfg));
         let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
         storage.set_available_sequence([61; 5]);
 
@@ -1263,6 +1321,120 @@ mod tests {
         drop(peer);
         storage.preflight().unwrap();
         assert!(!stale.exists(), "a released lock must not suppress cleanup");
+    }
+
+    #[test]
+    fn preflight_rejects_a_host_missing_a_pinned_target() {
+        let directory = tempfile::tempdir().unwrap();
+        for name in ["cache", "logs", "toolchains", "vm", "workspaces"] {
+            fs::create_dir_all(directory.path().join(name)).unwrap();
+        }
+        let cfg = config(directory.path());
+        let targets_without_android = super::super::toolchain::stable_targets()
+            .into_iter()
+            .filter(|target| *target != "aarch64-linux-android")
+            .collect::<Vec<_>>()
+            .join("\n");
+        let recording = rustup_recording(&cfg)
+            .with_reply(&["rustup", "target", "list"], &targets_without_android);
+        let process = Process::recording(directory.path(), recording);
+        let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
+        storage.set_available_sequence([61; 5]);
+
+        let error = storage
+            .preflight()
+            .expect_err("a host missing a pinned target must fail preflight before building");
+        let message = format!("{error:#}");
+        assert!(message.contains("host does not match pins"), "{message}");
+        assert!(message.contains("aarch64-linux-android"), "{message}");
+    }
+
+    #[test]
+    fn preflight_rejects_a_host_missing_a_pinned_component() {
+        let directory = tempfile::tempdir().unwrap();
+        for name in ["cache", "logs", "toolchains", "vm", "workspaces"] {
+            fs::create_dir_all(directory.path().join(name)).unwrap();
+        }
+        let cfg = config(directory.path());
+        let recording = rustup_recording(&cfg).with_reply(
+            &["rustup", "component", "list"],
+            "llvm-tools-aarch64-apple-darwin\nrustfmt-aarch64-apple-darwin\nrust-src\n",
+        );
+        let process = Process::recording(directory.path(), recording);
+        let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
+        storage.set_available_sequence([61; 5]);
+
+        let error = storage
+            .preflight()
+            .expect_err("a host missing clippy must fail preflight");
+        let message = format!("{error:#}");
+        assert!(message.contains("host does not match pins"), "{message}");
+        assert!(message.contains("clippy"), "{message}");
+    }
+
+    #[test]
+    fn preflight_rejects_a_host_with_a_different_default_toolchain() {
+        let directory = tempfile::tempdir().unwrap();
+        for name in ["cache", "logs", "toolchains", "vm", "workspaces"] {
+            fs::create_dir_all(directory.path().join(name)).unwrap();
+        }
+        let cfg = config(directory.path());
+        let recording = rustup_recording(&cfg).with_reply(
+            &["rustup", "default"],
+            "1.99.0-aarch64-apple-darwin (default)\n",
+        );
+        let process = Process::recording(directory.path(), recording);
+        let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
+        storage.set_available_sequence([61; 5]);
+
+        let error = storage
+            .preflight()
+            .expect_err("a drifted default toolchain must fail preflight");
+        let message = format!("{error:#}");
+        assert!(message.contains("host does not match pins"), "{message}");
+        assert!(message.contains("1.99.0-aarch64-apple-darwin"), "{message}");
+    }
+
+    #[test]
+    fn preflight_rejects_an_uninstalled_rustup_toolchain_override() {
+        let directory = tempfile::tempdir().unwrap();
+        for name in ["cache", "logs", "toolchains", "vm", "workspaces"] {
+            fs::create_dir_all(directory.path().join(name)).unwrap();
+        }
+        let cfg = config(directory.path());
+        let recording = rustup_recording(&cfg).with_env("RUSTUP_TOOLCHAIN", "1.101.0");
+        let process = Process::recording(directory.path(), recording);
+        let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
+        storage.set_available_sequence([61; 5]);
+
+        let error = storage.preflight().expect_err(
+            "an uninstalled RUSTUP_TOOLCHAIN override must fail before rustup auto-downloads",
+        );
+        let message = format!("{error:#}");
+        assert!(message.contains("host does not match pins"), "{message}");
+        assert!(message.contains("1.101.0"), "{message}");
+    }
+
+    #[test]
+    fn preflight_allows_provision_runs_to_repair_a_drifted_host() {
+        let directory = tempfile::tempdir().unwrap();
+        for name in ["cache", "logs", "toolchains", "vm", "workspaces"] {
+            fs::create_dir_all(directory.path().join(name)).unwrap();
+        }
+        let cfg = config(directory.path());
+        let recording = rustup_recording(&cfg)
+            .with_env("KITHARA_PIPELINE_KIND", "provision")
+            .with_reply(
+                &["rustup", "default"],
+                "1.99.0-aarch64-apple-darwin (default)\n",
+            );
+        let process = Process::recording(directory.path(), recording);
+        let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
+        storage.set_available_sequence([61; 5]);
+
+        storage
+            .preflight()
+            .expect("host:provision must be admitted so it can repair a drifted toolchain");
     }
 
     #[test]
@@ -1373,6 +1545,20 @@ mod tests {
             "disk pressure must not destroy the shared runtime"
         );
         assert!(result.is_err(), "unresolved disk pressure must be reported");
+    }
+
+    #[test]
+    fn mac_health_reports_host_pressure_as_unavailable_explicitly() {
+        let value = serde_json::to_value(Health {
+            free_bytes: 1,
+            pressure: Pressure::Normal,
+            volumes: Vec::new(),
+            agents: BTreeMap::new(),
+            host_pressure: "unavailable",
+            timestamp: 0,
+        })
+        .expect("serialize mac health");
+        assert_eq!(value["host_pressure"], "unavailable");
     }
 
     #[test]
@@ -1744,6 +1930,37 @@ mod tests {
         assert!(review.is_dir());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_rotation_error_preserves_log_history_and_still_reclaims_idle_builds() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut cfg = config(directory.path());
+        cfg.host.build_root = Some(directory.path().join("builds"));
+        cfg.host.log_limit_bytes = 0;
+        let build = a_build_beside_a_checkout(cfg.host.build_root());
+        let logs = directory.path().join("logs");
+        fs::create_dir_all(logs.join("bridge.log")).unwrap();
+        fs::write(logs.join("bridge.log/current"), b"current log").unwrap();
+        fs::write(logs.join("bridge.log.1"), b"previous log").unwrap();
+        let process = Process::recording(directory.path(), Recording::default());
+        let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
+        storage.set_available_sequence([
+            consts::FREE_AGGRESSIVE,
+            consts::FREE_AGGRESSIVE,
+            consts::FREE_AGGRESSIVE,
+            consts::FREE_NORMAL,
+        ]);
+
+        let error = storage.cleanup().unwrap_err();
+
+        assert!(!build.join("debug").exists());
+        assert_eq!(
+            fs::read(logs.join("bridge.log.1")).unwrap(),
+            b"previous log"
+        );
+        assert!(error.to_string().contains("opening log for rotation"));
+    }
+
     /// The hourly pass this host ran for a day: two checkouts held 88 and 95 GB
     /// under a 100 GB ceiling, so enforcing the budget freed nothing on every
     /// pass while the volume they share sat below the floor and jobs were
@@ -1926,17 +2143,17 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
         let bin = root.join("bin");
-        fs::create_dir_all(&bin).unwrap();
         let asked = root.join("du-asked");
         let listing = format!(
             "1\t{r}/logs/bridge\n4\t{r}/logs\n500\t{r}/home/kithara-ci\n502\t{r}/home\n7\t{r}/vm\n\
              513\t{r}\n",
             r = root.display()
         );
-        install_script(
-            &bin.join("du"),
+        install_scripted_double(
+            &bin,
+            "du",
             &format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{asked}'\nprintf '%s' '{listing}'\n\
+                "printf '%s\\n' \"$@\" > '{asked}'\nprintf '%s' '{listing}'\n\
                  echo 'du: gone: No such file or directory' >&2\nexit 1\n",
                 asked = asked.display()
             ),
@@ -1991,13 +2208,15 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
         let bin = root.join("bin");
-        fs::create_dir_all(&bin).unwrap();
         let pid_file = root.join("du.pid");
-        install_script(
-            &bin.join("du"),
+        install_scripted_double(
+            &bin,
+            "du",
             &format!(
-                "#!/bin/sh\necho $$ > '{}'\nexec sleep 30\n",
-                pid_file.display()
+                "if [ ! -f '{pid}' ]; then\n  echo $$ > '{pid}'\n  exec sleep 30\nfi\n\
+                 printf '1\\t{root}/logs/bridge\\n'\n",
+                pid = pid_file.display(),
+                root = root.display(),
             ),
         );
         let mut cfg = config(root);
@@ -2026,13 +2245,6 @@ mod tests {
             Err(Errno::ECHILD)
         );
 
-        install_script(
-            &bin.join("du"),
-            &format!(
-                "#!/bin/sh\nprintf '1\\t{}/logs/bridge\\n'\n",
-                root.display()
-            ),
-        );
         storage.set_available_sequence([consts::FREE_AGGRESSIVE; 4]);
         let error = storage.cleanup().unwrap_err().to_string();
         assert!(
@@ -2102,9 +2314,15 @@ mod tests {
     /// whose parts were last written `since` ago.
     fn tart_vms(cfg: &mut CiConfig, root: &Path, clone_age: Option<Duration>) {
         let vms = root.join("vm/tart/vms");
-        cfg.host.macos_vm_bundle = vms.join("kithara-macos-base");
-        fs::create_dir_all(&cfg.host.macos_vm_bundle).unwrap();
-        fs::write(cfg.host.macos_vm_bundle.join("disk.img"), b"base").unwrap();
+        let base_bundle = vms.join("kithara-macos-base");
+        cfg.host.macos_guest = Some(crate::ci::config::MacosGuest {
+            shared_root: PathBuf::from("/Volumes/My Shared Files"),
+            user: "admin".to_owned(),
+            vm_bundle: base_bundle.clone(),
+            xcode_developer_dir: PathBuf::from("/Volumes/kithara/Xcode.app/Contents/Developer"),
+        });
+        fs::create_dir_all(&base_bundle).unwrap();
+        fs::write(base_bundle.join("disk.img"), b"base").unwrap();
         let Some(age) = clone_age else {
             return;
         };
@@ -2167,7 +2385,44 @@ mod tests {
             !asked.exists(),
             "the base bundle must never be offered for deletion"
         );
-        assert!(cfg.host.macos_vm_bundle.is_dir());
+        assert!(
+            cfg.host
+                .macos_guest
+                .as_ref()
+                .expect("guest configured")
+                .vm_bundle
+                .is_dir()
+        );
+    }
+
+    /// A native-only profile carries no `[macos_guest]` section, so cleanup
+    /// must not run `tart` or delete unrelated VM bundles on disk.
+    #[test]
+    fn native_only_profile_leaves_foreign_vm_bundles_untouched() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut cfg = config(directory.path());
+        cfg.host.macos_guest = None;
+        let asked = fake_tart(&mut cfg, directory.path());
+        let foreign = directory.path().join("vm/tart/vms/kithara-ci-job");
+        fs::create_dir_all(&foreign).unwrap();
+        let part = foreign.join("disk.img");
+        fs::write(&part, b"foreign").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&part)
+            .unwrap()
+            .set_times(FileTimes::new().set_modified(SystemTime::now() - 10 * HostStorage::DAY))
+            .unwrap();
+        let process = Process::new(directory.path(), tart_vars(&asked, false));
+        let storage = HostStorage::for_test(&cfg, &process).unwrap();
+
+        storage.prune_abandoned_job_vms(HostStorage::DAY);
+
+        assert!(
+            !asked.exists(),
+            "native-only cleanup must not invoke tart when [macos_guest] is absent"
+        );
+        assert!(foreign.is_dir(), "unrelated VM bundles must stay intact");
     }
 
     /// A guest serves every job it is offered and writes nothing to its bundle

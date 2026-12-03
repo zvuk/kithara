@@ -1,7 +1,19 @@
+use std::num::NonZeroU32;
+#[cfg(feature = "offline")]
+use std::task::Waker;
+
+#[cfg(feature = "offline")]
+use kithara_command::{Live, mailbox};
 #[cfg(feature = "offline")]
 use kithara_command::{Seq, When};
 #[cfg(feature = "offline")]
 use kithara_effects::LimiterConfig;
+#[cfg(feature = "offline")]
+use kithara_platform::{
+    sync::{Arc, Mutex, mpsc},
+    thread::spawn_named,
+    time::Instant,
+};
 #[cfg(feature = "offline")]
 use kithara_platform::{thread::JoinHandle, time::Duration};
 #[cfg(feature = "offline")]
@@ -10,12 +22,25 @@ use kithara_play::{DeckPass, HostedDeck, Outbox};
 use kithara_signal::SessionFrame;
 use kithara_test_utils::kithara;
 #[cfg(feature = "offline")]
-use kithara_test_utils::{bufpool::TestPools, wait_until_blocking};
+use kithara_test_utils::{
+    bufpool::{TestPools, pools},
+    wait_until_blocking,
+};
 #[cfg(feature = "offline")]
 use kithara_warp::BeatGridState;
 
 #[cfg(feature = "offline")]
-use super::*;
+use super::super::protocol::HostDispatcher;
+use super::config::cpal_config;
+#[cfg(feature = "offline")]
+use super::{
+    super::{
+        decks::DeckInbox,
+        state::{RootView, SessionBufferConfig, SessionState},
+    },
+    SessionClient,
+    engine::{SessionWake, engine_thread},
+};
 #[cfg(feature = "offline")]
 use crate::{
     DeckId, HostCommand, HostSettingsChange, HostSettingsExec, HostSettled, MetronomeConfigChange,
@@ -27,9 +52,11 @@ use crate::{
         },
     },
 };
+#[cfg(feature = "offline")]
+use crate::{HostCore, HostOwner, HostSettings, PlayError, consts, rt::SessionOutput};
 
 #[cfg(feature = "offline")]
-type BaseCommand = HostCommand<TestPools, dyn HostedDeck<TestPools>>;
+type BaseCommand = HostCommand<dyn HostedDeck<TestPools>>;
 #[cfg(feature = "offline")]
 enum Command {
     Host(BaseCommand),
@@ -93,20 +120,21 @@ impl HostOwner<TestPools> for RigOwner {
 
     delegate::delegate! {
         to self.0 {
+            fn poll_output(&mut self) -> std::task::Poll<Result<(), PlayError>>;
             fn register(&mut self, id: DeckId, deck: Box<Self::Deck>) -> Result<(), PlayError>;
             fn each_deck(
                 &mut self,
                 visit: &mut dyn FnMut(
                     DeckId,
                     &mut Self::Deck,
-                    &mut Outbox<'_, TestPools>,
+                    &mut Outbox<'_>,
                     DeckPass<'_>,
                 ),
             );
             fn with_deck(
                 &mut self,
                 id: DeckId,
-                visit: &mut dyn FnMut(&mut Self::Deck, &mut Outbox<'_, TestPools>, DeckPass<'_>),
+                visit: &mut dyn FnMut(&mut Self::Deck, &mut Outbox<'_>, DeckPass<'_>),
             ) -> Result<(), PlayError>;
             fn prepare_offline(&mut self) -> Result<(), PlayError>;
             fn render_offline(
@@ -151,12 +179,10 @@ fn deck_session() -> (Arc<SessionClient<Command>>, JoinHandle<()>, RootView) {
             root,
             view.clone(),
             SessionBufferConfig::default(),
-            SessionOutput::new(LimiterConfig::default()),
+            SessionOutput::new(LimiterConfig::default(), pools()),
             Live::new(HostSettings::builder().sample_rate(sample_rate).build())
                 .expect("fixture settings"),
-            crate::HostConfig::<TestPools>::builder()
-                .build()
-                .channel_config(),
+            crate::HostConfig::builder(pools()).build().channel_config(),
             |ctx, rate, decks, _previous| crate::session::offline::mock::start(ctx, rate, decks),
         );
         ready.send(view).expect("owner thread publishes its view");
@@ -320,8 +346,6 @@ fn a_woken_deck_drains_on_the_session_thread() {
 
 #[kithara::test]
 fn output_block_override_preserves_the_backend_default_or_sets_128() {
-    use super::{NonZeroU32, cpal_config};
-
     let inherited = cpal_config(44_100, None);
     assert_eq!(
         inherited.output.desired_block_frames,

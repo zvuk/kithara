@@ -1,4 +1,7 @@
-use std::num::{NonZeroU16, NonZeroU128};
+use std::{
+    collections::{BTreeMap, btree_map::Entry},
+    num::{NonZeroU16, NonZeroU128},
+};
 
 use kithara::{
     beat::BeatGridModel,
@@ -14,9 +17,14 @@ use kithara::{
     },
 };
 use kithara_command::When;
-use kithara_integration_tests::offline::linked::{
-    LinkCue, LinkObservation, LinkOwnerInput, LinkOwnerInputKind, LinkPlacement, LinkReceiptOrigin,
-    LinkSpeed, LinkSyncRequest,
+use kithara_integration_tests::{
+    musical_binding::{
+        GridProjection, consumed_media_seconds, declared_source_grid, phase_axes, project,
+    },
+    offline::linked::{
+        LinkCue, LinkObservation, LinkOwnerInput, LinkOwnerInputKind, LinkPlacement,
+        LinkReceiptOrigin, LinkSpeed, LinkSyncRequest,
+    },
 };
 use kithara_render::{
     LaneFrame,
@@ -28,24 +36,14 @@ use super::{cases::*, harness::*, imports::*, providers::*};
 
 #[derive(Debug)]
 pub(super) struct GridBinding {
-    mark: SlotMark,
-    media_origin: Duration,
-    source_beat: f64,
-    host_beat: f64,
-    expected_frame: SessionFrame,
+    projection: GridProjection,
     expected_speed: f32,
     actual_speed: f32,
 }
 
 impl GridBinding {
     pub(super) fn failures(&self) -> Vec<String> {
-        let mut failures = Vec::new();
-        if self.expected_frame != self.mark.session {
-            failures.push(format!(
-                "source grid beat {:.12} binds to Host beat {:.12} at {:?}, consumed at {:?}",
-                self.source_beat, self.host_beat, self.expected_frame, self.mark.session
-            ));
-        }
+        let mut failures = self.projection.failures();
         if self.expected_speed != self.actual_speed {
             failures.push(format!(
                 "source/Host grid ratio requires speed {}, consumed track reports {}",
@@ -56,17 +54,10 @@ impl GridBinding {
     }
 
     pub(super) fn evidence(&self) -> serde_json::Value {
-        serde_json::json!({
-            "source_beat": self.source_beat,
-            "host_beat": self.host_beat,
-            "expected_frame": i64::from(self.expected_frame),
-            "consumed_session_frame": i64::from(self.mark.session),
-            "consumed_lane": format!("{:?}", self.mark.lane),
-            "consumed_raw_ns": self.mark.position.as_nanos().to_string(),
-            "media_origin_ns": self.media_origin.as_nanos().to_string(),
-            "expected_speed": self.expected_speed,
-            "actual_speed": self.actual_speed,
-        })
+        let mut evidence = self.projection.evidence();
+        evidence["expected_speed"] = serde_json::json!(self.expected_speed);
+        evidence["actual_speed"] = serde_json::json!(self.actual_speed);
+        evidence
     }
 }
 
@@ -79,27 +70,6 @@ fn plan_horizon(host: &TempoTrajectory) -> u64 {
     .expect("plan horizon fits in frames")
 }
 
-fn consumed_media_seconds(
-    span: SourceSpan,
-    output_frame: u64,
-    media_origin: Duration,
-) -> Option<f64> {
-    let (numerator, denominator) = span.source_ratio_at(output_frame)?;
-    let denominator = denominator
-        .get()
-        .checked_mul(u128::from(span.sample_rate().get()))?;
-    let numerator = numerator
-        .checked_mul(1_000_000_000)?
-        .checked_sub(media_origin.as_nanos().checked_mul(denominator)?)?;
-    let denominator = denominator.checked_mul(1_000_000_000)?;
-    let mut divisor = numerator;
-    let mut remainder = denominator;
-    while remainder != 0 {
-        (divisor, remainder) = (remainder, divisor % remainder);
-    }
-    Some((numerator / divisor).to_f64()? / (denominator / divisor).to_f64()?)
-}
-
 pub(super) fn check(
     model: &BeatGridModel,
     source_rate: NonZeroU32,
@@ -109,99 +79,18 @@ pub(super) fn check(
     host_beats_per_bar: u16,
     reference: Option<SelectedBinding>,
 ) -> Result<GridBinding, String> {
-    if consumed.state != SlotState::Playing {
-        return Err(format!(
-            "binding has no consumed playing slot: {:?}",
-            consumed.state
-        ));
-    }
-    let mark = consumed
-        .mark
-        .ok_or_else(|| "binding has no consumed PCM mark".to_owned())?;
-    let source = consumed
-        .source
-        .filter(|info| info.segment == mark.lane.segment)
-        .ok_or_else(|| "binding has no current consumed source geometry".to_owned())?;
-    let media_origin = source
-        .media_origin
-        .ok_or_else(|| "binding has no known media origin".to_owned())?;
-    let span = source
-        .source_span
-        .ok_or_else(|| "binding has no exact consumed SourceSpan".to_owned())?;
-    let offset = mark
-        .lane
-        .frame
-        .checked_sub(source.lane_frame)
-        .ok_or_else(|| "consumed mark precedes its source geometry".to_owned())?;
-    if span.position_at(offset) != Some(mark.position) {
-        return Err("consumed mark disagrees with its exact source geometry".to_owned());
-    }
-    let media = consumed_media_seconds(span, offset, media_origin)
-        .ok_or_else(|| "consumed source coordinate cannot translate to media time".to_owned())?;
-    let source_grid = BeatGridSnapshot::model(
-        BeatGridId::allocate().map_err(|error| error.to_string())?,
-        BeatGridRevision::first(),
-        model,
-        AssetAxis::new(source_rate, AssetExtent::Unknown),
-    )
-    .map_err(|error| error.to_string())?;
-    let source_frame =
-        AssetFrame::new(media * f64::from(source_rate.get())).map_err(|error| error.to_string())?;
-    let source_position = MapPoint::new(source_grid.stamp(), MapPosition::Asset(source_frame));
-    let source_query = source_grid.beat_at(source_position);
-    let BeatGridQuery::Resolved(source_beat) = source_query else {
-        return Err(format!(
-            "consumed source position has no resolved supplied-grid beat: {source_query:?}; \
-             mark={mark:?}; source={source:?}; offset={offset}; \
-             exact_source_ratio={:?}; media_seconds={media:.17}; \
-             source_frame={source_frame:?}; source_rate={source_rate}; \
-             grid_axis={:?}; grid_state={:?}; model_duration={:?}; \
-             model_bpm={}; first_beat={:?}; last_beat={:?}",
-            span.source_ratio_at(offset),
-            source_grid.axis(),
-            source_grid.state(),
-            model.as_raw().duration,
-            model.as_raw().bpm,
-            model.as_raw().beats.first(),
-            model.as_raw().beats.last(),
-        ));
+    let projection = project(model, source_rate, host_grid, consumed, host_beats_per_bar)?;
+    let expected_speed = match reference {
+        Some(reference) => binding_speed(
+            projection.source_grid(),
+            host_grid,
+            projection.consumed_frame(),
+            reference,
+        )?,
+        None => projection.local_speed(),
     };
-    let source_beat = f64::from(*source_beat.value().value());
-    let host_position = MapPoint::new(host_grid.stamp(), MapPosition::Session(mark.session));
-    let BeatGridQuery::Resolved(observed_host_beat) = host_grid.beat_at(host_position) else {
-        return Err("consumed session frame has no published Host beat".to_owned());
-    };
-    let observed_host_beat = f64::from(*observed_host_beat.value().value());
-    let (origin, source_stride, host_stride) = phase_axes(model, host_beats_per_bar)?;
-    let phase = (source_beat - origin).rem_euclid(source_stride);
-    let host_beat = ((observed_host_beat - phase) / host_stride).round() * host_stride + phase;
-    let host_target = MapPoint::new(
-        host_grid.stamp(),
-        Beat::new(host_beat).map_err(|error| error.to_string())?,
-    );
-    let BeatGridQuery::Resolved(expected_position) = host_grid.position_at(host_target) else {
-        return Err("source-grid phase has no Host target frame".to_owned());
-    };
-    let MapPosition::Session(expected_frame) = *expected_position.value().value() else {
-        return Err("published Host grid has a different coordinate axis".to_owned());
-    };
-    let BeatGridQuery::Resolved(source_tempo) = source_grid.tempo_at(source_position) else {
-        return Err("consumed source grid has no local tempo".to_owned());
-    };
-    let BeatGridQuery::Resolved(host_tempo) = host_grid.tempo_at(host_position) else {
-        return Err("consumed Host grid has no local tempo".to_owned());
-    };
-    let mut expected_speed: f32 =
-        (f64::from(*host_tempo.value()) / f64::from(*source_tempo.value())).as_();
-    if let Some(reference) = reference {
-        expected_speed = binding_speed(&source_grid, host_grid, mark.session, reference)?;
-    }
     Ok(GridBinding {
-        mark,
-        media_origin,
-        source_beat,
-        host_beat,
-        expected_frame,
+        projection,
         expected_speed,
         actual_speed,
     })
@@ -238,20 +127,20 @@ struct AppliedCurve<'a> {
     at: SessionFrame,
 }
 
-struct SourceGeometry<'a> {
-    model: &'a BeatGridModel,
+struct SourceGeometry {
+    model: Arc<BeatGridModel>,
     source: BeatGridSnapshot,
     maximum_slope: f64,
 }
 
-impl<'a> SourceGeometry<'a> {
+impl SourceGeometry {
     fn new(
-        model: &'a BeatGridModel,
+        model: Arc<BeatGridModel>,
         rate: NonZeroU32,
         duration: Option<Duration>,
     ) -> Result<Self, String> {
-        let source = source_with_duration(model, rate, duration)?;
-        let maximum_slope = maximum_source_slope(model, &source, rate)?;
+        let source = source_with_duration(&model, rate, duration)?;
+        let maximum_slope = maximum_source_slope(&model, &source, rate)?;
         Ok(Self {
             model,
             source,
@@ -260,9 +149,117 @@ impl<'a> SourceGeometry<'a> {
     }
 }
 
+#[derive(fieldwork::Fieldwork)]
+#[fieldwork(opt_in, get)]
+pub(super) struct DeclaredSource {
+    #[field(get, vis = "pub(super)")]
+    model: Arc<BeatGridModel>,
+    grids: BTreeMap<NonZeroU32, BeatGridSnapshot>,
+    geometries: BTreeMap<(NonZeroU32, Option<Duration>), SourceGeometry>,
+}
+
+impl DeclaredSource {
+    pub(super) fn new(model: Arc<BeatGridModel>) -> Self {
+        Self {
+            model,
+            grids: BTreeMap::new(),
+            geometries: BTreeMap::new(),
+        }
+    }
+
+    fn grid(&mut self, rate: NonZeroU32) -> Result<&BeatGridSnapshot, String> {
+        match self.grids.entry(rate) {
+            Entry::Occupied(entry) => Ok(entry.into_mut()),
+            Entry::Vacant(entry) => Ok(entry.insert(declared_source_grid(&self.model, rate)?)),
+        }
+    }
+
+    fn geometry(
+        &mut self,
+        rate: NonZeroU32,
+        duration: Option<Duration>,
+    ) -> Result<&SourceGeometry, String> {
+        match self.geometries.entry((rate, duration)) {
+            Entry::Occupied(entry) => Ok(entry.into_mut()),
+            Entry::Vacant(entry) => Ok(entry.insert(SourceGeometry::new(
+                Arc::clone(&self.model),
+                rate,
+                duration,
+            )?)),
+        }
+    }
+}
+
+#[kithara::test]
+fn declared_source_prepares_only_immutable_matching_geometry() {
+    let model = synthetic_grid();
+    let rate = NonZeroU32::new(48_000).expect("source rate");
+    let mut declared = DeclaredSource::new(Arc::clone(&model));
+    let fresh = SourceGeometry::new(Arc::clone(&model), rate, None).expect("fresh source geometry");
+    let stamp = {
+        let cached = declared
+            .geometry(rate, None)
+            .expect("prepared source geometry");
+        assert_eq!(
+            cached.maximum_slope.to_bits(),
+            fresh.maximum_slope.to_bits()
+        );
+        for beat in model.as_raw().beats.iter().take(8) {
+            let position = media_position(
+                Duration::try_from_secs_f64(beat.at).expect("observed source beat"),
+                rate,
+            )
+            .expect("source beat position");
+            assert_eq!(
+                grid_beat_at(&cached.source, position).map(f64::to_bits),
+                grid_beat_at(&fresh.source, position).map(f64::to_bits),
+            );
+        }
+        cached.source.stamp()
+    };
+    assert_eq!(
+        declared
+            .geometry(rate, None)
+            .expect("same geometry")
+            .source
+            .stamp(),
+        stamp
+    );
+    let other = NonZeroU32::new(96_000).expect("different evaluation rate");
+    assert_eq!(
+        declared
+            .geometry(other, None)
+            .expect("other geometry")
+            .source
+            .axis()
+            .sample_rate(),
+        other
+    );
+    let invalid = SourceGeometry::new(Arc::clone(&model), rate, Some(Duration::ZERO)).err();
+    assert!(
+        invalid.is_some(),
+        "zero extent cannot contain the declared beats"
+    );
+    assert_eq!(declared.geometry(rate, Some(Duration::ZERO)).err(), invalid);
+    assert_eq!(
+        declared
+            .geometry(rate, None)
+            .expect("unaffected geometry")
+            .source
+            .stamp(),
+        stamp
+    );
+    let grid = declared.grid(rate).expect("declared grid").stamp();
+    assert_eq!(
+        declared.grid(rate).expect("same declared grid").stamp(),
+        grid
+    );
+}
+
 struct PrefixPlan {
     latest: bool,
     initial_media: Duration,
+    origin: Option<f64>,
     offsets: Vec<(u64, f64)>,
     terminal: u64,
     parts: Vec<(u64, ExponentialApproach)>,
@@ -270,6 +267,17 @@ struct PrefixPlan {
     limit: u64,
     boundaries: Vec<u64>,
     previous_offset: f64,
+}
+
+impl PrefixPlan {
+    fn law_at(&self, at: u64) -> Result<(u64, ExponentialApproach), String> {
+        self.parts
+            .iter()
+            .rev()
+            .find(|(law_at, _)| *law_at <= at)
+            .copied()
+            .ok_or_else(|| "Applied law has no analytic interval at the executed frame".to_owned())
+    }
 }
 
 type PrefixProof = (
@@ -845,18 +853,18 @@ fn source_with_duration(
     rate: NonZeroU32,
     duration: Option<Duration>,
 ) -> Result<BeatGridSnapshot, String> {
-    let extent = match duration {
-        Some(duration) => AssetExtent::Bounded(
-            u64::try_from(
-                AudioSpec::new(1, rate)
-                    .frames_for(duration)
-                    .map_err(|error| error.to_string())?
-                    .get(),
-            )
-            .map_err(|error| error.to_string())?,
-        ),
-        None => AssetExtent::Unknown,
+    let Some(duration) = duration else {
+        return declared_source_grid(model, rate);
     };
+    let extent = AssetExtent::Bounded(
+        u64::try_from(
+            AudioSpec::new(1, rate)
+                .frames_for(duration)
+                .map_err(|error| error.to_string())?
+                .get(),
+        )
+        .map_err(|error| error.to_string())?,
+    );
     BeatGridSnapshot::model(
         BeatGridId::allocate().map_err(|error| error.to_string())?,
         BeatGridRevision::first(),
@@ -1111,14 +1119,18 @@ fn cue_prefix(
 fn owned_host_history(
     observation: &LinkObservation,
     rate: NonZeroU32,
+    frame: SessionFrame,
 ) -> Result<(usize, &TempoTrajectory), String> {
     let (host_history_input, host_history) = observation
         .owner_inputs
         .iter()
         .enumerate()
         .rev()
-        .find_map(|(index, input)| input.trajectory.as_ref().map(|host| (index, host)))
-        .ok_or_else(|| "law has no real complete Host trajectory input".to_owned())?;
+        .find_map(|(index, input)| {
+            let host = input.trajectory.as_ref()?;
+            (host.anchor_at(frame).frame() <= frame).then_some((index, host))
+        })
+        .ok_or_else(|| format!("law has no retained Host trajectory at {frame:?}"))?;
     if host_history.sample_rate() != rate {
         return Err("published Host proof and consumed source have different clocks".to_owned());
     }
@@ -1131,18 +1143,19 @@ pub(super) fn published_host_history(
     rate: NonZeroU32,
     failures: &mut Vec<String>,
 ) -> Result<usize, String> {
-    if host_grids.is_empty() {
-        return Err("law has no actual published Host execution history".to_owned());
-    }
-    let (host_history_input, host_history) = owned_host_history(observation, rate)?;
+    let (last_frame, _) = host_grids
+        .last()
+        .ok_or_else(|| "law has no actual published Host execution history".to_owned())?;
+    let (host_history_input, _) = owned_host_history(observation, rate, *last_frame)?;
     for (frame, published) in host_grids {
+        let (_, host_history) = owned_host_history(observation, rate, *frame)?;
         let expected_beat = f64::from(host_history.beat_at(*frame));
         let actual_beat = grid_beat_at(published, MapPosition::Session(*frame))?;
         if session_frame_at(published, expected_beat)? != *frame
             || grid_tempo(published, MapPosition::Session(*frame))?
                 != host_history.anchor_at(*frame).tempo_at(*frame) * 60.0
         {
-            failures.push(format!("Host execution at {:?}: complete owner trajectory beat {} differs from actual published beat {} or reached tempo", frame, expected_beat, actual_beat));
+            failures.push(format!("Host execution at {:?}: retained owner trajectory beat {} differs from actual published beat {} or reached tempo", frame, expected_beat, actual_beat));
         }
     }
     Ok(host_history_input)
@@ -1306,14 +1319,14 @@ impl AppliedCurve<'_> {
     }
 
     fn source_phase(
-        &self,
         model: &BeatGridModel,
         host: &TempoTrajectory,
         initial_beat: f64,
+        at: SessionFrame,
     ) -> Result<f64, String> {
         let (meter_origin, source_stride, host_stride) = phase_axes(model, 4)?;
         let phase = ((initial_beat - meter_origin).rem_euclid(source_stride)
-            - f64::from(host.beat_at(self.at)).rem_euclid(host_stride))
+            - f64::from(host.beat_at(at)).rem_euclid(host_stride))
         .rem_euclid(host_stride)
         .rem_euclid(1.0);
         let phase = if phase > 0.5 { phase - 1.0 } else { phase };
@@ -1324,12 +1337,12 @@ impl AppliedCurve<'_> {
         &self,
         host: &TempoTrajectory,
         source_progress: f64,
-        frame: SessionFrame,
+        interval: std::ops::Range<SessionFrame>,
         terminal: u64,
         maximum_slope: f64,
         failures: &mut Vec<String>,
     ) -> Result<(u64, f64), String> {
-        let residual = source_progress - host_progress(host, self.at, frame)?;
+        let residual = source_progress - host_progress(host, interval.start, interval.end)?;
         let length = (residual.abs() * f64::from(host.sample_rate().get()) * maximum_slope
             / f64::from(LinkConfig::default().epsilon()))
         .ceil()
@@ -1355,6 +1368,58 @@ impl AppliedCurve<'_> {
         ))
     }
 
+    fn nominal_opening(
+        &self,
+        geometry: &SourceGeometry,
+        host: &TempoTrajectory,
+        position: f64,
+        at: SessionFrame,
+        predecessor: f64,
+        commanded: bool,
+    ) -> Result<f64, String> {
+        let source = &geometry.source;
+        let rate = host.sample_rate();
+        let beat = grid_beat_at(source, media_seconds_position(position, rate)?)?;
+        let slope = source_slope(source, position, rate)?;
+        let base = host.anchor_at(at).tempo_at(at) * slope;
+        let offsets = slew_offsets(predecessor, base, rate, commanded)?;
+        let terminal = offsets
+            .last()
+            .ok_or_else(|| "declared slew is empty".to_owned())?
+            .0;
+        let (media_offset, beat_offset) = if terminal == 0 && !commanded {
+            let phase = Self::source_phase(geometry.model.as_ref(), host, beat, at)?;
+            let mut failures = Vec::new();
+            let (_, offset) = self.terminal_offset(
+                host,
+                phase,
+                at..at,
+                0,
+                geometry.maximum_slope,
+                &mut failures,
+            )?;
+            if !failures.is_empty() {
+                return Err(failures.join("; "));
+            }
+            (None, offset)
+        } else {
+            (Some(offsets[0].1), offsets[0].1 / slope)
+        };
+        let law = declared_law(host, at, slope, beat_offset)?;
+        let next_beat = beat
+            + declared_law(host, at, 1.0, beat_offset)?
+                .advance(1.0)
+                .ok_or_else(|| "declared opening area is not finite".to_owned())?
+                / f64::from(rate.get());
+        if ordinary_span_is_local(source, beat, next_beat, rate, false)? {
+            Ok(law.initial())
+        } else {
+            let (end, _) =
+                crossing_target(source, host, at, beat, media_offset, beat_offset, rate)?;
+            Ok((end - position) * f64::from(rate.get()))
+        }
+    }
+
     fn ordinary_coefficients(
         &self,
         source: &BeatGridSnapshot,
@@ -1369,44 +1434,51 @@ impl AppliedCurve<'_> {
             .last()
             .ok_or_else(|| "ordinary law has no checked prefix".to_owned())?
             .0;
-        let parts = analytic_parts(&command.curve)?;
-        let (law_at, law) = parts
-            .iter()
-            .rev()
-            .find(|(law_at, _)| *law_at <= at)
-            .ok_or_else(|| {
-                "Applied law has no analytic interval at the executed frame".to_owned()
-            })?;
+        let (law_at, law) = plan.law_at(at)?;
+        let (original_at, actual) = if plan.origin.is_some() && at > 0 && law_at == 0 {
+            let initial = law
+                .rate_at(at.as_())
+                .ok_or_else(|| "Applied initial law has no finite continued rate".to_owned())?;
+            let continued = ExponentialApproach::new(initial, law.target(), law.time_constant())
+                .ok_or_else(|| "Applied initial law cannot be rebased".to_owned())?;
+            (at, continued)
+        } else {
+            (law_at, law)
+        };
         let correcting = command.landing.is_none();
         let terminal = plan.terminal;
         let deadline = plan.deadline;
         let original_position = prefixes
             .iter()
-            .find_map(|(at, position)| (*at == *law_at).then_some(*position))
+            .find_map(|(at, position)| (*at == original_at).then_some(*position))
             .ok_or_else(|| {
                 "ordinary law has no independently checked original source anchor".to_owned()
             })?;
         let original_slope = source_slope(source, original_position, rate)?;
-        let original_offset = if correcting && *law_at < terminal {
+        let original_offset = if correcting && original_at < terminal {
             plan.offsets
                 .iter()
                 .rev()
-                .find(|(at, _)| *at <= *law_at)
+                .find(|(at, _)| *at <= original_at)
                 .ok_or_else(|| "ordinary head law has no declared step".to_owned())?
                 .1
                 / original_slope
-        } else if deadline.is_some_and(|end| *law_at < end) && *law_at >= terminal {
+        } else if deadline.is_some_and(|end| original_at < end) && original_at >= terminal {
             q.ok_or_else(|| "ordinary terminal law has no independently checked prefix".to_owned())?
         } else {
             0.0
         };
-        let original = declared_law(
-            host,
-            frame_after(self.at, *law_at)?,
-            original_slope,
-            original_offset,
-        )?;
-        Ok((*law != original).then(|| format!("Applied {:?} frame {law_at}: analytic law {:?} differs from declared source/Host law {:?}", command.seq, law, original)))
+        let original = match plan.origin.filter(|_| original_at == 0) {
+            Some(from) => ExponentialApproach::new(from, from, 0.0)
+                .ok_or_else(|| "declared initial speed is not finite".to_owned())?,
+            None => declared_law(
+                host,
+                frame_after(self.at, original_at)?,
+                original_slope,
+                original_offset,
+            )?,
+        };
+        Ok((actual != original).then(|| format!("Applied {:?} frame {original_at}: analytic law {:?} differs from declared source/Host law {:?}", command.seq, actual, original)))
     }
 
     fn check_partial_area(
@@ -1512,13 +1584,14 @@ impl AppliedCurve<'_> {
 
     fn prefix_plan(
         &self,
-        source: &BeatGridSnapshot,
+        geometry: &SourceGeometry,
         host: &TempoTrajectory,
         horizon: std::ops::Bound<SessionFrame>,
         predecessor: f64,
         commanded: bool,
     ) -> Result<PrefixPlan, String> {
         let command = self.command;
+        let source = &geometry.source;
         let rate = host.sample_rate();
         let (horizon, latest) = match horizon {
             std::ops::Bound::Included(frame) => (frame, true),
@@ -1531,17 +1604,60 @@ impl AppliedCurve<'_> {
         let base = host.anchor_at(self.at).tempo_at(self.at)
             * source_slope(source, initial_media.as_secs_f64(), rate)?;
         let correcting = command.landing.is_none();
-        let offsets = if correcting {
-            slew_offsets(predecessor, base, rate, commanded)?
+        let epsilon = f64::from(LinkConfig::default().epsilon());
+        let native_nudge = (base - epsilon)
+            .to_f32()
+            .zip((base + epsilon).to_f32())
+            .zip(predecessor.to_f32())
+            .is_some_and(|((lower, upper), from)| (lower..=upper).contains(&from));
+        let origin = if correcting
+            && (!commanded || native_nudge)
+            && self.nominal_opening(
+                geometry,
+                host,
+                initial_media.as_secs_f64(),
+                self.at,
+                predecessor,
+                commanded,
+            )? != predecessor
+        {
+            Some(predecessor)
+        } else {
+            None
+        };
+        let elapsed = u64::from(origin.is_some());
+        let (position, at) = match origin {
+            Some(from) => (
+                initial_media.as_secs_f64() + from / f64::from(rate.get()),
+                frame_after(self.at, elapsed)?,
+            ),
+            None => (initial_media.as_secs_f64(), self.at),
+        };
+        let reference = host.anchor_at(at).tempo_at(at) * source_slope(source, position, rate)?;
+        let mut offsets = if correcting {
+            slew_offsets(predecessor, reference, rate, commanded)?
         } else {
             vec![(0, 0.0)]
         };
+        for (at, _) in &mut offsets {
+            *at = at
+                .checked_add(elapsed)
+                .ok_or_else(|| "declared anchored slew overflows".to_owned())?;
+        }
+        let previous_offset = if commanded || !correcting {
+            0.0
+        } else {
+            predecessor - reference
+        };
+        if origin.is_some() {
+            offsets.insert(0, (0, previous_offset));
+        }
         let last = offsets
             .last()
             .ok_or_else(|| "declared slew is empty".to_owned())?
             .0;
         let terminal = if commanded && correcting {
-            last.max(1)
+            last.max(elapsed + 1)
         } else {
             last
         };
@@ -1551,14 +1667,10 @@ impl AppliedCurve<'_> {
             .frames_since(self.at)
             .ok_or_else(|| "executed replacement precedes Applied".to_owned())?;
         let boundaries = self.prefix_boundaries(host, horizon, &parts, &offsets, terminal)?;
-        let previous_offset = if commanded || !correcting {
-            0.0
-        } else {
-            predecessor - base
-        };
         Ok(PrefixPlan {
             latest,
             initial_media,
+            origin,
             offsets,
             terminal,
             parts,
@@ -1569,26 +1681,47 @@ impl AppliedCurve<'_> {
         })
     }
 
+    fn correction_origin(
+        &self,
+        geometry: &SourceGeometry,
+        host: &TempoTrajectory,
+        plan: &PrefixPlan,
+        initial_beat: f64,
+    ) -> Result<(SessionFrame, f64, f64), String> {
+        let rate = host.sample_rate();
+        let (at, beat) = match plan.origin {
+            Some(from) => (
+                frame_after(self.at, 1)?,
+                grid_beat_at(
+                    &geometry.source,
+                    media_seconds_position(
+                        plan.initial_media.as_secs_f64() + from / f64::from(rate.get()),
+                        rate,
+                    )?,
+                )?,
+            ),
+            None => (self.at, initial_beat),
+        };
+        let phase = Self::source_phase(geometry.model.as_ref(), host, beat, at)?;
+        Ok((at, beat, phase))
+    }
+
     fn verify_prefix(
         &self,
-        geometry: &SourceGeometry<'_>,
+        geometry: &SourceGeometry,
         host: &TempoTrajectory,
         horizon: std::ops::Bound<SessionFrame>,
         predecessor: f64,
         commanded: bool,
     ) -> Result<PrefixProof, String> {
-        let model = geometry.model;
         let source = &geometry.source;
-        let command = self.command;
         let rate = host.sample_rate();
-        let mut plan = self.prefix_plan(source, host, horizon, predecessor, commanded)?;
-        let mut previous_offset = plan.previous_offset;
-        let correcting = command.landing.is_none();
+        let mut plan = self.prefix_plan(geometry, host, horizon, predecessor, commanded)?;
         let mut failures = Vec::new();
         let mut position = plan.initial_media.as_secs_f64();
-        let initial_beat = grid_beat_at(source, media_seconds_position(position, rate)?)?;
-        let mut beat = initial_beat;
-        let phase = self.source_phase(model, host, initial_beat)?;
+        let mut beat = grid_beat_at(source, media_seconds_position(position, rate)?)?;
+        let (correction_at, correction_beat, phase) =
+            self.correction_origin(geometry, host, &plan, beat)?;
         let mut q = None;
         let mut prefixes = Vec::new();
         let mut diagnostics = Vec::new();
@@ -1600,18 +1733,18 @@ impl AppliedCurve<'_> {
             }
             let frame = frame_after(self.at, at)?;
             let before_failures = failures.len();
-            if let Some((landing, landing_at)) = command.landing
+            if let Some((landing, landing_at)) = self.command.landing
                 && frame == landing_at
             {
                 position = landing.as_secs_f64();
                 beat = grid_beat_at(source, media_seconds_position(position, rate)?)?;
             }
             prefixes.push((at, source_media_for_beat(source, beat, rate)?));
-            if correcting && at == plan.terminal {
+            if self.command.landing.is_none() && at == plan.terminal {
                 let (deadline, offset) = self.terminal_offset(
                     host,
-                    phase + beat - initial_beat,
-                    frame,
+                    phase + beat - correction_beat,
+                    correction_at..frame,
                     plan.terminal,
                     geometry.maximum_slope,
                     &mut failures,
@@ -1629,14 +1762,7 @@ impl AppliedCurve<'_> {
             if frames == 0 {
                 continue;
             }
-            let (law_at, law) = plan
-                .parts
-                .iter()
-                .rev()
-                .find(|(law_at, _)| *law_at <= at)
-                .ok_or_else(|| {
-                    "Applied law has no analytic interval at the executed frame".to_owned()
-                })?;
+            let (law_at, law) = plan.law_at(at)?;
             let law_elapsed = at - law_at;
             let advance = law
                 .advance_over(law_elapsed.as_(), frames.as_())
@@ -1645,9 +1771,15 @@ impl AppliedCurve<'_> {
             let slope = source_slope(source, source_media_for_beat(source, beat, rate)?, rate)?;
             let (media_offset, beat_offset) = self.interval_offsets(&plan, q, at)?;
             let offset = media_offset.unwrap_or(beat_offset * slope);
-            let next_beat =
-                self.interval_beat(host, beat, slope, at..end, media_offset, beat_offset)?;
-            let bridge = frames == 1
+            let origin = plan.origin.filter(|_| at == 0);
+            let next_beat = match origin {
+                Some(_) => correction_beat,
+                None => {
+                    self.interval_beat(host, beat, slope, at..end, media_offset, beat_offset)?
+                }
+            };
+            let bridge = origin.is_none()
+                && frames == 1
                 && law_elapsed == 0
                 && law.time_constant() == 0.0
                 && !ordinary_span_is_local(source, beat, next_beat, rate, true)?;
@@ -1659,29 +1791,35 @@ impl AppliedCurve<'_> {
                 if ((position + advance) * f64::from(rate.get())).round()
                     != (expected * f64::from(rate.get())).round()
                 {
-                    failures.push(format!("Applied {:?} frame {at}: crossing consumes asset frame {}, declared inverse geometry requires {}", command.seq,
+                    failures.push(format!("Applied {:?} frame {at}: crossing consumes asset frame {}, declared inverse geometry requires {}", self.command.seq,
                         (position + advance) * f64::from(rate.get()), expected * f64::from(rate.get())));
                 }
             } else {
-                let expected = declared_law(
-                    host,
-                    frame,
-                    slope,
-                    media_offset.map_or(beat_offset, |offset| offset / slope),
-                )?;
+                let expected = match origin {
+                    Some(from) => ExponentialApproach::new(from, from, 0.0)
+                        .ok_or_else(|| "declared initial speed is not finite".to_owned())?,
+                    None => declared_law(
+                        host,
+                        frame,
+                        slope,
+                        media_offset.map_or(beat_offset, |offset| offset / slope),
+                    )?,
+                };
                 if let Some(failure) =
                     self.ordinary_coefficients(source, host, &prefixes, &plan, q)?
                 {
                     failures.push(failure);
                 }
                 self.check_partial_area(expected, position, advance, at..end, host, &mut failures)?;
-                if !ordinary_span_is_local(source, beat, next_beat, rate, false)? {
-                    failures.push(format!("Applied {:?} frame {at}: an ordinary analytic interval crosses the declared source slope", command.seq));
+                if origin.is_none()
+                    && !ordinary_span_is_local(source, beat, next_beat, rate, false)?
+                {
+                    failures.push(format!("Applied {:?} frame {at}: an ordinary analytic interval crosses the declared source slope", self.command.seq));
                 }
                 beat = next_beat;
             }
-            if correcting {
-                self.check_epsilon(previous_offset, offset, at, &mut failures);
+            if self.command.landing.is_none() {
+                self.check_epsilon(plan.previous_offset, offset, at, &mut failures);
             }
             if failures.len() > before_failures {
                 let from_position = source_media_for_beat(source, from_beat, rate)
@@ -1696,6 +1834,7 @@ impl AppliedCurve<'_> {
                     .map(|position| source.region_at(MapPoint::new(source.stamp(), *position)));
                 diagnostics.push(serde_json::json!({
                     "at": at, "end": end, "frames": frames, "limit": plan.limit,
+                    "held_origin": plan.origin,
                     "law_at": law_at, "law_elapsed": law_elapsed,
                     "from_beat": from_beat, "to_beat": beat,
                     "from_position": format!("{from_position:?}"),
@@ -1714,7 +1853,7 @@ impl AppliedCurve<'_> {
                     "failures": &failures[before_failures..],
                 }));
             }
-            previous_offset = offset;
+            plan.previous_offset = offset;
             position += advance;
         }
         let reference = declared_binding_at(source, host, beat, frame_after(self.at, plan.limit)?)?;
@@ -1729,13 +1868,13 @@ impl AppliedCurve<'_> {
 
     fn verify_end(
         &self,
-        geometry: &SourceGeometry<'_>,
+        geometry: &SourceGeometry,
         observation: &LinkObservation,
         curves: &[AppliedCurve<'_>],
         snapshot: &kithara::link::LinkedSnapshot<kithara::play::TrackSnapshot>,
         deadline: Option<u64>,
     ) -> Result<Vec<String>, String> {
-        let model = geometry.model;
+        let model = geometry.model.as_ref();
         let source = &geometry.source;
         let command = self.command;
         let item = command.item;
@@ -1808,7 +1947,7 @@ impl AppliedCurve<'_> {
 
     fn verify(
         &self,
-        geometry: &SourceGeometry<'_>,
+        geometry: &SourceGeometry,
         observation: &LinkObservation,
         curves: &[AppliedCurve<'_>],
         index: usize,
@@ -2045,13 +2184,15 @@ fn check_commanded_spans(
 }
 
 pub(super) fn executed_law(
-    model: &BeatGridModel,
+    source: &mut DeclaredSource,
     host_grid: &BeatGridSnapshot,
     observation: &LinkObservation,
     snapshot: &kithara::link::LinkedSnapshot<kithara::play::TrackSnapshot>,
     capture_start: SlotSnapshot,
     consumed: SlotSnapshot,
 ) -> Result<LawProof, String> {
+    let model_handle = Arc::clone(&source.model);
+    let model = model_handle.as_ref();
     let rate = observation
         .consumed_rate
         .ok_or_else(|| "law has no consumed evaluation clock".to_owned())?;
@@ -2095,12 +2236,12 @@ pub(super) fn executed_law(
         configured_speed,
         mark.session,
     )?;
-    let (host_history_input, _) = owned_host_history(observation, rate)?;
+    let (host_history_input, _) = owned_host_history(observation, rate, mark.session)?;
     let mut reference =
         consumed_cue_law(model, observation, &curves, snapshot, rate, &mut failures)?;
-    let source_grid = declared_source_grid(model, rate)?;
-    let source_beat = grid_beat_at(&source_grid, media_position(media, rate)?)?;
-    let projected_beat = grid_beat_at(&source_grid, media_position(projected, rate)?)?;
+    let source_grid = source.grid(rate)?;
+    let source_beat = grid_beat_at(source_grid, media_position(media, rate)?)?;
+    let projected_beat = grid_beat_at(source_grid, media_position(projected, rate)?)?;
     let host_beat = grid_beat_at(host_grid, MapPosition::Session(mark.session))?;
     let expected_consumed = session_frame_at(host_grid, host_beat + projected_beat - source_beat)?;
     if expected_consumed != mark.session {
@@ -2122,10 +2263,10 @@ pub(super) fn executed_law(
     for group in curves[..active]
         .chunk_by(|first, second| first.command.before.duration == second.command.before.duration)
     {
-        let geometry = SourceGeometry::new(model, rate, group[0].command.before.duration)?;
+        let geometry = source.geometry(rate, group[0].command.before.duration)?;
         for (index, applied) in group.iter().enumerate() {
             let (evidence, anchor) = applied.verify(
-                &geometry,
+                geometry,
                 observation,
                 &curves,
                 group_start + index,
@@ -2181,10 +2322,12 @@ fn source_regions(grid: &BeatGridSnapshot) -> Result<Vec<(MapPosition, MapPositi
 }
 
 fn queue_source_supported(
-    model: &BeatGridModel,
+    source: &mut DeclaredSource,
     rate: NonZeroU32,
     consumed: SlotSnapshot,
 ) -> Result<bool, String> {
+    let model_handle = Arc::clone(&source.model);
+    let model = model_handle.as_ref();
     let (mark, _) = consumed_media(consumed)?;
     let info = consumed
         .source
@@ -2208,12 +2351,12 @@ fn queue_source_supported(
             .ok_or_else(|| "Queue source has no immutable media origin".to_owned())?,
     )
     .ok_or_else(|| "Queue exact source coordinate cannot translate to media".to_owned())?;
-    let grid = declared_source_grid(model, rate)?;
+    let grid = source.grid(rate)?;
     let point = media_seconds_position(media, rate)?;
     match grid.beat_at(MapPoint::new(grid.stamp(), point)) {
         BeatGridQuery::Resolved(_) => Ok(true),
         BeatGridQuery::Uncovered { .. } => {
-            let regions = source_regions(&grid)?;
+            let regions = source_regions(grid)?;
             let MapPosition::Asset(last) = regions
                 .last()
                 .ok_or_else(|| "Queue supplied grid has no regions".to_owned())?
@@ -2238,7 +2381,7 @@ fn queue_source_supported(
 }
 
 pub(super) fn queue_observation(
-    model: &BeatGridModel,
+    source: &mut DeclaredSource,
     host_grid: &BeatGridSnapshot,
     observation: &LinkObservation,
     snapshot: &kithara::link::LinkedSnapshot<kithara::play::TrackSnapshot>,
@@ -2248,9 +2391,9 @@ pub(super) fn queue_observation(
     let rate = observation
         .consumed_rate
         .ok_or_else(|| "Queue observation has no native clock".to_owned())?;
-    if queue_source_supported(model, rate, consumed)? {
+    if queue_source_supported(source, rate, consumed)? {
         return executed_law(
-            model,
+            source,
             host_grid,
             observation,
             snapshot,
@@ -2368,14 +2511,11 @@ impl QueueLaw {
             return Err("Queue planned(C) differs from independent prior source law".to_owned());
         }
         let cause = if commanded {
-            SlewCause::Commanded
+            SlewCause::Commanded { from: planned.1 }
         } else {
-            SlewCause::Drift {
-                from: planned.1,
-                limit: LinkConfig::default().slew_limit(),
-            }
+            SlewCause::Drift { from: planned.1 }
         };
-        let Some(Slew::Closes {
+        let Some(Slew::Corrects {
             curve,
             frames: deadline,
             ..
@@ -2643,9 +2783,7 @@ fn queue_forward_law_checks_large_spans_across_analytic_boundaries() {
     let curve = ExponentialApproach::new(1.0, 1.0, 0.0).expect("constant source law");
     let span = SourceSpan::approaching(0, NonZeroU128::MIN, curve, 0, rate, frames)
         .expect("large exact source map");
-    let ArtifactSource::Value(model) = synthetic_grid() else {
-        panic!("declared source grid");
-    };
+    let model = synthetic_grid();
     let law = QueueLaw {
         anchor: SelectedBinding {
             media: Duration::ZERO,
@@ -3100,7 +3238,9 @@ pub(super) fn select_entry(
     let (origin, source_stride, host_stride) = phase_axes(model, host_beats_per_bar)?;
     let raw = model.as_raw();
     let at = if raw.meter.is_some() {
-        raw.downbeats
+        model
+            .geometry()
+            .downbeats()
             .iter()
             .map(|beat| beat.at)
             .find(|at| *at >= cue.as_secs_f64())
@@ -3272,38 +3412,13 @@ impl SelectedBinding {
     }
 }
 
-fn phase_axes(model: &BeatGridModel, host_beats_per_bar: u16) -> Result<(f64, f64, f64), String> {
-    let host_stride = NonZeroU16::new(host_beats_per_bar)
-        .ok_or_else(|| "Host meter must be non-zero".to_owned())?;
-    Ok(model.as_raw().meter.map_or((0.0, 1.0, 1.0), |meter| {
-        (
-            meter.origin_beat_ordinal.as_(),
-            f64::from(meter.beats_per_bar.get()),
-            f64::from(host_stride.get()),
-        )
-    }))
-}
-
-fn declared_source_grid(
-    model: &BeatGridModel,
-    evaluation_rate: NonZeroU32,
-) -> Result<BeatGridSnapshot, String> {
-    BeatGridSnapshot::model(
-        BeatGridId::allocate().map_err(|error| error.to_string())?,
-        BeatGridRevision::first(),
-        model,
-        AssetAxis::new(evaluation_rate, AssetExtent::Unknown),
-    )
-    .map_err(|error| error.to_string())
-}
-
 fn media_position(media: Duration, evaluation_rate: NonZeroU32) -> Result<MapPosition, String> {
     AssetFrame::new(media.as_secs_f64() * f64::from(evaluation_rate.get()))
         .map(MapPosition::Asset)
         .map_err(|error| error.to_string())
 }
 
-fn grid_beat_at(grid: &BeatGridSnapshot, position: MapPosition) -> Result<f64, String> {
+pub(super) fn grid_beat_at(grid: &BeatGridSnapshot, position: MapPosition) -> Result<f64, String> {
     let point = MapPoint::new(grid.stamp(), position);
     let BeatGridQuery::Resolved(beat) = grid.beat_at(point) else {
         return Err(format!("position {:?} has no declared grid beat", position));
@@ -3413,13 +3528,10 @@ async fn supplied_grids_bind_consumed_pcm_marks_to_the_host(
 #[kithara::test(native)]
 fn binding_speed_preserves_the_local_law_when_a_frame_ends_at_a_rounded_beat() {
     let rate = NonZeroU32::new(48_000).expect("sample rate");
-    let ArtifactSource::Value(model) = synthetic_grid() else {
-        panic!("declared source grid");
-    };
+    let model = synthetic_grid();
     let mut raw = model.as_raw().clone();
     raw.duration = None;
     raw.meter = None;
-    raw.downbeats.clear();
     raw.beats = [
         (95, 43.1818125),
         (96, 43.63635416666666),
@@ -3428,11 +3540,7 @@ fn binding_speed_preserves_the_local_law_when_a_frame_ends_at_a_rounded_beat() {
         (99, 45.0),
     ]
     .into_iter()
-    .map(|(ordinal, at)| GridBeat {
-        at,
-        ordinal,
-        confidence: None,
-    })
+    .map(|(ordinal, at)| GridBeat { at, ordinal })
     .collect();
     let model = BeatGridModel::try_from(raw).expect("source grid");
     let source = source_with_duration(&model, rate, None).expect("source geometry");
@@ -3476,20 +3584,13 @@ fn binding_speed_preserves_the_local_law_when_a_frame_ends_at_a_rounded_beat() {
 #[kithara::test(native)]
 fn ordinary_source_spans_preserve_beat_sides_at_rounded_seams() {
     let rate = NonZeroU32::new(48_000).expect("source rate");
-    let ArtifactSource::Value(model) = synthetic_grid() else {
-        panic!("declared source grid");
-    };
+    let model = synthetic_grid();
     let mut raw = model.as_raw().clone();
     raw.duration = None;
     raw.beats = [(74, 31.96), (75, 32.38), (76, 32.8)]
         .into_iter()
-        .map(|(ordinal, at)| GridBeat {
-            at,
-            ordinal,
-            confidence: None,
-        })
+        .map(|(ordinal, at)| GridBeat { at, ordinal })
         .collect();
-    raw.downbeats.clear();
     raw.meter = None;
     let model = BeatGridModel::try_from(raw).expect("rounded source seam");
     let source = source_with_duration(&model, rate, None).expect("declared source geometry");
@@ -3558,13 +3659,6 @@ fn with_beats_at(model: &BeatGridModel, seconds: &[f64]) -> BeatGridModel {
             .iter_mut()
             .min_by(|left, right| (left.at - at).abs().total_cmp(&(right.at - at).abs()))
             .expect("the analysed grid holds beats");
-        if let Some(downbeat) = raw
-            .downbeats
-            .iter_mut()
-            .find(|downbeat| downbeat.beat_ordinal == beat.ordinal)
-        {
-            downbeat.at = *at;
-        }
         beat.at = *at;
     }
     BeatGridModel::try_from(raw).expect("the moved beats keep their order")
@@ -3588,9 +3682,7 @@ fn direct_grid_binding_rejects_a_frame_a_beat_and_a_missing_origin() {
         anchor,
         None,
     );
-    let ArtifactSource::Value(model) = synthetic_grid() else {
-        panic!("declared source grid");
-    };
+    let model = synthetic_grid();
     assert_eq!(
         model
             .as_raw()
@@ -3626,9 +3718,9 @@ fn direct_grid_binding_rejects_a_frame_a_beat_and_a_missing_origin() {
     let binding = check(&model, source_rate, &host_grid, consumed, 0.9, 4, None)
         .expect("declared source and Host grids");
     assert!(binding.failures().is_empty(), "{binding:?}");
-    assert_eq!(binding.source_beat, 8.0);
-    assert_eq!(binding.host_beat, 7.0);
-    assert_eq!(binding.expected_frame, SessionFrame::new(171_500));
+    assert_eq!(binding.projection.evidence()["source_beat"], 8.0);
+    assert_eq!(binding.projection.evidence()["host_beat"], 7.0);
+    assert_eq!(binding.projection.evidence()["expected_frame"], 171_500);
 
     let shifted_mark = SlotSnapshot {
         mark: consumed.mark.map(|mark| SlotMark {
@@ -3639,30 +3731,27 @@ fn direct_grid_binding_rejects_a_frame_a_beat_and_a_missing_origin() {
     };
     let shifted = check(&model, source_rate, &host_grid, shifted_mark, 0.9, 4, None)
         .expect("shifted source mark");
-    assert_eq!(shifted.expected_frame, SessionFrame::new(171_500));
-    assert_eq!(shifted.mark.session, SessionFrame::new(171_501));
+    assert_eq!(shifted.projection.evidence()["expected_frame"], 171_500);
+    assert_eq!(
+        shifted.projection.consumed_frame(),
+        SessionFrame::new(171_501)
+    );
     assert_eq!(shifted.failures().len(), 1);
 
     let mut wrong_grid = model.as_raw().clone();
     for beat in &mut wrong_grid.beats {
         beat.at += 0.5;
     }
-    for downbeat in &mut wrong_grid.downbeats {
-        downbeat.at += 0.5;
-    }
     let wrong_grid = BeatGridModel::try_from(wrong_grid).expect("a valid misplaced source grid");
     let misplaced = check(&wrong_grid, source_rate, &host_grid, consumed, 0.9, 4, None)
         .expect("one-beat misplaced grid");
-    assert_eq!(misplaced.expected_frame, SessionFrame::new(147_000));
+    assert_eq!(misplaced.projection.evidence()["expected_frame"], 147_000);
     assert_eq!(misplaced.failures().len(), 1);
 
     let mut one_frame_grid = model.as_raw().clone();
     let frame_seconds = 1.0 / f64::from(output_rate.get());
     for beat in &mut one_frame_grid.beats {
         beat.at += frame_seconds;
-    }
-    for downbeat in &mut one_frame_grid.downbeats {
-        downbeat.at += frame_seconds;
     }
     let one_frame_grid =
         BeatGridModel::try_from(one_frame_grid).expect("a one-frame displaced source grid");
@@ -3676,7 +3765,10 @@ fn direct_grid_binding_rejects_a_frame_a_beat_and_a_missing_origin() {
         None,
     )
     .expect("one-frame displaced source grid");
-    assert_eq!(misplaced_frame.expected_frame, SessionFrame::new(171_499));
+    assert_eq!(
+        misplaced_frame.projection.evidence()["expected_frame"],
+        171_499
+    );
     assert_eq!(misplaced_frame.failures().len(), 1);
 
     assert!(
@@ -3713,7 +3805,10 @@ fn direct_grid_binding_rejects_a_frame_a_beat_and_a_missing_origin() {
         None,
     )
     .expect("incorrect raw/media translation");
-    assert_eq!(ignored_origin.expected_frame, SessionFrame::new(172_088));
+    assert_eq!(
+        ignored_origin.projection.evidence()["expected_frame"],
+        172_088
+    );
     assert_eq!(ignored_origin.failures().len(), 1);
 
     let mut missed_crossing = model.as_raw().clone();
@@ -3734,7 +3829,10 @@ fn direct_grid_binding_rejects_a_frame_a_beat_and_a_missing_origin() {
             .expect("slope crossing in second half")
     );
 
-    let model = with_beats_at(&analysed_grid("library_flac_song2"), &[32.82, 33.3, 33.76]);
+    let model = with_beats_at(
+        &analysed_grid("library_flac_48k_zvuk_48087747"),
+        &[33.14, 33.62, 34.08],
+    );
     let anchor = SessionAnchor::new(
         SessionFrame::new(0),
         SessionBeat::default(),
@@ -3749,7 +3847,7 @@ fn direct_grid_binding_rejects_a_frame_a_beat_and_a_missing_origin() {
         anchor,
         None,
     );
-    let numerator = 6_865_075_725_926_399_u128;
+    let numerator = 6_931_046_423_592_959_u128;
     let denominator = 1_u128 << 32;
     for (at, numerator, denominator, speed) in [
         (
@@ -3771,8 +3869,8 @@ fn direct_grid_binding_rejects_a_frame_a_beat_and_a_missing_origin() {
         .expect("actual nonuniform consumed boundary");
         let position = span.position_at(0).expect("actual consumed mark");
         if at == 432_000 {
-            assert_eq!(span.seconds_at(0), Some(33.3));
-            assert_eq!(position, Duration::from_nanos(33_299_999_999));
+            assert_eq!(span.seconds_at(0), Some(33.62));
+            assert_eq!(position, Duration::from_nanos(33_619_999_999));
         }
         let lane_frame = u64::try_from(at - 115_200).expect("actual lane frame");
         let consumed = SlotSnapshot {
@@ -3849,8 +3947,8 @@ fn direct_grid_binding_rejects_a_frame_a_beat_and_a_missing_origin() {
 fn direct_grid_binding_checks_the_declared_crossing_cell() {
     let rate = NonZeroU32::new(48_000).expect("source and Host rate");
     let model = with_beats_at(
-        &analysed_grid("library_flac_newtechno"),
-        &[27.64, 28.04, 28.5],
+        &analysed_grid("library_flac_48k_zvuk_176114086"),
+        &[29.26, 29.66, 30.12],
     );
     let cell: Vec<_> = model
         .as_raw()
@@ -3859,7 +3957,7 @@ fn direct_grid_binding_checks_the_declared_crossing_cell() {
         .filter(|beat| (63..=65).contains(&beat.ordinal))
         .map(|beat| (beat.ordinal, beat.at))
         .collect();
-    assert_eq!(cell, [(63, 27.64), (64, 28.04), (65, 28.5)]);
+    assert_eq!(cell, [(63, 29.26), (64, 29.66), (65, 30.12)]);
     let at = SessionFrame::new(2_127_986);
     let host = SessionAnchor::new(
         at,
@@ -3876,7 +3974,7 @@ fn direct_grid_binding_checks_the_declared_crossing_cell() {
         None,
     );
     let span = SourceSpan::approaching(
-        5_780_681_237_936_773,
+        6_114_657_894_644_668,
         NonZeroU128::new(1_u128 << 32).expect("physical source phase"),
         ExponentialApproach::new(0.8799999998245767, 0.8799999998245767, 0.0)
             .expect("actually consumed crossing cell"),
@@ -3907,14 +4005,17 @@ fn direct_grid_binding_checks_the_declared_crossing_cell() {
         ..SlotSnapshot::default()
     };
     let reference = Some(SelectedBinding {
-        media: Duration::from_secs_f64(28.04 - 0.4 / 72_000.0),
+        media: Duration::from_secs_f64(29.66 - 0.4 / 72_000.0),
         source_beat: 64.0 - 1.0 / 72_000.0,
         host_beat: 74.0 - 1.0 / 72_000.0,
         frame: at,
     });
     let binding = check(&model, rate, &host_grid, consumed, 0.88, 4, reference)
         .expect("the recorded source and Host grids cover the consumed frame");
-    assert_eq!(binding.expected_frame, at);
+    assert_eq!(
+        binding.projection.evidence()["expected_frame"],
+        i64::from(at)
+    );
     assert!(binding.failures().is_empty(), "{binding:?}");
     let shifted_reference = reference.map(|binding| SelectedBinding {
         source_beat: binding.source_beat + 1.0,
@@ -3953,9 +4054,7 @@ fn direct_grid_binding_checks_the_declared_crossing_cell() {
         );
     }
 
-    let ArtifactSource::Value(model) = synthetic_grid() else {
-        panic!("declared source grid");
-    };
+    let model = synthetic_grid();
     let mut raw = model.as_raw().clone();
     raw.beats = [0.0, 0.5, 0.75]
         .into_iter()
@@ -3963,10 +4062,8 @@ fn direct_grid_binding_checks_the_declared_crossing_cell() {
         .map(|(ordinal, at)| GridBeat {
             at,
             ordinal: ordinal.as_(),
-            confidence: None,
         })
         .collect();
-    raw.downbeats.clear();
     raw.meter = None;
     raw.bpm = 120.0;
     let model = BeatGridModel::try_from(raw).expect("two different declared source slopes");
@@ -4049,7 +4146,7 @@ fn direct_grid_binding_checks_the_declared_crossing_cell() {
             reference,
         )
         .expect("declared fractional cue/Start binding");
-        assert_eq!(binding.expected_frame, SessionFrame::new(at));
+        assert_eq!(binding.projection.evidence()["expected_frame"], at);
         assert!(binding.failures().is_empty(), "{binding:?}");
         for wrong_speed in wrong {
             assert_eq!(
@@ -4097,9 +4194,7 @@ fn direct_grid_anchor_rejects_a_whole_bar_and_a_wrong_selected_cue() {
         host_anchor,
         None,
     );
-    let ArtifactSource::Value(model) = synthetic_grid() else {
-        panic!("declared source grid");
-    };
+    let model = synthetic_grid();
     assert_eq!(
         model
             .as_raw()
@@ -4374,10 +4469,6 @@ fn direct_grid_anchor_rejects_a_whole_bar_and_a_wrong_selected_cue() {
         beat.ordinal += 2;
         beat.at += 1.0;
     }
-    for downbeat in &mut shifted.downbeats {
-        downbeat.beat_ordinal += 2;
-        downbeat.at += 1.0;
-    }
     shifted
         .meter
         .as_mut()
@@ -4489,6 +4580,7 @@ fn direct_grid_anchor_rejects_a_whole_bar_and_a_wrong_selected_cue() {
             speed: 1.0,
             position: Duration::ZERO,
             duration: Some(Duration::from_secs(12)),
+            cached: Duration::ZERO,
             abr: None,
             metadata: kithara::decode::TrackMetadata::default(),
             mark: consumed.mark,
@@ -4629,6 +4721,7 @@ fn confirmed_targets_and_consumed_laws_have_separate_clocks() {
         speed: 1.0,
         position: Duration::from_millis(2),
         duration: Some(Duration::from_secs(1)),
+        cached: Duration::ZERO,
         abr: None,
         metadata: kithara::decode::TrackMetadata::default(),
         mark: Some(mark),
@@ -4767,10 +4860,9 @@ fn confirmed_targets_and_consumed_laws_have_separate_clocks() {
         .is_err()
     );
 
-    let ArtifactSource::Value(model) = synthetic_grid() else {
-        panic!("declared source grid");
-    };
-    let geometry = SourceGeometry::new(&model, rate, None).expect("declared source geometry");
+    let model = synthetic_grid();
+    let geometry =
+        SourceGeometry::new(Arc::clone(&model), rate, None).expect("declared source geometry");
     let host = TempoTrajectory::new(
         TempoStep {
             frame: SessionFrame::new(0),
@@ -4822,6 +4914,176 @@ fn confirmed_targets_and_consumed_laws_have_separate_clocks() {
         );
     }
 
+    let source_grid = sync_source_grid(&model, rate, None).expect("declared source geometry");
+    let media = Duration::from_nanos(10_137);
+    for (commanded, from) in [
+        (true, 1.0005_f64),
+        (false, 1.0),
+        (false, 1.0005),
+        (true, 1.05),
+    ] {
+        let cause = if commanded {
+            SlewCause::Commanded { from }
+        } else {
+            SlewCause::Drift { from }
+        };
+        let Some(Slew::Corrects { curve, .. }) = slew(
+            &host,
+            &source_grid,
+            media,
+            SessionFrame::new(0),
+            LinkConfig::default().epsilon(),
+            cause,
+            plan_horizon(&host),
+        ) else {
+            panic!("declared phase correction");
+        };
+        terminal.at = When::At(SessionFrame::new(0));
+        terminal.curve = curve;
+        terminal.planned = Some(Ok((media, from)));
+        terminal.landing = None;
+        let verify = |command: &LinkSpeed, end| {
+            AppliedCurve {
+                command,
+                at: SessionFrame::new(0),
+            }
+            .verify_prefix(
+                &geometry,
+                &host,
+                std::ops::Bound::Included(SessionFrame::new(end)),
+                from,
+                commanded,
+            )
+            .expect("independent anchored prefix")
+            .2
+        };
+        let failures = verify(&terminal, 4);
+        assert!(
+            failures.is_empty(),
+            "commanded={commanded}, from={from}: {failures:?}"
+        );
+        if from == 1.05 {
+            assert_eq!(
+                analytic_parts(&terminal.curve).expect("legacy law")[0]
+                    .1
+                    .initial(),
+                1.0
+            );
+            continue;
+        }
+        let original = terminal.curve.clone();
+        let SpeedCurve::ApproachSteps(parts) = &mut terminal.curve else {
+            panic!("held frame has a remainder");
+        };
+        assert_eq!(parts[0].0, 0);
+        assert_eq!(
+            parts[0].1,
+            ExponentialApproach::new(from, from, 0.0).expect("held initial law")
+        );
+        assert_eq!(parts[1].0, 1);
+        Arc::make_mut(parts)[0].1 =
+            ExponentialApproach::new(from + 0.25, from + 0.25, 0.0).expect("wrong initial law");
+        let failures = verify(&terminal, 1);
+        assert!(
+            failures
+                .iter()
+                .any(|failure| failure.contains("analytic law")),
+            "{failures:?}"
+        );
+        assert!(
+            failures
+                .iter()
+                .any(|failure| failure.contains("partial area")),
+            "{failures:?}"
+        );
+        terminal.curve = original;
+        let SpeedCurve::ApproachSteps(parts) = &mut terminal.curve else {
+            panic!("held frame has a remainder");
+        };
+        *parts = parts
+            .iter()
+            .copied()
+            .filter(|(at, _)| *at != 1)
+            .collect::<Vec<_>>()
+            .into();
+        let failures = verify(&terminal, 2);
+        assert!(
+            failures
+                .iter()
+                .any(|failure| failure.contains("analytic law")),
+            "{failures:?}"
+        );
+    }
+
+    let mut coalesced_raw = model.as_raw().clone();
+    coalesced_raw.beats = [
+        0.0, 0.5, 0.875, 1.25, 1.625, 2.0, 2.375, 2.75, 3.125, 3.5, 3.875, 4.25,
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(ordinal, at)| GridBeat {
+        at,
+        ordinal: i64::try_from(ordinal).expect("fixture ordinal"),
+    })
+    .collect();
+    coalesced_raw.meter = None;
+    let coalesced_model = BeatGridModel::try_from(coalesced_raw).expect("equal-law crossing");
+    let coalesced_geometry = SourceGeometry::new(Arc::new(coalesced_model.clone()), rate, None)
+        .expect("equal-law source geometry");
+    let coalesced_grid =
+        sync_source_grid(&coalesced_model, rate, None).expect("equal-law source grid");
+    let coalesced_at = SessionFrame::new(23_999);
+    let coalesced_media = Duration::from_nanos(499_984_375);
+    let from = 0.75;
+    let Some(Slew::Corrects { curve, .. }) = slew(
+        &host,
+        &coalesced_grid,
+        coalesced_media,
+        coalesced_at,
+        LinkConfig::default().epsilon(),
+        SlewCause::Drift { from },
+        plan_horizon(&host),
+    ) else {
+        panic!("equal-law correction");
+    };
+    let SpeedCurve::ApproachSteps(parts) = curve else {
+        panic!("held source crossing has a remainder");
+    };
+    assert_eq!(parts[0].0, 0);
+    assert_eq!(parts[1].0, 1);
+    assert_eq!(
+        parts[0].1, parts[1].1,
+        "the held law and remainder are equal"
+    );
+    terminal.at = When::At(coalesced_at);
+    terminal.planned = Some(Ok((coalesced_media, from)));
+    terminal.landing = None;
+    terminal.curve = SpeedCurve::ApproachSteps(
+        parts
+            .iter()
+            .copied()
+            .filter(|(at, _)| *at != 1)
+            .collect::<Vec<_>>()
+            .into(),
+    );
+    let proof = AppliedCurve {
+        command: &terminal,
+        at: coalesced_at,
+    }
+    .verify_prefix(
+        &coalesced_geometry,
+        &host,
+        std::ops::Bound::Included(coalesced_at + kithara::signal::FrameCount::new(4)),
+        from,
+        false,
+    )
+    .expect("coalesced constant prefix");
+    assert!(
+        proof.2.is_empty(),
+        "equal adjacent laws need no boundary: {:?}",
+        proof.2
+    );
+
     let mut raw = model.as_raw().clone();
     raw.beats = [0.0, 0.5, 0.75]
         .into_iter()
@@ -4829,13 +5091,12 @@ fn confirmed_targets_and_consumed_laws_have_separate_clocks() {
         .map(|(ordinal, at)| GridBeat {
             at,
             ordinal: i64::try_from(ordinal).expect("fixture ordinal"),
-            confidence: None,
         })
         .collect();
-    raw.downbeats.clear();
     raw.meter = None;
     let model = BeatGridModel::try_from(raw).expect("two source slopes");
-    let geometry = SourceGeometry::new(&model, rate, None).expect("source crossing geometry");
+    let geometry =
+        SourceGeometry::new(Arc::new(model.clone()), rate, None).expect("source crossing geometry");
     let source_grid = sync_source_grid(&model, rate, None).expect("native source geometry");
     let host = TempoTrajectory::new(
         TempoStep {
@@ -4848,7 +5109,7 @@ fn confirmed_targets_and_consumed_laws_have_separate_clocks() {
     );
     let start = SessionFrame::new(23_998);
     let media = Duration::from_nanos(499_958_333);
-    let Some(Slew::Closes {
+    let Some(Slew::Corrects {
         curve, frames: end, ..
     }) = slew(
         &host,
@@ -4856,7 +5117,7 @@ fn confirmed_targets_and_consumed_laws_have_separate_clocks() {
         media,
         start,
         LinkConfig::default().epsilon(),
-        SlewCause::Commanded,
+        SlewCause::Commanded { from: 1.0 },
         plan_horizon(&host),
     )
     else {
@@ -4920,6 +5181,81 @@ fn confirmed_targets_and_consumed_laws_have_separate_clocks() {
             .any(|failure| failure.contains("analytic law")),
         "the terminal frame must retain its exact law check: {:?}",
         proof.2
+    );
+}
+
+#[kithara::test]
+fn retained_host_versions_check_the_full_published_history_after_folding() {
+    let rate = NonZeroU32::new(48_000).expect("Host rate");
+    let initial = TempoTrajectory::new(
+        TempoStep {
+            frame: SessionFrame::new(0),
+            beat: SessionBeat::default(),
+            tempo: Tempo::new(100.0).expect("initial tempo"),
+        },
+        NonZeroU16::new(4).expect("meter"),
+        rate,
+    );
+    let boundary = SessionFrame::new(48_000);
+    let mut later = initial.clone();
+    later
+        .push(boundary, Tempo::new(120.0).expect("new tempo"))
+        .expect("future tempo step");
+    let mut grids = [0, 24_000, 48_000, 96_000].map(|frame| {
+        let frame = SessionFrame::new(frame);
+        let grid = BeatGridSnapshot::session(
+            BeatGridId::allocate().expect("Host grid id"),
+            BeatGridRevision::first(),
+            SessionEpoch::new(0),
+            later.anchor_at(frame),
+            None,
+        );
+        (frame, grid)
+    });
+    assert!(later.fold_before(boundary));
+    let input = |trajectory| LinkOwnerInput {
+        item: None,
+        at: Some(boundary),
+        trajectory: Some(trajectory),
+        kind: LinkOwnerInputKind::Retime,
+    };
+    let mut observation = LinkObservation {
+        owner_inputs: vec![input(initial), input(later)],
+        ..LinkObservation::default()
+    };
+    let mut failures = Vec::new();
+
+    assert_eq!(
+        published_host_history(&observation, &grids, rate, &mut failures),
+        Ok(1)
+    );
+    assert!(failures.is_empty());
+
+    let early = grids[0].1.clone();
+    grids[0].1 = BeatGridSnapshot::session(
+        BeatGridId::allocate().expect("wrong early grid id"),
+        BeatGridRevision::first(),
+        SessionEpoch::new(0),
+        SessionAnchor::new(
+            SessionFrame::new(0),
+            SessionBeat::new(1.0).expect("wrong early beat"),
+            100.0 / 60.0,
+            rate,
+        )
+        .expect("misplaced early anchor"),
+        None,
+    );
+    published_host_history(&observation, &grids, rate, &mut failures)
+        .expect("retained early owner version");
+    assert_eq!(failures.len(), 1);
+    assert!(failures[0].starts_with("Host execution at SessionFrame(0):"));
+    grids[0].1 = early;
+    failures.clear();
+    observation.owner_inputs.remove(0);
+
+    assert_eq!(
+        published_host_history(&observation, &grids, rate, &mut failures),
+        Err("law has no retained Host trajectory at SessionFrame(0)".to_owned())
     );
 }
 
@@ -4992,7 +5328,7 @@ fn completed_host_history_checks_early_cells_and_prior_retimes() {
     assert_eq!(
         failures,
         [
-            "Host execution at SessionFrame(0): complete owner trajectory beat 0 differs from actual published beat 1 or reached tempo"
+            "Host execution at SessionFrame(0): retained owner trajectory beat 0 differs from actual published beat 1 or reached tempo"
         ]
     );
     grids[0].1 = snapshot(SessionFrame::new(0));
@@ -5021,6 +5357,6 @@ fn completed_host_history_checks_early_cells_and_prior_retimes() {
     observation.owner_inputs.clear();
     assert_eq!(
         published_host_history(&observation, &grids, rate, &mut failures),
-        Err("law has no real complete Host trajectory input".to_owned()),
+        Err("law has no retained Host trajectory at SessionFrame(96000)".to_owned()),
     );
 }

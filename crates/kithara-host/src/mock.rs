@@ -5,7 +5,7 @@ pub(crate) use fixture::*;
 mod fixture {
     use std::num::NonZeroU32;
 
-    use kithara_command::{Live, When};
+    use kithara_command::{Live, Seq, When};
     use kithara_effects::LimiterConfig;
     use kithara_platform::{sync::Arc, time::Duration};
     use kithara_play::{HostedDeck, PlayError, PlayWorker, PlayWorkerConfig, ResourcePrep};
@@ -43,9 +43,9 @@ mod fixture {
             root,
             root_view,
             SessionBufferConfig::default(),
-            SessionOutput::new(LimiterConfig::default()),
+            SessionOutput::new(LimiterConfig::default(), pools()),
             Live::new(settings).expect("fixture settings"),
-            crate::HostConfig::<TestPools>::builder()
+            crate::HostConfig::builder(pools())
                 .settings(settings)
                 .build()
                 .channel_config(),
@@ -63,7 +63,7 @@ mod fixture {
         }
     }
 
-    pub(crate) type Command = HostCommand<TestPools, Queue<TestPools>>;
+    pub(crate) type Command = HostCommand<Queue<TestPools>>;
 
     pub(crate) struct Inbox(
         pub(crate) kithara_platform::sync::Mutex<kithara_platform::sync::mpsc::Sender<DeckMsg>>,
@@ -118,11 +118,19 @@ mod fixture {
         }
     }
 
-    #[kithara::hang_watchdog(timeout = Duration::from_secs(1))]
     pub(crate) fn ask<D: HostedDeck<TestPools>>(
         state: &mut TestState<D>,
-        command: HostCommand<TestPools, D>,
+        command: HostCommand<D>,
     ) -> Result<(), PlayError> {
+        ask_for_seq(state, command).map(drop)
+    }
+
+    /// Asks `command` and returns the sequence of the batch it sent, if any.
+    #[kithara::hang_watchdog(timeout = Duration::from_secs(1))]
+    pub(crate) fn ask_for_seq<D: HostedDeck<TestPools>>(
+        state: &mut TestState<D>,
+        command: HostCommand<D>,
+    ) -> Result<Option<Seq>, PlayError> {
         kithara_platform::flash::participate_sync(|| {
             hang_tick!();
             state.owner.begin_pass();
@@ -134,12 +142,12 @@ mod fixture {
             }
             let result = state.owner.apply(command);
             hang_tick!();
-            result?;
+            let seq = result?;
             state.owner.pass();
             state.owner.begin_pass();
             state.owner.pass();
             hang_tick!();
-            Ok(())
+            Ok(seq)
         })
     }
 
@@ -180,7 +188,10 @@ mod fixture {
             .block_on_underrun(true)
             .build();
         let mix = kithara_play::DeckMixSettings::builder()
-            .level(level)
+            .crossfader(
+                kithara_play::CrossfaderGain::checked(level)
+                    .expect("fixture start levels are crossfader gains"),
+            )
             .build();
         let mixer = kithara_play::DeckMixerConfig::builder().mix(mix).build();
         let store = kithara_assets::AssetStore::builder(pools())

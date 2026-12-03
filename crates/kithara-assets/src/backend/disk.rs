@@ -68,6 +68,14 @@ pub struct DiskAssetStore {
     policy: Arc<dyn DiskPolicy>,
 }
 
+impl Drop for DiskAssetStore {
+    fn drop(&mut self) {
+        if let Err(error) = self.checkpoint() {
+            tracing::warn!(%error, "DiskAssetStore: final checkpoint failed");
+        }
+    }
+}
+
 /// Disk-backed [`AssetDeleter`].
 ///
 /// Owns clones of every shared in-memory + disk-backed index handle
@@ -146,35 +154,6 @@ impl AssetDeleter for DiskAssetDeleter {
 
 #[bon::bon]
 impl DiskAssetStore {
-    fn from_policy<P: Into<PathBuf>>(
-        root_dir: P,
-        cancel: CancelToken,
-        availability: AvailabilityIndex,
-        deleter: Arc<dyn AssetDeleter>,
-        policy: Arc<dyn DiskPolicy>,
-    ) -> Self {
-        Self {
-            cancel,
-            availability,
-            deleter,
-            policy,
-            root_dir: root_dir.into(),
-        }
-    }
-
-    pub(crate) fn with_config<S>(
-        root_dir: PathBuf,
-        cancel: CancelToken,
-        availability: AvailabilityIndex,
-        deleter: Arc<dyn AssetDeleter>,
-        config: Arc<AssetStoreConfig<S>>,
-    ) -> Self
-    where
-        S: HasPool<u8> + Send + Sync + 'static,
-    {
-        Self::from_policy(root_dir, cancel, availability, deleter, config)
-    }
-
     /// Create a store rooted at `root_dir` with its own unshared
     /// [`AvailabilityIndex`]. Convenient for tests; production
     /// construction (via `AssetStore::builder(pools).build()`) uses
@@ -201,9 +180,9 @@ impl DiskAssetStore {
     /// Persist the current [`AvailabilityIndex`] snapshot to
     /// `_index/availability.bin`. Routes through the shared
     /// [`crate::index::FlushHub`] when one is attached (drains every
-    /// dirty source — pins/lru/availability — under a single
-    /// `flush_lock`); falls back to the inline serialise+write path
-    /// otherwise.
+    /// dirty source - pins/lru/availability - with publication serialized
+    /// independently per source); falls back to the inline serialise+write
+    /// path otherwise.
     ///
     /// # Errors
     ///
@@ -211,6 +190,22 @@ impl DiskAssetStore {
     /// or the atomic write fails.
     pub(crate) fn checkpoint(&self) -> AssetsResult<()> {
         self.availability.flush()
+    }
+
+    fn from_policy<P: Into<PathBuf>>(
+        root_dir: P,
+        cancel: CancelToken,
+        availability: AvailabilityIndex,
+        deleter: Arc<dyn AssetDeleter>,
+        policy: Arc<dyn DiskPolicy>,
+    ) -> Self {
+        Self {
+            cancel,
+            availability,
+            deleter,
+            policy,
+            root_dir: root_dir.into(),
+        }
     }
 
     /// Whether `key`'s bytes are known durable. The file existing is not
@@ -334,6 +329,19 @@ impl DiskAssetStore {
             deleter,
             Arc::new(segment_reservation),
         )
+    }
+
+    pub(crate) fn with_config<S>(
+        root_dir: PathBuf,
+        cancel: CancelToken,
+        availability: AvailabilityIndex,
+        deleter: Arc<dyn AssetDeleter>,
+        config: Arc<AssetStoreConfig<S>>,
+    ) -> Self
+    where
+        S: HasPool<u8> + Send + Sync + 'static,
+    {
+        Self::from_policy(root_dir, cancel, availability, deleter, config)
     }
 }
 
@@ -533,7 +541,7 @@ mod tests {
         let key = ResourceKey::relative("asset", "segments/0001.bin");
         let path = dir.path().join("asset").join("segments").join("0001.bin");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, vec![0xEEu8; 4096]).unwrap();
+        fs::write(&path, vec![0xeeu8; 4096]).unwrap();
 
         let acquired = store.acquire_resource(&key, None).unwrap();
 
@@ -616,7 +624,7 @@ mod tests {
             .join("0001.bin.tmp");
         let reserved = fs::metadata(&tmp).unwrap().len();
 
-        let chunk = vec![0xABu8; 16 * 1024];
+        let chunk = vec![0xabu8; 16 * 1024];
         for i in 0..12u64 {
             writer.write_at(i * chunk.len() as u64, &chunk).unwrap();
         }
@@ -636,7 +644,7 @@ mod tests {
         let AcquisitionResult::Pending(writer) = store.acquire_resource(&key, None).unwrap() else {
             panic!("a fresh segment key must acquire a writer");
         };
-        let payload = vec![0xCDu8; 100_000];
+        let payload = vec![0xcdu8; 100_000];
         writer.write_at(0, &payload).unwrap();
 
         drop(writer.commit(Some(payload.len() as u64)).unwrap());

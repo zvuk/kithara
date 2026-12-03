@@ -1,38 +1,127 @@
+use std::collections::BTreeSet;
+
 use serde_yaml_ng::Value;
 
 use super::{GitlabConfig, mapping, workspace_root};
 
 #[test]
+fn review_advisories_compare_dependency_inputs_to_their_verified_base() {
+    let config = GitlabConfig::load(&workspace_root());
+    let rules = config.definition("deps:advisories")["rules"]
+        .as_sequence()
+        .expect("advisory scheduling rules are a sequence");
+    assert_eq!(rules.len(), 8);
+    for (rule, owner) in [
+        (&rules[0], ".linux-pool"),
+        (&rules[1], ".reused-from-draft"),
+        (&rules[2], ".repeated-jobs"),
+    ] {
+        assert!(
+            matches!(rule, Value::Tagged(switch) if switch.value
+                == serde_yaml_ng::from_str::<Value>(&format!("[{owner}, rules]")).unwrap()),
+            "the pool switch, the draft reuse and the repeat come first"
+        );
+    }
+
+    for (rule, kind) in [(&rules[3], "weekly"), (&rules[4], "main")] {
+        let rule = rule.as_mapping().expect("a full-kind rule is a mapping");
+        assert_eq!(
+            rule.get("if").and_then(Value::as_str),
+            Some(format!("$KITHARA_PIPELINE_KIND == \"{kind}\"").as_str())
+        );
+        assert!(!rule.contains_key("changes"), "{kind} audits every run");
+    }
+
+    let unverified = rules[5].as_mapping().expect("the base guard is a mapping");
+    assert_eq!(
+        unverified.get("if").and_then(Value::as_str),
+        Some("$KITHARA_QUARANTINE_BASE_SHA == null")
+    );
+    assert_eq!(
+        unverified.get("when").and_then(Value::as_str),
+        Some("never")
+    );
+
+    for (rule, kind) in [(&rules[6], "quarantine"), (&rules[7], "branch")] {
+        let rule = rule.as_mapping().expect("a review rule is a mapping");
+        assert_eq!(
+            rule.get("if").and_then(Value::as_str),
+            Some(format!("$KITHARA_PIPELINE_KIND == \"{kind}\"").as_str())
+        );
+        let changes = mapping(
+            rule.get("changes")
+                .unwrap_or_else(|| panic!("{kind} advisories are path-gated")),
+            "review advisory changes",
+        );
+        assert_eq!(
+            changes.get("compare_to").and_then(Value::as_str),
+            Some("$KITHARA_QUARANTINE_BASE_SHA")
+        );
+        let paths = changes
+            .get("paths")
+            .and_then(Value::as_sequence)
+            .expect("dependency input paths are a sequence")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            paths,
+            BTreeSet::from([
+                "**/Cargo.toml",
+                ".cargo/config.toml",
+                "Cargo.lock",
+                "deny.toml",
+            ])
+        );
+    }
+
+    let static_rules = config.definition(".deps-review-job")["rules"]
+        .as_sequence()
+        .expect("static dependency checks keep their scheduling rules");
+    assert!(
+        static_rules
+            .iter()
+            .all(|rule| matches!(rule, Value::Tagged(_))),
+        "bans, licenses and sources stay unconditional on every review"
+    );
+}
+
+#[test]
 fn dependency_audit_publishes_raw_evidence_on_every_job_outcome() {
     let config = GitlabConfig::load(&workspace_root());
-    assert_eq!(
-        config.effective_value("deps:deny", "script"),
-        Some(Value::Sequence(vec![Value::String(
-            "just ci run deps-deny".to_owned()
-        )]))
-    );
-    let artifacts = config
-        .effective_value("deps:deny", "artifacts")
-        .expect("deps:deny must publish its raw evidence");
-    let artifacts = mapping(&artifacts, "the dependency audit artifacts");
-    assert_eq!(
-        artifacts.get("when").and_then(Value::as_str),
-        Some("always")
-    );
-    assert_eq!(
-        artifacts.get("expire_in").and_then(Value::as_str),
-        Some("30 days")
-    );
-    let paths = artifacts
-        .get("paths")
-        .and_then(Value::as_sequence)
-        .expect("dependency evidence paths are a sequence");
-    assert_eq!(paths.len(), 2);
-    assert_eq!(paths[0].as_str(), Some(".ci-artifacts/deps-deny/"));
-    assert_eq!(
-        paths[1].as_str(),
-        Some(".ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json")
-    );
+    for (job, lane) in [
+        ("deps:deny", "deps-deny"),
+        ("deps:advisories", "deps-advisories"),
+    ] {
+        assert_eq!(
+            config.effective_value(job, "script"),
+            Some(Value::Sequence(vec![Value::String(format!(
+                "just ci lane {lane} --kind \"$KITHARA_PIPELINE_KIND\""
+            ))]))
+        );
+        let artifacts = config
+            .effective_value(job, "artifacts")
+            .unwrap_or_else(|| panic!("{job} must publish its raw evidence"));
+        let artifacts = mapping(&artifacts, "the dependency audit artifacts");
+        assert_eq!(
+            artifacts.get("when").and_then(Value::as_str),
+            Some("always")
+        );
+        assert_eq!(
+            artifacts.get("expire_in").and_then(Value::as_str),
+            Some("30 days")
+        );
+        let paths = artifacts
+            .get("paths")
+            .and_then(Value::as_sequence)
+            .expect("dependency evidence paths are a sequence");
+        assert_eq!(paths.len(), 2);
+        assert_eq!(paths[0].as_str(), Some(".ci-artifacts/deps-deny/"));
+        assert_eq!(
+            paths[1].as_str(),
+            Some(".ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json")
+        );
+    }
 }
 
 #[cfg(unix)]

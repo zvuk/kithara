@@ -6,4 +6,4 @@ mod tests;
 
 pub use core::Crossover;
 
-use design::{coefficients, validate};
+use design::{gain, validate};

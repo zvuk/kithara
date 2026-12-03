@@ -1,4 +1,5 @@
 use kithara_bufpool::HasPool;
+use kithara_dsp::interp::Interpolation;
 
 use super::{GlideConfig, resampler::GlideResampler};
 use crate::{ResamplerBackend, ResamplerBuildError, ResamplerCapabilities, ResamplerSettings};
@@ -14,7 +15,7 @@ impl GlideBackend {
         Self {
             config: GlideConfig {
                 anti_alias: true,
-                interpolation: kithara_dsp::interp::Interpolation::Quadratic,
+                interpolation: Interpolation::Quadratic,
             },
         }
     }

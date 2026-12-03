@@ -171,16 +171,19 @@ impl<D: DriverIo> AtomicChunked<D> {
         self.inner.load().abandon();
     }
 
-    /// Commit the accumulated chunks: durably flush + atomically rename the
-    /// temp file to the canonical path + reopen the inner on the canonical
-    /// path. Rewrites in place (the writer commits without being consumed).
+    /// Commit the accumulated chunks: schedule mapped writeback + sync when
+    /// configured (`Barrier::Inline`) + atomically rename the temp file to the
+    /// canonical path + reopen the inner on the canonical path. Rewrites in
+    /// place (the writer commits without being consumed).
     ///
     /// # Errors
     /// Propagates the inner commit error and any filesystem error.
     ///
-    /// Releasing the backing flushes the final prefix without publishing a discarded snapshot.
-    /// Windows requires that release before resizing or renaming the mapped file; the factory
-    /// reopens on the canonical path.
+    /// Releasing the backing schedules writeback and drops mappings before trim or rename without
+    /// publishing a discarded snapshot; `Barrier::Inline` performs `sync_data()` before rename,
+    /// whereas `Barrier::Deferred` leaves durability to the caller's barrier. Windows requires
+    /// unmapping before resizing or renaming the mapped file; the factory reopens on the canonical
+    /// path.
     pub fn commit(&self, final_len: Option<u64>) -> StorageResult<()> {
         let Some(claim) = self.claim.lock().take() else {
             return self.inner.load().commit_in_place(final_len);
@@ -250,6 +253,35 @@ impl<D: DriverIo> AtomicChunked<D> {
         if let Some(claim) = claim {
             let _ = fs::remove_file(&claim.path);
         }
+    }
+
+    /// Reactivate the inner, reclaiming a failed atomic write's temporary file.
+    ///
+    /// # Errors
+    /// Returns the claim, factory, cancellation, or backend reactivation error.
+    pub fn reactivate(&self) -> StorageResult<()> {
+        let mut claim = self.claim.lock();
+        let inner = self.inner.load();
+        if claim.is_none()
+            && matches!(inner.status(), ResourceStatus::Failed(_))
+            && let Some(factory) = &self.factory
+        {
+            let tmp = make_tmp_path(&self.canonical_path).ok_or_else(|| {
+                StorageError::Failed(format!(
+                    "AtomicChunked: cannot derive tmp path from {:?}",
+                    self.canonical_path
+                ))
+            })?;
+            let next_claim = TmpClaim::take(tmp)?;
+            let next = factory(&next_claim.path, OpenIntent::Fresh)?;
+            next.reactivate_in_place()?;
+            let _handover = self.handover.write();
+            self.inner.store(Arc::new(next));
+            *claim = Some(next_claim);
+            return Ok(());
+        }
+        drop(claim);
+        inner.reactivate_in_place()
     }
 
     /// Committed length, if known.
@@ -408,12 +440,6 @@ impl<D: DriverIo> AtomicChunked<D> {
             pub fn is_empty(&self) -> bool;
         }
         to self.inner.load() {
-            /// Reactivate the inner for continued writing.
-            ///
-            /// # Errors
-            /// Returns error if the resource is cancelled or the backend cannot reopen.
-            #[call(reactivate_in_place)]
-            pub fn reactivate(&self) -> StorageResult<()>;
             /// Mint a cheap read-only view without holding the inner lock during
             /// subsequent (possibly blocking) reads.
             #[call(reader)]

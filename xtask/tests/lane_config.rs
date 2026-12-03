@@ -8,6 +8,51 @@ fn workspace_root() -> PathBuf {
 }
 
 #[test]
+fn publication_is_a_verified_gate_for_review_main_and_dispatch() {
+    let config = xtask_config();
+    let lane = &config["ext"]["ci"]["lanes"]["crates-publish"];
+    assert_eq!(lane["role"].as_str(), Some("gate"));
+    assert_eq!(lane["program"].as_str(), Some("just"));
+    assert_eq!(lane["cache_group"].as_str(), Some("host"));
+    let os: Vec<_> = lane["os"]
+        .as_array()
+        .expect("both publication executors")
+        .iter()
+        .map(|entry| entry.as_str().unwrap())
+        .collect();
+    assert_eq!(os, ["macos", "linux"]);
+    let kinds = lane["kinds_github"]
+        .as_array()
+        .expect("GitHub publication kinds");
+    for kind in ["branch", "merge-request", "main", "nightly"] {
+        assert!(
+            kinds.iter().any(|entry| entry.as_str() == Some(kind)),
+            "{kind}"
+        );
+    }
+    assert_eq!(strings(&lane["kinds_gitlab"]), ["weekly"]);
+    let steps = lane["steps"].as_array().expect("publication steps");
+    assert_eq!(steps.len(), 1);
+    let args: Vec<_> = steps[0]["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|arg| arg.as_str().unwrap())
+        .collect();
+    assert_eq!(args, ["release", "crates", "--dry-run"]);
+}
+
+#[test]
+fn deep_bench_keeps_one_executor_for_both_hosts() {
+    let config = xtask_config();
+    let lane = &config["ext"]["ci"]["lanes"]["deep-bench"];
+    assert_eq!(strings(&lane["os"]), ["linux", "macos"]);
+    assert_eq!(lane["cache_group"].as_str(), Some("host"));
+    assert_eq!(lane["timeout_minutes"].as_integer(), Some(120));
+    assert_eq!(strings(&lane["steps"][0]["args"]), ["perf", "bench", "ci"]);
+}
+
+#[test]
 fn config_reads_follow_the_running_checkout() {
     if std::env::var_os("KITHARA_LANE_CONFIG_RELOCATION_TEST").is_some() {
         assert_eq!(xtask_config()["relocated"].as_bool(), Some(true));
@@ -188,6 +233,7 @@ fn the_catalog_accepts_exactly_the_pipeline_kinds_the_executor_knows() {
     assert_eq!(
         listed,
         vec![
+            "bench",
             "branch",
             "platforms",
             "merge-request",
@@ -209,7 +255,7 @@ fn xtask_pipeline_kind_names() -> Vec<String> {
         .find("pub(crate) const PIPELINE_KINDS")
         .expect("PIPELINE_KINDS is declared");
     let body = &source[start..];
-    // Skip past the `: [&str; 8]` type annotation first, so the brackets found
+    // Skip past the type annotation first, so the brackets found
     // below are the array literal's, not the type's.
     let assigned = body.find('=').expect("PIPELINE_KINDS is assigned a value");
     let body = &body[assigned..];
@@ -262,7 +308,11 @@ fn the_catalog_declares_every_lane_the_github_workflows_will_ask_for() {
         "linux-msrv",
         "linux-perf-memory",
         "linux-test-real-clock",
-        "linux-support",
+        "linux-tooling",
+        "linux-harness",
+        "linux-fixtures",
+        "linux-net-host",
+        "linux-broadcast",
         "deep-rtsan-fast",
         "deep-rtsan-file",
         "deep-rtsan-hls",
@@ -373,7 +423,7 @@ fn every_declared_lane_names_a_known_role_and_known_kinds() {
             roles.contains(&role.to_owned()),
             "lane `{name}` has unknown role `{role}`"
         );
-        for field in ["kinds", "kinds_github"] {
+        for field in ["kinds_gitlab", "kinds_github"] {
             let Some(listed) = lane.get(field).and_then(toml::Value::as_array) else {
                 continue;
             };
@@ -388,17 +438,10 @@ fn every_declared_lane_names_a_known_role_and_known_kinds() {
     }
 }
 
-/// The kinds a lane enters the GitHub fan-out under: its own `kinds_github`
-/// where it is declared, the shared `kinds` otherwise, and none at all for a lane
-/// that cannot run on Linux, because that fan-out has only Linux machines.
+/// The kinds a lane enters the GitHub fan-out under. GitHub reads its own
+/// list alone; a missing list is an empty one.
 fn github_membership(lane: &toml::Value) -> Vec<&str> {
-    let os = lane.get("os").map_or_else(Vec::new, strings);
-    if !os.contains(&"linux") {
-        return Vec::new();
-    }
-    lane.get("kinds_github")
-        .or_else(|| lane.get("kinds"))
-        .map_or_else(Vec::new, strings)
+    lane.get("kinds_github").map_or_else(Vec::new, strings)
 }
 
 fn strings(value: &toml::Value) -> Vec<&str> {
@@ -446,22 +489,58 @@ fn both_hosts_restore_lint_builds_after_local_eviction() {
 fn a_ready_pull_request_schedules_exactly_the_lanes_a_branch_push_does() {
     let config = xtask_config();
     for (name, lane) in ci_lanes(&config) {
+        let ready_only = lane
+            .get("ready_only")
+            .and_then(toml::Value::as_bool)
+            .unwrap_or(false);
         let kinds = github_membership(lane);
-        assert_eq!(
-            kinds.contains(&"branch"),
-            kinds.contains(&"merge-request"),
-            "lane `{name}` runs on GitHub for one of a branch push and a ready pull request but not the other: {kinds:?}"
-        );
+        if ready_only {
+            assert!(
+                kinds.contains(&"merge-request") && !kinds.contains(&"branch"),
+                "lane `{name}` marks ready_only so it must run on `merge-request` and stay off `branch`: {kinds:?}"
+            );
+        } else {
+            assert_eq!(
+                kinds.contains(&"branch"),
+                kinds.contains(&"merge-request"),
+                "lane `{name}` runs on GitHub for one of a branch push and a ready pull request but not the other: {kinds:?}"
+            );
+        }
     }
+}
+
+#[test]
+fn linux_doc_is_a_gate_in_full_scope_and_absent_from_branch() {
+    let config = xtask_config();
+    let lane = &ci_lanes(&config)["linux-doc"];
+    assert_eq!(lane["role"].as_str(), Some("gate"));
+    assert_eq!(
+        lane.get("ready_only").and_then(toml::Value::as_bool),
+        Some(true)
+    );
+    let kinds = github_membership(lane);
+    assert_eq!(kinds, vec!["main", "merge-request", "nightly"]);
+    assert!(
+        !kinds.contains(&"branch"),
+        "linux-doc must stay off draft branch pushes"
+    );
+    let steps = lane["steps"].as_array().expect("documentation steps");
+    assert_eq!(strings(&steps[0]["args"]), ["test", "run", "--lane=doc"]);
+    assert_eq!(
+        strings(&steps[1]["args"]),
+        ["test", "run", "--lane=binary-doc"]
+    );
+    let binary = &config["test"]["lanes"]["binary-doc"];
+    assert_eq!(strings(&binary["cargo"]["packages"]), ["kithara-fuzz"]);
+    assert_eq!(binary["runner"]["cargo"]["doc"].as_bool(), Some(true));
 }
 
 /// The product suite is what a `test run` naming no lane runs. Every lane a
 /// branch push schedules for it runs one command, apart from the toggles it
-/// asks for, so the clocks it is run under are the only difference between
-/// their counts. Only a branch push narrows it to the lanes the push touched;
-/// a ready pull request runs it whole, as the default branch does.
+/// asks for. Apple review kinds select the Apple lane, and branch runs name
+/// the selection a branch verdict reads.
 #[test]
-fn the_product_suite_lanes_differ_only_in_their_toggles_and_narrow_only_on_a_branch_push() {
+fn the_product_suite_lanes_differ_only_in_their_toggles_and_run_one_command_on_every_kind() {
     let config = xtask_config();
     let mut recipes = Vec::new();
     for (name, lane) in ci_lanes(&config) {
@@ -475,43 +554,45 @@ fn the_product_suite_lanes_differ_only_in_their_toggles_and_narrow_only_on_a_bra
         for step in steps {
             let args = step.get("args").map_or_else(Vec::new, strings);
             if !matches!(args.as_slice(), ["test", "run", ..])
-                || args.iter().any(|arg| arg.starts_with("--lane"))
+                || args
+                    .iter()
+                    .any(|arg| arg.starts_with("--lane") || *arg == "-E")
             {
                 continue;
             }
-            assert!(
-                !args.contains(&"--touched"),
-                "lane `{name}` narrows the suite on kinds other than a branch push"
-            );
             let by_kind = step
                 .get("args_by_kind")
                 .and_then(toml::Value::as_table)
                 .cloned()
                 .unwrap_or_default();
-            assert_eq!(
-                by_kind.keys().map(String::as_str).collect::<Vec<_>>(),
-                ["branch"],
-                "lane `{name}` runs the suite whole on every kind but a branch push"
-            );
-            let branch = strings(&by_kind["branch"]);
-            assert!(
-                branch.contains(&"--touched"),
-                "lane `{name}` runs the whole suite on a branch push"
-            );
-            assert_eq!(
-                branch
-                    .iter()
-                    .copied()
-                    .filter(|arg| {
-                        *arg != "--touched"
-                            && !(name == "apple-test"
-                                && *arg
-                                    == "--selection-output=.ci-artifacts/junit/apple-test.selection.json")
-                    })
-                    .collect::<Vec<_>>(),
-                args,
-                "lane `{name}` narrows a different command than it runs whole"
-            );
+            if name == "apple-test" {
+                let mut branch = args.clone();
+                branch.insert(2, "--lane=apple");
+                branch.insert(
+                    3,
+                    "--selection-output=.ci-artifacts/junit/apple-test.selection.json",
+                );
+                assert_eq!(
+                    by_kind.keys().map(String::as_str).collect::<Vec<_>>(),
+                    ["branch", "merge-request", "quarantine"],
+                    "the Apple gate narrows review kinds"
+                );
+                let mut review = args.clone();
+                review.insert(2, "--lane=apple");
+                for kind in ["merge-request", "quarantine"] {
+                    assert_eq!(strings(&by_kind[kind]), review);
+                }
+                assert_eq!(
+                    strings(&by_kind["branch"]),
+                    branch,
+                    "the Apple gate runs a different command on a branch push"
+                );
+            } else {
+                assert!(
+                    by_kind.is_empty(),
+                    "lane `{name}` runs a different command on some kind"
+                );
+            }
             let command: Vec<&str> = args
                 .iter()
                 .copied()
@@ -545,20 +626,91 @@ fn the_product_suite_lanes_differ_only_in_their_toggles_and_narrow_only_on_a_bra
     }
 }
 
+/// The suites `just test` does not carry run under their own configuration,
+/// each in a lane of its own that names it alone: whole on a ready pull
+/// request and the default branch, and over the draft scope on a branch push,
+/// which the branch kind alone asks for. Either provider may be the one that
+/// runs them.
 #[test]
-fn github_membership_keeps_an_explicit_empty_list_distinct_from_absence() {
-    for (declaration, expected) in [
-        ("", vec!["weekly"]),
-        ("kinds_github = []", Vec::new()),
-        (
-            "kinds_github = [\"main\", \"nightly\"]",
-            vec!["main", "nightly"],
-        ),
-    ] {
-        let lane: toml::Value = toml::from_str(&format!(
-            "os = \"linux\"\nkinds = [\"weekly\"]\n{declaration}\n"
-        ))
-        .expect("the membership fixture parses");
-        assert_eq!(github_membership(&lane), expected);
+fn every_own_configuration_suite_is_a_lane_of_every_reviewed_kind() {
+    let config = xtask_config();
+    for suite in ["tooling", "harness", "fixtures", "net-host", "broadcast"] {
+        let flag = format!("--lane={suite}");
+        let lanes: Vec<(&String, &toml::Value)> = ci_lanes(&config)
+            .iter()
+            .filter(|(_, lane)| {
+                lane.get("steps")
+                    .and_then(toml::Value::as_array)
+                    .is_some_and(|steps| {
+                        steps.iter().any(|step| {
+                            step.get("args")
+                                .is_some_and(|args| strings(args).contains(&flag.as_str()))
+                        })
+                    })
+            })
+            .collect();
+        let [(name, lane)] = lanes.as_slice() else {
+            panic!("suite `{suite}` runs in {} lanes, not one", lanes.len());
+        };
+        for step in lane["steps"].as_array().expect("steps") {
+            if !step
+                .get("args")
+                .is_some_and(|args| strings(args).contains(&flag.as_str()))
+            {
+                continue;
+            }
+            assert_eq!(
+                step.get("args").map(strings),
+                Some(vec!["test", "run", flag.as_str()]),
+                "lane `{name}` runs `{suite}` with a selection of its own"
+            );
+            assert!(
+                step.get("args_by_kind").is_none(),
+                "lane `{name}` runs `{suite}` differently on some kind"
+            );
+        }
+        let mut kinds = github_membership(lane);
+        kinds.extend(lane.get("kinds_gitlab").map_or_else(Vec::new, strings));
+        for kind in ["branch", "merge-request", "main"] {
+            assert!(
+                kinds.contains(&kind),
+                "lane `{name}` does not run `{suite}` on `{kind}`"
+            );
+        }
     }
+}
+
+#[test]
+fn apple_test_lane_matches_target_dependencies() {
+    let metadata = cargo_metadata::MetadataCommand::new()
+        .current_dir(workspace_root())
+        .no_deps()
+        .exec()
+        .expect("workspace metadata loads");
+    let config = xtask_config();
+    let apple = &config["test"]["lanes"]["apple"];
+    let actual: std::collections::BTreeSet<_> =
+        strings(&apple["cargo"]["packages"]).into_iter().collect();
+    let expected: std::collections::BTreeSet<_> = metadata
+        .workspace_packages()
+        .into_iter()
+        .filter(|package| {
+            package.dependencies.iter().any(|dependency| {
+                dependency.target.as_ref().is_some_and(|target| {
+                    let cfg = target.to_string();
+                    ["apple", "macos", "ios"]
+                        .iter()
+                        .any(|name| cfg.contains(name))
+                })
+            })
+        })
+        .map(|package| package.name.as_str())
+        .collect();
+    assert_eq!(
+        actual, expected,
+        "Apple lane differs from target dependencies"
+    );
+    let workspace = &config["test"]["lanes"]["workspace"];
+    assert_eq!(apple["default_features"], workspace["default_features"]);
+    assert_eq!(apple["cargo"]["profile"], workspace["cargo"]["profile"]);
 }

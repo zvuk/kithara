@@ -12,8 +12,17 @@ use crate::{
     AnalysisFingerprint, AnalysisProgress, TrackAnalysis,
     archive::{AnalysisFileError, AnalysisFilePatch, AnalysisFileUpdate, AnalysisFileWrite},
     blob::{MAX_PREALLOC, Reader},
-    consts,
 };
+
+pub(super) mod consts {
+    use std::mem::size_of;
+
+    pub(in crate::archive) const FINGERPRINT_MAX: usize = 1024;
+    pub(in crate::archive) const INDEX_ENTRY_LEN: usize = 1;
+    pub(in crate::archive) const HEADER_FIELDS_LEN: usize = 88;
+    pub(in crate::archive) const HEADER_LEN: usize =
+        HEADER_FIELDS_LEN + 3 * (size_of::<u32>() + FINGERPRINT_MAX);
+}
 
 /// Immutable identity and fixed-chunk layout of one analysis file.
 #[derive(Clone, Debug)]
@@ -156,9 +165,10 @@ impl AnalysisFile {
     ///
     /// # Errors
     ///
-    /// Rejects stale analyzer fingerprints, invalid bounds, overflow,
-    /// malformed index entries, and a latest payload inconsistent with the
-    /// header/index.
+    /// Accepts a stored fingerprint whose tags are part of
+    /// `expected_fingerprint`, as a narrowed pass writes; rejects any other,
+    /// invalid bounds, overflow, malformed index entries, and a latest payload
+    /// inconsistent with the header/index.
     pub fn parse(
         bytes: &[u8],
         expected_fingerprint: &AnalysisFingerprint,
@@ -167,7 +177,7 @@ impl AnalysisFile {
             .get(..consts::HEADER_LEN)
             .ok_or(AnalysisFileError::Corrupt)?;
         let header = Header::decode(header_bytes)?;
-        if &header.fingerprint != expected_fingerprint {
+        if !serves(&header.fingerprint, expected_fingerprint) {
             return Err(AnalysisFileError::Config);
         }
         let spec = AnalysisFileSpec::new(
@@ -317,7 +327,7 @@ struct HeaderOffsets {
 }
 
 impl Header {
-    const VERSION: u32 = 0x4b41_4604;
+    const VERSION: u32 = 0x4b41_4605;
 
     fn base(spec: &AnalysisFileSpec, layout: Layout) -> Self {
         Self {
@@ -343,6 +353,7 @@ impl Header {
         let offsets = read_header_offsets(&mut reader)?;
         let waveform = read_fingerprint(&mut reader)?;
         let beat = read_fingerprint(&mut reader)?;
+        let key = read_fingerprint(&mut reader)?;
         reader.finish().map_err(|_| AnalysisFileError::Corrupt)?;
         Ok(Self {
             settled: identity.settled,
@@ -356,7 +367,11 @@ impl Header {
             payload_end: offsets.payload_end,
             latest_payload_offset: offsets.latest_payload_offset,
             latest_payload_len: offsets.latest_payload_len,
-            fingerprint: AnalysisFingerprint::new(beat.as_deref(), waveform.as_deref()),
+            fingerprint: AnalysisFingerprint::builder()
+                .maybe_beat(beat)
+                .maybe_waveform(waveform)
+                .maybe_key(key)
+                .build(),
         })
     }
 
@@ -378,6 +393,7 @@ impl Header {
         push_u64(&mut out, self.latest_payload_len);
         push_fingerprint(&mut out, self.fingerprint.waveform())?;
         push_fingerprint(&mut out, self.fingerprint.beat())?;
+        push_fingerprint(&mut out, self.fingerprint.key())?;
         if out.len() != consts::HEADER_LEN {
             return Err(AnalysisFileError::Corrupt);
         }
@@ -637,8 +653,27 @@ fn index_entry_offset(layout: Layout, id: u64) -> Result<u64, AnalysisFileError>
         .ok_or(AnalysisFileError::TooLarge)
 }
 
+/// Whether a file made under the `stored` tags serves where `active` is in
+/// force: a pass opened for part of what `active` produces. At least one tag
+/// is present, and each present tag equals the active one.
+fn serves(stored: &AnalysisFingerprint, active: &AnalysisFingerprint) -> bool {
+    let tags = [
+        (stored.beat(), active.beat()),
+        (stored.waveform(), active.waveform()),
+        (stored.key(), active.key()),
+    ];
+    tags.iter().any(|(own, _)| own.is_some())
+        && tags
+            .iter()
+            .all(|(own, active)| own.is_none() || own == active)
+}
+
 fn validate_fingerprint(fingerprint: &AnalysisFingerprint) -> Result<(), AnalysisFileError> {
-    for value in [fingerprint.waveform(), fingerprint.beat()] {
+    for value in [
+        fingerprint.waveform(),
+        fingerprint.beat(),
+        fingerprint.key(),
+    ] {
         if value.is_some_and(str::is_empty) {
             return Err(AnalysisFileError::Config);
         }

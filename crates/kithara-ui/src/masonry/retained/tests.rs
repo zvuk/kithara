@@ -50,8 +50,8 @@ use crate::{
     registry::{EndpointCategory, EndpointDesc, EndpointRegistry, ValueKind},
     render::{
         Carry, ControlAction, CustomSkin, PortalMapView, PortalTarget, Published, ReadValue, Reads,
-        ScalarRange, Skin, StereoLevels, TableCell, TableRow, TreeRow, UiEvent, WaveBucket,
-        WaveformView, WindowCommand, WindowEdge,
+        ScalarRange, Skin, StereoLevels, TableCell, TableRow, TreeRow, UiEvent, WaveBands,
+        WaveBucket, WaveformView, WindowCommand, WindowEdge,
         custom::CustomKinds,
         document::{self, Clock, Ctx},
     },
@@ -86,9 +86,8 @@ static CENSUS_PORTALS: [PortalTarget; 2] = [
 ];
 
 static CENSUS_WAVE: [WaveBucket; 1] = [WaveBucket {
-    high: 0.8,
-    low: 0.2,
-    mid: 0.5,
+    left: [51, 128, 128, 204],
+    right: [51, 128, 128, 204],
 }];
 
 struct VisReads {
@@ -210,8 +209,10 @@ impl Reads for FixtureReads {
             "deck.playback.playing"
             | "deck.playback.looping"
             | "deck.playback.synced"
+            | "deck.stream.quality_ready"
+            | "deck.stream.error_hidden"
             | "ui.menu.open" => Some(ReadValue::Bool(true)),
-            "deck.playback.reverse" => Some(ReadValue::Bool(false)),
+            "deck.playback.reverse" | "deck.stream.auto_hidden" => Some(ReadValue::Bool(false)),
             "deck.playback.position_normalized" => Some(ReadValue::Scalar(0.375)),
             "deck.view.zoom" => Some(ReadValue::Scalar(0.25)),
             "library.breadcrumb" => Some(ReadValue::Text("All Tracks")),
@@ -221,6 +222,7 @@ impl Reads for FixtureReads {
             "vis.time" => Some(ReadValue::Scalar(0.5)),
             "library.tree" => Some(ReadValue::Tree(&TREE_ROWS)),
             "demo.wave" => Some(ReadValue::Waveform(WaveformView {
+                bands: WaveBands::Three,
                 beats: &[],
                 buckets: &CENSUS_WAVE,
                 revision: 0,
@@ -4100,11 +4102,18 @@ fn fixture_registry() -> FixtureRegistry {
 }
 
 fn insert_stream_endpoints(registry: &mut FixtureRegistry) {
-    registry.insert(
-        EndpointCategory::Telemetry,
+    for id in [
         "deck.stream.quality_hidden",
-        EndpointDesc::new(ValueKind::Bool).with_scope("deck"),
-    );
+        "deck.stream.quality_ready",
+        "deck.stream.error_hidden",
+        "deck.stream.auto_hidden",
+    ] {
+        registry.insert(
+            EndpointCategory::Telemetry,
+            id,
+            EndpointDesc::new(ValueKind::Bool).with_scope("deck"),
+        );
+    }
     registry.insert(
         EndpointCategory::Model,
         "deck.stream.quality",
@@ -4451,6 +4460,7 @@ impl Reads for DeckReads {
                 .loaded
                 .get()
                 .then_some(ReadValue::Waveform(WaveformView {
+                    bands: WaveBands::Three,
                     beats: &[],
                     buckets: &CENSUS_WAVE,
                     revision: 0,

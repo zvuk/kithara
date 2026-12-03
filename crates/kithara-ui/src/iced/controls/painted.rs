@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use iced::{
     Element, Event, Length, Rectangle, Renderer, Size as IcedSize, Theme, Vector,
@@ -15,16 +15,16 @@ use iced::{
     event::Status,
     mouse::{self, Cursor},
     widget::canvas::Action,
+    window,
 };
-use kithara_platform::time::Instant;
-use kithara_test_macros as kithara;
+use kithara_platform::{sync::Arc, time::Instant};
 
 use crate::{
     atoms::{
         button::VisualState,
         painter::{ControlPainter, IndexedVisual},
     },
-    backends::replay_ordered_in,
+    backends::{layer_ranges, replay_slice_ordered_in},
     draw::{DrawBuffers, DrawList, DrawListBuilder, Rect, Transform, ink, union},
     hosts::{
         controls::{Drag, Grip, IndexEvent, IndexPress, Indexing, Press, Span},
@@ -33,6 +33,7 @@ use crate::{
     },
     iced::{
         controls::{Marked, Marks, Probe, snapped},
+        immediate::cache,
         paint::PainterLength,
         tree::{activate, publish, scalar},
     },
@@ -78,6 +79,7 @@ pub(crate) struct PaintKey<Painter, Data> {
     data: Data,
     painter: Painter,
     bounds: Rect,
+    scale_bits: u32,
     transform: Transform,
     visual: Visual,
 }
@@ -96,6 +98,7 @@ impl<Painter, Data> PaintKey<Painter, Data> {
             bounds: self.bounds,
             data: &self.data,
             painter: &self.painter,
+            scale_bits: self.scale_bits,
             transform: self.transform,
             visual: self.visual,
         }
@@ -118,6 +121,7 @@ where
             bounds: self.bounds,
             data: self.data.clone(),
             painter: self.painter.clone(),
+            scale_bits: self.scale_bits,
             transform: self.transform,
             visual: self.visual,
         }
@@ -126,13 +130,26 @@ where
 
 /// What one painted canvas keeps between frames: the shaping context, and the
 /// picture it drew kept beside the key it was drawn from.
-#[derive_where::derive_where(Default)]
 pub(crate) struct PaintState<Key>
 where
     Key: PartialEq,
 {
     marks: Marks<Key>,
+    scale: Cell<f32>,
     text: RefCell<Option<TextContext>>,
+}
+
+impl<Key> Default for PaintState<Key>
+where
+    Key: PartialEq,
+{
+    fn default() -> Self {
+        Self {
+            marks: Marks::default(),
+            scale: Cell::new(1.0),
+            text: RefCell::default(),
+        }
+    }
 }
 
 impl<Key> PaintState<Key>
@@ -162,7 +179,7 @@ where
         region: impl FnOnce(&DrawList) -> Rectangle,
         resources: &TextResources,
     ) {
-        self.marks.drawn(|geometry, list| {
+        self.marks.drawn_layers(|geometry, extra_layers, list| {
             let region = region(list);
             let inner = Rect {
                 h: region.height,
@@ -170,11 +187,42 @@ where
                 x: region.x,
                 y: region.y,
             };
+            let ranges = layer_ranges(list);
             renderer.with_translation(Vector::new(bounds.x, bounds.y), |renderer| {
-                let drawn = geometry.draw_with_bounds(renderer, region, |frame| {
-                    replay_ordered_in(list, frame, resources, inner);
-                });
-                renderer.draw_geometry(drawn);
+                if ranges.len() <= 1 {
+                    if let Some(range) = ranges.into_iter().next() {
+                        let drawn = geometry.draw_with_bounds(renderer, region, |frame| {
+                            replay_slice_ordered_in(
+                                &list.commands()[range],
+                                frame,
+                                resources,
+                                inner,
+                            );
+                        });
+                        renderer.draw_geometry(drawn);
+                    }
+                } else {
+                    let mut extra = extra_layers.borrow_mut();
+                    extra.resize_with(ranges.len().saturating_sub(1), cache::canvas);
+                    for (index, range) in ranges.into_iter().enumerate() {
+                        let cache = if index == 0 {
+                            geometry
+                        } else {
+                            &extra[index - 1]
+                        };
+                        let drawn = cache.draw_with_bounds(renderer, region, |frame| {
+                            replay_slice_ordered_in(
+                                &list.commands()[range],
+                                frame,
+                                resources,
+                                inner,
+                            );
+                        });
+                        renderer.with_layer(region, |renderer| {
+                            renderer.draw_geometry(drawn);
+                        });
+                    }
+                }
             });
         });
     }
@@ -188,6 +236,24 @@ where
         let mut text = self.text.borrow_mut();
         with(text.get_or_insert_with(|| resources.into()))
     }
+}
+
+/// Keeps shaping bound to the skin's exact immutable resource owner.
+pub(crate) fn shaped_with_resources<T>(
+    kept: &RefCell<Option<(Arc<TextResources>, TextContext)>>,
+    resources: &Arc<TextResources>,
+    with: impl FnOnce(&mut TextContext) -> T,
+) -> T {
+    let mut kept = kept.borrow_mut();
+    if kept
+        .as_ref()
+        .is_some_and(|(owner, _)| !Arc::ptr_eq(owner, resources))
+    {
+        *kept = None;
+    }
+    let (_, text) =
+        kept.get_or_insert_with(|| (Arc::clone(resources), TextContext::from(resources.as_ref())));
+    with(text)
 }
 
 impl<'skin, Painter> Paint<'skin, Painter>
@@ -216,8 +282,10 @@ where
         bounds: Rect,
         visual: VisualState,
     ) -> DrawList {
+        let scale = state.scale.get();
         self.build_draw_list(state, |builder, text| {
-            self.painter.draw(builder, text, &self.data, bounds, visual);
+            self.painter
+                .draw_at_scale(builder, text, &self.data, bounds, visual, scale);
         })
     }
 
@@ -246,12 +314,13 @@ where
     /// the next frame can ask whether any of them moved. Borrowed rather than
     /// copied: the frame that holds must not pay for what it drew from just to
     /// learn that it held.
-    fn key(&self, bounds: Rect, visual: Visual) -> ControlProbe<'_, Painter> {
+    fn key(&self, bounds: Rect, scale: f32, visual: Visual) -> ControlProbe<'_, Painter> {
         PaintKey {
             bounds,
             visual,
             data: &self.data,
             painter: &self.painter,
+            scale_bits: scale.to_bits(),
             transform: self.transform,
         }
     }
@@ -281,8 +350,6 @@ where
             IcedSize::new(measured.width, measured.height),
         ))
     }
-
-    #[kithara::measure(label = "iced.control.paint")]
     fn paint_indexed_into(
         &self,
         state: &PaintState<ControlKey<Painter>>,
@@ -295,9 +362,10 @@ where
         }
         let bounds = snapped(bounds);
         let local = local(bounds);
-        state.mark(self.key(local, Visual::Indexed(visual)), || {
-            self.indexed_draw_list(state, local, visual)
-        });
+        state.mark(
+            self.key(local, state.scale.get(), Visual::Indexed(visual)),
+            || self.indexed_draw_list(state, local, visual),
+        );
         self.replay_into(state, renderer, bounds);
     }
 
@@ -305,7 +373,6 @@ where
     ///
     /// The kept geometry is dropped only when the drawn list changed, so a
     /// control that did not change is not tessellated again.
-    #[kithara::measure(label = "iced.control.paint")]
     fn paint_into(
         &self,
         state: &PaintState<ControlKey<Painter>>,
@@ -318,9 +385,10 @@ where
         }
         let bounds = snapped(bounds);
         let local = local(bounds);
-        state.mark(self.key(local, Visual::Whole(visual)), || {
-            self.draw_list(state, local, visual)
-        });
+        state.mark(
+            self.key(local, state.scale.get(), Visual::Whole(visual)),
+            || self.draw_list(state, local, visual),
+        );
         self.replay_into(state, renderer, bounds);
     }
 
@@ -479,6 +547,28 @@ where
 
     fn tag(&self) -> Tag {
         Tag::of::<PaintState<ControlKey<Painter>>>()
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        _layout: Layout<'_>,
+        _cursor: Cursor,
+        _renderer: &Renderer,
+        _clipboard: &mut dyn Clipboard,
+        _shell: &mut Shell<'_, Published>,
+        _viewport: &Rectangle,
+    ) {
+        if let Event::Window(window::Event::Rescaled(scale)) = event
+            && scale.is_finite()
+            && *scale > 0.0
+        {
+            tree.state
+                .downcast_ref::<PaintState<ControlKey<Painter>>>()
+                .scale
+                .set(*scale);
+        }
     }
 }
 
@@ -748,6 +838,12 @@ where
         _viewport: &Rectangle,
     ) {
         let state = tree.state.downcast_mut::<GestureState<Painter>>();
+        if let Event::Window(window::Event::Rescaled(scale)) = event
+            && scale.is_finite()
+            && *scale > 0.0
+        {
+            state.paint.scale.set(*scale);
+        }
         let Some(action) = self.on_input(state, event, layout.bounds(), cursor) else {
             return;
         };
@@ -901,7 +997,7 @@ mod tests {
                     bounds,
                     iced_state.index.visual(),
                 ),
-                masonry.draw_list(bounds, Transform::IDENTITY)
+                masonry.draw_list(bounds)
             );
         }
 
@@ -934,7 +1030,7 @@ mod tests {
             immediate
                 .paint
                 .indexed_draw_list(&iced_state.paint, bounds, iced_state.index.visual(),),
-            masonry.draw_list(bounds, Transform::IDENTITY)
+            masonry.draw_list(bounds)
         );
 
         let first = bounds.w / 4.0;
@@ -952,7 +1048,7 @@ mod tests {
             immediate
                 .paint
                 .indexed_draw_list(&iced_state.paint, bounds, iced_state.index.visual(),),
-            masonry.draw_list(bounds, Transform::IDENTITY)
+            masonry.draw_list(bounds)
         );
 
         let second = bounds.w * 3.0 / 4.0;
@@ -968,7 +1064,7 @@ mod tests {
             immediate
                 .paint
                 .indexed_draw_list(&iced_state.paint, bounds, iced_state.index.visual(),),
-            masonry.draw_list(bounds, Transform::IDENTITY)
+            masonry.draw_list(bounds)
         );
 
         let _ = immediate.on_input(
@@ -984,7 +1080,7 @@ mod tests {
             immediate
                 .paint
                 .indexed_draw_list(&iced_state.paint, bounds, iced_state.index.visual(),),
-            masonry.draw_list(bounds, Transform::IDENTITY)
+            masonry.draw_list(bounds)
         );
 
         let _ = immediate.on_input(
@@ -998,7 +1094,7 @@ mod tests {
             immediate
                 .paint
                 .indexed_draw_list(&iced_state.paint, bounds, iced_state.index.visual(),),
-            masonry.draw_list(bounds, Transform::IDENTITY)
+            masonry.draw_list(bounds)
         );
     }
 
@@ -1026,10 +1122,7 @@ mod tests {
                 &DrawBuffers::default(),
             );
 
-            assert_eq!(
-                iced,
-                MasonryControl::draw_list(&mut masonry, bounds, Transform::IDENTITY)
-            );
+            assert_eq!(iced, MasonryControl::draw_list(&mut masonry, bounds));
         }
     }
 
@@ -1069,7 +1162,7 @@ mod tests {
 
                 assert_eq!(
                     iced,
-                    MasonryControl::draw_list(&mut masonry, bounds, Transform::IDENTITY),
+                    MasonryControl::draw_list(&mut masonry, bounds),
                     "the two hosts must record the same {name}"
                 );
             }
@@ -1093,10 +1186,7 @@ mod tests {
             let mut masonry =
                 Painted::pooled(Meter::new(skin), level, skin, &DrawBuffers::default());
 
-            assert_eq!(
-                iced,
-                MasonryControl::draw_list(&mut masonry, bounds, Transform::IDENTITY)
-            );
+            assert_eq!(iced, MasonryControl::draw_list(&mut masonry, bounds));
         }
     }
 
@@ -1120,10 +1210,7 @@ mod tests {
                 let mut masonry =
                     Painted::pooled(Cell::new(skin), data(), skin, &DrawBuffers::default());
 
-                assert_eq!(
-                    iced,
-                    MasonryControl::draw_list(&mut masonry, bounds, Transform::IDENTITY)
-                );
+                assert_eq!(iced, MasonryControl::draw_list(&mut masonry, bounds));
             }
         }
     }
@@ -1152,10 +1239,7 @@ mod tests {
                 &DrawBuffers::default(),
             );
 
-            assert_eq!(
-                iced,
-                MasonryControl::draw_list(&mut masonry, bounds, Transform::IDENTITY)
-            );
+            assert_eq!(iced, MasonryControl::draw_list(&mut masonry, bounds));
         }
     }
 
@@ -1190,10 +1274,7 @@ mod tests {
                 &DrawBuffers::default(),
             );
 
-            assert_eq!(
-                iced,
-                MasonryControl::draw_list(&mut masonry, bounds, Transform::IDENTITY)
-            );
+            assert_eq!(iced, MasonryControl::draw_list(&mut masonry, bounds));
         }
     }
 
@@ -1233,10 +1314,7 @@ mod tests {
                     &DrawBuffers::default(),
                 );
 
-                assert_eq!(
-                    iced,
-                    MasonryControl::draw_list(&mut masonry, bounds, Transform::IDENTITY)
-                );
+                assert_eq!(iced, MasonryControl::draw_list(&mut masonry, bounds));
                 assert!(
                     iced.commands().len() >= 4,
                     "{icon:?} must draw its icon alongside the rest"
@@ -1289,7 +1367,7 @@ mod tests {
 
                 assert_eq!(
                     iced,
-                    MasonryControl::draw_list(&mut masonry, bounds, Transform::IDENTITY),
+                    MasonryControl::draw_list(&mut masonry, bounds),
                     "the two hosts must record the same {style:?} button"
                 );
             }
@@ -1315,10 +1393,7 @@ mod tests {
             let mut masonry =
                 Painted::pooled(TabLarge::new(skin), data(), skin, &DrawBuffers::default());
 
-            assert_eq!(
-                iced,
-                MasonryControl::draw_list(&mut masonry, bounds, Transform::IDENTITY)
-            );
+            assert_eq!(iced, MasonryControl::draw_list(&mut masonry, bounds));
         }
     }
 
@@ -1334,31 +1409,18 @@ mod tests {
             x: 0.0,
             y: 0.0,
         };
-        let painter = || {
-            Glyph::new(
-                skin.rgba(ColorRole::Text),
-                skin.rgba(ColorRole::Accent),
-                14.0,
-            )
-        };
+        let painter = || Glyph::new(14.0);
         for icon in [IconName::Play, IconName::Zvuk] {
             let mark = icon
                 .mark()
                 .unwrap_or_else(|| panic!("{icon:?} must have a mark"));
-            for active in [false, true] {
-                let data = || GlyphData {
-                    active,
-                    mark,
-                    active_mark: None,
-                };
+            for color in [skin.rgba(ColorRole::Text), skin.rgba(ColorRole::Accent)] {
+                let data = || GlyphData { mark, color };
                 let iced = Paint::pooled(painter(), data(), skin, &DrawBuffers::default())
                     .draw_list(&PaintState::default(), bounds, VisualState::Idle);
                 let mut masonry = Painted::pooled(painter(), data(), skin, &DrawBuffers::default());
 
-                assert_eq!(
-                    iced,
-                    MasonryControl::draw_list(&mut masonry, bounds, Transform::IDENTITY)
-                );
+                assert_eq!(iced, MasonryControl::draw_list(&mut masonry, bounds));
             }
         }
     }
@@ -1400,7 +1462,7 @@ mod tests {
 
             assert_eq!(
                 iced,
-                MasonryControl::draw_list(&mut masonry, bounds, Transform::IDENTITY),
+                MasonryControl::draw_list(&mut masonry, bounds),
                 "the two hosts must record the same {style:?} fader with caption {label:?}"
             );
         }
@@ -1430,10 +1492,7 @@ mod tests {
                 &DrawBuffers::default(),
             );
 
-            assert_eq!(
-                iced,
-                MasonryControl::draw_list(&mut masonry, bounds, Transform::IDENTITY)
-            );
+            assert_eq!(iced, MasonryControl::draw_list(&mut masonry, bounds));
         }
     }
 
@@ -1459,10 +1518,7 @@ mod tests {
             let mut masonry =
                 Painted::pooled(Knob::new(skin), data(), skin, &DrawBuffers::default());
 
-            assert_eq!(
-                iced,
-                MasonryControl::draw_list(&mut masonry, bounds, Transform::IDENTITY)
-            );
+            assert_eq!(iced, MasonryControl::draw_list(&mut masonry, bounds));
         }
     }
 
@@ -1489,10 +1545,7 @@ mod tests {
             &DrawBuffers::default(),
         );
 
-        assert_eq!(
-            iced,
-            MasonryControl::draw_list(&mut masonry, bounds, Transform::IDENTITY)
-        );
+        assert_eq!(iced, MasonryControl::draw_list(&mut masonry, bounds));
     }
 }
 
@@ -2271,11 +2324,9 @@ mod dragged {
 /// state.
 #[cfg(test)]
 mod lengths {
-    use std::borrow::Cow;
-
     use iced::{
         Pixels,
-        advanced::{graphics::text::font_system, layout::Limits, widget::Tree},
+        advanced::{layout::Limits, widget::Tree},
     };
     use iced_renderer::fallback::Renderer as FallbackRenderer;
     use iced_tiny_skia::Renderer as TinySkiaRenderer;
@@ -2289,18 +2340,12 @@ mod lengths {
             tab::TabLarge,
         },
         builtin,
-        iced::fonts::{FONT_BYTES, SANS},
+        iced::fonts::{SANS, load_once},
         module::ButtonStyle,
     };
 
     fn headless_renderer() -> Renderer {
-        let mut fonts = font_system()
-            .write()
-            .unwrap_or_else(|error| panic!("iced font system must be available: {error}"));
-        for bytes in FONT_BYTES {
-            fonts.load_font(Cow::Borrowed(bytes));
-        }
-        drop(fonts);
+        load_once().expect("load toolkit fonts");
 
         FallbackRenderer::Secondary(TinySkiaRenderer::new(SANS, Pixels(14.0)))
     }
@@ -2511,9 +2556,10 @@ mod cached {
         Painter::Data: 'static,
     {
         let paint = Paint::pooled(painter, data, builtin::skin(), &DrawBuffers::default());
-        state.mark(paint.key(bounds, Visual::Whole(VisualState::Idle)), || {
-            paint.draw_list(state, bounds, VisualState::Idle)
-        })
+        state.mark(
+            paint.key(bounds, 1.0, Visual::Whole(VisualState::Idle)),
+            || paint.draw_list(state, bounds, VisualState::Idle),
+        )
     }
 
     /// The host rebuilds the whole element tree every frame, so without a key
@@ -2577,5 +2623,155 @@ mod cached {
             Marked::Changed,
             "a checkbox must not be left showing a switch"
         );
+    }
+}
+
+#[cfg(test)]
+pub(super) mod picture_tests {
+    use iced::{Font, Pixels, Rectangle, Renderer, Size};
+    use iced_tiny_skia::{Layer, Primitive};
+    use kithara_test_utils::kithara;
+
+    use super::*;
+    use crate::{
+        builtin,
+        ids::SourceUri,
+        shaping::{FontId, FontPolicy, GlyphFace},
+        skin::{TextRoleSkin, parse_skin_over},
+    };
+
+    pub(crate) const WORDS: &str = "WWWWiiii";
+
+    pub(crate) fn skin(font: FontId) -> Skin {
+        let origin = SourceUri("theme/skin.ron".into());
+        let document = parse_skin_over(
+            builtin::skin_doc(),
+            r#"(schema: "kithara.skin", version: 1, id: "owned-font",
+                fonts: {Sans: ["face.ttf"], Mono: ["face.ttf"], Display: ["face.ttf"]})"#,
+            &origin,
+        )
+        .unwrap();
+        let mut resolver = builtin::resolver();
+        resolver.insert_bytes("theme/face.ttf", font.bytes());
+        Skin::resolve_with_font_policy(
+            document,
+            builtin::text_doc(),
+            &origin,
+            &resolver,
+            FontPolicy::Embedded,
+        )
+        .unwrap()
+    }
+
+    pub(crate) fn assert_font(skin: &Skin, role: TextRoleSkin, font: FontId) {
+        let run = TextContext::from(skin.text_resources.as_ref()).shape(WORDS, role, None);
+        assert!(!run.segments().is_empty());
+        for segment in run.segments() {
+            let GlyphFace::System(data) = segment.face() else {
+                panic!("the drawn role must use the explicitly supplied font bytes");
+            };
+            assert_eq!(data.data.as_ref(), font.bytes());
+            assert!(segment.glyphs().iter().all(|glyph| glyph.id != 0));
+        }
+    }
+
+    pub(crate) fn renderer() -> Renderer {
+        Renderer::Secondary(iced_tiny_skia::Renderer::new(Font::DEFAULT, Pixels(14.0)))
+    }
+
+    pub(crate) fn reset(renderer: &mut Renderer) {
+        renderer.reset(Rectangle::with_size(Size::new(640.0, 480.0)));
+    }
+
+    pub(crate) fn layer(renderer: &mut Renderer) -> Layer {
+        let Renderer::Secondary(renderer) = renderer else {
+            panic!("the structural witness uses TinySkia");
+        };
+        let layers: Vec<_> = renderer
+            .layers()
+            .iter()
+            .filter(|layer| !layer.primitives.is_empty())
+            .collect();
+        assert_eq!(layers.len(), 1);
+        assert!(
+            layers[0]
+                .primitives
+                .iter()
+                .all(|item| !item.as_slice().is_empty())
+        );
+        (*layers[0]).clone()
+    }
+
+    pub(crate) fn primitives(layer: &Layer) -> Vec<&Primitive> {
+        layer
+            .primitives
+            .iter()
+            .flat_map(|item| item.as_slice().iter())
+            .collect()
+    }
+
+    pub(crate) fn assert_picture(actual: &Layer, fresh: &Layer) {
+        assert_eq!(actual.bounds, fresh.bounds);
+        assert!(actual.quads.is_empty() && fresh.quads.is_empty());
+        assert!(actual.images.is_empty() && fresh.images.is_empty());
+        assert!(actual.text.iter().all(|item| item.as_slice().is_empty()));
+        assert!(fresh.text.iter().all(|item| item.as_slice().is_empty()));
+        assert_eq!(actual.primitives.len(), fresh.primitives.len());
+        assert!(!actual.primitives.is_empty());
+        for (actual, fresh) in actual.primitives.iter().zip(&fresh.primitives) {
+            assert_eq!(actual.as_slice(), fresh.as_slice());
+            assert_eq!(actual.transformation(), fresh.transformation());
+            assert_eq!(actual.clip_bounds(), fresh.clip_bounds());
+        }
+    }
+
+    pub(crate) fn assert_reused(first: &Layer, next: &Layer) {
+        assert_eq!(first.primitives.len(), next.primitives.len());
+        assert!(!first.primitives.is_empty());
+        for (first, next) in first.primitives.iter().zip(&next.primitives) {
+            assert!(!first.as_slice().is_empty());
+            assert_eq!(first.as_slice().as_ptr(), next.as_slice().as_ptr());
+        }
+    }
+
+    pub(crate) fn assert_changed(first: &Layer, next: &Layer) {
+        assert!(!first.primitives.is_empty() && !next.primitives.is_empty());
+        assert_ne!(
+            first.primitives[0].as_slice().as_ptr(),
+            next.primitives[0].as_slice().as_ptr(),
+        );
+        assert_ne!(primitives(first), primitives(next));
+    }
+
+    #[kithara::test]
+    fn retained_shaping_reconciles_equal_maps_with_distinct_resource_owners() {
+        let first = skin(FontId::InterRegular);
+        let second = skin(FontId::InterRegular);
+        assert_eq!(first.text_resources, second.text_resources);
+        assert!(!Arc::ptr_eq(&first.text_resources, &second.text_resources));
+        let kept = RefCell::default();
+        let before = shaped_with_resources(&kept, &first.text_resources, |text| {
+            text.shape(WORDS, first.chrome.chip_text, None)
+        });
+        let after = shaped_with_resources(&kept, &second.text_resources, |text| {
+            text.shape(WORDS, second.chrome.chip_text, None)
+        });
+        let fresh = TextContext::from(second.text_resources.as_ref()).shape(
+            WORDS,
+            second.chrome.chip_text,
+            None,
+        );
+        let fresh_first = TextContext::from(first.text_resources.as_ref()).shape(
+            WORDS,
+            first.chrome.chip_text,
+            None,
+        );
+        assert_eq!(before, fresh_first);
+        assert_eq!(after, fresh);
+        let current = kept.borrow();
+        assert!(Arc::ptr_eq(
+            &current.as_ref().unwrap().0,
+            &second.text_resources
+        ));
     }
 }

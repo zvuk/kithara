@@ -1,12 +1,11 @@
-use std::f32::consts::FRAC_1_SQRT_2;
+use biquad::Hertz;
+use fearless_simd::{Level, dispatch};
 
-use biquad::{Coefficients, Hertz, Type};
-
-use crate::filter::FilterError;
+use crate::{backend::platform, filter::FilterError};
 
 pub(super) fn validate(
-    frequencies: impl Iterator<Item = Hertz<f32>>,
-    sample_rate: Hertz<f32>,
+    frequencies: impl Iterator<Item = Hertz<f64>>,
+    sample_rate: Hertz<f64>,
 ) -> Result<(), FilterError> {
     let rate = sample_rate.hz();
     if !rate.is_finite() || rate <= 0.0 {
@@ -23,20 +22,15 @@ pub(super) fn validate(
     Ok(())
 }
 
-pub(super) fn coefficients(
-    kind: Type<f32>,
-    frequency: Hertz<f32>,
-    sample_rate: Hertz<f32>,
-) -> Result<Coefficients<f32>, FilterError> {
-    let coefficients = Coefficients::from_normalized_params(
-        kind,
-        2.0 * frequency.hz() / sample_rate.hz(),
-        FRAC_1_SQRT_2,
-    )
-    .map_err(|_| FilterError::Parameters)?;
-    let Coefficients { a1, a2, b0, b1, b2 } = coefficients;
-    if [a1, a2, b0, b1, b2].iter().any(|value| !value.is_finite()) {
-        return Err(FilterError::Parameters);
+pub(super) fn gain(frequency: Hertz<f64>, sample_rate: Hertz<f64>) -> Result<f64, FilterError> {
+    validate(std::iter::once(frequency), sample_rate)?;
+    let mut output = [0.0];
+    dispatch!(Level::new(), simd => {
+        platform::svf_gains(simd, &[frequency.hz()], sample_rate.hz(), &mut output);
+    });
+    if output[0].is_finite() && output[0] > 0.0 {
+        Ok(output[0])
+    } else {
+        Err(FilterError::Parameters)
     }
-    Ok(coefficients)
 }

@@ -21,6 +21,48 @@ impl Secrets {
     /// `keystore`.
     pub const SECTION: &str = "secrets";
 
+    /// Keeps the store `opened` produced; a failure to open it is the error of
+    /// every call.
+    #[must_use]
+    pub fn new<S>(opened: keyring_core::Result<Arc<S>>) -> Self
+    where
+        S: CredentialStoreApi + Send + Sync + 'static,
+    {
+        Self {
+            store: opened
+                .map(|store| -> Arc<CredentialStore> { store })
+                .map_err(SecretError::from),
+        }
+    }
+
+    /// Removes the value under `key`; a missing value is already removed.
+    ///
+    /// # Errors
+    /// Returns [`SecretError`] when the store refuses the removal.
+    pub fn delete(&self, key: &str) -> Result<(), SecretError> {
+        match self.entry(key)?.delete_credential() {
+            Ok(()) | Err(Error::NoEntry) => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn entry(&self, key: &str) -> Result<Entry, SecretError> {
+        let store = self.store.as_ref().map_err(SecretError::clone)?;
+        Ok(store.build(consts::APPLICATION, key, None)?)
+    }
+
+    /// The value stored under `key`, if any.
+    ///
+    /// # Errors
+    /// Returns [`SecretError`] when the store cannot be read.
+    pub fn get(&self, key: &str) -> Result<Option<String>, SecretError> {
+        match self.entry(key)?.get_password() {
+            Ok(value) => Ok(Some(value)),
+            Err(Error::NoEntry) => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     /// The application's secret store: the [`SECTION`](Self::SECTION) of the
     /// configuration overlay at `overlay`, or the operating system's store
     /// under `keystore`; on a host without one every call returns
@@ -68,54 +110,12 @@ impl Secrets {
         }
     }
 
-    /// Keeps the store `opened` produced; a failure to open it is the error of
-    /// every call.
-    #[must_use]
-    pub fn new<S>(opened: keyring_core::Result<Arc<S>>) -> Self
-    where
-        S: CredentialStoreApi + Send + Sync + 'static,
-    {
-        Self {
-            store: opened
-                .map(|store| -> Arc<CredentialStore> { store })
-                .map_err(SecretError::from),
-        }
-    }
-
-    /// The value stored under `key`, if any.
-    ///
-    /// # Errors
-    /// Returns [`SecretError`] when the store cannot be read.
-    pub fn get(&self, key: &str) -> Result<Option<String>, SecretError> {
-        match self.entry(key)?.get_password() {
-            Ok(value) => Ok(Some(value)),
-            Err(Error::NoEntry) => Ok(None),
-            Err(error) => Err(error.into()),
-        }
-    }
-
     /// Stores `value` under `key`, replacing a previous value.
     ///
     /// # Errors
     /// Returns [`SecretError`] when the store refuses the write.
     pub fn set(&self, key: &str, value: &str) -> Result<(), SecretError> {
         Ok(self.entry(key)?.set_password(value)?)
-    }
-
-    /// Removes the value under `key`; a missing value is already removed.
-    ///
-    /// # Errors
-    /// Returns [`SecretError`] when the store refuses the removal.
-    pub fn delete(&self, key: &str) -> Result<(), SecretError> {
-        match self.entry(key)?.delete_credential() {
-            Ok(()) | Err(Error::NoEntry) => Ok(()),
-            Err(error) => Err(error.into()),
-        }
-    }
-
-    fn entry(&self, key: &str) -> Result<Entry, SecretError> {
-        let store = self.store.as_ref().map_err(SecretError::clone)?;
-        Ok(store.build(consts::APPLICATION, key, None)?)
     }
 }
 
@@ -146,7 +146,7 @@ impl From<Error> for SecretError {
 
 #[cfg(test)]
 mod tests {
-    use keyring_core::sample::Store;
+    use keyring_core::mock::Store;
     use kithara_test_utils::kithara;
 
     use super::*;
@@ -190,7 +190,7 @@ mod tests {
 
     #[kithara::test]
     fn an_undecodable_value_leaves_its_bytes_out_of_the_error() {
-        let store = Store::new().expect("the sample store opens");
+        let store = Store::new().expect("the mock store opens");
         let secrets = Secrets::new(Ok(Arc::clone(&store)));
         store
             .build(consts::APPLICATION, "probe", None)

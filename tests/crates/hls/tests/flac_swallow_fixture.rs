@@ -11,7 +11,7 @@ use kithara::{
         time,
         time::{Duration, Instant},
     },
-    play::{PlayWorker, PlayWorkerConfig, ResourceConfig, ResourceSrc},
+    play::{ResourceConfig, ResourceSrc},
     stream::AudioCodec,
 };
 use kithara_integration_tests::{
@@ -106,12 +106,9 @@ async fn play_paced(player: &mut OfflinePlayer, windows: u64, window_secs: f64) 
 /// `PlayheadWrite::advance` — fail if the committed playhead ever jumps
 /// forward by more than [`MAX_COMMITTED_STEP_SECS`] in a single commit.
 #[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(120)))]
-#[cfg_attr(not(target_os = "android"), case::symphonia(DecoderBackend::Symphonia))]
-#[cfg_attr(target_os = "android", case::android(DecoderBackend::default()))]
-#[cfg_attr(
-    any(target_os = "macos", target_os = "ios"),
-    case::apple(DecoderBackend::Apple)
-)]
+#[case::symphonia(platform = not(android), DecoderBackend::Symphonia)]
+#[case::android(platform = android, DecoderBackend::default())]
+#[case::apple(platform = apple, DecoderBackend::Apple)]
 async fn flac_swallow_fixture(
     #[case] backend: DecoderBackend,
     #[future(awt)] flac_source: (TestServerHelper, Url),
@@ -130,7 +127,6 @@ async fn flac_swallow_fixture(
                 .expect("fixture resources"),
         )
         .build();
-    let worker = PlayWorker::new(PlayWorkerConfig::builder(pools.clone()).build());
 
     let cfg: ResourceConfig<TestPools> =
         ResourceConfig::for_src(ResourceSrc::parse(master.as_str()).expect("valid master URL"))
@@ -143,7 +139,6 @@ async fn flac_swallow_fixture(
                     .build(),
             )
             .initial_abr_mode(AbrMode::manual(TOP_VARIANT))
-            .worker(worker)
             .build();
 
     let mut player = OfflinePlayer::new(

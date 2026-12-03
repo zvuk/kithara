@@ -2,7 +2,7 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
-use std::{num::NonZeroU32, ops::Range};
+use std::{future::Future, num::NonZeroU32, ops::Range};
 
 use kithara::{
     audio::{AudioConfig, NoResamplerBackend},
@@ -16,20 +16,22 @@ use kithara::{
         },
         time::{self, Duration, Instant},
     },
-    play::TrackConfig,
+    play::{TrackConfig, WarpControls},
     queue::{Queue, QueueConfig, QueueEvent, TrackStatus, Transition},
     storage::WaitOutcome,
     stream::{
         Activity, ActivityWriter, PlayheadRead, PlayheadWrite, ReadOutcome, ReaderControl, Source,
         SourceError, SourcePhase, SourceProbe, StreamResult, StreamType,
     },
-    warp::{StretchKind, WarpConfig},
+    warp::{Pitch, StretchKind, WarpConfig},
 };
 #[cfg(not(target_os = "android"))]
 use kithara_integration_tests::audio_artifact::write_audio_artifact;
 use kithara_integration_tests::{
     bufpool_ext::pools,
-    cochlea::{CochleaReport, assert_oracle_load_bearing, continuity_failures, percentile_f32},
+    cochlea::{
+        CochleaReport, assert_oracle_load_bearing_with_report, continuity_failures, percentile_f32,
+    },
     kithara,
     memory_source::MemorySource,
     mock::InjectedFactory,
@@ -46,11 +48,11 @@ use crate::consts::{
     BLOCK_FRAMES, CAPTURE_BLOCKS, CHANNELS, CONTINUITY_RATIO, CONTINUITY_SLACK, LOAD_BURST,
     LOAD_CAPTURE, LOAD_CAPTURE_SEEN, LOAD_DONE, LOAD_INTERVAL_BLOCKS, LOAD_WARMUP,
     MAX_ACTIVE_STEREO_DELTA, RATE_MARKER_JOIN_FRAMES, RATE_MARKER_START_FRAMES,
-    RATE_TIMING_TOLERANCE_FRAMES, RATE_WINDOW_FRAMES, SAMPLE_RATE, TONE_DOMINANCE_RATIO, TONE_HZ,
-    WARMUP_BLOCKS,
+    RATE_TIMING_TOLERANCE_FRAMES, RATE_WINDOW_FRAMES, SAMPLE_BYTES, SAMPLE_RATE,
+    TONE_DOMINANCE_RATIO, TONE_HZ, WARMUP_BLOCKS, WAV_HEADER_BYTES,
 };
 pub use crate::{
-    active::run_active_stretch,
+    active::{run_active_stretch, run_active_stretch_continuity, run_active_stretch_rate},
     fixtures::{marked_source_pcm, source_pcm},
 };
 struct LoadProbe {
@@ -286,7 +288,7 @@ fn warp_config(stretch: Option<(StretchKind, f32)>) -> WarpConfig {
             WarpConfig::builder()
                 .speed(speed)
                 .backend(backend)
-                .keylock(true)
+                .controls(WarpControls::builder().pitch(Pitch::HELD).build())
                 .build()
         },
     )
@@ -295,11 +297,11 @@ fn warp_config(stretch: Option<(StretchKind, f32)>) -> WarpConfig {
 fn audio_config(
     source: BurstSource,
     warp: WarpConfig,
-) -> TrackConfig<BurstStream, NoResamplerBackend> {
+) -> (AudioConfig<BurstStream, NoResamplerBackend>, TrackConfig) {
     let audio = AudioConfig::<BurstStream>::for_stream(Some(source))
         .hint("wav".to_owned())
         .build();
-    TrackConfig::for_audio(audio).warp(warp).build()
+    (audio, TrackConfig::builder().warp(warp).build())
 }
 
 #[hang_watchdog]
@@ -337,8 +339,8 @@ async fn passthrough_player(
         Arc::from(source.as_str()),
         player.worker().clone(),
         NonZeroU32::new(SAMPLE_RATE).expect("sample rate is non-zero"),
-        |worker, config, position, start, inbox| {
-            Box::pin(async move { worker.load(config, position, start, inbox).await })
+        |worker, audio, config, position, start, inbox| {
+            Box::pin(async move { worker.load(audio, config, position, start, inbox).await })
         },
     );
     let mut events = player.player().subscribe();
@@ -365,6 +367,16 @@ async fn passthrough_player(
         .run(player.player(), kithara::queue::QueueControl::play)
         .await;
     player
+}
+
+#[kithara::flash(true)]
+async fn render_paced(
+    render: impl Future<Output = (Instant, Vec<f32>)>,
+    block_period: Duration,
+) -> Vec<f32> {
+    let (started, samples) = render.await;
+    time::sleep(block_period.saturating_sub(started.elapsed())).await;
+    samples
 }
 
 /// Render the source at the real device cadence and capture the result.
@@ -399,22 +411,27 @@ pub(super) async fn render_passthrough(
     let metrics_before_warmup = target.metrics();
     for block in 0..WARMUP_BLOCKS {
         hang_tick!();
-        let started = Instant::now();
-        if let Some(player) = load.as_mut() {
-            let _ = player.render(BLOCK_FRAMES).await;
-        }
-        let _ = target.render(BLOCK_FRAMES).await;
-        let metrics = target.metrics();
-        assert_eq!(
-            metrics.underruns(),
-            metrics_before_warmup.underruns(),
-            "no-SYNC warmup underrun: stretch={stretch:?}, with_load={with_load}, \
-             block={block}, output_frames={}..{}, before={metrics_before_warmup:?}, \
-             now={metrics:?}",
-            block * BLOCK_FRAMES,
-            (block + 1) * BLOCK_FRAMES,
-        );
-        time::sleep(block_period.saturating_sub(started.elapsed())).await;
+        let _ = render_paced(
+            async {
+                if let Some(player) = load.as_mut() {
+                    let _ = player.render(BLOCK_FRAMES).await;
+                }
+                let output = target.render_timed(BLOCK_FRAMES).await;
+                let metrics = target.metrics();
+                assert_eq!(
+                    metrics.underruns(),
+                    metrics_before_warmup.underruns(),
+                    "no-SYNC warmup underrun: stretch={stretch:?}, with_load={with_load}, \
+                     block={block}, output_frames={}..{}, before={metrics_before_warmup:?}, \
+                     now={metrics:?}",
+                    block * BLOCK_FRAMES,
+                    (block + 1) * BLOCK_FRAMES,
+                );
+                output
+            },
+            block_period,
+        )
+        .await;
         hang_reset!();
     }
     let metrics_before_capture = target.metrics();
@@ -428,22 +445,29 @@ pub(super) async fn render_passthrough(
     load_probe.start_capture();
     for block in 0..CAPTURE_BLOCKS {
         hang_tick!();
-        let started = Instant::now();
-        if let Some(player) = load.as_mut() {
-            let _ = player.render(BLOCK_FRAMES).await;
-        }
-        pcm.extend(target.render(BLOCK_FRAMES).await);
-        let metrics = target.metrics();
-        assert_eq!(
-            metrics.underruns(),
-            metrics_before_capture.underruns(),
-            "no-SYNC capture underrun: stretch={stretch:?}, with_load={with_load}, \
-             block={block}, output_frames={}..{}, before={metrics_before_capture:?}, \
-             now={metrics:?}",
-            (WARMUP_BLOCKS + block) * BLOCK_FRAMES,
-            (WARMUP_BLOCKS + block + 1) * BLOCK_FRAMES,
+        pcm.extend(
+            render_paced(
+                async {
+                    if let Some(player) = load.as_mut() {
+                        let _ = player.render(BLOCK_FRAMES).await;
+                    }
+                    let output = target.render_timed(BLOCK_FRAMES).await;
+                    let metrics = target.metrics();
+                    assert_eq!(
+                        metrics.underruns(),
+                        metrics_before_capture.underruns(),
+                        "no-SYNC capture underrun: stretch={stretch:?}, with_load={with_load}, \
+                         block={block}, output_frames={}..{}, before={metrics_before_capture:?}, \
+                         now={metrics:?}",
+                        (WARMUP_BLOCKS + block) * BLOCK_FRAMES,
+                        (WARMUP_BLOCKS + block + 1) * BLOCK_FRAMES,
+                    );
+                    output
+                },
+                block_period,
+            )
+            .await,
         );
-        time::sleep(block_period.saturating_sub(started.elapsed())).await;
         hang_reset!();
     }
     let load_observed_during_capture = load_probe.finish_capture();
@@ -557,26 +581,36 @@ async fn render_queue_passthrough(stretch: Option<(StretchKind, f32)>) -> Vec<f3
     );
     for _ in 0..WARMUP_BLOCKS {
         hang_tick!();
-        let started = Instant::now();
-        harness
-            .run(&queue, kithara::queue::QueueControl::tick)
-            .await
-            .expect("tick queue during warmup");
-        let _ = harness.render(BLOCK_FRAMES).await;
-        time::sleep(block_period.saturating_sub(started.elapsed())).await;
+        let _ = render_paced(
+            async {
+                harness
+                    .run(&queue, kithara::queue::QueueControl::tick)
+                    .await
+                    .expect("tick queue during warmup");
+                harness.render_timed(BLOCK_FRAMES).await
+            },
+            block_period,
+        )
+        .await;
         hang_reset!();
     }
 
     let mut pcm = Vec::with_capacity(CAPTURE_BLOCKS * BLOCK_FRAMES * usize::from(CHANNELS));
     for _ in 0..CAPTURE_BLOCKS {
         hang_tick!();
-        let started = Instant::now();
-        harness
-            .run(&queue, kithara::queue::QueueControl::tick)
-            .await
-            .expect("tick queue during capture");
-        pcm.extend(harness.render(BLOCK_FRAMES).await);
-        time::sleep(block_period.saturating_sub(started.elapsed())).await;
+        pcm.extend(
+            render_paced(
+                async {
+                    harness
+                        .run(&queue, kithara::queue::QueueControl::tick)
+                        .await
+                        .expect("tick queue during capture");
+                    harness.render_timed(BLOCK_FRAMES).await
+                },
+                block_period,
+            )
+            .await,
+        );
         hang_reset!();
     }
     drop(queue);
@@ -841,9 +875,7 @@ pub async fn run_no_sync_passthrough(
     let baseline_report = CochleaReport::measure(&baseline.pcm, CHANNELS, SAMPLE_RATE);
     let baseline_source_fit = measure_quiet_sine(&baseline.pcm);
     let unity = render_passthrough(&asset, Some((backend, 1.0)), false).await;
-    let unity_report = CochleaReport::measure(&unity.pcm, CHANNELS, SAMPLE_RATE);
     let loaded = render_passthrough(&asset, Some((backend, 1.0)), true).await;
-    let loaded_report = CochleaReport::measure(&loaded.pcm, CHANNELS, SAMPLE_RATE);
     let queue_baseline = render_queue_passthrough(None).await;
     let queue_unity = render_queue_passthrough(Some((backend, 1.0))).await;
     let mut failures = Vec::new();
@@ -853,83 +885,31 @@ pub async fn run_no_sync_passthrough(
     ] {
         if let Some(sample) = first_sample_mismatch(pcm, &baseline.pcm) {
             failures.push(format!(
-                "{label}: PCM differs from direct playback at sample {sample} (frame {}); \
-                 lengths={}/{}; bits={:?}/{:?}",
+                "{label}: PCM differs from direct playback at sample {sample} (frame {})",
                 sample / channels,
-                pcm.len(),
-                baseline.pcm.len(),
-                pcm.get(sample).map(|sample| sample.to_bits()),
-                baseline.pcm.get(sample).map(|sample| sample.to_bits()),
             ));
         }
     }
-    if !baseline.pcm.iter().any(|sample| sample.abs() > 0.25) {
-        failures.push("effect-free control contains no audible PCM".to_owned());
-    }
-    if baseline_source_fit.non_finite_samples != 0
-        || baseline_source_fit.stereo_mismatches != 0
-        || !(0.47..=0.50).contains(&baseline_source_fit.amplitude)
-        || baseline_source_fit.dc.abs() > 0.002
-        || baseline_source_fit.residual_ratio > 0.01
-    {
-        failures.push(format!(
-            "effect-free control does not match the independent 440 Hz source oracle: {baseline_source_fit:?}",
-        ));
-    }
-    if baseline_report.silent_segments != 0 {
-        failures.push(format!(
-            "effect-free: {} silent Cochlea segment(s)",
-            baseline_report.silent_segments,
-        ));
-    }
-    if baseline_report.onset_count() != 0 {
-        failures.push(format!(
-            "effect-free: {} unexpected Cochlea onset(s)",
-            baseline_report.onset_count(),
-        ));
-    }
-    if baseline_report.clipped_samples != 0 || baseline_report.true_peak_over_0dbtp {
-        failures.push(format!(
-            "effect-free: clipping evidence samples={}, true_peak_over_0dbtp={}",
-            baseline_report.clipped_samples, baseline_report.true_peak_over_0dbtp,
-        ));
-    }
-
-    for (label, capture, report) in [
-        ("effect-free", &baseline, &baseline_report),
-        ("unity", &unity, &unity_report),
-        ("unity+load", &loaded, &loaded_report),
-    ] {
-        let non_finite = capture
-            .pcm
-            .iter()
-            .filter(|sample| !sample.is_finite())
-            .count();
-        if non_finite != 0 {
-            failures.push(format!("{label}: {non_finite} non-finite PCM sample(s)"));
-        }
-        if capture.warmup_decode_errors != 0 || capture.decode_errors != 0 {
-            failures.push(format!(
-                "{label}: decode errors warmup={}, capture={}",
-                capture.warmup_decode_errors, capture.decode_errors,
-            ));
-        }
-        if capture.warmup_underruns != 0 || capture.underruns != 0 {
-            failures.push(format!(
-                "{label}: underruns warmup={}, capture={}",
-                capture.warmup_underruns, capture.underruns,
-            ));
-        }
-        if label != "effect-free" {
-            failures.extend(continuity_failures(label, report, &baseline_report));
-            if let Some(sample) = first_sample_mismatch(&capture.pcm, &baseline.pcm) {
-                failures.push(format!(
-                    "{label}: PCM differs at sample {sample} (frame {})",
-                    sample / channels,
-                ));
-            }
-        }
-    }
+    verify_effect_free_control(
+        &baseline,
+        &baseline_source_fit,
+        &baseline_report,
+        &mut failures,
+    );
+    let unity_report = verify_unity_variant(
+        "unity",
+        &unity,
+        &baseline.pcm,
+        &baseline_report,
+        &mut failures,
+    );
+    let loaded_report = verify_unity_variant(
+        "unity+load",
+        &loaded,
+        &baseline.pcm,
+        &baseline_report,
+        &mut failures,
+    );
     if !loaded.load_observed_during_capture {
         failures.push("unity+load: no bounded shared-worker burst began during capture".to_owned());
     }
@@ -976,10 +956,211 @@ pub async fn run_no_sync_passthrough(
         );
     }
 
-    assert_oracle_load_bearing(&baseline.pcm, CHANNELS, SAMPLE_RATE, BLOCK_FRAMES);
     assert!(
         failures.is_empty(),
         "no-SYNC playback was not transparent: {}\nbaseline={baseline_report:?}\nunity={unity_report:?}\nunity+load={loaded_report:?}",
         failures.join("; "),
     );
+}
+
+pub(super) fn validate_capture_metrics(
+    label: &str,
+    capture: &RealtimeCapture,
+    failures: &mut Vec<String>,
+) {
+    let non_finite = capture.pcm.iter().filter(|s| !s.is_finite()).count();
+    if non_finite != 0 {
+        failures.push(format!("{label}: {non_finite} non-finite PCM sample(s)"));
+    }
+    for (kind, warm, cap) in [
+        (
+            "decode errors",
+            capture.warmup_decode_errors,
+            capture.decode_errors,
+        ),
+        ("underruns", capture.warmup_underruns, capture.underruns),
+    ] {
+        if warm != 0 || cap != 0 {
+            failures.push(format!("{label}: {kind} {warm},{cap}"));
+        }
+    }
+}
+
+fn verify_effect_free_control(
+    baseline: &RealtimeCapture,
+    source_fit: &SineFit,
+    report: &CochleaReport,
+    failures: &mut Vec<String>,
+) {
+    if !baseline.pcm.iter().any(|sample| sample.abs() > 0.25) {
+        failures.push("effect-free control contains no audible PCM".to_owned());
+    }
+    if source_fit.non_finite_samples != 0
+        || source_fit.stereo_mismatches != 0
+        || !(0.47..=0.50).contains(&source_fit.amplitude)
+        || source_fit.dc.abs() > 0.002
+        || source_fit.residual_ratio > 0.01
+    {
+        failures.push(format!("effect-free source mismatch: {source_fit:?}"));
+    }
+    if report.silent_segments != 0 {
+        failures.push(format!("effect-free: {} silent", report.silent_segments));
+    }
+    if report.onset_count() != 0 {
+        failures.push(format!("effect-free: {} onsets", report.onset_count()));
+    }
+    if report.clipped_samples != 0 || report.true_peak_over_0dbtp {
+        failures.push(format!("effect-free clipping: {report:?}"));
+    }
+    validate_capture_metrics("effect-free", baseline, failures);
+    assert_oracle_load_bearing_with_report(
+        &baseline.pcm,
+        report,
+        CHANNELS,
+        SAMPLE_RATE,
+        BLOCK_FRAMES,
+    );
+}
+
+pub(super) fn reference_wav_pcm(asset: &Asset) -> Vec<f32> {
+    let ch = usize::from(CHANNELS);
+    let capture_samples = CAPTURE_BLOCKS * BLOCK_FRAMES * ch;
+    let raw = asset.bytes()[WAV_HEADER_BYTES..]
+        .as_chunks::<SAMPLE_BYTES>()
+        .0;
+    let pcm: Vec<f32> = raw
+        .iter()
+        .skip(WARMUP_BLOCKS * BLOCK_FRAMES * ch)
+        .take(capture_samples)
+        .map(|p| f32::from(i16::from_le_bytes([p[0], p[1]])) / 32_768.0)
+        .collect();
+    assert_eq!(pcm.len(), capture_samples, "WAV covers warmup+capture");
+    pcm
+}
+
+fn verify_unity_variant(
+    label: &str,
+    capture: &RealtimeCapture,
+    baseline_pcm: &[f32],
+    baseline_report: &CochleaReport,
+    failures: &mut Vec<String>,
+) -> CochleaReport {
+    let mismatch = first_sample_mismatch(&capture.pcm, baseline_pcm);
+    let report = if mismatch.is_none() {
+        baseline_report.clone()
+    } else {
+        CochleaReport::measure(&capture.pcm, CHANNELS, SAMPLE_RATE)
+    };
+    validate_capture_metrics(label, capture, failures);
+    failures.extend(continuity_failures(label, &report, baseline_report));
+    if let Some(sample) = mismatch {
+        let frame = sample / usize::from(CHANNELS);
+        failures.push(format!(
+            "{label}: PCM differs at sample {sample} (frame {frame})"
+        ));
+    }
+    report
+}
+
+fn sine_reference(source: &'static [u8]) -> (Asset, Vec<f32>) {
+    let asset = sine_wav_a440_6s();
+    assert_eq!(asset.bytes(), source);
+    let reference = reference_wav_pcm(&asset);
+    (asset, reference)
+}
+
+/// Checks bit-exactness, source fit, and Cochlea health of the effect-free control.
+///
+/// # Panics
+/// Panics when `source` mismatches the asset, PCM differs from reference, or checks fail.
+pub async fn run_no_sync_effect_free_control(source: &'static [u8]) {
+    let (asset, reference) = sine_reference(source);
+    let baseline = render_passthrough(&asset, None, false).await;
+    assert_eq!(first_sample_mismatch(&baseline.pcm, &reference), None);
+    let report = CochleaReport::measure(&baseline.pcm, CHANNELS, SAMPLE_RATE);
+    let source_fit = measure_quiet_sine(&baseline.pcm);
+    let mut failures = Vec::new();
+    verify_effect_free_control(&baseline, &source_fit, &report, &mut failures);
+    assert!(
+        failures.is_empty(),
+        "effect-free failed: {}",
+        failures.join("; ")
+    );
+}
+
+/// Checks unity player transparency for `backend`, optionally under shared-worker load.
+///
+/// # Panics
+/// Panics when `source` mismatches the asset or playback departs from reference PCM.
+pub async fn run_no_sync_unity_player(
+    source: &'static [u8],
+    backend: StretchKind,
+    under_load: bool,
+) {
+    let (asset, reference) = sine_reference(source);
+    let ref_report = CochleaReport::measure(&reference, CHANNELS, SAMPLE_RATE);
+    let capture = render_passthrough(&asset, Some((backend, 1.0)), under_load).await;
+    let label = if under_load {
+        "unity+load".to_owned()
+    } else {
+        format!("unity ({backend})")
+    };
+    let mut failures = Vec::new();
+    let report = verify_unity_variant(&label, &capture, &reference, &ref_report, &mut failures);
+    if under_load && !capture.load_observed_during_capture {
+        failures.push("unity+load: no bounded shared-worker burst began during capture".to_owned());
+    }
+    assert!(
+        failures.is_empty(),
+        "no-SYNC {label} failed for {backend}: {}\nref={ref_report:?}\n{label}={report:?}",
+        failures.join("; "),
+    );
+}
+
+/// Checks unity `Queue` transparency for `backend` (or effect-free when `None`).
+///
+/// # Panics
+/// Panics when `source` mismatches the asset or queue PCM departs from reference PCM.
+pub async fn run_no_sync_unity_queue_playback(source: &'static [u8], backend: Option<StretchKind>) {
+    let (_asset, reference) = sine_reference(source);
+    let queue_pcm = render_queue_passthrough(backend.map(|b| (b, 1.0))).await;
+    assert_eq!(
+        first_sample_mismatch(&queue_pcm, &reference),
+        None,
+        "no-SYNC queue ({backend:?}) departed from reference PCM",
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[kithara::test(tokio, native)]
+    async fn delayed_render_dispatch_preserves_a_full_callback_period() {
+        let period = Duration::from_secs_f64(
+            f64::from(u32::try_from(BLOCK_FRAMES).expect("block size fits u32"))
+                / f64::from(SAMPLE_RATE),
+        );
+        let requested = Instant::now();
+        let mut callback_started = None;
+        let samples = render_paced(
+            async {
+                time::sleep(period * 2).await;
+                let started = Instant::now();
+                callback_started = Some(started);
+                (started, vec![0.25; BLOCK_FRAMES * usize::from(CHANNELS)])
+            },
+            period,
+        )
+        .await;
+        let completed = Instant::now();
+        let callback_started = callback_started.expect("render callback ran");
+        assert!(callback_started >= requested + period * 2);
+        assert_eq!(samples, vec![0.25; BLOCK_FRAMES * usize::from(CHANNELS)]);
+        assert!(
+            completed >= callback_started + period,
+            "dispatch latency must not consume the following callback period: \
+             callback={callback_started:?}, completed={completed:?}, period={period:?}"
+        );
+    }
 }

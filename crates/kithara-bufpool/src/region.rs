@@ -86,6 +86,17 @@ impl<S> PoolRegion<S> {
         K::__get_with_len(&slot.core, len, PoolAccess::new())
     }
 
+    /// Snapshot reuse counters for the pool registered for `K`.
+    #[must_use]
+    pub fn pool_stats<K>(&self) -> PoolStats
+    where
+        K: PoolKey,
+        S: HasPool<K>,
+    {
+        let slot = self.slot::<K>();
+        K::__stats(&slot.core, PoolAccess::new())
+    }
+
     /// Acquire a buffer of at least `capacity` elements as the slots of a
     /// single-producer single-consumer ring.
     ///
@@ -104,17 +115,6 @@ impl<S> PoolRegion<S> {
         K::Item: Copy,
     {
         kithara_ring::split(self.get_with_len::<K>(capacity)?).map_err(|_| PoolError::EmptyRing)
-    }
-
-    /// Snapshot reuse counters for the pool registered for `K`.
-    #[must_use]
-    pub fn pool_stats<K>(&self) -> PoolStats
-    where
-        K: PoolKey,
-        S: HasPool<K>,
-    {
-        let slot = self.slot::<K>();
-        K::__stats(&slot.core, PoolAccess::new())
     }
 
     fn slot<K>(&self) -> &PoolSlot<K>
@@ -149,7 +149,7 @@ impl<S> fmt::Debug for PoolRegion<S> {
     }
 }
 
-/// Safe construction context used by `pool_schema!` expansions.
+/// Safe construction context used by `#[derive(Pool)]` expansions.
 #[doc(hidden)]
 pub struct BuildContext {
     reclaimers: RefCell<Vec<Weak<dyn IdleReclaimer>>>,
@@ -204,8 +204,10 @@ impl BuildContext {
     }
 }
 
-/// Opaque typed slot stored inside a generated schema.
-#[doc(hidden)]
+/// Opaque storage for one registered pool inside a `#[derive(Pool)]` schema.
+///
+/// A schema declares one private `PoolSlot<K>` field per key; only the derived
+/// builder creates slots, and only `PoolRegion` reads them.
 pub struct PoolSlot<K>
 where
     K: PoolKey,
@@ -221,7 +223,7 @@ mod tests {
 
     use super::*;
 
-    #[kithara::test]
+    #[kithara::test(miri)]
     fn later_slot_failure_releases_earlier_eager_payloads() {
         let mut observed = None;
         let result: Result<PoolRegion<()>, PoolError> =

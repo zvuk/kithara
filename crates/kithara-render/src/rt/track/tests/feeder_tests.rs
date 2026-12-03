@@ -2,11 +2,11 @@
 
 use std::num::NonZeroU32;
 
-use kithara_platform::{sync::Arc, time::Duration};
+use kithara_platform::time::Duration;
 use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec, FrameCount, SegmentId, SourceSpan};
 use kithara_test_utils::kithara;
 
-use super::super::{PcmConsumer, PlayerResource, ReadOutcome};
+use super::super::{PlayerResource, ReadOutcome};
 use crate::{
     mock::pcm_fixture::{PcmFixture, chunk},
     test_pools::{pools, sample_buffer},
@@ -46,9 +46,7 @@ async fn scratch_holds_200ms_of_frames(#[case] sample_rate: u32, #[case] expecte
         .push(PcmPacket::Chunk(Box::new(packet)))
         .expect("200 ms packet fits the ring");
     let receiver = fixture.receiver.take().expect("packet receiver");
-    let mut resource =
-        PlayerResource::new(PcmConsumer::new(receiver), Arc::from("200ms"), &pools())
-            .expect("packet-backed resource");
+    let mut resource = PlayerResource::new(Box::new(receiver));
     let mut left = vec![0.0; expected];
     let mut right = vec![0.0; expected];
     let split = expected / 2;
@@ -77,8 +75,7 @@ async fn scratch_holds_200ms_of_frames(#[case] sample_rate: u32, #[case] expecte
 async fn epoch_validator_keeps_matching_chunks() {
     let mut fixture = PcmFixture::new(4, false).await;
     let receiver = fixture.receiver.take().expect("packet receiver");
-    let mut resource = PlayerResource::new(PcmConsumer::new(receiver), Arc::from("test"), &pools())
-        .expect("player resource");
+    let mut resource = PlayerResource::new(Box::new(receiver));
     let segment = SegmentId::FIRST.next();
     resource.select_segment(segment);
     fixture
@@ -97,8 +94,7 @@ async fn epoch_validator_keeps_matching_chunks() {
 async fn epoch_validator_rejects_stale_chunks_after_seek() {
     let mut fixture = PcmFixture::new(4, false).await;
     let receiver = fixture.receiver.take().expect("packet receiver");
-    let mut resource = PlayerResource::new(PcmConsumer::new(receiver), Arc::from("test"), &pools())
-        .expect("player resource");
+    let mut resource = PlayerResource::new(Box::new(receiver));
     let old = SegmentId::FIRST;
     let current = old.next();
     fixture
@@ -121,7 +117,50 @@ async fn epoch_validator_rejects_stale_chunks_after_seek() {
     assert_eq!(right, left);
     assert!(fixture.returned().is_some());
     assert!(fixture.returned().is_some());
+    assert!(
+        fixture.returned().is_some(),
+        "the spent packet goes back within the read that used it"
+    );
     assert!(fixture.returned().is_none());
+}
+
+#[cfg(feature = "usdt")]
+fn assert_consumed_packet_sequence(
+    events: &[kithara_test_utils::test::usdt::ProbeEvent],
+    output_start: u64,
+    expected_segment: u64,
+) {
+    let start = events
+        .iter()
+        .position(|event| {
+            event.probe == "pcm_consumed" && event.field("output_start") == Some(output_start)
+        })
+        .expect("actual consumption has no output interval");
+    let thread = events[start].thread;
+    let packet_events: Vec<_> = events[start + 1..]
+        .iter()
+        .filter(|event| event.thread == thread)
+        .take_while(|event| event.probe != "pcm_consumed")
+        .collect();
+    let probes: Vec<_> = packet_events.iter().map(|event| event.probe).collect();
+    assert_eq!(
+        probes,
+        [
+            "pcm_consumed_identity",
+            "pcm_consumed_segment",
+            "pcm_consumed_origin",
+            "pcm_consumed_geometry",
+            "pcm_consumed_geometry",
+            "pcm_consumed_geometry",
+            "pcm_consumed_geometry",
+            "pcm_consumed_geometry",
+            "pcm_consumed_geometry",
+        ]
+    );
+    assert_eq!(packet_events[1].field("segment"), Some(expected_segment));
+    for (part, event) in packet_events[3..].iter().enumerate() {
+        assert_eq!(event.field("part"), u64::try_from(part).ok());
+    }
 }
 
 #[cfg(feature = "usdt")]
@@ -193,7 +232,6 @@ fn fractional_packet(spec: AudioSpec, lane_frame: u64, samples: &[f32]) -> PcmPa
 #[cfg(feature = "usdt")]
 fn read_packet_sequence(delayed: bool, base: i64) -> (Vec<f32>, Vec<AudioChunkInfo>) {
     use kithara_signal::{OutputContext, SessionEpoch, SessionFrame};
-    use kithara_warp::RenderContext;
 
     use crate::worker::packet_tests::PacketRing;
 
@@ -204,12 +242,7 @@ fn read_packet_sequence(delayed: bool, base: i64) -> (Vec<f32>, Vec<AudioChunkIn
         ring.push(fractional_packet(spec, 1, &[-0.5]));
         ring.push(fractional_packet(spec, 2, &[0.75; 5]));
     }
-    let mut resource = PlayerResource::new(
-        PcmConsumer::new(ring.receiver.take().expect("receiver")),
-        Arc::from("one-one-long"),
-        &pools(),
-    )
-    .expect("resource");
+    let mut resource = PlayerResource::new(Box::new(ring.receiver.take().expect("receiver")));
     let mut budget = 8;
     resource.refresh_mark(&mut budget);
     let mut snapshots = vec![resource.source_info().expect("initial packet")];
@@ -220,18 +253,13 @@ fn read_packet_sequence(delayed: bool, base: i64) -> (Vec<f32>, Vec<AudioChunkIn
             ring.push(fractional_packet(spec, 2, &[0.75; 5]));
         }
         let at = base + offset;
-        let context = RenderContext::new(
-            OutputContext::new(
-                SessionFrame::new(at)
-                    ..SessionFrame::new(at + i64::try_from(frames).expect("frames")),
-                spec.sample_rate,
-                SessionEpoch::new(1),
-                None,
-            )
-            .expect("output context"),
+        let context = OutputContext::new(
+            SessionFrame::new(at)..SessionFrame::new(at + i64::try_from(frames).expect("frames")),
+            spec.sample_rate,
+            SessionEpoch::new(1),
             None,
         )
-        .expect("render context");
+        .expect("output context");
         let mut left = vec![0.0; frames];
         let mut right = vec![0.0; frames];
         assert_eq!(
@@ -302,6 +330,7 @@ fn consumed_geometry_keeps_a_one_frame_packet_between_maintenance_passes() {
             let offset = [0, 1, 2][index];
             let frames = [1, 1, 5][index];
             let numerator = [10_005, 10_014, 10_023][index];
+            assert_consumed_packet_sequence(&events, base + offset, SegmentId::FIRST.get());
             let words =
                 consumed_geometry_words(&events, base + offset).expect("native geometry witness");
             assert_eq!(

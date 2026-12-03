@@ -1,6 +1,8 @@
 use bon::bon;
 use kithara_bufpool::{HasPool, PoolError, PoolRegion};
 use kithara_config::ConfigOwner;
+#[cfg(feature = "cuda")]
+use ort::environment::Environment;
 use thiserror::Error;
 
 use crate::{
@@ -59,7 +61,7 @@ where
         beat_model: &[u8],
         pools: PoolRegion<S>,
         #[builder(default)] config: BeatConfig,
-        #[cfg(feature = "cuda")] environment: Option<&ort::environment::Environment>,
+        #[cfg(feature = "cuda")] environment: Option<&Environment>,
     ) -> Result<Self, BeatError> {
         Ok(Self {
             pools,

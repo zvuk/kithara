@@ -6,6 +6,8 @@
 //! common `AudioReader` read/seek interface; `ReadOutcome` distinguishes frames,
 //! pending work and end of input.
 
+extern crate self as kithara;
+
 #[cfg(feature = "audio")]
 pub mod audio {
     pub use kithara_audio::*;
@@ -33,6 +35,22 @@ pub mod broadcast {
 }
 
 #[cfg(feature = "bufpool")]
+/// Typed buffer pools with one shared region budget.
+///
+/// ```
+/// use kithara::bufpool::{OverallBudget, Pool, PoolConfig, PoolSlot};
+///
+/// #[derive(Pool)]
+/// struct Pools {
+///     bytes: PoolSlot<u8>,
+/// }
+///
+/// let pools = Pools::builder(OverallBudget(1024))
+///     .bytes(PoolConfig::builder().max_buffers(32).build())
+///     .build()
+///     .unwrap();
+/// assert_eq!(pools.get_with_len::<u8>(4).unwrap().len(), 4);
+/// ```
 pub mod bufpool {
     pub use kithara_bufpool::*;
 }
@@ -117,6 +135,11 @@ pub mod download {
     pub use kithara_download::*;
 }
 
+#[cfg(feature = "pack")]
+pub mod pack {
+    pub use kithara_pack::*;
+}
+
 #[cfg(feature = "stream")]
 pub mod stream {
     pub use kithara_stream::*;
@@ -183,10 +206,12 @@ pub mod storage {
 }
 
 pub use kithara_test_macros::{
-    allow_block, fixture, mock, no_block, rtsan_forbid_blocking, test, test_utils_flash as flash,
+    allow_block, mock, no_block, rtsan_forbid_blocking, test_utils_flash as flash,
 };
+#[cfg(feature = "test")]
+pub use kithara_test_macros::{fixture, test};
 #[cfg(feature = "warp")]
-pub use kithara_warp::{GridSegment, RegionPlan, RegionPlanError, StretchKind};
+pub use kithara_warp::StretchKind;
 
 #[cfg(feature = "mock")]
 pub mod mock {
@@ -205,55 +230,6 @@ pub mod mock {
     };
 }
 
-/// Prelude — flat imports for common types.
-pub mod prelude {
-    #[cfg(feature = "abr")]
-    pub use kithara_abr::AbrMode;
-    #[cfg(feature = "analysis")]
-    pub use kithara_analysis::{
-        AnalysisDemand, AnalysisToken, AnalysisWorker, AnalysisWorkerConfig, TrackAnalysis,
-    };
-    #[cfg(feature = "assets")]
-    pub use kithara_assets::{AssetStore, StorageBackend};
-    #[cfg(feature = "audio")]
-    pub use kithara_audio::{
-        Audio, AudioConfig, AudioControl, AudioEvent, AudioRead, AudioReader, AudioSession,
-        ResamplerQuality,
-    };
-    #[cfg(feature = "decode")]
-    pub use kithara_decode::{DecodeError, DecodeResult, DecoderTrackInfo, TrackMetadata};
-    #[cfg(feature = "download")]
-    pub use kithara_download::{Downloader, DownloaderConfig};
-    #[cfg(feature = "events")]
-    pub use kithara_events::{BusScope, Event, EventBus, EventReceiver};
-    #[cfg(feature = "file")]
-    pub use kithara_file::{File, FileConfig, FileEvent, FileReaderEvent};
-    #[cfg(feature = "hls")]
-    pub use kithara_hls::{Hls, HlsConfig, HlsEvent};
-    #[cfg(feature = "host")]
-    pub use kithara_host::{Host, HostConfig, TransportEvent};
-    #[cfg(feature = "play")]
-    pub use kithara_play::{
-        ArtifactSource, EngineLoadSnapshot, PlayWorker, PlayWorkerConfig, PlaybackResamplerBackend,
-        PlayerConfig, PlayerImpl, Resource, ResourceConfig, ResourceSrc, ServiceClass, SourceType,
-    };
-    #[cfg(feature = "queue")]
-    pub use kithara_queue::{Queue, QueueConfig, QueueEvent, TrackEntry, TrackSource};
-    #[cfg(feature = "signal")]
-    pub use kithara_signal::{AudioChunkInfo, AudioSpec};
-    #[cfg(feature = "storage")]
-    pub use kithara_storage::{OpenMode, StorageError, StorageResource};
-    #[cfg(feature = "stream")]
-    pub use kithara_stream::{AudioCodec, ContainerFormat, MediaInfo, Stream, StreamType};
-    #[cfg(feature = "stretch")]
-    pub use kithara_stretch::{ElasticConfig, ElasticEngine, StretchKind as StretchEngineKind};
-    #[cfg(feature = "warp")]
-    pub use kithara_warp::{GridSegment, RegionPlan, RegionPlanError, StretchKind};
-    #[cfg(feature = "waveform")]
-    pub use kithara_waveform::{Bucket, Waveform};
-    #[cfg(feature = "beat")]
-    pub use {
-        kithara_beat::{BeatGridModel, BeatGridState},
-        kithara_sync::Meter,
-    };
-}
+#[cfg(all(doctest, feature = "queue"))]
+#[doc = include_str!("../README.md")]
+mod readme {}

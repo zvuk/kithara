@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     ffi::OsString,
     io,
     path::{Path, PathBuf},
@@ -11,7 +12,7 @@ use super::{CompilerCache, cache, lease};
 ///
 /// # Errors
 /// Returns an error for invalid arguments, an unavailable cache, or a failed lease or child launch.
-pub fn run<I>(mut args: I) -> io::Result<ExitStatus>
+pub fn run<I>(mut args: I, environment: &BTreeMap<OsString, OsString>) -> io::Result<ExitStatus>
 where
     I: Iterator<Item = OsString>,
 {
@@ -44,7 +45,7 @@ where
         .next()
         .ok_or_else(|| io::Error::other("missing compilation command"))?;
     let mut command = Command::new(program);
-    command.args(args);
+    command.args(args).envs(environment);
     let cache = if directory.is_none() {
         CompilerCache::enter()?
     } else {

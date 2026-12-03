@@ -1,6 +1,7 @@
 use std::{
     collections::BTreeMap,
     env,
+    ffi::OsString,
     path::{Path, PathBuf},
     process::Output,
 };
@@ -11,14 +12,16 @@ use kithara_devtools::{
     Ctx,
     common::{project::ProjectConfig, tools::ToolsConfig},
 };
+use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
 use super::{
-    build_dir::LaneTarget,
+    build_dir::{LaneTarget, Target},
     cache::evidence,
     config::CiConfig,
-    environment::CiEnvironment,
+    environment::{CiEnvironment, process_var},
     kache::KacheJob,
+    lane::report::Capture,
     process::{Process, Recording},
     verdict,
 };
@@ -85,7 +88,7 @@ impl Lane {
     /// The residual lanes, by the name a pipeline schedules them under. They
     /// are matched before the configuration is consulted, so a declared lane
     /// cannot shadow one of them.
-    const RESIDUAL: [Self; 8] = [
+    pub(crate) const RESIDUAL: [Self; 8] = [
         Self::AppleSwiftTest,
         Self::AppleIosTest,
         Self::ReleaseXcframework,
@@ -144,16 +147,18 @@ impl Lane {
             | Self::AppleIosTest
             | Self::ReleaseXcframework
             | Self::ReleaseDocs
-            | Self::ReleaseWasm
-            | Self::Verdict => CacheGroup::Macos,
+            | Self::ReleaseWasm => CacheGroup::Macos,
+            Self::Verdict => CacheGroup::Linux,
             Self::ReleaseAndroid | Self::ReleasePublish => CacheGroup::Host,
             Self::Declared { cache_group, .. } => *cache_group,
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ValueEnum)]
+#[serde(rename_all = "kebab-case")]
 pub(crate) enum PipelineKind {
+    Bench,
     Branch,
     Platforms,
     MergeRequest,
@@ -171,6 +176,7 @@ impl PipelineKind {
     /// against `PIPELINE_KINDS`.
     pub(crate) const fn name(self) -> &'static str {
         match self {
+            Self::Bench => "bench",
             Self::Branch => "branch",
             Self::Platforms => "platforms",
             Self::MergeRequest => "merge-request",
@@ -449,15 +455,14 @@ fn compiler_cache_note(stats: &str) -> (CompilerCache, String) {
 }
 
 pub(crate) fn run(args: &RunArgs, ctx: &Ctx) -> Result<()> {
-    let lane_name = args.lane.clone();
-    verdict::clear(&ctx.root, &lane_name)?;
-    let outcome = execute(args, ctx);
-    // A lane that fell over before it reached its own work — no host profile,
-    // no room on the cache volume — is still a lane that failed, and the
-    // verdict has to hear about it. Collecting only after a dispatched lane
-    // let exactly that go unrecorded on the first live run.
-    if let Err(error) = verdict::gather(&ctx.root, &lane_name, outcome.is_err()) {
-        warn!(%error, lane = %lane_name, "could not collect this lane's test report");
+    if args.dry_run {
+        return execute(args, ctx);
+    }
+    let outcome = verdict::clear(&ctx.root, &args.lane).and_then(|()| execute(args, ctx));
+    if outcome.is_err()
+        && let Err(error) = verdict::mark_failed(&ctx.root, &args.lane)
+    {
+        warn!(%error, lane = %args.lane, "could not mark this lane's failure");
     }
     outcome
 }
@@ -493,16 +498,6 @@ fn execute(args: &RunArgs, ctx: &Ctx) -> Result<()> {
     );
     let swiftpm_cache = environment.swiftpm_cache.clone();
     let temp = environment.temp.clone();
-    let vars = environment.vars();
-    let process = Process::new(&ctx.root, vars);
-    // sccache is a daemon, and a running one keeps the cache directory it was
-    // started with — a client inherits the server's configuration, not its
-    // own. An executor that outlives a job therefore carries the previous
-    // job's cache location into this one, and a stale location that no longer
-    // exists fails every compilation while reporting only that a C compiler
-    // exited 254. Retire the server so it restarts with what this job asked
-    // for; the cache on disk is untouched. Shared-host Unix sockets need one
-    // explicit start before Cargo's parallel compilers can race to start it.
     if args.dry_run {
         return report_lane(
             &lane,
@@ -514,36 +509,90 @@ fn execute(args: &RunArgs, ctx: &Ctx) -> Result<()> {
             &ext.ci.lanes,
         );
     }
-    execute_lane(
-        &process,
-        &ctx.config.tools,
-        Some(environment.kache()),
-        &args.lane,
-        || match lane {
-            Lane::ReleaseXcframework => {
-                super::release::xcframework(&process, ctx, &ext, &temp, &args.package, args.kind)
-            }
-            Lane::ReleaseDocs => super::release::docs(&process, ctx, &ext),
-            Lane::ReleaseWasm => super::release::wasm(&process, ctx, &ext),
-            Lane::ReleaseAndroid => super::release::build_android(&process, ctx, &ext),
-            Lane::ReleasePublish => super::release::publish(&process, ctx, &ext, &args.channel),
-            Lane::Verdict => verdict::lane(
-                &ctx.root,
-                environment.shared_root(),
-                args.kind,
-                &ext.ci.verdict.id_aliases,
-            ),
-            ref lane => command_lane(
-                lane,
-                args.kind,
-                &process,
-                &ci_config,
-                &ctx.config,
-                &swiftpm_cache,
-                &ext.ci.lanes,
-            ),
-        },
-    )
+    let report = declared_report(
+        &lane,
+        &ext.ci.lanes,
+        environment.target(),
+        &ctx.root,
+        &process_var,
+    )?;
+    let mut vars = environment.vars();
+    if let Some(report) = &report {
+        vars.extend(report.env());
+    }
+    let process = Process::new(&ctx.root, vars).with_toolchain(&ci_config.pins.stable_toolchain);
+    // sccache is a daemon, and a running one keeps the cache directory it was
+    // started with — a client inherits the server's configuration, not its
+    // own. An executor that outlives a job therefore carries the previous
+    // job's cache location into this one, and a stale location that no longer
+    // exists fails every compilation while reporting only that a C compiler
+    // exited 254. Retire the server so it restarts with what this job asked
+    // for; the cache on disk is untouched. Shared-host Unix sockets need one
+    // explicit start before Cargo's parallel compilers can race to start it.
+    let dispatch = || {
+        execute_lane(
+            &process,
+            &ctx.config.tools,
+            Some(environment.kache()),
+            &args.lane,
+            || match lane {
+                Lane::ReleaseXcframework => super::release::xcframework(
+                    &process,
+                    ctx,
+                    &ext,
+                    &temp,
+                    &args.package,
+                    args.kind,
+                ),
+                Lane::ReleaseDocs => super::release::docs(&process, ctx, &ext),
+                Lane::ReleaseWasm => super::release::wasm(&process, ctx, &ext),
+                Lane::ReleaseAndroid => super::release::build_android(&process, ctx, &ext),
+                Lane::ReleasePublish => super::release::publish(&process, ctx, &ext, &args.channel),
+                Lane::Verdict => verdict::lane(
+                    &ctx.root,
+                    environment.shared_root(),
+                    args.kind,
+                    &ext.ci,
+                    &ctx.config.test,
+                ),
+                ref lane => command_lane(
+                    lane,
+                    args.kind,
+                    &process,
+                    &ci_config,
+                    &ctx.config,
+                    &swiftpm_cache,
+                    &ext.ci.lanes,
+                ),
+            },
+        )
+    };
+    let outcome = verdict::produced_report(&args.lane).map_or_else(dispatch, |produced| {
+        environment.report_target(&ctx.root).and_then(|target| {
+            verdict::with_report(&ctx.root, &args.lane, &target.join(produced), dispatch)
+        })
+    });
+    // Handed over before the environment, and with it the build, is released.
+    if let Some(report) = report {
+        report.finish(outcome.is_err());
+    }
+    outcome
+}
+
+/// The report a declared lane captures for a run in the build it holds.
+fn declared_report(
+    lane: &Lane,
+    lanes: &BTreeMap<String, CiLaneConfig>,
+    target: &Target,
+    root: &Path,
+    var: &dyn Fn(&str) -> Option<OsString>,
+) -> Result<Option<Capture>> {
+    let Lane::Declared { name, .. } = lane else {
+        return Ok(None);
+    };
+    lanes.get(name).map_or(Ok(None), |declared| {
+        Capture::for_lane(declared, target, root, var)
+    })
 }
 
 /// What the lane would ask of the executor, without asking. Answers "what does
@@ -557,7 +606,8 @@ fn report_lane(
     swiftpm_cache: &Path,
     lanes: &BTreeMap<String, CiLaneConfig>,
 ) -> Result<()> {
-    let process = Process::recording(root, executor_replies(&project.tools));
+    let process = Process::recording(root, executor_replies(&project.tools))
+        .with_toolchain(&ci_config.pins.stable_toolchain);
     let outcome = command_lane(
         lane,
         kind,
@@ -589,6 +639,15 @@ fn executor_replies(tools: &ToolsConfig) -> Recording {
             "Xcode 99.1\nBuild version 99A1",
         )
         .with_reply(&[tools.program("xcrun"), "simctl", "create"], "<simulator>")
+        .with_reply(
+            &[
+                tools.program("xcrun"),
+                "--sdk",
+                "iphonesimulator",
+                "--show-sdk-path",
+            ],
+            "<ios-sdk>",
+        )
 }
 
 /// Every lane that resolves to commands on the executor.
@@ -646,11 +705,15 @@ mod tests {
     use kithara_devtools::common::tools::ToolsConfig;
     use tempfile::TempDir;
 
+    #[cfg(unix)]
+    use super::declared_report;
     use super::{
         super::{config::fixture, kache::KacheJob, process::Step},
         CacheGroup, CompilerCache, Lane, PipelineKind, command_lane, compiler_cache_note, evidence,
         execute_lane, executor_replies, kache_note, sccache_server_is_stopped,
     };
+    #[cfg(unix)]
+    use crate::ci::build_dir::Target;
     use crate::{
         Cli,
         ci::process::Process,
@@ -756,14 +819,21 @@ mod tests {
     /// executor keeps that directory between jobs on purpose, so there the
     /// bundle is always present and the recorded answer never matched.
     fn checkout() -> TempDir {
-        tempfile::tempdir().expect("create a resolution checkout")
+        let checkout = tempfile::tempdir().expect("create a resolution checkout");
+        fs::copy(
+            crate::testing::workspace::root().join("Cargo.toml"),
+            checkout.path().join("Cargo.toml"),
+        )
+        .expect("copy the workspace manifest into the resolution checkout");
+        checkout
     }
 
-    /// The same checkout once a simulator run has left its result bundle, which
-    /// is the state the conversion step exists for.
-    fn checkout_after_a_simulator_run() -> TempDir {
+    /// A checkout with the producer artifact and the simulator result bundle.
+    fn checkout_with_apple_artifacts() -> TempDir {
         let checkout = checkout();
-        fs::create_dir_all(checkout.path().join("target/xcresult/ios-test.xcresult"))
+        fs::create_dir_all(checkout.path().join("apple/KitharaFFIInternal.xcframework"))
+            .expect("install the producer framework");
+        fs::create_dir_all(checkout.path().join(".ci-artifacts/ios/ios-test.xcresult"))
             .expect("leave a result bundle behind");
         checkout
     }
@@ -880,6 +950,34 @@ mod tests {
         assert!(gitlab.contains("- .ci-artifacts/junit/android-test.xml"));
     }
 
+    #[test]
+    fn the_benchmark_preflight_workflow_passes_data_only_in_the_lane_environment() {
+        let workflows = crate::testing::workspace::root().join(".github/workflows");
+        let dispatch = fs::read_to_string(workflows.join("dispatch.yml")).unwrap();
+        let run = fs::read_to_string(workflows.join("run.yml")).unwrap();
+        let lane = fs::read_to_string(workflows.join("lane.yml")).unwrap();
+        let path = "inputs.bench_preflight";
+        assert!(dispatch.contains("&& '-preflight' || ''"));
+        assert!(
+            dispatch.contains("cancel-in-progress: ${{ (inputs.bench_preflight || '') == '' }}")
+        );
+        let (_, deep) = dispatch.split_once("\n  deep:\n").unwrap();
+        assert_eq!(
+            deep.matches("bench_preflight: ${{ inputs.bench_preflight || '' }}")
+                .count(),
+            1
+        );
+        let (main, dependent) = run.split_once("\n  dependent:\n").unwrap();
+        assert!(main.contains("bench_preflight: ${{ inputs.bench_preflight }}"));
+        assert!(!dependent.contains(path));
+        let (_, step) = lane.split_once("- name: Run the lane\n").unwrap();
+        let (environment, shell) = step.split_once("        run: |\n").unwrap();
+        assert!(environment.contains("BENCH_PREFLIGHT: ${{ inputs.bench_preflight }}"));
+        assert_eq!(lane.matches(path).count(), 1);
+        assert!(!shell.contains(path));
+        assert!(shell.contains(r#"if [ -n "$BENCH_TARGET" ] && [ -z "$BENCH_PREFLIGHT" ]; then export RUN_BENCHMARKS=1; fi"#));
+    }
+
     /// Windows runs no `ci lane`: its guest keeps one build directory, and a
     /// called workflow inherits no environment from its caller, so the workflow
     /// names it. Left unset, the job builds in the checkout, which
@@ -897,7 +995,7 @@ mod tests {
     }
 
     #[test]
-    fn reviewed_pipelines_run_the_explicit_flash_and_no_block_gate() {
+    fn apple_suite_scope() {
         for kind in [
             PipelineKind::MergeRequest,
             PipelineKind::Quarantine,
@@ -907,26 +1005,52 @@ mod tests {
             PipelineKind::Release,
         ] {
             let (args, _) = gate("apple-test", kind);
-
             assert_eq!(
                 args,
                 [
                     "test",
                     "run",
+                    "--lane=apple",
+                    "--platform=apple",
                     "--flash=on",
                     "--no-block=on",
                     "--profile",
-                    "ci"
-                ],
-                "{kind:?} must run the explicit gate"
+                    "ci",
+                ]
+            );
+            let (outcome, steps) = resolve("apple-test", kind);
+            outcome.unwrap();
+            let just_steps: Vec<_> = steps.iter().filter(|step| step.program == "just").collect();
+            assert_eq!(just_steps.len(), 2);
+            assert_eq!(just_steps[1].args, ["test", "run", "--lane=apple-doc"]);
+        }
+        for kind in [
+            PipelineKind::Main,
+            PipelineKind::Platforms,
+            PipelineKind::Nightly,
+            PipelineKind::Release,
+        ] {
+            let (args, _) = gate("apple-test-flash-off", kind);
+            assert_eq!(
+                args,
+                [
+                    "test",
+                    "run",
+                    "--lane=apple",
+                    "--platform=apple",
+                    "--flash=off",
+                    "--profile",
+                    "ci",
+                ]
             );
         }
     }
 
     /// A branch push and a draft pull request are not judged in full: the one
-    /// Mac host ran the whole Apple suite for every one of them.
+    /// Mac host ran the whole Apple suite for every one of them. A draft runs
+    /// the gate's own command over the draft scope.
     #[test]
-    fn a_branch_runs_the_apple_gate_over_what_it_touched() {
+    fn a_branch_runs_the_apple_gate_over_the_draft_scope() {
         let (args, _) = gate("apple-test", PipelineKind::Branch);
 
         assert_eq!(
@@ -934,7 +1058,9 @@ mod tests {
             [
                 "test",
                 "run",
-                "--touched",
+                "--draft",
+                "--lane=apple",
+                "--platform=apple",
                 "--selection-output=.ci-artifacts/junit/apple-test.selection.json",
                 "--flash=on",
                 "--no-block=on",
@@ -965,27 +1091,44 @@ mod tests {
     }
 
     #[test]
-    fn platform_runs_use_the_default_branch_apple_lint_gate() {
-        let (args, label) = gate("apple-lint", PipelineKind::Platforms);
-
-        assert_eq!(args, ["lint", "full"]);
-        assert_eq!(label, "full lint gate");
-    }
-
-    /// The xtask tests resolve the shipped package graph and the configured
-    /// lane commands, so a review has to run them; only the ratchets that
-    /// guard a baseline wait for the default branch.
-    #[test]
-    fn a_review_lints_through_the_chain_that_runs_the_xtask_tests() {
+    fn apple_lint_scope() {
         for kind in [
             PipelineKind::Branch,
             PipelineKind::MergeRequest,
             PipelineKind::Quarantine,
+            PipelineKind::Main,
+            PipelineKind::Platforms,
+            PipelineKind::Nightly,
+            PipelineKind::Release,
         ] {
-            let (args, _) = gate("apple-lint", kind);
-
-            assert_eq!(args, ["lint", "gate"], "{}", kind.name());
+            let (args, label) = gate("apple-lint", kind);
+            assert_eq!(
+                args,
+                [
+                    "check",
+                    "clippy",
+                    "--lane=apple",
+                    "--apple-cfg",
+                    "--features=kithara-integration-tests/analysis",
+                ]
+            );
+            assert_eq!(label, "Apple Clippy gate");
         }
+        for kind in [
+            PipelineKind::Main,
+            PipelineKind::Platforms,
+            PipelineKind::Nightly,
+        ] {
+            assert_eq!(
+                gate("apple-msrv", kind).0,
+                ["check", "workspace", "--lane=apple"]
+            );
+        }
+    }
+
+    #[test]
+    fn apple_test_utils_is_retired() {
+        assert!(Lane::parse("apple-test-utils", &declared_lanes()).is_err());
     }
 
     /// The conversion runs off what a simulator run leaves behind, so a
@@ -1017,7 +1160,7 @@ mod tests {
             &crate::testing::workspace::root(),
         )
         .expect("the project config loads");
-        let checkout = checkout_after_a_simulator_run();
+        let checkout = checkout_with_apple_artifacts();
         let root = checkout.path();
         let mut report = String::new();
 
@@ -1034,9 +1177,10 @@ mod tests {
                     // real results is pinned where that conversion lives.
                     .with_reply(
                         &[project.tools.program("xcrun"), "xcresulttool"],
-                        r#"{"testNodes":[]}"#,
+                        include_str!("../../tests/fixtures/xcresult-tests.json"),
                     );
-                let process = Process::recording(root, recording);
+                let process = Process::recording(root, recording)
+                    .with_toolchain(&ci_config.pins.stable_toolchain);
                 let outcome = command_lane(
                     &lane,
                     *kind,
@@ -1052,6 +1196,16 @@ mod tests {
                     report.push_str(&format!("  refused: {error}\n"));
                 }
                 for step in steps.steps() {
+                    if !step.program.starts_with("<require ") {
+                        let toolchain = step.env.get("RUSTUP_TOOLCHAIN");
+                        assert!(
+                            toolchain == Some(&ci_config.pins.stable_toolchain)
+                                || (matches!(name.as_str(), "apple-msrv" | "linux-msrv")
+                                    && toolchain == Some(&ci_config.pins.msrv_toolchain)),
+                            "{name} / {kind_name}: {} has no lane toolchain pin: {toolchain:?}",
+                            step.label
+                        );
+                    }
                     report.push_str(&format!("  {}", step.program));
                     if !step.args.is_empty() {
                         report.push_str(&format!(" {}", step.args.join(" ")));
@@ -1106,12 +1260,14 @@ mod tests {
         for entry in fs::read_dir(&directory).expect("pipeline directory is readable") {
             let path = entry.expect("pipeline entry is readable").path();
             let text = fs::read_to_string(&path).expect("pipeline file is UTF-8");
-            lanes.extend(
-                text.split("ci run ")
-                    .skip(1)
-                    .filter_map(|rest| rest.split_whitespace().next())
-                    .map(str::to_string),
-            );
+            for invocation in ["ci run ", "ci lane "] {
+                lanes.extend(
+                    text.split(invocation)
+                        .skip(1)
+                        .filter_map(|rest| rest.split_whitespace().next())
+                        .map(str::to_string),
+                );
+            }
         }
         lanes
     }
@@ -1315,8 +1471,8 @@ mod tests {
     }
 
     #[test]
-    fn verdict_uses_the_macos_cache_group() {
-        assert_eq!(Lane::Verdict.cache_group(), CacheGroup::Macos);
+    fn verdict_uses_the_linux_cache_group() {
+        assert_eq!(Lane::Verdict.cache_group(), CacheGroup::Linux);
     }
 
     #[test]
@@ -1391,7 +1547,17 @@ mod tests {
             .split_once("\n.")
             .map_or(after_verify, |(rules, _)| rules);
         assert!(
-            verify.contains("$KITHARA_PIPELINE_KIND == \"quarantine\""),
+            verify.contains("- !reference [.verify-kinds, rules]\n"),
+            "the rule set the iOS suite takes does not carry the verifying kinds"
+        );
+        let (_, after_kinds) = common
+            .split_once(".verify-kinds:")
+            .expect("the verifying kinds exist");
+        let kinds = after_kinds
+            .split_once("\n.")
+            .map_or(after_kinds, |(rules, _)| rules);
+        assert!(
+            kinds.contains("$KITHARA_PIPELINE_KIND == \"quarantine\""),
             "the rule set the iOS suite takes does not carry the quarantine kind"
         );
     }
@@ -1404,21 +1570,35 @@ mod tests {
                 .expect("nextest configuration is readable"),
         )
         .expect("nextest configuration is TOML");
-        assert_eq!(
-            nextest["profile"]["ci"]["junit"]["path"].as_str(),
-            Some("junit.xml")
-        );
+        for profile in ["ci", "ios"] {
+            assert_eq!(
+                nextest["profile"][profile]["junit"]["path"].as_str(),
+                Some("junit.xml")
+            );
+        }
 
         let mut reports = Vec::new();
         for name in ["apple.yml", "windows.yml"] {
             let pipeline = fs::read_to_string(root.join(".gitlab/ci").join(name))
                 .expect("pipeline definition is readable");
-            reports.extend(
-                pipeline
-                    .lines()
-                    .filter_map(|line| line.trim().strip_prefix("junit: "))
-                    .map(str::to_owned),
-            );
+            let pipeline: serde_yaml_ng::Value =
+                serde_yaml_ng::from_str(&pipeline).expect("pipeline definition is YAML");
+            for job in pipeline
+                .as_mapping()
+                .expect("pipeline is a mapping")
+                .values()
+            {
+                let junit = &job["artifacts"]["reports"]["junit"];
+                if let Some(report) = junit.as_str() {
+                    reports.push(report.to_owned());
+                } else if let Some(paths) = junit.as_sequence() {
+                    reports.extend(
+                        paths.iter().map(|report| {
+                            report.as_str().expect("JUnit path is a string").to_owned()
+                        }),
+                    );
+                }
+            }
         }
         assert!(
             !reports.is_empty(),
@@ -1428,7 +1608,9 @@ mod tests {
         assert_eq!(
             reports,
             [
+                ".ci-artifacts/junit/apple-ios-test-rust.xml",
                 ".ci-artifacts/junit/apple-ios-test.xml",
+                ".ci-artifacts/junit/apple-net-units.xml",
                 ".ci-artifacts/junit/apple-swift-test.xml",
                 ".ci-artifacts/junit/apple-test-flash-off.xml",
                 ".ci-artifacts/junit/apple-test.xml",
@@ -1596,19 +1778,19 @@ mod tests {
         }
     }
 
-    /// `kinds` is GitLab's membership and `kinds_github` is GitHub's, so a
+    /// `kinds_gitlab` is GitLab's membership and `kinds_github` is GitHub's, so a
     /// lane claiming a pipeline kind here is claiming a GitLab job runs it.
     #[test]
     fn a_lane_that_claims_a_pipeline_kind_has_a_pipeline_job() {
         let scheduled = scheduled_lanes();
         for (name, lane) in declared_lanes() {
-            if lane.kinds.is_empty() {
+            if lane.kinds_gitlab.is_empty() {
                 continue;
             }
             assert!(
                 scheduled.contains(&name),
                 "the {name} lane claims {:?}, but no pipeline job runs it",
-                lane.kinds
+                lane.kinds_gitlab
             );
         }
     }
@@ -1622,14 +1804,125 @@ mod tests {
         for (name, lane) in declared_lanes() {
             assert!(
                 scheduled.contains(&name)
-                    || lane
-                        .kinds_github
-                        .as_ref()
-                        .is_some_and(|kinds| !kinds.is_empty())
+                    || !lane.kinds_github.is_empty()
                     || consts::BY_NAME_ONLY.contains(&name.as_str()),
                 "nothing reaches the {name} lane: no pipeline job runs it, it claims no \
                  GitHub pipeline kind, and it is not named as reachable by name alone"
             );
         }
+    }
+
+    /// A checkout declaring a `web` lane with a Chromium report wanted on
+    /// failure, whose one step writes both logs and fails.
+    #[cfg(unix)]
+    fn report_lane(root: &Path) -> (kithara_devtools::Ctx, KitharaExt, Lane) {
+        crate::ci::build_dir::fixture::git(root, &["init", "-q"]);
+        let os = env::consts::OS;
+        let ctx = kithara_devtools::Ctx::new(
+            root.to_path_buf(),
+            toml::from_str(&format!(
+                r#"
+[ext.ci]
+pins = "ci-pins.toml"
+
+[ext.ci.lanes.web]
+artifact = {{ name = "web-chromium-driver", report = "chromium", when = "failure" }}
+cache_group = "host"
+label = "fixture"
+os = "{os}"
+program = "sh"
+role = "gate"
+timeout_minutes = 1
+
+[[ext.ci.lanes.web.steps]]
+label = "run"
+args = ['-c', 'echo driver > "$(eval "set -- $CHROMEDRIVER_ARGS"; echo "$2" | cut -d= -f2-)"; echo net > "$KITHARA_WEB_NETLOG_DIR/web_observer.jsonl"; exit 1']
+"#
+            ))
+            .expect("parse the fixture lane"),
+        );
+        let ext = KitharaExt::from_ctx(&ctx).expect("parse the kithara extension");
+        let lane = Lane::parse("web", &ext.ci.lanes).expect("the lane is declared");
+        (ctx, ext, lane)
+    }
+
+    /// A run that ends without finishing its report, as an unwinding one
+    /// does, removes nothing: whatever its capture's name points at by then
+    /// need not be the capture.
+    #[cfg(unix)]
+    #[test]
+    fn a_report_left_unfinished_removes_nothing_its_name_points_at() {
+        let checkout = tempfile::tempdir().expect("create a checkout");
+        let root = checkout.path();
+        let (_ctx, ext, lane) = report_lane(root);
+        let report = declared_report(&lane, &ext.ci.lanes, &Target::Named(None), root, &|_| None)
+            .expect("a local run captures its report")
+            .expect("the lane declares a report");
+        let capture = fs::read_dir(root.join("target"))
+            .expect("list the checkout's target")
+            .next()
+            .expect("the capture is made")
+            .expect("read a target entry")
+            .path();
+        fs::remove_dir_all(&capture).expect("remove the capture");
+        fs::create_dir(&capture).expect("put a foreign directory in its place");
+        fs::write(capture.join("foreign"), "foreign").expect("write a foreign file");
+
+        drop(report);
+
+        assert_eq!(
+            fs::read_to_string(capture.join("foreign")).expect("the foreign file stays"),
+            "foreign"
+        );
+    }
+
+    /// A named `ci run` of a lane with a Chromium report tells its steps
+    /// where to write through the same owner as `ci lane`, and a local failed
+    /// lane keeps the report where every other report is written: the
+    /// checkout's `target`, not the directory `CARGO_TARGET_DIR` names.
+    #[cfg(unix)]
+    #[test]
+    fn a_named_run_of_a_report_lane_keeps_a_failed_report_in_the_checkout_target() {
+        let checkout = tempfile::tempdir().expect("create a checkout");
+        let root = checkout.path();
+        let named = root.join("named");
+        let (ctx, ext, lane) = report_lane(root);
+
+        let report = declared_report(
+            &lane,
+            &ext.ci.lanes,
+            &Target::Named(Some(named.clone())),
+            root,
+            &|_| None,
+        )
+        .expect("a named run captures its report")
+        .expect("the lane declares a report");
+        let process = Process::new(root, report.env().into_iter().collect());
+        let outcome = command_lane(
+            &lane,
+            PipelineKind::Branch,
+            &process,
+            &fixture(),
+            &ctx.config,
+            &root.join("target/swiftpm"),
+            &ext.ci.lanes,
+        );
+        report.finish(outcome.is_err());
+        outcome.expect_err("the lane fails");
+
+        assert!(!named.exists(), "the named directory holds no report");
+        let captures = fs::read_dir(root.join("target"))
+            .expect("list the checkout's target")
+            .map(|entry| entry.expect("read a target entry").path())
+            .collect::<Vec<_>>();
+        assert_eq!(captures.len(), 1, "{captures:?}");
+        assert_eq!(
+            fs::read_to_string(captures[0].join("web-chromium.log")).unwrap(),
+            "driver\n"
+        );
+        assert_eq!(
+            fs::read_to_string(captures[0].join("web-chromium-netlog/web_observer.jsonl")).unwrap(),
+            "net\n"
+        );
     }
 }

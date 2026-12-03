@@ -16,11 +16,15 @@ use super::{GraphError, credits::Credits};
 use crate::session::processor::SessionProcessor;
 
 /// Owns every writer of the Host's framework queue, reserving before graph mutation.
+#[derive(fieldwork::Fieldwork)]
+#[fieldwork(opt_in, get)]
 pub(crate) struct SessionGraph {
     pub(super) inner: Option<FirewheelContext>,
     credits: Credits,
     reserved: bool,
     pub(super) stop: Option<HeapProd<()>>,
+    #[field(get, vis = "pub(crate)")]
+    pub(super) output_starting: bool,
     #[cfg(target_arch = "wasm32")]
     pub(super) clock: Option<crate::session::web_output::WebClock>,
 }
@@ -32,6 +36,7 @@ impl SessionGraph {
             inner: Some(FirewheelContext::new(config)),
             reserved: false,
             stop: None,
+            output_starting: false,
             #[cfg(target_arch = "wasm32")]
             clock: None,
         }
@@ -147,7 +152,7 @@ impl SessionGraph {
     pub(crate) fn has_session_clock(&self) -> bool {
         #[cfg(target_arch = "wasm32")]
         if let Some(clock) = &self.clock {
-            if clock.starting() {
+            if self.output_starting {
                 return clock.initial();
             }
         }

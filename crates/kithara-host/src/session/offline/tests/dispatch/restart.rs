@@ -113,7 +113,7 @@ fn explicit_audio_route_invalidation_restarts_stream_without_backend_error() {
         "route invalidation must keep the deck's slot node in the graph"
     );
     assert_eq!(deck(&state, 0).node, slot_node);
-    assert!(!state.stream_needs_restart);
+    assert_eq!(state.output_phase, OutputPhase::Running);
 }
 
 #[kithara::test]
@@ -170,7 +170,7 @@ fn unexpected_stream_stop_restarts_stream_without_dropping_the_deck_slot() {
         "the deck's slot node must stay in the graph across stream restart"
     );
     assert_eq!(Some(deck(&state, 0).node), Some(slot_node));
-    assert!(!state.stream_needs_restart);
+    assert_eq!(state.output_phase, OutputPhase::Running);
 }
 
 #[kithara::test]
@@ -197,7 +197,7 @@ fn stream_loss_seen_while_draining_host_commands_restarts_the_stream() {
         2,
         "a stream drop observed during a host command drain must restart the stream"
     );
-    assert!(!state.stream_needs_restart);
+    assert_eq!(state.output_phase, OutputPhase::Running);
 }
 
 #[kithara::test]
@@ -274,7 +274,7 @@ fn failed_stream_restart_is_retried_on_next_tick() {
     }
 
     assert!(
-        state.stream_needs_restart,
+        state.output_phase == OutputPhase::Starting,
         "a failed restart must leave retry state armed"
     );
     assert_eq!(
@@ -293,7 +293,7 @@ fn failed_stream_restart_is_retried_on_next_tick() {
     let retried = host_grid(&state);
     assert_eq!(retried.stamp(), boundary.stamp());
     assert_eq!(retried.axis(), boundary.axis());
-    assert!(!state.stream_needs_restart);
+    assert_eq!(state.output_phase, OutputPhase::Running);
     assert!(
         state
             .ctx
@@ -346,7 +346,7 @@ fn a_tempo_staged_in_the_pass_of_a_rate_change_lands_on_the_new_axis_and_its_map
     route_loss(RouteLossProbe::reset);
 
     let mut state = test_state(start_route_loss_stream);
-    insert_neutral_low_rate(&mut state);
+    insert(&mut state);
     let mut clock = 0;
     render_left(&mut state, &mut clock, 8);
     let tempo = Tempo::new(90.0).expect("a fixture tempo is in range");
@@ -357,10 +357,12 @@ fn a_tempo_staged_in_the_pass_of_a_rate_change_lands_on_the_new_axis_and_its_map
             HostSettingsChange::Tempo(tempo),
             HostSettingsChange::SampleRate(rate),
         ] {
-            let result = state
-                .owner
-                .apply(HostCommand::Configure(change, When::Next));
-            assert!(result.is_ok(), "staged change: {result:?}");
+            assert!(
+                state
+                    .owner
+                    .apply(HostCommand::Configure(change, When::Next))
+                    .is_ok()
+            );
         }
         state.owner.pass();
     });
@@ -424,7 +426,7 @@ fn a_tempo_asked_after_a_rate_change_before_the_new_stream_renders_lands_on_its_
     route_loss(RouteLossProbe::reset);
 
     let mut state = test_state(start_route_loss_stream);
-    insert_neutral_low_rate(&mut state);
+    insert(&mut state);
     let mut clock = 0;
     render_left(&mut state, &mut clock, 8);
     configure_sample_rate(&mut state, 22_050);

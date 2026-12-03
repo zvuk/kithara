@@ -1,7 +1,8 @@
 include:
   - local: .gitlab/ci/common.yml
-  - local: .gitlab/ci/apple.yml
   - local: .gitlab/ci/host.yml
+  - local: .gitlab/ci/apple.yml
+  - local: .gitlab/ci/linux.yml
   - local: .gitlab/ci/android.yml
   - local: .gitlab/ci/windows.yml
   - local: .gitlab/ci/verdict.yml
@@ -19,6 +20,7 @@ workflow:
 
 stages:
   - apple
+  - linux
   - android
   - windows
   - verdict
@@ -35,9 +37,6 @@ stages:
 # instead by keeping the build directory between jobs.
 variables:
   CARGO_INCREMENTAL: "0"
-  # `--touched` measures a change from the default branch, which here is not
-  # the `main` it defaults to.
-  KITHARA_TOUCHED_BASE: $CI_DEFAULT_BRANCH
   # `GIT_CONFIG_COUNT` below is the git binary's protocol, which libgit2
   # does not read: Cargo's own fetch stayed on the stalling version and
   # spent twenty-five minutes listing the `boringssl` submodule's refs

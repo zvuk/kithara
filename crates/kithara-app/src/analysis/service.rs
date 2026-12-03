@@ -4,6 +4,7 @@ use std::{
 };
 
 use kithara::{
+    analysis::TrackAnalysis,
     events::TrackId,
     platform::{
         CancelToken,
@@ -17,11 +18,11 @@ use kithara::{
 use tracing::{debug, warn};
 
 use super::{
-    TrackArtifacts,
+    TrackArtifacts, TrackFacts,
+    artifacts::key_of,
     entry::{Entry, Stage},
     handle::{AnalysisHandle, Request},
-    load::LoadReply,
-    run::Activity,
+    run::{Activity, settled},
 };
 use crate::{
     config::AppConfig,
@@ -35,7 +36,7 @@ pub(crate) struct AnalysisService {
     pub(super) owner: Owner,
     cancel: CancelToken,
     rx: mpsc::Receiver<Request>,
-    bpms: watch::Sender<Arc<BTreeMap<String, f64>>>,
+    facts: watch::Sender<Arc<BTreeMap<String, TrackFacts>>>,
 }
 
 pub(super) struct Owner {
@@ -43,15 +44,10 @@ pub(super) struct Owner {
     pub(super) config: AppConfig,
     pub(super) active: Option<Activity>,
     pub(super) axis: Option<NonZeroU32>,
-    pub(super) replies: mpsc::Receiver<LoadReply>,
-    /// Where an artifact read hands its answer back to the one task that owns
-    /// the entries, and where that task takes it.
-    pub(super) loads: mpsc::Sender<LoadReply>,
     pub(super) cache: TrackAnalysisCache,
     pub(super) runner: TrackAnalysisRunner,
     pub(super) entries: Vec<Entry>,
     pub(super) pending: VecDeque<usize>,
-    load_epoch: u64,
 }
 
 impl AnalysisService {
@@ -60,18 +56,13 @@ impl AnalysisService {
         persistence: AnalysisPersistence,
         cancel: CancelToken,
     ) -> (Self, AnalysisHandle) {
-        /// How many artifact answers may queue before a reading task waits. One track
-        /// answers at most twice, so this only ever bounds a burst of re-pointed
-        /// entries.
-        const LOAD_REPLIES: usize = 16;
-
-        let (bpms, published) = watch::channel(Arc::new(BTreeMap::new()));
+        let (facts, published) = watch::channel(Arc::new(BTreeMap::new()));
         let (handle, rx) = AnalysisHandle::channel(published);
         let runner = TrackAnalysisRunner::new(
             &cancel,
             config.base_worker.clone(),
             config.analysis_chunk_seconds,
-            config.waveform_max_buckets,
+            config.waveform_fold,
             config.beat_analysis.clone(),
             config.worker.pools().clone(),
         );
@@ -80,10 +71,7 @@ impl AnalysisService {
             config.worker.pools(),
             config.analysis_chunk_seconds,
         );
-        let (loads, replies) = mpsc::channel(LOAD_REPLIES);
         let owner = Owner {
-            loads,
-            replies,
             runner,
             cache,
             persistence,
@@ -92,14 +80,13 @@ impl AnalysisService {
             pending: VecDeque::new(),
             active: None,
             axis: None,
-            load_epoch: 0,
         };
         (
             Self {
                 owner,
                 cancel,
                 rx,
-                bpms,
+                facts,
             },
             handle,
         )
@@ -110,7 +97,7 @@ impl AnalysisService {
             mut rx,
             mut owner,
             cancel,
-            bpms,
+            facts,
         } = self;
         loop {
             let changed = tokio::select! {
@@ -125,26 +112,29 @@ impl AnalysisService {
             if !changed {
                 continue;
             }
-            let next = owner.bpms();
-            if **bpms.borrow() != next {
-                bpms.send_replace(Arc::new(next));
+            let next = owner.track_facts();
+            if **facts.borrow() != next {
+                facts.send_replace(Arc::new(next));
             }
         }
     }
 }
 
 impl Owner {
-    pub(super) fn bpms(&self) -> BTreeMap<String, f64> {
+    pub(super) fn track_facts(&self) -> BTreeMap<String, TrackFacts> {
         self.entries
             .iter()
             .filter_map(|entry| {
-                let bpm = TrackArtifacts::grid_from(
-                    self.cache.analysis(entry.target()),
-                    entry.prepared(),
-                )?
-                .as_raw()
-                .bpm;
-                (bpm.is_finite() && bpm > 0.0).then(|| (entry.config().source().to_string(), bpm))
+                let analysis = self.cache.analysis(entry.target());
+                let facts = TrackFacts {
+                    bpm: analysis
+                        .and_then(TrackAnalysis::grid)
+                        .map(|grid| grid.as_raw().bpm)
+                        .filter(|bpm| bpm.is_finite() && *bpm > 0.0),
+                    key: key_of(analysis),
+                };
+                (facts != TrackFacts::default())
+                    .then(|| (entry.config().source().to_string(), facts))
             })
             .collect()
     }
@@ -179,17 +169,6 @@ impl Owner {
             self.entries.len() - 1
         });
         Some((index, config))
-    }
-
-    fn point_entry(
-        &mut self,
-        index: usize,
-        config: AppResourceConfig,
-        queue: AppQueueControl,
-        track_id: TrackId,
-    ) {
-        self.load_epoch = self.load_epoch.wrapping_add(1);
-        self.entries[index].point_at(config, queue, track_id, self.load_epoch);
     }
 
     pub(super) fn prune_entries(&mut self) {
@@ -310,7 +289,7 @@ impl Owner {
         let held = entry.is_held();
         if entry
             .value_for(axis)
-            .is_some_and(|progress| entry.prepared().settled_for(&progress, fingerprint))
+            .is_some_and(|progress| settled(&progress, fingerprint))
         {
             debug!(?track_id, held, "analysis: settled; nothing to schedule");
             return;
@@ -368,11 +347,10 @@ impl Owner {
         let Some((index, config)) = self.entry_for(&queue, track_id, source) else {
             return watch::channel(None).1;
         };
-        self.point_entry(index, config, queue, track_id);
+        self.entries[index].point_at(config, queue, track_id);
         if matches!(self.entries[index].stage(), Stage::Failed(_)) {
             self.entries[index].set_stage(Stage::Idle);
         }
-        self.start_loads(index);
         self.seed(index, axis);
         let rx = self.entries[index].subscribe();
         self.schedule(index, axis);
@@ -396,8 +374,7 @@ impl Owner {
                 continue;
             };
             if !self.entries[index].is_held() {
-                self.point_entry(index, config, queue.clone(), track_id);
-                self.start_loads(index);
+                self.entries[index].point_at(config, queue.clone(), track_id);
             }
             self.schedule(index, axis);
         }

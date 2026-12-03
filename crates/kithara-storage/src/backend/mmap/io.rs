@@ -6,7 +6,6 @@ use std::{
 };
 
 use kithara_platform::sync::Arc;
-use kithara_test_utils::kithara;
 use mmap_io::MemoryMappedFile;
 
 use crate::{
@@ -39,6 +38,7 @@ impl DriverIo for MmapDriver {
                     MmapState::Active(mmap) if len < mmap.len()
                 );
 
+                #[cfg(windows)]
                 if rewrite_temp.is_some()
                     && let MmapState::Active(m) = &*mmap_guard
                 {
@@ -75,6 +75,7 @@ impl DriverIo for MmapDriver {
         } else {
             let is_active = matches!(*mmap_guard, MmapState::Active(_));
             if is_active {
+                #[cfg(windows)]
                 if rewrite_temp.is_some()
                     && let MmapState::Active(m) = &*mmap_guard
                 {
@@ -130,8 +131,6 @@ impl DriverIo for MmapDriver {
         drop(mmap_guard);
         Ok(())
     }
-
-    #[kithara::measure]
     fn read_at(&self, offset: u64, buf: &mut [u8], _effective_len: u64) -> StorageResult<usize> {
         {
             let mmap_guard = self.mmap.lock();
@@ -170,12 +169,18 @@ impl DriverIo for MmapDriver {
 
     fn release_backing(&self, final_len: Option<u64>) -> StorageResult<()> {
         let mut mmap_guard = self.mmap.lock();
+        #[cfg(windows)]
         if let MmapState::Active(mmap) = &*mmap_guard {
+            // Durability is owned by the caller's barrier (Barrier::Inline calls
+            // file.sync_data(); Barrier::Deferred batches it in the index).
+            // Schedule async writeback before unmapping so release never stalls on msync(MS_SYNC).
             match final_len.filter(|len| *len < mmap.len()) {
-                Some(len) => mmap.flush_range(0, len)?,
-                None => mmap.flush()?,
+                Some(len) => mmap.schedule_flush_range(0, len)?,
+                None => mmap.schedule_flush()?,
             }
         }
+        #[cfg(not(windows))]
+        let _ = final_len;
         let displaced = self.committed.swap(None);
         *mmap_guard = MmapState::Empty;
         drop(mmap_guard);
@@ -192,8 +197,6 @@ impl DriverIo for MmapDriver {
         let mmap_guard = self.mmap.lock();
         mmap_guard.len()
     }
-
-    #[kithara::measure]
     fn write_at(&self, offset: u64, data: &[u8], committed: bool) -> StorageResult<()> {
         let end = offset + data.len() as u64;
         self.retired.lock().collect();

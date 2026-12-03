@@ -3,7 +3,7 @@ mod encode {
 
     use js_sys::{Float32Array, Float64Array, Object, Reflect};
     use kithara::{
-        analysis::{BeatArtifact, BeatSnapshot, BeatState, TrackAnalysis, Waveform},
+        analysis::{BeatArtifact, BeatSnapshot, BeatState, TrackAnalysis},
         queue::TrackId,
     };
     use num_traits::cast;
@@ -63,19 +63,27 @@ mod encode {
     }
 
     fn waveform(analysis: &TrackAnalysis) -> Float32Array {
-        let buckets = analysis.waveform().map_or(&[][..], Waveform::buckets);
-        let out =
-            Float32Array::new_with_length(length_of(buckets.len() * consts::BANDS_PER_BUCKET));
+        let Some(wave) = analysis.waveform() else {
+            return Float32Array::new_with_length(0);
+        };
+        let mut buckets = wave.buckets();
+        let out = Float32Array::new_with_length(length_of(wave.len() * consts::BANDS_PER_BUCKET));
         let mut staged = [0.0_f32; consts::STAGE];
         let mut written: u32 = 0;
-        for group in buckets.chunks(consts::STAGE / consts::BANDS_PER_BUCKET) {
-            for (slot, bucket) in staged.chunks_exact_mut(consts::BANDS_PER_BUCKET).zip(group) {
+        while buckets.len() > 0 {
+            let count = buckets.len().min(consts::STAGE / consts::BANDS_PER_BUCKET);
+            for (slot, bucket) in staged
+                .chunks_exact_mut(consts::BANDS_PER_BUCKET)
+                .zip(buckets.by_ref().take(count))
+            {
                 let [low, mid, high] = slot else { continue };
-                *low = bucket.low();
-                *mid = bucket.mid();
-                *high = bucket.high();
+                let left = bucket.left();
+                let right = bucket.right();
+                *low = left[0].max(right[0]);
+                *mid = left[1].max(left[2]).max(right[1]).max(right[2]);
+                *high = left[3].max(right[3]);
             }
-            let filled = group.len() * consts::BANDS_PER_BUCKET;
+            let filled = count * consts::BANDS_PER_BUCKET;
             let end = written.saturating_add(length_of(filled));
             out.subarray(written, end).copy_from(&staged[..filled]);
             written = end;
@@ -159,7 +167,7 @@ mod runs {
             sync::Arc,
             tokio::{self, sync::watch, task::spawn as task_spawn},
         },
-        prelude::{PlaybackResamplerBackend, Resource},
+        play::{PlaybackResamplerBackend, Resource},
         queue::TrackId,
     };
     use web_sys::BroadcastChannel;
@@ -172,7 +180,6 @@ mod runs {
 
     mod consts {
         pub(super) const CALLER_HOLDS_NO_REVISION: u64 = 0;
-        pub(super) const WAVEFORM_MAX_BUCKETS: usize = 96_000;
     }
 
     type WebAnalyzerBuilder = AnalyzerBuilder<PlaybackResamplerBackend, FfiPools>;
@@ -182,19 +189,21 @@ mod runs {
     /// cancel token of the single live pass per track.
     pub(crate) struct AnalysisRuns {
         worker: Arc<AnalysisWorker>,
+        pools: Pools,
         live: Live,
     }
 
     impl AnalysisRuns {
         pub(crate) fn new(pools: Pools) -> Self {
-            let builder: WebAnalyzerBuilder = AnalyzerBuilder::new(pools)
+            let builder: WebAnalyzerBuilder = AnalyzerBuilder::new(pools.clone())
                 .with_beat_config(BeatAnalysisConfig::default())
-                .with_waveform(consts::WAVEFORM_MAX_BUCKETS)
+                .with_waveform(NonZeroU32::MIN)
                 .with_beat();
             Self {
                 worker: Arc::new(AnalysisWorker::new(
                     AnalysisWorkerConfig::for_builder(builder).build(),
                 )),
+                pools,
                 live: Live::default(),
             }
         }
@@ -256,12 +265,13 @@ mod runs {
 
             let worker = Arc::clone(&self.worker);
             let reader_cancel = cancel.clone();
+            let pools = self.pools.clone();
             let queue = queue.clone();
             task_spawn(async move {
-                match open_reader(config, &reader_cancel, rate).await {
+                match open_reader(config, &reader_cancel, rate, pools).await {
                     Ok(reader) => {
                         queue.attach_observer(id, producer);
-                        worker.start(pass, reader);
+                        let _completion = worker.start(pass, reader);
                         send_reply(request_id, Ok(()));
                     }
                     Err(error) => {
@@ -344,13 +354,14 @@ mod runs {
         mut config: FfiResourceConfig,
         cancel: &CancelToken,
         rate: NonZeroU32,
+        pools: Pools,
     ) -> Result<Box<dyn AudioReader>, String> {
         if cancel.is_cancelled() {
             return Err("the pass was cancelled before its reader opened".to_owned());
         }
         config.set_cancel(cancel.child());
         config.set_host_sample_rate(rate);
-        let mut resource = Resource::open(config, kithara::worker::Wake::default())
+        let mut resource = Resource::open(config, kithara::worker::Wake::default(), pools)
             .await
             .map_err(|error| format!("resource open failed: {error}"))?;
         resource

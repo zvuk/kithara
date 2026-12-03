@@ -15,11 +15,7 @@ mod peer;
 mod registry;
 mod request;
 mod response;
-/// This module tests the HTTP download layer, and Miri can reach neither half of
-/// it: the shared client initialises `aws-lc` — a C library Miri cannot enter —
-/// and the tests that reach a server bind a real socket on 127.0.0.1, which
-/// `fcntl(F_SETFD)` refuses under Miri. A transport double would test the double.
-#[cfg(all(test, not(miri)))]
+#[cfg(test)]
 mod tests;
 
 pub use cmd::{
@@ -28,7 +24,10 @@ pub use cmd::{
 pub use config::{DownloaderConfig, DownloaderConfigPatch};
 pub use downloader::Downloader;
 pub use event::{CancelReason, DownloaderEvent, RequestId, RequestMethod, RequestPriority};
-use humantime_serde as _;
 pub use peer::{Peer, PeerHandle};
 pub use response::{BodyStream, FetchResponse};
 mod consts;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

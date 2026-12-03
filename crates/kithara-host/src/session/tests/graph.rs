@@ -5,7 +5,7 @@ use kithara_command::{Live, ScopeId, ScopedReceipt, When};
 use kithara_effects::LimiterConfig;
 use kithara_events::EventBus;
 use kithara_play::{PlayError, SessionTransportSnapshot};
-use kithara_render::{bridge::scope_channels, rt::DeckMixerConfig};
+use kithara_render::rt::{DeckMixerConfig, MixerInputs};
 use kithara_test_utils::bufpool::{TestPools, pools};
 use kithara_warp::BeatGridId;
 
@@ -86,13 +86,15 @@ impl<T> GraphSession<T> {
             .expect("graph channel")
             .open(config.slots().get())
             .expect("fixture scope");
-        let (_ends, inputs) = scope_channels(scope, config);
+        let (_ends, inputs) = MixerInputs::new(scope, config);
         install_deck(&mut self.state, id, inputs, pools(), Some(bus))?;
         self.scopes.push((id, scope));
         Ok(())
     }
 
-    pub(crate) fn remove(&mut self, id: BeatGridId) -> Result<(), PlayError> {
+    /// Detaches `id`, moves an empty session to idle, and leaves its context
+    /// intact until `drop_idle_context` runs.
+    pub(crate) fn idle_last(&mut self, id: BeatGridId) -> Result<(), PlayError> {
         let index = self
             .scopes
             .iter()
@@ -115,6 +117,13 @@ impl<T> GraphSession<T> {
         if self.scopes.is_empty() {
             idle(&mut self.state)?;
             self.settle();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn remove(&mut self, id: BeatGridId) -> Result<(), PlayError> {
+        self.idle_last(id)?;
+        if self.scopes.is_empty() {
             drop_idle_context(&mut self.state)?;
         }
         Ok(())
@@ -175,10 +184,10 @@ where
     GraphSession::new(start)
 }
 
-pub(crate) fn state_for<T, F, S>(
+pub(crate) fn state_for<T, F>(
     sample_rate: NonZeroU32,
     mut start_stream_fn: F,
-) -> SessionState<T, S>
+) -> SessionState<T, TestPools>
 where
     F: FnMut(&mut SessionGraph, u32, &mut [DeckNode]) -> Result<SessionStream<T>, String>
         + Send
@@ -190,9 +199,9 @@ where
         root,
         root_view,
         super::super::state::SessionBufferConfig::default(),
-        SessionOutput::new(LimiterConfig::default()),
+        SessionOutput::new(LimiterConfig::default(), pools()),
         Live::new(settings).expect("fixture settings"),
-        crate::HostConfig::<S>::builder()
+        crate::HostConfig::builder(pools())
             .settings(settings)
             .build()
             .channel_config(),

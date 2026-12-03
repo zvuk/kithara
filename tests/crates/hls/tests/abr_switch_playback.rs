@@ -57,30 +57,18 @@ async fn manual_cross_codec_switch_sustains_post_switch_playback(
     timeout(Duration::from_secs(30)),
     hang_timeout_secs(5)
 )]
-#[cfg_attr(not(target_os = "android"), case::drm_abr_auto_sw(true, true, DecoderBackend::Symphonia, mixed_encrypted().await))]
-#[cfg_attr(target_os = "android", case::drm_abr_auto_android(true, true, DecoderBackend::default(), mixed_encrypted().await))]
-#[cfg_attr(
-    any(target_os = "macos", target_os = "ios"),
-    case::drm_abr_auto_hw(true, true, DecoderBackend::Apple, mixed_encrypted().await)
-)]
-#[cfg_attr(not(target_os = "android"), case::hls_abr_auto_sw(false, true, DecoderBackend::Symphonia, mixed_plain().await))]
-#[cfg_attr(target_os = "android", case::hls_abr_auto_android(false, true, DecoderBackend::default(), mixed_plain().await))]
-#[cfg_attr(
-    any(target_os = "macos", target_os = "ios"),
-    case::hls_abr_auto_hw(false, true, DecoderBackend::Apple, mixed_plain().await)
-)]
-#[cfg_attr(not(target_os = "android"), case::drm_manual_v0_sw(true, false, DecoderBackend::Symphonia, mixed_encrypted().await))]
-#[cfg_attr(target_os = "android", case::drm_manual_v0_android(true, false, DecoderBackend::default(), mixed_encrypted().await))]
-#[cfg_attr(
-    any(target_os = "macos", target_os = "ios"),
-    case::drm_manual_v0_hw(true, false, DecoderBackend::Apple, mixed_encrypted().await)
-)]
-#[cfg_attr(not(target_os = "android"), case::hls_manual_v0_sw(false, false, DecoderBackend::Symphonia, mixed_plain().await))]
-#[cfg_attr(target_os = "android", case::hls_manual_v0_android(false, false, DecoderBackend::default(), mixed_plain().await))]
-#[cfg_attr(
-    any(target_os = "macos", target_os = "ios"),
-    case::hls_manual_v0_hw(false, false, DecoderBackend::Apple, mixed_plain().await)
-)]
+#[case::drm_abr_auto_sw(platform = not(android), true, true, DecoderBackend::Symphonia, mixed_encrypted().await)]
+#[case::drm_abr_auto_android(platform = android, true, true, DecoderBackend::default(), mixed_encrypted().await)]
+#[case::drm_abr_auto_hw(platform = apple, true, true, DecoderBackend::Apple, mixed_encrypted().await)]
+#[case::hls_abr_auto_sw(platform = not(android), false, true, DecoderBackend::Symphonia, mixed_plain().await)]
+#[case::hls_abr_auto_android(platform = android, false, true, DecoderBackend::default(), mixed_plain().await)]
+#[case::hls_abr_auto_hw(platform = apple, false, true, DecoderBackend::Apple, mixed_plain().await)]
+#[case::drm_manual_v0_sw(platform = not(android), true, false, DecoderBackend::Symphonia, mixed_encrypted().await)]
+#[case::drm_manual_v0_android(platform = android, true, false, DecoderBackend::default(), mixed_encrypted().await)]
+#[case::drm_manual_v0_hw(platform = apple, true, false, DecoderBackend::Apple, mixed_encrypted().await)]
+#[case::hls_manual_v0_sw(platform = not(android), false, false, DecoderBackend::Symphonia, mixed_plain().await)]
+#[case::hls_manual_v0_android(platform = android, false, false, DecoderBackend::default(), mixed_plain().await)]
+#[case::hls_manual_v0_hw(platform = apple, false, false, DecoderBackend::Apple, mixed_plain().await)]
 async fn stream_continues_after_seek(
     temp_dir: TestTempDir,
     #[case] encrypted: bool,
@@ -143,8 +131,33 @@ async fn mp3_stream_continues_after_seek(
     serial,
     timeout(Duration::from_secs(20)),
     hang_timeout_secs(3),
-    tracing("kithara_audio=info,kithara_hls=info")
+    tracing("kithara_abr=debug,kithara_abr_seek=debug,kithara_audio=info,kithara_hls=info")
 )]
 async fn abr_frozen_during_seek_resumes_after(temp_dir: TestTempDir) {
-    seek::abr_frozen_during_seek_resumes_after(temp_dir).await;
+    seek::abr_frozen_during_seek_resumes_after(temp_dir, false).await;
+}
+
+#[kithara::test(
+    tokio,
+    native,
+    serial,
+    timeout(Duration::from_secs(20)),
+    hang_timeout_secs(3),
+    tracing("kithara_abr=debug,kithara_abr_seek=debug,kithara_audio=info,kithara_hls=info")
+)]
+async fn abr_seek_reads_stay_live_while_real_work_delays_pacing(temp_dir: TestTempDir) {
+    seek::abr_frozen_during_seek_resumes_after(temp_dir, true).await;
+}
+
+#[kithara::test(
+    native,
+    flash(false),
+    timeout(Duration::from_secs(20)),
+    hang_timeout_secs(3)
+)]
+#[should_panic(expected = "no progress for 1s")]
+fn abr_pcm_read_budget_rejects_a_late_return() {
+    seek::read_abr_chunk("deliberately late PCM read".to_owned(), || {
+        kithara_test_utils::test::wall_sleep(Duration::from_millis(1100));
+    });
 }

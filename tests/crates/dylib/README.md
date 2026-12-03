@@ -1,6 +1,29 @@
 # kithara-test-dylib
 
-One shared object that carries the product and harness graph every test binary
-would otherwise link statically. On Android it also carries `kithara-app`
-(`lib-only`). Binaries that opt in keep that code in a single image: depend on
-this crate and import it so the linker sees the dylib.
+One dynamic library that bundles the product and harness crates every test
+binary would otherwise link statically, so test binaries link fast and stay
+small. On Android it also carries `kithara-app` (`lib-only`).
+
+## Usage
+
+A test crate adds the dylib next to its ordinary dev-dependencies:
+
+```toml
+[target.'cfg(target_os = "android")'.dev-dependencies]
+kithara-test-dylib = { workspace = true }
+```
+
+and names it once in each test target. The test keeps its usual imports; the
+linker resolves every crate the dylib carries from that one shared image:
+
+```rust
+use kithara_test_dylib as _;
+use kithara_test_utils::{cancel_token, kithara, kithara_platform::CancelToken};
+
+#[kithara::test]
+fn cancelling_a_parent_reaches_its_child(cancel_token: CancelToken) {
+    let child = cancel_token.child();
+    cancel_token.cancel();
+    assert!(child.is_cancelled());
+}
+```

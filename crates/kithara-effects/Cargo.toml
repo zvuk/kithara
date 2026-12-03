@@ -21,7 +21,7 @@ usdt = ["kithara-test-utils/usdt"]
 [dependencies]
 kithara-bufpool = { workspace = true }
 kithara-config = { workspace = true }
-kithara-derive = { workspace = true, features = ["built-default", "ranged"] }
+kithara-derive = { workspace = true, features = ["built-default", "mirror", "ranged"] }
 kithara-dsp = { workspace = true }
 kithara-signal = { workspace = true }
 kithara-test-utils = { workspace = true }
@@ -43,10 +43,35 @@ kithara-workspace-hack = { version = "0.0.1-alpha5", path = "../kithara-workspac
 kithara-fixture-media = { workspace = true, default-features = false }
 kithara-resampler = { workspace = true, default-features = false, features = ["resample-rubato"] }
 kithara-test-fixtures = { workspace = true, default-features = false, features = ["native-fixtures"] }
-kithara-test-utils = { path = "../kithara-test-utils", features = ["mock"] }
+kithara-test-utils = { path = "../kithara-test-utils", features = ["test", "mock"] }
+
+criterion = { workspace = true }
+metabench = { workspace = true }
+serde_json = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 assert_no_alloc = { workspace = true }
+mimalloc = { workspace = true }
+
+[[bench]]
+name = "feedback_delay"
+harness = false
+
+[[bench]]
+name = "feedback_delay_guard"
+harness = false
+
+[[bench]]
+name = "feedback_delay_heap"
+harness = false
+
+[[bench]]
+name = "feedback_delay_mimalloc"
+harness = false
+
+[[bench]]
+name = "reverb"
+harness = false
 
 [lints]
 workspace = true

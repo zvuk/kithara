@@ -108,7 +108,6 @@ impl WebOutput {
             lease: acquired.lease.clone(),
             input,
             requested,
-            acknowledged: false,
             info,
             initial: graph.initial_output(),
         });
@@ -145,37 +144,6 @@ impl WebOutput {
         Ok(acquired)
     }
 
-    fn prepare_decks<S>(
-        graph: &mut SessionGraph,
-        decks: &mut [DeckNode],
-        shape: kithara_render::rt::StreamShape,
-    ) -> Result<Vec<crate::DeckId>, String>
-    where
-        S: kithara_bufpool::HasPool<f32> + Send + Sync + 'static,
-    {
-        graph.cycle_detected().map_err(|error| error.to_string())?;
-        let mut retained = Vec::<crate::DeckId>::new();
-        for deck in decks
-            .iter_mut()
-            .filter(|deck| graph.node_info(deck.node).is_some())
-        {
-            let initial = kithara_render::rt::PlayerNode::<S, TransportState>::prepare_if_initial(
-                graph, deck.node, shape,
-            )
-            .map_err(|error| error.to_string())?;
-            if !initial {
-                deck.owner
-                    .reserve_stream()
-                    .map_err(|error| error.to_string())?;
-                deck.owner
-                    .prepare_stream(shape)
-                    .map_err(|error| error.to_string())?;
-                retained.push(deck.id);
-            }
-        }
-        Ok(retained)
-    }
-
     fn advance<S>(&mut self, graph: &mut SessionGraph, decks: &mut [DeckNode]) -> Result<(), String>
     where
         S: kithara_bufpool::HasPool<f32> + Send + Sync + 'static,
@@ -185,7 +153,16 @@ impl WebOutput {
         }
         let info = self.info.ok_or("actual web format is unavailable")?;
         let shape = kithara_render::rt::StreamShape::new(info.max_block_frames, info.sample_rate);
-        let retained = Self::prepare_decks::<S>(graph, decks, shape)?;
+        graph.cycle_detected().map_err(|error| error.to_string())?;
+        for deck in decks
+            .iter()
+            .filter(|deck| graph.node_info(deck.node).is_some())
+        {
+            kithara_render::PlayerNode::<S, TransportState>::prepare_if_initial(
+                graph, deck.node, shape,
+            )
+            .map_err(|error| error.to_string())?;
+        }
         if !self.lease.acquired() {
             return Ok(());
         }
@@ -193,12 +170,6 @@ impl WebOutput {
             return Err("previous web processor is still active".into());
         }
         let processor = graph.activate(info).map_err(|error| error.to_string())?;
-        for deck in decks.iter_mut().filter(|deck| retained.contains(&deck.id)) {
-            if let Err(error) = deck.owner.resume_stream() {
-                drop(processor);
-                return Err(error.to_string());
-            }
-        }
         let output = self
             .clock
             .take()
@@ -224,7 +195,7 @@ impl Drop for WebOutput {
 mod tests {
     use firewheel::FirewheelConfig;
     use kithara_platform::time::Duration;
-    use kithara_test_utils::{bufpool::TestPools, wait_until};
+    use kithara_test_utils::{bufpool::TestPools, test::OutputStartupProbe, wait_until};
     use wasm_bindgen::JsCast;
     use wasm_bindgen_futures::JsFuture;
     use wasm_bindgen_test::wasm_bindgen_test;
@@ -248,24 +219,36 @@ mod tests {
         assert!(!graph.is_active());
     }
 
-    #[wasm_bindgen_test]
+    #[kithara_test_utils::kithara::hang_watchdog]
+    async fn invoke_context(context: &JsValue, name: &str) -> Result<(), JsValue> {
+        let promise = js_sys::Reflect::get(context, &JsValue::from_str(name))?
+            .dyn_into::<js_sys::Function>()?
+            .call0(context)?
+            .dyn_into::<js_sys::Promise>()?;
+        let mut budget = Duration::ZERO;
+        hang_park!(|remaining| budget = remaining);
+        let message = format!("AudioContext.{name}() did not settle within {budget:?}");
+        kithara_platform::time::timeout(budget, JsFuture::from(promise))
+            .await
+            .map_err(|_| JsValue::from_str(&message))??;
+        Ok(())
+    }
+
+    #[kithara_test_utils::kithara::test(wasm)]
     async fn installed_output_is_ready_only_while_its_actual_context_runs() -> Result<(), JsValue> {
+        let probe = OutputStartupProbe::new()?;
         let mut graph = SessionGraph::new(FirewheelConfig::default());
         let output = WebOutput::start::<TestPools>(&mut graph, 44_100, &mut [], None)
             .expect("actual output acquisition");
         let context = js_sys::Reflect::get(output.lease.as_ref(), &JsValue::from_str("context"))?;
-        let invoke = |name: &str| -> Result<js_sys::Promise, JsValue> {
-            js_sys::Reflect::get(&context, &JsValue::from_str(name))?
-                .dyn_into::<js_sys::Function>()?
-                .call0(&context)?
-                .dyn_into()
-        };
-        JsFuture::from(invoke("resume")?).await?;
-        wait_until(Duration::from_secs(5), "actual worklet acquisition", || {
+        invoke_context(&context, "resume").await?;
+        let acquired = wait_until(Duration::from_secs(5), "actual worklet acquisition", || {
             output.lease.acquired()
         })
-        .await
-        .expect("worklet booted");
+        .await;
+        let diagnostic = probe.snapshot().await;
+        wasm_bindgen_test::console_log!("OUTPUT_DIAGNOSTIC {diagnostic:?}");
+        acquired.expect("worklet booted");
         let output = WebOutput::start::<TestPools>(
             &mut graph,
             44_100,
@@ -280,9 +263,9 @@ mod tests {
         )
         .await
         .expect("processor installed");
-        JsFuture::from(invoke("suspend")?).await?;
+        invoke_context(&context, "suspend").await?;
         assert!(!graph.output_ready().expect("suspended output status"));
-        JsFuture::from(invoke("resume")?).await?;
+        invoke_context(&context, "resume").await?;
         assert!(graph.output_ready().expect("resumed output status"));
         drop(output);
         Ok(())

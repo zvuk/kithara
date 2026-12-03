@@ -24,26 +24,13 @@ overview.
 
 ## Usage
 
-Add the dependency and flatten `CoreCommand` into your own bin's subcommand
-enum, keeping your project-specific commands alongside it:
-
-```rust
-#[derive(clap::Subcommand)]
-enum Command {
-    #[command(flatten)]
-    Core(kithara_devtools::CoreCommand),
-    // ... your project-specific commands
-}
-
-fn main() -> anyhow::Result<()> {
-    let cli = Cli::parse();
-    let ctx = kithara_devtools::Ctx::load()?;
-    match cli.command {
-        Command::Core(cmd) => kithara_devtools::run(&cmd, &ctx),
-        // ... your arms
-    }
-}
+```sh
+just lint fast
+just test
+just tooling xtask --help
 ```
+
+Prints per-check lint findings against baselines, nextest pass/fail summaries, or the available xtask subcommands.
 
 ### Configuration
 
@@ -85,6 +72,12 @@ Quality Lab intentionally keeps a separate, **required**
 `.config/quality-lab.toml` so heavyweight analyzers never reach the fast lint
 path. The ownership rules, the schema's strictness, and what each section is
 allowed to declare are in [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-devtools).
+
+### Test selection
+
+Draft scope admits configured Cargo/libtest suites as whole commands, retaining
+their package, profile and test-name selection. Nextest lanes apply the exact
+draft filter. An explicit `--narrow` still requires a nextest runner.
 
 ### AST configuration
 

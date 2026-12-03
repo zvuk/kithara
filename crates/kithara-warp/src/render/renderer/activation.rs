@@ -1,35 +1,19 @@
 use kithara_bufpool::HasPool;
-use kithara_signal::{AudioChunkInfo, FrameCount};
+use kithara_signal::{AudioChunkInfo, FrameCount, SourceSpan};
 use kithara_stretch::ElasticError;
 use kithara_test_macros as kithara;
 
 use super::{
+    super::trajectory::Fraction,
     core::{PreparedQuantum, WarpRenderer},
     mapping::source_demand,
 };
+use crate::Semitones;
 
 impl<S> WarpRenderer<S>
 where
     S: HasPool<f32>,
 {
-    /// Select source demand up to the next output quantum's mapped endpoint.
-    /// Filter and engine lookahead remain in the separately prepared source window.
-    ///
-    /// # Errors
-    /// Returns pending activation or the geometry/engine admission error.
-    pub fn prepare_quantum(
-        &mut self,
-        meta: AudioChunkInfo,
-        remaining: usize,
-        output_limit: usize,
-    ) -> Result<FrameCount, crate::WarpRenderError> {
-        self.prepare_source_window(meta, remaining, output_limit)?;
-        let prepared = self
-            .prepared_quantum
-            .ok_or(crate::WarpRenderError::OutstandingQuantum)?;
-        Ok(FrameCount::new(prepared.active_frames))
-    }
-
     /// Prepare the decoded-source window, including filter and engine lookahead.
     /// Supply this physical extent to `render_quantum`; only its mapped span is emitted.
     ///
@@ -51,20 +35,49 @@ where
             self.retire_for_reprime()?;
             self.prepare(meta.spec);
         }
+        if self
+            .carried_phase
+            .is_some_and(|carried| carried.revision == meta.source_revision)
+        {
+            self.prepared_quantum = None;
+        }
         if let Some(frames) = self.prepared_source_window(meta, output_limit)? {
             return Ok(frames);
         }
-        self.rebase_source(meta);
-        if self.transition_pending() || self.engine_outdated() {
+        if self.rebase_source(meta) || self.transition_pending() || self.engine_outdated() {
             return Err(crate::WarpRenderError::NeedsService);
         }
-        if !self.requires_staging() && self.plan.is_some() {
-            return Err(crate::WarpRenderError::UnsupportedRegionPlan);
-        }
+        self.apply_carried_phase(meta)?;
         self.terminal_source_end = None;
         let prepared = self.prepare_active_quantum(meta, remaining, output_limit)?;
         self.prepared_quantum = Some(prepared);
         Ok(FrameCount::new(prepared.frames))
+    }
+
+    /// Starts the first window of the revision a source cut left its phase to
+    /// at that phase; a window of another revision leaves it in place.
+    fn apply_carried_phase(&mut self, meta: AudioChunkInfo) -> Result<(), crate::WarpRenderError> {
+        let Some(carried) = self
+            .carried_phase
+            .filter(|carried| carried.revision == meta.source_revision)
+        else {
+            return Ok(());
+        };
+        self.carried_phase = None;
+        let residual = carried.residual;
+        let position = residual
+            .numerator
+            .checked_mul(u128::from(meta.spec.sample_rate.get()))
+            .zip(
+                residual
+                    .denominator
+                    .get()
+                    .checked_mul(u128::from(carried.rate.get())),
+            )
+            .and_then(|(numerator, denominator)| Fraction::new(numerator, denominator))
+            .and_then(|residual| residual.add(Fraction::new(u128::from(meta.frame_offset), 1)?))
+            .ok_or(crate::WarpRenderError::InvalidSourceGeometry)?;
+        self.reanchor_source(meta, (position.numerator, position.denominator))
     }
 
     fn prepared_source_window(
@@ -93,9 +106,9 @@ where
         output_limit: usize,
     ) -> Result<PreparedQuantum, ElasticError> {
         if !self.requires_staging()
-            || (self.plan.is_none()
+            || (self.pitch_controls().shift() == Semitones::DEFAULT
                 && (self.trajectory.constant_unity()
-                    || (!self.current_keylock && self.trajectory.unity_interval())))
+                    || (!self.current_pitch_engine && self.trajectory.unity_interval())))
         {
             return self.prepare_unity_quantum(meta, remaining, output_limit);
         }
@@ -178,7 +191,8 @@ where
             .and_then(|offset| u64::try_from(offset).ok())
             .ok_or(ElasticError::SampleCountOverflow)?;
         let (numerator, denominator) =
-            self.mapped_position(meta.frame_offset, meta.spec.sample_rate, offset)?;
+            self.trajectory
+                .at_offset(meta.frame_offset, meta.spec.sample_rate, offset)?;
         let reach = self.source_reach()?;
         let end = u64::try_from(numerator.div_ceil(denominator.get()))
             .ok()
@@ -200,12 +214,7 @@ where
 
     /// Source frames past a position that a read at it reaches.
     pub(super) fn source_reach(&self) -> Result<u64, ElasticError> {
-        let correction = self.plan.as_ref().map_or(1.0, |plan| {
-            plan.segments().iter().fold(1.0_f64, |minimum, segment| {
-                minimum.min(segment.ratio_correction())
-            })
-        });
-        let radius = if f64::from(self.trajectory.speed_bounds()?.1) <= correction {
+        let radius = if self.trajectory.speed_bounds().1 <= 1.0 {
             0
         } else {
             crate::consts::SOURCE_RADIUS
@@ -214,15 +223,12 @@ where
     }
 
     #[kithara::hang_watchdog]
-    fn terminal_span(
-        span: kithara_signal::SourceSpan,
-        end: u64,
-    ) -> Option<kithara_signal::SourceSpan> {
+    pub(super) fn terminal_span(span: SourceSpan, end: u64) -> Option<SourceSpan> {
         let mut outputs = span.output_frames();
         while outputs > 0 {
             hang_tick!();
             let (numerator, denominator) = span.source_ratio_at(outputs - 1)?;
-            if numerator / denominator.get() < u128::from(end) {
+            if numerator / denominator < u128::from(end) {
                 break;
             }
             outputs -= 1;
@@ -232,8 +238,15 @@ where
     }
 
     /// Shrink a prepared source span at true EOF without sampling controls again.
-    #[kithara::hang_watchdog]
     pub fn prepare_terminal_quantum(&mut self, frames: usize) -> Option<FrameCount> {
+        self.prepare_tail(frames, Self::terminal_span)
+    }
+
+    fn prepare_tail(
+        &mut self,
+        frames: usize,
+        trim: impl FnOnce(SourceSpan, u64) -> Option<SourceSpan>,
+    ) -> Option<FrameCount> {
         let mut prepared = self.prepared_quantum.take()?;
         if frames == 0 || frames > prepared.frames {
             return None;
@@ -242,7 +255,7 @@ where
             .source_start
             .checked_add(u64::try_from(frames).ok()?)?;
         self.terminal_source_end = Some(end);
-        prepared.source_span = Self::terminal_span(prepared.source_span, end)?;
+        prepared.source_span = trim(prepared.source_span, end)?;
         prepared.frames = frames;
         prepared.active_frames = source_demand(prepared.source_span, prepared.source_start)
             .ok()?

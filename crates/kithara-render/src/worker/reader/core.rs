@@ -1,27 +1,25 @@
-use std::{fmt, num::NonZeroUsize};
+use std::fmt;
 
-use kithara_abr::AbrHandle;
-use kithara_audio::{Audio, AudioEvent, AudioSession};
-use kithara_decode::TrackMetadata;
+use kithara_audio::AudioEvent;
 use kithara_events::EventBus;
 use kithara_platform::{
-    sync::{Arc, ThreadGate, WaitGate},
+    sync::{Arc, ThreadGate, WaitGate, Weak},
     time::Duration,
 };
 use kithara_signal::AudioSpec;
-use kithara_stream::{PlayheadRead, WorkerWake};
-use kithara_test_utils::kithara;
+use kithara_worker::Wake;
 use ringbuf::{
     HeapCons, HeapProd, HeapRb,
     traits::{Consumer, Observer, Producer, Split},
 };
 use triple_buffer::{Input, Output, triple_buffer};
 
-use super::{super::scheduler::StreamWake, packet::PcmPacket};
+use super::{lead::PcmLead, packet::PcmPacket};
 
 pub(in crate::worker) struct PcmProducer {
     pub(in crate::worker) forward: HeapProd<PcmPacket>,
     pub(in crate::worker) reverse: HeapCons<PcmPacket>,
+    pub(in crate::worker) lead: PcmLead,
     pub(in crate::worker) playing: Output<bool>,
     pub(super) ready: FinalWake,
     pub(in crate::worker) events: EventBus,
@@ -39,6 +37,68 @@ impl Drop for FinalWake {
 }
 
 impl PcmProducer {
+    /// The reverse ring fits the forward slots, the reader-held packet, and one
+    /// worker push between recycles, so returning an in-flight packet never fails.
+    pub(in crate::worker) fn new(
+        lead: PcmLead,
+        block_on_underrun: bool,
+        wake: Wake,
+        spec: AudioSpec,
+        position: Duration,
+        events: EventBus,
+    ) -> (PcmReceiver, Self) {
+        let (forward_tx, forward_rx) = HeapRb::new(lead.slots()).split();
+        let (reverse_tx, reverse_rx) = HeapRb::new(lead.slots() + 2).split();
+        let (playing_tx, playing_rx) = triple_buffer(&false);
+        let ready = block_on_underrun.then(|| Arc::new(ThreadGate::default()));
+        (
+            PcmReceiver {
+                forward: forward_rx,
+                reverse: reverse_tx,
+                playing: playing_tx,
+                ready: ready.as_ref().map(Arc::downgrade),
+                wake,
+                spec,
+                position,
+                frontier: position,
+            },
+            Self {
+                forward: forward_tx,
+                reverse: reverse_rx,
+                lead,
+                playing: playing_rx,
+                ready: FinalWake(ready),
+                events,
+                output_pending: false,
+            },
+        )
+    }
+
+    /// Admit one packet into the lead, or hand it back while the lead or the
+    /// ring is full.
+    pub(in crate::worker) fn push(&mut self, packet: PcmPacket) -> Result<(), PcmPacket> {
+        let frames = packet.lead_frames();
+        let queued = self.forward.occupied_len();
+        if !self.lead.admits(frames, queued) {
+            return Err(packet);
+        }
+        self.forward.try_push(packet)?;
+        self.lead.add(frames, queued);
+        Ok(())
+    }
+
+    /// Take back one packet the reader returned.
+    pub(in crate::worker) fn reclaim(&mut self) -> Option<PcmPacket> {
+        let packet = self.reverse.try_pop()?;
+        self.lead.count_return();
+        Some(packet)
+    }
+
+    /// A whole quantum no longer fits the lead.
+    pub(in crate::worker) fn is_full(&self) -> bool {
+        self.forward.is_full() || !self.lead.admits_quantum(self.forward.occupied_len())
+    }
+
     pub(in crate::worker) fn signal(&mut self) {
         self.output_pending = true;
         if let Some(ready) = &self.ready.0 {
@@ -55,73 +115,24 @@ impl PcmProducer {
 
 /// Receiver of rendered PCM; every packet is returned to the owning lane.
 pub struct PcmReceiver {
-    pub(crate) render_publisher: Option<kithara_warp::RenderPublisher>,
     pub(super) forward: HeapCons<PcmPacket>,
     pub(super) reverse: HeapProd<PcmPacket>,
     pub(super) playing: Input<bool>,
-    pub(super) ready: Option<Arc<ThreadGate>>,
-    pub(super) wake: StreamWake,
+    // The producer and active off-RT waiters own the signal.
+    pub(super) ready: Option<Weak<ThreadGate>>,
+    pub(super) wake: Wake,
     pub(super) spec: AudioSpec,
-    pub(super) playhead: Arc<dyn PlayheadRead>,
     pub(super) position: Duration,
     pub(super) frontier: Duration,
-    pub(super) metadata: TrackMetadata,
-    pub(super) abr: Option<AbrHandle>,
 }
 
 impl PcmReceiver {
-    /// The reverse ring fits forward capacity, the reader-held packet, and one
-    /// worker push between recycles, so returning an in-flight packet never fails.
-    pub(in crate::worker) fn new<T>(
-        capacity: NonZeroUsize,
-        block_on_underrun: bool,
-        wake: StreamWake,
-        audio: &Audio<T>,
-        position: Duration,
-    ) -> (Self, PcmProducer) {
-        let (forward_tx, forward_rx) = HeapRb::new(capacity.get()).split();
-        let (reverse_tx, reverse_rx) = HeapRb::new(capacity.get() + 2).split();
-        let (playing_tx, playing_rx) = triple_buffer(&false);
-        let ready = block_on_underrun.then(|| Arc::new(ThreadGate::default()));
-        (
-            Self {
-                render_publisher: None,
-                forward: forward_rx,
-                reverse: reverse_tx,
-                playing: playing_tx,
-                ready: ready.clone(),
-                wake,
-                spec: audio.spec(),
-                playhead: audio.playhead_read(),
-                position,
-                frontier: position,
-                metadata: audio.metadata().clone(),
-                abr: audio.abr_handle(),
-            },
-            PcmProducer {
-                forward: forward_tx,
-                reverse: reverse_rx,
-                playing: playing_rx,
-                ready: FinalWake(ready),
-                events: AudioSession::event_bus(audio).clone(),
-                output_pending: false,
-            },
-        )
-    }
-
     #[must_use]
     pub const fn spec(&self) -> AudioSpec {
         self.spec
     }
 
     delegate::delegate! {
-        to self.playhead {
-            #[must_use]
-            pub fn duration(&self) -> Option<Duration>;
-            #[must_use]
-            #[call(cached)]
-            pub fn cached_span(&self) -> Duration;
-        }
         to self {
             /// Raw coordinate of track-media zero from the next immutable PCM packet.
             #[must_use]
@@ -145,6 +156,25 @@ impl PcmReceiver {
         }
     }
 
+    pub(crate) fn packets(&self) -> impl Iterator<Item = &PcmPacket> {
+        self.forward.iter()
+    }
+
+    /// Advance a private incoming cursor without losing custody on the audio thread.
+    pub(crate) fn recycle_head(&mut self) -> bool {
+        if self.reverse.is_full() {
+            return false;
+        }
+        let Some(packet) = self.pop() else {
+            return false;
+        };
+        // This receiver is the sole producer of the reverse ring.
+        let Ok(()) = self.recycle(packet) else {
+            unreachable!("the reverse reader can only free space");
+        };
+        true
+    }
+
     pub(crate) fn terminal_info(&self) -> Option<kithara_signal::AudioChunkInfo> {
         let PcmPacket::Chunk(chunk) = self.forward.last()? else {
             return None;
@@ -157,20 +187,6 @@ impl PcmReceiver {
         self.position
     }
 
-    pub(crate) fn frames_until_eof(&self, lane: crate::LaneFrame) -> Option<usize> {
-        let PcmPacket::Chunk(chunk) = self.forward.last()? else {
-            return None;
-        };
-        if !chunk.meta.end_of_track || chunk.meta.segment != lane.segment {
-            return None;
-        }
-        let end = chunk
-            .meta
-            .lane_frame
-            .checked_add(u64::try_from(chunk.frames()).ok()?)?;
-        usize::try_from(end.checked_sub(lane.frame)?).ok()
-    }
-
     #[must_use]
     pub fn decoded_frontier(&self) -> Duration {
         match self.forward.last() {
@@ -181,17 +197,6 @@ impl PcmReceiver {
                 .unwrap_or(self.frontier),
             _ => self.frontier,
         }
-    }
-
-    #[must_use]
-    pub const fn metadata(&self) -> &TrackMetadata {
-        &self.metadata
-    }
-
-    /// Adaptive bitrate control retained from the one source open.
-    #[must_use]
-    pub fn abr_handle(&self) -> Option<AbrHandle> {
-        self.abr.clone()
     }
 
     /// Publish transport activity through the ring's deferred wake path.
@@ -209,7 +214,7 @@ impl PcmReceiver {
     pub fn peek(&self) -> Option<&PcmPacket> {
         let packet = self.forward.try_peek();
         if packet.is_none() {
-            self.notify();
+            self.request_refill();
         }
         packet
     }
@@ -218,35 +223,10 @@ impl PcmReceiver {
         self.ready.is_some()
     }
 
-    /// Wait for a packet or producer closure only when offline blocking is enabled.
-    #[kithara::flash(true)]
-    #[kithara::measure(label = "render.pcm.wait")]
-    #[kithara::hang_watchdog]
-    pub(crate) fn wait_for_packet(&self) {
-        let Some(ready) = &self.ready else {
-            return;
-        };
-        loop {
-            hang_tick!();
-            let since = ready.current();
-            if self.forward.try_peek().is_some() || !self.forward.write_is_held() {
-                hang_reset!();
-                return;
-            }
-            self.wake.wake();
-            let _real_io = kithara_platform::flash::real_io();
-            hang_park!(|remaining| {
-                kithara::probe_event!(pcm_wait_started);
-                ready.wait_timeout(since, remaining);
-                kithara::probe_event!(pcm_wait_finished);
-            });
-        }
-    }
-
     /// Try to take one packet without waiting, regardless of blocking policy.
     pub fn pop(&mut self) -> Option<PcmPacket> {
         let packet = self.take_packet();
-        self.notify();
+        self.request_refill();
         packet
     }
 
@@ -280,7 +260,7 @@ impl PcmReceiver {
         result
     }
 
-    fn notify(&self) {
+    pub(crate) fn request_refill(&self) {
         self.wake.defer();
     }
 }
@@ -290,7 +270,6 @@ impl fmt::Debug for PcmReceiver {
         formatter
             .debug_struct("PcmReceiver")
             .field("spec", &self.spec)
-            .field("duration", &self.duration())
             .field("position", &self.position)
             .finish_non_exhaustive()
     }

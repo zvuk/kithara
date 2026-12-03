@@ -12,7 +12,7 @@ use kithara_warp::{BeatGrid, BeatGridId};
 #[cfg(feature = "offline")]
 use super::offline::OfflineRuntime;
 use super::{
-    HostConfig, HostSettings, HostSettingsChange,
+    HostConfig, HostSettings, HostSettingsChange, RealtimeStreamConfig,
     platform::{Platform, PlatformResult},
 };
 use crate::{
@@ -295,6 +295,8 @@ where
         let channel_config = config.channel_config();
         match config {
             HostConfig::Realtime {
+                pools,
+                output,
                 output_block_frames,
                 limiter,
                 settings,
@@ -305,9 +307,12 @@ where
                 let (dispatcher, platform) = Platform::realtime(
                     root.root,
                     root.view.clone(),
-                    output_block_frames,
+                    RealtimeStreamConfig {
+                        output,
+                        output_block_frames,
+                    },
                     channel_config,
-                    crate::rt::SessionOutput::new(limiter),
+                    crate::rt::SessionOutput::new(limiter, pools),
                     settings,
                     layer,
                 )

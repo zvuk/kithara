@@ -1,6 +1,6 @@
 use kithara_bufpool::HasPool;
 use kithara_events::TrackId;
-use kithara_play::SlotGainProgram;
+use kithara_play::{DeckProgram, SlotGainProgram};
 
 use super::{QueueCommand, QueueControl};
 use crate::QueueError;
@@ -14,5 +14,12 @@ where
     /// Refuses unavailable/full control delivery; the owner checks source identity and lead.
     pub fn gain_program(&self, item: TrackId, program: SlotGainProgram) -> Result<(), QueueError> {
         self.call(QueueCommand::GainProgram { item, program })
+    }
+
+    /// Submit programs together; a refusal changes none of the addressed controls.
+    /// # Errors
+    /// Returns preparation or delivery refusal from the deck owner.
+    pub fn deck_programs(&self, programs: Vec<DeckProgram>) -> Result<(), QueueError> {
+        self.call(QueueCommand::DeckPrograms(programs))
     }
 }

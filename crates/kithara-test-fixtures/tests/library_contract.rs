@@ -31,7 +31,9 @@ fn analysis_of(track: &str) -> AnalysisFile {
     let asset = by_name(&name).unwrap_or_else(|| panic!("`{name}` is not registered"));
     AnalysisFile::parse(
         asset.bytes(),
-        &AnalysisFingerprint::new(Some(consts::ANALYSIS_FINGERPRINT), None),
+        &AnalysisFingerprint::builder()
+            .beat(consts::ANALYSIS_FINGERPRINT)
+            .build(),
     )
     .unwrap_or_else(|error| panic!("decode `{name}`: {error}"))
 }
@@ -93,15 +95,23 @@ fn a_steady_four_four_track_states_every_beat_and_its_bars() {
 /// grid that wanders instead makes a synced deck change speed, and pitch,
 /// while the music does not.
 #[kithara::test(native)]
-#[case::remote_techno_160997949_1("remote_track_techno_160997949_1", None)]
+#[case::remote_techno_160997949_1("library_mp3_zvuk_160997949", None)]
 #[case::app_playlist_151585912("library_mp3_zvuk_151585912", None)]
 #[case::app_playlist_125475417("library_mp3_zvuk_125475417", None)]
 #[case::app_playlist_138535169("library_mp3_zvuk_138535169", Some(140.0))]
 #[case::app_playlist_130432502("library_mp3_zvuk_130432502", None)]
 #[case::app_playlist_132017169("library_mp3_zvuk_132017169", None)]
 #[case::tunnel("library_mp3_zvuk_27390231", None)]
-#[case::newtechno("library_flac_newtechno", None)]
-#[case::slowtechno("library_flac_slowtechno", None)]
+#[case::zvuk_176114086("library_flac_zvuk_176114086", None)]
+#[case::zvuk_176114086_48k("library_flac_48k_zvuk_176114086", None)]
+#[case::zvuk_158047584("library_flac_zvuk_158047584", None)]
+#[case::zvuk_158047584_48k("library_flac_48k_zvuk_158047584", None)]
+#[case::zvuk_48087747("library_flac_zvuk_48087747", None)]
+#[case::zvuk_48087747_48k("library_flac_48k_zvuk_48087747", None)]
+#[case::zvuk_113675858("library_flac_zvuk_113675858", None)]
+#[case::zvuk_113675858_48k("library_flac_48k_zvuk_113675858", None)]
+#[case::zvuk_122881119("library_flac_zvuk_122881119", None)]
+#[case::zvuk_122881119_48k("library_flac_48k_zvuk_122881119", None)]
 fn a_one_tempo_track_holds_its_tempo_on_every_beat(
     #[case] track: &str,
     #[case] expected_bpm: Option<f64>,

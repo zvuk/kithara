@@ -9,11 +9,13 @@ mod resampler;
 mod source;
 
 pub use artifact::{
-    ArtifactDocument, ArtifactFetch, ArtifactLoadError, ArtifactSource, Cover, MAX_ARTIFACT_BYTES,
+    ArtifactDocument, ArtifactFetch, ArtifactLoadError, ArtifactRequest, ArtifactState, Cover,
+    MAX_ARTIFACT_BYTES,
 };
 pub use config::ResourceConfig;
 pub use lane::ResourceLane;
 pub use prepare::{ResourcePrep, ResourcePrepPatch};
+pub(crate) use reader::LaneGeometry;
 #[cfg(feature = "mock")]
 pub(crate) use reader::mock as source_mock;
 pub use reader::{OpenedTrack, Resource, ResourceLoad};

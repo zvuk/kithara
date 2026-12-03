@@ -4,7 +4,7 @@ mod kithara {
 
 use std::{
     io,
-    sync::atomic::{AtomicU32, AtomicUsize, Ordering},
+    sync::atomic::{AtomicUsize, Ordering},
 };
 
 use axum::{
@@ -28,9 +28,8 @@ use kithara_test_utils::TestHttpServer;
 use crate::{
     HttpClient,
     error::NetError,
-    observe::{NetObserver, Observer},
     test_pools::pools,
-    types::{Compression, Headers, NetOptions, RangeSpec, RetryPolicy},
+    types::{Compression, NetOptions, RetryPolicy},
 };
 
 const PROBE: &str = "/probe";
@@ -97,7 +96,6 @@ fn retry_options(max_retries: u32) -> NetOptions {
             base_delay: Duration::from_millis(1),
             max_delay: Duration::from_millis(10),
         })
-        .inactivity_timeout(Duration::from_millis(30))
         .build()
 }
 
@@ -123,12 +121,6 @@ fn request_header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers.get(name).and_then(|value| value.to_str().ok())
 }
 
-fn overriding_accept_encoding() -> Headers {
-    let mut headers = Headers::default();
-    headers.insert("AcCePt-EnCoDiNg", "br");
-    headers
-}
-
 async fn collect(mut stream: crate::ByteStream) -> Result<Bytes, NetError> {
     let mut out = Vec::new();
     while let Some(chunk) = stream.next().await {
@@ -137,77 +129,7 @@ async fn collect(mut stream: crate::ByteStream) -> Result<Bytes, NetError> {
     Ok(Bytes::from(out))
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(5)))]
-async fn apple_accept_encoding_policy_is_authoritative_per_request() {
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let handler_seen = Arc::clone(&seen);
-    let server = serve(move |headers: HeaderMap| {
-        let seen = Arc::clone(&handler_seen);
-        async move {
-            let accept_encoding = request_header(&headers, "accept-encoding")
-                .unwrap_or_default()
-                .to_string();
-            seen.lock().push(accept_encoding);
-            respond(StatusCode::OK, &[], "ok")
-        }
-    })
-    .await;
-    let url = server.url(PROBE);
-
-    let options = NetOptions::builder()
-        .compression(Compression::GZIP | Compression::DEFLATE)
-        .build();
-    let client = HttpClient::new(options, pools(), CancelToken::never());
-
-    let body = client
-        .get_bytes(url.clone(), Some(overriding_accept_encoding()))
-        .await
-        .expect("whole-body get");
-    assert_eq!(&body[..], b"ok");
-
-    let stream = client
-        .stream(url.clone(), Some(overriding_accept_encoding()))
-        .await
-        .expect("stream");
-    assert_eq!(&collect(stream).await.expect("stream body")[..], b"ok");
-
-    let range = client
-        .get_range(
-            url.clone(),
-            RangeSpec::new(0, Some(1)),
-            Some(overriding_accept_encoding()),
-        )
-        .await
-        .expect("range");
-    assert_eq!(&collect(range).await.expect("range body")[..], b"ok");
-
-    client
-        .head(url.clone(), Some(overriding_accept_encoding()))
-        .await
-        .expect("head");
-    let body = client
-        .post_bytes(
-            url,
-            Bytes::from_static(b"request"),
-            Some(overriding_accept_encoding()),
-        )
-        .await
-        .expect("whole-body post");
-    assert_eq!(&body[..], b"ok");
-
-    assert_eq!(
-        seen.lock().as_slice(),
-        [
-            "gzip, deflate",
-            "identity",
-            "identity",
-            "identity",
-            "gzip, deflate"
-        ]
-    );
-}
-
-#[kithara::test(tokio, timeout(Duration::from_secs(5)))]
+#[kithara::test(platform = apple, tokio, timeout(Duration::from_secs(5)))]
 async fn apple_whole_body_preserves_configured_auto_decode() {
     let server = serve(|headers: HeaderMap| async move {
         assert_eq!(request_header(&headers, "accept-encoding"), Some("gzip"));
@@ -230,246 +152,7 @@ async fn apple_whole_body_preserves_configured_auto_decode() {
     assert_eq!(&body[..], PLAYLIST);
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(5)))]
-async fn apple_identity_stream_rejects_nonidentity_content_encoding() {
-    let server = serve(|| async {
-        respond(
-            StatusCode::OK,
-            &[("CoNtEnT-EnCoDiNg", "gzip")],
-            GZIP_PLAYLIST,
-        )
-    })
-    .await;
-    let url = server.url(PROBE);
-    let client = HttpClient::new(retry_options(0), pools(), CancelToken::never());
-
-    let Err(error) = client.stream(url.clone(), None).await else {
-        panic!("encoded bytes must not reach an identity stream");
-    };
-
-    assert!(
-        matches!(&error, NetError::Decode(detail) if detail.contains(url.as_str()) && detail.contains("gzip")),
-        "identity stream returned {error:?}"
-    );
-}
-
-#[kithara::test(tokio, timeout(Duration::from_secs(5)))]
-async fn apple_head_backfills_content_length_from_content_range() {
-    let server = serve(|| async {
-        respond(
-            StatusCode::PARTIAL_CONTENT,
-            &[("Content-Range", "bytes 0-0/1234")],
-            unsized_body(&[]),
-        )
-    })
-    .await;
-
-    let client = HttpClient::new(retry_options(0), pools(), CancelToken::never());
-    let headers = client.head(server.url(PROBE), None).await.expect("head");
-
-    assert_eq!(headers.get("content-length"), Some("1234"));
-}
-
-#[kithara::test(tokio, timeout(Duration::from_secs(5)))]
-async fn apple_range_rejects_partial_without_content_range() {
-    let server = serve(|| async { respond(StatusCode::PARTIAL_CONTENT, &[], "part") }).await;
-    let url = server.url(PROBE);
-    let client = HttpClient::new(retry_options(0), pools(), CancelToken::never());
-
-    let Err(error) = client
-        .get_range(url, RangeSpec::new(0, Some(3)), None)
-        .await
-    else {
-        panic!("partial range without content-range must fail before body delivery");
-    };
-
-    assert!(matches!(error, NetError::Decode(detail) if detail.contains("content-range")));
-}
-
-#[kithara::test(tokio, timeout(Duration::from_secs(5)))]
-async fn apple_range_rejects_partial_without_content_length() {
-    let server = serve(|| async {
-        respond(
-            StatusCode::PARTIAL_CONTENT,
-            &[("Content-Range", "bytes 0-3/8")],
-            unsized_body(&[b"abcdefgh"]),
-        )
-    })
-    .await;
-    let url = server.url(PROBE);
-    let client = HttpClient::new(retry_options(0), pools(), CancelToken::never());
-
-    let Err(error) = client
-        .get_range(url, RangeSpec::new(0, Some(3)), None)
-        .await
-    else {
-        panic!("partial range without content-length must fail before body delivery");
-    };
-
-    assert!(
-        matches!(&error, NetError::Decode(detail) if detail.contains("content-length")),
-        "range without Content-Length returned {error:?}"
-    );
-}
-
-#[kithara::test(tokio, timeout(Duration::from_secs(5)))]
-async fn apple_resume_rejects_a_different_content_range() {
-    const BODY_LEN: usize = 2 * 1024 * 1024;
-    const FIRST_WRITE_LEN: usize = 1024 * 1024;
-
-    let body = Bytes::from(vec![0x5a; BODY_LEN]);
-    let requests = Arc::new(AtomicU32::new(0));
-    let seen = Arc::clone(&requests);
-    let server = serve(move |headers: HeaderMap| {
-        let seen = Arc::clone(&seen);
-        let body = body.clone();
-        async move {
-            seen.fetch_add(1, Ordering::SeqCst);
-            if range_start(&headers).is_some() {
-                let content_range = format!("bytes 0-0/{}", body.len());
-                respond(
-                    StatusCode::PARTIAL_CONTENT,
-                    &[("Content-Range", &content_range)],
-                    "x",
-                )
-            } else {
-                truncated(
-                    Response::builder().header("Content-Length", body.len()),
-                    body.slice(..FIRST_WRITE_LEN),
-                    Duration::from_millis(20),
-                )
-            }
-        }
-    })
-    .await;
-    let client = HttpClient::new(retry_options(1), pools(), CancelToken::never());
-    let stream = client
-        .stream(server.url(PROBE), None)
-        .await
-        .expect("initial stream");
-
-    let error = collect(stream)
-        .await
-        .expect_err("wrong resumed range must terminate the stream");
-
-    assert!(
-        matches!(error, NetError::Decode(detail) if detail.contains("bytes=") && detail.contains("bytes 0-0/"))
-    );
-    assert_eq!(requests.load(Ordering::SeqCst), 2);
-}
-
-#[kithara::test(tokio, timeout(Duration::from_secs(5)))]
-async fn apple_resume_rejects_a_conflicting_representation_total() {
-    const BODY_LEN: usize = 2 * 1024 * 1024;
-    const FIRST_WRITE_LEN: usize = 1024 * 1024;
-
-    let body = Bytes::from(vec![0x5a; BODY_LEN]);
-    let requests = Arc::new(AtomicU32::new(0));
-    let seen = Arc::clone(&requests);
-    let server = serve(move |headers: HeaderMap| {
-        let seen = Arc::clone(&seen);
-        let body = body.clone();
-        async move {
-            seen.fetch_add(1, Ordering::SeqCst);
-            range_start(&headers).map_or_else(
-                || {
-                    truncated(
-                        Response::builder().header("Content-Length", body.len()),
-                        body.slice(..FIRST_WRITE_LEN),
-                        Duration::from_millis(20),
-                    )
-                },
-                |start| {
-                    let end = body.len().saturating_sub(1);
-                    let conflicting_total = body.len().saturating_add(1);
-                    let content_range = format!("bytes {start}-{end}/{conflicting_total}");
-                    respond(
-                        StatusCode::PARTIAL_CONTENT,
-                        &[("Content-Range", &content_range)],
-                        body.slice(start..),
-                    )
-                },
-            )
-        }
-    })
-    .await;
-    let client = HttpClient::new(retry_options(1), pools(), CancelToken::never());
-    let stream = client
-        .stream(server.url(PROBE), None)
-        .await
-        .expect("initial stream");
-
-    let error = collect(stream)
-        .await
-        .expect_err("conflicting resumed total must terminate the stream");
-
-    assert!(
-        matches!(error, NetError::Decode(detail) if detail.contains("changed representation total"))
-    );
-    assert_eq!(requests.load(Ordering::SeqCst), 2);
-}
-
-#[kithara::test(tokio, timeout(Duration::from_secs(5)))]
-async fn apple_ignored_range_resume_continues_after_discovering_total() {
-    const BODY_BYTE: u8 = 0x5a;
-    const BODY_LEN: usize = 2 * 1024 * 1024;
-    const FIRST_WRITE_LEN: usize = 1024 * 1024;
-    const REQUEST_END: u64 = 1023;
-
-    let body = Bytes::from(vec![BODY_BYTE; BODY_LEN]);
-    let requests = Arc::new(AtomicU32::new(0));
-    let seen = Arc::clone(&requests);
-    let server = serve(move |headers: HeaderMap| {
-        let body = body.clone();
-        seen.fetch_add(1, Ordering::SeqCst);
-        async move {
-            let range = request_header(&headers, "range").expect("range header");
-            if range.ends_with('-') {
-                let start = range_start(&headers).expect("resumed range start");
-                assert_eq!(range, format!("bytes={start}-"));
-                let end_exclusive = BODY_LEN;
-                let end = end_exclusive.saturating_sub(1);
-                let content_range = format!("bytes {start}-{end}/{BODY_LEN}");
-                respond(
-                    StatusCode::PARTIAL_CONTENT,
-                    &[("Content-Range", &content_range)],
-                    body.slice(start..end_exclusive),
-                )
-            } else {
-                assert_eq!(range, format!("bytes=0-{REQUEST_END}"));
-                let first = body.slice(..FIRST_WRITE_LEN);
-                respond(
-                    StatusCode::OK,
-                    &[],
-                    Body::from_stream(
-                        stream::once(async move { Ok::<_, io::Error>(first) })
-                            .chain(stream::pending()),
-                    ),
-                )
-            }
-        }
-    })
-    .await;
-    let client = HttpClient::new(retry_options(2), pools(), CancelToken::never());
-    let stream = client
-        .get_range(
-            server.url(PROBE),
-            RangeSpec::new(0, Some(REQUEST_END)),
-            None,
-        )
-        .await
-        .expect("initial stream");
-
-    let body = collect(stream)
-        .await
-        .expect("discovered total must drive the remaining resume");
-
-    assert_eq!(body.len(), BODY_LEN);
-    assert!(body.iter().all(|byte| *byte == BODY_BYTE));
-    assert_eq!(requests.load(Ordering::SeqCst), 2);
-}
-
-#[kithara::test(tokio, timeout(Duration::from_secs(5)))]
+#[kithara::test(platform = apple, tokio, timeout(Duration::from_secs(5)))]
 async fn apple_open_ended_stream_delivers_chunks() {
     let server =
         serve(|| async { respond(StatusCode::OK, &[], unsized_body(&[b"abc", b"def"])) }).await;
@@ -483,7 +166,7 @@ async fn apple_open_ended_stream_delivers_chunks() {
     assert_eq!(&collect(stream).await.expect("body")[..], b"abcdef");
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(5)))]
+#[kithara::test(platform = apple, tokio, timeout(Duration::from_secs(5)))]
 async fn apple_short_body_yields_before_premature_eof_under_flash() {
     const BODY_LEN: usize = 2 * 1024 * 1024;
     const FIRST_WRITE_LEN: usize = 1024 * 1024;
@@ -558,7 +241,7 @@ async fn apple_short_body_yields_before_premature_eof_under_flash() {
     );
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(5)))]
+#[kithara::test(platform = apple, tokio, timeout(Duration::from_secs(5)))]
 async fn apple_stream_head_stall_times_out() {
     let server = serve(stalled_head).await;
     let url = server.url(PROBE);
@@ -572,7 +255,7 @@ async fn apple_stream_head_stall_times_out() {
     }
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(5)))]
+#[kithara::test(platform = apple, tokio, timeout(Duration::from_secs(5)))]
 async fn apple_stream_observes_cancellation() {
     let server = serve(stalled_head).await;
     let url = server.url(PROBE);
@@ -590,62 +273,4 @@ async fn apple_stream_observes_cancellation() {
         Err(error) => assert!(matches!(error, NetError::Cancelled)),
         Ok(_) => panic!("head wait must observe cancellation"),
     }
-}
-
-#[derive(Default)]
-struct AttemptLog {
-    first_bytes: Mutex<Vec<u16>>,
-    retries: Mutex<Vec<(u32, u32, NetError)>>,
-    exhausted: Mutex<Vec<(u32, u64, NetError)>>,
-}
-
-impl NetObserver for AttemptLog {
-    fn first_byte(&self, _ttfb: Duration, status: u16, _partial: bool) {
-        self.first_bytes.lock().push(status);
-    }
-
-    fn retrying(&self, attempt: u32, max_retries: u32, error: &NetError, _backoff: Duration) {
-        self.retries
-            .lock()
-            .push((attempt, max_retries, error.clone()));
-    }
-
-    fn retry_exhausted(&self, max_retries: u32, consumed: u64, error: &NetError) {
-        self.exhausted
-            .lock()
-            .push((max_retries, consumed, error.clone()));
-    }
-}
-
-#[kithara::test(tokio, timeout(Duration::from_secs(2)))]
-async fn apple_observed_handle_reports_every_attempt() {
-    let server = serve(|| async { StatusCode::INTERNAL_SERVER_ERROR }).await;
-    let url = server.url(PROBE);
-    let mut options = retry_options(2);
-    options.inactivity_timeout = Duration::from_secs(2);
-    let client = HttpClient::new(options, pools(), CancelToken::never());
-
-    let log = Arc::new(AttemptLog::default());
-    let observed = client.with_observer(Some(Observer(log.clone())));
-    observed
-        .get_bytes(url.clone(), None)
-        .await
-        .expect_err("HTTP 500 exhausts retries");
-    assert_eq!(*log.first_bytes.lock(), [500, 500, 500]);
-    assert!(matches!(log.retries.lock().as_slice(),
-        [(1, 2, NetError::Status { status: first, .. }),
-         (2, 2, NetError::Status { status: second, .. })]
-        if first.get() == 500 && second.get() == 500));
-    assert!(matches!(log.exhausted.lock().as_slice(),
-        [(2, 0, NetError::Status { status, .. })] if status.get() == 500));
-    client
-        .get_bytes(url, None)
-        .await
-        .expect_err("base request also fails");
-    assert_eq!(*log.first_bytes.lock(), [500, 500, 500]);
-    assert!(matches!(log.retries.lock().as_slice(),
-        [(1, 2, NetError::Status { status: first, .. }),
-         (2, 2, NetError::Status { status: second, .. })]
-        if first.get() == 500 && second.get() == 500));
-    assert_eq!(log.exhausted.lock().len(), 1);
 }

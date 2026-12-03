@@ -249,7 +249,7 @@ async fn multiple_seeks_maintain_correct_variant(
     );
 
     assert_eq!(
-        &result[3].1, &[0xFF; 6],
+        &result[3].1, &[0xff; 6],
         "Position 100 should be padding bytes"
     );
 }
@@ -259,7 +259,7 @@ async fn multiple_seeks_maintain_correct_variant(
 #[kithara::test(tokio, browser, timeout(browser_timeout(10, 30)), hang_timeout_secs(1))]
 #[case(0)]
 #[case(200_000)]
-#[cfg_attr(not(target_arch = "wasm32"), case(400_000))]
+#[case(400_000; cfg(not(wasm)))]
 async fn seek_to_segment_boundary_reads_correct_segment(
     #[future(awt)] test_pattern_hls: CreatedHls,
     temp_dir: TestTempDir,

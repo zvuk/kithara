@@ -1,8 +1,8 @@
-use std::sync::atomic::Ordering;
+use std::{num::NonZeroU32, sync::atomic::Ordering};
 
 use kithara_bufpool::{HasPool, SampleBuffer};
 use kithara_platform::time::Duration;
-use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec};
+use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec, rescale_frame_round};
 use kithara_stream::{
     AudioCodec, NotReadyCause, PendingReason, ReaderChunkSignal, ReaderSeekSignal,
 };
@@ -53,6 +53,7 @@ where
             pools: runtime.pools,
             output: None,
             prefill: Prefill::Needed,
+            past_eof: false,
             byte_len_handle: runtime.byte_len_handle,
             hooks: runtime.hooks,
             frame_offset: 0,
@@ -181,7 +182,6 @@ where
     /// A head-trimmed packet keeps its end time, so the missing prefix precedes its PCM. Duration
     /// rounding can leave the frame's end past the target even when the packet is fully pre-target
     /// in sample space.
-    #[kithara::measure(label = "decode.composed.next")]
     #[kithara::hang_watchdog]
     fn next_chunk_inner(&mut self) -> DecodeResult<DecoderChunkOutcome> {
         loop {
@@ -201,6 +201,12 @@ where
                 Some(match self.demuxer.next_frame_prepared()? {
                     DemuxOutcome::Frame(frame) => frame,
                     DemuxOutcome::Pending(reason) => {
+                        kithara::probe_event!(
+                            decoder_input_pending,
+                            input_segment = packet.segment_index,
+                            decoded_end = self.frame_offset,
+                            waiting_for_input = matches!(reason, PendingReason::NotReady(_))
+                        );
                         return Ok(DecoderChunkOutcome::Pending(reason));
                     }
                     DemuxOutcome::Eof => {
@@ -339,6 +345,7 @@ where
     }
 
     fn apply_seek_outcome(&mut self, outcome: DemuxSeekOutcome) -> DecoderSeekOutcome {
+        self.past_eof = matches!(outcome, DemuxSeekOutcome::PastEof { .. });
         self.prefill = match outcome {
             DemuxSeekOutcome::Pending(reason) => Prefill::Seeking(reason),
             DemuxSeekOutcome::Landed { .. } | DemuxSeekOutcome::PastEof { .. } => Prefill::Needed,
@@ -358,7 +365,13 @@ where
                     landed_at,
                     preroll,
                     landed_frame: self.frame_offset,
-                    clock: crate::LandingClock::Kept,
+                    clock: if self.codec.spec().sample_rate.get()
+                        == self.demuxer.track_info().sample_rate
+                    {
+                        crate::LandingClock::Kept
+                    } else {
+                        crate::LandingClock::Restarted
+                    },
                 }
             }
             DemuxSeekOutcome::PastEof { duration } => {
@@ -412,6 +425,11 @@ where
     }
 
     fn next_chunk_prepared(&mut self) -> DecodeResult<DecoderChunkOutcome> {
+        if self.past_eof {
+            let outcome = DecoderChunkOutcome::Eof;
+            self.emit_chunk_signal(&outcome);
+            return Ok(outcome);
+        }
         if let Prefill::Seeking(reason) = self.prefill {
             let outcome = DecoderChunkOutcome::Pending(reason);
             self.emit_chunk_signal(&outcome);
@@ -451,6 +469,9 @@ where
     }
 
     fn prepare_next_chunk_with_wait(&mut self, wait: PrepareWait) {
+        if self.past_eof {
+            return;
+        }
         if self.has_prepared_result() || matches!(self.prefill, Prefill::Seeking(_)) {
             return;
         }
@@ -539,11 +560,18 @@ where
         }
     }
 
+    fn default_priming_frames(&self, codec: AudioCodec) -> u64 {
+        let source_frames = AudioCodec::encoder_priming_frames(codec)
+            .saturating_add(self.codec.decoder_algo_delay(codec));
+        NonZeroU32::new(self.demuxer.track_info().sample_rate)
+            .and_then(|source_rate| {
+                rescale_frame_round(source_frames, source_rate, self.spec.sample_rate)
+            })
+            .unwrap_or(u64::MAX)
+    }
+
     delegate::delegate! {
         to self.codec {
-            #[expr(AudioCodec::encoder_priming_frames(codec).saturating_add($))]
-            #[call(decoder_algo_delay)]
-            fn default_priming_frames(&self, codec: AudioCodec) -> u64;
             fn track_info(&self) -> crate::DecoderTrackInfo;
         }
     }

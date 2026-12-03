@@ -19,26 +19,42 @@ Protocol-agnostic adaptive bitrate (ABR) for HLS and any other streaming source.
 ## Usage
 
 ```rust
-use std::sync::Arc;
+use kithara_abr::{
+    Abr, AbrController, AbrMode, AbrSettings, AbrState, BandwidthSource, VariantDuration,
+    VariantIndex, VariantInfo,
+};
+use kithara_platform::{CancelScope, CancelToken, sync::Arc, time::Duration};
 
-use kithara_abr::{Abr, AbrController, AbrHandle, AbrSettings};
-use kithara_platform::CancelToken;
+struct DemoPeer(CancelToken, Arc<AbrState>);
 
-// Owned at the consumer-crate top (Queue / App / FFI player / PlayerImpl).
-let cancel = CancelToken::root();
-let settings = AbrSettings::builder().cancel(cancel.clone()).build();
-let controller: Arc<AbrController> = AbrController::new(settings);
+impl Abr for DemoPeer {
+    fn cancel(&self) -> CancelToken { self.0.clone() }
+    fn state(&self) -> Option<Arc<AbrState>> { Some(Arc::clone(&self.1)) }
+    fn variants(&self) -> Vec<VariantInfo> {
+        let d = VariantDuration::Total(Duration::from_secs(60));
+        vec![
+            VariantInfo { variant_index: VariantIndex::new(0), bandwidth_bps: Some(128_000), codecs: None, container: None, name: None, duration: d.clone() },
+            VariantInfo { variant_index: VariantIndex::new(1), bandwidth_bps: Some(320_000), codecs: None, container: None, name: None, duration: d },
+        ]
+    }
+}
 
-// Each peer (HLS variant, file source) implements `Abr` and registers itself.
-let handle: AbrHandle = controller.register(&(peer as Arc<dyn Abr>));
+fn main() {
+    let scope = CancelScope::new(None);
+    let settings = AbrSettings::builder().cancel(scope.token()).min_switch_interval(Duration::ZERO).min_buffer_for_up_switch(Duration::ZERO).build();
+    let controller = AbrController::new(settings);
+    let peer: Arc<dyn Abr> = Arc::new(DemoPeer(scope.token(), Arc::new(AbrState::new(AbrMode::Auto(None)))));
+    let handle = controller.register(&peer);
 
-// Throughput samples flow back from the downloader.
-controller.record_bandwidth(peer_id, bytes, duration, source);
+    controller.record_bandwidth(handle.peer_id(), 100_000, Duration::from_millis(500), BandwidthSource::Network);
+    assert_eq!(handle.peek_pending_decision().map(|d| d.target()), Some(VariantIndex::new(1)));
+}
 ```
 
 `AbrController::new` returns `Arc<Self>`. The controller is registered with multiple peers via `register(peer)`; dropping the returned `AbrHandle` unregisters the peer automatically.
 
-ABR decisions are pull-driven from peer activity through the downloader's existing run loop. Tick requests coalesce per peer. When a desired switch is held only by `min_switch_interval`, the controller records its exact eligibility deadline and that same downloader loop runs the canonical tick when it expires; no peer task or second decision path is created.
+Decisions run on the downloader's loop as peers make progress; the controller
+spawns no task of its own.
 
 ## Key Types
 

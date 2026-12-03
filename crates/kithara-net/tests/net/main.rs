@@ -9,6 +9,10 @@
 #[cfg(target_os = "android")]
 use kithara_test_dylib as _;
 
+mod client_contract;
 mod http_client;
-#[cfg(all(feature = "flash", not(target_arch = "wasm32")))]
+#[cfg(all(
+    not(target_arch = "wasm32"),
+    any(feature = "flash", not(feature = "client-host"), target_os = "android")
+))]
 mod supplied_transport;

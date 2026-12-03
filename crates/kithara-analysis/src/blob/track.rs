@@ -1,5 +1,6 @@
 use std::{num::NonZeroU32, ops::Range};
 
+use kithara_key::{KeyEstimate, Mode, MusicalKey, PitchClass};
 use kithara_platform::time::Duration;
 use kithara_signal::{CoverageRead, CoverageWrite, FrameSpan};
 use rangemap::RangeSet;
@@ -30,30 +31,29 @@ impl TrackAnalysis {
         writer.write_bool(self.is_settled());
         writer.write_coverage(self.coverage());
 
-        writer.write_str(self.fingerprint().waveform().unwrap_or_default())?;
-        writer.write_section(|out| {
-            if let Some(waveform) = self.waveform() {
-                waveform.write_to(out);
-            }
-        })?;
-
-        writer.write_str(self.fingerprint().beat().unwrap_or_default())?;
+        let fingerprint = self.fingerprint();
+        write_tagged(
+            &mut writer,
+            fingerprint.waveform(),
+            self.waveform(),
+            Waveform::write_to,
+        )?;
         let beat = self.beat();
-        writer.write_section(|out| {
-            if let Some(beat) = beat {
-                beat.artifact().write_to(out);
-            }
+        write_tagged(&mut writer, fingerprint.beat(), beat, |beat, out| {
+            beat.artifact().write_to(out);
         })?;
         writer.write_bool(beat.is_some_and(|beat| beat.state() == BeatState::Final));
         write_ranges(&mut writer, beat.map_or(&[], BeatSnapshot::unanalysed));
-        Ok(())
+        write_tagged(&mut writer, fingerprint.key(), self.key(), write_key)
     }
 }
 
-impl TryFrom<(&[u8], &AnalysisFingerprint)> for TrackAnalysis {
+impl TryFrom<&[u8]> for TrackAnalysis {
     type Error = BlobError;
 
-    fn try_from((bytes, active): (&[u8], &AnalysisFingerprint)) -> Result<Self, Self::Error> {
+    /// Read a snapshot as it was written: every artifact under the tag it
+    /// carries, whatever analyzers this build has.
+    fn try_from(bytes: &[u8]) -> Result<Self, Self::Error> {
         let mut reader = Reader::new(bytes);
         let version = reader.read_u32()?;
         if version != consts::TRACK_ANALYSIS_BYTES_VERSION {
@@ -62,7 +62,7 @@ impl TryFrom<(&[u8], &AnalysisFingerprint)> for TrackAnalysis {
                 expected: consts::TRACK_ANALYSIS_BYTES_VERSION,
             });
         }
-        RawTrackSnapshot::read(&mut reader)?.into_analysis(active)
+        Self::try_from(RawTrackSnapshot::read(&mut reader)?)
     }
 }
 
@@ -74,12 +74,17 @@ struct RawTrackSnapshot<'a> {
     revision: u64,
     settled: bool,
     coverage: RangeSet<u64>,
-    waveform_tag: String,
-    waveform_bytes: &'a [u8],
-    beat_tag: String,
-    grid_bytes: &'a [u8],
+    waveform: Tagged<'a>,
+    beat: Tagged<'a>,
     final_grid: bool,
     unanalysed: Vec<Range<u64>>,
+    key: Tagged<'a>,
+}
+
+/// An artifact's fingerprint tag and the section holding its bytes.
+struct Tagged<'a> {
+    tag: String,
+    bytes: &'a [u8],
 }
 
 impl<'a> RawTrackSnapshot<'a> {
@@ -90,12 +95,10 @@ impl<'a> RawTrackSnapshot<'a> {
         let revision = reader.read_u64()?;
         let settled = reader.read_bool()?;
         let coverage = reader.read_coverage()?;
-        let waveform_tag = reader.read_str()?;
-        let waveform_bytes = reader.read_section()?;
-        let beat_tag = reader.read_str()?;
-        let grid_bytes = reader.read_section()?;
-        let final_grid = reader.read_bool()?;
-        let unanalysed = read_ranges(reader)?;
+        let waveform = Tagged::read(reader)?;
+        let beat = Tagged::read(reader)?;
+        let (final_grid, unanalysed) = read_beat_state(reader, &beat)?;
+        let key = Tagged::read(reader)?;
         reader.finish()?;
         Ok(Self {
             token,
@@ -105,66 +108,91 @@ impl<'a> RawTrackSnapshot<'a> {
             revision,
             settled,
             coverage,
-            waveform_tag,
-            waveform_bytes,
-            beat_tag,
-            grid_bytes,
+            waveform,
+            beat,
             final_grid,
             unanalysed,
+            key,
         })
     }
+}
 
-    fn matching_artifacts(&self, active: &AnalysisFingerprint) -> Result<(bool, bool), BlobError> {
-        let waveform_ok = active
-            .waveform()
-            .is_some_and(|tag| self.waveform_tag == tag);
-        let beat_ok = active.beat().is_some_and(|tag| self.beat_tag == tag);
-        let empty = active.waveform().is_none()
-            && active.beat().is_none()
-            && self.waveform_tag.is_empty()
-            && self.beat_tag.is_empty()
-            && self.waveform_bytes.is_empty()
-            && self.grid_bytes.is_empty()
-            && !self.final_grid
-            && self.unanalysed.is_empty();
-        if !waveform_ok && !beat_ok && !empty {
-            return Err(BlobError::Fingerprint);
-        }
-        Ok((waveform_ok, beat_ok))
-    }
+impl TryFrom<RawTrackSnapshot<'_>> for TrackAnalysis {
+    type Error = BlobError;
 
-    fn into_analysis(self, active: &AnalysisFingerprint) -> Result<TrackAnalysis, BlobError> {
-        let (waveform_ok, beat_ok) = self.matching_artifacts(active)?;
-        let waveform = (waveform_ok && !self.waveform_bytes.is_empty())
-            .then(|| Waveform::try_from(self.waveform_bytes))
-            .transpose()
-            .map_err(|_| BlobError::Corrupt)?;
-        let grid = (beat_ok && !self.grid_bytes.is_empty())
-            .then(|| BeatArtifact::try_from(self.grid_bytes))
-            .transpose()
-            .map_err(|_| BlobError::Corrupt)?;
-        let state = if self.final_grid {
+    fn try_from(raw: RawTrackSnapshot<'_>) -> Result<Self, Self::Error> {
+        let state = if raw.final_grid {
             BeatState::Final
         } else {
             BeatState::Provisional
         };
+        let grid = raw
+            .beat
+            .decode(|bytes| BeatArtifact::try_from(bytes).map_err(|_| BlobError::Corrupt))?;
 
-        Ok(TrackAnalysis::builder()
-            .token(self.token.as_str().into())
-            .revision(self.revision)
-            .source_sample_rate(self.source_sample_rate)
-            .maybe_media_origin(self.media_origin)
-            .maybe_extent(self.extent)
-            .settled(self.settled)
-            .coverage(self.coverage)
-            .fingerprint(AnalysisFingerprint::new(
-                beat_ok.then_some(self.beat_tag.as_str()),
-                waveform_ok.then_some(self.waveform_tag.as_str()),
-            ))
-            .maybe_waveform(waveform)
-            .maybe_beat(grid.map(|grid| BeatSnapshot::new(grid, state, self.unanalysed)))
+        Ok(Self::builder()
+            .token(raw.token.as_str().into())
+            .revision(raw.revision)
+            .source_sample_rate(raw.source_sample_rate)
+            .maybe_media_origin(raw.media_origin)
+            .maybe_extent(raw.extent)
+            .settled(raw.settled)
+            .coverage(raw.coverage)
+            .maybe_waveform(
+                raw.waveform
+                    .decode(|bytes| Waveform::try_from(bytes).map_err(|_| BlobError::Corrupt))?,
+            )
+            .maybe_key(raw.key.decode(read_key)?)
+            .maybe_beat(grid.map(|grid| BeatSnapshot::new(grid, state, raw.unanalysed)))
+            .fingerprint(
+                AnalysisFingerprint::builder()
+                    .maybe_beat(raw.beat.tag())
+                    .maybe_waveform(raw.waveform.tag())
+                    .maybe_key(raw.key.tag())
+                    .build(),
+            )
             .build())
     }
+}
+
+impl<'a> Tagged<'a> {
+    fn read(reader: &mut Reader<'a>) -> Result<Self, BlobError> {
+        let tag = reader.read_str()?;
+        Ok(Self {
+            tag,
+            bytes: reader.read_section()?,
+        })
+    }
+
+    /// The tag this section was written under; an empty tag names none.
+    fn tag(&self) -> Option<&str> {
+        (!self.tag.is_empty()).then_some(self.tag.as_str())
+    }
+
+    /// The artifact this section holds; an empty section holds none.
+    fn decode<T>(
+        &self,
+        decode: impl FnOnce(&'a [u8]) -> Result<T, BlobError>,
+    ) -> Result<Option<T>, BlobError> {
+        (!self.bytes.is_empty())
+            .then_some(self.bytes)
+            .map(decode)
+            .transpose()
+    }
+}
+
+/// The final flag and unanalysed ranges of the beat artifact in `beat`. They
+/// belong to that artifact, so stating either without one is corrupt.
+fn read_beat_state(
+    reader: &mut Reader<'_>,
+    beat: &Tagged<'_>,
+) -> Result<(bool, Vec<Range<u64>>), BlobError> {
+    let final_grid = reader.read_bool()?;
+    let unanalysed = read_ranges(reader)?;
+    if beat.bytes.is_empty() && (final_grid || !unanalysed.is_empty()) {
+        return Err(BlobError::Corrupt);
+    }
+    Ok((final_grid, unanalysed))
 }
 
 fn read_source_axis(reader: &mut Reader<'_>) -> Result<(NonZeroU32, Option<Duration>), BlobError> {
@@ -179,6 +207,43 @@ fn read_source_axis(reader: &mut Reader<'_>) -> Result<(NonZeroU32, Option<Durat
         source_sample_rate,
         has_origin.then(|| Duration::new(origin_secs, origin_nanos)),
     ))
+}
+
+/// An artifact's fingerprint tag, then a section holding the artifact when
+/// there is one.
+fn write_tagged<T>(
+    writer: &mut Writer<'_>,
+    tag: Option<&str>,
+    artifact: Option<T>,
+    write: impl FnOnce(T, &mut Vec<u8>),
+) -> Result<(), BlobError> {
+    writer.write_str(tag.unwrap_or_default())?;
+    writer.write_section(|out| {
+        if let Some(artifact) = artifact {
+            write(artifact, out);
+        }
+    })
+}
+
+fn write_key(estimate: KeyEstimate, out: &mut Vec<u8>) {
+    let mut writer = Writer::new(out);
+    let key = estimate.key();
+    writer.write_u8(key.tonic.semitone());
+    writer.write_bool(key.mode == Mode::Minor);
+    writer.write_f32(estimate.strength());
+}
+
+fn read_key(bytes: &[u8]) -> Result<KeyEstimate, BlobError> {
+    let mut reader = Reader::new(bytes);
+    let tonic = PitchClass::try_from(reader.read_u8()?).map_err(|_| BlobError::Corrupt)?;
+    let mode = if reader.read_bool()? {
+        Mode::Minor
+    } else {
+        Mode::Major
+    };
+    let strength = reader.read_f32()?;
+    reader.finish()?;
+    KeyEstimate::new(MusicalKey { mode, tonic }, strength).ok_or(BlobError::Corrupt)
 }
 
 fn write_ranges(writer: &mut Writer<'_>, ranges: &[Range<u64>]) {
@@ -202,20 +267,23 @@ fn read_ranges(reader: &mut Reader<'_>) -> Result<Vec<Range<u64>>, BlobError> {
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroU32;
+    use std::num::{NonZeroU32, NonZeroU64};
 
     use kithara_test_utils::kithara;
     use rangemap::RangeSet;
 
     use super::*;
-    use crate::artifact::FitRegion;
+    use crate::{Bucket, artifact::FitRegion};
 
     fn fingerprint(wave: &str, beat: &str) -> AnalysisFingerprint {
-        AnalysisFingerprint::new(Some(beat), Some(wave))
+        AnalysisFingerprint::builder()
+            .beat(beat)
+            .waveform(wave)
+            .build()
     }
 
     fn active() -> AnalysisFingerprint {
-        fingerprint("wave:native:max1500:v1", consts::BEAT_TAG)
+        fingerprint("wave:fold1:v3", consts::BEAT_TAG)
     }
 
     fn rate() -> NonZeroU32 {
@@ -223,8 +291,8 @@ mod tests {
     }
 
     fn wave() -> Waveform {
-        Waveform::try_from([1, 0, 0, 0, 0, 0, 0, 63, 0, 0, 0, 63, 0, 0, 0, 63].as_slice())
-            .expect("hand-built blob is valid")
+        Waveform::try_new(vec![Bucket::new([0.5; 4], [0.5; 4])], NonZeroU64::MIN)
+            .expect("hand-built buckets are valid")
     }
 
     fn grid() -> BeatArtifact {
@@ -234,6 +302,28 @@ mod tests {
             vec![(0, Some(0.9)), (40_000, None)],
             vec![FitRegion::new(0, 40_000, 1.01)],
         )
+    }
+
+    /// Eight beats half a second apart, so the artifact states a grid.
+    fn steady_grid() -> BeatArtifact {
+        BeatArtifact::new(
+            consts::BPM,
+            (0..8)
+                .map(|beat| (beat * consts::PERIOD_44_1, Some(0.8)))
+                .collect(),
+            vec![(0, Some(0.7)), (4 * consts::PERIOD_44_1, Some(0.6))],
+        )
+    }
+
+    fn a_minor() -> KeyEstimate {
+        KeyEstimate::new(
+            MusicalKey {
+                tonic: PitchClass::A,
+                mode: Mode::Minor,
+            },
+            0.875,
+        )
+        .expect("a fixture strength is in range")
     }
 
     fn analysis(
@@ -274,15 +364,19 @@ mod tests {
         bytes
     }
 
+    fn decode(bytes: &[u8]) -> Result<TrackAnalysis, BlobError> {
+        TrackAnalysis::try_from(bytes)
+    }
+
     #[kithara::test]
-    fn frozen_v5_and_v7_fixtures_are_cache_misses() {
-        let active = fingerprint("wave:v1", "beat:v1");
+    fn frozen_v5_v7_and_v8_fixtures_are_refused() {
         for (bytes, version) in [
             (consts::V5_FIXTURE, 0x4b41_0005),
             (consts::V7_FIXTURE, 0x4b41_0007),
+            (consts::V8_FIXTURE, 0x4b41_0008),
         ] {
             assert!(matches!(
-                TrackAnalysis::try_from((bytes, &active)),
+                decode(bytes),
                 Err(BlobError::Version {
                     found,
                     expected: consts::TRACK_ANALYSIS_BYTES_VERSION,
@@ -292,11 +386,10 @@ mod tests {
     }
 
     #[kithara::test]
-    fn frozen_v8_fixture_decodes_and_reencodes_identically() {
-        let active = fingerprint("wave:v1", "beat:v1");
-        let decoded = TrackAnalysis::try_from((consts::V8_FIXTURE, &active)).expect("v8 decodes");
+    fn frozen_v9_fixture_decodes_and_reencodes_identically() {
+        let decoded = decode(consts::V9_FIXTURE).expect("v9 decodes");
 
-        assert_eq!(decoded.token().as_str(), "golden-v8");
+        assert_eq!(decoded.token().as_str(), "golden-v9");
         assert_eq!(decoded.source_sample_rate().get(), 44_100);
         assert_eq!(
             decoded.media_origin(),
@@ -309,49 +402,156 @@ mod tests {
             decoded.coverage().iter().collect::<Vec<_>>(),
             [&(0..100), &(200..250)]
         );
-        assert_eq!(decoded.fingerprint(), &active);
+        assert_eq!(
+            decoded.fingerprint(),
+            &AnalysisFingerprint::builder()
+                .beat("beat:v1")
+                .waveform("wave:v1")
+                .key("key:v1")
+                .build()
+        );
         assert!(decoded.waveform().is_none());
         assert!(decoded.beat().is_none());
+        assert_eq!(decoded.key(), Some(a_minor()));
 
         let mut encoded = Vec::new();
-        decoded.write_to(&mut encoded).expect("v8 re-encodes");
-        assert_eq!(encoded.as_slice(), consts::V8_FIXTURE);
+        decoded.write_to(&mut encoded).expect("v9 re-encodes");
+        assert_eq!(encoded.as_slice(), consts::V9_FIXTURE);
+    }
+
+    /// A reader keeps no analyzer of its own: a density, a beat model and a
+    /// key estimator it never ran are read as the writer tagged them.
+    #[kithara::test]
+    fn a_document_reads_every_artifact_under_the_tag_it_carries() {
+        let span = NonZeroU64::new(10 * 441).expect("ten windows span frames");
+        let waveform = Waveform::try_new(
+            vec![
+                Bucket::new([0.25, 0.5, 0.75, 0.5], [0.25, 0.5, 0.75, 0.5]),
+                Bucket::new([0.5, 0.25, 0.125, 0.25], [0.5, 0.25, 0.125, 0.25]),
+            ],
+            span,
+        )
+        .expect("hand-built buckets are valid");
+        let tags = AnalysisFingerprint::builder()
+            .waveform("wave:fold10:v2")
+            .beat("beat:nn:a-model-no-build-embeds:v1")
+            .key("key:another-estimator:v1")
+            .build();
+        let mut coverage = RangeSet::new();
+        coverage.insert(0..8 * consts::PERIOD_44_1);
+        let want = TrackAnalysis::builder()
+            .media_origin(Duration::new(0, 25_056_689))
+            .token(consts::TRACK_TOKEN.into())
+            .revision(4)
+            .source_sample_rate(rate())
+            .extent(8 * consts::PERIOD_44_1)
+            .settled(true)
+            .coverage(coverage)
+            .fingerprint(tags.clone())
+            .waveform(waveform.clone())
+            .beat(BeatSnapshot::new(
+                steady_grid(),
+                BeatState::Final,
+                Vec::new(),
+            ))
+            .key(a_minor())
+            .build();
+
+        let got = decode(&encode(&want)).expect("a document decodes");
+
+        assert_eq!(got.fingerprint(), &tags);
+        assert_eq!(got.source_sample_rate(), want.source_sample_rate());
+        assert_eq!(got.media_origin(), want.media_origin());
+        assert_eq!(got.extent(), want.extent());
+        assert_eq!(got.coverage(), want.coverage());
+        assert!(got.is_complete());
+        let got_waveform = got.waveform().expect("the waveform is read");
+        assert_eq!(got_waveform.span_frames(), span);
+        assert_eq!(got_waveform, &waveform);
+        assert_eq!(got.beat().map(BeatSnapshot::artifact), Some(&steady_grid()));
+        assert_eq!(got.beat().map(BeatSnapshot::state), Some(BeatState::Final));
+        assert!(want.grid().is_some(), "the fixture states a grid");
+        assert_eq!(got.grid(), want.grid());
+        assert_eq!(got.key(), Some(a_minor()));
     }
 
     #[kithara::test]
-    fn stale_fingerprint_is_a_miss() {
-        assert!(matches!(
-            TrackAnalysis::try_from((
-                &encode(&analysis(Some(grid()), Some(wave()), 1))[..],
-                &fingerprint("other-wave", "other-beat"),
-            )),
-            Err(BlobError::Fingerprint)
-        ));
-
-        let empty = TrackAnalysis::builder()
-            .token("empty-fingerprint".into())
-            .revision(1)
+    fn a_beat_and_key_document_reads_without_a_waveform() {
+        let want = TrackAnalysis::builder()
+            .media_origin(Duration::ZERO)
+            .token(consts::TRACK_TOKEN.into())
+            .revision(2)
             .source_sample_rate(rate())
+            .extent(8 * consts::PERIOD_44_1)
+            .settled(true)
+            .fingerprint(
+                AnalysisFingerprint::builder()
+                    .beat(consts::BEAT_TAG)
+                    .key("key:test:v1")
+                    .build(),
+            )
+            .beat(BeatSnapshot::new(
+                steady_grid(),
+                BeatState::Final,
+                Vec::new(),
+            ))
+            .key(a_minor())
             .build();
-        let bytes = encode(&empty);
-        for final_grid in [false, true] {
-            let mut inconsistent = bytes[..bytes.len() - 9].to_vec();
-            let mut writer = Writer::new(&mut inconsistent);
-            writer.write_bool(final_grid);
-            write_ranges(
-                &mut writer,
-                if final_grid {
-                    &[]
-                } else {
-                    &[Range { start: 0, end: 1 }]
-                },
+
+        let got = decode(&encode(&want)).expect("a document decodes");
+
+        assert!(got.waveform().is_none());
+        assert_eq!(got.fingerprint().waveform(), None);
+        assert!(got.grid().is_some(), "the beat artifact states a grid");
+        assert_eq!(got.key(), Some(a_minor()));
+    }
+
+    #[kithara::test]
+    fn a_settled_document_with_a_coverage_gap_reads_as_incomplete() {
+        let mut coverage = RangeSet::new();
+        coverage.insert(0..400);
+        coverage.insert(600..1_000);
+        let want = TrackAnalysis::builder()
+            .token(consts::TRACK_TOKEN.into())
+            .revision(5)
+            .source_sample_rate(rate())
+            .extent(1_000)
+            .settled(true)
+            .coverage(coverage)
+            .fingerprint(active())
+            .waveform(wave())
+            .build();
+
+        let got = decode(&encode(&want)).expect("a document decodes");
+
+        assert!(got.is_settled());
+        assert!(!got.is_complete());
+        assert_eq!(
+            got.missing(),
+            vec![Range {
+                start: 400,
+                end: 600
+            }]
+        );
+        assert_eq!(got.missing(), want.missing());
+    }
+
+    #[kithara::test]
+    fn a_foreign_version_and_a_truncated_document_are_refused() {
+        let bytes = encode(&analysis(Some(grid()), Some(wave()), 1));
+        let mut foreign = bytes.clone();
+        foreign[..4].copy_from_slice(&(consts::TRACK_ANALYSIS_BYTES_VERSION + 1).to_le_bytes());
+        assert!(matches!(
+            decode(&foreign),
+            Err(BlobError::Version { found, expected })
+                if found == consts::TRACK_ANALYSIS_BYTES_VERSION + 1
+                    && expected == consts::TRACK_ANALYSIS_BYTES_VERSION
+        ));
+        for cut in [1, 4, bytes.len() / 2] {
+            assert!(
+                matches!(decode(&bytes[..bytes.len() - cut]), Err(BlobError::Corrupt)),
+                "a document cut {cut} bytes short"
             );
-            assert!(matches!(
-                TrackAnalysis::try_from(
-                    (inconsistent.as_slice(), &AnalysisFingerprint::default(),)
-                ),
-                Err(BlobError::Fingerprint)
-            ));
         }
     }
 
@@ -396,8 +596,7 @@ mod tests {
             analysis(Some(grid()), None, 0),
             empty,
         ] {
-            let bytes = encode(&want);
-            let got = TrackAnalysis::try_from((&bytes[..], want.fingerprint())).expect("decodes");
+            let got = decode(&encode(&want)).expect("decodes");
 
             assert_eq!(got.token(), want.token());
             assert_eq!(got.source_sample_rate(), want.source_sample_rate());
@@ -408,10 +607,7 @@ mod tests {
             assert_eq!(got.revision(), want.revision());
             assert_eq!(got.is_settled(), want.is_settled());
             assert_eq!(got.fingerprint(), want.fingerprint());
-            assert_eq!(
-                got.waveform().map(Waveform::buckets),
-                want.waveform().map(Waveform::buckets)
-            );
+            assert_eq!(got.waveform(), want.waveform());
             assert_eq!(
                 got.beat().map(BeatSnapshot::artifact),
                 want.beat().map(BeatSnapshot::artifact)
@@ -458,12 +654,38 @@ mod tests {
             let mut corrupt = bytes.clone();
             corrupt[offset] = 0xff;
             assert!(
-                matches!(
-                    TrackAnalysis::try_from((&corrupt[..], &active())),
-                    Err(BlobError::Corrupt)
-                ),
+                matches!(decode(&corrupt), Err(BlobError::Corrupt)),
                 "{name}"
             );
+        }
+    }
+
+    /// A final flag or unanalysed ranges belong to a beat artifact, so a
+    /// snapshot stating either without one is corrupt.
+    #[kithara::test]
+    fn beat_state_without_a_beat_artifact_is_corrupt() {
+        let empty = TrackAnalysis::builder()
+            .token("empty-fingerprint".into())
+            .revision(1)
+            .source_sample_rate(rate())
+            .build();
+        let bytes = encode(&empty);
+        let tail = 1 + 8 + 4 + 8;
+        for final_grid in [false, true] {
+            let mut inconsistent = bytes[..bytes.len() - tail].to_vec();
+            let mut writer = Writer::new(&mut inconsistent);
+            writer.write_bool(final_grid);
+            write_ranges(
+                &mut writer,
+                if final_grid {
+                    &[]
+                } else {
+                    &[Range { start: 0, end: 1 }]
+                },
+            );
+            writer.write_str("").expect("an empty tag fits");
+            writer.write_len(0);
+            assert!(matches!(decode(&inconsistent), Err(BlobError::Corrupt)));
         }
     }
 
@@ -482,8 +704,7 @@ mod tests {
                 .beat(BeatSnapshot::new(grid(), BeatState::Final, Vec::new()))
                 .fingerprint(active())
                 .build();
-            let bytes = encode(&want);
-            let back = TrackAnalysis::try_from((&bytes[..], &active())).expect("v8 decodes");
+            let back = decode(&encode(&want)).expect("the blob decodes");
             assert_eq!(back.media_origin(), origin);
             assert_eq!(
                 back.beat().expect("raw markers survive").artifact(),
@@ -504,10 +725,7 @@ mod tests {
             bytes[origin_flag] = u8::from(present);
             bytes[origin_flag + 1..origin_flag + 9].copy_from_slice(&seconds.to_le_bytes());
             bytes[origin_flag + 9..origin_flag + 13].copy_from_slice(&nanos.to_le_bytes());
-            assert!(matches!(
-                TrackAnalysis::try_from((&bytes[..], &active())),
-                Err(BlobError::Corrupt)
-            ));
+            assert!(matches!(decode(&bytes), Err(BlobError::Corrupt)));
         }
     }
 }

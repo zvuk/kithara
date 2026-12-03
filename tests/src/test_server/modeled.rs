@@ -6,9 +6,53 @@ use axum::{
 };
 use bytes::Bytes;
 use futures::{StreamExt, future::poll_fn, stream};
-use kithara::net::{HttpBody, HttpTransport, NetError};
+use kithara::{
+    download::{Downloader, DownloaderConfig},
+    net::{HttpBody, HttpClient, HttpTransport, NetError, NetOptions},
+    platform::tokio::runtime::Handle,
+};
+use kithara_test_utils::cancel_token;
 use tower_service::Service;
 use url::{Origin, Url};
+
+/// An ad-hoc test router served in memory, so its requests stay on the test
+/// clock instead of crossing a loopback socket.
+pub struct ModeledServer {
+    router: Router,
+    base_url: Url,
+}
+
+impl ModeledServer {
+    /// Serve `router` under a fixed test origin.
+    #[must_use]
+    pub fn new(router: Router) -> Self {
+        Self {
+            router,
+            base_url: Url::parse("http://modeled.test/").expect("valid modeled origin"),
+        }
+    }
+
+    /// Build a URL for `path` under this server.
+    #[must_use]
+    pub fn url(&self, path: &str) -> Url {
+        self.base_url.join(path).expect("join modeled URL path")
+    }
+
+    /// Download through this router with the default HTTP policy.
+    #[must_use]
+    pub fn downloader(&self) -> Downloader {
+        let client = HttpClient::new_with_transport(
+            NetOptions::default(),
+            Transport::new(self.router.clone(), self.base_url.origin()),
+            cancel_token(),
+        );
+        Downloader::new(
+            DownloaderConfig::for_client(client)
+                .runtime(Handle::current())
+                .build(),
+        )
+    }
+}
 
 pub(super) struct Transport {
     router: Router,
@@ -200,8 +244,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "flash")]
-    #[kithara::test(tokio, flash(true))]
+    #[kithara::test(tokio, feature = "flash")]
     #[case::completes(Duration::from_secs(3), false)]
     #[case::times_out(Duration::from_millis(500), true)]
     async fn router_delay_obeys_virtual_inactivity(
@@ -268,6 +311,34 @@ mod tests {
     }
 
     #[kithara::test(tokio)]
+    async fn wait_until_body_pending_wakes_on_arrival_and_returns_when_already_pending() {
+        let helper = TestServerHelper::for_server(
+            TestServerState::new(),
+            Url::parse("http://fixture.invalid").unwrap(),
+        );
+        let handle = helper.register_behavior(FixtureBehavior {
+            content: Content::StaticBytes {
+                bytes: Arc::new(b"0123456789".to_vec()),
+                content_type: None,
+            },
+            delivery: Delivery::Gated { after_bytes: 0 },
+        });
+        let client = helper.modeled_client(options(Duration::from_secs(3)), cancel_token());
+        let mut wait = std::pin::pin!(handle.wait_until_body_pending());
+        assert!(futures::poll!(wait.as_mut()).is_pending());
+
+        let mut body = client.stream(handle.url(), None).await.unwrap();
+        assert!(futures::poll!(body.next()).is_pending());
+
+        wait.await;
+        assert_eq!(handle.body_pending(), 1);
+        handle.wait_until_body_pending().await;
+
+        drop(body);
+        assert_eq!(handle.body_pending(), 0);
+    }
+
+    #[kithara::test(tokio)]
     async fn modeled_transport_refuses_other_origins() {
         let helper = TestServerHelper::for_server(
             TestServerState::new(),
@@ -308,8 +379,7 @@ mod tests {
         assert_eq!(gate.requested(), 1);
     }
 
-    #[cfg(feature = "flash")]
-    #[kithara::test(tokio, flash(true))]
+    #[kithara::test(tokio, feature = "flash")]
     #[case::real_first(true)]
     #[case::modeled_first(false)]
     async fn pending_real_body_keeps_shared_clock_pacing(#[case] real_first: bool) {
@@ -413,13 +483,12 @@ mod tests {
             .cancel(cancel.child())
             .initial_abr_mode(kithara::abr::AbrMode::manual(0))
             .build();
-        let config = TrackConfig::for_audio(
+        let config = (
             AudioConfig::<Hls<_>>::for_stream(hls)
                 .cancel(cancel.clone())
                 .build(),
-        )
-        .block_on_underrun(true)
-        .build();
+            TrackConfig::builder().block_on_underrun(true).build(),
+        );
         let modeled = helper.modeled_client(options(Duration::from_secs(3)), cancel_token());
         let mut loading = Box::pin(crate::mock::load_audio(&worker, config));
         let mut delayed = Box::pin(modeled.get_bytes(delayed_fixture.segment_url(0, 0), None));

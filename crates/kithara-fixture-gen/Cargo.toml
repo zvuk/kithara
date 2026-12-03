@@ -13,13 +13,13 @@ publish = false
 # a build that enables none registers only the synthetic PCM they all build on.
 encoded = ["wav", "dep:opus"]
 # Packages its own segments from synthetic PCM; it fetches nothing.
-hls = ["dep:aes", "dep:cbc", "dep:hex", "dep:rayon", "packaged"]
+hls = ["dep:aes", "dep:cbc", "dep:ffmpeg-next", "dep:hex", "dep:rayon", "packaged"]
 hls-inputs = ["hls"]
 # The verified download and the playlist hydrator are one transport module, so
 # the two fetching families ship together. `rhythm` then analyses each
 # downloaded track, as it does every whole audio track.
 library = ["dep:sha2", "remote", "rhythm"]
-packaged = ["dep:kithara-bufpool", "wav"]
+packaged = ["dep:kithara-bufpool", "dep:kithara-signal", "wav"]
 # Everything that reaches the network at build time: the HTTP client, the
 # playlist hydrator, and the one build outcome only a fetch can produce.
 remote = ["dep:bytes", "dep:hls_m3u8", "dep:kithara-drm", "dep:rayon", "dep:reqwest", "dep:url", "hls"]
@@ -53,8 +53,8 @@ kithara-platform = { workspace = true, features = ["tokio-process"] }
 kithara-resampler = { workspace = true, features = ["resample-rubato"], optional = true }
 kithara-signal = { workspace = true, optional = true }
 kithara-stream = { workspace = true, features = ["client-reqwest", "tls-rustls"] }
-kithara-test-macros = { workspace = true }
-kithara-test-utils = { workspace = true, optional = true }
+kithara-test-macros = { features = ["test"], workspace = true }
+kithara-test-utils = { features = ["test"], workspace = true, optional = true }
 
 aes = { workspace = true, optional = true }
 bytes = { workspace = true, optional = true }
@@ -63,6 +63,7 @@ cochlea-render = { workspace = true, optional = true }
 cochlea-score = { workspace = true, optional = true }
 delegate = { workspace = true }
 derive_more = { workspace = true }
+ffmpeg-next = { workspace = true, optional = true }
 futures-lite = { workspace = true, optional = true }
 hex = { workspace = true, optional = true }
 hls_m3u8 = { workspace = true, optional = true }
@@ -82,7 +83,7 @@ url = { workspace = true, optional = true }
 # The playlist hydrator's tests serve a local playlist; `library` is the one
 # family that carries the hydrator, so the tests turn it on for themselves.
 kithara-fixture-gen = { path = ".", features = ["library"] }
-kithara-test-utils = { workspace = true, features = ["client-reqwest", "tls-rustls"] }
+kithara-test-utils = { workspace = true, features = ["test", "client-reqwest", "temp-dir", "tls-rustls"] }
 
 tempfile = { workspace = true }
 tiny_http = { workspace = true }

@@ -4,10 +4,14 @@
 //! API.
 
 #[cfg(all(feature = "masonry", feature = "capture"))]
+mod artwork;
+#[cfg(all(feature = "masonry", feature = "capture"))]
 mod census;
 #[cfg(all(feature = "masonry", feature = "capture"))]
 mod immediate;
 mod layout;
+#[cfg(all(feature = "masonry", feature = "capture"))]
+mod scroll;
 #[cfg(all(feature = "masonry", feature = "capture"))]
 mod shared;
 #[cfg(all(feature = "masonry", feature = "capture"))]

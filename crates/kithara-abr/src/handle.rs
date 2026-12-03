@@ -189,8 +189,7 @@ impl AbrHandle {
             .controller
             .peer_entry(self.inner.peer_id)
             .and_then(|e| e.peer_weak.upgrade())
-            .map(|peer| peer.variants())
-            .unwrap_or_default()
+            .map_or_else(Default::default, |peer| peer.variants())
     }
 
     /// Attach the track-scoped event bus. Stored directly on the handle;
@@ -329,7 +328,7 @@ mod tests {
         )))
     }
 
-    #[kithara::test(tokio)]
+    #[kithara::test(miri, tokio)]
     async fn handle_observes_legacy_publication_from_the_state_owner() {
         let controller = AbrController::with_estimator(
             settings_fast(),
@@ -364,7 +363,7 @@ mod tests {
         assert_eq!(state.current_variant_index(), VariantIndex::new(2));
     }
 
-    #[kithara::test(tokio)]
+    #[kithara::test(miri, tokio)]
     async fn handle_observes_exact_publication_from_the_state_owner() {
         let controller = AbrController::with_estimator(
             settings_fast(),

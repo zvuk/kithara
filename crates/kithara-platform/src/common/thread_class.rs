@@ -144,8 +144,7 @@ mod tests {
             .expect("a stat line carries the nice value")
     }
 
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    #[kithara::test(native)]
+    #[kithara::test(native, platform = [linux, android])]
     fn an_audio_feed_thread_runs_at_the_nice_value_the_os_granted() {
         let (answer, nice) = on_fresh_thread(ThreadClass::AudioFeed, nice);
 
@@ -171,8 +170,7 @@ mod tests {
         class
     }
 
-    #[cfg(target_vendor = "apple")]
-    #[kithara::test(native)]
+    #[kithara::test(native, platform = apple)]
     fn an_audio_feed_thread_runs_at_the_user_interactive_qos_class() {
         let (answer, class) = on_fresh_thread(ThreadClass::AudioFeed, qos);
 

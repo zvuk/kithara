@@ -1,4 +1,4 @@
-use keyring_core::sample::Store;
+use keyring_core::mock::Store;
 use kithara::{
     assets::{AssetStore, FlushHub, FlushPolicy, StorageBackend},
     audio::{AudioDecoderConfig, DecoderResamplerSettings},
@@ -19,7 +19,7 @@ use kithara_app::{
     config::{AppConfig, AppDrm},
     document::Config,
     plugins,
-    pools::{AppPools, PoolsSection, build as app_pools},
+    pools::{AppPools, Pools, PoolsSection, build as app_pools},
     secret,
 };
 use kithara_app_library::{Environment, Secrets};
@@ -79,7 +79,7 @@ impl LazyAppQueueFixture {
     }
 
     pub async fn get(&self) -> &AppQueueFixture {
-        self.0.get_or_init(insecure_app_queue).await
+        self.0.get_or_init(|| live_app_queue(prod_document())).await
     }
 }
 
@@ -89,15 +89,28 @@ pub fn prod_document() -> Config {
     Config::load(None, None).expect("the production configuration loads")
 }
 
-/// Build a product offline queue for tests that reach insecure HTTP fixtures.
-pub async fn insecure_app_queue() -> AppQueueFixture {
-    app_queue(prod_document()).await
+/// Build a product queue fixture whose network client sends requests over the network.
+pub async fn live_app_queue(document: Config) -> AppQueueFixture {
+    build_app_queue(document, |net, pools, cancel| {
+        HttpClient::new(net, pools.clone(), cancel)
+    })
+    .await
 }
 
 pub async fn app_queue(document: Config) -> AppQueueFixture {
+    build_app_queue(document, |net, _pools, cancel| {
+        crate::test_server::TestServerHelper::shared_client(net, cancel)
+    })
+    .await
+}
+
+async fn build_app_queue<F>(document: Config, make_client: F) -> AppQueueFixture
+where
+    F: FnOnce(NetOptions, &Pools, CancelToken) -> HttpClient,
+{
     let pools = app_pools(&PoolsSection::default()).expect("build app pool region");
     let net = NetOptions::builder().is_insecure(true).build();
-    let client = HttpClient::new(net, pools.clone(), CancelToken::never());
+    let client = make_client(net, &pools, CancelToken::never());
     let downloader = Downloader::new({
         let config = DownloaderConfig::for_client(client.clone());
         #[cfg(not(target_arch = "wasm32"))]

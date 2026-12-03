@@ -1,9 +1,10 @@
-use crate::render::{WaveBucket, WaveformView};
+use crate::render::{WaveBands, WaveBucket, WaveformView};
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct WaveformData {
     pub(crate) beats: Box<[f32]>,
     pub(crate) buckets: Box<[WaveBucket]>,
+    pub(crate) bands: WaveBands,
     pub(crate) cues: Box<[f32]>,
     pub(crate) downbeats: Box<[f32]>,
     /// Track fractions the analysis has not covered.
@@ -16,6 +17,7 @@ impl From<WaveformView<'_>> for WaveformData {
     fn from(view: WaveformView<'_>) -> Self {
         Self {
             buckets: view.buckets.to_vec().into_boxed_slice(),
+            bands: view.bands,
             revision: view.revision,
             beats: view.beats.to_vec().into_boxed_slice(),
             downbeats: view.downbeats.to_vec().into_boxed_slice(),
@@ -33,6 +35,7 @@ pub(crate) struct OverlayData {
     pub(crate) badge: String,
     pub(crate) bpm: String,
     pub(crate) key: String,
+    pub(crate) key_color: Option<crate::skin::ColorRole>,
     pub(crate) remain: String,
     pub(crate) title: String,
 }

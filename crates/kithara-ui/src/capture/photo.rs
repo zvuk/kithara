@@ -1,11 +1,9 @@
-use std::borrow::Cow;
-
 use futures_lite::future::block_on;
 use iced::{
     Element, Pixels, Size, Theme,
     advanced::{
         clipboard,
-        graphics::{Shell, Viewport, text::font_system},
+        graphics::{Shell, Viewport, color::GAMMA_CORRECTION},
         mouse::Cursor,
         renderer::Style,
     },
@@ -23,7 +21,7 @@ use iced_wgpu::{
 use kithara_ui_capture::Geometry;
 use num_traits::cast::AsPrimitive;
 
-use crate::iced::fonts::{FONT_BYTES, SANS};
+use crate::iced::fonts::{SANS, load_once};
 
 /// Photographs a page through iced with no window and no display.
 ///
@@ -39,16 +37,9 @@ impl Photographer {
     /// texture rather than into a surface.
     ///
     /// # Errors
-    /// Fails when the machine offers no wgpu adapter or device, which is a
-    /// machine without a graphics device rather than a defect.
+    /// Returns an error for a poisoned font lock or an unavailable wgpu device.
     pub fn new() -> Result<Self, String> {
-        let mut fonts = font_system()
-            .write()
-            .map_err(|error| format!("iced font system lock: {error}"))?;
-        for bytes in FONT_BYTES {
-            fonts.load_font(Cow::Borrowed(bytes));
-        }
-        drop(fonts);
+        load_once()?;
 
         let instance = Instance::new(&InstanceDescriptor {
             backends: Backends::PRIMARY,
@@ -58,14 +49,12 @@ impl Photographer {
             .map_err(|error| format!("no wgpu adapter: {error}"))?;
         let (device, queue) = block_on(adapter.request_device(&DeviceDescriptor::default()))
             .map_err(|error| format!("no wgpu device: {error}"))?;
-        let engine = Engine::new(
-            &adapter,
-            device,
-            queue,
-            TextureFormat::Rgba8UnormSrgb,
-            None,
-            Shell::headless(),
-        );
+        let format = if GAMMA_CORRECTION {
+            TextureFormat::Rgba8UnormSrgb
+        } else {
+            TextureFormat::Rgba8Unorm
+        };
+        let engine = Engine::new(&adapter, device, queue, format, None, Shell::headless());
         Ok(Self {
             renderer: FallbackRenderer::Primary(WgpuRenderer::new(engine, SANS, Pixels(14.0))),
         })
@@ -94,7 +83,7 @@ impl Photographer {
         );
         let mut ui = UserInterface::build(element, logical, Cache::default(), &mut self.renderer);
         drop(ui.update(
-            &[],
+            &[iced::Event::Window(iced::window::Event::Rescaled(scale))],
             Cursor::Unavailable,
             &mut self.renderer,
             &mut clipboard::Null,

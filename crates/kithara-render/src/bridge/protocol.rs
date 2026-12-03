@@ -2,13 +2,16 @@ use std::fmt;
 
 use kithara_audio::TrackFailureKind;
 use kithara_command::{Protocol, Seq, Target};
-use kithara_effects::{GainDb, eq::EqLayout};
+use kithara_derive::Ranged;
+use kithara_effects::{DeckEffect, FxParamChange, GainDb, eq::EqLayout};
 use kithara_events::TrackId;
 use kithara_platform::time::Duration;
-use kithara_signal::{SegmentId, SessionFrame};
+use kithara_signal::{FrameCount, SegmentId, SessionFrame};
 
-use super::{DeckMixSettingsChange, SlotBinding, SlotGainProgram, SlotMark};
-use crate::{CrossfadeSettings, rt::track::PlayerResource};
+use super::{
+    DeckMixSettingsChange, DeckParameter, DeckProgram, SlotBinding, SlotGainProgram, SlotMark,
+};
+use crate::{CrossfadeSettings, PcmPacket, PcmReceiver};
 
 /// One scoped deck's commands, clock and verdicts.
 #[derive(Debug)]
@@ -51,12 +54,53 @@ impl Target for Slot {
 /// A whole-batch refusal, before any part changes the deck.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DeckRefusal {
-    Occupied { slot: Slot },
-    Empty { slot: Slot },
-    Outdated { slot: Slot },
+    Occupied {
+        slot: Slot,
+    },
+    Empty {
+        slot: Slot,
+    },
+    Outdated {
+        slot: Slot,
+    },
     Deferral,
+    /// The timed batch cannot continue this source.
+    SourceContinuation {
+        slot: Slot,
+    },
+    /// The staged source does not cover the sounding media coordinate.
+    SourceRange {
+        slot: Slot,
+    },
+    /// Retained PCM does not support the sounding track's advance across the cut.
+    SourceMotion {
+        slot: Slot,
+    },
     AxisRestarted,
-    Eq(kithara_dsp::filter::FilterError),
+    /// A part names an FX unit the deck was not built with.
+    MissingFxUnit {
+        unit: usize,
+    },
+    /// A part changes a parameter the effect in `unit` does not have or cannot
+    /// take.
+    RefusedFxParam {
+        unit: usize,
+    },
+    EqLayoutCapacity,
+    /// An installed effect declares more parameters than the deck has program
+    /// room for in each unit.
+    FxParamCapacity {
+        unit: usize,
+    },
+    ParameterOutdated {
+        parameter: DeckParameter,
+    },
+    ParameterUnavailable {
+        parameter: DeckParameter,
+    },
+    ProgramClock {
+        parameter: DeckParameter,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -87,7 +131,7 @@ pub enum DeckPart {
     Attach {
         slot: Slot,
         item_id: TrackId,
-        pcm: Box<PlayerResource>,
+        pcm: Box<PcmReceiver>,
         segment: SegmentId,
     },
     Detach {
@@ -113,12 +157,18 @@ pub enum DeckPart {
     Replace {
         slot: Slot,
         item_id: TrackId,
-        pcm: Box<PlayerResource>,
+        pcm: Box<PcmReceiver>,
         segment: SegmentId,
     },
     Chain {
         from: Slot,
         to: Slot,
+    },
+    /// Aligns an equivalent source to the sounding one before the batch starts it.
+    ContinueSource {
+        from: Slot,
+        to: Slot,
+        window: FrameCount,
     },
     /// Sets the clock of the track seated in `slot`; an empty slot ignores it.
     Clock {
@@ -127,6 +177,12 @@ pub enum DeckPart {
     },
     Mix(DeckMixSettingsChange),
     Eq(DeckEqChange),
+    Fx(DeckFxChange),
+    Program {
+        epoch: kithara_signal::SessionEpoch,
+        authority: Option<Seq>,
+        program: DeckProgram,
+    },
     GainProgram {
         slot: Slot,
         binding: SlotBinding,
@@ -138,21 +194,82 @@ pub enum DeckPart {
 
 /// Owning values travel back in their receipt, never dropped by the mixer.
 pub enum Returned {
+    Program(DeckProgram),
     Pcm {
         slot: Slot,
-        pcm: Box<PlayerResource>,
+        pcm: Box<PcmReceiver>,
+        /// Keeps a popped packet owned when the reverse ring is full.
+        packet: Option<PcmPacket>,
     },
     Eq(Box<EqLayout>),
+    SourceContinued {
+        to: Slot,
+        mark: SlotMark,
+        media_origin: Duration,
+    },
     Stopped {
         slot: Slot,
         resume: Option<SlotMark>,
+    },
+    /// The effect an install or clear took out of `unit`.
+    Fx {
+        unit: usize,
+        effect: Box<dyn DeckEffect>,
     },
 }
 
 #[derive(Debug)]
 pub enum DeckEqChange {
-    Gain { band: usize, gain: GainDb },
+    Gain {
+        band: usize,
+        gain: GainDb,
+    },
+    Kill {
+        band: usize,
+        layout: super::LayoutRevision,
+        on: bool,
+    },
     Layout(Box<EqLayout>),
+    Reset,
+}
+
+/// An FX unit's dry/wet: `0.0` sounds its input alone, `1.0` its effect's wet
+/// signal alone.
+#[derive(Clone, Copy, Debug, PartialEq, Ranged)]
+#[ranged(min = 0.0, max = 1.0)]
+pub struct FxMix(f32);
+
+/// A change of one of the deck's FX units, which run in series after its
+/// equaliser.
+#[derive(Debug)]
+pub enum DeckFxChange {
+    /// Puts `effect` in `unit`, returning the effect it held.
+    Install {
+        unit: usize,
+        effect: Box<dyn DeckEffect>,
+    },
+    /// Empties `unit`, returning the effect it held.
+    Clear { unit: usize },
+    /// Switches `unit` on, its effect reset, or off to pass its input.
+    Power { unit: usize, on: bool },
+    /// Ramps the dry/wet of `unit` to `value`.
+    Mix { unit: usize, value: FxMix },
+    /// Changes a parameter of the effect in `unit`, checked against the effect
+    /// it holds when the batch arrives.
+    Param { unit: usize, change: FxParamChange },
+}
+
+impl DeckFxChange {
+    #[must_use]
+    pub const fn unit(&self) -> usize {
+        match self {
+            Self::Install { unit, .. }
+            | Self::Clear { unit }
+            | Self::Power { unit, .. }
+            | Self::Mix { unit, .. }
+            | Self::Param { unit, .. } => *unit,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -208,7 +325,7 @@ impl fmt::Debug for DeckPart {
                 })
                 .field("slot", slot)
                 .field("item_id", item_id)
-                .field("src", pcm.src())
+                .field("pcm", pcm)
                 .field("segment", segment)
                 .finish(),
             Self::Detach { slot } => formatter
@@ -244,6 +361,12 @@ impl fmt::Debug for DeckPart {
                 .field("from", from)
                 .field("to", to)
                 .finish(),
+            Self::ContinueSource { from, to, window } => formatter
+                .debug_struct("ContinueSource")
+                .field("from", from)
+                .field("to", to)
+                .field("window", window)
+                .finish(),
             Self::Clock { slot, clock } => formatter
                 .debug_struct("Clock")
                 .field("slot", slot)
@@ -251,6 +374,17 @@ impl fmt::Debug for DeckPart {
                 .finish(),
             Self::Mix(change) => formatter.debug_tuple("Mix").field(change).finish(),
             Self::Eq(change) => formatter.debug_tuple("Eq").field(change).finish(),
+            Self::Fx(change) => formatter.debug_tuple("Fx").field(change).finish(),
+            Self::Program {
+                epoch,
+                authority,
+                program,
+            } => formatter
+                .debug_struct("Program")
+                .field("epoch", epoch)
+                .field("authority", authority)
+                .field("program", program)
+                .finish(),
             Self::GainProgram {
                 slot,
                 binding,
@@ -271,17 +405,30 @@ impl fmt::Debug for DeckPart {
 impl fmt::Debug for Returned {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Pcm { slot, pcm } => formatter
+            Self::Pcm { slot, pcm, packet } => formatter
                 .debug_struct("Pcm")
                 .field("slot", slot)
-                .field("src", pcm.src())
+                .field("pcm", pcm)
+                .field("held_packet", &packet.is_some())
                 .finish(),
             Self::Eq(_) => formatter.write_str("Eq"),
+            Self::SourceContinued {
+                to,
+                mark,
+                media_origin,
+            } => formatter
+                .debug_struct("SourceContinued")
+                .field("to", to)
+                .field("mark", mark)
+                .field("media_origin", media_origin)
+                .finish(),
+            Self::Program(program) => formatter.debug_tuple("Program").field(program).finish(),
             Self::Stopped { slot, resume } => formatter
                 .debug_struct("Stopped")
                 .field("slot", slot)
                 .field("resume", resume)
                 .finish(),
+            Self::Fx { unit, .. } => formatter.debug_struct("Fx").field("unit", unit).finish(),
         }
     }
 }

@@ -123,6 +123,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "alloc_tracker"
+version = "0.7.13"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d7cb8bd914c4463865c3dfcd236f406bf386f5e20efada15feddcd92df5853d2"
+dependencies = [
+ "folo_utils",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "alloca"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -724,7 +735,7 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-time",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -753,7 +764,7 @@ dependencies = [
  "indexmap",
  "serde",
  "smallvec",
- "smol_str",
+ "smol_str 0.2.2",
  "thiserror 2.0.21",
  "uuid",
  "variadics_please",
@@ -800,6 +811,18 @@ dependencies = [
  "disqualified",
  "indexmap",
  "thread_local",
+]
+
+[[package]]
+name = "bincode-next"
+version = "3.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e289ae0e3dfb546a0670c572b5001be7a8691044731d666f9187e98124285565"
+dependencies = [
+ "pastey 0.2.3",
+ "rapidhash",
+ "serde",
+ "unty-next",
 ]
 
 [[package]]
@@ -991,6 +1014,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "borsh"
+version = "1.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "553c5d846a6ba5150c65e3b1b8ec073bcf1abc20f9b7220de384a4443ea4e20a"
+dependencies = [
+ "bytes",
+ "cfg_aliases",
+]
+
+[[package]]
 name = "brotli"
 version = "8.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1033,6 +1066,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "bstr"
+version = "1.13.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6bb31b46c14244e20ee9984b11bf5c992b91fb6939fea616e3512c8baecdbe5f"
+dependencies = [
+ "memchr",
+ "serde_core",
+]
+
+[[package]]
 name = "btls"
 version = "0.5.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1048,7 +1091,8 @@ dependencies = [
 [[package]]
 name = "btls-sys"
 version = "0.5.6"
-source = "git+https://github.com/0x676e67/btls?rev=ac7fe822bb1a3386c0ef0b44b4784a9429ba9903#ac7fe822bb1a3386c0ef0b44b4784a9429ba9903"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9b1b8638a2e1c38a5ae4efa90ae57e643baec35a30d03fc5b399b893adc4954b"
 dependencies = [
  "bindgen 0.72.1",
  "cmake",
@@ -1163,7 +1207,7 @@ checksum = "43b32313e937c8721c9d17ee9bf60699a6402b4b7c2cb6ac1bee0ffcaa4b4e5e"
 dependencies = [
  "bitflags 2.13.2",
  "polling",
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "tracing",
 ]
 
@@ -1186,7 +1230,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "138efcf0940a02ebf0cc8d1eff41a1682a46b431630f4c52450d6265876021fa"
 dependencies = [
  "calloop 0.14.5",
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "wayland-backend",
  "wayland-client",
 ]
@@ -1293,6 +1337,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cfg-expr"
+version = "0.20.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fe4ece8474b5f766c63426647e7b4b316b67431ade1036a8313cee24a03ae917"
+dependencies = [
+ "smallvec",
+ "target-lexicon",
+]
+
+[[package]]
 name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1313,19 +1367,6 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
  "rand_core 0.10.1",
-]
-
-[[package]]
-name = "chrono"
-version = "0.4.45"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327"
-dependencies = [
- "iana-time-zone",
- "js-sys",
- "num-traits",
- "wasm-bindgen",
- "windows-link",
 ]
 
 [[package]]
@@ -1573,6 +1614,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "command-group"
+version = "5.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a68fa787550392a9d58f44c21a3022cfb3ea3e2458b7f85d3b399d0ceeccf409"
+dependencies = [
+ "nix 0.27.1",
+ "winapi",
+]
+
+[[package]]
 name = "compression-codecs"
 version = "0.4.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1656,9 +1707,9 @@ dependencies = [
 
 [[package]]
 name = "cookie"
-version = "0.18.2"
+version = "0.18.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1a373e3602691c3cdea496d2f0ee5935151e6168fe87739483c463db1b2f2f87"
+checksum = "d55f2d6c30eeec7d5c6f98bd4395d4abb1895629eab97ee6522d340623615f8a"
 dependencies = [
  "percent-encoding",
  "time",
@@ -1782,7 +1833,7 @@ dependencies = [
  "rustc-hash 1.1.0",
  "self_cell",
  "skrifa 0.37.0",
- "smol_str",
+ "smol_str 0.2.2",
  "swash",
  "sys-locale",
  "unicode-bidi",
@@ -2098,7 +2149,6 @@ dependencies = [
  "lock_api",
  "once_cell",
  "parking_lot_core",
- "serde",
 ]
 
 [[package]]
@@ -2270,6 +2320,12 @@ dependencies = [
  "dbus-secret-service",
  "keyring-core",
 ]
+
+[[package]]
+name = "debug-ignore"
+version = "1.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ffe7ed1d93f4553003e20b629abe9085e1e81b1429520f897f8f8860bc6dfc21"
 
 [[package]]
 name = "delegate"
@@ -2515,6 +2571,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
+name = "either-or-both"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6717164c227120ba9ddf3e2b32305fc0122741d3ee41a54968eae7573ee01933"
+dependencies = [
+ "indexmap",
+ "serde",
+]
+
+[[package]]
 name = "encode_unicode"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2564,7 +2630,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2614,6 +2680,12 @@ name = "extended"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "af9673d8203fcb076b19dfd17e38b3d4ae9f44959416ea532ce72415a6020365"
+
+[[package]]
+name = "fallible-iterator"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2acce4a10f12dc2fb14a218589d4f1f62ef011b2d0cc4b3cb1bba8e94da14649"
 
 [[package]]
 name = "fast-interleave"
@@ -2931,6 +3003,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
+name = "folo_utils"
+version = "0.1.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d07fd0e0768640461cb4dd84bcfb7340fca66c686b8d9a9beaeee7e5e37fc170"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "font-types"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3038,9 +3120,9 @@ checksum = "aa9a19cbb55df58761df49b23516a86d432839add4af60fc256da840f66ed35b"
 
 [[package]]
 name = "form_urlencoded"
-version = "1.2.2"
+version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf"
+checksum = "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"
 dependencies = [
  "percent-encoding",
 ]
@@ -3060,7 +3142,7 @@ version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7e72ed92b67c146290f88e9c89d60ca163ea417a446f61ffd7b72df3e7f1dfd5"
 dependencies = [
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "windows-sys 0.61.2",
 ]
 
@@ -3099,6 +3181,12 @@ dependencies = [
  "tinyvec",
  "wide",
 ]
+
+[[package]]
+name = "fundu-core"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "358c273f0d54362c071e0d60af2ed872c264697ceccaa8e43b73abc508142830"
 
 [[package]]
 name = "funutd"
@@ -3265,7 +3353,7 @@ version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1bd49230192a3797a9a4d6abe9b3eed6f7fa4c8a8a4947977c6f80025f92cbd8"
 dependencies = [
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "windows-link",
 ]
 
@@ -3329,6 +3417,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "gimli"
+version = "0.32.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e629b9b98ef3dd8afe6ca2bd0f89306cec16d43d907889945bc5d6687f2f13c7"
+dependencies = [
+ "fallible-iterator",
+ "indexmap",
+ "stable_deref_trait",
+]
+
+[[package]]
 name = "gl_generator"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3386,6 +3485,19 @@ name = "glob"
 version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
+
+[[package]]
+name = "globset"
+version = "0.4.20"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "07c34a9410465b45bd9787443bc7370f37735bad04b0f0cd57ff1a3186c98988"
+dependencies = [
+ "aho-corasick",
+ "bstr",
+ "log",
+ "regex-automata",
+ "regex-syntax",
+]
 
 [[package]]
 name = "gloo-timers"
@@ -3502,6 +3614,86 @@ dependencies = [
  "euclid",
  "svg_fmt",
 ]
+
+[[package]]
+name = "gungraun"
+version = "0.20.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c041375e48b8ef7cd2d0e70715598154af627c1a551e41c35fdb4a2b3910831a"
+dependencies = [
+ "bincode-next",
+ "derive_more",
+ "gungraun-common",
+ "gungraun-macros",
+ "gungraun-runner",
+]
+
+[[package]]
+name = "gungraun-common"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bc270ba55639babb5806b62d4bfbc35e15ca15791e3ec00c7b92b39c62a9d8eb"
+
+[[package]]
+name = "gungraun-macros"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "08472a9e996a98a5b4274dd342fb32ebe1a5cfeb2662b6578d0c7bf1dd203129"
+dependencies = [
+ "derive_more",
+ "proc-macro-error3",
+ "proc-macro2",
+ "quote",
+ "rustc_version",
+ "serde",
+ "serde_json",
+ "syn 3.0.6",
+]
+
+[[package]]
+name = "gungraun-runner"
+version = "0.20.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1e1460377fe936c3efbe8e27c422b745fa54ebaea81ffe4a53a6f17c7a478683"
+dependencies = [
+ "either-or-both",
+ "indexmap",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "guppy"
+version = "0.19.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b313d0d6ffeb1b7583ad667b5f69790ad4f8372ce6e804ef14936aaa0774ece4"
+dependencies = [
+ "ahash",
+ "camino",
+ "cargo_metadata 0.23.1",
+ "cfg-if",
+ "debug-ignore",
+ "fixedbitset",
+ "guppy-workspace-hack",
+ "indexmap",
+ "itertools 0.15.0",
+ "nested",
+ "once_cell",
+ "pathdiff",
+ "petgraph",
+ "semver",
+ "serde",
+ "serde_json",
+ "smallvec",
+ "static_assertions",
+ "target-spec",
+]
+
+[[package]]
+name = "guppy-workspace-hack"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92620684d99f750bae383ecb3be3748142d6095760afd5cbcf2261e9a279d780"
 
 [[package]]
 name = "half"
@@ -3675,7 +3867,6 @@ dependencies = [
  "futures-util",
  "hdrhistogram",
  "hotpath-macros",
- "hotpath-meta",
  "libc",
  "pin-project-lite",
  "prettytable-rs",
@@ -3684,7 +3875,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tiny_http",
- "tokio",
 ]
 
 [[package]]
@@ -3696,21 +3886,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
-]
-
-[[package]]
-name = "hotpath-macros-meta"
-version = "0.23.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bcc0ab94ffbb2ee77f4a897df02b5a137a10cf24d69bda936e59aff4dd456e61"
-
-[[package]]
-name = "hotpath-meta"
-version = "0.23.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "053481f6cec8f775a3276c7f6e2f21123111d28261e4edc15ea7421c445964bb"
-dependencies = [
- "hotpath-macros-meta",
 ]
 
 [[package]]
@@ -3788,22 +3963,6 @@ name = "httpdate"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
-
-[[package]]
-name = "humantime"
-version = "2.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "15cdd26707701c53297e2fa6afb323d55fbc1d0810c3aec078ae3ef0424c3c15"
-
-[[package]]
-name = "humantime-serde"
-version = "1.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "57a3db5ea5923d99402c94e9feb261dc5ee9b4efa158b0315f788cf549cc200c"
-dependencies = [
- "humantime",
- "serde",
-]
 
 [[package]]
 name = "hybrid-array"
@@ -3890,30 +4049,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "iana-time-zone"
-version = "0.1.65"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e31bc9ad994ba00e440a8aa5c9ef0ec67d5cb5e5cb0cc7f8b744a35b389cc470"
-dependencies = [
- "android_system_properties",
- "core-foundation-sys",
- "iana-time-zone-haiku",
- "js-sys",
- "log",
- "wasm-bindgen",
- "windows-core 0.58.0",
-]
-
-[[package]]
-name = "iana-time-zone-haiku"
-version = "0.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f31827a206f56af32e590ba56d5d2d085f558508192593743f16b2306495269f"
-dependencies = [
- "cc",
-]
-
-[[package]]
 name = "iced"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3943,7 +4078,7 @@ dependencies = [
  "log",
  "num-traits",
  "rustc-hash 2.1.3",
- "smol_str",
+ "smol_str 0.2.2",
  "thiserror 2.0.21",
  "web-time",
 ]
@@ -4189,6 +4324,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "id-arena"
+version = "2.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3d3067d79b975e8844ca9eb072e16b31c3c1c36928edf9c6789548c524d0d954"
+dependencies = [
+ "rayon",
+]
+
+[[package]]
 name = "ident_case"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4327,7 +4471,7 @@ checksum = "3640c1c38b8e4e43584d8df18be5fc6b0aa314ce6ebf51b53313d4306cca8e46"
 dependencies = [
  "hermit-abi",
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4355,10 +4499,54 @@ dependencies = [
 ]
 
 [[package]]
+name = "itertools"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8b4baf93f58d4425749ca49a51c50ebab072c5df6994d08fed93541c331481dc"
+dependencies = [
+ "either",
+]
+
+[[package]]
 name = "itoa"
 version = "1.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
+
+[[package]]
+name = "jiff"
+version = "0.2.46"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "175dc66334db3b9ab9985bf8b61cfed50dc16d20964bb47f9e479adcae984a7f"
+dependencies = [
+ "jiff-core",
+ "jiff-static",
+ "log",
+ "portable-atomic",
+ "portable-atomic-util",
+ "serde_core",
+]
+
+[[package]]
+name = "jiff-core"
+version = "0.1.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e599b80292e597019b8b3e392de3f4bea2959ddfb8c7dff60e035e9e311a2c1b"
+dependencies = [
+ "log",
+]
+
+[[package]]
+name = "jiff-static"
+version = "0.2.46"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c7b1af7547d47354bc438d797e3854601bde8f8d185780c5ba4ab27afa54f1ba"
+dependencies = [
+ "jiff-core",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
 
 [[package]]
 name = "jni"
@@ -4464,13 +4652,7 @@ version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fb1e621458ca9c51aa110bd0339d4751a056b9576bf1253aee1aa560dda0fc9d"
 dependencies = [
- "chrono",
- "dashmap",
  "log",
- "regex",
- "ron",
- "serde",
- "uuid",
 ]
 
 [[package]]
@@ -4515,6 +4697,7 @@ dependencies = [
  "kithara-link",
  "kithara-net",
  "kithara-output",
+ "kithara-pack",
  "kithara-platform",
  "kithara-play",
  "kithara-queue",
@@ -4543,7 +4726,6 @@ dependencies = [
  "delegate",
  "derive_more",
  "fieldwork",
- "humantime-serde",
  "kithara-abr",
  "kithara-config",
  "kithara-derive",
@@ -4583,6 +4765,7 @@ dependencies = [
  "kithara-derive",
  "kithara-dsp",
  "kithara-events",
+ "kithara-key",
  "kithara-platform",
  "kithara-resampler",
  "kithara-signal",
@@ -4617,6 +4800,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "kithara-analyze"
+version = "0.0.1-alpha5"
+dependencies = [
+ "axum",
+ "clap",
+ "kithara",
+ "kithara-test-fixtures",
+ "kithara-test-utils",
+ "serde",
+ "serde_json",
+ "signal-hook",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "kithara-android"
 version = "0.0.1-alpha5"
 dependencies = [
@@ -4644,10 +4845,12 @@ dependencies = [
  "clap",
  "delegate",
  "derive_more",
+ "dirs-next",
  "fieldwork",
  "futures",
  "getrandom 0.4.3",
  "iced",
+ "iced_runtime",
  "image",
  "keyring-core",
  "kithara",
@@ -4656,10 +4859,12 @@ dependencies = [
  "kithara-app-library",
  "kithara-app-zvuk",
  "kithara-assets",
+ "kithara-command",
  "kithara-config",
  "kithara-derive",
  "kithara-encode",
  "kithara-events",
+ "kithara-integration-tests",
  "kithara-record",
  "kithara-test-fixtures",
  "kithara-test-utils",
@@ -4695,6 +4900,7 @@ dependencies = [
  "apple-native-keyring-store",
  "dbus-secret-service-keyring-store",
  "derive_more",
+ "fieldwork",
  "keyring-core",
  "kithara-net",
  "kithara-platform",
@@ -4702,6 +4908,7 @@ dependencies = [
  "kithara-ui",
  "kithara-workspace-hack",
  "serde",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "url",
@@ -4714,8 +4921,11 @@ dependencies = [
 name = "kithara-app-tests"
 version = "0.0.1-alpha5"
 dependencies = [
+ "axum",
  "kithara",
  "kithara-app",
+ "kithara-app-library",
+ "kithara-command",
  "kithara-integration-tests",
  "kithara-render",
  "kithara-test-dylib",
@@ -4746,6 +4956,7 @@ dependencies = [
  "rand 0.10.3",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "unimock",
  "url",
@@ -4763,7 +4974,6 @@ dependencies = [
  "kithara-platform",
  "kithara-test-fixtures",
  "kithara-test-utils",
- "kithara-workspace-hack",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
  "thiserror 2.0.21",
@@ -4785,7 +4995,6 @@ dependencies = [
  "derive_more",
  "fieldwork",
  "hex",
- "humantime-serde",
  "kithara-assets",
  "kithara-bufpool",
  "kithara-config",
@@ -4820,7 +5029,6 @@ dependencies = [
  "delegate",
  "derive-where",
  "fieldwork",
- "hotpath",
  "kithara-abr",
  "kithara-assets",
  "kithara-audio",
@@ -4887,6 +5095,7 @@ dependencies = [
  "kithara-test-macros",
  "kithara-test-utils",
  "kithara-workspace-hack",
+ "metabench",
  "num-traits",
  "ort",
  "rten",
@@ -4898,6 +5107,18 @@ dependencies = [
  "thiserror 2.0.21",
  "unimock",
  "yaml_serde",
+]
+
+[[package]]
+name = "kithara-beat-wire-tests"
+version = "0.0.1-alpha5"
+dependencies = [
+ "criterion",
+ "kithara-beat",
+ "kithara-test-utils",
+ "metabench",
+ "serde_json",
+ "toml 1.1.7+spec-1.1.0",
 ]
 
 [[package]]
@@ -4920,7 +5141,6 @@ dependencies = [
  "bytes",
  "derive-where",
  "hls_m3u8",
- "humantime-serde",
  "kithara-bufpool",
  "kithara-config",
  "kithara-decode",
@@ -4966,13 +5186,11 @@ dependencies = [
  "delegate",
  "derive-where",
  "derive_more",
- "hotpath",
  "kithara-config",
  "kithara-derive",
  "kithara-platform",
  "kithara-ring",
  "kithara-test-dylib",
- "kithara-test-macros",
  "kithara-test-utils",
  "serde",
  "thiserror 2.0.21",
@@ -5003,14 +5221,20 @@ name = "kithara-config"
 version = "0.0.1-alpha5"
 dependencies = [
  "bon",
+ "fundu-core",
  "kithara-derive",
+ "kithara-platform",
  "kithara-test-utils",
  "serde",
+ "yaml_serde",
 ]
 
 [[package]]
 name = "kithara-core-test-fixtures"
 version = "0.0.1-alpha5"
+dependencies = [
+ "kithara-signal",
+]
 
 [[package]]
 name = "kithara-decode"
@@ -5022,7 +5246,6 @@ dependencies = [
  "delegate",
  "derive_more",
  "fieldwork",
- "hotpath",
  "js-sys",
  "kithara-android",
  "kithara-apple",
@@ -5063,11 +5286,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "kithara-decode-gapless-tests"
+version = "0.0.1-alpha5"
+dependencies = [
+ "futures",
+ "kithara",
+ "kithara-integration-tests",
+ "kithara-test-dylib",
+ "kithara-test-fixtures",
+ "kithara-test-utils",
+ "reqwest",
+ "tempfile",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "kithara-decode-seek-tests"
+version = "0.0.1-alpha5"
+dependencies = [
+ "kithara",
+ "kithara-integration-tests",
+ "kithara-test-dylib",
+ "kithara-test-fixtures",
+ "kithara-test-utils",
+ "num-traits",
+ "tempfile",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "kithara-decode-tests"
 version = "0.0.1-alpha5"
 dependencies = [
  "derive_more",
- "futures",
  "kithara",
  "kithara-integration-tests",
  "kithara-test-dylib",
@@ -5075,7 +5328,6 @@ dependencies = [
  "kithara-test-utils",
  "num-traits",
  "reqwest",
- "tempfile",
  "tracing",
  "url",
 ]
@@ -5084,12 +5336,17 @@ dependencies = [
 name = "kithara-derive"
 version = "0.0.1-alpha5"
 dependencies = [
- "humantime-serde",
+ "kithara-bufpool",
+ "kithara-config",
+ "kithara-devtools-context",
+ "kithara-events",
  "kithara-test-dylib",
  "kithara-test-utils",
+ "proc-macro-crate",
  "proc-macro2",
  "quote",
  "serde",
+ "serde_json",
  "syn 3.0.6",
  "yaml_serde",
 ]
@@ -5101,32 +5358,242 @@ dependencies = [
  "anyhow",
  "cargo_metadata 0.23.1",
  "clap",
- "delegate",
- "derive-where",
  "derive_more",
  "fieldwork",
- "fs4",
  "glob",
- "hex",
+ "kithara-devtools-arch",
+ "kithara-devtools-context",
+ "kithara-devtools-idioms",
+ "kithara-devtools-perf",
+ "kithara-devtools-quality",
+ "kithara-devtools-ratchet",
+ "kithara-devtools-similarity",
+ "kithara-devtools-stress",
+ "kithara-devtools-style",
+ "kithara-devtools-test",
+ "kithara-devtools-viz",
+ "regex",
+ "serde",
+ "serde_json",
+ "syn 3.0.6",
+ "tempfile",
+ "toml 1.1.7+spec-1.1.0",
+ "tracing",
+ "tracing-subscriber",
+ "yaml_serde",
+]
+
+[[package]]
+name = "kithara-devtools-arch"
+version = "0.0.1-alpha5"
+dependencies = [
+ "anyhow",
+ "cargo_metadata 0.23.1",
+ "clap",
+ "delegate",
+ "glob",
  "kithara-config",
- "kithara-devtools-trace-format",
+ "kithara-devtools-context",
+ "kithara-devtools-ratchet",
+ "kithara-test-args",
  "proc-macro2",
  "quote",
- "rayon",
+ "regex",
+ "serde",
+ "serde_json",
+ "syn 3.0.6",
+ "tempfile",
+ "toml 1.1.7+spec-1.1.0",
+ "tracing",
+]
+
+[[package]]
+name = "kithara-devtools-context"
+version = "0.0.1-alpha5"
+dependencies = [
+ "anyhow",
+ "cargo_metadata 0.23.1",
+ "clap",
+ "derive-where",
+ "derive_more",
+ "fs4",
+ "glob",
+ "kithara-config",
  "regex",
  "roxmltree 0.21.1",
  "same-file",
+ "serde",
+ "tempfile",
+ "toml 1.1.7+spec-1.1.0",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "kithara-devtools-idioms"
+version = "0.0.1-alpha5"
+dependencies = [
+ "anyhow",
+ "cargo_metadata 0.23.1",
+ "clap",
+ "delegate",
+ "derive_more",
+ "fieldwork",
+ "kithara-config",
+ "kithara-devtools-context",
+ "kithara-devtools-ratchet",
+ "proc-macro2",
+ "quote",
+ "rayon",
+ "serde",
+ "syn 3.0.6",
+ "tempfile",
+ "toml 1.1.7+spec-1.1.0",
+ "tracing",
+]
+
+[[package]]
+name = "kithara-devtools-perf"
+version = "0.0.1-alpha5"
+dependencies = [
+ "anyhow",
+ "cargo_metadata 0.23.1",
+ "clap",
+ "hex",
+ "kithara-devtools-context",
+ "kithara-devtools-stress",
+ "kithara-devtools-test",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "toml 1.1.7+spec-1.1.0",
+ "url",
+]
+
+[[package]]
+name = "kithara-devtools-quality"
+version = "0.0.1-alpha5"
+dependencies = [
+ "anyhow",
+ "cargo_metadata 0.23.1",
+ "clap",
+ "derive_more",
+ "glob",
+ "kithara-config",
+ "kithara-devtools-context",
+ "kithara-devtools-ratchet",
+ "regex",
+ "serde",
+ "serde_json",
+ "syn 3.0.6",
+ "tempfile",
+ "toml 1.1.7+spec-1.1.0",
+]
+
+[[package]]
+name = "kithara-devtools-ratchet"
+version = "0.0.1-alpha5"
+dependencies = [
+ "anyhow",
+ "delegate",
+ "derive_more",
+ "fieldwork",
+ "glob",
+ "hex",
+ "kithara-devtools-context",
+ "proc-macro2",
  "serde",
  "serde_json",
  "sha2 0.11.1",
  "syn 3.0.6",
  "tempfile",
  "toml 1.1.7+spec-1.1.0",
+]
+
+[[package]]
+name = "kithara-devtools-similarity"
+version = "0.0.1-alpha5"
+dependencies = [
+ "anyhow",
+ "cargo_metadata 0.23.1",
+ "clap",
+ "fieldwork",
+ "kithara-config",
+ "kithara-devtools-context",
+ "kithara-devtools-ratchet",
+ "proc-macro2",
+ "quote",
+ "rayon",
+ "serde",
+ "serde_json",
+ "syn 3.0.6",
+ "tempfile",
+ "toml 1.1.7+spec-1.1.0",
  "tracing",
- "tracing-subscriber",
+]
+
+[[package]]
+name = "kithara-devtools-stress"
+version = "0.0.1-alpha5"
+dependencies = [
+ "anyhow",
+ "cargo_metadata 0.23.1",
+ "clap",
+ "derive_more",
+ "fieldwork",
+ "kithara-devtools-context",
+ "kithara-devtools-test",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml 1.1.7+spec-1.1.0",
+]
+
+[[package]]
+name = "kithara-devtools-style"
+version = "0.0.1-alpha5"
+dependencies = [
+ "anyhow",
+ "cargo_metadata 0.23.1",
+ "clap",
+ "glob",
+ "kithara-config",
+ "kithara-devtools-context",
+ "kithara-devtools-ratchet",
+ "kithara-test-utils",
+ "proc-macro2",
+ "quote",
+ "rayon",
+ "regex",
+ "serde",
+ "serde_json",
+ "syn 3.0.6",
+ "tempfile",
+ "toml 1.1.7+spec-1.1.0",
+]
+
+[[package]]
+name = "kithara-devtools-test"
+version = "0.0.1-alpha5"
+dependencies = [
+ "anyhow",
+ "cargo_metadata 0.23.1",
+ "clap",
+ "guppy",
+ "hex",
+ "kithara-devtools-arch",
+ "kithara-devtools-context",
+ "nextest-filtering",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "toml 1.1.7+spec-1.1.0",
+ "tracing",
  "url",
  "which",
- "yaml_serde",
 ]
 
 [[package]]
@@ -5142,6 +5609,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "kithara-devtools-viz"
+version = "0.0.1-alpha5"
+dependencies = [
+ "anyhow",
+ "cargo_metadata 0.23.1",
+ "clap",
+ "delegate",
+ "derive_more",
+ "fieldwork",
+ "glob",
+ "kithara-devtools-context",
+ "kithara-devtools-ratchet",
+ "kithara-devtools-trace-format",
+ "serde",
+ "serde_json",
+ "syn 3.0.6",
+ "tempfile",
+ "url",
+]
+
+[[package]]
 name = "kithara-download"
 version = "0.0.1-alpha5"
 dependencies = [
@@ -5151,7 +5639,6 @@ dependencies = [
  "delegate",
  "derive_more",
  "futures",
- "humantime-serde",
  "kithara-abr",
  "kithara-android",
  "kithara-config",
@@ -5203,6 +5690,7 @@ dependencies = [
  "kithara-test-fixtures",
  "kithara-test-utils",
  "kithara-workspace-hack",
+ "metabench",
  "num-traits",
  "realfft",
  "rustfft",
@@ -5225,6 +5713,7 @@ dependencies = [
  "arrayvec",
  "assert_no_alloc",
  "bon",
+ "criterion",
  "delegate",
  "derive-where",
  "fieldwork",
@@ -5239,8 +5728,11 @@ dependencies = [
  "kithara-test-fixtures",
  "kithara-test-utils",
  "kithara-workspace-hack",
+ "metabench",
+ "mimalloc",
  "num-traits",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 
@@ -5357,6 +5849,7 @@ dependencies = [
  "js-sys",
  "kithara",
  "kithara-ffi",
+ "kithara-test-utils",
  "wasm-bindgen",
  "wasm-bindgen-test",
  "web-sys",
@@ -5395,8 +5888,6 @@ dependencies = [
  "derive-where",
  "derive_more",
  "fieldwork",
- "hotpath",
- "humantime-serde",
  "kithara-abr",
  "kithara-assets",
  "kithara-bufpool",
@@ -5447,6 +5938,7 @@ dependencies = [
  "cochlea-score",
  "delegate",
  "derive_more",
+ "ffmpeg-next",
  "futures-lite",
  "hex",
  "hls_m3u8",
@@ -5491,6 +5983,7 @@ dependencies = [
  "hex",
  "kithara-encode",
  "kithara-platform",
+ "kithara-signal",
  "kithara-stream",
  "kithara-test-utils",
  "num-traits",
@@ -5548,7 +6041,6 @@ dependencies = [
  "fieldwork",
  "futures",
  "hls_m3u8",
- "hotpath",
  "kithara-abr",
  "kithara-android",
  "kithara-assets",
@@ -5577,10 +6069,22 @@ dependencies = [
 ]
 
 [[package]]
-name = "kithara-hls-tests"
+name = "kithara-hls-keys-tests"
 version = "0.0.1-alpha5"
 dependencies = [
  "bytes",
+ "kithara",
+ "kithara-integration-tests",
+ "kithara-test-dylib",
+ "kithara-test-utils",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "kithara-hls-tests"
+version = "0.0.1-alpha5"
+dependencies = [
  "gloo-timers",
  "kithara",
  "kithara-integration-tests",
@@ -5642,14 +6146,26 @@ dependencies = [
 ]
 
 [[package]]
-name = "kithara-host-tests"
+name = "kithara-host-metronome-tests"
 version = "0.0.1-alpha5"
 dependencies = [
- "cochlea-features",
- "delegate",
  "kithara",
  "kithara-command",
  "kithara-config",
+ "kithara-integration-tests",
+ "kithara-test-dylib",
+ "kithara-test-fixtures",
+ "kithara-test-utils",
+ "num-traits",
+]
+
+[[package]]
+name = "kithara-host-real-media-tests"
+version = "0.0.1-alpha5"
+dependencies = [
+ "cochlea-features",
+ "kithara",
+ "kithara-command",
  "kithara-integration-tests",
  "kithara-render",
  "kithara-test-dylib",
@@ -5659,6 +6175,25 @@ dependencies = [
  "serde",
  "tracing",
  "url",
+]
+
+[[package]]
+name = "kithara-host-tests"
+version = "0.0.1-alpha5"
+dependencies = [
+ "delegate",
+ "futures",
+ "kithara",
+ "kithara-command",
+ "kithara-config",
+ "kithara-integration-tests",
+ "kithara-render",
+ "kithara-test-dylib",
+ "kithara-test-fixtures",
+ "kithara-test-utils",
+ "nix 0.31.3",
+ "num-traits",
+ "tracing",
 ]
 
 [[package]]
@@ -5688,6 +6223,7 @@ dependencies = [
  "kithara-app",
  "kithara-app-library",
  "kithara-command",
+ "kithara-derive",
  "kithara-devtools-trace-format",
  "kithara-dsp",
  "kithara-encode",
@@ -5698,6 +6234,7 @@ dependencies = [
  "kithara-test-fixtures",
  "kithara-test-utils",
  "memory-stats",
+ "metabench",
  "num-traits",
  "rand 0.10.3",
  "reqwest",
@@ -5719,6 +6256,25 @@ dependencies = [
  "wasm-bindgen-futures",
  "wasm-bindgen-test",
  "web-sys",
+]
+
+[[package]]
+name = "kithara-key"
+version = "0.0.1-alpha5"
+dependencies = [
+ "kithara-blob",
+ "kithara-bufpool",
+ "kithara-dsp",
+ "kithara-signal",
+ "kithara-test-dylib",
+ "kithara-test-utils",
+ "kithara-workspace-hack",
+ "num-traits",
+ "rangemap",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "wasm-bindgen-test",
 ]
 
 [[package]]
@@ -5789,9 +6345,7 @@ dependencies = [
  "fieldwork",
  "flate2",
  "futures",
- "hotpath",
  "http",
- "humantime-serde",
  "kithara-apple",
  "kithara-bufpool",
  "kithara-config",
@@ -5828,6 +6382,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "kithara-pack"
+version = "0.0.1-alpha5"
+dependencies = [
+ "clap",
+ "js-sys",
+ "kithara-test-utils",
+ "sha2 0.11.1",
+ "tar",
+ "thiserror 2.0.21",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "kithara-platform"
 version = "0.0.1-alpha5"
 dependencies = [
@@ -5847,6 +6414,7 @@ dependencies = [
  "kithara-test-utils",
  "libc",
  "loom",
+ "metabench",
  "parking_lot",
  "parking_lot_core",
  "pin-project-lite",
@@ -5879,11 +6447,10 @@ dependencies = [
  "firewheel",
  "futures",
  "hex",
- "hotpath",
  "kithara-abr",
+ "kithara-analysis",
  "kithara-assets",
  "kithara-audio",
- "kithara-beat",
  "kithara-bufpool",
  "kithara-command",
  "kithara-config",
@@ -5908,29 +6475,24 @@ dependencies = [
  "kithara-test-macros",
  "kithara-test-utils",
  "kithara-warp",
- "kithara-waveform",
  "kithara-worker",
  "kithara-workspace-hack",
  "num-traits",
  "serde",
- "serde_json",
  "sha2 0.11.1",
  "thiserror 2.0.21",
  "tracing",
- "unimock",
  "url",
  "yaml_serde",
 ]
 
 [[package]]
-name = "kithara-play-tests"
+name = "kithara-play-quality-switch-tests"
 version = "0.0.1-alpha5"
 dependencies = [
  "cochlea-features",
  "derive_more",
  "kithara",
- "kithara-command",
- "kithara-config",
  "kithara-integration-tests",
  "kithara-render",
  "kithara-test-dylib",
@@ -5943,11 +6505,69 @@ dependencies = [
 ]
 
 [[package]]
+name = "kithara-play-resource-tests"
+version = "0.0.1-alpha5"
+dependencies = [
+ "kithara",
+ "kithara-integration-tests",
+ "kithara-test-dylib",
+ "kithara-test-fixtures",
+ "kithara-test-utils",
+ "num-traits",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "kithara-play-seek-tests"
+version = "0.0.1-alpha5"
+dependencies = [
+ "kithara",
+ "kithara-integration-tests",
+ "kithara-test-dylib",
+ "kithara-test-fixtures",
+ "kithara-test-utils",
+ "num-traits",
+ "url",
+]
+
+[[package]]
+name = "kithara-play-stress-tests"
+version = "0.0.1-alpha5"
+dependencies = [
+ "kithara",
+ "kithara-integration-tests",
+ "kithara-test-dylib",
+ "kithara-test-utils",
+ "num-traits",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "kithara-play-tests"
+version = "0.0.1-alpha5"
+dependencies = [
+ "kithara",
+ "kithara-command",
+ "kithara-config",
+ "kithara-integration-tests",
+ "kithara-render",
+ "kithara-test-dylib",
+ "kithara-test-fixtures",
+ "kithara-test-utils",
+ "num-traits",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "kithara-queue"
 version = "0.0.1-alpha5"
 dependencies = [
  "arc-swap",
  "async-trait",
+ "axum",
  "bytes",
  "delegate",
  "derive-where",
@@ -5956,6 +6576,7 @@ dependencies = [
  "getrandom 0.4.3",
  "http",
  "kithara-abr",
+ "kithara-analysis",
  "kithara-assets",
  "kithara-audio",
  "kithara-bufpool",
@@ -5964,7 +6585,6 @@ dependencies = [
  "kithara-decode",
  "kithara-derive",
  "kithara-download",
- "kithara-effects",
  "kithara-events",
  "kithara-host",
  "kithara-net",
@@ -5989,26 +6609,52 @@ dependencies = [
 ]
 
 [[package]]
+name = "kithara-queue-network-tests"
+version = "0.0.1-alpha5"
+dependencies = [
+ "kithara",
+ "kithara-app",
+ "kithara-command",
+ "kithara-integration-tests",
+ "kithara-render",
+ "kithara-test-dylib",
+ "kithara-test-fixtures",
+ "kithara-test-utils",
+ "tracing",
+]
+
+[[package]]
 name = "kithara-queue-tests"
+version = "0.0.1-alpha5"
+dependencies = [
+ "kithara",
+ "kithara-app",
+ "kithara-command",
+ "kithara-devtools-trace-format",
+ "kithara-integration-tests",
+ "kithara-test-dylib",
+ "kithara-test-fixtures",
+ "kithara-test-utils",
+ "num-traits",
+ "serde_json",
+ "serial_test",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "kithara-queue-zvuk-tests"
 version = "0.0.1-alpha5"
 dependencies = [
  "aes 0.9.3",
  "bytes",
  "kithara",
  "kithara-app",
- "kithara-command",
- "kithara-devtools-trace-format",
  "kithara-integration-tests",
- "kithara-render",
  "kithara-test-dylib",
- "kithara-test-fixtures",
  "kithara-test-utils",
- "num-traits",
  "reqwest",
- "serde_json",
- "serial_test",
  "tracing",
- "url",
 ]
 
 [[package]]
@@ -6036,7 +6682,6 @@ dependencies = [
 name = "kithara-render"
 version = "0.0.1-alpha5"
 dependencies = [
- "audioadapter-buffers",
  "bon",
  "delegate",
  "derive-where",
@@ -6044,8 +6689,6 @@ dependencies = [
  "fieldwork",
  "firewheel",
  "futures",
- "hotpath",
- "humantime-serde",
  "kithara-abr",
  "kithara-assets",
  "kithara-audio",
@@ -6099,6 +6742,7 @@ dependencies = [
  "kithara-test-fixtures",
  "kithara-test-utils",
  "kithara-workspace-hack",
+ "metabench",
  "num-traits",
  "rubato",
  "serde",
@@ -6148,7 +6792,6 @@ dependencies = [
  "derive_more",
  "fieldwork",
  "fs4",
- "hotpath",
  "kithara-bufpool",
  "kithara-config",
  "kithara-derive",
@@ -6176,8 +6819,9 @@ dependencies = [
  "delegate",
  "derive_more",
  "fieldwork",
- "hotpath",
  "kithara-abr",
+ "kithara-bufpool",
+ "kithara-file",
  "kithara-net",
  "kithara-platform",
  "kithara-storage",
@@ -6213,7 +6857,6 @@ dependencies = [
  "delegate",
  "derive_more",
  "fieldwork",
- "hotpath",
  "kithara-bufpool",
  "kithara-config",
  "kithara-derive",
@@ -6221,7 +6864,6 @@ dependencies = [
  "kithara-signal",
  "kithara-test-dylib",
  "kithara-test-fixtures",
- "kithara-test-macros",
  "kithara-test-utils",
  "kithara-workspace-hack",
  "num-traits",
@@ -6250,16 +6892,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "kithara-sync-oracle-tests"
+version = "0.0.1-alpha5"
+dependencies = [
+ "kithara-integration-tests",
+ "kithara-test-fixtures",
+ "kithara-test-utils",
+]
+
+[[package]]
 name = "kithara-sync-tests"
 version = "0.0.1-alpha5"
 dependencies = [
  "cochlea-features",
  "delegate",
+ "fieldwork",
  "futures",
  "kithara",
  "kithara-app",
  "kithara-command",
- "kithara-derive",
  "kithara-integration-tests",
  "kithara-render",
  "kithara-test-dylib",
@@ -6267,7 +6918,19 @@ dependencies = [
  "kithara-test-utils",
  "num-traits",
  "ringbuf",
+ "serde",
  "serde_json",
+]
+
+[[package]]
+name = "kithara-test-args"
+version = "0.0.1-alpha5"
+dependencies = [
+ "bitflags 2.13.2",
+ "fieldwork",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.6",
 ]
 
 [[package]]
@@ -6299,7 +6962,6 @@ dependencies = [
  "kithara-test-macros",
  "kithara-test-utils",
  "num-traits",
- "reqwest",
  "serde",
  "serde_json",
  "tempfile",
@@ -6313,6 +6975,8 @@ dependencies = [
 name = "kithara-test-macros"
 version = "0.0.1-alpha5"
 dependencies = [
+ "kithara-test-args",
+ "kithara-test-utils",
  "proc-macro2",
  "quote",
  "syn 3.0.6",
@@ -6325,6 +6989,7 @@ dependencies = [
  "arrayvec",
  "axum",
  "fieldwork",
+ "js-sys",
  "kithara-bufpool",
  "kithara-platform",
  "kithara-test-macros",
@@ -6342,6 +7007,8 @@ dependencies = [
  "unimock",
  "url",
  "usdt",
+ "wasm-bindgen",
+ "wasm-bindgen-test",
 ]
 
 [[package]]
@@ -6350,13 +7017,14 @@ version = "0.0.1-alpha5"
 dependencies = [
  "bitflags 2.13.2",
  "bon",
+ "bytemuck",
  "criterion",
  "delegate",
  "derive-where",
  "derive_more",
  "fieldwork",
  "futures-lite",
- "hotpath",
+ "half",
  "iced",
  "iced_renderer",
  "iced_runtime",
@@ -6376,6 +7044,7 @@ dependencies = [
  "kithara-ui-shaping",
  "lucide-icons",
  "masonry",
+ "metabench",
  "naga 27.0.3",
  "num-traits",
  "png 0.18.1",
@@ -6434,22 +7103,24 @@ name = "kithara-ui-gallery"
 version = "0.0.1-alpha5"
 dependencies = [
  "clap",
+ "criterion",
  "delegate",
  "derive_more",
  "fieldwork",
  "futures-lite",
- "hotpath",
  "iced",
  "iced_renderer",
  "iced_runtime",
  "iced_tiny_skia",
  "iced_wgpu",
+ "kithara-key",
  "kithara-platform",
  "kithara-test-utils",
  "kithara-ui",
  "kithara-ui-gallery",
  "kurbo 0.12.0",
  "masonry",
+ "metabench",
  "num-traits",
  "ron",
  "serde",
@@ -6481,6 +7152,7 @@ dependencies = [
  "kithara-test-utils",
  "kithara-ui-draw",
  "num-traits",
+ "serde_json",
  "thiserror 2.0.21",
  "tracing",
  "velato",
@@ -6507,7 +7179,6 @@ dependencies = [
 name = "kithara-warp"
 version = "0.0.1-alpha5"
 dependencies = [
- "bon",
  "delegate",
  "derive-where",
  "derive_more",
@@ -6539,15 +7210,46 @@ dependencies = [
 name = "kithara-warp-tests"
 version = "0.0.1-alpha5"
 dependencies = [
+ "criterion",
  "delegate",
  "kithara",
  "kithara-derive",
  "kithara-integration-tests",
  "kithara-test-fixtures",
  "kithara-test-utils",
+ "metabench",
  "num-traits",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "kithara-wasm-runner-fixture"
+version = "0.0.1-alpha5"
+dependencies = [
+ "js-sys",
+ "wasm-bindgen-test",
+]
+
+[[package]]
+name = "kithara-wasm-test-runner"
+version = "0.0.1-alpha5"
+dependencies = [
+ "anyhow",
+ "axum",
+ "clap",
+ "kithara-platform",
+ "kithara-test-utils",
+ "reqwest",
+ "serde_json",
+ "shlex 2.0.1",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml 1.1.7+spec-1.1.0",
+ "tower-http 0.7.1",
+ "walrus",
+ "wasm-bindgen-cli-support",
 ]
 
 [[package]]
@@ -6567,11 +7269,13 @@ dependencies = [
  "kithara-test-fixtures",
  "kithara-test-utils",
  "kithara-workspace-hack",
+ "metabench",
  "num-traits",
  "rangemap",
  "serde_json",
  "thiserror 2.0.21",
  "tracing",
+ "wasm-bindgen-test",
 ]
 
 [[package]]
@@ -6581,8 +7285,6 @@ dependencies = [
  "criterion",
  "delegate",
  "fieldwork",
- "hotpath",
- "humantime-serde",
  "kithara-config",
  "kithara-derive",
  "kithara-platform",
@@ -6590,6 +7292,7 @@ dependencies = [
  "kithara-test-utils",
  "kithara-worker",
  "kithara-workspace-hack",
+ "metabench",
  "rayon",
  "serde",
  "thiserror 2.0.21",
@@ -6618,8 +7321,9 @@ dependencies = [
  "cookie",
  "crc32fast",
  "crossbeam-utils",
- "dashmap",
  "dasp_sample",
+ "derive_more",
+ "derive_more-impl",
  "digest 0.10.7",
  "dispatch2",
  "either",
@@ -6628,6 +7332,7 @@ dependencies = [
  "firewheel-graph",
  "foldhash 0.2.0",
  "form_urlencoded",
+ "futures",
  "futures-channel",
  "futures-core",
  "futures-sink",
@@ -6639,12 +7344,13 @@ dependencies = [
  "hashbrown 0.17.1",
  "hyper",
  "hyper-util",
+ "iced_core",
+ "iced_futures",
  "idna",
  "indexmap",
  "itertools 0.13.0",
  "jni",
  "js-sys",
- "keyring-core",
  "libc",
  "linux-raw-sys 0.12.1",
  "log",
@@ -6666,7 +7372,7 @@ dependencies = [
  "regex-syntax",
  "ringbuf",
  "rustc-hash 1.1.0",
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "rustls-pki-types",
  "serde",
  "serde_core",
@@ -6679,6 +7385,7 @@ dependencies = [
  "syn 2.0.119",
  "syn 3.0.6",
  "sync_wrapper",
+ "tempfile",
  "thiserror 2.0.21",
  "thunderdome",
  "time",
@@ -6689,8 +7396,8 @@ dependencies = [
  "tracing",
  "tracing-core",
  "typenum",
+ "unicode-width 0.2.2",
  "url",
- "uuid",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
@@ -6752,6 +7459,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 
 [[package]]
+name = "leb128"
+version = "0.2.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c83bff1d572d6b9aeef67ddfc8448e4a3737909cb28e81f97c791b9018703e52"
+
+[[package]]
+name = "leb128fmt"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "09edd9e8b54e49e587e4f6295a7d29c3ea94d469cb40ab8ca70b288248a81db2"
+
+[[package]]
 name = "lebe"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6807,6 +7526,15 @@ name = "libm"
 version = "0.2.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
+
+[[package]]
+name = "libmimalloc-sys"
+version = "0.1.49"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a45a52f43e1c16f667ccfe4dd8c85b7f7c204fd5e3bf46c5b0db9a5c3c0b8e9"
+dependencies = [
+ "cc",
+]
 
 [[package]]
 name = "libredox"
@@ -7130,6 +7858,54 @@ dependencies = [
 ]
 
 [[package]]
+name = "metabench"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3a3b9e87369ad2f5da1ff17c3fe8b4f8b0281645302a4d19ea60384e9588a123"
+dependencies = [
+ "alloc_tracker",
+ "clap",
+ "command-group",
+ "criterion",
+ "either-or-both",
+ "gungraun",
+ "gungraun-runner",
+ "jiff",
+ "libc",
+ "metabench_macros",
+ "nix 0.31.3",
+ "ohno",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "terminal_size",
+ "unicode-width 0.2.2",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "metabench_macros"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd4a7734a66eefccc60247338e9854b354b3a4da35ccd5e57f8df8c7685914a9"
+dependencies = [
+ "metabench_macros_impl",
+]
+
+[[package]]
+name = "metabench_macros_impl"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "27939b46363b0e12e8bdaeb2dc26774d9cadfc5e1fd2feea3ec10d900d7d9393"
+dependencies = [
+ "proc-macro-crate",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.6",
+]
+
+[[package]]
 name = "metal"
 version = "0.32.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7153,6 +7929,37 @@ dependencies = [
  "cfg-if",
  "num-complex",
  "static_assertions",
+]
+
+[[package]]
+name = "miette"
+version = "7.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5f98efec8807c63c752b5bd61f862c165c115b0a35685bdcfd9238c7aeb592b7"
+dependencies = [
+ "cfg-if",
+ "miette-derive",
+ "unicode-width 0.1.14",
+]
+
+[[package]]
+name = "miette-derive"
+version = "7.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "db5b29714e950dbb20d5e6f74f9dcec4edbcc1067bb7f8ed198c097b8c1a818b"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "mimalloc"
+version = "0.1.52"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2d4139bb28d14ad1facf21d5eb8825051b326e172d216b39f6d31df53cc97862"
+dependencies = [
+ "libmimalloc-sys",
 ]
 
 [[package]]
@@ -7380,6 +8187,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "nested"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ca2b420f638f07fe83056b55ea190bb815f609ec5a35e7017884a10f78839c9e"
+
+[[package]]
 name = "never-say-never"
 version = "6.6.666"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7390,6 +8203,56 @@ name = "new_debug_unreachable"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
+
+[[package]]
+name = "nextest-filtering"
+version = "0.23.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7c175645137672d278b07acf1a8bb59edc832f838522b544082521c18983dbd9"
+dependencies = [
+ "globset",
+ "guppy",
+ "miette",
+ "nextest-metadata",
+ "nextest-workspace-hack",
+ "recursion",
+ "regex",
+ "regex-syntax",
+ "smol_str 0.3.2",
+ "thiserror 2.0.21",
+ "winnow 1.0.4",
+]
+
+[[package]]
+name = "nextest-metadata"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6d1944977a6f464e3301277c8e3f118da79922203794ba944e2a70b1ce22f0c2"
+dependencies = [
+ "camino",
+ "nextest-workspace-hack",
+ "serde",
+ "serde_json",
+ "smol_str 0.3.2",
+ "target-spec",
+]
+
+[[package]]
+name = "nextest-workspace-hack"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d906846a98739ed9d73d66e62c2641eef8321f1734b7a1156ab045a0248fb2b3"
+
+[[package]]
+name = "nix"
+version = "0.27.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2eb04e9c688eff1c89d72b407f168cf79bb9e867a9d3323ed6c01519eb9cc053"
+dependencies = [
+ "bitflags 2.13.2",
+ "cfg-if",
+ "libc",
+]
 
 [[package]]
 name = "nix"
@@ -7449,7 +8312,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7947,6 +8810,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "ohno"
+version = "0.5.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a800c5ce524851c4e46502ac6a27cbf8f33ea89fb23a35189af7be3a6394b221"
+dependencies = [
+ "ohno_macros",
+ "typeid",
+]
+
+[[package]]
+name = "ohno_macros"
+version = "0.5.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d3eabdefe96ef313541d8b89ca4949b6d4279e755d026478dfb6959aabf01bd1"
+dependencies = [
+ "ohno_macros_impl",
+]
+
+[[package]]
+name = "ohno_macros_impl"
+version = "0.5.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "99aff4f65c4403fac9a60f00d13dd66a9158dbbce9bbf7d6d42b4b92aed74bcf"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.6",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8156,6 +9049,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2ee67f1008b1ba2321834326597b8e186293b049a023cdef258527550b9935b4"
 
 [[package]]
+name = "pathdiff"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df94ce210e5bc13cb6651479fa48d14f601d9858cfe0467f43ae157023b938d3"
+dependencies = [
+ "camino",
+]
+
+[[package]]
 name = "peniko"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8213,6 +9115,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed93ba1a9ffcca32130a5188701c81c0c49cf00d4b7c5007d5148951d743adcb"
 dependencies = [
  "pest",
+]
+
+[[package]]
+name = "petgraph"
+version = "0.8.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8701b58ea97060d5e5b155d383a69952a60943f0e6dfe30b04c287beb0b27455"
+dependencies = [
+ "fixedbitset",
+ "hashbrown 0.15.5",
+ "indexmap",
 ]
 
 [[package]]
@@ -8336,7 +9249,7 @@ dependencies = [
  "concurrent-queue",
  "hermit-abi",
  "pin-project-lite",
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "windows-sys 0.61.2",
 ]
 
@@ -8472,6 +9385,28 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e67ba7e9b2b56446f1d419b1d807906278ffa1a658a8a5d8a39dcb1f5a78614f"
 dependencies = [
  "toml_edit 0.25.16+spec-1.1.0",
+]
+
+[[package]]
+name = "proc-macro-error-attr3"
+version = "3.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9e564d14133360e1ae169ffde5da25881b5fa47261665b8e5713c212c27799da"
+dependencies = [
+ "proc-macro2",
+ "quote",
+]
+
+[[package]]
+name = "proc-macro-error3"
+version = "3.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8f0d4471b3436c22106b21913b1dda531558918ae9b7ec55d58aa84b43552233"
+dependencies = [
+ "proc-macro-error-attr3",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.6",
 ]
 
 [[package]]
@@ -8694,7 +9629,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -8824,6 +9759,15 @@ checksum = "a611d15b50743feb4c76b7d03edcb0e64f399c26961e4efe6975bc398be6aa3d"
 dependencies = [
  "ordered-float 5.5.0",
  "serde",
+]
+
+[[package]]
+name = "rapidhash"
+version = "4.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5da7e78a036ce858e8d55b7e7dc8ba3a88b78350fd2155d3591bbd966b58589e"
+dependencies = [
+ "rustversion",
 ]
 
 [[package]]
@@ -8967,6 +9911,12 @@ name = "reborrow"
 version = "0.5.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "03251193000f4bd3b042892be858ee50e8b3719f2b08e5833ac4353724632430"
+
+[[package]]
+name = "recursion"
+version = "0.5.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9dba2197bf7b1d87b4dd460c195f4edeb45a94e82e8054f8d5f317c1f0e93ca1"
 
 [[package]]
 name = "redox_syscall"
@@ -9424,6 +10374,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustc-demangle"
+version = "0.1.28"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b74b56ffa8bb2830709a538c2cbcae9aa062db0d2a42563bfb09bdaae44020eb"
+
+[[package]]
 name = "rustc-hash"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9478,20 +10434,20 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.4.15",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
 name = "rustix"
-version = "1.1.5"
+version = "1.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "891efababe418670775f199f0d233d84843c227a0949a883ce15b37c78d6629d"
+checksum = "e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa"
 dependencies = [
  "bitflags 2.13.2",
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -9548,7 +10504,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -10094,7 +11050,7 @@ dependencies = [
  "libc",
  "log",
  "memmap2",
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "thiserror 2.0.21",
  "wayland-backend",
  "wayland-client",
@@ -10129,6 +11085,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "smol_str"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9676b89cd56310a87b93dec47b11af744f34d5fc9f367b829474eec0a891350d"
+dependencies = [
+ "borsh",
+ "serde",
+]
+
+[[package]]
 name = "socket2"
 version = "0.6.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10157,7 +11123,7 @@ dependencies = [
  "objc2-quartz-core 0.3.2",
  "raw-window-handle",
  "redox_syscall 0.5.18",
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "tiny-xlib",
  "tracing",
  "wasm-bindgen",
@@ -10528,16 +11494,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "tar"
+version = "0.4.46"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f6221d9a6003c78398e3b239969f352578258df48c8eb051caadae0015bc840"
+dependencies = [
+ "filetime",
+ "libc",
+]
+
+[[package]]
+name = "target-lexicon"
+version = "0.13.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "adb6935a6f5c20170eeceb1a3835a49e12e19d792f6dd344ccc76a985ca5a6ca"
+
+[[package]]
+name = "target-spec"
+version = "3.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4e117cdea67a83bf392bc69fb07cfc37e948e95991eca900c413a2bb1b494807"
+dependencies = [
+ "cfg-expr",
+ "guppy-workspace-hack",
+ "serde",
+ "serde_json",
+ "target-lexicon",
+]
+
+[[package]]
 name = "tempfile"
 version = "3.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
- "rustix 1.1.5",
- "windows-sys 0.52.0",
+ "rustix 1.1.6",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -10558,6 +11553,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "06794f8f6c5c898b3275aebefa6b8a1cb24cd2c6c79397ab15774837a0bc5755"
 dependencies = [
  "winapi-util",
+]
+
+[[package]]
+name = "terminal_size"
+version = "0.4.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "230a1b821ccbd75b185820a1f1ff7b14d21da1e442e22c0863ea5f08771a8874"
+dependencies = [
+ "rustix 1.1.6",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -10881,7 +11886,8 @@ dependencies = [
 [[package]]
 name = "tokio-tungstenite"
 version = "0.30.0"
-source = "git+https://github.com/gerasim13/tokio-tungstenite?rev=5a3397227ea4bfaca922fda85168ecdc733ac622#5a3397227ea4bfaca922fda85168ecdc733ac622"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "17a073bfed563fa236697a068031408a93cd9522e08abf9933ead3e73411bd71"
 dependencies = [
  "futures-util",
  "log",
@@ -11517,10 +12523,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
-name = "url"
-version = "2.5.8"
+name = "unty-next"
+version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ff67a8a4397373c3ef660812acab3268222035010ab8680ec4215f38ba3d0eed"
+checksum = "16062d030850f35054e37746427b9febb74a2f24c9c6dd6fa2d0c13c5f53221e"
+
+[[package]]
+name = "url"
+version = "2.5.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f00cd2407bb42c0ef17be88d4cf020f5cceffd121665bac9b8b9493a369b3b1a"
 dependencies = [
  "form_urlencoded",
  "idna",
@@ -11694,7 +12706,8 @@ dependencies = [
 [[package]]
 name = "vello"
 version = "0.6.0"
-source = "git+https://github.com/gerasim13/vello?rev=b963c3b2cb9d4f540d7a1f98b5a74caa78dc0431#b963c3b2cb9d4f540d7a1f98b5a74caa78dc0431"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "71acbd6b5f7f19841425845c113a89a54bbf60556ae39e7d0182a6f80ce37f5b"
 dependencies = [
  "bytemuck",
  "futures-intrusive",
@@ -11724,7 +12737,8 @@ dependencies = [
 [[package]]
 name = "vello_shaders"
 version = "0.6.0"
-source = "git+https://github.com/gerasim13/vello?rev=b963c3b2cb9d4f540d7a1f98b5a74caa78dc0431#b963c3b2cb9d4f540d7a1f98b5a74caa78dc0431"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8c381dde4e7d0d7957df0c0e3f8a7cc0976762d3972d97da5c71464e57ffefd3"
 dependencies = [
  "bytemuck",
  "log",
@@ -11770,6 +12784,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "walrus"
+version = "0.26.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "25b63a2bc6e4acb4cf69080068a531bad4530791098230e972ffcb64fd1dc266"
+dependencies = [
+ "anyhow",
+ "gimli",
+ "id-arena",
+ "leb128",
+ "log",
+ "rayon",
+ "walrus-macro",
+ "wasm-encoder",
+ "wasmparser",
+]
+
+[[package]]
+name = "walrus-macro"
+version = "0.26.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1a9b0525d7ea6e5f906aca581a172e5c91b4c595290dfa8ad4a2bc9ffef33b44"
+dependencies = [
+ "heck",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "want"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -11804,6 +12847,24 @@ dependencies = [
  "rustversion",
  "wasm-bindgen-macro",
  "wasm-bindgen-shared",
+]
+
+[[package]]
+name = "wasm-bindgen-cli-support"
+version = "0.2.120"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "873838866e6e9f0167fc1028fbfa98ccf8ba95b9d5ff5129c804e5f00630f078"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "leb128",
+ "log",
+ "rustc-demangle",
+ "serde",
+ "serde_json",
+ "walrus",
+ "wasm-bindgen-shared",
+ "wasmparser",
 ]
 
 [[package]]
@@ -11888,6 +12949,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "60238e5b4b1b295701d6f9a66d2a126fe19990348f5fb9dae3b623a370119d94"
 
 [[package]]
+name = "wasm-encoder"
+version = "0.245.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f9dca005e69bf015e45577e415b9af8c67e8ee3c0e38b5b0add5aa92581ed5c"
+dependencies = [
+ "leb128fmt",
+ "wasmparser",
+]
+
+[[package]]
 name = "wasm-streams"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -11903,7 +12974,7 @@ dependencies = [
 [[package]]
 name = "wasm_safe_thread"
 version = "0.1.1"
-source = "git+https://github.com/gerasim13/wasm_safe_thread?rev=02470f5b4094773daba114639e0ff02951da5a62#02470f5b4094773daba114639e0ff02951da5a62"
+source = "git+https://github.com/gerasim13/wasm_safe_thread?rev=d5e597ba15b5de325f92a4dd5c781366c69a8b9e#d5e597ba15b5de325f92a4dd5c781366c69a8b9e"
 dependencies = [
  "continue",
  "js-sys",
@@ -11913,9 +12984,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmparser"
+version = "0.245.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4f08c9adee0428b7bddf3890fc27e015ac4b761cc608c822667102b8bfd6995e"
+dependencies = [
+ "bitflags 2.13.2",
+ "hashbrown 0.16.1",
+ "indexmap",
+ "semver",
+ "serde",
+]
+
+[[package]]
 name = "wasmtimer"
-version = "0.4.3"
-source = "git+https://github.com/gerasim13/wasmtimer-rs?rev=c5d137cead6335f9398226a1af55ae75bad30d60#c5d137cead6335f9398226a1af55ae75bad30d60"
+version = "0.4.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c62b7f338e4397a45d054c15a2b36a93d57cccdda7be11a7d7b045d47b5e70ce"
 dependencies = [
  "futures",
  "js-sys",
@@ -11933,7 +13018,7 @@ checksum = "38a91b4eaddff87b1cd1074985e3713da4af2c49742d1b356b2c01670a67a078"
 dependencies = [
  "cc",
  "downcast-rs 1.2.1",
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "scoped-tls",
  "smallvec",
  "wayland-sys",
@@ -11946,7 +13031,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3c36a0f861ad76d0901f2800b46321410d9f73f2ea88aac0650d86c32688073"
 dependencies = [
  "bitflags 2.13.2",
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "wayland-backend",
  "wayland-scanner",
 ]
@@ -11968,7 +13053,7 @@ version = "0.31.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4a52d18780be9b1314328a3de5f930b73d2200112e3849ca6cb11822793fb34d"
 dependencies = [
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "wayland-client",
  "xcursor",
 ]
@@ -12497,7 +13582,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -12718,15 +13803,6 @@ dependencies = [
 
 [[package]]
 name = "windows-sys"
-version = "0.59.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1e38bc4d79ed67fd075bcc251a1c39b32a1776bbe92e5bef1f0bf1f8c531853b"
-dependencies = [
- "windows-targets",
-]
-
-[[package]]
-name = "windows-sys"
 version = "0.61.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
@@ -12842,7 +13918,7 @@ dependencies = [
  "rustix 0.38.44",
  "sctk-adwaita",
  "smithay-client-toolkit 0.19.2",
- "smol_str",
+ "smol_str 0.2.2",
  "tracing",
  "unicode-segmentation",
  "wasm-bindgen",
@@ -12982,7 +14058,7 @@ dependencies = [
  "libc",
  "libloading 0.8.9",
  "once_cell",
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "x11rb-protocol",
 ]
 
@@ -13045,9 +14121,9 @@ dependencies = [
  "fs4",
  "glob",
  "hex",
- "humantime",
  "kithara-devtools",
- "nix",
+ "kithara-test-args",
+ "nix 0.31.3",
  "plist",
  "proc-macro2",
  "regex",
@@ -13061,6 +14137,7 @@ dependencies = [
  "socket2",
  "syn 3.0.6",
  "tempfile",
+ "time",
  "tiny_http",
  "toml 1.1.7+spec-1.1.0",
  "tracing",
@@ -13317,4 +14394,4 @@ dependencies = [
 [[patch.unused]]
 name = "firewheel-web-audio"
 version = "0.6.0"
-source = "git+https://github.com/gerasim13/bevy_seedling?rev=016e91daa4fa89dcc61e7b055ba3187ac7d65f66#016e91daa4fa89dcc61e7b055ba3187ac7d65f66"
+source = "git+https://github.com/gerasim13/bevy_seedling?rev=75633a05ae4656e95fc2ece238a8ca72adc9fe7e#75633a05ae4656e95fc2ece238a8ca72adc9fe7e"

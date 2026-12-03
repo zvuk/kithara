@@ -25,4 +25,9 @@ impl OfflineWorker {
     {
         f(&self.player).await
     }
+
+    /// Shut down the offline player and wait for its Host teardown to complete.
+    pub async fn close(self) {
+        self.player.close().await;
+    }
 }
