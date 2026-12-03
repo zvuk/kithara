@@ -11,16 +11,9 @@ struct Uploaded<Handle> {
 }
 
 /// Native uploads for each live pixel allocation, including repeated image IDs.
+#[derive_where::derive_where(Default)]
 pub(crate) struct Uploads<Handle> {
     images: HashMap<ImageId, Vec<Uploaded<Handle>>>,
-}
-
-impl<Handle> Default for Uploads<Handle> {
-    fn default() -> Self {
-        Self {
-            images: HashMap::new(),
-        }
-    }
 }
 
 impl<Handle: Clone> Uploads<Handle> {
