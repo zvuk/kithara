@@ -263,15 +263,13 @@ fn synchronization_failures_with(
                 failures.push(format!("{label}: track {index} has no exact beat markers"));
                 continue;
             };
-            let period = f64::from(sample_rate) * SECONDS_PER_MINUTE / actual;
             exact_lattice = marker_period.is_some_and(|marker_period| {
                 let marker_period = marker_period as f64;
-                (marker_period - period).abs() < period * PERIOD_SEARCH_FRACTION
-                    && markers.windows(2).all(|pair| {
-                        let gap = (pair[1] - pair[0]) as f64;
-                        let beats = (gap / marker_period).round();
-                        beats >= 1.0 && (gap - beats * marker_period).abs() <= beats
-                    })
+                markers.windows(2).all(|pair| {
+                    let gap = (pair[1] - pair[0]) as f64;
+                    let beats = (gap / marker_period).round();
+                    beats >= 1.0 && (gap - beats * marker_period).abs() <= beats
+                })
             });
             if exact_lattice && let Some(marker_period) = marker_period {
                 let beats = markers

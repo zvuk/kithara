@@ -1,3 +1,5 @@
+#[cfg(all(feature = "all", not(target_arch = "wasm32")))]
+use std::io::{Seek, SeekFrom, Write};
 use std::{
     future::poll_fn,
     marker::PhantomData,
@@ -85,13 +87,68 @@ pub struct PcmDeck {
 impl PcmDeck {
     #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
     pub fn new(mut reader: Box<dyn kithara::audio::AudioReader>) -> Self {
-        use std::io::{Seek, SeekFrom, Write};
+        let spec = reader.spec();
+        Self::write(spec, |file| {
+            let mut samples = vec![0.0; usize::from(spec.channels) * 4096];
+            let mut bytes = 0u32;
+            loop {
+                hang_tick!(format!("writing PCM fixture after {bytes} bytes"));
+                match reader.read(&mut samples).expect("read PCM deck samples") {
+                    ReadOutcome::Frames { count, .. } => {
+                        hang_reset!();
+                        for sample in &samples[..count.get()] {
+                            file.write_all(&sample.to_le_bytes())
+                                .expect("write PCM sample");
+                        }
+                        let written = u32::try_from(count.get())
+                            .expect("WAV sample count")
+                            .checked_mul(4)
+                            .expect("WAV sample bytes");
+                        bytes = bytes.checked_add(written).expect("PCM deck fits RIFF");
+                        if count.get() > 0 {
+                            hang_reset!();
+                        }
+                    }
+                    ReadOutcome::Pending { .. } => {
+                        panic!("PCM deck reader must provide samples synchronously");
+                    }
+                    ReadOutcome::Eof { .. } => break,
+                }
+            }
+            bytes
+        })
+    }
 
+    /// Preserve both interleaved channels in an owned float-WAV diagnostic fixture.
+    #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
+    pub fn from_interleaved(spec: AudioSpec, samples: &[f32]) -> Self {
+        let channels = usize::from(spec.channels);
+        assert!(channels > 0 && samples.len().is_multiple_of(channels));
+        assert!(samples.iter().all(|sample| sample.is_finite()));
+        Self::write(spec, |file| {
+            for (index, sample) in samples.iter().enumerate() {
+                if index.is_multiple_of(4096) {
+                    hang_tick!(format!("writing captured interleaved PCM sample {index}"));
+                    hang_reset!();
+                }
+                file.write_all(&sample.to_le_bytes())
+                    .expect("write original captured PCM");
+            }
+            u32::try_from(samples.len())
+                .expect("diagnostic sample count fits RIFF")
+                .checked_mul(4)
+                .expect("diagnostic PCM fits RIFF")
+        })
+    }
+
+    fn write(
+        spec: AudioSpec,
+        fill: impl FnOnce(&mut std::io::BufWriter<std::fs::File>) -> u32,
+    ) -> Self {
         let directory = kithara_test_utils::TestTempDir::new();
         let path = directory.path().join("deck.wav");
         let mut file =
             std::io::BufWriter::new(std::fs::File::create(&path).expect("create PCM deck WAV"));
-        let spec = reader.spec();
         let block_align = spec.channels.checked_mul(4).expect("WAV block alignment");
         let byte_rate = spec
             .sample_rate
@@ -112,32 +169,7 @@ impl PcmDeck {
             .expect("write WAV bit depth");
         file.write_all(b"data\0\0\0\0")
             .expect("write WAV data header");
-        let mut samples = vec![0.0; usize::from(spec.channels) * 4096];
-        let mut bytes = 0u32;
-        loop {
-            hang_tick!(format!("writing PCM fixture after {bytes} bytes"));
-            match reader.read(&mut samples).expect("read PCM deck samples") {
-                ReadOutcome::Frames { count, .. } => {
-                    hang_reset!();
-                    for sample in &samples[..count.get()] {
-                        file.write_all(&sample.to_le_bytes())
-                            .expect("write PCM sample");
-                    }
-                    let written = u32::try_from(count.get())
-                        .expect("WAV sample count")
-                        .checked_mul(4)
-                        .expect("WAV sample bytes");
-                    bytes = bytes.checked_add(written).expect("PCM deck fits RIFF");
-                    if count.get() > 0 {
-                        hang_reset!();
-                    }
-                }
-                ReadOutcome::Pending { .. } => {
-                    panic!("PCM deck reader must provide samples synchronously");
-                }
-                ReadOutcome::Eof { .. } => break,
-            }
-        }
+        let bytes = fill(&mut file);
         file.seek(SeekFrom::Start(4)).expect("seek RIFF size");
         file.write_all(&bytes.checked_add(36).expect("RIFF length").to_le_bytes())
             .expect("write RIFF size");
