@@ -1,6 +1,7 @@
 use std::num::NonZeroU32;
 
 use kithara_bufpool::HasPool;
+use kithara_command::When;
 use kithara_events::TrackId;
 use kithara_platform::time::Duration;
 use kithara_play::{
@@ -10,7 +11,11 @@ use kithara_play::{
 use kithara_signal::{AudioSpec, FrameCount, SessionFrame};
 
 use super::{
-    super::{Queue, Transition, slots::Role, types::Target},
+    super::{
+        Queue, Transition,
+        slots::Role,
+        types::{Target, TargetBound},
+    },
     TransitionRequest,
 };
 use crate::{
@@ -60,13 +65,19 @@ where
             return Ok(());
         }
         if target.auto && target.reason == AdvanceReason::NaturalEof && !target.chained {
-            let new_bound = self.auto_bound(target.settings)?;
+            let new_bound = self.auto_bound(target.settings)?.map(TargetBound::Flexible);
             if new_bound != target.bound {
                 let old_bound_frame = target.bound.map(|bound| match bound {
-                    Bound::AtOrBefore(frame) | Bound::AtOrAfter(frame) => i64::from(frame),
+                    TargetBound::At(frame)
+                    | TargetBound::Flexible(Bound::AtOrBefore(frame) | Bound::AtOrAfter(frame)) => {
+                        i64::from(frame)
+                    }
                 });
                 let new_bound_frame = new_bound.map(|bound| match bound {
-                    Bound::AtOrBefore(frame) | Bound::AtOrAfter(frame) => i64::from(frame),
+                    TargetBound::At(frame)
+                    | TargetBound::Flexible(Bound::AtOrBefore(frame) | Bound::AtOrAfter(frame)) => {
+                        i64::from(frame)
+                    }
                 });
                 let pending_seq = self
                     .pending_handover
@@ -163,6 +174,7 @@ where
         if ready || self.earliest()? >= end - duration {
             self.request_transition(
                 TransitionRequest {
+                    at: When::Next,
                     id,
                     transition: Transition::Crossfade,
                     reason: AdvanceReason::NaturalEof,

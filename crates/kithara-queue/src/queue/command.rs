@@ -50,7 +50,10 @@ where
         id: TrackId,
         source: TrackSource<S>,
     },
-    Next(Transition),
+    Next {
+        transition: Transition,
+        at: When<SessionFrame>,
+    },
     Previous(Transition),
     Play {
         at: When<SessionFrame>,
@@ -153,6 +156,7 @@ where
             | QueueCommand::ResetEq) => self.apply_queue_settings(command, out),
             QueueCommand::Select { id, transition } => self.request_transition(
                 TransitionRequest {
+                    at: When::Next,
                     id,
                     transition,
                     reason: AdvanceReason::UserSelect,
@@ -165,19 +169,15 @@ where
             QueueCommand::ReplaceSource { id, source } => {
                 self.replace_current_source(id, source, output, out)
             }
-            QueueCommand::Next(transition) => self.next_target(
-                transition,
-                AdvanceReason::UserNext,
-                false,
-                true,
-                output,
-                out,
-            ),
+            QueueCommand::Next { transition, at } => {
+                self.next_target(transition, AdvanceReason::UserNext, at, true, output, out)
+            }
             QueueCommand::Previous(transition) => {
                 let ids = self.track_ids();
                 self.navigation.prev(&ids).map_or(Ok(None), |id| {
                     self.request_transition(
                         TransitionRequest {
+                            at: When::Next,
                             id,
                             transition,
                             reason: AdvanceReason::UserPrev,
@@ -415,6 +415,7 @@ where
         {
             return self.request_transition(
                 TransitionRequest {
+                    at: When::Next,
                     id,
                     transition,
                     reason: AdvanceReason::UserSelect,
@@ -444,7 +445,7 @@ where
             self.next_target(
                 Transition::None,
                 AdvanceReason::InitialLoad,
-                false,
+                When::Next,
                 true,
                 output,
                 out,

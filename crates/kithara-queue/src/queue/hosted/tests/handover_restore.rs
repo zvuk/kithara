@@ -7,6 +7,7 @@ use super::*;
 use crate::{
     AdvanceReason, CrossfadeSettings, QueueSettingsChange, Transition,
     mock::{fixture_uri, seed_fixture},
+    queue::types::TargetBound,
 };
 
 struct HandoverRig {
@@ -575,7 +576,7 @@ impl HandoverRig {
             queue.next_target(
                 Transition::None,
                 AdvanceReason::NaturalEof,
-                true,
+                When::Next,
                 true,
                 Some(&mock::output(None).get()),
                 out,
@@ -1758,7 +1759,7 @@ async fn a_repeat_receipt_names_the_new_slot_of_the_same_item(
         queue.next_target(
             Transition::None,
             AdvanceReason::NaturalEof,
-            true,
+            When::Next,
             true,
             Some(&mock::output(None).get()),
             out,
@@ -2374,7 +2375,9 @@ async fn manual_next_enters_the_prepared_automatic_successor_before_eof(
     assert_eq!(automatic.to, rig.ids[1]);
     assert!(automatic.auto);
     assert_eq!(automatic.reason, AdvanceReason::NaturalEof);
-    assert!(matches!(automatic.bound, Some(Bound::AtOrBefore(at)) if at > SessionFrame::new(256)));
+    assert!(
+        matches!(automatic.bound, Some(TargetBound::Flexible(Bound::AtOrBefore(at))) if at > SessionFrame::new(256))
+    );
     let pending = rig.queue.pending_handover.expect("future native entry");
     let slot = rig.slot(1);
     let mut receiver = rig.queue.control().subscribe::<QueueEvent>();
@@ -2382,8 +2385,11 @@ async fn manual_next_enters_the_prepared_automatic_successor_before_eof(
     assert_eq!(rig.queue.navigation_cursor(), Some(rig.ids[1]));
     assert_eq!(rig.queue.navigation.prev(&rig.ids), None);
 
-    rig.apply(QueueCommand::Next(Transition::Crossfade))
-        .expect("manual next");
+    rig.apply(QueueCommand::Next {
+        transition: Transition::Crossfade,
+        at: When::Next,
+    })
+    .expect("manual next");
     let manual = rig.queue.target.expect("manual successor");
     assert_eq!(
         (manual.to, manual.auto, manual.reason),
@@ -2456,8 +2462,11 @@ async fn manual_next_uses_an_accepted_manual_target_as_its_cursor(
             .is_some_and(|target| !target.auto && target.to == rig.ids[1])
     );
     assert_eq!(rig.queue.navigation_cursor(), Some(rig.ids[1]));
-    rig.apply(QueueCommand::Next(Transition::Crossfade))
-        .expect("next after accepted manual B");
+    rig.apply(QueueCommand::Next {
+        transition: Transition::Crossfade,
+        at: When::Next,
+    })
+    .expect("next after accepted manual B");
     assert!(
         rig.queue
             .target
@@ -2484,8 +2493,11 @@ async fn manual_next_preserves_an_already_applied_automatic_successor(
     let slot = rig.slot(1);
     let mut receiver = rig.queue.control().subscribe::<QueueEvent>();
 
-    rig.apply(QueueCommand::Next(Transition::Crossfade))
-        .expect("manual next while the automatic receipt is held");
+    rig.apply(QueueCommand::Next {
+        transition: Transition::Crossfade,
+        at: When::Next,
+    })
+    .expect("manual next while the automatic receipt is held");
     rig.settle(applied);
     crate::mock::finish(&mut rig.queue, &mut rig.deck);
 
@@ -2523,6 +2535,162 @@ async fn manual_next_preserves_an_already_applied_automatic_successor(
             .count(),
         1
     );
+    rig.finish().await;
+}
+
+#[kithara::test(tokio)]
+async fn timed_next_expires_after_a_held_automatic_withdrawal(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
+    rig.arm(1).await;
+    rig.chain();
+    let pending = rig.queue.pending_handover.expect("automatic native entry");
+    let requested = SessionFrame::new(512);
+    rig.apply(QueueCommand::Next {
+        transition: Transition::None,
+        at: When::At(requested),
+    })
+    .expect("exact Next over the prepared automatic successor");
+    let target = rig.queue.target.expect("accepted exact target");
+    assert_eq!(target.bound, Some(TargetBound::At(requested)));
+    assert_eq!(target.stale, Some(pending.seq));
+    let withdrawn = rig
+        .deck
+        .block(SessionFrame::new(128), 0.0)
+        .expect("withdraw automatic entry");
+    assert!(withdrawn.iter().any(|receipt| receipt.seq() == pending.seq
+        && matches!(receipt.outcome(), Outcome::Rejected(Rejection::Stale))));
+
+    rig.on_pass(SessionFrame::new(768), |_, _| ());
+    rig.settle(withdrawn);
+    assert!(
+        rig.queue.target.is_none(),
+        "expired exact intent is retired"
+    );
+    assert!(rig.queue.pending_handover.is_none());
+    assert_eq!(rig.queue.current, Some(rig.ids[0]));
+    assert_eq!(
+        rig.queue.track(rig.ids[1]).unwrap().status,
+        TrackStatus::Cancelled
+    );
+    let cleanup = rig
+        .deck
+        .block(SessionFrame::new(896), 0.0)
+        .expect("release expired candidate");
+    rig.settle(cleanup);
+    assert!(rig.queue.incoming_index(rig.ids[1]).is_none());
+    assert_eq!(
+        rig.queue.current,
+        Some(rig.ids[0]),
+        "no late candidate launch"
+    );
+
+    rig.queue.insert_entry(
+        rig.ids[2],
+        TrackSource::Uri(fixture_uri(rig.dir.path(), "item-3.wav")),
+        Position::ZERO,
+        crate::queue::types::Placement::Append,
+    );
+    rig.arm(2).await;
+    with_outbox(&mut rig.queue, &mut rig.deck, |queue, out| {
+        queue.tick_deadlines(SessionFrame::new(896), Some(&mock::output(None).get()), out)
+    })
+    .expect("automatic advancement after exact expiry");
+    let next = rig.queue.pending_handover.expect("next automatic entry");
+    assert_eq!(
+        (next.item, next.reason),
+        (rig.ids[2], AdvanceReason::NaturalEof)
+    );
+    let armed = rig
+        .deck
+        .block(SessionFrame::new(896), 0.0)
+        .expect("register the next automatic chain");
+    assert!(armed.iter().all(|receipt| receipt.seq() != next.seq));
+    rig.settle(armed);
+    let entered = rig
+        .deck
+        .end(rig.slot(0), SessionFrame::new(1024))
+        .expect("advance to the next prepared item");
+    assert!(
+        entered.iter().any(|receipt| receipt.seq() == next.seq
+            && matches!(receipt.outcome(), Outcome::Applied { .. }))
+    );
+    rig.settle(entered);
+    assert_eq!(rig.queue.current, Some(rig.ids[2]));
+    rig.finish().await;
+}
+
+#[kithara::test(tokio)]
+#[case::future(false)]
+#[case::expired(true)]
+async fn timed_next_preserves_its_frame_after_a_held_automatic_applied_receipt(
+    #[by_ref] worker_owner: &WorkerOwner,
+    #[case] expired: bool,
+) {
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
+    rig.arm(1).await;
+    rig.chain();
+    let pending = rig.queue.pending_handover.expect("automatic native entry");
+    let applied = rig.stitch();
+    assert!(applied.iter().any(|receipt| receipt.seq() == pending.seq
+        && matches!(receipt.outcome(), Outcome::Applied { at, .. }
+            if *at == SessionFrame::new(128))));
+    assert_eq!(rig.queue.current, Some(rig.ids[0]));
+    let requested = SessionFrame::new(512);
+    rig.on_pass(SessionFrame::new(128), |_, _| ());
+    rig.apply(QueueCommand::Next {
+        transition: Transition::None,
+        at: When::At(requested),
+    })
+    .expect("exact Next while the automatic Applied receipt is held");
+    let target = rig.queue.target.expect("accepted exact target");
+    assert_eq!(target.bound, Some(TargetBound::At(requested)));
+    assert_eq!(target.stale, Some(pending.seq));
+    if expired {
+        rig.on_pass(SessionFrame::new(768), |_, _| ());
+    }
+    rig.settle(applied);
+    assert_eq!(rig.queue.current, Some(rig.ids[1]));
+    assert!(rig.queue.target.is_none());
+    assert!(rig.queue.pending_handover.is_none());
+
+    let slot = rig.slot(1);
+    let frames = if expired { [896, 1024] } else { [256, 512] };
+    let mut starts = Vec::new();
+    for frame in frames {
+        let receipts = rig
+            .deck
+            .block(SessionFrame::new(frame), 0.0)
+            .expect("settle withdrawal and requested transport start");
+        for receipt in receipts {
+            let seq = receipt.seq();
+            let (outcome, mut batch) = receipt.into();
+            if batch.commands.iter().any(|part| {
+                matches!(part,
+                    DeckPart::Start { slot: started, .. } if *started == slot
+                )
+            }) {
+                let Outcome::Applied { at, .. } = &outcome else {
+                    panic!("the requested native transport start was rejected: {outcome:?}");
+                };
+                starts.push(*at);
+            }
+            rig.settle_batch(seq, &outcome, &mut batch);
+        }
+        if !expired && frame == 256 {
+            assert!(
+                starts.is_empty(),
+                "exact intent never becomes an untimed resume"
+            );
+        }
+    }
+    if expired {
+        assert!(starts.is_empty(), "expired exact intent never starts late");
+    } else {
+        assert_eq!(starts, [requested]);
+    }
+    assert_eq!(rig.queue.navigation.prev(&rig.ids), Some(rig.ids[0]));
     rig.finish().await;
 }
 
@@ -2590,7 +2758,7 @@ async fn a_changed_projected_end_only_withdraws_a_timed_handover(
                 Transition::Crossfade
             },
             AdvanceReason::NaturalEof,
-            true,
+            When::Next,
             true,
             Some(&mock::output(None).get()),
             out,
@@ -2616,7 +2784,8 @@ async fn a_changed_projected_end_only_withdraws_a_timed_handover(
     let projected = rig
         .queue
         .auto_bound(target.settings)
-        .expect("new projected bound");
+        .expect("new projected bound")
+        .map(TargetBound::Flexible);
     assert_ne!(
         projected, target.bound,
         "the owner observation changes the deadline"
@@ -2772,7 +2941,7 @@ async fn arm_next_returns_none_for_empty_slot(#[by_ref] worker_owner: &WorkerOwn
         queue.next_target(
             Transition::None,
             AdvanceReason::NaturalEof,
-            true,
+            When::Next,
             true,
             Some(&mock::output(None).get()),
             out,

@@ -493,7 +493,18 @@ where
     /// product offline protocol, at the speed the decoder sustains. Returns
     /// the frames the timeline advanced.
     pub async fn render_forward(&self, frames: u64) -> u64 {
-        let block = u64::from(self.max_block_frames.get());
+        self.render_forward_with_block(frames, self.max_block_frames)
+            .await
+    }
+
+    /// Render forward using finite requests of at most `block` frames, in one
+    /// owner turn. Attached taps retain every rendered sample.
+    pub async fn render_forward_with_block(&self, frames: u64, block: NonZeroU32) -> u64 {
+        assert!(
+            block <= self.max_block_frames,
+            "request fits the output quantum"
+        );
+        let block = u64::from(block.get());
         self.call(move |state| render_forward_on(state, block, frames))
             .await
     }

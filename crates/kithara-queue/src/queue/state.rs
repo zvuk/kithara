@@ -805,7 +805,10 @@ pub(crate) mod tests {
                 apply(
                     &mut queue,
                     &mut rig,
-                    QueueCommand::Next(super::super::Transition::None),
+                    QueueCommand::Next {
+                        transition: super::super::Transition::None,
+                        at: When::Next,
+                    },
                 )
                 .expect("next");
                 crate::mock::answer_load(
@@ -839,7 +842,10 @@ pub(crate) mod tests {
         apply(
             &mut queue,
             &mut rig,
-            QueueCommand::Next(super::super::Transition::None),
+            QueueCommand::Next {
+                transition: super::super::Transition::None,
+                at: When::Next,
+            },
         )
         .expect("next");
         crate::mock::answer_load(&mut queue, &mut rig, crate::mock::FixtureSource::Synthetic).await;

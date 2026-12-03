@@ -145,7 +145,10 @@ where
     /// # Errors
     /// Returns an admission refusal or a closed mailbox.
     pub fn next(&self, transition: Transition) -> Result<(), QueueError> {
-        self.call(QueueCommand::Next(transition))
+        self.call(QueueCommand::Next {
+            transition,
+            at: When::Next,
+        })
     }
 
     /// Selects the previous identity in navigation history.

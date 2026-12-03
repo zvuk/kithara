@@ -246,7 +246,15 @@ async fn player_advance_emits_event(#[by_ref] worker_owner: &WorkerOwner) {
     let (mut queue, _, second, mut rig, dir) =
         crate::mock::selected(&worker_owner.0, FixtureSource::Synthetic).await;
     let mut events = queue.control().subscribe();
-    apply(&mut queue, &mut rig, QueueCommand::Next(Transition::None)).expect("next");
+    apply(
+        &mut queue,
+        &mut rig,
+        QueueCommand::Next {
+            transition: Transition::None,
+            at: When::Next,
+        },
+    )
+    .expect("next");
     answer_load(&mut queue, &mut rig, FixtureSource::Synthetic).await;
     crate::mock::finish(&mut queue, &mut rig);
     assert!(matches!(changes(&mut events).as_slice(), [Some(id)] if *id == second));
@@ -274,7 +282,15 @@ async fn player_advance_through_queue(#[by_ref] worker_owner: &WorkerOwner) {
         Some(0),
         "load and start the first item"
     );
-    apply(&mut queue, &mut rig, QueueCommand::Next(Transition::None)).expect("second");
+    apply(
+        &mut queue,
+        &mut rig,
+        QueueCommand::Next {
+            transition: Transition::None,
+            at: When::Next,
+        },
+    )
+    .expect("second");
     answer_load(&mut queue, &mut rig, FixtureSource::Synthetic).await;
     crate::mock::finish(&mut queue, &mut rig);
     assert_eq!(
@@ -287,7 +303,15 @@ async fn player_advance_through_queue(#[by_ref] worker_owner: &WorkerOwner) {
         Some(second),
         "settle the second item as current"
     );
-    apply(&mut queue, &mut rig, QueueCommand::Next(Transition::None)).expect("third");
+    apply(
+        &mut queue,
+        &mut rig,
+        QueueCommand::Next {
+            transition: Transition::None,
+            at: When::Next,
+        },
+    )
+    .expect("third");
     answer_load(&mut queue, &mut rig, FixtureSource::Synthetic).await;
     crate::mock::finish(&mut queue, &mut rig);
     assert_eq!(
@@ -295,7 +319,15 @@ async fn player_advance_through_queue(#[by_ref] worker_owner: &WorkerOwner) {
         Some(2),
         "advance and admit the third item"
     );
-    apply(&mut queue, &mut rig, QueueCommand::Next(Transition::None)).expect("exhausted");
+    apply(
+        &mut queue,
+        &mut rig,
+        QueueCommand::Next {
+            transition: Transition::None,
+            at: When::Next,
+        },
+    )
+    .expect("exhausted");
     assert_eq!(
         queue.control().current_index(),
         Some(2),
@@ -449,7 +481,15 @@ async fn cold_navigation_and_removal_preserve_item_identity(#[by_ref] worker_own
         assert_eq!(queue.control().current_index(), Some(0));
         assert_eq!(queue.control().current().expect("initial item").id, ids[0]);
         for (index, &id) in ids.iter().enumerate().skip(1) {
-            apply(&mut queue, &mut rig, QueueCommand::Next(Transition::None)).expect("next");
+            apply(
+                &mut queue,
+                &mut rig,
+                QueueCommand::Next {
+                    transition: Transition::None,
+                    at: When::Next,
+                },
+            )
+            .expect("next");
             answer_load(&mut queue, &mut rig, FixtureSource::Synthetic).await;
             crate::mock::finish(&mut queue, &mut rig);
             assert_eq!(queue.control().current_index(), Some(index));

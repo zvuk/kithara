@@ -1,15 +1,15 @@
-use std::num::NonZeroU32;
+use std::{num::NonZeroU32, ops::Range};
 
 use kithara::{
     dsp::param::SmootherConfig,
     events::TrackId,
     host::{HostCommand, HostOwned, HostSettingsChange},
     platform::tokio::task::spawn_blocking,
-    play::{CrossfadeSettings, DeckMixerConfig},
-    queue::{QueueCommand, QueueSettings},
+    play::{CrossfadeSettings, DeckMixerConfig, PlayError},
+    queue::{QueueCommand, QueueSettings, Transition},
     warp::{MapPosition, WarpConfig},
 };
-use kithara_command::When;
+use kithara_command::{Refused, When};
 use kithara_integration_tests::{
     Content, Delivery, FixtureBehavior, offline::asset_source, waits::wait_for_loader_done,
 };
@@ -30,11 +30,12 @@ fn frame(value: usize) -> SessionFrame {
     SessionFrame::new(i64::try_from(value).expect("bounded session frame"))
 }
 
-fn source_config(source: ResourceSrc) -> ResourceConfig<TestPools> {
+fn source_config(source: ResourceSrc, frames: usize) -> ResourceConfig<TestPools> {
+    let chunks = frames.div_ceil(512).max(12);
     ResourceConfig::for_src(source)
         .store(memory_asset_store())
-        .maybe_preload_chunks(NonZeroUsize::new(12))
-        .maybe_audio_buffer_chunks(NonZeroUsize::new(16))
+        .maybe_preload_chunks(NonZeroUsize::new(chunks))
+        .maybe_audio_buffer_chunks(NonZeroUsize::new(chunks + 4))
         .build()
 }
 
@@ -50,15 +51,16 @@ struct Fixture {
 impl Fixture {
     #[kithara::flash(io)]
     #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
-    async fn new(count: usize) -> Self {
+    async fn new(count: usize, window: Range<usize>, maximum: u32) -> Self {
         assert!((1..=3).contains(&count));
+        let prepared_frames = window.len().checked_sub(FIRST).expect("sounding window");
         let trace = usdt_trace::scope();
         let start_baseline = stream_starts();
         let preload_baseline = preloaded_frames().len();
         let pools = pools();
         let host = OfflineHostHarness::new(
             HostConfig::offline(pools.clone())
-                .max_block_frames(NonZeroU32::new(512).expect("block size"))
+                .max_block_frames(NonZeroU32::new(maximum).expect("block size"))
                 .settings(
                     HostSettings::builder()
                         .sample_rate(NonZeroU32::new(RATE).expect("sample rate"))
@@ -68,8 +70,12 @@ impl Fixture {
         )
         .await
         .expect("offline product Host");
+        if window.start != 0 {
+            let silence = host.render(window.start).await;
+            assert!(silence.iter().all(|sample| *sample == 0.0));
+        }
         let tap = host
-            .attach_tap(Tap::Master, END * 2)
+            .attach_tap(Tap::Master, window.len() * 2)
             .await
             .expect("bounded master capture");
         let worker = PlayWorker::new(PlayWorkerConfig::builder(pools).build());
@@ -119,8 +125,10 @@ impl Fixture {
             if decks.is_empty() {
                 assert_eq!(host.render(1).await, [0.0, 0.0]);
             }
-            let source =
-                source_config(ResourceSrc::parse(asset_source(&asset)).expect("local PCM source"));
+            let source = source_config(
+                ResourceSrc::parse(asset_source(&asset)).expect("local PCM source"),
+                prepared_frames,
+            );
             let control = deck.control().clone();
             let item = host
                 .run(move || control.append(source))
@@ -140,9 +148,9 @@ impl Fixture {
                 let history = preloaded_frames();
                 let prepared = &history[preload_baseline..];
                 prepared.len() == count
-                    && prepared
-                        .iter()
-                        .all(|frames| *frames >= u64::try_from(END - FIRST).expect("capture size"))
+                    && prepared.iter().all(|frames| {
+                        *frames >= u64::try_from(prepared_frames).expect("capture size")
+                    })
             },
         )
         .await
@@ -190,22 +198,49 @@ impl Fixture {
         assert!(matches!(answer, Ok(Ok(()))), "public Play is admitted");
     }
 
-    async fn warm(&mut self) {
+    #[kithara_test_utils::kithara::hang_watchdog]
+    async fn post(
+        &self,
+        command: QueueCommand<TestPools>,
+    ) -> Result<(), Refused<kithara::queue::QueueError>> {
+        let control = self.decks[0].control().clone();
+        let remaining = __hang_detector.remaining();
+        self.host
+            .run(move || {
+                control
+                    .post(command)
+                    .expect("post public Queue command")
+                    .wait_until(Instant::now() + remaining)
+                    .ok()
+                    .expect("Queue admission answers")
+            })
+            .await
+    }
+
+    async fn close(self) {
+        drop(self.decks);
+        self.host.close().await;
+    }
+
+    async fn warm(&mut self, base: usize) {
         let prepared = usize::try_from(self.host.position()).expect("prepared cursor");
-        let silent = self.host.render(SEATED - prepared).await;
+        let silent = self.host.render(base + SEATED - prepared).await;
         assert!(silent.iter().all(|sample| *sample == 0.0));
         self.host.run(|| ()).await;
         for (deck, item) in self.decks.iter().zip(&self.items) {
             assert_eq!(deck.control().current().map(|entry| entry.id), Some(*item));
         }
-        self.play(0, When::At(frame(FIRST))).await;
+        self.play(0, When::At(frame(base + FIRST))).await;
         let samples = self.host.render(WARM - SEATED).await;
         assert!(samples.iter().any(|sample| *sample != 0.0));
         assert_eq!(self.tap.drain().len(), WARM * 2);
         assert_eq!(stream_starts() - self.start_baseline, 1);
         let incumbent =
             Capture::for_track(u64::from(self.items[0]), RATE).expect("incumbent consumed source");
-        assert_eq!(incumbent.first_frame(), Some(i64::from(frame(FIRST))));
+        assert_eq!(
+            incumbent.first_frame(),
+            Some(i64::from(frame(base + FIRST)))
+        );
     }
 
     #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
@@ -261,13 +296,13 @@ impl Fixture {
                 onsets.push(first);
             }
         }
-        drop(self.decks);
-        self.host.close().await;
-        Take {
+        let take = Take {
             samples,
             consumed,
             onsets,
-        }
+        };
+        Self::close(self).await;
+        take
     }
 }
 
@@ -286,7 +321,7 @@ fn preloaded_frames() -> Vec<u64> {
         .collect()
 }
 
-fn coordinates(capture: &Capture, range: std::ops::Range<usize>) -> Vec<u128> {
+fn coordinates(capture: &Capture, range: Range<usize>) -> Vec<u128> {
     let intervals = capture
         .covered(i64::from(frame(range.start))..i64::from(frame(range.end)))
         .expect("unbroken incumbent consumption");
@@ -315,25 +350,28 @@ struct Take {
 
 fn first_difference(control: &Take, actual: &Take) -> Option<usize> {
     assert_eq!(actual.consumed, control.consumed, "incumbent source spans");
-    assert_eq!(actual.samples.len(), control.samples.len());
+    pcm_difference(&control.samples, &actual.samples, WARM)
+}
+
+fn pcm_difference(control: &[f32], actual: &[f32], first: usize) -> Option<usize> {
+    assert_eq!(actual.len(), control.len());
     control
-        .samples
         .as_chunks::<2>()
         .0
         .iter()
-        .zip(actual.samples.as_chunks::<2>().0)
+        .zip(actual.as_chunks::<2>().0)
         .position(|(control, actual)| {
             control
                 .iter()
                 .zip(actual)
                 .any(|(control, actual)| control.to_bits() != actual.to_bits())
         })
-        .map(|offset| WARM + offset)
+        .map(|offset| first + offset)
 }
 
 async fn take(block: usize, count: usize, starts: [Option<usize>; 2]) -> Take {
-    let mut fixture = Fixture::new(count).await;
-    fixture.warm().await;
+    let mut fixture = Fixture::new(count, 0..END, 512).await;
+    fixture.warm(0).await;
     for (deck, at) in (1..=2).zip(starts) {
         if let Some(at) = at {
             fixture.play(deck, When::At(frame(at))).await;
@@ -359,8 +397,8 @@ async fn prepared_queue_play_enters_on_its_shared_output_frame(#[case] block: us
 #[kithara_test_utils::kithara::hang_watchdog]
 async fn prepared_queues_from_different_passes_share_their_start_frame() {
     let actual = {
-        let mut fixture = Fixture::new(3).await;
-        fixture.warm().await;
+        let mut fixture = Fixture::new(3, 0..END, 512).await;
+        fixture.warm(0).await;
         fixture.play(1, When::At(frame(START))).await;
         fixture.host.run(|| ()).await;
         fixture.play(2, When::At(frame(START))).await;
@@ -378,8 +416,8 @@ async fn prepared_queues_from_different_passes_share_their_start_frame() {
 async fn loading_candidates_and_a_distant_append_preserve_the_sounding_queue() {
     let control = take(512, 1, [None, None]).await;
     let actual = {
-        let mut fixture = Fixture::new(1).await;
-        fixture.warm().await;
+        let mut fixture = Fixture::new(1, 0..END, 512).await;
+        fixture.warm(0).await;
         let helper = TestServerHelper::new().await;
         let candidate = assets::fixed_constant_wav_cd_three_tenths_1323000();
         let gate = helper.register_behavior(FixtureBehavior {
@@ -438,6 +476,7 @@ async fn loading_candidates_and_a_distant_append_preserve_the_sounding_queue() {
             .append_candidate(source_config(
                 ResourceSrc::parse(asset_source(&assets::fixed_constant_wav_cd_tenth_1323000()))
                     .expect("local PCM source"),
+                END - FIRST,
             ))
             .await;
         wait_for_loader_done(
@@ -461,5 +500,363 @@ async fn loading_candidates_and_a_distant_append_preserve_the_sounding_queue() {
         actual.onsets,
         [None, None],
         "loading assigns no sounding interval"
+    );
+}
+
+// Session bars at 120 BPM in 4/4 on the 44.1 kHz fixture axis, numbered from one.
+const BAR_32: usize = 2_734_200;
+const BAR_33: usize = 2_822_400;
+const BAR_34: usize = 2_910_600;
+const BAR_35: usize = 2_998_800;
+const BAR_CAPTURE_END: usize = BAR_35 + 512;
+
+struct QueueLaunchTake {
+    samples: Vec<f32>,
+    incumbent: Capture,
+    candidate: Capture,
+    incumbent_current_before: bool,
+}
+
+#[kithara_test_utils::kithara::hang_watchdog]
+async fn render_partitioned(fixture: &Fixture, frames: usize, block: usize) {
+    let frames = u64::try_from(frames).expect("bounded render window");
+    let block = NonZeroU32::new(u32::try_from(block).expect("native block size"))
+        .expect("nonzero native block");
+    assert_eq!(
+        fixture.host.render_forward_with_block(frames, block).await,
+        frames
+    );
+}
+
+#[kithara::flash(io)]
+#[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
+async fn same_queue_take(launch: bool, block: usize) -> QueueLaunchTake {
+    let (take, closing) = {
+        let mut fixture = Fixture::new(1, BAR_32..BAR_CAPTURE_END, 1024).await;
+        fixture.warm(BAR_32).await;
+        let axis = fixture.host.session_grid().await.axis();
+        render_partitioned(&fixture, BAR_33 - (BAR_32 + WARM), block).await;
+        assert_eq!(
+            fixture.host.position(),
+            u64::try_from(BAR_33).expect("bar 33")
+        );
+        let candidate = fixture
+            .append_candidate(source_config(
+                ResourceSrc::parse(asset_source(
+                    &assets::fixed_constant_wav_cd_three_tenths_1323000(),
+                ))
+                .expect("candidate PCM source"),
+                END - FIRST,
+            ))
+            .await;
+        wait_for_loader_done(
+            fixture.decks[0].control(),
+            candidate,
+            __hang_detector.remaining(),
+        )
+        .await
+        .expect("candidate is prepared without consuming output frames");
+        assert_eq!(
+            fixture.host.position(),
+            u64::try_from(BAR_33).expect("bar 33")
+        );
+        if launch {
+            let admitted = fixture
+                .post(QueueCommand::Next {
+                    transition: Transition::None,
+                    at: When::At(frame(BAR_35)),
+                })
+                .await;
+            admitted.expect("exact public Next is admitted");
+            let answer = fixture
+                .post(QueueCommand::Next {
+                    transition: Transition::None,
+                    at: When::At(frame(BAR_33 - 1)),
+                })
+                .await;
+            assert!(
+                matches!(
+                    answer,
+                    Err(Refused::Owner(kithara::queue::QueueError::Play(
+                        PlayError::Late
+                    )))
+                ),
+                "late Next preserves the already accepted bar-35 transition: {answer:?}"
+            );
+        }
+        render_partitioned(&fixture, BAR_34 - BAR_33, block).await;
+        let current = fixture.decks[0].control().current().map(|entry| entry.id);
+        let distant_source = source_config(
+            ResourceSrc::parse(asset_source(&assets::fixed_constant_wav_cd_tenth_1323000()))
+                .expect("distant PCM source"),
+            END - FIRST,
+        );
+        let control = fixture.decks[0].control().clone();
+        let distant = fixture
+            .host
+            .run(move || control.append(distant_source))
+            .await
+            .expect("append beyond the chosen successor");
+        wait_for_loader_done(
+            fixture.decks[0].control(),
+            distant,
+            __hang_detector.remaining(),
+        )
+        .await
+        .expect("distant source prepared");
+        if launch {
+            assert!(matches!(
+                fixture.decks[0]
+                    .control()
+                    .track(distant)
+                    .map(|entry| entry.status),
+                Some(TrackStatus::Loaded)
+            ));
+            let answer = fixture
+                .post(QueueCommand::Next {
+                    transition: Transition::None,
+                    at: When::At(frame(BAR_35 + 512)),
+                })
+                .await;
+            assert!(
+                matches!(
+                    answer,
+                    Err(Refused::Owner(kithara::queue::QueueError::Play(
+                        PlayError::NotReady
+                    )))
+                ),
+                "another prepared successor cannot replace the accepted bar-35 transition: {answer:?}"
+            );
+        }
+        assert_eq!(
+            fixture.decks[0].control().current().map(|entry| entry.id),
+            current
+        );
+        let incumbent_current_before = current == Some(fixture.items[0]);
+        render_partitioned(&fixture, BAR_CAPTURE_END - BAR_34, block).await;
+        let samples = fixture.tap.drain();
+        assert_eq!(fixture.tap.drops(), 0);
+        assert_eq!(samples.len(), (BAR_CAPTURE_END - (BAR_32 + WARM)) * 2);
+        let grid = fixture.host.session_grid().await;
+        assert_eq!(grid.axis(), axis, "navigation preserves the output epoch");
+        assert_eq!(stream_starts() - fixture.start_baseline, 1);
+        assert_eq!(
+            super::binding::grid_beat_at(&grid, MapPosition::Session(frame(BAR_35)))
+                .expect("fixed session bar"),
+            136.0,
+            "bar 35 is beat 136 on the shared session axis"
+        );
+        let incumbent = Capture::for_track(u64::from(fixture.items[0]), RATE)
+            .expect("incumbent native source spans");
+        let candidate =
+            Capture::for_track(u64::from(candidate), RATE).expect("candidate native source spans");
+        assert_eq!(
+            Capture::for_track(u64::from(distant), RATE)
+                .expect("distant native source spans")
+                .first_frame(),
+            None,
+            "a distant append never starts itself"
+        );
+        for capture in [&incumbent, &candidate] {
+            // The incumbent ends at the transition and the candidate starts there.
+            let range = match capture.first_frame() {
+                Some(first) if first == i64::from(frame(BAR_35)) => BAR_35..BAR_CAPTURE_END,
+                Some(_) => BAR_32 + WARM..if launch { BAR_35 } else { BAR_CAPTURE_END },
+                None => continue,
+            };
+            for interval in capture
+                .covered(i64::from(frame(range.start))..i64::from(frame(range.end)))
+                .expect("complete sounding partition")
+                .values()
+            {
+                assert!(
+                    interval.source.output_frames() <= u64::try_from(block).expect("native block"),
+                    "real consumed spans follow the requested callback partition"
+                );
+            }
+        }
+        let take = QueueLaunchTake {
+            samples,
+            incumbent,
+            candidate,
+            incumbent_current_before,
+        };
+        (take, Fixture::close(fixture))
+    };
+    closing.await;
+    take
+}
+
+#[kithara::test(native, tokio, multi_thread)]
+#[kithara_test_utils::kithara::hang_watchdog]
+#[case::blocks_128(128)]
+#[case::blocks_512(512)]
+async fn a_loaded_candidate_in_the_same_queue_starts_on_bar_35(#[case] block: usize) {
+    let control = same_queue_take(false, block).await;
+    let actual = same_queue_take(true, block).await;
+    assert_eq!(
+        actual.candidate.first_frame(),
+        Some(i64::from(frame(BAR_35))),
+        "the prepared candidate enters on its assigned session bar"
+    );
+    assert_eq!(
+        pcm_difference(&control.samples, &actual.samples, BAR_32 + WARM),
+        Some(BAR_35),
+        "master PCM remains bit-identical until the assigned start"
+    );
+    assert!(
+        actual.incumbent_current_before,
+        "the incumbent remains current before launch"
+    );
+    assert!(control.samples.iter().all(|sample| *sample != 0.0));
+    assert_eq!(
+        coordinates(&actual.incumbent, BAR_32 + WARM..BAR_35),
+        coordinates(&control.incumbent, BAR_32 + WARM..BAR_35),
+        "preparation and scheduled navigation preserve incumbent source positions"
+    );
+    assert_eq!(
+        coordinates(&actual.candidate, BAR_35..BAR_CAPTURE_END).first(),
+        Some(&0)
+    );
+    let after = (BAR_35 - (BAR_32 + WARM)) * 2;
+    assert!(
+        actual.samples[after..]
+            .iter()
+            .all(|sample| sample.to_bits() == 0.3_f32.to_bits())
+    );
+}
+
+#[kithara::test(native, tokio, multi_thread)]
+#[kithara_test_utils::kithara::hang_watchdog]
+async fn refused_timed_next_keeps_the_sounding_queue_unchanged() {
+    let control = take(512, 1, [None, None]).await;
+    let actual = {
+        let mut fixture = Fixture::new(1, 0..END, 512).await;
+        fixture.warm(0).await;
+        let helper = TestServerHelper::new().await;
+        let candidate = assets::fixed_constant_wav_cd_three_tenths_1323000();
+        let gate = helper.register_behavior(FixtureBehavior {
+            content: Content::StaticBytes {
+                bytes: Arc::new(candidate.bytes().to_vec()),
+                content_type: Some(candidate.entry().content_type),
+            },
+            delivery: Delivery::Gated { after_bytes: 0 },
+        });
+        let next = fixture
+            .append_candidate(
+                ResourceConfig::for_src(
+                    ResourceSrc::parse(gate.child_url("candidate.wav").as_str())
+                        .expect("gated source URI"),
+                )
+                .downloader(helper.modeled_downloader())
+                .store(memory_asset_store())
+                .maybe_preload_chunks(NonZeroUsize::new(12))
+                .maybe_audio_buffer_chunks(NonZeroUsize::new(16))
+                .build(),
+            )
+            .await;
+        gate.wait_until_body_pending().await;
+        for (at, expected) in [
+            (When::At(frame(START)), PlayError::NotReady),
+            (When::At(frame(WARM - 1)), PlayError::Late),
+            (When::Deferred, PlayError::Untimed),
+        ] {
+            let answer = fixture
+                .post(QueueCommand::Next {
+                    transition: Transition::None,
+                    at,
+                })
+                .await;
+            assert!(
+                matches!(answer,
+                    Err(Refused::Owner(kithara::queue::QueueError::Play(ref actual)))
+                        if std::mem::discriminant(actual) == std::mem::discriminant(&expected)
+                ),
+                "explicit refusal while the candidate is held: {answer:?}"
+            );
+            assert_eq!(
+                fixture.decks[0].control().current().map(|entry| entry.id),
+                Some(fixture.items[0])
+            );
+        }
+        fixture.host.render(128).await;
+        assert!(gate.body_pending() > 0);
+        gate.release_body();
+        wait_for_loader_done(
+            fixture.decks[0].control(),
+            next,
+            __hang_detector.remaining(),
+        )
+        .await
+        .expect("candidate prepares after refusal");
+        fixture.capture(512).await
+    };
+    assert_eq!(first_difference(&control, &actual), None);
+    assert_eq!(
+        actual.onsets,
+        [None],
+        "a refused command never launches later"
+    );
+}
+
+#[kithara::test(native, tokio, multi_thread)]
+#[kithara_test_utils::kithara::hang_watchdog]
+async fn next_convenience_still_launches_the_ready_successor_without_a_timestamp() {
+    let control = take(512, 1, [None, None]).await;
+    let ((samples, onset, incumbent, candidate), closing) = {
+        let mut fixture = Fixture::new(1, 0..END, 512).await;
+        fixture.warm(0).await;
+        let next = fixture
+            .append_candidate(source_config(
+                ResourceSrc::parse(asset_source(
+                    &assets::fixed_constant_wav_cd_three_tenths_1323000(),
+                ))
+                .expect("ready successor URI"),
+                END - FIRST,
+            ))
+            .await;
+        wait_for_loader_done(
+            fixture.decks[0].control(),
+            next,
+            __hang_detector.remaining(),
+        )
+        .await
+        .expect("ready successor");
+        let handle = fixture.decks[0].control().clone();
+        let admitted = fixture
+            .host
+            .run(move || handle.next(Transition::None))
+            .await;
+        admitted.expect("untimed next");
+        fixture.host.render(END - WARM).await;
+        let samples = fixture.tap.drain();
+        assert_eq!(fixture.tap.drops(), 0);
+        let candidate = Capture::for_track(u64::from(next), RATE).expect("candidate source spans");
+        let onset = usize::try_from(candidate.first_frame().expect("candidate enters"))
+            .expect("nonnegative onset");
+        assert!(
+            (WARM..START).contains(&onset),
+            "untimed Next does not await a future bar"
+        );
+        let incumbent =
+            Capture::for_track(u64::from(fixture.items[0]), RATE).expect("incumbent source spans");
+        assert_eq!(stream_starts() - fixture.start_baseline, 1);
+        let take = (samples, onset, incumbent, candidate);
+        (take, Fixture::close(fixture))
+    };
+    closing.await;
+    assert_eq!(
+        pcm_difference(&control.samples, &samples, WARM),
+        Some(onset)
+    );
+    assert_eq!(
+        coordinates(&incumbent, WARM..onset),
+        control.consumed[..onset - WARM]
+    );
+    assert_eq!(coordinates(&candidate, onset..END).first(), Some(&0));
+    assert!(
+        samples[(onset - WARM) * 2..]
+            .iter()
+            .all(|sample| sample.to_bits() == 0.3_f32.to_bits())
     );
 }

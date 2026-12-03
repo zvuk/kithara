@@ -72,6 +72,10 @@ handover it returns `NotReady` until that handover settles.
 
 `next` starts the prepared automatic successor without waiting for track end.
 An accepted manual target remains the cursor for later `next` calls.
+For an exact future output frame, use `post(QueueCommand::Next { transition, at: When::At(frame) })`, with `When` from `kithara-command`. The successor must
+already be prepared. A late frame or unavailable successor is refused before
+changing playback or an accepted transition; an accepted exact start is never
+shifted to a later frame. `next(transition)` keeps its untimed behavior.
 
 The queue is the one reader of analysis documents. A track whose
 `ResourceConfig` carries an `analysis` request is read as it is added, under a

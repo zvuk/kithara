@@ -2,8 +2,9 @@ use kithara_play::Bound;
 
 use super::*;
 use crate::{
-    AdvanceReason, CrossfadeSettings, QueueSettingsChange, Transition, mock::fixture_uri,
-    queue::state::tests::wait_for_queue_event,
+    AdvanceReason, CrossfadeSettings, QueueSettingsChange, Transition,
+    mock::fixture_uri,
+    queue::{state::tests::wait_for_queue_event, types::TargetBound},
 };
 
 #[kithara::test(tokio)]
@@ -86,7 +87,9 @@ async fn selection_before_the_first_clock_keeps_the_requested_target(
     tick_fixture(&mut queue, &mut rig);
     assert_eq!(
         queue.target.expect("selection after the first pass").bound,
-        Some(Bound::AtOrAfter(SessionFrame::new(128)))
+        Some(TargetBound::Flexible(Bound::AtOrAfter(SessionFrame::new(
+            128
+        ))))
     );
     answer_load(&mut queue, &mut rig, FixtureSource::Synthetic).await;
     crate::mock::finish(&mut queue, &mut rig);
@@ -106,7 +109,7 @@ async fn advance_to_next_on_empty_emits_queue_ended(#[by_ref] worker_owner: &Wor
             queue.next_target(
                 Transition::Crossfade,
                 AdvanceReason::NaturalEof,
-                true,
+                When::Next,
                 true,
                 Some(&output),
                 out,
@@ -129,7 +132,14 @@ async fn manual_next_at_exhaustion_does_not_emit_queue_ended(#[by_ref] worker_ow
     let mut rx = queue.subscribe::<QueueEvent>();
     assert_eq!(
         with_outbox(&mut queue, &mut rig, |queue, out| {
-            Player::apply(queue, QueueCommand::Next(Transition::None), out)
+            Player::apply(
+                queue,
+                QueueCommand::Next {
+                    transition: Transition::None,
+                    at: When::Next,
+                },
+                out,
+            )
         })
         .expect("manual next"),
         None
@@ -164,7 +174,7 @@ async fn advance_to_next_cycles_then_emits_queue_ended(#[by_ref] worker_owner: &
             queue.next_target(
                 Transition::Crossfade,
                 AdvanceReason::NaturalEof,
-                true,
+                When::Next,
                 true,
                 Some(&output),
                 out,
@@ -195,7 +205,7 @@ async fn admitted_pending_successor_becomes_navigation_authority(
         queue.next_target(
             Transition::Crossfade,
             AdvanceReason::NaturalEof,
-            true,
+            When::Next,
             true,
             Some(&output),
             out,

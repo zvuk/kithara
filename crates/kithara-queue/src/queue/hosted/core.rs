@@ -1,7 +1,7 @@
 use std::{num::NonZeroU32, task::Waker};
 
 use kithara_bufpool::HasPool;
-use kithara_command::{Batch, Outcome, Receipt, Rejection, Seq};
+use kithara_command::{Batch, Outcome, Receipt, Rejection, Seq, When};
 use kithara_events::{SlotId, TrackId};
 use kithara_platform::sync::Arc;
 use kithara_play::{
@@ -679,12 +679,7 @@ where
         });
         if current
             && self.config.action_at_item_end == ActionAtItemEnd::Pause
-            && let Err(error) = self.transport(
-                TrackCommand::Pause {
-                    at: kithara_command::When::Next,
-                },
-                out,
-            )
+            && let Err(error) = self.transport(TrackCommand::Pause { at: When::Next }, out)
         {
             warn!(%error, "queue could not pause its ended track");
         }
@@ -738,7 +733,7 @@ where
             match self.next_target(
                 super::super::Transition::None,
                 crate::AdvanceReason::TrackFailed,
-                true,
+                When::Next,
                 true,
                 output,
                 out,

@@ -93,6 +93,11 @@ impl MockDeck {
         at: SessionFrame,
         stopped_at: f64,
     ) {
+        for entry in &mut self.armed {
+            if entry.is_some_and(|seq| !level.is_parked(seq)) {
+                *entry = None;
+            }
+        }
         while let Some(deferred) = level.next_deferred() {
             let slot = match deferred.commands() {
                 [DeckPart::Chain { from, .. }] => *from,
