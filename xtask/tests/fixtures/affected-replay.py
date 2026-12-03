@@ -3,7 +3,6 @@ from pathlib import Path
 from functools import cache
 import gzip
 import platform
-import re
 import shutil
 import sys
 import tomllib
@@ -14,6 +13,8 @@ import hashlib
 import json
 import os
 import subprocess
+
+from affected_replay_sources import reachable_seeds
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--repository", type=Path, required=True)
@@ -93,89 +94,6 @@ def graph_entries(root, entries):
             continue
         yield entry
 
-
-def target_identity(unit, metadata):
-    package = metadata[unit["pkg_id"]]
-    target = unit["target"]
-    return f'{package}::{target["kind"][0]}::{target["name"]}'
-
-
-@cache
-def source_text(path):
-    return path.read_text() if path.is_file() else ""
-
-
-def declares_module(source, changed):
-    if source == changed:
-        return True
-    module_dir = (
-        source.parent if source.name in {"lib.rs", "main.rs", "mod.rs"}
-        else source.with_suffix("")
-    )
-    if not changed.is_relative_to(module_dir):
-        return False
-    relative = changed.relative_to(module_dir)
-    names = list(relative.parts[:-1])
-    if relative.name != "mod.rs":
-        names.append(relative.stem)
-    if not names:
-        return False
-    for index, name in enumerate(names):
-        pattern = r"(?m)^\s*(?:pub(?:\([^\n]*\))?\s+)?mod\s+(?:r#)?" + re.escape(name) + r"\s*([;{])"
-        declaration = re.search(pattern, source_text(source))
-        if declaration is None:
-            return False
-        if index == len(names) - 1:
-            return True
-        child = module_dir / name
-        if declaration[1] == ";":
-            source = child.with_suffix(".rs")
-            if not source.is_file():
-                source = child / "mod.rs"
-        module_dir = child
-    return False
-
-
-def reachable_seeds(graph, paths, root, members):
-    units = graph["units"]
-    package_for = {
-        package["id"]: (package["name"], Path(package["manifest_path"]).parent)
-        for package in members
-    }
-    seeds = set()
-    source_paths = {Path(unit["target"]["src_path"]) for unit in units}
-    for path in paths:
-        changed = root / path
-        direct = changed in source_paths
-        for index, unit in enumerate(units):
-            source = Path(unit["target"]["src_path"])
-            package = package_for.get(unit["pkg_id"])
-            if package is None:
-                continue
-            _, member = package
-            if direct:
-                matches = source == changed
-            elif changed.suffix != ".rs":
-                matches = changed.is_relative_to(member) and path not in {"Cargo.lock", "Cargo.toml"} and changed.name != "Cargo.toml"
-            else:
-                matches = declares_module(source, changed)
-            if matches:
-                seeds.add(index)
-    expected = set()
-    names = {identifier: name for identifier, (name, _) in package_for.items()}
-    for target in graph["roots"]:
-        pending = [target]
-        visited = set()
-        while pending:
-            index = pending.pop()
-            if index in visited:
-                continue
-            visited.add(index)
-            if index in seeds:
-                expected.add(target_identity(units[target], names))
-                break
-            pending.extend(edge["index"] for edge in units[index]["dependencies"])
-    return expected
 
 
 def graph_delta(current, previous, root, base_root, members):
