@@ -284,7 +284,7 @@ mod tests {
         let url = reqwest::Url::parse(&format!("http://{}", server.server_addr())).unwrap();
         thread::spawn(move || {
             let mut verified = 0;
-            for mut request in server.incoming_requests().take(4) {
+            for mut request in server.incoming_requests().take(6) {
                 let mut body = Vec::new();
                 request.as_reader().read_to_end(&mut body).unwrap();
                 let answer = match (request.method().as_str(), request.url()) {
@@ -294,11 +294,15 @@ mod tests {
                     }
                     ("GET", "/api/v4/runners/1") => serde_json::json!({
                         "tag_list": [consts::MAC_CONTROL_TAG], "run_untagged": false,
-                        "runner_type": "project_type", "projects": [{"id": 42}]
+                        "runner_type": "project_type", "projects": [{"id": 42}], "paused": false
                     }),
                     ("GET", "/api/v4/runners/2") => serde_json::json!({
                         "tag_list": [consts::MAC_DEVICE_TAG], "run_untagged": false,
-                        "runner_type": "project_type", "projects": [{"id": 42}]
+                        "runner_type": "project_type", "projects": [{"id": 42}], "paused": false
+                    }),
+                    ("GET", "/api/v4/runners/3") => serde_json::json!({
+                        "tag_list": [consts::MAC_MEASURE_TAG], "run_untagged": false,
+                        "runner_type": "project_type", "projects": [{"id": 42}], "paused": true
                     }),
                     other => panic!("unexpected GitLab request: {other:?}"),
                 };
@@ -337,6 +341,7 @@ mod tests {
         for name in [
             "runner-macos-control.token",
             "runner-apple-device.token",
+            "runner-macos-measured.token",
             "runner-macos-1.token",
             "runner-macos-2.token",
             "runner-android.token",
@@ -483,6 +488,9 @@ mod tests {
         let device_token = token_dir.join("runner-apple-device.token");
         fs::write(&device_token, "glrt-token\n").unwrap();
         fs::set_permissions(&device_token, fs::Permissions::from_mode(0o600)).unwrap();
+        let measured_token = token_dir.join("runner-macos-measured.token");
+        fs::write(&measured_token, "glrt-token\n").unwrap();
+        fs::set_permissions(&measured_token, fs::Permissions::from_mode(0o600)).unwrap();
 
         let stable = config.pins.stable_toolchain.as_str();
         let stable_triple = format!("{stable}-aarch64-apple-darwin");

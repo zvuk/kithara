@@ -12,6 +12,23 @@ const DRAFT_TEST_CHECK: &str = "apple:pr-tests";
 const REUSE_RULES: &str = ".reused-from-draft";
 const REPEAT_RULES: &str = ".repeated-jobs";
 
+#[test]
+fn measured_mac_jobs_use_only_the_dedicated_registration() {
+    let config = GitlabConfig::load(&workspace_root());
+    let expected = BTreeSet::from(["deep:bench-macos", "deep:rtsan"]);
+    let admitted: BTreeSet<&str> = jobs(&config)
+        .into_iter()
+        .filter(|job| tags(&config, job) == ["kithara-macos-measured"])
+        .collect();
+    assert_eq!(admitted, expected);
+    for job in admitted {
+        assert!(
+            needs(&config, job).is_empty(),
+            "{job} has an unfenced producer"
+        );
+    }
+}
+
 /// Every job a pipeline file defines: a visible name with a script.
 fn jobs(config: &GitlabConfig) -> Vec<&str> {
     config
