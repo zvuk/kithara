@@ -19,6 +19,7 @@ use crate::{
     fixture::consts,
     gpu::{Gpu, height, readback_vello, width},
     pages::Fixture,
+    reading::Reading,
 };
 
 /// The retained host: the tree stays mounted, input walks it, and a frame is a
@@ -178,7 +179,7 @@ impl PageHost for Retained {
         )));
     }
 
-    fn reading(&self, endpoint: Option<&str>) -> Option<u64> {
+    fn reading(&self, endpoint: Option<&str>) -> Option<Reading> {
         self.ui.app().digest_of(endpoint?)
     }
 
