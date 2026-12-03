@@ -321,7 +321,12 @@ pub(crate) mod preparation {
                     Ok(prepared) => prepared,
                     Err(error) => return Some(Err(DecodeError::backend(error))),
                 };
-                if !matches!(prepared.outcome, Ok(IncomingPrime::WaitingForInput)) {
+                let waiting_for_input =
+                    matches!(prepared.outcome, Ok(IncomingPrime::WaitingForInput))
+                        || (wait == PrepareWait::Poll
+                            && matches!(prepared.outcome, Ok(IncomingPrime::Advanced))
+                            && control.pending_reason() == Some(PendingReason::Retry));
+                if !waiting_for_input {
                     return Some(Ok(prepared));
                 }
                 select! {

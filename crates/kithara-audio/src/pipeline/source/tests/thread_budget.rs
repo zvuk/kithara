@@ -1,13 +1,19 @@
 use std::{
+    future::poll_fn,
     io::{self, Cursor, Read, Seek, SeekFrom},
+    pin::pin,
     sync::atomic::{AtomicBool, Ordering},
+    task::Poll,
 };
 
-use kithara_decode::{DecoderBackend, DecoderConfig, DecoderFactory as BackendFactory};
+use kithara_decode::{
+    Decoder, DecoderBackend, DecoderConfig, DecoderFactory as BackendFactory, DecoderSeekOutcome,
+    GaplessMode, PrepareWait,
+};
 use kithara_platform::{
     sync::{Arc, Mutex, Notify},
     time::{Duration, timeout},
-    tokio::{runtime::Builder, task::spawn_blocking_on},
+    tokio::{runtime::Builder, sync::mpsc as async_mpsc, task::spawn_blocking_on},
 };
 use kithara_resampler::NoResamplerBackend;
 use kithara_stream::{NotReadyCause, PendingReason, ReaderControl};
@@ -15,12 +21,17 @@ use kithara_test_fixtures::assets;
 use kithara_test_utils::kithara;
 
 use super::{
-    rebuild::{PreparationWake, test_source},
+    rebuild::{PreparationWake, TestDecoder, test_source},
     transition::incoming_plan,
 };
 use crate::{
     AudioSource, SourceEnd,
-    pipeline::decode::{core::DecoderFactory, transition::OutgoingFrontier},
+    pipeline::decode::{
+        DecoderGeneration,
+        core::DecoderFactory,
+        transition::{IncomingPrime, OutgoingFrontier},
+        transition_promotion::preparation::IncomingPreparationRequest,
+    },
     test_pools::pools,
 };
 
@@ -50,6 +61,100 @@ impl Seek for GatedInput {
     fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
         self.input.seek(position)
     }
+}
+
+#[kithara::test(native, flash(false), timeout(Duration::from_secs(10)))]
+#[case::input_wait(true)]
+#[case::decoder_progress(false)]
+fn native_retry_pass_respects_input_ownership(#[case] input_wait: bool) {
+    let runtime = Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .expect("single-slot runtime");
+    runtime.block_on(async {
+        let mut fixture = test_source(1).await;
+        let frontier = OutgoingFrontier::Exact { frame: 0, rate: 1 };
+        assert!(
+            fixture
+                .source
+                .decode
+                .begin_incoming(incoming_plan().transition(), frontier)
+                .is_none()
+        );
+        let target = fixture
+            .source
+            .decode
+            .incoming_preparation(frontier)
+            .expect("incoming target");
+        let drops = Arc::new(Mutex::new(Vec::new()));
+        let mut decoder = TestDecoder::new(99, drops.clone());
+        decoder.defer_seek = true;
+        decoder.pending_reason = PendingReason::Retry;
+        assert!(matches!(
+            decoder.seek(Duration::ZERO),
+            Ok(DecoderSeekOutcome::Pending(PendingReason::Retry))
+        ));
+        let request = IncomingPreparationRequest {
+            generation: DecoderGeneration::new(
+                Box::new(decoder),
+                None,
+                0,
+                None,
+                None,
+                GaplessMode::Disabled,
+            ),
+            target,
+        };
+        let prepared = request.prepare(PrepareWait::Poll);
+        assert_eq!(
+            prepared.outcome.expect("budgeted retry pass"),
+            IncomingPrime::Advanced
+        );
+        let control = ReaderControl::new(None);
+        control.require_blocking();
+        if input_wait {
+            control.set_pending(PendingReason::Retry);
+            control.wait_for_progress().await;
+        }
+        let (requests, mut requested) = async_mpsc::channel(1);
+        let request = IncomingPreparationRequest {
+            generation: prepared.generation,
+            target,
+        };
+        let mut preparation = pin!(request.prepare_on(runtime.handle(), &control, &mut requested));
+        let polled = poll_fn(|cx| Poll::Ready(preparation.as_mut().poll(cx))).await;
+        let polled = if polled.is_pending() {
+            assert_eq!(
+                spawn_blocking_on(runtime.handle(), || 7)
+                    .await
+                    .expect("pool probe"),
+                7
+            );
+            poll_fn(|cx| Poll::Ready(preparation.as_mut().poll(cx))).await
+        } else {
+            polled
+        };
+        if input_wait {
+            assert!(
+                polled.is_pending(),
+                "a completed retry pass must await input progress"
+            );
+            assert!(drops.lock().is_empty());
+            drop(requests);
+            assert!(preparation.await.is_none());
+        } else {
+            let Poll::Ready(Some(Ok(prepared))) = polled else {
+                panic!("decoder progress must publish without an input wake");
+            };
+            assert_eq!(
+                prepared.outcome.expect("decoder progress"),
+                IncomingPrime::Advanced
+            );
+            drop(prepared.generation);
+        }
+        assert_eq!(drops.lock().as_slice(), &[99]);
+    });
 }
 
 #[kithara::test(native, flash(false), timeout(Duration::from_secs(10)))]
