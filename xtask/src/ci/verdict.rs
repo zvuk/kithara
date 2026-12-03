@@ -372,9 +372,12 @@ pub(crate) fn lane_in(
         journal: resolve_journal_path(shared_root, var),
         base: var("CI_MERGE_REQUEST_DIFF_BASE_SHA").and_then(|value| value.into_string().ok()),
     };
+    let jobs = partial::repeated_jobs()?;
+    let required_checks = required_checks(kind, jobs.as_ref(), var);
     let part = Part {
         follows_draft: partial::follows_draft(),
-        jobs: partial::repeated_jobs()?,
+        jobs,
+        required_checks,
     };
     let sha = var("CI_COMMIT_SHA").and_then(|value| value.into_string().ok());
     judge(&common, (kind, &part), ci, test, sha.as_deref())
@@ -387,6 +390,94 @@ struct Part {
     follows_draft: bool,
     /// It repeats only these jobs.
     jobs: Option<BTreeSet<String>>,
+    /// Checks whose declared `JUnit` reports must be present and non-empty.
+    required_checks: BTreeSet<String>,
+}
+
+fn required_checks(
+    kind: PipelineKind,
+    part_jobs: Option<&BTreeSet<String>>,
+    var: &dyn Fn(&str) -> Option<OsString>,
+) -> BTreeSet<String> {
+    let mut checks = BTreeSet::new();
+    if let Some(raw) = var("KITHARA_REQUIRED_CHECKS").and_then(|value| value.into_string().ok()) {
+        for entry in raw
+            .split([',', ' ', '\t', '\n', '\r'])
+            .map(str::trim)
+            .filter(|entry| !entry.is_empty())
+        {
+            checks.insert(entry.to_owned());
+        }
+    }
+    if checks.is_empty()
+        && matches!(
+            kind,
+            PipelineKind::Platforms | PipelineKind::Main | PipelineKind::Nightly
+        )
+        && var("KITHARA_PLATFORMS")
+            .and_then(|value| value.into_string().ok())
+            .is_some_and(|platforms| {
+                platforms
+                    .split(',')
+                    .any(|platform| platform.trim() == "android")
+            })
+        && part_jobs.is_none_or(|jobs| jobs.contains("android:test"))
+    {
+        checks.insert("android-test".to_owned());
+    }
+    checks
+}
+
+fn declared_reports<'a>(ci: &'a CiProjectConfig, check_id: &str) -> Result<&'a BTreeSet<String>> {
+    if let Some(lane) = ci.lanes.get(check_id) {
+        let semantics = lane
+            .semantics
+            .as_ref()
+            .with_context(|| format!("required check `{check_id}` is missing CI semantics"))?;
+        return Ok(&semantics.reports);
+    }
+    if let Some(extra) = ci
+        .planning
+        .residuals
+        .get(check_id)
+        .or_else(|| ci.planning.dedicated.get(check_id))
+    {
+        return Ok(&extra.semantics.reports);
+    }
+    bail!("required check `{check_id}` is not declared in ext.ci")
+}
+
+fn report_artifact_file(report_id: &str) -> Option<String> {
+    report_id
+        .strip_suffix("-junit")
+        .filter(|stem| !stem.is_empty())
+        .map(|stem| format!("{stem}.xml"))
+}
+
+fn verify_required_reports(
+    reports_dir: &Path,
+    required: &BTreeSet<String>,
+    ci: &CiProjectConfig,
+) -> Result<()> {
+    for check_id in required {
+        let files: Vec<String> = declared_reports(ci, check_id)?
+            .iter()
+            .filter_map(|report_id| report_artifact_file(report_id))
+            .collect();
+        if files.is_empty() {
+            bail!("required check `{check_id}` declares no JUnit report artifacts");
+        }
+        for file in files {
+            let path = reports_dir.join(&file);
+            let cases = read_report(&path).with_context(|| {
+                format!("missing or unreadable JUnit report for required check `{check_id}`")
+            })?;
+            if cases.is_empty() {
+                bail!("required check `{check_id}` report `{file}` has no test cases");
+            }
+        }
+    }
+    Ok(())
 }
 
 fn judge(
@@ -400,6 +491,7 @@ fn judge(
     // A repeat of jobs none of which names a test can leave nothing behind
     // when they pass, and that is its verdict.
     if part.jobs.is_some()
+        && part.required_checks.is_empty()
         && expected.is_empty()
         && collect(&common.reports)?.is_empty()
         && failed_markers(&common.reports)?.is_empty()
@@ -407,6 +499,7 @@ fn judge(
         info!("the repeated jobs passed and reported nothing for the verdict to weigh");
         return Ok(());
     }
+    verify_required_reports(&common.reports, &part.required_checks, ci)?;
     let aliases = &ci.verdict.id_aliases;
     match journal_action(kind) {
         JournalAction::Record => {
@@ -1401,6 +1494,7 @@ mod tests {
             let after_draft = Part {
                 follows_draft: true,
                 jobs: None,
+                ..Part::default()
             };
             for (part, xml, passes) in [
                 (&after_draft, "<testsuites/>", true),
@@ -1442,6 +1536,7 @@ mod tests {
             let repeat = |jobs: &[&str]| Part {
                 follows_draft: false,
                 jobs: Some(jobs.iter().map(|job| (*job).to_owned()).collect()),
+                ..Part::default()
             };
             for (part, apple_test, passes) in [
                 (repeat(&["apple:test", "verdict"]), true, true),
@@ -1563,6 +1658,181 @@ mod tests {
             assert!(
                 error.to_string().contains("is empty"),
                 "an unseeded journal must still fail when anything fails: {error}"
+            );
+        }
+
+        fn judge_with_env(
+            common: &Common,
+            kind: PipelineKind,
+            part_jobs: Option<BTreeSet<String>>,
+            env_pairs: &[(&str, &str)],
+        ) -> Result<()> {
+            let (ci, test) = repository();
+            let env_map: BTreeMap<&str, &str> = env_pairs.iter().copied().collect();
+            let var = |key: &str| env_map.get(key).map(OsString::from);
+            let part = Part {
+                follows_draft: false,
+                jobs: part_jobs,
+                required_checks: required_checks(kind, None, &var),
+            };
+            judge(common, (kind, &part), &ci, &test, Some("current"))
+        }
+
+        fn seeded_passing(files: &[&str]) -> (TempDir, Common) {
+            let (directory, common) = fixture(&[]);
+            snapshot(&common, true);
+            let apple = PASSING.replace("name=\"pass\"", "name=\"backend::apple::tests::pass\"");
+            fs::write(common.reports.join("apple-test.xml"), PASSING).unwrap();
+            fs::write(
+                common.reports.join("apple-net-units.selection.json"),
+                r#"["workspace"]"#,
+            )
+            .unwrap();
+            fs::write(common.reports.join("apple-net-units.xml"), apple).unwrap();
+            for file in files {
+                fs::write(common.reports.join(file), PASSING).unwrap();
+            }
+            (directory, common)
+        }
+
+        #[test]
+        fn required_checks_enforce_declared_mobile_junit_reports() {
+            let (_dir, common) = seeded_passing(&["android-test.xml"]);
+            judge_with_env(
+                &common,
+                PipelineKind::MergeRequest,
+                None,
+                &[("KITHARA_REQUIRED_CHECKS", "android-test")],
+            )
+            .unwrap();
+
+            fs::remove_file(common.reports.join("android-test.xml")).unwrap();
+            assert!(
+                judge_with_env(
+                    &common,
+                    PipelineKind::MergeRequest,
+                    None,
+                    &[("KITHARA_REQUIRED_CHECKS", "android-test")],
+                )
+                .is_err()
+            );
+
+            fs::write(common.reports.join("android-test.xml"), "<testsuites/>").unwrap();
+            assert!(
+                judge_with_env(
+                    &common,
+                    PipelineKind::MergeRequest,
+                    None,
+                    &[("KITHARA_REQUIRED_CHECKS", "android-test")],
+                )
+                .is_err()
+            );
+
+            let (_dir, common) = seeded_passing(&["apple-ios-test.xml", "apple-ios-test-rust.xml"]);
+            judge_with_env(
+                &common,
+                PipelineKind::MergeRequest,
+                None,
+                &[("KITHARA_REQUIRED_CHECKS", "apple-ios-test")],
+            )
+            .unwrap();
+
+            fs::remove_file(common.reports.join("apple-ios-test-rust.xml")).unwrap();
+            assert!(
+                judge_with_env(
+                    &common,
+                    PipelineKind::MergeRequest,
+                    None,
+                    &[("KITHARA_REQUIRED_CHECKS", "apple-ios-test")],
+                )
+                .is_err()
+            );
+
+            let (_dir, common) = seeded_passing(&[
+                "android-test.xml",
+                "apple-ios-test.xml",
+                "apple-ios-test-rust.xml",
+            ]);
+            judge_with_env(
+                &common,
+                PipelineKind::Quarantine,
+                None,
+                &[("KITHARA_REQUIRED_CHECKS", "android-test,apple-ios-test")],
+            )
+            .unwrap();
+
+            fs::remove_file(common.reports.join("apple-ios-test.xml")).unwrap();
+            assert!(
+                judge_with_env(
+                    &common,
+                    PipelineKind::Quarantine,
+                    None,
+                    &[("KITHARA_REQUIRED_CHECKS", "android-test,apple-ios-test")],
+                )
+                .is_err()
+            );
+        }
+
+        #[test]
+        fn platforms_android_requires_android_report_unless_repeat_omits_it() {
+            let (ci, test) = repository();
+            let (_dir, common) = seeded_passing(&[]);
+            let android_env =
+                |key: &str| (key == "KITHARA_PLATFORMS").then(|| OsString::from("android"));
+            let full_part = Part {
+                follows_draft: false,
+                jobs: None,
+                required_checks: required_checks(PipelineKind::Platforms, None, &android_env),
+            };
+            assert!(
+                judge(
+                    &common,
+                    (PipelineKind::Platforms, &full_part),
+                    &ci,
+                    &test,
+                    Some("current")
+                )
+                .is_err()
+            );
+
+            fs::write(common.reports.join("android-test.xml"), PASSING).unwrap();
+            judge(
+                &common,
+                (PipelineKind::Platforms, &full_part),
+                &ci,
+                &test,
+                Some("current"),
+            )
+            .unwrap();
+
+            let (_dir, empty_common) = fixture(&[]);
+            let lint_jobs = Some(BTreeSet::from(["linux:lint".to_owned()]));
+            let repeat_lint = Part {
+                follows_draft: false,
+                jobs: lint_jobs.clone(),
+                required_checks: required_checks(
+                    PipelineKind::Platforms,
+                    lint_jobs.as_ref(),
+                    &android_env,
+                ),
+            };
+            judge(
+                &empty_common,
+                (PipelineKind::Platforms, &repeat_lint),
+                &ci,
+                &test,
+                Some("current"),
+            )
+            .unwrap();
+
+            assert!(
+                judge_with_env(
+                    &common,
+                    PipelineKind::MergeRequest,
+                    None,
+                    &[("KITHARA_REQUIRED_CHECKS", "no-such-check")],
+                )
+                .is_err()
             );
         }
     }

@@ -22,6 +22,7 @@ pub(super) struct CheckDefinition {
     pub(super) platforms: BTreeSet<String>,
     pub(super) kinds: BTreeSet<String>,
     pub(super) capabilities: BTreeSet<String>,
+    pub(super) reports: BTreeSet<String>,
     pub(super) needs: BTreeSet<String>,
     pub(super) parameters: BTreeSet<String>,
     pub(super) timeout_minutes: Option<u32>,
@@ -88,10 +89,15 @@ impl Catalog {
                     platforms: lane.os.iter().cloned().collect(),
                     kinds,
                     capabilities: semantics.capabilities.clone(),
+                    reports: semantics.reports.clone(),
                     needs: lane.needs.iter().cloned().collect(),
                     parameters: BTreeSet::new(),
                     timeout_minutes: Some(lane.timeout_minutes),
-                    path_globs: lane.path_globs.clone(),
+                    path_globs: if semantics.path_globs.is_empty() {
+                        lane.path_globs.clone()
+                    } else {
+                        semantics.path_globs.clone()
+                    },
                     contract,
                 },
             );
@@ -127,10 +133,11 @@ impl Catalog {
                     platforms: extra.platforms.clone(),
                     kinds: extra.kinds.iter().map(|kind| normalize_kind(kind).to_owned()).collect(),
                     capabilities: extra.semantics.capabilities.clone(),
+                    reports: extra.semantics.reports.clone(),
                     needs: extra.needs.clone(),
                     parameters: extra.parameters.clone(),
                     timeout_minutes: extra.timeout_minutes,
-                    path_globs: Vec::new(),
+                    path_globs: extra.semantics.path_globs.clone(),
                     contract: json!({"family": family, "owner": extra.owner, "semantics": extra.semantics, "sources": sources}),
                 });
             }

@@ -40,6 +40,8 @@ pub(crate) struct CiCheckSemantics {
     pub(crate) capabilities: BTreeSet<String>,
     #[serde(default)]
     pub(crate) reports: BTreeSet<String>,
+    #[serde(default)]
+    pub(crate) path_globs: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -438,10 +440,17 @@ impl CiProjectConfig {
             if lane.label.is_empty() {
                 bail!("ext.ci.lanes.{name} must carry a label to refuse under");
             }
-            for pattern in &lane.path_globs {
-                glob::Pattern::new(pattern).with_context(|| {
-                    format!("ext.ci.lanes.{name}.path_globs contains an invalid glob")
-                })?;
+            validate_path_globs(&format!("ext.ci.lanes.{name}.path_globs"), &lane.path_globs)?;
+            if let Some(semantics) = &lane.semantics {
+                if !lane.path_globs.is_empty() && !semantics.path_globs.is_empty() {
+                    bail!(
+                        "ext.ci.lanes.{name} cannot set both path_globs and semantics.path_globs"
+                    );
+                }
+                validate_path_globs(
+                    &format!("ext.ci.lanes.{name}.semantics.path_globs"),
+                    &semantics.path_globs,
+                )?;
             }
             for check in &lane.checks {
                 if check.tool.is_empty() {
@@ -519,6 +528,18 @@ impl CiProjectConfig {
 
     pub(crate) fn validate(&self) -> Result<()> {
         self.validate_lanes()?;
+        for (name, extra) in &self.planning.residuals {
+            validate_path_globs(
+                &format!("ext.ci.planning.residuals.{name}.semantics.path_globs"),
+                &extra.semantics.path_globs,
+            )?;
+        }
+        for (name, extra) in &self.planning.dedicated {
+            validate_path_globs(
+                &format!("ext.ci.planning.dedicated.{name}.semantics.path_globs"),
+                &extra.semantics.path_globs,
+            )?;
+        }
         for (old, new) in &self.verdict.id_aliases {
             if old.is_empty() || new.is_empty() || old == new {
                 bail!(
@@ -543,6 +564,13 @@ impl CiProjectConfig {
         }
         Ok(())
     }
+}
+
+fn validate_path_globs(owner: &str, patterns: &[String]) -> Result<()> {
+    for pattern in patterns {
+        glob::Pattern::new(pattern).with_context(|| format!("{owner} contains an invalid glob"))?;
+    }
+    Ok(())
 }
 
 /// An artifact comes from one place. Only a GitHub job hands a captured

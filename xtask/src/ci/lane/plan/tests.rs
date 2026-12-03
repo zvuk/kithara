@@ -518,3 +518,116 @@ fn missing_external_timeout_and_dependency_cycles_fail_before_admission() {
     let request = plan_request(&["linux-lint", "linux-arch", "linux-tooling"]);
     assert!(resolve(&catalog, &ext.ci, request, &policy).is_err());
 }
+
+fn planned_definitions(
+    catalog: &Catalog,
+    ext: &KitharaExt,
+    kind: PipelineKind,
+    changed_paths: Option<&[&str]>,
+) -> BTreeMap<String, Value> {
+    let mut request = plan_request(&[]);
+    request.kind = kind;
+    request.changed_paths =
+        changed_paths.map(|paths| paths.iter().map(|path| (*path).to_owned()).collect());
+    let policy = policy(catalog, &request);
+    let plan = value(catalog, ext, request, &policy);
+    plan["checks"]
+        .as_object()
+        .unwrap()
+        .values()
+        .filter_map(|check| {
+            check["definition"]
+                .as_str()
+                .map(|def| (def.to_owned(), check.clone()))
+        })
+        .collect()
+}
+
+#[test]
+fn mobile_review_checks_scope_by_closure_and_carry_required_reports() {
+    let ext = KitharaExt::load(&root()).unwrap();
+    let catalog = Catalog::load(&root(), &ext.ci).unwrap();
+    let android_def = &catalog.checks["android-test"];
+    let ios_def = &catalog.checks["apple-ios-test"];
+    assert_eq!(
+        android_def.reports,
+        BTreeSet::from(["android-test-junit".to_owned()])
+    );
+    assert_eq!(
+        ios_def.reports,
+        BTreeSet::from([
+            "apple-ios-test-junit".to_owned(),
+            "apple-ios-test-rust-junit".to_owned(),
+        ])
+    );
+    assert!(!android_def.path_globs.is_empty());
+    assert!(!ios_def.path_globs.is_empty());
+    assert!(
+        android_def
+            .path_globs
+            .iter()
+            .chain(&ios_def.path_globs)
+            .all(|glob| !glob.ends_with("/**"))
+    );
+
+    for kind in [PipelineKind::MergeRequest, PipelineKind::Quarantine] {
+        let android_only = planned_definitions(
+            &catalog,
+            &ext,
+            kind,
+            Some(&[
+                "crates/kithara-android/src/lib.rs",
+                "android/lib/src/main/kotlin/com/kithara/Kithara.kt",
+            ]),
+        );
+        assert!(android_only.contains_key("android-test"));
+        assert!(!android_only.contains_key("apple-ios-test"));
+
+        let ios_only = planned_definitions(
+            &catalog,
+            &ext,
+            kind,
+            Some(&[
+                "apple/Sources/Kithara/Player.swift",
+                "crates/kithara-apple/src/lib.rs",
+            ]),
+        );
+        assert!(!ios_only.contains_key("android-test"));
+        assert!(ios_only.contains_key("apple-ios-test"));
+
+        let shared = planned_definitions(
+            &catalog,
+            &ext,
+            kind,
+            Some(&[
+                "crates/kithara-ffi/src/lib.rs",
+                "crates/kithara-decode/src/lib.rs",
+            ]),
+        );
+        assert!(shared.contains_key("android-test"));
+        assert!(shared.contains_key("apple-ios-test"));
+        assert_eq!(
+            shared["android-test"]["reports"],
+            json!(["android-test-junit"])
+        );
+        assert_eq!(
+            shared["apple-ios-test"]["reports"],
+            json!(["apple-ios-test-junit", "apple-ios-test-rust-junit"])
+        );
+
+        let disjoint = planned_definitions(
+            &catalog,
+            &ext,
+            kind,
+            Some(&["docs/README.md", "crates/kithara-cli/src/main.rs"]),
+        );
+        assert!(!disjoint.contains_key("android-test"));
+        assert!(!disjoint.contains_key("apple-ios-test"));
+    }
+
+    for kind in [PipelineKind::Platforms, PipelineKind::Main] {
+        let full = planned_definitions(&catalog, &ext, kind, Some(&["docs/README.md"]));
+        assert!(full.contains_key("android-test"));
+        assert!(full.contains_key("apple-ios-test"));
+    }
+}
