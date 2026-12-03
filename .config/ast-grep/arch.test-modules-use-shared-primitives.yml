@@ -35,31 +35,7 @@ ignores:
   - crates/kithara-platform/**
 rule:
   all:
-    # Same matcher as `arch.tests-use-shared-primitives`.
-    - any:
-        - all:
-            - kind: call_expression
-            - has:
-                field: function
-                regex: "TcpListener::bind$"
-            - has:
-                field: arguments
-                regex: '"127\.0\.0\.1:0"'
-        - all:
-            - kind: call_expression
-            - has:
-                field: function
-                regex: "^(?:::)?tracing_subscriber::(?:fmt|registry)$"
-        - all:
-            - kind: function_item
-            - has:
-                field: name
-                regex: "^(?:wait_until|virtual_pace|temp_dir|temp_path|cancel_token)$"
-        - all:
-            - kind: struct_item
-            - has:
-                field: name
-                regex: "^(?:TestHttpServer|TestTempDir|Xorshift64|TestServerHelper|OfflinePlayer|OfflineHostHarness|DiskQueue)$"
+    - matches: shared-test-primitive
     # Inside a module gated on `test` by the attributes directly above it.
     - inside:
         kind: mod_item
