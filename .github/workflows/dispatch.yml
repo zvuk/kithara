@@ -61,7 +61,7 @@ on:
       bench_allocator_policy:
         description: Allocator installed by the selected benchmark artifact.
         type: choice
-        options: [system, alloc-disabler, counting]
+        options: [system, alloc-disabler, counting, mimalloc]
         default: system
       bench_preflight:
         type: string

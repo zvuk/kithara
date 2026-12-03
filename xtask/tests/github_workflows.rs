@@ -2376,6 +2376,18 @@ fn bench_parameters_reach_the_common_executor_as_data() {
 }
 
 #[test]
+fn the_dispatcher_offers_every_allocator_policy() {
+    let workflow = github_workflow("dispatch.yml");
+    let policy = &workflow["on"]["workflow_dispatch"]["inputs"]["bench_allocator_policy"];
+    assert_eq!(policy["type"].as_str(), Some("choice"));
+    assert_eq!(policy["default"].as_str(), Some("system"));
+    assert_eq!(
+        policy["options"],
+        serde_yaml_ng::to_value(["system", "alloc-disabler", "counting", "mimalloc"]).unwrap()
+    );
+}
+
+#[test]
 fn a_request_for_one_lane_starts_nothing_beside_it() {
     let workflow = github_workflow("dispatch.yml");
     let jobs = workflow_jobs(&workflow);

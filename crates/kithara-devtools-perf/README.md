@@ -37,8 +37,9 @@ just perf bench run --bench-target kithara-effects:feedback_delay_mimalloc \
 
 Candidate reports require a matching selection observation for every case.
 `alloc-disabler` and `counting` retain their System backend; their guard and
-live/peak observations cannot be attributed to mimalloc. Duplicate owner fields
-reject rather than replacing an earlier observation.
+live/peak observations cannot be attributed to mimalloc. Observation payloads
+must be JSON objects, with unique keys at every depth. Repeated owner fields
+across records also reject rather than replacing an earlier observation.
 
 ## Key Types
 

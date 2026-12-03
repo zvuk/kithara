@@ -154,12 +154,6 @@ struct HeapObservation {
     inner_backend: String,
 }
 
-#[derive(Deserialize)]
-struct ObservationRecord {
-    identity: String,
-    observation: serde_json::Value,
-}
-
 pub(super) fn read_observations(
     path: &Path,
     policy: AllocatorPolicy,
@@ -174,7 +168,7 @@ pub(super) fn read_observations(
         .split(|byte| *byte == b'\n')
         .filter(|line| !line.is_empty())
     {
-        let record: ObservationRecord = serde_json::from_slice(line)
+        let record = super::observation::parse(line)
             .with_context(|| format!("parse owner observation in {}", path.display()))?;
         let observation: &mut Observation = observations.entry(record.identity).or_default();
         if let Some(guard) = record.observation.get("guard") {
@@ -189,7 +183,7 @@ pub(super) fn read_observations(
             ensure!(observation.worker.is_none(), "duplicate worker observation");
             observation.worker = Some(serde_json::from_value(worker.clone())?);
         }
-        for (name, value) in record.observation.as_object().into_iter().flatten() {
+        for (name, value) in &record.observation {
             if !matches!(name.as_str(), "guard" | "heap" | "worker") {
                 ensure!(
                     observation
@@ -491,55 +485,267 @@ mod tests {
         }
     }
 
+    const CANDIDATE_REPORT: &str = r#"{"entries":[{"identity":"group/case","results":{"alloc_tracker":{"metrics":{"Allocations":{"value":2},"Allocated bytes":{"value":128}},"raw_artifacts":[]}}}]}"#;
+
+    fn read_case_observations(
+        path: &Path,
+        identity: &str,
+        payload: &serde_json::Value,
+        policy: AllocatorPolicy,
+    ) -> BTreeMap<String, Observation> {
+        fs::write(
+            path,
+            serde_json::to_vec(&serde_json::json!({"identity":identity,"observation":payload}))
+                .unwrap(),
+        )
+        .unwrap();
+        read_observations(path, policy).unwrap()
+    }
+
     #[test]
-    fn candidate_results_require_the_selected_backend_and_reject_system_guards() {
-        let (_directory, path) = report(
-            r#"{"entries":[{"identity":"group/case","results":{"alloc_tracker":{"metrics":{"Allocations":{"value":0},"Allocated bytes":{"value":0}},"raw_artifacts":[]}}}]}"#,
+    fn candidate_results_serialize_the_selected_policy_and_backend() {
+        let (_directory, path) = report(CANDIDATE_REPORT);
+        let allocation = read_allocation(&path).unwrap();
+        let payload = serde_json::json!({
+            "timing":{"policy":"mimalloc","inner_backend":"mimalloc"},
+            "details":{"values":[null,true,1,-2,1.5,"text"],"maximum":u64::MAX}
+        });
+        let observations = read_case_observations(
+            &path.with_extension("jsonl"),
+            "group/case",
+            &payload,
+            AllocatorPolicy::Mimalloc,
         );
-        let report = read_allocation(&path).unwrap();
-        for (observation, accepted) in [
-            (
-                serde_json::json!({"timing":{"policy":"mimalloc","inner_backend":"mimalloc"}}),
-                true,
-            ),
-            (
-                serde_json::json!({"timing":{"policy":"system","inner_backend":"system"}}),
-                false,
-            ),
-            (
-                serde_json::json!({"timing":{"policy":"mimalloc","inner_backend":"system"}}),
-                false,
-            ),
-            (
-                serde_json::json!({"worker":{"joined":1,"escaped":0}}),
-                false,
-            ),
-            (
-                serde_json::json!({"timing":{"policy":"mimalloc","inner_backend":"mimalloc"},"guard":{"status":"passed","policy":"alloc_disabler","inner_backend":"system","scope":"actual render thread"}}),
-                false,
-            ),
-        ] {
-            let observations_path = path.with_file_name("candidate.jsonl");
-            fs::write(
-                &observations_path,
-                serde_json::to_vec(
-                    &serde_json::json!({"identity":"group/case","observation":observation}),
+        assert_eq!(
+            observations["group/case"].other["details"],
+            payload["details"]
+        );
+        let value = serde_json::to_value(
+            allocation
+                .canonical(
+                    "package:bench:",
+                    &[],
+                    AllocatorPolicy::Mimalloc,
+                    &observations,
                 )
                 .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(value["allocator_policy"], "mimalloc");
+        assert_eq!(value["inner_backend"], "mimalloc");
+        assert_eq!(value["cases"][0]["identity"], "group/case");
+        assert_eq!(value["cases"][0]["allocations"], 2);
+        assert_eq!(value["cases"][0]["allocated_bytes"], 128);
+    }
+
+    #[test]
+    fn candidate_selection_rejections_identify_the_missing_or_mismatched_evidence() {
+        let (_directory, path) = report(CANDIDATE_REPORT);
+        let allocation = read_allocation(&path).unwrap();
+        for (identity, payload, reason) in [
+            (
+                "group/case",
+                serde_json::json!({"timing":{"policy":"system","inner_backend":"system"}}),
+                "allocator selection mismatch",
+            ),
+            (
+                "group/case",
+                serde_json::json!({"timing":{"policy":"mimalloc","inner_backend":"system"}}),
+                "allocator selection mismatch",
+            ),
+            (
+                "group/case",
+                serde_json::json!({"timing":{"policy":"mimalloc"}}),
+                "allocator selection mismatch",
+            ),
+            (
+                "group/case",
+                serde_json::json!({"timing":{"inner_backend":"mimalloc"}}),
+                "allocator selection mismatch",
+            ),
+            (
+                "group/case",
+                serde_json::json!({"worker":{"joined":1,"escaped":0}}),
+                "no mimalloc selection observation",
+            ),
+            (
+                "group/case",
+                serde_json::json!({}),
+                "no mimalloc selection observation",
+            ),
+            (
+                "other/case",
+                serde_json::json!({"timing":{"policy":"mimalloc","inner_backend":"mimalloc"}}),
+                "no mimalloc selection observation",
+            ),
+        ] {
+            let observations = read_case_observations(
+                &path.with_extension("jsonl"),
+                identity,
+                &payload,
+                AllocatorPolicy::Mimalloc,
+            );
+            let error = allocation
+                .canonical(
+                    "package:bench:",
+                    &[],
+                    AllocatorPolicy::Mimalloc,
+                    &observations,
+                )
+                .unwrap_err();
+            assert!(error.to_string().contains(reason), "{identity}: {error:#}");
+        }
+    }
+
+    #[test]
+    fn candidate_rejects_both_system_guard_and_counting_heap_observations() {
+        let (_directory, path) = report(CANDIDATE_REPORT);
+        let allocation = read_allocation(&path).unwrap();
+        for (field, value) in [
+            (
+                "guard",
+                serde_json::json!({"status":"passed","policy":"alloc_disabler","inner_backend":"system","scope":"checked thread; allocation and free forbidden"}),
+            ),
+            (
+                "heap",
+                serde_json::json!({"held_bytes":0,"peak_bytes":0,"baseline_bytes":64,"window":"reset_peak; process; live_bytes; peak_bytes","policy":"counting","inner_backend":"system"}),
+            ),
+        ] {
+            let mut payload =
+                serde_json::json!({"timing":{"policy":"mimalloc","inner_backend":"mimalloc"}});
+            payload[field] = value;
+            let observations = read_case_observations(
+                &path.with_extension("jsonl"),
+                "group/case",
+                &payload,
+                AllocatorPolicy::Mimalloc,
+            );
+            let error = allocation
+                .canonical(
+                    "package:bench:",
+                    &[],
+                    AllocatorPolicy::Mimalloc,
+                    &observations,
+                )
+                .unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("guard/heap observation under an ordinary allocator policy"),
+                "{field}: {error:#}"
+            );
+        }
+    }
+
+    #[test]
+    fn candidate_requires_an_observation_file_and_a_complete_case_map() {
+        let (_directory, path) = report(CANDIDATE_REPORT);
+        let allocation = read_allocation(&path).unwrap();
+        let missing = path.with_file_name("missing.jsonl");
+        assert!(!missing.exists());
+        let error = read_observations(&missing, AllocatorPolicy::Mimalloc).unwrap_err();
+        assert!(format!("{error:#}").contains("read owner observations"));
+        let empty = path.with_file_name("empty.jsonl");
+        fs::write(&empty, "").unwrap();
+        let observations = read_observations(&empty, AllocatorPolicy::Mimalloc).unwrap();
+        assert!(observations.is_empty());
+        let error = allocation
+            .canonical(
+                "package:bench:",
+                &[],
+                AllocatorPolicy::Mimalloc,
+                &observations,
+            )
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("owner observation inventory does not match allocation cases")
+        );
+    }
+
+    #[test]
+    fn system_rejects_a_mimalloc_selection_observation() {
+        let (_directory, path) = report(CANDIDATE_REPORT);
+        let allocation = read_allocation(&path).unwrap();
+        let observations = read_case_observations(
+            &path.with_extension("jsonl"),
+            "group/case",
+            &serde_json::json!({"timing":{"policy":"mimalloc","inner_backend":"mimalloc"}}),
+            AllocatorPolicy::System,
+        );
+        let error = allocation
+            .canonical(
+                "package:bench:",
+                &[],
+                AllocatorPolicy::System,
+                &observations,
+            )
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("allocator selection mismatch"),
+            "{error:#}"
+        );
+    }
+
+    #[test]
+    fn duplicate_json_keys_reject_at_every_observation_depth() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("observations.jsonl");
+        for (contents, key) in [
+            (
+                r#"{"identity":"case","observation":{"timing":{"policy":"system"},"timing":{"policy":"mimalloc"}}}"#,
+                "timing",
+            ),
+            (
+                r#"{"identity":"case","observation":{"timing":{"policy":"system","policy":"mimalloc","inner_backend":"mimalloc"}}}"#,
+                "policy",
+            ),
+            (
+                r#"{"identity":"case","observation":{"guard":{"status":"failed","status":"passed","policy":"alloc_disabler","inner_backend":"system","scope":"checked thread"}}}"#,
+                "status",
+            ),
+            (
+                r#"{"identity":"case","observation":{"nested":[{"child":{"status":"failed","status":"passed"}}]}}"#,
+                "status",
+            ),
+            (
+                r#"{"identity":"case","observation":{"timing":{"pol\u0069cy":"system","policy":"mimalloc"}}}"#,
+                "policy",
+            ),
+            (
+                r#"{"identity":"wrong","identity":"case","observation":{}}"#,
+                "identity",
+            ),
+            (
+                r#"{"identity":"case","observation":{},"ignored":{"tag":1,"tag":2}}"#,
+                "tag",
+            ),
+        ] {
+            fs::write(&path, contents).unwrap();
+            let error = read_observations(&path, AllocatorPolicy::System).unwrap_err();
+            let reason = format!("{error:#}");
+            assert!(
+                reason.contains("duplicate JSON object key") && reason.contains(key),
+                "{reason}"
+            );
+        }
+    }
+
+    #[test]
+    fn observation_payload_must_be_a_json_object() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("observations.jsonl");
+        for payload in ["null", "true", "1", "\"text\"", "[]", "[{}]"] {
+            fs::write(
+                &path,
+                format!(r#"{{"identity":"case","observation":{payload}}}"#),
             )
             .unwrap();
-            let observations =
-                read_observations(&observations_path, AllocatorPolicy::Mimalloc).unwrap();
-            assert_eq!(
-                report
-                    .canonical(
-                        "package:bench:",
-                        &[],
-                        AllocatorPolicy::Mimalloc,
-                        &observations
-                    )
-                    .is_ok(),
-                accepted
+            let error = read_observations(&path, AllocatorPolicy::System).unwrap_err();
+            assert!(
+                format!("{error:#}").contains("expected a map"),
+                "{payload}: {error:#}"
             );
         }
     }
