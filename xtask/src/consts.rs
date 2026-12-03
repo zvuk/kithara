@@ -1121,6 +1121,12 @@ pub(crate) const MAC_CONTROL_RUNNER: &str = "macos-control";
 pub(crate) const MAC_CONTROL_TAG: &str = "kithara-macos-control";
 /// The name the Mac control registration is issued and configured under.
 pub(crate) const MAC_CONTROL_DESCRIPTION: &str = "kithara-mac-mini-control";
+/// The token file name of the dedicated simulator registration.
+pub(crate) const MAC_DEVICE_RUNNER: &str = "apple-device";
+/// The dedicated simulator registration carries only this tag.
+pub(crate) const MAC_DEVICE_TAG: &str = "kithara-apple-device";
+/// The dedicated simulator registration's GitLab and local name.
+pub(crate) const MAC_DEVICE_DESCRIPTION: &str = "kithara-mac-mini-device";
 /// The `GitLab` token scope that may issue a runner registration.
 pub(crate) const CREATE_RUNNER_SCOPE: &str = "create_runner";
 /// Rustup components installed on the pinned stable toolchain and verified by
@@ -1142,12 +1148,3 @@ pub(crate) const HOST_PRESSURE_CPU_STAT_KEYS: &[&str] =
 /// Cgroup v2 `memory.events` keys captured in Linux host health telemetry.
 pub(crate) const HOST_PRESSURE_MEMORY_EVENT_KEYS: &[&str] =
     &["low", "high", "max", "oom", "oom_kill", "oom_group_kill"];
-
-/// Top-level macOS VM fields removed when the host profile moved to native-only.
-/// Provisioning strips these once while rewriting the installed profile.
-pub(crate) const REMOVED_MACOS_GUEST_KEYS: [&str; 4] = [
-    "macos_guest_shared_root",
-    "macos_guest_user",
-    "macos_guest_xcode_developer_dir",
-    "macos_vm_bundle",
-];

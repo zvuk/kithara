@@ -1,13 +1,65 @@
-//! Compiler selection and loader paths for native Cargo executables.
+//! Native Cargo execution and source-cache isolation.
 
 use std::{
     env,
     ffi::{OsStr, OsString},
+    fs::{self, OpenOptions},
     path::{Path, PathBuf},
     process::Command,
 };
 
 use anyhow::{Context, Result, ensure};
+
+/// Create a temporary Cargo home with private Git sources and shared registry data.
+///
+/// Callers must disable automatic cache cleaning because the usage database is
+/// private. Keeping the home beside `shared` preserves relative configuration paths.
+///
+/// # Errors
+/// Returns an error when the shared home or temporary cache links cannot be created.
+pub fn isolated_git_home(shared: &Path) -> Result<tempfile::TempDir> {
+    let shared = std::path::absolute(shared).context("resolve Cargo home")?;
+    let parent = shared.parent().context("Cargo home has no parent")?;
+    fs::create_dir_all(shared.join("registry")).context("create shared Cargo registry")?;
+    let private = tempfile::Builder::new()
+        .prefix(".kithara-cargo-")
+        .tempdir_in(parent)
+        .context("create temporary Cargo home beside shared home")?;
+    for name in [
+        "registry",
+        ".package-cache",
+        ".package-cache-mutate",
+        "config.toml",
+        "config",
+        "credentials.toml",
+        "credentials",
+    ] {
+        let source = shared.join(name);
+        if name.starts_with(".package-cache") {
+            OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(&source)?;
+        } else if !source.try_exists()? {
+            continue;
+        }
+        let target = private.path().join(name);
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&source, &target)
+            .with_context(|| format!("share Cargo home input {name}"))?;
+        #[cfg(windows)]
+        if name == "registry" {
+            std::os::windows::fs::symlink_dir(&source, &target)
+                .with_context(|| format!("share Cargo home input {name}"))?;
+        } else {
+            std::os::windows::fs::symlink_file(&source, &target)
+                .with_context(|| format!("share Cargo home input {name}"))?;
+        }
+    }
+    Ok(private)
+}
 
 /// Cargo's directory layout for a built executable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,6 +193,123 @@ pub fn rustc<P: AsRef<OsStr>>(configured: P) -> Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn isolated_git_homes_share_registry_and_locks_but_drop_private_state() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let shared = root.path().join("shared");
+        fs::create_dir_all(shared.join("registry/cache"))?;
+        fs::write(shared.join("registry/cache/kept.crate"), "cached source")?;
+        fs::write(shared.join("config.toml"), "[net]\noffline = true\n")?;
+        fs::write(shared.join("credentials.toml"), "private credentials")?;
+        fs::write(shared.join(".global-cache"), "shared usage metadata")?;
+
+        let private = isolated_git_home(&shared)?;
+        let private_path = private.path().to_path_buf();
+        assert_eq!(private.path().parent(), shared.parent());
+        for name in ["registry", "config.toml", "credentials.toml"] {
+            assert!(same_file::is_same_file(
+                shared.join(name),
+                private.path().join(name)
+            )?);
+        }
+        for name in [".package-cache", ".package-cache-mutate"] {
+            let _reader = crate::lock::FileLock::try_shared(
+                OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(shared.join(name))?,
+            )?;
+            assert!(matches!(
+                crate::lock::FileLock::try_exclusive(
+                    OpenOptions::new()
+                        .read(true)
+                        .write(true)
+                        .open(private.path().join(name))?
+                ),
+                Err(fs4::TryLockError::WouldBlock)
+            ));
+        }
+        assert!(!private.path().join(".global-cache").exists());
+        fs::create_dir_all(private.path().join("git/checkouts/ephemeral"))?;
+        fs::write(
+            private.path().join(".global-cache"),
+            "private usage metadata",
+        )?;
+        drop(private);
+
+        assert!(!private_path.exists());
+        assert!(!shared.join("git").exists());
+        assert_eq!(
+            fs::read_to_string(shared.join(".global-cache"))?,
+            "shared usage metadata"
+        );
+        assert_eq!(
+            fs::read_to_string(shared.join("registry/cache/kept.crate"))?,
+            "cached source"
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    fn cargo_target_directory(project: &Path, home: &Path) -> Result<PathBuf> {
+        Ok(cargo_metadata::MetadataCommand::new()
+            .current_dir(project)
+            .env("CARGO_HOME", home.as_os_str())
+            .env("CARGO_CACHE_AUTO_CLEAN_FREQUENCY", "never")
+            .env_remove("CARGO_TARGET_DIR")
+            .env_remove("CARGO_BUILD_TARGET_DIR")
+            .other_options(vec!["--offline".to_owned()])
+            .no_deps()
+            .exec()?
+            .target_directory
+            .into_std_path_buf())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn isolated_git_homes_preserve_config_anchors_and_workspace_precedence() -> Result<()> {
+        for name in ["config.toml", "config"] {
+            for symbolic in [false, true] {
+                let root = tempfile::tempdir()?;
+                let physical = root.path().join("physical/home");
+                fs::create_dir_all(&physical)?;
+                let shared = if symbolic {
+                    let logical = root.path().join("logical/home");
+                    fs::create_dir_all(logical.parent().context("logical home parent")?)?;
+                    std::os::unix::fs::symlink(&physical, &logical)?;
+                    logical
+                } else {
+                    physical
+                };
+                fs::write(
+                    shared.join(name),
+                    "[build]\ntarget-dir = 'relative-target'\n",
+                )?;
+                let project = root.path().join("project");
+                fs::create_dir(&project)?;
+                fs::write(
+                    project.join("Cargo.toml"),
+                    "[package]\nname = 'home-anchor'\nversion = '0.1.0'\nedition = '2021'\n[lib]\npath = 'lib.rs'\n",
+                )?;
+                fs::write(project.join("lib.rs"), "")?;
+                let private = isolated_git_home(&shared)?;
+                let baseline = cargo_target_directory(&project, &shared)?;
+                assert!(baseline.ends_with("relative-target"));
+                assert_eq!(cargo_target_directory(&project, private.path())?, baseline);
+
+                fs::create_dir(project.join(".cargo"))?;
+                fs::write(
+                    project.join(".cargo/config.toml"),
+                    "[build]\ntarget-dir = 'workspace-target'\n",
+                )?;
+                let baseline = cargo_target_directory(&project, &shared)?;
+                assert!(baseline.ends_with("workspace-target"));
+                assert_eq!(cargo_target_directory(&project, private.path())?, baseline);
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     #[ignore = "invoked by the compiler precedence parent"]

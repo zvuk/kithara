@@ -23,7 +23,12 @@ const JUST_LANE: &str = "just ci run ";
 /// How the Windows guest, which carries no `just`, runs one.
 const CARGO_LANE: &str = "cargo run --locked -p xtask -- ci run ";
 /// The tags of the Mac registrations that build.
-const MAC_BUILD_TAGS: [&str; 3] = ["kithara-macos", "kithara-macos-1", "kithara-macos-2"];
+const MAC_BUILD_TAGS: [&str; 4] = [
+    "kithara-macos",
+    "kithara-macos-1",
+    "kithara-macos-2",
+    "kithara-apple-device",
+];
 /// How a Linux pool job runs one: the command GitHub's `lane.yml` runs.
 const POOL_LANE: &str = "just ci lane ";
 /// The tag every Linux pool worker registers under.

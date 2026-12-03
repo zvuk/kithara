@@ -20,7 +20,7 @@
 .apple-device-job:
   extends: .builds-beside-checkout
   tags:
-    - kithara-macos-2
+    - kithara-apple-device
 
 .android-job:
   extends: .builds-beside-checkout

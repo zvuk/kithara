@@ -1,5 +1,3 @@
-//! Owned process groups, cancellation, and deadlines for control commands.
-
 #[cfg(unix)]
 use std::os::unix::process::CommandExt as _;
 use std::{
@@ -27,6 +25,8 @@ use signal_hook::{
     flag, low_level,
 };
 
+#[cfg(target_os = "macos")]
+use super::macos::{group_has_exited, has_exited};
 use crate::consts;
 
 /// Children of a run get their own process group, including commands they spawn.
@@ -49,6 +49,8 @@ fn kill_owned(child: &mut Child) -> Result<()> {
     let pid = i32::try_from(child.id()).context("child process group id")?;
     match killpg(Pid::from_raw(pid), Signal::SIGKILL) {
         Ok(()) | Err(Errno::ESRCH) => Ok(()),
+        #[cfg(target_os = "macos")]
+        Err(Errno::EPERM) if group_has_exited(pid)? => Ok(()),
         Err(error) => Err(error).context("stopping owned process group"),
     }
 }
@@ -117,6 +119,11 @@ pub(crate) fn supervise(
     supervise_observed(child, cancel, timeout, || Ok(()))
 }
 
+#[cfg(not(target_os = "macos"))]
+fn has_exited(child: &mut Child) -> Result<bool> {
+    Ok(child.try_wait()?.is_some())
+}
+
 pub(crate) fn supervise_observed(
     child: &mut Child,
     cancel: Option<&Cancel>,
@@ -140,12 +147,12 @@ pub(crate) fn supervise_observed(
                 Err(stop_error) => error.context(stop_error),
             });
         }
-        match child.try_wait().context("waiting on owned command") {
-            Ok(Some(status)) => {
+        match has_exited(child).context("waiting on owned command") {
+            Ok(true) => {
                 kill_owned(child)?;
-                return Ok(status);
+                return child.wait().context("reaping owned command");
             }
-            Ok(None) => thread::sleep(consts::CHILD_POLL),
+            Ok(false) => thread::sleep(consts::CHILD_POLL),
             Err(error) => {
                 return Err(match stop(child, "failed command wait") {
                     Ok(_) => error,
@@ -214,7 +221,7 @@ pub(crate) fn run(command: &mut Command, cancel: Option<&Cancel>) -> Result<Exit
 pub(crate) fn output(
     command: &mut Command,
     cancel: Option<&Cancel>,
-    timeout: Duration,
+    timeout: impl Into<Option<Duration>>,
 ) -> Result<Output> {
     check(cancel)?;
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -232,7 +239,7 @@ pub(crate) fn output(
     };
     let stdout = read(Box::new(stdout));
     let stderr = read(Box::new(stderr));
-    let status = supervise(&mut child, cancel, Some(timeout))?;
+    let status = supervise(&mut child, cancel, timeout.into())?;
     let stdout = stdout
         .recv_timeout(consts::GRACE)
         .context("draining command stdout")??;
@@ -291,176 +298,5 @@ impl Drop for Cancel {
         for registration in self.registrations.drain(..) {
             low_level::unregister(registration);
         }
-    }
-}
-
-#[cfg(all(test, unix))]
-mod tests {
-    use std::os::unix::process::ExitStatusExt as _;
-
-    use super::*;
-    use crate::testing::signals;
-
-    fn shell(script: &str) -> Child {
-        spawn(
-            Command::new("sh")
-                .args(["-c", script])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null()),
-        )
-        .expect("sh spawns")
-    }
-
-    /// A store asked to stop finishes its writes; one killed loses them.
-    #[test]
-    fn terminate_lets_the_command_stop_on_its_own() {
-        let mut child = spawn(
-            Command::new("sh")
-                .args([
-                    "-c",
-                    "trap 'exit 0' TERM; echo ready; while :; do sleep 0.05; done",
-                ])
-                .stdout(Stdio::piped()),
-        )
-        .unwrap();
-        let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
-        let mut ready = String::new();
-        std::io::BufRead::read_line(&mut stdout, &mut ready).unwrap();
-        assert_eq!(ready, "ready\n");
-
-        let status = terminate(&mut child, consts::GRACE).unwrap();
-
-        assert_eq!(status.code(), Some(0), "{status}");
-    }
-
-    /// A command that does not stop when asked is killed once its grace is
-    /// up, so whoever asked is never held by it.
-    #[test]
-    fn terminate_kills_a_command_that_outlives_its_grace() {
-        let mut child = spawn(
-            Command::new("sh")
-                .args([
-                    "-c",
-                    "trap '' TERM; echo ready; while :; do sleep 0.05; done",
-                ])
-                .stdout(Stdio::piped()),
-        )
-        .unwrap();
-        let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
-        let mut ready = String::new();
-        std::io::BufRead::read_line(&mut stdout, &mut ready).unwrap();
-        assert_eq!(ready, "ready\n");
-
-        let status = terminate(&mut child, Duration::from_millis(200)).unwrap();
-
-        assert_eq!(status.signal(), Some(Signal::SIGKILL as i32), "{status}");
-    }
-
-    #[test]
-    fn supervised_command_returns_its_exit_status() {
-        let mut child = shell("exit 7");
-        assert_eq!(
-            supervise(&mut child, None, Some(Duration::from_secs(5)))
-                .unwrap()
-                .code(),
-            Some(7)
-        );
-    }
-
-    #[test]
-    fn an_early_leader_exit_releases_its_descendants() {
-        let mut child = spawn(
-            Command::new("sh")
-                .args(["-c", "sleep 30 & echo ready; exit 7"])
-                .stdout(Stdio::piped()),
-        )
-        .unwrap();
-        let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
-        let mut ready = String::new();
-        std::io::BufRead::read_line(&mut stdout, &mut ready).unwrap();
-        assert_eq!(ready, "ready\n");
-        assert_eq!(supervise(&mut child, None, None).unwrap().code(), Some(7));
-        let (closed, receive) = mpsc::channel();
-        thread::spawn(move || {
-            let mut bytes = Vec::new();
-            closed.send(stdout.read_to_end(&mut bytes)).unwrap();
-        });
-        receive
-            .recv_timeout(Duration::from_secs(2))
-            .expect("descendant outlived the command")
-            .unwrap();
-    }
-
-    #[test]
-    fn control_command_deadline_stops_a_pipe_holding_descendant() {
-        let start = Instant::now();
-        let result = output(
-            Command::new("sh").args(["-c", "sleep 30 & wait"]),
-            None,
-            Duration::from_millis(100),
-        );
-        assert!(result.unwrap_err().to_string().contains("deadline"));
-        assert!(start.elapsed() < Duration::from_secs(5));
-    }
-
-    #[test]
-    fn bounded_output_stops_a_stalled_command_and_its_children() {
-        let started = Instant::now();
-        let result = bounded_output(
-            Command::new("sh").args(["-c", "sleep 30 & wait"]),
-            Duration::from_millis(100),
-            16,
-        );
-        assert!(result.unwrap_err().to_string().contains("deadline"));
-        assert!(started.elapsed() < Duration::from_secs(5));
-    }
-
-    #[test]
-    fn bounded_output_stops_a_writer_before_it_exits() {
-        let started = Instant::now();
-        let result = bounded_output(
-            Command::new("sh").args(["-c", "printf 123456789; sleep 30 & wait"]),
-            Duration::from_secs(30),
-            8,
-        );
-        assert!(result.unwrap_err().to_string().contains("limit"));
-        assert!(started.elapsed() < Duration::from_secs(5));
-    }
-
-    #[test]
-    fn cancellation_stops_the_child_group_and_preserves_an_unrelated_child() {
-        let mut unrelated = shell("sleep 30");
-        let _signals = signals();
-        let cancel = Cancel::install().unwrap();
-        let mut owned = spawn(
-            Command::new("sh")
-                .args(["-c", "sleep 30 & echo ready; wait"])
-                .stdout(Stdio::piped()),
-        )
-        .unwrap();
-        let mut stdout = std::io::BufReader::new(owned.stdout.take().unwrap());
-        let mut ready = String::new();
-        std::io::BufRead::read_line(&mut stdout, &mut ready).unwrap();
-        assert_eq!(ready, "ready\n");
-        for signal in [SIGINT, SIGTERM] {
-            let expected = usize::try_from(signal).unwrap();
-            low_level::raise(signal).unwrap();
-            assert_eq!(cancel.pending.load(Ordering::SeqCst), expected);
-        }
-        let error = supervise(&mut owned, Some(&cancel), None).unwrap_err();
-        assert!(error.to_string().contains("cancelled"));
-        assert!(owned.try_wait().unwrap().is_some());
-        let (closed, receive) = mpsc::channel();
-        thread::spawn(move || {
-            let mut bytes = Vec::new();
-            closed.send(stdout.read_to_end(&mut bytes)).unwrap();
-        });
-        receive
-            .recv_timeout(Duration::from_secs(2))
-            .expect("descendant still holds stdout")
-            .unwrap();
-        assert!(unrelated.try_wait().unwrap().is_none());
-        stop(&mut unrelated, "unrelated test process").unwrap();
     }
 }

@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 #[cfg(unix)]
 use kithara_devtools::lock::FileLock;
 use serde::{Deserialize, Serialize};
@@ -129,6 +129,9 @@ impl Volume {
 
 impl<'a> HostStorage<'a> {
     const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+    #[cfg(unix)]
+    const CARGO_LOCK: &'static str =
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.lock"));
 
     pub(super) fn new(config: &'a CiConfig, process: &'a Process) -> Result<Self> {
         let host_root = config.host.host_root.clone();
@@ -259,6 +262,8 @@ impl<'a> HostStorage<'a> {
             warn!(error = %format_args!("{error:#}"), "continuing CI storage cleanup after log rotation failed");
         });
         self.prune_retired_caches(7 * Self::DAY)?;
+        #[cfg(unix)]
+        self.prune_cargo_git(Self::CARGO_LOCK, 7 * Self::DAY)?;
         let build_roots = self.prune_build_caches()?;
 
         // Cargo targets are the largest reproducible caches and already have a
@@ -900,9 +905,90 @@ impl<'a> HostStorage<'a> {
             .any(|vm| vm.name == consts::JOB_VM_NAME && vm.running)
     }
 
+    #[cfg(unix)]
+    fn prune_cargo_git(&self, lockfile: &str, age: Duration) -> Result<()> {
+        let home = self.build_root.join(consts::CARGO_HOME_DIR);
+        let git = home.join("git");
+        let checkouts = git.join("checkouts");
+        for path in [&home, &git, &checkouts] {
+            match fs::symlink_metadata(path) {
+                Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
+                Ok(_) => return Ok(()),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+                Err(error) => {
+                    return Err(error).with_context(|| format!("inspect {}", path.display()));
+                }
+            }
+        }
+        let pinned = git_revisions(lockfile)?;
+        let mut locks = Vec::new();
+        for name in [".package-cache", ".package-cache-mutate"] {
+            let file = OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(home.join(name))?;
+            match FileLock::try_exclusive(file) {
+                Ok(lock) => locks.push(lock),
+                Err(fs4::TryLockError::WouldBlock) => {
+                    info!(
+                        lock = name,
+                        "Cargo owns its source cache; deferring Git checkout cleanup"
+                    );
+                    return Ok(());
+                }
+                Err(fs4::TryLockError::Error(error)) => return Err(error.into()),
+            }
+        }
+        for repository in fs::read_dir(&checkouts)? {
+            let repository = repository?;
+            if !repository.file_type()?.is_dir() || repository.file_type()?.is_symlink() {
+                continue;
+            }
+            for revision in fs::read_dir(repository.path())? {
+                let revision = revision?;
+                let path = revision.path();
+                let relative = path.strip_prefix(&checkouts)?;
+                if !is_cargo_git_revision(relative) {
+                    continue;
+                }
+                let metadata = fs::symlink_metadata(&path)?;
+                if !metadata.is_dir() || metadata.file_type().is_symlink() {
+                    continue;
+                }
+                let name = revision.file_name();
+                let Some(name) = name.to_str() else { continue };
+                let name = name.to_ascii_lowercase();
+                if pinned.iter().any(|pin| pin.starts_with(&name)) || !older_than(&metadata, age)? {
+                    continue;
+                }
+                match fs::symlink_metadata(path.join(".cargo-ok")) {
+                    Ok(marker) if marker.file_type().is_file() => {}
+                    Ok(_) => continue,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                    Err(error) => {
+                        return Err(error).context("inspect Cargo checkout completion marker");
+                    }
+                }
+                info!(path = %path.display(), "removing stale unreferenced Cargo Git checkout");
+                crate::ci::cache::snapshot::invalidate_sources(&home)?;
+                self.remove_path(&path)?;
+            }
+        }
+        Ok(())
+    }
+
     fn is_removable(&self, target: &Path) -> bool {
         is_removable_under(&self.host_root, target, &self.config.host.removable_roots)
             || is_removable_under(&self.build_root, target, &["workspaces"])
+            || target
+                .strip_prefix(
+                    self.build_root
+                        .join(consts::CARGO_HOME_DIR)
+                        .join("git/checkouts"),
+                )
+                .is_ok_and(is_cargo_git_revision)
             || is_removable_under(
                 &self.scratch_root,
                 target,
@@ -1020,6 +1106,58 @@ fn is_removable_under(root: &Path, target: &Path, removable_roots: &[impl AsRef<
         && relative
             .components()
             .all(|component| matches!(component, Component::Normal(_)))
+}
+
+fn is_cargo_git_revision(relative: &Path) -> bool {
+    let mut parts = relative.components();
+    let (Some(Component::Normal(repository)), Some(Component::Normal(revision)), None) =
+        (parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    let Some((name, hash)) = repository.to_str().and_then(|name| name.rsplit_once('-')) else {
+        return false;
+    };
+    let Some(revision) = revision.to_str() else {
+        return false;
+    };
+    !name.is_empty()
+        && hash.len() == 16
+        && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && (7..=40).contains(&revision.len())
+        && revision.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+#[cfg(unix)]
+fn git_revisions(lockfile: &str) -> Result<BTreeSet<String>> {
+    let lock: toml::Table = toml::from_str(lockfile).context("parse installed Cargo lockfile")?;
+    let packages = lock
+        .get("package")
+        .and_then(toml::Value::as_array)
+        .context("Cargo lockfile has no package list")?;
+    let mut revisions = BTreeSet::new();
+    for package in packages {
+        let package = package
+            .as_table()
+            .context("Cargo lock package is not a table")?;
+        let Some(source) = package.get("source") else {
+            continue;
+        };
+        let source = source
+            .as_str()
+            .context("Cargo lock source is not a string")?;
+        if source.starts_with("git+") {
+            let (_, revision) = source
+                .rsplit_once('#')
+                .context("Cargo Git source has no precise revision")?;
+            ensure!(
+                revision.len() == 40 && revision.bytes().all(|byte| byte.is_ascii_hexdigit()),
+                "Cargo Git source has an invalid precise revision"
+            );
+            revisions.insert(revision.to_ascii_lowercase());
+        }
+    }
+    Ok(revisions)
 }
 
 /// Floors are free-space limits, so a smaller number is a tighter one: at or
@@ -1209,6 +1347,151 @@ mod tests {
                 fs::read_to_string(directory.path().join(relative).join("index.db")).unwrap(),
                 "owned by kache"
             );
+        }
+    }
+
+    #[cfg(unix)]
+    fn git_checkout(root: &Path, revision: &str, age: Duration) -> PathBuf {
+        let path = root
+            .join("cargo/git/checkouts/dependency-0123456789abcdef")
+            .join(revision);
+        fs::create_dir_all(&path).unwrap();
+        fs::write(path.join(".cargo-ok"), "").unwrap();
+        fs::File::open(&path)
+            .unwrap()
+            .set_times(FileTimes::new().set_modified(SystemTime::now() - age))
+            .unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cargo_git_cleanup_keeps_pins_fresh_unknown_and_foreign_paths() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let cfg = config(root);
+        let pins = git_revisions(HostStorage::CARGO_LOCK).unwrap();
+        let pin = pins.first().expect("workspace has a pinned Git dependency");
+        assert!(!pins.iter().any(|pin| pin.starts_with("bbbbbbb")));
+        let pinned = git_checkout(root, &pin[..7], 8 * HostStorage::DAY);
+        let uppercase = git_checkout(root, &pin.to_ascii_uppercase(), 8 * HostStorage::DAY);
+        let stale = git_checkout(root, "bbbbbbb", 8 * HostStorage::DAY);
+        let marker = root.join("cargo/.kithara-source-snapshot");
+        fs::write(&marker, "previous-layer").unwrap();
+        let fresh = git_checkout(root, "ccccccc", Duration::ZERO);
+        let unknown = git_checkout(root, "unknown", 8 * HostStorage::DAY);
+        let incomplete = git_checkout(root, "ddddddd", 8 * HostStorage::DAY);
+        fs::remove_file(incomplete.join(".cargo-ok")).unwrap();
+        let unknown_repository = root.join("cargo/git/checkouts/unrecognized");
+        fs::create_dir(&unknown_repository).unwrap();
+        let unknown_source = unknown_repository.join("fffffff");
+        fs::rename(
+            git_checkout(root, "fffffff", 8 * HostStorage::DAY),
+            &unknown_source,
+        )
+        .unwrap();
+        let foreign = tempfile::tempdir().unwrap();
+        let kept = git_checkout(foreign.path(), "eeeeeee", 8 * HostStorage::DAY);
+        let checkouts = root.join("cargo/git/checkouts");
+        std::os::unix::fs::symlink(
+            foreign
+                .path()
+                .join("cargo/git/checkouts/dependency-0123456789abcdef"),
+            checkouts.join("foreign"),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(&kept, pinned.parent().unwrap().join("eeeeeee")).unwrap();
+        let process = Process::recording(root, Recording::default());
+        let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
+        storage.set_available_sequence([consts::FREE_NORMAL; 3]);
+        assert!(!root.join("Cargo.lock").exists());
+        storage.cleanup().unwrap();
+        assert!(
+            !stale.exists(),
+            "unreferenced stale Git sources must be reclaimed"
+        );
+        assert!(
+            !marker.exists(),
+            "pruned sources invalidate local layer presence"
+        );
+        for path in [
+            pinned,
+            uppercase,
+            fresh,
+            unknown,
+            incomplete,
+            unknown_source,
+            kept,
+        ] {
+            assert!(path.exists(), "{} must be preserved", path.display());
+        }
+        assert!(
+            checkouts
+                .join("foreign")
+                .symlink_metadata()
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cargo_git_cleanup_yields_to_downloaders_and_compiler_readers() {
+        for (name, shared) in [
+            (".package-cache", false),
+            (".package-cache-mutate", false),
+            (".package-cache-mutate", true),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path();
+            let cfg = config(root);
+            let stale = git_checkout(root, "bbbbbbb", 8 * HostStorage::DAY);
+            let file = OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(root.join("cargo").join(name))
+                .unwrap();
+            let held = if shared {
+                FileLock::try_shared(file)
+            } else {
+                FileLock::try_exclusive(file)
+            }
+            .unwrap();
+            let process = Process::recording(root, Recording::default());
+            let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
+            storage.set_available_sequence([consts::FREE_NORMAL; 6]);
+            storage.cleanup().unwrap();
+            assert!(stale.exists(), "{name} holder owns its source lifetime");
+            drop(held);
+            storage.cleanup().unwrap();
+            assert!(!stale.exists(), "unowned stale sources must be reclaimed");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cargo_git_cleanup_rejects_an_unknown_installed_lock() {
+        for source in [
+            "not a lockfile",
+            "version = 4",
+            "version = 4\n[[package]]\nsource = \"git+https://example.invalid/source#short\"\n",
+            "version = 4\n[[package]]\nsource = 7\n",
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path();
+            let cfg = config(root);
+            let stale = git_checkout(root, "bbbbbbb", 8 * HostStorage::DAY);
+            let process = Process::recording(root, Recording::default());
+            let storage = HostStorage::for_test(&cfg, &process).unwrap();
+            assert!(
+                storage
+                    .prune_cargo_git(source, 7 * HostStorage::DAY)
+                    .is_err()
+            );
+            assert!(stale.exists());
         }
     }
 
@@ -1586,11 +1869,14 @@ mod tests {
     #[test]
     fn an_agent_missing_from_the_listing_reads_as_not_loaded() {
         let host = fixture().host;
-
-        assert_eq!(
-            agent_states_from("", &host.always_on_agents).get("gitlab-runner"),
-            Some(&"not-loaded")
-        );
+        let states = agent_states_from("", &host.always_on_agents);
+        for name in [
+            "gitlab-runner",
+            "gitlab-runner-control",
+            "gitlab-runner-device",
+        ] {
+            assert_eq!(states.get(name), Some(&"not-loaded"));
+        }
     }
 
     #[test]

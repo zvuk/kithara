@@ -39,7 +39,7 @@ fn tags(config: &GitlabConfig, job: &str) -> Vec<String> {
 fn on_mac(config: &GitlabConfig, job: &str) -> bool {
     tags(config, job)
         .iter()
-        .any(|tag| tag.starts_with(MAC_TAG_PREFIX))
+        .any(|tag| tag.starts_with(MAC_TAG_PREFIX) || tag == "kithara-apple-device")
 }
 
 fn in_review(config: &GitlabConfig, job: &str) -> bool {
@@ -308,4 +308,28 @@ fn a_repeat_creates_only_the_jobs_it_names_and_what_they_read() {
         );
     }
     assert!(checked > 0, "no ready-run job was checked");
+}
+
+#[test]
+fn only_simulator_work_uses_the_dedicated_device_registration() {
+    let config = GitlabConfig::load(&workspace_root());
+    let device: BTreeSet<&str> = jobs(&config)
+        .into_iter()
+        .filter(|job| {
+            tags(&config, job)
+                .iter()
+                .any(|tag| tag == "kithara-apple-device")
+        })
+        .collect();
+    assert_eq!(device, BTreeSet::from(["apple:ios-test"]));
+    for job in [
+        "apple:ios",
+        "apple:swift-test",
+        "release:xcframework",
+        "release:docs",
+        "release:wasm",
+        "release:framework-snapshot",
+    ] {
+        assert_eq!(tags(&config, job), ["kithara-macos"]);
+    }
 }

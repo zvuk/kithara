@@ -1,6 +1,6 @@
 .release-build:
   extends:
-    - .apple-device-job
+    - .macos-job
     - .rules-release
   stage: release-build
   timeout: 180 minutes
@@ -30,7 +30,7 @@ release:xcframework:
 # `only_allow_merge_if_pipeline_succeeds`.
 release:framework-snapshot:
   extends:
-    - .apple-device-job
+    - .macos-job
     - .rules-package
   stage: release-build
   timeout: 90 minutes

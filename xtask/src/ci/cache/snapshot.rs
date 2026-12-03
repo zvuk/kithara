@@ -11,7 +11,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use clap::{Args, Subcommand};
 use kithara_devtools::{
-    lease,
+    cargo, lease,
     lock::{FileLock, Wait},
 };
 use serde::Deserialize;
@@ -20,7 +20,10 @@ use tempfile::NamedTempFile;
 use tracing::info;
 
 use super::{current_client_environment, require_success};
-use crate::consts;
+use crate::{
+    child::{self, Cancel},
+    consts,
+};
 
 struct Snapshot;
 
@@ -42,23 +45,15 @@ impl Snapshot {
 struct Sources;
 
 impl Sources {
-    const SCHEMA: &str = "kithara-source-snapshot-v2";
+    const SCHEMA: &str = "kithara-source-snapshot-v3";
     const PREFIX: &str = "source-snapshots";
     /// Records which layer a `CARGO_HOME` already carries, so a job that
     /// already has it neither downloads it again nor unpacks over a live one.
     const MARKER: &str = ".kithara-source-snapshot";
     /// Cargo download and garbage-collection operations take this lock exclusively.
     const LOCK: &str = ".package-cache";
-    /// The directories carried, relative to `CARGO_HOME`. `registry` holds the
-    /// index, the downloaded `.crate` files and their unpacked sources; `git`
-    /// holds the bare databases and the checkouts cargo builds from.
-    const PATHS: [&str; 5] = [
-        "registry/cache",
-        "registry/index",
-        "registry/src",
-        "git/db",
-        "git/checkouts",
-    ];
+    const REGISTRY_PATHS: [&str; 3] = ["registry/cache", "registry/index", "registry/src"];
+    const GIT_PATHS: [&str; 2] = ["git/db", "git/checkouts"];
 
     fn object(fingerprint: &str, checksum: &str) -> String {
         format!("{}/{fingerprint}/{checksum}.tar", Self::PREFIX)
@@ -96,6 +91,15 @@ enum SnapshotCommand {
         #[arg(long)]
         fingerprint: String,
     },
+    /// Publish this checkout's locked sources with supervised cancellation.
+    PublishSources {
+        #[arg(long)]
+        cargo_home: PathBuf,
+        #[arg(long)]
+        build: PathBuf,
+        #[arg(long)]
+        rc: PathBuf,
+    },
 }
 
 pub(super) fn run(args: &SnapshotArgs) -> Result<()> {
@@ -120,6 +124,14 @@ pub(super) fn run(args: &SnapshotArgs) -> Result<()> {
             target,
             fingerprint,
         } => publish(target, fingerprint, Path::new("rc")),
+        SnapshotCommand::PublishSources {
+            cargo_home,
+            build,
+            rc,
+        } => {
+            let cancel = Cancel::install()?;
+            publish_sources(&env::current_dir()?, cargo_home, build, rc, &cancel)
+        }
     }
 }
 
@@ -173,8 +185,12 @@ pub(crate) fn restore_sources(
     rc: &Path,
 ) -> Result<Restored> {
     let fingerprint = sources_fingerprint(root)?;
-    if read_marker(cargo_home)?.as_deref() == Some(fingerprint.as_str()) {
-        return Ok(Restored::AlreadyPresent);
+    fs::create_dir_all(cargo_home)?;
+    {
+        let _sources = lock_sources(cargo_home, None)?;
+        if read_marker(cargo_home)?.as_deref() == Some(fingerprint.as_str()) {
+            return Ok(Restored::AlreadyPresent);
+        }
     }
     let client = Client::load(rc)?;
     let Some(object) = client.latest(Sources::PREFIX, &fingerprint)? else {
@@ -190,7 +206,7 @@ pub(crate) fn restore_sources(
     verify_archive(archive.path())?;
     fs::create_dir_all(cargo_home)
         .with_context(|| format!("create cargo home {}", cargo_home.display()))?;
-    let _sources = lock_sources(cargo_home)?;
+    let _sources = lock_sources(cargo_home, None)?;
     run_command(
         Command::new("tar")
             .args(["--extract", "--zstd", keep_existing()?, "--file"])
@@ -205,34 +221,45 @@ pub(crate) fn restore_sources(
 }
 
 /// Publish all locked dependency sources into this job's own scope's bucket.
-pub(crate) fn publish_sources(
+fn publish_sources(
     root: &Path,
     cargo_home: &Path,
     build: &Path,
     rc: &Path,
+    cancel: &Cancel,
 ) -> Result<()> {
+    child::check(Some(cancel))?;
+    let _build = lease::hold(build).context("hold source publication scratch")?;
     let client = Client::load(rc)?;
     let fingerprint = sources_fingerprint(root)?;
     if let Some(object) = client.latest(Sources::PREFIX, &fingerprint)? {
         info!(%fingerprint, object, "dependency sources already published");
         return Ok(());
     }
-    run_command(
+    let isolated = cargo::isolated_git_home(cargo_home)?;
+    let fetched = child::output(
         Command::new("cargo")
             .args(["fetch", "--locked", "--manifest-path", "Cargo.toml"])
             .current_dir(root)
-            .env("CARGO_HOME", cargo_home),
-        "fetch locked dependency sources",
+            .env("CARGO_HOME", isolated.path())
+            .env("CARGO_CACHE_AUTO_CLEAN_FREQUENCY", "never"),
+        Some(cancel),
+        None,
     )?;
+    require_success(&fetched, "fetch locked dependency sources")?;
     let archive = staged_archive(build)?;
     {
-        let _sources = lock_sources(cargo_home)?;
-        let present: Vec<&str> = Sources::PATHS
+        let _sources = lock_sources(cargo_home, Some(cancel))?;
+        let present: Vec<&str> = Sources::REGISTRY_PATHS
             .into_iter()
             .filter(|path| cargo_home.join(path).is_dir())
             .collect();
+        let git: Vec<&str> = Sources::GIT_PATHS
+            .into_iter()
+            .filter(|path| isolated.path().join(path).is_dir())
+            .collect();
         ensure!(
-            !present.is_empty(),
+            !present.is_empty() || !git.is_empty(),
             "cargo home carries no sources to publish"
         );
         let mut command = Command::new("tar");
@@ -241,28 +268,42 @@ pub(crate) fn publish_sources(
             .args(zstd_create_args()?)
             .arg("--file")
             .arg(archive.path())
-            .arg("--directory")
+            .arg("-C")
             .arg(cargo_home);
         for path in present {
             command.arg(path);
         }
-        run_command(&mut command, "archive source snapshot")?;
+        command.arg("-C").arg(isolated.path());
+        for path in git {
+            command.arg(path);
+        }
+        let archived = child::output(&mut command, Some(cancel), None)?;
+        require_success(&archived, "archive source snapshot")?;
     }
+    drop(isolated);
     let checksum = sha256(archive.path())?;
     let object = Sources::object(&fingerprint, &checksum);
+    child::check(Some(cancel))?;
     if client.exists(&object)? {
-        write_marker(cargo_home, &fingerprint)?;
         info!(%fingerprint, %checksum, "source snapshot already exists");
         return Ok(());
     }
     client.copy(archive.path(), &object)?;
-    write_marker(cargo_home, &fingerprint)?;
     info!(%fingerprint, %checksum, "published dependency sources");
     Ok(())
 }
 
+/// Invalidate local source presence while holding Cargo's download lock.
+pub(crate) fn invalidate_sources(cargo_home: &Path) -> Result<()> {
+    match fs::remove_file(cargo_home.join(Sources::MARKER)) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error).context("invalidate dependency source snapshot marker"),
+    }
+}
+
 /// Freezes Cargo source mutations while allowing compiler readers to continue.
-fn lock_sources(cargo_home: &Path) -> Result<FileLock> {
+fn lock_sources(cargo_home: &Path, cancel: Option<&Cancel>) -> Result<FileLock> {
     let path = cargo_home.join(Sources::LOCK);
     let file = OpenOptions::new()
         .create(true)
@@ -271,11 +312,15 @@ fn lock_sources(cargo_home: &Path) -> Result<FileLock> {
         .write(true)
         .open(&path)
         .with_context(|| format!("open Cargo source lock {}", path.display()))?;
-    FileLock::exclusive(
+    FileLock::exclusive_with_check(
         file,
         &Wait {
             subject: "Cargo dependency source cache",
             holder: "dependency source snapshot",
+        },
+        || {
+            child::check(cancel)
+                .map_err(|error| std::io::Error::new(std::io::ErrorKind::Interrupted, error))
         },
     )
     .with_context(|| format!("lock Cargo sources at {}", cargo_home.display()))
@@ -1058,8 +1103,21 @@ mod tests {
 
 #[cfg(all(test, unix))]
 mod client_tests {
+    use std::{
+        io::{BufRead, BufReader},
+        sync::mpsc,
+        thread,
+    };
+
     use fs4::TryLockError;
     use kithara_devtools::lock::FileLock;
+    use nix::{
+        sys::{
+            signal::{Signal, kill, killpg},
+            stat::Mode,
+        },
+        unistd::{Pid, mkfifo},
+    };
 
     use super::*;
     use crate::testing::install_script;
@@ -1145,6 +1203,73 @@ esac
         }
     }
 
+    fn locked_git_fixture(root: &Path, cargo_home: &Path) -> Result<()> {
+        let dependency = root
+            .parent()
+            .context("fixture checkout has a parent")?
+            .join("git-dependency");
+        fs::create_dir_all(dependency.join("src"))?;
+        fs::write(dependency.join("src/lib.rs"), "pub fn source() {}\n")?;
+        fs::write(
+            dependency.join("Cargo.toml"),
+            "[package]\nname = \"locked-git-fixture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )?;
+        for arguments in [
+            &["init", "--quiet"][..],
+            &["add", "."][..],
+            &[
+                "-c",
+                "user.name=Source fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "commit",
+                "--quiet",
+                "-m",
+                "locked source",
+            ][..],
+        ] {
+            run_command(
+                Command::new("git")
+                    .arg("-C")
+                    .arg(&dependency)
+                    .args(arguments),
+                "seed locked Git source",
+            )?;
+        }
+        let url =
+            reqwest::Url::from_file_path(&dependency).expect("absolute fixture repository URL");
+        fs::write(
+            root.join("Cargo.toml"),
+            format!(
+                "[package]\nname = \"source-fixture\"\nversion = \"0.0.0\"\nedition = \"2024\"\n[lib]\npath = \"lib.rs\"\n[dependencies]\nlocked-git-fixture = {{ git = \"{url}\" }}\n"
+            ),
+        )?;
+        run_command(
+            Command::new("cargo")
+                .arg("generate-lockfile")
+                .current_dir(root)
+                .env("CARGO_HOME", cargo_home)
+                .env("CARGO_CACHE_AUTO_CLEAN_FREQUENCY", "never"),
+            "lock Git source fixture",
+        )?;
+        Ok(())
+    }
+
+    fn assert_only_locked_git_sources(home: &Path) -> Result<()> {
+        assert!(!home.join("git/checkouts/obsolete").exists());
+        assert!(!home.join("git/db/obsolete").exists());
+        let repositories =
+            fs::read_dir(home.join("git/checkouts"))?.collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(repositories.len(), 1);
+        let revisions = fs::read_dir(repositories[0].path())?.collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(revisions.len(), 1);
+        assert!(
+            fs::read_to_string(revisions[0].path().join("Cargo.toml"))?
+                .contains("locked-git-fixture")
+        );
+        Ok(())
+    }
+
     /// A scope's default branch records the dependency sources its own
     /// branches read: both go through the bucket the job's credentials name,
     /// so no scope reaches into another's. The client reads its credentials
@@ -1176,6 +1301,10 @@ esac
                     "--nocapture",
                 ])
                 .env(CHILD, directory.path())
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_COUNT", "0")
+                .env_remove("GIT_CONFIG_PARAMETERS")
                 .env("SCCACHE_BUCKET", "kithara-review")
                 .env("SCCACHE_ENDPOINT", "http://cache:9000")
                 .env("AWS_ACCESS_KEY_ID", "key")
@@ -1213,7 +1342,7 @@ directory=''
 next=''
 for argument in "$@"; do
   if [ "$next" = directory ]; then directory="$argument"; next='';
-  elif [ "$argument" = --directory ]; then next=directory; fi
+  elif [ "$argument" = --directory ] || [ "$argument" = -C ]; then next=directory; fi
 done
 if [ -n "$directory" ]; then
   {PROBE}="$directory" '{test}' --exact ci::cache::snapshot::client_tests::the_source_layer_travels_through_the_jobs_own_bucket --nocapture
@@ -1236,9 +1365,18 @@ exec '{tar}' "$@"
         let recorded = directory.join("recorded");
         fs::create_dir_all(recorded.join("registry/cache")).unwrap();
         fs::write(recorded.join("registry/cache/dependency.crate"), b"crate").unwrap();
+        for path in [
+            "git/checkouts/obsolete/1234567/leaked",
+            "git/db/obsolete/leaked",
+        ] {
+            let path = recorded.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, b"unreferenced source").unwrap();
+        }
 
         let build = directory.join("build");
-        let error = publish_sources(&root, &recorded, &build, &rc)
+        let cancel = Cancel::install().unwrap();
+        let error = publish_sources(&root, &recorded, &build, &rc, &cancel)
             .expect_err("failed fetch cannot publish an incomplete layer");
         assert!(
             error
@@ -1247,18 +1385,32 @@ exec '{tar}' "$@"
         );
         assert!(!directory.join("store").exists());
         assert!(!recorded.join(Sources::MARKER).exists());
-        fs::write(
-            root.join("Cargo.toml"),
-            "[package]\nname = \"source-fixture\"\nversion = \"0.0.0\"\nedition = \"2024\"\n[lib]\npath = \"lib.rs\"\n",
-        )
-        .unwrap();
-        publish_sources(&root, &recorded, &build, &rc).expect("the default branch publishes");
+        locked_git_fixture(&root, &recorded).expect("prepare locked Git source");
+        for repository in fs::read_dir(recorded.join("git/checkouts")).unwrap() {
+            let repository = repository.unwrap();
+            if repository.file_name() != "obsolete" {
+                fs::remove_dir_all(repository.path()).unwrap();
+            }
+        }
+        publish_sources(&root, &recorded, &build, &rc, &cancel)
+            .expect("the default branch publishes");
+        assert!(
+            !recorded.join(Sources::MARKER).exists(),
+            "publishing does not install private Git into the shared home"
+        );
+        assert!(
+            matches!(
+                restore_sources(&root, &recorded, &build, &rc).unwrap(),
+                Restored::Layer(_)
+            ),
+            "the publisher must restore its own missing locked Git"
+        );
         fs::remove_dir_all(&recorded).unwrap();
-        publish_sources(&root, &recorded, &build, &rc)
+        publish_sources(&root, &recorded, &build, &rc, &cancel)
             .expect("a complete source layer is reused without reading the local Cargo home");
         let read = directory.join("read");
         let restored = restore_sources(&root, &read, &build, &rc).expect("a branch restores");
-        assert_staged_in_scratch(&directory, &build, 2);
+        assert_staged_in_scratch(&directory, &build, 3);
 
         let Restored::Layer(object) = restored else {
             panic!("the layer the scope published was not found: {restored:?}");
@@ -1274,6 +1426,195 @@ exec '{tar}' "$@"
             fs::read(read.join("registry/cache/dependency.crate")).unwrap(),
             b"crate"
         );
+        assert_only_locked_git_sources(&read).expect("restored source inventory");
+    }
+
+    #[test]
+    fn cancelling_source_publication_removes_its_private_git_home() {
+        const CHILD: &str = "KITHARA_SOURCE_CANCEL_TEST";
+        let Some(directory) = env::var_os(CHILD).map(PathBuf::from) else {
+            let directory = tempfile::tempdir().unwrap();
+            mkfifo(
+                &directory.path().join("release"),
+                Mode::S_IRUSR | Mode::S_IWUSR,
+            )
+            .unwrap();
+            let ready = directory.path().join("ready");
+            mkfifo(&ready, Mode::S_IRUSR | Mode::S_IWUSR).unwrap();
+            let bin = directory.path().join("bin");
+            fs::create_dir_all(&bin).unwrap();
+            install_script(
+                &bin.join("cargo"),
+                &format!(
+                    "#!/bin/sh\nprintf '%s %s\\n' \"$$\" \"$CARGO_HOME\" > '{}'\nread release < '{}'\n",
+                    ready.display(),
+                    directory.path().join("release").display()
+                ),
+            );
+            let mut path = vec![bin];
+            path.extend(env::split_paths(&env::var_os("PATH").unwrap()));
+            let mut child = child::spawn(Command::new(env::current_exe().unwrap())
+                .args(["--exact", "ci::cache::snapshot::client_tests::cancelling_source_publication_removes_its_private_git_home", "--nocapture"])
+                .env(CHILD, directory.path())
+                .env("SCCACHE_BUCKET", "kithara-review")
+                .env("SCCACHE_ENDPOINT", "http://cache:9000")
+                .env("AWS_ACCESS_KEY_ID", "key")
+                .env("AWS_SECRET_ACCESS_KEY", "secret")
+                .env("PATH", env::join_paths(path).unwrap())
+                .stdout(Stdio::null()).stderr(Stdio::null())).unwrap();
+            let (send, receive) = mpsc::channel();
+            let reader = thread::spawn(move || {
+                let mut lines = BufReader::new(File::open(ready).unwrap());
+                let mut line = String::new();
+                lines.read_line(&mut line).unwrap();
+                let (pid, home) = line.trim_end().split_once(' ').unwrap();
+                send.send((PathBuf::from(home), Pid::from_raw(pid.parse().unwrap())))
+                    .unwrap();
+            });
+            let (home, fetch_group) = receive
+                .recv_timeout(consts::GRACE)
+                .expect("publisher started a private fetch");
+            assert!(home.is_dir());
+            kill(
+                Pid::from_raw(i32::try_from(child.id()).unwrap()),
+                Signal::SIGTERM,
+            )
+            .unwrap();
+            let waited = child::supervise(&mut child, None, Some(consts::GRACE));
+            if waited.is_err() || home.exists() {
+                let _ = killpg(fetch_group, Signal::SIGKILL);
+            }
+            let status = waited.unwrap();
+            reader.join().unwrap();
+            assert!(!status.success());
+            assert!(
+                !home.exists(),
+                "cancelled publisher must release private Git state"
+            );
+            assert!(
+                !directory
+                    .path()
+                    .join("cargo")
+                    .join(Sources::MARKER)
+                    .exists()
+            );
+            return;
+        };
+        let root = directory.join("checkout");
+        let home = directory.join("cargo");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("Cargo.lock"), "version = 4\n").unwrap();
+        let cancel = Cancel::install().unwrap();
+        publish_sources(
+            &root,
+            &home,
+            &directory.join("build"),
+            &rc(&directory),
+            &cancel,
+        )
+        .expect("publication must not finish before cancellation");
+    }
+
+    #[test]
+    fn cancelling_a_publisher_waiting_for_cargo_releases_its_private_home() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("checkout");
+        let home = directory.path().join("cargo");
+        let bin = directory.path().join("bin");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&bin).unwrap();
+        fs::write(root.join("Cargo.lock"), "version = 4\n").unwrap();
+        let ready = directory.path().join("private-home");
+        install_script(
+            &bin.join("cargo"),
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$CARGO_HOME\" > '{}'\n",
+                ready.display()
+            ),
+        );
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(home.join(Sources::LOCK))
+            .unwrap();
+        let held = FileLock::try_exclusive(file).unwrap();
+        let executable = env::current_exe().unwrap();
+        let publisher = cargo::profile_dir(&executable).unwrap().join("xtask");
+        assert!(
+            publisher.is_file(),
+            "Cargo builds the CLI alongside integration tests"
+        );
+        let mut path = vec![bin];
+        path.extend(env::split_paths(&env::var_os("PATH").unwrap()));
+        let mut child = child::spawn(
+            Command::new(publisher)
+                .current_dir(&root)
+                .args(["ci", "cache", "snapshot", "publish-sources", "--cargo-home"])
+                .arg(&home)
+                .arg("--build")
+                .arg(directory.path().join("build"))
+                .arg("--rc")
+                .arg(rc(directory.path()))
+                .env("SCCACHE_BUCKET", "kithara-review")
+                .env("SCCACHE_ENDPOINT", "http://cache:9000")
+                .env("AWS_ACCESS_KEY_ID", "key")
+                .env("AWS_SECRET_ACCESS_KEY", "secret")
+                .env("PATH", env::join_paths(path).unwrap())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped()),
+        )
+        .unwrap();
+        let stderr = child.stderr.take().unwrap();
+        let (send, receive) = mpsc::channel();
+        let reader = thread::spawn(move || {
+            let mut reader = BufReader::new(stderr);
+            let mut line = String::new();
+            let mut output = String::new();
+            while reader.read_line(&mut line).unwrap() > 0 {
+                output.push_str(&line);
+                if line.contains("waiting for Cargo dependency source cache") {
+                    send.send(()).unwrap();
+                    break;
+                }
+                line.clear();
+            }
+            reader.read_to_string(&mut output).unwrap();
+            output
+        });
+        let waiting = receive.recv_timeout(consts::GRACE);
+        if let Err(error) = waiting {
+            let _ = child::stop(&mut child, "source publisher fixture");
+            let output = reader.join().unwrap();
+            panic!("publisher must reach the contended source lock: {error}\n{output}");
+        }
+        let private = PathBuf::from(fs::read_to_string(&ready).unwrap().trim_end());
+        assert!(private.is_dir());
+        kill(
+            Pid::from_raw(i32::try_from(child.id()).unwrap()),
+            Signal::SIGTERM,
+        )
+        .unwrap();
+        let status = child::supervise(&mut child, None, Some(consts::GRACE)).unwrap();
+        reader.join().unwrap();
+        assert!(!status.success());
+        assert!(
+            !private.exists(),
+            "cancellation must unwind while the unrelated Cargo lock stays held"
+        );
+        assert!(matches!(
+            FileLock::try_shared(
+                OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(home.join(Sources::LOCK))
+                    .unwrap()
+            ),
+            Err(TryLockError::WouldBlock)
+        ));
+        drop(held);
     }
 
     #[test]

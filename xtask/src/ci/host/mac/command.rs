@@ -102,7 +102,7 @@ fn provision_with(provision: &Provision<'_>, config: &CiConfig, process: &Proces
     let runners = RunnerManager::new(config, process);
     let services = ServiceInstaller::new(config, process);
     let toolchain = ToolchainInstaller::new(config, process);
-    runners.enrol_control()?;
+    runners.enrol_runners()?;
     services.replace_binary()?;
     toolchain.install_rust()?;
     toolchain.verify_rust(None)?;
@@ -283,9 +283,28 @@ mod tests {
         let server = tiny_http::Server::http("127.0.0.1:0").expect("bind fake GitLab server");
         let url = reqwest::Url::parse(&format!("http://{}", server.server_addr())).unwrap();
         thread::spawn(move || {
-            if let Ok(request) = server.recv() {
-                let _ =
-                    request.respond(tiny_http::Response::from_string("{}").with_status_code(200));
+            let mut verified = 0;
+            for mut request in server.incoming_requests().take(4) {
+                let mut body = Vec::new();
+                request.as_reader().read_to_end(&mut body).unwrap();
+                let answer = match (request.method().as_str(), request.url()) {
+                    ("POST", "/api/v4/runners/verify") => {
+                        verified += 1;
+                        serde_json::json!({"id": verified})
+                    }
+                    ("GET", "/api/v4/runners/1") => serde_json::json!({
+                        "tag_list": [consts::MAC_CONTROL_TAG], "run_untagged": false,
+                        "runner_type": "project_type", "projects": [{"id": 42}]
+                    }),
+                    ("GET", "/api/v4/runners/2") => serde_json::json!({
+                        "tag_list": [consts::MAC_DEVICE_TAG], "run_untagged": false,
+                        "runner_type": "project_type", "projects": [{"id": 42}]
+                    }),
+                    other => panic!("unexpected GitLab request: {other:?}"),
+                };
+                request
+                    .respond(tiny_http::Response::from_string(answer.to_string()))
+                    .unwrap();
             }
         });
         url
@@ -317,6 +336,7 @@ mod tests {
         fs::create_dir_all(&token_dir).unwrap();
         for name in [
             "runner-macos-control.token",
+            "runner-apple-device.token",
             "runner-macos-1.token",
             "runner-macos-2.token",
             "runner-android.token",
@@ -342,6 +362,8 @@ mod tests {
             .join("\n");
         let targets = super::super::toolchain::stable_targets().join("\n");
         let recording = Recording::default()
+            .with_env("CI_PROJECT_ID", "42")
+            .with_env("GITLAB_TOKEN", "glpat-fixture")
             .with_reply(&["/usr/bin/id", "-un"], &config.host.ci_user)
             .with_reply(&["/usr/bin/id", "-u"], &config.host.ci_uid.to_string())
             .with_reply(&["id", "-u"], &config.host.ci_uid.to_string())
@@ -457,6 +479,9 @@ mod tests {
         let control_token = token_dir.join("runner-macos-control.token");
         fs::write(&control_token, "glrt-token\n").unwrap();
         fs::set_permissions(&control_token, fs::Permissions::from_mode(0o600)).unwrap();
+        let device_token = token_dir.join("runner-apple-device.token");
+        fs::write(&device_token, "glrt-token\n").unwrap();
+        fs::set_permissions(&device_token, fs::Permissions::from_mode(0o600)).unwrap();
 
         let stable = config.pins.stable_toolchain.as_str();
         let stable_triple = format!("{stable}-aarch64-apple-darwin");
@@ -479,6 +504,8 @@ mod tests {
 
         let drifted_recording = || {
             Recording::default()
+                .with_env("CI_PROJECT_ID", "42")
+                .with_env("GITLAB_TOKEN", "glpat-fixture")
                 .with_env("RUSTUP_TOOLCHAIN", "")
                 .with_env("KITHARA_PIPELINE_KIND", "provision")
                 .with_reply(&["/usr/bin/id", "-un"], &config.host.ci_user)

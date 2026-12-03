@@ -49,7 +49,27 @@ impl FileLock {
     ///
     /// When the lock cannot be taken.
     pub fn exclusive(file: File, wait: &Wait<'_>) -> io::Result<Self> {
-        acquire(&file, wait.subject, <File as FileExt>::try_lock, None)?;
+        Self::exclusive_with_check(file, wait, || Ok(()))
+    }
+
+    /// Takes an exclusive lock while `check` permits waiting.
+    ///
+    /// The checkpoint runs before each attempt, including an uncontended take.
+    /// Recording and release follow [`Self::exclusive`].
+    ///
+    /// # Errors
+    /// Returns checkpoint errors unchanged, or an error taking the lock.
+    pub fn exclusive_with_check<F>(file: File, wait: &Wait<'_>, check: F) -> io::Result<Self>
+    where
+        F: FnMut() -> io::Result<()>,
+    {
+        acquire(
+            &file,
+            wait.subject,
+            <File as FileExt>::try_lock,
+            None,
+            check,
+        )?;
         let lock = Self {
             file,
             recorded: true,
@@ -96,7 +116,13 @@ impl FileLock {
     }
 
     fn take_shared(file: File, subject: &str, deadline: Option<Instant>) -> io::Result<Self> {
-        acquire(&file, subject, <File as FileExt>::try_lock_shared, deadline)?;
+        acquire(
+            &file,
+            subject,
+            <File as FileExt>::try_lock_shared,
+            deadline,
+            || Ok(()),
+        )?;
         if let Err(error) = clear_record(&file) {
             warn!("took {subject}, but a dead holder's record stays in its lock file: {error}");
         }
@@ -157,10 +183,12 @@ fn acquire(
     subject: &str,
     attempt: fn(&File) -> Result<(), TryLockError>,
     deadline: Option<Instant>,
+    mut check: impl FnMut() -> io::Result<()>,
 ) -> io::Result<()> {
     let started = Instant::now();
     let mut announced: Option<Instant> = None;
     loop {
+        check()?;
         match attempt(file) {
             Ok(()) => break,
             Err(TryLockError::WouldBlock) => {}
@@ -264,6 +292,22 @@ mod tests {
 
     fn record(directory: &TempDir) -> String {
         fs::read_to_string(directory.path().join("lock")).expect("read the lock file")
+    }
+
+    #[test]
+    fn a_checkpoint_can_cancel_before_an_uncontended_take() {
+        let directory = TempDir::new().unwrap();
+        let error = FileLock::exclusive_with_check(
+            open(&directory),
+            &Wait {
+                subject: "checkpoint fixture",
+                holder: "cancelled caller",
+            },
+            || Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled")),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        assert!(FileLock::try_exclusive(open(&directory)).is_ok());
     }
 
     /// Log text captured from one thread's `tracing` calls.

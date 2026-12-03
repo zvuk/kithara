@@ -582,7 +582,7 @@ deployment-target = "17.3"
         }
         assert_eq!(
             common[".apple-device-job"]["tags"][0].as_str(),
-            Some("kithara-macos-2")
+            Some("kithara-apple-device")
         );
         assert_eq!(
             common[".measured"]["resource_group"].as_str(),
