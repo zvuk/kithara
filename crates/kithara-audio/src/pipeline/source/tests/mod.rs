@@ -4,6 +4,8 @@ mod gate;
 mod rebuild;
 mod splice;
 mod terminal;
+#[cfg(not(target_arch = "wasm32"))]
+mod thread_budget;
 mod transition;
 mod wait;
 

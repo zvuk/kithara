@@ -234,6 +234,10 @@ pub(crate) mod preparation {
         DecodeResult, DecoderChunkOutcome, GaplessMode, GaplessProfile, PrepareWait,
     };
     use kithara_platform::sync::mpsc;
+    #[cfg(target_arch = "wasm32")]
+    use kithara_platform::sync::mpsc as requests;
+    #[cfg(not(target_arch = "wasm32"))]
+    use kithara_platform::tokio::sync::mpsc as requests;
     use kithara_signal::AudioSpec;
     use kithara_stream::{OutgoingDisposition, PendingReason};
 
@@ -247,8 +251,31 @@ pub(crate) mod preparation {
     };
 
     pub(crate) struct IncomingPreparationOwner {
-        pub(crate) requests: mpsc::Sender<IncomingPreparationRequest>,
+        pub(crate) requests: requests::Sender<IncomingPreparationRequest>,
         pub(crate) completion: mpsc::Receiver<DecodeResult<PreparedIncoming>>,
+    }
+
+    impl IncomingPreparationOwner {
+        /// Returns a rejected generation for retirement by its owner.
+        pub(crate) fn submit(
+            &self,
+            request: IncomingPreparationRequest,
+        ) -> Option<DecoderGeneration> {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                self.requests
+                    .try_send(request)
+                    .err()
+                    .map(|error| error.into_inner().generation)
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                self.requests
+                    .send(request)
+                    .err()
+                    .map(|error| error.0.generation)
+            }
+        }
     }
 
     pub(crate) struct IncomingPreparationRequest {
@@ -361,16 +388,37 @@ pub(crate) mod preparation {
 
     #[cfg(test)]
     pub(crate) mod fixtures {
+        #[cfg(not(target_arch = "wasm32"))]
+        use kithara_decode::DecodeError;
         use kithara_platform::sync::mpsc;
+        #[cfg(target_arch = "wasm32")]
+        use kithara_platform::thread;
+        #[cfg(not(target_arch = "wasm32"))]
+        use kithara_platform::tokio::task::{spawn, spawn_blocking};
         use kithara_stream::VariantTransition;
 
-        use super::{IncomingPreparationOwner, IncomingPreparationRequest};
+        use super::{IncomingPreparationOwner, IncomingPreparationRequest, requests};
         use crate::pipeline::decode::{DecoderGeneration, core::ActiveDecode};
 
         pub(crate) fn preparation_owner() -> IncomingPreparationOwner {
-            let (requests, requested) = mpsc::channel::<IncomingPreparationRequest>();
+            #[cfg(not(target_arch = "wasm32"))]
+            let (requests, mut requested) = requests::channel::<IncomingPreparationRequest>(1);
+            #[cfg(target_arch = "wasm32")]
+            let (requests, requested) = requests::channel::<IncomingPreparationRequest>();
             let (completed, completion) = mpsc::channel();
-            drop(kithara_platform::thread::spawn(move || {
+            #[cfg(not(target_arch = "wasm32"))]
+            drop(spawn(async move {
+                while let Some(request) = requested.recv().await {
+                    let result = spawn_blocking(move || request.prepare())
+                        .await
+                        .map_err(DecodeError::backend);
+                    if completed.send(result).is_err() {
+                        return;
+                    }
+                }
+            }));
+            #[cfg(target_arch = "wasm32")]
+            drop(thread::spawn(move || {
                 while let Ok(request) = requested.recv() {
                     if completed.send(Ok(request.prepare())).is_err() {
                         return;

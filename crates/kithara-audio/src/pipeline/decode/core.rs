@@ -641,8 +641,8 @@ mod tests {
         assert_eq!(output.samples.first(), Some(&0.25));
     }
 
-    #[kithara::test]
-    fn invalid_holdback_pcm_is_retained_for_shell_retirement(decode_quarter: Vec<f32>) {
+    #[kithara::test(tokio)]
+    async fn invalid_holdback_pcm_is_retained_for_shell_retirement(decode_quarter: Vec<f32>) {
         let config = kithara_bufpool::PoolConfig::builder()
             .max_buffers(32)
             .max_retained_capacity(1)
@@ -699,8 +699,8 @@ mod tests {
         );
     }
 
-    #[kithara::test]
-    fn a_seek_retires_the_transition_join_it_invalidated(decode_quarter: Vec<f32>) {
+    #[kithara::test(tokio)]
+    async fn a_seek_retires_the_transition_join_it_invalidated(decode_quarter: Vec<f32>) {
         let pools = pools();
         let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("test rate"));
         let active = generation(spec);
@@ -751,8 +751,8 @@ mod tests {
             .expect("PCM resumed by a seek must not be judged against a join the seek retired");
     }
 
-    #[kithara::test]
-    fn reset_clears_prepare_error_but_retains_rejected_pcm_for_shell_retirement(
+    #[kithara::test(tokio)]
+    async fn reset_clears_prepare_error_but_retains_rejected_pcm_for_shell_retirement(
         decode_quarter: Vec<f32>,
         cursor_half: Vec<f32>,
     ) {
@@ -834,8 +834,8 @@ mod tests {
         );
     }
 
-    #[kithara::test]
-    fn unheld_output_drains_pcm_parked_for_a_priming_join(decode_quarter: Vec<f32>) {
+    #[kithara::test(tokio)]
+    async fn unheld_output_drains_pcm_parked_for_a_priming_join(decode_quarter: Vec<f32>) {
         let pools = pools();
         let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("test rate"));
         let active = generation(spec);
@@ -1037,8 +1037,8 @@ mod tests {
         }
     }
 
-    #[kithara::test]
-    fn holdback_coverage_is_measured_from_the_exact_promotion_cut() {
+    #[kithara::test(tokio)]
+    async fn holdback_coverage_is_measured_from_the_exact_promotion_cut() {
         const CUT: u64 = 256;
         const OUTGOING_FRAMES: u32 = 2_000;
         const INCOMING_FRAMES: u32 = 2_500;
@@ -1140,8 +1140,8 @@ mod tests {
         assert_eq!(output.samples[output.samples.len() - 1], 0.5);
     }
 
-    #[kithara::test]
-    fn incoming_landed_ahead_retargets_to_the_observed_outgoing_frontier() {
+    #[kithara::test(tokio)]
+    async fn incoming_landed_ahead_retargets_to_the_observed_outgoing_frontier() {
         const OLD_CUT: u64 = 256;
         const LANDED: u64 = 512;
         const FRAMES: u32 = 2_500;
@@ -1210,8 +1210,8 @@ mod tests {
         );
     }
 
-    #[kithara::test]
-    fn incoming_staged_from_its_priming_promotes_at_the_outgoing_frontier() {
+    #[kithara::test(tokio)]
+    async fn incoming_staged_from_its_priming_promotes_at_the_outgoing_frontier() {
         const FRONTIER: u64 = 4_096;
         const FRAMES: u32 = 8_192;
 
@@ -1279,9 +1279,9 @@ mod tests {
         assert_eq!(decode.prime_incoming(frontier), IncomingPrime::Ready);
     }
 
-    #[kithara::test]
+    #[kithara::test(tokio)]
     #[kithara::hang_watchdog]
-    fn incoming_variant_change_invalidates_the_stale_generation() {
+    async fn incoming_variant_change_invalidates_the_stale_generation() {
         let pools = pools();
         let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("test rate"));
         let abr = AbrState::new(AbrMode::Auto(Some(VariantIndex::new(0))));
@@ -1320,7 +1320,7 @@ mod tests {
             if let Some(completed) = decode.poll_incoming_build() {
                 break completed;
             }
-            kithara_platform::thread::yield_now();
+            kithara_platform::tokio::task::yield_now().await;
         };
         let prepared = prepared.expect("incoming preparation completes");
         assert!(
@@ -1338,8 +1338,8 @@ mod tests {
         ));
     }
 
-    #[kithara::test]
-    fn active_join_drains_before_a_latched_follow_up_transition_holds_output(
+    #[kithara::test(tokio)]
+    async fn active_join_drains_before_a_latched_follow_up_transition_holds_output(
         decode_quarter: Vec<f32>,
         decode_negative_quarter: Vec<f32>,
     ) {
@@ -1465,8 +1465,8 @@ mod tests {
         assert_eq!(promoted.samples.as_ref(), active_samples.as_slice());
     }
 
-    #[kithara::test]
-    fn promotion_resets_render_geometry_only_when_decoder_coordinates_change() {
+    #[kithara::test(tokio)]
+    async fn promotion_resets_render_geometry_only_when_decoder_coordinates_change() {
         use crate::pipeline::decode::transition::{PreparedPromotion, PromotionJoin};
 
         let trace = kithara_test_utils::test::usdt::scope();

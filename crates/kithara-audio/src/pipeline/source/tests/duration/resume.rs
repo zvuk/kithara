@@ -1,13 +1,14 @@
 use super::fixtures::*;
 
 #[kithara::hang_watchdog(timeout = Duration::from_secs(1))]
-fn promote_before_output(
+async fn promote_before_output(
     source: &mut StreamAudioSource<TestStream>,
     control: &TestControl,
     mut outgoing: AudioChunkInfo,
 ) -> AudioChunkInfo {
     loop {
         hang_tick!();
+        yield_now().await;
         source.prepare_deferred();
         if control.promote_calls() > 0 {
             return outgoing;
@@ -43,7 +44,7 @@ async fn host_rate_after_promotion_resumes_in_the_incoming_clock_before_output(
         incoming_reports_origin,
     );
     let (mut source, control) = physical_fixture(outgoing, GaplessMode::MediaOnly).await;
-    let original = first_chunk(&mut source);
+    let original = first_chunk(&mut source).await;
     source
         .playhead
         .advance(&crate::audio::chunk_position(&original.meta));
@@ -52,7 +53,7 @@ async fn host_rate_after_promotion_resumes_in_the_incoming_clock_before_output(
         original.meta,
     );
     start_physical_promotion(&mut source, &control, incoming, Duration::ZERO);
-    let last_outgoing = promote_before_output(&mut source, &control, original.meta);
+    let last_outgoing = promote_before_output(&mut source, &control, original.meta).await;
     let revision = source
         .discontinuity()
         .expect("incoming revision")
@@ -88,7 +89,7 @@ async fn host_rate_after_promotion_resumes_in_the_incoming_clock_before_output(
         "old buffered admission cannot restore its clock"
     );
     source.set_host_sample_rate(NonZeroU32::new(2_000).expect("new host rate"));
-    let resumed = first_chunk(&mut source);
+    let resumed = first_chunk(&mut source).await;
     assert_eq!(resumed.meta.timestamp, expected);
     assert_eq!(resumed.meta.visible_origin, expected_origin);
     assert_eq!(resumed.spec().sample_rate.get(), 2_000);
@@ -105,7 +106,7 @@ async fn host_rate_after_promotion_resumes_in_the_incoming_clock_before_output(
         &resumed.samples[..2],
         [f32::from(u16::try_from(content_frame).expect("fixture marker fits u16")) / 10_000.0; 2]
     );
-    drain(&mut source, incoming);
+    drain(&mut source, incoming).await;
     assert_eq!(source.playhead.duration(), Some(Duration::from_millis(952)));
 }
 
@@ -113,7 +114,7 @@ async fn host_rate_after_promotion_resumes_in_the_incoming_clock_before_output(
 async fn same_coordinate_promotion_retains_the_final_admitted_frontier() {
     let extent = extent(Some(Duration::from_secs(1)), 0, true);
     let (mut source, control) = physical_fixture(extent, GaplessMode::MediaOnly).await;
-    let original = first_chunk(&mut source);
+    let original = first_chunk(&mut source).await;
     let admitted = crate::SourceEnd::new(
         original.meta.frame_offset + u64::from(original.meta.frames / 2),
         original.spec().sample_rate,
@@ -123,7 +124,7 @@ async fn same_coordinate_promotion_retains_the_final_admitted_frontier() {
         .playhead
         .advance(&crate::audio::chunk_position(&original.meta));
     start_physical_promotion(&mut source, &control, extent, Duration::ZERO);
-    let last_outgoing = promote_before_output(&mut source, &control, original.meta);
+    let last_outgoing = promote_before_output(&mut source, &control, original.meta).await;
     assert_eq!(
         source
             .discontinuity()
@@ -146,7 +147,7 @@ async fn same_coordinate_promotion_retains_the_final_admitted_frontier() {
         Some(last_outgoing.end_timestamp)
     );
     source.set_host_sample_rate(NonZeroU32::new(2_000).expect("new host rate"));
-    let resumed = first_chunk(&mut source);
+    let resumed = first_chunk(&mut source).await;
     assert_eq!(
         resumed.meta.timestamp,
         Duration::from_millis(admitted.frame())
@@ -174,13 +175,13 @@ async fn empty_promoted_tail_keeps_its_own_resume_endpoint_without_refining_dura
     let mut incoming = outgoing;
     incoming.origin = 0;
     let (mut source, control) = physical_fixture(outgoing, GaplessMode::MediaOnly).await;
-    let original = first_chunk(&mut source);
+    let original = first_chunk(&mut source).await;
     source
         .playhead
         .advance(&crate::audio::chunk_position(&original.meta));
     let declared = source.playhead.duration();
     start_physical_promotion(&mut source, &control, incoming, Duration::ZERO);
-    promote_before_output(&mut source, &control, original.meta);
+    promote_before_output(&mut source, &control, original.meta).await;
     let resume = source
         .resume
         .source_end()
@@ -203,7 +204,7 @@ async fn empty_promoted_tail_keeps_its_own_resume_endpoint_without_refining_dura
     ));
     assert_eq!(source.resume.source_end(), Some(resume));
     assert_eq!(source.playhead.duration(), declared);
-    assert!(drain(&mut source, incoming).is_empty());
+    assert!(drain(&mut source, incoming).await.is_empty());
     assert!(matches!(
         source.phase,
         crate::pipeline::source::core::OwnerPhase::AtEof
@@ -221,13 +222,13 @@ async fn empty_promoted_tail_keeps_its_own_resume_endpoint_without_refining_dura
 async fn decoded_only_resume_preserves_the_real_source_mapping() {
     let extent = extent(Some(Duration::from_secs(1)), 700, true);
     let mut source = physical_source(extent).await;
-    let original = first_chunk(&mut source);
+    let original = first_chunk(&mut source).await;
     let landing =
         crate::SourceEnd::new(original.meta.frame_range().end, original.spec().sample_rate)
             .with_mapping_revision(std::num::NonZeroU64::new(17));
     source.commit_source_end(landing, original.meta);
     source.set_host_sample_rate(NonZeroU32::new(2_000).expect("new host rate"));
-    let mapped = first_chunk(&mut source);
+    let mapped = first_chunk(&mut source).await;
     let span = mapped
         .meta
         .source_span
