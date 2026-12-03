@@ -24,13 +24,12 @@ use kithara::{
 use kithara_command::When;
 use kithara_render::bridge::{DeckEvent, DeckSnapshot, RtMetricsSnapshot};
 
-use super::{
-    super::{
-        LOCAL_LOAD_DEADLINE, OfflineHostHarness, append_source_loaded,
-        host::{ObservedDeck, offline_pools},
-    },
-    render::OfflinePlayerRender,
+use super::super::{
+    LOCAL_LOAD_DEADLINE, OfflineHostHarness, append_source_loaded,
+    host::{ObservedDeck, offline_pools},
 };
+#[cfg(not(target_arch = "wasm32"))]
+use super::render::OfflinePlayerRender;
 use crate::{
     assets_ext::memory_asset_store,
     bufpool_ext::{TestPools, pools},
@@ -425,22 +424,33 @@ where
     /// A resident player then publishes what the block produced, as the app
     /// update loop would.
     pub async fn render(&self, frames: usize) -> Vec<f32> {
-        let control = self.queue.control().clone();
-        let (output, published) = self
-            .host
-            .render_then(frames, move || {
-                assert!(
-                    !control.is_closed(),
-                    "the offline harness queue is closed; command a resident queue"
-                );
-                control.tick()
-            })
-            .await;
-        published.unwrap_or_else(|error| panic!("tick offline queue: {error}"));
-        output
+        #[cfg(target_arch = "wasm32")]
+        {
+            let output = self.host.render(frames).await;
+            self.tick_player().await;
+            output
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let control = self.queue.control().clone();
+            let (output, published) = self
+                .host
+                .render_then(frames, move || {
+                    assert!(
+                        !control.is_closed(),
+                        "the offline harness queue is closed; command a resident queue"
+                    );
+                    control.tick()
+                })
+                .await;
+            published.unwrap_or_else(|error| panic!("tick offline queue: {error}"));
+            output
+        }
     }
 
     /// Run a render sequence on the Host owner, preserving every callback boundary.
+    /// The caller maintains per-block liveness and the enclosing test deadline.
+    #[cfg(not(target_arch = "wasm32"))]
     pub async fn on_owner<R>(
         &self,
         render: impl FnOnce(OfflinePlayerRender<'_>) -> R + Send + 'static,
@@ -452,7 +462,7 @@ where
         let snapshot = Arc::clone(&self.snapshot);
         let events = Arc::clone(&self.events);
         self.host
-            .call(move |host| render(OfflinePlayerRender::new(host, control, snapshot, events)))
+            .sequence(move |host| render(OfflinePlayerRender::new(host, control, snapshot, events)))
             .await
     }
 

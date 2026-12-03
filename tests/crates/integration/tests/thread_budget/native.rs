@@ -35,10 +35,8 @@ enum Command {
 }
 
 impl ThreadBudget {
-    /// Sample application threads after the OS-owned executor is ready.
+    /// Sample native threads while the budgeted owners are alive.
     pub(super) fn start() -> Self {
-        #[cfg(target_os = "macos")]
-        warm_system_executor();
         let (stop, stopped) = mpsc::channel();
         let (ready, started) = mpsc::channel();
         let monitor = thread::spawn(move || {
@@ -123,7 +121,7 @@ impl ThreadBudget {
 }
 
 #[cfg(target_os = "macos")]
-fn warm_system_executor() {
+pub(super) fn warm_system_executor() {
     let queue = DispatchQueue::global_queue(GlobalQueueIdentifier::QualityOfService(
         DispatchQoS::Default,
     ));

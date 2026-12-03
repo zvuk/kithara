@@ -133,6 +133,7 @@ where
     render_started: watch::Receiver<Option<(u64, Instant)>>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl<S, O: Owner<S>> HostState<S, O>
 where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
@@ -406,6 +407,18 @@ where
         answer
     }
 
+    /// Run a sequence whose caller owns per-operation progress and test deadlines.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) async fn sequence<R>(
+        &self,
+        job: impl FnOnce(&mut HostState<S, O>) -> R + Send + 'static,
+    ) -> R
+    where
+        R: Send + 'static,
+    {
+        self.off.call(job).await
+    }
+
     /// Runs an arbitrary Host operation on the owner thread.
     pub async fn with<R>(
         &self,
@@ -470,6 +483,7 @@ where
     }
 
     /// Render and apply `then` before another owner operation can run.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) async fn render_then<R>(
         &self,
         frames: usize,

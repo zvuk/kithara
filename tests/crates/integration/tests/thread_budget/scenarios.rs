@@ -56,6 +56,10 @@ fn run_with_bounded_runtime(test: impl Future<Output = ()>) {
             for job in jobs {
                 job.await.expect("blocking warm-up");
             }
+            #[cfg(target_os = "macos")]
+            spawn_blocking(native::warm_system_executor)
+                .await
+                .expect("system executor warm-up");
         }
         test.await;
     });

@@ -24,6 +24,7 @@ use kithara_integration_tests::{
     offline::linked::{LinkCapture, LinkReceiptOrigin, LinkVerdict},
 };
 use kithara_render::bridge::{Fade, FadeDir, Slot, SlotSnapshot, SlotState};
+use kithara_test_fixtures::reference::{AudioReference, AudioReferenceHeader};
 use kithara_test_utils::tracing;
 
 use super::{
@@ -161,19 +162,10 @@ struct Voice {
 }
 
 impl Voice {
-    fn native_reference(
-        &self,
-        range: Range<u64>,
-    ) -> kithara_test_fixtures::reference::AudioReference {
+    fn native_reference(&self, range: Range<u64>) -> AudioReference {
         let started = WallInstant::now();
         let fixture = kithara_test_fixtures::reference::audio_range(&self.asset, |header| {
-            let end = header
-                .presentation_frames
-                .ok_or_else(|| io::Error::other("reference has no exact native presentation"))?;
-            if end.get() > header.total_frames {
-                return Err(io::Error::other("native reference payload is truncated"));
-            }
-            Ok(range)
+            native_reference_range(header, range)
         })
         .expect("independent native PCM of this named musical fixture");
         let reference_secs = started.elapsed().as_secs_f64();
@@ -198,6 +190,48 @@ impl Voice {
             reference_secs, reference_bytes);
         fixture
     }
+}
+
+fn native_reference_range(
+    header: AudioReferenceHeader,
+    range: Range<u64>,
+) -> io::Result<Range<u64>> {
+    let end = header
+        .presentation_frames
+        .ok_or_else(|| io::Error::other("reference has no exact native presentation"))?;
+    if end.get() > header.total_frames {
+        return Err(io::Error::other("native reference payload is truncated"));
+    }
+    if range.end > end.get() {
+        return Err(io::Error::other(
+            "native reference range exceeds its presentation",
+        ));
+    }
+    Ok(range)
+}
+
+#[kithara::test(native)]
+fn native_reference_range_rejects_encoder_padding_after_presentation() {
+    let reference = AudioReference {
+        samples: (0..24_u8).map(|sample| f32::from(sample) * 0.125).collect(),
+        sample_rate: RATE,
+        channels: 2,
+        presentation_frames: std::num::NonZeroU64::new(10),
+    };
+    let bytes = Vec::try_from(&reference).expect("valid padded native reference");
+    let read = |range| {
+        AudioReference::from_reader_range(&mut io::Cursor::new(&bytes), |header| {
+            assert_eq!(header.total_frames, 12);
+            native_reference_range(header, range)
+        })
+    };
+    let selected = read(4..10).expect("the final presentation frame is admitted");
+    assert_eq!(selected.samples, reference.samples[8..20]);
+    assert_eq!(selected.presentation_frames, reference.presentation_frames);
+    assert!(
+        read(4..11).is_err(),
+        "encoder padding is not native presentation"
+    );
 }
 
 struct Interval {
