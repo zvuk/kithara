@@ -336,12 +336,10 @@ pub(crate) fn wrap_with_timeout(
         return quote! { { #prekill_guard #body } };
     };
     let prekill_guard = make_prekill_guard(fn_name);
-    let resident = make_binary_resident_stmt();
 
     if is_async {
         quote! {
             {
-                #resident
                 #prekill_guard
                 let __timeout_dur: ::std::time::Duration = #dur;
                 let __body = async { #body };
@@ -366,7 +364,6 @@ pub(crate) fn wrap_with_timeout(
         let body_function = sync_body_function(ret_type);
         quote! {
             {
-                #resident
                 #prekill_guard
                 let __timeout_dur: ::std::time::Duration = #dur;
                 let __body = move || { #body };
@@ -610,6 +607,7 @@ pub(crate) fn sync_test_body(
     ret_type: &ReturnType,
     remaining_attrs: &[&Attribute],
 ) -> TokenStream2 {
+    let resident = make_binary_resident_stmt();
     let timed = wrap_with_timeout(body, args, false, fn_name, ret_type);
     let body = finalize_body(&timed, args, fn_name, false, true);
     let unit_guard = expects_panic(remaining_attrs).then(|| {
@@ -619,6 +617,7 @@ pub(crate) fn sync_test_body(
         }
     });
     quote! {{
+        #resident
         #unit_guard
         let __result = #body;
         #[cfg(not(target_arch = "wasm32"))]
@@ -637,7 +636,9 @@ mod tests {
     use quote::quote;
     use syn::{Ident, ReturnType, Stmt, parse_quote};
 
-    use super::{make_clock_measurement_stmt, sync_body_function, wrap_with_timeout};
+    use super::{
+        make_clock_measurement_stmt, sync_body_function, sync_test_body, wrap_with_timeout,
+    };
 
     #[test]
     fn sync_body_keeps_the_declared_opaque_return_contract() -> syn::Result<()> {
@@ -679,22 +680,45 @@ mod tests {
     }
 
     #[test]
-    fn sync_code_is_resident_before_the_deadline_is_armed() {
+    fn sync_code_is_resident_before_the_deadline_is_armed() -> syn::Result<()> {
         let name: Ident = parse_quote!(cold_binary);
-        let mut args = TestArgs::default();
-        args.set_timeout(Some(TestTimeout::Budget(parse_quote!(Quick))));
+        let args = syn::parse_str::<TestArgs>(
+            "timeout(Quick), hang_timeout_secs(1), soft_fail(\"residency\")",
+        )?;
 
-        let expanded =
-            wrap_with_timeout(&quote!({}), &args, false, &name, &ReturnType::Default).to_string();
-
-        let resident = expanded.find("make_binary_resident");
-        let armed = expanded.find("recv_timeout");
+        let expanded = sync_test_body(&quote!({}), &args, &name, &ReturnType::Default, &[]);
+        let block = syn::parse2::<syn::Block>(expanded.clone())?;
+        let Some(Stmt::Expr(syn::Expr::Call(call), _)) = block.stmts.first() else {
+            panic!("residency must be the wrapper's first operation: {expanded}");
+        };
+        let syn::Expr::Path(path) = call.func.as_ref() else {
+            panic!("residency must precede setup and guards: {expanded}");
+        };
         assert!(
-            resident
-                .zip(armed)
-                .is_some_and(|(resident, armed)| resident < armed),
-            "{expanded}"
+            path.path
+                .segments
+                .last()
+                .is_some_and(|segment| segment.ident == "make_binary_resident")
         );
+
+        let expanded = expanded.to_string();
+        assert_eq!(expanded.matches("make_binary_resident").count(), 1);
+        let resident = expanded.find("make_binary_resident");
+        for operation in [
+            "override_timeout",
+            "ClockMeasurement :: start",
+            "recv_timeout",
+            "catch_unwind",
+        ] {
+            let armed = expanded.find(operation);
+            assert!(
+                resident
+                    .zip(armed)
+                    .is_some_and(|(resident, armed)| resident < armed),
+                "residency must precede {operation}: {expanded}"
+            );
+        }
+        Ok(())
     }
 
     #[test]

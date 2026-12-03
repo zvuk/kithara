@@ -53,7 +53,7 @@ impl FromStr for TestBudget {
 /// Select the named allowance for the test's requested and compiled clock mode.
 #[must_use]
 pub const fn timeout_for_clock(real: Duration, flash: Duration, requested: bool) -> Duration {
-    if requested && cfg!(all(feature = "flash", not(target_arch = "wasm32"))) {
+    if requested && kithara_platform::flash::AVAILABLE {
         flash
     } else {
         real
@@ -69,11 +69,20 @@ mod tests {
     fn budgets_are_available_in_constants() {
         const REAL: Duration = TestBudget::Long.timeout(false);
         const FLASH: Duration = TestBudget::Long.timeout(true);
+        const SELECTED: Duration = timeout_for_clock(REAL, FLASH, true);
 
         let real_expected = if cfg!(miri) { 480 } else { 30 };
         let flash_expected = if cfg!(miri) { 480 } else { 1 };
         assert_eq!(REAL, Duration::from_secs(real_expected));
         assert_eq!(FLASH, Duration::from_secs(flash_expected));
+        assert_eq!(
+            SELECTED,
+            if kithara_platform::flash::AVAILABLE {
+                FLASH
+            } else {
+                REAL
+            }
+        );
     }
 
     #[kithara::test]
