@@ -20,7 +20,9 @@ use crate::{
     traits::BoxedSource,
 };
 
+#[derive(Clone, Copy)]
 pub(super) enum SizeMode {
+    /// Matches `AudioFile`'s unbounded extent until a staged read proves EOF.
     Unknown,
     /// Authoritative total extent, including bytes still being downloaded.
     Snapshot(i64),
@@ -33,7 +35,7 @@ pub(super) struct CallbackCtx {
     pub(super) last_error: Cell<Option<Error>>,
     pub(super) terminal_short_read: Cell<Option<TerminalShortRead>>,
     pub(super) byte_len: OnceLock<Arc<AtomicU64>>,
-    size: SizeMode,
+    size: Cell<SizeMode>,
 }
 
 struct PacketWindow {
@@ -57,7 +59,7 @@ impl CallbackCtx {
             last_error: Cell::new(None),
             terminal_short_read: Cell::new(None),
             byte_len: OnceLock::new(),
-            size,
+            size: Cell::new(size),
         }
     }
 
@@ -76,7 +78,7 @@ impl CallbackCtx {
             });
         };
         window.active = None;
-        let limit = match self.size {
+        let limit = match self.size.get() {
             SizeMode::Snapshot(end) => usize::try_from(
                 u64::try_from(end)
                     .map_err(DecodeError::backend)?
@@ -104,17 +106,24 @@ impl CallbackCtx {
             .seek(SeekFrom::Start(previous))
             .map_err(DecodeError::backend)?;
         let len = read?;
-        if len < limit && matches!(self.size, SizeMode::Snapshot(_)) {
-            return Err(DecodeError::backend(Error::new(
-                ErrorKind::UnexpectedEof,
-                "native FLAC source ended before its declared extent",
-            )));
-        }
         let end = start
             .checked_add(u64::try_from(len).map_err(DecodeError::backend)?)
             .ok_or(DecodeError::InvalidData {
                 detail: "native FLAC staged range overflow",
             })?;
+        if len < limit {
+            match self.size.get() {
+                SizeMode::Snapshot(_) => {
+                    return Err(DecodeError::backend(Error::new(
+                        ErrorKind::UnexpectedEof,
+                        "native FLAC source ended before its declared extent",
+                    )));
+                }
+                SizeMode::Unknown => self.size.set(SizeMode::Snapshot(
+                    i64::try_from(end).map_err(DecodeError::backend)?,
+                )),
+            }
+        }
         window.active = Some(StagedRange {
             start,
             len,
@@ -236,10 +245,10 @@ impl AudioFileCallbacks for CallbackCtx {
             ))));
             return Err(PARAM_ERR);
         };
-        if matches!(self.size, SizeMode::Unknown) && position >= UNKNOWN_SIZE_TAIL_PROBE_MIN {
+        if matches!(self.size.get(), SizeMode::Unknown) && position >= UNKNOWN_SIZE_TAIL_PROBE_MIN {
             return Ok(0);
         }
-        let buffer = match self.size {
+        let buffer = match self.size.get() {
             SizeMode::Snapshot(end) => {
                 let available = usize::try_from(end.saturating_sub(position).max(0))
                     .map_or(buffer.len(), |available| available.min(buffer.len()));
@@ -312,14 +321,9 @@ impl AudioFileCallbacks for CallbackCtx {
     }
 
     fn size(&self) -> SInt64 {
-        match &self.size {
-            SizeMode::Snapshot(size) => *size,
-            SizeMode::Unknown => {
-                self.last_error.set(Some(Error::other(
-                    "AppleAudioFile get_size_callback called without a known size",
-                )));
-                0
-            }
+        match self.size.get() {
+            SizeMode::Snapshot(size) => size,
+            SizeMode::Unknown => SInt64::MAX,
         }
     }
 }
@@ -423,15 +427,18 @@ mod tests {
     }
 
     #[kithara::test(platform = apple)]
-    fn staged_actual_eof_shortens_only_the_final_read() {
+    #[case::known_size(SizeMode::Snapshot(11))]
+    #[case::unknown_size(SizeMode::Unknown)]
+    fn staged_actual_eof_shortens_only_the_final_read(#[case] size: SizeMode) {
         let source = FragmentedSource {
             inner: Cursor::new((0..11).collect()),
             max_read: 2,
             error: None,
             interrupt_during_seek: false,
         };
-        let mut ctx = context(Box::new(source), SizeMode::Snapshot(11));
+        let mut ctx = context(Box::new(source), size);
         ctx.stage_packet(8).expect("stage the final bytes");
+        assert_eq!(ctx.size(), 11);
         let mut output = [0; 8];
         assert_eq!(ctx.read_at(9, &mut output), Ok(2));
         assert_eq!(&output[..2], &[9, 10]);
@@ -458,6 +465,7 @@ mod tests {
         let mut output = [0; 8];
         assert_eq!(ctx.read_at(8, &mut output), Ok(3));
         assert_eq!(&output[..3], &[8, 9, 10]);
+        assert_eq!(ctx.size(), i64::MAX);
         assert_eq!(ctx.read_at(11, &mut output), Ok(3));
         assert_eq!(&output[..3], &[11, 12, 13]);
         assert_eq!(ctx.read_at(40, &mut output), Ok(0));

@@ -894,18 +894,31 @@ mod tests {
     }
 
     #[kithara::test(platform = apple, native)]
-    fn unknown_size_flac_produces_another_packet_as_the_resource_grows(flac_saw: &'static [u8]) {
+    #[case::streaming(SourceOpenMode::Streaming)]
+    #[case::complete(SourceOpenMode::Complete)]
+    fn unknown_size_flac_produces_another_packet_as_the_resource_grows(
+        #[case] open_mode: SourceOpenMode,
+        flac_saw: &'static [u8],
+    ) {
         let bytes = flac_saw.to_vec();
         let total = u64::try_from(bytes.len()).expect("fixture length fits in u64");
+        assert!(total > 64 * 1024, "fixture must exceed its ready prefix");
+        let mut complete = AppleAudioFileDemuxer::open_for_with_mode(
+            Box::new(Cursor::new(flac_saw)),
+            AudioCodec::Flac,
+            Some(ContainerFormat::Flac),
+            SourceOpenMode::Complete,
+        )
+        .expect("complete reference FLAC open");
         let source = NotReadySource::unknown_size(bytes, 64 * 1024);
         let ready = Arc::clone(&source.ready);
         let mut dx = AppleAudioFileDemuxer::open_for_with_mode(
             Box::new(source),
             AudioCodec::Flac,
             Some(ContainerFormat::Flac),
-            SourceOpenMode::Streaming,
+            open_mode,
         )
-        .expect("unknown-size streaming FLAC open");
+        .expect("unknown-size FLAC open");
 
         let mut produced = 0_usize;
         let mut pending_seen = false;
@@ -913,6 +926,13 @@ mod tests {
             match dx.next_frame() {
                 Ok(DemuxOutcome::Frame(frame)) => {
                     assert!(!frame.data.is_empty());
+                    let expected = complete.next_frame().expect("complete reference packet");
+                    let DemuxOutcome::Frame(expected) = expected else {
+                        panic!("growing FLAC must match the complete file, got {expected:?}");
+                    };
+                    assert_eq!(frame.pts, expected.pts);
+                    assert_eq!(frame.duration, expected.duration);
+                    assert_eq!(frame.data, expected.data);
                     produced += 1;
                     assert!(produced < 5000, "fixture never reached its ready frontier");
                 }
@@ -930,6 +950,14 @@ mod tests {
                         total,
                         "growing FLAC ended after {produced} packets"
                     );
+                    assert!(matches!(
+                        complete.next_frame().expect("complete reference EOF"),
+                        DemuxOutcome::Eof
+                    ));
+                    assert!(matches!(
+                        dx.next_frame().expect("stable growing FLAC EOF"),
+                        DemuxOutcome::Eof
+                    ));
                     return;
                 }
                 Ok(other) => panic!("unexpected growing FLAC outcome: {other:?}"),

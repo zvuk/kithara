@@ -106,9 +106,9 @@ impl AppleAudioFile {
     where
         S: HasPool<u8>,
     {
-        let has_size = !matches!(size, SizeMode::Unknown);
+        let known_size = !matches!(size, SizeMode::Unknown);
         let ctx = CallbackCtx::new(source, size);
-        let handle = AudioFile::open_with_callbacks(ctx, hint, has_size).map_err(|status| {
+        let handle = AudioFile::open_with_callbacks(ctx, hint, true).map_err(|status| {
             DecodeError::BackendStatus {
                 code: status,
                 op: "AudioFileOpenWithCallbacks",
@@ -116,18 +116,19 @@ impl AppleAudioFile {
         })?;
         handle.callbacks().last_error.set(None);
         let data_format = read_data_format(&handle)?;
-        let packet_count = if has_size && scan_packets {
+        let packet_count = if known_size && scan_packets {
             Some(read_packet_count(&handle)?)
         } else {
             None
         };
-        let max_packet_size = if has_size && scan_packets {
+        let max_packet_size = if known_size && scan_packets {
             read_max_packet_size(&handle).unwrap_or(0)
         } else {
             0
         };
 
-        let flac_frontier = if !scan_packets && data_format.format_id == AUDIO_FORMAT_FLAC {
+        let flac_frontier = if packet_count.is_none() && data_format.format_id == AUDIO_FORMAT_FLAC
+        {
             Some(Self::init_flac_frontier(&handle, pools)?)
         } else {
             None
