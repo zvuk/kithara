@@ -161,6 +161,7 @@ async fn new_source_reuses_only_masters_backed_by_complete_cached_media(#[case] 
         .expect("first session");
     assert_eq!(masters.load(Ordering::Acquire), 1);
     assert_eq!(stale.load(Ordering::Acquire), 0);
+    drop(first);
     generation.store(1, Ordering::Release);
     let second = Stream::<Hls<crate::test_pools::TestPools>>::new(config)
         .await
@@ -172,5 +173,4 @@ async fn new_source_reuses_only_masters_backed_by_complete_cached_media(#[case] 
         "stale references must be rejected before a network failure"
     );
     drop(second);
-    drop(first);
 }

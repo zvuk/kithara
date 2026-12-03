@@ -104,8 +104,8 @@ where
         );
     }
 
-    /// Same as [`Self::rebuild`] but also enqueues `seg 0` when `from_seg > 0`, so the
-    /// decoder factory's probe has the container header to construct the codec.
+    /// Also enqueues the first retained segment when the tail starts later, so
+    /// the decoder factory's probe can read the container header.
     #[kithara::probe(
         variant = self.variant as u64,
         from_seg,
@@ -114,7 +114,8 @@ where
     pub(crate) fn rebuild_with_decoder_probe(&self, _ctx: &PlanCtx<S>, from_seg: u32) {
         let from_seg = self.seek_readahead_start_segment(from_seg);
         self.set_segment_aware_seek_tail(from_seg);
-        self.rebuild_queue(from_seg, (from_seg > 0).then_some(0));
+        let first = self.catalogue().first_segment();
+        self.rebuild_queue(from_seg, (from_seg > first).then_some(first));
     }
 
     /// Put a fetch that failed recoverably back on the plan.

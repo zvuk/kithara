@@ -410,7 +410,7 @@ impl FromWithParams<&ParsedMaster, &[MediaPlaylist]> for Vec<VariantInfo> {
                     media_playlists
                         .get(idx)
                         .map_or(VariantDuration::Unknown, |playlist| {
-                            if playlist.segments.is_empty() {
+                            if !playlist.has_end_list || playlist.segments.is_empty() {
                                 VariantDuration::Unknown
                             } else {
                                 VariantDuration::Segmented(
@@ -743,5 +743,28 @@ mod tests {
 
         let media = result.unwrap();
         assert_eq!(media.segments.len(), expected_segments);
+    }
+    #[kithara::test]
+    #[case::live(false)]
+    #[case::vod(true)]
+    fn variant_duration_is_known_only_after_endlist(#[case] complete: bool) {
+        let master = parse_master_playlist(
+            b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=128000,CODECS=\"mp4a.40.2\"\nradio.m3u8\n",
+        )
+        .expect("master");
+        let mut body = "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1.0,\ns0.aac\n".to_owned();
+        if complete {
+            body.push_str("#EXT-X-ENDLIST\n");
+        }
+        let media = parse_media_playlist(
+            Url::parse("https://example.com/radio.m3u8").expect("URL"),
+            body.as_bytes(),
+        )
+        .expect("media");
+        let variants = Vec::<VariantInfo>::build(&master, &[media]);
+        assert_eq!(
+            matches!(variants[0].duration, VariantDuration::Unknown),
+            !complete
+        );
     }
 }

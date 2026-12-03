@@ -32,7 +32,7 @@ pub(super) fn build_mpeg_decoder<C>(
 where
     C: crate::codec::FrameCodec + 'static,
 {
-    let audio_start = skip_id3_tags(&mut source)?;
+    let audio_start = skip_id3_tags(&mut source, 0)?;
     let range = if container == Some(ContainerFormat::Wav) {
         Some(wav_data_range(&mut source)?)
     } else {

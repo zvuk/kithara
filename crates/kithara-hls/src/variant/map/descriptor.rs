@@ -17,12 +17,12 @@ where
     ///
     /// `find_at_offset` is intentionally media-only: bytes inside an fMP4 init
     /// prefix are not media bytes. The peer planner asks a different question:
-    /// if the reader is parked in the active init prefix, segment 0 is the
+    /// if the reader is parked in the active init prefix, the first retained segment is the
     /// fetch plan that must carry the init + first media bytes needed by a
     /// decoder recreate.
     pub(crate) fn demand_segment_at_offset(&self, byte_offset: u64) -> Option<u32> {
         if self.init_descriptor_at(byte_offset).is_some() && !self.catalogue().is_empty() {
-            return Some(0);
+            return Some(self.catalogue().first_segment());
         }
         self.find_at_offset(byte_offset).map(|(idx, _, _)| idx)
     }
@@ -102,31 +102,36 @@ where
     /// Byte range a demuxer reads to re-establish container state after a
     /// format change (variant flip or codec change).
     ///
-    /// `Ok(init_range)` for `served_from() == 0`, else `Err(FormatChangeNotApplicable)`
-    /// for byte-shifted same-codec commits.
+    /// Fresh retained layouts expose their init or first retained media header.
+    /// A shifted or partially served layout cannot supply a container header.
     pub(crate) fn header_byte_range(&self) -> StreamResult<Range<u64>> {
-        if self.served_from() != 0 {
+        let catalogue = self.catalogue();
+        if !catalogue.header_is_addressable() {
             return Err(StreamError::Source(SourceError::FormatChangeNotApplicable));
         }
         if self.init().is_some() {
             return Ok(self.init_byte_range());
         }
-        let (_, off, size) = self.layout.find_natural(0).ok_or_else(|| {
-            StreamError::Source(SourceError::Other(Box::new(IoError::other(
-                "variant has no segments — cannot derive header range",
-            ))))
-        })?;
+        let first = catalogue.first_segment();
+        let (segment, off) = catalogue
+            .segment(first as usize)
+            .zip(catalogue.segment_byte_offset(first))
+            .ok_or_else(|| {
+                StreamError::Source(SourceError::Other(Box::new(IoError::other(
+                    "variant has no segments — cannot derive header range",
+                ))))
+            })?;
+        let size = segment.len();
         Ok(off..(off + size))
     }
 
     /// Addressable init prefix range for the byte at `byte_offset`. Returns
     /// `None` when the byte falls outside this variant's *virtually
-    /// addressable* init range — the init only counts when
-    /// `served_from() == 0` (post-commit, init is orphaned in natural
-    /// space). Reads/`contains` for that range route through the init
+    /// addressable* init range. Prefix retirement preserves the natural init;
+    /// a shifted or partially served layout does not. Reads/`contains` route through the init
     /// [`Segment`] ([`Self::init_read_at`] / [`Self::init_contains`]).
     pub(crate) fn init_descriptor_at(&self, byte_offset: u64) -> Option<Range<u64>> {
-        if self.served_from() != 0 || !self.has_init() {
+        if !self.catalogue().header_is_addressable() || !self.has_init() {
             return None;
         }
         let range = self.init_byte_range();

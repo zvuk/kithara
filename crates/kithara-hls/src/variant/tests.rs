@@ -44,7 +44,7 @@ type HlsVariant = super::HlsVariant<crate::test_pools::TestPools>;
 type PlanCtx = super::PlanCtx<crate::test_pools::TestPools>;
 type TestAssetScope = AssetScope<crate::test_pools::TestPools>;
 
-pub(super) fn test_ctx(prefetch_budget: usize) -> PlanCtx {
+pub(crate) fn test_ctx(prefetch_budget: usize) -> PlanCtx {
     ctx_over(
         &AssetStore::builder(crate::test_pools::pools())
             .backend(StorageBackend::Memory)
@@ -168,7 +168,7 @@ fn make_media_seg(idx: u32, size: SegmentSize, scope: &TestAssetScope) -> Segmen
     })
 }
 
-fn make_seg(idx: u32, size: u64, scope: &TestAssetScope) -> Segment {
+pub(crate) fn make_seg(idx: u32, size: u64, scope: &TestAssetScope) -> Segment {
     make_media_seg(idx, SegmentSize::seed(size), scope)
 }
 
@@ -3397,7 +3397,10 @@ fn drifting_seek_session() -> (PlanCtx, Arc<HlsVariant>, HlsSession, u64) {
 /// Settle a segment through the production path (`into_loaded` →
 /// `HlsVariant::apply_commit`), exactly like a fetch completing.
 fn settle_seg(v: &Arc<HlsVariant>, ctx: &PlanCtx, idx: u32, len: u64) {
-    let claim = v.catalogue()[idx as usize]
+    let claim = v
+        .catalogue()
+        .segment(idx as usize)
+        .expect("retained segment")
         .state()
         .try_claim(
             PlannedFetch::Segment(idx),
@@ -3629,7 +3632,12 @@ async fn a_settle_after_the_space_re_mint_applies_immediately() {
 }
 
 fn write_seg_bytes(v: &Arc<HlsVariant>, ctx: &PlanCtx, idx: u32, len: u64) {
-    let key = v.catalogue()[idx as usize].resource_id().clone();
+    let key = v
+        .catalogue()
+        .segment(idx as usize)
+        .expect("retained segment")
+        .resource_id()
+        .clone();
     let AcquisitionResult::Pending(writer) = ctx
         .scope
         .store()
@@ -3884,7 +3892,7 @@ async fn a_ready_gate_never_outruns_the_bytes() {
     );
 }
 use crate::variant::PlaylistTail;
-fn live_manifest(first: usize, count: usize, complete: bool) -> crate::MediaPlaylist {
+pub(crate) fn live_manifest(first: usize, count: usize, complete: bool) -> crate::MediaPlaylist {
     let mut body = format!(
         "#EXTM3U\n#EXT-X-VERSION:4\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:{first}\n"
     );
@@ -4112,4 +4120,126 @@ async fn live_retention_budget_reserves_the_retained_predecessor(
             u32::try_from(first + count).expect("window end")
         );
     }
+}
+
+#[kithara::test(tokio)]
+#[case::adts(ContainerFormat::Adts, false)]
+#[case::transport(ContainerFormat::MpegTs, false)]
+#[case::fmp4(ContainerFormat::Fmp4, true)]
+async fn live_incoming_session_opens_after_prefix_retirement(
+    #[case] container: ContainerFormat,
+    #[case] has_init: bool,
+) {
+    let ctx = test_ctx(4);
+    let media = live_manifest(0, 4, false);
+    let master = crate::parse_master_playlist(
+        b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=128000,CODECS=\"mp4a.40.2\"\nradio.m3u8\n",
+    )
+    .expect("master");
+    let variant = VariantParts {
+        init: make_init(if has_init { 64 } else { 0 }, &ctx.scope),
+        segments: (0..4)
+            .map(|index| make_seg(index, 100, &ctx.scope))
+            .collect(),
+        codec: Some(AudioCodec::AacLc),
+        container: Some(container),
+    }
+    .into_variant(1, &ctx, PlaylistTail::from(&media));
+    for index in 0..4 {
+        if !has_init && index == 1 {
+            continue;
+        }
+        write_seg_bytes(&variant, &ctx, index, 100);
+        settle_seg(&variant, &ctx, index, 100);
+    }
+    let mut refreshed = media;
+    refreshed.segments.remove(0);
+    variant
+        .refresh_playlist(
+            &refreshed,
+            &master.variants[0],
+            &[None, None, None],
+            &ctx,
+            2,
+        )
+        .expect("retire prefix");
+    assert_eq!(variant.catalogue().first_segment(), 1);
+    let abr = AbrState::new(AbrMode::Auto(Some(VariantIndex::new(0))));
+    abr.request_target(VariantIndex::new(1), AbrReason::ManualOverride);
+    let claim = abr
+        .claim_pending_decision(VariantIndex::new(0))
+        .expect("switch claim");
+    let transition = VariantTransition::new(
+        VariantTransitionId::new(claim.ticket()),
+        VariantIndex::new(0),
+        VariantIndex::new(1),
+    );
+    let profile = ReaderProfile::new(
+        if has_init {
+            ReaderInput::InitOnly
+        } else {
+            ReaderInput::Incremental
+        },
+        ReaderWarmup::None,
+        NonZeroU64::new(64).expect("read ahead"),
+    );
+    let session = HlsSession::incoming(
+        CancelToken::never(),
+        profile,
+        ctx.signal.clone(),
+        transition,
+        Arc::clone(&variant),
+        Duration::from_secs(6),
+    )
+    .expect("incoming live variant");
+    let header = variant.header_byte_range().expect("retained header");
+    assert_eq!(session.position(), header.start);
+    if has_init {
+        assert_eq!(header, 0..64);
+        assert_eq!(variant.init_descriptor_at(0), Some(header));
+        assert_eq!(variant.demand_segment_at_offset(0), Some(1));
+    } else {
+        assert_eq!(header, 100..200);
+        assert!(matches!(
+            session.wait_range(header.start..header.start + 8, Some(Duration::ZERO), None),
+            Err(StreamError::Source(SourceError::WaitBudgetExceeded))
+        ));
+        let commands = session.dispatch_constructing(&ctx, 1);
+        assert_eq!(commands.len(), 1);
+        assert!(
+            variant
+                .catalogue()
+                .segment(1)
+                .expect("first retained segment")
+                .state()
+                .is_downloading()
+        );
+        drop(commands);
+        write_seg_bytes(&variant, &ctx, 1, 100);
+        settle_seg(&variant, &ctx, 1, 100);
+        assert!(matches!(
+            variant.poll_range(session.position()..session.position() + 8),
+            Ok(WaitOutcome::Ready)
+        ));
+        assert!(matches!(
+            variant.read_at(session.position(), &mut [0; 8]),
+            Ok(ReadOutcome::Bytes(_))
+        ));
+    }
+    assert_eq!(variant.seek_readahead_start_segment(1), 1);
+    variant
+        .prepare_seek_time_anchor(Duration::from_secs(2))
+        .expect("seek first retained");
+    let warmup = ReaderProfile::new(
+        ReaderInput::Incremental,
+        ReaderWarmup::ReadBehind {
+            max_bytes: NonZeroU64::new(1024).expect("warmup"),
+        },
+        NonZeroU64::new(64).expect("read ahead"),
+    );
+    variant
+        .prepare_reader(warmup, Duration::from_secs(2))
+        .expect("bounded warmup");
+    variant.rebuild_with_decoder_probe(&ctx, 1);
+    assert!(queue_seg_indices(&variant).iter().all(|index| *index >= 1));
 }

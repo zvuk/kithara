@@ -85,6 +85,10 @@ impl std::ops::Deref for Frame {
 }
 
 impl Frame {
+    pub(in crate::variant) fn header_is_addressable(&self) -> bool {
+        self.byte_shift == 0 && self.served_from == self.first_segment
+    }
+
     pub(in crate::variant) fn live_playlist(&self) -> Option<&crate::playlist::MediaPlaylist> {
         match &self.tail {
             PlaylistTail::Open(playlist) => Some(playlist),
@@ -214,7 +218,7 @@ impl Frame {
         }
     }
 
-    fn segment_byte_offset(&self, idx: u32) -> Option<u64> {
+    pub(in crate::variant) fn segment_byte_offset(&self, idx: u32) -> Option<u64> {
         let natural = self
             .offsets
             .get(idx.checked_sub(self.first_segment)? as usize)
@@ -447,7 +451,7 @@ impl Layout {
     }
 
     /// True when the frame is already the canonical single-variant
-    /// full-range layout (`byte_shift == 0`, `served = [0, num)`, no
+    /// full-range layout (`byte_shift == 0`, `served = [first_segment, segment_end)`, no
     /// `init_seed`, offsets sized to `segments`) AND every served size is
     /// already exact. In that state a [`Self::reset`] would recompute the
     /// identical offset table; the skip decision lives in
@@ -506,7 +510,7 @@ impl Layout {
     }
 
     /// Collapse to a single-variant layout: `byte_shift = 0`,
-    /// `served = [0, num_segments)`, offsets recomputed from the existing
+    /// `served = [first_segment, segment_end)`, offsets recomputed from the existing
     /// seed. `store` runs under the write lock before the recompute — the
     /// caller applies size stores deferred while the old byte space was
     /// live (see `HlsVariant::apply_commit`) and returns the post-store
@@ -568,7 +572,6 @@ impl Layout {
                 &self,
                 byte_virtual: u64,
                     ) -> Option<(u32, u64, u64)>;
-            pub(in crate::variant) fn find_natural(&self, byte: u64) -> Option<(u32, u64, u64)>;
             pub(in crate::variant) fn segment_byte_offset(&self, idx: u32) -> Option<u64>;
             #[field]
             pub(in crate::variant) fn served_from(&self) -> u32;

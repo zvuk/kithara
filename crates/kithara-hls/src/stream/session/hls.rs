@@ -214,12 +214,13 @@ where
         content_time: Duration,
     ) -> StreamResult<Self> {
         let preparation = variant.prepare_reader(profile, content_time)?;
+        let position = variant.header_byte_range()?.start;
         Ok(Self {
             signal,
             variant,
             active: AtomicBool::new(false),
             cancel: SessionCancel::new(cancel),
-            position: AtomicU64::new(0),
+            position: AtomicU64::new(position),
             readiness: SessionReadiness::Profiled {
                 profile,
                 preparation: Mutex::new(preparation),

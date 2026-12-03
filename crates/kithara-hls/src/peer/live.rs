@@ -133,3 +133,123 @@ where
         }
     }
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use std::{
+        sync::atomic::{AtomicU32, Ordering},
+        task::Context,
+    };
+
+    use futures::task::noop_waker;
+    use kithara_abr::{Abr, AbrController, AbrMode, AbrSettings, VariantIndex};
+    use kithara_download::Peer;
+    use kithara_events::DeferredBus;
+    use kithara_platform::{
+        CancelToken,
+        sync::Arc,
+        tokio::{sync::mpsc, task::yield_now},
+    };
+    use kithara_stream::{ActivityWriter, AudioCodec, ContainerFormat, PlayheadState};
+    use kithara_test_utils::kithara;
+
+    use super::*;
+    use crate::{
+        handle::StreamPeer,
+        peer::{HlsPeer, track::HlsTrackState},
+        stream::HlsCoordEnv,
+        variant::{
+            PlaylistTail, VariantParts,
+            tests::{live_manifest, make_seg, test_ctx},
+        },
+    };
+
+    #[kithara::test(tokio)]
+    #[case::crossed_boundary(false)]
+    #[case::parked_at_old_end(true)]
+    async fn refresh_reconciles_the_reader_before_retiring_the_window(#[case] parked_at_end: bool) {
+        let ctx = test_ctx(4);
+        let media = live_manifest(0, 60, false);
+        let variant = VariantParts {
+            init: None,
+            segments: (0..60)
+                .map(|index| make_seg(index, 32, &ctx.scope))
+                .collect(),
+            codec: Some(AudioCodec::AacLc),
+            container: Some(ContainerFormat::Adts),
+        }
+        .into_variant(0, &ctx, PlaylistTail::from(&media));
+        let writer = ActivityWriter::new();
+        let cancel = CancelToken::never();
+        let peer = Arc::new(HlsPeer::<crate::test_pools::TestPools>::new(
+            writer.reader(),
+            AbrMode::Auto(Some(VariantIndex::new(0))),
+            cancel.clone(),
+        ));
+        let abr_peer: Arc<dyn Abr> = peer.clone();
+        let controller = AbrController::new(AbrSettings::builder().cancel(cancel.clone()).build());
+        let abr = controller.register(&abr_peer);
+        let download_peer: Arc<dyn Peer> = peer.clone();
+        let stream_peer = StreamPeer::register(
+            &ctx.config.downloader,
+            download_peer,
+            ctx.bus.clone(),
+            ctx.scope.clone(),
+        );
+        let keys = KeyStore::new(
+            stream_peer.peer_handle(),
+            ctx.scope.clone(),
+            ctx.bus.clone(),
+            None,
+            None,
+            ctx.config.pools.clone(),
+        );
+        let coord = Arc::new(HlsCoord::new(
+            HlsCoordEnv {
+                emit: Arc::new(DeferredBus::new(ctx.bus.clone(), 8)),
+                scope: ctx.scope.clone(),
+                cancel,
+                config: ctx.config.clone(),
+                look_ahead_segments: None,
+                signal: ctx.signal.clone(),
+            },
+            Arc::new(PlayheadState::new()),
+            writer,
+            abr,
+            peer.abr_state(),
+            Arc::from(vec![variant]),
+        ));
+        coord.set_position(if parked_at_end { 60 * 32 } else { 32 });
+        let reader = Arc::new(AtomicU32::new(if parked_at_end { 59 } else { 0 }));
+        let refreshed = live_manifest(1, 60, false);
+        let pending = spawn(async move { Ok(vec![refreshed]) });
+        while !pending.is_finished() {
+            yield_now().await;
+        }
+        let master = crate::parse_master_playlist(
+            b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=128000,CODECS=\"mp4a.40.2\"\nradio.m3u8\n",
+        )
+        .expect("master");
+        let refresh = LiveRefresh {
+            loaders: vec![],
+            master,
+            keys,
+            pending: Some(pending),
+            delay: Duration::from_secs(1),
+        };
+        let (_tx, rx) = mpsc::unbounded_channel();
+        let mut track = HlsTrackState::new(coord.clone(), reader.clone(), rx, Some(refresh));
+        let waker = noop_waker();
+        let outcome = track
+            .reconcile(&mut Context::from_waker(&waker))
+            .expect("active track");
+        assert_eq!(
+            coord.active().segment_end(),
+            61,
+            "reader in the window must not terminate refresh"
+        );
+        let expected = if parked_at_end { 60 } else { 1 };
+        assert_eq!(outcome.seg_at_reader, expected);
+        assert_eq!(reader.load(Ordering::Acquire), expected);
+    }
+}

@@ -27,6 +27,8 @@ pub(crate) struct ReadSeekAdapter<R> {
     /// (prevents `IsoMp4Reader` from seeking to end looking for moov atom).
     seek_enabled: Arc<AtomicBool>,
     inner: R,
+    /// Physical byte exposed as logical zero to the demuxer.
+    origin: u64,
     /// MSS refills fit this bound; larger reads are direct packet demand.
     refill_limit: usize,
     range: Option<Range<u64>>,
@@ -57,6 +59,7 @@ impl<R: Seek> ReadSeekAdapter<R> {
             byte_len,
             seek_enabled,
             inner,
+            origin: initial_pos,
             refill_limit: MediaSourceStreamOptions::default().buffer_len,
             byte_pos: Arc::new(AtomicU64::new(initial_pos)),
             range: None,
@@ -255,12 +258,22 @@ impl<R: Seek> Seek for ReadSeekAdapter<R> {
             self.byte_pos.store(physical, Ordering::Release);
             return Ok(physical - range.start);
         }
-        let new_pos = self.inner.seek(pos)?;
+        let physical_seek = match pos {
+            SeekFrom::Start(offset) => {
+                SeekFrom::Start(self.origin.checked_add(offset).ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidInput, "source seek overflow")
+                })?)
+            }
+            other => other,
+        };
+        let new_pos = self.inner.seek(physical_seek)?;
         if !matches!(pos, SeekFrom::Current(0)) {
             self.read_error = None;
         }
         self.byte_pos.store(new_pos, Ordering::Release);
-        Ok(new_pos)
+        new_pos
+            .checked_sub(self.origin)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "seek before source origin"))
     }
 }
 
@@ -270,7 +283,11 @@ impl<R: Read + Seek + Send + Sync> MediaSource for ReadSeekAdapter<R> {
             return Some(range.end - range.start);
         }
         let len = self.byte_len.load(Ordering::Acquire);
-        if len > 0 { Some(len) } else { None }
+        if len > 0 {
+            len.checked_sub(self.origin)
+        } else {
+            None
+        }
     }
 
     fn is_seekable(&self) -> bool {

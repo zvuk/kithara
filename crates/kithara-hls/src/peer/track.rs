@@ -66,14 +66,10 @@ where
             return None;
         }
         let ctx = self.plan_ctx();
+        let mut seg_at_reader = self.apply_boundary_crossing(&coord, &ctx);
         let mut refreshed = false;
         if let Some(refresh) = self.refresh.as_mut() {
-            match refresh.poll(
-                cx,
-                &coord,
-                &ctx,
-                self.reader_segment.load(Ordering::Acquire),
-            ) {
+            match refresh.poll(cx, &coord, &ctx, seg_at_reader) {
                 std::task::Poll::Pending => {}
                 std::task::Poll::Ready(Ok(RefreshProgress::Updated)) => refreshed = true,
                 std::task::Poll::Ready(Ok(RefreshProgress::Complete)) => {
@@ -86,7 +82,9 @@ where
                 }
             }
         }
-        let seg_at_reader = self.apply_boundary_crossing(&coord, &ctx);
+        if refreshed {
+            seg_at_reader = self.apply_boundary_crossing(&coord, &ctx);
+        }
         let needs_retick = coord.reconcile_escape(seg_at_reader) || refreshed;
         let evictions = self.drain_evictions();
         Some(PollOutcome {

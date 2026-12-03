@@ -1,11 +1,9 @@
+use std::io::Seek;
+
 use kithara_bufpool::HasPool;
 use kithara_resampler::ResamplerBackend;
 use kithara_stream::ReaderControl;
-use symphonia_codec_aac::AdtsReader;
-use symphonia_core::{
-    formats::FormatOptions,
-    io::{MediaSourceStream, MediaSourceStreamOptions},
-};
+use symphonia_core::io::{MediaSourceStream, MediaSourceStreamOptions};
 
 use super::source::TransportAudio;
 use crate::{
@@ -17,7 +15,7 @@ use crate::{
 };
 
 pub(in crate::factory) fn build_transport_decoder<C>(
-    source: BoxedSource,
+    mut source: BoxedSource,
     mut config: DecoderConfig<
         impl ResamplerBackend,
         impl HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
@@ -27,6 +25,8 @@ pub(in crate::factory) fn build_transport_decoder<C>(
 where
     C: FrameCodec + 'static,
 {
+    let start_time =
+        super::super::adts::source_start(config.byte_map.as_deref(), source.stream_position()?)?;
     let control = config
         .reader_control
         .clone()
@@ -38,9 +38,9 @@ where
     let byte_position = source.byte_pos_handle();
     let mut transport = TransportAudio::new(source, config.byte_map.clone());
     let configuration = transport.configuration()?;
-    let reader = AdtsReader::try_new(
+    let reader = super::super::adts::AdtsFraming::open(
         MediaSourceStream::new(Box::new(transport), MediaSourceStreamOptions::default()),
-        FormatOptions::default(),
+        start_time,
     )
     .map_err(DecodeError::backend)?;
     let demuxer = SymphoniaDemuxer::from_reader_with_layout(

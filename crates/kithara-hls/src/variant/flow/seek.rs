@@ -93,7 +93,7 @@ where
     }
 
     /// Reset variant to a "fresh" single-variant layout: `byte_shift = 0`,
-    /// `served_from = 0`, `served_until = num_segments`. Called from
+    /// `served_from = first_segment`, `served_until = segment_end`. Called from
     /// [`HlsCoord::reset_for_seek`] so a random seek collapses the
     /// cross-variant byte continuity layering — variants archived from
     /// earlier auto-switches no longer co-serve the byte address space,
@@ -185,12 +185,13 @@ where
         (byte < end).then_some((alias.segment, alias.anchor, size))
     }
 
-    pub(crate) const fn seek_readahead_start_segment(&self, target_segment: u32) -> u32 {
+    pub(crate) fn seek_readahead_start_segment(&self, target_segment: u32) -> u32 {
         if needs_exact_byte_sizes(self.profile.codec, self.profile.container) {
             target_segment
         } else {
             target_segment.saturating_sub(1)
         }
+        .max(self.catalogue().first_segment())
     }
 
     fn segment_aware_seek_alias_at(

@@ -54,7 +54,7 @@ where
         ContainerFormat::MpegAudio | ContainerFormat::Mp4 | ContainerFormat::Ogg
     );
     let mut source: crate::traits::BoxedSource = Box::new(source);
-    let audio_start = crate::factory::skip_id3_tags(&mut source)?;
+    let audio_start = crate::factory::skip_id3_tags(&mut source, 0)?;
     let wav_block_align = if container == ContainerFormat::Wav {
         Some(crate::factory::sniff_wav_format(&mut source)?.1)
     } else {

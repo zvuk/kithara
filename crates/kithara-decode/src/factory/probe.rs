@@ -30,8 +30,8 @@ pub(super) fn resolve_codec_container(
 }
 
 /// Position the encoded input at its first audio/container byte.
-pub(crate) fn skip_id3_tags(source: &mut BoxedSource) -> DecodeResult<u64> {
-    let mut offset = 0u64;
+pub(crate) fn skip_id3_tags(source: &mut BoxedSource, origin: u64) -> DecodeResult<u64> {
+    let mut offset = origin;
     loop {
         source.seek(SeekFrom::Start(offset))?;
         let mut prefix = [0; 10];
@@ -101,7 +101,7 @@ pub(crate) fn wav_data_range(source: &mut BoxedSource) -> DecodeResult<std::ops:
 }
 
 pub(super) fn wav_container_end(source: &mut BoxedSource) -> DecodeResult<u64> {
-    let origin = skip_id3_tags(source)?;
+    let origin = skip_id3_tags(source, 0)?;
     let mut header = [0; 12];
     source.read_exact(&mut header)?;
     if &header[..4] != b"RIFF" || &header[8..] != b"WAVE" {

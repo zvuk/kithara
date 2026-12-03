@@ -4,12 +4,13 @@ use kithara_bufpool::HasPool;
 use kithara_resampler::ResamplerBackend;
 #[cfg(apple_backend)]
 use kithara_stream::AudioCodec;
-use symphonia_codec_aac::AdtsReader;
-use symphonia_core::{formats::FormatOptions, io::ReadBytes};
 
 use super::{
-    probe::{audio_specific_config, skip_id3_tags},
-    reader::open_reader,
+    super::{
+        probe::{audio_specific_config, skip_id3_tags},
+        reader::open_reader,
+    },
+    framing::AdtsFraming,
 };
 #[cfg(any(apple_backend, android_backend))]
 use crate::demuxer::TrackInfo;
@@ -18,7 +19,10 @@ use crate::{
 };
 
 #[cfg(apple_backend)]
-pub(super) fn track_with_profile(track: &TrackInfo, codec: AudioCodec) -> DecodeResult<TrackInfo> {
+pub(in crate::factory) fn track_with_profile(
+    track: &TrackInfo,
+    codec: AudioCodec,
+) -> DecodeResult<TrackInfo> {
     let mut track = track.clone();
     let object_type = match codec {
         AudioCodec::AacHe => 5_u32,
@@ -69,7 +73,7 @@ pub(super) fn track_with_profile(track: &TrackInfo, codec: AudioCodec) -> Decode
 }
 
 #[cfg(any(apple_backend, android_backend))]
-pub(super) fn build_adts_decoder<B, S, C>(
+pub(in crate::factory) fn build_adts_decoder<B, S, C>(
     source: BoxedSource,
     mut config: DecoderConfig<B, S>,
     open_codec: impl FnOnce(&TrackInfo) -> DecodeResult<C>,
@@ -83,7 +87,7 @@ where
     let mut track = crate::demuxer::Demuxer::track_info(&demuxer).clone();
     track.extra_data = extra_data.to_vec();
     let codec = open_codec(&track)?;
-    super::build::finish(demuxer, codec, config)
+    super::super::build::finish(demuxer, codec, config)
 }
 
 fn open_adts<B, S>(
@@ -94,20 +98,36 @@ where
     B: ResamplerBackend,
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
 {
-    let audio_start = skip_id3_tags(&mut source)?;
+    let origin = source.stream_position()?;
+    let audio_start = skip_id3_tags(&mut source, origin)?;
+    let start_time = source_start(config.byte_map.as_deref(), audio_start)?;
     let mut header = [0; 7];
     source.read_exact(&mut header)?;
     let config_bytes = audio_specific_config(header)?;
-    source.seek(SeekFrom::Start(0))?;
-    let demuxer = open_reader(source, config, None, |mut stream| {
-        stream
-            .ignore_bytes(audio_start)
-            .map_err(DecodeError::backend)?;
+    source.seek(SeekFrom::Start(audio_start))?;
+    let demuxer = open_reader(source, config, None, |stream| {
         Ok(Box::new(
-            AdtsReader::try_new(stream, FormatOptions::default()).map_err(DecodeError::backend)?,
+            AdtsFraming::open(stream, start_time).map_err(DecodeError::backend)?,
         ))
     })?;
     Ok((demuxer, config_bytes))
+}
+
+pub(in crate::factory) fn source_start(
+    layout: Option<&dyn kithara_stream::ByteMap>,
+    byte: u64,
+) -> DecodeResult<kithara_platform::time::Duration> {
+    layout.map_or_else(
+        || Ok(kithara_platform::time::Duration::ZERO),
+        |layout| {
+            layout
+                .segment_at_byte(byte)
+                .map(|segment| segment.decode_time)
+                .ok_or(DecodeError::InvalidData {
+                    detail: "AAC source has no timeline segment",
+                })
+        },
+    )
 }
 
 #[cfg(test)]
@@ -190,5 +210,105 @@ mod tests {
     #[case::frequency([0xff, 0xf1, 0x74, 0x80, 0, 0, 0])]
     fn invalid_adts_configuration_is_rejected(#[case] header: [u8; 7]) {
         assert!(audio_specific_config(header).is_err());
+    }
+    #[kithara::test(native)]
+    #[case::zero(0)]
+    #[case::retained_prefix(17)]
+    fn per_segment_id3_payload_never_becomes_an_adts_access_unit(#[case] origin: u64) {
+        let asset = signal_aac_sine440_60s();
+        let bytes = asset.bytes();
+        let length = (usize::from(bytes[3] & 3) << 11)
+            | (usize::from(bytes[4]) << 3)
+            | usize::from(bytes[5] >> 5);
+        let frame = &bytes[..length];
+        let mut encoded = vec![0; usize::try_from(origin).expect("origin")];
+        encoded.extend_from_slice(frame);
+        let size = u32::try_from(length).expect("frame length");
+        encoded.extend_from_slice(&[
+            b'I',
+            b'D',
+            b'3',
+            3,
+            0,
+            0,
+            ((size >> 21) & 127) as u8,
+            ((size >> 14) & 127) as u8,
+            ((size >> 7) & 127) as u8,
+            (size & 127) as u8,
+        ]);
+        encoded.extend_from_slice(frame);
+        encoded.extend_from_slice(frame);
+        let mut config: DecoderConfig<NoResamplerBackend, TestPools> =
+            DecoderConfig::builder().pools(pools()).build();
+        let mut source = Cursor::new(encoded);
+        source.set_position(origin);
+        let (mut demuxer, _) =
+            open_adts(Box::new(source), &mut config).expect("tagged ADTS stream");
+        for _ in 0..2 {
+            assert!(matches!(
+                demuxer.next_frame().expect("audio frame"),
+                DemuxOutcome::Frame(_)
+            ));
+        }
+        assert!(
+            !matches!(
+                demuxer.next_frame().expect("end after two audio frames"),
+                DemuxOutcome::Frame(_)
+            ),
+            "AAC-looking metadata bytes are not an audio access unit"
+        );
+        demuxer
+            .seek(Duration::ZERO, CodecPriming::default())
+            .expect("seek logical audio origin");
+        assert!(matches!(
+            demuxer.next_frame().expect("first frame again"),
+            DemuxOutcome::Frame(_)
+        ));
+    }
+    #[kithara::test(native)]
+    #[case::truncated_tag(0, true)]
+    #[case::partial_tag_header(1, true)]
+    #[case::truncated_frame(2, true)]
+    #[case::invalid_tag_size(3, true)]
+    #[case::complete_final_tag(4, false)]
+    fn adts_incomplete_metadata_or_audio_is_not_natural_eof(
+        #[case] suffix: u8,
+        #[case] malformed: bool,
+    ) {
+        let asset = signal_aac_sine440_60s();
+        let bytes = asset.bytes();
+        let length = (usize::from(bytes[3] & 3) << 11)
+            | (usize::from(bytes[4]) << 3)
+            | usize::from(bytes[5] >> 5);
+        let frame = &bytes[..length];
+        let mut encoded = frame.to_vec();
+        match suffix {
+            0 => encoded.extend_from_slice(b"ID3\x03\0\0\0\0\0\x64xx"),
+            1 => encoded.extend_from_slice(b"ID3"),
+            2 => encoded.extend_from_slice(&frame[..length - 1]),
+            3 => encoded.extend_from_slice(b"ID3\x03\0\0\0\0\0\x80"),
+            4 => encoded.extend_from_slice(b"ID3\x03\0\0\0\0\0\0"),
+            _ => panic!("unknown fixture suffix"),
+        }
+        let mut config: DecoderConfig<NoResamplerBackend, TestPools> =
+            DecoderConfig::builder().pools(pools()).build();
+        let (mut demuxer, _) =
+            open_adts(Box::new(Cursor::new(encoded)), &mut config).expect("ADTS first frame");
+        assert!(matches!(
+            demuxer.next_frame().expect("first access unit"),
+            DemuxOutcome::Frame(_)
+        ));
+        let tail = demuxer.next_frame();
+        if malformed {
+            assert!(
+                tail.is_err(),
+                "incomplete or invalid data must not become natural EOF"
+            );
+        } else {
+            assert!(
+                matches!(tail, Ok(DemuxOutcome::Eof)),
+                "a complete final tag permits EOF"
+            );
+        }
     }
 }
