@@ -1,6 +1,5 @@
-use std::borrow::Cow;
+use std::{borrow::Cow, cell::RefCell};
 
-use kithara_platform::sync;
 use vello::{
     Glyph, Scene,
     kurbo::{
@@ -14,6 +13,7 @@ use vello::{
 };
 
 use crate::{
+    backends::uploads::Uploads,
     draw::{
         Backend, Caps, DrawCmd, DrawList, FillRule, Geom, Image, LineCap, LineJoin, Paint, Path,
         Pen, Rect, Rgba, Stops, Transform, Verb, replay,
@@ -52,16 +52,20 @@ impl<'scene> VelloBackend<'scene> {
     }
 }
 
-/// The picture's own pixels, shared rather than copied: `Blob` keeps the
-/// allocation this points at, and Vello keys its texture cache on that
-/// identity, so redrawing the same picture re-uses the upload.
+/// Retains the Vello upload identity while the neutral pixel allocation lives.
 fn image_data(image: &Image) -> Option<ImageData> {
-    Some(ImageData {
-        alpha_type: ImageAlphaType::Alpha,
-        data: Blob::new(sync::Arc::new(image.rgba()?.clone())),
-        format: ImageFormat::Rgba8,
-        height: image.height(),
-        width: image.width(),
+    thread_local! {
+        static UPLOADED: RefCell<Uploads<ImageData>> = RefCell::default();
+    }
+    UPLOADED.with_borrow_mut(|uploaded| {
+        uploaded.get(image, |rgba| ImageData {
+            alpha_type: ImageAlphaType::Alpha,
+            // The upload copy must not keep the neutral cache allocation alive.
+            data: Blob::from(rgba.to_vec()),
+            format: ImageFormat::Rgba8,
+            height: image.height(),
+            width: image.width(),
+        })
     })
 }
 
@@ -349,4 +353,30 @@ pub(super) fn stroke(pen: Pen) -> KurboStroke {
 #[must_use]
 pub const fn paint_color(color: Rgba) -> Color {
     Color::new([color.r, color.g, color.b, color.a])
+}
+
+#[cfg(test)]
+mod image_cache_tests {
+    use kithara_test_utils::kithara;
+
+    use super::image_data;
+    use crate::atoms::wave::face::tests::art;
+
+    #[kithara::test]
+    fn replaying_the_same_pixels_reuses_the_vello_upload_identity() {
+        let image = art("retained-wave-strip", 8, 8);
+        let first = image_data(&image).expect("raster image");
+        let second = image_data(&image).expect("raster image");
+        assert_eq!(first.data.id(), second.data.id());
+        let changed = art("retained-wave-strip", 8, 8);
+        let changed_data = image_data(&changed).unwrap();
+        assert_ne!(first.data.id(), changed_data.data.id());
+        for _ in 0..4 {
+            assert_eq!(first.data.id(), image_data(&image).unwrap().data.id());
+            assert_eq!(
+                changed_data.data.id(),
+                image_data(&changed).unwrap().data.id()
+            );
+        }
+    }
 }

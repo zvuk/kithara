@@ -6,7 +6,7 @@ use super::{
     bars,
     paint::WavePalette,
     strips::{
-        StripGeometry, StripRequest, StripScope, WaveStrips,
+        StripGeometry, StripRequest, StripScope, StripTile, WaveStrips,
         consts::{STRIP_BARS, STRIP_PAD_BARS},
         rgba_bytes,
     },
@@ -176,12 +176,13 @@ fn draw_bars(
                         first_bar: strip_first,
                         colors: played_colors,
                     };
-                    if let Some(image) = canvas.strips.strip_image(&req) {
-                        emit_clipped_image(
+                    if let Some(tiles) = canvas.strips.strip_images(&req) {
+                        emit_clipped_tiles(
                             canvas.list,
                             region_px(clip_left_px, left_end_px, scale_f64, bounds),
-                            image,
+                            tiles,
                             strip_rect,
+                            geom.scale,
                         );
                     }
                 }
@@ -198,12 +199,13 @@ fn draw_bars(
                         first_bar: strip_first,
                         colors: unplayed_colors,
                     };
-                    if let Some(image) = canvas.strips.strip_image(&req) {
-                        emit_clipped_image(
+                    if let Some(tiles) = canvas.strips.strip_images(&req) {
+                        emit_clipped_tiles(
                             canvas.list,
                             region_px(right_start_px, clip_right_px, scale_f64, bounds),
-                            image,
+                            tiles,
                             strip_rect,
+                            geom.scale,
                         );
                     }
                 }
@@ -223,6 +225,42 @@ fn region_px(left_px: f64, right_px: f64, scale: f64, bounds: Rect) -> Rect {
         y: bounds.y,
         w: ((right_px - left_px) / scale).as_(),
         h: bounds.h,
+    }
+}
+
+fn emit_clipped_tiles(
+    list: &mut DrawListBuilder,
+    region: Rect,
+    tiles: &[StripTile],
+    rect: Rect,
+    scale: f32,
+) {
+    for tile in tiles {
+        let x = |pixel: u32| rect.x + AsPrimitive::<f32>::as_(pixel) / scale;
+        let y = |pixel: u32| rect.y + AsPrimitive::<f32>::as_(pixel) / scale;
+        let left = ((x(tile.core_x_px.start) * scale).round() / scale).max(region.x);
+        let right = ((x(tile.core_x_px.end) * scale).round() / scale).min(region.x + region.w);
+        let top = y(tile.core_y_px.start).max(region.y);
+        let bottom = y(tile.core_y_px.end).min(region.y + region.h);
+        if right <= left || bottom <= top {
+            continue;
+        }
+        emit_clipped_image(
+            list,
+            Rect {
+                x: left,
+                y: top,
+                w: right - left,
+                h: bottom - top,
+            },
+            tile.image.clone(),
+            Rect {
+                x: x(tile.x_px),
+                y: y(tile.y_px),
+                w: AsPrimitive::<f32>::as_(tile.image.width()) / scale,
+                h: AsPrimitive::<f32>::as_(tile.image.height()) / scale,
+            },
+        );
     }
 }
 
@@ -519,6 +557,39 @@ mod tests {
 
     /// Every bar in a strip shares the exact device-pixel pitch derived from
     /// the skin and display scale, regardless of the wave box width.
+    #[kithara::test]
+    fn retina_hero_images_fit_synchronous_upload_and_atlas_limits() {
+        for scale in [2.0, 3.0] {
+            for height in [253.0, 320.0, 720.0, 1100.0] {
+                let images = strip_images(
+                    Rect {
+                        x: 23.0,
+                        y: 17.0,
+                        w: 640.0,
+                        h: height,
+                    },
+                    DEFAULT_ZOOM,
+                    scale,
+                );
+                assert!(!images.is_empty());
+                for (image, _) in images {
+                    assert!(
+                        image.width() < 2048 && image.height() < 2048,
+                        "{scale}x h={height}: {}x{} exceeds atlas",
+                        image.width(),
+                        image.height()
+                    );
+                    assert!(
+                        image.rgba().expect("raster strip").len() < 2 * 1024 * 1024,
+                        "{scale}x h={height}: {}x{} requires asynchronous upload",
+                        image.width(),
+                        image.height()
+                    );
+                }
+            }
+        }
+    }
+
     #[kithara::test]
     fn the_hero_comb_keeps_one_pitch_across_the_box() {
         let metrics = builtin::skin().wave;

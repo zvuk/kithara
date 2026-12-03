@@ -1,4 +1,7 @@
-use std::{collections::HashMap, ops::Range};
+use std::{
+    collections::{HashMap, hash_map::Entry},
+    ops::Range,
+};
 
 use kithara_platform::sync::Arc;
 use num_traits::cast::AsPrimitive;
@@ -14,9 +17,8 @@ use crate::{
 };
 
 pub(crate) mod consts {
-    /// Bars rasterised into each cached strip before the one-bar overlap pad on
-    /// either side. Sized so even a 3x Retina strip stays well below `iced_wgpu`'s
-    /// 2048 px texture atlas limit.
+    /// Bars retained per scrolling strip, before the one-bar overlap pad on
+    /// either side. Upload tiles bound the image dimensions independently.
     pub(crate) const STRIP_BARS: i64 = 128;
 
     /// One extra bar rasterised on each side of a strip so integer device-pixel
@@ -112,8 +114,17 @@ struct MarkKey {
 /// Retained strip and mark image cache owned by one wave atom instance.
 #[derive(Default)]
 pub(crate) struct WaveStrips {
-    strips: HashMap<StripKey, Image>,
+    strips: HashMap<StripKey, Vec<StripTile>>,
     marks: HashMap<MarkKey, Image>,
+}
+
+/// One padded upload image and its non-overlapping core, in strip texels.
+pub(crate) struct StripTile {
+    pub(crate) image: Image,
+    pub(crate) x_px: u32,
+    pub(crate) y_px: u32,
+    pub(crate) core_x_px: Range<u32>,
+    pub(crate) core_y_px: Range<u32>,
 }
 
 /// Inputs needed to rasterise or fetch one strip.
@@ -127,19 +138,17 @@ pub(crate) struct StripRequest<'wave> {
 }
 
 impl WaveStrips {
-    pub(crate) fn strip_image(&mut self, request: &StripRequest<'_>) -> Option<Image> {
-        let colors_rgba = request.colors.map(rgba_bytes);
+    pub(crate) fn strip_images(&mut self, request: &StripRequest<'_>) -> Option<&[StripTile]> {
         let key = StripKey {
             scope: request.scope,
             first_bar: request.first_bar,
-            colors_rgba,
+            colors_rgba: request.colors.map(rgba_bytes),
         };
-        if let Some(cached) = self.strips.get(&key) {
-            return Some(cached.clone());
-        }
-        let image = rasterise_strip(request, key)?;
-        self.strips.insert(key, image.clone());
-        Some(image)
+        let tiles = match self.strips.entry(key) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(rasterise_strip(request, key)?),
+        };
+        Some(tiles)
     }
 
     /// Retains only strips for the active scope within `[min_bar, max_bar]`.
@@ -238,10 +247,55 @@ fn rasterise_band(buf: &mut [u8], width: usize, x: Range<usize>, y: Range<f32>, 
     }
 }
 
-fn rasterise_strip(request: &StripRequest<'_>, key: StripKey) -> Option<Image> {
+fn rasterise_strip(request: &StripRequest<'_>, key: StripKey) -> Option<Vec<StripTile>> {
+    // Leave atlas border room and stay strictly below iced_wgpu's async upload threshold.
+    const MAX_EDGE: u32 = 2046;
+    const MAX_RGBA_BYTES: u32 = 2 * 1024 * 1024 - 1;
+    let width = request.geom.strip_width_px();
+    let height = request.geom.height_px;
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let tile_width = width.min(MAX_EDGE);
+    let tile_height = (MAX_RGBA_BYTES / 4).checked_div(tile_width)?.min(MAX_EDGE);
+    let core_width = if width <= tile_width {
+        width
+    } else {
+        tile_width - 2
+    };
+    let core_height = if height <= tile_height {
+        height
+    } else {
+        tile_height - 2
+    };
+    let mut tiles: Vec<StripTile> = Vec::new();
+    for top in (0..height).step_by(usize::try_from(core_height).ok()?) {
+        let bottom = top.saturating_add(core_height).min(height);
+        let y = top.saturating_sub(1)..bottom.saturating_add(1).min(height);
+        for left in (0..width).step_by(usize::try_from(core_width).ok()?) {
+            let right = left.saturating_add(core_width).min(width);
+            let x = left.saturating_sub(1)..right.saturating_add(1).min(width);
+            tiles.push(StripTile {
+                image: rasterise_tile(request, key, x.clone(), y.clone())?,
+                x_px: x.start,
+                y_px: y.start,
+                core_x_px: left..right,
+                core_y_px: top..bottom,
+            });
+        }
+    }
+    Some(tiles)
+}
+
+fn rasterise_tile(
+    request: &StripRequest<'_>,
+    key: StripKey,
+    x: Range<u32>,
+    y: Range<u32>,
+) -> Option<Image> {
     let geom = request.geom;
-    let width_px = geom.strip_width_px();
-    let height_px = geom.height_px;
+    let width_px = x.end - x.start;
+    let height_px = y.end - y.start;
     let width_usize = usize::try_from(width_px).ok()?;
     let height_usize = usize::try_from(height_px).ok()?;
     let pixel_count = width_usize.checked_mul(height_usize)?;
@@ -255,21 +309,31 @@ fn rasterise_strip(request: &StripRequest<'_>, key: StripKey) -> Option<Image> {
     let mut pixels: Arc<[u8]> = std::iter::repeat_n(bg, pixel_count).flatten().collect();
     let buf = Arc::get_mut(&mut pixels)?;
 
-    let height_f: f32 = height_px.as_();
+    let height_f: f32 = geom.height_px.as_();
     let available_h = (height_f / 2.0 - geom.inset_px).max(0.0);
-    let pitch_usize = usize::try_from(geom.pitch_px).ok()?;
-    let bar_usize = usize::try_from(geom.bar_px).ok()?;
     let start_bar = request.first_bar - consts::STRIP_PAD_BARS;
-    let total_bars = usize::try_from(consts::TOTAL_STRIP_BARS).ok()?;
+    let first_slot = x.start / geom.pitch_px;
+    let last_slot = x.end.div_ceil(geom.pitch_px).min(consts::TOTAL_STRIP_BARS);
+    let top_px: f32 = y.start.as_();
 
-    for slot in 0..total_bars {
-        let bar = start_bar + i64::try_from(slot).ok()?;
+    for slot in first_slot..last_slot {
+        let bar = start_bar + i64::from(slot);
         let range = bar_bucket_range(bar, request.norm_width, request.buckets.len());
         let Some(bucket) = max_bucket(request.buckets, range) else {
             continue;
         };
-        let x0 = slot * pitch_usize;
-        let x1 = x0 + bar_usize;
+        let bar_x = slot.saturating_mul(geom.pitch_px);
+        let x0 = usize::try_from(bar_x.saturating_sub(x.start)).ok()?;
+        let x1 = usize::try_from(
+            bar_x
+                .saturating_add(geom.bar_px)
+                .min(x.end)
+                .saturating_sub(x.start),
+        )
+        .ok()?;
+        if x1 <= x0 {
+            continue;
+        }
         for (side, above) in [(bucket.left, true), (bucket.right, false)] {
             for (level, color) in layers(side, request.scope.bands, key.colors_rgba) {
                 let band_h = f32::from(level) / 255.0 * available_h;
@@ -282,12 +346,12 @@ fn rasterise_strip(request: &StripRequest<'_>, key: StripKey) -> Option<Image> {
                 } else {
                     (axis, axis + band_h)
                 };
-                rasterise_band(buf, width_usize, x0..x1, top..bot, color);
+                rasterise_band(buf, width_usize, x0..x1, top - top_px..bot - top_px, color);
             }
         }
     }
 
-    let id = ImageId::new(&format!("wave-strip:{key:?}"));
+    let id = ImageId::new(&format!("wave-strip:{key:?}:{x:?}:{y:?}"));
     Image::pixels(id, width_px, height_px, pixels)
 }
 
@@ -342,6 +406,82 @@ mod tests {
     }
 
     #[kithara::test]
+    fn upload_tiles_preserve_every_texel_of_the_unsplit_strip() {
+        let skin = builtin::skin();
+        let background = skin.rgba(skin.wave.background);
+        let colors = [skin.rgba(skin.wave.band_low_color); 4];
+        let buckets: Vec<_> = (0_u8..64)
+            .map(|level| WaveBucket {
+                left: [level.saturating_mul(4); 4],
+                right: [255 - level.saturating_mul(4); 4],
+            })
+            .collect();
+        for (scale, height, bar_width) in [(2.0, 253.0, 3.0), (3.0, 720.0, 3.0), (3.0, 253.0, 6.0)]
+        {
+            let metrics = WaveSkin {
+                bar_width,
+                ..skin.wave
+            };
+            let geom = StripGeometry::new(
+                Rect {
+                    x: 23.0,
+                    y: 17.0,
+                    w: 640.0,
+                    h: height,
+                },
+                metrics,
+                scale,
+            )
+            .unwrap();
+            let request = StripRequest {
+                buckets: &buckets,
+                scope: sample_scope(geom, background),
+                geom,
+                norm_width: geom.step_logical / 640.0 * 0.5,
+                first_bar: 0,
+                colors,
+            };
+            let key = StripKey {
+                scope: request.scope,
+                first_bar: 0,
+                colors_rgba: colors.map(rgba_bytes),
+            };
+            let reference =
+                rasterise_tile(&request, key, 0..geom.strip_width_px(), 0..geom.height_px).unwrap();
+            let reference_pixels = reference.rgba().unwrap();
+            let reference_width = usize::try_from(reference.width()).unwrap();
+            let mut cache = WaveStrips::default();
+            let tiles = cache.strip_images(&request).unwrap();
+            assert!(tiles.len() > 1, "fixture must require upload subdivision");
+            let mut covered = 0_u64;
+            for tile in tiles {
+                assert!(tile.image.width() <= 2046 && tile.image.height() <= 2046);
+                let pixels = tile.image.rgba().unwrap();
+                assert!(pixels.len() < 2 * 1024 * 1024);
+                let width = usize::try_from(tile.image.width()).unwrap();
+                let columns = usize::try_from(tile.core_x_px.end - tile.core_x_px.start).unwrap();
+                for y in tile.core_y_px.clone() {
+                    let source = (usize::try_from(y).unwrap() * reference_width
+                        + usize::try_from(tile.core_x_px.start).unwrap())
+                        * 4;
+                    let actual = (usize::try_from(y - tile.y_px).unwrap() * width
+                        + usize::try_from(tile.core_x_px.start - tile.x_px).unwrap())
+                        * 4;
+                    assert_eq!(
+                        &pixels[actual..actual + columns * 4],
+                        &reference_pixels[source..source + columns * 4]
+                    );
+                    covered += u64::try_from(columns).unwrap();
+                }
+            }
+            assert_eq!(
+                covered,
+                u64::from(reference.width()) * u64::from(reference.height())
+            );
+        }
+    }
+
+    #[kithara::test]
     fn strip_places_bar_edges_on_device_pixels_with_empty_gaps() {
         let skin = builtin::skin();
         let bounds = Rect {
@@ -386,7 +526,9 @@ mod tests {
                 first_bar: 0,
                 colors: [white; 4],
             };
-            let image = cache.strip_image(&req).expect("strip must rasterise");
+            let image = cache.strip_images(&req).expect("strip must rasterise")[0]
+                .image
+                .clone();
             let rgba = image.rgba().expect("strip has RGBA bytes");
             let width = usize::try_from(image.width()).unwrap();
             let mid_y = usize::try_from(image.height() / 2).unwrap();
@@ -446,8 +588,12 @@ mod tests {
             first_bar: 0,
             colors: [white; 4],
         };
-        let first = cache.strip_image(&req).expect("first build");
-        let second = cache.strip_image(&req).expect("cache hit");
+        let first = cache.strip_images(&req).expect("first build")[0]
+            .image
+            .clone();
+        let second = cache.strip_images(&req).expect("cache hit")[0]
+            .image
+            .clone();
         assert!(Arc::ptr_eq(
             first.rgba().expect("rgba"),
             second.rgba().expect("rgba")
@@ -496,7 +642,9 @@ mod tests {
             first_bar: 0,
             colors: [white; 4],
         };
-        let image = cache.strip_image(&req).expect("strip builds");
+        let image = cache.strip_images(&req).expect("strip builds")[0]
+            .image
+            .clone();
         let rgba = image.rgba().expect("rgba");
         let width = usize::try_from(image.width()).unwrap();
         let x = usize::try_from(geom.pitch_px).unwrap();

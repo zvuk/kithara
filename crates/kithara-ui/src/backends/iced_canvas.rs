@@ -1,4 +1,4 @@
-use std::{cell::RefCell, collections::HashMap, ops::Range};
+use std::{cell::RefCell, ops::Range};
 
 use iced::{
     Color, Font, Point, Radians, Rectangle, Size,
@@ -15,7 +15,6 @@ use iced::{
         stroke::{LineCap as IcedCap, LineJoin as IcedJoin},
     },
 };
-use kithara_platform::sync::{Arc as Shared, Weak};
 use skrifa::{
     FontRef, GlyphId,
     instance::{LocationRef, NormalizedCoord, Size as FontSize},
@@ -23,9 +22,10 @@ use skrifa::{
 };
 
 use crate::{
+    backends::uploads::Uploads,
     draw::{
-        Backend, Caps, DrawCmd, DrawList, FillRule, Geom, Image, ImageId, LineCap, LineJoin, Needs,
-        Paint, Pen, Pt, Rect, Rgba, Transform, Verb,
+        Backend, Caps, DrawCmd, DrawList, FillRule, Geom, Image, LineCap, LineJoin, Needs, Paint,
+        Pen, Pt, Rect, Rgba, Transform, Verb,
     },
     shaping::{FontId, GlyphFace, GlyphRun, GlyphSegment, TextResources},
     skin::{FontFamily, FontWeight},
@@ -173,42 +173,16 @@ fn flush(run: &mut Vec<&DrawCmd>, frame: &mut Frame, resources: &TextResources, 
     });
 }
 
-/// The handle iced knows this picture by.
-///
-/// `Handle::from_rgba` stamps a fresh identity on every call, and iced keys its
-/// texture cache on that, so building one per frame would re-upload the pixels
-/// every frame. One handle per picture is kept here instead — a rasteriser-side
-/// memo of what has already been uploaded, keyed by the identity the neutral
-/// list carries, and holding nothing the document can see.
-struct UploadedHandle {
-    pixels: Weak<[u8]>,
-    handle: Handle,
-}
-
+/// Keeps the native image identity across redraws and independent wave widgets.
 fn handle(image: &Image) -> Option<Handle> {
     thread_local! {
-        static UPLOADED: RefCell<HashMap<ImageId, UploadedHandle>> =
-            RefCell::new(HashMap::new());
+        static UPLOADED: RefCell<Uploads<Handle>> = RefCell::default();
     }
-    let rgba = image.rgba()?;
-    let weak = Shared::downgrade(rgba);
-    Some(UPLOADED.with_borrow_mut(|uploaded| {
-        if let Some(entry) = uploaded.get(image.id())
-            && entry.pixels.ptr_eq(&weak)
-        {
-            return entry.handle.clone();
-        }
-        uploaded.retain(|_, entry| entry.pixels.strong_count() > 0);
-        let handle = Handle::from_rgba(image.width(), image.height(), rgba.to_vec());
-        uploaded.insert(
-            image.id().clone(),
-            UploadedHandle {
-                pixels: weak,
-                handle: handle.clone(),
-            },
-        );
-        handle
-    }))
+    UPLOADED.with_borrow_mut(|uploaded| {
+        uploaded.get(image, |rgba| {
+            Handle::from_rgba(image.width(), image.height(), rgba.to_vec())
+        })
+    })
 }
 
 const fn region_of(region: Rect) -> Rectangle {
@@ -494,4 +468,118 @@ fn stroke(color: Rgba, pen: Pen) -> IcedStroke<'static> {
             LineJoin::Miter => IcedJoin::Miter,
             LineJoin::Round => IcedJoin::Round,
         })
+}
+
+#[cfg(test)]
+mod scroll_tests {
+    use std::collections::BTreeMap;
+
+    use iced::{
+        Event, Pixels, Rectangle, Size,
+        advanced::{
+            Shell, Widget as _, clipboard,
+            layout::{Layout, Node},
+            widget::Tree,
+        },
+        mouse::Cursor,
+        window,
+    };
+    use iced_renderer::fallback::Renderer as FallbackRenderer;
+    use kithara_test_utils::kithara;
+
+    use super::handle;
+    use crate::{
+        atoms::{
+            button::VisualState,
+            wave::face::{
+                Wave,
+                tests::{art, hero},
+            },
+        },
+        builtin,
+        draw::{DrawBuffers, DrawCmd, DrawList, Rect},
+        iced::{controls::Paint, fonts::SANS},
+        module::WaveStyle,
+    };
+
+    fn handles(list: &DrawList, found: &mut BTreeMap<String, iced::advanced::image::Id>) {
+        for command in list.commands() {
+            match command {
+                DrawCmd::Image { image, .. } if image.id().as_str().starts_with("wave-strip:") => {
+                    found.insert(
+                        image.id().as_str().to_owned(),
+                        handle(image).expect("raster image").id(),
+                    );
+                }
+                DrawCmd::Clip { list, .. } => handles(list, found),
+                _ => {}
+            }
+        }
+    }
+
+    #[kithara::test]
+    fn live_wave_widgets_with_equal_image_ids_retain_both_handles() {
+        let first = art("shared-wave-strip", 8, 8);
+        let second = art("shared-wave-strip", 8, 8);
+        let first_handle = handle(&first).unwrap();
+        let second_handle = handle(&second).unwrap();
+        for _ in 0..4 {
+            assert_eq!(handle(&first).unwrap().id(), first_handle.id());
+            assert_eq!(handle(&second).unwrap().id(), second_handle.id());
+        }
+    }
+
+    #[kithara::test]
+    #[case::retina_2x(2.0)]
+    #[case::retina_3x(3.0)]
+    fn painted_wave_reuses_gpu_handles_across_progress_updates(#[case] scale: f32) {
+        let skin = builtin::skin();
+        let (_, mut data) = hero(skin);
+        let pools = DrawBuffers::default();
+        let bounds = Rect {
+            x: 23.0,
+            y: 17.0,
+            w: 640.0,
+            h: 320.0,
+        };
+        let renderer =
+            FallbackRenderer::Secondary(iced_tiny_skia::Renderer::new(SANS, Pixels(14.0)));
+        let element =
+            Paint::pooled(Wave::new(WaveStyle::Hero, skin), data.clone(), skin, &pools).view();
+        let mut tree = Tree::new(element.as_widget());
+        let node = Node::new(Size::new(bounds.w, bounds.h));
+        let mut previous = BTreeMap::new();
+        for frame in 0_u16..4 {
+            data.progress = 0.3 + f32::from(frame) * 0.00001;
+            let mut paint =
+                Paint::pooled(Wave::new(WaveStyle::Hero, skin), data.clone(), skin, &pools);
+            if frame == 0 {
+                paint.update(
+                    &mut tree,
+                    &Event::Window(window::Event::Rescaled(scale)),
+                    Layout::new(&node),
+                    Cursor::Unavailable,
+                    &renderer,
+                    &mut clipboard::Null,
+                    &mut Shell::new(&mut Vec::new()),
+                    &Rectangle::with_size(Size::new(bounds.w, bounds.h)),
+                );
+            }
+            let list = paint.draw_list(tree.state.downcast_ref(), bounds, VisualState::Idle);
+            let mut current = BTreeMap::new();
+            handles(&list, &mut current);
+            assert!(!current.is_empty(), "hero must emit strip images");
+            if frame > 0 {
+                let mut reused = 0;
+                for (id, handle) in &current {
+                    if let Some(old) = previous.get(id) {
+                        assert_eq!(handle, old, "frame {frame} reallocated {id}");
+                        reused += 1;
+                    }
+                }
+                assert!(reused > 0, "scroll must retain overlapping strips");
+            }
+            previous = current;
+        }
+    }
 }

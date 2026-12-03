@@ -199,9 +199,9 @@ fn hero_strips_switch_band_mode_without_a_new_bucket_revision() {
         colors: colors(),
     };
     let mut cache = WaveStrips::default();
-    let four = cache.strip_image(&request).unwrap();
+    let four = cache.strip_images(&request).unwrap()[0].image.clone();
     request.scope.bands = WaveBands::Three;
-    let three = cache.strip_image(&request).unwrap();
+    let three = cache.strip_images(&request).unwrap()[0].image.clone();
     assert_ne!(four.rgba(), three.rgba());
     for image in [&four, &three] {
         let width = usize::try_from(image.width()).unwrap();
@@ -216,6 +216,6 @@ fn hero_strips_switch_band_mode_without_a_new_bucket_revision() {
         );
     }
     request.scope.bands = WaveBands::Four;
-    let again = cache.strip_image(&request).unwrap();
+    let again = cache.strip_images(&request).unwrap()[0].image.clone();
     assert!(Arc::ptr_eq(four.rgba().unwrap(), again.rgba().unwrap()));
 }
