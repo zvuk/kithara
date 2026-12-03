@@ -22,7 +22,7 @@ use crate::{
 
 #[derive(Clone, Copy)]
 pub(super) enum SizeMode {
-    /// Matches `AudioFile`'s unbounded extent until a staged read proves EOF.
+    /// Native size callbacks use an unbounded extent while the source length is unknown.
     Unknown,
     /// Authoritative total extent, including bytes still being downloaded.
     Snapshot(i64),
@@ -61,6 +61,10 @@ impl CallbackCtx {
             byte_len: OnceLock::new(),
             size: Cell::new(size),
         }
+    }
+
+    pub(super) fn size_mode(&self) -> SizeMode {
+        self.size.get()
     }
 
     pub(super) fn set_packet_window(&self, bytes: ByteBuffer) {
