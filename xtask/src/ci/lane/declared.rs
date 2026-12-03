@@ -8,6 +8,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use kithara_devtools::{
+    cargo,
     common::{project::ProjectConfig, tools::ToolsConfig},
     test::selects_any_lane,
 };
@@ -385,8 +386,8 @@ fn publish_source_layer(process: &Process, tools: &ToolsConfig, kind: &str) -> R
     };
     let started = Instant::now();
     // The publisher owns signal handling until its private Cargo home is removed.
-    let mut command =
-        process.command(env::current_exe().context("resolve source publisher executable")?);
+    let executable = env::current_exe().context("resolve source publisher executable")?;
+    let mut command = process.command(cargo::profile_dir(&executable)?.join(consts::BINARY));
     command
         .args(["ci", "cache", "snapshot", "publish-sources", "--cargo-home"])
         .arg(&cargo_home)
