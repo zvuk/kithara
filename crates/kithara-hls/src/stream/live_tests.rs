@@ -14,7 +14,7 @@ use kithara_test_utils::{TestHttpServer, kithara};
 
 use crate::{Hls, HlsConfig};
 
-#[kithara::test(tokio, multi_thread, flash(false), timeout(Duration::from_secs(20)))]
+#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(20)))]
 async fn moving_playlist_continues_past_its_first_window_and_only_endlist_ends_it() {
     let epoch = Arc::new(AtomicUsize::new(0));
     let closed = Arc::new(AtomicBool::new(false));
@@ -105,7 +105,7 @@ async fn moving_playlist_continues_past_its_first_window_and_only_endlist_ends_i
     assert_eq!(count, 0, "ENDLIST owns natural EOF");
 }
 
-#[kithara::test(tokio, multi_thread, flash(false), timeout(Duration::from_secs(10)))]
+#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(10)))]
 #[case::live(false)]
 #[case::vod(true)]
 async fn new_source_reuses_only_masters_backed_by_complete_cached_media(#[case] finite: bool) {

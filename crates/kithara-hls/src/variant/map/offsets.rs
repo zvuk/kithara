@@ -331,12 +331,13 @@ impl Layout {
         init_size: impl FnOnce() -> u64,
     ) -> crate::HlsResult<std::ops::Range<u32>> {
         let current = self.catalogue();
-        let remove = reader
-            .saturating_sub(current.first_segment)
-            .saturating_sub(1) as usize;
-        let remove = remove.min(current.segments.len().saturating_sub(1));
+        let reader_offset = reader.saturating_sub(current.first_segment) as usize;
+        let remove = reader_offset
+            .saturating_sub(1)
+            .min(current.segments.len().saturating_sub(1));
         let retained = current.segments.len() - remove;
-        if retained + entries.len() > limit {
+        let predecessor = usize::from(retained > 0 && reader_offset > remove);
+        if retained - predecessor + entries.len() > limit {
             return Err(crate::HlsError::SegmentNotFound(
                 "live reader exceeded its retained window".into(),
             ));

@@ -198,8 +198,10 @@ where
         alias: AliasSnapshot,
         byte: u64,
     ) -> Option<(u32, u64, u64)> {
+        let catalogue = self.catalogue();
+        let local_start = alias.segment.checked_sub(catalogue.first_segment())? as usize;
         let mut offset = alias.anchor;
-        for (idx, segment) in self.catalogue().entries().skip(alias.segment as usize) {
+        for (idx, segment) in catalogue.entries().skip(local_start) {
             let size = segment.len();
             let end = offset.saturating_add(size);
             if byte < end {

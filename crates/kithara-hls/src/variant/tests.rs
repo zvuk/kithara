@@ -15,6 +15,7 @@ use kithara_platform::{
     CancelToken,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
+    traits::FromWithParams,
 };
 use kithara_storage::WaitOutcome;
 use kithara_stream::{
@@ -3883,11 +3884,11 @@ async fn a_ready_gate_never_outruns_the_bytes() {
     );
 }
 use crate::variant::PlaylistTail;
-fn live_manifest(first: usize, complete: bool) -> crate::MediaPlaylist {
+fn live_manifest(first: usize, count: usize, complete: bool) -> crate::MediaPlaylist {
     let mut body = format!(
         "#EXTM3U\n#EXT-X-VERSION:4\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:{first}\n"
     );
-    for index in first..first + 2 {
+    for index in first..first + count {
         body.push_str(&format!(
             "#EXTINF:1.0,\n#EXT-X-BYTERANGE:32@0\ns{index}.aac\n"
         ));
@@ -3904,13 +3905,12 @@ fn live_manifest(first: usize, complete: bool) -> crate::MediaPlaylist {
 
 #[kithara::test(tokio)]
 async fn live_catalogue_retires_prefix_without_reusing_indices_or_byte_offsets() {
-    use kithara_platform::traits::FromWithParams;
     let ctx = test_ctx(3);
     let master = crate::parse_master_playlist(
         b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=128000,CODECS=\"mp4a.40.2\"\nradio.m3u8\n",
     )
     .expect("master");
-    let media = live_manifest(0, false);
+    let media = live_manifest(0, 2, false);
     let state = Arc::new(PlaylistState::build(
         &master.variants[..],
         &[media.clone()][..],
@@ -3929,7 +3929,7 @@ async fn live_catalogue_retires_prefix_without_reusing_indices_or_byte_offsets()
         let global_index = u32::try_from(index).expect("fixture index");
         variant
             .refresh_playlist(
-                &live_manifest(index, false),
+                &live_manifest(index, 2, false),
                 &master.variants[0],
                 &[None, None],
                 &ctx,
@@ -3972,7 +3972,7 @@ async fn live_catalogue_retires_prefix_without_reusing_indices_or_byte_offsets()
     drop(held);
     variant
         .refresh_playlist(
-            &live_manifest(120, true),
+            &live_manifest(120, 2, true),
             &master.variants[0],
             &[None, None],
             &ctx,
@@ -4000,4 +4000,116 @@ async fn live_catalogue_retires_prefix_without_reusing_indices_or_byte_offsets()
         Some(121),
         "eviction preserves the global segment coordinate"
     );
+}
+
+#[kithara::test(tokio)]
+async fn segment_aware_seek_alias_uses_global_index_after_live_prefix_retirement() {
+    let ctx = test_ctx(3);
+    let media = crate::parse_media_playlist(
+        Url::parse("https://example.com/radio.m3u8").expect("URL"),
+        b"#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:2\n#EXT-X-MAP:URI=\"init.mp4\",BYTERANGE=\"64@0\"\n#EXTINF:2.0,\n#EXT-X-BYTERANGE:100@0\nseg0.m4s\n#EXTINF:2.0,\n#EXT-X-BYTERANGE:200@0\nseg1.m4s\n#EXTINF:2.0,\n#EXT-X-BYTERANGE:300@0\nseg2.m4s\n#EXTINF:2.0,\n#EXT-X-BYTERANGE:400@0\nseg3.m4s\n",
+    ).expect("fMP4 live playlist");
+    let master = crate::parse_master_playlist(
+        b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=128000,CODECS=\"mp4a.40.2\"\nradio.m3u8\n",
+    )
+    .expect("master");
+    let variant = VariantParts {
+        init: make_init(64, &ctx.scope),
+        segments: (0..4)
+            .map(|index| make_seg(index, u64::from(index + 1) * 100, &ctx.scope))
+            .collect(),
+        codec: Some(AudioCodec::AacLc),
+        container: Some(ContainerFormat::Fmp4),
+    }
+    .into_variant(0, &ctx, PlaylistTail::from(&media));
+    let mut refreshed = media;
+    refreshed.segments.remove(0);
+    variant
+        .refresh_playlist(
+            &refreshed,
+            &master.variants[0],
+            &[None, None, None],
+            &ctx,
+            2,
+        )
+        .expect("retire prefix");
+    assert_eq!(variant.catalogue().first_segment(), 1);
+    assert_eq!(variant.catalogue().segment_end(), 4);
+    let anchor = 1_000;
+    variant.set_seek_alias(anchor, 2);
+    assert_eq!(variant.find_at_offset(anchor), Some((2, anchor, 300)));
+    assert_eq!(variant.find_at_offset(anchor + 299), Some((2, anchor, 300)));
+    assert_eq!(
+        variant.find_at_offset(anchor + 300),
+        Some((3, anchor + 300, 400))
+    );
+    assert_eq!(variant.find_at_offset(anchor + 700), None);
+}
+
+#[kithara::test(tokio)]
+#[case::reader_inside_advertised_window(1, true)]
+#[case::reader_before_advertised_window(0, false)]
+async fn live_retention_budget_reserves_the_retained_predecessor(
+    #[case] reader: u32,
+    #[case] within_budget: bool,
+) {
+    let ctx = test_ctx(3);
+    let count = ctx.config.ephemeral_cache_max_media_window;
+    assert_eq!(count, 60);
+    let master = crate::parse_master_playlist(
+        b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=128000,CODECS=\"mp4a.40.2\"\nradio.m3u8\n",
+    )
+    .expect("master");
+    let media = live_manifest(0, count, false);
+    let state = Arc::new(PlaylistState::build(
+        &master.variants,
+        std::slice::from_ref(&media),
+    ));
+    let variant = HlsVariant::try_build(&state)
+        .ctx(&ctx)
+        .playlist(&media)
+        .decrypt_contexts(&vec![None; count])
+        .init_decrypt_ctx(None)
+        .variant_idx(0)
+        .call()
+        .expect("live variant");
+    assert_eq!(variant.catalogue().len(), count);
+    let result = variant.refresh_playlist(
+        &live_manifest(1, count, false),
+        &master.variants[0],
+        &vec![None; count],
+        &ctx,
+        reader,
+    );
+    if !within_budget {
+        assert!(matches!(result, Err(crate::HlsError::SegmentNotFound(_))));
+        assert_eq!(variant.catalogue().len(), count);
+        assert_eq!(variant.catalogue().first_segment(), 0);
+        return;
+    }
+    result.expect("reader is still inside the advertised window");
+    assert_eq!(variant.catalogue().len(), count + 1);
+    assert_eq!(variant.catalogue().first_segment(), 0);
+    assert_eq!(variant.catalogue().segment_end(), 61);
+    for first in 2..4 {
+        variant
+            .refresh_playlist(
+                &live_manifest(first, count, false),
+                &master.variants[0],
+                &vec![None; count],
+                &ctx,
+                u32::try_from(first).expect("reader index"),
+            )
+            .expect("window advances within the same bound");
+        let catalogue = variant.catalogue();
+        assert_eq!(catalogue.len(), count + 1);
+        assert_eq!(
+            catalogue.first_segment(),
+            u32::try_from(first - 1).expect("predecessor index")
+        );
+        assert_eq!(
+            catalogue.segment_end(),
+            u32::try_from(first + count).expect("window end")
+        );
+    }
 }

@@ -64,7 +64,8 @@ async fn open_hls(master_playlist_url: Url, downloader: Downloader) -> Result<St
 Open media playlists have unknown duration and byte length. Playback waits at
 window boundaries until refreshed segments arrive; only `EXT-X-ENDLIST` closes
 the timeline. Live metadata retention uses `ephemeral_cache_max_media_window`,
-with room for at least one advertised window. A reader that falls behind that
+with room for at least one advertised window plus one predecessor for decoder
+preroll. A reader that falls behind that
 bound fails instead of jumping to a new live position. A new source refreshes masters whose cached media playlists
 are incomplete or absent, so live session references are not reused. Masters
 backed by complete cached media playlists retain persistent VOD reuse.

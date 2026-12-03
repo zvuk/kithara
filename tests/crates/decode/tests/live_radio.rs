@@ -17,7 +17,7 @@ use ::kithara::{
 use kithara_integration_tests::{bufpool_ext::pools, hls_fixture::live::LiveRadio};
 use kithara_test_utils::kithara;
 
-#[kithara::test(platform = apple, tokio, multi_thread, flash(false), timeout(Duration::from_secs(30)))]
+#[kithara::test(platform = apple, tokio, multi_thread, timeout(Duration::from_secs(30)))]
 #[case::adts(ContainerFormat::Adts)]
 #[case::transport(ContainerFormat::MpegTs)]
 async fn apple_radio_keeps_producing_pcm_after_the_first_live_window(

@@ -36,7 +36,7 @@ async fn block(player: &OfflinePlayer) -> Vec<f32> {
     pcm
 }
 
-#[kithara::test(platform = apple, tokio, multi_thread, flash(false), timeout(Duration::from_secs(30)))]
+#[kithara::test(platform = apple, tokio, multi_thread, timeout(Duration::from_secs(30)))]
 #[case::advancing_sequence(false)]
 #[case::fixed_sequence(true)]
 async fn live_radio_pause_survives_refresh_and_station_switch(#[case] fixed_sequence: bool) {
