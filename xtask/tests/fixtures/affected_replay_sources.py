@@ -4,6 +4,12 @@ import json
 import re
 
 
+_LITERALS = (
+    r'r(?P<hashes>#{0,255})"[\s\S]*?"(?P=hashes)'
+    r'|"(?:\\[\s\S]|[^"\\])*"|\'(?:\\(?:u\{[0-9a-fA-F_]+\}|.)|[^\'\\])\''
+)
+
+
 def target_identity(unit, metadata):
     package = metadata[unit["pkg_id"]]
     target = unit["target"]
@@ -12,7 +18,31 @@ def target_identity(unit, metadata):
 
 @cache
 def source_text(path):
-    return path.read_text() if path.is_file() else ""
+    if not path.is_file():
+        return ""
+    contents = path.read_text()
+    tokens = re.compile(_LITERALS + r'|(?P<line>//[^\n]*)|(?P<block>/\*)')
+    boundaries = re.compile(r'/\*|\*/')
+    parts = []
+    cursor = 0
+    while token := tokens.search(contents, cursor):
+        parts.append(contents[cursor:token.start()])
+        end = token.end()
+        if token["line"] is not None or token["block"] is not None:
+            if token["block"] is not None:
+                depth = 1
+                while depth:
+                    boundary = boundaries.search(contents, end)
+                    if boundary is None:
+                        raise ValueError(f"unterminated Rust block comment in {path}")
+                    depth += 1 if boundary[0] == "/*" else -1
+                    end = boundary.end()
+            parts.append(re.sub(r'[^\n]', ' ', contents[token.start():end]))
+        else:
+            parts.append(token[0])
+        cursor = end
+    parts.append(contents[cursor:])
+    return "".join(parts)
 
 
 @cache
@@ -21,9 +51,8 @@ def declares_module(source, changed):
     pending = [(source.resolve(), source.resolve().parent)]
     visited = set()
     tokens = (
-        r'//[^\n]*|/\*[\s\S]*?\*/|r(?P<hashes>#{0,255})"[\s\S]*?"(?P=hashes)'
-        r'|"(?:\\.|[^"\\])*"|\'(?:\\(?:u\{[0-9a-fA-F_]+\}|.)|[^\'\\])\''
-        r'|(?P<attributes>(?:#\[[^\]]*\]\s*)*)(?:pub(?:\([^)]*\))?\s+)?'
+        _LITERALS
+        + r'|(?P<attributes>(?:#\[[^\]]*\]\s*)*)(?:pub(?:\s*\([^)]*\))?\s+)?'
         r'\bmod\s+(?:r#)?(?P<name>\w+)\s*(?P<kind>[;{])|(?P<brace>[{}])'
     )
     while pending:
