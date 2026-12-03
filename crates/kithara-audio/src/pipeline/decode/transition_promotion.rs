@@ -230,6 +230,8 @@ impl ActiveDecode {
 }
 
 pub(crate) mod preparation {
+    #[cfg(not(target_arch = "wasm32"))]
+    use kithara_decode::DecodeError;
     use kithara_decode::{
         DecodeResult, DecoderChunkOutcome, GaplessMode, GaplessProfile, PrepareWait,
     };
@@ -238,7 +240,11 @@ pub(crate) mod preparation {
     use kithara_platform::sync::mpsc as requests;
     #[cfg(not(target_arch = "wasm32"))]
     use kithara_platform::tokio::sync::mpsc as requests;
+    #[cfg(not(target_arch = "wasm32"))]
+    use kithara_platform::tokio::{runtime::Handle, select, task::spawn_blocking_on};
     use kithara_signal::AudioSpec;
+    #[cfg(not(target_arch = "wasm32"))]
+    use kithara_stream::ReaderControl;
     use kithara_stream::{OutgoingDisposition, PendingReason};
 
     use super::super::transition::{
@@ -289,11 +295,46 @@ pub(crate) mod preparation {
     }
 
     impl IncomingPreparationRequest {
-        pub(crate) fn prepare(mut self) -> PreparedIncoming {
-            let outcome = self.generation.prepare_incoming(self.target);
+        pub(crate) fn prepare(mut self, wait: PrepareWait) -> PreparedIncoming {
+            let outcome = self.generation.prepare_incoming(self.target, wait);
             PreparedIncoming {
                 generation: self.generation,
                 outcome,
+            }
+        }
+
+        #[cfg(not(target_arch = "wasm32"))]
+        pub(crate) async fn prepare_on(
+            mut self,
+            runtime: &Handle,
+            control: &ReaderControl,
+            requested: &mut requests::Receiver<Self>,
+        ) -> Option<DecodeResult<PreparedIncoming>> {
+            let wait = if control.is_blocking() {
+                PrepareWait::Poll
+            } else {
+                PrepareWait::Wait
+            };
+            loop {
+                let target = self.target;
+                let prepared = match spawn_blocking_on(runtime, move || self.prepare(wait)).await {
+                    Ok(prepared) => prepared,
+                    Err(error) => return Some(Err(DecodeError::backend(error))),
+                };
+                if !matches!(prepared.outcome, Ok(IncomingPrime::WaitingForInput)) {
+                    return Some(Ok(prepared));
+                }
+                select! {
+                    () = control.wait_for_progress() => {}
+                    request = requested.recv() => {
+                        assert!(request.is_none(), "incoming preparation owns the only generation");
+                        return None;
+                    }
+                }
+                self = Self {
+                    generation: prepared.generation,
+                    target,
+                };
             }
         }
     }
@@ -340,6 +381,7 @@ pub(crate) mod preparation {
         pub(in crate::pipeline::decode) fn prepare(
             &self,
             generation: &mut DecoderGeneration,
+            wait: PrepareWait,
         ) -> DecodeResult<IncomingPrime> {
             for _ in 0..consts::PRIME_STEPS_PER_PASS {
                 let Some(readiness) = self.readiness(generation) else {
@@ -353,16 +395,19 @@ pub(crate) mod preparation {
                     }
                     PromotionReadiness::NeedIncoming => {}
                 }
-                let preparation = generation.prepare_deferred_with_wait(
-                    true,
-                    self.gapless_mode,
-                    PrepareWait::Wait,
-                );
+                let preparation =
+                    generation.prepare_deferred_with_wait(true, self.gapless_mode, wait);
                 if let Some(outcome) = classify_incoming_preparation(&preparation) {
                     if outcome == IncomingPrime::Advanced {
                         continue;
                     }
-                    return Ok(outcome);
+                    return Ok(
+                        if outcome == IncomingPrime::Pending && wait == PrepareWait::Poll {
+                            IncomingPrime::WaitingForInput
+                        } else {
+                            outcome
+                        },
+                    );
                 }
                 match generation.next_chunk() {
                     Ok(DecoderChunkOutcome::Chunk(chunk)) => {
@@ -375,7 +420,13 @@ pub(crate) mod preparation {
                     ))
                     | Err(_) => return Ok(IncomingPrime::Failed),
                     Ok(DecoderChunkOutcome::Pending(PendingReason::Retry)) => continue,
-                    Ok(DecoderChunkOutcome::Pending(_)) => return Ok(IncomingPrime::Pending),
+                    Ok(DecoderChunkOutcome::Pending(_)) => {
+                        return Ok(if wait == PrepareWait::Poll {
+                            IncomingPrime::WaitingForInput
+                        } else {
+                            IncomingPrime::Pending
+                        });
+                    }
                     Ok(DecoderChunkOutcome::Eof) => {
                         generation.finish_staging()?;
                         return Ok(IncomingPrime::Pending);
@@ -390,6 +441,7 @@ pub(crate) mod preparation {
     pub(crate) mod fixtures {
         #[cfg(not(target_arch = "wasm32"))]
         use kithara_decode::DecodeError;
+        use kithara_decode::PrepareWait;
         use kithara_platform::sync::mpsc;
         #[cfg(target_arch = "wasm32")]
         use kithara_platform::thread;
@@ -409,7 +461,7 @@ pub(crate) mod preparation {
             #[cfg(not(target_arch = "wasm32"))]
             drop(spawn(async move {
                 while let Some(request) = requested.recv().await {
-                    let result = spawn_blocking(move || request.prepare())
+                    let result = spawn_blocking(move || request.prepare(PrepareWait::Wait))
                         .await
                         .map_err(DecodeError::backend);
                     if completed.send(result).is_err() {
@@ -420,7 +472,10 @@ pub(crate) mod preparation {
             #[cfg(target_arch = "wasm32")]
             drop(thread::spawn(move || {
                 while let Ok(request) = requested.recv() {
-                    if completed.send(Ok(request.prepare())).is_err() {
+                    if completed
+                        .send(Ok(request.prepare(PrepareWait::Wait)))
+                        .is_err()
+                    {
                         return;
                     }
                 }

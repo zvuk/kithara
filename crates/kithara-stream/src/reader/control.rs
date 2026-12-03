@@ -2,7 +2,7 @@ use std::{fmt, sync::OnceLock};
 
 use kithara_platform::{
     CancelScope, CancelToken,
-    sync::{Arc, CondvarGate},
+    sync::{Arc, CondvarGate, Notify},
 };
 
 use crate::{PendingReason, WorkerWake};
@@ -16,6 +16,7 @@ struct Readiness {
 struct ReaderState {
     cancel: CancelScope,
     readiness: CondvarGate<Readiness>,
+    progress: Notify,
     native: OnceLock<()>,
     wake: OnceLock<Arc<dyn WorkerWake>>,
 }
@@ -46,6 +47,7 @@ impl ReaderControl {
             state: Arc::new(ReaderState {
                 cancel: CancelScope::new(parent),
                 readiness: CondvarGate::default(),
+                progress: Notify::default(),
                 native: OnceLock::new(),
                 wake: OnceLock::new(),
             }),
@@ -70,9 +72,16 @@ impl ReaderControl {
 
     /// Notify the owning lane after parser progress without invoking it on the checked core.
     pub fn wake_worker(&self) {
+        self.state.progress.notify_one();
         if let Some(wake) = self.state.wake.get() {
             wake.wake();
         }
+    }
+
+    /// Await parser progress for this input's single asynchronous preparation owner.
+    /// A notification before the wait retains one permit.
+    pub fn wait_for_progress(&self) -> impl Future<Output = ()> + '_ {
+        self.state.progress.notified()
     }
 
     delegate::delegate! {

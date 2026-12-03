@@ -154,6 +154,7 @@ pub(crate) enum IncomingPrime {
     Idle,
     Advanced,
     Pending,
+    WaitingForInput,
     Ready,
     Failed,
 }

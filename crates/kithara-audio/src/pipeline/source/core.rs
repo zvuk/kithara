@@ -1,5 +1,7 @@
 use std::num::NonZeroU32;
 
+#[cfg(target_arch = "wasm32")]
+use kithara_decode::PrepareWait;
 use kithara_decode::{DecodeError, DecoderSeekOutcome, PcmOrigin};
 use kithara_events::DeferredBus;
 #[cfg(not(target_arch = "wasm32"))]
@@ -485,6 +487,8 @@ impl<T: StreamType> StreamAudioSource<T> {
     ) {
         let (plan, reader) = reader.split();
         reader.control().set_worker_wake(self.wake.clone());
+        #[cfg(not(target_arch = "wasm32"))]
+        let input_control = reader.control();
         let landing = Some(ResumeTarget::Position(plan.landing_time()));
         let info = Some(plan.media_info().clone());
         let frontier = self
@@ -520,39 +524,54 @@ impl<T: StreamType> StreamAudioSource<T> {
         let build = move || {
             factory
                 .build_generation(reader, info, 0, landing, host_rate, gapless_mode)
-                .map(|(generation, _)| IncomingPreparationRequest { generation, target }.prepare())
+                .map(|(generation, _)| IncomingPreparationRequest { generation, target })
         };
         #[cfg(not(target_arch = "wasm32"))]
         {
             let runtime = self.runtime.clone();
             drop(spawn_on(&self.runtime, async move {
-                let result = match spawn_blocking_on(&runtime, build).await {
+                let mut request = match spawn_blocking_on(&runtime, build).await {
                     Ok(result) => result,
                     Err(error) => Err(DecodeError::backend(error)),
                 };
-                if completed.send(result).is_err() {
-                    return;
-                }
-                wake.wake();
-                while let Some(request) = requested.recv().await {
-                    let result = spawn_blocking_on(&runtime, move || request.prepare())
-                        .await
-                        .map_err(DecodeError::backend);
+                loop {
+                    let result = match request {
+                        Ok(request) => {
+                            let Some(result) = request
+                                .prepare_on(&runtime, &input_control, &mut requested)
+                                .await
+                            else {
+                                return;
+                            };
+                            result
+                        }
+                        Err(error) => Err(error),
+                    };
                     if completed.send(result).is_err() {
                         return;
                     }
                     wake.wake();
+                    let Some(next) = requested.recv().await else {
+                        return;
+                    };
+                    request = Ok(next);
                 }
             }));
         }
         #[cfg(target_arch = "wasm32")]
         drop(spawn_blocking_on(&self.runtime, move || {
-            if completed.send(build()).is_err() {
+            if completed
+                .send(build().map(|request| request.prepare(PrepareWait::Wait)))
+                .is_err()
+            {
                 return;
             }
             wake.wake();
             while let Ok(request) = requested.recv() {
-                if completed.send(Ok(request.prepare())).is_err() {
+                if completed
+                    .send(Ok(request.prepare(PrepareWait::Wait)))
+                    .is_err()
+                {
                     return;
                 }
                 wake.wake();
