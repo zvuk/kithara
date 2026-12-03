@@ -2459,6 +2459,14 @@ fn collect_parsed_timeout_meta(
             match syn::parse2::<CaseArgs>(list.tokens.clone()) {
                 Ok(args) => {
                     if let Some(budget) = args.timeout() {
+                        let context = ObservationContext {
+                            is_ignored: context.is_ignored
+                                || args.ignore().as_ref().is_some_and(|(condition, _)| {
+                                    syn::parse2::<Meta>(condition.clone())
+                                        .is_ok_and(|meta| cfg_constant(&meta) == Some(true))
+                                }),
+                            ..context
+                        };
                         sink.push(syn::parse_quote!(#budget), context, true);
                     }
                 }
@@ -2504,6 +2512,31 @@ fn collect_parsed_timeout_meta(
         for nested_meta in nested.iter().skip(1) {
             collect_parsed_timeout_meta(nested_meta, nested_context, sink);
         }
+    }
+}
+
+fn cfg_constant(meta: &Meta) -> Option<bool> {
+    let Meta::List(list) = meta else {
+        return None;
+    };
+    let operands = list
+        .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+        .ok()?;
+    if list.path.is_ident("all") || list.path.is_ident("any") {
+        let identity = list.path.is_ident("all");
+        let mut unknown = false;
+        for operand in &operands {
+            match cfg_constant(operand) {
+                Some(value) if value != identity => return Some(value),
+                None => unknown = true,
+                _ => {}
+            }
+        }
+        (!unknown).then_some(identity)
+    } else if list.path.is_ident("not") && operands.len() == 1 {
+        cfg_constant(operands.first()?).map(|value| !value)
+    } else {
+        None
     }
 }
 
@@ -2783,6 +2816,46 @@ fn case_timeout_source_audit_validates_case_options() {
         ),
         None
     );
+}
+
+#[test]
+fn case_network_budget_honors_only_its_own_ignore() {
+    let source = r#"
+        #[kithara::test]
+        #[case::manual(1; timeout(Network), ignore(all(), "run manually"))]
+        #[case::gate(2; timeout(Network))]
+        #[case::active(3; timeout(Network), ignore(any(), "never ignored"))]
+        #[case::conditional(4; timeout(Network), ignore(wasm, "manual on wasm"))]
+        #[case::nested(5; timeout(Network), ignore(not(any()), "run manually"))]
+        #[case::always(6; timeout(Network), ignore(any(wasm, all()), "run manually"))]
+        #[case::never(7; timeout(Network), ignore(all(wasm, any()), "never ignored"))]
+        fn matrix(#[case] v: u8) {}
+    "#;
+    let parsed = syn::parse_file(source).expect("case matrix parses");
+    let path = Path::new("cases.rs");
+    let mut observations = Vec::new();
+    let mut problems = Vec::new();
+    collect_file_timeouts(&parsed, path, &mut observations, &mut problems);
+    assert!(problems.is_empty(), "{problems:?}");
+    let budgets = observations
+        .iter()
+        .map(|observation| budget_seconds_for(observation, path, &BTreeMap::new()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        budgets,
+        vec![
+            Some(1),
+            Some(600),
+            None,
+            None,
+            None,
+            Some(600),
+            Some(600),
+            None
+        ]
+    );
+    assert!(observations[1].is_ignored);
+    assert!(!observations[2].is_ignored);
 }
 
 #[test]

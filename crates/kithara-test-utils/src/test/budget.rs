@@ -53,7 +53,7 @@ impl FromStr for TestBudget {
 /// Select the named allowance for the test's requested and compiled clock mode.
 #[must_use]
 pub const fn timeout_for_clock(real: Duration, flash: Duration, requested: bool) -> Duration {
-    if requested && cfg!(feature = "flash") {
+    if requested && cfg!(all(feature = "flash", not(target_arch = "wasm32"))) {
         flash
     } else {
         real
@@ -93,14 +93,24 @@ mod tests {
     }
 
     #[kithara::test]
-    fn clock_timeout_requires_requested_and_compiled_flash() {
-        let real = TestBudget::Heavy.timeout(false);
-        let flash = TestBudget::Quick.timeout(true);
-        assert_eq!(
-            timeout_for_clock(real, flash, true),
-            if cfg!(feature = "flash") { flash } else { real }
-        );
-        assert_eq!(timeout_for_clock(real, flash, false), real);
+    fn clock_timeout_requires_an_available_flash_backend() {
+        for budget in [
+            TestBudget::Quick,
+            TestBudget::Long,
+            TestBudget::Heavy,
+            TestBudget::Network,
+        ] {
+            let real = budget.timeout(false);
+            let flash = budget.timeout(true);
+            let _ambient = kithara_platform::flash::ambient_scope(true);
+            let available = kithara_platform::flash::ambient_snapshot();
+            assert_eq!(
+                timeout_for_clock(real, flash, true),
+                if available { flash } else { real },
+                "{budget:?}"
+            );
+            assert_eq!(timeout_for_clock(real, flash, false), real, "{budget:?}");
+        }
     }
 
     #[kithara::test]

@@ -184,7 +184,6 @@ pub(crate) fn emit_async_timeout_test(
     let resident = make_binary_resident_stmt();
     let runtime_body = quote! {
         {
-            #resident
             #test_setup
             let __rt = #runtime_builder;
             let __result = ::std::panic::catch_unwind(
@@ -244,6 +243,7 @@ pub(crate) fn emit_async_timeout_test(
         #[cfg(not(target_arch = "wasm32"))]
         #[test]
         #vis fn #fn_name() #ret_type {
+            #resident
             #hang_budget
 
             let __timeout_dur: ::std::time::Duration = #dur;
@@ -413,7 +413,7 @@ mod tests {
 
     #[test]
     fn native_async_code_is_resident_before_the_deadline_is_armed() -> syn::Result<()> {
-        let args = syn::parse_str::<TestArgs>("tokio, timeout(Long)")?;
+        let args = syn::parse_str::<TestArgs>("tokio, timeout(Quick), hang_timeout_secs(1)")?;
         let name: Ident = parse_quote!(cold_binary);
         let expanded = emit_async_timeout_test(
             &name,
@@ -427,13 +427,29 @@ mod tests {
         .to_string();
 
         let resident = expanded.find("make_binary_resident");
-        let armed = expanded.find("time :: timeout");
+        let function = syn::parse_str::<syn::ItemFn>(&expanded)?;
+        let Some(syn::Stmt::Expr(syn::Expr::Call(call), _)) = function.block.stmts.first() else {
+            panic!("residency must be the outer wrapper's first operation: {expanded}");
+        };
+        let syn::Expr::Path(path) = call.func.as_ref() else {
+            panic!("residency must run before setup or watchdogs: {expanded}");
+        };
         assert!(
-            resident
-                .zip(armed)
-                .is_some_and(|(resident, armed)| resident < armed),
+            path.path
+                .segments
+                .last()
+                .is_some_and(|segment| segment.ident == "make_binary_resident"),
             "{expanded}"
         );
+        for deadline in ["override_timeout", "spawn_excluded", "time :: timeout"] {
+            let armed = expanded.find(deadline);
+            assert!(
+                resident
+                    .zip(armed)
+                    .is_some_and(|(resident, armed)| resident < armed),
+                "residency must precede {deadline}: {expanded}"
+            );
+        }
         Ok(())
     }
 }

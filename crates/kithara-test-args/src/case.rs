@@ -178,12 +178,6 @@ fn predicate(meta: &Meta) -> syn::Result<TokenStream> {
                 .iter()
                 .map(predicate)
                 .collect::<syn::Result<Vec<_>>>()?;
-            if operands.is_empty() {
-                return Err(Error::new_spanned(
-                    &list.path,
-                    "predicate list cannot be empty",
-                ));
-            }
             if list.path.is_ident("not") && operands.len() != 1 {
                 return Err(Error::new_spanned(
                     &list.path,
@@ -202,6 +196,26 @@ fn predicate(meta: &Meta) -> syn::Result<TokenStream> {
 #[cfg(test)]
 mod tests {
     use super::CaseArgs;
+
+    #[test]
+    fn case_predicates_accept_cfg_identities_and_require_one_not_operand() -> syn::Result<()> {
+        for predicate in ["all()", "any()", "not(all())", "not(any())"] {
+            let case = syn::parse_str::<CaseArgs>(&format!(
+                "1; cfg({predicate}), ignore({predicate}, \"manual\")"
+            ))?;
+            assert!(case.cfg().is_some(), "{predicate}");
+            assert!(case.ignore().is_some(), "{predicate}");
+        }
+        for predicate in ["not()", "not(flash, wasm)"] {
+            for option in [
+                format!("cfg({predicate})"),
+                format!("ignore({predicate}, \"manual\")"),
+            ] {
+                assert!(syn::parse_str::<CaseArgs>(&format!("1; {option}")).is_err());
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn case_timeout_accepts_tiers_and_rejects_literals_or_duplicates() -> syn::Result<()> {
