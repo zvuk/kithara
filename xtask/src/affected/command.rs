@@ -43,7 +43,7 @@ pub(crate) struct AffectedArgs {
     base: Option<String>,
     /// Render each configuration's portable command for this revision as JSON.
     #[arg(long, conflicts_with_all = ["base", "base_renderer"])]
-    render: bool,
+    pub(crate) render: bool,
     /// Prebuilt base-revision xtask binary used to render the base checkout.
     #[arg(long, conflicts_with = "render")]
     base_renderer: Option<PathBuf>,
@@ -356,6 +356,12 @@ fn plan_changes(
         let runner_changed = !runner
             .changed_targets(workspace.root(), &base_runner, base_workspace.root())?
             .is_empty();
+        if runner_changed && context.base_renderer.is_none() {
+            return Ok(full_plan(
+                catalog,
+                &format!("runner build graph changed: {path}"),
+            ));
+        }
         Some(GraphBase {
             path,
             root: base_root.to_path_buf(),
@@ -377,17 +383,18 @@ fn plan_changes(
         Attribution::Changes(inputs) => inputs,
     };
     let runner_source_changed = graphs::runner_source(&runner, &inputs);
-    let runner_change = runner_graph_changed
-        .map(|path| ("runner build graph changed", path))
-        .or_else(|| runner_source_changed.map(|path| ("runner source changed", path)));
-    if let Some((label, path)) = &runner_change
+    if let Some(path) = &runner_source_changed
         && context.base_renderer.is_none()
     {
-        return Ok(full_plan(catalog, &format!("{label}: {path}")));
+        return Ok(full_plan(
+            catalog,
+            &format!("runner source changed: {path}"),
+        ));
     }
     let render_reason = changed_render
         .cloned()
-        .or_else(|| runner_change.map(|(_, path)| path));
+        .or(runner_graph_changed)
+        .or(runner_source_changed);
     if render_reason.is_some() && snapshot.is_none() {
         snapshot = Some(extract(context.root, context.base)?);
     }
@@ -740,7 +747,6 @@ fn render_with_binary(
     command
         .current_dir(checkout)
         .env_remove("CARGO_TARGET_DIR")
-        .env_remove("KITHARA_XTASK_LEASE")
         .args(["affected", "--render", "--pipeline", requested]);
     let output = checked(&mut command, "render base revision commands")?;
     serde_json::from_slice(&output).context("parse base revision rendered commands")

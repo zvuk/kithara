@@ -149,7 +149,11 @@ impl TempRepo {
     }
 
     fn run_xtask(&self, args: &[&str]) -> Result<Output> {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_xtask"));
+        self.run_binary(Path::new(env!("CARGO_BIN_EXE_xtask")), args)
+    }
+
+    fn run_binary(&self, binary: &Path, args: &[&str]) -> Result<Output> {
+        let mut command = Command::new(binary);
         command
             .current_dir(&self.root)
             .args(args)
@@ -160,7 +164,6 @@ impl TempRepo {
             .env("RUSTC_WRAPPER", "")
             .env("RUSTC_WORKSPACE_WRAPPER", "")
             .env_remove("CARGO_TARGET_DIR")
-            .env_remove("KITHARA_XTASK_LEASE")
             .env_remove("RUSTFLAGS")
             .env_remove("CARGO_ENCODED_RUSTFLAGS")
             .env_remove("KITHARA_AFFECTED")
@@ -362,5 +365,105 @@ fn separately_built_revision_renderers_detect_a_renderer_change_with_identical_l
             "runner source changed: xtask/src/main.rs"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn self_cached_base_renderer_runs_against_extracted_archive_checkout() -> Result<()> {
+    let repo = TempRepo::new(CONFIG_TEMPLATE)?;
+    let base = repo.commit("base")?;
+    let edited = CONFIG_TEMPLATE.replace(
+        "[test.lanes.top]",
+        "[test.lanes.top]\ncargo.profile = \"dev\"",
+    );
+    fs::write(repo.root.join(".config/xtask.toml"), edited)?;
+    let _head = repo.commit("edit top lane profile")?;
+
+    let cache_dir = tempfile::tempdir()?;
+    let generation_dir = cache_dir.path().join("generation-base");
+    fs::create_dir_all(&generation_dir)?;
+    let cached_binary = generation_dir.join("xtask");
+    fs::copy(env!("CARGO_BIN_EXE_xtask"), &cached_binary)?;
+    fs::write(generation_dir.join("manifest.json"), "{}\n")?;
+    fs::write(generation_dir.join("lease.lock"), "")?;
+
+    let renderer_arg = cached_binary.to_string_lossy().into_owned();
+    let entries = repo.plan(&[
+        "affected",
+        "--pipeline",
+        "local",
+        "--base",
+        &base,
+        "--base-renderer",
+        &renderer_arg,
+    ])?;
+    assert_eq!(entries["independent/1"]["decision"], "skip");
+    assert_eq!(entries["top/1"]["decision"], "full");
+    assert_eq!(
+        entries["top/1"]["reason"],
+        "rendered command changed: .config/xtask.toml"
+    );
+    Ok(())
+}
+
+#[test]
+fn self_program_entries_normalize_current_exe_and_compare_equal_across_binary_paths() -> Result<()>
+{
+    let config = format!(
+        "{CONFIG_TEMPLATE}\n\
+         [test.lanes.top_doc]\n\
+         cargo.packages = [\"top\"]\n\
+         runner.cargo.doc = true\n\n\
+         [ext.ci.lanes.self_doc]\n\
+         cache_group = \"host\"\n\
+         label = \"Self Doc\"\n\
+         os = [\"macos\", \"linux\"]\n\
+         role = \"gate\"\n\
+         timeout_minutes = 10\n\
+         program = \"<xtask>\"\n\
+         kinds_github = [\"main\"]\n\
+         steps = [{{ args = [\"test\", \"--lane=top_doc\"], label = \"self doc tests\" }}]\n"
+    );
+    let repo = TempRepo::new(&config)?;
+    let base = repo.commit("base")?;
+
+    let alt_dir = tempfile::tempdir()?;
+    let alt_binary = alt_dir.path().join("xtask-copy");
+    fs::copy(env!("CARGO_BIN_EXE_xtask"), &alt_binary)?;
+
+    let render_args = ["affected", "--render", "--pipeline", "main"];
+    let rendered_a: BTreeMap<String, Value> =
+        serde_json::from_slice(&repo.run_xtask(&render_args)?.stdout)?;
+    let rendered_b: BTreeMap<String, Value> =
+        serde_json::from_slice(&repo.run_binary(&alt_binary, &render_args)?.stdout)?;
+    assert_eq!(rendered_a["self_doc/1"]["program"], "<xtask>");
+    assert_eq!(rendered_b["self_doc/1"]["program"], "<xtask>");
+    assert_eq!(rendered_a, rendered_b);
+
+    let edited = config.replace(
+        "[test.lanes.top]",
+        "[test.lanes.top]\ncargo.profile = \"dev\"",
+    );
+    fs::write(repo.root.join(".config/xtask.toml"), edited)?;
+    let _head = repo.commit("edit top lane profile")?;
+
+    let alt_arg = alt_binary.to_string_lossy().into_owned();
+    let entries = repo.plan(&[
+        "affected",
+        "--pipeline",
+        "local",
+        "--base",
+        &base,
+        "--base-renderer",
+        &alt_arg,
+    ])?;
+    assert_eq!(entries["independent/1"]["decision"], "skip");
+    assert_eq!(entries["top/1"]["decision"], "full");
+    assert_eq!(
+        entries["top/1"]["reason"],
+        "rendered command changed: .config/xtask.toml"
+    );
+    assert_eq!(entries["self_doc/1"]["decision"], "full");
+    assert_eq!(entries["self_doc/1"]["reason"], "native test entrypoint");
     Ok(())
 }
