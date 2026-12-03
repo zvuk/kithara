@@ -69,12 +69,11 @@ impl UnitGraph {
     /// # Errors
     /// Returns Cargo diagnostics on a failed invocation or rejects a malformed graph.
     pub fn load(lane: &ResolvedLane, root: &Path, cargo: &Path) -> Result<Self> {
-        Self::from_command(graph_command(
-            lane,
-            root,
-            cargo,
-            &lane.cargo_args("--profile", false),
-        ))
+        let mut command = cargo_test_command(lane, root, cargo);
+        command
+            .arg("--locked")
+            .args(lane.cargo_args("--profile", false));
+        Self::from_command(graph_command(command))
     }
 
     /// Runs a rendered Cargo unit-graph command and checks its output.
@@ -346,10 +345,20 @@ impl UnitGraph {
             ));
         }
         if actual.is_empty() || actual != expected {
+            let missing = expected
+                .difference(&actual)
+                .map(String::as_str)
+                .collect::<Vec<_>>();
+            let unexpected = actual
+                .difference(&expected)
+                .map(String::as_str)
+                .collect::<Vec<_>>();
             bail!(
-                "native Cargo artifacts disagree with the admitted graph: {} missing, {} unexpected",
-                expected.difference(&actual).count(),
-                actual.difference(&expected).count()
+                "native Cargo artifacts disagree with the admitted graph: {} missing, {} unexpected\nmissing: [{}]\nunexpected: [{}]",
+                missing.len(),
+                unexpected.len(),
+                missing.join(","),
+                unexpected.join(",")
             );
         }
         Ok(())
@@ -450,27 +459,17 @@ impl Unit {
     }
 }
 
-pub(super) fn graph_command(
-    lane: &ResolvedLane,
-    root: &Path,
-    cargo: &Path,
-    options: &[String],
-) -> Command {
-    let mut command = cargo_test_command(lane, root, cargo);
+pub(super) fn graph_command(mut command: Command) -> Command {
     command
-        .args(["--unit-graph", "-Z", "unstable-options", "--locked"])
-        .args(options);
+        .env("RUSTC_WRAPPER", "")
+        .env("RUSTC_WORKSPACE_WRAPPER", "")
+        .args(["--unit-graph", "-Z", "unstable-options"]);
     command
 }
 
 pub(super) fn cargo_test_command(lane: &ResolvedLane, root: &Path, cargo: &Path) -> Command {
     let mut command = Command::new(cargo);
-    command
-        .envs(&lane.env)
-        .env("RUSTC_WRAPPER", "")
-        .env("RUSTC_WORKSPACE_WRAPPER", "")
-        .current_dir(root)
-        .arg("test");
+    command.envs(&lane.env).current_dir(root).arg("test");
     if !matches!(&lane.runner, TestRunner::Cargo(cargo) if cargo.doc) {
         command.arg("--no-run");
     }

@@ -14,6 +14,7 @@ kithara-devtools-context = { workspace = true }
 anyhow = { workspace = true }
 cargo_metadata = { workspace = true }
 clap = { workspace = true }
+delegate = { workspace = true }
 guppy = { workspace = true }
 hex = { workspace = true }
 nextest-filtering = { workspace = true }

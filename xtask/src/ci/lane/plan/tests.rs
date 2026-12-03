@@ -119,10 +119,16 @@ fn value(
 fn inventory_classifies_every_native_entrypoint_and_existing_lane_owner() {
     let ext = KitharaExt::load(&root()).unwrap();
     let catalog = Catalog::load(&root(), &ext.ci).unwrap();
-    assert_eq!(ext.ci.lanes.len(), 69);
+    assert_eq!(ext.ci.lanes.len(), 70);
     assert_eq!(ext.ci.planning.residuals.len(), 8);
     assert_eq!(catalog.bindings.len(), 124);
-    assert_eq!(catalog.checks.len(), 94);
+    assert_eq!(catalog.checks.len(), 95);
+    let qualification = &catalog.checks["deep-affected-parity"];
+    assert!(qualification.kinds.is_empty());
+    assert_eq!(
+        qualification.platforms,
+        BTreeSet::from(["linux".to_owned()])
+    );
     for id in [
         "live-network",
         "stress",
@@ -409,7 +415,7 @@ fn a_digest_does_not_depend_on_serialized_key_order() {
 }
 
 #[test]
-fn initial_execution_contracts_match_the_unchanged_legacy_selector() {
+fn execution_contracts_match_the_recorded_legacy_selector() {
     let ext = KitharaExt::load(&root()).unwrap();
     let expected: BTreeMap<String, String> = serde_json::from_str(include_str!(
         "../../../../tests/fixtures/ci-plan-legacy.json"

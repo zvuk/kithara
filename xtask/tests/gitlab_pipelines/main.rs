@@ -1458,12 +1458,10 @@ fn every_lane_that_names_a_gitlab_pipeline_has_a_job_that_runs_it() {
     }
 }
 
-/// Both providers carry every lane. Under `KITHARA_CI_PROFILE=gitlab-only`
-/// GitLab takes the whole catalog, so a job here must admit every kind either
-/// provider's list names; a lane GitHub runs that no job here can take would
-/// stop running the day GitHub loses its runners.
+/// GitLab-only carries every lane with automatic kinds, including its manual
+/// review offers. Explicit-only qualification belongs to its provider binding.
 #[test]
-fn the_gitlab_only_profile_runs_every_kind_either_provider_names() {
+fn the_gitlab_only_profile_carries_lanes_with_automatic_kinds() {
     let root = workspace_root();
     let config = GitlabConfig::load(&root);
     let jobs = config.lane_jobs();
@@ -1475,7 +1473,12 @@ fn the_gitlab_only_profile_runs_every_kind_either_provider_names() {
             .filter_map(toml::Value::as_str)
             .map(str::to_owned)
             .collect();
-        if wanted.is_empty() {
+        let manual_only = lane
+            .get("semantics")
+            .and_then(|semantics| semantics.get("automatic_kinds"))
+            .and_then(toml::Value::as_array)
+            .is_some_and(Vec::is_empty);
+        if wanted.is_empty() || manual_only {
             continue;
         }
         let admitted: BTreeSet<String> = jobs

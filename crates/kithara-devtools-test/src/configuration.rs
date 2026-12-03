@@ -10,7 +10,7 @@ use super::{
     request::TestRequest,
     resolve::runner_passthrough,
     selection::select_lane,
-    unit_graph::cargo_test_command,
+    unit_graph::{cargo_test_command, graph_command},
 };
 
 /// The resolution shared with a native `just test run` invocation.
@@ -85,17 +85,26 @@ impl Configuration {
         Ok(command)
     }
 
-    /// Resolve the Cargo graph for the same runner request and optional target flags.
-    ///
-    /// # Errors
-    /// Returns Cargo diagnostics on failure or rejects a malformed graph.
-    pub fn graph(&self, root: &Path, cargo: &Path, targets: &[String]) -> Result<UnitGraph> {
-        let mut command = self.cargo_build(root, cargo, targets);
-        command.args(["--unit-graph", "-Z", "unstable-options"]);
-        UnitGraph::from_command(command)
+    delegate::delegate! {
+        to self {
+            /// Resolve the Cargo graph for the same runner request and optional target flags.
+            ///
+            /// # Errors
+            /// Returns Cargo diagnostics on failure or rejects a malformed graph.
+            #[expr(UnitGraph::from_command($))]
+            #[call(graph_command)]
+            pub fn graph(&self, root: &Path, cargo: &Path, targets: &[String]) -> Result<UnitGraph>;
+
+            /// Renders the Cargo unit-graph command for this configuration.
+            /// Native rustc wrappers are disabled for graph introspection.
+            #[must_use]
+            #[expr(graph_command($))]
+            #[call(cargo_build)]
+            pub fn graph_command(&self, root: &Path, cargo: &Path, targets: &[String]) -> Command;
+        }
     }
 
-    /// Renders the locked Cargo build shared by native artifacts and unit graphs.
+    /// Renders a locked native Cargo build with the lane's environment.
     #[must_use]
     pub fn cargo_build(&self, root: &Path, cargo: &Path, targets: &[String]) -> Command {
         let options;
@@ -308,7 +317,7 @@ mod tests {
             "test(=one)",
         ]
         .map(str::to_owned);
-        let query = Configuration::resolve(
+        let mut query = Configuration::resolve(
             &project,
             &root,
             &args,
@@ -316,6 +325,14 @@ mod tests {
             test_targets_for_platform,
         )
         .unwrap();
+        let wrappers = [
+            ("RUSTC_WRAPPER", "native-cache-wrapper"),
+            ("RUSTC_WORKSPACE_WRAPPER", "native-workspace-wrapper"),
+        ];
+        query
+            .lane
+            .env
+            .extend(wrappers.map(|(key, value)| (key.to_owned(), value.to_owned())));
         assert_eq!(query.lane().cargo.packages, ["kithara-devtools-test"]);
         let requested = query.lane.cargo_args("--profile", false);
         let command = query.cargo_build(&root, Path::new("nightly-cargo"), &[]);
@@ -327,9 +344,15 @@ mod tests {
         expected.extend(requested.iter().map(String::as_str));
         assert_eq!(actual, expected);
         assert_eq!(command.get_current_dir(), Some(root.as_path()));
-        for key in ["RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER"] {
+        let graph = query.graph_command(&root, Path::new("nightly-cargo"), &[]);
+        for (key, value) in wrappers {
             assert!(
                 command
+                    .get_envs()
+                    .any(|(name, actual)| name == key && actual == Some(OsStr::new(value)))
+            );
+            assert!(
+                graph
                     .get_envs()
                     .any(|(name, value)| name == key && value.is_some_and(OsStr::is_empty))
             );

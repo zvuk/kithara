@@ -1283,6 +1283,96 @@
   just release crates --dry-run
     CARGO_BUILD_JOBS=2
     RUSTUP_TOOLCHAIN=1.100.0
+# deep-affected-parity / bench
+  <require os> linux
+  <require tools> cargo just rustup kache python3
+  rustup toolchain list
+    RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=affected-native-parity -- --ignored --exact
+    CARGO_BUILD_JOBS=2
+    RUSTUP_TOOLCHAIN=1.100.0
+  python3 <root>/xtask/tests/fixtures/affected-replay.py --repository <root> --output <root>/.ci-artifacts/affected/replay
+    RUSTUP_TOOLCHAIN=1.100.0
+# deep-affected-parity / branch
+  <require os> linux
+  <require tools> cargo just rustup kache python3
+  rustup toolchain list
+    RUSTUP_TOOLCHAIN=1.100.0
+  just test run --draft --lane=affected-native-parity -- --ignored --exact
+    CARGO_BUILD_JOBS=2
+    RUSTUP_TOOLCHAIN=1.100.0
+  python3 <root>/xtask/tests/fixtures/affected-replay.py --repository <root> --output <root>/.ci-artifacts/affected/replay
+    RUSTUP_TOOLCHAIN=1.100.0
+# deep-affected-parity / platforms
+  <require os> linux
+  <require tools> cargo just rustup kache python3
+  rustup toolchain list
+    RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=affected-native-parity -- --ignored --exact
+    CARGO_BUILD_JOBS=2
+    RUSTUP_TOOLCHAIN=1.100.0
+  python3 <root>/xtask/tests/fixtures/affected-replay.py --repository <root> --output <root>/.ci-artifacts/affected/replay
+    RUSTUP_TOOLCHAIN=1.100.0
+# deep-affected-parity / merge-request
+  <require os> linux
+  <require tools> cargo just rustup kache python3
+  rustup toolchain list
+    RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=affected-native-parity -- --ignored --exact
+    CARGO_BUILD_JOBS=2
+    RUSTUP_TOOLCHAIN=1.100.0
+  python3 <root>/xtask/tests/fixtures/affected-replay.py --repository <root> --output <root>/.ci-artifacts/affected/replay
+    RUSTUP_TOOLCHAIN=1.100.0
+# deep-affected-parity / quarantine
+  <require os> linux
+  <require tools> cargo just rustup kache python3
+  rustup toolchain list
+    RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=affected-native-parity -- --ignored --exact
+    CARGO_BUILD_JOBS=2
+    RUSTUP_TOOLCHAIN=1.100.0
+  python3 <root>/xtask/tests/fixtures/affected-replay.py --repository <root> --output <root>/.ci-artifacts/affected/replay
+    RUSTUP_TOOLCHAIN=1.100.0
+# deep-affected-parity / main
+  <require os> linux
+  <require tools> cargo just rustup kache python3
+  rustup toolchain list
+    RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=affected-native-parity -- --ignored --exact
+    CARGO_BUILD_JOBS=2
+    RUSTUP_TOOLCHAIN=1.100.0
+  python3 <root>/xtask/tests/fixtures/affected-replay.py --repository <root> --output <root>/.ci-artifacts/affected/replay
+    RUSTUP_TOOLCHAIN=1.100.0
+# deep-affected-parity / nightly
+  <require os> linux
+  <require tools> cargo just rustup kache python3
+  rustup toolchain list
+    RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=affected-native-parity -- --ignored --exact
+    CARGO_BUILD_JOBS=2
+    RUSTUP_TOOLCHAIN=1.100.0
+  python3 <root>/xtask/tests/fixtures/affected-replay.py --repository <root> --output <root>/.ci-artifacts/affected/replay
+    RUSTUP_TOOLCHAIN=1.100.0
+# deep-affected-parity / weekly
+  <require os> linux
+  <require tools> cargo just rustup kache python3
+  rustup toolchain list
+    RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=affected-native-parity -- --ignored --exact
+    CARGO_BUILD_JOBS=2
+    RUSTUP_TOOLCHAIN=1.100.0
+  python3 <root>/xtask/tests/fixtures/affected-replay.py --repository <root> --output <root>/.ci-artifacts/affected/replay
+    RUSTUP_TOOLCHAIN=1.100.0
+# deep-affected-parity / release
+  <require os> linux
+  <require tools> cargo just rustup kache python3
+  rustup toolchain list
+    RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=affected-native-parity -- --ignored --exact
+    CARGO_BUILD_JOBS=2
+    RUSTUP_TOOLCHAIN=1.100.0
+  python3 <root>/xtask/tests/fixtures/affected-replay.py --repository <root> --output <root>/.ci-artifacts/affected/replay
+    RUSTUP_TOOLCHAIN=1.100.0
 # deep-bench / bench
   <require os> linux macos
   <require tools> cargo just

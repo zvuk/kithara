@@ -24,12 +24,11 @@ client-wreq = ["kithara/client-wreq"]
 flash = ["kithara/flash"]
 
 [dependencies]
-kithara = { workspace = true, features = ["audio", "decode", "analysis", "analysis-waveform", "analysis-beat", "play", "file", "hls", "download", "platform", "bufpool", "resampler", "resample-rubato", "stretch-identity", "client-reqwest", "tls-rustls"] }
+kithara = { workspace = true, features = ["audio", "decode", "analysis", "analysis-waveform", "analysis-beat", "play", "file", "hls", "download", "platform", "signal", "bufpool", "resampler", "resample-rubato", "stretch-identity", "client-reqwest", "tls-rustls"] }
 
 clap = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-signal-hook = { workspace = true }
 tempfile = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }

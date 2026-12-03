@@ -636,6 +636,89 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_configuration_graph_preserves_its_typed_build_and_environment() -> Result<()> {
+        let root = crate::testing::workspace::root();
+        let mut ext = KitharaExt::load(&root)?;
+        for lane in ext.ci.lanes.values_mut() {
+            lane.os.clear();
+            if let Some(semantics) = &mut lane.semantics {
+                semantics
+                    .capabilities
+                    .retain(|capability| !capability.starts_with("arch:"));
+            }
+        }
+        let pins = CiPins::load(&root.join(&ext.ci.pins))?;
+        let project = ProjectConfig::load(&root)?;
+        let cargo = Path::new("graph-cargo");
+        let mut checked = BTreeSet::new();
+        for kind in PipelineKind::value_variants() {
+            for entry in
+                configurations(&root, &project, &ext.ci, &pins, Some(*kind), true)?.into_values()
+            {
+                let Some(query) = entry.test else { continue };
+                let graph = Invocation::from_command(&query.graph_command(&root, cargo, &[]));
+                let native = Invocation::from_command(&query.command(None, &root)?);
+                let nextest = matches!(query.lane().runner, TestRunner::Nextest(_));
+                let mut arguments = native.args.iter().skip(if nextest { 2 } else { 1 });
+                let mut expected = vec![
+                    "test".to_owned(),
+                    "--no-run".to_owned(),
+                    "--locked".to_owned(),
+                ];
+                while let Some(argument) = arguments.next() {
+                    let (name, value) = argument
+                        .split_once('=')
+                        .map_or((argument.as_str(), None), |(name, value)| {
+                            (name, Some(value))
+                        });
+                    match name {
+                        "--cargo-profile" => {
+                            expected.push("--profile".to_owned());
+                            expected.push(
+                                value.map_or_else(
+                                    || arguments.next().unwrap().clone(),
+                                    str::to_owned,
+                                ),
+                            );
+                        }
+                        "-E" | "--filterset" | "--test-threads" | "--retries" => {
+                            if value.is_none() {
+                                arguments.next();
+                            }
+                        }
+                        "--profile" | "-P" if nextest => {
+                            if value.is_none() {
+                                arguments.next();
+                            }
+                        }
+                        "--ignore-default-filter" | "--timings" | "--locked" => {}
+                        "--" => break,
+                        _ => expected.push(argument.clone()),
+                    }
+                }
+                expected.extend([
+                    "--unit-graph".to_owned(),
+                    "-Z".to_owned(),
+                    "unstable-options".to_owned(),
+                ]);
+                assert_eq!(graph.args, expected, "{} / {}", kind.name(), entry.name);
+                assert_eq!(graph.program, cargo.to_string_lossy());
+                assert_eq!(graph.cwd, root.to_string_lossy());
+                let mut environment = query.lane().env.clone();
+                environment.insert("RUSTC_WRAPPER".to_owned(), String::new());
+                environment.insert("RUSTC_WORKSPACE_WRAPPER".to_owned(), String::new());
+                assert_eq!(graph.env, environment, "{} / {}", kind.name(), entry.name);
+                checked.insert(entry.name);
+            }
+        }
+        assert!(
+            checked.len() > 1,
+            "the matrix must contain distinct configurations"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn changing_one_test_lane_profile_changes_only_its_rendered_configuration() {
         let root = crate::testing::workspace::root();
         let mut ext = KitharaExt::load(&root).unwrap();
@@ -799,18 +882,61 @@ mod tests {
         Ok(())
     }
 
+    fn save_native_artifact_evidence(path: &Path, output: &[u8]) -> Result<()> {
+        let mut artifacts = Vec::new();
+        for line in output
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+        {
+            let message: serde_json::Value = serde_json::from_slice(line)?;
+            if message["reason"] == "compiler-artifact" {
+                artifacts.extend_from_slice(line);
+                artifacts.push(b'\n');
+            }
+        }
+        fs::write(path, artifacts)?;
+        Ok(())
+    }
+
     #[test]
-    #[ignore = "manual: just test run -p xtask --flash=off --net-backend=none --run-ignored=only -E 'test(=affected::command::tests::native_configurations_match_stable_artifacts)'"]
+    fn native_artifact_evidence_excludes_build_script_environment_and_diagnostics() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("artifacts.jsonl");
+        let artifact = r#"{ "reason": "compiler-artifact", "package_id": "subject" }"#;
+        let input = [
+            r#"{"reason":"build-script-executed","env":[["PRIVATE","private"]]}"#,
+            artifact,
+            r#"{"reason":"compiler-message","message":{"rendered":"private"}}"#,
+        ]
+        .join("\n");
+        save_native_artifact_evidence(&path, input.as_bytes())?;
+        assert_eq!(fs::read_to_string(path)?, format!("{artifact}\n"));
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "manual: just test run --lane=affected-native-parity -- --ignored --exact"]
     fn native_configurations_match_stable_artifacts() -> Result<()> {
         let root = crate::testing::workspace::root();
         let ext = KitharaExt::load(&root)?;
         let pins = CiPins::load(&root.join(&ext.ci.pins))?;
         let project = ProjectConfig::load(&root)?;
+        let started = std::time::Instant::now();
+        let directory = root.join(".ci-artifacts/affected");
+        fs::create_dir_all(&directory)?;
+        let mut results = Vec::new();
         let mut seen = Vec::new();
         let mut failures = Vec::new();
-        for kind in PipelineKind::value_variants() {
+        'configurations: for kind in PipelineKind::value_variants() {
             let catalog = configurations(&root, &project, &ext.ci, &pins, Some(*kind), true)?;
-            for entry in catalog.into_values() {
+            let mut entries = catalog.into_values().collect::<Vec<_>>();
+            entries.sort_by_key(|entry| {
+                entry
+                    .test
+                    .as_ref()
+                    .is_some_and(|query| query.lane().cargo.workspace)
+            });
+            for entry in entries {
                 let Some(query) = entry.test.filter(|_| entry.native_graph_reason.is_none()) else {
                     continue;
                 };
@@ -833,17 +959,85 @@ mod tests {
                             .arg("--message-format=json"),
                         "compile native Cargo test artifacts",
                     )?;
-                    graph.verify_artifacts(&artifact)
-                };
-                match compare() {
-                    Ok(()) => {
-                        tracing::info!(configuration = %name, "Cargo artifacts match the graph");
+                    if let Err(error) = graph.verify_artifacts(&artifact) {
+                        return Err(
+                            match save_native_artifact_evidence(
+                                &directory.join("mismatch-artifacts.jsonl"),
+                                &artifact,
+                            ) {
+                                Ok(()) => error,
+                                Err(failure) => error.context(format!(
+                                    "save native artifact diagnostics: {failure}"
+                                )),
+                            },
+                        );
                     }
-                    Err(error) => failures.push(format!("{name}: {error:#}")),
+                    Ok(())
+                };
+                let configuration_started = std::time::Instant::now();
+                let result = compare();
+                let seconds = configuration_started.elapsed().as_secs_f64();
+                let error = result.err().map(|error| format!("{error:#}"));
+                let failed = error.is_some();
+                eprintln!(
+                    "{name}: {seconds:.3}s, {}",
+                    error.as_deref().unwrap_or("passed")
+                );
+                results.push(
+                    serde_json::json!({"configuration": name, "seconds": seconds, "error": error}),
+                );
+                if let Some(error) = error {
+                    failures.push(format!("{name}: {error}"));
                 }
                 seen.push(query);
+                if failed {
+                    break 'configurations;
+                }
             }
         }
+        let identity = ["GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "CI_JOB_ID"]
+            .map(|name| (name, env::var(name).ok()))
+            .into_iter()
+            .collect::<BTreeMap<_, _>>();
+        let mut tools = BTreeMap::new();
+        for (role, pin, program) in [
+            ("graph_cargo", pins.nightly_toolchain.as_str(), "cargo"),
+            ("native_cargo", pins.stable_toolchain.as_str(), "cargo"),
+            ("native_rustc", pins.stable_toolchain.as_str(), "rustc"),
+        ] {
+            let path = checked(
+                Command::new("rustup").args(["which", "--toolchain", pin, program]),
+                "locate qualification tool",
+            )?;
+            let path = String::from_utf8(path)?;
+            let path = Path::new(path.trim());
+            let version = checked(
+                Command::new(path).arg("-vV").env("RUSTUP_TOOLCHAIN", pin),
+                "identify qualification tool",
+            )?;
+            tools.insert(
+                role,
+                serde_json::json!({
+                    "toolchain": pin,
+                    "version": String::from_utf8(version)?,
+                    "sha256": hex::encode(<sha2::Sha256 as sha2::Digest>::digest(fs::read(path)?)),
+                }),
+            );
+        }
+        fs::write(
+            directory.join("native.json"),
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "head": revisions::required_git(&root, &["rev-parse", "HEAD"])?.trim(),
+                "os": OS, "arch": ARCH,
+                "stable_toolchain": pins.stable_toolchain,
+                "nightly_toolchain": pins.nightly_toolchain,
+                "identity": identity,
+            "tools": tools,
+                "seconds": started.elapsed().as_secs_f64(),
+                "configurations": results,
+                "failures": failures,
+            }))?,
+        )?;
         ensure!(
             !seen.is_empty(),
             "no native Cargo configurations were checked"

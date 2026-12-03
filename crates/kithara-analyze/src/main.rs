@@ -1,9 +1,11 @@
 use std::{io, io::Error, process::ExitCode};
 
 use clap::Parser;
-use kithara::platform::{CancelScope, thread, tokio::runtime::Builder};
+use kithara::platform::{
+    CancelScope,
+    tokio::{pin, runtime::Builder, select, signal},
+};
 use kithara_analyze::{Args, Batch, RunError};
-use signal_hook::{consts::SIGINT, iterator::Signals};
 use tracing::{Level, error};
 
 fn main() -> ExitCode {
@@ -29,20 +31,21 @@ fn run() -> Result<ExitCode, RunError> {
     };
     let runtime = Builder::new_multi_thread().enable_all().build()?;
     let scope = CancelScope::new(None);
-    let mut signals = Signals::new([SIGINT])?;
-    let shutdown = signals.handle();
-    let interrupt = scope.token();
-    let signal_thread = thread::spawn_named("analyze-sigint", move || {
-        if signals.forever().next().is_some() {
-            interrupt.cancel();
+    let result = runtime.block_on(async {
+        let work = batch.run(scope.token(), io::stdout());
+        pin!(work);
+        select! {
+            biased;
+            interrupt = signal::ctrl_c() => {
+                scope.cancel();
+                let result = work.await;
+                interrupt?;
+                result
+            }
+            result = &mut work => result,
         }
     });
-    let result = runtime.block_on(batch.run(scope.token(), io::stdout()));
     scope.cancel();
-    shutdown.close();
-    signal_thread
-        .join()
-        .map_err(|_| Error::other("SIGINT thread panicked"))?;
     let (success, _) = result?;
     Ok(if success {
         ExitCode::SUCCESS

@@ -183,6 +183,67 @@ fn plan_changes_reaches_transitive_build_and_dev_inputs() -> Result<()> {
 }
 
 #[test]
+fn a_test_source_and_a_member_manifest_select_the_owning_tests() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let path = "top/tests/case.rs";
+    fs::write(fixture.root.join(path), "#[test]\nfn changed_case() {}\n")?;
+    assert_top_only(&fixture.plan(path, &fixture.named)?, path);
+    let path = "top/Cargo.toml";
+    let mut manifest = fs::OpenOptions::new()
+        .append(true)
+        .open(fixture.root.join(path))?;
+    writeln!(manifest, "[features]\ndefault = [\"extra\"]\nextra = []")?;
+    assert_top_only(&fixture.plan(path, &fixture.named)?, path);
+    Ok(())
+}
+
+#[test]
+fn changing_the_renderer_source_requires_full_without_building_another_renderer() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let path = "xtask/src/main.rs";
+    fs::write(
+        fixture.root.join(path),
+        "compile_error!(\"the planner must not build the renderer\"); fn main() {}\n",
+    )?;
+    let entries = fixture.plan(path, &fixture.named)?;
+    assert_eq!(entries.len(), 2);
+    for entry in entries {
+        assert!(matches!(entry.decision, Decision::Full));
+        assert_eq!(entry.reason, format!("runner source changed: {path}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_lane_configuration_change_makes_only_its_rendered_entry_full() -> Result<()> {
+    let mut fixture = Fixture::new()?;
+    let path = ".config/xtask.toml";
+    let edited = CONFIG.replace(
+        "[test.lanes.top]",
+        "[test.lanes.top]\ncargo.profile = \"dev\"",
+    );
+    fs::write(fixture.root.join(path), edited)?;
+    let project = ProjectConfig::load(&fixture.root)?;
+    let ext = KitharaExt::load(&fixture.root)?;
+    fixture.catalog = configurations(
+        &fixture.root,
+        &project,
+        &ext.ci,
+        &fixture.pins,
+        Some(PipelineKind::Main),
+        true,
+    )?;
+    let entries = fixture.plan(path, &fixture.named)?;
+    let [independent, top] = entries.as_slice() else {
+        panic!("expected two configurations")
+    };
+    assert!(matches!(independent.decision, Decision::Skip));
+    assert!(matches!(top.decision, Decision::Full));
+    assert_eq!(top.reason, format!("rendered command changed: {path}"));
+    Ok(())
+}
+
+#[test]
 fn a_lockfile_edit_without_a_graph_change_still_runs_declared_readers() -> Result<()> {
     let fixture = Fixture::new()?;
     let mut lock = fs::OpenOptions::new()

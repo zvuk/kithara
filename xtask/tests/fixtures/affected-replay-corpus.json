@@ -1,0 +1,166 @@
+{
+  "comparison": "Merged tree against its first parent",
+  "production_main": "2b1ef20e808dfebeab811eeb5a9ed294ac484f3f",
+  "records": [
+    {
+      "base": "f12e6b2da4b15d29eac9a5e6024423acc63e8aaa",
+      "changed_path_count": 4,
+      "changed_path_receipt_sha256": "12be941334b449a3f0edbd541e213210164b32a3208e9fdcefe6f368f6cb6363",
+      "head": "2b1ef20e808dfebeab811eeb5a9ed294ac484f3f",
+      "pr": 1095,
+      "subject": "feat(test): extend platform declarations to four target OSes (#1095)"
+    },
+    {
+      "base": "63ed90708eeb1b51434252f83aec32a434f8b447",
+      "changed_path_count": 24,
+      "changed_path_receipt_sha256": "e3f14a2ac2dffcc5e150f755ddcea796a86dd43acfd8a43194c4d5a960206532",
+      "head": "f12e6b2da4b15d29eac9a5e6024423acc63e8aaa",
+      "pr": 1057,
+      "subject": "test(effects,bench): restore crossover EQ acceptance coverage and shipping bench lanes (#1057)"
+    },
+    {
+      "base": "487e12a35600a79745071ee69d153e624c68c1d2",
+      "changed_path_count": 5,
+      "changed_path_receipt_sha256": "57d48767f3290712459844b9974a8bb45538945a8d3b70fe3df8bd7a71012c2c",
+      "head": "63ed90708eeb1b51434252f83aec32a434f8b447",
+      "pr": 1070,
+      "subject": "perf(build-cache): enable hermetic build scripts and align test profiles (#1070)"
+    },
+    {
+      "base": "7e0fa460ef3a263046530d55617c8bc1fe8f2d1c",
+      "changed_path_count": 53,
+      "changed_path_receipt_sha256": "e27ba159429343bf8cbdda6571ec03c8fa5fc21ae55881892268a09a1173cded",
+      "head": "487e12a35600a79745071ee69d153e624c68c1d2",
+      "pr": 1048,
+      "subject": "feat(analysis): read a track's served analysis document in the queue (#1048)"
+    },
+    {
+      "base": "fe06d53dcfb6b1c743cca10b014510b85b3b5079",
+      "changed_path_count": 31,
+      "changed_path_receipt_sha256": "e20fec62f7f0afa20d2448c6019232c07e02258d2b7040c54f62285259cb1a5d",
+      "head": "7e0fa460ef3a263046530d55617c8bc1fe8f2d1c",
+      "pr": 1080,
+      "subject": "perf(warp): trim per-quantum renderer overhead and split flash tests (#1080)"
+    },
+    {
+      "base": "96d74282c2b0938a8526043dcce23bfcb8f65d3d",
+      "changed_path_count": 1,
+      "changed_path_receipt_sha256": "7a8635bf531cf8e9caa89fbe6fa3a6ec4a8898009cc31873179ff599c261f355",
+      "head": "fe06d53dcfb6b1c743cca10b014510b85b3b5079",
+      "pr": 1093,
+      "subject": "feat(devtools-arch): enforce subject sentence in tests/crates READMEs (#1093)"
+    },
+    {
+      "base": "ad37ecfb55616d3f8ad097d09a5873d244dda251",
+      "changed_path_count": 1,
+      "changed_path_receipt_sha256": "28bfdc1d0bc69462c394ee447023a57b737123b2f5cce19ef886663d264aa603",
+      "head": "96d74282c2b0938a8526043dcce23bfcb8f65d3d",
+      "pr": 1092,
+      "subject": "test(xtask): judge the Android product by its analysis engine features (#1092)"
+    },
+    {
+      "base": "7a66450a0dc35d4610e3707091d677deca4175de",
+      "changed_path_count": 13,
+      "changed_path_receipt_sha256": "72368d5d473b31ddb36b0a5218b6eb842707c047148f6cecbe6e3f95e4eaa9f7",
+      "head": "ad37ecfb55616d3f8ad097d09a5873d244dda251",
+      "pr": 1064,
+      "subject": "fix(fixtures): quote AES-128 key URI and key long HLS bundles by encoder version (#1064)"
+    },
+    {
+      "base": "5993d3f1bd87dbdd2ac4e764a0e781f8e5cc794f",
+      "changed_path_count": 4,
+      "changed_path_receipt_sha256": "f78bbcb4857742487f5a3c7c4bd1f506a221098e97ac5ab03c103605623df1aa",
+      "head": "7a66450a0dc35d4610e3707091d677deca4175de",
+      "pr": 1083,
+      "subject": "fix(storage,assets): clear uncommitted availability on discard and drop redundant POSIX msync (#1083)"
+    },
+    {
+      "base": "b209651cc74c6a75170cca60f3237cb6ae7cd700",
+      "changed_path_count": 33,
+      "changed_path_receipt_sha256": "772bb5a848610e55d2cd307108c557286f48d8a79934745aa0638026a922aa07",
+      "head": "5993d3f1bd87dbdd2ac4e764a0e781f8e5cc794f",
+      "pr": 1087,
+      "subject": "test(host): split host integration tests by subject (#1087)"
+    },
+    {
+      "base": "3e7ca9e15bf43936770c1b2539f3a5604cb193de",
+      "changed_path_count": 2,
+      "changed_path_receipt_sha256": "ddcf7a462ce66e1bfa74027b833b8fb6819594c00244b129acd16df7a347b4d6",
+      "head": "b209651cc74c6a75170cca60f3237cb6ae7cd700",
+      "pr": 1091,
+      "subject": "fix(ci): invoke xtask directly in host.yml without ci-bootstrap kache gate (#1091)"
+    },
+    {
+      "base": "cf2a09c7571a47a697e8b8466d67e726c19d4719",
+      "changed_path_count": 74,
+      "changed_path_receipt_sha256": "2a99cec4f507b82fb0f2be0a81bfbb78c75185c9c355ed60e46b878108809773",
+      "head": "3e7ca9e15bf43936770c1b2539f3a5604cb193de",
+      "pr": 1076,
+      "subject": "test(test-macros): declare case conditions as case options (#1076)"
+    },
+    {
+      "base": "d9a6a310070410635b6b16f82e2a22914bf5b9d9",
+      "changed_path_count": 718,
+      "changed_path_receipt_sha256": "fa1455f24a2ed5e80524d50c0157b75e4ea3ff6ae490e2452a04cf7cfe4fc976",
+      "head": "cf2a09c7571a47a697e8b8466d67e726c19d4719",
+      "pr": 1069,
+      "subject": "refactor(devtools): split kithara-devtools into parallel crates (#1069)"
+    },
+    {
+      "base": "f90a17c372e4af58e9dc79d49166c813f5037497",
+      "changed_path_count": 6,
+      "changed_path_receipt_sha256": "474b862a8d8743d0985b1fa8af8f0d67af29525eb0cb575ef26a3dc920ea3cb8",
+      "head": "d9a6a310070410635b6b16f82e2a22914bf5b9d9",
+      "pr": 1090,
+      "subject": "fix(ci): declare RUSTC_WRAPPER=kache in CI image env and stop re-spawning cancelled bridge pipelines (#1090)"
+    },
+    {
+      "base": "4cebf827c6dd9dd11591720f0950e0dca34ba240",
+      "changed_path_count": 2,
+      "changed_path_receipt_sha256": "045f2c60469b7d67a05a5dbf5cb071600363ad928a11431697bafb0bec8d4d7d",
+      "head": "f90a17c372e4af58e9dc79d49166c813f5037497",
+      "pr": 1082,
+      "subject": "fix(devtools): keep scan source generations and digests coherent (#1082)"
+    },
+    {
+      "base": "49c7594ca4907b0cc2e7d8f951361d9cc2b7c5b8",
+      "changed_path_count": 26,
+      "changed_path_receipt_sha256": "8d0df2a9e9e8e7c0252687feca8084aa5cd0572e1d1e03b7bc6573e18b6a613c",
+      "head": "4cebf827c6dd9dd11591720f0950e0dca34ba240",
+      "pr": 1084,
+      "subject": "feat(ui): render scrolling waveform bars and marks via device-pixel strips (#1084)"
+    },
+    {
+      "base": "974e888185daa52624a65e6ecb726baaf4e1ecaf",
+      "changed_path_count": 6,
+      "changed_path_receipt_sha256": "0bca54a6b5fa86042e300c564d3030baf98a1996df0512ae5802aac5e37b3d7f",
+      "head": "49c7594ca4907b0cc2e7d8f951361d9cc2b7c5b8",
+      "pr": 1074,
+      "subject": "test(app,host): bind starvation and EOF provenance to real media boundaries (#1074)"
+    },
+    {
+      "base": "035458797a0519a7f82098f6e0e379405eca3900",
+      "changed_path_count": 66,
+      "changed_path_receipt_sha256": "51582caa02646e3b50dd14433979ad3ce5d681f02372af804bbfc67f9a8d73b5",
+      "head": "974e888185daa52624a65e6ecb726baaf4e1ecaf",
+      "pr": 1068,
+      "subject": "build(ci,deps): pin Rust 1.100.0 and add mimalloc benchmark pilot (#1068)"
+    },
+    {
+      "base": "5a5018de6f787e79d5c908f3091b0a829287be46",
+      "changed_path_count": 6,
+      "changed_path_receipt_sha256": "c0d80d8713e5545116277ed02975bbc4381c37f7de101e94ead884917cd0bc04",
+      "head": "035458797a0519a7f82098f6e0e379405eca3900",
+      "pr": 1089,
+      "subject": "fix(audio,warp,decode): eliminate host-rate-change underrun under load and rtsan (#1089)"
+    },
+    {
+      "base": "0742fd5b54aadd8adbe228173855a9fb30917a8c",
+      "changed_path_count": 10,
+      "changed_path_receipt_sha256": "60942d548fbab4895145cd4303f966cc3ee6c7fc8a51a455a14c5ebc9655dbcd",
+      "head": "5a5018de6f787e79d5c908f3091b0a829287be46",
+      "pr": 1077,
+      "subject": "fix(test-utils,queue,integration): check post-wakeup progress in HangDetector and offline render loops (#1077)"
+    }
+  ]
+}
