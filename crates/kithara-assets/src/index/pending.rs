@@ -710,6 +710,13 @@ mod tests {
             let (follower_reader, follower_lease, follower_writer) = follower.into();
             assert!(follower_writer.is_none());
 
+            assert_eq!(follower_lease.declared_len(), None);
+            assert_eq!(first_epoch.declare_len(6).current(), Some(true));
+            assert_eq!(follower_lease.declared_len(), Some(6));
+            assert_eq!(first_epoch.declare_len(7).current(), Some(false));
+            assert_eq!(follower_reader.len(), None);
+            assert!(!follower_reader.contains_range(0..6));
+
             first_epoch
                 .write_at(0, b"old")
                 .current()
@@ -721,6 +728,10 @@ mod tests {
                 .expect("surviving follower takes writer ownership");
             let next_epoch = next_writer.epoch();
 
+            assert_eq!(first_epoch.declare_len(8).current(), None);
+            assert_eq!(next_epoch.declare_len(6).current(), Some(true));
+            assert_eq!(next_epoch.declare_len(8).current(), Some(false));
+            assert_eq!(follower_lease.declared_len(), Some(6));
             assert!(
                 first_epoch.write_at(3, b"stale").current().is_none(),
                 "old epoch write must be stale after handoff"
