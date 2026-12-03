@@ -81,7 +81,6 @@ where
         self.rebuild_queue(from_seg, None);
     }
 
-    #[kithara::probe]
     pub(in crate::variant) fn rebuild_queue(&self, from_seg: u32, probe_seg: Option<u32>) {
         let segs_len = self.num_segments();
         let init = self
@@ -93,10 +92,24 @@ where
             .map(PlannedFetch::Segment)
             .into_iter();
         let tail = (from_seg..segs_len).map(PlannedFetch::Segment);
-        self.flow
-            .queue
-            .lock()
-            .replace_with(init.chain(probe).chain(tail));
+        let plan = init.chain(probe).chain(tail);
+        let pending = |planned: &PlannedFetch| match *planned {
+            PlannedFetch::Init => self.needs_init_fetch(),
+            PlannedFetch::Segment(segment) => !self.segment_loaded(segment),
+        };
+        let mut queue = self.flow.queue.lock();
+        if queue
+            .iter()
+            .copied()
+            .filter(pending)
+            .eq(plan.clone().filter(pending))
+        {
+            queue.supersede();
+            return;
+        }
+        queue.replace_with(plan);
+        drop(queue);
+        kithara::probe_event!(rebuild_queue);
         debug!(
             variant = self.variant,
             from_seg, probe_seg, segs_len, "fetch plan rebuilt"

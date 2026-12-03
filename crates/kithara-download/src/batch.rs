@@ -242,6 +242,6 @@ fn deliver_cancelled_with_event(internal: InternalCmd, peer_cancel: &CancelToken
         bytes_transferred = 0_u64,
         was_in_flight = false
     );
-    publish_cancelled(bus.as_ref(), request_id, reason, 0);
     deliver_cancelled(internal.response, internal.cmd);
+    publish_cancelled(bus.as_ref(), request_id, reason, 0);
 }

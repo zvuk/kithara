@@ -22,7 +22,7 @@ use kithara_events::{Envelope, EventBus, EventReceiver};
 use kithara_net::{Headers as ResponseHeaders, HttpClient, NetError as FetchError, NetOptions};
 use kithara_platform::{
     CancelToken,
-    sync::{Arc, Condvar, Mutex, Notify},
+    sync::{Arc, Condvar, CondvarGate, Mutex, Notify, WaitGate},
     thread,
     time::{self, Duration, Instant, WallInstant},
     tokio::task::{spawn as tokio_spawn, yield_now},
@@ -661,6 +661,89 @@ async fn streaming_completion_runs_off_the_async_runtime_thread() {
         completion_thread, runtime_thread,
         "streaming completion ran on the async runtime thread"
     );
+}
+
+#[kithara::test(native, tokio, timeout(Duration::from_secs(10)))]
+#[case::success(false, false)]
+#[case::failure(true, false)]
+#[case::cancelled(false, true)]
+async fn terminal_event_follows_streaming_settlement(
+    #[case] reject: bool,
+    #[case] cancelled: bool,
+) {
+    let app = Router::new().route(
+        "/segment",
+        get(|| async { ([("content-type", "text/html")], "segment") }),
+    );
+    let server = TestHttpServer::new(app).await;
+    let release = Arc::new(CondvarGate::<u64>::default());
+    let since = release.current();
+    let (entered, started) = kithara_platform::tokio::sync::oneshot::channel();
+    let (complete, completed) = kithara_platform::tokio::sync::oneshot::channel();
+    let cancel = CancelToken::never();
+    if cancelled {
+        cancel.cancel();
+    }
+    let command = FetchCmd::get(server.url("/segment"))
+        .cancel(cancel)
+        .maybe_validator(if reject {
+            Some(crate::reject_html_response)
+        } else {
+            None
+        })
+        .writer(Box::new(|_| Ok(())))
+        .on_complete(Box::new({
+            let release = Arc::clone(&release);
+            move |_, _, _| {
+                entered.send(()).expect("settlement entered");
+                assert!(release.wait_timeout(since, Duration::from_secs(5)));
+                complete.send(()).expect("settlement finished");
+            }
+        }))
+        .build();
+    let bus = EventBus::new(64);
+    let mut events = bus.subscribe();
+    let downloader = Downloader::new(test_config());
+    let _peer = downloader.register(
+        Arc::new(QueuedPeer {
+            cancel: CancelToken::never(),
+            cmds: Mutex::new(Some(vec![command])),
+            yielded: Notify::default(),
+        }),
+        Some(bus),
+    );
+    started.await.expect("settlement is running");
+    let premature = std::iter::from_fn(|| events.try_recv().ok()).any(|env| {
+        matches!(
+            env.event,
+            TestEvent::Downloader(
+                DownloaderEvent::RequestCompleted { .. }
+                    | DownloaderEvent::RequestFailed { .. }
+                    | DownloaderEvent::RequestCancelled { .. }
+            )
+        )
+    });
+    release.signal();
+    completed.await.expect("settlement completed");
+    assert!(!premature, "terminal event preceded streaming settlement");
+    loop {
+        let env = events.recv().await.expect("terminal event");
+        match env.event {
+            TestEvent::Downloader(DownloaderEvent::RequestCompleted { .. }) => {
+                assert!(!reject && !cancelled);
+                break;
+            }
+            TestEvent::Downloader(DownloaderEvent::RequestFailed { .. }) => {
+                assert!(reject && !cancelled);
+                break;
+            }
+            TestEvent::Downloader(DownloaderEvent::RequestCancelled { .. }) => {
+                assert!(cancelled);
+                break;
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Fetches that finish together must not each claim a blocking-pool thread:
@@ -1451,8 +1534,12 @@ impl Peer for TaggedPriorityPeer {
                         move |_bytes,
                               _headers: Option<&kithara_net::Headers>,
                               _err: Option<&kithara_net::NetError>| {
-                            let order = gate.complete();
-                            log.lock().push((tag, order));
+                            {
+                                let mut log = log.lock();
+                                let order = log.len();
+                                log.push((tag, order));
+                            }
+                            gate.complete();
                         },
                     ))
                     .build()

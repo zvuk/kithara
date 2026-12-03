@@ -110,7 +110,7 @@ pub(crate) async fn deliver(
         bus,
         cancellation,
     } = ctx;
-    let (bytes, headers, error) = match target {
+    let (bytes, headers, error, terminal) = match target {
         ResponseTarget::Channel(tx) => {
             let collected = match result {
                 Ok(resp) => {
@@ -141,40 +141,43 @@ pub(crate) async fn deliver(
                         if total > 0 {
                             abr.record_bandwidth(peer_id, total, elapsed, BandwidthSource::Network);
                         }
-                        if let Some(bus) = bus.as_ref() {
-                            bus.publish(DownloaderEvent::RequestCompleted {
-                                request_id,
-                                bytes_transferred: total,
-                                duration: elapsed,
-                                bandwidth_bps: bandwidth_bps(total, elapsed),
-                            });
-                        }
-                        (total, Some(headers), None)
+                        let event = DownloaderEvent::RequestCompleted {
+                            request_id,
+                            bytes_transferred: total,
+                            duration: elapsed,
+                            bandwidth_bps: bandwidth_bps(total, elapsed),
+                        };
+                        (total, Some(headers), None, Some(event))
                     }
                     Err(error) => {
-                        publish_failure_or_cancel(bus.as_ref(), request_id, &error, cancellation);
-                        (0, Some(headers), Some(error))
+                        let event = failure_or_cancel_event(request_id, &error, cancellation);
+                        (0, Some(headers), Some(error), Some(event))
                     }
                 }
             }
-            (Ok(resp), None) => (0, Some(resp.headers), None),
+            (Ok(resp), None) => (0, Some(resp.headers), None, None),
             (Err(error), _) => {
-                publish_failure_or_cancel(bus.as_ref(), request_id, &error, cancellation);
-                (0, None, Some(error))
+                let event = failure_or_cancel_event(request_id, &error, cancellation);
+                (0, None, Some(error), Some(event))
             }
         },
     };
-    on_complete_cb.map(move |cb| move || cb(bytes, headers.as_ref(), error.as_ref()))
+    (on_complete_cb.is_some() || (bus.is_some() && terminal.is_some())).then_some(move || {
+        if let Some(cb) = on_complete_cb {
+            cb(bytes, headers.as_ref(), error.as_ref());
+        }
+        if let (Some(bus), Some(event)) = (bus, terminal) {
+            bus.publish(event);
+        }
+    })
 }
 
-/// Publish `RequestFailed` (network error) or `RequestCancelled`
-/// (cancel token fired) depending on the error variant.
-fn publish_failure_or_cancel(
-    bus: Option<&EventBus>,
+/// Capture the terminal event before handing streaming settlement off.
+fn failure_or_cancel_event(
     request_id: RequestId,
     err: &NetError,
     cancellation: Cancellation<'_>,
-) {
+) -> DownloaderEvent {
     if matches!(err, NetError::Cancelled) {
         let reason = cancellation.reason();
         let bytes_transferred = 0_u64;
@@ -185,16 +188,18 @@ fn publish_failure_or_cancel(
             bytes_transferred,
             was_in_flight = true
         );
-        publish_cancelled(bus, request_id, reason, bytes_transferred);
+        DownloaderEvent::RequestCancelled {
+            request_id,
+            reason,
+            bytes_transferred,
+        }
     } else {
         let retryable = err.retryability() == Retryability::Transient;
         kithara::probe_event!(fail_request, request_id, retryable);
-        if let Some(bus) = bus {
-            bus.publish(DownloaderEvent::RequestFailed {
-                request_id,
-                retryable,
-                error: err.clone(),
-            });
+        DownloaderEvent::RequestFailed {
+            request_id,
+            retryable,
+            error: err.clone(),
         }
     }
 }

@@ -21,7 +21,7 @@ use kithara_stream::{
     AudioCodec, ContainerFormat, ReadOutcome, ReaderInput, ReaderProfile, ReaderWarmup,
     SourceError, SourcePhase, StreamError, VariantTransition, VariantTransitionId,
 };
-use kithara_test_utils::kithara;
+use kithara_test_utils::{kithara, test::usdt};
 use url::Url;
 
 use super::{DispatchTokens, SizeDemand, VariantParts, segment_placeholder_size};
@@ -3347,6 +3347,56 @@ async fn lookahead_registry_releases_completed_fetches_across_seeks() {
         "all segment bodies completed before seeking back"
     );
     assert!(lookahead.lock().is_empty());
+}
+
+#[kithara::test(tokio)]
+async fn unchanged_pending_tail_is_not_rebuilt_across_cached_seeks() {
+    let ctx = test_ctx(3);
+    let variant = make_var(0, 0, &[100; 3], &ctx);
+    variant.rebuild(&ctx, 0);
+    let session = active_session(&variant, &ctx, 0);
+    let mut commands = session.dispatch(&ctx, 3);
+    assert_eq!(commands.len(), 3);
+    for (index, command) in commands.iter_mut().enumerate() {
+        command.take_writer().expect("body writer")(&[9; 100]).expect("body bytes");
+        if index < 2 {
+            command.take_on_complete().expect("completion")(100, None, None);
+        }
+    }
+    assert!(!variant.segment_loaded(2));
+    assert!(matches!(
+        variant.wait_range(200..300, Some(Duration::ZERO)),
+        Ok(WaitOutcome::Ready)
+    ));
+    let trace = usdt::scope();
+    for from in [0, 1, 0] {
+        let revision = variant.flow.queue.revision();
+        variant.rebuild(&ctx, from);
+        assert_ne!(variant.flow.queue.revision(), revision);
+    }
+    assert_eq!(
+        trace.events_of("rebuild_queue").len(),
+        1,
+        "unchanged pending work must not be re-materialized for each seek"
+    );
+    let pending: Vec<_> = variant
+        .flow
+        .queue
+        .lock()
+        .iter()
+        .copied()
+        .filter(|planned| match *planned {
+            PlannedFetch::Init => true,
+            PlannedFetch::Segment(segment) => !variant.segment_loaded(segment),
+        })
+        .collect();
+    assert_eq!(pending, [PlannedFetch::Segment(2)]);
+    drop(commands);
+    assert_eq!(
+        session.dispatch(&ctx, 3).len(),
+        1,
+        "claim recovery remains planned"
+    );
 }
 
 /// A recoverably failed fetch re-enters the plan in plan order, not at the
