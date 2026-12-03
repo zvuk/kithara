@@ -3,6 +3,7 @@ mod cli;
 pub mod compare;
 mod evidence;
 mod gecko;
+pub mod host;
 mod lanes;
 mod list;
 mod matrix;

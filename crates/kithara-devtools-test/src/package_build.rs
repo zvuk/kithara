@@ -127,7 +127,7 @@ fn eligible_packages(
         Some("native Cargo runner")
     } else if request.narrow.is_some() || !supported_caller(&request.passthrough) {
         Some("manual filter or unsupported caller options")
-    } else if lane.cargo.lib || !lane.cargo.tests.is_empty() {
+    } else if lane.cargo.lib || !lane.cargo.bins.is_empty() || !lane.cargo.tests.is_empty() {
         Some("explicit Cargo target selectors are not qualified for package builds")
     } else if lane.features.iter().any(|feature| feature.contains('/')) {
         Some("package-qualified feature requests need additional proof")

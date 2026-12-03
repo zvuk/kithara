@@ -800,6 +800,7 @@ fn apple_platform_and_narrow_net_units_narrow_their_builds() {
         "kithara-queue-tests",
         "kithara-resampler",
         "kithara-test-utils",
+        "xtask",
     ] {
         assert!(
             apple.cargo.packages.iter().any(|pkg| pkg == required),
@@ -807,6 +808,7 @@ fn apple_platform_and_narrow_net_units_narrow_their_builds() {
             apple.cargo.packages
         );
     }
+    assert_eq!(apple.cargo.bins, ["xtask"]);
     for dropped_target in ["audio_heavy", "hls_heavy", "network", "network_manual"] {
         assert!(
             !apple.cargo.tests.iter().any(|test| test == dropped_target),

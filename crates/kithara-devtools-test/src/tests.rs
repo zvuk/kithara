@@ -1910,6 +1910,75 @@ fn platform_restriction_narrows_build_to_declaring_packages_and_targets() {
 }
 
 #[test]
+fn platform_restriction_narrows_declared_binary_unit_tests() {
+    let (temp, project) = narrowing_workspace();
+    let root = temp.path();
+    fs::create_dir_all(root.join("demo-suite/src/bin")).unwrap();
+    fs::write(
+        root.join("demo-suite/src/bin/observer.rs"),
+        "fn main() {}\n#[kithara::test(platform = android)]\nfn native_observation() {}\n",
+    )
+    .unwrap();
+    fs::write(root.join("demo-suite/src/bin/helper.rs"), "fn main() {}\n").unwrap();
+    let request =
+        request_of(&["--lane=platform-lane", "--platform=android", "--flash=off"]).unwrap();
+    let lane = requested_lane_for_workspace(
+        &project.test,
+        root,
+        "platform-lane",
+        &request,
+        test_targets_for_platform,
+    )
+    .expect("a platform lane can select binary, library and integration tests together");
+    let args = args_of(&lane.command(NextestAction::Run, &[]).unwrap());
+    assert_eq!(lane.cargo.packages, ["demo-net", "demo-suite"]);
+    assert!(args.contains(&"--lib".to_owned()), "{args:?}");
+    assert!(
+        args.windows(2).any(|pair| pair == ["--test", "suite"]),
+        "{args:?}"
+    );
+    assert!(
+        args.windows(2).any(|pair| pair == ["--bin", "observer"]),
+        "{args:?}"
+    );
+    assert!(!args.contains(&"helper".to_owned()), "{args:?}");
+    assert_eq!(filtersets(&args), ["test(/(^|::)platform_android_/)"]);
+}
+
+#[test]
+fn an_inactive_same_named_binary_cannot_expand_a_platform_build() {
+    let (temp, project) = narrowing_workspace();
+    let root = temp.path();
+    fs::create_dir_all(root.join("demo-suite/src/bin")).unwrap();
+    fs::write(
+        root.join("demo-suite/src/bin/observer.rs"),
+        "fn main() {}\n#[kithara::test(platform = android)]\nfn native_observation() {}\n",
+    )
+    .unwrap();
+    let manifest = root.join("demo-net/Cargo.toml");
+    let mut source = fs::read_to_string(&manifest).unwrap();
+    source.push_str(
+        "\n[[bin]]\nname = 'observer'\npath = 'src/observer.rs'\nrequired-features = ['client-native']\n",
+    );
+    fs::write(manifest, source).unwrap();
+    fs::write(root.join("demo-net/src/observer.rs"), "fn main() {}\n").unwrap();
+    let request =
+        request_of(&["--lane=platform-lane", "--platform=android", "--flash=off"]).unwrap();
+    let error = requested_lane_for_workspace(
+        &project.test,
+        root,
+        "platform-lane",
+        &request,
+        test_targets_for_platform,
+    )
+    .expect_err("a binary selector cannot also select an inactive binary in a selected package");
+    assert!(
+        format!("{error:#}").contains("inactive bin target `demo-net::bin/observer`"),
+        "{error:#}"
+    );
+}
+
+#[test]
 fn arbitrary_configured_platform_selects_mixed_and_custom_path_targets() {
     let (temp, project) = narrowing_workspace();
     let (lane, passthrough) = resolve_lane_for_workspace(

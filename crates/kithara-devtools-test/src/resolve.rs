@@ -188,6 +188,9 @@ impl ResolvedLane {
         if self.cargo.lib {
             args.push("--lib".to_owned());
         }
+        for bin in &self.cargo.bins {
+            args.extend(["--bin".to_owned(), bin.clone()]);
+        }
         for test in &self.cargo.tests {
             args.extend(["--test".to_owned(), test.clone()]);
         }
