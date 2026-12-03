@@ -874,17 +874,16 @@ pub(super) mod tests {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    async fn occupy_blocking_worker() -> (
-        std::sync::mpsc::Sender<()>,
-        kithara_platform::tokio::task::JoinHandle<()>,
-    ) {
+    async fn occupy_lane(
+        lane: &SerialLane,
+    ) -> (std::sync::mpsc::Sender<()>, kithara_platform::LaneTask<()>) {
         let (entered, started) = kithara_platform::tokio::sync::oneshot::channel();
         let (release, released) = std::sync::mpsc::channel();
-        let worker = kithara_platform::tokio::task::spawn_sync(move || {
+        let worker = lane.spawn(move || {
             let _ = entered.send(());
             let _ = released.recv();
         });
-        started.await.expect("blocking worker occupied");
+        started.await.expect("lane occupied");
         (release, worker)
     }
 
@@ -907,13 +906,12 @@ pub(super) mod tests {
         use std::task::{Context, Waker};
 
         use kithara_download::Peer;
-        use kithara_platform::tokio::task::spawn_sync;
         use kithara_test_utils::test::usdt;
 
         single_blocking_worker_test(async {
             let (coord, _, _, _, slots) = switch_coord_slots(AbrReason::ManualOverride, 1, 1);
             let peer = activate_test_peer(Arc::clone(&coord));
-            let (release, occupied) = occupy_blocking_worker().await;
+            let (release, occupied) = occupy_lane(&coord.lane).await;
             let scope = usdt::scope();
             assert!(
                 peer.poll_next(&mut Context::from_waker(Waker::noop()), 1)
@@ -921,7 +919,9 @@ pub(super) mod tests {
             );
             release.send(()).expect("release blocking worker");
             occupied.await.expect("blocking worker released");
-            spawn_sync(|| {})
+            coord
+                .lane
+                .spawn(|| {})
                 .await
                 .expect("acquisition result published");
 
@@ -930,7 +930,11 @@ pub(super) mod tests {
                 peer.poll_next(&mut Context::from_waker(Waker::noop()), 1)
                     .is_ready()
             );
-            spawn_sync(|| {}).await.expect("claim cleanup finished");
+            coord
+                .lane
+                .spawn(|| {})
+                .await
+                .expect("claim cleanup finished");
 
             assert!(
                 !slots[0].is_downloading(),
@@ -962,7 +966,7 @@ pub(super) mod tests {
         single_blocking_worker_test(async {
             let (coord, _, _, _, slots) = switch_coord_slots(AbrReason::ManualOverride, 1, 1);
             let peer = activate_test_peer(Arc::clone(&coord));
-            let (release, occupied) = occupy_blocking_worker().await;
+            let (release, occupied) = occupy_lane(&coord.lane).await;
             let _scope = usdt::scope();
             assert!(
                 peer.poll_next(&mut Context::from_waker(Waker::noop()), 1)
@@ -976,7 +980,9 @@ pub(super) mod tests {
             release.send(()).expect("release blocking worker");
             occupied.await.expect("worker released");
             if cancel_track {
-                kithara_platform::tokio::task::spawn_sync(|| {})
+                coord
+                    .lane
+                    .spawn(|| {})
                     .await
                     .expect("acquisition queue drained");
                 assert_eq!(usdt::count("dispatch_from"), 0, "teardown dispatched work");
@@ -1002,7 +1008,7 @@ pub(super) mod tests {
 
         single_blocking_worker_test(async {
             let (coord, _, _, _, slots) = switch_coord_slots(AbrReason::ManualOverride, 1, 1);
-            let peer = activate_test_peer(coord);
+            let peer = activate_test_peer(Arc::clone(&coord));
             let _scope = usdt::scope();
             let mut command = poll_fn(|cx| peer.poll_next(cx, 1))
                 .await
@@ -1011,7 +1017,7 @@ pub(super) mod tests {
                 .expect("segment command");
             command.take_writer().expect("segment writer")(&[0x5c; 8]).expect("segment bytes");
             let initial_dispatches = usdt::count("dispatch_from");
-            let (release, occupied) = occupy_blocking_worker().await;
+            let (release, occupied) = occupy_lane(&coord.lane).await;
             assert!(
                 peer.poll_next(&mut Context::from_waker(Waker::noop()), 1)
                     .is_pending()

@@ -316,6 +316,7 @@ fn probe_blocking<T>(mut stream: Stream<T>) -> Result<Stream<T>, DecodeError>
 where
     T: StreamType,
 {
+    kithara::probe_event!(stream_probe_entered);
     stream
         .seek(SeekFrom::Start(0))
         .map_err(|source| DecodeError::Io { source })?;

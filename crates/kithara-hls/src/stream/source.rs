@@ -412,6 +412,7 @@ mod tests {
 
     #[kithara::test(native, flash(false), timeout(Duration::from_secs(10)))]
     fn teardown_releases_an_uncollected_acquisition_outside_tokio() {
+        blocking::set_max_blocking_threads(std::num::NonZeroUsize::MIN);
         let runtime = kithara_platform::tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .max_blocking_threads(1)
@@ -444,10 +445,8 @@ mod tests {
                 .is_pending()
             );
             gate.signal();
-            // The one-thread pool runs this only after the acquisition drain is idle.
-            task::spawn_blocking_on(runtime.handle(), || ())
-                .await
-                .expect("acquisition finished without collection");
+            // The one-thread I/O pool runs this after the acquisition drain is idle.
+            blocking::unblock(|| ()).await;
             let key = fixture
                 .ctx
                 .scope
@@ -487,9 +486,13 @@ mod tests {
                 .await
                 .expect("reader joined")
                 .expect("source teardown must not require a current runtime");
-            task::spawn_blocking_on(runtime.handle(), || ())
+            fixture
+                .ctx
+                .lane
+                .spawn(|| ())
                 .await
-                .expect("cleanup drain finished");
+                .expect("cleanup submitted");
+            blocking::unblock(|| ()).await;
             assert!(
                 poll_fn(|cx| Poll::Ready(released.as_mut().poll(cx)))
                     .await

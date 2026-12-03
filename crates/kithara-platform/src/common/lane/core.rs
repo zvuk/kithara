@@ -10,7 +10,7 @@ use std::{
 #[cfg(target_arch = "wasm32")]
 use crate::tokio::task::spawn_sync;
 #[cfg(not(target_arch = "wasm32"))]
-use crate::tokio::{runtime::Handle, task::spawn_blocking_on};
+use crate::tokio::{runtime::Handle, task::spawn_on};
 use crate::{
     sync::{Arc, Mutex},
     tokio::sync::oneshot,
@@ -35,7 +35,7 @@ struct Queue {
     serving: bool,
 }
 
-/// An owner's queue of short synchronous jobs that shares one blocking-pool task.
+/// An owner's queue of short synchronous I/O jobs that shares one pool task.
 ///
 /// At most one pool task serves a lane. It runs queued jobs in submission order
 /// until the queue is empty, then returns its thread to the pool, so a burst of
@@ -43,8 +43,9 @@ struct Queue {
 /// dropping a [`LaneTask`] or every lane handle does not cancel them.
 /// Jobs and results must be `Send` on every platform, including wasm workers.
 ///
-/// On native, the first submission captures its Tokio runtime. Later jobs use
-/// that runtime even when submitted from a thread outside its context.
+/// Native jobs run on an I/O pool independent of Tokio's blocking workers.
+/// The first submission captures the Tokio context and lifetime for later jobs,
+/// including submissions from a thread outside that context.
 #[derive(Clone, Default)]
 pub struct SerialLane(Arc<Mutex<Queue>>);
 
@@ -69,7 +70,16 @@ impl SerialLane {
         if start {
             let pending = PendingDrain(Some(Arc::clone(&self.0)));
             #[cfg(not(target_arch = "wasm32"))]
-            drop(spawn_blocking_on(&runtime, move || pending.run()));
+            {
+                let context = runtime.clone();
+                let work = crate::thread::wrap_pool_task(move || {
+                    let _entered = context.enter();
+                    pending.run();
+                });
+                drop(spawn_on(&runtime, async move {
+                    blocking::unblock(work).await;
+                }));
+            }
             #[cfg(target_arch = "wasm32")]
             drop(spawn_sync(move || pending.run()));
         }

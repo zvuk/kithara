@@ -52,6 +52,7 @@ web-time = { workspace = true }
 libc = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+blocking = { workspace = true }
 cpu-time = { workspace = true }
 parking_lot = { workspace = true }
 pin-project-lite = { workspace = true }

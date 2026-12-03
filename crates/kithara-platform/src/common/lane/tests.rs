@@ -165,6 +165,7 @@ async fn queued_jobs_run_after_the_last_handle_and_task_are_dropped() {
 
 #[kithara::test(native, flash(false), timeout(Duration::from_secs(10)))]
 fn an_idle_lane_accepts_jobs_from_a_non_runtime_thread() {
+    blocking::set_max_blocking_threads(std::num::NonZeroUsize::MIN);
     let runtime = Builder::new_current_thread()
         .max_blocking_threads(1)
         .build()
@@ -172,9 +173,7 @@ fn an_idle_lane_accepts_jobs_from_a_non_runtime_thread() {
     let lane = SerialLane::default();
     runtime.block_on(async {
         assert_eq!(lane.spawn(|| 3).await, Ok(3));
-        crate::tokio::task::spawn_blocking_on(runtime.handle(), || ())
-            .await
-            .expect("lane drain is idle");
+        blocking::unblock(|| ()).await;
 
         let submitter = std::thread::spawn(move || {
             assert!(crate::tokio::runtime::Handle::try_current().is_err());
@@ -185,6 +184,38 @@ fn an_idle_lane_accepts_jobs_from_a_non_runtime_thread() {
             .expect("submitter joined")
             .expect("submission outside the runtime must succeed");
         assert_eq!(task.await, Ok(7));
+    });
+}
+
+#[kithara::test(native, flash(false), timeout(Duration::from_secs(10)))]
+fn io_jobs_progress_while_the_runtime_blocking_worker_is_occupied() {
+    let runtime = Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .enable_time()
+        .build()
+        .expect("one blocking worker");
+    runtime.block_on(async {
+        let hold = Hold::new();
+        let (entered, running) = oneshot::channel();
+        let occupied = crate::tokio::task::spawn_sync({
+            let hold = Arc::clone(&hold);
+            move || {
+                entered.send(()).expect("blocking worker entered");
+                hold.wait();
+            }
+        });
+        running.await.expect("blocking worker is occupied");
+        let result = crate::time::timeout(
+            Duration::from_secs(2),
+            SerialLane::default().spawn(|| {
+                assert!(crate::tokio::runtime::Handle::try_current().is_ok());
+                7
+            }),
+        )
+        .await;
+        hold.release();
+        occupied.await.expect("blocking worker released");
+        assert_eq!(result.expect("I/O has independent capacity"), Ok(7));
     });
 }
 
