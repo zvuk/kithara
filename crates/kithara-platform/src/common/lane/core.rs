@@ -7,9 +7,13 @@ use std::{
     task::{Context, Poll},
 };
 
+#[cfg(target_arch = "wasm32")]
+use crate::tokio::task::spawn_sync;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::tokio::{runtime::Handle, task::spawn_blocking_on};
 use crate::{
     sync::{Arc, Mutex},
-    tokio::{sync::oneshot, task::spawn_sync},
+    tokio::sync::oneshot,
 };
 
 /// Why a lane job produced no value.
@@ -26,6 +30,8 @@ pub enum LaneError {
 #[derive(Default)]
 struct Queue {
     jobs: VecDeque<Box<dyn FnOnce() + Send>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    runtime: Option<Handle>,
     serving: bool,
 }
 
@@ -36,6 +42,9 @@ struct Queue {
 /// events reuses one pool thread instead of growing the pool. Jobs always run:
 /// dropping a [`LaneTask`] or every lane handle does not cancel them.
 /// Jobs and results must be `Send` on every platform, including wasm workers.
+///
+/// On native, the first submission captures its Tokio runtime. Later jobs use
+/// that runtime even when submitted from a thread outside its context.
 #[derive(Clone, Default)]
 pub struct SerialLane(Arc<Mutex<Queue>>);
 
@@ -51,13 +60,17 @@ impl SerialLane {
             let outcome = catch_unwind(AssertUnwindSafe(job)).map_err(|_| LaneError::Panicked);
             drop(tx.send(outcome));
         });
-        let start = {
-            let mut queue = self.0.lock();
-            queue.jobs.push_back(job);
-            !mem::replace(&mut queue.serving, true)
-        };
+        let mut queue = self.0.lock();
+        #[cfg(not(target_arch = "wasm32"))]
+        let runtime = queue.runtime.get_or_insert_with(Handle::current).clone();
+        queue.jobs.push_back(job);
+        let start = !mem::replace(&mut queue.serving, true);
+        drop(queue);
         if start {
             let pending = PendingDrain(Some(Arc::clone(&self.0)));
+            #[cfg(not(target_arch = "wasm32"))]
+            drop(spawn_blocking_on(&runtime, move || pending.run()));
+            #[cfg(target_arch = "wasm32")]
             drop(spawn_sync(move || pending.run()));
         }
         LaneTask(rx)

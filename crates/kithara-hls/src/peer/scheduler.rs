@@ -17,8 +17,8 @@ struct AcquiredBatch {
 }
 
 impl Drop for AcquiredBatch {
-    /// Dropping an uncollected result may run on the async runtime; its commands
-    /// own resource writers.
+    /// An uncollected result may be dropped on a reader or runtime thread; its commands
+    /// own resource writers and must be released on the lane.
     fn drop(&mut self) {
         if !self.commands.is_empty() {
             let commands = mem::take(&mut self.commands);

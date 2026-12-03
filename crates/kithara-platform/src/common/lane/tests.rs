@@ -164,7 +164,32 @@ async fn queued_jobs_run_after_the_last_handle_and_task_are_dropped() {
 }
 
 #[kithara::test(native, flash(false), timeout(Duration::from_secs(10)))]
-fn a_stopped_runtime_reports_abandoned_jobs_and_releases_the_lane() {
+fn an_idle_lane_accepts_jobs_from_a_non_runtime_thread() {
+    let runtime = Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .build()
+        .expect("owner runtime");
+    let lane = SerialLane::default();
+    runtime.block_on(async {
+        assert_eq!(lane.spawn(|| 3).await, Ok(3));
+        crate::tokio::task::spawn_blocking_on(runtime.handle(), || ())
+            .await
+            .expect("lane drain is idle");
+
+        let submitter = std::thread::spawn(move || {
+            assert!(crate::tokio::runtime::Handle::try_current().is_err());
+            lane.spawn(|| 7)
+        });
+        let task = crate::tokio::task::spawn_sync(move || submitter.join())
+            .await
+            .expect("submitter joined")
+            .expect("submission outside the runtime must succeed");
+        assert_eq!(task.await, Ok(7));
+    });
+}
+
+#[kithara::test(native, flash(false), timeout(Duration::from_secs(10)))]
+fn a_stopped_owner_runtime_abandons_current_and_subsequent_jobs() {
     let runtime = Builder::new_current_thread().build().expect("runtime");
     let handle = runtime.handle().clone();
     runtime.shutdown_background();
@@ -184,6 +209,9 @@ fn a_stopped_runtime_reports_abandoned_jobs_and_releases_the_lane() {
             .await
             .expect("abandoned job must resolve");
         assert_eq!(result, Err(LaneError::Abandoned));
-        assert_eq!(lane.spawn(|| 9).await, Ok(9));
+        let later = crate::time::timeout(Duration::from_secs(5), lane.spawn(|| 9))
+            .await
+            .expect("subsequent abandoned job must resolve");
+        assert_eq!(later, Err(LaneError::Abandoned));
     });
 }
