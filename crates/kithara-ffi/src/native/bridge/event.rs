@@ -523,9 +523,9 @@ mod tests {
 
         let item_observer_impl = Arc::new(CollectingItemObserver::default());
         let item_observer: Arc<dyn ItemObserver> = item_observer_impl.clone();
-        *item.bus.lock() = Some(scoped.clone());
         item.add_observer(item_observer);
-        item.restart_bridge();
+        item.admit_bridge(scoped.clone(), || Ok(()))
+            .expect("accepted resource wiring");
 
         let items = Arc::new(Mutex::new(ItemRegistry::default()));
         items.lock().insert(item.track_id(), item.clone());

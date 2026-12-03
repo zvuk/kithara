@@ -1,9 +1,9 @@
 use std::collections::HashSet;
 
-use kithara::{platform::sync::Arc, queue::QueueError};
+use kithara::{events::ScopeLabel, platform::sync::Arc, queue::QueueError};
 
 use super::NativeInner;
-use crate::{item::AudioPlayerItem, types::FfiError};
+use crate::{item::AudioPlayerItem, pools::FfiTrackSource, types::FfiError};
 struct Mutation<'a>(&'a NativeInner);
 
 impl Drop for Mutation<'_> {
@@ -35,9 +35,8 @@ impl Drop for Mutation<'_> {
 
 impl NativeInner {
     pub(crate) fn append(&self, item: &Arc<AudioPlayerItem>) -> Result<(), FfiError> {
-        let source = self.resources.source(item, self.queue.bus())?;
         let id = item.track_id();
-        self.enqueue(item, || {
+        self.enqueue(item, |source| {
             self.queue
                 .append_with_id(id, source)
                 .map(|_| ())
@@ -53,11 +52,15 @@ impl NativeInner {
     fn enqueue(
         &self,
         item: &Arc<AudioPlayerItem>,
-        add: impl FnOnce() -> Result<(), FfiError>,
+        add: impl FnOnce(FfiTrackSource) -> Result<(), FfiError>,
     ) -> Result<(), FfiError> {
+        let bus = self.queue.bus().scoped_labeled(ScopeLabel {
+            track: Some(item.track_id()),
+            ..ScopeLabel::default()
+        });
+        let source = self.resources.source(item, &bus)?;
         let _mutation = self.mutation(Some(item));
-        item.restart_bridge();
-        add()?;
+        item.admit_bridge(bus, || add(source))?;
         *item.inserted.lock() = true;
         Ok(())
     }
@@ -86,11 +89,10 @@ impl NativeInner {
         item: &Arc<AudioPlayerItem>,
         after: Option<&Arc<AudioPlayerItem>>,
     ) -> Result<(), FfiError> {
-        let source = self.resources.source(item, self.queue.bus())?;
         let id = item.track_id();
         let after_id = after.map(|i| i.track_id());
 
-        self.enqueue(item, || {
+        self.enqueue(item, |source| {
             self.queue
                 .insert_with_id(id, source, after_id)
                 .map(|_| ())
@@ -138,8 +140,7 @@ impl NativeInner {
         index: u32,
         item: &Arc<AudioPlayerItem>,
     ) -> Result<(), FfiError> {
-        let source = self.resources.source(item, self.queue.bus())?;
-        self.enqueue(item, || {
+        self.enqueue(item, |source| {
             self.queue
                 .replace_at_with_id(index as usize, item.track_id(), source)
                 .map_err(|error| FfiError::InvalidArgument {
@@ -161,5 +162,79 @@ impl NativeInner {
                     description: other.to_string(),
                 },
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ::kithara::platform::{sync::Mutex, time::Duration};
+    use kithara_audio::AudioEvent;
+    use kithara_test_utils::{kithara, wait_until_blocking};
+
+    use super::*;
+    use crate::{
+        config::FfiPlayerConfig,
+        core::event_set::ItemBusEvent,
+        observer::ItemObserver,
+        types::{FfiItemConfig, FfiItemEvent},
+    };
+
+    #[derive(Default)]
+    struct Durations(Mutex<Vec<f64>>);
+
+    impl ItemObserver for Durations {
+        fn on_event(&self, event: FfiItemEvent) {
+            if let FfiItemEvent::DurationChanged { seconds } = event {
+                self.0.lock().push(seconds);
+            }
+        }
+    }
+
+    #[kithara::test]
+    #[case::append(0)]
+    #[case::insert(1)]
+    #[case::replace(2)]
+    #[kithara::hang_watchdog(timeout = Duration::from_secs(2))]
+    fn refused_duplicate_keeps_accepted_resource_events(#[case] operation: u8) {
+        crate::mock::offline();
+        let inner = NativeInner::new(FfiPlayerConfig::for_test()).expect("player");
+        let file = kithara_test_fixtures::assets::fixed_constant_wav_cd_half_4096()
+            .path()
+            .expect("WAV fixture");
+        let item = AudioPlayerItem::new(FfiItemConfig::for_test(&file.to_string_lossy()));
+        let observed = Arc::new(Durations::default());
+        item.add_observer(Arc::clone(&observed) as Arc<dyn ItemObserver>);
+        inner.append(&item).expect("accepted item");
+        let accepted = item.bus.lock().clone().expect("accepted resource bus");
+        let publish = |seconds: u64| {
+            accepted.publish(ItemBusEvent::Audio(AudioEvent::PlaybackProgress {
+                position_ms: 0,
+                total_ms: Some(seconds * 1000),
+                buffered_ms: None,
+            }));
+        };
+        publish(17);
+        hang_park!(|budget| {
+            wait_until_blocking(budget, "accepted resource event", || {
+                observed.0.lock().contains(&17.0)
+            })
+            .expect("the accepted bridge delivers events");
+        });
+        let refused = match operation {
+            0 => inner.append(&item),
+            1 => inner.insert(&item, None),
+            2 => inner.replace_item(0, &item),
+            _ => unreachable!("declared cases"),
+        };
+        assert!(refused.is_err());
+        assert!(Arc::ptr_eq(&inner.items()[0], &item));
+        publish(43);
+        hang_park!(|budget| {
+            wait_until_blocking(budget, "resource event after refusal", || {
+                observed.0.lock().contains(&43.0)
+            })
+            .expect("refusal preserves the accepted event wiring");
+        });
+        hang_reset!();
     }
 }

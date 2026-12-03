@@ -461,20 +461,22 @@ impl AudioPlayerItem {
         }
     }
 
-    /// (Re)subscribe the bridge to the currently-attached scoped bus.
-    /// Called from `AudioPlayer::insert` right after the bus is attached.
+    /// Subscribes before admission can emit events and commits wiring only on success.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn restart_bridge(&self) {
-        let Some(bus) = self.bus.lock().clone() else {
-            *self.event_bridge.lock() = None;
-            return;
-        };
+    pub(crate) fn admit_bridge(
+        &self,
+        bus: EventBus,
+        admit: impl FnOnce() -> Result<(), crate::types::FfiError>,
+    ) -> Result<(), crate::types::FfiError> {
         let bridge = ItemEventBridge::spawn(
             bus.subscribe(),
             ItemTracker::new(self.observer(), Arc::clone(&self.state)),
             CancelToken::never(),
         );
+        admit()?;
+        *self.bus.lock() = Some(bus);
         *self.event_bridge.lock() = Some(bridge);
+        Ok(())
     }
 
     /// Wasm has no long-lived per-item bus bridge — the worker owns the

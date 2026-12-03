@@ -6,7 +6,7 @@ use kithara::{
     abr::AbrMode,
     download::Downloader,
     drm::{KeyProcessor, KeyRequest, KeyRequestFactory},
-    events::{EventBus, ScopeLabel},
+    events::EventBus,
     hls::{KeyOptions, KeyProcessorRegistry},
     net::Headers,
     platform::sync::{Arc, Mutex},
@@ -91,19 +91,12 @@ impl ResourceFactory {
         }
     }
 
-    /// Build an [`FfiTrackSource::Config`] from the item's fields. Also attaches
-    /// a scoped bus so the item's per-resource event bridge captures events
-    /// published during `Resource::new` (`VariantsDiscovered` fires
-    /// synchronously during stream open; a late subscriber would miss it).
+    /// Builds a resource configuration with the admission's scoped event bus.
     pub(super) fn source(
         &self,
         item: &AudioPlayerItem,
         events: &EventBus,
     ) -> Result<FfiTrackSource, FfiError> {
-        let scoped = events.scoped_labeled(ScopeLabel {
-            track: Some(item.track_id()),
-            ..ScopeLabel::default()
-        });
         let abr_mode = item.abr_mode().map(|mode| match mode {
             FfiAbrMode::Auto => AbrMode::Auto(None),
             FfiAbrMode::Manual { variant_index } => AbrMode::manual(variant_index as usize),
@@ -114,14 +107,12 @@ impl ResourceFactory {
         let config = FfiResourceConfig::for_src(src)
             .maybe_beat_grid(item.beat_grid().ok().flatten().cloned())
             .maybe_headers(self.merged_headers(item))
-            .events(scoped.clone())
+            .events(events.clone())
             .downloader(self.downloader.clone())
             .store(self.store.handle().clone())
             .keys(self.key_options.lock().clone())
             .initial_abr_mode(abr_mode.unwrap_or_default())
             .build();
-        *item.bus.lock() = Some(scoped);
-
         Ok(FfiTrackSource::Config(Box::new(config)))
     }
 

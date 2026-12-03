@@ -126,12 +126,14 @@ struct KitharaPlayerTests {
     }
 
     @Test("first inserted item becomes current before playback")
-    func firstInsertedItemBecomesCurrentBeforePlayback() throws {
+    func firstInsertedItemBecomesCurrentBeforePlayback() async throws {
         let player = KitharaPlayer()
-        var observed: [Int64?] = []
+        player.isMuted = true
+        let delivery = AsyncStream<Int64?>.makeStream()
         let cancellable = player.currentItem.sink { item in
-            observed.append(item?.uuid)
+            delivery.continuation.yield(item?.uuid)
         }
+        defer { cancellable.cancel(); delivery.continuation.finish() }
 
         let item = KitharaPlayerItem(
             url: "https://example.com/first.mp3",
@@ -142,8 +144,9 @@ struct KitharaPlayerTests {
         try player.insert(item)
 
         #expect(player.currentAudioItem?.uuid == item.uuid)
+        var observed: [Int64?] = []
+        for await id in delivery.stream.prefix(2) { observed.append(id) }
         #expect(observed == [nil, item.uuid])
-        _ = cancellable
     }
 
     @Test("advanceToNextItem is a non-throwing no-op on the last item")
