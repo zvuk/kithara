@@ -9,7 +9,7 @@ async fn natural_eof_measures_trimmed_pcm_from_its_nonzero_original_origin(
     let mut extent = extent(declared, 700, false);
     extent.media_origin = Some(Duration::from_millis(700));
     let mut source = physical_source(extent).await;
-    let chunks = drain(&mut source, extent);
+    let chunks = drain(&mut source, extent).await;
     assert_eq!(
         chunks
             .iter()
@@ -34,7 +34,7 @@ async fn natural_eof_measures_trimmed_pcm_from_its_nonzero_original_origin(
         matches!(landed, crate::SeekOutcome::Landed { landed_at, .. }
         if landed_at == Duration::from_millis(1_500))
     );
-    let replay = drain(&mut source, extent);
+    let replay = drain(&mut source, extent).await;
     assert_eq!(
         replay
             .iter()
@@ -64,7 +64,7 @@ async fn natural_eof_measures_trimmed_pcm_from_its_nonzero_original_origin(
         let mut owner = physical_source(exact).await;
         assert_eq!(owner.playhead.duration(), Some(Duration::from_secs(2)));
         assert_eq!(owner.media_end(), Some(Duration::from_millis(expected_end)));
-        let pcm = drain(&mut owner, exact);
+        let pcm = drain(&mut owner, exact).await;
         assert_eq!(
             pcm.iter().map(|meta| u64::from(meta.frames)).sum::<u64>(),
             2_000
@@ -89,7 +89,7 @@ async fn first_nonzero_seek_keeps_full_duration_and_removes_padding_once(
     source
         .seek(Duration::from_millis(500))
         .expect("first nonzero seek");
-    let chunks = drain(&mut source, extent);
+    let chunks = drain(&mut source, extent).await;
     assert_eq!(
         chunks
             .iter()
@@ -103,7 +103,7 @@ async fn first_nonzero_seek_keeps_full_duration_and_removes_padding_once(
     source
         .seek(Duration::from_millis(900))
         .expect("replay near EOF");
-    let chunks = drain(&mut source, extent);
+    let chunks = drain(&mut source, extent).await;
     assert_eq!(
         chunks
             .iter()
@@ -116,7 +116,7 @@ async fn first_nonzero_seek_keeps_full_duration_and_removes_padding_once(
     source
         .seek(Duration::from_millis(960))
         .expect("seek inside physical visible tail");
-    let tail = drain(&mut source, extent);
+    let tail = drain(&mut source, extent).await;
     assert_eq!(
         tail.iter().map(|meta| u64::from(meta.frames)).sum::<u64>(),
         9
@@ -144,7 +144,7 @@ async fn unknown_original_position_never_promotes_the_first_sought_suffix(
         .seek(Duration::from_millis(1_500))
         .expect("seek before original observation");
     assert_eq!(source.media_end(), None);
-    let chunks = drain(&mut source, extent);
+    let chunks = drain(&mut source, extent).await;
     assert_eq!(
         chunks
             .iter()
@@ -198,12 +198,12 @@ async fn unknown_original_position_never_promotes_the_first_sought_suffix(
         assert_eq!(owner.decode.active().visible_origin(), None);
         assert_eq!(owner.playhead.duration(), None);
         assert_eq!(owner.media_end(), endpoint);
-        let sought = first_chunk(&mut owner);
+        let sought = first_chunk(&mut owner).await;
         assert_eq!(sought.meta.visible_origin, None);
         assert_eq!(sought.meta.media_end, endpoint);
         assert_eq!(sought.meta.frame_offset, 1_500);
         assert_eq!(&sought.samples[..2], &[0.08; 2]);
-        let tail = drain(&mut owner, media);
+        let tail = drain(&mut owner, media).await;
         assert_eq!(
             u64::from(sought.meta.frames)
                 + tail.iter().map(|meta| u64::from(meta.frames)).sum::<u64>(),
@@ -230,7 +230,7 @@ async fn exact_origin_survives_decoder_recreation_before_any_output() {
             )),
         )
         .expect("recreate near EOF");
-    let chunks = drain(&mut source, extent);
+    let chunks = drain(&mut source, extent).await;
     assert_eq!(
         chunks
             .iter()
@@ -252,7 +252,7 @@ async fn exact_origin_survives_decoder_recreation_before_any_output() {
         let mut unrendered = physical_source(extent).await;
         assert_eq!(unrendered.resume.source_end(), None);
         unrendered.set_host_sample_rate(NonZeroU32::new(2_000).expect("initial host binding"));
-        let first = first_chunk(&mut unrendered);
+        let first = first_chunk(&mut unrendered).await;
         assert_eq!(first.meta.spec.sample_rate.get(), 2_000);
         assert_eq!(first.meta.timestamp, Duration::from_millis(17));
         assert_eq!(first.meta.visible_origin, Some(Duration::from_millis(17)));
@@ -264,7 +264,7 @@ async fn exact_origin_survives_decoder_recreation_before_any_output() {
 async fn actual_origin_survives_a_host_rate_recreation() {
     let extent = extent(None, 0, false);
     let mut source = physical_source(extent).await;
-    let first = first_chunk(&mut source);
+    let first = first_chunk(&mut source).await;
     assert_eq!(first.frames(), 239);
     assert_eq!(first.meta.timestamp, Duration::from_millis(17));
     assert_eq!(&first.samples[..2], &[0.0017; 2]);
@@ -273,7 +273,7 @@ async fn actual_origin_survives_a_host_rate_recreation() {
         first.meta,
     );
     source.set_host_sample_rate(NonZeroU32::new(2_000).expect("new host rate"));
-    let chunks = drain(&mut source, extent);
+    let chunks = drain(&mut source, extent).await;
     assert_eq!(
         chunks
             .iter()
@@ -295,11 +295,11 @@ async fn actual_origin_survives_a_host_rate_recreation() {
         let old_rate = NonZeroU32::new(48_000).expect("old host rate");
         let new_rate = NonZeroU32::new(44_100).expect("new host rate");
         source.set_host_sample_rate(old_rate);
-        let old = first_chunk(&mut source);
+        let old = first_chunk(&mut source).await;
         assert_eq!(old.spec().sample_rate, old_rate);
         source.commit_source_end(crate::SourceEnd::new(1, old_rate), old.meta);
         source.set_host_sample_rate(new_rate);
-        let resumed = first_chunk(&mut source);
+        let resumed = first_chunk(&mut source).await;
         let native = source.native_pcm_basis().expect("actual native landing");
         assert_eq!(native.frame_offset, 1);
         assert_eq!(
@@ -338,7 +338,7 @@ async fn a_short_source_refines_unknown_or_overestimated_length_after_tail_drain
     let mut source = physical_source(extent).await;
     let initial = source.playhead.duration();
     assert_eq!(source.decode.active().visible_origin(), None);
-    let chunks = drain(&mut source, extent);
+    let chunks = drain(&mut source, extent).await;
     assert_eq!(chunks.len(), 1);
     assert_eq!(u64::from(chunks[0].frames), 16);
     assert_eq!(chunks[0].timestamp, Duration::from_millis(717));
@@ -364,7 +364,7 @@ async fn a_short_source_refines_unknown_or_overestimated_length_after_tail_drain
 async fn first_nonzero_seek_after_original_pipeline_output_retains_its_origin() {
     let extent = extent(None, 700, false);
     let mut source = physical_source(extent).await;
-    let original = first_chunk(&mut source);
+    let original = first_chunk(&mut source).await;
     assert_eq!(original.frames(), 239);
     assert_eq!(original.meta.timestamp, Duration::from_millis(717));
     assert_eq!(&original.samples[..2], &[0.0017; 2]);
@@ -376,7 +376,7 @@ async fn first_nonzero_seek_after_original_pipeline_output_retains_its_origin() 
     source
         .seek(Duration::from_millis(1_500))
         .expect("first nonzero raw seek");
-    let chunks = drain(&mut source, extent);
+    let chunks = drain(&mut source, extent).await;
     assert_eq!(
         chunks
             .iter()
@@ -404,7 +404,7 @@ async fn failed_source_after_original_pcm_never_publishes_an_eof_length(
 ) {
     let extent = extent(Some(Duration::from_secs(60)), 700, false);
     let mut source = physical_source(extent).await;
-    let original = first_chunk(&mut source);
+    let original = first_chunk(&mut source).await;
     assert_eq!(original.meta.timestamp, Duration::from_millis(717));
     assert_eq!(original.frames(), 239);
     let declared = source.playhead.duration();

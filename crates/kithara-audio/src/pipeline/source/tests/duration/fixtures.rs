@@ -4,7 +4,7 @@ pub(super) use kithara_abr::{AbrMode, AbrReason, AbrState, VariantIndex};
 pub(super) use kithara_decode::{
     DecodeResult, Decoder, DecoderChunkOutcome, DecoderSeekOutcome, GaplessInfo, GaplessMode,
 };
-pub(super) use kithara_platform::{sync::Arc, time::Duration};
+pub(super) use kithara_platform::{sync::Arc, time::Duration, tokio::task::yield_now};
 pub(super) use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec};
 pub(super) use kithara_stream::{
     AudioCodec, PrerollHint, VariantPromotion, VariantReaderPlan, VariantTransition,
@@ -227,13 +227,14 @@ pub(super) async fn physical_fixture(
 }
 
 #[kithara::hang_watchdog(timeout = Duration::from_secs(1))]
-pub(super) fn drain(
+pub(super) async fn drain(
     source: &mut StreamAudioSource<TestStream>,
     extent: PcmExtent,
 ) -> Vec<AudioChunkInfo> {
     let mut metadata = Vec::new();
     loop {
         hang_tick!();
+        yield_now().await;
         let _ = source.prepare_deferred();
         match source.step_track() {
             TrackStep::Produced(fetch) => {
@@ -292,9 +293,10 @@ pub(super) fn extent(declared: Option<Duration>, origin: u64, reports_origin: bo
 }
 
 #[kithara::hang_watchdog(timeout = Duration::from_secs(1))]
-pub(super) fn first_chunk(source: &mut StreamAudioSource<TestStream>) -> AudioChunk {
+pub(super) async fn first_chunk(source: &mut StreamAudioSource<TestStream>) -> AudioChunk {
     loop {
         hang_tick!();
+        yield_now().await;
         source.prepare_deferred();
         match source.step_track() {
             TrackStep::Produced(fetch) => {

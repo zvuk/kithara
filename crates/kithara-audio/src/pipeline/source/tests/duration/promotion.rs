@@ -11,7 +11,7 @@ async fn promoted_known_raw_clocks_keep_full_visible_length_and_seek_the_actual_
     let outgoing = extent(Some(Duration::from_secs(1)), outgoing_origin, true);
     let incoming = extent(Some(Duration::from_secs(1)), incoming_origin, true);
     let (mut source, control) = physical_fixture(outgoing, GaplessMode::MediaOnly).await;
-    let original = first_chunk(&mut source);
+    let original = first_chunk(&mut source).await;
     assert_eq!(
         original.meta.visible_origin,
         Some(Duration::from_millis(outgoing_origin + 17))
@@ -21,6 +21,7 @@ async fn promoted_known_raw_clocks_keep_full_visible_length_and_seek_the_actual_
     start_physical_promotion(&mut source, &control, incoming, Duration::ZERO);
     let first_incoming = loop {
         hang_tick!();
+        yield_now().await;
         source.prepare_deferred();
         match source.step_track() {
             TrackStep::Produced(fetch) => {
@@ -53,7 +54,7 @@ async fn promoted_known_raw_clocks_keep_full_visible_length_and_seek_the_actual_
         );
     }
     assert_eq!(source.playhead.duration(), Some(Duration::from_millis(952)));
-    let chunks = drain(&mut source, incoming);
+    let chunks = drain(&mut source, incoming).await;
     let end = chunks.last().map_or_else(
         || first_incoming.meta.frame_range().end,
         |meta| meta.frame_range().end,
@@ -65,7 +66,7 @@ async fn promoted_known_raw_clocks_keep_full_visible_length_and_seek_the_actual_
         matches!(source.seek(target).expect("raw seek within promoted tail"),
         crate::SeekOutcome::Landed { target: asked, landed_at } if asked == target && landed_at == target)
     );
-    let replay = drain(&mut source, incoming);
+    let replay = drain(&mut source, incoming).await;
     assert_eq!(
         replay
             .iter()
@@ -89,12 +90,13 @@ async fn promoted_unknown_original_geometry_never_adopts_a_sought_suffix() {
         let mut incoming = extent(Some(Duration::from_secs(1)), incoming_origin, false);
         incoming.gapless = outgoing.gapless;
         let (mut source, control) = physical_fixture(outgoing, GaplessMode::MediaOnly).await;
-        let original = first_chunk(&mut source);
+        let original = first_chunk(&mut source).await;
         let initial = source.playhead.duration();
         start_physical_promotion(&mut source, &control, incoming, Duration::from_millis(200));
         let mut incoming_chunks = Vec::new();
         loop {
             hang_tick!();
+            yield_now().await;
             source.prepare_deferred();
             match source.step_track() {
                 TrackStep::Produced(fetch) => {
@@ -138,7 +140,7 @@ async fn a_landed_incoming_without_its_own_start_carries_the_track_visible_origi
     let outgoing = extent(Some(Duration::from_secs(1)), outgoing_origin, true);
     let incoming = extent(Some(Duration::from_secs(1)), incoming_origin, true);
     let (mut source, control) = physical_fixture(outgoing, GaplessMode::MediaOnly).await;
-    let original = first_chunk(&mut source);
+    let original = first_chunk(&mut source).await;
     let outgoing_visible = original
         .meta
         .visible_origin
@@ -147,6 +149,7 @@ async fn a_landed_incoming_without_its_own_start_carries_the_track_visible_origi
     start_physical_promotion(&mut source, &control, incoming, Duration::from_millis(200));
     let first_incoming = loop {
         hang_tick!();
+        yield_now().await;
         source.prepare_deferred();
         match source.step_track() {
             TrackStep::Produced(fetch) => {
@@ -192,11 +195,12 @@ async fn an_incoming_with_other_priming_reports_its_own_visible_origin(
     incoming.gapless = None;
     incoming.priming = Some(0);
     let (mut source, control) = physical_fixture(outgoing, GaplessMode::MediaOnly).await;
-    let original = first_chunk(&mut source);
+    let original = first_chunk(&mut source).await;
     assert_eq!(original.meta.visible_origin, Some(Duration::ZERO));
     start_physical_promotion(&mut source, &control, incoming, Duration::from_millis(200));
     let first_incoming = loop {
         hang_tick!();
+        yield_now().await;
         source.prepare_deferred();
         match source.step_track() {
             TrackStep::Produced(fetch) => {
@@ -226,13 +230,14 @@ async fn a_finished_empty_incoming_tail_does_not_refine_from_the_outgoing_endpoi
     let mut incoming = outgoing;
     incoming.origin = 0;
     let (mut source, control) = physical_fixture(outgoing, GaplessMode::MediaOnly).await;
-    let original = first_chunk(&mut source);
+    let original = first_chunk(&mut source).await;
     assert_eq!(original.frames(), 16);
     assert!(source.decode.active().is_source_exhausted());
     let declared = source.playhead.duration();
     start_physical_promotion(&mut source, &control, incoming, Duration::ZERO);
     loop {
         hang_tick!();
+        yield_now().await;
         source.prepare_deferred();
         match source.step_track() {
             TrackStep::Eof => break,
@@ -265,7 +270,7 @@ async fn an_unrepresentable_known_origin_retires_the_incoming_without_model_retr
     use crate::pipeline::decode::transition::{IncomingPrime, OutgoingFrontier};
     let outgoing = extent(Some(Duration::from_secs(1)), 0, true);
     let (mut source, control) = physical_fixture(outgoing, GaplessMode::MediaOnly).await;
-    let original = first_chunk(&mut source);
+    let original = first_chunk(&mut source).await;
     start_physical_promotion(&mut source, &control, outgoing, Duration::ZERO);
     let transition = control
         .exact_plan
@@ -312,7 +317,7 @@ async fn an_unrepresentable_known_origin_retires_the_incoming_without_model_retr
     source.retire_failed_incoming(control.as_ref());
     assert_eq!(control.aborted_transition(), Some(transition));
     assert_eq!(source.decode.incoming_transition(), None);
-    let next = first_chunk(&mut source);
+    let next = first_chunk(&mut source).await;
     assert!(next.frames() > 0);
     assert_eq!(next.meta.visible_origin, original.meta.visible_origin);
 }
@@ -329,7 +334,7 @@ async fn promotion_seals_a_retained_source_mapping_before_native_incoming_pcm(
     source
         .seek(Duration::from_millis(200))
         .expect("original-unobserved raw seek");
-    let first = first_chunk(&mut source);
+    let first = first_chunk(&mut source).await;
     assert_eq!(first.meta.visible_origin, None);
     let landing = crate::SourceEnd::new(first.meta.frame_range().end, first.spec().sample_rate);
     source.commit_source_end(landing, first.meta);
@@ -347,7 +352,7 @@ async fn promotion_seals_a_retained_source_mapping_before_native_incoming_pcm(
     } else {
         source.set_host_sample_rate(NonZeroU32::new(host_rate).expect("host rate"));
     }
-    let retained = first_chunk(&mut source);
+    let retained = first_chunk(&mut source).await;
     assert_eq!(retained.meta.visible_origin, None);
     assert_eq!(retained.spec().sample_rate.get(), host_rate);
     let span = retained
@@ -365,6 +370,7 @@ async fn promotion_seals_a_retained_source_mapping_before_native_incoming_pcm(
     start_physical_promotion(&mut source, &control, extent, Duration::from_millis(200));
     let incoming = loop {
         hang_tick!();
+        yield_now().await;
         source.prepare_deferred();
         match source.step_track() {
             TrackStep::Produced(fetch) => {
@@ -420,7 +426,7 @@ async fn promotion_seals_a_retained_source_mapping_before_native_incoming_pcm(
         assert_eq!(samples, [expected; 2]);
     }
     assert_eq!(source.playhead.duration(), Some(Duration::from_millis(952)));
-    let chunks = drain(&mut source, extent);
+    let chunks = drain(&mut source, extent).await;
     assert!(
         chunks
             .iter()
