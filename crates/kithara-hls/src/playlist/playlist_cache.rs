@@ -12,8 +12,9 @@ use kithara_platform::{
 };
 use url::Url;
 
-use super::parse::{
-    MediaPlaylist, ParsedMaster, VariantId, parse_master_playlist, parse_media_playlist,
+use super::{
+    location::PlaylistLocation,
+    parse::{MediaPlaylist, ParsedMaster, VariantId, parse_master_playlist, parse_media_playlist},
 };
 use crate::{HlsError, HlsResult, handle::PlaylistPeer};
 
@@ -60,12 +61,19 @@ where
         }
     }
 
-    async fn fetch_and_parse<T, F>(&self, key: &ResourceKey, url: &Url, parse: F) -> HlsResult<T>
+    async fn fetch_and_parse<T, F, C>(
+        &self,
+        key: &ResourceKey,
+        url: &Url,
+        parse: F,
+        cacheable: C,
+    ) -> HlsResult<T>
     where
         F: Fn(&[u8]) -> HlsResult<T>,
+        C: Fn(&T) -> bool,
     {
         self.fetch
-            .fetch_validated(key, url, self.headers(), parse)
+            .fetch_validated(key, url, self.headers(), parse, cacheable)
             .await
     }
 
@@ -74,19 +82,67 @@ where
         self.config.read().headers.clone()
     }
 
-    /// Load and parse the master playlist. First call fetches from the
-    /// network; subsequent calls return the cached parsed struct.
+    /// Reuse a parsed master within this source. Persistent reuse requires
+    /// complete cached media playlists for every advertised variant.
     ///
     /// # Errors
     /// Returns an error when fetching or parsing fails.
     pub async fn master_playlist(&self, key: &ResourceKey, url: &Url) -> HlsResult<ParsedMaster> {
         let master = self
             .master
-            .get_or_try_init(|| async {
-                self.fetch_and_parse(key, url, parse_master_playlist).await
-            })
+            .get_or_try_init(|| self.fetch_master(key, url))
             .await?;
         Ok(master.clone())
+    }
+
+    async fn fetch_master(&self, key: &ResourceKey, url: &Url) -> HlsResult<ParsedMaster> {
+        let store = self.fetch.scope().store().clone();
+        store
+            .with_resource_transaction(key, || async {
+                if let Some(bytes) = self.fetch.try_cached(key, url).await? {
+                    if let Ok(master) = parse_master_playlist(&bytes)
+                        && self.cached_media_complete(&master, key, url).await?
+                    {
+                        return Ok(master);
+                    }
+                    self.fetch.invalidate(key).await?;
+                }
+                self.fetch
+                    .fetch_validated_in_transaction(
+                        key,
+                        url,
+                        self.headers(),
+                        parse_master_playlist,
+                        |_| true,
+                    )
+                    .await
+            })
+            .await
+    }
+
+    async fn cached_media_complete(
+        &self,
+        master: &ParsedMaster,
+        master_key: &ResourceKey,
+        master_url: &Url,
+    ) -> HlsResult<bool> {
+        if master.variants.is_empty() {
+            return Ok(false);
+        }
+        for variant in &master.variants {
+            let Ok(url) = self.resolve_url(master_url, &variant.uri) else {
+                return Ok(false);
+            };
+            let location =
+                PlaylistLocation::for_variant(self.fetch.scope(), master_url, master_key, url)?;
+            let Some(bytes) = self.fetch.try_cached(&location.key, &location.url).await? else {
+                return Ok(false);
+            };
+            if !parse_media_playlist(location.url, &bytes).is_ok_and(|media| media.has_end_list) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Load and parse the media playlist for `variant_id`. Deduplicated
@@ -108,11 +164,35 @@ where
 
         let playlist = cell
             .get_or_try_init(|| async {
-                self.fetch_and_parse(key, url, |bytes| parse_media_playlist(url.clone(), bytes))
-                    .await
+                self.fetch_and_parse(
+                    key,
+                    url,
+                    |bytes| parse_media_playlist(url.clone(), bytes),
+                    |playlist| playlist.has_end_list,
+                )
+                .await
             })
             .await?;
-        Ok(playlist.clone())
+        let playlist = playlist.clone();
+        if !playlist.has_end_list {
+            self.media
+                .remove_if(&variant_id, |_, current| Arc::ptr_eq(current, &cell));
+        }
+        Ok(playlist)
+    }
+
+    pub(crate) async fn reload_media_playlist(
+        &self,
+        key: &ResourceKey,
+        url: &Url,
+    ) -> HlsResult<MediaPlaylist> {
+        self.fetch_and_parse(
+            key,
+            url,
+            |bytes| parse_media_playlist(url.clone(), bytes),
+            |playlist| playlist.has_end_list,
+        )
+        .await
     }
 
     /// Resolve a possibly-relative target URL against `base`, honoring

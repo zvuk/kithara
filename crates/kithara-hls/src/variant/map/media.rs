@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use kithara_bufpool::HasPool;
-use kithara_platform::time::Duration;
+use kithara_platform::{sync::Arc, time::Duration};
 use kithara_stream::{MediaInfo, StreamResult};
 
 use crate::{
@@ -17,19 +17,20 @@ where
     /// is `Committed` with a known `final_len` — the skip-fetch guard's size
     /// source. `None` when the index is out of range.
     pub(in crate::variant) fn committed_final_len(&self, seg_idx: u32) -> Option<u64> {
-        self.segments
-            .get(seg_idx as usize)?
-            .committed_len(&self.segments.scope)
+        self.catalogue()
+            .segment(seg_idx as usize)?
+            .committed_len(&self.resources.scope)
     }
 
     /// Clamped segment index whose decode-time window contains `t`, or
     /// `None` when the variant has no segments.
     pub(in crate::variant) fn index_at_time(&self, t: Duration) -> Option<usize> {
-        if self.segments.is_empty() {
+        let catalogue = self.catalogue();
+        if catalogue.is_empty() {
             return None;
         }
-        let idx = bisect_right_decode_time(&self.segments, t).saturating_sub(1);
-        Some(idx.min(self.segments.len() - 1))
+        let local = bisect_right_decode_time(&catalogue, t).saturating_sub(1);
+        Some(catalogue.first_segment() as usize + local.min(catalogue.len() - 1))
     }
 
     pub(crate) fn media_info(&self) -> MediaInfo {
@@ -48,7 +49,8 @@ where
     /// `None` only when the variant has no segments.
     pub(crate) fn seek_point_at_time(&self, t: Duration) -> Option<(u32, Duration, Duration)> {
         let idx = self.index_at_time(t)?;
-        let seg = self.segments.get(idx)?.as_media()?;
+        let catalogue = self.catalogue();
+        let seg = catalogue.segment(idx)?.as_media()?;
         let start = seg.decode_time();
         let end = start.saturating_add(seg.duration());
         Some((u32::try_from(idx).ok()?, start, end))
@@ -57,14 +59,14 @@ where
     /// Whether every byte in `range` is already present on disk for media
     /// segment `seg_idx` — routed through the [`Segment`] cascade.
     pub(in crate::variant) fn segment_contains(&self, seg_idx: u32, range: Range<u64>) -> bool {
-        self.segments
-            .get(seg_idx as usize)
-            .is_some_and(|seg| seg.size().is_exact() && seg.contains(&self.segments.scope, range))
+        self.catalogue()
+            .segment(seg_idx as usize)
+            .is_some_and(|seg| seg.size().is_exact() && seg.contains(&self.resources.scope, range))
     }
 
     pub(in crate::variant) fn segment_downloading(&self, seg_idx: u32) -> bool {
-        self.segments
-            .get(seg_idx as usize)
+        self.catalogue()
+            .segment(seg_idx as usize)
             .is_some_and(|s| s.state().is_downloading())
     }
 
@@ -72,15 +74,15 @@ where
     /// downloader exhausted its retry budget, so the segment will never
     /// load. Readers surface a terminal error on it.
     pub(in crate::variant) fn segment_failed(&self, seg_idx: u32) -> bool {
-        self.segments
-            .get(seg_idx as usize)
+        self.catalogue()
+            .segment(seg_idx as usize)
             .is_some_and(|s| s.state().is_failed())
     }
 
     /// Whether media segment `seg_idx` is fully on disk.
     pub(in crate::variant) fn segment_loaded(&self, seg_idx: u32) -> bool {
-        self.segments
-            .get(seg_idx as usize)
+        self.catalogue()
+            .segment(seg_idx as usize)
             .is_some_and(|s| s.state().is_loaded())
     }
 
@@ -93,11 +95,11 @@ where
         range: Range<u64>,
         dst: &mut [u8],
     ) -> StreamResult<Option<usize>> {
-        self.segments.get(seg_idx as usize).map_or_else(
+        self.catalogue().segment(seg_idx as usize).map_or_else(
             || Ok(None),
             |seg| {
                 if seg.size().is_exact() {
-                    self.segments.read_at(seg, range, dst)
+                    self.resources.read_at(seg, range, dst)
                 } else {
                     Ok(None)
                 }
@@ -108,7 +110,7 @@ where
     /// Media size of segment `idx` — pure media only; the init prefix lives
     /// in its own `[0, init.size)` range.
     pub(in crate::variant) fn segment_size(&self, idx: usize) -> Option<u64> {
-        Some(self.segments.get(idx)?.read_len())
+        Some(self.catalogue().segment(idx)?.read_len())
     }
 
     /// ABR stalled-escape gate: media segment `seg_idx` is the reader's
@@ -121,20 +123,13 @@ where
     pub(crate) fn segment_stalled_at_boundary(&self, seg_idx: u32, reader_pos: u64) -> bool {
         self.segment_byte_offset(seg_idx) == Some(reader_pos)
             && self
-                .segments
-                .get(seg_idx as usize)
+                .catalogue()
+                .segment(seg_idx as usize)
                 .is_some_and(|s| s.state().is_slow() && s.state().is_downloading())
-    }
-
-    /// Borrow the media table — the fetch path and the descriptor builders
-    /// index it for `url` / `content` / `decode_time`.
-    #[cfg(test)]
-    pub(in crate::variant) fn segments(&self) -> &[Segment] {
-        &self.segments
     }
 }
 
-fn bisect_right_decode_time(segments: &[Segment], t: Duration) -> usize {
+fn bisect_right_decode_time(segments: &[Arc<Segment>], t: Duration) -> usize {
     let mut lo = 0_usize;
     let mut hi = segments.len();
     while lo < hi {

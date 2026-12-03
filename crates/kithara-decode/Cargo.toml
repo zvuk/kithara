@@ -24,6 +24,8 @@ apple = [
     "dep:core-foundation-sys",
     "dep:kithara-apple",
     "dep:kithara-mpa",
+    "dep:mpeg2ts-reader",
+    "dep:symphonia-codec-aac",
     "dep:symphonia-core",
     "kithara-apple/audio-toolbox",
 ]
@@ -77,6 +79,7 @@ ape-decoder = { workspace = true, optional = true }
 delegate = { workspace = true }
 derive_more = { workspace = true }
 fieldwork = { workspace = true }
+mpeg2ts-reader = { workspace = true, optional = true }
 num-traits = { workspace = true }
 opus = { workspace = true, optional = true }
 re_mp4 = { workspace = true }
@@ -125,7 +128,7 @@ wasm-bindgen-test = { workspace = true }
 kithara-decode = { path = ".", default-features = false, features = ["apple"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-kithara-test-fixtures = { workspace = true, default-features = false, features = ["encoded", "hls", "signal"] }
+kithara-test-fixtures = { workspace = true, default-features = false, features = ["encoded", "hls", "hls-inputs", "signal"] }
 serde_yaml_ng = { workspace = true }
 
 [lints]

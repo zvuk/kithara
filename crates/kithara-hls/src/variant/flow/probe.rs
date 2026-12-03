@@ -87,7 +87,6 @@ where
         }
         let mut changed = false;
         self.layout.apply_commit_before_publish(
-            &self.segments,
             || {
                 changed = self.store_resolved_size_atom(demand, len);
                 self.init_route_size()
@@ -221,19 +220,24 @@ where
 
     pub(in crate::variant) fn size_probe_allowed(&self, demand: SizeDemand) -> bool {
         match demand {
-            SizeDemand::Init => self.segments.init.as_ref().is_some_and(|segment| {
+            SizeDemand::Init => self.resources.init.as_ref().is_some_and(|segment| {
                 !segment.size().is_exact() && matches!(segment.content(), SegmentContent::Plain)
             }),
-            SizeDemand::Segment(idx) => self.segments.get(idx as usize).is_some_and(|segment| {
-                !segment.size().is_exact() && matches!(segment.content(), SegmentContent::Plain)
-            }),
+            SizeDemand::Segment(idx) => {
+                self.catalogue()
+                    .segment(idx as usize)
+                    .is_some_and(|segment| {
+                        !segment.size().is_exact()
+                            && matches!(segment.content(), SegmentContent::Plain)
+                    })
+            }
         }
     }
 
     fn size_probe_url(&self, demand: SizeDemand) -> Option<Url> {
         match demand {
-            SizeDemand::Init => Some(self.segments.init.as_ref()?.url().clone()),
-            SizeDemand::Segment(idx) => Some(self.segments.get(idx as usize)?.url().clone()),
+            SizeDemand::Init => Some(self.resources.init.as_ref()?.url().clone()),
+            SizeDemand::Segment(idx) => Some(self.catalogue().segment(idx as usize)?.url().clone()),
         }
     }
 
@@ -242,7 +246,7 @@ where
             return false;
         }
         let mut changed = false;
-        self.layout.apply_commit(&self.segments, || {
+        self.layout.apply_commit(|| {
             changed = self.store_resolved_size_atom(demand, len);
             self.init_route_size()
         });
@@ -252,14 +256,14 @@ where
     fn store_resolved_size_atom(&self, demand: SizeDemand, len: u64) -> bool {
         match demand {
             SizeDemand::Init => self
-                .segments
+                .resources
                 .init
                 .as_ref()
                 .filter(|segment| matches!(segment.content(), SegmentContent::Plain))
                 .is_some_and(|segment| segment.set_resolved_size(len)),
             SizeDemand::Segment(idx) => self
-                .segments
-                .get(idx as usize)
+                .catalogue()
+                .segment(idx as usize)
                 .filter(|segment| matches!(segment.content(), SegmentContent::Plain))
                 .is_some_and(|segment| {
                     if segment.size().is_exact() {

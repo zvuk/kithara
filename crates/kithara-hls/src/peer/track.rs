@@ -1,5 +1,5 @@
 use std::{
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::atomic::{AtomicU32, Ordering},
     task::{Context, Waker},
 };
 
@@ -7,6 +7,7 @@ use kithara_assets::ResourceKey;
 use kithara_bufpool::HasPool;
 use kithara_platform::{sync::Arc, tokio::sync::mpsc};
 
+use super::live::{LiveRefresh, RefreshProgress};
 use crate::{stream::HlsCoord, variant::PlanCtx};
 
 pub(super) struct HlsTrackState<S>
@@ -16,12 +17,13 @@ where
     pub(super) coord: Arc<HlsCoord<S>>,
     /// Reused from the parent peer: the reader's last-known segment index,
     /// observed by ABR progress and initialized when the peer activates.
-    reader_segment: Arc<AtomicUsize>,
+    reader_segment: Arc<AtomicU32>,
     pub(super) waker: Option<Waker>,
     eviction_rx: mpsc::UnboundedReceiver<ResourceKey>,
     /// Variant against which the stored reader segment was resolved. A flip
     /// re-keys the byte space even when the segment index stays unchanged.
     reader_variant: usize,
+    refresh: Option<LiveRefresh<S>>,
 }
 
 pub(super) struct PollOutcome<S>
@@ -41,8 +43,9 @@ where
 {
     pub(super) fn new(
         coord: Arc<HlsCoord<S>>,
-        reader_segment: Arc<AtomicUsize>,
+        reader_segment: Arc<AtomicU32>,
         eviction_rx: mpsc::UnboundedReceiver<ResourceKey>,
+        refresh: Option<LiveRefresh<S>>,
     ) -> Self {
         Self {
             reader_variant: coord.variant_index(),
@@ -50,6 +53,7 @@ where
             reader_segment,
             eviction_rx,
             waker: None,
+            refresh,
         }
     }
 
@@ -62,8 +66,28 @@ where
             return None;
         }
         let ctx = self.plan_ctx();
+        let mut refreshed = false;
+        if let Some(refresh) = self.refresh.as_mut() {
+            match refresh.poll(
+                cx,
+                &coord,
+                &ctx,
+                self.reader_segment.load(Ordering::Acquire),
+            ) {
+                std::task::Poll::Pending => {}
+                std::task::Poll::Ready(Ok(RefreshProgress::Updated)) => refreshed = true,
+                std::task::Poll::Ready(Ok(RefreshProgress::Complete)) => {
+                    refreshed = true;
+                    self.refresh = None;
+                }
+                std::task::Poll::Ready(Err(error)) => {
+                    coord.fail_live_refresh(&ctx, &error);
+                    self.refresh = None;
+                }
+            }
+        }
         let seg_at_reader = self.apply_boundary_crossing(&coord, &ctx);
-        let needs_retick = coord.reconcile_escape(seg_at_reader);
+        let needs_retick = coord.reconcile_escape(seg_at_reader) || refreshed;
         let evictions = self.drain_evictions();
         Some(PollOutcome {
             coord,
@@ -83,14 +107,12 @@ where
         let variant_changed = self.reader_variant != variant_now;
         self.reader_variant = variant_now;
         let demand_segment = coord.demand_segment_at_offset(pos);
-        let resolved = demand_segment.unwrap_or_else(|| u32::try_from(prev).unwrap_or(0));
-        let resolved_us = resolved as usize;
-        let boundary_crossed = prev != resolved_us;
+        let resolved = demand_segment.unwrap_or(prev);
+        let boundary_crossed = prev != resolved;
         if boundary_crossed {
-            self.reader_segment.store(resolved_us, Ordering::Release);
+            self.reader_segment.store(resolved, Ordering::Release);
         }
-        let prev_u32 = u32::try_from(prev).unwrap_or(0);
-        let discontinuous_advance = boundary_crossed && resolved != prev_u32.saturating_add(1);
+        let discontinuous_advance = boundary_crossed && resolved != prev.saturating_add(1);
         let aligned_rescue =
             variant_changed && demand_segment.is_some() && coord.active().served_from() == 0;
         if aligned_rescue {

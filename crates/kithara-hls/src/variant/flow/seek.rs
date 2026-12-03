@@ -199,12 +199,7 @@ where
         byte: u64,
     ) -> Option<(u32, u64, u64)> {
         let mut offset = alias.anchor;
-        for (idx, segment) in self
-            .segments
-            .iter()
-            .enumerate()
-            .skip(alias.segment as usize)
-        {
+        for (idx, segment) in self.catalogue().entries().skip(alias.segment as usize) {
             let size = segment.len();
             let end = offset.saturating_add(size);
             if byte < end {
@@ -225,7 +220,8 @@ where
             return false;
         }
         let start = start as usize;
-        let Some(tail) = self.segments.get(start..) else {
+        let catalogue = self.catalogue();
+        let Some(tail) = catalogue.segment_tail(start) else {
             return false;
         };
         !tail.is_empty() && tail.iter().all(|segment| segment.size().is_exact())

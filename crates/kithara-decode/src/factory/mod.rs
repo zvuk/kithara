@@ -5,7 +5,11 @@
 //! `DecodeError::BackendUnavailable`, one that rejects the codec/container returns
 //! `DecodeError::UnsupportedCodec`, both terminal.
 
-#[cfg(any(android_backend, all(test, feature = "android", feature = "symphonia")))]
+#[cfg(any(
+    apple_backend,
+    android_backend,
+    all(test, feature = "android", feature = "symphonia")
+))]
 mod adts;
 mod backend;
 mod build;
@@ -14,11 +18,17 @@ mod inner;
 #[cfg(any(android_backend, apple_backend, feature = "symphonia"))]
 mod mpeg;
 mod probe;
-#[cfg(any(android_backend, all(test, feature = "android", feature = "symphonia")))]
+#[cfg(any(
+    apple_backend,
+    android_backend,
+    all(test, feature = "android", feature = "symphonia")
+))]
 mod reader;
 mod segment;
 #[cfg(feature = "symphonia")]
 mod software;
+#[cfg(apple_backend)]
+mod transport;
 #[cfg(any(android_backend, all(test, feature = "android", feature = "symphonia")))]
 mod wave;
 pub use config::{DecoderConfig, DecoderResamplerConfig};

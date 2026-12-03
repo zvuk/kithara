@@ -1,10 +1,36 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering, fence};
 
 use arc_swap::ArcSwap;
-use kithara_platform::sync::{Arc, Mutex, Retired};
+use kithara_platform::{
+    sync::{Arc, Mutex, Retired},
+    time::Duration,
+};
 use kithara_test_utils::kithara;
 
 use crate::segment::Segment;
+
+#[derive(Clone)]
+pub(crate) enum PlaylistTail {
+    Complete,
+    Open(Arc<crate::playlist::MediaPlaylist>),
+    Failed,
+}
+
+impl PlaylistTail {
+    fn is_complete(&self) -> bool {
+        matches!(self, Self::Complete)
+    }
+}
+
+impl From<&crate::playlist::MediaPlaylist> for PlaylistTail {
+    fn from(playlist: &crate::playlist::MediaPlaylist) -> Self {
+        if playlist.has_end_list {
+            Self::Complete
+        } else {
+            Self::Open(Arc::new(playlist.clone()))
+        }
+    }
+}
 
 /// One coherent coordinate frame: the cross-variant byte-address-space
 /// geometry. Published as an immutable [`ArcSwap`] snapshot so every reader
@@ -14,8 +40,16 @@ use crate::segment::Segment;
 /// serialize through [`Layout::write_lock`] (load-clone-mutate-store) so no
 /// concurrent writer drops an update; the produce-core reads load the snapshot
 /// lock-free and allocation-free.
-#[derive(Clone)]
-struct Frame {
+#[derive(Clone, fieldwork::Fieldwork)]
+#[fieldwork(opt_in, get)]
+pub(in crate::variant) struct Frame {
+    #[field(get, vis = "pub(in crate::variant)", copy)]
+    first_segment: u32,
+    #[field(get, vis = "pub(in crate::variant)", copy)]
+    segment_end: u32,
+    byte_base: u64,
+    tail: PlaylistTail,
+    segments: Arc<[Arc<Segment>]>,
     /// Cumulative natural byte offsets for media segments, seeded with the
     /// init prefix length.
     offsets: Vec<u64>,
@@ -42,7 +76,63 @@ struct FrameSnapshot {
     total: u64,
 }
 
+impl std::ops::Deref for Frame {
+    type Target = [Arc<Segment>];
+
+    fn deref(&self) -> &Self::Target {
+        &self.segments
+    }
+}
+
 impl Frame {
+    pub(in crate::variant) fn live_playlist(&self) -> Option<&crate::playlist::MediaPlaylist> {
+        match &self.tail {
+            PlaylistTail::Open(playlist) => Some(playlist),
+            PlaylistTail::Complete | PlaylistTail::Failed => None,
+        }
+    }
+
+    pub(in crate::variant) fn segment(&self, index: usize) -> Option<&Arc<Segment>> {
+        self.segments
+            .get(index.checked_sub(self.first_segment as usize)?)
+    }
+
+    pub(in crate::variant) fn segment_range(
+        &self,
+        range: std::ops::Range<usize>,
+    ) -> Option<&[Arc<Segment>]> {
+        let base = self.first_segment as usize;
+        self.segments
+            .get(range.start.checked_sub(base)?..range.end.checked_sub(base)?)
+    }
+
+    pub(in crate::variant) fn segment_tail(&self, from: usize) -> Option<&[Arc<Segment>]> {
+        self.segments
+            .get(from.checked_sub(self.first_segment as usize)?..)
+    }
+
+    pub(in crate::variant) fn entries(&self) -> impl Iterator<Item = (usize, &Arc<Segment>)> {
+        self.segments
+            .iter()
+            .enumerate()
+            .map(|(index, segment)| (self.first_segment as usize + index, segment))
+    }
+
+    pub(in crate::variant) fn boundary_time(&self, index: usize) -> Option<Duration> {
+        if index == self.segment_end as usize {
+            let segment = self.segments.last()?.as_media()?;
+            return Some(segment.decode_time().saturating_add(segment.duration()));
+        }
+        Some(self.segment(index)?.as_media()?.decode_time())
+    }
+
+    pub(in crate::variant) fn download_head(&self) -> u32 {
+        (self.first_segment..self.segment_end)
+            .zip(self.segments.iter())
+            .find(|(_, segment)| !segment.state().is_loaded())
+            .map_or(self.segment_end, |(index, _)| index)
+    }
+
     fn bisect_left(&self, byte: u64) -> usize {
         let mut lo = 0_usize;
         let mut hi = self.offsets.len();
@@ -54,12 +144,13 @@ impl Frame {
                 hi = mid;
             }
         }
-        lo
+        self.first_segment as usize + lo
     }
 
     /// Binary search in **natural** byte space — no shift, no served-range
     /// gate. Returns `(idx, natural_offset, size)`.
-    fn find_natural(&self, byte: u64, segments: &[Segment]) -> Option<(u32, u64, u64)> {
+    fn find_natural(&self, byte: u64) -> Option<(u32, u64, u64)> {
+        let segments = &self.segments;
         let mut lo = 0_usize;
         let mut hi = self.offsets.len();
         let mut hit = None;
@@ -77,7 +168,11 @@ impl Frame {
             }
         }
         let (mid, off, size) = hit?;
-        Some((u32::try_from(mid).ok()?, off, size))
+        Some((
+            self.first_segment.checked_add(u32::try_from(mid).ok()?)?,
+            off,
+            size,
+        ))
     }
 
     /// Reader-facing lookup in **virtual** byte space. Subtracts
@@ -85,7 +180,7 @@ impl Frame {
     /// against `[served_from, served_until)` and re-shifts. All four fields
     /// (`byte_shift`, `offsets`, `served_from`, `served_until`) come from
     /// the same published frame.
-    fn find_virtual(&self, byte_virtual: u64, segments: &[Segment]) -> Option<(u32, u64, u64)> {
+    fn find_virtual(&self, byte_virtual: u64) -> Option<(u32, u64, u64)> {
         let byte_natural = i64::try_from(byte_virtual)
             .ok()?
             .checked_sub(self.byte_shift)?;
@@ -93,7 +188,7 @@ impl Frame {
             return None;
         }
         let byte_natural = u64::try_from(byte_natural).ok()?;
-        let (idx, off_nat, size) = self.find_natural(byte_natural, segments)?;
+        let (idx, off_nat, size) = self.find_natural(byte_natural)?;
         if idx < self.served_from || idx >= self.served_until {
             return None;
         }
@@ -103,9 +198,12 @@ impl Frame {
     }
 
     #[kithara::probe]
-    fn recompute(&mut self, init_size: u64, segments: &[Segment]) {
+    fn recompute(&mut self, init_size: u64) {
+        let segments = &self.segments;
         self.offsets.resize(segments.len(), 0);
-        let mut cum = if self.init_seed > 0 {
+        let mut cum = if self.first_segment > 0 {
+            self.byte_base
+        } else if self.init_seed > 0 {
             self.init_seed
         } else {
             init_size
@@ -117,7 +215,10 @@ impl Frame {
     }
 
     fn segment_byte_offset(&self, idx: u32) -> Option<u64> {
-        let natural = self.offsets.get(idx as usize).copied()?;
+        let natural = self
+            .offsets
+            .get(idx.checked_sub(self.first_segment)? as usize)
+            .copied()?;
         let virt = i64::try_from(natural).ok()?.checked_add(self.byte_shift)?;
         u64::try_from(virt).ok()
     }
@@ -129,9 +230,11 @@ impl Frame {
     ///
     /// Treats an init-only or empty stream as complete: with no served segments, the offset table
     /// alone bounds the stream.
-    fn sizes_complete(&self, segments: &[Segment]) -> bool {
-        let start = self.served_from as usize;
-        let end = (self.served_until as usize).min(segments.len());
+    fn sizes_complete(&self) -> bool {
+        let segments = &self.segments;
+        let start = self.served_from.saturating_sub(self.first_segment) as usize;
+        let end =
+            (self.served_until.saturating_sub(self.first_segment) as usize).min(segments.len());
         if start >= end {
             return true;
         }
@@ -141,16 +244,18 @@ impl Frame {
     /// Materialise the lock-free EOF snapshot (`total_bytes` +
     /// `sizes_complete`) in one read so the caller can publish the atomics
     /// alongside the new frame snapshot.
-    fn snapshot(&self, segments: &[Segment], init_size: u64) -> FrameSnapshot {
+    fn snapshot(&self, init_size: u64) -> FrameSnapshot {
         FrameSnapshot {
-            total: self.total_bytes(segments, init_size),
-            sizes_complete: self.sizes_complete(segments),
+            total: self.total_bytes(init_size),
+            sizes_complete: self.sizes_complete(),
         }
     }
 
-    fn total_bytes(&self, segments: &[Segment], init_size: u64) -> u64 {
-        let seg_size = |idx: usize| segments.get(idx).map_or(0, Segment::len);
-        let last_idx = (self.served_until as usize).saturating_sub(1);
+    fn total_bytes(&self, init_size: u64) -> u64 {
+        let segments = &self.segments;
+        let seg_size = |idx: usize| segments.get(idx).map_or(0, |segment| segment.len());
+        let last_idx =
+            (self.served_until.saturating_sub(self.first_segment) as usize).saturating_sub(1);
         let natural = if let (Some(off), Some(_seg)) =
             (self.offsets.get(last_idx).copied(), segments.get(last_idx))
         {
@@ -205,17 +310,86 @@ pub(in crate::variant) struct Layout {
 }
 
 impl Layout {
-    pub(in crate::variant) fn new(init_size: u64, segments: &[Segment]) -> Self {
+    pub(in crate::variant) fn fail_live(&self, init_size: impl FnOnce() -> u64) {
+        self.mutate_frame(init_size, |frame, _| {
+            if matches!(frame.tail, PlaylistTail::Open(_)) {
+                frame.tail = PlaylistTail::Failed;
+            }
+        });
+    }
+
+    pub(in crate::variant) fn live_failed(&self) -> bool {
+        matches!(self.frame.load().tail, PlaylistTail::Failed)
+    }
+
+    pub(in crate::variant) fn append_live(
+        &self,
+        entries: Vec<Arc<Segment>>,
+        playlist: &crate::playlist::MediaPlaylist,
+        reader: u32,
+        limit: usize,
+        init_size: impl FnOnce() -> u64,
+    ) -> crate::HlsResult<std::ops::Range<u32>> {
+        let current = self.catalogue();
+        let remove = reader
+            .saturating_sub(current.first_segment)
+            .saturating_sub(1) as usize;
+        let remove = remove.min(current.segments.len().saturating_sub(1));
+        let retained = current.segments.len() - remove;
+        if retained + entries.len() > limit {
+            return Err(crate::HlsError::SegmentNotFound(
+                "live reader exceeded its retained window".into(),
+            ));
+        }
+        let added = u32::try_from(entries.len())
+            .map_err(|_| crate::HlsError::PlaylistParse("too many live segments".into()))?;
+        let end = current
+            .segment_end
+            .checked_add(added)
+            .ok_or_else(|| crate::HlsError::PlaylistParse("live segment index overflow".into()))?;
+        let first = current.first_segment
+            + u32::try_from(remove).map_err(|_| {
+                crate::HlsError::PlaylistParse("too many retired live segments".into())
+            })?;
+        drop(current);
+        self.mutate_frame(init_size, |frame, init_size| {
+            if remove > 0 {
+                frame.byte_base = frame.offsets[remove];
+            }
+            let mut segments: Vec<Arc<Segment>> = Vec::with_capacity(retained + entries.len());
+            segments.extend(frame.segments[remove..].iter().cloned());
+            segments.extend(entries);
+            frame.segments = segments.into();
+            frame.first_segment = first;
+            frame.segment_end = end;
+            frame.served_from = frame.served_from.max(first);
+            frame.served_until = end;
+            frame.tail = PlaylistTail::from(playlist);
+            frame.recompute(init_size);
+        });
+        Ok(first..end)
+    }
+
+    pub(in crate::variant) fn new(
+        init_size: u64,
+        segments: Arc<[Arc<Segment>]>,
+        tail: PlaylistTail,
+    ) -> Self {
         let num = u32::try_from(segments.len()).unwrap_or(u32::MAX);
         let mut frame = Frame {
+            first_segment: 0,
+            segment_end: num,
+            byte_base: 0,
+            tail,
+            segments,
             byte_shift: 0,
             served_from: 0,
             served_until: num,
             init_seed: 0,
             offsets: Vec::new(),
         };
-        frame.recompute(init_size, segments);
-        let snapshot = frame.snapshot(segments, init_size);
+        frame.recompute(init_size);
+        let snapshot = frame.snapshot(init_size);
         Self {
             frame: ArcSwap::from(Arc::new(frame)),
             write_lock: Mutex::new(Retired::default()),
@@ -230,38 +404,27 @@ impl Layout {
     /// the post-store `init_size` to seed the recompute — so a reader never
     /// observes a new size against a stale offset table. The store runs under
     /// `write_lock` so it serializes with the frame mutation.
-    pub(in crate::variant) fn apply_commit(
-        &self,
-        segments: &[Segment],
-        store: impl FnOnce() -> u64,
-    ) {
-        self.apply_commit_with(segments, store, || {});
+    pub(in crate::variant) fn apply_commit(&self, store: impl FnOnce() -> u64) {
+        self.apply_commit_with(store, || {});
     }
 
     #[cfg(test)]
     pub(in crate::variant) fn apply_commit_before_publish(
         &self,
-        segments: &[Segment],
         store: impl FnOnce() -> u64,
         before_publish: impl FnOnce(),
     ) {
-        self.apply_commit_with(segments, store, before_publish);
+        self.apply_commit_with(store, before_publish);
     }
 
-    fn apply_commit_with(
-        &self,
-        segments: &[Segment],
-        store: impl FnOnce() -> u64,
-        before_publish: impl FnOnce(),
-    ) {
+    fn apply_commit_with(&self, store: impl FnOnce() -> u64, before_publish: impl FnOnce()) {
         self.mutate_frame(
-            segments,
             || {
                 let init_size = store();
                 before_publish();
                 init_size
             },
-            |frame, init_size| frame.recompute(init_size, segments),
+            Frame::recompute,
         );
     }
 
@@ -291,15 +454,15 @@ impl Layout {
     /// settles this type cannot see. A shifted/shrunk/size-incomplete
     /// frame returns `false` — cross-variant and partial-download seeks
     /// keep their reset.
-    pub(in crate::variant) fn is_canonical_complete(&self, segments: &[Segment]) -> bool {
+    pub(in crate::variant) fn is_canonical_complete(&self) -> bool {
         if !self.sizes_complete.load(Ordering::Acquire) {
             return false;
         }
-        let num = u32::try_from(segments.len()).unwrap_or(u32::MAX);
         let frame = self.frame.load();
+        let segments = &frame.segments;
         frame.byte_shift == 0
-            && frame.served_from == 0
-            && frame.served_until == num
+            && frame.served_from == frame.first_segment
+            && frame.served_until == frame.segment_end
             && frame.init_seed == 0
             && frame.offsets.len() == segments.len()
     }
@@ -310,18 +473,13 @@ impl Layout {
     /// to the owned copy, materialises the EOF snapshot, swaps the new frame
     /// in, and republishes the atomics. Concurrent writers cannot lose an
     /// update because each runs the whole cycle under `write_lock`.
-    fn mutate_frame(
-        &self,
-        segments: &[Segment],
-        store: impl FnOnce() -> u64,
-        f: impl FnOnce(&mut Frame, u64),
-    ) {
+    fn mutate_frame(&self, store: impl FnOnce() -> u64, f: impl FnOnce(&mut Frame, u64)) {
         let mut retired = self.write_lock.lock();
         self.begin_publication();
         let init_size = store();
         let mut frame = (**self.frame.load()).clone();
         f(&mut frame, init_size);
-        let snapshot = frame.snapshot(segments, init_size);
+        let snapshot = frame.snapshot(init_size);
         let displaced = self.frame.swap(Arc::new(frame));
         self.republish(snapshot);
         self.finish_publication();
@@ -329,7 +487,11 @@ impl Layout {
     }
 
     pub(in crate::variant) fn natural_offset(&self, idx: usize) -> Option<u64> {
-        self.frame.load().offsets.get(idx).copied()
+        let frame = self.frame.load();
+        frame
+            .offsets
+            .get(idx.checked_sub(frame.first_segment as usize)?)
+            .copied()
     }
 
     /// Republish the lock-free `total` + `sizes_complete` snapshot computed
@@ -348,14 +510,13 @@ impl Layout {
     /// caller applies size stores deferred while the old byte space was
     /// live (see `HlsVariant::apply_commit`) and returns the post-store
     /// `init_size`, so the fresh frame and those sizes publish atomically.
-    pub(in crate::variant) fn reset(&self, segments: &[Segment], store: impl FnOnce() -> u64) {
-        let num = u32::try_from(segments.len()).unwrap_or(u32::MAX);
-        self.mutate_frame(segments, store, |frame, init_size| {
+    pub(in crate::variant) fn reset(&self, store: impl FnOnce() -> u64) {
+        self.mutate_frame(store, |frame, init_size| {
             frame.byte_shift = 0;
-            frame.served_from = 0;
-            frame.served_until = num;
+            frame.served_from = frame.first_segment;
+            frame.served_until = frame.segment_end;
             frame.init_seed = 0;
-            frame.recompute(init_size, segments);
+            frame.recompute(init_size);
         });
     }
 
@@ -364,6 +525,14 @@ impl Layout {
     /// [`Self::total_bytes`] is a lower bound and must not mint EOF.
     pub(in crate::variant) fn sizes_complete(&self) -> bool {
         self.sizes_complete.load(Ordering::Acquire)
+    }
+
+    pub(in crate::variant) fn catalogue(&self) -> arc_swap::Guard<Arc<Frame>> {
+        self.frame.load()
+    }
+
+    pub(in crate::variant) fn is_complete(&self) -> bool {
+        self.frame.load().tail.is_complete()
     }
 
     /// Lock-free `total_bytes` read for the produce-core. Returns the value
@@ -397,9 +566,8 @@ impl Layout {
             pub(in crate::variant) fn find_at_offset(
                 &self,
                 byte_virtual: u64,
-                segments: &[Segment],
-            ) -> Option<(u32, u64, u64)>;
-            pub(in crate::variant) fn find_natural(&self, byte: u64, segments: &[Segment]) -> Option<(u32, u64, u64)>;
+                    ) -> Option<(u32, u64, u64)>;
+            pub(in crate::variant) fn find_natural(&self, byte: u64) -> Option<(u32, u64, u64)>;
             pub(in crate::variant) fn segment_byte_offset(&self, idx: u32) -> Option<u64>;
             #[field]
             pub(in crate::variant) fn served_from(&self) -> u32;
@@ -415,16 +583,16 @@ mod tests {
 
     #[kithara::test]
     fn displaced_frame_is_freed_by_the_writer() {
-        let layout = Layout::new(0, &[]);
+        let layout = Layout::new(0, Arc::from([]), PlaylistTail::Complete);
         let displaced: Weak<Frame> = Arc::downgrade(&layout.frame.load_full());
 
-        layout.apply_commit(&[], || 0);
+        layout.apply_commit(|| 0);
         assert!(
             displaced.upgrade().is_some(),
             "a racing reader guard may still resolve to the displaced frame"
         );
 
-        layout.apply_commit(&[], || 0);
+        layout.apply_commit(|| 0);
         assert!(
             displaced.upgrade().is_none(),
             "the next mutation reclaims quiesced frames"
@@ -433,28 +601,28 @@ mod tests {
 
     #[kithara::test]
     fn mutate_frame_retires_the_displaced_frame() {
-        let layout = Layout::new(0, &[]);
+        let layout = Layout::new(0, Arc::from([]), PlaylistTail::Complete);
         let displaced: Weak<Frame> = Arc::downgrade(&layout.frame.load_full());
 
-        layout.mutate_frame(&[], || 0, |_, _| {});
+        layout.mutate_frame(|| 0, |_, _| {});
         assert!(displaced.upgrade().is_some());
     }
 
     #[kithara::test]
     fn outstanding_reader_blocks_reclamation() {
-        let layout = Layout::new(0, &[]);
+        let layout = Layout::new(0, Arc::from([]), PlaylistTail::Complete);
         let reader: Arc<Frame> = layout.frame.load_full();
         let displaced = Arc::downgrade(&reader);
 
-        layout.apply_commit(&[], || 0);
-        layout.apply_commit(&[], || 0);
+        layout.apply_commit(|| 0);
+        layout.apply_commit(|| 0);
         assert!(
             displaced.upgrade().is_some(),
             "an outstanding reader blocks reclamation"
         );
 
         drop(reader);
-        layout.apply_commit(&[], || 0);
+        layout.apply_commit(|| 0);
         assert!(displaced.upgrade().is_none());
     }
 }

@@ -283,7 +283,7 @@ mod tests {
                 codec: playlist.variant_codec(0),
                 container: playlist.variant_container(0),
             }
-            .into_variant(0, ctx);
+            .into_variant(0, ctx, crate::variant::PlaylistTail::Complete);
             let state = Arc::new(AbrState::new(AbrMode::Auto(Some(VariantIndex::new(0)))));
             let peer: Arc<dyn Abr> = Arc::new(Unimock::new((
                 AbrMock::cancel
@@ -361,6 +361,7 @@ mod tests {
 
         fn playlist_state() -> Arc<PlaylistState> {
             Arc::new(PlaylistState::new(vec![VariantState {
+                has_end_list: true,
                 codec: Some(AudioCodec::AacLc),
                 container: Some(ContainerFormat::Fmp4),
                 init_url: None,
@@ -415,7 +416,7 @@ mod tests {
         let coord = Arc::clone(&fixture.source.coord);
         let activating = Arc::clone(&peer);
         let (_eviction_tx, eviction_rx) = kithara_platform::tokio::sync::mpsc::unbounded_channel();
-        std::thread::spawn(move || activating.activate(coord, eviction_rx))
+        std::thread::spawn(move || activating.activate(coord, eviction_rx, None))
             .join()
             .expect("peer activation must not require a thread-local executor");
 
@@ -449,7 +450,7 @@ mod tests {
                 .expect("the fixture binds a peer"),
         );
         let (_eviction_tx, eviction_rx) = kithara_platform::tokio::sync::mpsc::unbounded_channel();
-        peer.activate(Arc::clone(&fixture.source.coord), eviction_rx);
+        peer.activate(Arc::clone(&fixture.source.coord), eviction_rx, None);
 
         let gate = Arc::new(ThreadGate::default());
         let forwarded = Arc::new(RetainedPeerWake {

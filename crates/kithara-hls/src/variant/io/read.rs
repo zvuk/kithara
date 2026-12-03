@@ -70,6 +70,9 @@ where
 
     /// Returns whether a resource covering `range` settled terminally.
     pub(in crate::variant) fn range_has_failed(&self, range: &Range<u64>) -> bool {
+        if self.layout.live_failed() && range.start >= self.total_bytes() {
+            return true;
+        }
         if self.init_prefix_is_unsized() && self.init_failed() {
             return true;
         }
@@ -113,7 +116,7 @@ where
         let clamp_alias_to_eof = uses_seek_alias
             && !needs_exact_byte_sizes(self.profile.codec, self.profile.container)
             && self.eof_ready();
-        if !uses_seek_alias && total > 0 && range.start >= total && !self.sizes_complete() {
+        if !uses_seek_alias && total > 0 && range.start >= total && !self.eof_ready() {
             return false;
         }
         let end = if total > 0 && (!uses_seek_alias || clamp_alias_to_eof) {

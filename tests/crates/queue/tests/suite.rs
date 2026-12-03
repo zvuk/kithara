@@ -29,3 +29,5 @@ mod select_after_eof;
 mod source_changes;
 mod track_switch_race;
 mod user_simulation;
+
+mod live_radio;

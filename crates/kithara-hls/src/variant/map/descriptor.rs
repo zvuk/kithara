@@ -21,14 +21,15 @@ where
     /// fetch plan that must carry the init + first media bytes needed by a
     /// decoder recreate.
     pub(crate) fn demand_segment_at_offset(&self, byte_offset: u64) -> Option<u32> {
-        if self.init_descriptor_at(byte_offset).is_some() && !self.segments.is_empty() {
+        if self.init_descriptor_at(byte_offset).is_some() && !self.catalogue().is_empty() {
             return Some(0);
         }
         self.find_at_offset(byte_offset).map(|(idx, _, _)| idx)
     }
 
     pub(crate) fn descriptor(&self, idx: usize) -> Option<SegmentDescriptor> {
-        let entry = self.segments.get(idx)?.as_media()?;
+        let catalogue = self.catalogue();
+        let entry = catalogue.segment(idx)?.as_media()?;
         let seg_idx_u32 = u32::try_from(idx).ok()?;
         let byte_offset = match self.seek.alias.load() {
             Some(alias)
@@ -36,9 +37,8 @@ where
                     || (seg_idx_u32 > alias.segment
                         && !needs_exact_byte_sizes(self.profile.codec, self.profile.container)) =>
             {
-                let prefix = self
-                    .segments
-                    .get(usize::try_from(alias.segment).ok()?..idx)?;
+                let catalogue = self.catalogue();
+                let prefix = catalogue.segment_range(usize::try_from(alias.segment).ok()?..idx)?;
                 prefix.iter().try_fold(alias.anchor, |offset, segment| {
                     offset.checked_add(segment.len())
                 })?
@@ -63,23 +63,20 @@ where
             return self.descriptor(usize::try_from(idx).ok()? + usize::from(offset < byte));
         }
         let mut idx = self.layout.bisect_left(byte);
-        if idx >= self.segments.len() {
-            return None;
-        }
+        self.catalogue().segment(idx)?;
         let off = self.layout.natural_offset(idx)?;
         if off < byte {
             idx += 1;
         }
-        if idx >= self.segments.len() {
-            return None;
-        }
+        self.catalogue().segment(idx)?;
         self.descriptor(idx)
     }
 
     #[kithara::probe(variant = self.variant as u64, byte)]
     pub(crate) fn descriptor_at_byte(&self, byte: u64) -> Option<SegmentDescriptor> {
         let (idx, off, size) = self.find_at_offset(byte)?;
-        let entry = self.segments.get(idx as usize)?.as_media()?;
+        let catalogue = self.catalogue();
+        let entry = catalogue.segment(idx as usize)?.as_media()?;
         Some(
             SegmentDescriptor::builder()
                 .byte_range(off..off + size)
@@ -114,7 +111,7 @@ where
         if self.init().is_some() {
             return Ok(self.init_byte_range());
         }
-        let (_, off, size) = self.layout.find_natural(0, &self.segments).ok_or_else(|| {
+        let (_, off, size) = self.layout.find_natural(0).ok_or_else(|| {
             StreamError::Source(SourceError::Other(Box::new(IoError::other(
                 "variant has no segments — cannot derive header range",
             ))))

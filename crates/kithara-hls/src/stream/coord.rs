@@ -125,6 +125,16 @@ where
         }
     }
 
+    pub(crate) fn fail_live_refresh(&self, ctx: &PlanCtx<S>, error: &crate::HlsError) {
+        self.emit.enqueue(HlsEvent::Error {
+            error: crate::HlsFailure::Playlist(error.to_string()),
+        });
+        self.emit.flush();
+        for variant in self.variants.iter() {
+            variant.fail_live(ctx);
+        }
+    }
+
     pub(crate) fn activity(&self) -> Activity {
         self.activity.clone()
     }
@@ -472,7 +482,7 @@ where
             #[expr($.stream_len())]
             #[call(active)]
             fn len(&self) -> Option<u64>;
-            #[expr(Some($.num_segments()))]
+            #[expr($.known_segment_count())]
             #[call(active)]
             fn segment_count(&self) -> Option<u32>;
         }
@@ -619,14 +629,14 @@ pub(super) mod tests {
                 codec: playlist.variant_codec(0),
                 container: playlist.variant_container(0),
             }
-            .into_variant(0, &ctx),
+            .into_variant(0, &ctx, crate::variant::PlaylistTail::Complete),
             VariantParts {
                 init: None,
                 segments: media_segments(&ctx, &v1_urls, &v1_slots),
                 codec: playlist.variant_codec(1),
                 container: playlist.variant_container(1),
             }
-            .into_variant(1, &ctx),
+            .into_variant(1, &ctx, crate::variant::PlaylistTail::Complete),
         ]);
         let abr_state = Arc::new(AbrState::new(AbrMode::Auto(Some(VariantIndex::new(0)))));
         let peer: Arc<dyn Abr> = Arc::new(Unimock::new((
@@ -692,6 +702,7 @@ pub(super) mod tests {
         urls: &[url::Url],
     ) -> VariantState {
         VariantState {
+            has_end_list: true,
             codec: Some(codec),
             container: Some(container),
             init_url: None,

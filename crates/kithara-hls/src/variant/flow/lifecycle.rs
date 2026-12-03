@@ -24,7 +24,7 @@ where
     /// `range_ready`. The closure performs the caller-owned size store and
     /// reports the post-store `init_size` to seed the recompute.
     pub(crate) fn apply_commit(&self, loaded: &FetchClaim<Loaded, S>) {
-        self.layout.apply_commit(&self.segments, || {
+        self.layout.apply_commit(|| {
             if !self.defer_prefix_settle(loaded.planned(), loaded.final_len()) {
                 self.apply_loaded_size(loaded.planned(), loaded.final_len());
             }
@@ -43,12 +43,12 @@ where
     pub(in crate::variant) fn apply_loaded_size(&self, planned: PlannedFetch, final_len: u64) {
         match planned {
             PlannedFetch::Init => {
-                if let Some(init) = self.segments.init.as_ref() {
+                if let Some(init) = self.resources.init.as_ref() {
                     init.set_loaded_size(final_len);
                 }
             }
             PlannedFetch::Segment(idx) => {
-                if let Some(slot) = self.segments.get(idx as usize) {
+                if let Some(slot) = self.catalogue().segment(idx as usize) {
                     slot.set_loaded_size(final_len);
                 }
             }

@@ -2,27 +2,87 @@ use std::io::{Read, Seek, SeekFrom};
 
 use kithara_bufpool::HasPool;
 use kithara_resampler::ResamplerBackend;
+#[cfg(apple_backend)]
+use kithara_stream::AudioCodec;
 use symphonia_codec_aac::AdtsReader;
 use symphonia_core::{formats::FormatOptions, io::ReadBytes};
 
-use super::{probe::skip_id3_tags, reader::open_reader};
+use super::{
+    probe::{audio_specific_config, skip_id3_tags},
+    reader::open_reader,
+};
+#[cfg(any(apple_backend, android_backend))]
+use crate::demuxer::TrackInfo;
 use crate::{
     DecodeError, DecodeResult, DecoderConfig, symphonia::SymphoniaDemuxer, traits::BoxedSource,
 };
 
-#[cfg(android_backend)]
-pub(super) fn build_adts_decoder<B, S>(
+#[cfg(apple_backend)]
+pub(super) fn track_with_profile(track: &TrackInfo, codec: AudioCodec) -> DecodeResult<TrackInfo> {
+    let mut track = track.clone();
+    let object_type = match codec {
+        AudioCodec::AacHe => 5_u32,
+        AudioCodec::AacHeV2 => 29,
+        _ => return Ok(track),
+    };
+    let [first, second] = track.extra_data.as_slice() else {
+        return Err(DecodeError::InvalidData {
+            detail: "ADTS profile requires the core configuration",
+        });
+    };
+    if first >> 3 != 2 || (codec == AudioCodec::AacHeV2 && (second >> 3) & 15 != 1) {
+        return Err(DecodeError::InvalidData {
+            detail: "HE-AAC profile conflicts with the ADTS core",
+        });
+    }
+    let frequency = u32::from(((first & 7) << 1) | (second >> 7));
+    let channels = u32::from((second >> 3) & 15);
+    let output_rate = track
+        .sample_rate
+        .checked_mul(2)
+        .ok_or(DecodeError::InvalidData {
+            detail: "AAC SBR output rate overflow",
+        })?;
+    let rates = [
+        96_000, 88_200, 64_000, 48_000, 44_100, 32_000, 24_000, 22_050, 16_000, 12_000, 11_025,
+        8_000, 7_350,
+    ];
+    let extension_frequency =
+        u32::try_from(rates.iter().position(|rate| *rate == output_rate).ok_or(
+            DecodeError::InvalidData {
+                detail: "unsupported AAC SBR output rate",
+            },
+        )?)?;
+    // ADTS carries the LC core; HLS CODECS supplies the SBR/PS object type.
+    let asc = (object_type << 27)
+        | (frequency << 23)
+        | (channels << 19)
+        | (extension_frequency << 15)
+        | (2 << 10);
+    track.extra_data = asc.to_be_bytes().to_vec();
+    track.sample_rate = output_rate;
+    track.codec = codec;
+    if codec == AudioCodec::AacHeV2 {
+        track.channels = 2;
+    }
+    Ok(track)
+}
+
+#[cfg(any(apple_backend, android_backend))]
+pub(super) fn build_adts_decoder<B, S, C>(
     source: BoxedSource,
     mut config: DecoderConfig<B, S>,
+    open_codec: impl FnOnce(&TrackInfo) -> DecodeResult<C>,
 ) -> DecodeResult<Box<dyn crate::Decoder>>
 where
     B: ResamplerBackend,
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
+    C: crate::codec::FrameCodec + 'static,
 {
     let (demuxer, extra_data) = open_adts(source, &mut config)?;
     let mut track = crate::demuxer::Demuxer::track_info(&demuxer).clone();
     track.extra_data = extra_data.to_vec();
-    let codec = crate::android::AndroidCodec::open_with_config(&track)?;
+    let codec = open_codec(&track)?;
     super::build::finish(demuxer, codec, config)
 }
 
@@ -48,22 +108,6 @@ where
         ))
     })?;
     Ok((demuxer, config_bytes))
-}
-
-fn audio_specific_config(header: [u8; 7]) -> DecodeResult<[u8; 2]> {
-    let sync = u16::from_be_bytes([header[0], header[1]]);
-    let frequency = (header[2] >> 2) & 0x0f;
-    if sync & 0xfff6 != 0xfff0 || frequency >= 13 {
-        return Err(DecodeError::InvalidData {
-            detail: "invalid ADTS configuration header",
-        });
-    }
-    let object_type = (header[2] >> 6) + 1;
-    let channels = ((header[2] & 1) << 2) | (header[3] >> 6);
-    Ok([
-        (object_type << 3) | (frequency >> 1),
-        (frequency << 7) | (channels << 3),
-    ])
 }
 
 #[cfg(test)]

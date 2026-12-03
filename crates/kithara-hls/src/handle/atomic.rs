@@ -46,10 +46,13 @@ impl AtomicResource for Key {
 /// Typed handle for fetching a small atomic body (playlist or DRM key)
 /// through the disk cache + unified downloader pipeline.
 #[derive_where::derive_where(Clone; S: HasPool<u8> + Send + Sync + 'static)]
+#[derive(fieldwork::Fieldwork)]
+#[fieldwork(opt_in, get)]
 pub(crate) struct AtomicFetch<R, S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
+    #[field(get, vis = "pub(crate)")]
     scope: AssetScope<S>,
     downloader: PeerHandle,
     _marker: PhantomData<R>,
@@ -203,38 +206,43 @@ where
     /// # Errors
     /// Returns an error when cache invalidation, network fetch, validation, or
     /// cache acquisition fails.
-    pub(crate) async fn fetch_validated<T, F>(
+    pub(crate) async fn fetch_validated<T, F, C>(
         &self,
         key: &ResourceKey,
         url: &Url,
         headers: Option<Headers>,
         validate: F,
+        cacheable: C,
     ) -> HlsResult<T>
     where
         F: Fn(&[u8]) -> HlsResult<T>,
+        C: Fn(&T) -> bool,
     {
         let store = self.scope.store().clone();
         store
             .with_resource_transaction(key, || async {
-                self.fetch_validated_in_transaction(key, url, headers, validate)
+                self.fetch_validated_in_transaction(key, url, headers, validate, cacheable)
                     .await
             })
             .await
     }
 
-    pub(crate) async fn fetch_validated_in_transaction<T, F>(
+    pub(crate) async fn fetch_validated_in_transaction<T, F, C>(
         &self,
         key: &ResourceKey,
         url: &Url,
         headers: Option<Headers>,
         validate: F,
+        cacheable: C,
     ) -> HlsResult<T>
     where
         F: Fn(&[u8]) -> HlsResult<T>,
+        C: Fn(&T) -> bool,
     {
         if let Some(bytes) = self.try_cached(key, url).await? {
             match validate(&bytes) {
-                Ok(value) => return Ok(value),
+                Ok(value) if cacheable(&value) => return Ok(value),
+                Ok(_) => self.invalidate(key).await?,
                 Err(error) => {
                     warn!(
                         url = %RedactedUrl::new(url),
@@ -249,7 +257,9 @@ where
 
         let bytes = self.download(key, url, headers).await?;
         let value = validate(&bytes)?;
-        if let Err(error) = self.write_back(key, url, &bytes).await {
+        if cacheable(&value)
+            && let Err(error) = self.write_back(key, url, &bytes).await
+        {
             warn!(
                 url = %RedactedUrl::new(url),
                 error = %error,
@@ -583,10 +593,13 @@ mod tests {
         });
 
         let body1 = RecordingPoll {
-            inner: Box::pin(
-                playlist_peer
-                    .fetch_validated(&key, &url, None, |bytes| Ok(Bytes::copy_from_slice(bytes))),
-            ),
+            inner: Box::pin(playlist_peer.fetch_validated(
+                &key,
+                &url,
+                None,
+                |bytes| Ok(Bytes::copy_from_slice(bytes)),
+                |_| true,
+            )),
             dispatch: dispatch.clone(),
             poll_threads: Arc::clone(&poll_threads),
         }
@@ -595,10 +608,13 @@ mod tests {
         assert_eq!(body1.as_ref(), b"#EXTM3U\n");
 
         let body2 = RecordingPoll {
-            inner: Box::pin(
-                playlist_peer
-                    .fetch_validated(&key, &url, None, |bytes| Ok(Bytes::copy_from_slice(bytes))),
-            ),
+            inner: Box::pin(playlist_peer.fetch_validated(
+                &key,
+                &url,
+                None,
+                |bytes| Ok(Bytes::copy_from_slice(bytes)),
+                |_| true,
+            )),
             dispatch,
             poll_threads: Arc::clone(&poll_threads),
         }

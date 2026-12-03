@@ -6,6 +6,25 @@ use std::{
 use kithara_fixture_media::reference::AudioReference;
 use kithara_platform::tokio::process::Command;
 
+pub(crate) fn transport(input: &[u8], ext: &str) -> Vec<u8> {
+    let directory = tempfile::tempdir().expect("MPEG-TS fixture directory");
+    let path = directory.path().join(format!("input.{ext}"));
+    std::fs::write(&path, input).expect("MPEG-TS fixture input");
+    let output = output(
+        Command::new("ffmpeg")
+            .args(["-nostdin", "-v", "error", "-i"])
+            .arg(path)
+            .args(["-map", "0:a:0", "-c:a", "copy", "-f", "mpegts", "-"])
+            .stdin(std::process::Stdio::null()),
+    );
+    assert!(
+        output.status.success(),
+        "MPEG-TS fixture mux: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output.stdout
+}
+
 pub(crate) fn format() -> Vec<u8> {
     Vec::try_from(&AudioReference {
         sample_rate: 48_000,
@@ -147,7 +166,7 @@ fn without_leading_id3v2(mut input: &[u8]) -> &[u8] {
     input
 }
 
-fn output(command: &mut Command) -> std::process::Output {
+pub(crate) fn output(command: &mut Command) -> std::process::Output {
     let runtime = kithara_platform::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

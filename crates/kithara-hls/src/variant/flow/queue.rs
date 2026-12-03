@@ -1,3 +1,4 @@
+use kithara_abr::AbrProgressSnapshot;
 use kithara_bufpool::HasPool;
 use kithara_test_utils::kithara;
 use tracing::debug;
@@ -11,17 +12,17 @@ impl<S> HlsVariant<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    /// Index of the first non-`Loaded` segment — interpreted as the
-    /// "download head" by the ABR controller. Returns `num_segments()`
-    /// when every segment is `Loaded`. Scans linearly; cheap because it
-    /// only runs from `Abr::progress` (ABR tick cadence).
     pub(crate) fn download_head(&self) -> u32 {
-        let head = self
-            .segments
-            .iter()
-            .position(|s| !s.state().is_loaded())
-            .unwrap_or(self.segments.len());
-        u32::try_from(head).unwrap_or(u32::MAX)
+        self.catalogue().download_head()
+    }
+
+    pub(crate) fn progress(&self, reader: usize) -> Option<AbrProgressSnapshot> {
+        let catalogue = self.catalogue();
+        Some(AbrProgressSnapshot {
+            reader_playback_time: catalogue.boundary_time(reader)?,
+            download_head_playback_time: catalogue
+                .boundary_time(catalogue.download_head() as usize)?,
+        })
     }
 
     /// True when every fetch a rebuild from `from_seg` would enqueue is
@@ -35,7 +36,7 @@ where
         if self.needs_init_fetch() {
             return false;
         }
-        let segs_len = self.num_segments();
+        let segs_len = self.segment_end();
         (from_seg..segs_len).all(|idx| self.segment_loaded(idx))
     }
 
@@ -83,7 +84,7 @@ where
 
     #[kithara::probe]
     pub(in crate::variant) fn rebuild_queue(&self, from_seg: u32, probe_seg: Option<u32>) {
-        let segs_len = self.num_segments();
+        let segs_len = self.segment_end();
         let init = self
             .needs_init_fetch()
             .then_some(PlannedFetch::Init)

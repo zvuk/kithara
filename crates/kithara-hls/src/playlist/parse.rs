@@ -163,6 +163,10 @@ pub struct InitSegment {
 /// Parsed media playlist.
 #[derive(Debug, Clone)]
 pub struct MediaPlaylist {
+    /// Whether ENDLIST closes the media timeline.
+    pub has_end_list: bool,
+    /// Maximum segment duration advertised by the producer.
+    pub target_duration: Duration,
     /// Container format detected from segment/init URIs.
     pub detected_container: Option<ContainerFormat>,
     /// Optional initialization segment (for fMP4 streams).
@@ -311,6 +315,11 @@ pub fn parse_media_playlist(url: Url, data: &[u8]) -> HlsResult<MediaPlaylist> {
     let hls_media = HlsMediaPlaylist::try_from(input)
         .map_err(|e| crate::HlsError::PlaylistParse(truncate_error(&e.to_string())))?
         .into_owned();
+    if !hls_media.has_end_list && hls_media.target_duration.is_zero() {
+        return Err(crate::HlsError::PlaylistParse(
+            "live playlists require a positive target duration".into(),
+        ));
+    }
 
     let media_sequence = hls_media.media_sequence as u64;
 
@@ -375,6 +384,8 @@ pub fn parse_media_playlist(url: Url, data: &[u8]) -> HlsResult<MediaPlaylist> {
         });
 
     Ok(MediaPlaylist {
+        has_end_list: hls_media.has_end_list,
+        target_duration: hls_media.target_duration,
         detected_container,
         init_segment,
         url,
@@ -477,6 +488,18 @@ mod tests {
 
         assert_eq!(media.segments[1].uri, "segment1.ts");
         assert_eq!(media.segments[1].sequence, 1);
+    }
+
+    #[kithara::test]
+    fn open_playlist_requires_a_positive_refresh_interval() {
+        let url = Url::parse("https://example.com/radio.m3u8").expect("URL");
+        let result = parse_media_playlist(
+            url,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:0\n#EXTINF:0.1,\ns0.aac\n",
+        );
+        assert!(
+            matches!(result, Err(HlsError::PlaylistParse(message)) if message == "live playlists require a positive target duration")
+        );
     }
 
     #[kithara::test]

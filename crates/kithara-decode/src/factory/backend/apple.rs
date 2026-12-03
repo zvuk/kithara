@@ -36,6 +36,32 @@ where
         return create_ape(source, config);
     }
 
+    if matches!(
+        codec,
+        AudioCodec::AacLc | AudioCodec::AacHe | AudioCodec::AacHeV2
+    ) && container == Some(ContainerFormat::MpegTs)
+    {
+        let target_output_rate = decoder_embedded_target_output_rate(&config);
+        let gapless = config.gapless;
+        return super::super::transport::build_transport_decoder(source, config, |track| {
+            let track = super::super::adts::track_with_profile(track, codec)?;
+            AppleCodec::open_with_config(&track, gapless, target_output_rate)
+        });
+    }
+
+    if matches!(
+        codec,
+        AudioCodec::AacLc | AudioCodec::AacHe | AudioCodec::AacHeV2
+    ) && container == Some(ContainerFormat::Adts)
+    {
+        let target_output_rate = decoder_embedded_target_output_rate(&config);
+        let gapless = config.gapless;
+        return super::super::adts::build_adts_decoder(source, config, |track| {
+            let track = super::super::adts::track_with_profile(track, codec)?;
+            AppleCodec::open_with_config(&track, gapless, target_output_rate)
+        });
+    }
+
     if should_use_segment_aware(codec, container, &config)
         && let Some(layout) = config.byte_map.clone()
     {
@@ -226,6 +252,101 @@ mod apple_factory_tests {
         test_pools::{TestPools, pools},
         traits::Decoder,
     };
+
+    fn mpeg_ts_decoder(bytes: Vec<u8>, codec: AudioCodec) -> Box<dyn Decoder> {
+        let info = MediaInfo::builder()
+            .codec(codec)
+            .container(kithara_stream::ContainerFormat::MpegTs)
+            .build();
+        DecoderFactory::create_from_media_info(
+            Cursor::new(bytes),
+            &info,
+            DecoderConfig::<kithara_resampler::NoResamplerBackend, _>::builder()
+                .pools(pools())
+                .backend(DecoderBackend::Apple)
+                .gapless(false)
+                .build(),
+        )
+        .expect("MPEG-TS AAC uses the selected Apple codec")
+    }
+
+    #[kithara::test(platform = apple, flash(false))]
+    #[case::lc(
+        kithara_test_fixtures::assets::signal_mpegts_aac_saw_1s(),
+        kithara_test_fixtures::assets::signal_aac_saw_1s(),
+        AudioCodec::AacLc
+    )]
+    #[case::he(
+        kithara_test_fixtures::assets::he_mpegts_v1(),
+        kithara_test_fixtures::assets::he_aac_v1(),
+        AudioCodec::AacHe
+    )]
+    #[case::he_v2(
+        kithara_test_fixtures::assets::he_mpegts_v2(),
+        kithara_test_fixtures::assets::he_aac_v2(),
+        AudioCodec::AacHeV2
+    )]
+    fn mpeg_ts_aac_decodes_with_the_selected_apple_backend(
+        #[case] asset: kithara_test_fixtures::asset::Asset,
+        #[case] source: kithara_test_fixtures::asset::Asset,
+        #[case] codec: AudioCodec,
+    ) {
+        let mut decoder = mpeg_ts_decoder(asset.bytes().to_vec(), codec);
+        assert_eq!(decoder.spec().sample_rate.get(), 44_100);
+        assert_eq!(decoder.spec().channels, 2);
+        let mut frames = 0;
+        let mut peak = 0.0_f32;
+        loop {
+            match decoder.next_chunk().expect("MPEG-TS AAC PCM") {
+                DecoderChunkOutcome::Chunk(chunk) => {
+                    frames += chunk.frames();
+                    for sample in chunk.samples.iter().copied() {
+                        assert!(sample.is_finite());
+                        peak = peak.max(sample.abs());
+                    }
+                }
+                DecoderChunkOutcome::Pending(_) => std::thread::yield_now(),
+                DecoderChunkOutcome::Eof => break,
+            }
+        }
+        let reference =
+            kithara_test_fixtures::reference::audio(&source).expect("independent source PCM");
+        let expected = reference.samples.len() / usize::from(reference.channels);
+        let packet_frames = if codec == AudioCodec::AacLc {
+            1024
+        } else {
+            2048
+        };
+        assert!(
+            frames.abs_diff(expected) <= packet_frames,
+            "native warm-up is bounded by one access unit: frames={frames}, expected={expected}, codec={codec:?}"
+        );
+        assert!(peak > 0.1, "decoded authored audio, peak={peak}");
+    }
+
+    #[kithara::test(platform = apple, flash(false))]
+    fn a_truncated_transport_packet_does_not_become_decoder_eof() {
+        let mut bytes = kithara_test_fixtures::assets::signal_mpegts_aac_saw_1s()
+            .bytes()
+            .to_vec();
+        bytes.pop().expect("nonempty MPEG-TS fixture");
+        let mut decoder = mpeg_ts_decoder(bytes, AudioCodec::AacLc);
+        loop {
+            match decoder.next_chunk() {
+                Ok(DecoderChunkOutcome::Chunk(_) | DecoderChunkOutcome::Pending(_)) => {
+                    std::thread::yield_now();
+                }
+                Ok(DecoderChunkOutcome::Eof) => panic!("a truncated TS packet is not natural EOF"),
+                Err(error) => {
+                    assert!(
+                        error.to_string().contains("truncated MPEG-TS packet"),
+                        "{error}"
+                    );
+                    break;
+                }
+            }
+        }
+    }
 
     struct PacketDemuxer {
         track: TrackInfo,

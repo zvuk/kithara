@@ -326,6 +326,27 @@ pub(super) const fn codec_from_container(container: ContainerFormat) -> Option<A
     }
 }
 
+#[cfg(any(
+    apple_backend,
+    android_backend,
+    all(test, feature = "android", feature = "symphonia")
+))]
+pub(super) fn audio_specific_config(header: [u8; 7]) -> DecodeResult<[u8; 2]> {
+    let sync = u16::from_be_bytes([header[0], header[1]]);
+    let frequency = (header[2] >> 2) & 0x0f;
+    if sync & 0xfff6 != 0xfff0 || frequency >= 13 {
+        return Err(DecodeError::InvalidData {
+            detail: "invalid ADTS configuration header",
+        });
+    }
+    let object_type = (header[2] >> 6) + 1;
+    let channels = ((header[2] & 1) << 2) | (header[3] >> 6);
+    Ok([
+        (object_type << 3) | (frequency >> 1),
+        (frequency << 7) | (channels << 3),
+    ])
+}
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use std::io::{self, Cursor, Seek};

@@ -412,8 +412,7 @@ where
             fn segment_at_byte(&self, byte: u64) -> Option<SegmentDescriptor>;
             #[call(descriptor_at_time)]
             fn segment_at_time(&self, position: Duration) -> Option<SegmentDescriptor>;
-            #[expr(Some($))]
-            #[call(num_segments)]
+            #[call(known_segment_count)]
             fn segment_count(&self) -> Option<u32>;
         }
     }

@@ -1,20 +1,17 @@
 #![forbid(unsafe_code)]
 
 use std::{
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::atomic::{AtomicU32, Ordering},
     task::{Context, Poll, Waker},
 };
 
-use kithara_abr::{
-    Abr, AbrMode, AbrProgressSnapshot, AbrState, VariantDuration, VariantIndex, VariantInfo,
-};
+use kithara_abr::{Abr, AbrMode, AbrProgressSnapshot, AbrState, VariantInfo};
 use kithara_assets::ResourceKey;
 use kithara_bufpool::HasPool;
 use kithara_download::{FetchCmd, Peer, RequestPriority};
 use kithara_platform::{
     CancelToken,
     sync::{Arc, Mutex, Weak},
-    time::Duration,
     tokio::sync::mpsc,
 };
 use kithara_stream::{Activity, DeferredWake, WorkerWake};
@@ -24,7 +21,7 @@ use super::{
     scheduler::SessionTurns,
     track::{HlsTrackState, PollOutcome},
 };
-use crate::{ids::duration_prefix, stream::HlsCoord, variant::PlanCtx};
+use crate::{stream::HlsCoord, variant::PlanCtx};
 
 struct PeerPollWake<S>(Weak<HlsPeer<S>>)
 where
@@ -65,7 +62,7 @@ where
     /// here (not on `HlsCoord`) because the wake mechanism is a property
     /// of the peer, not of shared state.
     reader_advanced: Arc<DeferredWake>,
-    reader_segment: Arc<AtomicUsize>,
+    reader_segment: Arc<AtomicU32>,
     state: Mutex<Option<HlsTrackState<S>>>,
     cancel: CancelToken,
     /// Resume a downloader poll made before track activation.
@@ -92,7 +89,7 @@ where
             state: Mutex::new(None),
             pending_waker: Mutex::default(),
             variants: Mutex::default(),
-            reader_segment: Arc::new(AtomicUsize::new(0)),
+            reader_segment: Arc::new(AtomicU32::new(0)),
             reader_advanced: Arc::new(DeferredWake::default()),
             session_turns: SessionTurns::default(),
         }
@@ -107,6 +104,7 @@ where
         self: &Arc<Self>,
         coord: Arc<HlsCoord<S>>,
         eviction_rx: mpsc::UnboundedReceiver<ResourceKey>,
+        refresh: Option<super::live::LiveRefresh<S>>,
     ) {
         let target: Arc<dyn WorkerWake> = Arc::new(PeerPollWake(Arc::downgrade(self)));
         self.reader_advanced.set_target(Arc::clone(&target));
@@ -124,8 +122,7 @@ where
             signal: coord.signal(),
         };
         active.rebuild(&plan_ctx, initial_seg);
-        self.reader_segment
-            .store(initial_seg as usize, Ordering::Release);
+        self.reader_segment.store(initial_seg, Ordering::Release);
 
         {
             let mut guard = self.state.lock();
@@ -133,6 +130,7 @@ where
                 coord,
                 Arc::clone(&self.reader_segment),
                 eviction_rx,
+                refresh,
             ));
         }
 
@@ -181,36 +179,11 @@ where
         self.cancel.clone()
     }
 
-    /// `reader_idx`/`download_head` are prefix endpoints into `durations`: `idx == len` is the
-    /// valid "at/after the last segment" endpoint and sums the full slice, while `idx > len` is
-    /// impossible and surfaces as `None` rather than being silently clamped.
     fn progress(&self) -> Option<AbrProgressSnapshot> {
-        let (current, download_head) = self.state.lock().as_ref().map_or_else(
-            || (self.abr.current_variant_index(), 0),
-            |state| {
-                let session = state.coord.active_session();
-                (
-                    VariantIndex::new(session.variant_index()),
-                    session.variant().download_head() as usize,
-                )
-            },
-        );
-        let durations: Vec<Duration> = self
-            .variants
-            .lock()
-            .iter()
-            .find(|v| v.variant_index == current)
-            .and_then(|v| match &v.duration {
-                VariantDuration::Segmented(d) => Some(d.clone()),
-                VariantDuration::Total(_) | VariantDuration::Unknown => None,
-            })?;
-        let reader_idx = self.reader_segment.load(Ordering::Acquire);
-        let reader_playback_time = duration_prefix(&durations, reader_idx)?;
-        let download_head_playback_time = duration_prefix(&durations, download_head)?;
-        Some(AbrProgressSnapshot {
-            download_head_playback_time,
-            reader_playback_time,
-        })
+        let session = self.state.lock().as_ref()?.coord.active_session();
+        session
+            .variant()
+            .progress(self.reader_segment.load(Ordering::Acquire) as usize)
     }
 
     fn state(&self) -> Option<Arc<AbrState>> {
