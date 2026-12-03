@@ -1874,12 +1874,12 @@ fn platform_restriction_narrows_declared_binary_unit_tests() {
     fs::create_dir_all(root.join("demo-suite/src/bin")).unwrap();
     fs::write(
         root.join("demo-suite/src/bin/observer.rs"),
-        "fn main() {}\n#[kithara::test(platform = demo_os)]\nfn native_observation() {}\n",
+        "fn main() {}\n#[kithara::test(platform = android)]\nfn native_observation() {}\n",
     )
     .unwrap();
     fs::write(root.join("demo-suite/src/bin/helper.rs"), "fn main() {}\n").unwrap();
     let request =
-        request_of(&["--lane=platform-lane", "--platform=demo-os", "--flash=off"]).unwrap();
+        request_of(&["--lane=platform-lane", "--platform=android", "--flash=off"]).unwrap();
     let lane = requested_lane_for_workspace(
         &project.test,
         root,
@@ -1900,7 +1900,7 @@ fn platform_restriction_narrows_declared_binary_unit_tests() {
         "{args:?}"
     );
     assert!(!args.contains(&"helper".to_owned()), "{args:?}");
-    assert_eq!(filtersets(&args), ["test(/(^|::)platform_demo_os_/)"]);
+    assert_eq!(filtersets(&args), ["test(/(^|::)platform_android_/)"]);
 }
 
 #[test]
@@ -1910,7 +1910,7 @@ fn an_inactive_same_named_binary_cannot_expand_a_platform_build() {
     fs::create_dir_all(root.join("demo-suite/src/bin")).unwrap();
     fs::write(
         root.join("demo-suite/src/bin/observer.rs"),
-        "fn main() {}\n#[kithara::test(platform = demo_os)]\nfn native_observation() {}\n",
+        "fn main() {}\n#[kithara::test(platform = android)]\nfn native_observation() {}\n",
     )
     .unwrap();
     let manifest = root.join("demo-net/Cargo.toml");
@@ -1921,7 +1921,7 @@ fn an_inactive_same_named_binary_cannot_expand_a_platform_build() {
     fs::write(manifest, source).unwrap();
     fs::write(root.join("demo-net/src/observer.rs"), "fn main() {}\n").unwrap();
     let request =
-        request_of(&["--lane=platform-lane", "--platform=demo-os", "--flash=off"]).unwrap();
+        request_of(&["--lane=platform-lane", "--platform=android", "--flash=off"]).unwrap();
     let error = requested_lane_for_workspace(
         &project.test,
         root,
