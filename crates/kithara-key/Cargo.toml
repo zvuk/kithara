@@ -1,3 +1,4 @@
+
 [package]
 name = "kithara-key"
 version.workspace = true
@@ -51,9 +52,6 @@ serde_json = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-test = { workspace = true }
-
-[target.'cfg(target_os = "android")'.dev-dependencies]
-kithara-test-dylib = { workspace = true }
 
 [lints]
 workspace = true

@@ -128,8 +128,5 @@ kithara-decode = { path = ".", default-features = false, features = ["apple"] }
 kithara-test-fixtures = { workspace = true, default-features = false, features = ["encoded", "hls", "signal"] }
 serde_yaml_ng = { workspace = true }
 
-[target.'cfg(target_os = "android")'.dev-dependencies]
-kithara-test-dylib = { workspace = true }
-
 [lints]
 workspace = true

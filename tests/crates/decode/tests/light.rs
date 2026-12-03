@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+#[cfg(not(target_os = "android"))]
 use kithara_test_dylib as _;
 
 mod aac_he_v2_hls_decode;

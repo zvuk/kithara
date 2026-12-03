@@ -2,14 +2,14 @@
 
 One dynamic library that bundles the product and harness crates every test
 binary would otherwise link statically, so test binaries link fast and stay
-small. On Android it also carries `kithara-app` (`lib-only`).
+small on host and iOS test lanes.
 
 ## Usage
 
 A test crate adds the dylib next to its ordinary dev-dependencies:
 
 ```toml
-[target.'cfg(target_os = "android")'.dev-dependencies]
+[target.'cfg(not(target_os = "android"))'.dev-dependencies]
 kithara-test-dylib = { workspace = true }
 ```
 
@@ -17,6 +17,7 @@ and names it once in each test target. The test keeps its usual imports; the
 linker resolves every crate the dylib carries from that one shared image:
 
 ```rust
+#[cfg(not(target_os = "android"))]
 use kithara_test_dylib as _;
 use kithara_test_utils::{cancel_token, kithara, kithara_platform::CancelToken};
 

@@ -3,8 +3,6 @@
 //! The signal primitives read against the prepared inputs the build wrote: a
 //! detector is only as good as what it says about a stored signal.
 
-#[cfg(all(test, target_os = "android"))]
-use kithara_test_dylib as _;
 use kithara_test_fixtures::{
     assets,
     fixtures::{

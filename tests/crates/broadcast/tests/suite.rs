@@ -4,6 +4,7 @@
     reason = "integration test crate - unwraps are acceptable in test code"
 )]
 
+#[cfg(not(target_os = "android"))]
 use kithara_test_dylib as _;
 
 mod engine_e2e;

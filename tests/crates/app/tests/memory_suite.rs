@@ -7,6 +7,7 @@
 //! measurements here only mean anything while nothing else allocates beside
 //! them.
 
+#[cfg(not(target_os = "android"))]
 use kithara_test_dylib as _;
 
 mod memory_budget;

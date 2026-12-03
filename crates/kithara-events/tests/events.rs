@@ -1,8 +1,6 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use kithara_events::{BusEvent, EventBus, EventSet};
-#[cfg(target_os = "android")]
-use kithara_test_dylib as _;
 use kithara_test_utils::kithara;
 
 #[derive(Clone, Debug, EventSet)]

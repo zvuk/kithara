@@ -1,3 +1,4 @@
+
 [package]
 name = "kithara-beat"
 version.workspace = true
@@ -71,9 +72,6 @@ kithara-test-fixtures = { workspace = true, default-features = false, features =
 criterion = { workspace = true }
 metabench = { workspace = true }
 serde_yaml_ng = { workspace = true }
-
-[target.'cfg(target_os = "android")'.dev-dependencies]
-kithara-test-dylib = { workspace = true }
 
 [lints]
 workspace = true

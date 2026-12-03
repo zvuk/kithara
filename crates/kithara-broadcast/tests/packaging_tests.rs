@@ -9,8 +9,6 @@ use kithara_decode::{
 use kithara_encode::{StreamBackend, StreamEncoder};
 use kithara_platform::time::Duration;
 use kithara_stream::{AudioCodec, ContainerFormat, MediaInfo};
-#[cfg(target_os = "android")]
-use kithara_test_dylib as _;
 use kithara_test_fixtures::{integration_fixtures::packaging_tone, signal::goertzel_magnitude};
 use kithara_test_utils::{
     bufpool::{TestPools, pools},

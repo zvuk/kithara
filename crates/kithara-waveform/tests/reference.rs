@@ -3,8 +3,6 @@
 
 use std::{array, num::NonZeroU32, path::PathBuf};
 
-#[cfg(all(test, target_os = "android"))]
-use kithara_test_dylib as _;
 use kithara_test_fixtures::analysis_fixtures::{analysis_pcm, waveform_mix};
 use kithara_test_utils::{bufpool::pools, kithara};
 use kithara_waveform::{

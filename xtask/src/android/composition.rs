@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail};
 use super::device_features;
 use crate::BuildProfile;
 
-type Features = BTreeMap<String, BTreeSet<String>>;
+pub(super) type Features = BTreeMap<String, BTreeSet<String>>;
 
 /// A `cargo tree` whose output is parsed, so it never inherits a forced colour:
 /// a runner that sets `CARGO_TERM_COLOR=always` wraps the duplicate marker in
@@ -55,7 +55,7 @@ fn artifact(root: &Path, target: &str, profile: BuildProfile) -> Result<Features
     parse(&String::from_utf8(output.stdout)?)
 }
 
-fn parse(tree: &str) -> Result<Features> {
+pub(super) fn parse(tree: &str) -> Result<Features> {
     let mut packages = Features::new();
     for line in tree.lines().filter(|line| !line.is_empty()) {
         let (package, features) = line
@@ -219,9 +219,9 @@ fn compare_component_backends(expected: &Features, actual: &Features) -> Result<
         let artifact = expected
             .get(package)
             .with_context(|| format!("Android artifact is missing {package}"))?;
-        let component = actual
-            .get(package)
-            .with_context(|| format!("Android component coverage is missing {package}"))?;
+        let Some(component) = actual.get(package) else {
+            continue;
+        };
         let artifact = relevant(package, artifact, expected);
         let component = relevant(package, component, expected);
         if artifact != component {
@@ -463,12 +463,29 @@ mod tests {
             "kithara-decode v1|android,symphonia\nkithara-net v1|client-host\n",
             "kithara-decode v1|android\nkithara-net v1|client-host,client-reqwest\n",
             "kithara-decode v1|android\nkithara-net v1|client-reqwest\n",
-            "kithara-decode v1|android\n",
-            "kithara-net v1|client-host\n",
             "kithara-decode v1|android\nkithara-net v1|client-host\nsymphonia-bundle-mp3 v1|\n",
         ] {
             assert!(compare_component_backends(&artifact, &parse(components).unwrap()).is_err());
         }
+    }
+
+    #[test]
+    fn a_scoped_component_checks_only_the_backends_it_uses() {
+        let artifact = parse("kithara-decode v1|android\nkithara-net v1|client-host\n").unwrap();
+        for components in [
+            "kithara-decode v1|android\n",
+            "kithara-net v1|client-host\n",
+            "kithara-test-utils v1|\n",
+        ] {
+            compare_component_backends(&artifact, &parse(components).unwrap()).unwrap();
+        }
+        assert!(
+            compare_component_backends(
+                &artifact,
+                &parse("kithara-net v1|client-reqwest\n").unwrap()
+            )
+            .is_err()
+        );
     }
 
     #[test]

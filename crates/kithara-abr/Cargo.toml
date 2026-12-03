@@ -57,8 +57,5 @@ serial_test = { workspace = true }
 unimock = { workspace = true }
 wasm-bindgen-test = { workspace = true }
 
-[target.'cfg(target_os = "android")'.dev-dependencies]
-kithara-test-dylib = { workspace = true }
-
 [lints]
 workspace = true

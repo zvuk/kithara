@@ -4,7 +4,7 @@
     reason = "integration test crate — unwraps are acceptable in test code"
 )]
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 use kithara_test_dylib as _;
 
 mod integration_regressions;

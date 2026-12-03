@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub use kithara_integration_tests::gapless as gapless_common;
+#[cfg(not(target_os = "android"))]
 use kithara_test_dylib as _;
 
 mod gapless_encoding_parity;

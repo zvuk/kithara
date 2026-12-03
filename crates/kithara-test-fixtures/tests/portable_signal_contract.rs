@@ -1,7 +1,5 @@
 //! Target accessors preserve every host-prepared bit without target synthesis.
 
-#[cfg(all(test, target_os = "android"))]
-use kithara_test_dylib as _;
 use kithara_test_fixtures::portable;
 use kithara_test_utils::kithara;
 

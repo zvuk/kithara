@@ -26,14 +26,15 @@ kithara = { workspace = true, features = ["test", "usdt", "dsp", "mock", "offlin
 kithara-command = { workspace = true }
 kithara-config = { workspace = true }
 kithara-integration-tests = { workspace = true, features = ["all"] }
-kithara-test-dylib = { workspace = true }
 kithara-test-fixtures = { workspace = true, default-features = false, features = ["signal"] }
 kithara-test-utils = { workspace = true, features = ["test", "usdt", "hang", "mock"] }
 
 num-traits = { workspace = true }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
+
 kithara = { workspace = true, features = ["test", "symphonia"] }
+kithara-test-dylib = { workspace = true }
 
 [lints]
 workspace = true

@@ -5,8 +5,6 @@ use kithara_assets::{
     StorageBackend,
 };
 use kithara_platform::{sync::Arc, time::Duration};
-#[cfg(all(test, target_os = "android"))]
-use kithara_test_dylib as _;
 use kithara_test_utils::{
     bufpool::{TestPools, pools},
     kithara,

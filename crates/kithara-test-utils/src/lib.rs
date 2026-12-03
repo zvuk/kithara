@@ -2,6 +2,9 @@
 
 extern crate self as kithara_test_utils;
 
+// Device test images carry the JNI transport entry points through the runtime.
+#[cfg(all(feature = "android", target_os = "android"))]
+use kithara_android as _;
 /// Re-export of `kithara-platform` so the `#[kithara::test]` macro can reach the
 /// flash control surface through a path present in EVERY crate that uses the
 /// macro. They all depend on `kithara-test-utils`, but not all depend on

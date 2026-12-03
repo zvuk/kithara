@@ -18,6 +18,7 @@ features = ["mock"]
 [features]
 default = ["hang", "test"]
 test = ["kithara-test-macros/test"]
+android = ["dep:kithara-android"]
 flash = ["kithara-platform/flash"]
 hang = ["dep:serde", "dep:serde_json"]
 # Local axum HTTP server for tests (native only).
@@ -71,6 +72,9 @@ js-sys = { workspace = true }
 tracing-subscriber = { workspace = true, optional = true, features = ["env-filter"] }
 tracing-wasm = { workspace = true, optional = true }
 wasm-bindgen = { workspace = true }
+
+[target.'cfg(target_os = "android")'.dependencies]
+kithara-android = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 usdt = { workspace = true, optional = true }

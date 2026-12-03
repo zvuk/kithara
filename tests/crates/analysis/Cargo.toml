@@ -36,11 +36,13 @@ kithara = { workspace = true, features = [
     "signal",
 ] }
 kithara-integration-tests = { workspace = true, features = ["all", "analysis"] }
-kithara-test-dylib = { workspace = true }
 kithara-test-fixtures = { workspace = true, default-features = false, features = ["native-fixtures"] }
 kithara-test-utils = { workspace = true, features = ["test", "usdt"] }
 
 url = { workspace = true }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+kithara-test-dylib = { workspace = true }
 
 [lints]
 workspace = true

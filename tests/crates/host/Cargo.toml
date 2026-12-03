@@ -22,12 +22,11 @@ no-block = ["kithara/no-block", "kithara-integration-tests/no-block"]
 apple-fused-src = ["kithara/apple-fused-src"]
 
 [dependencies]
-kithara = { workspace = true, features = ["test", "usdt", "dsp", "mock", "offline", "resample-rubato", "signal"] }
+kithara = { workspace = true, features = ["test", "usdt", "dsp", "link", "mock", "offline", "resample-rubato", "signal"] }
 kithara-command = { workspace = true }
 kithara-config = { workspace = true }
 kithara-integration-tests = { workspace = true, features = ["all"] }
 kithara-render = { workspace = true }
-kithara-test-dylib = { workspace = true }
 kithara-test-fixtures = { workspace = true, default-features = false, features = ["signal"] }
 kithara-test-utils = { workspace = true, features = ["test", "usdt", "hang", "mock"] }
 
@@ -37,7 +36,9 @@ num-traits = { workspace = true }
 tracing = { workspace = true }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
+
 kithara = { workspace = true, features = ["test", "record", "symphonia"] }
+kithara-test-dylib = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 nix = { workspace = true, features = ["time"] }

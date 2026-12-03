@@ -23,7 +23,6 @@ no-block = ["kithara/no-block", "kithara-integration-tests/no-block"]
 [dependencies]
 kithara = { workspace = true, default-features = false, features = ["test", "usdt", "assets", "audio", "bufpool", "decode", "file", "platform", "play", "resample-glide", "resample-rubato", "resampler", "signal", "stream", "stretch-signalsmith", "warp"] }
 kithara-integration-tests = { workspace = true, default-features = false, features = ["audio"] }
-kithara-test-dylib = { workspace = true }
 kithara-test-fixtures = { workspace = true, default-features = false, features = ["wav"] }
 kithara-test-utils = { workspace = true, features = ["test", "usdt", "hang", "mock", "temp-dir"] }
 
@@ -44,7 +43,9 @@ kithara = { workspace = true, default-features = false, features = ["test", "str
 kithara = { workspace = true, features = ["test", "apple", "client-wreq"] }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
+
 kithara = { workspace = true, features = ["test", "record", "symphonia"] }
+kithara-test-dylib = { workspace = true }
 
 [lints]
 workspace = true

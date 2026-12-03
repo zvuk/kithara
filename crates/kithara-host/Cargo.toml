@@ -1,3 +1,4 @@
+
 [package]
 name = "kithara-host"
 version.workspace = true
@@ -110,9 +111,6 @@ kithara-test-fixtures = { workspace = true, default-features = false, features =
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 kithara-host = { workspace = true, default-features = false, features = ["offline"] }
-
-[target.'cfg(target_os = "android")'.dev-dependencies]
-kithara-test-dylib = { workspace = true }
 
 [lints]
 workspace = true

@@ -59,8 +59,5 @@ kithara-bufpool = { workspace = true }
 kithara-file = { workspace = true }
 kithara-platform = { workspace = true, features = ["tokio-net"] }
 
-[target.'cfg(target_os = "android")'.dev-dependencies]
-kithara-test-dylib = { workspace = true }
-
 [lints]
 workspace = true

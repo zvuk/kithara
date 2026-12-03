@@ -14,8 +14,6 @@ use kithara_stream::{
     Activity, ActivityWriter, ByteMap, PlayheadRead, PlayheadState, PlayheadWrite, ReadOutcome,
     Source, SourcePhase, SourceProbe, Stream, StreamResult, StreamType,
 };
-#[cfg(target_os = "android")]
-use kithara_test_dylib as _;
 use kithara_test_utils::kithara;
 
 /// Minimal mock source with known length.

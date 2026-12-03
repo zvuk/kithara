@@ -28,11 +28,13 @@ kithara = { workspace = true, default-features = false, features = [
     "tokio-net",
 ] }
 kithara-integration-tests = { workspace = true, default-features = false, features = ["stream"] }
-kithara-test-dylib = { workspace = true }
 kithara-test-utils = { workspace = true, features = ["test", "usdt", "hang", "mock"] }
 
 delegate = { workspace = true }
 futures = { workspace = true }
+
+[target.'cfg(not(target_os = "android"))'.dev-dependencies]
+kithara-test-dylib = { workspace = true }
 
 [lints]
 workspace = true

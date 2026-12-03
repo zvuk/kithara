@@ -12,8 +12,6 @@ use kithara_platform::{
     },
     thread,
 };
-#[cfg(target_os = "android")]
-use kithara_test_dylib as _;
 use kithara_test_utils::kithara;
 
 /// A backstop, not a scheduling budget. The gate tests assert that a signal
