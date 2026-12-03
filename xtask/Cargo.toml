@@ -146,6 +146,10 @@ name = "self_cache_runner"
 required-features = ["cli"]
 
 [[test]]
+name = "source_publication"
+required-features = ["cli"]
+
+[[test]]
 name = "gitlab_pipelines"
 path = "tests/gitlab_pipelines/main.rs"
 required-features = ["cli"]

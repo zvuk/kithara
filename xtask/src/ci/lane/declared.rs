@@ -8,7 +8,6 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use kithara_devtools::{
-    cargo,
     common::{project::ProjectConfig, tools::ToolsConfig},
     test::selects_any_lane,
 };
@@ -386,8 +385,8 @@ fn publish_source_layer(process: &Process, tools: &ToolsConfig, kind: &str) -> R
     };
     let started = Instant::now();
     // The publisher owns signal handling until its private Cargo home is removed.
-    let executable = env::current_exe().context("resolve source publisher executable")?;
-    let mut command = process.command(cargo::profile_dir(&executable)?.join(consts::BINARY));
+    let mut command =
+        process.command(env::current_exe().context("resolve source publisher executable")?);
     command
         .args(["ci", "cache", "snapshot", "publish-sources", "--cargo-home"])
         .arg(&cargo_home)
@@ -1018,98 +1017,5 @@ test "$1" = install
                 assert!(!is_source_publisher(kind.name(), trust));
             }
         }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn source_publication_obeys_resolved_trust_and_reports_outcomes() {
-        const CASE: &str = "KITHARA_SOURCE_PUBLICATION_CASE";
-        const ROOT: &str = "KITHARA_SOURCE_PUBLICATION_TEST_ROOT";
-        let cases = [
-            ("main", None, "available", "skipped"),
-            ("main", Some("quarantine"), "available", "skipped"),
-            ("main", Some("review"), "available", "published"),
-            ("main", Some("trusted"), "available", "published"),
-            ("branch", Some("review"), "available", "skipped"),
-            ("merge-request", Some("trusted"), "available", "skipped"),
-            ("main", Some("review"), "missing", "unavailable"),
-            ("main", Some("trusted"), "failing", "publish failed"),
-        ];
-        if let Some(case) = env::var_os(CASE) {
-            let index: usize = case.to_str().unwrap().parse().unwrap();
-            let (kind, trust, client, event) = cases[index];
-            let root = PathBuf::from(env::var_os(ROOT).unwrap());
-            std::fs::write(root.join("Cargo.lock"), "version = 4\n").unwrap();
-            let rc = if client == "missing" {
-                root.join("missing/rc")
-            } else {
-                crate::testing::install_scripted_double(
-                    &root.join("bin"),
-                    "rc",
-                    r#"set -eu
-printf '%s\n' "$*" >> "$KITHARA_SOURCE_PUBLICATION_TEST_ROOT/rc-calls"
-if [ "$1" = alias ]; then exit 0; fi
-if [ "$KITHARA_SOURCE_PUBLICATION_CASE" = 7 ]; then exit 19; fi
-printf '%s\n' '{"items":[{"key":"existing.tar"}]}'
-"#,
-                )
-            };
-            let tools: ToolsConfig = toml::from_str(&format!(
-                "[rc]\nprogram = {}\n",
-                Value::String(rc.to_str().unwrap().to_owned())
-            ))
-            .unwrap();
-            let vars = trust.map_or_else(BTreeMap::new, |value| {
-                BTreeMap::from([(OsString::from("KITHARA_CACHE_TRUST"), OsString::from(value))])
-            });
-            let process = Process::new(&root, vars);
-            let result = publish_source_layer(&process, &tools, kind);
-            process.report_journal("source-publication");
-            assert_eq!(result.is_err(), event == "publish failed", "{result:?}");
-            return;
-        }
-
-        let mut failures = Vec::new();
-        for (index, (kind, trust, _client, event)) in cases.into_iter().enumerate() {
-            let directory = tempfile::tempdir().unwrap();
-            let mut command = std::process::Command::new(env::current_exe().unwrap());
-            command
-                .args([
-                    "--exact",
-                    "ci::lane::declared::tests::source_publication_obeys_resolved_trust_and_reports_outcomes",
-                    "--nocapture",
-                ])
-                .env(CASE, index.to_string())
-                .env(ROOT, directory.path())
-                .env("CARGO_HOME", directory.path().join("cargo"))
-                .env("SCCACHE_BUCKET", "kithara-test-shared")
-                .env("SCCACHE_ENDPOINT", "http://cache.invalid:9000")
-                .env("AWS_ACCESS_KEY_ID", "test-key")
-                .env("AWS_SECRET_ACCESS_KEY", "test-secret");
-            if trust.is_some() {
-                command.env("KITHARA_CACHE_TRUST", "quarantine");
-            } else {
-                command.env_remove("KITHARA_CACHE_TRUST");
-            }
-            let output = command.output().unwrap();
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let called = directory.path().join("rc-calls").exists();
-            let expected_call = matches!(event, "published" | "publish failed");
-            let context = format!("kind={kind} trust={}", trust.unwrap_or("quarantine"));
-            if !output.status.success()
-                || called != expected_call
-                || !stdout.contains("dependency sources")
-                || !stdout.contains(event)
-                || !stdout.contains(&context)
-                || (matches!(event, "skipped" | "unavailable") && !stdout.contains("; reason="))
-            {
-                failures.push(format!(
-                    "case {index} {context}: rc_called={called}, status={}\n{stdout}\n{}",
-                    output.status,
-                    String::from_utf8_lossy(&output.stderr)
-                ));
-            }
-        }
-        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 }
