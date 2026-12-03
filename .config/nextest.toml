@@ -123,8 +123,9 @@ fail-fast = false
 path = "junit.xml"
 store-failure-output = true
 
-# Flash runs have a one-second process termination threshold. Nextest's normal
-# termination grace follows; macro body deadlines are independent.
+# Flash defaults to a one-second process termination threshold. Queue PCM
+# captures keep their explicit 30s override below. Normal termination grace
+# follows; macro body deadlines are independent.
 [profile.flash]
 slow-timeout = { period = "1s", terminate-after = 1 }
 
@@ -220,6 +221,10 @@ slow-timeout = { period = "30s", terminate-after = 1 }
 filter = 'binary_id(=kithara-sync-tests::sync) and test(/^sync_product_matrix::queue::/)'
 slow-timeout = { period = "30s", terminate-after = 1 }
 
+[[profile.flash.overrides]]
+filter = 'binary_id(=kithara-sync-tests::sync) and test(/^sync_product_matrix::queue::/)'
+slow-timeout = { period = "30s", terminate-after = 1 }
+
 [[profile.fast.overrides]]
 filter = 'binary_id(=kithara-sync-tests::sync) and test(/^sync_product_matrix::queue::/)'
 slow-timeout = { period = "30s", terminate-after = 1 }
@@ -232,8 +237,7 @@ slow-timeout = { period = "30s", terminate-after = 1 }
 # and the device answers for the whole process. Any test drawing beside it is
 # counted into its readings, which would make the verdict a property of the
 # schedule rather than of the host. Reserving every thread runs it alone.
-# Repeated per profile: nextest inherits settings from `default`, but not
-# override lists, so a lane on `ci` would otherwise run it beside the rest.
+# Profile-specific overrides take priority over inherited default overrides.
 [[profile.default.overrides]]
 filter = 'binary_id(=kithara-ui-gallery::ui_memory) and test(=checks::a_settled_page_stays_inside_its_budget_on_every_host)'
 threads-required = "num-test-threads"

@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Command,
 };
 
@@ -67,32 +67,8 @@ pub(crate) fn this_workspace() -> Metadata {
 
 #[test]
 fn nextest_process_deadlines_follow_the_resolved_mode() {
-    let temp = TempDir::new().expect("isolated timeout fixture");
-    fs::write(
-        temp.path().join("Cargo.toml"),
-        "[package]\nname = 'timeout-contract'\nversion = '0.1.0'\nedition = '2024'\n\
-         [workspace]\n[[test]]\nname = 'deadline'\npath = 'deadline.rs'\n",
-    )
-    .expect("timeout fixture manifest");
-    fs::write(
-        temp.path().join("deadline.rs"),
-        r#"
-        #[test]
-        fn exceeds_flash_deadline() {
-            assert_eq!(
-                std::env::var("NEXTEST_PROFILE").unwrap(),
-                std::env::var("EXPECTED_PROFILE").unwrap(),
-            );
-            std::thread::sleep(std::time::Duration::from_secs(2));
-        }
-        "#,
-    )
-    .expect("identical timeout fixture body");
-    let shipped: toml::Value = toml::from_str(
-        &fs::read_to_string(root().join(".config/nextest.toml")).expect("shipped Nextest policy"),
-    )
-    .expect("shipped Nextest TOML");
-    let mut config = "[profile.default]\nretries = 0\n".to_owned();
+    let shipped: toml::Value =
+        toml::from_str(&fs::read_to_string(root().join(".config/nextest.toml")).unwrap()).unwrap();
     for (profile, period, count) in [
         ("flash", "1s", 1),
         ("fast", "120s", 1),
@@ -101,55 +77,23 @@ fn nextest_process_deadlines_follow_the_resolved_mode() {
         let timeout = &shipped["profile"][profile]["slow-timeout"];
         assert_eq!(timeout["period"].as_str(), Some(period));
         assert_eq!(timeout["terminate-after"].as_integer(), Some(count));
-        config.push_str(&format!(
-            "\n[profile.{profile}]\nslow-timeout = {}\n",
-            toml::Value::Table(toml::Table::from_iter([
-                ("period".to_owned(), timeout["period"].clone()),
-                (
-                    "terminate-after".to_owned(),
-                    timeout["terminate-after"].clone()
-                ),
-            ]))
-        ));
     }
-    fs::write(temp.path().join("nextest.toml"), config).expect("isolated deadline policy");
-    let mut project = crate::tests::synthetic_project();
-    project.test.features.clear();
-    project.test.flash.items.clear();
+    let temp = deadline_fixture();
     for (flash, profile, explicit) in [
-        (false, "fast", false),
-        (true, "flash", false),
-        (true, "stress", true),
+        (false, "fast", None),
+        (true, "flash", None),
+        (true, "stress", Some("stress")),
     ] {
-        let lane = resolve(
-            &project.test,
-            &crate::toggled(&project.test, "workspace", Some(flash), None, None).unwrap(),
+        let output = deadline_command(
+            temp.path(),
+            flash,
+            explicit,
+            &root().join(".config/nextest.toml"),
+            "test(=exceeds_flash_deadline)",
         )
-        .expect("resolved fixture mode");
-        let mut caller = [
-            "--offline",
-            "--config-file=nextest.toml",
-            "--user-config-file=none",
-            "--color=never",
-            "--retries=0",
-        ]
-        .map(str::to_owned)
-        .to_vec();
-        if explicit {
-            caller.push(format!("--profile={profile}"));
-        }
-        let output = lane
-            .command(NextestAction::Run, &caller)
-            .expect("resolved Nextest command")
-            .current_dir(temp.path())
-            .env("EXPECTED_PROFILE", profile)
-            .env("CARGO_TARGET_DIR", temp.path().join("build"))
-            .env_remove("RUSTFLAGS")
-            .env_remove("CARGO_ENCODED_RUSTFLAGS")
-            .env("RUSTC_WRAPPER", "")
-            .env("RUSTC_WORKSPACE_WRAPPER", "")
-            .output()
-            .expect("execute real Nextest deadline");
+        .env("EXPECTED_PROFILE", profile)
+        .output()
+        .expect("execute real Nextest deadline");
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(
             output.status.success(),
@@ -162,6 +106,189 @@ fn nextest_process_deadlines_follow_the_resolved_mode() {
             "{profile}: {stderr}"
         );
     }
+}
+
+#[test]
+fn shipped_flash_deadline_exceptions_are_explicit() {
+    let shipped: toml::Value =
+        toml::from_str(&fs::read_to_string(root().join(".config/nextest.toml")).unwrap()).unwrap();
+    let profiles = &shipped["profile"];
+    let flash = profiles["flash"]["overrides"].as_array().unwrap();
+    for inherited in profiles["default"]["overrides"].as_array().unwrap() {
+        if inherited.get("slow-timeout").is_some() {
+            assert!(
+                flash.iter().any(|rule| {
+                    rule.get("filter") == inherited.get("filter")
+                        && rule.get("slow-timeout").is_some()
+                }),
+                "Flash must explicitly account for inherited deadline: {inherited}"
+            );
+        }
+    }
+    let queue_filter =
+        "binary_id(=kithara-sync-tests::sync) and test(/^sync_product_matrix::queue::/)";
+    let queue = flash
+        .iter()
+        .find(|rule| rule["filter"].as_str() == Some(queue_filter))
+        .unwrap();
+    assert_eq!(queue["slow-timeout"]["period"].as_str(), Some("30s"));
+    assert_eq!(
+        queue["slow-timeout"]["terminate-after"].as_integer(),
+        Some(1)
+    );
+    let fixture = deadline_fixture();
+    let inherited_path = fixture.path().join("inherited.toml");
+    let mut inherited = shipped.clone();
+    // Removing only the explicit exception recreates the inherited deadline gap.
+    inherited["profile"]["flash"]["overrides"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|rule| rule["filter"].as_str() != Some(queue_filter));
+    fs::write(&inherited_path, toml::to_string(&inherited).unwrap()).unwrap();
+    for config in [root().join(".config/nextest.toml"), inherited_path] {
+        let output = deadline_command(
+            fixture.path(),
+            true,
+            None,
+            &config,
+            "test(=sync_product_matrix::queue::shipped_queue_deadline)",
+        )
+        .env("EXPECTED_PROFILE", "flash")
+        .output()
+        .unwrap();
+        assert!(
+            output.status.success(),
+            "{}: {}",
+            config.display(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+fn deadline_fixture() -> TempDir {
+    let temp = TempDir::new().expect("isolated timeout fixture");
+    fs::write(
+        temp.path().join("Cargo.toml"),
+        "[package]\nname = 'kithara-sync-tests'\nversion = '0.1.0'\nedition = '2024'\n\
+         [workspace]\n[[test]]\nname = 'sync'\npath = 'deadline.rs'\n",
+    )
+    .expect("timeout fixture manifest");
+    fs::write(
+        temp.path().join("deadline.rs"),
+        r#"
+        fn wait_past_flash_deadline() {
+            assert_eq!(
+                std::env::var("NEXTEST_PROFILE").unwrap(),
+                std::env::var("EXPECTED_PROFILE").unwrap(),
+            );
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
+        #[test]
+        fn exceeds_flash_deadline() { wait_past_flash_deadline(); }
+        mod sync_product_matrix {
+            mod queue {
+                #[test]
+                fn shipped_queue_deadline() { super::super::wait_past_flash_deadline(); }
+            }
+        }
+        "#,
+    )
+    .expect("identical timeout fixture body");
+    let output = Command::new("cargo-nextest")
+        .args([
+            "nextest",
+            "list",
+            "--profile=default",
+            "--user-config-file=none",
+            "--offline",
+            "--list-type=binaries-only",
+            "--message-format=json",
+        ])
+        .current_dir(temp.path())
+        .env("CARGO_TARGET_DIR", temp.path().join("build"))
+        .env_remove("RUSTFLAGS")
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .env("RUSTC_WRAPPER", "")
+        .env("RUSTC_WORKSPACE_WRAPPER", "")
+        .output()
+        .expect("compile deadline fixture");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let metadata = this_workspace();
+    let sync = metadata
+        .workspace_packages()
+        .into_iter()
+        .find(|package| package.name.as_str() == "kithara-sync-tests")
+        .expect("shipped queue package");
+    let mut binaries: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    // Use the real package identity so shipped selectors remain unchanged.
+    binaries["rust-binaries"]["kithara-sync-tests::sync"]["package-id"] =
+        serde_json::Value::String(sync.id.to_string());
+    fs::write(
+        temp.path().join("binaries.json"),
+        serde_json::to_vec(&binaries).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        temp.path().join("workspace.json"),
+        serde_json::to_vec(&metadata).unwrap(),
+    )
+    .unwrap();
+    let store = toml::Value::String(temp.path().join("nextest-store").display().to_string());
+    fs::write(
+        temp.path().join("store.toml"),
+        format!("[store]\ndir = {store}\n"),
+    )
+    .unwrap();
+    temp
+}
+
+fn deadline_command(
+    fixture: &Path,
+    flash: bool,
+    explicit: Option<&str>,
+    config: &Path,
+    filter: &str,
+) -> Command {
+    let mut project = crate::tests::synthetic_project();
+    project.test.features.clear();
+    project.test.flash.items.clear();
+    let mut lane = resolve(
+        &project.test,
+        &crate::toggled(&project.test, "workspace", Some(flash), None, None).unwrap(),
+    )
+    .expect("resolved fixture mode");
+    lane.cargo = TestCargoOptions::default();
+    let mut caller = ["--user-config-file=none", "--color=never", "--retries=0"]
+        .map(str::to_owned)
+        .to_vec();
+    caller.extend([
+        format!(
+            "--cargo-metadata={}",
+            fixture.join("workspace.json").display()
+        ),
+        format!(
+            "--binaries-metadata={}",
+            fixture.join("binaries.json").display()
+        ),
+        format!("--config-file={}", config.display()),
+        format!(
+            "--tool-config-file=deadline-fixture:{}",
+            fixture.join("store.toml").display()
+        ),
+        format!("--filterset={filter}"),
+    ]);
+    if let Some(profile) = explicit {
+        caller.push(format!("--profile={profile}"));
+    }
+    let mut command = lane
+        .command(NextestAction::Run, &caller)
+        .expect("resolved Nextest command");
+    command.current_dir(root());
+    command
 }
 
 #[test]

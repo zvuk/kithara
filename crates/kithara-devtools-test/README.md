@@ -35,6 +35,9 @@ Process deadlines and scheduling overrides live in
 [nextest.toml](../../.config/nextest.toml). They include process startup and teardown
 and do not change macro body deadlines. The profile follows the lane toggle,
 including tests that opt out of Flash inside that lane.
+Flash defaults to one second; the Sync queue PCM captures explicitly retain their
+30-second process deadline. Nextest inherits default overrides before applying
+profile-level defaults, so deadline exceptions must be explicit in `flash`.
 
 ## Key Types
 
