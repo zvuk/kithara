@@ -1,4 +1,4 @@
-# Turns a freshly installed Windows guest into a runner for this repository.
+﻿# Turns a freshly installed Windows guest into a runner for this repository.
 #
 # Runs once, at the first sign-in after an unattended install. Everything it
 # installs is pinned by the caller through E:\guest.json, so rebuilding the
@@ -272,6 +272,13 @@ $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
     'Machine')
 & rustup toolchain install $settings.nightly_toolchain --profile minimal
 if ($LASTEXITCODE -ne 0) { throw "could not install the nightly Rust toolchain" }
+$installedToolchains = & rustup toolchain list
+if ($LASTEXITCODE -ne 0) { throw "could not list installed Rust toolchains" }
+foreach ($pin in @($settings.stable_toolchain, $settings.nightly_toolchain)) {
+    if (-not ($installedToolchains | Where-Object { $_ -match "^$([regex]::Escape($pin))(-|\s|$)" })) {
+        throw "installed Rust toolchains do not include pinned toolchain $pin"
+    }
+}
 
 . 'E:\cache.ps1'
 foreach ($tool in $settings.cargo_tools.PSObject.Properties) {

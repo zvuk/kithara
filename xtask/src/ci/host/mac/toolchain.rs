@@ -147,6 +147,17 @@ impl<'a> ToolchainInstaller<'a> {
             );
         };
 
+        let nightly = self.config.pins.nightly_toolchain.as_str();
+        if !installed
+            .iter()
+            .any(|toolchain| toolchain_matches_pin(toolchain, nightly))
+        {
+            bail!(
+                "host does not match pins: pinned nightly Rust toolchain `{nightly}` is not \
+                 installed; run host:provision (KITHARA_PROVISION=1)"
+            );
+        }
+
         if let Some(requested) = requested_toolchain
             && !installed
                 .iter()
@@ -840,6 +851,7 @@ mod tests {
         fs::create_dir_all(&state_dir).unwrap();
 
         let stable = config.pins.stable_toolchain.clone();
+        let nightly = config.pins.nightly_toolchain.clone();
         fs::write(
             state_dir.join("default"),
             format!("{stable}-aarch64-apple-darwin\n"),
@@ -847,7 +859,7 @@ mod tests {
         .unwrap();
         fs::write(
             state_dir.join("toolchains"),
-            format!("{stable}-aarch64-apple-darwin\n"),
+            format!("{stable}-aarch64-apple-darwin\n{nightly}-aarch64-apple-darwin\n"),
         )
         .unwrap();
         let initial_components = crate::consts::MAC_STABLE_COMPONENTS
@@ -957,5 +969,57 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn verify_rust_rejects_a_missing_nightly_pin() {
+        use crate::ci::process::Recording;
+
+        let directory = tempfile::tempdir().unwrap();
+        let config = crate::ci::config::fixture();
+        let stable = format!("{}-aarch64-apple-darwin", config.pins.stable_toolchain);
+        let nightly = format!("{}-aarch64-apple-darwin", config.pins.nightly_toolchain);
+        let components = crate::consts::MAC_STABLE_COMPONENTS
+            .iter()
+            .map(|(_, prefix)| {
+                if *prefix == "rust-src" {
+                    (*prefix).to_owned()
+                } else {
+                    format!("{prefix}-aarch64-apple-darwin")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let targets = stable_targets().join("\n");
+
+        let recording = |toolchains: &str| {
+            Recording::default()
+                .with_reply(&["rustup", "default"], &format!("{stable} (default)\n"))
+                .with_reply(&["rustup", "toolchain", "list"], toolchains)
+                .with_reply(&["rustup", "component", "list"], &components)
+                .with_reply(&["rustup", "target", "list"], &targets)
+        };
+
+        let missing_nightly = Process::recording(
+            directory.path(),
+            recording(&format!("{stable} (default)\n")),
+        );
+        let error = ToolchainInstaller::new(&config, &missing_nightly)
+            .verify_rust(None)
+            .expect_err("verify_rust must reject a host missing nightly_toolchain");
+        let message = format!("{error:#}");
+        assert!(message.contains("host does not match pins"), "{message}");
+        assert!(
+            message.contains(&config.pins.nightly_toolchain),
+            "{message}"
+        );
+
+        let present_nightly = Process::recording(
+            directory.path(),
+            recording(&format!("{stable} (default)\n{nightly}\n")),
+        );
+        ToolchainInstaller::new(&config, &present_nightly)
+            .verify_rust(None)
+            .expect("verify_rust must accept a host with both stable and nightly pins");
     }
 }

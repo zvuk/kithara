@@ -1204,4 +1204,23 @@ mod tests {
             "the password is settled after provisioning restarts the guest: {commands:?}"
         );
     }
+
+    #[test]
+    fn the_guest_verifies_both_rust_toolchain_pins_after_install() {
+        let root = crate::testing::workspace::root();
+        let script = fs::read_to_string(root.join(consts::GUEST_PROVISION_SCRIPT)).unwrap();
+        let install_nightly = script
+            .find("& rustup toolchain install $settings.nightly_toolchain")
+            .expect("provision script must install nightly_toolchain");
+        let after_install = &script[install_nightly..];
+        let verify_list = after_install
+            .find("rustup toolchain list")
+            .expect("provision script must check `rustup toolchain list` after install");
+        let verify_block = &after_install[verify_list..];
+        assert!(
+            verify_block.contains("$settings.stable_toolchain")
+                && verify_block.contains("$settings.nightly_toolchain"),
+            "post-install check must verify both stable_toolchain and nightly_toolchain"
+        );
+    }
 }
