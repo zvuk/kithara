@@ -15,7 +15,7 @@ use crate::{
 /// Why a lane job produced no value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, derive_more::Display, derive_more::Error)]
 pub enum LaneError {
-    /// The runtime dropped the lane's pool task before it ran the job.
+    /// The drain stopped before running the job.
     #[display("lane job was abandoned before it ran")]
     Abandoned,
     /// The job panicked. The lane kept serving the jobs behind it.
@@ -64,13 +64,15 @@ impl SerialLane {
     }
 }
 
+/// Resets an unstarted or unwinding drain until the queue becomes idle.
 struct PendingDrain(Option<Arc<Mutex<Queue>>>);
 
 impl PendingDrain {
     fn run(mut self) {
-        if let Some(queue) = self.0.take() {
-            serve(&queue);
+        if let Some(queue) = &self.0 {
+            serve(queue);
         }
+        self.0 = None;
     }
 }
 
@@ -98,7 +100,9 @@ fn serve(queue: &Mutex<Queue>) {
             };
             job
         };
-        job();
+        if catch_unwind(AssertUnwindSafe(job)).is_err() {
+            tracing::error!("lane job result handling panicked");
+        }
     }
 }
 

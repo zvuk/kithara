@@ -39,6 +39,17 @@ impl Hold {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+struct PanickingDrop(Arc<Mutex<usize>>);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for PanickingDrop {
+    fn drop(&mut self) {
+        *self.0.lock() += 1;
+        panic!("discarded lane result under test");
+    }
+}
+
 /// Jobs queued behind a running job must reuse its pool thread: a second
 /// thread per burst is how the blocking pool grows.
 #[kithara::test(native, tokio, multi_thread, timeout(Duration::from_secs(10)))]
@@ -94,6 +105,34 @@ async fn a_panicking_job_reports_and_the_lane_keeps_serving() {
 
     assert_eq!(panicking.await, Err(LaneError::Panicked));
     assert_eq!(after.await, Ok(7));
+}
+
+#[kithara::test(native, tokio, multi_thread, timeout(Duration::from_secs(10)))]
+async fn a_discarded_result_panic_does_not_stop_queued_or_subsequent_jobs() {
+    let lane = SerialLane::default();
+    let hold = Hold::new();
+    let drops = Arc::new(Mutex::new(0));
+    let (started, running) = oneshot::channel();
+    let discarded = lane.spawn({
+        let hold = Arc::clone(&hold);
+        let drops = Arc::clone(&drops);
+        move || {
+            started.send(()).expect("first job started");
+            hold.wait();
+            PanickingDrop(drops)
+        }
+    });
+    running.await.expect("first job is running");
+    drop(discarded);
+    let queued = lane.spawn(|| 7);
+    hold.release();
+
+    let result = crate::time::timeout(Duration::from_secs(5), queued)
+        .await
+        .expect("queued job must survive result disposal panic");
+    assert_eq!(result, Ok(7));
+    assert_eq!(*drops.lock(), 1);
+    assert_eq!(lane.spawn(|| 9).await, Ok(9));
 }
 
 #[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(10)))]
