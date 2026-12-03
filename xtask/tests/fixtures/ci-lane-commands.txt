@@ -2848,7 +2848,7 @@
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RTEN_NUM_THREADS=1
     RUSTUP_TOOLCHAIN=1.100.0
-  just test run -E package(kithara-test-fixtures) | test(sync_fixture_census)
+  just test run --profile=fast -E package(kithara-test-fixtures) | test(sync_fixture_census)
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RTEN_NUM_THREADS=1
@@ -2861,7 +2861,7 @@
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RTEN_NUM_THREADS=1
     RUSTUP_TOOLCHAIN=1.100.0
-  just test run --draft -E package(kithara-test-fixtures) | test(sync_fixture_census)
+  just test run --draft --profile=fast -E package(kithara-test-fixtures) | test(sync_fixture_census)
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RTEN_NUM_THREADS=1
@@ -2874,7 +2874,7 @@
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RTEN_NUM_THREADS=1
     RUSTUP_TOOLCHAIN=1.100.0
-  just test run -E package(kithara-test-fixtures) | test(sync_fixture_census)
+  just test run --profile=fast -E package(kithara-test-fixtures) | test(sync_fixture_census)
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RTEN_NUM_THREADS=1
@@ -2887,7 +2887,7 @@
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RTEN_NUM_THREADS=1
     RUSTUP_TOOLCHAIN=1.100.0
-  just test run -E package(kithara-test-fixtures) | test(sync_fixture_census)
+  just test run --profile=fast -E package(kithara-test-fixtures) | test(sync_fixture_census)
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RTEN_NUM_THREADS=1
@@ -2900,7 +2900,7 @@
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RTEN_NUM_THREADS=1
     RUSTUP_TOOLCHAIN=1.100.0
-  just test run -E package(kithara-test-fixtures) | test(sync_fixture_census)
+  just test run --profile=fast -E package(kithara-test-fixtures) | test(sync_fixture_census)
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RTEN_NUM_THREADS=1
@@ -2913,7 +2913,7 @@
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RTEN_NUM_THREADS=1
     RUSTUP_TOOLCHAIN=1.100.0
-  just test run -E package(kithara-test-fixtures) | test(sync_fixture_census)
+  just test run --profile=fast -E package(kithara-test-fixtures) | test(sync_fixture_census)
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RTEN_NUM_THREADS=1
@@ -2926,7 +2926,7 @@
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RTEN_NUM_THREADS=1
     RUSTUP_TOOLCHAIN=1.100.0
-  just test run -E package(kithara-test-fixtures) | test(sync_fixture_census)
+  just test run --profile=fast -E package(kithara-test-fixtures) | test(sync_fixture_census)
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RTEN_NUM_THREADS=1
@@ -2939,7 +2939,7 @@
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RTEN_NUM_THREADS=1
     RUSTUP_TOOLCHAIN=1.100.0
-  just test run -E package(kithara-test-fixtures) | test(sync_fixture_census)
+  just test run --profile=fast -E package(kithara-test-fixtures) | test(sync_fixture_census)
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RTEN_NUM_THREADS=1
@@ -2952,7 +2952,7 @@
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RTEN_NUM_THREADS=1
     RUSTUP_TOOLCHAIN=1.100.0
-  just test run -E package(kithara-test-fixtures) | test(sync_fixture_census)
+  just test run --profile=fast -E package(kithara-test-fixtures) | test(sync_fixture_census)
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RTEN_NUM_THREADS=1

@@ -66,6 +66,41 @@ pub(crate) fn this_workspace() -> Metadata {
 }
 
 #[test]
+fn fixture_lane_uses_real_clock_backstop_without_disabling_flash() {
+    let project = ProjectConfig::load(&root()).unwrap();
+    for flash in [None, Some(true), Some(false)] {
+        let lane = resolve(
+            &project.test,
+            &crate::toggled(&project.test, "fixtures", flash, None, None).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            lane.env.get("NEXTEST_PROFILE").map(String::as_str),
+            Some("fast")
+        );
+        assert_eq!(
+            lane.features.iter().any(|feature| feature == "flash"),
+            flash.unwrap_or(true)
+        );
+        assert!(lane.features.iter().any(|feature| feature == "harness"));
+        assert_eq!(
+            lane.cargo.packages,
+            ["kithara-integration-tests", "kithara-harness-tests"]
+        );
+        assert_eq!(lane.cargo.tests, ["suite_harness"]);
+    }
+    let workspace = resolve(
+        &project.test,
+        &requested(&project.test, "workspace", None).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        workspace.env.get("NEXTEST_PROFILE").map(String::as_str),
+        Some("flash")
+    );
+}
+
+#[test]
 fn nextest_process_deadlines_follow_the_resolved_mode() {
     let shipped: toml::Value =
         toml::from_str(&fs::read_to_string(root().join(".config/nextest.toml")).unwrap()).unwrap();
