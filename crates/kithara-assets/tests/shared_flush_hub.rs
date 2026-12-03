@@ -6,7 +6,7 @@ use kithara_test_dylib as _;
 mod support;
 
 use kithara_assets::{
-    AcquisitionResult, AssetStore, FlushHub, FlushPolicy, StorageBackend, WriteSide,
+    AcquisitionResult, AssetStore, AssetsError, FlushHub, FlushPolicy, StorageBackend, WriteSide,
 };
 use kithara_platform::{CancelToken, time::Duration};
 use kithara_test_utils::kithara;
@@ -106,4 +106,24 @@ fn shared_hub_checkpoint_covers_a_live_pending_writer_pin() {
         "checkpoint must publish the pin while its writer is still alive"
     );
     drop(writer);
+}
+
+#[kithara::test(native, timeout(Duration::from_secs(5)))]
+fn an_unwritable_index_dir_fails_the_pin_it_cannot_persist() {
+    let dir = tempdir().unwrap();
+    std::fs::write(dir.path().join("_index"), b"not a directory").unwrap();
+    let hub = FlushHub::new(CancelToken::never(), FlushPolicy::default());
+    let store = AssetStore::builder(support::pools())
+        .backend(StorageBackend::Disk {
+            root: dir.path().into(),
+        })
+        .flush_hub(hub)
+        .build();
+    let scope = store.scope::<Test>(&source("track")).unwrap();
+    let key = scope.key(&resource("payload.bin")).unwrap();
+
+    let Err(error) = store.acquire_resource(&key, None) else {
+        panic!("a writer whose durable pin cannot reach disk must not be admitted");
+    };
+    assert!(matches!(error, AssetsError::Io(_)), "got {error:?}");
 }
