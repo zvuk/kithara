@@ -8,6 +8,7 @@
 #[cfg(any(
     apple_backend,
     android_backend,
+    feature = "symphonia",
     all(test, feature = "android", feature = "symphonia")
 ))]
 mod adts;
@@ -21,6 +22,7 @@ mod probe;
 #[cfg(any(
     apple_backend,
     android_backend,
+    feature = "symphonia",
     all(test, feature = "android", feature = "symphonia")
 ))]
 mod reader;
@@ -31,6 +33,8 @@ mod software;
 mod transport;
 #[cfg(any(android_backend, all(test, feature = "android", feature = "symphonia")))]
 mod wave;
+#[cfg(feature = "symphonia")]
+pub(crate) use adts::{AdtsFraming, source_start as adts_source_start};
 pub use config::{DecoderConfig, DecoderResamplerConfig};
 pub use inner::{DecoderBackend, DecoderFactory};
 #[cfg(apple_backend)]

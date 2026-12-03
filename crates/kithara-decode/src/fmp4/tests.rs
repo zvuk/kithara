@@ -1402,3 +1402,75 @@ fn aac_head_strip_exceeds_the_bias_the_timeline_models(aac_init: Vec<u8>, aac_se
     );
     assert_eq!(emitted + recovered, supplied);
 }
+
+struct LiveSegmentWindow {
+    inner: FakeSegmented,
+    publication: Mutex<(u32, bool)>,
+}
+
+impl ByteMap for LiveSegmentWindow {
+    fn init_segment_range(&self) -> Range<u64> {
+        self.inner.init_segment_range()
+    }
+    fn len(&self) -> Option<u64> {
+        self.publication
+            .lock()
+            .expect("publication")
+            .1
+            .then(|| self.inner.len())
+            .flatten()
+    }
+    fn segment_at_index(&self, index: u32) -> Option<SegmentDescriptor> {
+        (index < self.publication.lock().expect("publication").0)
+            .then(|| self.inner.segment_at_index(index))
+            .flatten()
+    }
+    fn segment_after_byte(&self, byte: u64) -> Option<SegmentDescriptor> {
+        let count = self.publication.lock().expect("publication").0;
+        (0..count)
+            .filter_map(|index| self.inner.segment_at_index(index))
+            .find(|segment| segment.byte_range.start >= byte)
+    }
+    fn segment_at_time(&self, time: Duration) -> Option<SegmentDescriptor> {
+        self.inner.segment_at_time(time).filter(|segment| {
+            segment.segment_index < self.publication.lock().expect("publication").0
+        })
+    }
+    fn segment_count(&self) -> Option<u32> {
+        let (count, complete) = *self.publication.lock().expect("publication");
+        complete.then_some(count)
+    }
+}
+
+#[kithara::test]
+fn live_fmp4_window_waits_for_publication_until_endlist(aac_three: (Vec<u8>, FakeSegmented)) {
+    let (blob, inner) = aac_three;
+    let layout = Arc::new(LiveSegmentWindow {
+        inner,
+        publication: Mutex::new((1, false)),
+    });
+    let byte_map: Arc<dyn ByteMap> = layout.clone();
+    let mut demuxer =
+        Fmp4SegmentDemuxer::open(Box::new(Cursor::new(blob)), byte_map, pools(), None)
+            .expect("live fMP4 demuxer");
+    for available in 1..=3 {
+        *layout.publication.lock().expect("publication") = (available, false);
+        let mut frames = 0;
+        loop {
+            match demuxer.next_frame().expect("live access unit") {
+                DemuxOutcome::Frame(_) => frames += 1,
+                DemuxOutcome::Pending(_) => break,
+                DemuxOutcome::Eof => panic!("a published window is not the final extent"),
+            }
+        }
+        assert!(
+            frames > 0,
+            "newly published media must resume the same decoder"
+        );
+    }
+    *layout.publication.lock().expect("publication") = (3, true);
+    assert!(matches!(
+        demuxer.next_frame().expect("final extent"),
+        DemuxOutcome::Eof
+    ));
+}

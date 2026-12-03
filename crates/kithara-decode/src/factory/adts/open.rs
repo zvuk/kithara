@@ -2,8 +2,9 @@ use std::io::{Read, Seek, SeekFrom};
 
 use kithara_bufpool::HasPool;
 use kithara_resampler::ResamplerBackend;
-#[cfg(apple_backend)]
+#[cfg(any(apple_backend, feature = "symphonia"))]
 use kithara_stream::AudioCodec;
+use symphonia_core::formats::FormatOptions;
 
 use super::{
     super::{
@@ -12,13 +13,13 @@ use super::{
     },
     framing::AdtsFraming,
 };
-#[cfg(any(apple_backend, android_backend))]
+#[cfg(any(apple_backend, android_backend, feature = "symphonia"))]
 use crate::demuxer::TrackInfo;
 use crate::{
     DecodeError, DecodeResult, DecoderConfig, symphonia::SymphoniaDemuxer, traits::BoxedSource,
 };
 
-#[cfg(apple_backend)]
+#[cfg(any(apple_backend, feature = "symphonia"))]
 pub(in crate::factory) fn track_with_profile(
     track: &TrackInfo,
     codec: AudioCodec,
@@ -72,7 +73,7 @@ pub(in crate::factory) fn track_with_profile(
     Ok(track)
 }
 
-#[cfg(any(apple_backend, android_backend))]
+#[cfg(any(apple_backend, android_backend, feature = "symphonia"))]
 pub(in crate::factory) fn build_adts_decoder<B, S, C>(
     source: BoxedSource,
     mut config: DecoderConfig<B, S>,
@@ -107,13 +108,14 @@ where
     source.seek(SeekFrom::Start(audio_start))?;
     let demuxer = open_reader(source, config, None, |stream| {
         Ok(Box::new(
-            AdtsFraming::open(stream, start_time).map_err(DecodeError::backend)?,
+            AdtsFraming::open(stream, start_time, FormatOptions::default())
+                .map_err(DecodeError::backend)?,
         ))
     })?;
     Ok((demuxer, config_bytes))
 }
 
-pub(in crate::factory) fn source_start(
+pub(crate) fn source_start(
     layout: Option<&dyn kithara_stream::ByteMap>,
     byte: u64,
 ) -> DecodeResult<kithara_platform::time::Duration> {

@@ -5,31 +5,34 @@ use symphonia_codec_aac::AdtsReader;
 use symphonia_core::{
     errors::{Error, Result, SeekErrorKind},
     formats::{
-        FormatInfo, FormatOptions, FormatReader, MediaInfo, SeekMode, SeekTo, SeekedTo, Track,
+        ExternalFormatData, FormatInfo, FormatOptions, FormatReader, MediaInfo, SeekMode, SeekTo,
+        SeekedTo, Track,
     },
     io::{MediaSource, MediaSourceStream, ReadBytes},
-    meta::{Metadata, MetadataLog},
+    meta::{ChapterGroup, Metadata},
     packet::Packet,
     units::{Duration, Time, Timestamp},
 };
 
-pub(in crate::factory) struct AdtsFraming {
+pub(crate) struct AdtsFraming {
     reader: MediaSourceStream<'static>,
     format: FormatInfo,
     media: MediaInfo,
     tracks: Vec<Track>,
-    metadata: MetadataLog,
+    external_data: ExternalFormatData,
     first_frame: u64,
     first_timestamp: Timestamp,
     next_timestamp: Timestamp,
 }
 
 impl AdtsFraming {
-    pub(in crate::factory) fn open(
+    pub(crate) fn open(
         stream: MediaSourceStream<'static>,
         start: kithara_platform::time::Duration,
+        mut options: FormatOptions,
     ) -> Result<Self> {
-        let reader = AdtsReader::try_new(stream, FormatOptions::default())?;
+        let external_data = std::mem::take(&mut options.external_data);
+        let reader = AdtsReader::try_new(stream, options)?;
         let format = *reader.format_info();
         let media = *reader.media_info();
         let tracks = reader.tracks().to_vec();
@@ -43,7 +46,7 @@ impl AdtsFraming {
             format,
             media,
             tracks,
-            metadata: MetadataLog::default(),
+            external_data,
             first_frame,
             first_timestamp,
             next_timestamp: first_timestamp,
@@ -118,7 +121,14 @@ impl FormatReader for AdtsFraming {
     }
 
     fn metadata(&mut self) -> Metadata<'_> {
-        self.metadata.metadata()
+        self.external_data
+            .metadata
+            .get_or_insert_default()
+            .metadata()
+    }
+
+    fn chapters(&self) -> Option<&ChapterGroup> {
+        self.external_data.chapters.as_ref()
     }
 
     fn tracks(&self) -> &[Track] {
@@ -202,6 +212,7 @@ mod tests {
         let mut reader = AdtsFraming::open(
             MediaSourceStream::from(source),
             kithara_platform::time::Duration::from_secs(2),
+            FormatOptions::default(),
         )
         .expect("retained ADTS segment");
         let first = Timestamp::new(88_200);

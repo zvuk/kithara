@@ -10,10 +10,10 @@ use kithara_stream::ContainerFormat;
 use symphonia::{
     core::{
         formats::{FormatOptions, FormatReader, probe::Hint, well_known::FORMAT_ID_WAVE},
-        io::{MediaSourceStream, ReadBytes},
+        io::MediaSourceStream,
         meta::MetadataOptions,
     },
-    default::formats::{AdtsReader, AiffReader, FlacReader, IsoMp4Reader, OggReader, WavReader},
+    default::formats::{AiffReader, FlacReader, IsoMp4Reader, OggReader, WavReader},
 };
 
 use super::super::{SymphoniaConfig, adapter::ReadSeekAdapter, codec::get_probe};
@@ -54,13 +54,19 @@ where
         ContainerFormat::MpegAudio | ContainerFormat::Mp4 | ContainerFormat::Ogg
     );
     let mut source: crate::traits::BoxedSource = Box::new(source);
-    let audio_start = crate::factory::skip_id3_tags(&mut source, 0)?;
+    let origin = source.stream_position()?;
+    let audio_start = crate::factory::skip_id3_tags(&mut source, origin)?;
+    let start_time = if container == ContainerFormat::Adts {
+        crate::factory::adts_source_start(config.byte_map.as_deref(), audio_start)?
+    } else {
+        kithara_platform::time::Duration::ZERO
+    };
     let wav_block_align = if container == ContainerFormat::Wav {
         Some(crate::factory::sniff_wav_format(&mut source)?.1)
     } else {
         None
     };
-    source.seek(SeekFrom::Start(0))?;
+    source.seek(SeekFrom::Start(audio_start))?;
     let mut adapter = ReadSeekAdapter::new(
         source,
         config.byte_len_handle.as_ref().map(Arc::clone),
@@ -75,12 +81,10 @@ where
     let seek_enabled_handle = adapter.seek_enabled_handle();
     let byte_pos_handle = adapter.byte_pos_handle();
 
-    let mut mss = MediaSourceStream::from(adapter);
-    mss.ignore_bytes(audio_start)
-        .map_err(DecodeError::backend)?;
+    let mss = MediaSourceStream::from(adapter);
 
     tracing::debug!(?container, "Creating format reader directly (no probe)");
-    let format_reader = create_reader_for_container(mss, container, format_opts)?;
+    let format_reader = create_reader_for_container(mss, container, format_opts, start_time)?;
 
     seek_enabled_handle.store(true, Ordering::Release);
     tracing::debug!("Re-enabled seek after decoder initialization");
@@ -169,6 +173,7 @@ fn create_reader_for_container(
     mss: MediaSourceStream<'static>,
     container: ContainerFormat,
     format_opts: FormatOptions,
+    start_time: kithara_platform::time::Duration,
 ) -> DecodeResult<Box<dyn FormatReader>> {
     match container {
         ContainerFormat::Mp4 => {
@@ -189,7 +194,8 @@ fn create_reader_for_container(
             Ok(Box::new(reader))
         }
         ContainerFormat::Adts => {
-            let reader = AdtsReader::try_new(mss, format_opts).map_err(DecodeError::backend)?;
+            let reader = crate::factory::AdtsFraming::open(mss, start_time, format_opts)
+                .map_err(DecodeError::backend)?;
             Ok(Box::new(reader))
         }
         ContainerFormat::Flac => {
@@ -219,5 +225,104 @@ fn create_reader_for_container(
             tracing::warn!("MKV container - falling back to probe");
             Err(DecodeError::UnsupportedContainer { container })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{self, Cursor};
+
+    use kithara_test_fixtures::assets::signal_aac_saw_1s;
+    use kithara_test_utils::kithara;
+
+    use super::*;
+
+    struct RetainedInput {
+        bytes: Cursor<Vec<u8>>,
+        start: u64,
+    }
+
+    impl Read for RetainedInput {
+        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            if self.bytes.position() < self.start {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "retired prefix read",
+                ));
+            }
+            self.bytes.read(out)
+        }
+    }
+
+    impl Seek for RetainedInput {
+        fn seek(&mut self, target: SeekFrom) -> io::Result<u64> {
+            let position = self.bytes.seek(target)?;
+            if position < self.start {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "retired prefix seek",
+                ));
+            }
+            Ok(position)
+        }
+    }
+
+    #[kithara::test(native)]
+    #[case::zero(0)]
+    #[case::retained(17)]
+    fn direct_symphonia_adts_preserves_origin_and_skips_id3_payload(#[case] origin: u64) {
+        let asset = signal_aac_saw_1s();
+        let bytes = asset.bytes();
+        let length = (usize::from(bytes[3] & 3) << 11)
+            | (usize::from(bytes[4]) << 3)
+            | usize::from(bytes[5] >> 5);
+        let frame = &bytes[..length];
+        let size = u32::try_from(length).expect("frame length");
+        let mut encoded = vec![0xaa; usize::try_from(origin).expect("origin")];
+        encoded.extend_from_slice(frame);
+        encoded.extend_from_slice(&[
+            b'I',
+            b'D',
+            b'3',
+            3,
+            0,
+            0,
+            ((size >> 21) & 127) as u8,
+            ((size >> 14) & 127) as u8,
+            ((size >> 7) & 127) as u8,
+            (size & 127) as u8,
+        ]);
+        encoded.extend_from_slice(frame);
+        encoded.extend_from_slice(frame);
+        let mut bytes = Cursor::new(encoded);
+        bytes.set_position(origin);
+        let mut opened = new_direct(
+            RetainedInput {
+                bytes,
+                start: origin,
+            },
+            &SymphoniaConfig::default(),
+            ContainerFormat::Adts,
+            FormatOptions::default(),
+        )
+        .expect("retained ADTS reader");
+        assert!(opened.byte_pos_handle.load(Ordering::Acquire) >= origin);
+        for _ in 0..2 {
+            assert!(
+                opened
+                    .format_reader
+                    .next_packet()
+                    .expect("audio access unit")
+                    .is_some()
+            );
+        }
+        assert!(
+            opened
+                .format_reader
+                .next_packet()
+                .expect("natural end")
+                .is_none(),
+            "AAC-looking bytes inside ID3 are not an audio access unit"
+        );
     }
 }

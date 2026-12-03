@@ -1,7 +1,8 @@
 mod framing;
 mod open;
 
-pub(super) use framing::AdtsFraming;
-#[cfg(apple_backend)]
+pub(crate) use framing::AdtsFraming;
+pub(super) use open::build_adts_decoder;
+pub(crate) use open::source_start;
+#[cfg(any(apple_backend, feature = "symphonia"))]
 pub(super) use open::track_with_profile;
-pub(super) use open::{build_adts_decoder, source_start};

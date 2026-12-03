@@ -80,7 +80,7 @@ where
             return if self
                 .segments
                 .segment_count()
-                .is_none_or(|count| self.next_segment_index >= count)
+                .is_some_and(|count| self.next_segment_index >= count)
             {
                 EnsureCursor::Eof
             } else {

@@ -3,7 +3,10 @@ use std::io::Seek;
 use kithara_bufpool::HasPool;
 use kithara_resampler::ResamplerBackend;
 use kithara_stream::ReaderControl;
-use symphonia_core::io::{MediaSourceStream, MediaSourceStreamOptions};
+use symphonia_core::{
+    formats::FormatOptions,
+    io::{MediaSourceStream, MediaSourceStreamOptions},
+};
 
 use super::source::TransportAudio;
 use crate::{
@@ -41,6 +44,7 @@ where
     let reader = super::super::adts::AdtsFraming::open(
         MediaSourceStream::new(Box::new(transport), MediaSourceStreamOptions::default()),
         start_time,
+        FormatOptions::default(),
     )
     .map_err(DecodeError::backend)?;
     let demuxer = SymphoniaDemuxer::from_reader_with_layout(

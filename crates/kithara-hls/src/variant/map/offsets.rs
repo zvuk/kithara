@@ -47,7 +47,8 @@ pub(in crate::variant) struct Frame {
     first_segment: u32,
     #[field(get, vis = "pub(in crate::variant)", copy)]
     segment_end: u32,
-    byte_base: u64,
+    /// Retired media bytes, excluding the init prefix.
+    retired_media_bytes: u64,
     tail: PlaylistTail,
     segments: Arc<[Arc<Segment>]>,
     /// Cumulative natural byte offsets for media segments, seeded with the
@@ -205,13 +206,12 @@ impl Frame {
     fn recompute(&mut self, init_size: u64) {
         let segments = &self.segments;
         self.offsets.resize(segments.len(), 0);
-        let mut cum = if self.first_segment > 0 {
-            self.byte_base
-        } else if self.init_seed > 0 {
-            self.init_seed
-        } else {
-            init_size
-        };
+        let mut cum = self.retired_media_bytes
+            + if self.init_seed > 0 {
+                self.init_seed
+            } else {
+                init_size
+            };
         for (i, s) in segments.iter().enumerate() {
             self.offsets[i] = cum;
             cum += s.len();
@@ -359,7 +359,7 @@ impl Layout {
         drop(current);
         self.mutate_frame(init_size, |frame, init_size| {
             if remove > 0 {
-                frame.byte_base = frame.offsets[remove];
+                frame.retired_media_bytes += frame.offsets[remove] - frame.offsets[0];
             }
             let mut segments: Vec<Arc<Segment>> = Vec::with_capacity(retained + entries.len());
             segments.extend(frame.segments[remove..].iter().cloned());
@@ -384,7 +384,7 @@ impl Layout {
         let mut frame = Frame {
             first_segment: 0,
             segment_end: num,
-            byte_base: 0,
+            retired_media_bytes: 0,
             tail,
             segments,
             byte_shift: 0,

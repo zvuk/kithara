@@ -32,6 +32,17 @@ where
     if codec == AudioCodec::Ape {
         return create_ape(source, config);
     }
+    if matches!(
+        codec,
+        AudioCodec::AacLc | AudioCodec::AacHe | AudioCodec::AacHeV2
+    ) && container == Some(ContainerFormat::Adts)
+    {
+        let symphonia_config = SymphoniaConfig::builder().gapless(config.gapless).build();
+        return super::adts::build_adts_decoder(source, config, |track| {
+            let track = super::adts::track_with_profile(track, codec)?;
+            SymphoniaCodec::open_with_config(&track, &symphonia_config)
+        });
+    }
     if codec == AudioCodec::Mp3 && container == Some(ContainerFormat::Wav) {
         let gapless = config.gapless;
         let symphonia_config = SymphoniaConfig::builder().gapless(gapless).build();

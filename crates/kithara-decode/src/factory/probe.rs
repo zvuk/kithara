@@ -329,6 +329,7 @@ pub(super) const fn codec_from_container(container: ContainerFormat) -> Option<A
 #[cfg(any(
     apple_backend,
     android_backend,
+    feature = "symphonia",
     all(test, feature = "android", feature = "symphonia")
 ))]
 pub(super) fn audio_specific_config(header: [u8; 7]) -> DecodeResult<[u8; 2]> {

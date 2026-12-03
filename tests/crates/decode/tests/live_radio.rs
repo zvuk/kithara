@@ -18,10 +18,12 @@ use kithara_integration_tests::{bufpool_ext::pools, hls_fixture::live::LiveRadio
 use kithara_test_utils::kithara;
 
 #[kithara::test(platform = apple, tokio, multi_thread, timeout(Duration::from_secs(30)))]
-#[case::adts(ContainerFormat::Adts)]
-#[case::transport(ContainerFormat::MpegTs)]
-async fn apple_radio_keeps_producing_pcm_after_the_first_live_window(
+#[case::adts_apple(ContainerFormat::Adts, DecoderBackend::Apple)]
+#[case::transport_apple(ContainerFormat::MpegTs, DecoderBackend::Apple)]
+#[case::adts_symphonia(ContainerFormat::Adts, DecoderBackend::Symphonia)]
+async fn radio_keeps_producing_pcm_after_the_first_live_window(
     #[case] container: ContainerFormat,
+    #[case] backend: DecoderBackend,
 ) {
     let radio = LiveRadio::new(false, container).await;
     let pools = pools();
@@ -44,7 +46,7 @@ async fn apple_radio_keeps_producing_pcm_after_the_first_live_window(
             .downloader(downloader)
             .decoder(
                 AudioDecoderConfig::builder()
-                    .backend(DecoderBackend::Apple)
+                    .backend(backend)
                     .gapless_mode(GaplessMode::Disabled)
                     .build(),
             )

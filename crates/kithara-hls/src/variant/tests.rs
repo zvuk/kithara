@@ -4243,3 +4243,70 @@ async fn live_incoming_session_opens_after_prefix_retirement(
     variant.rebuild_with_decoder_probe(&ctx, 1);
     assert!(queue_seg_indices(&variant).iter().all(|index| *index >= 1));
 }
+
+#[kithara::test(tokio)]
+#[case::grow(32 * 1024)]
+#[case::shrink(8 * 1024)]
+async fn init_resolution_after_retirement_keeps_media_outside_the_header(
+    #[case] resolved_init: u64,
+) {
+    let ctx = test_ctx(4);
+    let media = crate::parse_media_playlist(
+        Url::parse("https://example.com/radio.m3u8").expect("URL"),
+        b"#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:2\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:2.0,\n#EXT-X-BYTERANGE:4096@0\nseg0.m4s\n#EXTINF:2.0,\n#EXT-X-BYTERANGE:4096@0\nseg1.m4s\n#EXTINF:2.0,\n#EXT-X-BYTERANGE:4096@0\nseg2.m4s\n",
+    ).expect("fMP4 media");
+    let master = crate::parse_master_playlist(
+        b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=128000,CODECS=\"mp4a.40.2\"\nradio.m3u8\n",
+    )
+    .expect("master");
+    let variant = VariantParts {
+        init: Some(make_placeholder_init(16 * 1024, &ctx.scope)),
+        segments: (0..3)
+            .map(|index| make_seg(index, 4096, &ctx.scope))
+            .collect(),
+        codec: Some(AudioCodec::AacLc),
+        container: Some(ContainerFormat::Fmp4),
+    }
+    .into_variant(1, &ctx, PlaylistTail::from(&media));
+    for index in 0..3 {
+        write_seg_bytes(&variant, &ctx, index, 4096);
+        settle_seg(&variant, &ctx, index, 4096);
+    }
+    let mut refreshed = media;
+    refreshed.segments.remove(0);
+    variant
+        .refresh_playlist(&refreshed, &master.variants[0], &[None, None], &ctx, 2)
+        .expect("retire prefix before init resolves");
+    assert_eq!(variant.catalogue().first_segment(), 1);
+    assert_eq!(variant.segment_byte_offset(1), Some(20 * 1024));
+    let key = variant.init().expect("init").resource_id().clone();
+    let AcquisitionResult::Pending(writer) = ctx
+        .scope
+        .store()
+        .acquire_resource(&key, None)
+        .expect("init writer")
+    else {
+        panic!("fresh init")
+    };
+    writer
+        .write_at(
+            0,
+            &vec![0xa5; usize::try_from(resolved_init).expect("init length")],
+        )
+        .expect("init bytes");
+    writer.commit(Some(resolved_init)).expect("init commit");
+    settle_init(&variant, &ctx, resolved_init);
+    let media_start = variant.segment_byte_offset(1).expect("retained media");
+    assert_eq!(media_start, resolved_init + 4096);
+    assert!(media_start >= variant.init_byte_range().end);
+    let mut bytes = [0; 8];
+    assert!(matches!(
+        variant.read_at(media_start, &mut bytes),
+        Ok(ReadOutcome::Bytes(_))
+    ));
+    assert_eq!(
+        bytes,
+        [0, 1, 2, 3, 4, 5, 6, 7],
+        "media reads must not return init bytes"
+    );
+}
