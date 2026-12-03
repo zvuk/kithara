@@ -15,8 +15,6 @@ use kithara_dsp::{
     multiply_in_place, sanitize,
 };
 use kithara_signal::sanitize_sample;
-#[cfg(feature = "usdt")]
-use kithara_test_utils::kithara;
 use num_traits::ToPrimitive;
 
 use super::{Ceiling, LookaheadMs, ReleaseMs};
@@ -279,8 +277,6 @@ impl PeakLimiter {
             .min()
             .unwrap_or(0);
         let ceiling = f32::from(self.ceiling());
-        #[cfg(feature = "usdt")]
-        let mut minimum_gain = 1.0_f32;
         let reconstruct = self.detector.begin_block(channels, ceiling);
         for start in (0..frames).step_by(Self::CHUNK_FRAMES) {
             let end = frames.min(start + Self::CHUNK_FRAMES);
@@ -326,23 +322,10 @@ impl PeakLimiter {
                 continue;
             }
             self.envelope.process(linked);
-            #[cfg(feature = "usdt")]
-            {
-                minimum_gain = linked.iter().copied().fold(minimum_gain, f32::min);
-            }
             for channel in channels.iter_mut() {
                 multiply_in_place(&mut channel[start..end], linked);
             }
         }
-        #[cfg(feature = "usdt")]
-        kithara::probe_event!(
-            limiter_processed,
-            frames,
-            channels = channels.len(),
-            minimum_gain_bits = minimum_gain.to_bits(),
-            ceiling_bits = ceiling.to_bits(),
-            latency_frames = self.latency
-        );
     }
 
     /// Replace `range` of every channel with the sanitized input the latency earlier.
@@ -815,38 +798,6 @@ mod tests {
         run(&mut lim, &mut left, &mut right);
         assert_eq!(left, input);
         assert_eq!(right, input);
-    }
-
-    #[cfg(feature = "usdt")]
-    #[kithara::test(native, flash(false))]
-    fn the_limiter_probe_reports_applied_reduction_and_unity() {
-        let trace = kithara_test_utils::test::usdt::scope();
-        let mut quiet = limiter(48_000, 50.0);
-        let mut left = vec![0.25; 512];
-        let mut right = left.clone();
-        run(&mut quiet, &mut left, &mut right);
-        let mut overload = limiter(48_000, 50.0);
-        left.fill(2.0);
-        right.fill(2.0);
-        run(&mut overload, &mut left, &mut right);
-        let events = trace.events_of("limiter_processed");
-        drop(trace);
-        assert_eq!(events.len(), 2);
-        assert_eq!(events[0].field("frames"), Some(512));
-        assert_eq!(events[0].field("channels"), Some(2));
-        assert_eq!(
-            events[0].field("minimum_gain_bits"),
-            Some(u64::from(1.0_f32.to_bits()))
-        );
-        let gain =
-            f32::from_bits(u32::try_from(events[1].field("minimum_gain_bits").unwrap()).unwrap());
-        assert!(gain > 0.0 && gain < 1.0);
-        let reduced = (2.0 * gain).to_bits();
-        assert!(
-            left.iter()
-                .chain(&right)
-                .any(|sample| sample.to_bits() == reduced)
-        );
     }
 
     #[kithara::test(native, flash(false))]

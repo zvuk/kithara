@@ -4,7 +4,7 @@ use kithara::{
     effects::{DeckEffect, FxParamChange, FxParamDescriptor, LimiterConfig, PeakLimiter},
     output::LiveOutput,
     platform::{time::Duration, tokio},
-    play::{DeckMixSettings, MixTapWriter},
+    play::{CrossfaderGain, DeckMixSettings, MixTapWriter},
     queue::QueueControl,
     signal::AudioSpec,
 };
@@ -14,7 +14,6 @@ use crate::{
     mock::PcmDeck,
     offline::{OfflinePlayer, OfflinePlayerOptions, host::TapProbe, load_source},
     pcm_oracle::Audio,
-    usdt_trace,
 };
 
 const BLOCK: usize = 512;
@@ -115,7 +114,38 @@ async fn render_reference(
     mix: DeckMixSettings,
     configure: impl Fn(&QueueControl<TestPools>) + Copy + Send + 'static,
 ) -> Vec<f32> {
-    let trace = usdt_trace::scope();
+    let output = render_at_mix(input, mix, configure).await;
+    let half = CrossfaderGain::checked(f32::from(mix.crossfader()) * 0.5)
+        .expect("half of the declared crossfader gain");
+    let quiet_mix = DeckMixSettings::builder()
+        .volume(mix.volume())
+        .muted(mix.muted())
+        .trim(mix.trim())
+        .filter(mix.filter())
+        .crossfader(half)
+        .build();
+    let quiet = render_at_mix(input, quiet_mix, configure).await;
+    assert!(
+        unity_output(&output, &quiet),
+        "solo recovery requires unity limiter output at the original gain"
+    );
+    output
+}
+
+fn unity_output(output: &[f32], half_gain_output: &[f32]) -> bool {
+    output.len() == half_gain_output.len()
+        && output
+            .iter()
+            .zip(half_gain_output)
+            .all(|(full, half)| full.is_finite() && half.is_finite() && *full == *half * 2.0)
+}
+
+#[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(20), ctx = String)]
+async fn render_at_mix(
+    input: &Audio,
+    mix: DeckMixSettings,
+    configure: impl Fn(&QueueControl<TestPools>) + Copy + Send + 'static,
+) -> Vec<f32> {
     let rate = NonZeroU32::new(input.sample_rate).expect("reference rate");
     let frames = input.samples.len() / 2;
     let latency = LimiterConfig::default().latency_frames(rate);
@@ -156,23 +186,6 @@ async fn render_reference(
         .await
         .expect("reference join task")
         .expect("reference scheduler and TLS teardown");
-    let (events, overflowed) = usdt_trace::recorded();
-    assert!(!overflowed, "reference observations must be complete");
-    let limiter: Vec<_> = events
-        .iter()
-        .filter(|event| event.probe == "limiter_processed")
-        .collect();
-    assert!(
-        !limiter.is_empty(),
-        "recovery needs actual limiter observations"
-    );
-    assert!(
-        limiter
-            .iter()
-            .all(|event| event.field("minimum_gain_bits") == Some(u64::from(1.0_f32.to_bits()))),
-        "solo recovery requires actual unity limiter gain"
-    );
-    drop(trace);
     output[(PREROLL + latency) * 2..(PREROLL + latency + frames) * 2].to_vec()
 }
 
@@ -199,6 +212,37 @@ mod tests {
             &pools(),
         )
         .expect("actual delay owner")
+    }
+
+    #[kithara::test]
+    fn solo_recovery_rejects_actual_limiter_reduction() {
+        for (amplitude, unlimited) in [(0.25, true), (2.0, false)] {
+            let render = |gain| {
+                let rate = NonZeroU32::new(48_000).unwrap();
+                let mut limiter = PeakLimiter::new(
+                    rate,
+                    rate,
+                    NonZeroUsize::new(2).unwrap(),
+                    LimiterConfig::default(),
+                    &pools(),
+                )
+                .unwrap();
+                let mut left = vec![amplitude * gain; BLOCK];
+                let mut right = left.clone();
+                limiter.process_planar(&mut [&mut left, &mut right]);
+                left
+            };
+            let original = render(1.0);
+            let quiet = render(0.5);
+            assert_eq!(unity_output(&original, &quiet), unlimited);
+            if unlimited {
+                assert_eq!(original, vec![amplitude; BLOCK]);
+            } else {
+                assert!(original.iter().any(|sample| *sample < amplitude));
+                let ceiling = f32::from(LimiterConfig::default().ceiling());
+                assert!(original.iter().all(|sample| sample.abs() <= ceiling));
+            }
+        }
     }
 
     #[kithara::test]
