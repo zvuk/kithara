@@ -16,7 +16,7 @@ use crate::{
     session::{
         offline::{
             OfflineSessionClient, OfflineTaskHandle,
-            task::{OfflineTaskConfig, spawn},
+            task::{OfflineSessionError, OfflineTaskConfig, spawn},
         },
         protocol::{HostDispatcher, ask},
         tests::{
@@ -76,17 +76,41 @@ impl DeckSession {
             _worker: worker,
         }
     }
-
-    /// Returns once the session ran everything sent to it before.
-    fn settle(&self) {
-        self.client.position().expect("the session answers");
-    }
 }
 
 impl Drop for DeckSession {
     fn drop(&mut self) {
         self.client.shutdown();
     }
+}
+
+#[kithara::test(native, flash(false))]
+fn the_offline_cursor_publishes_only_completed_blocks_and_closes_before_shutdown_returns() {
+    let session = DeckSession::spawn();
+    assert!(matches!(session.client.published_position(), Ok(0)));
+    session
+        .client
+        .render(0, 128)
+        .expect("first committed block");
+    assert!(matches!(session.client.published_position(), Ok(128)));
+    assert!(matches!(
+        session.client.render(0, 128),
+        Err(OfflineSessionError::CursorChanged {
+            expected: 0,
+            actual: 128
+        })
+    ));
+    assert!(matches!(session.client.published_position(), Ok(128)));
+    assert!(matches!(
+        session.client.render(128, 0),
+        Err(OfflineSessionError::InvalidBlockFrames { .. })
+    ));
+    assert!(matches!(session.client.published_position(), Ok(128)));
+    session.client.shutdown();
+    assert!(matches!(
+        session.client.published_position(),
+        Err(OfflineSessionError::SessionGone)
+    ));
 }
 
 #[kithara::test]
@@ -103,14 +127,12 @@ fn an_offline_session_ticks_its_decks_only_ahead_of_a_block() {
         "offline idle control awaits its observation window".to_owned()
     );
     hang_reset!();
-    session.settle();
     assert_eq!(ticks(&so_far(&seen)), 0, "no clock ticks an offline deck");
 
     session
         .client
         .render(0, 512)
         .expect("render the first block");
-    session.settle();
     let ticked = so_far(&seen);
     assert_eq!(ticks(&ticked), 1, "one tick ahead of the block");
     assert!(

@@ -43,8 +43,9 @@ pub use mix_tap::{
     ROOMY_CAPACITY, load_source, play_resource, play_source, playing_harness, render_blocks,
 };
 pub use player::{
-    NotificationKind, OfflinePlayer, OfflinePlayerOptions, offline_queue_fixture,
-    offline_queue_fixture_with_options, resource_from_reader, resource_from_reader_with_src,
+    NotificationKind, OfflinePlayer, OfflinePlayerOptions, OfflinePlayerRender,
+    offline_queue_fixture, offline_queue_fixture_with_options, resource_from_reader,
+    resource_from_reader_with_src,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use ticker::QueueTicker;

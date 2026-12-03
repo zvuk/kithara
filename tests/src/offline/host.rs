@@ -124,13 +124,26 @@ pub(super) const fn offline_pools<S>(config: &HostConfig<S>) -> &PoolRegion<S> {
     }
 }
 
-struct HostState<S, O: Owner<S>>
+pub(super) struct HostState<S, O: Owner<S>>
 where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
 {
     host: Host<S, RenderClock<O>>,
     position: Arc<AtomicU64>,
     render_started: watch::Receiver<Option<(u64, Instant)>>,
+}
+
+impl<S, O: Owner<S>> HostState<S, O>
+where
+    S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
+{
+    pub(super) fn render(&mut self, frames: usize) -> Vec<f32> {
+        render_on(self, frames)
+    }
+
+    pub(super) fn position(&self) -> u64 {
+        self.position.load(Ordering::Relaxed)
+    }
 }
 
 /// Test owner for the product offline Host and its monotonic render cursor.
@@ -377,7 +390,10 @@ where
     }
 
     #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
-    async fn call<R>(&self, job: impl FnOnce(&mut HostState<S, O>) -> R + MaybeSend + 'static) -> R
+    pub(super) async fn call<R>(
+        &self,
+        job: impl FnOnce(&mut HostState<S, O>) -> R + MaybeSend + 'static,
+    ) -> R
     where
         R: MaybeSend + 'static,
     {
@@ -453,6 +469,22 @@ where
         self.call(move |state| render_on(state, frames)).await
     }
 
+    /// Render and apply `then` before another owner operation can run.
+    pub(super) async fn render_then<R>(
+        &self,
+        frames: usize,
+        then: impl FnOnce() -> R + MaybeSend + 'static,
+    ) -> (Vec<f32>, R)
+    where
+        R: MaybeSend + 'static,
+    {
+        self.call(move |state| {
+            let samples = render_on(state, frames);
+            (samples, then())
+        })
+        .await
+    }
+
     /// Render the next finite block with `observe` run on the owner thread
     /// directly before and after it, all in one owner turn.
     pub async fn render_observed<R>(
@@ -472,8 +504,16 @@ where
         .await
     }
 
-    /// Render one callback and return its engine-thread start time beside its samples.
-    pub async fn render_timed(&self, frames: usize) -> (Instant, Vec<f32>) {
+    /// Render one callback, then observe Host in the same owner turn.
+    /// Returns the engine-thread start time beside the samples and observation.
+    pub async fn render_timed<R>(
+        &self,
+        frames: usize,
+        observe: impl FnOnce(&mut Host<S, RenderClock<O>>) -> R + MaybeSend + 'static,
+    ) -> (Instant, Vec<f32>, R)
+    where
+        R: MaybeSend + 'static,
+    {
         assert!(frames > 0 && frames <= self.max_block_frames.get() as usize);
         self.call(move |state| {
             let start = state.position.load(Ordering::Relaxed);
@@ -484,7 +524,8 @@ where
                 position, start,
                 "timestamp belongs to the requested callback"
             );
-            (started, samples)
+            let observation = observe(&mut state.host);
+            (started, samples, observation)
         })
         .await
     }
