@@ -6,7 +6,7 @@ use std::{
 use kithara_ui::{
     app::App,
     builtin,
-    render::{ReadValue, Reads, Skin, UiEvent},
+    render::{ReadValue, Reads, Skin, UiEvent, WaveformView},
 };
 
 use crate::{Page, Run, demo::DemoReads};
@@ -53,10 +53,37 @@ impl PageApp {
         match self.reads.get(endpoint)? {
             ReadValue::Scalar(value) => value.to_bits().hash(&mut hasher),
             ReadValue::Waveform(view) => {
-                view.buckets.len().hash(&mut hasher);
-                for bucket in view.buckets {
-                    bucket.left.hash(&mut hasher);
-                    bucket.right.hash(&mut hasher);
+                let WaveformView {
+                    buckets,
+                    bands,
+                    unready,
+                    beats,
+                    cues,
+                    downbeats,
+                    bpm,
+                    r#loop: loop_range,
+                    revision,
+                } = view;
+                (
+                    bands,
+                    revision,
+                    bpm.map(f32::to_bits),
+                    loop_range.map(|range| range.map(f32::to_bits)),
+                )
+                    .hash(&mut hasher);
+                buckets.len().hash(&mut hasher);
+                for bucket in buckets {
+                    (bucket.left, bucket.right).hash(&mut hasher);
+                }
+                for marks in [beats, cues, downbeats] {
+                    marks.len().hash(&mut hasher);
+                    for mark in marks {
+                        mark.to_bits().hash(&mut hasher);
+                    }
+                }
+                unready.len().hash(&mut hasher);
+                for range in unready {
+                    range.map(f32::to_bits).hash(&mut hasher);
                 }
             }
             _ => return None,
