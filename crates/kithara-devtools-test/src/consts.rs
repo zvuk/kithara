@@ -2,6 +2,8 @@
 /// other one inherits its unset keys from.
 pub(crate) const DEFAULT_PROFILE: &str = "default";
 
+pub(crate) const NEXTEST_PROFILE_ENV: &str = "NEXTEST_PROFILE";
+
 #[cfg(test)]
 pub(crate) const RETRYING_PROFILE: &str = "\
 [profile.default]

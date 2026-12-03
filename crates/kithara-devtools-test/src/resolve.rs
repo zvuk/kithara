@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     NextestAction,
+    consts::NEXTEST_PROFILE_ENV,
     selection::{LaneToggles, lane_features, validate_config},
 };
 
@@ -47,8 +48,20 @@ pub fn resolve(test: &TestCommandConfig, choice: &LaneChoice<'_>) -> Result<Reso
         .get(choice.lane)
         .with_context(|| format!("test lane `{}` is not configured", choice.lane))?;
     let features = lane_features(test, lane, choice.toggles, choice.backend)?;
+    let mut env = lane.env.clone();
+    if matches!(lane.runner, TestRunner::Nextest(_)) {
+        env.entry(NEXTEST_PROFILE_ENV.to_owned())
+            .or_insert_with(|| {
+                if choice.toggles.flash {
+                    "flash"
+                } else {
+                    "fast"
+                }
+                .to_owned()
+            });
+    }
     Ok(ResolvedLane {
-        env: lane.env.clone(),
+        env,
         backend: choice.backend.to_owned(),
         lane: choice.lane.to_owned(),
         cargo: lane.cargo.clone(),
