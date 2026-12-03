@@ -127,7 +127,9 @@ where
         );
         let emit = Arc::new(DeferredBus::new(bus.clone(), 256));
 
+        let lane = kithara_platform::SerialLane::default();
         let plan_ctx = PlanCtx {
+            lane: lane.clone(),
             config: Arc::clone(&config),
             look_ahead_segments,
             bus: bus.clone(),
@@ -153,6 +155,7 @@ where
 
         let coord = Arc::new(HlsCoord::new(
             HlsCoordEnv {
+                lane,
                 signal,
                 cancel: cancel.clone(),
                 scope: stream_peer.scope(),

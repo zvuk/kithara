@@ -299,6 +299,7 @@ where
             resource,
             handle,
             ctx.signal.clone(),
+            &ctx.lane,
             cancel,
         )
     }

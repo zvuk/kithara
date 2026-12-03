@@ -298,6 +298,7 @@ mod tests {
             let handle = controller.register(&peer);
             Arc::new(HlsCoord::new(
                 HlsCoordEnv {
+                    lane: ctx.lane.clone(),
                     cancel,
                     scope: ctx.scope.clone(),
                     config: Arc::clone(&ctx.config),
@@ -321,6 +322,7 @@ mod tests {
                     .build(),
             );
             PlanCtx {
+                lane: kithara_platform::SerialLane::default(),
                 bus: bus.clone(),
                 scope: store
                     .scope::<crate::Hls<crate::test_pools::TestPools>>(&AssetSource::Remote {

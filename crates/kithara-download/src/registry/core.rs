@@ -6,9 +6,10 @@ use std::{
 };
 
 use kithara_platform::{
+    LaneTask, SerialLane,
     time::{Instant, sleep},
     tokio,
-    tokio::{sync::mpsc, task::JoinHandle},
+    tokio::sync::mpsc,
 };
 use kithara_test_utils::kithara;
 
@@ -47,11 +48,23 @@ pub(crate) struct Registry {
     peers: Peers,
     slots: Slots,
     cancelled: CancelledBatch,
+    lane: SerialLane,
     // Keep ownership across the downloader's cancellation select.
-    settling_cancellations: Option<JoinHandle<()>>,
+    settling_cancellations: Option<LaneTask<()>>,
 }
 
 impl Registry {
+    /// Settle queued cancellations on the downloader's `lane`.
+    pub(crate) fn new(lane: SerialLane) -> Self {
+        Self {
+            peers: Peers::default(),
+            slots: Slots::default(),
+            cancelled: CancelledBatch::default(),
+            lane,
+            settling_cancellations: None,
+        }
+    }
+
     fn reschedule(&mut self) {
         self.slots
             .reschedule(|peer| self.peers.priority(peer), &mut self.cancelled);
@@ -67,7 +80,7 @@ impl Registry {
 
     async fn finish_cancellations(&mut self) {
         if self.settling_cancellations.is_none() {
-            self.settling_cancellations = mem::take(&mut self.cancelled).spawn();
+            self.settling_cancellations = mem::take(&mut self.cancelled).spawn(&self.lane);
         }
         if let Some(task) = &mut self.settling_cancellations {
             let result = task.await;
@@ -195,7 +208,7 @@ impl Registry {
 impl Drop for Registry {
     fn drop(&mut self) {
         self.slots.cancel_all(&mut self.cancelled);
-        drop(mem::take(&mut self.cancelled).spawn());
+        drop(mem::take(&mut self.cancelled).spawn(&self.lane));
     }
 }
 

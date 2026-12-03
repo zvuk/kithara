@@ -74,6 +74,7 @@ fn ctx_over(
     prefetch_budget: usize,
 ) -> PlanCtx {
     PlanCtx {
+        lane: kithara_platform::SerialLane::default(),
         bus: EventBus::new(8),
         scope: store
             .scope::<crate::Hls<crate::test_pools::TestPools>>(&AssetSource::Remote {

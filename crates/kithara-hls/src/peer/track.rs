@@ -118,6 +118,7 @@ where
 
     fn plan_ctx(&self) -> PlanCtx<S> {
         PlanCtx {
+            lane: self.coord.lane.clone(),
             bus: self.coord.emit.bus().clone(),
             scope: self.coord.scope.clone(),
             config: Arc::clone(&self.coord.config),

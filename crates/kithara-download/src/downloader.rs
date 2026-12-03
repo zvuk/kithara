@@ -6,14 +6,11 @@ use kithara_events::EventBus;
 #[cfg(target_arch = "wasm32")]
 use kithara_platform::thread::{keep_worker_alive, spawn};
 use kithara_platform::{
-    CancelScope, CancelToken,
+    CancelScope, CancelToken, SerialLane,
     sync::{Arc, Mutex},
     time::Duration,
     tokio,
-    tokio::{
-        sync::{Semaphore, mpsc},
-        task,
-    },
+    tokio::{sync::mpsc, task},
 };
 use kithara_test_utils::kithara;
 
@@ -83,9 +80,9 @@ pub(super) struct DownloaderInner {
     /// Global in-flight fetch counter. Limits total concurrent HTTP
     /// connections across all peers and command types.
     pub(super) inflight: Arc<AtomicUsize>,
-    /// One permit: streaming completions settle one at a time on the blocking
-    /// pool, so fetches that finish together do not each take a pool thread.
-    pub(super) completions: Arc<Semaphore>,
+    /// Streaming completions and queued cancellations settle on this lane, so
+    /// fetches that finish together share one blocking-pool thread.
+    pub(super) lane: SerialLane,
     pub(super) cancel: CancelToken,
     pub(super) config: super::config::DownloaderConfig,
     /// Receiver — taken once by [`ensure_spawned`](Downloader::ensure_spawned).
@@ -137,7 +134,7 @@ impl Downloader {
                 abr,
                 cancel,
                 inflight: Arc::new(AtomicUsize::new(0)),
-                completions: Arc::new(Semaphore::new(1)),
+                lane: SerialLane::default(),
                 fetch_waker: Arc::new(AtomicWaker::new()),
                 register_tx: tx,
                 register_rx: Mutex::new(Some(rx)),
@@ -205,7 +202,7 @@ impl Downloader {
         inner: Arc<DownloaderInner>,
         mut register_rx: mpsc::UnboundedReceiver<RegisteredPeerEntry>,
     ) {
-        let mut registry = Registry::default();
+        let mut registry = Registry::new(inner.lane.clone());
 
         loop {
             let progress = tokio::select! {

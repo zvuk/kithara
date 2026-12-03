@@ -1,0 +1,150 @@
+use kithara_test_utils::kithara;
+
+use super::{LaneError, SerialLane};
+use crate::{
+    sync::{Arc, Condvar, Mutex},
+    time::Duration,
+    tokio::sync::oneshot,
+};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::{thread, tokio::runtime::Builder};
+
+/// A job parked until the test opens it, so later jobs queue behind it.
+struct Hold {
+    cv: Condvar,
+    open: Mutex<bool>,
+}
+
+impl Hold {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            cv: Condvar::default(),
+            open: Mutex::new(false),
+        })
+    }
+
+    fn wait(&self) {
+        let deadline = self.cv.instant() + Duration::from_secs(5);
+        let mut open = self.open.lock();
+        while !*open && self.cv.instant() < deadline {
+            open = self.cv.wait_timeout(open, deadline);
+        }
+        assert!(*open, "test gate must be released before its deadline");
+        drop(open);
+    }
+
+    fn release(&self) {
+        *self.open.lock() = true;
+        self.cv.notify_all();
+    }
+}
+
+/// Jobs queued behind a running job must reuse its pool thread: a second
+/// thread per burst is how the blocking pool grows.
+#[kithara::test(native, tokio, multi_thread, timeout(Duration::from_secs(10)))]
+async fn jobs_queued_behind_a_running_job_share_its_thread_in_order() {
+    let lane = SerialLane::default();
+    let hold = Hold::new();
+    let order = Arc::new(Mutex::new(Vec::new()));
+    let record = |name: &'static str| {
+        let order = Arc::clone(&order);
+        move || {
+            order.lock().push(name);
+            thread::current().id()
+        }
+    };
+    let (started, running) = oneshot::channel();
+    let first = lane.spawn({
+        let record = record("first");
+        let hold = Arc::clone(&hold);
+        move || {
+            started.send(()).expect("first job started");
+            hold.wait();
+            record()
+        }
+    });
+    running.await.expect("first job is running");
+    let second = lane.spawn(record("second"));
+    let third = lane.spawn(record("third"));
+    hold.release();
+
+    let threads = [
+        first.await.expect("first job"),
+        second.await.expect("second job"),
+        third.await.expect("third job"),
+    ];
+
+    assert!(threads.iter().all(|id| *id == threads[0]));
+    assert_eq!(*order.lock(), ["first", "second", "third"]);
+}
+
+#[kithara::test(native, tokio, multi_thread, timeout(Duration::from_secs(10)))]
+async fn a_panicking_job_reports_and_the_lane_keeps_serving() {
+    let lane = SerialLane::default();
+    let hold = Hold::new();
+    let panicking = lane.spawn({
+        let hold = Arc::clone(&hold);
+        move || {
+            hold.wait();
+            panic!("lane job under test");
+        }
+    });
+    let after = lane.spawn(|| 7);
+    hold.release();
+
+    assert_eq!(panicking.await, Err(LaneError::Panicked));
+    assert_eq!(after.await, Ok(7));
+}
+
+#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(10)))]
+async fn queued_jobs_run_after_the_last_handle_and_task_are_dropped() {
+    let lane = SerialLane::default();
+    let hold = Hold::new();
+    let order = Arc::new(Mutex::new(Vec::new()));
+    let (done, finished) = oneshot::channel();
+    drop(lane.spawn({
+        let hold = Arc::clone(&hold);
+        let order = Arc::clone(&order);
+        move || {
+            hold.wait();
+            order.lock().push(1);
+        }
+    }));
+    drop(lane.spawn({
+        let order = Arc::clone(&order);
+        move || {
+            order.lock().push(2);
+            done.send(()).expect("queued job completed");
+        }
+    }));
+    drop(lane);
+    hold.release();
+
+    finished.await.expect("queued job ran");
+    assert_eq!(*order.lock(), [1, 2]);
+}
+
+#[kithara::test(native, flash(false), timeout(Duration::from_secs(10)))]
+fn a_stopped_runtime_reports_abandoned_jobs_and_releases_the_lane() {
+    let runtime = Builder::new_current_thread().build().expect("runtime");
+    let handle = runtime.handle().clone();
+    runtime.shutdown_background();
+
+    let lane = SerialLane::default();
+    let task = {
+        let _entered = handle.enter();
+        lane.spawn(|| 7)
+    };
+
+    let waiter = Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("waiting runtime");
+    waiter.block_on(async {
+        let result = crate::time::timeout(Duration::from_secs(5), task)
+            .await
+            .expect("abandoned job must resolve");
+        assert_eq!(result, Err(LaneError::Abandoned));
+        assert_eq!(lane.spawn(|| 9).await, Ok(9));
+    });
+}

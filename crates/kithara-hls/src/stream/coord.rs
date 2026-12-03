@@ -11,7 +11,7 @@ use kithara_assets::{AssetScope, ResourceKey};
 use kithara_bufpool::HasPool;
 use kithara_events::DeferredBus;
 use kithara_platform::{
-    CancelToken,
+    CancelToken, SerialLane,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -49,6 +49,7 @@ where
     pub(crate) config: Arc<HlsConfig<S>>,
     pub(crate) look_ahead_segments: Option<usize>,
     pub(crate) signal: SizeSignal,
+    pub(crate) lane: SerialLane,
 }
 
 /// Coordinator over fixed variants and one authoritative active reader session.
@@ -64,6 +65,8 @@ where
     pub(crate) cancel: CancelToken,
     pub(crate) config: Arc<HlsConfig<S>>,
     pub(crate) look_ahead_segments: Option<usize>,
+    /// Blocking-pool lane for this stream's acquisition and settlement jobs.
+    pub(crate) lane: SerialLane,
     pub(super) abr_state: Arc<AbrState>,
     /// One authoritative active session and at most one exact incoming session.
     pub(super) sessions: SessionSlots<S>,
@@ -127,6 +130,7 @@ where
             emit: env.emit,
             sessions: SessionSlots::new(active_session),
             signal: env.signal,
+            lane: env.lane,
             dispatch_generation: AtomicU64::default(),
         }
     }
@@ -597,6 +601,7 @@ pub(super) mod tests {
             Arc::new(OnceLock::new()),
         );
         let ctx = PlanCtx {
+            lane: SerialLane::default(),
             bus: bus.clone(),
             scope: store
                 .scope::<crate::Hls<crate::test_pools::TestPools>>(&AssetSource::Remote {
@@ -667,6 +672,7 @@ pub(super) mod tests {
         abr_state.request_target(VariantIndex::new(1), reason);
         let coord = Arc::new(HlsCoord::new(
             HlsCoordEnv {
+                lane: ctx.lane.clone(),
                 cancel,
                 signal,
                 scope: ctx.scope.clone(),
@@ -800,6 +806,7 @@ pub(super) mod tests {
         });
         let second = Arc::new(HlsCoord::new(
             HlsCoordEnv {
+                lane: SerialLane::default(),
                 cancel: first.cancel.child(),
                 signal,
                 scope: ctx.scope.clone(),

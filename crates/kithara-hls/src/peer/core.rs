@@ -112,6 +112,7 @@ where
             .map_or(0, |(idx, _, _)| idx);
         let active = coord.active();
         let plan_ctx = PlanCtx {
+            lane: coord.lane.clone(),
             config: Arc::clone(&coord.config),
             look_ahead_segments: coord.look_ahead_segments,
             bus: active.event_bus(),
