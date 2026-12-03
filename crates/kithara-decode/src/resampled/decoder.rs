@@ -595,6 +595,7 @@ where
             fn flush_reader_signals(&mut self);
             fn update_byte_len(&self, len: u64);
             fn media_origin(&self) -> Option<Duration>;
+            fn input_state(&self) -> InputState;
             fn release_input(&mut self) -> InputState;
         }
     }

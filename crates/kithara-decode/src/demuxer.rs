@@ -59,6 +59,10 @@ pub(crate) trait Demuxer: Send {
         self.prepare_frame()
     }
 
+    fn input_state(&self) -> InputState {
+        InputState::Idle
+    }
+
     fn release_input(&mut self) -> InputState {
         InputState::Idle
     }

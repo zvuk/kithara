@@ -70,12 +70,16 @@ impl ReaderControl {
         let _ = self.state.wake.set(wake);
     }
 
-    /// Notify the owning lane after parser progress without invoking it on the checked core.
-    pub fn wake_worker(&self) {
-        self.state.progress.notify_one();
+    fn wake_lane(&self) {
         if let Some(wake) = self.state.wake.get() {
             wake.wake();
         }
+    }
+
+    /// Notify the owning lane and asynchronous preparation waiter after parser progress.
+    pub fn notify_progress(&self) {
+        self.state.progress.notify_one();
+        self.wake_lane();
     }
 
     /// Await parser progress for this input's single asynchronous preparation owner.
@@ -127,7 +131,7 @@ impl ReaderControl {
     /// Retain a source's typed condition without ending its parser operation.
     pub fn set_pending(&self, reason: PendingReason) {
         self.state.readiness.lock().pending = Some(reason);
-        self.wake_worker();
+        self.wake_lane();
     }
 
     /// Clear a condition after source progress without manufacturing a readiness edge.
@@ -149,6 +153,9 @@ impl ReaderControl {
         while readiness.revision == revision && !self.is_cancelled() {
             readiness = self.state.readiness.wait(readiness);
         }
+        if readiness.revision != revision {
+            readiness.pending = None;
+        }
         drop(readiness);
         !self.is_cancelled()
     }
@@ -156,10 +163,54 @@ impl ReaderControl {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
+    use std::{
+        pin::pin,
+        task::{Context, Poll, Waker},
+    };
+
     use kithara_platform::{thread, time::Duration};
-    use kithara_test_utils::{kithara, wait_until_blocking};
+    use kithara_test_utils::{kithara, mock::CallCounter, wait_until_blocking};
 
     use super::*;
+    use crate::{NotReadyCause, mock::CountingWorkerWake};
+
+    #[kithara::test]
+    fn set_pending_wakes_worker_without_signalling_progress() {
+        let control = ReaderControl::new(None);
+        let wakes = CallCounter::default();
+        control.set_worker_wake(Arc::new(CountingWorkerWake::new(wakes.clone())));
+
+        control.set_pending(PendingReason::NotReady(NotReadyCause::WaitBudgetExhausted));
+        assert_eq!(wakes.get(), 1);
+
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut waiting = pin!(control.wait_for_progress());
+        assert_eq!(waiting.as_mut().poll(&mut cx), Poll::Pending);
+
+        control.set_pending(PendingReason::Retry);
+        assert_eq!(wakes.get(), 2);
+        assert_eq!(waiting.as_mut().poll(&mut cx), Poll::Pending);
+
+        control.notify_progress();
+        assert_eq!(wakes.get(), 3);
+        assert_eq!(waiting.as_mut().poll(&mut cx), Poll::Ready(()));
+
+        control.notify_progress();
+        assert_eq!(wakes.get(), 4);
+        let mut permit = pin!(control.wait_for_progress());
+        assert_eq!(permit.as_mut().poll(&mut cx), Poll::Ready(()));
+    }
+
+    #[kithara::test(miri)]
+    fn wait_clears_stale_pending_when_revision_already_advanced() {
+        let control = ReaderControl::new(None);
+        let revision = control.revision();
+        control.notify();
+        control.set_pending(PendingReason::Retry);
+        assert_eq!(control.pending_reason(), Some(PendingReason::Retry));
+        assert!(control.wait(revision));
+        assert_eq!(control.pending_reason(), None);
+    }
 
     #[kithara::test(miri, flash(false), timeout(Duration::from_secs(5)))]
     fn cancellation_at_park_publishes_a_guarded_readiness_edge() {

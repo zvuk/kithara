@@ -8,7 +8,7 @@ use std::{
 
 use kithara_decode::{
     Decoder, DecoderBackend, DecoderConfig, DecoderFactory as BackendFactory, DecoderSeekOutcome,
-    GaplessMode, PrepareWait,
+    GaplessMode, InputState, PrepareWait,
 };
 use kithara_platform::{
     sync::{Arc, Mutex, Notify},
@@ -64,9 +64,11 @@ impl Seek for GatedInput {
 }
 
 #[kithara::test(native, flash(false), timeout(Duration::from_secs(10)))]
-#[case::input_wait(true)]
-#[case::decoder_progress(false)]
-fn native_retry_pass_respects_input_ownership(#[case] input_wait: bool) {
+#[case::busy_seek_retry(true, true)]
+#[case::busy_chunk_retry(true, false)]
+#[case::idle_seek_with_stale_retry(false, true)]
+#[case::idle_chunk_with_stale_retry(false, false)]
+fn native_retry_pass_respects_input_ownership(#[case] input_busy: bool, #[case] seeking: bool) {
     let runtime = Builder::new_current_thread()
         .enable_all()
         .max_blocking_threads(1)
@@ -89,12 +91,24 @@ fn native_retry_pass_respects_input_ownership(#[case] input_wait: bool) {
             .expect("incoming target");
         let drops = Arc::new(Mutex::new(Vec::new()));
         let mut decoder = TestDecoder::new(99, drops.clone());
-        decoder.defer_seek = true;
-        decoder.pending_reason = PendingReason::Retry;
-        assert!(matches!(
-            decoder.seek(Duration::ZERO),
-            Ok(DecoderSeekOutcome::Pending(PendingReason::Retry))
-        ));
+        let input_state = decoder.input_state.clone();
+        *input_state.lock() = if input_busy {
+            InputState::Busy
+        } else {
+            InputState::Idle
+        };
+        let counter = if seeking {
+            decoder.defer_seek = true;
+            decoder.pending_reason = PendingReason::Retry;
+            assert!(matches!(
+                decoder.seek(Duration::ZERO),
+                Ok(DecoderSeekOutcome::Pending(PendingReason::Retry))
+            ));
+            decoder.seek_preparations.clone()
+        } else {
+            decoder.chunk_pending = Some(PendingReason::Retry);
+            decoder.preparations.clone()
+        };
         let request = IncomingPreparationRequest {
             generation: DecoderGeneration::new(
                 Box::new(decoder),
@@ -107,16 +121,155 @@ fn native_retry_pass_respects_input_ownership(#[case] input_wait: bool) {
             target,
         };
         let prepared = request.prepare(PrepareWait::Poll);
-        assert_eq!(
-            prepared.outcome.expect("budgeted retry pass"),
-            IncomingPrime::Advanced
-        );
+        if input_busy {
+            assert_eq!(
+                prepared
+                    .outcome
+                    .expect("busy native retry breaks immediately"),
+                IncomingPrime::WaitingForInput
+            );
+            assert_eq!(
+                counter.load(Ordering::Acquire),
+                1,
+                "busy native retry must not spin 8x in one pass"
+            );
+        } else {
+            assert_eq!(
+                prepared.outcome.expect("budgeted retry pass"),
+                IncomingPrime::Advanced
+            );
+            assert_eq!(counter.load(Ordering::Acquire), 8);
+        }
+        counter.store(0, Ordering::Release);
         let control = ReaderControl::new(None);
         control.require_blocking();
-        if input_wait {
+        if !input_busy {
             control.set_pending(PendingReason::Retry);
-            control.wait_for_progress().await;
         }
+        let (_requests, mut requested) = async_mpsc::channel(1);
+        let request = IncomingPreparationRequest {
+            generation: prepared.generation,
+            target,
+        };
+        let mut preparation = pin!(request.prepare_on(runtime.handle(), &control, &mut requested));
+        let polled = poll_fn(|cx| Poll::Ready(preparation.as_mut().poll(cx))).await;
+        let polled = if polled.is_pending() {
+            assert_eq!(
+                spawn_blocking_on(runtime.handle(), || 7)
+                    .await
+                    .expect("pool probe"),
+                7
+            );
+            poll_fn(|cx| Poll::Ready(preparation.as_mut().poll(cx))).await
+        } else {
+            polled
+        };
+        if input_busy {
+            assert!(
+                polled.is_pending(),
+                "a busy native retry pass must await input progress even after pending clears"
+            );
+            assert_eq!(counter.load(Ordering::Acquire), 1);
+            assert!(drops.lock().is_empty());
+            for _ in 0..5 {
+                control.set_pending(PendingReason::Retry);
+                assert!(
+                    poll_fn(|cx| Poll::Ready(preparation.as_mut().poll(cx)))
+                        .await
+                        .is_pending()
+                );
+                assert_eq!(
+                    spawn_blocking_on(runtime.handle(), || 7)
+                        .await
+                        .expect("pool probe"),
+                    7
+                );
+            }
+            assert_eq!(
+                counter.load(Ordering::Acquire),
+                1,
+                "set_pending must not wake prepare_on for spurious blocking passes"
+            );
+            *input_state.lock() = InputState::Idle;
+            control.notify_progress();
+            let prepared = timeout(Duration::from_secs(2), preparation)
+                .await
+                .expect("progress wake completes preparation")
+                .expect("open channel")
+                .expect("decoder progress");
+            assert_eq!(
+                prepared.outcome.expect("resumed pass"),
+                IncomingPrime::Advanced
+            );
+            assert_eq!(counter.load(Ordering::Acquire), 9);
+            drop(prepared.generation);
+        } else {
+            let Poll::Ready(Some(Ok(prepared))) = polled else {
+                panic!("idle decoder progress must publish even with stale Retry");
+            };
+            assert_eq!(
+                prepared.outcome.expect("decoder progress"),
+                IncomingPrime::Advanced
+            );
+            assert_eq!(counter.load(Ordering::Acquire), 8);
+            drop(prepared.generation);
+        }
+        assert_eq!(drops.lock().as_slice(), &[99]);
+    });
+}
+
+#[kithara::test(native, flash(false), timeout(Duration::from_secs(10)))]
+#[case::idle_zero_frame_budget(InputState::Idle)]
+#[case::busy_native_read(InputState::Busy)]
+fn zero_frame_budget_idle_pending_publishes_without_waiting_for_input(#[case] state: InputState) {
+    let runtime = Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .expect("single-slot runtime");
+    runtime.block_on(async {
+        let mut fixture = test_source(1).await;
+        let frontier = OutgoingFrontier::Exact { frame: 0, rate: 1 };
+        assert!(
+            fixture
+                .source
+                .decode
+                .begin_incoming(incoming_plan().transition(), frontier)
+                .is_none()
+        );
+        let target = fixture
+            .source
+            .decode
+            .incoming_preparation(frontier)
+            .expect("incoming target");
+        let drops = Arc::new(Mutex::new(Vec::new()));
+        let mut decoder = TestDecoder::new(99, drops.clone());
+        decoder.chunk_pending = Some(PendingReason::NotReady(NotReadyCause::SourcePending));
+        *decoder.input_state.lock() = state;
+        let preparations = decoder.preparations.clone();
+        let request = IncomingPreparationRequest {
+            generation: DecoderGeneration::new(
+                Box::new(decoder),
+                None,
+                0,
+                None,
+                None,
+                GaplessMode::Disabled,
+            ),
+            target,
+        };
+        let prepared = request.prepare(PrepareWait::Poll);
+        let expected_prime = if state == InputState::Idle {
+            IncomingPrime::Advanced
+        } else {
+            IncomingPrime::WaitingForInput
+        };
+        assert_eq!(prepared.outcome.expect("poll pass"), expected_prime);
+        assert_eq!(preparations.load(Ordering::Acquire), 1);
+
+        preparations.store(0, Ordering::Release);
+        let control = ReaderControl::new(None);
+        control.require_blocking();
         let (requests, mut requested) = async_mpsc::channel(1);
         let request = IncomingPreparationRequest {
             generation: prepared.generation,
@@ -135,25 +288,130 @@ fn native_retry_pass_respects_input_ownership(#[case] input_wait: bool) {
         } else {
             polled
         };
-        if input_wait {
-            assert!(
-                polled.is_pending(),
-                "a completed retry pass must await input progress"
-            );
-            assert!(drops.lock().is_empty());
-            drop(requests);
-            assert!(preparation.await.is_none());
-        } else {
+        if state == InputState::Idle {
             let Poll::Ready(Some(Ok(prepared))) = polled else {
-                panic!("decoder progress must publish without an input wake");
+                panic!("idle SourcePending after ZERO_FRAME_BUDGET must publish without waiting");
             };
             assert_eq!(
-                prepared.outcome.expect("decoder progress"),
+                prepared.outcome.expect("zero-frame budget pass"),
                 IncomingPrime::Advanced
             );
+            assert_eq!(preparations.load(Ordering::Acquire), 1);
             drop(prepared.generation);
+        } else {
+            assert!(polled.is_pending());
+            assert_eq!(preparations.load(Ordering::Acquire), 1);
+            assert!(drops.lock().is_empty());
+            drop(requests);
+            assert!(
+                timeout(Duration::from_secs(2), preparation)
+                    .await
+                    .expect("dropped request channel exits")
+                    .is_none()
+            );
         }
         assert_eq!(drops.lock().as_slice(), &[99]);
+    });
+}
+
+#[kithara::test(native, flash(false), timeout(Duration::from_secs(10)))]
+fn abandoned_incoming_preparation_exits_without_extra_blocking_pass() {
+    let runtime = Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .expect("single-slot runtime");
+    runtime.block_on(async {
+        let mut fixture = test_source(1).await;
+        let frontier = OutgoingFrontier::Exact { frame: 0, rate: 1 };
+        assert!(
+            fixture
+                .source
+                .decode
+                .begin_incoming(incoming_plan().transition(), frontier)
+                .is_none()
+        );
+        let target = fixture
+            .source
+            .decode
+            .incoming_preparation(frontier)
+            .expect("incoming target");
+
+        let drops = Arc::new(Mutex::new(Vec::new()));
+        let decoder = TestDecoder::new(99, drops.clone());
+        let preparations = decoder.preparations.clone();
+        let control = ReaderControl::new(None);
+        control.require_blocking();
+        let (requests, mut requested) = async_mpsc::channel(1);
+        drop(requests);
+        let request = IncomingPreparationRequest {
+            generation: DecoderGeneration::new(
+                Box::new(decoder),
+                None,
+                0,
+                None,
+                None,
+                GaplessMode::Disabled,
+            ),
+            target,
+        };
+        let result = timeout(
+            Duration::from_secs(2),
+            request.prepare_on(runtime.handle(), &control, &mut requested),
+        )
+        .await
+        .expect("closed request channel exits immediately");
+        assert!(result.is_none());
+        assert_eq!(preparations.load(Ordering::Acquire), 0);
+        assert_eq!(drops.lock().as_slice(), &[99]);
+
+        let loop_drops = Arc::new(Mutex::new(Vec::new()));
+        for iteration in 0..8_u64 {
+            let mut decoder = TestDecoder::new(iteration, loop_drops.clone());
+            decoder.chunk_pending = Some(PendingReason::Retry);
+            *decoder.input_state.lock() = InputState::Busy;
+            let preparations = decoder.preparations.clone();
+            let control = ReaderControl::new(None);
+            control.require_blocking();
+            let (requests, mut requested) = async_mpsc::channel(1);
+            let request = IncomingPreparationRequest {
+                generation: DecoderGeneration::new(
+                    Box::new(decoder),
+                    None,
+                    0,
+                    None,
+                    None,
+                    GaplessMode::Disabled,
+                ),
+                target,
+            };
+            let mut preparation =
+                pin!(request.prepare_on(runtime.handle(), &control, &mut requested));
+            let polled = poll_fn(|cx| Poll::Ready(preparation.as_mut().poll(cx))).await;
+            assert!(polled.is_pending());
+            assert_eq!(
+                spawn_blocking_on(runtime.handle(), || 7)
+                    .await
+                    .expect("pool probe"),
+                7
+            );
+            let polled = poll_fn(|cx| Poll::Ready(preparation.as_mut().poll(cx))).await;
+            assert!(polled.is_pending());
+            assert_eq!(preparations.load(Ordering::Acquire), 1);
+
+            control.notify_progress();
+            drop(requests);
+            let result = timeout(Duration::from_secs(2), preparation)
+                .await
+                .expect("biased select exits immediately when requests closes");
+            assert!(result.is_none());
+            assert_eq!(
+                preparations.load(Ordering::Acquire),
+                1,
+                "abandoned transition must not dispatch an extra blocking pass"
+            );
+        }
+        assert_eq!(loop_drops.lock().as_slice(), &[0, 1, 2, 3, 4, 5, 6, 7]);
     });
 }
 

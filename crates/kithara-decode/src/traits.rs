@@ -302,6 +302,11 @@ pub trait Decoder: Send + 'static {
         self.prepare_next_chunk();
     }
 
+    /// Non-mutating snapshot of whether an in-flight input operation owns the source.
+    fn input_state(&self) -> InputState {
+        InputState::Idle
+    }
+
     /// Relinquish an in-flight input operation before another owner changes its cursor.
     fn release_input(&mut self) -> InputState {
         InputState::Idle

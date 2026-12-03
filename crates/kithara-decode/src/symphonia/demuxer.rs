@@ -792,6 +792,10 @@ impl Demuxer for SymphoniaDemuxer {
         Ok(())
     }
 
+    fn input_state(&self) -> InputState {
+        self.format_reader.input_state()
+    }
+
     fn release_input(&mut self) -> InputState {
         self.prepared = None;
         self.pending_seek = None;

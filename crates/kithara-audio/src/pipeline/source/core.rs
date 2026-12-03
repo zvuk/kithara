@@ -530,6 +530,9 @@ impl<T: StreamType> StreamAudioSource<T> {
         {
             let runtime = self.runtime.clone();
             drop(spawn_on(&self.runtime, async move {
+                if IncomingPreparationRequest::is_abandoned(&mut requested) {
+                    return;
+                }
                 let mut request = match spawn_blocking_on(&runtime, build).await {
                     Ok(result) => result,
                     Err(error) => Err(DecodeError::backend(error)),
