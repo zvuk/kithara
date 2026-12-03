@@ -268,6 +268,8 @@ impl<'a> Outbox<'a> {
             pub fn deck_available(&self) -> usize;
             #[call(basis)]
             pub(crate) fn deck_basis(&self, slot: Slot, at: When<SessionFrame>) -> Option<Seq>;
+            #[call(pending_basis)]
+            pub(crate) fn pending_deck_basis(&self, slot: Slot, at: When<SessionFrame>) -> Option<Seq>;
         }
     }
 

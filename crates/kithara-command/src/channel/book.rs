@@ -81,6 +81,14 @@ impl<P: Protocol> Book<P> {
         self.projected(When::Deferred).map(|pending| pending.seq)
     }
 
+    pub(super) fn pending_basis(&self, target: P::Target, when: When<P::Clock>) -> Option<Seq> {
+        let basis = self.basis(target, when)?;
+        self.pending
+            .iter()
+            .any(|pending| pending.seq == basis)
+            .then_some(basis)
+    }
+
     fn projected(&self, when: When<P::Clock>) -> impl Iterator<Item = &Pending<P>> {
         let mut ledger = self.applied.clone();
         self.pending

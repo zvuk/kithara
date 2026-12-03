@@ -850,6 +850,49 @@ fn a_next_basis_excludes_pending_future_shifts() {
 }
 
 #[kithara::test]
+fn a_pending_basis_distinguishes_projected_commands_from_settled_state() {
+    let (mut sender, mut inbox) = pair(4, 2);
+    assert_eq!(sender.pending_basis(Slot(0), When::Next), None);
+    let first = send(&mut sender, When::Next, batch(1, &[(Slot(0), None)]));
+    assert_eq!(
+        sender.pending_basis(Slot(0), When::At(Frame(128))),
+        Some(first)
+    );
+    assert_eq!(sender.pending_basis(Slot(1), When::At(Frame(128))), None);
+    assert_eq!(run_block(&mut inbox, 0, BLOCK), [(0, 1)]);
+    assert_eq!(sender.pending_basis(Slot(0), When::Next), Some(first));
+    assert_eq!(outcomes(&mut sender), [(first, applied(0))]);
+    assert_eq!(sender.basis(Slot(0), When::Next), Some(first));
+    assert_eq!(sender.pending_basis(Slot(0), When::Next), None);
+
+    let future = send(
+        &mut sender,
+        When::At(Frame(200)),
+        batch(2, &[(Slot(0), Some(first))]),
+    );
+    assert_eq!(sender.pending_basis(Slot(0), When::At(Frame(199))), None);
+    assert_eq!(
+        sender.pending_basis(Slot(0), When::At(Frame(200))),
+        Some(future)
+    );
+    let stale = send(&mut sender, When::Next, batch(3, &[(Slot(0), None)]));
+    assert_eq!(sender.pending_basis(Slot(0), When::Next), None);
+    assert_eq!(
+        sender.pending_basis(Slot(0), When::At(Frame(200))),
+        Some(future)
+    );
+    assert_eq!(run_block(&mut inbox, 192, BLOCK), [(8, 2)]);
+    assert_eq!(
+        outcomes(&mut sender),
+        [
+            (stale, Outcome::Rejected(Rejection::Stale)),
+            (future, applied(200))
+        ]
+    );
+    assert_eq!(sender.pending_basis(Slot(0), When::Deferred), None);
+}
+
+#[kithara::test]
 fn basis_projection_skips_stale_pending_batches_in_moment_order() {
     let (mut sender, mut inbox) = pair(4, 1);
     let future = send(
