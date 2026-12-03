@@ -244,5 +244,22 @@ fn native_artifacts_must_cover_the_graph_and_keep_its_feature_sets() {
     );
     let mut changed = messages.clone();
     changed[1]["features"] = json!(["extra"]);
-    assert!(graph.verify_artifacts(encode(&changed).as_bytes()).is_err());
+    let error = graph
+        .verify_artifacts(encode(&changed).as_bytes())
+        .unwrap_err()
+        .to_string();
+    let (missing, unexpected) = error
+        .split_once("\nunexpected: ")
+        .expect("the error identifies unexpected units");
+    let (_, missing) = missing
+        .split_once("\nmissing: ")
+        .expect("the error identifies missing units");
+    let missing: Vec<Value> = serde_json::from_str(missing).unwrap();
+    let unexpected: Vec<Value> = serde_json::from_str(unexpected).unwrap();
+    assert_eq!(missing.len(), 1);
+    assert_eq!(unexpected.len(), 1);
+    assert_eq!(missing[0]["package"], "shared");
+    assert_eq!(missing[0]["features"], json!([]));
+    assert_eq!(unexpected[0]["package"], "shared");
+    assert_eq!(unexpected[0]["features"], json!(["extra"]));
 }

@@ -5568,6 +5568,7 @@ dependencies = [
  "anyhow",
  "cargo_metadata 0.23.1",
  "clap",
+ "delegate",
  "guppy",
  "hex",
  "kithara-devtools-arch",

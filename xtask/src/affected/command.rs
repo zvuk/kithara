@@ -882,6 +882,38 @@ mod tests {
         Ok(())
     }
 
+    fn save_native_artifact_evidence(path: &Path, output: &[u8]) -> Result<()> {
+        let mut artifacts = Vec::new();
+        for line in output
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+        {
+            let message: serde_json::Value = serde_json::from_slice(line)?;
+            if message["reason"] == "compiler-artifact" {
+                artifacts.extend_from_slice(line);
+                artifacts.push(b'\n');
+            }
+        }
+        fs::write(path, artifacts)?;
+        Ok(())
+    }
+
+    #[test]
+    fn native_artifact_evidence_excludes_build_script_environment_and_diagnostics() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("artifacts.jsonl");
+        let artifact = r#"{ "reason": "compiler-artifact", "package_id": "subject" }"#;
+        let input = [
+            r#"{"reason":"build-script-executed","env":[["PRIVATE","private"]]}"#,
+            artifact,
+            r#"{"reason":"compiler-message","message":{"rendered":"private"}}"#,
+        ]
+        .join("\n");
+        save_native_artifact_evidence(&path, input.as_bytes())?;
+        assert_eq!(fs::read_to_string(path)?, format!("{artifact}\n"));
+        Ok(())
+    }
+
     #[test]
     #[ignore = "manual: just test run --lane=affected-native-parity -- --ignored --exact"]
     fn native_configurations_match_stable_artifacts() -> Result<()> {
@@ -890,12 +922,21 @@ mod tests {
         let pins = CiPins::load(&root.join(&ext.ci.pins))?;
         let project = ProjectConfig::load(&root)?;
         let started = std::time::Instant::now();
+        let directory = root.join(".ci-artifacts/affected");
+        fs::create_dir_all(&directory)?;
         let mut results = Vec::new();
         let mut seen = Vec::new();
         let mut failures = Vec::new();
-        for kind in PipelineKind::value_variants() {
+        'configurations: for kind in PipelineKind::value_variants() {
             let catalog = configurations(&root, &project, &ext.ci, &pins, Some(*kind), true)?;
-            for entry in catalog.into_values() {
+            let mut entries = catalog.into_values().collect::<Vec<_>>();
+            entries.sort_by_key(|entry| {
+                entry
+                    .test
+                    .as_ref()
+                    .is_some_and(|query| query.lane().cargo.workspace)
+            });
+            for entry in entries {
                 let Some(query) = entry.test.filter(|_| entry.native_graph_reason.is_none()) else {
                     continue;
                 };
@@ -918,12 +959,26 @@ mod tests {
                             .arg("--message-format=json"),
                         "compile native Cargo test artifacts",
                     )?;
-                    graph.verify_artifacts(&artifact)
+                    if let Err(error) = graph.verify_artifacts(&artifact) {
+                        return Err(
+                            match save_native_artifact_evidence(
+                                &directory.join("mismatch-artifacts.jsonl"),
+                                &artifact,
+                            ) {
+                                Ok(()) => error,
+                                Err(failure) => error.context(format!(
+                                    "save native artifact diagnostics: {failure}"
+                                )),
+                            },
+                        );
+                    }
+                    Ok(())
                 };
                 let configuration_started = std::time::Instant::now();
                 let result = compare();
                 let seconds = configuration_started.elapsed().as_secs_f64();
                 let error = result.err().map(|error| format!("{error:#}"));
+                let failed = error.is_some();
                 eprintln!(
                     "{name}: {seconds:.3}s, {}",
                     error.as_deref().unwrap_or("passed")
@@ -935,6 +990,9 @@ mod tests {
                     failures.push(format!("{name}: {error}"));
                 }
                 seen.push(query);
+                if failed {
+                    break 'configurations;
+                }
             }
         }
         let identity = ["GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "CI_JOB_ID"]
@@ -966,8 +1024,6 @@ mod tests {
                 }),
             );
         }
-        let directory = root.join(".ci-artifacts/affected");
-        fs::create_dir_all(&directory)?;
         fs::write(
             directory.join("native.json"),
             serde_json::to_vec_pretty(&serde_json::json!({
