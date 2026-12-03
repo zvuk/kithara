@@ -27,6 +27,66 @@ fn an_initial_flat_layout_is_an_exact_identity_from_frame_zero(#[case] count: us
 }
 
 #[kithara::test]
+fn ten_band_stereo_retunes_match_the_representable_band_prefix() {
+    let config = EqConfig::builder(pools()).build();
+    let mut bands = generate_log_spaced_bands(10);
+    for band in &mut bands {
+        band.set_gain_db(GainDb::checked(-6.0).expect("non-flat gain"));
+    }
+    let initial = EqLayout::new(&config, &bands, TEST_RATE).expect("ten-band layout");
+    let mut actual = StereoEq::with_layout(&config, TEST_RATE, Box::new(initial));
+    actual.process(&mut [0.25; 257], &mut [-0.125; 257]);
+
+    for rate in [8_000, 12_000, 48_000, 8_000] {
+        let rate = std::num::NonZeroU32::new(rate).expect("positive stream rate");
+        actual.update_sample_rate(rate);
+        let active = bands
+            .windows(2)
+            .take_while(|pair| {
+                f64::from((pair[0].frequency() * pair[1].frequency()).sqrt())
+                    < f64::from(rate.get()) * 0.5
+            })
+            .count()
+            + 1;
+        assert_eq!(actual.band_count(), 10, "retune retains the full layout");
+        assert_eq!(active == 10, rate.get() == 48_000);
+        let prefix = EqLayout::new(&config, &bands[..active], rate).expect("active band prefix");
+        let mut reference = StereoEq::with_layout(&config, rate, Box::new(prefix));
+
+        for frames in [0, 1, 7, 255, 256, 257] {
+            let mut left = vec![0.25; frames];
+            let mut right = vec![-0.125; frames + 3];
+            let mut expected_left = left.clone();
+            let mut expected_right = right.clone();
+            actual.process(&mut left, &mut right);
+            reference.process(&mut expected_left, &mut expected_right);
+            assert_eq!(&right[frames..], &[-0.125; 3], "unprocessed right tail");
+            assert_eq!(
+                left.iter()
+                    .map(|sample| sample.to_bits())
+                    .collect::<Vec<_>>(),
+                expected_left
+                    .iter()
+                    .map(|sample| sample.to_bits())
+                    .collect::<Vec<_>>(),
+                "left rate{rate} frames{frames}"
+            );
+            assert_eq!(
+                right
+                    .iter()
+                    .map(|sample| sample.to_bits())
+                    .collect::<Vec<_>>(),
+                expected_right
+                    .iter()
+                    .map(|sample| sample.to_bits())
+                    .collect::<Vec<_>>(),
+                "right rate{rate} frames{frames}"
+            );
+        }
+    }
+}
+
+#[kithara::test]
 #[case(3)]
 #[case(10)]
 fn summed_crossover_bands_preserve_magnitude_at_equal_nonzero_gains(#[case] count: usize) {
