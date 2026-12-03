@@ -113,6 +113,7 @@ impl TempRepo {
             }
         }
         fs::write(root.join("Cargo.lock"), lock)?;
+        fs::write(root.join(".gitignore"), "/target\n")?;
         fs::create_dir_all(root.join(".config/just"))?;
         fs::write(
             root.join(".config/ci-pins.toml"),
@@ -154,6 +155,8 @@ impl TempRepo {
             .args(args)
             .env("CARGO_HOME", &self.cargo_home)
             .env("CARGO_NET_OFFLINE", "true")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("RUSTC_WRAPPER", "")
             .env("RUSTC_WORKSPACE_WRAPPER", "")
             .env_remove("CARGO_TARGET_DIR")
@@ -199,6 +202,8 @@ fn git(root: &Path, args: &[&str]) -> Result<String> {
     let output = Command::new("git")
         .current_dir(root)
         .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         .output()
         .with_context(|| format!("run git {args:?}"))?;
     ensure!(
