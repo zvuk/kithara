@@ -6,7 +6,7 @@ use std::{
     process::Command,
 };
 
-use kithara_test_args::{CaseArgs, TestArgs};
+use kithara_test_args::{CaseArgs, TestArgs, TestTimeout};
 use kithara_test_utils::TestBudget;
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use quote::quote;
@@ -2224,9 +2224,18 @@ impl TimeoutAuditVisitor<'_> {
         let previous_allows = self.current_allows_network;
         self.current_fn_ignored = attrs.iter().any(is_ignore_attribute);
         self.current_allows_network = previous_allows || attrs_gate_feature(attrs, "webcodecs");
-        for attribute in attrs {
-            self.visit_attribute(attribute);
-        }
+        let metas = attrs
+            .iter()
+            .map(|attr| attr.meta.clone())
+            .collect::<Vec<_>>();
+        collect_timeout_group(
+            &metas,
+            ObservationContext {
+                is_ignored: self.current_fn_ignored,
+                allows_network: self.current_allows_network,
+            },
+            &mut self.sink,
+        );
         self.current_fn_ignored = false;
         visit_body(self);
         self.current_fn_ignored = previous_ignored;
@@ -2270,18 +2279,7 @@ impl<'ast> Visit<'ast> for TimeoutAuditVisitor<'_> {
             is_ignored: self.current_fn_ignored,
             allows_network: self.current_allows_network,
         };
-        collect_parsed_timeout_meta(&node.meta, context, &mut self.sink);
-        if let Meta::List(list) = &node.meta
-            && !is_kithara_test(node.meta.path())
-            && !is_case_attr(node.meta.path())
-            && !node.meta.path().is_ident("cfg_attr")
-        {
-            collect_token_stream_observations(
-                &list.tokens,
-                self.current_allows_network,
-                &mut self.sink,
-            );
-        }
+        collect_timeout_group(std::slice::from_ref(&node.meta), context, &mut self.sink);
     }
 
     fn visit_macro(&mut self, node: &'ast syn::Macro) {
@@ -2325,7 +2323,7 @@ fn collect_token_stream_observations(
         if let Some((next_index, run_streams)) = take_outer_attribute_run(&tokens, index) {
             let run_metas = run_streams
                 .iter()
-                .filter_map(|attr_tokens| syn::parse2::<Meta>(attr_tokens.clone()).ok())
+                .filter_map(|attr_tokens| parse_timeout_meta(attr_tokens, sink))
                 .collect::<Vec<_>>();
             let is_ignored = run_metas.iter().any(|meta| meta.path().is_ident("ignore"));
             let run_allows = allows_network
@@ -2340,10 +2338,7 @@ fn collect_token_stream_observations(
                 is_ignored,
                 allows_network: run_allows,
             };
-            for attr_tokens in run_streams {
-                collect_timeout_meta(&attr_tokens, context, sink);
-                collect_token_stream_observations(&attr_tokens, run_allows, sink);
-            }
+            collect_timeout_group(&run_metas, context, sink);
             index = next_index;
             continue;
         }
@@ -2390,6 +2385,12 @@ fn collect_timeout_meta(
     context: ObservationContext,
     sink: &mut ObservationSink<'_>,
 ) {
+    if let Some(meta) = parse_timeout_meta(tokens, sink) {
+        collect_timeout_group(std::slice::from_ref(&meta), context, sink);
+    }
+}
+
+fn parse_timeout_meta(tokens: &TokenStream, sink: &mut ObservationSink<'_>) -> Option<Meta> {
     let meta = match syn::parse2::<Meta>(tokens.clone()) {
         Ok(meta) => meta,
         Err(error) => {
@@ -2402,33 +2403,113 @@ fn collect_timeout_meta(
                     sink.path.display()
                 ));
             }
-            return;
+            return None;
         }
     };
-    collect_parsed_timeout_meta(&meta, context, sink);
+    Some(meta)
+}
+
+fn collect_timeout_group(
+    metas: &[Meta],
+    context: ObservationContext,
+    sink: &mut ObservationSink<'_>,
+) {
+    let mut attributes = Vec::new();
+    for meta in metas {
+        flatten_timeout_meta(meta, context, &mut attributes, sink);
+    }
+    let cases = attributes
+        .iter()
+        .filter(|(meta, _)| is_case_attr(meta.path()))
+        .collect::<Vec<_>>();
+    let has_tests = attributes
+        .iter()
+        .any(|(meta, _)| is_kithara_test(meta.path()));
+    let unconditional_case = metas.iter().any(has_unconditional_case);
+    for (meta, context) in &attributes {
+        if is_case_attr(meta.path()) && has_tests {
+            continue;
+        }
+        collect_parsed_timeout_meta(meta, *context, &cases, unconditional_case, sink);
+        if let Meta::List(list) = meta
+            && !is_kithara_test(meta.path())
+            && !is_case_attr(meta.path())
+        {
+            collect_token_stream_observations(&list.tokens, context.allows_network, sink);
+        }
+    }
+}
+
+fn flatten_timeout_meta(
+    meta: &Meta,
+    context: ObservationContext,
+    attributes: &mut Vec<(Meta, ObservationContext)>,
+    sink: &mut ObservationSink<'_>,
+) {
+    if meta.path().is_ident("cfg_attr")
+        && let Meta::List(list) = meta
+    {
+        let nested =
+            match Punctuated::<Meta, Token![,]>::parse_terminated.parse2(list.tokens.clone()) {
+                Ok(nested) => nested,
+                Err(error) => {
+                    sink.problems.push(format!(
+                        "{}: cannot parse cfg_attr while auditing timeouts: {error}",
+                        sink.path.display()
+                    ));
+                    return;
+                }
+            };
+        let context = ObservationContext {
+            allows_network: context.allows_network
+                || nested
+                    .first()
+                    .is_some_and(|pred| meta_requires_feature(pred, "webcodecs")),
+            ..context
+        };
+        for nested_meta in nested.iter().skip(1) {
+            flatten_timeout_meta(nested_meta, context, attributes, sink);
+        }
+    } else {
+        attributes.push((meta.clone(), context));
+    }
+}
+
+fn has_unconditional_case(meta: &Meta) -> bool {
+    is_case_attr(meta.path())
+        || (meta.path().is_ident("cfg_attr")
+            && meta
+                .require_list()
+                .and_then(|list| {
+                    list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+                })
+                .is_ok_and(|nested| {
+                    nested
+                        .first()
+                        .is_some_and(|pred| cfg_constant(pred) == Some(true))
+                        && nested.iter().skip(1).any(has_unconditional_case)
+                }))
 }
 
 fn collect_parsed_timeout_meta(
     meta: &Meta,
     context: ObservationContext,
+    cases: &[&(Meta, ObservationContext)],
+    unconditional_case: bool,
     sink: &mut ObservationSink<'_>,
 ) {
     if is_kithara_test(meta.path()) {
         match meta {
-            Meta::Path(_) => sink.push(syn::parse_quote!(Quick), context, true),
+            Meta::Path(_) => collect_test_budgets(
+                &TestArgs::default(),
+                context,
+                cases,
+                unconditional_case,
+                sink,
+            ),
             Meta::List(list) => match syn::parse2::<TestArgs>(list.tokens.clone()) {
                 Ok(args) => {
-                    let (expression, named_only) = args
-                        .timeout()
-                        .as_ref()
-                        .and_then(|timeout| {
-                            timeout
-                                .budget()
-                                .map(|budget| (syn::parse_quote!(#budget), true))
-                                .or_else(|| timeout.legacy().map(|expr| (expr.clone(), false)))
-                        })
-                        .unwrap_or_else(|| (syn::parse_quote!(Quick), true));
-                    sink.push(expression, context, named_only);
+                    collect_test_budgets(&args, context, cases, unconditional_case, sink);
                 }
                 Err(error) => {
                     if let Some((patched, invalid_expr)) =
@@ -2455,62 +2536,87 @@ fn collect_parsed_timeout_meta(
     }
 
     if is_case_attr(meta.path()) {
-        if let Meta::List(list) = meta {
-            match syn::parse2::<CaseArgs>(list.tokens.clone()) {
-                Ok(args) => {
-                    if let Some(budget) = args.timeout() {
-                        let context = ObservationContext {
-                            is_ignored: context.is_ignored
-                                || args.ignore().as_ref().is_some_and(|(condition, _)| {
-                                    syn::parse2::<Meta>(condition.clone())
-                                        .is_ok_and(|meta| cfg_constant(&meta) == Some(true))
-                                }),
-                            ..context
-                        };
-                        sink.push(syn::parse_quote!(#budget), context, true);
-                    }
-                }
-                Err(error) => {
-                    if let Some((patched, invalid_expr)) =
-                        extract_timeout_with_replacement(&list.tokens, true)
-                        && syn::parse2::<CaseArgs>(patched).is_ok()
-                    {
-                        sink.push(invalid_expr, context, true);
-                    } else {
-                        sink.problems.push(format!(
-                            "{}: cannot parse case attribute: {error}",
-                            sink.path.display()
-                        ));
-                    }
-                }
-            }
+        collect_case_budget(meta, None, context, sink);
+    }
+}
+
+fn collect_test_budgets(
+    args: &TestArgs,
+    context: ObservationContext,
+    cases: &[&(Meta, ObservationContext)],
+    unconditional_case: bool,
+    sink: &mut ObservationSink<'_>,
+) {
+    if cases.is_empty() || !unconditional_case {
+        record_timeout(args, context, sink);
+    }
+    for (meta, case_context) in cases {
+        let context = ObservationContext {
+            is_ignored: context.is_ignored || case_context.is_ignored,
+            allows_network: context.allows_network || case_context.allows_network,
+        };
+        collect_case_budget(meta, Some(args), context, sink);
+    }
+}
+
+fn record_timeout(args: &TestArgs, context: ObservationContext, sink: &mut ObservationSink<'_>) {
+    let (expression, named_only) = args
+        .timeout()
+        .as_ref()
+        .and_then(|timeout| {
+            timeout
+                .budget()
+                .map(|budget| (syn::parse_quote!(#budget), true))
+                .or_else(|| timeout.legacy().map(|expr| (expr.clone(), false)))
+        })
+        .unwrap_or_else(|| (syn::parse_quote!(Quick), true));
+    sink.push(expression, context, named_only);
+}
+
+fn collect_case_budget(
+    meta: &Meta,
+    inherited: Option<&TestArgs>,
+    context: ObservationContext,
+    sink: &mut ObservationSink<'_>,
+) {
+    if !matches!(meta, Meta::List(_)) {
+        if let Some(args) = inherited {
+            record_timeout(args, context, sink);
         }
         return;
     }
-
-    if meta.path().is_ident("cfg_attr")
-        && let Meta::List(list) = meta
-    {
-        let nested =
-            match Punctuated::<Meta, Token![,]>::parse_terminated.parse2(list.tokens.clone()) {
-                Ok(nested) => nested,
-                Err(error) => {
+    if let Meta::List(list) = meta {
+        match syn::parse2::<CaseArgs>(list.tokens.clone()) {
+            Ok(args) => {
+                if args.timeout().is_some() || inherited.is_some() {
+                    let context = ObservationContext {
+                        is_ignored: context.is_ignored
+                            || args.ignore().as_ref().is_some_and(|(condition, _)| {
+                                syn::parse2::<Meta>(condition.clone())
+                                    .is_ok_and(|meta| cfg_constant(&meta) == Some(true))
+                            }),
+                        ..context
+                    };
+                    let mut effective = inherited.cloned().unwrap_or_default();
+                    if let Some(budget) = args.timeout() {
+                        effective.set_timeout(Some(TestTimeout::Budget(budget.clone())));
+                    }
+                    record_timeout(&effective, context, sink);
+                }
+            }
+            Err(error) => {
+                if let Some((patched, invalid_expr)) =
+                    extract_timeout_with_replacement(&list.tokens, true)
+                    && syn::parse2::<CaseArgs>(patched).is_ok()
+                {
+                    sink.push(invalid_expr, context, true);
+                } else {
                     sink.problems.push(format!(
-                        "{}: cannot parse cfg_attr while auditing timeouts: {error}",
+                        "{}: cannot parse case attribute: {error}",
                         sink.path.display()
                     ));
-                    return;
                 }
-            };
-        let nested_allows = nested
-            .first()
-            .is_some_and(|pred| meta_requires_feature(pred, "webcodecs"));
-        let nested_context = ObservationContext {
-            is_ignored: context.is_ignored,
-            allows_network: context.allows_network || nested_allows,
-        };
-        for nested_meta in nested.iter().skip(1) {
-            collect_parsed_timeout_meta(nested_meta, nested_context, sink);
+            }
         }
     }
 }
@@ -2807,10 +2913,10 @@ fn case_timeout_source_audit_validates_case_options() {
         &mut problems,
     );
     assert!(problems.is_empty(), "{problems:?}");
-    assert_eq!(observations.len(), 2);
+    assert_eq!(observations.len(), 1);
     assert_eq!(
         budget_seconds_for(
-            &observations[1],
+            &observations[0],
             Path::new("bad_cases.rs"),
             &BTreeMap::new()
         ),
@@ -2843,19 +2949,79 @@ fn case_network_budget_honors_only_its_own_ignore() {
         .collect::<Vec<_>>();
     assert_eq!(
         budgets,
-        vec![
-            Some(1),
-            Some(600),
-            None,
-            None,
-            None,
-            Some(600),
-            Some(600),
-            None
-        ]
+        vec![Some(600), None, None, None, Some(600), Some(600), None]
     );
-    assert!(observations[1].is_ignored);
-    assert!(!observations[2].is_ignored);
+    assert!(observations[0].is_ignored);
+    assert!(!observations[1].is_ignored);
+}
+
+#[test]
+fn case_budget_audit_uses_the_effective_budget_and_ignore_together() {
+    for (attributes, expected) in [
+        (
+            "#[kithara::test(timeout(Network))]\n#[case::manual(1; ignore(all(), \"manual\"))]",
+            vec![Some(600)],
+        ),
+        (
+            "#[kithara::test(timeout(Network))]\n#[case::manual(1; ignore(all(), \"manual\"))]\n#[case::gate(2; timeout(Long))]",
+            vec![Some(600), Some(30)],
+        ),
+        (
+            "#[kithara::test(timeout(Network))]\n#[case::manual(1; ignore(all(), \"manual\"))]\n#[case::gate(2)]",
+            vec![Some(600), None],
+        ),
+        (
+            "#[kithara::test(timeout(Network))]\n#[case::gate(1; timeout(Long))]",
+            vec![Some(30)],
+        ),
+        (
+            "#[cfg_attr(unix, kithara::test(timeout(Network)))]\n#[case::manual(1; ignore(all(), \"manual\"))]",
+            vec![Some(600)],
+        ),
+        (
+            "#[kithara::test(timeout(Network))]\n#[cfg_attr(all(), case::manual(1; ignore(all(), \"manual\")))]",
+            vec![Some(600)],
+        ),
+        (
+            "#[kithara::test(timeout(Network))]\n#[cfg_attr(unix, case::manual(1; ignore(all(), \"manual\")))]",
+            vec![None, Some(600)],
+        ),
+        (
+            "#[kithara::test(timeout(Network))]\n#[case::manual(1; ignore(all(), \"manual\"))]\n#[cfg_attr(unix, case::gate(2))]",
+            vec![Some(600), None],
+        ),
+    ] {
+        let source = format!("{attributes}\nfn matrix(#[case] value: u8) {{}}");
+        for source in [
+            source.clone(),
+            format!("macro_rules! matrix {{ () => {{ {source} }}; }}"),
+        ] {
+            let parsed = syn::parse_file(&source).expect("case matrix parses");
+            let path = Path::new("inherited_cases.rs");
+            let mut observations = Vec::new();
+            let mut problems = Vec::new();
+            collect_file_timeouts(&parsed, path, &mut observations, &mut problems);
+            assert!(problems.is_empty(), "{problems:?}");
+            let budgets = observations
+                .iter()
+                .map(|observation| budget_seconds_for(observation, path, &BTreeMap::new()))
+                .collect::<Vec<_>>();
+            assert_eq!(budgets, expected, "{source}");
+        }
+    }
+
+    let parsed = syn::parse_file("#[kithara::test(timeout(Network))]\n#[case]\nfn gate() {}")
+        .expect("empty case parses");
+    let path = Path::new("empty_case.rs");
+    let mut observations = Vec::new();
+    let mut problems = Vec::new();
+    collect_file_timeouts(&parsed, path, &mut observations, &mut problems);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(observations.len(), 1);
+    assert_eq!(
+        budget_seconds_for(&observations[0], path, &BTreeMap::new()),
+        None
+    );
 }
 
 #[test]

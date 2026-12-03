@@ -15,6 +15,27 @@ fn nested_result() -> Result<TestResult, &'static str> {
     Ok(Ok(()))
 }
 
+#[kithara::test(native, timeout(Quick))]
+#[kithara::hang_watchdog]
+fn opaque_termination() -> impl std::process::Termination {
+    hang_tick!();
+}
+
+#[kithara::test(native, timeout(Quick))]
+fn nested_opaque_result() -> Result<(), impl std::fmt::Debug> {
+    Ok::<(), std::rc::Rc<str>>(())
+}
+
+#[kithara::test(native, serial, timeout(Quick))]
+#[case::first(1)]
+#[case::second(2)]
+fn opaque_non_send_result(
+    #[case] value: u8,
+) -> impl std::process::Termination + std::fmt::Debug + use<> {
+    assert!(value > 0);
+    Ok::<(), std::rc::Rc<str>>(())
+}
+
 #[kithara::test(serial, timeout(Quick))]
 #[cfg_attr(any(), should_panic)]
 fn inactive_should_panic() -> TestResult {

@@ -5,8 +5,15 @@
 
 use kithara_test_args::{TestArgs, TestFlags};
 use proc_macro2::TokenStream as TokenStream2;
-use quote::quote;
-use syn::{Attribute, Ident, Meta, ReturnType, Token, ext::IdentExt as _, punctuated::Punctuated};
+use quote::{format_ident, quote};
+use syn::{
+    Attribute, CapturedParam, Generics, Ident, Meta, PreciseCapture, ReturnType, Token, Type,
+    TypeParamBound,
+    ext::IdentExt as _,
+    parse_quote,
+    punctuated::Punctuated,
+    visit_mut::{self, VisitMut},
+};
 
 pub(crate) fn make_serial_attr(args: &TestArgs) -> TokenStream2 {
     if args.flags().contains(TestFlags::SERIAL) {
@@ -253,6 +260,69 @@ fn availability_meta(meta: &Meta) -> Option<Meta> {
     (!guards.is_empty()).then(|| syn::parse_quote!(cfg_attr(#condition, #(#guards),*)))
 }
 
+#[derive(Default)]
+struct ReturnGenerics {
+    generics: Generics,
+}
+
+impl VisitMut for ReturnGenerics {
+    fn visit_type_mut(&mut self, ty: &mut Type) {
+        visit_mut::visit_type_mut(self, ty);
+        if let Type::ImplTrait(opaque) = ty {
+            let ident = format_ident!("__KitharaReturn{}", self.generics.params.len());
+            let bounds = opaque
+                .bounds
+                .iter()
+                .filter(|bound| !matches!(bound, TypeParamBound::PreciseCapture(_)));
+            self.generics
+                .params
+                .push(parse_quote!(#ident: #(#bounds)+*));
+            *ty = parse_quote!(#ident);
+        }
+    }
+}
+
+struct ReturnCaptures<'a> {
+    parameters: &'a [Ident],
+}
+
+impl VisitMut for ReturnCaptures<'_> {
+    fn visit_precise_capture_mut(&mut self, capture: &mut PreciseCapture) {
+        capture
+            .params
+            .extend(self.parameters.iter().cloned().map(CapturedParam::Ident));
+    }
+}
+
+/// Type the capturing body through a function signature, lifting opaque types
+/// into bounded parameters so they never appear in a closure return annotation.
+fn sync_body_function(ret_type: &ReturnType) -> TokenStream2 {
+    let mut input_type = ret_type.clone();
+    let mut returns = ReturnGenerics::default();
+    returns.visit_return_type_mut(&mut input_type);
+    let mut generics = returns.generics;
+    generics.params.push(parse_quote!(__KitharaWork));
+    generics
+        .make_where_clause()
+        .predicates
+        .push(parse_quote!(__KitharaWork: ::core::ops::FnOnce() #input_type));
+    let parameters = generics
+        .type_params()
+        .map(|param| param.ident.clone())
+        .collect::<Vec<_>>();
+    let mut output_type = ret_type.clone();
+    ReturnCaptures {
+        parameters: &parameters,
+    }
+    .visit_return_type_mut(&mut output_type);
+    let (generics, _, constraints) = generics.split_for_impl();
+    quote! {
+        fn __run_body #generics(__work: __KitharaWork) #output_type #constraints {
+            __work()
+        }
+    }
+}
+
 pub(crate) fn wrap_with_timeout(
     body: &TokenStream2,
     args: &TestArgs,
@@ -293,10 +363,7 @@ pub(crate) fn wrap_with_timeout(
             }
         }
     } else {
-        let result_type = match ret_type {
-            ReturnType::Default => quote! { () },
-            ReturnType::Type(_, ty) => quote! { #ty },
-        };
+        let body_function = sync_body_function(ret_type);
         quote! {
             {
                 #resident
@@ -319,8 +386,8 @@ pub(crate) fn wrap_with_timeout(
                                 // user's Termination type can contain a non-Send error.
                                 let __outcome = ::std::panic::catch_unwind(
                                     ::std::panic::AssertUnwindSafe(|| {
-                                        let __result: #result_type = ({ __body })();
-                                        ::std::process::Termination::report(__result)
+                                        #body_function
+                                        ::std::process::Termination::report(__run_body(__body))
                                     }),
                                 );
                                 let _ = tx.send(__outcome);
@@ -358,9 +425,10 @@ pub(crate) fn wrap_with_timeout(
                 }
                 #[cfg(target_arch = "wasm32")]
                 {
+                    #body_function
                     let __started =
                         ::kithara_test_utils::kithara_platform::time::WallInstant::now();
-                    let __result = ({ __body })();
+                    let __result = __run_body(__body);
                     if __started.elapsed() > __timeout_dur {
                         let __diagnostic = format!(
                             "test `{}` timed out after {:?}",
@@ -569,7 +637,17 @@ mod tests {
     use quote::quote;
     use syn::{Ident, ReturnType, Stmt, parse_quote};
 
-    use super::{make_clock_measurement_stmt, wrap_with_timeout};
+    use super::{make_clock_measurement_stmt, sync_body_function, wrap_with_timeout};
+
+    #[test]
+    fn sync_body_keeps_the_declared_opaque_return_contract() -> syn::Result<()> {
+        let output = parse_quote!(-> impl ::std::fmt::Debug + use<>);
+        let function: syn::ItemFn = syn::parse2(sync_body_function(&output))?;
+        assert!(matches!(function.sig.output,
+            ReturnType::Type(_, ty) if matches!(*ty, syn::Type::ImplTrait(_))
+        ));
+        Ok(())
+    }
 
     #[test]
     fn clock_measurement_is_emitted_for_every_target() -> syn::Result<()> {
