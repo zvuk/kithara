@@ -3238,7 +3238,9 @@ pub(super) fn select_entry(
     let (origin, source_stride, host_stride) = phase_axes(model, host_beats_per_bar)?;
     let raw = model.as_raw();
     let at = if raw.meter.is_some() {
-        raw.downbeats
+        model
+            .geometry()
+            .downbeats()
             .iter()
             .map(|beat| beat.at)
             .find(|at| *at >= cue.as_secs_f64())
@@ -3530,7 +3532,6 @@ fn binding_speed_preserves_the_local_law_when_a_frame_ends_at_a_rounded_beat() {
     let mut raw = model.as_raw().clone();
     raw.duration = None;
     raw.meter = None;
-    raw.downbeats.clear();
     raw.beats = [
         (95, 43.1818125),
         (96, 43.63635416666666),
@@ -3539,11 +3540,7 @@ fn binding_speed_preserves_the_local_law_when_a_frame_ends_at_a_rounded_beat() {
         (99, 45.0),
     ]
     .into_iter()
-    .map(|(ordinal, at)| GridBeat {
-        at,
-        ordinal,
-        confidence: None,
-    })
+    .map(|(ordinal, at)| GridBeat { at, ordinal })
     .collect();
     let model = BeatGridModel::try_from(raw).expect("source grid");
     let source = source_with_duration(&model, rate, None).expect("source geometry");
@@ -3592,13 +3589,8 @@ fn ordinary_source_spans_preserve_beat_sides_at_rounded_seams() {
     raw.duration = None;
     raw.beats = [(74, 31.96), (75, 32.38), (76, 32.8)]
         .into_iter()
-        .map(|(ordinal, at)| GridBeat {
-            at,
-            ordinal,
-            confidence: None,
-        })
+        .map(|(ordinal, at)| GridBeat { at, ordinal })
         .collect();
-    raw.downbeats.clear();
     raw.meter = None;
     let model = BeatGridModel::try_from(raw).expect("rounded source seam");
     let source = source_with_duration(&model, rate, None).expect("declared source geometry");
@@ -3667,13 +3659,6 @@ fn with_beats_at(model: &BeatGridModel, seconds: &[f64]) -> BeatGridModel {
             .iter_mut()
             .min_by(|left, right| (left.at - at).abs().total_cmp(&(right.at - at).abs()))
             .expect("the analysed grid holds beats");
-        if let Some(downbeat) = raw
-            .downbeats
-            .iter_mut()
-            .find(|downbeat| downbeat.beat_ordinal == beat.ordinal)
-        {
-            downbeat.at = *at;
-        }
         beat.at = *at;
     }
     BeatGridModel::try_from(raw).expect("the moved beats keep their order")
@@ -3757,9 +3742,6 @@ fn direct_grid_binding_rejects_a_frame_a_beat_and_a_missing_origin() {
     for beat in &mut wrong_grid.beats {
         beat.at += 0.5;
     }
-    for downbeat in &mut wrong_grid.downbeats {
-        downbeat.at += 0.5;
-    }
     let wrong_grid = BeatGridModel::try_from(wrong_grid).expect("a valid misplaced source grid");
     let misplaced = check(&wrong_grid, source_rate, &host_grid, consumed, 0.9, 4, None)
         .expect("one-beat misplaced grid");
@@ -3770,9 +3752,6 @@ fn direct_grid_binding_rejects_a_frame_a_beat_and_a_missing_origin() {
     let frame_seconds = 1.0 / f64::from(output_rate.get());
     for beat in &mut one_frame_grid.beats {
         beat.at += frame_seconds;
-    }
-    for downbeat in &mut one_frame_grid.downbeats {
-        downbeat.at += frame_seconds;
     }
     let one_frame_grid =
         BeatGridModel::try_from(one_frame_grid).expect("a one-frame displaced source grid");
@@ -4083,10 +4062,8 @@ fn direct_grid_binding_checks_the_declared_crossing_cell() {
         .map(|(ordinal, at)| GridBeat {
             at,
             ordinal: ordinal.as_(),
-            confidence: None,
         })
         .collect();
-    raw.downbeats.clear();
     raw.meter = None;
     raw.bpm = 120.0;
     let model = BeatGridModel::try_from(raw).expect("two different declared source slopes");
@@ -4491,10 +4468,6 @@ fn direct_grid_anchor_rejects_a_whole_bar_and_a_wrong_selected_cue() {
     for beat in &mut shifted.beats {
         beat.ordinal += 2;
         beat.at += 1.0;
-    }
-    for downbeat in &mut shifted.downbeats {
-        downbeat.beat_ordinal += 2;
-        downbeat.at += 1.0;
     }
     shifted
         .meter
@@ -5051,10 +5024,8 @@ fn confirmed_targets_and_consumed_laws_have_separate_clocks() {
     .map(|(ordinal, at)| GridBeat {
         at,
         ordinal: i64::try_from(ordinal).expect("fixture ordinal"),
-        confidence: None,
     })
     .collect();
-    coalesced_raw.downbeats.clear();
     coalesced_raw.meter = None;
     let coalesced_model = BeatGridModel::try_from(coalesced_raw).expect("equal-law crossing");
     let coalesced_geometry = SourceGeometry::new(Arc::new(coalesced_model.clone()), rate, None)
@@ -5120,10 +5091,8 @@ fn confirmed_targets_and_consumed_laws_have_separate_clocks() {
         .map(|(ordinal, at)| GridBeat {
             at,
             ordinal: i64::try_from(ordinal).expect("fixture ordinal"),
-            confidence: None,
         })
         .collect();
-    raw.downbeats.clear();
     raw.meter = None;
     let model = BeatGridModel::try_from(raw).expect("two source slopes");
     let geometry =

@@ -90,15 +90,16 @@ impl Start {
     #[must_use]
     pub fn beat(self, grid: &BeatGridModel) -> GridBeat {
         let raw = grid.as_raw();
+        let downbeats = grid.geometry().downbeats();
         let ordinal = match self {
             Self::Bar { bar, beat } => {
-                let downbeat = raw.downbeats.get(bar).unwrap_or_else(|| {
+                let downbeat = downbeats.get(bar).unwrap_or_else(|| {
                     panic!(
                         "bar {bar} is past the {} downbeats the grid names",
-                        raw.downbeats.len()
+                        downbeats.len()
                     )
                 });
-                downbeat.beat_ordinal + beat
+                downbeat.ordinal + beat
             }
             Self::Beat(ordinal) => ordinal,
             Self::Seconds(seconds) => panic!("a start at {seconds} s names no beat"),
@@ -306,12 +307,6 @@ mod tests {
         let beat = |ordinal: i64| ::kithara::analysis::GridBeat {
             at: f64_of(ordinal) * 0.5,
             ordinal,
-            confidence: None,
-        };
-        let downbeat = |ordinal: i64| ::kithara::analysis::GridDownbeat {
-            at: f64_of(ordinal) * 0.5,
-            beat_ordinal: ordinal,
-            confidence: None,
         };
         let grid = BeatGridModel::try_from(::kithara::analysis::RawBeatGrid {
             schema_version: ::kithara::analysis::GRID_SCHEMA_VERSION,
@@ -321,8 +316,10 @@ mod tests {
             duration: None,
             bpm: 120.0,
             beats: (0..12).map(beat).collect(),
-            downbeats: [2, 6, 10].into_iter().map(downbeat).collect(),
-            meter: None,
+            meter: Some(::kithara::analysis::Meter {
+                beats_per_bar: std::num::NonZeroU16::new(4).expect("four beats per bar"),
+                origin_beat_ordinal: 2,
+            }),
         })
         .expect("downbeats on beats form a grid");
 

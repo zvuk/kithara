@@ -114,7 +114,6 @@ impl Track {
             .map(|beat| kithara::beat::GridBeat {
                 at: beat.at - first.at,
                 ordinal: beat.ordinal - first.ordinal,
-                confidence: beat.confidence,
             })
             .collect();
         let mut metadata = None;
@@ -164,7 +163,6 @@ impl Track {
                 .into_iter()
                 .filter(|beat| beat.at * rate < decoded)
                 .collect(),
-            downbeats: Vec::new(),
             meter: None,
             duration: None,
             ..raw.clone()

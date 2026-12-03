@@ -99,13 +99,13 @@ mod tests {
     #[kithara::test]
     fn default_remote_root_preserves_legacy_identity() {
         let source = AssetSource::Remote {
-            url: url("https://stream.silvercomet.top/hls/master.m3u8?token=secret#player"),
+            url: url("https://cdn.example.com/hls/master.m3u8?token=secret#player"),
             discriminator: None,
         };
 
         assert_eq!(
             DefaultLayout.root(&source),
-            "3d74111283a80b5cc0b463b3376d9fed"
+            "f430dabf630f224a2ba2f908f12988f7"
         );
     }
 
@@ -126,12 +126,12 @@ mod tests {
     }
 
     #[kithara::test]
-    fn default_silvercomet_url_mirrors_server_tree() {
-        let resource = AssetResource::Url(url("https://stream.silvercomet.top/hls/master.m3u8"));
+    fn default_url_mirrors_server_tree() {
+        let resource = AssetResource::Url(url("https://cdn.example.com/hls/master.m3u8"));
 
         assert_eq!(
             DefaultLayout.path(&resource),
-            "track/stream.silvercomet.top/hls/master.m3u8"
+            "track/cdn.example.com/hls/master.m3u8"
         );
     }
 

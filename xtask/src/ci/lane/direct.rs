@@ -18,7 +18,7 @@ use crate::{
         build_cache,
         build_dir::{BuildDir, LaneTarget, Target},
         config::CiPins,
-        environment::{ci_in, job_owner, process_var, scratch_root},
+        environment::{CacheTrust, ci_in, job_owner, process_var, scratch_root},
         kache::KacheJob,
         process::Process,
         run::PipelineKind,
@@ -59,20 +59,31 @@ fn lookup<'a>(lanes: &'a BTreeMap<String, CiLaneConfig>, name: &str) -> Result<&
 }
 
 /// What a lane is handed rather than works out: where this executor builds,
-/// and the kind of pipeline it runs in.
+/// the pipeline kind, and the resolved cache trust.
 ///
 /// Cargo writes where `CARGO_TARGET_DIR` names, and [`Process::target_dir`]
 /// reads the same value, so the lane looks for its binaries where they were
 /// written; the checkout is the wrong answer wherever the executor named
 /// another directory. The kind arrives only as this process's argument, so a
 /// step that reads it - the weekly health report adds semver-checks - would
-/// otherwise never see it. Nothing else is copied: a child already inherits
-/// this process's environment, and [`Process`] layers what it is given on top.
-fn executor_vars(target_dir: Option<&Path>, kind: PipelineKind) -> BTreeMap<OsString, OsString> {
-    let mut vars = BTreeMap::from([(
-        OsString::from("KITHARA_PIPELINE_KIND"),
-        OsString::from(kind.name()),
-    )]);
+/// otherwise never see it. Resolved trust is explicit even when the executor
+/// omitted it. Other variables are inherited; [`Process`] layers these values
+/// on top.
+fn executor_vars(
+    target_dir: Option<&Path>,
+    kind: PipelineKind,
+    trust: CacheTrust,
+) -> BTreeMap<OsString, OsString> {
+    let mut vars = BTreeMap::from([
+        (
+            OsString::from("KITHARA_PIPELINE_KIND"),
+            OsString::from(kind.name()),
+        ),
+        (
+            OsString::from("KITHARA_CACHE_TRUST"),
+            OsString::from(trust.as_str()),
+        ),
+    ]);
     if let Some(target) = target_dir {
         vars.insert(
             OsString::from("CARGO_TARGET_DIR"),
@@ -89,9 +100,10 @@ pub(crate) fn run(args: &LaneArgs, ctx: &Ctx) -> Result<()> {
 fn run_in(args: &LaneArgs, ctx: &Ctx, var: &dyn Fn(&str) -> Option<OsString>) -> Result<()> {
     let ext = KitharaExt::from_ctx(ctx)?;
     ext.ci.validate()?;
+    let trust = CacheTrust::read(var)?;
     if args.lane == "verdict" {
         crate::ci::verdict::clear(&ctx.root, &args.lane)?;
-        let process = Process::new(&ctx.root, executor_vars(None, args.kind));
+        let process = Process::new(&ctx.root, executor_vars(None, args.kind, trust));
         let fallback_root = ctx.root.join("target");
         return crate::ci::run::journalled(&process, &args.lane, || {
             crate::ci::verdict::lane_in(
@@ -148,7 +160,7 @@ fn run_in(args: &LaneArgs, ctx: &Ctx, var: &dyn Fn(&str) -> Option<OsString>) ->
         None
     };
     let report = Capture::for_lane(lane, &target, &ctx.root, var)?;
-    let mut vars = executor_vars(target.cargo_dir(), args.kind);
+    let mut vars = executor_vars(target.cargo_dir(), args.kind, trust);
     if let Some(kache) = &kache {
         vars.extend(
             kache
@@ -271,9 +283,16 @@ mod tests {
 
         let handed = Process::new(
             root,
-            executor_vars(Some(Path::new("/cache/target")), PipelineKind::Branch),
+            executor_vars(
+                Some(Path::new("/cache/target")),
+                PipelineKind::Branch,
+                CacheTrust::Quarantine,
+            ),
         );
-        let bare = Process::new(root, executor_vars(None, PipelineKind::Branch));
+        let bare = Process::new(
+            root,
+            executor_vars(None, PipelineKind::Branch, CacheTrust::Quarantine),
+        );
 
         assert_eq!(handed.target_dir(), Path::new("/cache/target"));
         assert_eq!(bare.target_dir(), root.join("target"));
@@ -285,7 +304,7 @@ mod tests {
     fn a_lane_tells_its_steps_the_kind_it_runs_in() {
         let process = Process::new(
             Path::new("/runner/_work/kithara/kithara"),
-            executor_vars(None, PipelineKind::Weekly),
+            executor_vars(None, PipelineKind::Weekly, CacheTrust::Review),
         );
 
         let command = process.command("just");
@@ -343,6 +362,101 @@ mod tests {
                 .iter()
                 .find(|(key, _)| *key == name)
                 .map(|(_, value)| OsString::from(*value))
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn direct_lane_exports_resolved_trust_to_its_child() {
+        const ROOT: &str = "KITHARA_DIRECT_TRUST_ROOT";
+        const INPUT: &str = "KITHARA_DIRECT_TRUST_INPUT";
+        if let Some(root) = env::var_os(ROOT) {
+            let root = PathBuf::from(root);
+            let received = root.join("received-trust");
+            let arguments = toml::Value::try_from([
+                "-c",
+                "printf '%s' \"$KITHARA_CACHE_TRUST\" > \"$1\"",
+                "record-trust",
+                received.to_str().unwrap(),
+            ])
+            .unwrap();
+            let (mut ctx, args) = lane_running(&root, "sh", &format!("args = {arguments}"));
+            let pins = fixture().pins;
+            let version = pins.cargo_tool_version("cargo-nextest").unwrap();
+            let double = crate::testing::install_double(&root.join("tool-double"), "cargo-nextest");
+            for scope in CacheTrust::ALL {
+                let process = Process::new(
+                    &root,
+                    BTreeMap::from([(
+                        OsString::from("KITHARA_CACHE_TRUST"),
+                        OsString::from(scope.as_str()),
+                    )]),
+                );
+                let cache = super::super::tools::cache_directory(&process, "nextest").unwrap();
+                let bin = cache.join(version).join("bin");
+                fs::create_dir_all(&bin).unwrap();
+                crate::testing::install_copy(&double, &bin.join("cargo-nextest"));
+            }
+            ctx.config.tools = toml::from_str(&format!(
+                "[cargo]\nprogram = {}\n[rc]\nprogram = {}\n",
+                toml::Value::String(root.join("missing-cargo").to_str().unwrap().to_owned()),
+                toml::Value::String(root.join("missing-rc").to_str().unwrap().to_owned()),
+            ))
+            .unwrap();
+            let trust = env::var(INPUT).ok();
+            let pairs: Vec<_> = trust
+                .as_deref()
+                .map(|trust| ("KITHARA_CACHE_TRUST", trust))
+                .into_iter()
+                .collect();
+            run_in(&args, &ctx, &environment(&pairs)).unwrap();
+            return;
+        }
+
+        let pins = fixture().pins;
+        let version = pins.cargo_tool_version("cargo-nextest").unwrap();
+        for trust in [None, Some("quarantine"), Some("review"), Some("trusted")] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut command = std::process::Command::new(env::current_exe().unwrap());
+            command
+                .args([
+                    "--exact",
+                    "ci::lane::direct::tests::direct_lane_exports_resolved_trust_to_its_child",
+                    "--nocapture",
+                ])
+                .env(ROOT, directory.path())
+                .env("CARGO_HOME", directory.path().join("cargo"))
+                .env("KITHARA_TEST_STDOUT", format!("cargo-nextest {version}\n"))
+                .env_remove("KITHARA_TEST_RULES")
+                .env_remove("KITHARA_TEST_STDERR")
+                .env_remove("KITHARA_TEST_TRACE")
+                .env_remove("CI")
+                .env_remove("GITHUB_ACTIONS")
+                .env_remove("GITHUB_RUN_ID")
+                .env_remove("GITLAB_CI")
+                .env_remove("CI_JOB_ID")
+                .env_remove("CARGO_TARGET_DIR")
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_INDEX_FILE")
+                .env_remove("GIT_WORK_TREE");
+            if let Some(trust) = trust {
+                command
+                    .env(INPUT, trust)
+                    .env("KITHARA_CACHE_TRUST", "ambient-untrusted");
+            } else {
+                command.env_remove(INPUT).env_remove("KITHARA_CACHE_TRUST");
+            }
+            let output = command.output().unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(
+                fs::read_to_string(directory.path().join("received-trust")).unwrap(),
+                trust.unwrap_or("quarantine")
+            );
         }
     }
 

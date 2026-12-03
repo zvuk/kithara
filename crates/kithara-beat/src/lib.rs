@@ -12,10 +12,9 @@ pub use detector::{BeatDetectError, BeatDetector};
 #[cfg(feature = "dsp")]
 pub use dsp::{SpectralBeats, Tempo, TempoError, TempoPatch, TempoPatchError};
 pub use grid::{
-    BeatGridError, BeatGridModel, BeatGridState, GridBeat, GridDownbeat, RawBeatGrid,
-    SCHEMA_VERSION,
+    BeatGridError, BeatGridModel, BeatGridState, GridBeat, RawBeatGrid, SCHEMA_VERSION,
 };
-#[cfg(test)]
+#[cfg(all(test, any(feature = "nn", feature = "dsp")))]
 pub(crate) use kithara_test_utils::bufpool as test_pools;
 pub use mark::{BeatMark, RawBeats};
 #[cfg(feature = "embed-model")]

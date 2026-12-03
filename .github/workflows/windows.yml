@@ -47,6 +47,7 @@ on:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
+  KITHARA_CACHE_TRUST: review
   # What this run produces again rather than reads from the store; empty unless
   # the run was dispatched to refill it. The guest's store outlives every run,
   # so an entry it built wrong stays until a run names it here.

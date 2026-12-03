@@ -68,7 +68,6 @@ async fn progressive_analysis_preserves_consumed_audio_and_explicit_seek_lands_a
             raw.state = BeatGridState::Provisional;
             raw.beats.truncate(beats);
             raw.meter = None;
-            raw.downbeats.clear();
             for beat in &mut raw.beats {
                 beat.at += shift;
             }
@@ -184,11 +183,7 @@ async fn progressive_grid_refinement_preserves_audible_phase(
                 raw.revision = revision;
                 if refine && observed_beats < raw.beats.len() {
                     raw.state = BeatGridState::Provisional;
-                    for beat in &mut raw.beats[observed_beats..] {
-                        beat.confidence = None;
-                    }
                     raw.meter = None;
-                    raw.downbeats.clear();
                 }
                 let model = BeatGridModel::try_from(raw).expect("valid grid publication");
                 rig.host
@@ -343,7 +338,6 @@ async fn a_manual_seek_replaces_an_applied_source_programme_with_the_same_tail_s
     let mut raw = authored.as_raw().clone();
     raw.revision += 1;
     raw.meter = None;
-    raw.downbeats.clear();
     raw.beats.truncate(22);
     for beat in &mut raw.beats {
         let ordinal = beat.ordinal.to_f64().expect("small beat ordinal");

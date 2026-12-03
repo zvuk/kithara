@@ -51,7 +51,7 @@ mod consts {
     pub(super) const ITERATIONS: usize = 3;
     /// Variants × segments × duration → fixture is 64 s long. Seek +30 s
     /// from a position around 2 s leaves >>1 segment of fresh fetch
-    /// after the seek, exercising the same recreate path silvercomet
+    /// after the seek, exercising the same recreate path catalogue playback
     /// did.
     pub(super) const SEGMENTS_PER_VARIANT: usize = 16;
     pub(super) const SEGMENT_DURATION_SECS: f64 = 4.0;

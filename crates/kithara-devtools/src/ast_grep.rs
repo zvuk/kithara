@@ -835,13 +835,29 @@ mod tests {
             .expect("create fixture directory");
         fs::write(&source_path, source).expect("write fixture");
 
-        let rules = crate::testing::package().join("../../.config/ast-grep");
+        let project = crate::testing::package().join("../..");
+        let mut config: serde_yaml_ng::Value = serde_yaml_ng::from_str(
+            &fs::read_to_string(project.join("sgconfig.yml")).expect("project scan config"),
+        )
+        .expect("project scan config");
+        for key in ["ruleDirs", "utilDirs"] {
+            if let Some(directories) = config
+                .get_mut(key)
+                .and_then(serde_yaml_ng::Value::as_sequence_mut)
+            {
+                for directory in directories {
+                    *directory = serde_yaml_ng::Value::String(
+                        project
+                            .join(directory.as_str().expect("native rule directory"))
+                            .to_string_lossy()
+                            .into_owned(),
+                    );
+                }
+            }
+        }
         fs::write(
             temp.path().join("sgconfig.yml"),
-            format!(
-                "ruleDirs: [{}]\n",
-                serde_json::to_string(&rules).expect("rule directory"),
-            ),
+            serde_yaml_ng::to_string(&config).expect("native scan config"),
         )
         .expect("scan config");
         let rule_id = rule_file.trim_end_matches(".yml").replace('.', "\\.");

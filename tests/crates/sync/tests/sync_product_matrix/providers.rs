@@ -206,9 +206,6 @@ fn changing_a_delivered_grid_does_not_change_the_prepared_reference() {
     for beat in &mut wrong.beats {
         beat.at += 0.01;
     }
-    for beat in &mut wrong.downbeats {
-        beat.at += 0.01;
-    }
     *Arc::make_mut(&mut delivered) = BeatGridModel::try_from(wrong).expect("valid wrong grid");
     assert_ne!(
         serde_json::to_vec(delivered.as_raw()).expect("changed grid serialization"),

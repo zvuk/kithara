@@ -140,7 +140,10 @@ impl UiState {
             let seconds = raw.duration.unwrap_or(self.duration);
             return Some(Marks {
                 beats: seconds_to_fractions(raw.beats.iter().map(|beat| beat.at), seconds),
-                downbeats: seconds_to_fractions(raw.downbeats.iter().map(|beat| beat.at), seconds),
+                downbeats: seconds_to_fractions(
+                    grid.geometry().downbeats().iter().map(|beat| beat.at),
+                    seconds,
+                ),
             });
         }
         let analysis = artifacts.analysis()?;

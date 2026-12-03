@@ -66,7 +66,7 @@ pub use {
 /// `kithara-beat`'s own: a server reading a stored grid needs no analyzer.
 pub use {
     kithara_beat::{
-        BeatGridError, BeatGridModel, BeatGridState, GridBeat, GridDownbeat, RawBeatGrid,
+        BeatGridError, BeatGridModel, BeatGridState, GridBeat, RawBeatGrid,
         SCHEMA_VERSION as GRID_SCHEMA_VERSION,
     },
     kithara_sync::Meter,

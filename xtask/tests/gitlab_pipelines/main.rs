@@ -80,6 +80,15 @@ impl GitlabConfig {
                 };
                 for line in script.iter().filter_map(Value::as_str) {
                     let line = line.trim();
+                    let line = if let Some(wrapped) = line.strip_prefix("/usr/bin/sandbox-exec -f ")
+                    {
+                        let Some((_, command)) = wrapped.split_once(' ') else {
+                            continue;
+                        };
+                        command
+                    } else {
+                        line
+                    };
                     let Some(lane) = INVOCATIONS
                         .iter()
                         .find_map(|invocation| line.strip_prefix(invocation))

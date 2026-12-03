@@ -165,7 +165,8 @@ fn prepared_mark(harness: &ProductHarness, cue: Start) -> f64 {
     let grid = harness.provider_grid(0);
     let seconds = harness.start_seconds(0, cue);
     let raw = grid.as_raw();
-    raw.downbeats
+    grid.geometry()
+        .downbeats()
         .iter()
         .filter(|_| raw.meter.is_some())
         .map(|beat| beat.at)

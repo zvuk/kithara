@@ -7,4 +7,4 @@
 pub use kithara_integration_tests::bufpool_ext;
 use kithara_test_dylib as _;
 
-mod silvercomet_seek_hang;
+mod catalogue_seek_hang;

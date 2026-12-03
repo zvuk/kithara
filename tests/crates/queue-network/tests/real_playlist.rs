@@ -10,7 +10,7 @@ use kithara::{
     },
     queue::{AdvanceReason, QueueControl, QueueEvent, TrackSource, TrackStatus, Transition},
 };
-use kithara_app::{document::Config, pools::AppPools};
+use kithara_app::pools::AppPools;
 use kithara_integration_tests::{
     event::TestEvent,
     kithara,
@@ -18,6 +18,7 @@ use kithara_integration_tests::{
         AppQueueFixture, app_track_source, assert_playhead_tracks_renderer, live_app_queue,
         prod_document,
     },
+    test_server::TestServerHelper,
     waits::{wait_for_loader_done_event, wait_for_position_at_least, wait_for_position_near},
 };
 use kithara_test_utils::Xorshift64;
@@ -86,100 +87,102 @@ fn assert_monotonic_nondecreasing(samples: &[f64], url: &str) {
     }
 }
 
-/// For each URL in the production playlist: load → play → seek ×3
+/// For each catalogue or prepared URL: load → play → seek ×3
 /// random → position consistency. Isolates track-specific regressions
 /// (DRM 403, MP3 seek-near-end hang, position drift).
+/// Live DRM uses production keyserver credentials; plain HLS uses a prepared
+/// decrypted snapshot whose cold preparation needs those credentials.
 // flash(false): real-CDN e2e; sleeps are wall-clock gain windows racing real sockets.
 #[kithara::test(tokio)]
-#[case::silvercomet_mp3_symphonia(
-    "https://stream.silvercomet.top/track.mp3",
+#[case::zvuk_160997949_mp3_symphonia(
+    "https://cdn-edge.zvq.me/track/streamhq?id=160997949",
     42,
     DecoderBackend::Symphonia,
     AbrMode::Auto(None)
 )]
-#[case::silvercomet_mp3_apple(platform = apple, "https://stream.silvercomet.top/track.mp3",
+#[case::zvuk_160997949_mp3_apple(platform = apple, "https://cdn-edge.zvq.me/track/streamhq?id=160997949",
         42,
         DecoderBackend::Apple,
         AbrMode::Auto(None)
     )]
-#[case::silvercomet_mp3_android(platform = android,
-        "https://stream.silvercomet.top/track.mp3",
+#[case::zvuk_160997949_mp3_android(platform = android,
+        "https://cdn-edge.zvq.me/track/streamhq?id=160997949",
         42,
         DecoderBackend::Android,
         AbrMode::Auto(None))]
-#[case::silvercomet_hls_symphonia_auto(
-    "https://stream.silvercomet.top/hls/master.m3u8",
+#[case::prepared_zvuk_112355726_hls_symphonia_auto(
+    "/assets/hls-zvuk-112355726/master.m3u8",
     42,
     DecoderBackend::Symphonia,
     AbrMode::Auto(None)
 )]
-#[case::silvercomet_hls_symphonia_locked_low(
-    "https://stream.silvercomet.top/hls/master.m3u8",
+#[case::prepared_zvuk_112355726_hls_symphonia_locked_low(
+    "/assets/hls-zvuk-112355726/master.m3u8",
     42,
     DecoderBackend::Symphonia,
     AbrMode::manual(0)
 )]
-#[case::silvercomet_hls_symphonia_locked_high(
-    "https://stream.silvercomet.top/hls/master.m3u8",
+#[case::prepared_zvuk_112355726_hls_symphonia_locked_high(
+    "/assets/hls-zvuk-112355726/master.m3u8",
     42,
     DecoderBackend::Symphonia,
     AbrMode::manual(2)
 )]
-#[case::silvercomet_hls_apple_auto(platform = apple, "https://stream.silvercomet.top/hls/master.m3u8",
+#[case::prepared_zvuk_112355726_hls_apple_auto(platform = apple, "/assets/hls-zvuk-112355726/master.m3u8",
         42,
         DecoderBackend::Apple,
         AbrMode::Auto(None)
     )]
-#[case::silvercomet_hls_apple_locked_low(platform = apple, "https://stream.silvercomet.top/hls/master.m3u8",
+#[case::prepared_zvuk_112355726_hls_apple_locked_low(platform = apple, "/assets/hls-zvuk-112355726/master.m3u8",
         42,
         DecoderBackend::Apple,
         AbrMode::manual(0)
     )]
-#[case::silvercomet_hls_apple_locked_high(platform = apple, "https://stream.silvercomet.top/hls/master.m3u8",
+#[case::prepared_zvuk_112355726_hls_apple_locked_high(platform = apple, "/assets/hls-zvuk-112355726/master.m3u8",
         42,
         DecoderBackend::Apple,
         AbrMode::manual(2)
     )]
-#[case::silvercomet_hls_android(platform = android,
-        "https://stream.silvercomet.top/hls/master.m3u8",
+#[case::prepared_zvuk_112355726_hls_android(platform = android,
+        "/assets/hls-zvuk-112355726/master.m3u8",
         42,
         DecoderBackend::Android,
         AbrMode::Auto(None))]
-#[case::silvercomet_drm_symphonia_auto(
-    "https://stream.silvercomet.top/drm/master.m3u8",
+#[case::zvuk_112355726_drm_symphonia_auto(
+    "https://cdn-hls-slicer.zvuk.com/drm/track/112355726_1/master.m3u8",
     42,
     DecoderBackend::Symphonia,
     AbrMode::Auto(None)
 )]
-#[case::silvercomet_drm_symphonia_locked_low(
-    "https://stream.silvercomet.top/drm/master.m3u8",
+#[case::zvuk_112355726_drm_symphonia_locked_low(
+    "https://cdn-hls-slicer.zvuk.com/drm/track/112355726_1/master.m3u8",
     42,
     DecoderBackend::Symphonia,
     AbrMode::manual(0)
 )]
-#[case::silvercomet_drm_symphonia_locked_high(
-    "https://stream.silvercomet.top/drm/master.m3u8",
+#[case::zvuk_112355726_drm_symphonia_locked_high(
+    "https://cdn-hls-slicer.zvuk.com/drm/track/112355726_1/master.m3u8",
     42,
     DecoderBackend::Symphonia,
     AbrMode::manual(2)
 )]
-#[case::silvercomet_drm_apple_auto(platform = apple, "https://stream.silvercomet.top/drm/master.m3u8",
+#[case::zvuk_112355726_drm_apple_auto(platform = apple, "https://cdn-hls-slicer.zvuk.com/drm/track/112355726_1/master.m3u8",
         42,
         DecoderBackend::Apple,
         AbrMode::Auto(None)
     )]
-#[case::silvercomet_drm_apple_locked_low(platform = apple, "https://stream.silvercomet.top/drm/master.m3u8",
+#[case::zvuk_112355726_drm_apple_locked_low(platform = apple, "https://cdn-hls-slicer.zvuk.com/drm/track/112355726_1/master.m3u8",
         42,
         DecoderBackend::Apple,
         AbrMode::manual(0)
     )]
-#[case::silvercomet_drm_apple_locked_high(platform = apple, "https://stream.silvercomet.top/drm/master.m3u8",
+#[case::zvuk_112355726_drm_apple_locked_high(platform = apple, "https://cdn-hls-slicer.zvuk.com/drm/track/112355726_1/master.m3u8",
         42,
         DecoderBackend::Apple,
         AbrMode::manual(2)
     )]
-#[case::silvercomet_drm_android(platform = android,
-        "https://stream.silvercomet.top/drm/master.m3u8",
+#[case::zvuk_112355726_drm_android(platform = android,
+        "https://cdn-hls-slicer.zvuk.com/drm/track/112355726_1/master.m3u8",
         42,
         DecoderBackend::Android,
         AbrMode::Auto(None))]
@@ -228,6 +231,13 @@ async fn track_plays_end_to_end(
 ) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     kithara_integration_tests::apple_warmup::warm_if_apple(backend);
+
+    let server = TestServerHelper::new().await;
+    let source_url = server
+        .base_url()
+        .join(url)
+        .expect("catalogue or prepared source URL");
+    let url = source_url.as_str();
 
     let ctx = shared_test_ctx().await;
     let source = build_track_source(url, ctx, backend, abr);
@@ -317,7 +327,7 @@ where
     res.ok().flatten()
 }
 
-/// Drive the shipped playlist (all its URLs, including DRM) end-
+/// Drive the catalogue test playlist (MP3, plain HLS, DRM and tones) end-
 /// to-end: play first, pause/resume, seek, manual crossfade, auto-
 /// advance through the rest, `QueueEnded` on the last. Per-track
 /// failures are collected and reported in a structured final panic
@@ -333,10 +343,33 @@ async fn queue_playlist_behavior(#[case] backend: DecoderBackend) {
     kithara_integration_tests::apple_warmup::warm_if_apple(backend);
 
     let ctx = shared_test_ctx().await;
-    let urls = Config::load(None, None)
-        .expect("the shipped configuration loads")
-        .tracks()
-        .to_vec();
+    let server = TestServerHelper::new().await;
+    let urls = [
+        "https://cdn-edge.zvq.me/track/streamhq?id=160997949",
+        "/assets/hls-zvuk-112355726/master.m3u8",
+        "https://cdn-hls-slicer.zvuk.com/drm/track/112355726_1/master.m3u8",
+        "/assets/hls-tones/master.m3u8",
+        "https://cdn-edge.zvq.me/track/streamhq?id=27390231",
+        "https://cdn-edge.zvq.me/track/streamhq?id=151585912",
+        "https://cdn-edge.zvq.me/track/streamhq?id=125475417",
+        "https://cdn-edge.zvq.me/track/streamhq?id=138535169",
+        "https://cdn-edge.zvq.me/track/streamhq?id=130432502",
+        "https://cdn-edge.zvq.me/track/streamhq?id=132017169",
+        "https://cdn-hls-slicer.zvuk.com/drm/track/173388194_1/master.m3u8",
+        "https://cdn-hls-slicer.zvuk.com/drm/track/180082552_1/master.m3u8",
+        "https://cdn-hls-slicer.zvuk.com/drm/track/5807750_3/master.m3u8",
+        "https://cdn-hls-slicer.zvuk.com/drm/track/50984034_1/master.m3u8",
+        "https://cdn-hls-slicer.zvuk.com/drm/track/79829257_2/master.m3u8",
+        "https://cdn-hls-slicer.zvuk.com/drm/track/171515249_1/master.m3u8",
+        "https://cdn-hls-slicer.zvuk.com/drm/track/59232754_2/master.m3u8",
+    ]
+    .map(|url| {
+        server
+            .base_url()
+            .join(url)
+            .expect("catalogue playlist URL")
+            .to_string()
+    });
     assert!(urls.len() >= 3, "need ≥3 tracks for scenario");
     tracing::info!(target: "kithara_test::playlist_progress", phase = "setup", tracks = urls.len());
 
@@ -744,17 +777,14 @@ async fn seam_out_of(
 /// track's own length. A switch a listener hears as a fade in the middle
 /// of a track lands far short of it, and the failure names the second it
 /// happened on.
-// flash(false): real-CDN e2e; the outgoing track is played through in wall clock.
+// flash(false): HTTP playback; the outgoing track is played through in wall clock.
 #[kithara::test(tokio)]
 #[case::symphonia(DecoderBackend::Symphonia)]
 #[case::apple(platform = apple, DecoderBackend::Apple)]
 #[case::android(platform = android, DecoderBackend::Android)]
 async fn hls_hands_over_to_mpeg_at_its_own_end(#[case] backend: DecoderBackend) {
-    /// Sixty seconds of tones in ten segments, the shortest real HLS
-    /// stream this playlist has.
-    const HLS_URL: &str = "https://stream.silvercomet.top/tones/master.m3u8";
-    /// A whole MPEG body on the same host, range-capable.
-    const MPEG_URL: &str = "https://stream.silvercomet.top/track.mp3";
+    /// Range-capable catalogue MP3.
+    const MPEG_URL: &str = "https://cdn-edge.zvq.me/track/streamhq?id=160997949";
     const CROSSFADE_SECS: f32 = 2.0;
     /// Covers the 50 ms sampling grid and the per-segment gapless trim
     /// that shortens decoded audio below the `#EXTINF` sum.
@@ -770,6 +800,8 @@ async fn hls_hands_over_to_mpeg_at_its_own_end(#[case] backend: DecoderBackend) 
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     kithara_integration_tests::apple_warmup::warm_if_apple(backend);
 
+    let server = TestServerHelper::new().await;
+    let hls_url = server.asset("hls-tones/master.m3u8");
     let ctx = shared_test_ctx().await;
     ctx.queue
         .run(|q| {
@@ -785,7 +817,7 @@ async fn hls_hands_over_to_mpeg_at_its_own_end(#[case] backend: DecoderBackend) 
     let hls = ctx
         .queue
         .run({
-            let source = build_track_source(HLS_URL, ctx, backend, AbrMode::Auto(None));
+            let source = build_track_source(hls_url.as_str(), ctx, backend, AbrMode::Auto(None));
             move |q| q.append(source)
         })
         .await
@@ -801,14 +833,14 @@ async fn hls_hands_over_to_mpeg_at_its_own_end(#[case] backend: DecoderBackend) 
 
     wait_for_loader_done_event(&mut rx, &ctx.queue, hls, Duration::from_secs(30))
         .await
-        .unwrap_or_else(|e| panic!("HLS leg load [{HLS_URL}]: {e}"));
+        .unwrap_or_else(|e| panic!("HLS leg load [{hls_url}]: {e}"));
     ctx.queue
         .run(move |q| q.select(hls, Transition::None))
         .await
         .expect("select the HLS leg");
     wait_for_position_at_least(&ctx.queue, 0.5, Duration::from_secs(15))
         .await
-        .unwrap_or_else(|e| panic!("HLS leg never started [{HLS_URL}]: {e}"));
+        .unwrap_or_else(|e| panic!("HLS leg never started [{hls_url}]: {e}"));
 
     let hls_duration = ctx
         .queue

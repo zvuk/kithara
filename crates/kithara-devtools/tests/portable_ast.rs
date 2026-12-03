@@ -1,11 +1,15 @@
 //! Caller-owned AST configurations retain their policy after relocation.
 
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
+    process::Command,
 };
 
-use kithara_devtools::{CoreCommand, Ctx, ast_grep::AstGrepArgs, run};
+use kithara_devtools::{
+    CoreCommand, Ctx, ast_grep::AstGrepArgs, common::project::ProjectConfig, run,
+};
 use tempfile::{TempDir, tempdir, tempdir_in};
 
 fn package_root() -> PathBuf {
@@ -116,10 +120,7 @@ fn standalone_relative_root_resolves_its_native_configuration_once() {
     let source = root.path().join("value.rs");
     fs::write(&source, "fn value() -> u32 { 42 }").expect("violation");
     let relative = PathBuf::from(root.path().file_name().expect("relative component"));
-    let ctx = Ctx::new(
-        relative,
-        kithara_devtools::common::project::ProjectConfig::default(),
-    );
+    let ctx = Ctx::new(relative, ProjectConfig::default());
     let error = scan(&ctx, &[], true).expect_err("relative-root finding");
     assert!(
         error
@@ -255,8 +256,7 @@ fn executable_failure_and_foreign_fix_root_are_errors() {
         serde_json::to_string(&tool).expect("tool path"),
     );
     fs::write(root.path().join(".config/xtask.toml"), policy).expect("tool role");
-    ctx.config =
-        kithara_devtools::common::project::ProjectConfig::load(root.path()).expect("tool config");
+    ctx.config = ProjectConfig::load(root.path()).expect("tool config");
     assert!(scan(&ctx, &[], true).is_err(), "missing executable");
     let error = run(
         &CoreCommand::AstGrep(AstGrepArgs {
@@ -425,6 +425,187 @@ fn local_utility_directories_work_in_the_scan_all_catalog() {
     )
     .expect("corrected source");
     scan(&ctx, &[], true).expect("corrected utility consumer");
+}
+
+fn shared_primitive_fixture(path: &str, source: &str) -> (TempDir, Ctx) {
+    let root = tempdir().expect("primitive workspace");
+    let canonical = package_root().join("../..");
+    let rules = root.path().join(".config/ast-grep");
+    fs::create_dir_all(&rules).expect("primitive rule directory");
+    for id in [
+        "arch.tests-use-shared-primitives",
+        "arch.test-modules-use-shared-primitives",
+    ] {
+        let name = format!("{id}.yml");
+        fs::copy(
+            canonical.join(".config/ast-grep").join(&name),
+            rules.join(name),
+        )
+        .expect("canonical primitive rule");
+    }
+    let config = fs::read_to_string(canonical.join("sgconfig.yml")).expect("native config");
+    let definition: serde_yaml_ng::Value = serde_yaml_ng::from_str(&config).expect("native config");
+    for directory in definition
+        .get("utilDirs")
+        .and_then(serde_yaml_ng::Value::as_sequence)
+        .into_iter()
+        .flatten()
+    {
+        let directory = directory.as_str().expect("native utility directory");
+        let destination = root.path().join(directory);
+        fs::create_dir_all(&destination).expect("utility directory");
+        for entry in fs::read_dir(canonical.join(directory)).expect("native utilities") {
+            let entry = entry.expect("utility entry");
+            assert!(entry.file_type().expect("utility type").is_file());
+            fs::copy(entry.path(), destination.join(entry.file_name())).expect("native utility");
+        }
+    }
+    fs::write(root.path().join("sgconfig.yml"), config).expect("primitive native config");
+    let source_path = root.path().join(path);
+    fs::create_dir_all(source_path.parent().expect("source parent")).expect("source directory");
+    fs::write(source_path, source).expect("primitive source");
+    let ctx = Ctx::new(root.path().to_owned(), ProjectConfig::default());
+    (root, ctx)
+}
+
+fn native_primitive_findings(ctx: &Ctx) -> BTreeMap<String, usize> {
+    let output = Command::new(ctx.config.tools.program("ast-grep"))
+        .current_dir(&ctx.root)
+        .args([
+            "scan",
+            "--config",
+            "sgconfig.yml",
+            "--json=stream",
+            "--",
+            ".",
+        ])
+        .output()
+        .expect("native primitive scan");
+    assert!(
+        output.status.success() || (output.status.code() == Some(1) && !output.stdout.is_empty()),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut findings = BTreeMap::new();
+    for line in String::from_utf8(output.stdout)
+        .expect("native diagnostics")
+        .lines()
+    {
+        let record: serde_json::Value = serde_json::from_str(line).expect("native diagnostic");
+        assert_eq!(record["severity"], "error");
+        let id = record["ruleId"].as_str().expect("diagnostic ID");
+        *findings.entry(id.to_owned()).or_default() += 1;
+    }
+    findings
+}
+
+#[test]
+fn shared_primitive_rules_preserve_native_and_scan_all_scopes() {
+    let body = "fn wait_until() {}\nstruct TestHttpServer;\n\
+                fn configure() { TcpListener::bind(\"127.0.0.1:0\"); tracing_subscriber::fmt(); }\n";
+    let inline = format!("#[cfg(all(test, feature=\"fixtures\"))]\nmod checks {{ {body} }}");
+    let production = format!("#[cfg(not(test))]\nmod production {{ {body} }}");
+    for (path, source, expected_id) in [
+        (
+            "tests/primitive.rs",
+            body,
+            Some("arch.tests-use-shared-primitives"),
+        ),
+        (
+            "crates/demo/tests/primitive.rs",
+            body,
+            Some("arch.tests-use-shared-primitives"),
+        ),
+        (
+            "crates/demo/src/tests.rs",
+            body,
+            Some("arch.tests-use-shared-primitives"),
+        ),
+        (
+            "crates/demo/src/lib.rs",
+            inline.as_str(),
+            Some("arch.test-modules-use-shared-primitives"),
+        ),
+        ("crates/demo/src/lib.rs", body, None),
+        ("crates/demo/src/lib.rs", production.as_str(), None),
+        (
+            "tests/negative.rs",
+            "fn wait_for_ready() {} struct CustomServer; fn configure() { TcpListener::bind(\"127.0.0.1:80\"); custom::registry(); }",
+            None,
+        ),
+        ("tests/src/primitive.rs", body, None),
+        (
+            "crates/kithara-test-utils/src/lib.rs",
+            inline.as_str(),
+            None,
+        ),
+        ("crates/kithara-platform/src/primitive_tests.rs", body, None),
+        ("crates/kithara-devtools/tests/primitive.rs", body, None),
+    ] {
+        let (_root, mut ctx) = shared_primitive_fixture(path, source);
+        let expected = expected_id
+            .map(|id| BTreeMap::from([(id.to_owned(), 4)]))
+            .unwrap_or_default();
+        assert_eq!(native_primitive_findings(&ctx), expected, "native {path}");
+        ctx.config.lint_exclude.paths = vec![
+            "tests/**".to_owned(),
+            "crates/*/tests/**".to_owned(),
+            "**/tests.rs".to_owned(),
+            "**/*_tests.rs".to_owned(),
+        ];
+        for id in [
+            "arch.tests-use-shared-primitives",
+            "arch.test-modules-use-shared-primitives",
+        ] {
+            ctx.config.lint_exclude.scan_all_rules = vec![id.to_owned()];
+            let actual = scan(&ctx, &[], true).err().map_or(0, |error| {
+                error
+                    .downcast_ref::<kithara_devtools::verdict::NotClean>()
+                    .expect("primitive diagnostic verdict")
+                    .findings
+                    .expect("diagnostic count")
+            });
+            assert_eq!(
+                actual,
+                expected.get(id).copied().unwrap_or(0),
+                "scan-all {id} {path}"
+            );
+        }
+    }
+}
+
+#[test]
+fn shared_primitive_utility_is_required_but_not_an_executable_rule() {
+    let (root, mut ctx) = shared_primitive_fixture(
+        "crates/demo/src/lib.rs",
+        "#[cfg(test)] mod checks { fn wait_until() {} }",
+    );
+    ctx.config.lint_exclude.scan_all_rules = vec!["shared-test-primitive".to_owned()];
+    let error = scan(&ctx, &[], true).expect_err("utility is not an executable diagnostic");
+    assert!(
+        error
+            .to_string()
+            .contains("unknown scan-all ast-grep rule `shared-test-primitive`")
+    );
+
+    let path = root.path().join("sgconfig.yml");
+    let mut config: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    config
+        .as_mapping_mut()
+        .unwrap()
+        .remove(serde_yaml_ng::Value::String("utilDirs".to_owned()));
+    fs::write(path, serde_yaml_ng::to_string(&config).unwrap()).unwrap();
+    ctx.config.lint_exclude.scan_all_rules =
+        vec!["arch.test-modules-use-shared-primitives".to_owned()];
+    let error = scan(&ctx, &[], true).expect_err("missing utility must fail");
+    assert!(
+        error
+            .downcast_ref::<kithara_devtools::verdict::NotClean>()
+            .is_none(),
+        "missing utility must be an execution error: {error:#}"
+    );
+    assert!(format!("{error:#}").contains("shared-test-primitive"));
 }
 
 #[test]

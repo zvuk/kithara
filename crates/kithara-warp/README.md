@@ -43,10 +43,10 @@ use kithara_warp::{
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let rate = NonZeroU32::new(48_000).expect("non-zero rate");
-    let beats = (0..4).map(|i| GridBeat { at: f64::from(i) * 0.5, ordinal: i64::from(i), confidence: Some(1.0) }).collect();
+    let beats = (0..4).map(|i| GridBeat { at: f64::from(i) * 0.5, ordinal: i64::from(i) }).collect();
     let raw = RawBeatGrid {
         state: WireState::Final, duration: Some(2.0), meter: None, model_id: "track".into(),
-        beats, downbeats: Vec::new(), bpm: 120.0, schema_version: SCHEMA_VERSION, revision: 1,
+        beats, bpm: 120.0, schema_version: SCHEMA_VERSION, revision: 1,
     };
     let model = BeatGridModel::try_from(raw)?;
     let source = BeatGridSnapshot::model(BeatGridId::allocate()?, BeatGridRevision::first(), &model, AssetAxis::new(rate, AssetExtent::Bounded(96_000)))?;

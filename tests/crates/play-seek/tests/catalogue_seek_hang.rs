@@ -18,6 +18,7 @@ use kithara::{
 use kithara_integration_tests::{
     offline::{OfflinePlayer, WindowStats},
     test_defaults::{blocks_for_seconds, consts as shared},
+    test_server::TestServerHelper,
 };
 use kithara_test_fixtures::signal::rms;
 use kithara_test_utils::temp_dir;
@@ -48,8 +49,6 @@ mod consts {
     pub(super) const MIN_WINDOW_RMS: f32 = 0.03;
     pub(super) const ITERATIONS: usize = 10;
 }
-
-const SILVERCOMET_URLS: &[&str] = &["https://stream.silvercomet.top/hls/master.m3u8"];
 
 /// Render `blocks` audio blocks, collect the raw interleaved samples,
 /// and return statistics covering exactly this window.
@@ -82,7 +81,7 @@ async fn render_and_collect(
 }
 
 fn fresh_downloader() -> Downloader {
-    let net = NetOptions::builder().is_insecure(true).build();
+    let net = NetOptions::default();
     Downloader::new(
         DownloaderConfig::for_client(HttpClient::new(net, pools(), CancelToken::never()))
             .runtime(kithara::platform::tokio::runtime::Handle::current())
@@ -152,6 +151,8 @@ fn write_wav_f32(path: &Path, interleaved: &[f32], sample_rate: u32, channels: u
     }
 }
 
+/// Seek through the build-time decrypted catalogue ladder over local HTTP.
+/// Cold preparation requires production credentials; a warm snapshot does not.
 #[kithara::test(
     tokio,
     multi_thread,
@@ -167,12 +168,15 @@ fn write_wav_f32(path: &Path, interleaved: &[f32], sample_rate: u32, channels: u
 #[case::apple_locked_low(platform = apple, DecoderBackend::Apple, AbrMode::manual(0))]
 #[case::apple_locked_high(platform = apple, DecoderBackend::Apple, AbrMode::manual(2))]
 #[case::android(platform = android, DecoderBackend::Android, AbrMode::Auto(None))]
-async fn silvercomet_3tracks_seek_middle_hang_10x(
+async fn prepared_zvuk_112355726_seek_middle_hang_10x(
     #[case] backend: DecoderBackend,
     #[case] abr: AbrMode,
 ) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     kithara_integration_tests::apple_warmup::warm_if_apple(backend);
+
+    let server = TestServerHelper::new().await;
+    let urls = [server.asset("hls-zvuk-112355726/master.m3u8").to_string()];
 
     let window_blocks = blocks_for_seconds(consts::PLAY_WINDOW_SECS, consts::BLOCK_FRAMES);
     let warmup_blocks = blocks_for_seconds(consts::WARMUP_SECS, consts::BLOCK_FRAMES);
@@ -197,7 +201,7 @@ async fn silvercomet_3tracks_seek_middle_hang_10x(
         .await;
         let mut iteration_samples: Vec<f32> = Vec::new();
 
-        for (track_idx, url) in SILVERCOMET_URLS.iter().enumerate() {
+        for (track_idx, url) in urls.iter().enumerate() {
             eprintln!("[iter {iter}][t{track_idx}] load_and_fadein: {url}");
             let config =
                 resource_config(url, &downloader, &iter_label, store.clone(), backend, abr);
@@ -282,7 +286,7 @@ async fn silvercomet_3tracks_seek_middle_hang_10x(
         // Per-process debug dump path (nextest is process-per-test) so parallel
         // tests and stale runs never write the same fixed scratch file.
         let wav_path = std::env::temp_dir().join(format!(
-            "kithara_silvercomet_seek_iter_{iter}_{}.wav",
+            "kithara_catalogue_seek_iter_{iter}_{}.wav",
             std::process::id()
         ));
         write_wav_f32(

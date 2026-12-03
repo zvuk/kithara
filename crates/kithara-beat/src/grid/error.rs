@@ -1,5 +1,7 @@
 use thiserror::Error;
 
+use crate::consts;
+
 /// Why a beat grid document does not describe a grid anyone can play to.
 #[derive(Clone, Copy, Debug, Error, PartialEq)]
 #[non_exhaustive]
@@ -9,8 +11,6 @@ pub enum BeatGridError {
     Anchor { ordinal: i64 },
     #[error("{bpm} is not a positive finite tempo")]
     Bpm { bpm: f64 },
-    #[error("{confidence} is outside the 0..=1 a detector can report")]
-    Confidence { confidence: f32 },
     /// The grid cannot be recognised across revisions without a name.
     #[error("the grid carries no model id")]
     ModelId,
@@ -32,4 +32,7 @@ pub enum BeatGridError {
     Schema { expected: u32, found: u32 },
     #[error("{seconds} s is not a position on a media timeline")]
     Time { seconds: f64 },
+    /// The wire cannot carry this many expanded beat positions.
+    #[error("beat count {count} exceeds maximum {max}", max = consts::MAX_WIRE_BEATS)]
+    TooManyBeats { count: usize },
 }

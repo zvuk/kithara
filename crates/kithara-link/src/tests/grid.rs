@@ -25,15 +25,12 @@ fn served_grid() -> BeatGridModel {
             GridBeat {
                 at: 0.0,
                 ordinal: 0,
-                confidence: Some(0.9),
             },
             GridBeat {
                 at: 0.5,
                 ordinal: 1,
-                confidence: Some(0.9),
             },
         ],
-        downbeats: Vec::new(),
         meter: None,
     })
     .expect("the fixture grid holds together")

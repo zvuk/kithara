@@ -62,3 +62,16 @@ reference's tempo.
 ```bash
 KITHARA_BEAT_UPDATE_REFERENCE=1 just test run --lane=analysis -E 'test(spectral_beats)'
 ```
+
+## Rounded wire grid
+
+`benches/fixtures/rounded_grid.json` retains the first 128 listed beats (and their 32
+meter-derived downbeats) from a complete full-model analysis read through the native
+`TrackAnalysis` reader, encoded as 4 `[ord, start, step, count]` tuple runs in clean
+schema v1 (`v: 1`). Beat times, ordinals, tempo, meter (`[4, 3]`), and duration
+are unchanged (`f64` bit-exact); publication identity and revision are sanitised, and
+confidence and redundant downbeat arrays are absent from the wire format. It is a codec
+fixture independent of any app catalog and lives under `benches` so the published crate
+keeps this shared test input.
+Source JSON SHA256: `14610af79dcfd1cfba1e0e493bfb0aed3d6f0224c3767d11680bb50db35a5e9a`.
+Canonical fixture SHA256: `03e5aa14b64e44fd3e2edd235a72c03959535b164b050b10f9657597fb44a9f9`.
