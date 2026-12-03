@@ -83,9 +83,35 @@ impl StripGeometry {
     }
 }
 
+/// Waveform buckets with optional shared allocation identity.
+#[derive(Clone, Copy)]
+pub(crate) enum WaveBuckets<'wave> {
+    Shared(&'wave Arc<[WaveBucket]>),
+    Borrowed(&'wave [WaveBucket]),
+}
+
+impl<'wave> WaveBuckets<'wave> {
+    pub(crate) fn as_slice(self) -> &'wave [WaveBucket] {
+        match self {
+            Self::Shared(buckets) => buckets,
+            Self::Borrowed(buckets) => buckets,
+        }
+    }
+}
+
+/// Opaque waveform source identity issued by [`WaveStrips::bind`].
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) struct WaveSource(u64);
+
+struct BoundSource {
+    id: WaveSource,
+    buckets: Arc<[WaveBucket]>,
+}
+
 /// Shared key fields across every strip of the current waveform view.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct StripScope {
+    pub(crate) source: WaveSource,
     pub(crate) bands: WaveBands,
     pub(crate) revision: u64,
     pub(crate) bucket_count: usize,
@@ -114,6 +140,8 @@ struct MarkKey {
 /// Retained strip and mark image cache owned by one wave atom instance.
 #[derive(Default)]
 pub(crate) struct WaveStrips {
+    source: Option<BoundSource>,
+    next_source_id: u64,
     strips: HashMap<StripKey, Vec<StripTile>>,
     marks: HashMap<MarkKey, Image>,
 }
@@ -138,6 +166,38 @@ pub(crate) struct StripRequest<'wave> {
 }
 
 impl WaveStrips {
+    pub(crate) fn bind(&mut self, buckets: WaveBuckets<'_>) -> WaveSource {
+        match (&mut self.source, buckets) {
+            (Some(bound), WaveBuckets::Shared(shared)) if Arc::ptr_eq(&bound.buckets, shared) => {
+                return bound.id;
+            }
+            (Some(bound), WaveBuckets::Shared(shared))
+                if bound.buckets.as_ref() == shared.as_ref() =>
+            {
+                bound.buckets = Arc::clone(shared);
+                return bound.id;
+            }
+            (Some(bound), WaveBuckets::Borrowed(slice)) if bound.buckets.as_ref() == slice => {
+                return bound.id;
+            }
+            _ => {}
+        }
+        self.strips.clear();
+        self.next_source_id = self.next_source_id.wrapping_add(1);
+        let id = WaveSource(self.next_source_id);
+        let owned = match buckets {
+            WaveBuckets::Shared(shared) => Arc::clone(shared),
+            WaveBuckets::Borrowed(slice) => Arc::from(slice),
+        };
+        self.source = Some(BoundSource { id, buckets: owned });
+        id
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.strips.clear();
+        self.source = None;
+    }
+
     pub(crate) fn strip_images(&mut self, request: &StripRequest<'_>) -> Option<&[StripTile]> {
         let key = StripKey {
             scope: request.scope,
@@ -247,6 +307,32 @@ fn rasterise_band(buf: &mut [u8], width: usize, x: Range<usize>, y: Range<f32>, 
     }
 }
 
+fn tile_spans(
+    len: u32,
+    max_tile: u32,
+) -> Option<impl ExactSizeIterator<Item = Range<u32>> + Clone> {
+    if len == 0 || max_tile == 0 {
+        return None;
+    }
+    let count = if len <= max_tile {
+        1
+    } else {
+        // Reserve 1 start and 2 end pad texels so fractional tile clips stay interior.
+        let core_max = max_tile.checked_sub(3)?;
+        if core_max < 2 {
+            return None;
+        }
+        len.div_ceil(core_max)
+    };
+    let base = len / count;
+    let extra = len % count;
+    Some((0..count).map(move |index| {
+        let start = index * base + index.min(extra);
+        let end = start + base + u32::from(index < extra);
+        start..end
+    }))
+}
+
 fn rasterise_strip(request: &StripRequest<'_>, key: StripKey) -> Option<Vec<StripTile>> {
     // Leave atlas border room and stay strictly below iced_wgpu's async upload threshold.
     const MAX_EDGE: u32 = 2046;
@@ -258,29 +344,31 @@ fn rasterise_strip(request: &StripRequest<'_>, key: StripKey) -> Option<Vec<Stri
     }
     let tile_width = width.min(MAX_EDGE);
     let tile_height = (MAX_RGBA_BYTES / 4).checked_div(tile_width)?.min(MAX_EDGE);
-    let core_width = if width <= tile_width {
-        width
-    } else {
-        tile_width - 2
-    };
-    let core_height = if height <= tile_height {
-        height
-    } else {
-        tile_height - 2
-    };
-    let mut tiles: Vec<StripTile> = Vec::new();
-    for top in (0..height).step_by(usize::try_from(core_height).ok()?) {
-        let bottom = top.saturating_add(core_height).min(height);
-        let y = top.saturating_sub(1)..bottom.saturating_add(1).min(height);
-        for left in (0..width).step_by(usize::try_from(core_width).ok()?) {
-            let right = left.saturating_add(core_width).min(width);
-            let x = left.saturating_sub(1)..right.saturating_add(1).min(width);
+    let x_spans = tile_spans(width, tile_width)?;
+    let y_spans = tile_spans(height, tile_height)?;
+    let mut tiles: Vec<StripTile> = Vec::with_capacity(x_spans.len() * y_spans.len());
+    for core_y in y_spans {
+        let y_start = core_y.start.saturating_sub(1);
+        let y_end = if core_y.end < height {
+            core_y.end.saturating_add(2).min(height)
+        } else {
+            height
+        };
+        for core_x in x_spans.clone() {
+            let x_start = core_x.start.saturating_sub(1);
+            let x_end = if core_x.end < width {
+                core_x.end.saturating_add(2).min(width)
+            } else {
+                width
+            };
+            let x = x_start..x_end;
+            let y = y_start..y_end;
             tiles.push(StripTile {
                 image: rasterise_tile(request, key, x.clone(), y.clone())?,
                 x_px: x.start,
                 y_px: y.start,
-                core_x_px: left..right,
-                core_y_px: top..bottom,
+                core_x_px: core_x,
+                core_y_px: core_y.clone(),
             });
         }
     }
@@ -355,6 +443,21 @@ fn rasterise_tile(
     Image::pixels(id, width_px, height_px, pixels)
 }
 
+#[cfg(all(test, feature = "masonry"))]
+pub(crate) fn rasterise_unsplit(request: &StripRequest<'_>) -> Option<Image> {
+    let key = StripKey {
+        scope: request.scope,
+        first_bar: request.first_bar,
+        colors_rgba: request.colors.map(rgba_bytes),
+    };
+    rasterise_tile(
+        request,
+        key,
+        0..request.geom.strip_width_px(),
+        0..request.geom.height_px,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use kithara_test_utils::kithara;
@@ -362,8 +465,9 @@ mod tests {
     use super::*;
     use crate::builtin;
 
-    fn sample_scope(geom: StripGeometry, bg: Rgba) -> StripScope {
+    fn sample_scope(geom: StripGeometry, bg: Rgba, source: WaveSource) -> StripScope {
         StripScope {
+            source,
             bands: WaveBands::Three,
             revision: 1,
             bucket_count: 64,
@@ -433,9 +537,11 @@ mod tests {
                 scale,
             )
             .unwrap();
+            let mut cache = WaveStrips::default();
+            let source = cache.bind(WaveBuckets::Borrowed(&buckets));
             let request = StripRequest {
                 buckets: &buckets,
-                scope: sample_scope(geom, background),
+                scope: sample_scope(geom, background, source),
                 geom,
                 norm_width: geom.step_logical / 640.0 * 0.5,
                 first_bar: 0,
@@ -450,7 +556,6 @@ mod tests {
                 rasterise_tile(&request, key, 0..geom.strip_width_px(), 0..geom.height_px).unwrap();
             let reference_pixels = reference.rgba().unwrap();
             let reference_width = usize::try_from(reference.width()).unwrap();
-            let mut cache = WaveStrips::default();
             let tiles = cache.strip_images(&request).unwrap();
             assert!(tiles.len() > 1, "fixture must require upload subdivision");
             let mut covered = 0_u64;
@@ -518,9 +623,10 @@ mod tests {
                 geom.strip_width_px()
             );
             let mut cache = WaveStrips::default();
+            let source = cache.bind(WaveBuckets::Borrowed(&buckets));
             let req = StripRequest {
                 buckets: &buckets,
-                scope: sample_scope(geom, bg),
+                scope: sample_scope(geom, bg, source),
                 geom,
                 norm_width: 0.015_625,
                 first_bar: 0,
@@ -578,8 +684,9 @@ mod tests {
             };
             64
         ];
-        let scope = sample_scope(geom, bg);
         let mut cache = WaveStrips::default();
+        let source = cache.bind(WaveBuckets::Borrowed(&buckets));
+        let scope = sample_scope(geom, bg, source);
         let req = StripRequest {
             buckets: &buckets,
             scope,
@@ -634,9 +741,10 @@ mod tests {
             64
         ];
         let mut cache = WaveStrips::default();
+        let source = cache.bind(WaveBuckets::Borrowed(&buckets));
         let req = StripRequest {
             buckets: &buckets,
-            scope: sample_scope(geom, bg),
+            scope: sample_scope(geom, bg, source),
             geom,
             norm_width: 0.015_625,
             first_bar: 0,

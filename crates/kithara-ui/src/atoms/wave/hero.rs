@@ -6,7 +6,7 @@ use super::{
     bars,
     paint::WavePalette,
     strips::{
-        StripGeometry, StripRequest, StripScope, StripTile, WaveStrips,
+        StripGeometry, StripRequest, StripScope, StripTile, WaveBuckets, WaveStrips,
         consts::{STRIP_BARS, STRIP_PAD_BARS},
         rgba_bytes,
     },
@@ -15,7 +15,7 @@ use super::{
 use crate::{
     atoms::design::quad::rule,
     draw::{DrawListBuilder, Image, Pt, Rect, Rgba, Transform},
-    render::{WaveBands, WaveBucket, Zoom},
+    render::{WaveBands, Zoom},
     shaping::TextContext,
     skin::WaveSkin,
 };
@@ -30,7 +30,7 @@ pub(crate) struct HeroPalette {
 
 #[derive(Clone, Copy)]
 pub(crate) struct HeroWave<'wave> {
-    pub(crate) buckets: &'wave [WaveBucket],
+    pub(crate) buckets: WaveBuckets<'wave>,
     pub(crate) bands: WaveBands,
     pub(crate) revision: u64,
     pub(crate) unready: &'wave [[f32; 2]],
@@ -95,7 +95,9 @@ fn draw_bars(
     metrics: WaveSkin,
     palette: HeroPalette,
 ) {
-    if data.buckets.is_empty() {
+    let buckets = data.buckets.as_slice();
+    if buckets.is_empty() {
+        canvas.strips.clear();
         return;
     }
     let Some(geom) = StripGeometry::new(bounds, metrics, canvas.scale) else {
@@ -118,10 +120,12 @@ fn draw_bars(
     let played_colors = unplayed_colors.map(|color| bars::composite(played_overlay, color));
 
     let width_key: u32 = window_width.max(0.0).as_();
+    let source = canvas.strips.bind(data.buckets);
     let scope = StripScope {
+        source,
         bands: data.bands,
         revision: data.revision,
-        bucket_count: data.buckets.len(),
+        bucket_count: buckets.len(),
         zoom_bits: f32::from(zoom).to_bits(),
         width_key,
         height_px: geom.height_px,
@@ -169,7 +173,7 @@ fn draw_bars(
                 let left_end_px = clip_right_px.min(head_px);
                 if left_end_px > clip_left_px {
                     let req = StripRequest {
-                        buckets: data.buckets,
+                        buckets,
                         scope,
                         geom,
                         norm_width: grid.norm_width,
@@ -182,7 +186,7 @@ fn draw_bars(
                             region_px(clip_left_px, left_end_px, scale_f64, bounds),
                             tiles,
                             strip_rect,
-                            geom.scale,
+                            geom,
                         );
                     }
                 }
@@ -192,7 +196,7 @@ fn draw_bars(
                 let right_start_px = clip_left_px.max(head_px);
                 if clip_right_px > right_start_px {
                     let req = StripRequest {
-                        buckets: data.buckets,
+                        buckets,
                         scope,
                         geom,
                         norm_width: grid.norm_width,
@@ -205,7 +209,7 @@ fn draw_bars(
                             region_px(right_start_px, clip_right_px, scale_f64, bounds),
                             tiles,
                             strip_rect,
-                            geom.scale,
+                            geom,
                         );
                     }
                 }
@@ -233,35 +237,76 @@ fn emit_clipped_tiles(
     region: Rect,
     tiles: &[StripTile],
     rect: Rect,
-    scale: f32,
+    geom: StripGeometry,
 ) {
-    for tile in tiles {
-        let x = |pixel: u32| rect.x + AsPrimitive::<f32>::as_(pixel) / scale;
-        let y = |pixel: u32| rect.y + AsPrimitive::<f32>::as_(pixel) / scale;
-        let left = ((x(tile.core_x_px.start) * scale).round() / scale).max(region.x);
-        let right = ((x(tile.core_x_px.end) * scale).round() / scale).min(region.x + region.w);
-        let top = y(tile.core_y_px.start).max(region.y);
-        let bottom = y(tile.core_y_px.end).min(region.y + region.h);
-        if right <= left || bottom <= top {
-            continue;
-        }
-        emit_clipped_image(
-            list,
-            Rect {
-                x: left,
-                y: top,
-                w: right - left,
-                h: bottom - top,
-            },
-            tile.image.clone(),
-            Rect {
-                x: x(tile.x_px),
-                y: y(tile.y_px),
-                w: AsPrimitive::<f32>::as_(tile.image.width()) / scale,
-                h: AsPrimitive::<f32>::as_(tile.image.height()) / scale,
-            },
-        );
+    if region.w <= 0.0 || region.h <= 0.0 {
+        return;
     }
+    let mut clipped = list.child();
+    for tile in tiles {
+        emit_tile(&mut clipped, region, tile, rect, geom);
+    }
+    list.clip(region, clipped.finish());
+}
+
+fn emit_tile(
+    clipped: &mut DrawListBuilder,
+    region: Rect,
+    tile: &StripTile,
+    rect: Rect,
+    geom: StripGeometry,
+) {
+    let scale = geom.scale;
+    let strip_width = geom.strip_width_px();
+    let strip_height = geom.height_px;
+    let x = |pixel: u32| rect.x + AsPrimitive::<f32>::as_(pixel) / scale;
+    let y = |pixel: u32| rect.y + AsPrimitive::<f32>::as_(pixel) / scale;
+    let tile_rect = Rect {
+        x: x(tile.x_px),
+        y: y(tile.y_px),
+        w: AsPrimitive::<f32>::as_(tile.image.width()) / scale,
+        h: AsPrimitive::<f32>::as_(tile.image.height()) / scale,
+    };
+    let clip_left = (tile.core_x_px.start > 0).then(|| x(tile.core_x_px.start));
+    let clip_top = (tile.core_y_px.start > 0).then(|| y(tile.core_y_px.start));
+    let clip_right = (tile.core_x_px.end < strip_width).then(|| x(tile.core_x_px.end + 1));
+    let clip_bottom = (tile.core_y_px.end < strip_height).then(|| y(tile.core_y_px.end + 1));
+
+    let vis_left = clip_left.unwrap_or(tile_rect.x).max(region.x);
+    let vis_top = clip_top.unwrap_or(tile_rect.y).max(region.y);
+    let vis_right = clip_right
+        .unwrap_or(tile_rect.x + tile_rect.w)
+        .min(region.x + region.w);
+    let vis_bottom = clip_bottom
+        .unwrap_or(tile_rect.y + tile_rect.h)
+        .min(region.y + region.h);
+    if vis_right <= vis_left || vis_bottom <= vis_top {
+        return;
+    }
+    if clip_left.is_none() && clip_top.is_none() && clip_right.is_none() && clip_bottom.is_none() {
+        clipped.image(tile.image.clone(), tile_rect);
+        return;
+    }
+    let pad = (2.0 / scale).max(2.0);
+    let outer_left = tile_rect.x.min(region.x) - pad;
+    let outer_top = tile_rect.y.min(region.y) - pad;
+    let outer_right = (tile_rect.x + tile_rect.w).max(region.x + region.w) + pad;
+    let outer_bottom = (tile_rect.y + tile_rect.h).max(region.y + region.h) + pad;
+    let left = clip_left.unwrap_or(outer_left);
+    let top = clip_top.unwrap_or(outer_top);
+    let right = clip_right.unwrap_or(outer_right);
+    let bottom = clip_bottom.unwrap_or(outer_bottom);
+    emit_clipped_image(
+        clipped,
+        Rect {
+            x: left,
+            y: top,
+            w: right - left,
+            h: bottom - top,
+        },
+        tile.image.clone(),
+        tile_rect,
+    );
 }
 
 fn emit_clipped_image(list: &mut DrawListBuilder, region: Rect, image: Image, rect: Rect) {
@@ -467,7 +512,11 @@ mod tests {
     use kithara_test_utils::kithara;
 
     use super::*;
-    use crate::{builtin, draw::DrawCmd, render::DEFAULT_ZOOM};
+    use crate::{
+        builtin,
+        draw::DrawCmd,
+        render::{DEFAULT_ZOOM, WaveBucket},
+    };
 
     fn palette() -> HeroPalette {
         let ink = Rgba {
@@ -515,7 +564,7 @@ mod tests {
         let data = HeroWave {
             bands: WaveBands::Three,
             zoom,
-            buckets: &buckets,
+            buckets: WaveBuckets::Borrowed(&buckets),
             revision: 1,
             beats: &[],
             cues: &[],
@@ -543,16 +592,18 @@ mod tests {
             palette(),
         );
         let mut images = Vec::new();
-        for command in list.finish().commands() {
-            if let DrawCmd::Clip { list, .. } = command {
-                for nested in list.commands() {
-                    if let DrawCmd::Image { image, rect, .. } = nested {
-                        images.push((image.clone(), *rect));
-                    }
-                }
+        collect_images(&list.finish(), &mut images);
+        images
+    }
+
+    fn collect_images(list: &crate::draw::DrawList, images: &mut Vec<(Image, Rect)>) {
+        for command in list.commands() {
+            match command {
+                DrawCmd::Clip { list, .. } => collect_images(list, images),
+                DrawCmd::Image { image, rect, .. } => images.push((image.clone(), *rect)),
+                _ => {}
             }
         }
-        images
     }
 
     /// Every bar in a strip shares the exact device-pixel pitch derived from
@@ -614,6 +665,269 @@ mod tests {
                         .strip_width_px()
                 );
             }
+        }
+    }
+
+    #[cfg(feature = "masonry")]
+    fn reference_bars(
+        list: &mut DrawListBuilder,
+        bounds: Rect,
+        data: HeroWave<'_>,
+        metrics: WaveSkin,
+        palette: HeroPalette,
+        scale: f32,
+    ) {
+        let geom = StripGeometry::new(bounds, metrics, scale).expect("valid geometry");
+        let window_width = bounds.w.round();
+        let zoom = Zoom::from(data.zoom);
+        let window = window_bounds(data.position, zoom);
+        let grid = bar_grid(window_width, geom.step_logical, zoom, &window).expect("valid grid");
+        let unplayed_colors = palette.base.colors(data.bands);
+        let played_overlay = Rgba {
+            a: metrics.played_alpha,
+            ..palette.base.trough
+        };
+        let played_colors = unplayed_colors.map(|color| bars::composite(played_overlay, color));
+        let buckets = data.buckets.as_slice();
+        let width_key: u32 = window_width.max(0.0).as_();
+        let mut strips = WaveStrips::default();
+        let source = strips.bind(data.buckets);
+        let scope = StripScope {
+            source,
+            bands: data.bands,
+            revision: data.revision,
+            bucket_count: buckets.len(),
+            zoom_bits: f32::from(zoom).to_bits(),
+            width_key,
+            height_px: geom.height_px,
+            bar_px: geom.bar_px,
+            gap_px: geom.gap_px,
+            inset_px_bits: geom.inset_px.to_bits(),
+            bg_rgba: rgba_bytes(palette.background),
+        };
+        let first_strip = grid.first.div_euclid(STRIP_BARS) * STRIP_BARS;
+        let last_strip = (grid.last - 1).div_euclid(STRIP_BARS) * STRIP_BARS;
+        let scale_f64 = f64::from(geom.scale);
+        let step_f64 = f64::from(geom.step_logical);
+        let norm_width_f64 = f64::from(grid.norm_width);
+        let win_start_bars = f64::from(window.start) / norm_width_f64;
+        let head_x = track_x(
+            data.position.clamp(0.0, 1.0),
+            &window,
+            bounds.x,
+            window_width,
+        );
+        let head_px = (f64::from(head_x) * scale_f64).round();
+        let bounds_left_px = (f64::from(bounds.x) * scale_f64).floor();
+        let bounds_right_px = ((f64::from(bounds.x) + f64::from(bounds.w)) * scale_f64).ceil();
+
+        let mut strip_first = first_strip;
+        while strip_first <= last_strip {
+            let strip_f64: f64 = strip_first.as_();
+            let core_left = (strip_f64 - win_start_bars).mul_add(step_f64, f64::from(bounds.x));
+            let core_right = AsPrimitive::<f64>::as_(STRIP_BARS).mul_add(step_f64, core_left);
+            let clip_left_px = (core_left * scale_f64).round().max(bounds_left_px);
+            let clip_right_px = (core_right * scale_f64).round().min(bounds_right_px);
+            if clip_right_px > clip_left_px {
+                let pad_offset = AsPrimitive::<f64>::as_(STRIP_PAD_BARS) * step_f64;
+                let strip_rect = Rect {
+                    x: (core_left - pad_offset).as_(),
+                    y: bounds.y,
+                    w: geom.strip_width_logical(),
+                    h: geom.height_logical,
+                };
+                if clip_left_px < head_px {
+                    let left_end_px = clip_right_px.min(head_px);
+                    if left_end_px > clip_left_px {
+                        let req = StripRequest {
+                            buckets,
+                            scope,
+                            geom,
+                            norm_width: grid.norm_width,
+                            first_bar: strip_first,
+                            colors: played_colors,
+                        };
+                        let image = super::super::strips::rasterise_unsplit(&req).unwrap();
+                        emit_clipped_image(
+                            list,
+                            region_px(clip_left_px, left_end_px, scale_f64, bounds),
+                            image,
+                            strip_rect,
+                        );
+                    }
+                }
+                if clip_right_px > head_px {
+                    let right_start_px = clip_left_px.max(head_px);
+                    if clip_right_px > right_start_px {
+                        let req = StripRequest {
+                            buckets,
+                            scope,
+                            geom,
+                            norm_width: grid.norm_width,
+                            first_bar: strip_first,
+                            colors: unplayed_colors,
+                        };
+                        let image = super::super::strips::rasterise_unsplit(&req).unwrap();
+                        emit_clipped_image(
+                            list,
+                            region_px(right_start_px, clip_right_px, scale_f64, bounds),
+                            image,
+                            strip_rect,
+                        );
+                    }
+                }
+            }
+            strip_first += STRIP_BARS;
+        }
+    }
+
+    #[cfg(feature = "masonry")]
+    #[kithara::test]
+    fn tiled_hero_matches_unsplit_strip_under_fractional_translation() {
+        use vello::{Scene, kurbo::Affine, peniko::color::palette::css::BLACK};
+
+        use crate::{
+            backends::{VelloBackend, conformance::Rasteriser},
+            draw::replay,
+        };
+
+        let skin = builtin::skin();
+        let buckets = vec![
+            WaveBucket {
+                left: [255, 166, 166, 89],
+                right: [255, 166, 166, 89],
+            };
+            4_000
+        ];
+        let bounds = Rect {
+            x: 23.0,
+            y: 17.0,
+            w: 640.0,
+            h: 320.0,
+        };
+        let surf_w = 700_u32;
+        let surf_h = 360_u32;
+        let palette = palette();
+        let mut rasteriser = Rasteriser::new().expect("Vello rasteriser");
+
+        let cases = [
+            (2.0_f32, 3.0_f32, 0.0_f32, 0.25_f32),
+            (2.0_f32, 3.0_f32, 0.25_f32, 0.25_f32),
+            (2.0_f32, 3.0_f32, 0.0_f32, -0.25_f32),
+            (3.0_f32, 6.0_f32, 0.17_f32, 0.17_f32),
+        ];
+
+        for (scale, bar_width, dx, dy) in cases {
+            let metrics = WaveSkin {
+                bar_width,
+                ..skin.wave
+            };
+            let data = HeroWave {
+                bands: WaveBands::Three,
+                zoom: 0.12,
+                buckets: WaveBuckets::Borrowed(&buckets),
+                revision: 1,
+                beats: &[],
+                cues: &[],
+                downbeats: &[],
+                unready: &[],
+                loop_region: None,
+                position: 0.48,
+            };
+            let window = window_bounds(data.position, data.zoom);
+            let mut text = TextContext::from(skin.text_resources.as_ref());
+            let mut strips = WaveStrips::default();
+
+            let mut tiled_builder = DrawListBuilder::default();
+            tiled_builder.fill_rect(
+                Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: surf_w.as_(),
+                    h: surf_h.as_(),
+                },
+                palette.background,
+            );
+            tiled_builder.transformed(Transform::translate(Pt { x: dx, y: dy }), |list| {
+                let mut canvas = HeroCanvas {
+                    list,
+                    text: &mut text,
+                    strips: &mut strips,
+                    scale,
+                };
+                draw_bars(&mut canvas, bounds, data, &window, metrics, palette);
+            });
+            let tiled_list = tiled_builder.finish();
+
+            let mut ref_builder = DrawListBuilder::default();
+            ref_builder.fill_rect(
+                Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: surf_w.as_(),
+                    h: surf_h.as_(),
+                },
+                palette.background,
+            );
+            ref_builder.transformed(Transform::translate(Pt { x: dx, y: dy }), |list| {
+                reference_bars(list, bounds, data, metrics, palette, scale);
+            });
+            let ref_list = ref_builder.finish();
+
+            let render = |list: &crate::draw::DrawList, raster: &mut Rasteriser| {
+                let mut inner = Scene::new();
+                replay(list, &mut VelloBackend::new(&mut inner));
+                let mut scene = Scene::new();
+                scene.append(&inner, Some(Affine::scale(f64::from(scale))));
+                let phys_w: u32 = (f32::from(u16::try_from(surf_w).unwrap()) * scale)
+                    .round()
+                    .as_();
+                let phys_h: u32 = (f32::from(u16::try_from(surf_h).unwrap()) * scale)
+                    .round()
+                    .as_();
+                (
+                    phys_w,
+                    phys_h,
+                    raster
+                        .rasterise_at(&scene, (phys_w, phys_h), BLACK)
+                        .expect("Vello render"),
+                )
+            };
+
+            let (phys_w, phys_h, tiled_px) = render(&tiled_list, &mut rasteriser);
+            let (_, _, ref_px) = render(&ref_list, &mut rasteriser);
+            let mut max_diff = 0_u8;
+            let mut worst = (0_u32, 0_u32, [0_u8; 4], [0_u8; 4]);
+            for y in 0..phys_h {
+                for x in 0..phys_w {
+                    let at = usize::try_from((y * phys_w + x) * 4).unwrap();
+                    let a = [
+                        tiled_px[at],
+                        tiled_px[at + 1],
+                        tiled_px[at + 2],
+                        tiled_px[at + 3],
+                    ];
+                    let b = [ref_px[at], ref_px[at + 1], ref_px[at + 2], ref_px[at + 3]];
+                    let diff = a
+                        .into_iter()
+                        .zip(b)
+                        .map(|(l, r)| l.abs_diff(r))
+                        .max()
+                        .unwrap_or(0);
+                    if diff > max_diff {
+                        max_diff = diff;
+                        worst = (x, y, a, b);
+                    }
+                }
+            }
+            assert!(
+                max_diff <= 1,
+                "scale={scale} bar_width={bar_width} translate=({dx}, {dy}): max_diff={max_diff} at ({}, {}), tiled={:?} ref={:?}",
+                worst.0,
+                worst.1,
+                worst.2,
+                worst.3,
+            );
         }
     }
 }

@@ -5,14 +5,15 @@ use super::{
     bars::Played,
     hero::{self, HeroCanvas, HeroPalette, HeroWave},
     overlay::{self, Overlay},
-    strips::WaveStrips,
+    snapshot::WaveformData,
+    strips::{WaveBuckets, WaveStrips},
     zoom_math::max_bucket,
 };
 use crate::{
     atoms::design::quad::rule,
     draw::{DrawListBuilder, Rect, Rgba},
     module::WaveStyle,
-    render::{WaveBands, WaveformView},
+    render::{WaveBands, WaveBucket, WaveformView},
     shaping::TextContext,
     skin::{FrameSkin, WaveSkin},
 };
@@ -46,9 +47,51 @@ impl WavePalette {
 }
 
 #[derive(Clone, Copy)]
+pub(crate) struct WaveView<'a> {
+    pub(crate) buckets: WaveBuckets<'a>,
+    pub(crate) bands: WaveBands,
+    pub(crate) unready: &'a [[f32; 2]],
+    pub(crate) beats: &'a [f32],
+    pub(crate) cues: &'a [f32],
+    pub(crate) downbeats: &'a [f32],
+    pub(crate) r#loop: Option<[f32; 2]>,
+    pub(crate) revision: u64,
+}
+
+impl<'a> From<&'a WaveformData> for WaveView<'a> {
+    fn from(data: &'a WaveformData) -> Self {
+        Self {
+            buckets: WaveBuckets::Shared(&data.buckets),
+            bands: data.bands,
+            unready: &data.unready,
+            beats: &data.beats,
+            cues: &data.cues,
+            downbeats: &data.downbeats,
+            r#loop: data.loop_region,
+            revision: data.revision,
+        }
+    }
+}
+
+impl<'a> From<WaveformView<'a>> for WaveView<'a> {
+    fn from(view: WaveformView<'a>) -> Self {
+        Self {
+            buckets: WaveBuckets::Borrowed(view.buckets),
+            bands: view.bands,
+            unready: view.unready,
+            beats: view.beats,
+            cues: view.cues,
+            downbeats: view.downbeats,
+            r#loop: view.r#loop,
+            revision: view.revision,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 pub(crate) struct WavePaint<'a> {
     pub(crate) overlay: Option<Overlay<'a>>,
-    pub(crate) waveform: Option<WaveformView<'a>>,
+    pub(crate) waveform: Option<WaveView<'a>>,
     pub(crate) background: Rgba,
     pub(crate) border: Rgba,
     pub(crate) cache_strip: Rgba,
@@ -192,7 +235,15 @@ impl WavePaint<'_> {
                         self.palette.trough,
                     )
                 });
-                draw_bars(list, bounds, waveform, self.metrics, self.palette, played);
+                draw_bars(
+                    list,
+                    bounds,
+                    waveform.buckets.as_slice(),
+                    waveform.bands,
+                    self.metrics,
+                    self.palette,
+                    played,
+                );
                 bars::draw_coverage(
                     list,
                     bounds,
@@ -202,6 +253,8 @@ impl WavePaint<'_> {
                     self.palette.coverage,
                 );
             }
+        } else if self.hero() {
+            strips.clear();
         }
         draw_border(list, bounds, self.metrics.frame, self.border);
     }
@@ -210,19 +263,19 @@ impl WavePaint<'_> {
 fn draw_bars(
     list: &mut DrawListBuilder,
     bounds: Rect,
-    waveform: WaveformView<'_>,
+    buckets: &[WaveBucket],
+    bands: WaveBands,
     metrics: WaveSkin,
     palette: WavePalette,
     played: Option<Played>,
 ) {
-    let buckets = waveform.buckets;
     let step = bars::step(metrics);
     let columns = bars::columns(bounds, metrics).min(buckets.len());
     if columns == 0 {
         return;
     }
 
-    let colors = palette.colors(waveform.bands);
+    let colors = palette.colors(bands);
     for column in 0..columns {
         let start = column * buckets.len() / columns;
         let end = ((column + 1) * buckets.len() / columns)
@@ -239,7 +292,7 @@ fn draw_bars(
             center_x,
             peak,
             metrics,
-            waveform.bands,
+            bands,
             played.map_or(colors, |played| played.colors(center_x, colors)),
         );
     }
@@ -321,17 +374,20 @@ mod tests {
             }),
             progress: 0.5,
             style: WaveStyle::Hero,
-            waveform: Some(WaveformView {
-                bands: WaveBands::Three,
-                buckets: &buckets,
-                revision: 0,
-                beats: &beats,
-                downbeats: &downbeats,
-                unready: &[],
-                bpm: Some(120.0),
-                r#loop: Some([0.3, 0.7]),
-                cues: &cues,
-            }),
+            waveform: Some(
+                WaveformView {
+                    bands: WaveBands::Three,
+                    buckets: &buckets,
+                    revision: 0,
+                    beats: &beats,
+                    downbeats: &downbeats,
+                    unready: &[],
+                    bpm: Some(120.0),
+                    r#loop: Some([0.3, 0.7]),
+                    cues: &cues,
+                }
+                .into(),
+            ),
             zoom: 1.0,
         };
         let bounds = Rect {
@@ -459,17 +515,20 @@ mod tests {
                 cue_text: color(0.04),
                 overlay: None,
                 progress: 0.5,
-                waveform: Some(WaveformView {
-                    bands: WaveBands::Three,
-                    buckets: &buckets,
-                    revision: 0,
-                    beats: &[],
-                    downbeats: &[],
-                    unready: &[],
-                    bpm: None,
-                    r#loop: None,
-                    cues: &[],
-                }),
+                waveform: Some(
+                    WaveformView {
+                        bands: WaveBands::Three,
+                        buckets: &buckets,
+                        revision: 0,
+                        beats: &[],
+                        downbeats: &[],
+                        unready: &[],
+                        bpm: None,
+                        r#loop: None,
+                        cues: &[],
+                    }
+                    .into(),
+                ),
                 zoom: 1.0,
             };
             let mut text = TextContext::from(builtin::skin().text_resources.as_ref());

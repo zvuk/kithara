@@ -139,14 +139,29 @@ fn ordered(commands: &[DrawCmd], frame: &mut Frame, resources: &TextResources, b
     for command in commands {
         if let DrawCmd::Clip { region, list } = command {
             flush(&mut run, frame, resources, bounds);
-            frame.with_clip(region_of(*region), |frame| {
-                ordered(list.commands(), frame, resources, *region);
-            });
+            if let Some(clipped) = intersect(bounds, *region) {
+                frame.with_clip(region_of(clipped), |frame| {
+                    ordered(list.commands(), frame, resources, clipped);
+                });
+            }
         } else {
             run.push(command);
         }
     }
     flush(&mut run, frame, resources, bounds);
+}
+
+fn intersect(a: Rect, b: Rect) -> Option<Rect> {
+    let left = a.x.max(b.x);
+    let top = a.y.max(b.y);
+    let right = (a.x + a.w).min(b.x + b.w);
+    let bottom = (a.y + a.h).min(b.y + b.h);
+    (right > left && bottom > top).then_some(Rect {
+        x: left,
+        y: top,
+        w: right - left,
+        h: bottom - top,
+    })
 }
 
 fn flush(run: &mut Vec<&DrawCmd>, frame: &mut Frame, resources: &TextResources, bounds: Rect) {
@@ -491,29 +506,38 @@ mod scroll_tests {
     use crate::{
         atoms::{
             button::VisualState,
-            wave::face::{
-                Wave,
-                tests::{art, hero},
+            wave::{
+                face::{
+                    Drawn, Wave,
+                    tests::{art, hero},
+                },
+                snapshot::WaveformData,
             },
         },
         builtin,
         draw::{DrawBuffers, DrawCmd, DrawList, Rect},
         iced::{controls::Paint, fonts::SANS},
         module::WaveStyle,
+        render::{WaveBands, WaveBucket, WaveformView},
     };
 
-    fn handles(list: &DrawList, found: &mut BTreeMap<String, iced::advanced::image::Id>) {
+    fn collect_strip_images(list: &DrawList, found: &mut BTreeMap<String, crate::draw::Image>) {
         for command in list.commands() {
             match command {
                 DrawCmd::Image { image, .. } if image.id().as_str().starts_with("wave-strip:") => {
-                    found.insert(
-                        image.id().as_str().to_owned(),
-                        handle(image).expect("raster image").id(),
-                    );
+                    found.insert(image.id().as_str().to_owned(), image.clone());
                 }
-                DrawCmd::Clip { list, .. } => handles(list, found),
+                DrawCmd::Clip { list, .. } => collect_strip_images(list, found),
                 _ => {}
             }
+        }
+    }
+
+    fn handles(list: &DrawList, found: &mut BTreeMap<String, iced::advanced::image::Id>) {
+        let mut images = BTreeMap::new();
+        collect_strip_images(list, &mut images);
+        for (id, image) in images {
+            found.insert(id, handle(&image).expect("raster image").id());
         }
     }
 
@@ -581,5 +605,118 @@ mod scroll_tests {
             }
             previous = current;
         }
+    }
+
+    #[kithara::test]
+    fn painted_wave_replaces_strips_when_buckets_switch_at_same_revision() {
+        let skin = builtin::skin();
+        let (_, mut data_a) = hero(skin);
+        let mut data_b = data_a.clone();
+        let left_only = vec![
+            WaveBucket {
+                left: [255; 4],
+                right: [0; 4],
+            };
+            64
+        ];
+        let right_only = vec![
+            WaveBucket {
+                left: [0; 4],
+                right: [255; 4],
+            };
+            64
+        ];
+        fn view_with(buckets: &[WaveBucket]) -> WaveformView<'_> {
+            WaveformView {
+                buckets,
+                bands: WaveBands::Three,
+                unready: &[],
+                beats: &[],
+                cues: &[],
+                downbeats: &[],
+                bpm: Some(128.0),
+                r#loop: None,
+                revision: 1,
+            }
+        }
+        data_a.waveform = Some(WaveformData::from(view_with(&left_only)));
+        data_b.waveform = Some(WaveformData::from(view_with(&right_only)));
+        data_a.progress = 0.3;
+        data_b.progress = 0.3;
+
+        let pools = DrawBuffers::default();
+        let bounds = Rect {
+            x: 23.0,
+            y: 17.0,
+            w: 640.0,
+            h: 320.0,
+        };
+        let renderer =
+            FallbackRenderer::Secondary(iced_tiny_skia::Renderer::new(SANS, Pixels(14.0)));
+        let element = Paint::pooled(
+            Wave::new(WaveStyle::Hero, skin),
+            data_a.clone(),
+            skin,
+            &pools,
+        )
+        .view();
+        let mut tree = Tree::new(element.as_widget());
+        let node = Node::new(Size::new(bounds.w, bounds.h));
+
+        let mut draw_frame = |frame: usize, data: &Drawn| {
+            let mut paint =
+                Paint::pooled(Wave::new(WaveStyle::Hero, skin), data.clone(), skin, &pools);
+            if frame == 0 {
+                paint.update(
+                    &mut tree,
+                    &Event::Window(window::Event::Rescaled(2.0)),
+                    Layout::new(&node),
+                    Cursor::Unavailable,
+                    &renderer,
+                    &mut clipboard::Null,
+                    &mut Shell::new(&mut Vec::new()),
+                    &Rectangle::with_size(Size::new(bounds.w, bounds.h)),
+                );
+            }
+            paint.draw_list(tree.state.downcast_ref(), bounds, VisualState::Idle)
+        };
+
+        let list_a = draw_frame(0, &data_a);
+        let mut images_a = BTreeMap::new();
+        collect_strip_images(&list_a, &mut images_a);
+        assert!(!images_a.is_empty());
+
+        let list_b = draw_frame(1, &data_b);
+        let mut images_b = BTreeMap::new();
+        collect_strip_images(&list_b, &mut images_b);
+        assert!(!images_b.is_empty());
+        let pixels_a: Vec<&[u8]> = images_a
+            .values()
+            .filter_map(|img| img.rgba().map(AsRef::as_ref))
+            .collect();
+        let pixels_b: Vec<&[u8]> = images_b
+            .values()
+            .filter_map(|img| img.rgba().map(AsRef::as_ref))
+            .collect();
+        assert!(
+            pixels_a != pixels_b,
+            "switching waveform buckets at equal revision must re-rasterize strips"
+        );
+
+        let mut handles_b = BTreeMap::new();
+        handles(&list_b, &mut handles_b);
+        data_b.progress = 0.30001;
+        let list_b_scrolled = draw_frame(2, &data_b);
+        let mut handles_scrolled = BTreeMap::new();
+        handles(&list_b_scrolled, &mut handles_scrolled);
+        assert!(!handles_scrolled.is_empty());
+        let reused = handles_scrolled
+            .iter()
+            .filter(|(id, h)| handles_b.get(*id) == Some(*h))
+            .count();
+        assert!(
+            reused > 0,
+            "scrolling after source switch must reuse handles"
+        );
     }
 }
