@@ -16,39 +16,51 @@
 # loom []
   cargo-nextest nextest run --workspace --cargo-profile test-release --features base-feature,demo/loom -E test(loom_model_)
     CARGO=<cargo>
+    NEXTEST_PROFILE=fast
 # loom [--profile ci --timings]
   cargo-nextest nextest run --workspace --cargo-profile test-release --features base-feature,demo/loom -E test(loom_model_) --profile ci --timings
     CARGO=<cargo>
+    NEXTEST_PROFILE=fast
 # loom [-E test(seek)]
   cargo-nextest nextest run --workspace --cargo-profile test-release --features base-feature,demo/loom -E '(test(loom_model_)) & ((test(seek)))'
     CARGO=<cargo>
+    NEXTEST_PROFILE=fast
 # suite []
   cargo-nextest nextest run --workspace --exclude demo-tools --exclude demo-web --features base-feature,virtual-time
     CARGO=<cargo>
+    NEXTEST_PROFILE=flash
 # suite [--profile ci --timings]
   cargo-nextest nextest run --workspace --exclude demo-tools --exclude demo-web --features base-feature,virtual-time --profile ci --timings
     CARGO=<cargo>
+    NEXTEST_PROFILE=flash
 # suite [-E test(seek)]
   cargo-nextest nextest run --workspace --exclude demo-tools --exclude demo-web --features base-feature,virtual-time -E test(seek)
     CARGO=<cargo>
+    NEXTEST_PROFILE=flash
 # tools []
   cargo-nextest nextest run -p demo-tools --features base-feature
     CARGO=<cargo>
+    NEXTEST_PROFILE=fast
 # tools [--profile ci --timings]
   cargo-nextest nextest run -p demo-tools --features base-feature --profile ci --timings
     CARGO=<cargo>
+    NEXTEST_PROFILE=fast
 # tools [-E test(seek)]
   cargo-nextest nextest run -p demo-tools --features base-feature -E test(seek)
     CARGO=<cargo>
+    NEXTEST_PROFILE=fast
 # typed []
   cargo-nextest nextest run -p demo -p demo-tests --cargo-profile test-release --lib --test suite --features base-feature,cpu-load,demo/native-net,nb-detect,virtual-time --test-threads 1 --ignore-default-filter -E test(fast)
     CARGO=<cargo>
     DEMO_MODE=strict
+    NEXTEST_PROFILE=flash
 # typed [--profile ci --timings]
   cargo-nextest nextest run -p demo -p demo-tests --cargo-profile test-release --lib --test suite --features base-feature,cpu-load,demo/native-net,nb-detect,virtual-time --test-threads 1 --ignore-default-filter -E test(fast) --profile ci --timings
     CARGO=<cargo>
     DEMO_MODE=strict
+    NEXTEST_PROFILE=flash
 # typed [-E test(seek)]
   cargo-nextest nextest run -p demo -p demo-tests --cargo-profile test-release --lib --test suite --features base-feature,cpu-load,demo/native-net,nb-detect,virtual-time --test-threads 1 --ignore-default-filter -E '(test(fast)) & ((test(seek)))'
     CARGO=<cargo>
     DEMO_MODE=strict
+    NEXTEST_PROFILE=flash

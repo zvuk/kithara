@@ -77,6 +77,7 @@ impl Configuration {
             runner_args.extend_from_slice(&args[at..]);
             args = runner_args;
             lane.cargo.lib = false;
+            lane.cargo.bins.clear();
             lane.cargo.tests.clear();
             lane = lane.filtered(filter.to_owned())?;
         }

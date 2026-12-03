@@ -476,11 +476,8 @@ impl super::core::ActiveDecode {
         else {
             return IncomingPrime::Idle;
         };
-        match preparation
-            .requests
-            .send(IncomingPreparationRequest { generation, target })
-        {
-            Ok(()) => {
+        match preparation.submit(IncomingPreparationRequest { generation, target }) {
+            None => {
                 self.incoming = Some(IncomingDecode::Building {
                     transition,
                     frontier,
@@ -488,10 +485,10 @@ impl super::core::ActiveDecode {
                 });
                 IncomingPrime::Advanced
             }
-            Err(error) => {
+            Some(generation) => {
                 self.incoming = Some(IncomingDecode::Failed {
                     transition,
-                    generation: error.0.generation,
+                    generation,
                 });
                 IncomingPrime::Failed
             }

@@ -212,23 +212,36 @@ fn report_path(root: &Path, profile: &str, relative: &str) -> PathBuf {
 ///
 /// `--profile` names the Cargo profile to `cargo test` and the runner profile
 /// to `cargo nextest`, so it is only read past the `nextest` subcommand. The
-/// last one wins, as it does on nextest's own command line.
+/// last one wins over the command environment, as on nextest's command line.
 fn nextest_profile(command: &Command) -> Option<String> {
     let args = command
         .get_args()
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect::<Vec<_>>();
     let start = args.iter().position(|arg| arg == "nextest")?;
-    let mut profile = consts::DEFAULT_PROFILE.to_owned();
+    let mut profile = command
+        .get_envs()
+        .find(|(key, _)| *key == consts::NEXTEST_PROFILE_ENV)
+        .and_then(|(_, value)| value)
+        .map_or_else(
+            || consts::DEFAULT_PROFILE.to_owned(),
+            |value| value.to_string_lossy().into_owned(),
+        );
     let mut awaiting_value = false;
     for arg in args.iter().skip(start.saturating_add(1)) {
         if awaiting_value {
             profile = arg.clone();
             awaiting_value = false;
+        } else if arg == "--" {
+            break;
         } else if arg == "--no-run" {
             return None;
         } else if let Some(value) = arg.strip_prefix("--profile=") {
             profile = value.to_owned();
+        } else if let Some(value) = arg.strip_prefix("-P")
+            && !value.is_empty()
+        {
+            profile = value.strip_prefix('=').unwrap_or(value).to_owned();
         } else {
             awaiting_value = matches!(arg.as_str(), "--profile" | "-P");
         }
@@ -366,6 +379,43 @@ mod tests {
     }
 
     const CI: &[&str] = &["nextest", "run", "--profile", "ci"];
+
+    #[test]
+    fn profile_evidence_follows_the_command_environment_and_cli_override() {
+        let mut cmd = command(&["nextest", "run"]);
+        cmd.env("NEXTEST_PROFILE", "flash");
+        assert_eq!(nextest_profile(&cmd).as_deref(), Some("flash"));
+        for args in [
+            vec!["--profile", "stress"],
+            vec!["--profile=stress"],
+            vec!["-P", "stress"],
+            vec!["-Pstress"],
+            vec!["-P=stress"],
+        ] {
+            let mut cmd = command(&["nextest", "run"]);
+            cmd.env("NEXTEST_PROFILE", "flash").args(args);
+            assert_eq!(nextest_profile(&cmd).as_deref(), Some("stress"));
+        }
+        let mut cmd = command(&["nextest", "run", "--", "--profile", "stress"]);
+        cmd.env("NEXTEST_PROFILE", "flash");
+        assert_eq!(nextest_profile(&cmd).as_deref(), Some("flash"));
+    }
+
+    #[test]
+    fn a_profile_selected_by_environment_still_rejects_retried_passes() {
+        let temp = lane(consts::RETRYING_PROFILE, Some(consts::RETRIED_PASS));
+        let config = config("nextest.toml", &[]);
+        let mut cmd = command(&["nextest", "run"]);
+        cmd.env("NEXTEST_PROFILE", "ci");
+        let error = Evidence::of(temp.path(), &config, &cmd)
+            .expect("environment-selected retry policy")
+            .verdict("workspace", &[], Some(0))
+            .expect_err("a profile environment must not hide a retried failure");
+        assert!(
+            error.to_string().contains("passed only on a retry"),
+            "{error}"
+        );
+    }
 
     #[test]
     fn a_retried_pass_fails_the_lane_that_reported_it() {

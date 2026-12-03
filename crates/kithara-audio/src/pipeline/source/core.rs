@@ -2,6 +2,8 @@ use std::num::NonZeroU32;
 
 use kithara_decode::{DecodeError, DecoderSeekOutcome, PcmOrigin};
 use kithara_events::DeferredBus;
+#[cfg(not(target_arch = "wasm32"))]
+use kithara_platform::tokio::{sync::mpsc as async_mpsc, task::spawn_on};
 use kithara_platform::{
     sync::{Arc, mpsc},
     time::Duration,
@@ -499,6 +501,9 @@ impl<T: StreamType> StreamAudioSource<T> {
             return;
         };
         let (completed, completion) = mpsc::channel();
+        #[cfg(not(target_arch = "wasm32"))]
+        let (requests, mut requested) = async_mpsc::channel::<IncomingPreparationRequest>(1);
+        #[cfg(target_arch = "wasm32")]
         let (requests, requested) = mpsc::channel::<IncomingPreparationRequest>();
         let preparation = IncomingPreparationOwner {
             requests,
@@ -512,11 +517,37 @@ impl<T: StreamType> StreamAudioSource<T> {
         let host_rate = self.host_rate;
         let gapless_mode = self.decode.gapless_mode();
         let wake = self.wake.clone();
-        drop(spawn_blocking_on(&self.runtime, move || {
-            let result = factory
+        let build = move || {
+            factory
                 .build_generation(reader, info, 0, landing, host_rate, gapless_mode)
-                .map(|(generation, _)| IncomingPreparationRequest { generation, target }.prepare());
-            if completed.send(result).is_err() {
+                .map(|(generation, _)| IncomingPreparationRequest { generation, target }.prepare())
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let runtime = self.runtime.clone();
+            drop(spawn_on(&self.runtime, async move {
+                let result = match spawn_blocking_on(&runtime, build).await {
+                    Ok(result) => result,
+                    Err(error) => Err(DecodeError::backend(error)),
+                };
+                if completed.send(result).is_err() {
+                    return;
+                }
+                wake.wake();
+                while let Some(request) = requested.recv().await {
+                    let result = spawn_blocking_on(&runtime, move || request.prepare())
+                        .await
+                        .map_err(DecodeError::backend);
+                    if completed.send(result).is_err() {
+                        return;
+                    }
+                    wake.wake();
+                }
+            }));
+        }
+        #[cfg(target_arch = "wasm32")]
+        drop(spawn_blocking_on(&self.runtime, move || {
+            if completed.send(build()).is_err() {
                 return;
             }
             wake.wake();

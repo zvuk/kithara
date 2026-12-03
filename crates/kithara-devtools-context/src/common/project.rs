@@ -741,9 +741,11 @@ pub struct TestCargoOptions {
     pub exclude: Vec<String>,
     /// The packages the lane builds when it does not build the workspace.
     pub packages: Vec<String>,
+    /// Binary unit-test targets the lane narrows to.
+    pub bins: Vec<String>,
     /// Integration-test targets the lane narrows to.
     pub tests: Vec<String>,
-    /// Narrows the lane to library unit tests, alone or beside `tests`.
+    /// Narrows the lane to library unit tests, alone or beside named targets.
     pub lib: bool,
     /// Builds every workspace member but `exclude`.
     pub workspace: bool,

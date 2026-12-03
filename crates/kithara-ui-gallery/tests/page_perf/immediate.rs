@@ -32,6 +32,7 @@ use crate::{
     fixture::consts::{HEIGHT, WIDTH},
     gpu::{ImmediateGpu, digest, drain, height, readback, width},
     pages::consts::IMMEDIATE_FORMAT,
+    reading::Reading,
     theme,
 };
 
@@ -207,7 +208,7 @@ impl PageHost for Immediate {
             .push(Event::Mouse(MouseEvent::ButtonPressed(MouseButton::Left)));
     }
 
-    fn reading(&self, endpoint: Option<&str>) -> Option<u64> {
+    fn reading(&self, endpoint: Option<&str>) -> Option<Reading> {
         self.app.digest_of(endpoint?)
     }
 

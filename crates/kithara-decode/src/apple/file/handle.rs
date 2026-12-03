@@ -226,6 +226,13 @@ impl AppleAudioFile {
     /// cannot bound the packet, let alone average one. Only an open with a
     /// known size answers; the size-less path needs its own estimate.
     pub(crate) fn packet_to_byte(&self, packet: u64) -> Option<u64> {
+        // Forward translation can index unavailable bytes outside the staged packet read.
+        if self
+            .flac_frontier
+            .is_some_and(|frontier| packet >= frontier.packet)
+        {
+            return None;
+        }
         let query = AudioBytePacketTranslation {
             packet: SInt64::try_from(packet).ok()?,
             ..AudioBytePacketTranslation::default()

@@ -3,6 +3,7 @@ mod census;
 mod gpu;
 mod immediate;
 mod pages;
+mod reading;
 mod retained;
 
 use std::{
@@ -26,6 +27,7 @@ use crate::{
     gpu::{Gpu, ImmediateGpu, RetainedGpu, painted},
     immediate::Immediate,
     pages::{Fixture, consts},
+    reading::Reading,
     retained::Retained,
 };
 
@@ -94,7 +96,7 @@ trait PageHost {
     fn pixels(&mut self) -> Vec<u8>;
     fn place_pointer(&mut self);
     fn press(&mut self);
-    fn reading(&self, endpoint: Option<&str>) -> Option<u64>;
+    fn reading(&self, endpoint: Option<&str>) -> Option<Reading>;
     fn release(&mut self);
     fn wheel(&mut self, lines: f32);
 }
@@ -120,7 +122,7 @@ struct Outcome<'run> {
     expected: Natives,
     run: Run,
     tally: Tally,
-    reading: [Option<u64>; 2],
+    reading: [Option<Reading>; 2],
     picture: [u64; 2],
     painted: bool,
 }
@@ -337,7 +339,14 @@ fn prove(label: &str, outcome: &Outcome<'_>, baseline: Option<u64>) {
                 page.name
             );
         }
-        Run::Buckets(_) | Run::Plain => {}
+        Run::Buckets(_) => assert!(
+            outcome.reading[0]
+                .zip(outcome.reading[1])
+                .is_some_and(|(before, after)| before.buckets_moved(after)),
+            "{label} {} {run}: waveform bucket contents never moved",
+            page.name
+        ),
+        Run::Plain => {}
     }
 }
 
@@ -419,7 +428,7 @@ struct GalleryWork {
     fenced: bool,
     expected: Natives,
     picture_before: u64,
-    reading_before: Option<u64>,
+    reading_before: Option<Reading>,
     tally: Option<Tally>,
 }
 

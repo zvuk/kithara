@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeSet, HashSet},
     fs,
     path::{Path, PathBuf},
     process::Command,
@@ -187,7 +187,7 @@ pub(crate) fn narrow(
         &lane.features,
         &request.passthrough,
     );
-    let (all_active, inactive_tests) = collect_targets(&lane, &orig_packages, &enabled);
+    let (all_active, inactive_targets) = collect_targets(&lane, &orig_packages, &enabled);
     let mut selected = all_active.clone();
 
     if let Some(expr) = filter_expr.as_deref() {
@@ -220,7 +220,7 @@ pub(crate) fn narrow(
         &all_active,
         &selected,
         &selected_pkgs,
-        &inactive_tests,
+        &inactive_targets,
     )?;
     Ok(lane)
 }
@@ -384,10 +384,11 @@ fn collect_targets(
     lane: &ResolvedLane,
     packages: &[&Package],
     enabled: &EnabledFeatures,
-) -> (Vec<CandidateTarget>, BTreeMap<String, BTreeSet<String>>) {
-    let explicit_targets = lane.cargo.lib || !lane.cargo.tests.is_empty();
+) -> (Vec<CandidateTarget>, Vec<CandidateTarget>) {
+    let explicit_targets =
+        lane.cargo.lib || !lane.cargo.bins.is_empty() || !lane.cargo.tests.is_empty();
     let mut active = Vec::new();
-    let mut inactive_tests: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut inactive = Vec::new();
 
     for package in packages {
         for target in &package.targets {
@@ -402,25 +403,20 @@ fn collect_targets(
                 .iter()
                 .all(|req| enabled.has(package.name.as_str(), req));
             if !satisfied {
-                if kind == CandidateKind::Test {
-                    inactive_tests
-                        .entry(package.name.to_string())
-                        .or_default()
-                        .insert(target.name.clone());
-                }
+                inactive.push(candidate_target(package, target, kind));
                 continue;
             }
             active.push(candidate_target(package, target, kind));
         }
     }
-    (active, inactive_tests)
+    (active, inactive)
 }
 
 fn matches_explicit_target(lane: &ResolvedLane, kind: CandidateKind, target: &Target) -> bool {
     match kind {
         CandidateKind::Lib { .. } => lane.cargo.lib,
         CandidateKind::Test => lane.cargo.tests.iter().any(|name| name == &target.name),
-        CandidateKind::Bin => false,
+        CandidateKind::Bin => lane.cargo.bins.iter().any(|name| name == &target.name),
     }
 }
 
@@ -476,7 +472,7 @@ fn apply_target_narrowing(
     all_active: &[CandidateTarget],
     selected: &[CandidateTarget],
     selected_pkgs: &BTreeSet<String>,
-    inactive_tests: &BTreeMap<String, BTreeSet<String>>,
+    inactive_targets: &[CandidateTarget],
 ) -> Result<()> {
     let active_in_selected = all_active
         .iter()
@@ -485,36 +481,41 @@ fn apply_target_narrowing(
     if selected.len() == active_in_selected {
         return Ok(());
     }
-    if selected
-        .iter()
-        .any(|target| target.kind == CandidateKind::Bin)
-    {
-        bail!(
-            "test lane `{}` cannot narrow a Cargo bin target with lib and test selectors",
-            lane.lane
-        );
-    }
     let want_lib = selected
         .iter()
         .any(|target| matches!(target.kind, CandidateKind::Lib { .. }));
+    let want_bins: BTreeSet<String> = selected
+        .iter()
+        .filter(|target| target.kind == CandidateKind::Bin)
+        .map(|target| target.name.clone())
+        .collect();
     let want_tests: BTreeSet<String> = selected
         .iter()
         .filter(|target| target.kind == CandidateKind::Test)
         .map(|target| target.name.clone())
         .collect();
 
-    for package in selected_pkgs {
-        if let Some(inactive) = inactive_tests.get(package)
-            && let Some(name) = want_tests.intersection(inactive).next()
+    for target in inactive_targets {
+        if selected_pkgs.contains(&target.package)
+            && match target.kind {
+                CandidateKind::Lib { .. } => want_lib,
+                CandidateKind::Test => want_tests.contains(&target.name),
+                CandidateKind::Bin => want_bins.contains(&target.name),
+            }
         {
             bail!(
-                "test lane `{}` cannot narrow its build: --test `{name}` also selects inactive test target `{package}::{name}`",
-                lane.lane
+                "test lane `{}` cannot narrow its build: --{} `{}` also selects inactive {} target `{}`",
+                lane.lane,
+                target.kind.nextest_kind(),
+                target.name,
+                target.kind.nextest_kind(),
+                target.binary_id,
             );
         }
     }
 
     lane.cargo.lib = want_lib;
+    lane.cargo.bins = want_bins.into_iter().collect();
     lane.cargo.tests = want_tests.into_iter().collect();
     Ok(())
 }

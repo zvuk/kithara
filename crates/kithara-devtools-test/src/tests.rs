@@ -895,6 +895,42 @@ fn every_lane_takes_the_callers_profile() {
 }
 
 #[test]
+fn nextest_defaults_follow_the_resolved_flash_toggle() {
+    let project = synthetic_project();
+    for (lane, flags, expected) in [
+        ("workspace", vec![], "flash"),
+        ("workspace", vec!["--flash=off"], "fast"),
+        ("workspace", vec!["--flash=on"], "flash"),
+        ("toolsmith", vec!["--flash=on"], "fast"),
+    ] {
+        let request = TestRequest::parse(&flags.into_iter().map(str::to_owned).collect::<Vec<_>>())
+            .expect("mode request");
+        let resolved = requested_lane(&project.test, lane, &request).expect("resolved mode");
+        for action in [NextestAction::List, NextestAction::Run] {
+            let command = resolved.command(action, &[]).expect("mode command");
+            assert!(
+                envs_of(&command).contains(&("NEXTEST_PROFILE".to_owned(), expected.to_owned())),
+                "{lane}: {command:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_configured_nextest_profile_survives_mode_resolution() {
+    let mut project = synthetic_project();
+    project
+        .test
+        .lanes
+        .get_mut("workspace")
+        .unwrap()
+        .env
+        .insert("NEXTEST_PROFILE".to_owned(), "stress".to_owned());
+    let command = command_of(&project, "workspace", NextestAction::Run, &[]).unwrap();
+    assert!(envs_of(&command).contains(&("NEXTEST_PROFILE".to_owned(), "stress".to_owned())));
+}
+
+#[test]
 fn a_nextest_lane_supplies_cargo_unless_the_lane_names_it() {
     let mut project = synthetic_project();
     let request = TestRequest::parse(&[]).expect("parse request");
@@ -904,17 +940,20 @@ fn a_nextest_lane_supplies_cargo_unless_the_lane_names_it() {
 
     assert_eq!(
         envs_of(&cmd),
-        vec![(
-            "CARGO".to_owned(),
-            which::which(
-                cargo_metadata::MetadataCommand::new()
-                    .cargo_command()
-                    .get_program()
-            )
-            .expect("resolve Cargo")
-            .to_string_lossy()
-            .into_owned()
-        )]
+        vec![
+            (
+                "CARGO".to_owned(),
+                which::which(
+                    cargo_metadata::MetadataCommand::new()
+                        .cargo_command()
+                        .get_program()
+                )
+                .expect("resolve Cargo")
+                .to_string_lossy()
+                .into_owned()
+            ),
+            ("NEXTEST_PROFILE".to_owned(), "flash".to_owned()),
+        ]
     );
 
     project
@@ -927,7 +966,10 @@ fn a_nextest_lane_supplies_cargo_unless_the_lane_names_it() {
     let command = lane_command(&project.test, "workspace", &request).expect("lane override");
     assert_eq!(
         envs_of(&command),
-        vec![("CARGO".to_owned(), "lane-cargo".to_owned())]
+        vec![
+            ("CARGO".to_owned(), "lane-cargo".to_owned()),
+            ("NEXTEST_PROFILE".to_owned(), "flash".to_owned()),
+        ]
     );
 }
 
@@ -1864,6 +1906,75 @@ fn platform_restriction_narrows_build_to_declaring_packages_and_targets() {
             && !args.contains(&"other".to_owned())
             && !args.contains(&"gated".to_owned()),
         "{args:?}"
+    );
+}
+
+#[test]
+fn platform_restriction_narrows_declared_binary_unit_tests() {
+    let (temp, project) = narrowing_workspace();
+    let root = temp.path();
+    fs::create_dir_all(root.join("demo-suite/src/bin")).unwrap();
+    fs::write(
+        root.join("demo-suite/src/bin/observer.rs"),
+        "fn main() {}\n#[kithara::test(platform = android)]\nfn native_observation() {}\n",
+    )
+    .unwrap();
+    fs::write(root.join("demo-suite/src/bin/helper.rs"), "fn main() {}\n").unwrap();
+    let request =
+        request_of(&["--lane=platform-lane", "--platform=android", "--flash=off"]).unwrap();
+    let lane = requested_lane_for_workspace(
+        &project.test,
+        root,
+        "platform-lane",
+        &request,
+        test_targets_for_platform,
+    )
+    .expect("a platform lane can select binary, library and integration tests together");
+    let args = args_of(&lane.command(NextestAction::Run, &[]).unwrap());
+    assert_eq!(lane.cargo.packages, ["demo-net", "demo-suite"]);
+    assert!(args.contains(&"--lib".to_owned()), "{args:?}");
+    assert!(
+        args.windows(2).any(|pair| pair == ["--test", "suite"]),
+        "{args:?}"
+    );
+    assert!(
+        args.windows(2).any(|pair| pair == ["--bin", "observer"]),
+        "{args:?}"
+    );
+    assert!(!args.contains(&"helper".to_owned()), "{args:?}");
+    assert_eq!(filtersets(&args), ["test(/(^|::)platform_android_/)"]);
+}
+
+#[test]
+fn an_inactive_same_named_binary_cannot_expand_a_platform_build() {
+    let (temp, project) = narrowing_workspace();
+    let root = temp.path();
+    fs::create_dir_all(root.join("demo-suite/src/bin")).unwrap();
+    fs::write(
+        root.join("demo-suite/src/bin/observer.rs"),
+        "fn main() {}\n#[kithara::test(platform = android)]\nfn native_observation() {}\n",
+    )
+    .unwrap();
+    let manifest = root.join("demo-net/Cargo.toml");
+    let mut source = fs::read_to_string(&manifest).unwrap();
+    source.push_str(
+        "\n[[bin]]\nname = 'observer'\npath = 'src/observer.rs'\nrequired-features = ['client-native']\n",
+    );
+    fs::write(manifest, source).unwrap();
+    fs::write(root.join("demo-net/src/observer.rs"), "fn main() {}\n").unwrap();
+    let request =
+        request_of(&["--lane=platform-lane", "--platform=android", "--flash=off"]).unwrap();
+    let error = requested_lane_for_workspace(
+        &project.test,
+        root,
+        "platform-lane",
+        &request,
+        test_targets_for_platform,
+    )
+    .expect_err("a binary selector cannot also select an inactive binary in a selected package");
+    assert!(
+        format!("{error:#}").contains("inactive bin target `demo-net::bin/observer`"),
+        "{error:#}"
     );
 }
 

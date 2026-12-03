@@ -97,6 +97,28 @@ Quality Lab is deliberately absent from `lint-fast`, normal `audit`, and
 pre-commit. Its reports are stored under `target/quality-lab/<revision>/`; CI
 activation remains separate from the command implementation.
 
+## Native Child Observations
+
+On macOS, `measure-child` can retain process memory and host conditions while
+preserving the command's arguments, output, exit code and signal:
+
+```sh
+just tooling xtask measure-child --memory-samples /absolute/run.jsonl \
+  --sample-interval-ms 50 -- /absolute/program argument
+```
+
+The JSONL and its `.host` directory must be new. They retain the direct child's
+final kernel lifetime footprint before reaping, periodic RSS/physical footprint,
+identified descendant samples, and raw power, thermal and process snapshots.
+CPU accounting identifies the child and descendants reaped by it. Memory values
+are OS observations, distinct from logical Rust heap or player-release budgets.
+Observation failures retain their evidence and stop only the owned direct child.
+The exit status describes the measured command. Consumers must also require
+complete observation records; final observation failures emit
+`KITHARA_NATIVE_OBSERVATION_INCOMPLETE` on stderr.
+The shared `kithara-devtools-perf::host` parser derives host conditions from those
+raw snapshots; downstream consumers own workload attribution and qualification.
+
 ## Agent Hooks
 
 `agent-hook` consumes the tool payload from stdin and derives the event, tool

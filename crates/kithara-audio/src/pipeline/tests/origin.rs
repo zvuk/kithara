@@ -217,8 +217,8 @@ fn first_original_pcm_keeps_its_comparison_basis_past_a_sought_suffix() {
     );
 }
 
-#[kithara::test]
-fn observed_incoming_origin_keeps_the_shared_gap_after_promotion() {
+#[kithara::test(tokio)]
+async fn observed_incoming_origin_keeps_the_shared_gap_after_promotion() {
     let pools = pools();
     let mut active = generation(
         OriginDecoder::new(Some(Duration::ZERO), 0),

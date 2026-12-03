@@ -8,6 +8,34 @@ fn workspace_root() -> PathBuf {
 }
 
 #[test]
+fn linux_fixtures_keeps_full_suites_and_real_clock_contract_backstop() {
+    let config = xtask_config();
+    let lane = &config["ext"]["ci"]["lanes"]["linux-fixtures"];
+    let steps = lane["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 2);
+    assert_eq!(
+        strings(&steps[0]["args"]),
+        ["test", "run", "--lane=fixtures"]
+    );
+    assert_eq!(
+        strings(&steps[1]["args"]),
+        [
+            "test",
+            "run",
+            "--profile=fast",
+            "-E",
+            "package(kithara-test-fixtures) | test(sync_fixture_census)",
+        ]
+    );
+    for step in steps {
+        assert!(
+            step.get("args_by_kind").is_none(),
+            "fixture timing and coverage must not change for Ready review"
+        );
+    }
+}
+
+#[test]
 fn publication_is_a_verified_gate_for_review_main_and_dispatch() {
     let config = xtask_config();
     let lane = &config["ext"]["ci"]["lanes"]["crates-publish"];

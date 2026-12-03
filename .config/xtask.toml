@@ -807,6 +807,7 @@ cargo.packages = [
   "kithara-test-utils",
   "kithara-ui",
   "kithara-workspace-hack",
+  "xtask",
 ]
 cargo.profile = "test-release"
 
@@ -1238,6 +1239,9 @@ runner.nextest.filter = "binary_id(=kithara-platform::flash_attr) + binary_id(=k
 # dropped.
 [test.lanes.fixtures]
 default_backend = "none"
+# Flash stays compiled for harness coverage; subprocess watchdogs and CPU oracles
+# need a real-clock process backstop independent of that build feature.
+env.NEXTEST_PROFILE = "fast"
 # `analysis` compiles the beat-grid helper, whose unit tests live nowhere else.
 default_features = ["harness", "kithara-integration-tests/analysis"]
 cargo.packages = ["kithara-integration-tests", "kithara-harness-tests"]
@@ -5474,6 +5478,7 @@ steps = [
   { args = [
     "test",
     "run",
+    "--profile=fast",
     "-E",
     "package(kithara-test-fixtures) | test(sync_fixture_census)",
   ], label = "Remote fixture contracts and provider census", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang", RTEN_NUM_THREADS = "1" } },
