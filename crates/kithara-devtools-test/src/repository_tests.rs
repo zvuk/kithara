@@ -66,6 +66,105 @@ pub(crate) fn this_workspace() -> Metadata {
 }
 
 #[test]
+fn nextest_process_deadlines_follow_the_resolved_mode() {
+    let temp = TempDir::new().expect("isolated timeout fixture");
+    fs::write(
+        temp.path().join("Cargo.toml"),
+        "[package]\nname = 'timeout-contract'\nversion = '0.1.0'\nedition = '2024'\n\
+         [workspace]\n[[test]]\nname = 'deadline'\npath = 'deadline.rs'\n",
+    )
+    .expect("timeout fixture manifest");
+    fs::write(
+        temp.path().join("deadline.rs"),
+        r#"
+        #[test]
+        fn exceeds_flash_deadline() {
+            assert_eq!(
+                std::env::var("NEXTEST_PROFILE").unwrap(),
+                std::env::var("EXPECTED_PROFILE").unwrap(),
+            );
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
+        "#,
+    )
+    .expect("identical timeout fixture body");
+    let shipped: toml::Value = toml::from_str(
+        &fs::read_to_string(root().join(".config/nextest.toml")).expect("shipped Nextest policy"),
+    )
+    .expect("shipped Nextest TOML");
+    let mut config = "[profile.default]\nretries = 0\n".to_owned();
+    for (profile, period, count) in [
+        ("flash", "1s", 1),
+        ("fast", "120s", 1),
+        ("stress", "60s", 11),
+    ] {
+        let timeout = &shipped["profile"][profile]["slow-timeout"];
+        assert_eq!(timeout["period"].as_str(), Some(period));
+        assert_eq!(timeout["terminate-after"].as_integer(), Some(count));
+        config.push_str(&format!(
+            "\n[profile.{profile}]\nslow-timeout = {}\n",
+            toml::Value::Table(toml::Table::from_iter([
+                ("period".to_owned(), timeout["period"].clone()),
+                (
+                    "terminate-after".to_owned(),
+                    timeout["terminate-after"].clone()
+                ),
+            ]))
+        ));
+    }
+    fs::write(temp.path().join("nextest.toml"), config).expect("isolated deadline policy");
+    let mut project = crate::tests::synthetic_project();
+    project.test.features.clear();
+    project.test.flash.items.clear();
+    for (flash, profile, explicit) in [
+        (false, "fast", false),
+        (true, "flash", false),
+        (true, "stress", true),
+    ] {
+        let lane = resolve(
+            &project.test,
+            &crate::toggled(&project.test, "workspace", Some(flash), None, None).unwrap(),
+        )
+        .expect("resolved fixture mode");
+        let mut caller = [
+            "--offline",
+            "--config-file=nextest.toml",
+            "--user-config-file=none",
+            "--color=never",
+            "--retries=0",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        if explicit {
+            caller.push(format!("--profile={profile}"));
+        }
+        let output = lane
+            .command(NextestAction::Run, &caller)
+            .expect("resolved Nextest command")
+            .current_dir(temp.path())
+            .env("EXPECTED_PROFILE", profile)
+            .env("CARGO_TARGET_DIR", temp.path().join("build"))
+            .env_remove("RUSTFLAGS")
+            .env_remove("CARGO_ENCODED_RUSTFLAGS")
+            .env("RUSTC_WRAPPER", "")
+            .env("RUSTC_WORKSPACE_WRAPPER", "")
+            .output()
+            .expect("execute real Nextest deadline");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            output.status.success(),
+            profile != "flash",
+            "{profile}: {stderr}"
+        );
+        assert_eq!(
+            stderr.contains("TIMEOUT"),
+            profile == "flash",
+            "{profile}: {stderr}"
+        );
+    }
+}
+
+#[test]
 fn engine_trace_consumers_do_not_build_devtools_commands() {
     let output = Command::new("cargo")
         .current_dir(root())

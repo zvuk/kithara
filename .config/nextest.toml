@@ -123,10 +123,16 @@ fail-fast = false
 path = "junit.xml"
 store-failure-output = true
 
-# Fast-only profile: heavy tests are excluded via -E filter in justfile.
+# Flash runs have a one-second process termination threshold. Nextest's normal
+# termination grace follows; macro body deadlines are independent.
+[profile.flash]
+slow-timeout = { period = "1s", terminate-after = 1 }
+
+# Real-clock default. Selection belongs to the lane, not the timeout profile.
 [profile.fast]
 fail-fast = false
 test-threads = "num-cpus"
+slow-timeout = { period = "120s", terminate-after = 1 }
 leak-timeout = { period = "2s", result = "fail" }
 
 # Stress-evidence profile: repeat the exact inventory selected by the caller.
@@ -191,6 +197,16 @@ platform = 'cfg(target_os = "macos")'
 filter = 'package(kithara-app)'
 test-group = 'macos-app'
 
+[[profile.flash.overrides]]
+platform = 'cfg(target_os = "macos")'
+filter = 'package(kithara-app)'
+test-group = 'macos-app'
+
+[[profile.fast.overrides]]
+platform = 'cfg(target_os = "macos")'
+filter = 'package(kithara-app)'
+test-group = 'macos-app'
+
 [[profile.stress.overrides]]
 platform = 'cfg(target_os = "macos")'
 filter = 'package(kithara-app)'
@@ -201,6 +217,10 @@ filter = 'binary_id(=kithara-sync-tests::sync) and test(/^sync_product_matrix::q
 slow-timeout = { period = "30s", terminate-after = 1 }
 
 [[profile.ci.overrides]]
+filter = 'binary_id(=kithara-sync-tests::sync) and test(/^sync_product_matrix::queue::/)'
+slow-timeout = { period = "30s", terminate-after = 1 }
+
+[[profile.fast.overrides]]
 filter = 'binary_id(=kithara-sync-tests::sync) and test(/^sync_product_matrix::queue::/)'
 slow-timeout = { period = "30s", terminate-after = 1 }
 
@@ -222,7 +242,23 @@ threads-required = "num-test-threads"
 filter = 'binary_id(=kithara-ui-gallery::ui_memory) and test(=checks::a_settled_page_stays_inside_its_budget_on_every_host)'
 threads-required = "num-test-threads"
 
+[[profile.flash.overrides]]
+filter = 'binary_id(=kithara-ui-gallery::ui_memory) and test(=checks::a_settled_page_stays_inside_its_budget_on_every_host)'
+threads-required = "num-test-threads"
+
+[[profile.fast.overrides]]
+filter = 'binary_id(=kithara-ui-gallery::ui_memory) and test(=checks::a_settled_page_stays_inside_its_budget_on_every_host)'
+threads-required = "num-test-threads"
+
 # Tooling fixtures share Cargo's package cache; reserve the owning package.
+[[profile.flash.overrides]]
+filter = 'package(/^kithara-devtools/)'
+threads-required = "num-test-threads"
+
+[[profile.fast.overrides]]
+filter = 'package(/^kithara-devtools/)'
+threads-required = "num-test-threads"
+
 [[profile.default.overrides]]
 filter = 'package(/^kithara-devtools/)'
 threads-required = "num-test-threads"

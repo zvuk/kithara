@@ -895,6 +895,42 @@ fn every_lane_takes_the_callers_profile() {
 }
 
 #[test]
+fn nextest_defaults_follow_the_resolved_flash_toggle() {
+    let project = synthetic_project();
+    for (lane, flags, expected) in [
+        ("workspace", vec![], "flash"),
+        ("workspace", vec!["--flash=off"], "fast"),
+        ("workspace", vec!["--flash=on"], "flash"),
+        ("toolsmith", vec!["--flash=on"], "fast"),
+    ] {
+        let request = TestRequest::parse(&flags.into_iter().map(str::to_owned).collect::<Vec<_>>())
+            .expect("mode request");
+        let resolved = requested_lane(&project.test, lane, &request).expect("resolved mode");
+        for action in [NextestAction::List, NextestAction::Run] {
+            let command = resolved.command(action, &[]).expect("mode command");
+            assert!(
+                envs_of(&command).contains(&("NEXTEST_PROFILE".to_owned(), expected.to_owned())),
+                "{lane}: {command:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_configured_nextest_profile_survives_mode_resolution() {
+    let mut project = synthetic_project();
+    project
+        .test
+        .lanes
+        .get_mut("workspace")
+        .unwrap()
+        .env
+        .insert("NEXTEST_PROFILE".to_owned(), "stress".to_owned());
+    let command = command_of(&project, "workspace", NextestAction::Run, &[]).unwrap();
+    assert!(envs_of(&command).contains(&("NEXTEST_PROFILE".to_owned(), "stress".to_owned())));
+}
+
+#[test]
 fn a_nextest_lane_supplies_cargo_unless_the_lane_names_it() {
     let mut project = synthetic_project();
     let request = TestRequest::parse(&[]).expect("parse request");
@@ -904,17 +940,20 @@ fn a_nextest_lane_supplies_cargo_unless_the_lane_names_it() {
 
     assert_eq!(
         envs_of(&cmd),
-        vec![(
-            "CARGO".to_owned(),
-            which::which(
-                cargo_metadata::MetadataCommand::new()
-                    .cargo_command()
-                    .get_program()
-            )
-            .expect("resolve Cargo")
-            .to_string_lossy()
-            .into_owned()
-        )]
+        vec![
+            (
+                "CARGO".to_owned(),
+                which::which(
+                    cargo_metadata::MetadataCommand::new()
+                        .cargo_command()
+                        .get_program()
+                )
+                .expect("resolve Cargo")
+                .to_string_lossy()
+                .into_owned()
+            ),
+            ("NEXTEST_PROFILE".to_owned(), "flash".to_owned()),
+        ]
     );
 
     project
@@ -927,7 +966,10 @@ fn a_nextest_lane_supplies_cargo_unless_the_lane_names_it() {
     let command = lane_command(&project.test, "workspace", &request).expect("lane override");
     assert_eq!(
         envs_of(&command),
-        vec![("CARGO".to_owned(), "lane-cargo".to_owned())]
+        vec![
+            ("CARGO".to_owned(), "lane-cargo".to_owned()),
+            ("NEXTEST_PROFILE".to_owned(), "flash".to_owned()),
+        ]
     );
 }
 
