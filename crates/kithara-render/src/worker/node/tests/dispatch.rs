@@ -1,7 +1,4 @@
-use std::{
-    fmt,
-    task::{Context, Poll},
-};
+use std::task::{Context, Poll};
 
 use futures::channel::oneshot;
 use kithara_command::{
@@ -19,17 +16,13 @@ use crate::{
     dispatcher::{DispatcherCommand, DispatcherProtocol, LaneStart, LoadRequest, Open, OpenResult},
 };
 
+#[derive(derive_more::Debug)]
+#[debug("Gated")]
 struct Gated {
     node: Node,
     reached: Option<oneshot::Sender<LaneFrame>>,
     release: mpsc::Receiver<()>,
     ticked: Option<oneshot::Sender<LaneFrame>>,
-}
-
-impl fmt::Debug for Gated {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("Gated")
-    }
 }
 
 impl Open for Gated {
