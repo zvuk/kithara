@@ -84,7 +84,7 @@ impl SignalAsset {
     pub const PROFILE_ALAC_SILENCE_TAIL: Self =
         Self::new("signal_profile_alac_silence_tail_44100_2ch_16bit", "m4a");
     /// Every asset the `/signal` route can serve.
-    pub const ALL: [Self; 76] = [
+    pub const ALL: [Self; 77] = [
         Self::PROFILE_FLAC_FLAC_192000_2CH_16BIT,
         Self::PROFILE_FLAC_FLAC_192000_2CH_24BIT,
         Self::PROFILE_FLAC_FLAC_22050_1CH_16BIT,
@@ -155,6 +155,7 @@ impl SignalAsset {
         Self::AAC_SINE440_60S_192K,
         Self::AAC_SINE440_60S_256K,
         Self::AAC_SINE440_60S_320K,
+        Self::MPEGTS_AAC_SAW_1S,
         Self::M4A_SAW_1S,
         Self::M4A_SINE440_60S,
         Self::M4A_SINE440_60S_128K,
@@ -173,6 +174,7 @@ impl SignalAsset {
     pub const M4A_SINE440_60S_192K: Self = Self::new("signal_m4a_sine440_60s_192k", "m4a");
     pub const M4A_SINE440_60S_256K: Self = Self::new("signal_m4a_sine440_60s_256k", "m4a");
     pub const M4A_SINE440_60S_320K: Self = Self::new("signal_m4a_sine440_60s_320k", "m4a");
+    pub const MPEGTS_AAC_SAW_1S: Self = Self::new("signal_mpegts_aac_saw_1s", "ts");
     pub const MP3_CLICKS126_12S: Self = Self::new("signal_mp3_clicks126_12s", "mp3");
     pub const MP3_CLICKS126_30S: Self = Self::new("signal_mp3_clicks126_30s", "mp3");
     pub const MP3_MONO_SINE440_60S: Self = Self::new("signal_mp3_mono_sine440_60s", "mp3");
