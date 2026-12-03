@@ -86,6 +86,39 @@ fn native_retarget_rejects_incompatible_cached_source_geometry(
     render_held(&mut renderer, &mut source, frames_to_render);
     let projection = renderer.projection.as_ref().expect("native cache");
     assert_eq!(projection.offset < projection.buffers[0].len(), continuous);
+    assert!(projection.feed.is_some());
+    assert!(projection.audible.is_some());
+    let channels = usize::from(spec.channels);
+    let cached = (projection.buffers[0].len() - projection.offset) / channels;
+    let (from, retained) = projection
+        .cached_span
+        .expect("actual native output geometry");
+    let consumed = projection.offset / channels - from;
+    let remaining = retained
+        .for_output_range(u64::try_from(consumed).expect("cache offset")..retained.output_frames())
+        .expect("retained native suffix");
+    let frontier = renderer
+        .rendered_source_end()
+        .expect("published PCM frontier");
+    assert_eq!(frontier.1, spec.sample_rate);
+    assert_eq!(
+        remaining.output_frames(),
+        u64::try_from(cached).expect("cached frames")
+    );
+    assert_eq!(remaining.start(), frontier.0);
+    if continuous {
+        assert!(
+            remaining.end() > frontier.0,
+            "native PCM extends past emitted output"
+        );
+    } else {
+        assert_eq!(remaining.end(), frontier.0);
+    }
+    assert!(
+        renderer
+            .can_continue_native(&renderer.trajectory)
+            .expect("the current law remains compatible")
+    );
     let curve = if continuous {
         SpeedCurve::Approach(
             ExponentialApproach::new(f64::from(0.6_f32), 1.9, 1.0)
@@ -103,6 +136,7 @@ fn native_retarget_rejects_incompatible_cached_source_geometry(
         "queued PCM from the old law cannot carry the new source geometry"
     );
     renderer.set_speed(curve, 1).expect("accepted retarget");
+    assert_eq!(renderer.rendered_source_end(), Some(frontier));
     assert!(
         renderer.transition_pending(),
         "incompatible queued output must retire"
