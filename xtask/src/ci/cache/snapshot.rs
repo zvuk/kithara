@@ -236,7 +236,10 @@ fn publish_sources(
         info!(%fingerprint, object, "dependency sources already published");
         return Ok(());
     }
-    let isolated = cargo::isolated_git_home(cargo_home)?;
+    let isolated = cargo::isolated_git_home(cargo_home, || {
+        child::check(Some(cancel))
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::Interrupted, error))
+    })?;
     let fetched = child::output(
         Command::new("cargo")
             .args(["fetch", "--locked", "--manifest-path", "Cargo.toml"])
@@ -247,6 +250,7 @@ fn publish_sources(
         None,
     )?;
     require_success(&fetched, "fetch locked dependency sources")?;
+    isolated.materialize(|command| child::output(command, Some(cancel), None))?;
     let archive = staged_archive(build)?;
     {
         let _sources = lock_sources(cargo_home, Some(cancel))?;

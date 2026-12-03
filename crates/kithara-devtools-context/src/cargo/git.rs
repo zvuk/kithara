@@ -1,0 +1,890 @@
+use std::{
+    collections::BTreeSet,
+    fs::{self, OpenOptions},
+    hash::{Hash, Hasher},
+    io,
+    path::{Path, PathBuf},
+    process::{Command, Output, Stdio},
+};
+
+use anyhow::{Context, Result, ensure};
+use rustc_stable_hash::StableSipHasher128;
+use url::{Position, Url};
+
+use crate::lock::FileLock;
+
+/// A temporary Cargo home whose Git writes are private and cached objects are borrowed.
+/// The shared mutation lease keeps borrowed stores alive until this home is dropped.
+pub struct GitHome {
+    directory: tempfile::TempDir,
+    shared: PathBuf,
+    _sources: FileLock,
+}
+
+impl GitHome {
+    /// Path passed to Cargo through `CARGO_HOME`.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        self.directory.path()
+    }
+
+    /// Seed a pinned source from an available checkout before starting Cargo.
+    /// The manifest URL and revision stay unchanged; an unavailable revision is a cache miss.
+    ///
+    /// # Errors
+    /// Returns an error for an invalid URL, unreadable repository, or failed private clone.
+    pub fn seed_source(&self, url: &Url, revision: &str, source: &Path) -> Result<()> {
+        let output = git()
+            .arg("-C")
+            .arg(source)
+            .args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
+            .arg(format!("{revision}^{{commit}}"))
+            .output()?;
+        if output.status.code() == Some(1) {
+            return Ok(());
+        }
+        require_git(output)?;
+        let name = source_ident(url)?;
+        ensure!(
+            !self.path().join("git/checkouts").join(&name).exists(),
+            "Git source seeding requires an unused private source"
+        );
+        let target = self.path().join("git/db").join(&name);
+        let cached = self.shared.join("git/db").join(name);
+        if target.exists() {
+            fs::remove_dir_all(&target).context("replace private Git source seed")?;
+        }
+        clone_source(
+            source,
+            &target,
+            is_database(&cached).then_some(cached.as_path()),
+        )
+    }
+
+    /// Retain checked-out Git sources and make their object stores self-contained for export.
+    /// `execute` owns process supervision and cancellation for the local Git commands.
+    ///
+    /// # Errors
+    /// Returns an error when source discovery, Git materialization, or private cleanup fails.
+    pub fn materialize<F>(&self, mut execute: F) -> Result<()>
+    where
+        F: FnMut(&mut Command) -> Result<Output>,
+    {
+        let groups = directories(&self.path().join("git/checkouts"))?;
+        if groups.is_empty() {
+            let git = self.path().join("git");
+            if git.exists() {
+                fs::remove_dir_all(git)?;
+            }
+            return Ok(());
+        }
+        let used: BTreeSet<_> = groups
+            .iter()
+            .filter_map(|path| path.file_name().map(ToOwned::to_owned))
+            .collect();
+        let databases = self.path().join("git/db");
+        for database in directories(&databases)? {
+            if !database.file_name().is_some_and(|name| used.contains(name)) {
+                fs::remove_dir_all(database)?;
+            }
+        }
+        let mut checkouts = Vec::new();
+        for group in groups {
+            let database = databases.join(group.file_name().context("Git source name")?);
+            for checkout in directories(&group)? {
+                let output = require_git(execute(
+                    git().arg("-C").arg(&checkout).args(["rev-parse", "HEAD"]),
+                )?)?;
+                let revision = String::from_utf8(output.stdout)?;
+                let revision = revision.trim();
+                require_git(execute(
+                    git()
+                        .arg("-C")
+                        .arg(&database)
+                        .arg("update-ref")
+                        .arg(format!("refs/commit/{revision}"))
+                        .arg(revision),
+                )?)?;
+                checkouts.push(checkout);
+            }
+        }
+        for repository in directories(&databases)?.into_iter().chain(checkouts) {
+            let output = require_git(execute(git().arg("-C").arg(&repository).args([
+                "rev-parse",
+                "--git-path",
+                "objects/info/alternates",
+            ]))?)?;
+            let alternates = repository.join(String::from_utf8(output.stdout)?.trim());
+            if alternates.try_exists()? {
+                ensure!(
+                    alternates
+                        .parent()
+                        .context("Git object directory")?
+                        .canonicalize()?
+                        .starts_with(self.path().canonicalize()?),
+                    "Git object references must belong to the private Cargo home"
+                );
+                require_git(execute(
+                    git()
+                        .arg("-C")
+                        .arg(&repository)
+                        .args(["repack", "-a", "-d"]),
+                )?)?;
+                fs::remove_file(alternates).context("detach private Git object references")?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Create a Cargo home with private Git repositories and shared registry/configuration data.
+/// Cached Git objects are borrowed under Cargo's shared mutation lease; automatic cleaning
+/// must stay disabled because usage metadata is private. The home stays beside `shared`
+/// to preserve relative configuration anchors. `check` permits cancellable lock waits.
+///
+/// # Errors
+/// Returns an error when the home, lease, links, or private Git source seeds cannot be created.
+pub fn isolated_git_home<F>(shared: &Path, mut check: F) -> Result<GitHome>
+where
+    F: FnMut() -> io::Result<()>,
+{
+    let shared = std::path::absolute(shared).context("resolve Cargo home")?;
+    let parent = shared.parent().context("Cargo home has no parent")?;
+    fs::create_dir_all(shared.join("registry")).context("create shared Cargo registry")?;
+    let directory = tempfile::Builder::new()
+        .prefix(".kithara-cargo-")
+        .tempdir_in(parent)
+        .context("create temporary Cargo home beside shared home")?;
+    for name in [
+        "registry",
+        ".package-cache",
+        ".package-cache-mutate",
+        "config.toml",
+        "config",
+        "credentials.toml",
+        "credentials",
+    ] {
+        let source = shared.join(name);
+        if name.starts_with(".package-cache") {
+            OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(&source)?;
+        } else if !source.try_exists()? {
+            continue;
+        }
+        let target = directory.path().join(name);
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&source, &target)
+            .with_context(|| format!("share Cargo home input {name}"))?;
+        #[cfg(windows)]
+        if name == "registry" {
+            std::os::windows::fs::symlink_dir(&source, &target)
+                .with_context(|| format!("share Cargo home input {name}"))?;
+        } else {
+            std::os::windows::fs::symlink_file(&source, &target)
+                .with_context(|| format!("share Cargo home input {name}"))?;
+        }
+    }
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(shared.join(".package-cache-mutate"))?;
+    let sources = FileLock::shared_with_check(file, "borrow Cargo Git sources", &mut check)?;
+    for source in directories(&shared.join("git/db"))? {
+        check()?;
+        if is_database(&source) {
+            clone_source(
+                &source,
+                &directory
+                    .path()
+                    .join("git/db")
+                    .join(source.file_name().context("Git source name")?),
+                None,
+            )?;
+        }
+    }
+    Ok(GitHome {
+        directory,
+        shared,
+        _sources: sources,
+    })
+}
+
+fn clone_source(source: &Path, target: &Path, reference: Option<&Path>) -> Result<()> {
+    let source = source.canonicalize().context("resolve local Git source")?;
+    fs::create_dir_all(target.parent().context("private Git database directory")?)?;
+    let mut command = git();
+    command.args([
+        "-c",
+        "protocol.allow=never",
+        "-c",
+        "protocol.file.allow=always",
+        "clone",
+        "--quiet",
+        "--mirror",
+        "--shared",
+        "--no-hardlinks",
+    ]);
+    if let Some(reference) = reference {
+        command.arg("--reference").arg(reference);
+    }
+    require_git(command.arg(&source).arg(target).output()?)?;
+    Ok(())
+}
+
+fn git() -> Command {
+    let mut command = Command::new("git");
+    command
+        .stdin(Stdio::null())
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_NO_LAZY_FETCH", "1");
+    for name in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_SHALLOW_FILE",
+    ] {
+        command.env_remove(name);
+    }
+    command
+}
+
+fn require_git(output: Output) -> Result<Output> {
+    ensure!(
+        output.status.success(),
+        "Git source cache: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(output)
+}
+
+fn directories(root: &Path) -> Result<Vec<PathBuf>> {
+    if !root.try_exists()? {
+        return Ok(Vec::new());
+    }
+    let mut result = fs::read_dir(root)?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<io::Result<Vec<_>>>()?;
+    result.retain(|path| path.is_dir());
+    result.sort();
+    Ok(result)
+}
+
+fn is_database(path: &Path) -> bool {
+    path.join("HEAD").is_file() && path.join("objects").is_dir()
+}
+
+/// Cargo's stable Git cache identity uses its canonical URL and a little-endian `SipHash`.
+fn source_ident(url: &Url) -> Result<String> {
+    let mut canonical = url.clone();
+    ensure!(
+        !canonical.cannot_be_a_base(),
+        "Git cache URL must be hierarchical"
+    );
+    if canonical.path().ends_with('/') {
+        canonical
+            .path_segments_mut()
+            .map_err(|()| anyhow::anyhow!("Git URL path"))?
+            .pop_if_empty();
+    }
+    if canonical.host_str() == Some("github.com") {
+        canonical = format!("https{}", &canonical[Position::AfterScheme..]).parse()?;
+        canonical.set_path(&canonical.path().to_lowercase());
+    }
+    if canonical.path().ends_with(".git") {
+        let last = canonical
+            .path_segments()
+            .and_then(Iterator::last)
+            .context("Git URL repository")?;
+        let name = last.strip_suffix(".git").context("Git suffix")?.to_owned();
+        canonical
+            .path_segments_mut()
+            .map_err(|()| anyhow::anyhow!("Git URL path"))?
+            .pop()
+            .push(&name);
+    }
+    let name = canonical
+        .path_segments()
+        .and_then(Iterator::last)
+        .filter(|name| !name.is_empty())
+        .unwrap_or("_empty");
+    let mut hasher = StableSipHasher128::new();
+    canonical.as_str().hash(&mut hasher);
+    Ok(format!(
+        "{name}-{:016x}",
+        Hasher::finish(&hasher).swap_bytes()
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{collections::BTreeMap, time::SystemTime};
+
+    use super::*;
+
+    fn run_git(root: &Path, arguments: &[&str]) -> Result<String> {
+        let output = require_git(git().arg("-C").arg(root).args(arguments).output()?)?;
+        Ok(String::from_utf8(output.stdout)?.trim().to_owned())
+    }
+
+    fn source_fixture(root: &Path) -> Result<PathBuf> {
+        let source = root.join("source");
+        fs::create_dir(&source)?;
+        fs::write(
+            source.join("Cargo.toml"),
+            "[package]\nname='cached-git-fixture'\nversion='0.1.0'\nedition='2021'\n[lib]\npath='lib.rs'\n",
+        )?;
+        fs::write(source.join("lib.rs"), "pub fn source() {}\n")?;
+        run_git(&source, &["init", "--quiet"])?;
+        run_git(&source, &["add", "."])?;
+        run_git(
+            &source,
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "commit",
+                "--quiet",
+                "-m",
+                "source",
+            ],
+        )?;
+        fs::write(source.join("second"), "second revision")?;
+        run_git(&source, &["add", "."])?;
+        run_git(
+            &source,
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "commit",
+                "--quiet",
+                "-m",
+                "second",
+            ],
+        )?;
+        Ok(source)
+    }
+
+    fn source_consumer(root: &Path, url: &Url, revision: &str) -> Result<PathBuf> {
+        let project = root.join("consumer");
+        fs::create_dir(&project)?;
+        fs::write(project.join("lib.rs"), "")?;
+        fs::write(
+            project.join("Cargo.toml"),
+            format!(
+                "[package]\nname='git-consumer'\nversion='0.0.0'\nedition='2021'\n[lib]\npath='lib.rs'\n[dependencies]\ncached-git-fixture={{git='{url}',rev='{revision}'}}\n"
+            ),
+        )?;
+        Ok(project)
+    }
+
+    #[test]
+    fn cache_identity_matches_cargo_and_canonical_github_urls() -> Result<()> {
+        assert_eq!(
+            source_ident(&Url::parse("https://example.invalid/reference.git")?)?,
+            "reference-aff6c482fefbfd60"
+        );
+        let expected = source_ident(&Url::parse("https://github.com/Owner/Repository")?)?;
+        for url in [
+            "https://github.com/owner/repository.git",
+            "git://github.com/OWNER/Repository/",
+            "https://github.com/Owner/Repository.git/",
+        ] {
+            assert_eq!(source_ident(&Url::parse(url)?)?, expected);
+        }
+        Ok(())
+    }
+
+    fn checkout_layout(root: &Path, original: &Path, layout: &str) -> Result<PathBuf> {
+        let source = root.join("checkout with spaces");
+        match layout {
+            "full" => {
+                require_git(
+                    git()
+                        .args(["clone", "--quiet"])
+                        .arg(original)
+                        .arg(&source)
+                        .output()?,
+                )?;
+            }
+            "shallow" => {
+                let url =
+                    Url::from_file_path(original).map_err(|()| anyhow::anyhow!("source URL"))?;
+                require_git(
+                    git()
+                        .args(["clone", "--quiet", "--depth", "1"])
+                        .arg(url.as_str())
+                        .arg(&source)
+                        .output()?,
+                )?;
+                assert!(source.join(".git/shallow").is_file());
+            }
+            "worktree" => {
+                run_git(
+                    original,
+                    &[
+                        "worktree",
+                        "add",
+                        "--detach",
+                        source.to_str().context("checkout path")?,
+                        "HEAD",
+                    ],
+                )?;
+                fs::write(source.join("worktree-only"), "detached commit")?;
+                run_git(&source, &["add", "."])?;
+                run_git(
+                    &source,
+                    &[
+                        "-c",
+                        "user.name=Fixture",
+                        "-c",
+                        "user.email=fixture@example.invalid",
+                        "commit",
+                        "--quiet",
+                        "-m",
+                        "detached",
+                    ],
+                )?;
+                assert!(source.join(".git").is_file());
+            }
+            "separate" => {
+                fs::rename(original, &source)?;
+                let gitdir = root.join("external gitdir");
+                run_git(
+                    &source,
+                    &[
+                        "init",
+                        "--quiet",
+                        "--separate-git-dir",
+                        gitdir.to_str().context("Git directory")?,
+                    ],
+                )?;
+                assert!(source.join(".git").is_file());
+            }
+            "submodule" => {
+                let parent = root.join("parent");
+                fs::create_dir(&parent)?;
+                run_git(&parent, &["init", "--quiet"])?;
+                run_git(
+                    &parent,
+                    &[
+                        "-c",
+                        "protocol.file.allow=always",
+                        "submodule",
+                        "add",
+                        "--quiet",
+                        original.to_str().context("source path")?,
+                        "module",
+                    ],
+                )?;
+                return Ok(parent.join("module"));
+            }
+            _ => anyhow::bail!("unknown fixture layout"),
+        }
+        Ok(source)
+    }
+
+    #[test]
+    fn checkout_object_seeds_support_native_git_layouts_without_transfer() -> Result<()> {
+        for layout in ["full", "shallow", "worktree", "separate", "submodule"] {
+            let root = tempfile::tempdir()?;
+            let original = source_fixture(root.path())?;
+            let source = checkout_layout(root.path(), &original, layout)?;
+            let revision = run_git(&source, &["rev-parse", "HEAD"])?;
+            fs::write(source.join("lib.rs"), "uncommitted working tree")?;
+            let common = source.join(run_git(&source, &["rev-parse", "--git-common-dir"])?);
+            let before = git_snapshot(&common)?;
+            let url = Url::parse("https://example.invalid/reference.git")?;
+            let project = source_consumer(root.path(), &url, &revision)?;
+            let home = isolated_git_home(&root.path().join("shared"), || Ok(()))?;
+            home.seed_source(&url, &revision, &source)?;
+            let output = lock_git_fixture(&project, home.path(), true)?;
+            assert!(
+                output.status.success(),
+                "{layout}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(git_snapshot(&common)?, before);
+            let lock = fs::read_to_string(project.join("Cargo.lock"))?;
+            assert!(lock.contains("git+https://example.invalid/reference.git"));
+            assert!(lock.contains(&revision));
+            let group = directories(&home.path().join("git/checkouts"))?
+                .pop()
+                .context("checkout group")?;
+            let checkout = directories(&group)?.pop().context("checkout revision")?;
+            assert_eq!(
+                fs::read_to_string(checkout.join("lib.rs"))?,
+                "pub fn source() {}\n"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn borrowed_sources_are_protected_until_the_private_home_drops() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let shared = root.path().join("shared");
+        let home = isolated_git_home(&shared, || Ok(()))?;
+        let mutation = shared.join(".package-cache-mutate");
+        assert!(matches!(
+            FileLock::try_exclusive(OpenOptions::new().read(true).write(true).open(&mutation)?),
+            Err(fs4::TryLockError::WouldBlock)
+        ));
+        drop(home);
+        let _writer =
+            FileLock::try_exclusive(OpenOptions::new().read(true).write(true).open(mutation)?)?;
+        Ok(())
+    }
+
+    #[test]
+    fn new_git_objects_are_fetched_only_into_the_private_home() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let source = source_fixture(root.path())?;
+        let url = Url::from_file_path(&source).map_err(|()| anyhow::anyhow!("source URL"))?;
+        let revision = run_git(&source, &["rev-parse", "HEAD"])?;
+        let project = source_consumer(root.path(), &url, &revision)?;
+        let shared = root.path().join("shared");
+        let output = lock_git_fixture(&project, &shared, false)?;
+        ensure!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        fs::write(source.join("new-object"), "private fetch")?;
+        run_git(&source, &["add", "."])?;
+        run_git(
+            &source,
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "commit",
+                "--quiet",
+                "-m",
+                "new source",
+            ],
+        )?;
+        let next = run_git(&source, &["rev-parse", "HEAD"])?;
+        let manifest = fs::read_to_string(project.join("Cargo.toml"))?.replace(&revision, &next);
+        fs::write(project.join("Cargo.toml"), manifest)?;
+        fs::remove_file(project.join("Cargo.lock"))?;
+        let before = git_snapshot(&shared.join("git"))?;
+        let home = isolated_git_home(&shared, || Ok(()))?;
+        let output = lock_git_fixture(&project, home.path(), false)?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(git_snapshot(&shared.join("git"))?, before);
+        assert!(fs::read_to_string(project.join("Cargo.lock"))?.contains(&next));
+        Ok(())
+    }
+
+    #[test]
+    fn cancelled_source_borrow_removes_its_private_home() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let shared = root.path().join("shared");
+        fs::create_dir(&shared)?;
+        let _writer = FileLock::try_exclusive(
+            OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(shared.join(".package-cache-mutate"))?,
+        )?;
+        let error = isolated_git_home(&shared, || Err(io::Error::from(io::ErrorKind::Interrupted)))
+            .err()
+            .context("cancelled borrow")?;
+        assert_eq!(
+            error
+                .downcast_ref::<io::Error>()
+                .context("cancellation error")?
+                .kind(),
+            io::ErrorKind::Interrupted
+        );
+        assert_eq!(fs::read_dir(root.path())?.count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn exported_sources_remain_portable_after_borrowed_objects_disappear() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let source = source_fixture(root.path())?;
+        let revision = run_git(&source, &["rev-parse", "HEAD"])?;
+        let url = Url::from_file_path(&source).map_err(|()| anyhow::anyhow!("source URL"))?;
+        let project = source_consumer(root.path(), &url, &revision)?;
+        let shared = root.path().join("shared");
+        let output = lock_git_fixture(&project, &shared, false)?;
+        ensure!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        clone_source(&source, &shared.join("git/db/unused"), None)?;
+        let before = git_snapshot(&shared.join("git"))?;
+        let home = isolated_git_home(&shared, || Ok(()))?;
+        let output = lock_git_fixture(&project, home.path(), true)?;
+        ensure!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        home.materialize(|command| Ok(command.output()?))?;
+        assert!(!home.path().join("git/db/unused").exists());
+        assert_eq!(git_snapshot(&shared.join("git"))?, before);
+        let moved = root.path().join("moved");
+        fs::create_dir(&moved)?;
+        fs::rename(home.path().join("git"), moved.join("git"))?;
+        fs::remove_dir_all(shared.join("git"))?;
+        fs::remove_dir_all(&source)?;
+        fs::remove_file(project.join("Cargo.lock"))?;
+        let output = lock_git_fixture(&project, &moved, true)?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(())
+    }
+
+    type GitSnapshot = BTreeMap<PathBuf, (Vec<u8>, SystemTime)>;
+
+    fn git_snapshot(root: &Path) -> Result<GitSnapshot> {
+        let mut files = BTreeMap::new();
+        let mut directories = vec![root.to_path_buf()];
+        while let Some(directory) = directories.pop() {
+            for entry in fs::read_dir(directory)? {
+                let entry = entry?;
+                if entry.file_type()?.is_dir() {
+                    directories.push(entry.path());
+                } else {
+                    files.insert(
+                        entry.path().strip_prefix(root)?.to_path_buf(),
+                        (fs::read(entry.path())?, entry.metadata()?.modified()?),
+                    );
+                }
+            }
+        }
+        Ok(files)
+    }
+
+    fn lock_git_fixture(project: &Path, home: &Path, offline: bool) -> Result<Output> {
+        Ok(Command::new("cargo")
+            .arg("generate-lockfile")
+            .current_dir(project)
+            .env("CARGO_HOME", home)
+            .env("CARGO_CACHE_AUTO_CLEAN_FREQUENCY", "never")
+            .env("CARGO_NET_GIT_FETCH_WITH_CLI", "true")
+            .env("CARGO_NET_OFFLINE", offline.to_string())
+            .output()?)
+    }
+
+    #[test]
+    fn isolated_git_homes_reuse_cached_objects_without_mutating_shared_git() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let source = root.path().join("source");
+        fs::create_dir(&source)?;
+        fs::write(
+            source.join("Cargo.toml"),
+            "[package]\nname='cached-git-fixture'\nversion='0.1.0'\nedition='2021'\n[lib]\npath='lib.rs'\n",
+        )?;
+        fs::write(source.join("lib.rs"), "pub fn source() {}\n")?;
+        for arguments in [
+            vec!["init", "--quiet"],
+            vec!["add", "."],
+            vec![
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "commit",
+                "--quiet",
+                "-m",
+                "source",
+            ],
+        ] {
+            let output = Command::new("git")
+                .arg("-C")
+                .arg(&source)
+                .args(arguments)
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .output()?;
+            ensure!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        let revision = Command::new("git")
+            .arg("-C")
+            .arg(&source)
+            .args(["rev-parse", "HEAD"])
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .output()?;
+        ensure!(revision.status.success());
+        let revision = String::from_utf8(revision.stdout)?;
+        let url = Url::from_file_path(&source).map_err(|()| anyhow::anyhow!("fixture URL"))?;
+        let project = root.path().join("consumer");
+        fs::create_dir(&project)?;
+        fs::write(project.join("lib.rs"), "")?;
+        fs::write(
+            project.join("Cargo.toml"),
+            format!(
+                "[package]\nname='git-consumer'\nversion='0.0.0'\nedition='2021'\n[lib]\npath='lib.rs'\n[dependencies]\ncached-git-fixture={{git='{url}',rev='{}'}}\n",
+                revision.trim()
+            ),
+        )?;
+        let shared = root.path().join("shared");
+        let prepared = lock_git_fixture(&project, &shared, false)?;
+        ensure!(
+            prepared.status.success(),
+            "{}",
+            String::from_utf8_lossy(&prepared.stderr)
+        );
+        fs::remove_dir_all(&source)?;
+        fs::remove_file(project.join("Cargo.lock"))?;
+        let before = git_snapshot(&shared.join("git"))?;
+        let private = isolated_git_home(&shared, || Ok(()))?;
+        let output = lock_git_fixture(&project, private.path(), true)?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(git_snapshot(&shared.join("git"))?, before);
+        assert!(fs::read_to_string(project.join("Cargo.lock"))?.contains("git+file://"));
+        assert!(private.path().join("git/checkouts").is_dir());
+        Ok(())
+    }
+
+    #[test]
+    fn isolated_git_homes_share_registry_and_locks_but_drop_private_state() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let shared = root.path().join("shared");
+        fs::create_dir_all(shared.join("registry/cache"))?;
+        fs::write(shared.join("registry/cache/kept.crate"), "cached source")?;
+        fs::write(shared.join("config.toml"), "[net]\noffline = true\n")?;
+        fs::write(shared.join("credentials.toml"), "private credentials")?;
+        fs::write(shared.join(".global-cache"), "shared usage metadata")?;
+
+        let private = isolated_git_home(&shared, || Ok(()))?;
+        let private_path = private.path().to_path_buf();
+        assert_eq!(private.path().parent(), shared.parent());
+        for name in ["registry", "config.toml", "credentials.toml"] {
+            assert!(same_file::is_same_file(
+                shared.join(name),
+                private.path().join(name)
+            )?);
+        }
+        for name in [".package-cache", ".package-cache-mutate"] {
+            let _reader = FileLock::try_shared(
+                OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(shared.join(name))?,
+            )?;
+            assert!(matches!(
+                FileLock::try_exclusive(
+                    OpenOptions::new()
+                        .read(true)
+                        .write(true)
+                        .open(private.path().join(name))?
+                ),
+                Err(fs4::TryLockError::WouldBlock)
+            ));
+        }
+        assert!(!private.path().join(".global-cache").exists());
+        fs::create_dir_all(private.path().join("git/checkouts/ephemeral"))?;
+        fs::write(
+            private.path().join(".global-cache"),
+            "private usage metadata",
+        )?;
+        drop(private);
+
+        assert!(!private_path.exists());
+        assert!(!shared.join("git").exists());
+        assert_eq!(
+            fs::read_to_string(shared.join(".global-cache"))?,
+            "shared usage metadata"
+        );
+        assert_eq!(
+            fs::read_to_string(shared.join("registry/cache/kept.crate"))?,
+            "cached source"
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    fn cargo_target_directory(project: &Path, home: &Path) -> Result<PathBuf> {
+        Ok(cargo_metadata::MetadataCommand::new()
+            .current_dir(project)
+            .env("CARGO_HOME", home.as_os_str())
+            .env("CARGO_CACHE_AUTO_CLEAN_FREQUENCY", "never")
+            .env_remove("CARGO_TARGET_DIR")
+            .env_remove("CARGO_BUILD_TARGET_DIR")
+            .other_options(vec!["--offline".to_owned()])
+            .no_deps()
+            .exec()?
+            .target_directory
+            .into_std_path_buf())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn isolated_git_homes_preserve_config_anchors_and_workspace_precedence() -> Result<()> {
+        for name in ["config.toml", "config"] {
+            for symbolic in [false, true] {
+                let root = tempfile::tempdir()?;
+                let physical = root.path().join("physical/home");
+                fs::create_dir_all(&physical)?;
+                let shared = if symbolic {
+                    let logical = root.path().join("logical/home");
+                    fs::create_dir_all(logical.parent().context("logical home parent")?)?;
+                    std::os::unix::fs::symlink(&physical, &logical)?;
+                    logical
+                } else {
+                    physical
+                };
+                fs::write(
+                    shared.join(name),
+                    "[build]\ntarget-dir = 'relative-target'\n",
+                )?;
+                let project = root.path().join("project");
+                fs::create_dir(&project)?;
+                fs::write(
+                    project.join("Cargo.toml"),
+                    "[package]\nname = 'home-anchor'\nversion = '0.1.0'\nedition = '2021'\n[lib]\npath = 'lib.rs'\n",
+                )?;
+                fs::write(project.join("lib.rs"), "")?;
+                let private = isolated_git_home(&shared, || Ok(()))?;
+                let baseline = cargo_target_directory(&project, &shared)?;
+                assert!(baseline.ends_with("relative-target"));
+                assert_eq!(cargo_target_directory(&project, private.path())?, baseline);
+
+                fs::create_dir(project.join(".cargo"))?;
+                fs::write(
+                    project.join(".cargo/config.toml"),
+                    "[build]\ntarget-dir = 'workspace-target'\n",
+                )?;
+                let baseline = cargo_target_directory(&project, &shared)?;
+                assert!(baseline.ends_with("workspace-target"));
+                assert_eq!(cargo_target_directory(&project, private.path())?, baseline);
+            }
+        }
+        Ok(())
+    }
+}

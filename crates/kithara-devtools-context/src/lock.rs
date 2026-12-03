@@ -101,7 +101,18 @@ impl FileLock {
     ///
     /// When the lock cannot be taken.
     pub fn shared(file: File, subject: &str) -> io::Result<Self> {
-        Self::take_shared(file, subject, None)
+        Self::take_shared(file, subject, None, || Ok(()))
+    }
+
+    /// Takes a shared lock while `check` permits waiting.
+    ///
+    /// # Errors
+    /// Returns checkpoint errors unchanged, or an error taking the lock.
+    pub fn shared_with_check<F>(file: File, subject: &str, check: F) -> io::Result<Self>
+    where
+        F: FnMut() -> io::Result<()>,
+    {
+        Self::take_shared(file, subject, None, check)
     }
 
     /// Takes `file`'s shared lock like [`Self::shared`], giving up at
@@ -112,16 +123,24 @@ impl FileLock {
     /// [`io::ErrorKind::TimedOut`] when an exclusive holder still has the
     /// file at `deadline`; otherwise when the lock cannot be taken.
     pub fn shared_until(file: File, subject: &str, deadline: Instant) -> io::Result<Self> {
-        Self::take_shared(file, subject, Some(deadline))
+        Self::take_shared(file, subject, Some(deadline), || Ok(()))
     }
 
-    fn take_shared(file: File, subject: &str, deadline: Option<Instant>) -> io::Result<Self> {
+    fn take_shared<F>(
+        file: File,
+        subject: &str,
+        deadline: Option<Instant>,
+        check: F,
+    ) -> io::Result<Self>
+    where
+        F: FnMut() -> io::Result<()>,
+    {
         acquire(
             &file,
             subject,
             <File as FileExt>::try_lock_shared,
             deadline,
-            || Ok(()),
+            check,
         )?;
         if let Err(error) = clear_record(&file) {
             warn!("took {subject}, but a dead holder's record stays in its lock file: {error}");
