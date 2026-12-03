@@ -44,9 +44,14 @@ where
         let Some(target) = self.target else {
             return Ok(());
         };
-        // A seated replacement has already exchanged its slot's receiver;
-        // only the seat's own receipt settles that ownership.
-        if target.seated() {
+        // A seat exchanging the current receiver waits for its own receipt.
+        if target.seated()
+            && let Some(current) = self.current_track()
+            && let Some(incoming) = self
+                .incoming_index(target.to)
+                .and_then(|index| self.active.get(index))
+            && current.snapshot().as_ref().slot == Some(incoming.slot)
+        {
             return Err(QueueError::NotReady(target.to));
         }
         let consumed = target.auto

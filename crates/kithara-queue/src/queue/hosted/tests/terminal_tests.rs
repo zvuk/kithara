@@ -1395,3 +1395,101 @@ fn a_seek_waits_for_a_submitted_paused_replacement_seat(#[case] submitted: bool)
         "only an unsubmitted replacement yields to the seek: {result:?}"
     );
 }
+
+#[kithara::test]
+#[case::unheld(None)]
+#[case::another_current_slot(Some(Slot::new(1)))]
+#[case::same_current_slot(Some(Slot::new(0)))]
+fn a_submitted_paused_seat_only_blocks_cancellation_of_its_current_slot(
+    #[case] current_slot: Option<Slot>,
+) {
+    use super::super::super::types::{Continuation, Target};
+
+    let (mut queue, _, current) = selected_second();
+    queue.active.remove(0);
+    let active = queue.active.get_mut(0).expect("the current receiver");
+    if let Some(slot) = current_slot {
+        active.slot = slot;
+        active.track.0.slot = Some(slot);
+    } else {
+        active.role = Role::Leaving;
+        active.track.0.status = PlayerTrackStatus::Released;
+        queue.current = None;
+    }
+    let incoming = TrackId::allocate();
+    let slot = Slot::new(0);
+    queue.tracks.records_mut().push(TrackRecord::new(
+        incoming,
+        "incoming".to_owned(),
+        TrackSource::from("https://example.com/incoming.mp3"),
+        kithara_play::Position::ZERO,
+    ));
+    queue.tracks.set_status(incoming, TrackStatus::Loaded);
+    let track = queue
+        .config
+        .factory
+        .track(PlayerConfig {
+            item: incoming,
+            slot: Some(slot),
+            settings: TrackSettings::default(),
+        })
+        .expect("the incoming receiver");
+    queue.active.stage(Active {
+        item: incoming,
+        slot,
+        track,
+        role: Role::Incoming,
+        load: None,
+    });
+    queue.target = Some(Target {
+        to: incoming,
+        bound: None,
+        settings: CrossfadeSettings::default(),
+        transition: Transition::None,
+        reason: if current_slot.is_some() {
+            crate::AdvanceReason::UserSelect
+        } else {
+            crate::AdvanceReason::InitialLoad
+        },
+        playing: false,
+        auto: false,
+        stale: None,
+        continued: Some(Continuation::Seat(fixture_seq())),
+        repeat: None,
+        chained: false,
+    });
+    let (mut deck, _deck_inbox) = channel(ChannelConfig::builder().build());
+    let (mut dispatcher, _dispatcher_inbox) = channel(ChannelConfig::builder().build());
+    let protected = current_slot == Some(slot);
+
+    let result = queue.remove_entry(incoming, None, &mut Outbox::new(&mut deck, &mut dispatcher));
+
+    if protected {
+        assert!(matches!(result, Err(QueueError::NotReady(id)) if id == incoming));
+    } else {
+        result.expect("a seat that does not replace the current receiver can be retired");
+    }
+    assert_eq!(queue.current, current_slot.map(|_| current));
+    assert_eq!(queue.target.is_some(), protected);
+    assert_eq!(
+        queue
+            .tracks
+            .records()
+            .iter()
+            .any(|record| record.id == incoming),
+        protected
+    );
+    let retained = queue
+        .active
+        .iter()
+        .find(|active| active.item == incoming)
+        .expect("the player retains its receiver until its receipt");
+    assert_eq!(
+        retained.role,
+        if protected {
+            Role::Incoming
+        } else {
+            Role::Leaving
+        }
+    );
+}
