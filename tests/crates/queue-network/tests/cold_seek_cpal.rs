@@ -16,7 +16,9 @@ use kithara::{
     queue::{Queue, QueueConfig, QueueControl, QueueEvent, TrackSource, TrackStatus, Transition},
 };
 use kithara_command::When;
-use kithara_integration_tests::{event::TestEvent, kithara, offline::QueueTicker};
+use kithara_integration_tests::{
+    event::TestEvent, kithara, offline::QueueTicker, test_server::TestServerHelper,
+};
 use kithara_test_utils::{off_thread::OffThread, temp_dir};
 
 use crate::bufpool_ext::{TestPools, pools};
@@ -75,16 +77,9 @@ async fn wait_for_position_at_least(
     ))
 }
 
-/// Real-network reproduction against silvercomet's HLS — the exact
-/// track the user seeks on in the GUI demo. Uses the production app
-/// pipeline (cpal backend, shared Downloader, cold cache dir) with
-/// only the iced window stripped off.
-///
-/// This is the test that actually matters: all synthetic packaged-ladder
-/// scenarios pass cleanly, but the user reports a hang on silvercomet.
-/// If this test reproduces, we have a live repro that points at
-/// silvercomet-specific HTTP / format behaviour rather than anything in
-/// the kithara pipeline abstract.
+/// Cold-cache seeks through the production cpal queue using the prepared
+/// decrypted Zvuk ladder. Cold fixture preparation needs production credentials;
+/// playback itself uses the shared local HTTP server.
 #[kithara::test(
     tracing("kithara_queue=info,kithara_audio=info,kithara_hls=debug,kithara_stream=info"),
     tokio,
@@ -94,15 +89,16 @@ async fn wait_for_position_at_least(
 #[case::symphonia(platform = not(android), DecoderBackend::Symphonia)]
 #[case::apple(platform = apple, DecoderBackend::Apple)]
 #[case::android(platform = android, DecoderBackend::Android)]
-async fn cpal_cold_seek_silvercomet_hls(#[case] backend: DecoderBackend) {
+async fn cpal_cold_seek_catalogue_hls(#[case] backend: DecoderBackend) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     kithara_integration_tests::apple_warmup::warm_if_apple(backend);
 
-    const URL: &str = "https://stream.silvercomet.top/hls/master.m3u8";
+    let server = TestServerHelper::new().await;
+    let url = server.asset("hls-zvuk-112355726/master.m3u8");
 
     let temp = temp_dir();
     let store = kithara_integration_tests::disk_asset_store(temp.path());
-    let net = NetOptions::builder().is_insecure(true).build();
+    let net = NetOptions::default();
     let downloader = Downloader::new(
         DownloaderConfig::for_client(HttpClient::new(net, pools(), CancelToken::never()))
             .runtime(kithara::platform::tokio::runtime::Handle::current())
@@ -135,22 +131,23 @@ async fn cpal_cold_seek_silvercomet_hls(#[case] backend: DecoderBackend) {
     let queue_for_tick = queue.clone();
     let mut tick_handle = QueueTicker::spawn(queue_for_tick, Duration::from_millis(16));
 
-    let cfg = ResourceConfig::for_src(ResourceSrc::parse(URL).expect("valid silvercomet URL"))
-        .downloader(downloader.clone())
-        .store(store)
-        .decoder(
-            kithara::audio::AudioDecoderConfig::builder()
-                .backend(backend)
-                .build(),
-        )
-        .build();
+    let cfg =
+        ResourceConfig::for_src(ResourceSrc::parse(url.as_str()).expect("valid catalogue URL"))
+            .downloader(downloader.clone())
+            .store(store)
+            .decoder(
+                kithara::audio::AudioDecoderConfig::builder()
+                    .backend(backend)
+                    .build(),
+            )
+            .build();
     let source = TrackSource::Config(Box::new(cfg));
 
     let mut rx = queue.subscribe();
     let id = owner
         .call(move |(q, _)| q.append(source))
         .await
-        .expect("append silvercomet HLS track");
+        .expect("append catalogue HLS track");
     wait_for_status(
         &mut rx,
         &queue,
@@ -159,7 +156,7 @@ async fn cpal_cold_seek_silvercomet_hls(#[case] backend: DecoderBackend) {
         Duration::from_secs(30),
     )
     .await
-    .unwrap_or_else(|e| panic!("silvercomet track load failed: {e}"));
+    .unwrap_or_else(|e| panic!("catalogue track load failed: {e}"));
 
     owner
         .call(move |(q, _)| q.select(id, Transition::None))
@@ -169,12 +166,12 @@ async fn cpal_cold_seek_silvercomet_hls(#[case] backend: DecoderBackend) {
 
     let pos_before = wait_for_position_at_least(&queue, 2.0, Duration::from_secs(45))
         .await
-        .expect("silvercomet track never played past 2s");
-    eprintln!("[silvercomet] pre-seek pos={pos_before:.3}s");
+        .expect("catalogue track never played past 2s");
+    eprintln!("[catalogue] pre-seek pos={pos_before:.3}s");
 
     let duration = queue.duration_seconds().unwrap_or(240.0);
     let seek_target = duration * 0.5;
-    eprintln!("[silvercomet] duration={duration:.1}s, seeking to {seek_target:.1}s (50%)");
+    eprintln!("[catalogue] duration={duration:.1}s, seeking to {seek_target:.1}s (50%)");
     owner
         .call(move |(q, _)| q.seek(seek_target))
         .await
@@ -195,7 +192,7 @@ async fn cpal_cold_seek_silvercomet_hls(#[case] backend: DecoderBackend) {
         }
         if last_pos_log.elapsed() >= Duration::from_secs(5) {
             eprintln!(
-                "[silvercomet] still observing: pos={:?} target={seek_target:.2}s",
+                "[catalogue] still observing: pos={:?} target={seek_target:.2}s",
                 queue.position_seconds()
             );
             last_pos_log = Instant::now();
@@ -206,20 +203,20 @@ async fn cpal_cold_seek_silvercomet_hls(#[case] backend: DecoderBackend) {
     if tick_handle.is_finished() {
         match tick_handle.join().await {
             Ok(()) => panic!("tick task exited without panic"),
-            Err(e) => panic!("SEEK HANG REPRODUCED on silvercomet: {e}"),
+            Err(e) => panic!("SEEK HANG REPRODUCED on catalogue: {e}"),
         }
     }
 
     assert!(
         confirmed,
-        "silvercomet cold seek to {seek_target:.2}s never advanced past target \
+        "catalogue cold seek to {seek_target:.2}s never advanced past target \
          over 90 s (pos_before={pos_before:.2}, last={:?}) — ETERNAL FREEZE",
         queue.position_seconds(),
     );
 
     let backward_target = duration * 0.25;
     eprintln!(
-        "[silvercomet] backward seek: from {:?} to {backward_target:.1}s (25%)",
+        "[catalogue] backward seek: from {:?} to {backward_target:.1}s (25%)",
         queue.position_seconds()
     );
     owner
@@ -242,7 +239,7 @@ async fn cpal_cold_seek_silvercomet_hls(#[case] backend: DecoderBackend) {
         }
         if last_pos_log.elapsed() >= Duration::from_secs(5) {
             eprintln!(
-                "[silvercomet] backward observing: pos={:?} target={backward_target:.2}s",
+                "[catalogue] backward observing: pos={:?} target={backward_target:.2}s",
                 queue.position_seconds()
             );
             last_pos_log = Instant::now();
@@ -253,13 +250,13 @@ async fn cpal_cold_seek_silvercomet_hls(#[case] backend: DecoderBackend) {
     if tick_handle.is_finished() {
         match tick_handle.join().await {
             Ok(()) => panic!("tick task exited without panic"),
-            Err(e) => panic!("BACKWARD SEEK HANG REPRODUCED on silvercomet: {e}"),
+            Err(e) => panic!("BACKWARD SEEK HANG REPRODUCED on catalogue: {e}"),
         }
     }
 
     assert!(
         backward_confirmed,
-        "silvercomet backward seek to {backward_target:.2}s never landed in range \
+        "catalogue backward seek to {backward_target:.2}s never landed in range \
          (last={:?}) — BACKWARD SEEK FREEZE",
         queue.position_seconds(),
     );

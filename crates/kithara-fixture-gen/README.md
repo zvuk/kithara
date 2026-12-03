@@ -20,6 +20,19 @@ the shared store, and writes the accessors `kithara-test-fixtures` compiles.
 It is only ever a build dependency, which keeps the encoders, the analysers and
 the HTTP client out of every target build.
 
+Catalogue tracks are acquired from Zvuk on a cache miss. Progressive MP3 files
+are stored unchanged; lossless FLAC-in-MP4 is verified and unwrapped without
+re-encoding, then verified again as raw FLAC. The 48 kHz variants are derived
+locally through the workspace resampler. Real-track HLS retains separate
+playlists, init segments, media segments and keys; its plain variant is derived
+from the encrypted snapshot. Synthetic streams and tones are built locally.
+
+Cold catalogue preparation uses `KITHARA_DRM_PROD_AUTH_TOKEN` and
+`KITHARA_DRM_PROD_SP_ZV_TOKEN` for GraphQL and keyserver access, plus
+`KITHARA_DRM_PROD_KEY` to process encrypted keyserver answers. Cached entries
+need neither network nor credentials. Missing credentials report an unavailable
+optional asset; they do not select a replacement source.
+
 A build reuses every entry the store already holds.
 `KITHARA_FIXTURE_REFRESH` overrides that reuse for one build: `all` rebuilds the
 whole revision, and a comma-separated list rebuilds only what it names: an
@@ -28,8 +41,8 @@ every case it registers. Every asset derived from a selected one is rebuilt with
 it, so the cache never holds a dependent that disagrees with its source. A name no
 enabled family registers is reported as a build warning, not an error: the asset
 set follows the enabled families, so one selection is read by builds that
-register different halves of it. Fetching families are never selected: without
-hydration they cannot be produced again, so the store keeps what it holds.
+register different halves of it. When remote hydration is disabled, fetching
+families retain their cached entries even when selected for refresh.
 
 ## Usage
 
