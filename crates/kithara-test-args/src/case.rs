@@ -8,6 +8,7 @@ use syn::{
 
 use crate::{
     PlatformEntry,
+    args::TestArgs,
     platform::{parse_feature, parse_platform},
 };
 
@@ -17,7 +18,8 @@ use crate::{
 /// selects target variants for this case. A selector is a platform name or
 /// `not(<name>)`. Options after `;`: `cfg(<predicate>)` compiles the case only
 /// where the predicate holds, `ignore(<predicate>, "<reason>")` ignores it
-/// there, and `miri` selects the case for Miri. Predicates are `cfg` predicates where `apple`,
+/// there, `timeout(<budget>)` replaces the test budget, and `miri` selects
+/// the case for Miri. Predicates are `cfg` predicates where `apple`,
 /// `android`, `wasm` and `flash` name the platform targets and the crate's
 /// `flash` feature.
 #[derive(Default, fieldwork::Fieldwork)]
@@ -28,6 +30,7 @@ pub struct CaseArgs {
     values: Vec<Expr>,
     cfg: Option<TokenStream>,
     ignore: Option<(TokenStream, LitStr)>,
+    timeout: Option<Ident>,
     #[field(get(copy))]
     miri: bool,
 }
@@ -113,6 +116,14 @@ impl CaseArgs {
         match option.to_string().as_str() {
             "cfg" => self.parse_cfg_option(input),
             "ignore" => self.parse_ignore_option(input),
+            "timeout" => {
+                let content;
+                syn::parenthesized!(content in input);
+                Ok(self
+                    .timeout
+                    .replace(TestArgs::parse_budget(&content)?)
+                    .is_some())
+            }
             "miri" => Ok(std::mem::replace(&mut self.miri, true)),
             other => Err(Error::new(
                 option.span(),
@@ -185,5 +196,27 @@ fn predicate(meta: &Meta) -> syn::Result<TokenStream> {
             &list.path,
             "expected `not`, `any` or `all`",
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CaseArgs;
+
+    #[test]
+    fn case_timeout_accepts_tiers_and_rejects_literals_or_duplicates() -> syn::Result<()> {
+        let case = syn::parse_str::<CaseArgs>("1; timeout(Long)")?;
+        assert_eq!(
+            case.timeout().map(ToString::to_string).as_deref(),
+            Some("Long")
+        );
+        for invalid in [
+            "1; timeout(Duration::from_secs(5))",
+            "1; timeout(Short)",
+            "1; timeout(Long), timeout(Heavy)",
+        ] {
+            assert!(syn::parse_str::<CaseArgs>(invalid).is_err(), "{invalid}");
+        }
+        Ok(())
     }
 }

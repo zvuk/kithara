@@ -1,14 +1,22 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ffi::OsStr,
     fs,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::Command,
 };
 
+use kithara_test_args::{CaseArgs, TestArgs};
+use kithara_test_utils::TestBudget;
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
+use quote::quote;
 use serde_yaml_ng::{Mapping, Value};
 use syn::{
-    BinOp, Expr, ItemConst, Meta, Stmt, Token, parse::Parser, punctuated::Punctuated, visit::Visit,
+    Attribute, BinOp, Expr, ImplItemFn, Item, ItemConst, ItemFn, ItemMod, Meta, Stmt, Token,
+    TraitItemFn,
+    parse::Parser,
+    punctuated::Punctuated,
+    visit::{self, Visit},
 };
 
 const STRESS_RAW_DIR: &str = "${{ runner.temp }}/kithara-stress/raw";
@@ -1749,6 +1757,366 @@ fn stress_profile_records_failures_with_a_dump_aware_outer_backstop() {
     assert_eq!(junit["store-failure-output"].as_bool(), Some(true));
 }
 
+struct TimeoutObservation {
+    expression: Expr,
+    is_ignored: bool,
+    allows_network: bool,
+    named_only: bool,
+}
+
+#[derive(Clone, Copy)]
+struct ObservationContext {
+    is_ignored: bool,
+    allows_network: bool,
+}
+
+struct ObservationSink<'a> {
+    path: &'a Path,
+    observations: &'a mut Vec<TimeoutObservation>,
+    problems: &'a mut Vec<String>,
+}
+
+impl ObservationSink<'_> {
+    fn push(&mut self, expression: Expr, context: ObservationContext, named_only: bool) {
+        self.observations.push(TimeoutObservation {
+            expression,
+            is_ignored: context.is_ignored,
+            allows_network: context.allows_network,
+            named_only,
+        });
+    }
+}
+
+#[cfg(test)]
+fn budget_seconds(expression: &Expr, path: &Path) -> Option<u64> {
+    budget_seconds_in(expression, path, false, false, true, &BTreeMap::new())
+}
+
+fn budget_seconds_for(
+    observation: &TimeoutObservation,
+    path: &Path,
+    constants: &BTreeMap<String, u64>,
+) -> Option<u64> {
+    budget_seconds_in(
+        &observation.expression,
+        path,
+        observation.is_ignored,
+        observation.allows_network,
+        observation.named_only,
+        constants,
+    )
+}
+
+fn budget_seconds_in(
+    expression: &Expr,
+    path: &Path,
+    is_ignored: bool,
+    allows_network: bool,
+    named_only: bool,
+    constants: &BTreeMap<String, u64>,
+) -> Option<u64> {
+    if matches!(expression, Expr::Path(path) if path.path.is_ident("Network"))
+        && !is_ignored
+        && !allows_network
+        && !live_or_hand_run_target(path)
+    {
+        return None;
+    }
+    if named_only {
+        named_budget_seconds(expression)
+    } else {
+        timeout_seconds(expression, constants)
+    }
+}
+
+fn live_or_hand_run_target(path: &Path) -> bool {
+    if file_requires_webcodecs_feature(path) {
+        return true;
+    }
+    let Some((manifest_dir, manifest)) = find_crate_manifest(path) else {
+        return false;
+    };
+    let Ok(relative) = path.strip_prefix(&manifest_dir) else {
+        return false;
+    };
+    manifest_allows_network(&manifest_dir, &manifest, relative, path)
+}
+
+fn find_crate_manifest(path: &Path) -> Option<(PathBuf, toml::Value)> {
+    let mut directory = path.parent().map(Path::to_path_buf)?;
+    loop {
+        let manifest_path = directory.join("Cargo.toml");
+        if manifest_path.is_file() {
+            let source = fs::read_to_string(manifest_path).ok()?;
+            let manifest = toml::from_str::<toml::Value>(&source).ok()?;
+            return Some((directory, manifest));
+        }
+        if !directory.pop() {
+            return None;
+        }
+    }
+}
+
+fn manifest_allows_network(
+    manifest_dir: &Path,
+    manifest: &toml::Value,
+    relative: &Path,
+    path: &Path,
+) -> bool {
+    let wanted = normalize_path(path);
+    let has_network_test = manifest
+        .get("test")
+        .and_then(toml::Value::as_array)
+        .is_some_and(|targets| {
+            targets.iter().any(|target| {
+                is_network_test_target(target)
+                    && target_file_path(target).is_some_and(|target_rel| {
+                        target_rel == relative
+                            || file_reaches_submodule(
+                                &manifest_dir.join(target_rel),
+                                None,
+                                true,
+                                &wanted,
+                            )
+                    })
+            })
+        });
+    if has_network_test {
+        return true;
+    }
+    let lib_root = manifest_dir.join("src/lib.rs");
+    lib_root.is_file() && file_reaches_submodule(&lib_root, Some("webcodecs"), false, &wanted)
+}
+
+fn is_network_test_target(target: &toml::Value) -> bool {
+    target
+        .get("required-features")
+        .and_then(toml::Value::as_array)
+        .is_some_and(|features| {
+            features
+                .iter()
+                .any(|feature| matches!(feature.as_str(), Some("network" | "network-manual")))
+        })
+}
+
+fn target_file_path(target: &toml::Value) -> Option<PathBuf> {
+    if let Some(path) = target.get("path").and_then(toml::Value::as_str) {
+        return Some(PathBuf::from(path));
+    }
+    let name = target.get("name").and_then(toml::Value::as_str)?;
+    Some(PathBuf::from(format!("tests/{name}.rs")))
+}
+
+struct SubmoduleSearch<'a> {
+    feature_gate: Option<&'a str>,
+    wanted: &'a Path,
+    visited: BTreeSet<PathBuf>,
+}
+
+fn file_reaches_submodule(
+    root_file: &Path,
+    feature_gate: Option<&str>,
+    gate_active: bool,
+    wanted: &Path,
+) -> bool {
+    let mut search = SubmoduleSearch {
+        feature_gate,
+        wanted,
+        visited: BTreeSet::new(),
+    };
+    module_reaches_file(&mut search, root_file, true, gate_active)
+}
+
+fn module_reaches_file(
+    search: &mut SubmoduleSearch<'_>,
+    module_file: &Path,
+    is_crate_root: bool,
+    gate_active: bool,
+) -> bool {
+    let normalized = normalize_path(module_file);
+    if !search.visited.insert(normalized.clone()) {
+        return false;
+    }
+    let Ok(source) = fs::read_to_string(module_file) else {
+        return false;
+    };
+    let Ok(file) = syn::parse_file(&source) else {
+        return false;
+    };
+    let file_gated = gate_active
+        || search
+            .feature_gate
+            .is_some_and(|feature| attrs_gate_feature(&file.attrs, feature));
+    if file_gated && normalized == search.wanted {
+        return true;
+    }
+    let default_dir = submodule_dir(module_file, is_crate_root);
+    let Some(file_dir) = module_file.parent() else {
+        return false;
+    };
+    items_reach_file(
+        search,
+        &file.items,
+        default_dir.as_deref(),
+        file_dir,
+        file_gated,
+    )
+}
+
+fn items_reach_file(
+    search: &mut SubmoduleSearch<'_>,
+    items: &[Item],
+    mod_dir: Option<&Path>,
+    file_dir: &Path,
+    gate_active: bool,
+) -> bool {
+    for item in items {
+        let Item::Mod(item_mod) = item else {
+            continue;
+        };
+        let item_gated = gate_active
+            || search
+                .feature_gate
+                .is_some_and(|feature| attrs_gate_feature(&item_mod.attrs, feature));
+        if let Some((_, inline_items)) = &item_mod.content {
+            let nested_dir = mod_dir.map(|dir| dir.join(item_mod.ident.to_string()));
+            if items_reach_file(
+                search,
+                inline_items,
+                nested_dir.as_deref(),
+                file_dir,
+                item_gated,
+            ) {
+                return true;
+            }
+            continue;
+        }
+        let candidates = resolve_submodule_candidates(item_mod, mod_dir, file_dir);
+        if candidates
+            .into_iter()
+            .any(|candidate| module_reaches_file(search, &candidate, false, item_gated))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn submodule_dir(module_file: &Path, is_crate_root: bool) -> Option<PathBuf> {
+    let parent = module_file.parent()?;
+    if is_crate_root || module_file.file_name() == Some(OsStr::new("mod.rs")) {
+        return Some(parent.to_path_buf());
+    }
+    let stem = module_file.file_stem()?;
+    Some(parent.join(stem))
+}
+
+fn resolve_submodule_candidates(
+    item_mod: &ItemMod,
+    mod_dir: Option<&Path>,
+    file_dir: &Path,
+) -> Vec<PathBuf> {
+    if let Some(explicit) = explicit_mod_path(&item_mod.attrs) {
+        return [mod_dir, Some(file_dir)]
+            .into_iter()
+            .flatten()
+            .map(|base| base.join(&explicit))
+            .filter(|candidate| candidate.is_file())
+            .collect();
+    }
+    let Some(base) = mod_dir else {
+        return Vec::new();
+    };
+    let name = item_mod.ident.to_string();
+    [
+        base.join(format!("{name}.rs")),
+        base.join(name).join("mod.rs"),
+    ]
+    .into_iter()
+    .filter(|candidate| candidate.is_file())
+    .collect()
+}
+
+fn explicit_mod_path(attrs: &[Attribute]) -> Option<String> {
+    attrs.iter().find_map(|attr| {
+        if !attr.path().is_ident("path") {
+            return None;
+        }
+        let Meta::NameValue(nv) = &attr.meta else {
+            return None;
+        };
+        let Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Str(lit),
+            ..
+        }) = &nv.value
+        else {
+            return None;
+        };
+        Some(lit.value())
+    })
+}
+
+fn normalize_path(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    normalized
+}
+
+fn file_requires_webcodecs_feature(path: &Path) -> bool {
+    let Ok(source) = fs::read_to_string(path) else {
+        return false;
+    };
+    let Ok(file) = syn::parse_file(&source) else {
+        return false;
+    };
+    attrs_gate_feature(&file.attrs, "webcodecs")
+}
+
+fn attrs_gate_feature(attrs: &[Attribute], feature: &str) -> bool {
+    attrs.iter().any(|attr| {
+        attr.path().is_ident("cfg")
+            && attr
+                .parse_args::<Meta>()
+                .is_ok_and(|meta| meta_requires_feature(&meta, feature))
+    })
+}
+
+fn meta_requires_feature(meta: &Meta, feature: &str) -> bool {
+    match meta {
+        Meta::NameValue(nv) if nv.path.is_ident("feature") => matches!(
+            &nv.value,
+            Expr::Lit(syn::ExprLit {
+                lit: syn::Lit::Str(lit),
+                ..
+            }) if lit.value() == feature
+        ),
+        Meta::List(list) if list.path.is_ident("all") => list
+            .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+            .is_ok_and(|items| {
+                items
+                    .iter()
+                    .any(|item| meta_requires_feature(item, feature))
+            }),
+        Meta::List(list) if list.path.is_ident("any") => list
+            .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+            .is_ok_and(|items| {
+                !items.is_empty()
+                    && items
+                        .iter()
+                        .all(|item| meta_requires_feature(item, feature))
+            }),
+        _ => false,
+    }
+}
+
 #[test]
 fn stress_backstop_covers_every_kithara_test_timeout() {
     let root = workspace_root();
@@ -1775,21 +2143,12 @@ fn stress_backstop_covers_every_kithara_test_timeout() {
             };
             let mut constants = TimeoutConstants::default();
             constants.visit_file(&file);
-            let tokens = match source.parse::<TokenStream>() {
-                Ok(tokens) => tokens,
-                Err(error) => {
-                    unsupported.push(format!(
-                        "{}: cannot tokenize Rust source: {error}",
-                        path.display()
-                    ));
-                    continue;
-                }
-            };
-            let mut expressions = Vec::new();
-            collect_timeout_attributes(&tokens, &path, &mut expressions, &mut unsupported);
-            for expression in expressions {
+            let mut observations = Vec::new();
+            collect_file_timeouts(&file, &path, &mut observations, &mut unsupported);
+            for observation in observations {
                 observed = observed.saturating_add(1);
-                let Some(seconds) = timeout_seconds(&expression, &constants.values) else {
+                let Some(seconds) = budget_seconds_for(&observation, &path, &constants.values)
+                else {
                     unsupported.push(format!(
                         "{}: unsupported kithara test timeout expression",
                         path.display()
@@ -1832,94 +2191,291 @@ impl<'ast> Visit<'ast> for TimeoutConstants {
     }
 }
 
+fn collect_file_timeouts(
+    file: &syn::File,
+    path: &Path,
+    observations: &mut Vec<TimeoutObservation>,
+    problems: &mut Vec<String>,
+) {
+    let mut visitor = TimeoutAuditVisitor {
+        sink: ObservationSink {
+            path,
+            observations,
+            problems,
+        },
+        current_fn_ignored: false,
+        current_allows_network: attrs_gate_feature(&file.attrs, "webcodecs"),
+    };
+    visitor.visit_file(file);
+}
+
+struct TimeoutAuditVisitor<'a> {
+    sink: ObservationSink<'a>,
+    current_fn_ignored: bool,
+    current_allows_network: bool,
+}
+
+impl TimeoutAuditVisitor<'_> {
+    fn visit_fn_like<F>(&mut self, attrs: &[Attribute], visit_body: F)
+    where
+        F: FnOnce(&mut Self),
+    {
+        let previous_ignored = self.current_fn_ignored;
+        let previous_allows = self.current_allows_network;
+        self.current_fn_ignored = attrs.iter().any(is_ignore_attribute);
+        self.current_allows_network = previous_allows || attrs_gate_feature(attrs, "webcodecs");
+        for attribute in attrs {
+            self.visit_attribute(attribute);
+        }
+        self.current_fn_ignored = false;
+        visit_body(self);
+        self.current_fn_ignored = previous_ignored;
+        self.current_allows_network = previous_allows;
+    }
+}
+
+impl<'ast> Visit<'ast> for TimeoutAuditVisitor<'_> {
+    fn visit_item_mod(&mut self, node: &'ast ItemMod) {
+        let previous_allows = self.current_allows_network;
+        self.current_allows_network |= attrs_gate_feature(&node.attrs, "webcodecs");
+        visit::visit_item_mod(self, node);
+        self.current_allows_network = previous_allows;
+    }
+
+    fn visit_item_fn(&mut self, node: &'ast ItemFn) {
+        self.visit_fn_like(&node.attrs, |this| {
+            visit::visit_signature(this, &node.sig);
+            visit::visit_block(this, &node.block);
+        });
+    }
+
+    fn visit_impl_item_fn(&mut self, node: &'ast ImplItemFn) {
+        self.visit_fn_like(&node.attrs, |this| {
+            visit::visit_signature(this, &node.sig);
+            visit::visit_block(this, &node.block);
+        });
+    }
+
+    fn visit_trait_item_fn(&mut self, node: &'ast TraitItemFn) {
+        self.visit_fn_like(&node.attrs, |this| {
+            visit::visit_signature(this, &node.sig);
+            if let Some(default) = &node.default {
+                visit::visit_block(this, default);
+            }
+        });
+    }
+
+    fn visit_attribute(&mut self, node: &'ast Attribute) {
+        let context = ObservationContext {
+            is_ignored: self.current_fn_ignored,
+            allows_network: self.current_allows_network,
+        };
+        collect_parsed_timeout_meta(&node.meta, context, &mut self.sink);
+        if let Meta::List(list) = &node.meta
+            && !is_kithara_test(node.meta.path())
+            && !is_case_attr(node.meta.path())
+            && !node.meta.path().is_ident("cfg_attr")
+        {
+            collect_token_stream_observations(
+                &list.tokens,
+                self.current_allows_network,
+                &mut self.sink,
+            );
+        }
+    }
+
+    fn visit_macro(&mut self, node: &'ast syn::Macro) {
+        collect_token_stream_observations(
+            &node.tokens,
+            self.current_allows_network,
+            &mut self.sink,
+        );
+    }
+}
+
+fn is_ignore_attribute(attr: &Attribute) -> bool {
+    attr.path().is_ident("ignore")
+}
+
+#[cfg(test)]
 fn collect_timeout_attributes(
     stream: &TokenStream,
     path: &Path,
     expressions: &mut Vec<Expr>,
     problems: &mut Vec<String>,
 ) {
+    let mut observations = Vec::new();
+    let mut sink = ObservationSink {
+        path,
+        observations: &mut observations,
+        problems,
+    };
+    collect_token_stream_observations(stream, false, &mut sink);
+    expressions.extend(observations.into_iter().map(|entry| entry.expression));
+}
+
+fn collect_token_stream_observations(
+    stream: &TokenStream,
+    allows_network: bool,
+    sink: &mut ObservationSink<'_>,
+) {
     let tokens = stream.clone().into_iter().collect::<Vec<_>>();
     let mut index = 0;
     while index < tokens.len() {
-        if matches!(&tokens[index], TokenTree::Punct(punct) if punct.as_char() == '#') {
-            let mut group_index = index + 1;
-            if matches!(tokens.get(group_index), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
-            {
-                group_index += 1;
+        if let Some((next_index, run_streams)) = take_outer_attribute_run(&tokens, index) {
+            let run_metas = run_streams
+                .iter()
+                .filter_map(|attr_tokens| syn::parse2::<Meta>(attr_tokens.clone()).ok())
+                .collect::<Vec<_>>();
+            let is_ignored = run_metas.iter().any(|meta| meta.path().is_ident("ignore"));
+            let run_allows = allows_network
+                || run_metas.iter().any(|meta| {
+                    meta.path().is_ident("cfg")
+                        && meta
+                            .require_list()
+                            .and_then(syn::MetaList::parse_args::<Meta>)
+                            .is_ok_and(|inner| meta_requires_feature(&inner, "webcodecs"))
+                });
+            let context = ObservationContext {
+                is_ignored,
+                allows_network: run_allows,
+            };
+            for attr_tokens in run_streams {
+                collect_timeout_meta(&attr_tokens, context, sink);
+                collect_token_stream_observations(&attr_tokens, run_allows, sink);
             }
-            if let Some(TokenTree::Group(group)) = tokens.get(group_index)
-                && group.delimiter() == Delimiter::Bracket
-            {
-                collect_timeout_meta(&group.stream(), path, expressions, problems);
-                collect_timeout_attributes(&group.stream(), path, expressions, problems);
-                index = group_index + 1;
-                continue;
-            }
+            index = next_index;
+            continue;
+        }
+        if matches!(&tokens[index], TokenTree::Punct(punct) if punct.as_char() == '#')
+            && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
+            && let Some(TokenTree::Group(group)) = tokens.get(index + 2)
+            && group.delimiter() == Delimiter::Bracket
+        {
+            let context = ObservationContext {
+                is_ignored: false,
+                allows_network,
+            };
+            let attr_tokens = group.stream();
+            collect_timeout_meta(&attr_tokens, context, sink);
+            collect_token_stream_observations(&attr_tokens, allows_network, sink);
+            index += 3;
+            continue;
         }
         if let TokenTree::Group(group) = &tokens[index] {
-            collect_timeout_attributes(&group.stream(), path, expressions, problems);
+            collect_token_stream_observations(&group.stream(), allows_network, sink);
         }
         index += 1;
     }
 }
 
+fn take_outer_attribute_run(
+    tokens: &[TokenTree],
+    mut index: usize,
+) -> Option<(usize, Vec<TokenStream>)> {
+    let mut streams = Vec::new();
+    while let Some(TokenTree::Punct(punct)) = tokens.get(index)
+        && punct.as_char() == '#'
+        && let Some(TokenTree::Group(group)) = tokens.get(index + 1)
+        && group.delimiter() == Delimiter::Bracket
+    {
+        streams.push(group.stream());
+        index += 2;
+    }
+    (!streams.is_empty()).then_some((index, streams))
+}
+
 fn collect_timeout_meta(
     tokens: &TokenStream,
-    path: &Path,
-    expressions: &mut Vec<Expr>,
-    problems: &mut Vec<String>,
+    context: ObservationContext,
+    sink: &mut ObservationSink<'_>,
 ) {
     let meta = match syn::parse2::<Meta>(tokens.clone()) {
         Ok(meta) => meta,
         Err(error) => {
-            if starts_with_ident(tokens, "kithara") || starts_with_ident(tokens, "cfg_attr") {
-                problems.push(format!(
+            if starts_with_ident(tokens, "kithara")
+                || starts_with_ident(tokens, "case")
+                || starts_with_ident(tokens, "cfg_attr")
+            {
+                sink.problems.push(format!(
                     "{}: cannot parse timeout-bearing attribute: {error}",
-                    path.display()
+                    sink.path.display()
                 ));
             }
             return;
         }
     };
-    collect_parsed_timeout_meta(&meta, path, expressions, problems);
+    collect_parsed_timeout_meta(&meta, context, sink);
 }
 
 fn collect_parsed_timeout_meta(
     meta: &Meta,
-    path: &Path,
-    expressions: &mut Vec<Expr>,
-    problems: &mut Vec<String>,
+    context: ObservationContext,
+    sink: &mut ObservationSink<'_>,
 ) {
     if is_kithara_test(meta.path()) {
-        let Meta::List(list) = meta else {
-            return;
-        };
-        let arguments =
-            match Punctuated::<Expr, Token![,]>::parse_terminated.parse2(list.tokens.clone()) {
-                Ok(arguments) => arguments,
-                Err(error) => {
-                    problems.push(format!(
-                        "{}: cannot parse kithara test attribute: {error}",
-                        path.display()
-                    ));
-                    return;
+        match meta {
+            Meta::Path(_) => sink.push(syn::parse_quote!(Quick), context, true),
+            Meta::List(list) => match syn::parse2::<TestArgs>(list.tokens.clone()) {
+                Ok(args) => {
+                    let (expression, named_only) = args
+                        .timeout()
+                        .as_ref()
+                        .and_then(|timeout| {
+                            timeout
+                                .budget()
+                                .map(|budget| (syn::parse_quote!(#budget), true))
+                                .or_else(|| timeout.legacy().map(|expr| (expr.clone(), false)))
+                        })
+                        .unwrap_or_else(|| (syn::parse_quote!(Quick), true));
+                    sink.push(expression, context, named_only);
                 }
-            };
-        for argument in arguments {
-            let Expr::Call(call) = argument else {
-                continue;
-            };
-            if call_name(&call).as_deref() != Some("timeout") {
-                continue;
-            }
-            if call.args.len() != 1 {
-                problems.push(format!(
-                    "{}: timeout must contain exactly one expression",
-                    path.display()
+                Err(error) => {
+                    if let Some((patched, invalid_expr)) =
+                        extract_timeout_with_replacement(&list.tokens, false)
+                        && syn::parse2::<TestArgs>(patched).is_ok()
+                    {
+                        sink.push(invalid_expr, context, true);
+                    } else {
+                        sink.problems.push(format!(
+                            "{}: cannot parse kithara test attribute: {error}",
+                            sink.path.display()
+                        ));
+                    }
+                }
+            },
+            Meta::NameValue(_) => {
+                sink.problems.push(format!(
+                    "{}: cannot parse kithara test attribute: expected list or path",
+                    sink.path.display()
                 ));
-                continue;
             }
-            expressions.extend(call.args.first().cloned());
+        }
+        return;
+    }
+
+    if is_case_attr(meta.path()) {
+        if let Meta::List(list) = meta {
+            match syn::parse2::<CaseArgs>(list.tokens.clone()) {
+                Ok(args) => {
+                    if let Some(budget) = args.timeout() {
+                        sink.push(syn::parse_quote!(#budget), context, true);
+                    }
+                }
+                Err(error) => {
+                    if let Some((patched, invalid_expr)) =
+                        extract_timeout_with_replacement(&list.tokens, true)
+                        && syn::parse2::<CaseArgs>(patched).is_ok()
+                    {
+                        sink.push(invalid_expr, context, true);
+                    } else {
+                        sink.problems.push(format!(
+                            "{}: cannot parse case attribute: {error}",
+                            sink.path.display()
+                        ));
+                    }
+                }
+            }
         }
         return;
     }
@@ -1931,17 +2487,56 @@ fn collect_parsed_timeout_meta(
             match Punctuated::<Meta, Token![,]>::parse_terminated.parse2(list.tokens.clone()) {
                 Ok(nested) => nested,
                 Err(error) => {
-                    problems.push(format!(
+                    sink.problems.push(format!(
                         "{}: cannot parse cfg_attr while auditing timeouts: {error}",
-                        path.display()
+                        sink.path.display()
                     ));
                     return;
                 }
             };
+        let nested_allows = nested
+            .first()
+            .is_some_and(|pred| meta_requires_feature(pred, "webcodecs"));
+        let nested_context = ObservationContext {
+            is_ignored: context.is_ignored,
+            allows_network: context.allows_network || nested_allows,
+        };
         for nested_meta in nested.iter().skip(1) {
-            collect_parsed_timeout_meta(nested_meta, path, expressions, problems);
+            collect_parsed_timeout_meta(nested_meta, nested_context, sink);
         }
     }
+}
+
+fn extract_timeout_with_replacement(
+    tokens: &TokenStream,
+    after_semicolon_only: bool,
+) -> Option<(TokenStream, Expr)> {
+    let trees = tokens.clone().into_iter().collect::<Vec<_>>();
+    let mut index = 0;
+    let mut in_options = !after_semicolon_only;
+    while index < trees.len() {
+        if after_semicolon_only
+            && !in_options
+            && matches!(&trees[index], TokenTree::Punct(punct) if punct.as_char() == ';')
+        {
+            in_options = true;
+            index += 1;
+            continue;
+        }
+        if in_options
+            && matches!(&trees[index], TokenTree::Ident(ident) if ident == "timeout")
+            && let Some(TokenTree::Group(group)) = trees.get(index + 1)
+            && group.delimiter() == Delimiter::Parenthesis
+        {
+            let invalid_expr: Expr = syn::parse2(group.stream()).ok()?;
+            let prefix = &trees[..index];
+            let suffix = &trees[index + 2..];
+            let patched = quote!(#(#prefix)* timeout(Quick) #(#suffix)*);
+            return Some((patched, invalid_expr));
+        }
+        index += 1;
+    }
+    None
 }
 
 fn starts_with_ident(tokens: &TokenStream, expected: &str) -> bool {
@@ -1959,6 +2554,14 @@ fn is_kithara_test(path: &syn::Path) -> bool {
         && segments.next().is_none()
 }
 
+fn is_case_attr(path: &syn::Path) -> bool {
+    let mut segments = path.segments.iter();
+    segments
+        .next()
+        .is_some_and(|segment| segment.ident == "case")
+        && segments.count() <= 1
+}
+
 #[test]
 fn timeout_source_audit_reads_macro_rules_and_cfg_attr_tokens() {
     let source = r##"
@@ -1966,7 +2569,9 @@ fn timeout_source_audit_reads_macro_rules_and_cfg_attr_tokens() {
         macro_rules! generated_test {
             () => {
                 #[cfg_attr(unix, kithara::test(tokio, timeout(Duration::from_secs(5))))]
-                async fn generated() {}
+                async fn legacy() {}
+                #[cfg_attr(unix, kithara::test(tokio, timeout(Long)))]
+                async fn budgeted() {}
             };
         }
     "##;
@@ -1984,11 +2589,238 @@ fn timeout_source_audit_reads_macro_rules_and_cfg_attr_tokens() {
         problems.is_empty(),
         "unexpected audit problems: {problems:?}"
     );
-    assert_eq!(expressions.len(), 1);
+    assert_eq!(expressions.len(), 2);
     assert_eq!(timeout_seconds(&expressions[0], &BTreeMap::new()), Some(5));
+    assert_eq!(named_budget_seconds(&expressions[0]), None);
+    assert_eq!(timeout_seconds(&expressions[1], &BTreeMap::new()), Some(30));
+    assert_eq!(named_budget_seconds(&expressions[1]), Some(30));
+}
+
+#[test]
+fn timeout_source_audit_resolves_named_budgets_from_their_owner() {
+    for (name, budget) in [
+        ("Quick", TestBudget::Quick),
+        ("Long", TestBudget::Long),
+        ("Heavy", TestBudget::Heavy),
+        ("Network", TestBudget::Network),
+    ] {
+        let expression = syn::parse_str(name).expect("budget identifier");
+        assert_eq!(
+            named_budget_seconds(&expression),
+            Some(budget.timeout(false).as_secs()),
+            "{name}"
+        );
+    }
+    let unknown = syn::parse_str("UnknownBudget").expect("unknown identifier");
+    assert_eq!(named_budget_seconds(&unknown), None);
+}
+
+#[test]
+fn network_budget_requires_a_live_or_hand_run_target() {
+    let root = tempfile::tempdir().expect("network target fixture");
+    let target = root.path().join("tests/network.rs");
+    fs::create_dir_all(target.parent().expect("test directory")).expect("create test directory");
+    fs::write(&target, "fn case() {}").expect("test source");
+    let manifest = root.path().join("Cargo.toml");
+    let expression = syn::parse_str("Network").expect("network expression");
+
+    fs::write(&manifest, "[[test]]\npath = \"tests/network.rs\"\n").expect("gate manifest");
+    assert_eq!(
+        budget_seconds(&expression, &target),
+        None,
+        "gate test must reject Network"
+    );
+
+    fs::write(
+        &manifest,
+        "[[test]]\npath = \"tests/network.rs\"\nrequired-features = [\"network-manual\"]\n",
+    )
+    .expect("manual manifest");
+    assert_eq!(
+        budget_seconds(&expression, &target),
+        Some(600),
+        "hand-run target must accept Network"
+    );
+
+    let sub = root.path().join("tests/sub.rs");
+    let sibling = root.path().join("tests/undeclared.rs");
+    fs::write(&target, "mod sub;\n").expect("network entry source");
+    fs::write(&sub, "#[kithara::test(timeout(Network))]\nfn live() {}\n").expect("submodule");
+    fs::write(
+        &sibling,
+        "#[kithara::test(timeout(Network))]\nfn stray() {}\n",
+    )
+    .expect("sibling");
+    assert_eq!(
+        budget_seconds(&expression, &sub),
+        Some(600),
+        "declared submodule of a network target must accept Network"
+    );
+    assert_eq!(
+        budget_seconds(&expression, &sibling),
+        None,
+        "undeclared sibling beside a network target must reject Network"
+    );
+
+    fs::write(&manifest, "[[test]]\npath = \"tests/other.rs\"\n").expect("other manifest");
+    assert_eq!(
+        budget_seconds(&expression, &target),
+        None,
+        "a different test target must not inherit the classification"
+    );
+
+    fs::write(&manifest, "[[test]]\npath = \"tests/network.rs\"\n").expect("ignored manifest");
+    for source in [
+        "// #[ignore]\n#[kithara::test(timeout(Network))]\nfn case() {}",
+        "#[ignore]\nfn ignored_sibling() {}\n#[kithara::test(timeout(Network))]\nfn case() {}",
+    ] {
+        fs::write(&target, source).expect("gate source");
+        let parsed = syn::parse_file(source).expect("fixture file parses");
+        let mut observations = Vec::new();
+        let mut problems = Vec::new();
+        collect_file_timeouts(&parsed, &target, &mut observations, &mut problems);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(observations.len(), 1);
+        assert_eq!(
+            budget_seconds_for(&observations[0], &target, &BTreeMap::new()),
+            None,
+            "ignore text or a sibling cannot turn a gate target into a hand-run target"
+        );
+    }
+
+    for source in [
+        "#[ignore]\n#[kithara::test(timeout(Network))]\nfn case() {}",
+        "#[kithara::test(timeout(Network))]\n#[ignore = \"manual\"]\nfn case() {}",
+    ] {
+        fs::write(&target, source).expect("ignored source");
+        let parsed = syn::parse_file(source).expect("ignored fixture parses");
+        let mut observations = Vec::new();
+        let mut problems = Vec::new();
+        collect_file_timeouts(&parsed, &target, &mut observations, &mut problems);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(observations.len(), 1);
+        assert_eq!(
+            budget_seconds_for(&observations[0], &target, &BTreeMap::new()),
+            Some(600),
+            "ignored test function must accept Network"
+        );
+    }
+
+    let webcodecs_test = root.path().join("tests/webcodecs_browser.rs");
+    fs::write(
+        &webcodecs_test,
+        "#![cfg(all(target_arch = \"wasm32\", feature = \"webcodecs\"))]\n#[kithara::test(timeout(Network))]\nfn browser() {}\n",
+    )
+    .expect("webcodecs test source");
+    assert_eq!(
+        budget_seconds(&expression, &webcodecs_test),
+        Some(600),
+        "webcodecs-gated test file must accept Network"
+    );
+
+    let src_dir = root.path().join("src/webcodecs");
+    fs::create_dir_all(&src_dir).expect("create webcodecs src dir");
+    fs::write(
+        root.path().join("src/lib.rs"),
+        "#[cfg(all(target_arch = \"wasm32\", feature = \"webcodecs\"))]\nmod webcodecs;\n",
+    )
+    .expect("lib.rs source");
+    fs::write(src_dir.join("mod.rs"), "mod host;\n").expect("webcodecs mod.rs");
+    let host_rs = src_dir.join("host.rs");
+    fs::write(
+        &host_rs,
+        "#[kithara::test(timeout(Network))]\nfn host() {}\n",
+    )
+    .expect("host.rs");
+    assert_eq!(
+        budget_seconds(&expression, &host_rs),
+        Some(600),
+        "submodule under webcodecs-gated module must accept Network"
+    );
+}
+
+#[test]
+fn case_timeout_source_audit_validates_case_options() {
+    let source = r#"
+        #[kithara::test]
+        #[case::quick(1)]
+        #[case::slow(2; timeout(Long), miri)]
+        #[case::heavy(3; timeout(Heavy))]
+        fn matrix(#[case] v: u8) {}
+    "#;
+    let parsed = syn::parse_file(source).expect("case matrix parses");
+    let mut observations = Vec::new();
+    let mut problems = Vec::new();
+    collect_file_timeouts(
+        &parsed,
+        Path::new("cases.rs"),
+        &mut observations,
+        &mut problems,
+    );
+    assert!(problems.is_empty(), "{problems:?}");
+    let budgets = observations
+        .iter()
+        .filter_map(|obs| named_budget_seconds(&obs.expression))
+        .collect::<Vec<_>>();
+    assert_eq!(budgets, vec![1, 30, 90]);
+
+    let bad_source = "#[kithara::test]\n#[case::bad(1; timeout(Duration::from_secs(5)))]\nfn bad(#[case] v: u8) {}";
+    let bad_parsed = syn::parse_file(bad_source).expect("bad case parses");
+    observations.clear();
+    collect_file_timeouts(
+        &bad_parsed,
+        Path::new("bad_cases.rs"),
+        &mut observations,
+        &mut problems,
+    );
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(observations.len(), 2);
+    assert_eq!(
+        budget_seconds_for(
+            &observations[1],
+            Path::new("bad_cases.rs"),
+            &BTreeMap::new()
+        ),
+        None
+    );
+}
+
+#[test]
+fn timeout_source_audit_includes_default_budgets() {
+    let tokens = "#[kithara::test] fn bare() {} #[kithara::test(tokio)] async fn async_test() {}"
+        .parse()
+        .expect("fixture tokenizes");
+    let mut expressions = Vec::new();
+    let mut problems = Vec::new();
+    collect_timeout_attributes(
+        &tokens,
+        Path::new("defaults.rs"),
+        &mut expressions,
+        &mut problems,
+    );
+    assert!(problems.is_empty());
+    assert_eq!(expressions.len(), 2);
+    for expression in expressions {
+        assert_eq!(
+            named_budget_seconds(&expression),
+            Some(TestBudget::default().timeout(false).as_secs())
+        );
+    }
+}
+
+fn named_budget_seconds(expression: &Expr) -> Option<u64> {
+    let Expr::Path(path) = expression else {
+        return None;
+    };
+    let ident = path.path.get_ident()?;
+    let budget: TestBudget = ident.to_string().parse().ok()?;
+    Some(budget.timeout(false).as_secs())
 }
 
 fn timeout_seconds(expression: &Expr, constants: &BTreeMap<String, u64>) -> Option<u64> {
+    if let Some(seconds) = named_budget_seconds(expression) {
+        return Some(seconds);
+    }
     match expression {
         Expr::Call(call)
             if call_name(call).as_deref() == Some("from_secs") && call.args.len() == 1 =>

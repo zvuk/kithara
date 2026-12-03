@@ -27,15 +27,45 @@ bitflags::bitflags! {
     }
 }
 
+/// Timeout specification parsed from `timeout(...)` in `#[kithara::test]`.
+#[derive(Clone)]
+#[non_exhaustive]
+pub enum TestTimeout {
+    /// Named `TestBudget` tier (`Quick`, `Long`, `Heavy`, or `Network`).
+    Budget(Ident),
+    /// Explicit duration expression kept during the workspace budget migration.
+    Legacy(Expr),
+}
+
+impl TestTimeout {
+    /// Returns the named budget identifier when a `TestBudget` tier was specified.
+    #[must_use]
+    pub fn budget(&self) -> Option<&Ident> {
+        match self {
+            Self::Budget(ident) => Some(ident),
+            Self::Legacy(_) => None,
+        }
+    }
+
+    /// Returns the legacy duration expression when an explicit duration was parsed.
+    #[must_use]
+    pub fn legacy(&self) -> Option<&Expr> {
+        match self {
+            Self::Budget(_) => None,
+            Self::Legacy(expr) => Some(expr),
+        }
+    }
+}
+
 /// Arguments accepted by the shared Kithara test attribute.
-#[derive(Default, fieldwork::Fieldwork)]
+#[derive(Clone, Default, fieldwork::Fieldwork)]
 #[fieldwork(get, set)]
 pub struct TestArgs {
     #[field(get(copy))]
     flags: TestFlags,
     hang_timeout_secs: Option<u64>,
     #[field(get(option_borrow_inner = false))]
-    timeout: Option<Expr>,
+    timeout: Option<TestTimeout>,
     tracing_filter: Option<String>,
     soft_fail_patterns: Vec<String>,
     /// The target variants emitted for each case unless that case overrides them.
@@ -45,6 +75,32 @@ pub struct TestArgs {
 }
 
 impl TestArgs {
+    pub(crate) fn parse_budget(input: ParseStream<'_>) -> syn::Result<Ident> {
+        let expected = "timeout requires a TestBudget tier name: Quick, Long, Heavy or Network";
+        let budget: Ident = input.parse().map_err(|_| input.error(expected))?;
+        if !input.is_empty()
+            || !matches!(
+                budget.to_string().as_str(),
+                "Quick" | "Long" | "Heavy" | "Network"
+            )
+        {
+            return Err(Error::new(budget.span(), expected));
+        }
+        Ok(budget)
+    }
+
+    fn parse_timeout(input: ParseStream<'_>) -> syn::Result<TestTimeout> {
+        let fork = input.fork();
+        if fork.parse::<Ident>().is_ok() && fork.is_empty() {
+            return Self::parse_budget(input).map(TestTimeout::Budget);
+        }
+        let expr: Expr = input.parse()?;
+        if !input.is_empty() {
+            return Err(input.error("unexpected tokens after timeout expression"));
+        }
+        Ok(TestTimeout::Legacy(expr))
+    }
+
     /// The explicit flash setting; absence keeps the expansion's default.
     #[must_use]
     pub fn flash(&self) -> Option<bool> {
@@ -178,7 +234,7 @@ impl TestArgs {
             "timeout" => {
                 let content;
                 syn::parenthesized!(content in input);
-                self.set_timeout(Some(content.parse()?));
+                self.set_timeout(Some(Self::parse_timeout(&content)?));
             }
             "flash" => {
                 let content;
@@ -278,4 +334,48 @@ fn parse_soft_fail(input: ParseStream<'_>, ident: &Ident) -> syn::Result<Vec<Str
         ));
     }
     Ok(patterns)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TestArgs, TestTimeout};
+
+    #[test]
+    fn timeout_accepts_every_named_tier_and_legacy_expressions() -> syn::Result<()> {
+        for tier in ["Quick", "Long", "Heavy", "Network"] {
+            let args = syn::parse_str::<TestArgs>(&format!("timeout({tier})"))?;
+            assert_eq!(
+                args.timeout()
+                    .as_ref()
+                    .and_then(TestTimeout::budget)
+                    .map(ToString::to_string)
+                    .as_deref(),
+                Some(tier)
+            );
+        }
+        for legacy in ["Duration::from_secs(5)", "browser_timeout(5, 30)"] {
+            let args = syn::parse_str::<TestArgs>(&format!("timeout({legacy})"))?;
+            assert!(
+                args.timeout()
+                    .as_ref()
+                    .and_then(TestTimeout::legacy)
+                    .is_some(),
+                "{legacy}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn timeout_rejects_removed_and_unknown_tier_names() {
+        for invalid in [
+            "timeout(Short)",
+            "timeout(Medium)",
+            "timeout(Unknown)",
+            "timeout(Long, Heavy)",
+            "flash_timeout(Quick)",
+        ] {
+            assert!(syn::parse_str::<TestArgs>(invalid).is_err(), "{invalid}");
+        }
+    }
 }

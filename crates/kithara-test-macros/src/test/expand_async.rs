@@ -1,16 +1,16 @@
 use kithara_test_args::{TestArgs, TestFlags};
 use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
-use syn::{Attribute, Ident};
+use syn::{Attribute, Ident, ReturnType};
 
 use super::{
     fixture_args::Preamble,
     shared::{
-        finalize_body, make_ambient_stmt, make_clock_measurement_stmt,
+        finalize_body, make_ambient_stmt, make_binary_resident_stmt, make_clock_measurement_stmt,
         make_dedicated_worker_config, make_hang_budget, make_hard_timeout_watchdog,
         make_prekill_guard, make_runtime_builder, make_selenium_attrs, make_serial_attr,
-        make_test_setup, make_wasm_serial_guard, wrap_with_model, wrap_with_soft_fail,
-        wrap_with_timeout,
+        make_test_setup, make_wasm_serial_guard, sync_test_body, wrap_with_model,
+        wrap_with_soft_fail, wrap_with_timeout,
     },
 };
 
@@ -24,7 +24,7 @@ use super::{
 pub(crate) fn emit_async_runtime_test(
     fn_name: &Ident,
     vis: &syn::Visibility,
-    ret_type: &syn::ReturnType,
+    ret_type: &ReturnType,
     remaining_attrs: &[&Attribute],
     body: &Preamble,
     args: &TestArgs,
@@ -44,6 +44,7 @@ pub(crate) fn emit_async_runtime_test(
             fn_name,
             true,
             args.soft_fail_patterns(),
+            false,
         )
     } else {
         quote! { { #body } }
@@ -116,15 +117,13 @@ pub(crate) fn emit_async_runtime_test(
 pub(crate) fn emit_async_timeout_test(
     fn_name: &Ident,
     vis: &syn::Visibility,
-    ret_type: &syn::ReturnType,
+    ret_type: &ReturnType,
     remaining_attrs: &[&Attribute],
     body: &Preamble,
     args: &TestArgs,
     serial_attr: &TokenStream2,
 ) -> TokenStream2 {
-    let dur = args
-        .timeout()
-        .as_ref()
+    let dur = super::timeout::resolve(args)
         .expect("BUG: caller checks `args.timeout().is_some()` before this fn");
     let fn_name_str = fn_name.to_string();
     let scoped = body.scoped(true);
@@ -164,7 +163,7 @@ pub(crate) fn emit_async_timeout_test(
 
     let braced = quote! { { #body } };
     let inner_body = if !args.soft_fail_patterns().is_empty() {
-        wrap_with_soft_fail(&braced, fn_name, true, args.soft_fail_patterns())
+        wrap_with_soft_fail(&braced, fn_name, true, args.soft_fail_patterns(), false)
     } else {
         braced
     };
@@ -182,8 +181,10 @@ pub(crate) fn emit_async_timeout_test(
     // before the future exists.
     let test_setup = make_test_setup(args, remaining_attrs);
     let clock_measurement = make_clock_measurement_stmt(args, fn_name);
+    let resident = make_binary_resident_stmt();
     let runtime_body = quote! {
         {
+            #resident
             #test_setup
             let __rt = #runtime_builder;
             let __result = ::std::panic::catch_unwind(
@@ -274,7 +275,7 @@ pub(crate) fn emit_async_timeout_test(
 pub(crate) fn emit_browser_test(
     fn_name: &Ident,
     vis: &syn::Visibility,
-    ret_type: &syn::ReturnType,
+    ret_type: &ReturnType,
     remaining_attrs: &[&Attribute],
     is_async: bool,
     preamble: &Preamble,
@@ -301,8 +302,8 @@ pub(crate) fn emit_browser_test(
         #ambient
         #(#body_stmts)*
     };
-    let wasm_with_timeout = wrap_with_timeout(&wasm_body, args.timeout(), true, fn_name);
-    let wasm_wrapped = finalize_body(&wasm_with_timeout, args, fn_name, true);
+    let wasm_with_timeout = wrap_with_timeout(&wasm_body, args, true, fn_name, ret_type);
+    let wasm_wrapped = finalize_body(&wasm_with_timeout, args, fn_name, true, false);
     let wasm_serial_guard = make_wasm_serial_guard(args);
     output.extend(quote! {
         #(#remaining_attrs)*
@@ -345,16 +346,29 @@ pub(crate) fn emit_browser_test(
             let sync_body =
                 super::shared::wrap_with_sync_participation(&quote! { #(#body_stmts)* }, args);
             let native_body_held = quote! { #test_setup #scoped #bindings #ambient #sync_body };
-            let native_with_timeout =
-                wrap_with_timeout(&native_body_held, args.timeout(), false, fn_name);
-            let native_wrapped = finalize_body(&native_with_timeout, args, fn_name, false);
-            output.extend(quote! {
-                #(#remaining_attrs)*
-                #serial_attr
-                #[cfg(not(target_arch = "wasm32"))]
-                #[test]
-                #vis fn #fn_name() #ret_type #native_wrapped
-            });
+            if args.timeout().is_some() {
+                let native_wrapped =
+                    sync_test_body(&native_body_held, args, fn_name, ret_type, remaining_attrs);
+                output.extend(quote! {
+                    #(#remaining_attrs)*
+                    #serial_attr
+                    #[cfg(not(target_arch = "wasm32"))]
+                    #[test]
+                    #vis fn #fn_name() #native_wrapped
+                });
+            } else {
+                let native_with_timeout =
+                    wrap_with_timeout(&native_body_held, args, false, fn_name, ret_type);
+                let native_wrapped =
+                    finalize_body(&native_with_timeout, args, fn_name, false, false);
+                output.extend(quote! {
+                    #(#remaining_attrs)*
+                    #serial_attr
+                    #[cfg(not(target_arch = "wasm32"))]
+                    #[test]
+                    #vis fn #fn_name() #ret_type #native_wrapped
+                });
+            }
         }
     }
 
@@ -371,8 +385,7 @@ mod tests {
 
     #[test]
     fn native_timeout_emitter_records_wall_and_hard_hangs() -> syn::Result<()> {
-        let args =
-            syn::parse_str::<TestArgs>("tokio, timeout(::std::time::Duration::from_secs(5))")?;
+        let args = syn::parse_str::<TestArgs>("tokio, timeout(Long)")?;
         let name: Ident = parse_quote!(stress_case);
         let visibility = Visibility::Inherited;
         let return_type = ReturnType::Default;
@@ -395,6 +408,32 @@ mod tests {
         assert!(expanded.contains("record_test_hang"));
         assert!(expanded.contains("wall-timeout"));
         assert!(expanded.contains("hard-timeout"));
+        Ok(())
+    }
+
+    #[test]
+    fn native_async_code_is_resident_before_the_deadline_is_armed() -> syn::Result<()> {
+        let args = syn::parse_str::<TestArgs>("tokio, timeout(Long)")?;
+        let name: Ident = parse_quote!(cold_binary);
+        let expanded = emit_async_timeout_test(
+            &name,
+            &Visibility::Inherited,
+            &ReturnType::Default,
+            &[],
+            &make_preamble(&[], None),
+            &args,
+            &TokenStream2::new(),
+        )
+        .to_string();
+
+        let resident = expanded.find("make_binary_resident");
+        let armed = expanded.find("time :: timeout");
+        assert!(
+            resident
+                .zip(armed)
+                .is_some_and(|(resident, armed)| resident < armed),
+            "{expanded}"
+        );
         Ok(())
     }
 }

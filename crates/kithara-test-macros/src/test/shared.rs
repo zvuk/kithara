@@ -5,8 +5,8 @@
 
 use kithara_test_args::{TestArgs, TestFlags};
 use proc_macro2::TokenStream as TokenStream2;
-use quote::{ToTokens as _, quote};
-use syn::{Attribute, Expr, Ident, Meta, Token, ext::IdentExt as _, punctuated::Punctuated};
+use quote::quote;
+use syn::{Attribute, Ident, Meta, ReturnType, Token, ext::IdentExt as _, punctuated::Punctuated};
 
 pub(crate) fn make_serial_attr(args: &TestArgs) -> TokenStream2 {
     if args.flags().contains(TestFlags::SERIAL) {
@@ -108,7 +108,6 @@ pub(crate) fn make_clock_measurement_stmt(args: &TestArgs, fn_name: &Ident) -> T
     let name = fn_name.unraw().to_string();
     let flash = args.flash().unwrap_or(true);
     quote! {
-        #[cfg(not(target_arch = "wasm32"))]
         let __kithara_clock_measurement =
             ::kithara_test_utils::test::ClockMeasurement::start(
                 concat!(module_path!(), "::", #name),
@@ -161,16 +160,21 @@ pub(crate) fn make_test_setup(args: &TestArgs, remaining_attrs: &[&Attribute]) -
     }
 }
 
-/// The test declares its panic (`#[should_panic]`, bare or inside `cfg_attr`).
-/// Token-level matching keeps the `cfg_attr` form covered without evaluating
-/// its condition: suppressing on a platform where the attribute is inactive
-/// only skips a dump for a test that then does not panic.
+// rustc expands cfg_attr for the consumer target before invoking the attribute macro.
 fn expects_panic(remaining_attrs: &[&Attribute]) -> bool {
-    remaining_attrs.iter().any(|attr| {
-        attr.path().is_ident("should_panic")
-            || (attr.path().is_ident("cfg_attr")
-                && attr.to_token_stream().to_string().contains("should_panic"))
-    })
+    remaining_attrs
+        .iter()
+        .any(|attr| attr.path().is_ident("should_panic"))
+}
+
+/// Pages the test binary's code in before a deadline is armed, so a budget
+/// measures the body rather than a cold page cache. Emitted only where that
+/// cost was observed.
+pub(crate) fn make_binary_resident_stmt() -> TokenStream2 {
+    quote! {
+        #[cfg(all(target_os = "linux", not(miri)))]
+        ::kithara_test_utils::test::make_binary_resident();
+    }
 }
 
 pub(crate) fn make_prekill_guard(fn_name: &Ident) -> TokenStream2 {
@@ -251,19 +255,24 @@ fn availability_meta(meta: &Meta) -> Option<Meta> {
 
 pub(crate) fn wrap_with_timeout(
     body: &TokenStream2,
-    timeout: &Option<Expr>,
+    args: &TestArgs,
     is_async: bool,
     fn_name: &Ident,
+    ret_type: &ReturnType,
 ) -> TokenStream2 {
     let fn_name_str = fn_name.to_string();
-    let Some(dur) = timeout else {
+    let Some(dur) = super::timeout::resolve(args) else {
         let prekill_guard = make_prekill_guard(fn_name);
         return quote! { { #prekill_guard #body } };
     };
+    let prekill_guard = make_prekill_guard(fn_name);
+    let resident = make_binary_resident_stmt();
 
     if is_async {
         quote! {
             {
+                #resident
+                #prekill_guard
                 let __timeout_dur: ::std::time::Duration = #dur;
                 let __body = async { #body };
                 // Wall-clock safety net: must fire on REAL time even under
@@ -284,8 +293,14 @@ pub(crate) fn wrap_with_timeout(
             }
         }
     } else {
+        let result_type = match ret_type {
+            ReturnType::Default => quote! { () },
+            ReturnType::Type(_, ty) => quote! { #ty },
+        };
         quote! {
             {
+                #resident
+                #prekill_guard
                 let __timeout_dur: ::std::time::Duration = #dur;
                 let __body = move || { #body };
                 #[cfg(not(target_arch = "wasm32"))]
@@ -294,15 +309,33 @@ pub(crate) fn wrap_with_timeout(
                         let _exclusion =
                             ::kithara_test_utils::memory::exclude_current_thread();
                         let (tx, rx) = ::std::sync::mpsc::channel();
-                        let handle = ::std::thread::spawn(move || {
-                            tx.send(__body()).ok();
-                        });
+                        let mut __thread_builder = ::std::thread::Builder::new();
+                        if let Some(__thread_name) = ::std::thread::current().name() {
+                            __thread_builder = __thread_builder.name(__thread_name.to_owned());
+                        }
+                        let handle = __thread_builder
+                            .spawn(move || {
+                                // Only the exit code or panic payload crosses threads. The
+                                // user's Termination type can contain a non-Send error.
+                                let __outcome = ::std::panic::catch_unwind(
+                                    ::std::panic::AssertUnwindSafe(|| {
+                                        let __result: #result_type = ({ __body })();
+                                        ::std::process::Termination::report(__result)
+                                    }),
+                                );
+                                let _ = tx.send(__outcome);
+                            })
+                            .expect("kithara sync test thread");
                         (handle, rx.recv_timeout(__timeout_dur))
                     };
                     match __recv {
-                        Ok(v) => {
+                        Ok(Ok(__code)) => {
                             handle.join().ok();
-                            v
+                            __code
+                        }
+                        Ok(Err(__payload)) => {
+                            handle.join().ok();
+                            ::std::panic::resume_unwind(__payload)
                         }
                         Err(::std::sync::mpsc::RecvTimeoutError::Timeout) => {
                             let __timeout_diagnostic = format!(
@@ -325,7 +358,18 @@ pub(crate) fn wrap_with_timeout(
                 }
                 #[cfg(target_arch = "wasm32")]
                 {
-                    __body()
+                    let __started =
+                        ::kithara_test_utils::kithara_platform::time::WallInstant::now();
+                    let __result = ({ __body })();
+                    if __started.elapsed() > __timeout_dur {
+                        let __diagnostic = format!(
+                            "test `{}` timed out after {:?}",
+                            #fn_name_str, __timeout_dur,
+                        );
+                        ::kithara_test_utils::hang::record_test_hang("sync-timeout", &__diagnostic);
+                        panic!("{}", __diagnostic);
+                    }
+                    __result
                 }
             }
         }
@@ -397,6 +441,7 @@ pub(crate) fn wrap_with_soft_fail(
     fn_name: &Ident,
     is_async: bool,
     patterns: &[String],
+    returns_exit_code: bool,
 ) -> TokenStream2 {
     let name_str = fn_name.to_string();
     let pattern_strs: Vec<_> = patterns.iter().map(|p| p.to_lowercase()).collect();
@@ -431,6 +476,22 @@ pub(crate) fn wrap_with_soft_fail(
                 }
             }
         }
+    } else if returns_exit_code {
+        quote! {
+            {
+                let __result = std::panic::catch_unwind(
+                    std::panic::AssertUnwindSafe(move || #body)
+                );
+                match __result {
+                    Ok(__value) => __value,
+                    Err(__panic) => {
+                        #handle_panic
+                        #[cfg(not(target_arch = "wasm32"))]
+                        { ::std::process::ExitCode::SUCCESS }
+                    }
+                }
+            }
+        }
     } else {
         quote! {
             {
@@ -445,12 +506,13 @@ pub(crate) fn wrap_with_soft_fail(
     }
 }
 
-/// Combine native clock measurement, hang budget and optional soft-fail wrapping.
+/// Combine clock measurement, hang budget and optional soft-fail wrapping.
 pub(crate) fn finalize_body(
     inner: &TokenStream2,
     args: &TestArgs,
     fn_name: &Ident,
     is_async: bool,
+    returns_exit_code: bool,
 ) -> TokenStream2 {
     let hang_budget = make_hang_budget(args.hang_timeout_secs());
     let clock_measurement = if args.flags().contains(TestFlags::LOOM) {
@@ -461,34 +523,110 @@ pub(crate) fn finalize_body(
     let body = if args.soft_fail_patterns().is_empty() {
         inner.clone()
     } else {
-        wrap_with_soft_fail(inner, fn_name, is_async, args.soft_fail_patterns())
+        wrap_with_soft_fail(
+            inner,
+            fn_name,
+            is_async,
+            args.soft_fail_patterns(),
+            returns_exit_code,
+        )
     };
     quote! { { #hang_budget #clock_measurement #body } }
 }
 
+/// Only a genuine panic may match `soft_fail`. Adapt a returned failure after the filter.
+pub(crate) fn sync_test_body(
+    body: &TokenStream2,
+    args: &TestArgs,
+    fn_name: &Ident,
+    ret_type: &ReturnType,
+    remaining_attrs: &[&Attribute],
+) -> TokenStream2 {
+    let timed = wrap_with_timeout(body, args, false, fn_name, ret_type);
+    let body = finalize_body(&timed, args, fn_name, false, true);
+    let unit_guard = expects_panic(remaining_attrs).then(|| {
+        quote! {
+            #[cfg(not(target_arch = "wasm32"))]
+            let _: fn() #ret_type = || ();
+        }
+    });
+    quote! {{
+        #unit_guard
+        let __result = #body;
+        #[cfg(not(target_arch = "wasm32"))]
+        assert!(
+            __result == ::std::process::ExitCode::SUCCESS,
+            "test body returned a failure exit code"
+        );
+        #[cfg(target_arch = "wasm32")]
+        { __result }
+    }}
+}
+
 #[cfg(test)]
 mod tests {
+    use kithara_test_args::{TestArgs, TestTimeout};
     use quote::quote;
-    use syn::{Expr, Ident, parse_quote};
+    use syn::{Ident, ReturnType, Stmt, parse_quote};
 
-    use super::wrap_with_timeout;
+    use super::{make_clock_measurement_stmt, wrap_with_timeout};
+
+    #[test]
+    fn clock_measurement_is_emitted_for_every_target() -> syn::Result<()> {
+        let name: Ident = parse_quote!(clock_control);
+        let statement: Stmt =
+            syn::parse2(make_clock_measurement_stmt(&TestArgs::default(), &name))?;
+        let Stmt::Local(binding) = statement else {
+            panic!("measurement guard must live in the test body scope");
+        };
+        assert!(binding.attrs.is_empty(), "every target records its body");
+        Ok(())
+    }
 
     #[test]
     fn no_timeout_native_body_installs_prekill_guard() {
         let name: Ident = parse_quote!(stress_case);
 
-        let expanded = wrap_with_timeout(&quote!({}), &None, false, &name).to_string();
+        let expanded = wrap_with_timeout(
+            &quote!({}),
+            &TestArgs::default(),
+            false,
+            &name,
+            &ReturnType::Default,
+        )
+        .to_string();
 
         assert!(expanded.contains("PreKillGuard"));
         assert!(expanded.contains("stress_case"));
     }
 
     #[test]
+    fn sync_code_is_resident_before_the_deadline_is_armed() {
+        let name: Ident = parse_quote!(cold_binary);
+        let mut args = TestArgs::default();
+        args.set_timeout(Some(TestTimeout::Budget(parse_quote!(Quick))));
+
+        let expanded =
+            wrap_with_timeout(&quote!({}), &args, false, &name, &ReturnType::Default).to_string();
+
+        let resident = expanded.find("make_binary_resident");
+        let armed = expanded.find("recv_timeout");
+        assert!(
+            resident
+                .zip(armed)
+                .is_some_and(|(resident, armed)| resident < armed),
+            "{expanded}"
+        );
+    }
+
+    #[test]
     fn sync_timeout_records_durable_evidence_before_panicking() {
         let name: Ident = parse_quote!(stress_case);
-        let timeout: Option<Expr> = Some(parse_quote!(::std::time::Duration::from_secs(5)));
+        let mut args = TestArgs::default();
+        args.set_timeout(Some(TestTimeout::Budget(parse_quote!(Long))));
 
-        let expanded = wrap_with_timeout(&quote!({}), &timeout, false, &name).to_string();
+        let expanded =
+            wrap_with_timeout(&quote!({}), &args, false, &name, &ReturnType::Default).to_string();
 
         assert!(expanded.contains("record_test_hang"));
         assert!(expanded.contains("sync-timeout"));
@@ -498,9 +636,11 @@ mod tests {
     #[test]
     fn async_timeout_records_durable_evidence_before_panicking() {
         let name: Ident = parse_quote!(stress_case);
-        let timeout: Option<Expr> = Some(parse_quote!(::std::time::Duration::from_secs(5)));
+        let mut args = TestArgs::default();
+        args.set_timeout(Some(TestTimeout::Budget(parse_quote!(Long))));
 
-        let expanded = wrap_with_timeout(&quote!({}), &timeout, true, &name).to_string();
+        let expanded =
+            wrap_with_timeout(&quote!({}), &args, true, &name, &ReturnType::Default).to_string();
 
         assert!(expanded.contains("record_test_hang"));
         assert!(expanded.contains("wall-timeout"));

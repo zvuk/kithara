@@ -514,6 +514,7 @@ test_crates = [
   "kithara-integration-tests",
   "kithara-test-utils",
   "kithara-test-macros",
+  "kithara-test-args",
   "kithara-fuzz",
   # Build-time test assets and the two crates they are built from. Their
   # exports are consumed by code this scanner cannot read — accessors

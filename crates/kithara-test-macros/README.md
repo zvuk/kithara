@@ -37,7 +37,7 @@ fn playlist() -> &'static str {
     "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-ENDLIST\n"
 }
 
-#[kithara::test(timeout(std::time::Duration::from_secs(5)))]
+#[kithara::test(timeout(Quick))]
 #[case::master("master.m3u8")]
 #[case::variant("variant_0.m3u8")]
 fn writes_playlist_into_the_harness_dir(
@@ -74,7 +74,7 @@ Derive macros:
 ### `#[kithara::test]` flags
 
 A bare `#[kithara::test]` is a sync test on native + wasm; flags can be combined
-(e.g. `#[kithara::test(native, tokio, timeout(Duration::from_secs(5)))]`). Flags
+(e.g. `#[kithara::test(native, tokio, timeout(Long))]`). Flags
 include `tokio`, `wasm`, `native`, `browser`, `timeout(...)`,
 `hang_timeout_secs(N)`,
 `tracing(...)`, `soft_fail(...)`, `serial`, `multi_thread`, `selenium`, and
@@ -87,6 +87,12 @@ is unchanged. `#[future]` injects an unpolled async fixture;
 `#[future(awt)]` awaits the fixture before the test body and retains its value
 until test teardown. See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-test-macros) for per-flag semantics and the
 Flash/Loom debugging rules.
+
+`timeout(...)` accepts `TestBudget` tier names `Quick`, `Long`, `Heavy`, or
+`Network` (with per-case `#[case(...; timeout(<Level>))]` overrides rejecting
+non-tier expressions); legacy duration expressions on `#[kithara::test]`
+remain accepted during the staged workspace budget migration. The tier names the
+real-clock allowance; under Flash every tier is one second.
 
 `#[kithara::test]` and `#[kithara::test(platform = default)]` use the shared
 `DEFAULT_TEST_PLATFORMS` selection in `kithara-test-args`. Its initial empty
