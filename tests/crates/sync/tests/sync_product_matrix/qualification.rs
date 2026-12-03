@@ -55,19 +55,13 @@ fn track_settings(key_lock: bool) -> TrackSettings {
         .build()
 }
 
-async fn install(rig: &ProductHarness, reverb: bool, wet: FxMix) {
-    let before = rig.host.position();
+async fn install_delay(rig: &ProductHarness) {
     for deck in &rig.decks {
         let control = deck.control().clone();
         rig.host
-            .run(move || configure_effect(&control, effect(reverb), wet))
+            .run(move || configure_effect(&control, Box::new(delay()), FxMix::MAX))
             .await;
     }
-    eprintln!(
-        "FX_INSTALL_CHRONOLOGY wet={} before={before} after={}",
-        f32::from(wet),
-        rig.host.position()
-    );
 }
 
 fn effect(reverb: bool) -> Box<dyn DeckEffect> {
@@ -316,8 +310,25 @@ fn delay_reference(frequency: f64) -> (f64, f64) {
     )
 }
 
-fn sounds_like_active_delay(magnitude: f64, active: f64, dry: f64) -> bool {
-    magnitude.is_finite() && (magnitude - active).abs() < (magnitude - dry).abs()
+fn matches_response(magnitude: f64, reference: f64, other: f64) -> bool {
+    magnitude.is_finite()
+        && magnitude > 0.0
+        && reference.is_finite()
+        && reference > 0.0
+        && other.is_finite()
+        && (magnitude - reference).abs() <= reference * 0.1
+        && (magnitude - reference).abs() < (magnitude - other).abs()
+}
+
+#[kithara::test]
+fn magnitude_admission_rejects_unbounded_gain_and_silent_bypass() {
+    let (wet, dry) = delay_reference(TONE);
+    assert!(matches_response(wet, wet, dry));
+    assert!(matches_response(dry, dry, wet));
+    assert!(!matches_response(wet * 1024.0, wet, dry));
+    assert!(!matches_response(0.0, wet, dry));
+    assert!(!matches_response(0.0, dry, wet));
+    assert!(!matches_response(dry * 1024.0, dry, wet));
 }
 
 #[kithara::test(
@@ -508,7 +519,7 @@ async fn primary_capture(
 
 async fn check_pitch_capture(mut rig: ProductHarness, case: SyncCase, key_lock: bool) {
     rig.request_sync(case).await;
-    install(&rig, false, FxMix::MAX).await;
+    install_delay(&rig).await;
     let _ = rig.capture_paced(case, RATE as usize).await;
     let pcm = rig.capture_paced(case, RATE as usize * 2).await;
     assert_active(&rig, &pcm);
@@ -529,7 +540,7 @@ async fn check_pitch_capture(mut rig: ProductHarness, case: SyncCase, key_lock: 
     );
     let (wet_reference, dry_reference) = delay_reference(frequency);
     assert!(
-        sounds_like_active_delay(expected, wet_reference, dry_reference),
+        matches_response(expected, wet_reference, dry_reference),
         "the actual output must include the delay response; heard={expected}, wet={wet_reference}, dry={dry_reference}"
     );
     for deck in &rig.decks {
@@ -549,8 +560,8 @@ async fn check_pitch_capture(mut rig: ProductHarness, case: SyncCase, key_lock: 
         .collect();
     let bypass = goertzel_magnitude(&bypass, frequency, RATE);
     assert!(
-        !sounds_like_active_delay(bypass, wet_reference, dry_reference),
-        "a powered-off effect must fail active output admission; heard={bypass}, wet={wet_reference}, dry={dry_reference}"
+        matches_response(bypass, dry_reference, wet_reference),
+        "a powered-off effect must preserve the bounded dry response; heard={bypass}, wet={wet_reference}, dry={dry_reference}"
     );
     assert!(rig.failures.is_empty(), "{:?}", rig.failures);
     ProductHarness::close(rig).await;

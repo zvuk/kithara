@@ -3,7 +3,7 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use kithara::{
     dsp::param::DEFAULT_SMOOTH_SECONDS,
     effects::{
-        DeckEffect,
+        DeckEffect, FxParamChange, FxParamDescriptor,
         delay::{DelayTime, Feedback, FeedbackDelay, FeedbackDelayConfig, FeedbackHighPass},
         reverb::{Decay, Reverb, ReverbConfig},
     },
@@ -24,6 +24,29 @@ enum Effects {
     Reverb,
     DelayReverb,
     ReverbDelay,
+}
+
+#[derive(Clone, Copy)]
+enum ResetMode {
+    Control,
+    PowerCycle,
+    Ignored,
+}
+
+struct IgnoredReset(Box<dyn DeckEffect>);
+
+impl DeckEffect for IgnoredReset {
+    fn reset(&mut self) {}
+
+    delegate::delegate! {
+        to self.0 {
+            fn process(&mut self, input: [&[f32]; 2], wet: [&mut [f32]; 2]);
+            fn parameters(&self) -> &[FxParamDescriptor];
+            fn set(&mut self, change: FxParamChange);
+            fn tail_exhausted(&self) -> bool;
+            fn update_sample_rate(&mut self, sample_rate: NonZeroU32);
+        }
+    }
 }
 
 fn units(kind: Effects, sample_rate: u32) -> Vec<Box<dyn DeckEffect>> {
@@ -73,7 +96,16 @@ async fn render(player: &OfflinePlayer, frames: usize, block: usize) -> Vec<f32>
     pcm
 }
 
-async fn take(rate: u32, block: usize, kind: Option<Effects>) -> Vec<f32> {
+fn settle_blocks(rate: u32, block: usize) -> usize {
+    let frames = usize::try_from(
+        (Duration::from_secs_f32(DEFAULT_SMOOTH_SECONDS).as_nanos() * u128::from(rate))
+            .div_ceil(1_000_000_000),
+    )
+    .expect("bounded owner smoothing window");
+    frames.div_ceil(block) + 1
+}
+
+async fn take(rate: u32, block: usize, kind: Option<Effects>, reset: ResetMode) -> Vec<f32> {
     let player = OfflinePlayer::with_sample_rate(
         OfflinePlayerOptions::builder()
             .block_on_underrun(true)
@@ -88,12 +120,7 @@ async fn take(rate: u32, block: usize, kind: Option<Effects>) -> Vec<f32> {
     )
     .await;
     let _ = player.render(block).await;
-    let settle_frames = usize::try_from(
-        (Duration::from_secs_f32(DEFAULT_SMOOTH_SECONDS).as_nanos() * u128::from(rate))
-            .div_ceil(1_000_000_000),
-    )
-    .expect("bounded owner smoothing window");
-    let settle_blocks = settle_frames.div_ceil(block) + 1;
+    let settle_blocks = settle_blocks(rate, block);
     assert!(
         settle_blocks <= 1024,
         "preparation stays within its original block budget"
@@ -110,7 +137,16 @@ async fn take(rate: u32, block: usize, kind: Option<Effects>) -> Vec<f32> {
             previous.iter().all(Option::is_some),
             "initial layout revisions published"
         );
-        let effects = units(kind, rate);
+        let effects = units(kind, rate)
+            .into_iter()
+            .map(|effect| {
+                if matches!(reset, ResetMode::Ignored) {
+                    Box::new(IgnoredReset(effect)) as Box<dyn DeckEffect>
+                } else {
+                    effect
+                }
+            })
+            .collect::<Vec<_>>();
         let expected_units = effects.len();
         let changes = effects
             .into_iter()
@@ -170,14 +206,15 @@ async fn take(rate: u32, block: usize, kind: Option<Effects>) -> Vec<f32> {
     let mut pcm = render(&player, lead, block).await;
     player.with_queue(QueueControl::pause).await;
     let tail = usize::try_from(rate).expect("sample rate") * 4;
-    pcm.extend(render(&player, tail, block).await);
-    assert_eq!(
-        player.metrics().underruns(),
-        0,
-        "offline reference retains every decoded frame"
-    );
-    assert!(pcm.iter().all(|sample| sample.is_finite()));
-    if kind.is_some() {
+    let pause_settle = settle_blocks * block;
+    let ringing = render(&player, pause_settle, block).await;
+    if !matches!(reset, ResetMode::Control) {
+        assert!(
+            ringing[ringing.len() - block * 2..]
+                .iter()
+                .any(|sample| sample.abs() > FLOOR),
+            "power cycle starts while the actual effect tail is still audible"
+        );
         let mut changes = Vec::new();
         for unit in 0..installed {
             changes.push(DeckFxChange::Power { unit, on: false });
@@ -187,12 +224,15 @@ async fn take(rate: u32, block: usize, kind: Option<Effects>) -> Vec<f32> {
             .with_queue(move |queue| queue.fx(When::Next, changes))
             .await
             .expect("reset installed units through real power controls");
-        let reset = render(&player, block * 8, block).await;
-        assert!(
-            reset.iter().all(|sample| *sample == 0.0),
-            "an enabled reset unit retains no previous tail"
-        );
     }
+    pcm.extend(ringing);
+    pcm.extend(render(&player, tail - pause_settle, block).await);
+    assert_eq!(
+        player.metrics().underruns(),
+        0,
+        "offline reference retains every decoded frame"
+    );
+    assert!(pcm.iter().all(|sample| sample.is_finite()));
     let worker = player.worker().clone();
     player.close().await;
     kithara::platform::tokio::task::spawn_blocking(move || worker.shutdown_and_join())
@@ -247,8 +287,28 @@ async fn owner_effects_preserve_their_response_tails_and_reset_across_geometry(
     #[case] rate: u32,
     #[case] block: usize,
 ) {
-    let dry = take(rate, block, None).await;
-    let wet = take(rate, block, Some(kind)).await;
+    let dry = take(rate, block, None, ResetMode::Control).await;
+    let wet = take(rate, block, Some(kind), ResetMode::Control).await;
+    let reset = take(rate, block, Some(kind), ResetMode::PowerCycle).await;
+    let broken = take(rate, block, Some(kind), ResetMode::Ignored).await;
+    let first = (block * 32 + settle_blocks(rate, block) * block) * 2;
+    let end = first + block * 8 * 2;
+    assert!(
+        dry[first..end].iter().all(|sample| *sample == 0.0),
+        "reset witness starts after the dry pause fade has completed"
+    );
+    assert!(
+        wet[first..end].iter().any(|sample| sample.abs() > FLOOR),
+        "the un-cycled control still rings during the reset window"
+    );
+    assert!(
+        reset[first..end].iter().all(|sample| *sample == 0.0),
+        "power cycling an enabled ringing unit clears its actual tail"
+    );
+    assert!(
+        broken[first..end].iter().any(|sample| sample.abs() > FLOOR),
+        "the reset witness rejects an effect whose reset operation is broken"
+    );
     let model = expected(dry.clone(), kind, rate, block);
     assert_eq!(wet.len(), model.len());
     let mismatch = wet

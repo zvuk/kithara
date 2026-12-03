@@ -20,6 +20,41 @@ use num_traits::ToPrimitive;
 
 use super::{analytic_parts, applied_curves, reference::DecodedCapture};
 
+type CurveChanges = Vec<(i64, SpeedCurve)>;
+
+fn replay_program(
+    curves: &[(i64, SpeedCurve)],
+    retained: Range<i64>,
+) -> Result<(SpeedCurve, CurveChanges), String> {
+    let (at, active) = curves
+        .iter()
+        .filter(|(at, _)| *at <= retained.start)
+        .max_by_key(|(at, _)| *at)
+        .ok_or_else(|| "source entry has no active speed law".to_owned())?;
+    let elapsed = u64::try_from(retained.start - at).map_err(|error| error.to_string())?;
+    let parts = analytic_parts(active)?;
+    let index = parts
+        .iter()
+        .rposition(|(at, _)| *at <= elapsed)
+        .ok_or_else(|| "source entry has no active speed law".to_owned())?;
+    let resumed = parts[index]
+        .1
+        .resumed(elapsed - parts[index].0)
+        .ok_or_else(|| "source entry cannot resume its speed law".to_owned())?;
+    let mut initial = vec![(0, resumed)];
+    initial.extend(
+        parts[index + 1..]
+            .iter()
+            .map(|(at, law)| (at - elapsed, *law)),
+    );
+    let changes = curves
+        .iter()
+        .filter(|(at, _)| *at > retained.start && *at < retained.end)
+        .cloned()
+        .collect();
+    Ok((SpeedCurve::ApproachSteps(initial.into()), changes))
+}
+
 /// A sealed source, applied-law and native-window snapshot for key-lock PCM validation.
 pub(in super::super) struct KeylockReference {
     decoded: DecodedCapture,
@@ -29,7 +64,7 @@ pub(in super::super) struct KeylockReference {
     start: i64,
     retained: Range<i64>,
     initial_curve: SpeedCurve,
-    changes: Vec<(i64, SpeedCurve)>,
+    changes: CurveChanges,
 }
 
 impl KeylockReference {
@@ -78,40 +113,21 @@ impl KeylockReference {
         }) {
             return Err("key-lock replay window crosses another source entry".to_owned());
         }
-        let elapsed =
-            u64::try_from(start - i64::from(entry.1.at)).map_err(|error| error.to_string())?;
-        let parts = analytic_parts(&entry.1.command.curve)?;
-        let index = parts
+        let curves: Vec<_> = applied
             .iter()
-            .rposition(|(at, _)| *at <= elapsed)
-            .ok_or_else(|| "source entry has no active speed law".to_owned())?;
-        let resumed = parts[index]
+            .map(|applied| (i64::from(applied.at), applied.command.curve.clone()))
+            .collect();
+        let (initial_curve, changes) = replay_program(&curves, start..retained.end)?;
+        let initial_speed = analytic_parts(&initial_curve)?[0]
             .1
-            .resumed(elapsed - parts[index].0)
-            .ok_or_else(|| "source entry cannot resume its speed law".to_owned())?;
-        let initial_speed = resumed
             .rate_at(0.0)
             .and_then(|rate| rate.to_f32())
             .ok_or_else(|| "source entry speed is undefined".to_owned())?;
-        let mut initial = vec![(0, resumed)];
-        initial.extend(
-            parts[index + 1..]
-                .iter()
-                .map(|(at, law)| (at - elapsed, *law)),
-        );
-        let initial_curve = SpeedCurve::ApproachSteps(initial.into());
         let native = capture.trajectory(start..retained.end)?;
         let first = *native
             .first_key_value()
             .ok_or_else(|| "key-lock source history is empty".to_owned())?
             .1;
-        let changes = applied
-            .into_iter()
-            .filter(|applied| {
-                i64::from(applied.at) >= start && i64::from(applied.at) < retained.end
-            })
-            .map(|applied| (i64::from(applied.at), applied.command.curve.clone()))
-            .collect();
         if native.values().any(|interval| {
             interval.identity != first.identity || interval.segment != mark.lane.segment.get()
         }) {
@@ -337,5 +353,35 @@ impl KeylockReference {
             source_span: Some(span),
             ..chunk
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ::kithara::signal::ExponentialApproach;
+    use kithara_test_utils::kithara;
+
+    use super::*;
+
+    #[kithara::test]
+    fn replay_uses_the_last_applied_law_and_never_reapplies_the_start_command() {
+        let law = ExponentialApproach::new(0.9, 1.3, 240.0).unwrap();
+        let curves = [
+            (0, SpeedCurve::Constant(0.8)),
+            (95, SpeedCurve::Approach(law)),
+            (105, SpeedCurve::Constant(1.5)),
+            (120, SpeedCurve::Constant(0.75)),
+        ];
+        for start in [95, 100] {
+            let (initial, changes) = replay_program(&curves, start..120).unwrap();
+            let initial = analytic_parts(&initial).unwrap();
+            assert_eq!(initial[0].0, 0);
+            assert_eq!(
+                initial[0].1.rate_at(0.0),
+                law.rate_at((start - 95).to_f64().unwrap())
+            );
+            assert_eq!(changes.len(), 1);
+            assert_eq!(changes[0].0, 105);
+        }
     }
 }

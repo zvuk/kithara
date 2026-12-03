@@ -108,7 +108,6 @@ pub async fn pre_effect_reference(
     }
 }
 
-#[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(20), ctx = String)]
 async fn render_reference(
     input: &Audio,
     mix: DeckMixSettings,
@@ -134,10 +133,11 @@ async fn render_reference(
 
 fn unity_output(output: &[f32], half_gain_output: &[f32]) -> bool {
     output.len() == half_gain_output.len()
-        && output
-            .iter()
-            .zip(half_gain_output)
-            .all(|(full, half)| full.is_finite() && half.is_finite() && *full == *half * 2.0)
+        && output.iter().zip(half_gain_output).all(|(full, half)| {
+            full.is_finite()
+                && half.is_finite()
+                && (*full == *half * 2.0 || (*half == 0.0 && full.abs() < 2.0 * f32::MIN_POSITIVE))
+        })
 }
 
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(20), ctx = String)]
@@ -216,7 +216,7 @@ mod tests {
 
     #[kithara::test]
     fn solo_recovery_rejects_actual_limiter_reduction() {
-        for (amplitude, unlimited) in [(0.25, true), (2.0, false)] {
+        for (amplitude, unlimited) in [(0.25, true), (f32::MIN_POSITIVE, true), (2.0, false)] {
             let render = |gain| {
                 let rate = NonZeroU32::new(48_000).unwrap();
                 let mut limiter = PeakLimiter::new(
