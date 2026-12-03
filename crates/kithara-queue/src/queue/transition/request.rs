@@ -388,7 +388,7 @@ where
             return Ok(None);
         }
         if let Some(index) = self.current_target_index(target) {
-            return self.resume_target(index, target.playing, out);
+            return self.resume_target(index, target, out);
         }
         let Some(index) = self.incoming_index(target.to) else {
             return Ok(None);
@@ -402,7 +402,7 @@ where
         let Some(bound) = self.target_entry_bound(target)? else {
             return Ok(None);
         };
-        let Some(frame) = self.transition_entry(index, bound)? else {
+        let Some(frame) = self.transition_entry(index, bound, out)? else {
             return Ok(None);
         };
         let sent = self.send_transition(index, frame, out)?;
@@ -431,11 +431,18 @@ where
     fn resume_target(
         &mut self,
         index: usize,
-        playing: bool,
+        target: Target,
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, PlayError> {
-        let command = if playing {
-            TrackCommand::Play { at: When::Next }
+        let command = if target.playing {
+            let at = match target.bound {
+                Some(bound @ TargetBound::At(_)) => self
+                    .transition_entry(index, bound, out)?
+                    .map(When::At)
+                    .ok_or(PlayError::NotReady)?,
+                _ => When::Next,
+            };
+            TrackCommand::Play { at }
         } else {
             TrackCommand::Pause { at: When::Next }
         };
@@ -587,22 +594,27 @@ where
         Ok(Some(bound))
     }
 
-    /// Resolve an exact start or a flexible deadline against this pass.
+    /// Resolve an entry, cancelling an exact target that can no longer enter.
     fn transition_entry(
-        &self,
+        &mut self,
         index: usize,
         bound: TargetBound,
+        out: &mut Outbox<'_>,
     ) -> Result<Option<SessionFrame>, PlayError> {
         let earliest = self.earliest()?;
         let bound = match bound {
             TargetBound::Flexible(bound) => bound,
             TargetBound::At(frame) => {
-                if frame < earliest {
-                    return Err(PlayError::Late);
-                }
-                let track = &self.active.get(index).ok_or(PlayError::NoActiveSlot)?.track;
-                if track.entry(Bound::AtOrAfter(frame)) != Some(frame) {
-                    return Err(PlayError::NotReady);
+                let rejection = if frame < earliest {
+                    Some(PlayError::Late)
+                } else {
+                    let track = &self.active.get(index).ok_or(PlayError::NoActiveSlot)?.track;
+                    (track.entry(Bound::AtOrAfter(frame)) != Some(frame))
+                        .then_some(PlayError::NotReady)
+                };
+                if let Some(error) = rejection {
+                    self.cancel_target(out).map_err(play_error)?;
+                    return Err(error);
                 }
                 return Ok(Some(frame));
             }

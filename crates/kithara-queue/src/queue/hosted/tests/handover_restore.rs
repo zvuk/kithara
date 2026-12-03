@@ -2539,6 +2539,162 @@ async fn manual_next_preserves_an_already_applied_automatic_successor(
 }
 
 #[kithara::test(tokio)]
+async fn timed_next_expires_after_a_held_automatic_withdrawal(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
+    rig.arm(1).await;
+    rig.chain();
+    let pending = rig.queue.pending_handover.expect("automatic native entry");
+    let requested = SessionFrame::new(512);
+    rig.apply(QueueCommand::Next {
+        transition: Transition::None,
+        at: When::At(requested),
+    })
+    .expect("exact Next over the prepared automatic successor");
+    let target = rig.queue.target.expect("accepted exact target");
+    assert_eq!(target.bound, Some(TargetBound::At(requested)));
+    assert_eq!(target.stale, Some(pending.seq));
+    let withdrawn = rig
+        .deck
+        .block(SessionFrame::new(128), 0.0)
+        .expect("withdraw automatic entry");
+    assert!(withdrawn.iter().any(|receipt| receipt.seq() == pending.seq
+        && matches!(receipt.outcome(), Outcome::Rejected(Rejection::Stale))));
+
+    rig.on_pass(SessionFrame::new(768), |_, _| ());
+    rig.settle(withdrawn);
+    assert!(
+        rig.queue.target.is_none(),
+        "expired exact intent is retired"
+    );
+    assert!(rig.queue.pending_handover.is_none());
+    assert_eq!(rig.queue.current, Some(rig.ids[0]));
+    assert_eq!(
+        rig.queue.track(rig.ids[1]).unwrap().status,
+        TrackStatus::Cancelled
+    );
+    let cleanup = rig
+        .deck
+        .block(SessionFrame::new(896), 0.0)
+        .expect("release expired candidate");
+    rig.settle(cleanup);
+    assert!(rig.queue.incoming_index(rig.ids[1]).is_none());
+    assert_eq!(
+        rig.queue.current,
+        Some(rig.ids[0]),
+        "no late candidate launch"
+    );
+
+    rig.queue.insert_entry(
+        rig.ids[2],
+        TrackSource::Uri(fixture_uri(rig.dir.path(), "item-3.wav")),
+        Position::ZERO,
+        crate::queue::types::Placement::Append,
+    );
+    rig.arm(2).await;
+    with_outbox(&mut rig.queue, &mut rig.deck, |queue, out| {
+        queue.tick_deadlines(SessionFrame::new(896), Some(&mock::output(None).get()), out)
+    })
+    .expect("automatic advancement after exact expiry");
+    let next = rig.queue.pending_handover.expect("next automatic entry");
+    assert_eq!(
+        (next.item, next.reason),
+        (rig.ids[2], AdvanceReason::NaturalEof)
+    );
+    let armed = rig
+        .deck
+        .block(SessionFrame::new(896), 0.0)
+        .expect("register the next automatic chain");
+    assert!(armed.iter().all(|receipt| receipt.seq() != next.seq));
+    rig.settle(armed);
+    let entered = rig
+        .deck
+        .end(rig.slot(0), SessionFrame::new(1024))
+        .expect("advance to the next prepared item");
+    assert!(
+        entered.iter().any(|receipt| receipt.seq() == next.seq
+            && matches!(receipt.outcome(), Outcome::Applied { .. }))
+    );
+    rig.settle(entered);
+    assert_eq!(rig.queue.current, Some(rig.ids[2]));
+    rig.finish().await;
+}
+
+#[kithara::test(tokio)]
+#[case::future(false)]
+#[case::expired(true)]
+async fn timed_next_preserves_its_frame_after_a_held_automatic_applied_receipt(
+    #[by_ref] worker_owner: &WorkerOwner,
+    #[case] expired: bool,
+) {
+    let mut rig = HandoverRig::playing(&worker_owner.0).await;
+    rig.arm(1).await;
+    rig.chain();
+    let pending = rig.queue.pending_handover.expect("automatic native entry");
+    let applied = rig.stitch();
+    assert!(applied.iter().any(|receipt| receipt.seq() == pending.seq
+        && matches!(receipt.outcome(), Outcome::Applied { at, .. }
+            if *at == SessionFrame::new(128))));
+    assert_eq!(rig.queue.current, Some(rig.ids[0]));
+    let requested = SessionFrame::new(512);
+    rig.on_pass(SessionFrame::new(128), |_, _| ());
+    rig.apply(QueueCommand::Next {
+        transition: Transition::None,
+        at: When::At(requested),
+    })
+    .expect("exact Next while the automatic Applied receipt is held");
+    let target = rig.queue.target.expect("accepted exact target");
+    assert_eq!(target.bound, Some(TargetBound::At(requested)));
+    assert_eq!(target.stale, Some(pending.seq));
+    if expired {
+        rig.on_pass(SessionFrame::new(768), |_, _| ());
+    }
+    rig.settle(applied);
+    assert_eq!(rig.queue.current, Some(rig.ids[1]));
+    assert!(rig.queue.target.is_none());
+    assert!(rig.queue.pending_handover.is_none());
+
+    let slot = rig.slot(1);
+    let frames = if expired { [896, 1024] } else { [256, 512] };
+    let mut starts = Vec::new();
+    for frame in frames {
+        let receipts = rig
+            .deck
+            .block(SessionFrame::new(frame), 0.0)
+            .expect("settle withdrawal and requested transport start");
+        for receipt in receipts {
+            let seq = receipt.seq();
+            let (outcome, mut batch) = receipt.into();
+            if batch.commands.iter().any(|part| {
+                matches!(part,
+                    DeckPart::Start { slot: started, .. } if *started == slot
+                )
+            }) {
+                let Outcome::Applied { at, .. } = &outcome else {
+                    panic!("the requested native transport start was rejected: {outcome:?}");
+                };
+                starts.push(*at);
+            }
+            rig.settle_batch(seq, &outcome, &mut batch);
+        }
+        if !expired && frame == 256 {
+            assert!(
+                starts.is_empty(),
+                "exact intent never becomes an untimed resume"
+            );
+        }
+    }
+    if expired {
+        assert!(starts.is_empty(), "expired exact intent never starts late");
+    } else {
+        assert_eq!(starts, [requested]);
+    }
+    assert_eq!(rig.queue.navigation.prev(&rig.ids), Some(rig.ids[0]));
+    rig.finish().await;
+}
+
+#[kithara::test(tokio)]
 async fn cancelling_a_parked_chain_answers_it_before_the_predecessors_eof(
     #[by_ref] worker_owner: &WorkerOwner,
 ) {

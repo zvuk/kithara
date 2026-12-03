@@ -228,6 +228,7 @@ where
         if matches!(reason, Rejection::Stale)
             && self.target.is_some_and(|target| target.stale == Some(seq))
         {
+            self.target.as_mut().ok_or(PlayError::NotReady)?.chained = false;
             if self.target.is_some_and(|target| !target.playing) {
                 if matches!(
                     self.active
