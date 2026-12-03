@@ -626,6 +626,7 @@ fn reopen(entry: &mut LedgerEntry) -> Result<()> {
     entry.state = VerificationState::Testing;
     entry.pipeline_id = None;
     entry.announced = false;
+    entry.turned_ready = false;
     entry.detail = None;
     entry.tree = None;
     entry.tests = None;
@@ -927,10 +928,11 @@ mod tests {
             .unwrap();
         let full = ledger.reserve("head", "base", Scope::Full).unwrap();
         assert_eq!(
-            (full.scope, full.attempt, full.repeats),
+            (full.scope, full.attempt, full.turned_ready, full.repeats),
             (
                 Scope::Full,
                 draft.attempt + 1,
+                false,
                 Some(Repeat::RestOfDraft { tests: None })
             )
         );
