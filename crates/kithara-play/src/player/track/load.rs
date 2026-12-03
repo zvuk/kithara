@@ -304,26 +304,32 @@ impl PlayerImpl {
             return Err(PlayError::NotReady);
         }
         let pass = out.pass().ok_or(PlayError::Untimed)?;
-        if !pass
+        let replacing = pass
             .deck
             .slots
             .get(slot.index())
-            .is_some_and(|slot| slot.state != SlotState::Empty)
-        {
-            return Err(PlayError::NotReady);
-        }
+            .ok_or(PlayError::NotReady)?
+            .state
+            != SlotState::Empty;
         let loading = self.loading.as_mut().ok_or(PlayError::NotReady)?;
         let pcm = loading.opened.take().ok_or(PlayError::NotReady)?;
         let caller = loading.seq;
-        let parts = self.seated_with_clock(
-            slot,
-            vec![DeckPart::Replace {
+        let part = if replacing {
+            DeckPart::Replace {
                 slot,
                 item_id: self.item,
                 pcm,
                 segment: self.segment.id,
-            }],
-        );
+            }
+        } else {
+            DeckPart::Attach {
+                slot,
+                item_id: self.item,
+                pcm,
+                segment: self.segment.id,
+            }
+        };
+        let parts = self.seated_with_clock(slot, vec![part]);
         match out.deck_owned(at, parts) {
             Ok(seq) => {
                 self.seat = Seat::Attaching {
@@ -343,7 +349,10 @@ impl PlayerImpl {
             }
             Err((error, parts)) => {
                 if let Some(pcm) = parts.into_iter().find_map(|part| match part {
-                    DeckPart::Replace {
+                    DeckPart::Attach {
+                        slot: named, pcm, ..
+                    }
+                    | DeckPart::Replace {
                         slot: named, pcm, ..
                     } if named == slot => Some(pcm),
                     _ => None,
@@ -352,7 +361,7 @@ impl PlayerImpl {
                     loading.opened = Some(pcm);
                 } else {
                     return Err(PlayError::Internal(
-                        "replacement refusal did not return its original PCM".into(),
+                        "seat refusal did not return its original PCM".into(),
                     ));
                 }
                 self.reserved_ready();
