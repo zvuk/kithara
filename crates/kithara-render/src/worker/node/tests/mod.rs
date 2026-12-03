@@ -1,5 +1,6 @@
 mod activity_tests;
 mod core;
+mod frontier;
 #[cfg(not(target_arch = "wasm32"))]
 mod maintenance;
 mod preload;
