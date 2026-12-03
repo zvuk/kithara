@@ -1,4 +1,4 @@
-﻿# Turns a freshly installed Windows guest into a runner for this repository.
+# Turns a freshly installed Windows guest into a runner for this repository.
 #
 # Runs once, at the first sign-in after an unattended install. Everything it
 # installs is pinned by the caller through E:\guest.json, so rebuilding the
