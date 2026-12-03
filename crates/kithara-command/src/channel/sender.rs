@@ -34,11 +34,16 @@ pub(super) struct Sent<P: Protocol> {
     pub(super) batch: Batch<P>,
     pub(super) seq: Seq,
     pub(super) when: When<P::Clock>,
+    pub(super) publication: Option<crate::Participant>,
 }
 
 impl<P: Protocol> Sent<P> {
     pub(super) fn unanswered(self) -> Receipt<P> {
+        if let Some(participant) = &self.publication {
+            participant.abort();
+        }
         Receipt {
+            publication: self.publication,
             batch: self.batch,
             seq: self.seq,
             outcome: Outcome::Rejected(Rejection::Unanswered),
@@ -148,14 +153,40 @@ impl<P: Protocol> Sender<P> {
         if !self.gate.enter() {
             return Err(SendError::Closed(batch));
         }
-        let pushed = self.push(when, batch);
+        let pushed = self.push(when, batch, None);
         let seq = pushed?;
         self.doorbell.0.wake();
         Ok(seq)
     }
 
+    /// Sends a fixed-frame proposal whose commands stay inactive until shared acceptance.
+    /// The executor must validate it with [`Inbox::prepare_timed`] before its frame.
+    /// The ordinary batch credit reserves both execution and return capacity.
+    /// Shared preparation and expiry require a non-realtime executor.
+    ///
+    /// # Errors
+    /// Returns the same errors as [`Self::send`], aborting the shared decision.
+    pub fn propose(
+        &mut self,
+        at: P::Clock,
+        batch: Batch<P>,
+        participant: crate::Participant,
+    ) -> Result<Seq, SendError<P>> {
+        if !self.gate.enter() {
+            return Err(SendError::Closed(batch));
+        }
+        let seq = self.push(When::At(at), batch, Some(participant))?;
+        self.doorbell.0.wake();
+        Ok(seq)
+    }
+
     /// Spends a credit and a number on `batch` and pushes it into the ring.
-    fn push(&mut self, when: When<P::Clock>, batch: Batch<P>) -> Result<Seq, SendError<P>> {
+    fn push(
+        &mut self,
+        when: When<P::Clock>,
+        batch: Batch<P>,
+        publication: Option<crate::Participant>,
+    ) -> Result<Seq, SendError<P>> {
         if !self.book.admits(&batch) {
             return Err(SendError::Target(batch));
         }
@@ -167,7 +198,12 @@ impl<P: Protocol> Sender<P> {
         }
         let seq = self.next;
         let basis = batch.basis.clone();
-        if let Err(sent) = self.commands.try_push(Sent { batch, seq, when }) {
+        if let Err(sent) = self.commands.try_push(Sent {
+            batch,
+            seq,
+            when,
+            publication,
+        }) {
             return Err(SendError::Full(sent.batch));
         }
         self.book.spend(when, seq, &basis);

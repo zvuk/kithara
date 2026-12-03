@@ -19,7 +19,6 @@ impl Lane {
     }
 
     fn drain_commands(&mut self) -> Result<(), TrackFailureKind> {
-        self.inbox.drain();
         loop {
             let next = match self.inbox.next_deferred() {
                 Some(deferred) => deferred.park(),
@@ -47,6 +46,30 @@ impl Lane {
                 .is_none_or(|frames| frames > 0)
     }
 
+    fn prepare_proposal<S: HasPool<f32>>(
+        &mut self,
+        warp: &WarpRenderer<S>,
+        accepting: bool,
+    ) -> bool {
+        let cursor = self.state.cursor;
+        let source_ready = accepting && self.is_preloaded() && self.state.input_basis.is_some();
+        self.inbox.prepare_timed(cursor, |timed| {
+            if !source_ready
+                || warp.transition_pending()
+                || timed.at().segment != cursor.segment
+                || self.state.jump.is_some()
+                || self.state.ended
+            {
+                return Err(TrackFailureKind::Render);
+            }
+            let [LaneCommand::SetSpeed(curve)] = timed.commands() else {
+                return Err(TrackFailureKind::Render);
+            };
+            warp.validate_speed_at(curve, timed.at().frame.saturating_sub(cursor.frame))
+                .map_err(|_| TrackFailureKind::Render)
+        })
+    }
+
     /// Executes the batches due at the cursor. A control keeps the renderer on
     /// `spec`, the format the stage renders; only a new source entry takes the
     /// decoder's format.
@@ -55,13 +78,19 @@ impl Lane {
         source: &mut T,
         warp: &mut WarpRenderer<S>,
         spec: AudioSpec,
+        accepting: bool,
     ) -> Result<LaneChange, TrackFailureKind>
     where
         T: AudioSource<Chunk = AudioChunk>,
         S: HasPool<f32>,
     {
+        let prepared = self.prepare_proposal(warp, accepting);
         self.drain_commands()?;
-        let mut changed = LaneChange::None;
+        let mut changed = if prepared {
+            LaneChange::Controls
+        } else {
+            LaneChange::None
+        };
         let declick_frames = self.declick_frames(spec.sample_rate).get();
         loop {
             let deferred = self.deferred_ready();
@@ -152,6 +181,9 @@ impl Lane {
         let Some(timed) = self.inbox.next_timed() else {
             return Ok(false);
         };
+        if !timed.published() {
+            return Ok(false);
+        }
         let at = timed.at();
         let lead = at.frame.saturating_sub(cursor.frame);
         let speed = timed

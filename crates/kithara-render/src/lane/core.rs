@@ -186,6 +186,7 @@ pub(crate) struct Lane {
 struct LaneState {
     cursor: LaneFrame,
     position: Option<Duration>,
+    input_basis: Option<AudioChunkInfo>,
     preload_chunks: NonZeroUsize,
     declick: SmootherConfig,
     preload: Preload,
@@ -207,6 +208,7 @@ impl Lane {
             state: LaneState {
                 cursor: LaneFrame::default(),
                 position: None,
+                input_basis: None,
                 preload_chunks,
                 declick,
                 preload: Preload::Filling(0),
@@ -263,6 +265,15 @@ impl Lane {
         meta: AudioChunkInfo,
         visible_origin: Option<Duration>,
     ) -> Result<(), WarpRenderError> {
+        if self.state.input_basis.is_some_and(|basis| {
+            basis.source_revision != meta.source_revision
+                || basis.mapping_revision != meta.mapping_revision
+                || basis.spec != meta.spec
+        }) && self.invalidate_proposals()
+        {
+            return Err(WarpRenderError::InvalidSourceGeometry);
+        }
+        self.state.input_basis = Some(meta);
         if meta.frames > 0
             && matches!(self.state.preload, Preload::Filling(0))
             && let Some(pending) = &mut self.state.pending
@@ -288,7 +299,16 @@ impl Lane {
         Ok(())
     }
 
+    pub(crate) fn abort_proposals(&mut self) {
+        self.inbox.abort_proposals();
+    }
+
+    pub(crate) fn invalidate_proposals(&mut self) -> bool {
+        self.inbox.refuse_proposals(TrackFailureKind::Render)
+    }
+
     pub(crate) fn reject_preparation(&mut self, failure: TrackFailureKind) {
+        self.inbox.refuse_proposals(failure);
         if let Some(pending) = self.state.pending.take()
             && let Some(due) = self.inbox.resume(pending.seq, pending.at, pending.at)
         {
@@ -318,6 +338,7 @@ impl Lane {
     }
 
     pub(crate) fn finish_segment(&mut self) {
+        self.invalidate_proposals();
         self.state.ended = true;
     }
 
@@ -337,7 +358,25 @@ impl Lane {
         if let Some(to) = target {
             reanchor_source(warp, meta, to, visible_origin)?;
         }
-        let frames = warp.prepare_source_window(meta, remaining, self.output_limit())?;
+        let proposal = self.inbox.has_proposals();
+        if proposal {
+            self.anticipate_speed(warp)
+                .map_err(|_| WarpRenderError::InvalidSourceGeometry)?;
+        }
+        let mut frames = warp.prepare_source_window(meta, remaining, self.output_limit())?;
+        let expired = if proposal {
+            let frontier = u64::try_from(warp.prepared_output_frontier()?.get())
+                .map_err(|_| WarpRenderError::InvalidSourceGeometry)?;
+            self.inbox.expire_proposals(self.state.cursor, frontier)
+        } else {
+            false
+        };
+        if expired {
+            self.anticipate_speed(warp)
+                .map_err(|_| WarpRenderError::InvalidSourceGeometry)?;
+            warp.discard_quantum();
+            frames = warp.prepare_source_window(meta, remaining, self.output_limit())?;
+        }
         if let Some(Jump::Up { to, .. }) = &mut self.state.jump
             && to.take().is_some()
         {
@@ -581,7 +620,7 @@ mod tests {
         );
         let mut warp = Warp::new((), &WarpConfig::builder().build()).renderer(spec, pools);
         jump(&mut sender);
-        lane.execute_due(&mut JumpSource, &mut warp, spec)
+        lane.execute_due(&mut JumpSource, &mut warp, spec, true)
             .expect("jump accepted");
         assert_eq!(
             lane.output_limit(),
@@ -679,7 +718,7 @@ mod tests {
         );
         let mut warp = Warp::new((), &WarpConfig::builder().build()).renderer(spec, pools);
         jump(&mut sender);
-        lane.execute_due(&mut JumpSource, &mut warp, spec)
+        lane.execute_due(&mut JumpSource, &mut warp, spec, true)
             .expect("first jump");
         if during_up {
             let frames = lane.output_limit();
@@ -691,7 +730,7 @@ mod tests {
                 &vec![1.0; frames],
             );
             lane.stamp(&mut down);
-            lane.execute_due(&mut JumpSource, &mut warp, spec)
+            lane.execute_due(&mut JumpSource, &mut warp, spec, true)
                 .expect("landing");
         }
         let mut before = crate::worker::packet_tests::chunk(
@@ -704,7 +743,7 @@ mod tests {
         lane.stamp(&mut before);
         let previous = before.samples[99];
         jump(&mut sender);
-        lane.execute_due(&mut JumpSource, &mut warp, spec)
+        lane.execute_due(&mut JumpSource, &mut warp, spec, true)
             .expect("second jump");
         let mut after = crate::worker::packet_tests::chunk(
             spec,
@@ -765,7 +804,7 @@ mod tests {
                 },
             )
             .expect("segment credit");
-        lane.execute_due(&mut JumpSource, &mut warp, spec)
+        lane.execute_due(&mut JumpSource, &mut warp, spec, true)
             .expect("segment accepted");
         assert_eq!(lane.state.cursor.frame, if pending_repeat { 64 } else { 0 });
         assert_eq!(

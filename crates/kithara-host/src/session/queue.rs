@@ -231,6 +231,7 @@ pub(crate) fn settle_receipt<T, S>(
         _ if moves => Err(Rejection::Late),
         Rejection::Late => Err(Rejection::Late),
         Rejection::Stale => Err(Rejection::Stale),
+        Rejection::Aborted => Err(Rejection::Aborted),
         Rejection::Unanswered => Err(Rejection::Unanswered),
         Rejection::Refused(reason) => {
             Err(Rejection::Refused(PlayError::Internal(reason.to_string())))

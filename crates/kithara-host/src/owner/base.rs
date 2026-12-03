@@ -758,6 +758,7 @@ fn map_deck_rejection(
     match reason {
         Rejection::Late => Rejection::Late,
         Rejection::Stale => Rejection::Stale,
+        Rejection::Aborted => Rejection::Aborted,
         Rejection::Unanswered => Rejection::Unanswered,
         Rejection::Refused(reason) => Rejection::Refused(PlayError::Deck(reason)),
     }

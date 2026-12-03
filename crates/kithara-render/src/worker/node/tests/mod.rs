@@ -1,4 +1,5 @@
 mod activity_tests;
+mod admission;
 mod core;
 mod frontier;
 #[cfg(not(target_arch = "wasm32"))]

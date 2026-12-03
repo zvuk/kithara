@@ -1,3 +1,6 @@
+#[path = "admission.rs"]
+mod admission;
+
 use std::{
     mem,
     num::NonZeroUsize,

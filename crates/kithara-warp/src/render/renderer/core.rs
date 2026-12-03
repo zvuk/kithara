@@ -669,6 +669,84 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
         Ok(())
     }
 
+    /// Validates replacement at a future output boundary without changing the
+    /// current law, prepared quantum, or native cache. The caller protects that
+    /// boundary and keeps the source basis and intervening controls unchanged.
+    ///
+    /// # Errors
+    /// Rejects a protected output prefix or an invalid numeric law.
+    pub fn validate_speed_at(&self, curve: &SpeedCurve, lead: u64) -> Result<(), WarpRenderError> {
+        if lead
+            < u64::try_from(self.prepared_output_frontier()?.get())
+                .map_err(|_| WarpRenderError::InvalidSourceGeometry)?
+        {
+            return Err(WarpRenderError::OutstandingQuantum);
+        }
+        let mut trajectory = self.trajectory.clone();
+        let start = self.rendered_source_end.map_or(0, |(frame, _)| frame);
+        trajectory.advance_by(start, self.spec.sample_rate, lead)?;
+        trajectory.replace(curve.clone())?;
+        Ok(())
+    }
+
+    /// Output frames protected by cached PCM or the next prepared quantum,
+    /// including backend latency and the native packet beyond its emitted slice.
+    ///
+    /// # Errors
+    /// Returns an error when the prepared output bound is not representable.
+    pub fn prepared_output_frontier(&self) -> Result<FrameCount, WarpRenderError> {
+        let frames = self
+            .prepared_quantum
+            .map_or(Ok(0), |quantum| {
+                usize::try_from(quantum.source_span.output_frames())
+            })
+            .map_err(|_| WarpRenderError::InvalidSourceGeometry)?;
+        let cached = self
+            .projection
+            .as_ref()
+            .filter(|projection| projection.feed.is_some())
+            .map_or(Ok(0), |projection| self.native_cached_frames(projection))?;
+        let latency = if self.active && self.current_pitch_engine {
+            self.engine_latency().get()
+        } else {
+            0
+        };
+        let retained = frames
+            .max(cached)
+            .checked_add(latency)
+            .ok_or(WarpRenderError::InvalidSourceGeometry)?;
+        let Some(engine) = self.engine.as_ref() else {
+            return Ok(FrameCount::new(retained));
+        };
+        let capabilities = engine.capabilities();
+        let Some((_, maximum)) =
+            self.native_projection_rates(capabilities, self.pitch_controls().keylock())?
+        else {
+            return Ok(FrameCount::new(retained));
+        };
+        let bound = if frames > cached {
+            frames
+                .checked_add(
+                    self.native_projection_packet(maximum, capabilities)?
+                        .saturating_sub(1),
+                )
+                .ok_or(WarpRenderError::InvalidSourceGeometry)?
+        } else {
+            cached
+        };
+        Ok(FrameCount::new(
+            bound
+                .checked_add(latency)
+                .ok_or(WarpRenderError::InvalidSourceGeometry)?,
+        ))
+    }
+
+    /// Releases an unrendered numeric window so a changed boundary can be planned
+    /// again. Decoded input, the active law, and backend output remain retained.
+    pub fn discard_quantum(&mut self) {
+        self.prepared_quantum = None;
+    }
+
     /// Returns the law to the speed it held before a step taken ahead of its
     /// lane frame; the batch that brings the step applies it there.
     pub(super) fn withdraw_speed_ahead(&mut self) {

@@ -1,0 +1,324 @@
+use std::task::Context;
+
+use super::*;
+use crate::{Publication, PublicationState};
+
+#[kithara::test]
+#[case::publish_first(true)]
+#[case::expiry_first(false)]
+fn timed_proposals_share_one_publish_or_expiry_decision(#[case] publish_first: bool) {
+    let (mut owner, participants) = Publication::new(NonZeroUsize::new(2).expect("two lanes"));
+    let [first, second] = participants.try_into().expect("two unique votes");
+    let (mut a, mut ai) = pair(1, 0);
+    let (mut b, mut bi) = pair(1, 0);
+    let sa = a
+        .propose(Frame(64), batch(7, &[]), first)
+        .expect("first proposal");
+    let sb = b
+        .propose(Frame(64), batch(8, &[]), second)
+        .expect("second proposal");
+    assert!(matches!(
+        a.send(When::Next, batch(9, &[])),
+        Err(SendError::Full(_))
+    ));
+    let (wake, wakes) = waker();
+    assert!(
+        owner
+            .poll_ready(&mut Context::from_waker(&wake))
+            .is_pending()
+    );
+    ai.prepare_timed(Frame(0), |_| Ok(()));
+    assert_eq!(owner.state(), PublicationState::Preparing);
+    bi.prepare_timed(Frame(0), |_| Ok(()));
+    assert_eq!(owner.state(), PublicationState::Ready);
+    assert_eq!(wakes.count(), 1);
+    assert_eq!(
+        owner.poll_ready(&mut Context::from_waker(&wake)),
+        Poll::Ready(PublicationState::Ready)
+    );
+    assert!(run_block(&mut ai, 0, 64).is_empty());
+    assert!(run_block(&mut bi, 0, 64).is_empty());
+    if publish_first {
+        owner.publish().expect("all prepared before expiry");
+        assert_eq!(run_block(&mut ai, 64, 64), [(0, 7)]);
+        assert_eq!(run_block(&mut bi, 64, 64), [(0, 8)]);
+        assert_eq!(
+            outcomes(&mut a),
+            [(
+                sa,
+                Outcome::Applied {
+                    at: Frame(64),
+                    data: ()
+                }
+            )]
+        );
+        assert_eq!(
+            outcomes(&mut b),
+            [(
+                sb,
+                Outcome::Applied {
+                    at: Frame(64),
+                    data: ()
+                }
+            )]
+        );
+        assert_eq!(owner.state(), PublicationState::Published);
+    } else {
+        assert!(run_block(&mut ai, 64, 64).is_empty());
+        assert_eq!(owner.publish(), Err(PublicationState::Aborted));
+        bi.prepare_timed(Frame(0), |_| {
+            panic!("a prepared vote is not validated twice")
+        });
+        assert!(run_block(&mut bi, 64, 64).is_empty());
+        assert_eq!(
+            outcomes(&mut a),
+            [(sa, Outcome::Rejected(Rejection::Aborted))]
+        );
+        assert_eq!(
+            outcomes(&mut b),
+            [(sb, Outcome::Rejected(Rejection::Aborted))]
+        );
+    }
+    assert_eq!((a.available(), b.available()), (1, 1));
+    assert!(outcomes(&mut a).is_empty() && outcomes(&mut b).is_empty());
+}
+
+#[kithara::test]
+fn a_refusal_aborts_the_other_prepared_lane_without_touching_its_basis() {
+    let (mut owner, participants) = Publication::new(NonZeroUsize::new(2).expect("two lanes"));
+    let [first, second] = participants.try_into().expect("two unique votes");
+    let (mut a, mut ai) = pair(2, 1);
+    let (mut b, mut bi) = pair(1, 0);
+    let sa = a
+        .propose(Frame(64), batch(7, &[(Slot(0), None)]), first)
+        .expect("first proposal");
+    let sb = b
+        .propose(Frame(64), batch(8, &[]), second)
+        .expect("second proposal");
+    ai.prepare_timed(Frame(0), |_| Ok(()));
+    bi.prepare_timed(Frame(0), |_| Err("cannot prepare"));
+    assert_eq!(owner.publish(), Err(PublicationState::Aborted));
+    ai.prepare_timed(Frame(0), |_| Ok(()));
+    assert_eq!(
+        outcomes(&mut a),
+        [(sa, Outcome::Rejected(Rejection::Aborted))]
+    );
+    assert_eq!(
+        outcomes(&mut b),
+        [(sb, Outcome::Rejected(Rejection::Refused("cannot prepare")))]
+    );
+    let next = send(&mut a, When::At(Frame(128)), batch(9, &[(Slot(0), None)]));
+    assert_eq!(run_block(&mut ai, 128, 1), [(0, 9)]);
+    assert_eq!(
+        outcomes(&mut a),
+        [(
+            next,
+            Outcome::Applied {
+                at: Frame(128),
+                data: ()
+            }
+        )]
+    );
+}
+
+#[kithara::test]
+#[case::existing_future(false)]
+#[case::arriving_before_acceptance(true)]
+fn a_candidate_preserves_a_conflicting_old_future(#[case] prepare_first: bool) {
+    let (mut owner, mut participants) = Publication::new(NonZeroUsize::MIN);
+    let (mut sender, mut inbox) = pair(2, 0);
+    let candidate = sender
+        .propose(Frame(64), batch(7, &[]), participants.pop().expect("vote"))
+        .expect("proposal");
+    if prepare_first {
+        inbox.prepare_timed(Frame(0), |_| Ok(()));
+    }
+    let old = send(&mut sender, When::At(Frame(128)), batch(9, &[]));
+    inbox.prepare_timed(Frame(0), |_| Ok(()));
+    assert_eq!(owner.publish(), Err(PublicationState::Aborted));
+    assert_eq!(
+        outcomes(&mut sender),
+        [(candidate, Outcome::Rejected(Rejection::Aborted))]
+    );
+    assert_eq!(run_block(&mut inbox, 128, 1), [(0, 9)]);
+    assert_eq!(
+        outcomes(&mut sender),
+        [(
+            old,
+            Outcome::Applied {
+                at: Frame(128),
+                data: ()
+            }
+        )]
+    );
+}
+
+#[kithara::test]
+#[case::late(65, false)]
+#[case::closed(0, true)]
+fn invalid_time_or_closed_participant_aborts_every_vote(#[case] start: u64, #[case] close: bool) {
+    let (mut owner, participants) = Publication::new(NonZeroUsize::new(2).expect("two lanes"));
+    let [first, second] = participants.try_into().expect("two votes");
+    let (mut a, mut ai) = pair(1, 0);
+    let (mut b, mut bi) = pair(1, 0);
+    let sa = a
+        .propose(Frame(64), batch(7, &[]), first)
+        .expect("proposal");
+    let sb = b
+        .propose(Frame(64), batch(8, &[]), second)
+        .expect("proposal");
+    ai.prepare_timed(Frame(0), |_| Ok(()));
+    if close {
+        drop(bi);
+    } else {
+        bi.prepare_timed(Frame(start), |_| Ok(()));
+    }
+    assert_eq!(owner.publish(), Err(PublicationState::Aborted));
+    ai.prepare_timed(Frame(0), |_| Ok(()));
+    assert_eq!(
+        outcomes(&mut a),
+        [(sa, Outcome::Rejected(Rejection::Aborted))]
+    );
+    assert_eq!(
+        outcomes(&mut b),
+        [(
+            sb,
+            Outcome::Rejected(if close {
+                Rejection::Unanswered
+            } else {
+                Rejection::Late
+            })
+        )]
+    );
+    assert_eq!((a.available(), b.available()), (1, 1));
+}
+
+#[kithara::test]
+fn owner_drop_and_send_failure_release_the_shared_decision() {
+    let (owner, mut participants) = Publication::new(NonZeroUsize::MIN);
+    let (mut sender, mut inbox) = pair(1, 0);
+    let seq = sender
+        .propose(Frame(64), batch(7, &[]), participants.pop().expect("vote"))
+        .expect("proposal");
+    inbox.prepare_timed(Frame(0), |_| Ok(()));
+    drop(owner);
+    inbox.prepare_timed(Frame(0), |_| Ok(()));
+    assert_eq!(
+        outcomes(&mut sender),
+        [(seq, Outcome::Rejected(Rejection::Aborted))]
+    );
+    let (mut owner, mut participants) = Publication::new(NonZeroUsize::MIN);
+    drop(inbox);
+    assert!(matches!(
+        sender.propose(Frame(64), batch(8, &[]), participants.pop().expect("vote")),
+        Err(SendError::Closed(_))
+    ));
+    assert_eq!(owner.publish(), Err(PublicationState::Aborted));
+}
+
+#[kithara::test]
+fn accepted_proposal_excludes_later_controls_until_execution() {
+    let (mut owner, mut participants) = Publication::new(NonZeroUsize::MIN);
+    let (mut sender, mut inbox) = pair(2, 0);
+    let seq = sender
+        .propose(Frame(64), batch(7, &[]), participants.pop().expect("vote"))
+        .expect("proposal");
+    inbox.prepare_timed(Frame(0), |_| Ok(()));
+    owner.publish().expect("accepted");
+    let conflict = send(&mut sender, When::Next, batch(8, &[]));
+    inbox.prepare_timed(Frame(0), |_| Ok(()));
+    assert_eq!(
+        outcomes(&mut sender),
+        [(conflict, Outcome::Rejected(Rejection::Aborted))]
+    );
+    assert!(run_block(&mut inbox, 0, 64).is_empty());
+    assert_eq!(run_block(&mut inbox, 64, 1), [(0, 7)]);
+    assert_eq!(
+        outcomes(&mut sender),
+        [(
+            seq,
+            Outcome::Applied {
+                at: Frame(64),
+                data: ()
+            }
+        )]
+    );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[kithara::test]
+fn publication_racing_worker_expiry_never_splits_two_inboxes() {
+    let (mut owner, participants) = Publication::new(NonZeroUsize::new(2).expect("two lanes"));
+    let [first, second] = participants.try_into().expect("two votes");
+    let (mut a, mut ai) = pair(1, 0);
+    let (mut b, mut bi) = pair(1, 0);
+    a.propose(Frame(64), batch(7, &[]), first).expect("first");
+    b.propose(Frame(64), batch(8, &[]), second).expect("second");
+    ai.prepare_timed(Frame(0), |_| Ok(()));
+    bi.prepare_timed(Frame(0), |_| Ok(()));
+    let worker = thread::spawn(move || run_block(&mut ai, 64, 1));
+    let published = owner.publish().is_ok();
+    let first = worker
+        .join()
+        .expect("worker completes independently of the owner");
+    let second = run_block(&mut bi, 64, 1);
+    assert_eq!(first, if published { vec![(0, 7)] } else { Vec::new() });
+    assert_eq!(second, if published { vec![(0, 8)] } else { Vec::new() });
+    assert_eq!(outcomes(&mut a).len(), 1);
+    assert_eq!(outcomes(&mut b).len(), 1);
+    assert_eq!((a.available(), b.available()), (1, 1));
+}
+
+#[kithara::test]
+fn a_stale_proposal_aborts_without_shifting_the_recorded_basis() {
+    let (mut owner, mut participants) = Publication::new(NonZeroUsize::MIN);
+    let (mut sender, mut inbox) = pair(1, 1);
+    let original = send(&mut sender, When::Next, batch(1, &[(Slot(0), None)]));
+    assert_eq!(run_block(&mut inbox, 0, 1), [(0, 1)]);
+    assert_eq!(outcomes(&mut sender).len(), 1);
+    let seq = sender
+        .propose(
+            Frame(64),
+            batch(2, &[(Slot(0), None)]),
+            participants.pop().expect("vote"),
+        )
+        .expect("proposal");
+    inbox.prepare_timed(Frame(0), |_| {
+        panic!("stale basis is rejected before domain validation")
+    });
+    assert_eq!(
+        outcomes(&mut sender),
+        [(seq, Outcome::Rejected(Rejection::Stale))]
+    );
+    assert_eq!(owner.publish(), Err(PublicationState::Aborted));
+    send(
+        &mut sender,
+        When::Next,
+        batch(3, &[(Slot(0), Some(original))]),
+    );
+    assert_eq!(run_block(&mut inbox, 0, 1), [(0, 3)]);
+}
+
+#[kithara::test]
+fn a_full_second_channel_aborts_the_first_prepared_vote() {
+    let (mut owner, participants) = Publication::new(NonZeroUsize::new(2).expect("two lanes"));
+    let [first, second] = participants.try_into().expect("two votes");
+    let (mut a, mut ai) = pair(1, 0);
+    let (mut b, mut bi) = pair(1, 0);
+    let seq = a.propose(Frame(64), batch(7, &[]), first).expect("first");
+    ai.prepare_timed(Frame(0), |_| Ok(()));
+    send(&mut b, When::Next, batch(8, &[]));
+    assert!(matches!(
+        b.propose(Frame(64), batch(9, &[]), second),
+        Err(SendError::Full(_))
+    ));
+    assert_eq!(owner.publish(), Err(PublicationState::Aborted));
+    ai.prepare_timed(Frame(0), |_| Ok(()));
+    assert_eq!(
+        outcomes(&mut a),
+        [(seq, Outcome::Rejected(Rejection::Aborted))]
+    );
+    assert_eq!(run_block(&mut bi, 0, 1), [(0, 8)]);
+    assert_eq!(outcomes(&mut b).len(), 1);
+    assert_eq!((a.available(), b.available()), (1, 1));
+}

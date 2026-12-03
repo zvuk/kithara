@@ -17,7 +17,9 @@ use super::{
     sender::{Doorbell, Sent},
     sink::Sink,
 };
-use crate::{ChannelConfig, Protocol, Receipt, Seq, When};
+use crate::{
+    ChannelConfig, Participant, Protocol, PublicationState, Receipt, Rejection, Seq, When,
+};
 
 /// Receiving half of a one-level channel, owned by its executor.
 pub struct Inbox<P: Protocol> {
@@ -36,6 +38,9 @@ pub struct Timed<'inbox, P: Protocol> {
     /// Commands in the order the executor applies them.
     #[field(get(copy))]
     commands: &'inbox [P::Command],
+    /// Whether this batch belongs to the accepted schedule.
+    #[field(get(copy))]
+    published: bool,
     /// Frame the batch applies on.
     #[field(get(copy))]
     at: P::Clock,
@@ -124,9 +129,142 @@ impl<P: Protocol> Inbox<P> {
             When::At(at) => Some(Timed {
                 at,
                 commands: &sent.batch.commands,
+                published: sent
+                    .publication
+                    .as_ref()
+                    .is_none_or(|participant| participant.state() == PublicationState::Published),
             }),
             When::Next | When::Deferred => None,
         }
+    }
+
+    /// Validates on a non-realtime executor without execution or ledger mutation.
+    /// One proposal reserves this entire level until its decision or execution.
+    /// A conflicting retained batch aborts an unpublished proposal; after
+    /// acceptance newly arriving batches are refused until the proposal executes.
+    /// Existing future batches are never removed to make a candidate admissible.
+    /// The executor must call this before rendering and keep the validated basis
+    /// unchanged, or refuse the proposal before changing it.
+    pub fn prepare_timed<F>(&mut self, start: P::Clock, mut validate: F) -> bool
+    where
+        F: FnMut(Timed<'_, P>) -> Result<(), P::Refusal>,
+    {
+        self.drain();
+        let mut changed = false;
+        while let Some(mut sent) = self.docket.schedule.take_proposal() {
+            let conflict = self.docket.schedule.earliest().is_some()
+                || !self.docket.arrived.is_empty()
+                || !self.docket.parked.is_empty()
+                || !self.docket.committed.is_empty();
+            let Some(participant) = sent.publication.as_mut() else {
+                unreachable!("take_proposal returns a participant");
+            };
+            if participant.state() == PublicationState::Aborted || (conflict && participant.abort())
+            {
+                changed = true;
+                self.level().reject(sent, Rejection::Aborted);
+                continue;
+            }
+            if conflict {
+                changed = true;
+                // Only an already accepted proposal can exclude later arrivals.
+                while let Some(other) = self
+                    .docket
+                    .schedule
+                    .pop()
+                    .or_else(|| self.docket.arrived.pop())
+                    .or_else(|| self.docket.parked.pop())
+                    .or_else(|| self.docket.committed.pop().map(|(_, sent)| sent))
+                {
+                    self.level().reject(other, Rejection::Aborted);
+                }
+            }
+            if !participant.is_prepared() {
+                changed = true;
+                let When::At(at) = sent.when else {
+                    unreachable!("proposals always have a fixed frame");
+                };
+                let rejection = if P::frames_since(at, start).is_none() {
+                    Some(Rejection::Late)
+                } else if !self.docket.ledger.is_current(&sent.batch.basis) {
+                    Some(Rejection::Stale)
+                } else {
+                    validate(Timed {
+                        at,
+                        commands: &sent.batch.commands,
+                        published: false,
+                    })
+                    .err()
+                    .map(Rejection::Refused)
+                };
+                if let Some(rejection) = rejection {
+                    self.level().reject(sent, rejection);
+                    continue;
+                }
+                participant.prepare();
+            }
+            self.docket.schedule.insert(sent);
+            break;
+        }
+        changed
+    }
+
+    /// Whether a timed proposal still owns this level.
+    #[must_use]
+    pub fn has_proposals(&self) -> bool {
+        self.docket
+            .schedule
+            .iter()
+            .any(|sent| sent.publication.is_some())
+    }
+
+    /// Aborts unpublished proposals, leaving accepted execution untouched.
+    pub fn abort_proposals(&mut self) {
+        while let Some(sent) = self.docket.schedule.take_proposal() {
+            if sent.publication.as_ref().is_some_and(Participant::abort) {
+                self.level().reject(sent, Rejection::Aborted);
+            } else {
+                self.docket.schedule.insert(sent);
+                break;
+            }
+        }
+    }
+
+    /// Resolves proposals before producing output through `frontier` frames
+    /// past `start`. Returns whether a matching decision requires replanning.
+    /// A concurrent publication wins or loses to the same expiry CAS as At execution.
+    pub fn expire_proposals(&mut self, start: P::Clock, frontier: u64) -> bool {
+        let Some(sent) = self.docket.schedule.take_proposal() else {
+            return false;
+        };
+        let crossed = match sent.when {
+            When::At(at) => P::frames_since(at, start).is_none_or(|lead| lead < frontier),
+            _ => false,
+        };
+        if crossed && sent.publication.as_ref().is_some_and(Participant::abort) {
+            self.level().reject(sent, Rejection::Aborted);
+        } else {
+            self.docket.schedule.insert(sent);
+        }
+        crossed
+    }
+
+    /// Refuses all proposals before an executor invalidates their prepared basis.
+    /// Returns whether publication had already won; refusal is then an execution fault.
+    pub fn refuse_proposals(&mut self, refusal: P::Refusal) -> bool
+    where
+        P::Refusal: Clone,
+    {
+        self.drain();
+        let mut accepted = false;
+        while let Some(sent) = self.docket.schedule.take_proposal() {
+            if let Some(participant) = &sent.publication {
+                accepted |= !participant.abort();
+            }
+            self.level()
+                .reject(sent, Rejection::Refused(refusal.clone()));
+        }
+        accepted
     }
 
     /// The next due batch, in time then send order, with Late and Stale answered on the way.

@@ -264,6 +264,7 @@ fn a_foreign_generation_is_answered_whole_and_never_routed() {
             .try_push(Item::Scope {
                 id: foreign,
                 sent: Sent {
+                    publication: None,
                     seq: Seq::FIRST,
                     when: When::Next,
                     batch: Batch {

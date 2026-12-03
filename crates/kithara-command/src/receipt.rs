@@ -3,6 +3,8 @@ use crate::protocol::{Batch, Protocol, Seq};
 /// Why a batch did not apply.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rejection<R> {
+    /// Its shared publication aborted, or an accepted publication excluded it.
+    Aborted,
     /// Its moment passed before the executor reached it.
     Late,
     /// Another batch shifted a target of its basis first.
@@ -44,11 +46,13 @@ pub struct Receipt<P: Protocol> {
     /// Number of the batch this receipt answers.
     #[field(get(copy))]
     pub(crate) seq: Seq,
+    pub(crate) publication: Option<crate::Participant>,
 }
 
 impl<P: Protocol> From<Receipt<P>> for (Outcome<P>, Batch<P>) {
     /// Splits a receipt into the outcome and the returned batch.
     fn from(receipt: Receipt<P>) -> Self {
+        drop(receipt.publication);
         (receipt.outcome, receipt.batch)
     }
 }

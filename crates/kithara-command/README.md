@@ -82,6 +82,14 @@ assert_eq!(sender.receipts().next().map(|receipt| receipt.seq()), Some(seq));
   batches as Unanswered.
 - **Deferred batches.** `When::Deferred` waits until the executor names its
   moment: `next_deferred()`, `park()`, then `resume(seq, start, at)`.
+- **Shared timed admission.** `Publication::new(count)` gives the owner one
+  decision and a unique participant per proposal. `Sender::propose(at, batch, participant)` reserves the ordinary batch and receipt credit. The executor
+  validates with `Inbox::prepare_timed` without recording or executing the batch;
+  the owner calls `publish()` only after every participant is ready. An
+  unpublished proposal expires when due, aborting all siblings without waiting.
+  The level is exclusive until execution: an existing future refuses a new
+  candidate, and accepted publication excludes later conflicting arrivals.
+  Preparation, publication and applied receipts are separate observations.
 - **Two-phase apply.** `Due::commit()` records the batch now;
   `complete(seq, data)` answers it later.
 - **Basis.** `Port::basis(target, when)` gives the state a new batch should be

@@ -127,9 +127,12 @@ where
     /// # Errors
     /// Returns the source's seek classification or a render failure.
     pub fn service_commands(&mut self) -> Result<bool, TrackFailureKind> {
-        let changed = self
-            .lane
-            .execute_due(&mut self.source, &mut self.warp, self.spec)?;
+        let accepting = matches!(self.drain_state, DrainState::Open)
+            && self.clock_change().is_none()
+            && self.terminal_failure.is_none();
+        let changed =
+            self.lane
+                .execute_due(&mut self.source, &mut self.warp, self.spec, accepting)?;
         let ahead = self.lane.anticipate_speed(&mut self.warp)?;
         if changed == LaneChange::Source {
             self.discard_staged_input();
@@ -482,6 +485,7 @@ where
     S: HasPool<f32>,
 {
     fn begin_drain(&mut self) {
+        self.lane.abort_proposals();
         self.drain_state = DrainState::Warp;
     }
 
@@ -681,6 +685,9 @@ where
     }
 
     fn reset_renderers(&mut self) {
+        if self.lane.invalidate_proposals() {
+            self.terminal_failure = Some(TrackFailureKind::Render);
+        }
         self.warp.reset();
     }
 
@@ -702,6 +709,7 @@ where
             }
             return None;
         };
+        self.lane.abort_proposals();
         match self.drain_state {
             DrainState::Open => {
                 if self.pending_input.is_some() || self.quantum_failed {

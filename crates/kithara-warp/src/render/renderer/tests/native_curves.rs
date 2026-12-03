@@ -11,7 +11,7 @@ use num_traits::ToPrimitive;
 
 use super::*;
 use crate::{
-    Pitch, Warp, WarpControls,
+    Pitch, Warp, WarpControls, WarpRenderError,
     test_pools::{TestPools, pools, sample_buffer},
 };
 
@@ -63,6 +63,88 @@ fn render_held(renderer: &mut WarpRenderer<TestPools>, source: &mut u64, frames:
         *source += u64::try_from(window).expect("source frames");
         rendered += output.frames();
     }
+}
+
+#[kithara::test]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
+fn future_speed_validation_preserves_the_native_cache_and_active_law(#[case] backend: StretchKind) {
+    let spec = AudioSpec::new(2, NonZeroU32::new(8_000).expect("sample rate"));
+    let config = WarpConfig::builder()
+        .backend(backend)
+        .speed(0.6)
+        .controls(WarpControls::builder().pitch(Pitch::HELD).build())
+        .build();
+    let mut renderer = Warp::new((), &config).renderer(spec, pools());
+    let mut source = 0;
+    render_held(&mut renderer, &mut source, 4_801);
+    let projection = renderer.projection.as_ref().expect("native projection");
+    assert!(
+        projection.offset < projection.buffers[0].len(),
+        "unemitted native PCM remains"
+    );
+    let retained = (
+        projection.feed,
+        projection.audible,
+        projection.offset,
+        projection.cached_span,
+    );
+    let storage = projection.buffers[0].as_ptr();
+    let samples = projection.buffers[0].to_vec();
+    let frontier = renderer.rendered_source_end();
+    let revision = renderer.render_revision();
+    let law = renderer
+        .trajectory
+        .span(
+            frontier.expect("emitted frontier").0,
+            spec.sample_rate,
+            8_192,
+        )
+        .expect("old law");
+    let cached = renderer
+        .prepared_output_frontier()
+        .expect("actual native frontier")
+        .get();
+    assert!(cached > 0);
+    assert!(matches!(
+        renderer.validate_speed_at(
+            &SpeedCurve::Constant(0.8),
+            u64::try_from(cached - 1).expect("cache boundary")
+        ),
+        Err(WarpRenderError::OutstandingQuantum)
+    ));
+    renderer
+        .validate_speed_at(&SpeedCurve::Constant(0.8), 4_096)
+        .expect("valid candidate");
+    assert!(
+        renderer
+            .validate_speed_at(&SpeedCurve::Constant(f32::NAN), 4_096)
+            .is_err()
+    );
+    assert_eq!(renderer.rendered_source_end(), frontier);
+    assert_eq!(renderer.render_revision(), revision);
+    assert_eq!(
+        renderer
+            .trajectory
+            .span(frontier.expect("same frontier").0, spec.sample_rate, 8_192)
+            .expect("unchanged law"),
+        law
+    );
+    let projection = renderer
+        .projection
+        .as_ref()
+        .expect("same native projection");
+    assert_eq!(
+        (
+            projection.feed,
+            projection.audible,
+            projection.offset,
+            projection.cached_span
+        ),
+        retained
+    );
+    assert_eq!(projection.buffers[0].as_ptr(), storage);
+    assert_eq!(&projection.buffers[0][..], samples);
 }
 
 #[kithara::test]
