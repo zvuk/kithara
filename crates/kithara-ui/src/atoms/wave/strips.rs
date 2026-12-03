@@ -229,8 +229,11 @@ fn rasterise_band(buf: &mut [u8], width: usize, x: Range<usize>, y: Range<f32>, 
     for (row, pixels) in rows.enumerate().take(y_end).skip(y_start) {
         let yf: f32 = row.as_();
         let coverage = ((yf + 1.0).min(y.end) - yf.max(y.start)).clamp(0.0, 1.0);
-        for pixel in pixels[x.start * 4..x.end * 4].as_chunks_mut::<4>().0 {
-            blend_opaque(pixel, color, coverage);
+        // Pixels in a bar row share the same blend history.
+        let pixels = pixels[x.start * 4..x.end * 4].as_chunks_mut::<4>().0;
+        if let Some((first, rest)) = pixels.split_first_mut() {
+            blend_opaque(first, color, coverage);
+            rest.fill(*first);
         }
     }
 }
@@ -307,6 +310,34 @@ mod tests {
             gap_px: geom.gap_px,
             inset_px_bits: geom.inset_px.to_bits(),
             bg_rgba: rgba_bytes(bg),
+        }
+    }
+
+    #[kithara::test]
+    fn bar_rows_preserve_fractional_alpha_layers() {
+        let background = [20, 30, 40, 255];
+        for bar_width in [1, 3, 6] {
+            let width = bar_width + 2;
+            let mut pixels = vec![background; width * 2].into_flattened();
+            let x = 1..bar_width + 1;
+
+            rasterise_band(
+                &mut pixels,
+                width,
+                x.clone(),
+                0.25..0.75,
+                [200, 100, 50, 128],
+            );
+            rasterise_band(&mut pixels, width, x, 0.0..1.0, [100, 200, 220, 192]);
+
+            for (index, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
+                let expected = if (1..=bar_width).contains(&index) {
+                    [91, 162, 176, 255]
+                } else {
+                    background
+                };
+                assert_eq!(*pixel, expected, "bar_width={bar_width} pixel={index}");
+            }
         }
     }
 
