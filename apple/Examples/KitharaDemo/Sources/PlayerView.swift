@@ -28,6 +28,7 @@ struct PlayerView: View {
     @StateObject private var viewModel = PlayerViewModel()
     #if os(iOS)
     @Environment(\.scenePhase) private var scenePhase
+    @FocusState private var isURLFocused: Bool
     @State private var scrollHeight: CGFloat = 0
     @State private var volumeFrame: CGRect = .null
     #endif
@@ -57,6 +58,7 @@ struct PlayerView: View {
             .frame(maxWidth: .infinity)
         }
         #if os(iOS)
+        .scrollDismissesKeyboard(.interactively)
         .coordinateSpace(name: "playerViewport")
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { scrollHeight = $0 }
         #endif
@@ -155,9 +157,15 @@ struct PlayerView: View {
                 #if os(iOS)
                 .textInputAutocapitalization(.never)
                 .keyboardType(.URL)
+                .focused($isURLFocused)
+                .submitLabel(.done)
+                .onSubmit { isURLFocused = false }
                 #endif
 
             Button {
+                #if os(iOS)
+                isURLFocused = false
+                #endif
                 viewModel.addTrack()
             } label: {
                 Text("Add")

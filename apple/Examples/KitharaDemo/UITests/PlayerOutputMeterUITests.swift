@@ -18,10 +18,10 @@ final class PlayerOutputMeterUITests: XCTestCase {
         XCTAssertTrue(input.waitForExistence(timeout: 10))
         input.tap()
         input.typeText(url)
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.exists)
         app.buttons["addTrackButton"].tap()
-        if app.keyboards.firstMatch.exists {
-            app.swipeUp()
-        }
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
 
         let row = app.buttons.matching(NSPredicate(format: "identifier ENDSWITH %@", url)).firstMatch
         for _ in 0..<8 where !row.isHittable { app.swipeUp() }
