@@ -76,6 +76,7 @@ where
     SetPlaybackOrder(PlaybackOrder),
     SetRepeat(RepeatMode),
     Mix(DeckMixSettingsChange, When<SessionFrame>),
+    SetOutputMeterEnabled(bool),
     SetEqGain {
         band: usize,
         gain_db: f32,
@@ -150,6 +151,7 @@ where
             | QueueCommand::SetPlaybackOrder(_)
             | QueueCommand::SetRepeat(_)
             | QueueCommand::Mix(..)
+            | QueueCommand::SetOutputMeterEnabled(_)
             | QueueCommand::SetEqGain { .. }
             | QueueCommand::SetEqKill { .. }
             | QueueCommand::SetEqLayout(_)
@@ -319,6 +321,11 @@ where
             }
             QueueCommand::SetRepeat(mode) => self.set_repeat_mode(mode, out),
             QueueCommand::Mix(change, at) => out.mix(at, change).map(Some).map_err(Into::into),
+            QueueCommand::SetOutputMeterEnabled(enabled) => {
+                let seq = out.set_output_meter_enabled(enabled)?;
+                self.deck.meter_activation = enabled.then_some(seq);
+                Ok(Some(seq))
+            }
             QueueCommand::SetEqGain { band, gain_db } => {
                 self.set_eq_gain(band, gain_db, out).map_err(Into::into)
             }

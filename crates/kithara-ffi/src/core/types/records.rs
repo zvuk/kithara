@@ -1341,3 +1341,26 @@ mod tests {
         assert!((ffi.duration_seconds - 5.0).abs() < 1e-9);
     }
 }
+
+/// Linear sample peaks for the latest complete stereo output window.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct FfiOutputMeterReport {
+    pub left: f32,
+    pub right: f32,
+    /// Changes when the deck completes a new window.
+    pub sequence: u64,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl From<kithara::play::OutputMeterReport> for FfiOutputMeterReport {
+    fn from(report: kithara::play::OutputMeterReport) -> Self {
+        let [left, right] = report.peaks;
+        Self {
+            left,
+            right,
+            sequence: report.sequence,
+        }
+    }
+}

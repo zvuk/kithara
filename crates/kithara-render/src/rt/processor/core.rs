@@ -20,6 +20,7 @@ use super::{
         tail::SlotTail,
         track::{PlayerResource, PlayerTrack, RtSink, TrackBuffers},
     },
+    output_meter::OutputMeter,
     shape::StreamShape,
 };
 use crate::{
@@ -58,6 +59,7 @@ pub(crate) struct Deck {
     pub(in crate::rt) sample_rate: NonZeroU32,
     pub(in crate::rt) declick: SmootherConfig,
     pub(in crate::rt) epoch: Option<SessionEpoch>,
+    pub(in crate::rt) output_meter: OutputMeter,
 }
 
 pub(crate) struct PreparedDeck {
@@ -164,6 +166,7 @@ impl<E: SessionInbox> DeckMixer<E> {
                 sample_rate: shape.sample_rate,
                 declick: config.declick(),
                 epoch: None,
+                output_meter: OutputMeter::default(),
             },
         }
     }
@@ -223,6 +226,18 @@ impl<E: SessionInbox> DeckMixer<E> {
         let end = SessionFrame::new(
             i64::from(start).saturating_add(i64::try_from(frames).unwrap_or(i64::MAX)),
         );
+        if self.retired || context.is_none() {
+            self.deck.output_meter.reset();
+        } else if output_covers(buffers, frames, self.capacity)
+            && let Some([left, right]) = buffers.outputs.first_chunk::<2>()
+        {
+            self.deck.output_meter.measure(
+                start,
+                &left[..frames],
+                &right[..frames],
+                self.deck.sample_rate,
+            );
+        }
         self.publish(end);
         sounded
     }
@@ -315,6 +330,7 @@ impl<E: SessionInbox> DeckMixer<E> {
         snapshot.sample_rate = self.deck.sample_rate.get();
         snapshot.blocks = self.blocks;
         snapshot.metrics = self.deck.metrics.snapshot();
+        snapshot.output_meter = self.deck.output_meter.report;
         let active = self.deck.render.eq_bands();
         for (band, record) in snapshot.eq.bands_mut().iter_mut().enumerate().take(active) {
             if let Some(gain) = self.deck.render.eq_target_gain(band) {
@@ -522,6 +538,7 @@ impl Deck {
             return;
         }
         self.sample_rate = sample_rate;
+        self.output_meter.reset();
         self.declick_frames =
             FrameCount::for_seconds(self.declick.smooth_seconds, sample_rate).get();
         for (_, track) in self.tracks.iter_mut() {

@@ -297,6 +297,7 @@ impl Deck {
                 DeckPart::ContinueSource { .. }
                 | DeckPart::Clock { .. }
                 | DeckPart::Mix(_)
+                | DeckPart::OutputMeter(_)
                 | DeckPart::Eq(_)
                 | DeckPart::GainProgram { .. }
                 | DeckPart::Program { .. }

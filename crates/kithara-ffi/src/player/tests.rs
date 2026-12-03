@@ -424,3 +424,79 @@ fn wait_for_player_signal(receiver: &mpsc::Receiver<()>) {
         }
     }
 }
+
+#[kithara::test]
+fn output_meter_isolated_between_public_players_on_one_host() {
+    crate::mock::offline();
+    let players = [
+        assets::output_meter_wav_left(),
+        assets::output_meter_wav_right(),
+    ]
+    .map(|asset| {
+        let player = AudioPlayer::new(FfiPlayerConfig::for_test()).expect("player");
+        let path = asset.path().expect("local stereo WAV");
+        let item = test_item(path.to_str().expect("fixture path"));
+        player.append(Arc::clone(&item)).expect("append");
+        player
+            .select(&item, FfiTransition::None)
+            .expect("select and play");
+        player
+    });
+    let [left, right] = &players;
+
+    let scope = kithara_platform::CancelScope::new(None);
+    let cancel = scope.token();
+    let mut cursor = 0;
+    let mut render = |frames| {
+        crate::mock::render(cursor..cursor + frames, &cancel).expect("offline render");
+        cursor += frames;
+    };
+    wait_for_publication(|| {
+        render(512);
+        players.iter().all(|player| player.current_time() >= 0.1)
+    });
+    assert!(players.iter().all(|player| player.current_time() >= 0.1));
+
+    for player in &players {
+        assert!(player.output_meter().is_none());
+        player.set_output_meter_enabled(true).expect("enable");
+        assert!(player.output_meter().is_none());
+    }
+    render(1024);
+    assert!(players.iter().all(|player| player.output_meter().is_none()));
+    render(1024);
+    render(128);
+
+    let left_report = left.output_meter().expect("left meter");
+    let right_report = right.output_meter().expect("right meter");
+    assert!((left_report.left - 0.5).abs() < 0.001, "{left_report:?}");
+    assert!(left_report.right.abs() < 0.001, "{left_report:?}");
+    assert!(right_report.left.abs() < 0.001, "{right_report:?}");
+    assert!(
+        (right_report.right - 0.25).abs() < 0.001,
+        "{right_report:?}"
+    );
+
+    left.set_muted(true).expect("mute only the left player");
+    for _ in 0..12 {
+        render(512);
+    }
+    let muted = left.output_meter().expect("mute reports measured silence");
+    assert_eq!([muted.left, muted.right], [0.0, 0.0]);
+    assert!(muted.sequence > left_report.sequence);
+    let playing = right.output_meter().expect("right player is still metered");
+    assert!(playing.left.abs() < 0.001);
+    assert!((playing.right - 0.25).abs() < 0.001);
+
+    left.set_output_meter_enabled(false).expect("disable");
+    assert!(left.output_meter().is_none());
+    left.set_output_meter_enabled(true).expect("reenable");
+    assert!(left.output_meter().is_none());
+    render(1024);
+    assert!(left.output_meter().is_none());
+    render(1024);
+    render(128);
+    let fresh = left.output_meter().expect("new complete window");
+    assert!(fresh.sequence > muted.sequence);
+    assert_eq!([fresh.left, fresh.right], [0.0, 0.0]);
+}

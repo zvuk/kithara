@@ -148,3 +148,63 @@ async fn auto_advance_starts_next_track_without_explicit_play(
     );
     harness.close().await;
 }
+
+#[kithara::test(native, tokio, timeout(Duration::from_secs(10)), platform = all)]
+async fn output_meter_is_current_on_the_first_queue_publication_after_a_full_window() {
+    use kithara_integration_tests::offline::offline_queue_fixture;
+
+    let (harness, queue) = offline_queue_fixture(SAMPLE_RATE).await;
+    assert!(queue.output_meter().is_none());
+
+    harness
+        .with_queue(|queue| queue.set_output_meter_enabled(true))
+        .await
+        .expect("enable output meter");
+    for frames in [512, 512, 445] {
+        harness.render(frames).await;
+        assert!(queue.output_meter().is_none());
+    }
+    assert!(harness.deck_snapshot().output_meter.is_none());
+    harness.render(1).await;
+    let first = queue
+        .output_meter()
+        .expect("first full window on the owner pass");
+    assert_eq!(
+        first,
+        harness.deck_snapshot().output_meter.expect("mixer window")
+    );
+    assert_eq!(first.peaks, [0.0; 2]);
+
+    harness
+        .with_queue(|queue| {
+            queue.set_output_meter_enabled(false)?;
+            assert!(
+                queue.output_meter().is_none(),
+                "hide before render applies disable"
+            );
+            queue.set_output_meter_enabled(true)
+        })
+        .await
+        .expect("restart output meter");
+    assert_eq!(harness.deck_snapshot().output_meter, Some(first));
+    assert!(
+        queue.output_meter().is_none(),
+        "old activation is still in the mixer snapshot"
+    );
+
+    for frames in [512, 512, 445] {
+        harness.render(frames).await;
+        assert!(queue.output_meter().is_none());
+    }
+    harness.render(1).await;
+    let next = queue
+        .output_meter()
+        .expect("second activation finished its first window");
+    assert_ne!(first.activation, next.activation);
+    assert!(next.sequence > first.sequence);
+    assert_eq!(
+        queue.output_meter(),
+        Some(next),
+        "reads never consume the report"
+    );
+}

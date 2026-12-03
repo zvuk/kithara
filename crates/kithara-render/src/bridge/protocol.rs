@@ -176,6 +176,8 @@ pub enum DeckPart {
         clock: TrackClock,
     },
     Mix(DeckMixSettingsChange),
+    /// Enables or disables this deck's post-fader peak measurement.
+    OutputMeter(bool),
     Eq(DeckEqChange),
     Fx(DeckFxChange),
     Program {
@@ -373,6 +375,9 @@ impl fmt::Debug for DeckPart {
                 .field("clock", clock)
                 .finish(),
             Self::Mix(change) => formatter.debug_tuple("Mix").field(change).finish(),
+            Self::OutputMeter(enabled) => {
+                formatter.debug_tuple("OutputMeter").field(enabled).finish()
+            }
             Self::Eq(change) => formatter.debug_tuple("Eq").field(change).finish(),
             Self::Fx(change) => formatter.debug_tuple("Fx").field(change).finish(),
             Self::Program {

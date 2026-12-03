@@ -91,6 +91,10 @@ impl Deck {
                 self.render.set_mix(change);
                 Some(DeckPart::Mix(change))
             }
+            DeckPart::OutputMeter(enabled) => {
+                self.output_meter.set_enabled(enabled, seq, at);
+                Some(DeckPart::OutputMeter(enabled))
+            }
             DeckPart::Eq(DeckEqChange::Gain { band, gain }) => {
                 self.render.set_eq_gain(band, gain);
                 Some(DeckPart::Eq(DeckEqChange::Gain { band, gain }))

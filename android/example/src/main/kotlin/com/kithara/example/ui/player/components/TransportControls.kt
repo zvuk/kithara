@@ -18,7 +18,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.kithara.example.R
 import com.kithara.example.ui.player.PlayerScreenEvent
 import com.kithara.example.ui.theme.AccentGold
 import com.kithara.example.ui.theme.KitharaBackground
@@ -52,7 +54,7 @@ internal fun TransportControls(isPlaying: Boolean, onEvent: (PlayerScreenEvent) 
         ) {
             Icon(
                 imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                contentDescription = null,
+                contentDescription = stringResource(if (isPlaying) R.string.pause_action else R.string.play_action),
                 modifier = Modifier.size(28.dp),
             )
         }

@@ -38,6 +38,7 @@ internal fun PlayerScreen(
     uiState: PlayerUiState,
     onEvent: (PlayerScreenEvent) -> Unit,
     modifier: Modifier = Modifier,
+    volumeMeter: @Composable () -> Unit = {},
 ) {
     val duration = uiState.durationSeconds ?: 0f
     val sliderEnabled = duration > 0f
@@ -95,6 +96,7 @@ internal fun PlayerScreen(
         VolumeControl(
             volume = uiState.volume,
             isMuted = uiState.isMuted,
+            meter = volumeMeter,
             onEvent = onEvent,
         )
 

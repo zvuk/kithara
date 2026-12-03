@@ -11,5 +11,7 @@
     <string name="status_idle">Idle</string>
     <string name="status_playing">Playing</string>
     <string name="add_action">Add</string>
+    <string name="play_action">Play</string>
+    <string name="pause_action">Pause</string>
     <string name="playlist_empty">No tracks in playlist</string>
 </resources>

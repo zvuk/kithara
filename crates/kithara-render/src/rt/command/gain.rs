@@ -163,5 +163,6 @@ impl Deck {
             }
         }
         self.epoch = Some(epoch);
+        self.output_meter.reset();
     }
 }

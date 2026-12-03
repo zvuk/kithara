@@ -246,6 +246,14 @@ where
         self.call(QueueCommand::Mix(change, at))
     }
 
+    /// Starts a new output meter activation or disables the meter.
+    ///
+    /// # Errors
+    /// Returns the owner's admission refusal.
+    pub fn set_output_meter_enabled(&self, enabled: bool) -> Result<(), QueueError> {
+        self.call(QueueCommand::SetOutputMeterEnabled(enabled))
+    }
+
     /// Forwards `changes` of the deck's FX units, applied at `at`, to the host owner.
     /// # Errors
     /// Returns the host's refusal or a closed mailbox.

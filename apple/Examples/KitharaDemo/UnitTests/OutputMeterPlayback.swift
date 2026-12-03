@@ -1,0 +1,65 @@
+import Kithara
+import SwiftUI
+import Testing
+import UIKit
+@testable import KitharaDemo
+
+extension IntegrationRegressionsIOS {
+    @MainActor
+    @Test("The visible meter reads the stereo fixture and releases its measurement when hidden")
+    func outputMeterPlayback() async throws {
+        let player = KitharaPlayer()
+        let url = try TestServerFixture.signal("output_meter_wav_sequence.wav")
+        let scene = try #require(
+            UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        )
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        let showMeter = { (visible: Bool) in
+            DemoOutputMeter(player: player, isActive: visible) { error in
+                Issue.record("Output meter command failed: \(error)")
+            }
+        }
+        let host = UIHostingController(rootView: showMeter(true))
+        #expect(player.outputMeter() == nil)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            previous?.makeKey()
+            player.stop()
+        }
+
+        try player.insert(KitharaPlayerItem(url: url.absoluteString))
+        player.play()
+        try await waitForMeter { player.outputMeter().map { $0.left > 0.4 && $0.right < 0.01 } == true }
+        try await waitForMeter { player.outputMeter().map { $0.left < 0.01 && $0.right > 0.2 } == true }
+        player.pause()
+        try await waitForMeter { player.outputMeter().map { $0.left == 0 && $0.right == 0 } == true }
+        player.play()
+        try await waitForMeter { player.outputMeter().map { $0.left < 0.01 && $0.right > 0.2 } == true }
+        try await waitForMeter { player.outputMeter().map { $0.left == 0 && $0.right == 0 } == true }
+
+        host.rootView = showMeter(false)
+        try await waitForMeter { player.outputMeter() == nil }
+        host.rootView = showMeter(true)
+        try await waitForMeter { player.outputMeter() != nil }
+
+        player.stop()
+        try await waitForMeter { player.outputMeter().map { $0.left == 0 && $0.right == 0 } == true }
+        window.rootViewController = nil
+        try await waitForMeter { player.outputMeter() == nil }
+    }
+
+    @MainActor
+    private func waitForMeter(_ reached: () -> Bool) async throws {
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(15)
+        while !reached() {
+            guard clock.now < deadline else {
+                throw KitharaError.internal("Timed out waiting for the demo output meter")
+            }
+            try await clock.sleep(for: .milliseconds(20))
+        }
+    }
+}

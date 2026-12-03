@@ -73,6 +73,38 @@ struct KitharaPlayerTests {
         #expect(player.items().first === fresh)
     }
 
+    @Test("Output meter reads a complete window and restarts after stop")
+    func outputMeterRestartsAfterStop() async throws {
+        let player = KitharaPlayer()
+        #expect(player.outputMeter() == nil)
+        try player.setOutputMeterEnabled(true)
+        let first = try await nextOutputWindow(player, after: 0)
+        #expect(first.left == 0 && first.right == 0)
+
+        player.stop()
+        try player.setOutputMeterEnabled(false)
+        #expect(player.outputMeter() == nil)
+        try player.setOutputMeterEnabled(true)
+        let resumed = try await nextOutputWindow(player, after: first.sequence)
+        #expect(resumed.left == 0 && resumed.right == 0)
+        try player.setOutputMeterEnabled(false)
+    }
+
+    private func nextOutputWindow(
+        _ player: KitharaPlayer,
+        after sequence: UInt64
+    ) async throws -> OutputMeterReport {
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(2)
+        while clock.now < deadline {
+            if let report = player.outputMeter(), report.sequence > sequence {
+                return report
+            }
+            try await clock.sleep(for: .milliseconds(20))
+        }
+        throw KitharaError.internal("Output meter did not publish a fresh window")
+    }
+
     @Test("snapshot returns consistent state")
     func snapshotReturnsConsistentState() {
         let player = KitharaPlayer()

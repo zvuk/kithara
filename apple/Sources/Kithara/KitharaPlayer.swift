@@ -275,6 +275,22 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
         }
     }
 
+    /// Starts a new measurement of this player's post-fader output or disables it.
+    public func setOutputMeterEnabled(_ enabled: Bool) throws {
+        do {
+            try _inner.setOutputMeterEnabled(enabled: enabled)
+        } catch let error as FfiError {
+            throw KitharaError(ffi: error)
+        }
+    }
+
+    /// The latest complete stereo window, or nil until one is available.
+    public func outputMeter() -> OutputMeterReport? {
+        _inner.outputMeter().map {
+            OutputMeterReport(left: $0.left, right: $0.right, sequence: $0.sequence)
+        }
+    }
+
     // MARK: - EQ
 
     /// Number of EQ bands (fixed at creation).

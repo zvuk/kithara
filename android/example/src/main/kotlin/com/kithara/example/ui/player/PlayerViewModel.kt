@@ -1,6 +1,7 @@
 package com.kithara.example.ui.player
 
 import android.app.Application
+import android.os.SystemClock
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -13,6 +14,7 @@ import com.kithara.KitharaPlayer
 import com.kithara.KitharaPlayerEvent
 import com.kithara.KitharaPlayerItem
 import com.kithara.LogLevel
+import com.kithara.OutputMeterReport
 import com.kithara.PlayerStatus
 import com.kithara.TrackStatus
 import com.kithara.Transition
@@ -23,6 +25,10 @@ import com.kithara.ffi.FfiAbrMode
 import com.kithara.okhttp.OkHttpTransport
 import java.io.File
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -92,6 +98,34 @@ internal class PlayerViewModel(application: Application) : AndroidViewModel(appl
             it.pause()
             it.removeAllItems()
         }
+    }
+
+    fun observeOutputMeter(): Flow<OutputMeterReport?> = flow {
+        player.setOutputMeterEnabled(true)
+        try {
+            var sequence: ULong? = null
+            var receivedAt = 0L
+            while (true) {
+                val report = player.outputMeter()
+                val now = SystemClock.elapsedRealtime()
+                if (report != null && report.sequence != sequence) {
+                    sequence = report.sequence
+                    receivedAt = now
+                }
+                emit(report?.takeIf { now - receivedAt < 3 * METER_TICK_MILLIS })
+                delay(METER_TICK_MILLIS)
+            }
+        } finally {
+            try {
+                player.setOutputMeterEnabled(false)
+            } catch (error: KitharaError) {
+                Log.w(TAG, "Output meter could not be disabled", error)
+            }
+        }
+    }.catch { error ->
+        if (error !is KitharaError) throw error
+        Log.w(TAG, "Output meter could not be enabled", error)
+        emit(null)
     }
 
     private fun onUrlChanged(value: String) {
@@ -453,6 +487,7 @@ internal class PlayerViewModel(application: Application) : AndroidViewModel(appl
         source.substringAfterLast(File.separatorChar).ifBlank { source }
 }
 
+private const val METER_TICK_MILLIS = 34L
 private const val TAG = "KitharaExample"
 private const val CACHE_DIR_NAME = "kithara-cache"
 private const val EQ_BAND_COUNT = 10

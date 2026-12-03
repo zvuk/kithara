@@ -284,3 +284,36 @@ fn sized_wav(total_bytes: usize, wave: Wave) -> Vec<u8> {
 fn timeline_wav() -> Vec<u8> {
     sine_wav(441_000, i16::MAX)
 }
+
+#[kithara::asset(ext = "wav", content_type = "audio/wav")]
+#[case::sequence(&[Some(0), Some(1), None])]
+#[case::left(&[Some(0)])]
+#[case::right(&[Some(1)])]
+fn output_meter_wav(passages: &[Option<usize>]) -> Vec<u8> {
+    const PASSAGE_FRAMES: usize = 176_400;
+    let waves = [
+        Wave::Sine {
+            peak: 16_384,
+            hz: 440.0,
+        },
+        Wave::Sine {
+            peak: 8_192,
+            hz: 660.0,
+        },
+    ];
+    let frames = passages.len() * PASSAGE_FRAMES;
+    let mut wav = header(consts::SAMPLE_RATE, consts::CHANNELS, Some(frames * 4));
+    for channel in passages {
+        for frame in 0..PASSAGE_FRAMES {
+            for (index, wave) in waves.iter().enumerate() {
+                let sample = if *channel == Some(index) {
+                    wave.sample(frame, consts::SAMPLE_RATE)
+                } else {
+                    0
+                };
+                wav.extend_from_slice(&sample.to_le_bytes());
+            }
+        }
+    }
+    wav
+}

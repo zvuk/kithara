@@ -21,6 +21,7 @@ pub(super) struct DeckObservation {
     pub(super) mix: DeckMixSettings,
     pub(super) mixer: DeckSnapshot,
     pub(super) suspended: bool,
+    pub(super) meter_activation: Option<kithara_command::Seq>,
 }
 
 impl DeckObservation {
@@ -34,6 +35,7 @@ impl DeckObservation {
                 config.fx_parameters(),
             ),
             suspended: false,
+            meter_activation: None,
         }
     }
 }
@@ -425,6 +427,15 @@ where
     #[must_use]
     pub fn mix_settings(&self) -> DeckMixSettings {
         self.view.read().deck.mix
+    }
+
+    /// Latest complete window from the current meter activation.
+    #[must_use]
+    pub fn output_meter(&self) -> Option<kithara_play::OutputMeterReport> {
+        let view = self.view.read();
+        let report = view.deck.mixer.output_meter?;
+        (!view.deck.suspended && view.deck.meter_activation == Some(report.activation))
+            .then_some(report)
     }
 
     /// Current queue transport position, in seconds. Held and pending seeks

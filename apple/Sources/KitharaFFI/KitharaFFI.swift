@@ -712,6 +712,11 @@ public protocol AudioPlayerProtocol: AnyObject, Sendable {
 
     func items()  -> [AudioPlayerItem]
 
+    /**
+     * Reads the latest complete window for the current meter activation.
+     */
+    func outputMeter()  -> FfiOutputMeterReport?
+
     func pause()
 
     func play()
@@ -794,6 +799,14 @@ public protocol AudioPlayerProtocol: AnyObject, Sendable {
     func setMuted(muted: Bool) throws
 
     func setObserver(observer: PlayerObserver)
+
+    /**
+     * Starts a new measurement of this player's post-fader output, or disables it.
+     *
+     * # Errors
+     * Returns the player's admission refusal.
+     */
+    func setOutputMeterEnabled(enabled: Bool) throws
 
     /**
      * # Errors
@@ -1176,6 +1189,17 @@ open func items() -> [AudioPlayerItem]  {
 })
 }
 
+    /**
+     * Reads the latest complete window for the current meter activation.
+     */
+open func outputMeter() -> FfiOutputMeterReport?  {
+    return try!  FfiConverterOptionTypeFfiOutputMeterReport.lift(try! rustCall() {
+    uniffi_kithara_ffi_fn_method_audioplayer_output_meter(
+            self.uniffiCloneHandle(),$0
+    )
+})
+}
+
 open func pause()  {try! rustCall() {
     uniffi_kithara_ffi_fn_method_audioplayer_pause(
             self.uniffiCloneHandle(),$0
@@ -1345,6 +1369,20 @@ open func setObserver(observer: PlayerObserver)  {try! rustCall() {
     uniffi_kithara_ffi_fn_method_audioplayer_set_observer(
             self.uniffiCloneHandle(),
         FfiConverterTypePlayerObserver_lower(observer),$0
+    )
+}
+}
+
+    /**
+     * Starts a new measurement of this player's post-fader output, or disables it.
+     *
+     * # Errors
+     * Returns the player's admission refusal.
+     */
+open func setOutputMeterEnabled(enabled: Bool)throws   {try rustCallWithError(FfiConverterTypeFfiError_lift) {
+    uniffi_kithara_ffi_fn_method_audioplayer_set_output_meter_enabled(
+            self.uniffiCloneHandle(),
+        FfiConverterBool.lower(enabled),$0
     )
 }
 }
@@ -4332,6 +4370,73 @@ public func FfiConverterTypeFfiKeyRule_lift(_ buf: RustBuffer) throws -> FfiKeyR
 #endif
 public func FfiConverterTypeFfiKeyRule_lower(_ value: FfiKeyRule) -> RustBuffer {
     return FfiConverterTypeFfiKeyRule.lower(value)
+}
+
+
+/**
+ * Linear sample peaks for the latest complete stereo output window.
+ */
+public struct FfiOutputMeterReport: Equatable, Hashable {
+    public let left: Float
+    public let right: Float
+    /**
+     * Changes when the deck completes a new window.
+     */
+    public let sequence: UInt64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(left: Float, right: Float,
+        /**
+         * Changes when the deck completes a new window.
+         */sequence: UInt64) {
+        self.left = left
+        self.right = right
+        self.sequence = sequence
+    }
+
+
+
+
+}
+
+#if compiler(>=6)
+extension FfiOutputMeterReport: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFfiOutputMeterReport: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FfiOutputMeterReport {
+        return
+            try FfiOutputMeterReport(
+                left: FfiConverterFloat.read(from: &buf),
+                right: FfiConverterFloat.read(from: &buf),
+                sequence: FfiConverterUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: FfiOutputMeterReport, into buf: inout [UInt8]) {
+        FfiConverterFloat.write(value.left, into: &buf)
+        FfiConverterFloat.write(value.right, into: &buf)
+        FfiConverterUInt64.write(value.sequence, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiOutputMeterReport_lift(_ buf: RustBuffer) throws -> FfiOutputMeterReport {
+    return try FfiConverterTypeFfiOutputMeterReport.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiOutputMeterReport_lower(_ value: FfiOutputMeterReport) -> RustBuffer {
+    return FfiConverterTypeFfiOutputMeterReport.lower(value)
 }
 
 
@@ -9037,6 +9142,30 @@ fileprivate struct FfiConverterOptionTypeAudioPlayerItem: FfiConverterRustBuffer
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeFfiOutputMeterReport: FfiConverterRustBuffer {
+    typealias SwiftType = FfiOutputMeterReport?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeFfiOutputMeterReport.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeFfiOutputMeterReport.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeFfiAbrMode: FfiConverterRustBuffer {
     typealias SwiftType = FfiAbrMode?
 
@@ -9567,6 +9696,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_kithara_ffi_checksum_method_audioplayer_items() != 23485) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_kithara_ffi_checksum_method_audioplayer_output_meter() != 3079) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_kithara_ffi_checksum_method_audioplayer_pause() != 42092) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -9610,6 +9742,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_kithara_ffi_checksum_method_audioplayer_set_observer() != 22809) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_kithara_ffi_checksum_method_audioplayer_set_output_meter_enabled() != 4263) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_kithara_ffi_checksum_method_audioplayer_set_playing_rate() != 33742) {

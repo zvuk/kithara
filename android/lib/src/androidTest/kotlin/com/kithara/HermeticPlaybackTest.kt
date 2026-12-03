@@ -12,6 +12,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.launch
 import org.junit.Assert.assertNull
@@ -107,6 +110,42 @@ class HermeticPlaybackTest {
                 player.removeAllItems()
             }
         }
+    }
+
+    @Test
+    fun outputMeterFollowsRenderedPlaybackAndCanRestart() = runBlocking {
+        KitharaPlayer().use { player ->
+            assertNull(player.outputMeter())
+            player.insert(KitharaPlayerItem(HermeticFixtures.outputMeter()))
+            player.setOutputMeterEnabled(true)
+            player.play()
+
+            val left = awaitOutput(player) { it.left > 0.4f && it.right < 0.01f }
+            val right = awaitOutput(player) { it.left < 0.01f && it.right > 0.2f }
+            assertTrue(right.sequence > left.sequence)
+
+            player.stop()
+            val silence = awaitOutput(player) {
+                it.sequence > right.sequence && it.left == 0f && it.right == 0f
+            }
+            player.setOutputMeterEnabled(false)
+            assertNull(player.outputMeter())
+            player.setOutputMeterEnabled(true)
+            val fresh = awaitOutput(player) { it.sequence > silence.sequence }
+            assertTrue(fresh.left == 0f && fresh.right == 0f)
+        }
+    }
+
+    private suspend fun awaitOutput(
+        player: KitharaPlayer,
+        matches: (OutputMeterReport) -> Boolean,
+    ): OutputMeterReport = withTimeout(20_000L) {
+        var report = player.outputMeter()
+        while (report == null || !matches(report)) {
+            delay(20)
+            report = player.outputMeter()
+        }
+        report
     }
 
     private fun awaitAdvance(player: KitharaPlayer): Boolean {
