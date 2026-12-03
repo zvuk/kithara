@@ -35,6 +35,7 @@ impl BenchMode {
 pub(super) enum AllocatorPolicy {
     #[default]
     System,
+    Mimalloc,
     AllocDisabler,
     Counting,
 }
@@ -49,6 +50,7 @@ impl AllocatorPolicy {
     pub(super) fn as_str(self) -> &'static str {
         match self {
             Self::System => "system",
+            Self::Mimalloc => "mimalloc",
             Self::AllocDisabler => "alloc-disabler",
             Self::Counting => "counting",
         }
@@ -57,6 +59,7 @@ impl AllocatorPolicy {
     fn inner_backend(self) -> &'static str {
         match self {
             Self::System | Self::AllocDisabler | Self::Counting => "system",
+            Self::Mimalloc => "mimalloc",
         }
     }
 }
@@ -188,7 +191,13 @@ pub(super) fn read_observations(
         }
         for (name, value) in record.observation.as_object().into_iter().flatten() {
             if !matches!(name.as_str(), "guard" | "heap" | "worker") {
-                observation.other.insert(name.clone(), value.clone());
+                ensure!(
+                    observation
+                        .other
+                        .insert(name.clone(), value.clone())
+                        .is_none(),
+                    "duplicate {name} observation"
+                );
             }
         }
     }
@@ -267,17 +276,29 @@ impl AllocationReport {
                     );
                 }
                 match policy {
-                    AllocatorPolicy::System => {
+                    AllocatorPolicy::System | AllocatorPolicy::Mimalloc => {
+                        ensure!(
+                            policy == AllocatorPolicy::System || observation.is_some(),
+                            "allocation case {:?} has no mimalloc selection observation",
+                            entry.identity
+                        );
                         if let Some(observation) = observation {
                             ensure!(
                                 observation.guard.is_none() && observation.heap.is_none(),
-                                "allocation case {:?} has a guard/heap policy observation but the request selects System",
+                                "allocation case {:?} has a guard/heap observation under an ordinary allocator policy",
                                 entry.identity
                             );
-                            if let Some(timing) = observation.other.get("timing") {
+                            let timing = observation.other.get("timing");
+                            ensure!(
+                                policy == AllocatorPolicy::System || timing.is_some(),
+                                "allocation case {:?} has no mimalloc selection observation",
+                                entry.identity
+                            );
+                            if let Some(timing) = timing {
                                 ensure!(
-                                    timing["policy"] == "system" && timing["inner_backend"] == "system",
-                                    "allocation case {:?} has a non-System allocator observation",
+                                    timing["policy"] == policy.as_str()
+                                        && timing["inner_backend"] == policy.inner_backend(),
+                                    "allocation case {:?} has an allocator selection mismatch",
                                     entry.identity
                                 );
                             }
@@ -468,5 +489,77 @@ mod tests {
             let actual = read_allocation(&path).unwrap_err();
             assert!(format!("{actual:#}").contains(error), "{actual:#}");
         }
+    }
+
+    #[test]
+    fn candidate_results_require_the_selected_backend_and_reject_system_guards() {
+        let (_directory, path) = report(
+            r#"{"entries":[{"identity":"group/case","results":{"alloc_tracker":{"metrics":{"Allocations":{"value":0},"Allocated bytes":{"value":0}},"raw_artifacts":[]}}}]}"#,
+        );
+        let report = read_allocation(&path).unwrap();
+        for (observation, accepted) in [
+            (
+                serde_json::json!({"timing":{"policy":"mimalloc","inner_backend":"mimalloc"}}),
+                true,
+            ),
+            (
+                serde_json::json!({"timing":{"policy":"system","inner_backend":"system"}}),
+                false,
+            ),
+            (
+                serde_json::json!({"timing":{"policy":"mimalloc","inner_backend":"system"}}),
+                false,
+            ),
+            (
+                serde_json::json!({"worker":{"joined":1,"escaped":0}}),
+                false,
+            ),
+            (
+                serde_json::json!({"timing":{"policy":"mimalloc","inner_backend":"mimalloc"},"guard":{"status":"passed","policy":"alloc_disabler","inner_backend":"system","scope":"actual render thread"}}),
+                false,
+            ),
+        ] {
+            let observations_path = path.with_file_name("candidate.jsonl");
+            fs::write(
+                &observations_path,
+                serde_json::to_vec(
+                    &serde_json::json!({"identity":"group/case","observation":observation}),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            let observations =
+                read_observations(&observations_path, AllocatorPolicy::Mimalloc).unwrap();
+            assert_eq!(
+                report
+                    .canonical(
+                        "package:bench:",
+                        &[],
+                        AllocatorPolicy::Mimalloc,
+                        &observations
+                    )
+                    .is_ok(),
+                accepted
+            );
+        }
+    }
+
+    #[test]
+    fn duplicate_owner_fields_cannot_replace_a_failed_observation() {
+        let (_directory, path) = report("");
+        fs::write(
+            &path,
+            concat!(
+                "{\"identity\":\"case\",\"observation\":{\"timing\":{\"policy\":\"system\"}}}\n",
+                "{\"identity\":\"case\",\"observation\":{\"timing\":{\"policy\":\"mimalloc\"}}}\n"
+            ),
+        )
+        .unwrap();
+        assert!(
+            read_observations(&path, AllocatorPolicy::Mimalloc)
+                .unwrap_err()
+                .to_string()
+                .contains("duplicate timing")
+        );
     }
 }
