@@ -1,15 +1,10 @@
-use std::{
-    collections::hash_map::DefaultHasher,
-    hash::{Hash as _, Hasher as _},
-};
-
 use kithara_ui::{
     app::App,
     builtin,
-    render::{ReadValue, Reads, Skin, UiEvent},
+    render::{Reads, Skin, UiEvent},
 };
 
-use crate::{Page, Run, demo::DemoReads};
+use crate::{Page, Run, demo::DemoReads, reading::Reading};
 
 /// The gallery as an application, with the page it shows fixed by the harness.
 ///
@@ -45,23 +40,9 @@ impl PageApp {
         }
     }
 
-    /// A fingerprint of one reading, so a run can show that the value under it
-    /// really moved. Scalars and waveforms are the two shapes a gallery page
-    /// animates.
-    pub(crate) fn digest_of(&self, endpoint: &str) -> Option<u64> {
-        let mut hasher = DefaultHasher::new();
-        match self.reads.get(endpoint)? {
-            ReadValue::Scalar(value) => value.to_bits().hash(&mut hasher),
-            ReadValue::Waveform(view) => {
-                view.buckets.len().hash(&mut hasher);
-                for bucket in view.buckets {
-                    bucket.left.hash(&mut hasher);
-                    bucket.right.hash(&mut hasher);
-                }
-            }
-            _ => return None,
-        }
-        Some(hasher.finish())
+    /// Fingerprints the reading and, for waveforms, its bucket contents.
+    pub(crate) fn digest_of(&self, endpoint: &str) -> Option<Reading> {
+        Reading::of(self.reads.get(endpoint)?)
     }
 }
 
