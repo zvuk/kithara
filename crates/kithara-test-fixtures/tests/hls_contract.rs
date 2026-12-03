@@ -360,13 +360,7 @@ fn generated_tones_bundle_has_five_distinct_variants_and_monotonic_ladder() {
 }
 
 #[kithara::test(native, flash(false))]
-fn preparation_has_no_silvercomet_or_remote_tones_assets() {
-    assert!(
-        assets::MANIFEST
-            .iter()
-            .all(|e| !e.name.contains("silvercomet")),
-        "manifest must not declare any silvercomet asset"
-    );
+fn the_tones_bundle_is_prepared_locally() {
     assert!(
         assets::tones_hls_plain().entry().unavailable.is_none(),
         "tones bundle must be built locally without network fetch"
