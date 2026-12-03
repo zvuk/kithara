@@ -676,8 +676,11 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
     /// # Errors
     /// Rejects a protected output prefix or an invalid numeric law.
     pub fn validate_speed_at(&self, curve: &SpeedCurve, lead: u64) -> Result<(), WarpRenderError> {
+        if self.terminal_error.is_some() {
+            return Err(WarpRenderError::Terminated);
+        }
         if lead
-            < u64::try_from(self.prepared_output_frontier()?.get())
+            < u64::try_from(self.committed_output_frontier()?.get())
                 .map_err(|_| WarpRenderError::InvalidSourceGeometry)?
         {
             return Err(WarpRenderError::OutstandingQuantum);
@@ -701,6 +704,18 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
                 usize::try_from(quantum.source_span.output_frames())
             })
             .map_err(|_| WarpRenderError::InvalidSourceGeometry)?;
+        self.output_frontier(frames)
+    }
+
+    /// Cached native output and active backend latency, excluding numeric planning.
+    ///
+    /// # Errors
+    /// Returns an error when the committed output bound is not representable.
+    fn committed_output_frontier(&self) -> Result<FrameCount, WarpRenderError> {
+        self.output_frontier(0)
+    }
+
+    fn output_frontier(&self, frames: usize) -> Result<FrameCount, WarpRenderError> {
         let cached = self
             .projection
             .as_ref()

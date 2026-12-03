@@ -294,6 +294,7 @@ impl LaneState {
                     effects.cancelled_deferred = self.deferred.take();
                     self.parked = None;
                     source.set_host_sample_rate(*rate);
+                    self.input_basis = None;
                     warp.reset();
                     self.cursor = LaneFrame {
                         segment: *id,
@@ -350,6 +351,7 @@ impl LaneState {
         );
         effects.requested_entry = Some(from);
         self.position = landing_position(source.seek_for_render(from))?;
+        self.input_basis = None;
         warp.reset();
         warp.set_speed(speed.clone(), revision)
             .map_err(|_| TrackFailureKind::Render)?;

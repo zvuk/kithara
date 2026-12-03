@@ -12,7 +12,7 @@ use crate::{LaneFrame, PcmReceiver};
 #[cfg(all(feature = "stretch-signalsmith", not(target_arch = "wasm32")))]
 use crate::{LaneSetup, WarpSource, mock::PacketRing};
 
-type Node = DecoderNode<ScriptedSource, TestPools>;
+pub(super) type Node = DecoderNode<ScriptedSource, TestPools>;
 
 const AT: u64 = 256;
 
@@ -20,7 +20,7 @@ fn source() -> ScriptedSource {
     source_at(AudioSpec::new(2, NonZeroU32::new(44_100).expect("rate")))
 }
 
-fn source_at(spec: AudioSpec) -> ScriptedSource {
+pub(super) fn source_at(spec: AudioSpec) -> ScriptedSource {
     let packets = [(0, 128), (128, 4096), (4224, 4096)].map(|(start, frames)| {
         let pcm: Vec<_> = (start..start + frames)
             .flat_map(|frame| {
@@ -42,14 +42,14 @@ fn source_at(spec: AudioSpec) -> ScriptedSource {
     ScriptedSource::new(packets)
 }
 
-fn at(frame: u64) -> LaneFrame {
+pub(super) fn at(frame: u64) -> LaneFrame {
     LaneFrame {
         segment: SegmentId::FIRST,
         frame,
     }
 }
 
-fn speed(value: f32) -> Batch<LaneProtocol> {
+pub(super) fn speed(value: f32) -> Batch<LaneProtocol> {
     Batch {
         basis: Vec::new(),
         commands: vec![LaneCommand::SetSpeed(SpeedCurve::Constant(value))],
@@ -254,57 +254,58 @@ async fn a_second_worker_refusal_keeps_the_first_law_and_all_held_pcm(#[case] ov
 }
 
 #[cfg(all(feature = "stretch-signalsmith", not(target_arch = "wasm32")))]
+pub(super) fn native_node() -> (Node, PcmReceiver, Sender<LaneProtocol>) {
+    let spec = AudioSpec::new(2, NonZeroU32::new(8_000).expect("sample rate"));
+    let pools = pools();
+    let (sender, inbox) = channel(ChannelConfig::builder().targets(1).build());
+    let config = WarpConfig::builder()
+        .speed(0.6)
+        .render_quantum_frames(NonZeroUsize::new(512).expect("worker quantum"))
+        .controls(WarpControls::builder().pitch(Pitch::HELD).build())
+        .build();
+    let source = WarpSource::new(
+        source_at(spec),
+        Warp::new((), &config).renderer(spec, pools.clone()),
+        spec,
+        pools.clone(),
+        LaneSetup {
+            inbox,
+            preload_chunks: NonZeroUsize::MIN,
+            declick: crate::consts::DEFAULT_DECLICK,
+        },
+    );
+    let (receiver, producer) = PacketRing::new(spec, Duration::from_secs(1), 1).into_ends();
+    (
+        DecoderNode::new(
+            source,
+            producer,
+            None,
+            AudioChunkInfo {
+                spec,
+                ..Default::default()
+            },
+            None,
+            pools,
+            None,
+        ),
+        receiver,
+        sender,
+    )
+}
+
+#[cfg(all(feature = "stretch-signalsmith", not(target_arch = "wasm32")))]
 #[kithara::test(tokio)]
 #[case::published(true)]
 #[case::owner_delayed(false)]
 async fn shared_native_keylock_admission_keeps_the_produced_prefix_and_refill(
     #[case] publish: bool,
 ) {
-    let make = || {
-        let spec = AudioSpec::new(2, NonZeroU32::new(8_000).expect("sample rate"));
-        let pools = pools();
-        let (sender, inbox) = channel(ChannelConfig::builder().build());
-        let config = WarpConfig::builder()
-            .speed(0.6)
-            .render_quantum_frames(NonZeroUsize::new(512).expect("worker quantum"))
-            .controls(WarpControls::builder().pitch(Pitch::HELD).build())
-            .source_block_frames(NonZeroUsize::new(65_536).expect("source block"))
-            .build();
-        let source = WarpSource::new(
-            source_at(spec),
-            Warp::new((), &config).renderer(spec, pools.clone()),
-            spec,
-            pools.clone(),
-            LaneSetup {
-                inbox,
-                preload_chunks: NonZeroUsize::MIN,
-                declick: crate::consts::DEFAULT_DECLICK,
-            },
-        );
-        let (receiver, producer) = PacketRing::new(spec, Duration::from_secs(1), 1).into_ends();
-        (
-            DecoderNode::new(
-                source,
-                producer,
-                None,
-                AudioChunkInfo {
-                    spec,
-                    ..Default::default()
-                },
-                None,
-                pools,
-                None,
-            ),
-            receiver,
-            sender,
-        )
-    };
     let (mut owner, participants) =
         Publication::new(NonZeroUsize::new(2).expect("two native workers"));
     let mut fixtures = Vec::new();
     let mut target = None;
     for participant in participants {
-        let (mut node, mut receiver, mut sender) = make();
+        let (mut node, mut receiver, mut sender) = native_node();
         let prefix = capture(&mut node, &mut receiver, 1024);
         let latency = u64::try_from(node.engine_latency().get()).expect("native output latency");
         let boundary = at(node.source.cursor().frame + latency + 2048);
@@ -319,10 +320,10 @@ async fn shared_native_keylock_admission_keeps_the_produced_prefix_and_refill(
     let target = target.expect("common native boundary");
     assert_eq!(owner.state(), PublicationState::Ready);
     let through = target.frame + 1024;
-    let (mut control, mut control_rx, _control_sender) = make();
+    let (mut control, mut control_rx, _control_sender) = native_node();
     let control = capture(&mut control, &mut control_rx, through);
     let timed_control = if publish {
-        let (mut reference, mut receiver, mut sender) = make();
+        let (mut reference, mut receiver, mut sender) = native_node();
         let seq = sender
             .send(When::At(target), speed(0.8))
             .expect("existing timed path");

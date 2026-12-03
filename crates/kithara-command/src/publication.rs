@@ -34,8 +34,8 @@ pub struct Participant {
 }
 
 /// Command owns this signal: a single CAS orders publication against expiry.
-/// Acquire/release pairs publish validated readiness to the owner and the
-/// final decision to every executor, without waiting on any executor thread.
+/// Sequential consistency orders readiness observation against wake registration
+/// and publishes the final decision without waiting on an executor thread.
 #[derive(Debug)]
 struct Decision {
     remaining: AtomicUsize,
@@ -56,13 +56,13 @@ impl Decision {
     }
 
     fn abort(&self) -> bool {
-        let mut current = self.remaining.load(Ordering::Acquire);
+        let mut current = self.remaining.load(Ordering::SeqCst);
         while current < Self::ABORTED {
             match self.remaining.compare_exchange(
                 current,
                 Self::ABORTED,
-                Ordering::AcqRel,
-                Ordering::Acquire,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
             ) {
                 Ok(_) => {
                     self.ready.wake();
@@ -102,7 +102,7 @@ impl Publication {
     /// Admission state, independent of the participants' applied receipts.
     #[must_use]
     pub fn state(&self) -> PublicationState {
-        Decision::state(self.0.remaining.load(Ordering::Acquire))
+        Decision::state(self.0.remaining.load(Ordering::SeqCst))
     }
 
     /// Waits for readiness or a terminal decision; no worker waits for this owner.
@@ -122,7 +122,7 @@ impl Publication {
     pub fn publish(&mut self) -> Result<(), PublicationState> {
         self.0
             .remaining
-            .compare_exchange(0, Decision::PUBLISHED, Ordering::AcqRel, Ordering::Acquire)
+            .compare_exchange(0, Decision::PUBLISHED, Ordering::SeqCst, Ordering::SeqCst)
             .map(|_| ())
             .map_err(Decision::state)
     }
@@ -136,7 +136,7 @@ impl Drop for Publication {
 
 impl Participant {
     pub(crate) fn state(&self) -> PublicationState {
-        Decision::state(self.decision.remaining.load(Ordering::Acquire))
+        Decision::state(self.decision.remaining.load(Ordering::SeqCst))
     }
 
     pub(crate) fn prepare(&mut self) {
@@ -144,13 +144,13 @@ impl Participant {
             return;
         }
         self.prepared = true;
-        let mut current = self.decision.remaining.load(Ordering::Acquire);
+        let mut current = self.decision.remaining.load(Ordering::SeqCst);
         while current > 0 && current < Decision::ABORTED {
             match self.decision.remaining.compare_exchange(
                 current,
                 current - 1,
-                Ordering::AcqRel,
-                Ordering::Acquire,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
             ) {
                 Ok(previous) => {
                     if previous == 1 {

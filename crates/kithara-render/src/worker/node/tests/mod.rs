@@ -1,6 +1,8 @@
 mod activity_tests;
 mod admission;
 mod core;
+#[cfg(all(feature = "stretch-signalsmith", not(target_arch = "wasm32")))]
+mod dispatch;
 mod frontier;
 #[cfg(not(target_arch = "wasm32"))]
 mod maintenance;

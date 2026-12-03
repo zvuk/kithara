@@ -98,13 +98,30 @@ async fn playing_for_state_terminal_states_are_false() {
 
 #[kithara::test(tokio)]
 async fn playing_matrix_covers_every_transition_endpoint() {
-    for (step, expected) in active_steps().into_iter().map(|step| (step, true)).chain([
-        (TrackStep::Produced(Fetch::NaturalEof), false),
-        (TrackStep::Failed(TrackFailureKind::SourceCancelled), false),
-    ]) {
+    for (step, expected, drains) in active_steps()
+        .into_iter()
+        .map(|step| (step, true, false))
+        .chain([
+            (TrackStep::Produced(Fetch::NaturalEof), false, true),
+            (TrackStep::Eof, false, true),
+            (
+                TrackStep::Failed(TrackFailureKind::SourceCancelled),
+                false,
+                false,
+            ),
+        ])
+    {
         let mut fixture = NodeFixture::with_steps(2, [step]).await;
         fixture.node.tick();
         fixture.node.recycle();
+        if drains {
+            assert!(
+                fixture.activity.is_playing(),
+                "source EOF keeps activity until the renderer drains"
+            );
+            fixture.node.tick();
+            fixture.node.recycle();
+        }
         assert_eq!(fixture.activity.is_playing(), expected);
     }
     let mut fixture = NodeFixture::new(2).await;

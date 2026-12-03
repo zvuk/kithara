@@ -322,3 +322,140 @@ fn a_full_second_channel_aborts_the_first_prepared_vote() {
     assert_eq!(outcomes(&mut b).len(), 1);
     assert_eq!((a.available(), b.available()), (1, 1));
 }
+
+#[kithara::test]
+#[case::abort(false)]
+#[case::expire(true)]
+fn published_front_does_not_hide_other_proposals(#[case] expire: bool) {
+    let (mut owner, mut votes) = Publication::new(NonZeroUsize::MIN);
+    let mut vote = votes.pop().expect("vote");
+    vote.prepare();
+    owner.publish().expect("published head");
+    let (mut sender, mut inbox) = pair(3, 0);
+    let first = sender
+        .propose(Frame(32), batch(1, &[]), vote)
+        .expect("first");
+    let mut others = Vec::new();
+    for frame in [64, 128] {
+        let (owner, mut votes) = Publication::new(NonZeroUsize::MIN);
+        let mut vote = votes.pop().expect("vote");
+        vote.prepare();
+        let seq = sender
+            .propose(Frame(frame), batch(2, &[]), vote)
+            .expect("other");
+        others.push((owner, seq));
+    }
+    inbox.drain();
+    if expire {
+        assert!(inbox.expire_proposals(Frame(0), 200));
+        assert!(
+            !inbox.expire_proposals(Frame(0), 200),
+            "published head needs no repeated replan"
+        );
+    } else {
+        inbox.abort_proposals();
+    }
+    assert!(
+        others
+            .iter()
+            .all(|(owner, _)| owner.state() == PublicationState::Aborted)
+    );
+    let receipts = outcomes(&mut sender);
+    assert_eq!(receipts.len(), 2);
+    assert!(
+        others
+            .iter()
+            .all(|(_, seq)| receipts.contains(&(*seq, Outcome::Rejected(Rejection::Aborted))))
+    );
+    assert_eq!(run_block(&mut inbox, 32, 1), [(0, 1)]);
+    assert_eq!(
+        outcomes(&mut sender),
+        [(
+            first,
+            Outcome::Applied {
+                at: Frame(32),
+                data: ()
+            }
+        )]
+    );
+    assert_eq!(sender.available(), 3);
+}
+
+#[kithara::test]
+fn a_committed_batch_is_not_rejected_by_a_published_proposal() {
+    let (mut owner, mut votes) = Publication::new(NonZeroUsize::MIN);
+    let (mut sender, mut inbox) = pair(3, 1);
+    let proposal = sender
+        .propose(
+            Frame(128),
+            batch(1, &[(Slot(0), None)]),
+            votes.pop().expect("vote"),
+        )
+        .expect("proposal");
+    inbox.prepare_timed(Frame(0), |_| Ok(()));
+    owner.publish().expect("accepted");
+    let earlier = send(&mut sender, When::Next, batch(2, &[(Slot(0), None)]));
+    inbox.drain();
+    assert_eq!(
+        inbox.next_due(Frame(0), 1).expect("earlier due").commit(),
+        earlier
+    );
+    inbox.prepare_timed(Frame(0), |_| Ok(()));
+    assert_eq!(
+        outcomes(&mut sender),
+        [(proposal, Outcome::Rejected(Rejection::Stale))]
+    );
+    assert!(
+        inbox.complete(earlier, ()),
+        "committed custody remains until completion"
+    );
+    assert_eq!(
+        outcomes(&mut sender),
+        [(
+            earlier,
+            Outcome::Applied {
+                at: Frame(0),
+                data: ()
+            }
+        )]
+    );
+    assert_eq!(sender.basis(Slot(0), When::Next), Some(earlier));
+    send(
+        &mut sender,
+        When::Next,
+        batch(3, &[(Slot(0), Some(earlier))]),
+    );
+    assert_eq!(run_block(&mut inbox, 0, 1), [(0, 3)]);
+    assert_eq!(outcomes(&mut sender).len(), 1);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[kithara::test]
+#[case::ready(false)]
+#[case::aborted(true)]
+fn readiness_registration_racing_a_vote_keeps_a_wake(#[case] abort: bool) {
+    let (owner, mut votes) = Publication::new(NonZeroUsize::MIN);
+    let mut vote = votes.pop().expect("vote");
+    let consumer = thread::spawn(move || {
+        let (wake, wakes) = waker();
+        let result = owner.poll_ready(&mut Context::from_waker(&wake));
+        (owner, result, wakes)
+    });
+    if abort {
+        vote.abort();
+    } else {
+        vote.prepare();
+    }
+    let (owner, result, wakes) = consumer.join().expect("poll completed");
+    let terminal = if abort {
+        PublicationState::Aborted
+    } else {
+        PublicationState::Ready
+    };
+    assert_eq!(owner.state(), terminal);
+    if result.is_pending() {
+        assert!(wakes.count() > 0, "pending registration must be woken");
+    } else {
+        assert_eq!(result, Poll::Ready(terminal));
+    }
+}

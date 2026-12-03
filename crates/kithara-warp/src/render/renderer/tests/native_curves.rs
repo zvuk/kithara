@@ -68,6 +68,50 @@ fn render_held(renderer: &mut WarpRenderer<TestPools>, source: &mut u64, frames:
 #[kithara::test]
 #[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
 #[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
+fn admission_ignores_unrendered_windows_and_rejects_termination(#[case] backend: StretchKind) {
+    let spec = AudioSpec::new(2, NonZeroU32::new(8_000).expect("sample rate"));
+    let config = WarpConfig::builder()
+        .backend(backend)
+        .speed(0.6)
+        .controls(WarpControls::builder().pitch(Pitch::HELD).build())
+        .build();
+    let mut renderer = Warp::new((), &config).renderer(spec, pools());
+    let mut source = 0;
+    render_held(&mut renderer, &mut source, 4801);
+    let frontier = renderer
+        .prepared_output_frontier()
+        .expect("cached output only")
+        .get();
+    renderer
+        .prepare_source_window(
+            AudioChunkInfo {
+                spec,
+                frame_offset: source,
+                ..Default::default()
+            },
+            4096,
+            512,
+        )
+        .expect("unrendered numeric window");
+    assert!(
+        renderer
+            .validate_speed_at(
+                &SpeedCurve::Constant(0.8),
+                u64::try_from(frontier + 1).expect("boundary")
+            )
+            .is_ok(),
+        "planning alone cannot commit the next window"
+    );
+    renderer.terminal_error = Some(kithara_stretch::ElasticError::PoolCapacity);
+    assert!(matches!(
+        renderer.validate_speed_at(&SpeedCurve::Constant(0.8), 8192),
+        Err(WarpRenderError::Terminated)
+    ));
+}
+
+#[kithara::test]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn future_speed_validation_preserves_the_native_cache_and_active_law(#[case] backend: StretchKind) {
     let spec = AudioSpec::new(2, NonZeroU32::new(8_000).expect("sample rate"));
     let config = WarpConfig::builder()

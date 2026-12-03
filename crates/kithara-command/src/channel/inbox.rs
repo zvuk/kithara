@@ -165,6 +165,11 @@ impl<P: Protocol> Inbox<P> {
                 self.level().reject(sent, Rejection::Aborted);
                 continue;
             }
+            if !self.docket.committed.is_empty() {
+                changed = true;
+                self.level().reject(sent, Rejection::Stale);
+                continue;
+            }
             if conflict {
                 changed = true;
                 // Only an already accepted proposal can exclude later arrivals.
@@ -174,7 +179,6 @@ impl<P: Protocol> Inbox<P> {
                     .pop()
                     .or_else(|| self.docket.arrived.pop())
                     .or_else(|| self.docket.parked.pop())
-                    .or_else(|| self.docket.committed.pop().map(|(_, sent)| sent))
                 {
                     self.level().reject(other, Rejection::Aborted);
                 }
@@ -220,33 +224,35 @@ impl<P: Protocol> Inbox<P> {
 
     /// Aborts unpublished proposals, leaving accepted execution untouched.
     pub fn abort_proposals(&mut self) {
-        while let Some(sent) = self.docket.schedule.take_proposal() {
+        while let Some(sent) = self.docket.schedule.take_proposal_if(|sent| {
+            sent.publication
+                .as_ref()
+                .is_some_and(|participant| participant.state() != PublicationState::Published)
+        }) {
             if sent.publication.as_ref().is_some_and(Participant::abort) {
                 self.level().reject(sent, Rejection::Aborted);
             } else {
                 self.docket.schedule.insert(sent);
-                break;
             }
         }
     }
 
-    /// Resolves proposals before producing output through `frontier` frames
-    /// past `start`. Returns whether a matching decision requires replanning.
-    /// A concurrent publication wins or loses to the same expiry CAS as At execution.
+    /// Expires unpublished proposals before rendering through `frontier` frames
+    /// past `start`. Returns whether expiry changed the schedule.
     pub fn expire_proposals(&mut self, start: P::Clock, frontier: u64) -> bool {
-        let Some(sent) = self.docket.schedule.take_proposal() else {
-            return false;
-        };
-        let crossed = match sent.when {
-            When::At(at) => P::frames_since(at, start).is_none_or(|lead| lead < frontier),
-            _ => false,
-        };
-        if crossed && sent.publication.as_ref().is_some_and(Participant::abort) {
-            self.level().reject(sent, Rejection::Aborted);
-        } else {
-            self.docket.schedule.insert(sent);
+        let mut expired = false;
+        while let Some(sent) = self.docket.schedule.take_proposal_if(|sent| {
+            sent.publication.as_ref().is_some_and(|participant| participant.state() != PublicationState::Published)
+                && matches!(sent.when, When::At(at) if P::frames_since(at, start).is_none_or(|lead| lead < frontier))
+        }) {
+            if sent.publication.as_ref().is_some_and(Participant::abort) {
+                expired = true;
+                self.level().reject(sent, Rejection::Aborted);
+            } else {
+                self.docket.schedule.insert(sent);
+            }
         }
-        crossed
+        expired
     }
 
     /// Refuses all proposals before an executor invalidates their prepared basis.

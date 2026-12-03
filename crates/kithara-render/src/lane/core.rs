@@ -358,31 +358,33 @@ impl Lane {
         if let Some(to) = target {
             reanchor_source(warp, meta, to, visible_origin)?;
         }
-        let proposal = self.inbox.has_proposals();
-        if proposal {
-            self.anticipate_speed(warp)
-                .map_err(|_| WarpRenderError::InvalidSourceGeometry)?;
-        }
-        let mut frames = warp.prepare_source_window(meta, remaining, self.output_limit())?;
-        let expired = if proposal {
-            let frontier = u64::try_from(warp.prepared_output_frontier()?.get())
-                .map_err(|_| WarpRenderError::InvalidSourceGeometry)?;
-            self.inbox.expire_proposals(self.state.cursor, frontier)
-        } else {
-            false
-        };
-        if expired {
-            self.anticipate_speed(warp)
-                .map_err(|_| WarpRenderError::InvalidSourceGeometry)?;
-            warp.discard_quantum();
-            frames = warp.prepare_source_window(meta, remaining, self.output_limit())?;
-        }
+        let frames = warp.prepare_source_window(meta, remaining, self.output_limit())?;
         if let Some(Jump::Up { to, .. }) = &mut self.state.jump
             && to.take().is_some()
         {
             self.state.position = target;
         }
         Ok(frames)
+    }
+
+    pub(crate) fn commit_quantum<S: HasPool<f32>>(
+        &mut self,
+        warp: &mut WarpRenderer<S>,
+    ) -> Result<bool, WarpRenderError> {
+        if !self.inbox.has_proposals() {
+            return Ok(false);
+        }
+        let frontier = u64::try_from(warp.prepared_output_frontier()?.get())
+            .map_err(|_| WarpRenderError::InvalidSourceGeometry)?;
+        let expired = self.inbox.expire_proposals(self.state.cursor, frontier);
+        let ahead = self
+            .anticipate_speed(warp)
+            .map_err(|_| WarpRenderError::InvalidSourceGeometry)?;
+        Ok(expired || ahead)
+    }
+
+    pub(crate) fn clear_input_basis(&mut self) {
+        self.state.input_basis = None;
     }
 
     pub(crate) fn output_limit(&self) -> usize {
@@ -460,6 +462,7 @@ impl Lane {
         let visible_origin = source.visible_origin();
         let to = visible_origin.map_or(to, |origin| origin.max(to));
         self.state.position = landing_position(source.seek_for_render(to))?;
+        self.clear_input_basis();
         warp.reset();
         let next_spec = source.prepare_deferred().unwrap_or(spec);
         warp.prepare_engine_latency(next_spec)
