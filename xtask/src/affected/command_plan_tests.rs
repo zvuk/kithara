@@ -102,10 +102,14 @@ impl Fixture {
 
     fn plan(&self, path: &str, named: &BTreeMap<String, NamedInput>) -> Result<Vec<Planned>> {
         plan_changes(
-            &self.root,
-            &self.pins,
-            &self.base,
-            PipelineKind::Main,
+            &PlanContext {
+                root: &self.root,
+                pins: &self.pins,
+                base: &self.base,
+                requested: "local",
+                kind: PipelineKind::Main,
+                base_renderer: None,
+            },
             &BTreeSet::from([path.to_owned()]),
             self.catalog.clone(),
             named,
