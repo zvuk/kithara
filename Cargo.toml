@@ -831,8 +831,7 @@ codegen-units = 16
 panic = "unwind"
 strip = "none"
 
-# Product dependencies and the shared runtime harness stay optimized. Scenario
-# packages spend their build in LLVM. Cargo profile overrides require
+# Product dependencies stay optimized. Cargo profile overrides require
 # exact workspace package names, so each test package is listed here.
 [profile.test-release.package.kithara-analysis-tests]
 opt-level = 1
@@ -886,7 +885,7 @@ opt-level = 1
 opt-level = 1
 
 [profile.test-release.package.kithara-integration-tests]
-opt-level = 3
+opt-level = 1
 
 [profile.test-release.package.kithara-host-tests]
 opt-level = 1
@@ -925,7 +924,7 @@ opt-level = 1
 opt-level = 1
 
 [profile.test-release.package.kithara-sync-tests]
-opt-level = 2
+opt-level = 1
 
 [profile.test-release.package.kithara-sync-oracle-tests]
 opt-level = 1
