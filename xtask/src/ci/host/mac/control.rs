@@ -61,6 +61,10 @@ impl Registration {
             Self::Measurement => "measurement",
         }
     }
+
+    const fn starts_paused(self) -> bool {
+        matches!(self, Self::Measurement)
+    }
 }
 
 #[derive(Deserialize)]
@@ -161,7 +165,7 @@ pub(super) fn enrol(root: &Path, gitlab: &Gitlab<'_>, registration: Registration
         "the {label} runner must belong only to project {project_id}"
     );
     ensure!(
-        !matches!(registration, Registration::Measurement) || runner.paused,
+        !registration.starts_paused() || runner.paused,
         "the measurement runner must be paused outside an admission window"
     );
     Ok(())
@@ -199,7 +203,7 @@ fn issue(client: &Client, gitlab: &Gitlab<'_>, registration: Registration) -> Re
                 ("access_level", "not_protected"),
                 (
                     "paused",
-                    if matches!(registration, Registration::Measurement) {
+                    if registration.starts_paused() {
                         "true"
                     } else {
                         "false"

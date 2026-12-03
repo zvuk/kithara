@@ -22,11 +22,6 @@
   tags:
     - kithara-apple-device
 
-.macos-measured-job:
-  extends: .builds-beside-checkout
-  tags:
-    - kithara-macos-measured
-
 .android-job:
   extends: .builds-beside-checkout
   tags:

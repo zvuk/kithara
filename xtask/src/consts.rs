@@ -1130,8 +1130,11 @@ pub(crate) const MAC_DEVICE_TAG: &str = "kithara-apple-device";
 /// The dedicated simulator registration's GitLab and local name.
 pub(crate) const MAC_DEVICE_DESCRIPTION: &str = "kithara-mac-mini-device";
 
+/// The token file of the Mac measurement registration: `runner-<this>.token`.
 pub(crate) const MAC_MEASURE_RUNNER: &str = "macos-measured";
+/// The dedicated measurement registration carries only this tag.
 pub(crate) const MAC_MEASURE_TAG: &str = "kithara-macos-measured";
+/// The measurement registration's GitLab and local name.
 pub(crate) const MAC_MEASURE_DESCRIPTION: &str = "kithara-mac-mini-measured";
 /// The `GitLab` token scope that may issue a runner registration.
 pub(crate) const CREATE_RUNNER_SCOPE: &str = "create_runner";

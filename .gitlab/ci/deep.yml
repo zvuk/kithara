@@ -1,6 +1,6 @@
 .deep-job:
   extends:
-    - .macos-measured-job
+    - .macos-job
     - .rules-nightly
     - .measured
   stage: deep
