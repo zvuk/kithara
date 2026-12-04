@@ -398,14 +398,78 @@ mod tests {
     }
 
     #[test]
+    fn pinned_nightly_fixture_ignores_ambient_compiler_wrappers() {
+        let executable = std::env::current_exe().unwrap();
+        let module = module_path!().split_once("::").unwrap().1;
+        let output = Command::new(&executable)
+            .args([
+                format!("{module}::a_pinned_nightly_graph_matches_stable_artifacts"),
+                "--exact".to_owned(),
+                "--nocapture".to_owned(),
+            ])
+            .env("RUSTC_WRAPPER", &executable)
+            .env("RUSTC_WORKSPACE_WRAPPER", &executable)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
     fn a_pinned_nightly_graph_matches_stable_artifacts() {
+        let checkout = tempfile::tempdir().unwrap();
+        assert_pinned_nightly_parity(checkout.path());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pinned_nightly_parity_accepts_symlinked_noncanonical_roots() {
+        let checkout = tempfile::tempdir().unwrap();
+        let physical = checkout.path().join("physical");
+        fs::create_dir_all(physical.join("nested")).unwrap();
+        let linked = checkout.path().join("linked");
+        std::os::unix::fs::symlink(&physical, &linked).unwrap();
+        assert_pinned_nightly_parity(&linked.join("nested/.."));
+    }
+
+    #[test]
+    fn pinned_nightly_parity_runs_concurrently() {
+        let checkout = tempfile::tempdir().unwrap();
+        let roots: Vec<_> = (0..2)
+            .map(|index| {
+                let root = checkout.path().join(format!("subject-{index}"));
+                fs::create_dir(&root).unwrap();
+                root
+            })
+            .collect();
+        let start = std::sync::Barrier::new(roots.len());
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = roots
+                .iter()
+                .map(|root| {
+                    scope.spawn(|| {
+                        start.wait();
+                        assert_pinned_nightly_parity(root);
+                    })
+                })
+                .collect();
+            for handle in handles {
+                handle.join().expect("parity fixture worker");
+            }
+        });
+    }
+
+    /// Artifact parity is independent of the host's compiler-cache processes.
+    fn assert_pinned_nightly_parity(root: &Path) {
         let repo = crate::testing::root();
         let pins: toml::Value =
             toml::from_str(&fs::read_to_string(repo.join(".config/ci-pins.toml")).unwrap())
                 .unwrap();
         let nightly = pins["nightly_toolchain"].as_str().unwrap();
-        let checkout = tempfile::tempdir().unwrap();
-        let root = checkout.path();
         let stable = crate::testing::active_toolchain(root);
         fs::create_dir(root.join("src")).unwrap();
         fs::write(root.join("src/lib.rs"), "pub fn subject() {}\n").unwrap();
@@ -448,16 +512,31 @@ mod tests {
         let graph_cargo = pinned_cargo(nightly, &query.lane().env).unwrap();
         let graph = query.graph(root, &graph_cargo, &[]).unwrap();
         let native_cargo = pinned_cargo(&stable, &query.lane().env).unwrap();
-        let artifact = query
-            .cargo_build(root, &native_cargo, &[])
-            .arg("--message-format=json")
-            .output()
-            .unwrap();
-        assert!(
-            artifact.status.success(),
-            "{}",
-            String::from_utf8_lossy(&artifact.stderr)
-        );
-        graph.verify_artifacts(&artifact.stdout).unwrap();
+        for warm in [false, true] {
+            let artifact = query
+                .cargo_build(root, &native_cargo, &[])
+                .env_remove("RUSTC_WRAPPER")
+                .env_remove("RUSTC_WORKSPACE_WRAPPER")
+                .arg("--message-format=json")
+                .output()
+                .unwrap();
+            assert!(
+                artifact.status.success(),
+                "{}",
+                String::from_utf8_lossy(&artifact.stderr)
+            );
+            graph.verify_artifacts(&artifact.stdout).unwrap();
+            if warm {
+                let artifacts: Vec<serde_json::Value> = artifact
+                    .stdout
+                    .split(|byte| *byte == b'\n')
+                    .filter(|line| !line.is_empty())
+                    .map(|line| serde_json::from_slice(line).unwrap())
+                    .filter(|message: &serde_json::Value| message["reason"] == "compiler-artifact")
+                    .collect();
+                assert!(!artifacts.is_empty());
+                assert!(artifacts.iter().all(|artifact| artifact["fresh"] == true));
+            }
+        }
     }
 }
