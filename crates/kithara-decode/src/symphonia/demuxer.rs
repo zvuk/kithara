@@ -797,7 +797,7 @@ impl Demuxer for SymphoniaDemuxer {
             return Poll::Ready(PacketMetadata::default());
         };
         map.poll_segment_at_byte(byte.saturating_sub(1))
-            .map(|segment| segment.map_or_default(PacketMetadata::from))
+            .map(|segment| segment.map_or_else(PacketMetadata::default, PacketMetadata::from))
     }
 
     fn duration(&self) -> Option<crate::DecoderDuration> {
