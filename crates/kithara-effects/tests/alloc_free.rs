@@ -5,7 +5,8 @@ use std::num::{NonZeroU32, NonZeroUsize};
 
 use assert_no_alloc::{AllocDisabler, assert_no_alloc};
 use kithara_effects::{
-    LimiterConfig, LookaheadMs, PeakLimiter,
+    GainDb, LimiterConfig, LookaheadMs, PeakLimiter,
+    eq::{EqConfig, EqLayout, StereoEq, generate_log_spaced_bands},
     reverb::{Decay, Reverb, ReverbConfig, Width},
 };
 use kithara_test_utils::{bufpool::pools, kithara};
@@ -109,4 +110,87 @@ fn limiter_process_retune_and_reset_never_allocate() {
             limiter.retune(NonZeroU32::new(rate).unwrap()).unwrap();
         }
     });
+}
+
+#[kithara::test(native)]
+fn eq_stereo_process_retune_gain_moves_and_layout_swap_never_allocate() {
+    const NONFLAT_DB: [f32; 3] = [-12.0, 3.0, -6.0];
+    const SENTINEL: f32 = -0.375;
+
+    let rate_48 = NonZeroU32::new(48_000).expect("48 kHz");
+    let config = EqConfig::builder(pools()).build();
+
+    let mut three_bands = generate_log_spaced_bands(3);
+    for (index, band) in three_bands.iter_mut().enumerate() {
+        band.set_gain_db(GainDb::checked(NONFLAT_DB[index % NONFLAT_DB.len()]).expect("3-band db"));
+    }
+    let mut ten_bands = generate_log_spaced_bands(10);
+    for (index, band) in ten_bands.iter_mut().enumerate() {
+        band.set_gain_db(
+            GainDb::checked(NONFLAT_DB[index % NONFLAT_DB.len()]).expect("10-band db"),
+        );
+    }
+
+    let initial = Box::new(EqLayout::new(&config, &three_bands, rate_48).expect("initial layout"));
+    let pending_ten =
+        Box::new(EqLayout::new(&config, &ten_bands, rate_48).expect("ten-band layout"));
+    let pending_three =
+        Box::new(EqLayout::new(&config, &three_bands, rate_48).expect("replacement 3-band"));
+    let mut eq = StereoEq::with_layout(&config, rate_48, initial);
+
+    let mut retired: [Option<Box<EqLayout>>; 4] = [None, None, None, None];
+    let mut left = [0.25_f32; 512];
+    let mut right = [-0.125_f32; 515];
+    right[512..].fill(SENTINEL);
+    let gain_curve_band0 = vec![-6.0_f64; 512];
+    let gain_curve_band1 = vec![3.0_f64; 512];
+    let gain_curve_band2 = vec![-12.0_f64; 512];
+
+    let mut pending_slots = [Some(pending_ten), Some(pending_three)];
+
+    assert_no_alloc(|| {
+        for frames in [0, 1, 7, 127, 255, 256, 257, 512] {
+            left[..frames].fill(0.25);
+            right[..frames].fill(-0.125);
+            eq.process(&mut left[..frames], &mut right[..frames + 3]);
+        }
+
+        eq.set_gain(0, GainDb::MAX);
+        eq.set_kill(1, true);
+        eq.process(&mut left[..256], &mut right[..259]);
+        eq.set_kill(1, false);
+
+        let explicit_64 = [
+            &gain_curve_band0[..64],
+            &gain_curve_band1[..64],
+            &gain_curve_band2[..64],
+        ];
+        eq.advance_gains(&explicit_64, 64)
+            .expect("explicit advance within block");
+        let explicit = [&gain_curve_band0, &gain_curve_band1, &gain_curve_band2];
+        eq.process_with_gains(&mut left[..512], &mut right[..515], &explicit)
+            .expect("explicit per-frame EQ");
+
+        retired[0] = eq.take_layout(pending_slots[0].take().expect("10-band layout"));
+        for _ in 0..8 {
+            eq.process(&mut left[..512], &mut right[..515]);
+        }
+        retired[1] = eq.take_layout(pending_slots[1].take().expect("3-band layout"));
+        for _ in 0..8 {
+            eq.process(&mut left[..512], &mut right[..515]);
+        }
+
+        for rate_hz in [44_100, 48_000, 96_000, 44_100] {
+            let rate = NonZeroU32::new(rate_hz).expect("valid stream rate");
+            eq.update_sample_rate(rate);
+            eq.process(&mut left[..128], &mut right[..131]);
+        }
+
+        eq.reset_gains();
+        eq.process(&mut left[..256], &mut right[..259]);
+    });
+
+    drop(retired);
+    assert!(left.iter().chain(&right).all(|sample| sample.is_finite()));
+    assert_eq!(&right[512..], &[SENTINEL; 3]);
 }

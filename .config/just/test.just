@@ -58,6 +58,9 @@ audio-artifacts OUTPUT:
       just test run -p kithara-host-metronome-tests --test host \
         -E 'test(=metronome::the_metronome_clicks_on_every_host_beat_over_a_deck_through_a_tempo_ride)'
     KITHARA_AUDIO_ARTIFACT_DIR="$output" \
+      just test run --flash=off -p kithara-host-tests --test host \
+        -E 'test(/^mix_tap::eq_programs::(platform_[a-z_]+_)?multiband_eq_cut_layout_swap_and_reset_reach_audible_output$/)'
+    KITHARA_AUDIO_ARTIFACT_DIR="$output" \
       just test run -p kithara-warp-tests --test warp \
         -E 'test(=region::rendered_clicks_follow_the_integral_of_the_tempo_ramp_signalsmith) | test(/^real_track::/)'
 
