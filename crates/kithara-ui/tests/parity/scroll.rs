@@ -24,6 +24,8 @@ use kithara_ui::{
 use num_traits::cast::AsPrimitive;
 use vello::peniko::color::palette::css::BLACK;
 
+#[path = "retina.rs"]
+mod retina;
 #[path = "stereo.rs"]
 mod stereo;
 
@@ -124,7 +126,7 @@ impl Reads for ScrollApp {
                 cues: &self.cues,
             })),
             "deck.playback.position_normalized" => Some(ReadValue::Scalar(self.position.get())),
-            "deck.waveform.zoom" => Some(ReadValue::Scalar(self.zoom)),
+            "deck.waveform.zoom" | "deck.view.zoom" => Some(ReadValue::Scalar(self.zoom)),
             "deck.track.title" => Some(ReadValue::Text("Scroll Fixture")),
             "deck.track.source_kind" => Some(ReadValue::Text("file")),
             _ => None,

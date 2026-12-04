@@ -15,6 +15,8 @@ mod lottie;
     any(test, feature = "capture", feature = "capture-masonry")
 ))]
 mod readback;
+#[cfg(any(feature = "iced", feature = "vello"))]
+mod uploads;
 #[cfg(feature = "vello")]
 mod vello;
 
