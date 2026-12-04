@@ -1,5 +1,5 @@
-use kithara_command::{Seq, Target, When};
-use kithara_render::bridge::{DeckPart, Slot, SlotState};
+use kithara_command::{Seq, When};
+use kithara_render::bridge::{DeckPart, Slot};
 use kithara_signal::SessionFrame;
 
 use super::{core::PlayerImpl, state::TrackStatus};
@@ -148,24 +148,17 @@ impl PlayerImpl {
         if !self.segment.ready {
             return Err(PlayError::NotReady);
         }
-        let replacing = replacing(slot, at, out)?;
+        if out.deck_available() == 0 {
+            return Err(PlayError::Full("deck"));
+        }
         let loading = self.loading.as_mut().ok_or(PlayError::NotReady)?;
         let pcm = loading.opened.take().ok_or(PlayError::NotReady)?;
         let caller = loading.seq;
-        let part = if replacing {
-            DeckPart::Replace {
-                slot,
-                item_id: self.item,
-                pcm,
-                segment: self.segment.id,
-            }
-        } else {
-            DeckPart::Attach {
-                slot,
-                item_id: self.item,
-                pcm,
-                segment: self.segment.id,
-            }
+        let part = DeckPart::Replace {
+            slot,
+            item_id: self.item,
+            pcm,
+            segment: self.segment.id,
         };
         let parts = self.seated_with_clock(slot, vec![part]);
         match out.deck_owned(at, parts) {
@@ -230,22 +223,4 @@ impl PlayerImpl {
         self.promote(out);
         Ok(None)
     }
-}
-
-fn replacing(slot: Slot, at: When<SessionFrame>, out: &Outbox<'_>) -> Result<bool, PlayError> {
-    if out.deck_available() == 0 {
-        return Err(PlayError::Full("deck"));
-    }
-    let pass = out.pass().ok_or(PlayError::Untimed)?;
-    let replacing = pass
-        .deck
-        .slots
-        .get(slot.index())
-        .ok_or(PlayError::NotReady)?
-        .state
-        != SlotState::Empty;
-    if !replacing && out.pending_deck_basis(slot, at).is_some() {
-        return Err(PlayError::NotReady);
-    }
-    Ok(replacing)
 }

@@ -1253,8 +1253,6 @@ runner.nextest.ignore_default_filter = true
 [test.lanes.ui]
 default_features = [
   "kithara-app/backend-cpal",
-  "kithara-app/zvuk",
-  "kithara-app/keystore",
   "kithara-ui/capture",
   "kithara-ui/gpu",
   "kithara-ui/masonry",

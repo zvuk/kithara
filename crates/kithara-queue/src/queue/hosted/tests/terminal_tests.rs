@@ -1493,3 +1493,75 @@ fn a_submitted_paused_seat_only_blocks_cancellation_of_its_current_slot(
         }
     );
 }
+
+#[kithara::test]
+fn a_replacement_keeps_its_target_until_the_previous_receiver_finishes_leaving() {
+    use super::super::super::types::Target;
+    let (mut queue, _, current) = selected_second();
+    let slot = queue.active.get(0).expect("old receiver").slot;
+    queue.active.get_mut(0).expect("old receiver").role = Role::Leaving;
+    let mut track = queue
+        .config
+        .factory
+        .track(PlayerConfig {
+            item: current,
+            slot: Some(slot),
+            settings: TrackSettings::default(),
+        })
+        .expect("replacement");
+    track.0.status = PlayerTrackStatus::Loaded;
+    queue.active.stage(Active {
+        item: current,
+        slot,
+        track,
+        role: Role::Incoming,
+        load: None,
+    });
+    queue.target = Some(Target {
+        to: current,
+        bound: None,
+        settings: CrossfadeSettings::default(),
+        transition: Transition::None,
+        reason: crate::AdvanceReason::UserSelect,
+        playing: false,
+        auto: false,
+        stale: None,
+        continued: None,
+        repeat: None,
+        chained: false,
+    });
+    queue.current = None;
+    queue.clock = Some((SessionFrame::new(8), FrameCount::new(128)));
+    queue.deck.mixer.sample_rate = 48_000;
+    let (mut deck, _inbox) = channel(ChannelConfig::builder().build());
+    let (mut dispatcher, _loads) = channel(ChannelConfig::builder().build());
+    let mut out = Outbox::new(&mut deck, &mut dispatcher);
+    assert_eq!(
+        queue
+            .transition_loaded(&mut out)
+            .expect("accepted selection remains pending"),
+        None
+    );
+    assert_eq!(
+        queue.target.expect("retain target until release").to,
+        current
+    );
+    assert!(queue.target.expect("target").continued.is_none());
+    queue
+        .active
+        .get_mut(0)
+        .expect("release completes")
+        .track
+        .0
+        .status = PlayerTrackStatus::Released;
+    queue.reap_released();
+    queue
+        .transition_loaded(&mut out)
+        .expect("the released slot permits its successor");
+    assert!(
+        queue.target.is_none()
+            || queue
+                .target
+                .is_some_and(|target| target.continued.is_some())
+    );
+}

@@ -40,6 +40,14 @@ impl TrackSlots {
         None
     }
 
+    /// Seats the receiver and returns the previous one, or the input for an invalid slot.
+    pub(crate) fn replace(&mut self, slot: Slot, track: PlayerTrack) -> Option<PlayerTrack> {
+        let Some(entry) = self.slots.get_mut(slot.index()) else {
+            return Some(track);
+        };
+        entry.replace(track)
+    }
+
     /// Take the track out of `slot`.
     pub(crate) fn take(&mut self, slot: Slot) -> Option<PlayerTrack> {
         self.slots.get_mut(slot.index())?.take()

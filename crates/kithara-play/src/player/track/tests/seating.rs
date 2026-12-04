@@ -99,17 +99,9 @@ async fn a_timed_seat_survives_an_earlier_attachment_missing_from_the_snapshot()
             .item(),
         predecessor.item
     );
-    let seat = match first {
-        Ok(Some(seq)) => seq,
-        Err(PlayError::NotReady) => {
-            with_mixer(&mut mixer, &mut source.dispatcher, frame(64), |out| {
-                selected.apply(TrackCommand::Seat { slot: A, at }, out)
-            })
-            .expect("the observed predecessor permits the seat")
-            .expect("the timed seat has a receipt")
-        }
-        result => panic!("timed seat admission: {result:?}"),
-    };
+    let seat = first
+        .expect("accept despite the pending attachment")
+        .expect("seat receipt");
     let [left, right] = &mut pcm;
     mixer
         .block(frame(64), [left, right])
@@ -146,4 +138,142 @@ async fn a_timed_seat_survives_an_earlier_attachment_missing_from_the_snapshot()
         .block(frame(192), [left, right])
         .expect("actual selected audio");
     assert!(pcm.iter().flatten().any(|sample| sample.abs() > 0.001));
+}
+
+#[kithara::test(native, tokio, flash(false))]
+async fn a_timed_seat_survives_a_queued_detachment() {
+    let mut source = rig();
+    let shape = StreamShape::new(NonZeroU32::new(64).expect("quantum"), mock::SAMPLE_RATE);
+    let mut mixer =
+        mock::MixerRig::new(DeckMixerConfig::default(), shape, &pools()).expect("real renderer");
+    let mut old = track(A);
+    let mut selected = track(A);
+    selected.seat = Seat::Unseated;
+    opened_on_mixer(&mut old, &mut source, &mut mixer).await;
+    opened_on_mixer(&mut selected, &mut source, &mut mixer).await;
+    render_seat_block(&mut mixer, 0);
+    settle_receivers(
+        &mut mixer,
+        &mut source,
+        frame(64),
+        &mut [&mut old, &mut selected],
+    );
+    with_mixer(&mut mixer, &mut source.dispatcher, frame(64), |out| {
+        old.apply(TrackCommand::Release, out)
+            .expect("release old receiver");
+        selected.apply(
+            TrackCommand::Seat {
+                slot: A,
+                at: When::At(frame(128)),
+            },
+            out,
+        )
+    })
+    .expect("admit the selected seat without snapshot deferral");
+    render_seat_block(&mut mixer, 64);
+    render_seat_block(&mut mixer, 128);
+    let answers = settle_receivers(
+        &mut mixer,
+        &mut source,
+        frame(192),
+        &mut [&mut old, &mut selected],
+    );
+    assert!(
+        answers
+            .iter()
+            .all(|(_, outcome)| matches!(outcome, Outcome::Applied { .. })),
+        "seat after detach: {answers:?}"
+    );
+    assert_eq!(
+        mixer.ends.snapshot.read().slots[A.index()]
+            .binding
+            .expect("selected binding")
+            .item(),
+        selected.item
+    );
+}
+
+fn render_seat_block(mixer: &mut mock::MixerRig, at: i64) {
+    let mut pcm = [[0.0; 64]; 2];
+    let [left, right] = &mut pcm;
+    mixer.block(frame(at), [left, right]).expect("render block");
+}
+
+#[kithara::test(native, tokio, flash(false))]
+#[case::attachment(false)]
+#[case::detachment(true)]
+async fn a_settled_receipt_does_not_make_an_older_snapshot_authoritative(#[case] detach: bool) {
+    let mut source = rig();
+    let shape = StreamShape::new(NonZeroU32::new(64).expect("quantum"), mock::SAMPLE_RATE);
+    let mut mixer =
+        mock::MixerRig::new(DeckMixerConfig::default(), shape, &pools()).expect("renderer");
+    let mut old = track(A);
+    let mut selected = track(A);
+    selected.seat = Seat::Unseated;
+    opened_on_mixer(&mut old, &mut source, &mut mixer).await;
+    opened_on_mixer(&mut selected, &mut source, &mut mixer).await;
+    let mut stale = mixer.ends.snapshot.read().clone();
+    render_seat_block(&mut mixer, 0);
+    settle_receivers(
+        &mut mixer,
+        &mut source,
+        frame(64),
+        &mut [&mut old, &mut selected],
+    );
+    if detach {
+        stale = mixer.ends.snapshot.read().clone();
+        with_mixer(&mut mixer, &mut source.dispatcher, frame(64), |out| {
+            old.apply(TrackCommand::Release, out)
+        })
+        .expect("release");
+    }
+    render_seat_block(&mut mixer, 64);
+    settle_receivers(
+        &mut mixer,
+        &mut source,
+        frame(128),
+        &mut [&mut old, &mut selected],
+    );
+    let output = mock::output(None).get();
+    let planned_tempo = mock::planned_tempo();
+    let mut scope = mixer.ring.scope(mixer.scope).expect("scope");
+    let mut out = Outbox::new(&mut scope, &mut source.dispatcher).in_pass(crate::DeckPass {
+        mix: DeckMixSettings::default(),
+        suspended: false,
+        now: frame(128),
+        delivery: FrameCount::new(0),
+        deck_delivery: FrameCount::new(0),
+        output: &output,
+        deck: &stale,
+        planned_tempo: &planned_tempo,
+    });
+    selected
+        .apply(
+            TrackCommand::Seat {
+                slot: A,
+                at: When::At(frame(128)),
+            },
+            &mut out,
+        )
+        .expect("admit the seat from an older observation");
+    render_seat_block(&mut mixer, 128);
+    let answers = settle_receivers(
+        &mut mixer,
+        &mut source,
+        frame(192),
+        &mut [&mut old, &mut selected],
+    );
+    assert!(
+        answers
+            .iter()
+            .all(|(_, outcome)| matches!(outcome, Outcome::Applied { .. })),
+        "snapshot lag: {answers:?}"
+    );
+    assert_eq!(
+        mixer.ends.snapshot.read().slots[A.index()]
+            .binding
+            .expect("selected binding")
+            .item(),
+        selected.item
+    );
 }

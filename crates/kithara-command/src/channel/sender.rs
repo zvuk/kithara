@@ -127,9 +127,6 @@ impl<P: Protocol> Sender<P> {
             /// The last projected shift of `target` at `when`.
             #[must_use]
             pub fn basis(&self, target: P::Target, when: When<P::Clock>) -> Option<Seq>;
-            /// The projected basis whose receipt has not yet settled.
-            #[must_use]
-            pub fn pending_basis(&self, target: P::Target, when: When<P::Clock>) -> Option<Seq>;
             /// Batches still available before the channel returns [`SendError::Full`].
             #[must_use]
             pub fn available(&self) -> usize;

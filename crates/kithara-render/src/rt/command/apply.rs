@@ -67,11 +67,11 @@ impl Deck {
                 segment,
             } => {
                 let track = self.source_track(slot, pcm, segment, item_id, seq, cut);
-                Some(if carried {
-                    self.continue_track(slot, track)
+                if carried {
+                    Some(self.continue_track(slot, track))
                 } else {
                     self.replace_track(slot, track, context_valid, read_pcm)
-                })
+                }
             }
             DeckPart::Chain { from, to } => Some(self.chain_tracks(from, to)),
             DeckPart::ContinueSource { to, .. } => cut.map(|cut| {
@@ -252,11 +252,8 @@ impl Deck {
         track: PlayerTrack,
         context_valid: bool,
         read_pcm: ReadPcm,
-    ) -> DeckPart {
-        let Some(current) = self.tracks.at_mut(slot) else {
-            return returned_pcm(slot, track);
-        };
-        let mut old = std::mem::replace(current, track);
+    ) -> Option<DeckPart> {
+        let mut old = self.tracks.replace(slot, track)?;
         if old.state() == crate::bridge::SlotState::Playing {
             self.metrics.record_evicted_playing();
         }
@@ -268,7 +265,7 @@ impl Deck {
                 read_pcm,
             );
         }
-        returned_pcm(slot, old)
+        Some(returned_pcm(slot, old))
     }
 
     /// A same-slot continuation hands the slot's envelope to the aligned
