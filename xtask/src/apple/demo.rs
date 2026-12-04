@@ -1,7 +1,7 @@
 use std::{
     collections::BTreeMap,
     env, fs,
-    io::ErrorKind,
+    io::{ErrorKind, Write},
     path::{Path, PathBuf},
     process::Command,
 };
@@ -233,15 +233,14 @@ fn canonicalize_existing(path: &Path) -> PathBuf {
     }
 }
 
-fn derived_data_path(process: &Process) -> PathBuf {
-    let derived = process
+pub(super) fn derived_data_path(process: &Process) -> PathBuf {
+    process
         .environment_path("CARGO_TARGET_DIR")
         .filter(|path| !path.as_os_str().is_empty())
         .map_or_else(
             || {
-                process
-                    .root()
-                    .join("apple/Examples/KitharaDemo/build/DerivedData")
+                let parent = process.root().join("apple/Examples/KitharaDemo/build");
+                canonicalize_existing(&parent).join("DerivedData")
             },
             |target_dir| {
                 let resolved = if target_dir.is_relative() {
@@ -249,31 +248,32 @@ fn derived_data_path(process: &Process) -> PathBuf {
                 } else {
                     target_dir
                 };
-                resolved.join(consts::APPLE_DERIVED_DATA_DIR)
+                canonicalize_existing(&resolved).join(consts::APPLE_DERIVED_DATA_DIR)
             },
-        );
-    canonicalize_existing(&derived)
+        )
 }
 
 /// Clears any unmarked or stale `DerivedData` root (e.g. one seeded before
 /// canonicalizing `-derivedDataPath`) once, then records the canonical root.
-fn prepare_derived_data(process: &Process) -> Result<()> {
-    if process.is_recording() {
-        return Ok(());
-    }
+pub(super) fn prepare_derived_data(process: &Process) -> Result<PathBuf> {
     let derived = derived_data_path(process);
+    if process.is_recording() {
+        return Ok(derived);
+    }
     let marker = derived.join(consts::APPLE_DERIVED_DATA_ROOT_MARKER);
     let expected = format!("{}\n", derived.display());
     match fs::symlink_metadata(&derived) {
         Ok(metadata) => {
-            if metadata.is_dir() && fs::read_to_string(&marker).ok().as_deref() == Some(&expected) {
-                return Ok(());
+            if metadata.file_type().is_dir()
+                && fs::read_to_string(&marker).ok().as_deref() == Some(expected.as_str())
+            {
+                return Ok(derived);
             }
             warn!(
                 path = %derived.display(),
                 "resetting Xcode DerivedData whose canonical root marker is missing or stale"
             );
-            if metadata.is_dir() {
+            if metadata.file_type().is_dir() {
                 fs::remove_dir_all(&derived).with_context(|| {
                     format!("remove stale DerivedData at {}", derived.display())
                 })?;
@@ -291,8 +291,30 @@ fn prepare_derived_data(process: &Process) -> Result<()> {
     }
     fs::create_dir_all(&derived)
         .with_context(|| format!("create DerivedData at {}", derived.display()))?;
-    fs::write(&marker, expected)
-        .with_context(|| format!("write DerivedData marker at {}", marker.display()))?;
+    write_marker_atomically(&derived, &marker, &expected)?;
+    Ok(derived)
+}
+
+fn write_marker_atomically(derived: &Path, marker: &Path, expected: &str) -> Result<()> {
+    let mut staged = tempfile::Builder::new()
+        .prefix(&format!("{}.", consts::APPLE_DERIVED_DATA_ROOT_MARKER))
+        .tempfile_in(derived)
+        .with_context(|| format!("stage DerivedData marker in {}", derived.display()))?;
+    staged
+        .write_all(expected.as_bytes())
+        .with_context(|| format!("write staged DerivedData marker in {}", derived.display()))?;
+    staged
+        .as_file()
+        .sync_all()
+        .with_context(|| format!("sync staged DerivedData marker in {}", derived.display()))?;
+    let staged_path = staged.into_temp_path();
+    fs::rename(&staged_path, marker).with_context(|| {
+        format!(
+            "publish DerivedData marker {} as {}",
+            staged_path.display(),
+            marker.display()
+        )
+    })?;
     Ok(())
 }
 
@@ -920,5 +942,66 @@ exit "${PROBE_XCODE_STATUS:-0}"
         prepare_derived_data(&process).unwrap();
         assert!(!fresh_pcm.exists());
         assert_eq!(fs::read_to_string(&marker).unwrap(), expected_marker);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn prepare_derived_data_unlinks_symlink_leaf_without_touching_target() {
+        let directory = tempfile::tempdir().unwrap();
+        let base = directory.path().canonicalize().unwrap();
+        let target_root = base.join(".kithara.target");
+        let slot = target_root.join("apple-ios-test-0");
+        let sibling = target_root.join("apple-test-0");
+        let alias = target_root.join("build");
+        fs::create_dir_all(&slot).unwrap();
+        fs::create_dir_all(&sibling).unwrap();
+        std::os::unix::fs::symlink(&slot, &alias).unwrap();
+        let sibling_keep = sibling.join("keep.txt");
+        fs::write(&sibling_keep, "preserve").unwrap();
+        let slot_leaf = slot.join(consts::APPLE_DERIVED_DATA_DIR);
+        std::os::unix::fs::symlink("../apple-test-0", &slot_leaf).unwrap();
+
+        let checkout = base.join("checkout");
+        let fallback_parent = checkout.join("apple/Examples/KitharaDemo/build");
+        let external = base.join("external-derived-data");
+        fs::create_dir_all(&fallback_parent).unwrap();
+        fs::create_dir_all(&external).unwrap();
+        let external_keep = external.join("keep.txt");
+        fs::write(&external_keep, "preserve").unwrap();
+        let fallback_leaf = fallback_parent.join("DerivedData");
+        std::os::unix::fs::symlink(&external, &fallback_leaf).unwrap();
+
+        let alias_process = Process::new(
+            &checkout,
+            BTreeMap::from([("CARGO_TARGET_DIR".into(), alias.into_os_string())]),
+        );
+        let fallback_process = Process::new(
+            &checkout,
+            BTreeMap::from([("CARGO_TARGET_DIR".into(), "".into())]),
+        );
+
+        for (process, expected_derived, keep) in [
+            (&alias_process, &slot_leaf, &sibling_keep),
+            (&fallback_process, &fallback_leaf, &external_keep),
+        ] {
+            assert_eq!(derived_data_path(process), *expected_derived);
+            let prepared = prepare_derived_data(process).unwrap();
+            assert_eq!(prepared, *expected_derived);
+            assert_eq!(fs::read_to_string(keep).unwrap(), "preserve");
+
+            let metadata = fs::symlink_metadata(&prepared).unwrap();
+            assert!(metadata.file_type().is_dir());
+            assert!(!metadata.file_type().is_symlink());
+
+            let entries: Vec<_> = fs::read_dir(&prepared)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(entries, [consts::APPLE_DERIVED_DATA_ROOT_MARKER]);
+            assert_eq!(
+                fs::read_to_string(prepared.join(consts::APPLE_DERIVED_DATA_ROOT_MARKER)).unwrap(),
+                format!("{}\n", prepared.display())
+            );
+        }
     }
 }
