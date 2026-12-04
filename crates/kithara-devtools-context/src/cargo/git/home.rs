@@ -61,7 +61,13 @@ impl GitHome {
                     ])
                     .arg("-C")
                     .arg(&target)
-                    .args(["fetch", "--quiet", "--no-tags", "--no-auto-maintenance"])
+                    .args([
+                        "fetch",
+                        "--quiet",
+                        "--no-tags",
+                        "--no-auto-maintenance",
+                        "--update-shallow",
+                    ])
                     .arg(std::path::absolute(source)?)
                     .arg(format!("{revision}:refs/commit/{revision}"))
                     .output()?,
@@ -698,6 +704,102 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    fn assert_unadvertised_shallow_root_seed(with_ref: bool) -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let original = source_fixture(root.path())?;
+        let revision = run_git(&original, &["rev-parse", "HEAD"])?;
+        let source = root.path().join("checkout");
+        fs::create_dir(&source)?;
+        run_git(&source, &["init", "--quiet"])?;
+        let source_url =
+            Url::from_file_path(&original).map_err(|()| anyhow::anyhow!("source URL"))?;
+        let unrelated = if with_ref {
+            let tree = run_git(&original, &["rev-parse", "HEAD^{tree}"])?;
+            let unrelated = run_git(
+                &original,
+                &[
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=fixture@example.invalid",
+                    "commit-tree",
+                    &tree,
+                    "-m",
+                    "unrelated shallow root",
+                ],
+            )?;
+            run_git(
+                &original,
+                &["update-ref", "refs/heads/unrelated", &unrelated],
+            )?;
+            run_git(
+                &source,
+                &[
+                    "fetch",
+                    "--quiet",
+                    "--depth=1",
+                    source_url.as_str(),
+                    &format!("{unrelated}:refs/heads/unrelated"),
+                ],
+            )?;
+            Some(unrelated)
+        } else {
+            None
+        };
+        run_git(
+            &source,
+            &[
+                "fetch",
+                "--quiet",
+                "--depth=1",
+                source_url.as_str(),
+                &revision,
+            ],
+        )?;
+        run_git(&source, &["checkout", "--quiet", "--detach", "FETCH_HEAD"])?;
+        assert_eq!(
+            run_git(&source, &["for-each-ref", "--format=%(refname)"])?,
+            if with_ref { "refs/heads/unrelated" } else { "" }
+        );
+        assert!(
+            fs::read_to_string(source.join(".git/shallow"))?
+                .lines()
+                .any(|line| line == revision)
+        );
+
+        let url = Url::parse("https://example.invalid/reference.git")?;
+        let home = isolated_git_home(&root.path().join("shared"), || Ok(()))?;
+        home.seed_source(&url, &revision, &source)?;
+        let database = home.path().join("git/db").join(source_ident(&url)?);
+        let boundaries = fs::read_to_string(database.join("shallow"))?;
+        assert!(boundaries.lines().any(|line| line == revision));
+        if let Some(unrelated) = unrelated {
+            assert!(boundaries.lines().any(|line| line == unrelated));
+            assert_eq!(
+                run_git(&database, &["rev-parse", "refs/heads/unrelated"])?,
+                unrelated
+            );
+        }
+        let project = source_consumer(root.path(), &url, &revision)?;
+        let output = lock_git_fixture(&project, home.path(), true)?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn unadvertised_shallow_root_without_refs_can_be_seeded() -> Result<()> {
+        assert_unadvertised_shallow_root_seed(false)
+    }
+
+    #[test]
+    fn unadvertised_shallow_root_alongside_another_ref_can_be_seeded() -> Result<()> {
+        assert_unadvertised_shallow_root_seed(true)
     }
 
     #[test]
