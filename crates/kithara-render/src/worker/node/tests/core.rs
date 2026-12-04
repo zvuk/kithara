@@ -2,13 +2,17 @@ pub(super) use std::num::{NonZeroU32, NonZeroUsize};
 
 pub(super) use kithara_audio::{Fetch, SourceEnd, TrackStep, WaitingReason};
 pub(super) use kithara_command::{Batch, Sender, When};
+use kithara_command::{Outcome, Publication, PublicationState, Rejection};
 pub(super) use kithara_platform::{sync::Arc, time::Duration};
 pub(super) use kithara_signal::{AudioChunk, AudioSpec, SegmentId};
 pub(super) use kithara_test_fixtures::unit_fixtures::eq_silence as node_silence;
 pub(super) use kithara_test_utils::kithara;
 pub(super) use kithara_worker::{Task, TickResult};
 
-use super::*;
+use super::{
+    admission::{at, source_at, speed},
+    *,
+};
 use crate::dispatcher::LaneTask;
 pub(super) use crate::{
     LaneCommand, LaneProtocol,
@@ -92,6 +96,86 @@ async fn worker_preload_gate_fires_on_failure() {
         .expect("decoder failure must complete the preload wait");
     assert_eq!(result, Err(failure));
     assert_eq!(node.terminal, Some(Err(failure)));
+}
+
+#[kithara::test(tokio)]
+#[case::pending_failure(false)]
+#[case::delivered_failure(true)]
+async fn proposal_after_node_failure_never_votes_ready(#[case] delivered: bool) {
+    let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("rate"));
+    let (mut node, mut receiver, mut lane) = prepared_node(source_at(spec), 1, 1).await;
+    assert_eq!(node.tick(), TickResult::Progress);
+    assert!(node.source.is_preloaded());
+    let cursor = node.source.cursor();
+    let credits = lane.available();
+    let invalid = lane
+        .send(When::Next, speed(f32::NAN))
+        .expect("ordinary invalid speed");
+    assert_eq!(node.tick(), TickResult::Backpressured);
+    let receipt = lane.receipts().next().expect("invalid speed refused");
+    assert_eq!(receipt.seq(), invalid);
+    assert!(matches!(
+        receipt.outcome(),
+        Outcome::Rejected(Rejection::Refused(TrackFailureKind::Render))
+    ));
+    drop(receipt);
+    assert!(matches!(
+        node.pending.as_ref().map(|pending| &pending.packet),
+        Some(PcmPacket::Failed {
+            failure: TrackFailureKind::Render,
+            ..
+        })
+    ));
+    assert!(node.terminal.is_none());
+    if delivered {
+        assert!(matches!(receiver.pop(), Some(PcmPacket::Chunk(_))));
+        assert_eq!(node.tick(), TickResult::Progress);
+        assert!(matches!(
+            receiver.pop(),
+            Some(PcmPacket::Failed {
+                failure: TrackFailureKind::Render,
+                ..
+            })
+        ));
+        assert_eq!(node.terminal, Some(Err(TrackFailureKind::Render)));
+    }
+    let (mut owner, mut participants) = Publication::new(NonZeroUsize::MIN);
+    let seq = lane
+        .propose(
+            at(cursor.frame + 256),
+            speed(2.0),
+            participants.pop().expect("one vote"),
+        )
+        .expect("valid proposal after failure");
+    node.synchronize()
+        .expect("failed node returns proposal custody");
+    assert_eq!(owner.state(), PublicationState::Aborted);
+    assert_eq!(owner.publish(), Err(PublicationState::Aborted));
+    let receipt = lane.receipts().next().expect("proposal refused");
+    assert_eq!(receipt.seq(), seq);
+    assert!(matches!(
+        receipt.outcome(),
+        Outcome::Rejected(Rejection::Refused(TrackFailureKind::Render))
+    ));
+    drop(receipt);
+    assert_eq!(lane.available(), credits);
+    if !delivered {
+        assert!(matches!(receiver.pop(), Some(PcmPacket::Chunk(_))));
+        assert_eq!(node.tick(), TickResult::Progress);
+        assert!(matches!(
+            receiver.pop(),
+            Some(PcmPacket::Failed {
+                failure: TrackFailureKind::Render,
+                ..
+            })
+        ));
+    }
+    assert_eq!(node.terminal, Some(Err(TrackFailureKind::Render)));
+    assert_eq!(node.tick(), TickResult::Backpressured);
+    assert_eq!(node.source.cursor(), cursor);
+    assert!(receiver.pop().is_none());
+    assert!(lane.receipts().next().is_none());
+    assert_eq!(owner.publish(), Err(PublicationState::Aborted));
 }
 
 #[kithara::test(tokio)]
@@ -592,5 +676,5 @@ async fn decoder_node_seek_rearms_preload_gate() {
         "new-segment refill opens preload"
     );
     assert!(matches!(receiver.pop(), Some(PcmPacket::Chunk(packet)) if packet.meta.segment == id));
-    assert!(lane.receipts().any(|receipt| matches!(receipt.outcome(), kithara_command::Outcome::Applied { data, .. } if data.ready == Some(id))));
+    assert!(lane.receipts().any(|receipt| matches!(receipt.outcome(), Outcome::Applied { data, .. } if data.ready == Some(id))));
 }
