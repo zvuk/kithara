@@ -1,7 +1,8 @@
-use std::{fs, path::Path, process::Command};
+use std::{fs, path::Path};
 
 use anyhow::{Context, Result};
 use kithara_devtools_context::Ctx;
+use kithara_devtools_ratchet::source_identity::SourceStamp;
 
 use super::{
     AssessArgs, AssessmentProfile,
@@ -25,21 +26,19 @@ pub(super) struct CoverageEvidence {
 
 pub(super) fn collect(
     ctx: &Ctx,
-    assessment_revision: &str,
+    source: &SourceStamp,
     scope: &str,
     args: &AssessArgs,
     stages: &[StageEvidence],
 ) -> Result<AdapterOutput> {
     let root = &ctx.root;
     let mut output = AdapterOutput::default();
-    let Some(short_revision) = git_revision(root, true) else {
-        return Ok(output);
-    };
-    let architecture_directory = root.join("target/architecture").join(&short_revision);
-    let similarity_directory = root.join("target/similarity").join(&short_revision);
+    let revision = source.directory();
+    let architecture_directory = root.join("target/architecture").join(revision);
+    let similarity_directory = root.join("target/similarity").join(revision);
     let architecture_available = architecture_coverage(
         ctx,
-        assessment_revision,
+        source,
         args,
         stages,
         &architecture_directory,
@@ -47,7 +46,7 @@ pub(super) fn collect(
     )?;
     let similarity_available = similarity_coverage(
         ctx,
-        assessment_revision,
+        source,
         args,
         stages,
         &similarity_directory,
@@ -83,8 +82,8 @@ pub(super) fn collect(
     }
     let current_quality_lab = stages.iter().any(|stage| stage.name == "quality-lab")
         || stages.iter().any(|stage| stage.name == "coverage-risk");
-    if (!assessment_revision.contains("-dirty-") || current_quality_lab)
-        && let Some(revision) = git_revision(root, false)
+    if (source.is_clean_git() || current_quality_lab)
+        && let Some(revision) = source.git_head()
     {
         quality_lab(
             root,
@@ -99,7 +98,7 @@ pub(super) fn collect(
 
 fn architecture_coverage(
     ctx: &Ctx,
-    assessment_revision: &str,
+    source: &SourceStamp,
     args: &AssessArgs,
     stages: &[StageEvidence],
     directory: &Path,
@@ -107,8 +106,7 @@ fn architecture_coverage(
 ) -> Result<bool> {
     let manifest = directory.join("manifest.json");
     let current = current_artifact(stages, "architecture", &ctx.root, &manifest);
-    let reusable = !assessment_revision.contains("-dirty-")
-        && architecture_manifest_compatible(ctx, args, &manifest)?;
+    let reusable = architecture_manifest_compatible(ctx, source, args, &manifest)?;
     let available = current || reusable;
     let artifact = existing_artifact(&ctx.root, &manifest);
     coverage.push(CoverageEvidence {
@@ -152,7 +150,7 @@ fn architecture_coverage(
 
 fn similarity_coverage(
     ctx: &Ctx,
-    assessment_revision: &str,
+    source: &SourceStamp,
     args: &AssessArgs,
     stages: &[StageEvidence],
     directory: &Path,
@@ -160,8 +158,7 @@ fn similarity_coverage(
 ) -> Result<bool> {
     let manifest = directory.join("manifest.json");
     let current = current_artifact(stages, "similarity", &ctx.root, &manifest);
-    let reusable = !assessment_revision.contains("-dirty-")
-        && similarity_manifest_compatible(ctx, args, &manifest)?;
+    let reusable = similarity_manifest_compatible(ctx, source, args, &manifest)?;
     let available = current || reusable;
     let artifact = existing_artifact(&ctx.root, &manifest);
     for tool in ["similarity-native", "similarity-rs"] {
@@ -188,11 +185,29 @@ fn current_artifact(stages: &[StageEvidence], stage_name: &str, root: &Path, pat
     })
 }
 
-fn architecture_manifest_compatible(ctx: &Ctx, args: &AssessArgs, path: &Path) -> Result<bool> {
+fn manifest_matches_source(manifest: &serde_json::Value, source: &SourceStamp) -> bool {
+    if manifest["status"].as_str() == Some("incomplete") {
+        return false;
+    }
+    let Some(value) = manifest.get("source_identity") else {
+        return false;
+    };
+    serde_json::from_value::<SourceStamp>(value.clone())
+        .is_ok_and(|manifest_source| manifest_source.matches_source(source))
+}
+
+fn architecture_manifest_compatible(
+    ctx: &Ctx,
+    source: &SourceStamp,
+    args: &AssessArgs,
+    path: &Path,
+) -> Result<bool> {
     let Some(manifest) = read_json(path)? else {
         return Ok(false);
     };
-    if manifest["schema_version"].as_u64().unwrap_or(0) < 5 {
+    if !manifest_matches_source(&manifest, source)
+        || manifest["schema_version"].as_u64().unwrap_or(0) < 5
+    {
         return Ok(false);
     }
     let (expected_package, expected_module) = selected_scope(args);
@@ -220,7 +235,12 @@ fn architecture_manifest_compatible(ctx: &Ctx, args: &AssessArgs, path: &Path) -
     )
 }
 
-fn similarity_manifest_compatible(ctx: &Ctx, args: &AssessArgs, path: &Path) -> Result<bool> {
+fn similarity_manifest_compatible(
+    ctx: &Ctx,
+    source: &SourceStamp,
+    args: &AssessArgs,
+    path: &Path,
+) -> Result<bool> {
     let Some(manifest) = read_json(path)? else {
         return Ok(false);
     };
@@ -232,7 +252,8 @@ fn similarity_manifest_compatible(ctx: &Ctx, args: &AssessArgs, path: &Path) -> 
     let expected_include = args.profile == AssessmentProfile::Complete
         || args.krate.is_some()
         || args.module.is_some();
-    if manifest["schema_version"].as_u64().unwrap_or(0) < 2
+    if !manifest_matches_source(&manifest, source)
+        || manifest["schema_version"].as_u64().unwrap_or(0) < 2
         || manifest["profile"].as_str() != Some(expected_profile)
         || manifest["include_default_excluded"].as_bool() != Some(expected_include)
     {
@@ -628,22 +649,6 @@ fn read_json(path: &Path) -> Result<Option<serde_json::Value>> {
     Ok(Some(value))
 }
 
-pub(super) fn git_revision(root: &Path, short: bool) -> Option<String> {
-    let mut command = Command::new("git");
-    command.arg("-C").arg(root).arg("rev-parse");
-    if short {
-        command.arg("--short=12");
-    }
-    let output = command.arg("HEAD").output().ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    String::from_utf8(output.stdout)
-        .ok()
-        .map(|revision| revision.trim().to_owned())
-        .filter(|revision| !revision.is_empty())
-}
-
 fn relative(root: &Path, path: &Path) -> String {
     path.strip_prefix(root)
         .unwrap_or(path)
@@ -653,7 +658,10 @@ fn relative(root: &Path, path: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use kithara_devtools_context::common::project::ProjectConfig;
+    use std::process::Command;
+
+    use kithara_devtools_context::common::{project::ProjectConfig, scope::Scope};
+    use kithara_devtools_ratchet::source_identity::{self, CaptureRequest};
     use tempfile::tempdir;
 
     use super::*;
@@ -664,6 +672,9 @@ mod tests {
         let temp = tempdir().expect("tempdir");
         let path = temp.path().join("manifest.json");
         let ctx = Ctx::new(temp.path().to_path_buf(), ProjectConfig::default());
+        let scope = Scope::default();
+        let source = source_identity::capture(&CaptureRequest::new(temp.path(), &scope, &[]))
+            .expect("capture unversioned");
         let args = AssessArgs {
             depth: AssessmentDepth::Standard,
             profile: AssessmentProfile::Product,
@@ -675,6 +686,7 @@ mod tests {
         let mut manifest = serde_json::json!({
             "schema_version": 5,
             "status": "static-only",
+            "source_identity": serde_json::to_value(&source).expect("serialize stamp"),
             "package": null,
             "module": null,
             "filters": {
@@ -693,7 +705,8 @@ mod tests {
         .expect("write manifest");
 
         assert!(
-            architecture_manifest_compatible(&ctx, &args, &path).expect("schema 5 compatibility")
+            architecture_manifest_compatible(&ctx, &source, &args, &path)
+                .expect("schema 5 compatibility")
         );
 
         manifest["status"] = serde_json::json!("incomplete");
@@ -704,10 +717,11 @@ mod tests {
         .expect("write manifest");
 
         assert!(
-            architecture_manifest_compatible(&ctx, &args, &path)
-                .expect("legacy status compatibility")
+            !architecture_manifest_compatible(&ctx, &source, &args, &path)
+                .expect("incomplete manifest rejected")
         );
 
+        manifest["status"] = serde_json::json!("static-only");
         manifest["schema_version"] = serde_json::json!(4);
         fs::write(
             &path,
@@ -716,7 +730,208 @@ mod tests {
         .expect("write manifest");
 
         assert!(
-            !architecture_manifest_compatible(&ctx, &args, &path).expect("schema 4 compatibility")
+            !architecture_manifest_compatible(&ctx, &source, &args, &path)
+                .expect("schema 4 compatibility")
+        );
+    }
+
+    fn init_dirty_adapter_fixture() -> tempfile::TempDir {
+        let temp = tempdir().expect("tempdir");
+        let root = temp.path();
+        fs::create_dir_all(root.join("crates/demo/src")).expect("demo dir");
+        fs::write(root.join(".gitignore"), "/target/\n").expect("gitignore");
+        fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/demo\"]\nresolver = \"2\"\n",
+        )
+        .expect("workspace");
+        fs::write(
+            root.join("crates/demo/Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .expect("demo toml");
+        fs::write(
+            root.join("crates/demo/src/lib.rs"),
+            "pub fn v() -> u32 { 1 }\n",
+        )
+        .expect("demo lib");
+        assert!(
+            Command::new("cargo")
+                .args(["generate-lockfile", "--quiet", "--manifest-path"])
+                .arg(root.join("Cargo.toml"))
+                .status()
+                .expect("lockfile")
+                .success()
+        );
+        for args in [
+            vec!["init", "-q"],
+            vec!["config", "user.email", "q@example.com"],
+            vec!["config", "user.name", "Q"],
+            vec!["add", "-A"],
+            vec!["commit", "-q", "-m", "init"],
+        ] {
+            assert!(
+                Command::new("git")
+                    .arg("-C")
+                    .arg(root)
+                    .args(&args)
+                    .status()
+                    .expect("git")
+                    .success()
+            );
+        }
+        temp
+    }
+
+    #[test]
+    fn child_evidence_requires_exact_source_identity_and_skips_quality_lab_when_dirty() {
+        let temp = init_dirty_adapter_fixture();
+        let root = temp.path();
+        let ctx = Ctx::load_from_manifest(&root.join("Cargo.toml")).expect("load ctx");
+        let scope = Scope::default();
+        let excluded = vec!["target".to_owned()];
+
+        fs::write(
+            root.join("crates/demo/src/lib.rs"),
+            "pub fn v() -> u32 { 2 }\n",
+        )
+        .expect("dirty one");
+        let dirty_one = source_identity::capture(&CaptureRequest::new(root, &scope, &excluded))
+            .expect("dirty one stamp");
+        let head = dirty_one.git_head().expect("git head").to_owned();
+
+        // Populate matching child evidence for dirty_one and clean quality-lab report under HEAD.
+        let arch_dir = root.join("target/architecture").join(dirty_one.directory());
+        let sim_dir = root.join("target/similarity").join(dirty_one.directory());
+        let lab_dir = root
+            .join("target/quality-lab")
+            .join(&head)
+            .join("cargo-crap");
+        fs::create_dir_all(&arch_dir).expect("arch dir");
+        fs::create_dir_all(&sim_dir).expect("sim dir");
+        fs::create_dir_all(&lab_dir).expect("lab dir");
+
+        let arch_manifest = serde_json::json!({
+            "schema_version": 5,
+            "status": "complete",
+            "revision": dirty_one.directory(),
+            "source_identity": &dirty_one,
+            "package": null,
+            "module": null,
+            "filters": { "exclude_crates": [], "exclude_modules": [] },
+        });
+        fs::write(
+            arch_dir.join("manifest.json"),
+            serde_json::to_vec(&arch_manifest).expect("arch manifest"),
+        )
+        .expect("write arch manifest");
+        fs::write(
+            arch_dir.join("metrics.json"),
+            serde_json::to_vec(&serde_json::json!({ "scope": { "crates": [] } }))
+                .expect("arch metrics"),
+        )
+        .expect("write arch metrics");
+
+        let sim_manifest = serde_json::json!({
+            "schema_version": 3,
+            "status": "clean",
+            "revision": dirty_one.directory(),
+            "source_identity": &dirty_one,
+            "profile": "advisory",
+            "include_default_excluded": false,
+            "roots": ["crates/demo/src"],
+        });
+        fs::write(
+            sim_dir.join("manifest.json"),
+            serde_json::to_vec(&sim_manifest).expect("sim manifest"),
+        )
+        .expect("write sim manifest");
+        fs::write(
+            sim_dir.join("report.json"),
+            serde_json::to_vec(&serde_json::json!({ "candidates": [] })).expect("sim report"),
+        )
+        .expect("write sim report");
+        fs::write(
+            lab_dir.join("summary.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "tools": [{ "tool": "cargo-crap", "state": "failed", "findings": 1 }]
+            }))
+            .expect("lab summary"),
+        )
+        .expect("write lab summary");
+
+        let args = AssessArgs {
+            depth: AssessmentDepth::Standard,
+            profile: AssessmentProfile::Product,
+            baseline: None,
+            krate: None,
+            module: None,
+            reuse_existing: true,
+        };
+        let matched =
+            collect(&ctx, &dirty_one, "workspace", &args, &[]).expect("collect dirty_one");
+        let tool_state = |tool: &str| {
+            matched
+                .coverage
+                .iter()
+                .find(|entry| entry.tool == tool)
+                .map(|entry| entry.status)
+        };
+        assert_eq!(tool_state("architecture"), Some(CoverageStatus::Reused));
+        assert_eq!(
+            tool_state("similarity-native"),
+            Some(CoverageStatus::Reused)
+        );
+        assert!(
+            matched.findings.is_empty(),
+            "dirty stamp must skip clean quality-lab"
+        );
+
+        let strict_args = AssessArgs {
+            depth: AssessmentDepth::Standard,
+            profile: AssessmentProfile::Complete,
+            baseline: None,
+            krate: None,
+            module: None,
+            reuse_existing: true,
+        };
+        assert!(
+            !similarity_manifest_compatible(
+                &ctx,
+                &dirty_one,
+                &strict_args,
+                &sim_dir.join("manifest.json")
+            )
+            .expect("profile mismatch rejected")
+        );
+
+        // Second dirty edit at same HEAD produces different SourceStamp and rejects stale child.
+        fs::write(
+            root.join("crates/demo/src/lib.rs"),
+            "pub fn v() -> u32 { 3 }\n",
+        )
+        .expect("dirty two");
+        let dirty_two = source_identity::capture(&CaptureRequest::new(root, &scope, &excluded))
+            .expect("dirty two stamp");
+        assert_ne!(dirty_one.directory(), dirty_two.directory());
+        assert!(
+            !architecture_manifest_compatible(
+                &ctx,
+                &dirty_two,
+                &args,
+                &arch_dir.join("manifest.json")
+            )
+            .expect("mismatched source rejected")
+        );
+        let mismatched =
+            collect(&ctx, &dirty_two, "workspace", &args, &[]).expect("collect dirty_two");
+        assert_eq!(
+            mismatched
+                .coverage
+                .iter()
+                .find(|entry| entry.tool == "architecture")
+                .map(|entry| entry.status),
+            Some(CoverageStatus::EvidenceGap)
         );
     }
 

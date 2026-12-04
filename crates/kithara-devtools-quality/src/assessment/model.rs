@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use kithara_devtools_ratchet::source_identity::SourceStamp;
 use serde::{Deserialize, Serialize};
 
 use super::{AssessmentDepth, AssessmentProfile};
@@ -168,6 +169,8 @@ pub(super) struct Assessment {
     pub(super) comparison: Option<BaselineComparison>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) content_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) source_identity: Option<SourceStamp>,
     #[serde(skip)]
     pub(super) output_directory: PathBuf,
     pub(super) lcom4: crate::cohesion::Report,

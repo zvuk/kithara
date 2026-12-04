@@ -6,6 +6,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use kithara_devtools_context::common::project::ArchitectureRenderBudgets;
+use kithara_devtools_ratchet::source_identity::{SourceDrift, SourceStamp};
 use serde::Serialize;
 
 use super::{
@@ -43,6 +44,9 @@ struct ArtifactManifest<'a> {
     runtime: &'a RuntimeSummary,
     semantic: &'a SemanticSummary,
     revision: &'a str,
+    source_identity: &'a SourceStamp,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_drift: Option<&'a SourceDrift>,
     status: &'static str,
     view: &'static str,
     files: BTreeMap<&'static str, &'static str>,
@@ -73,6 +77,7 @@ struct PartitionPage<'a> {
     visible_nodes: usize,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct ArtifactRequest<'a> {
     pub(crate) filter: &'a ArchitectureFilter,
     pub(crate) metrics: &'a ArchitectureMetrics,
@@ -86,14 +91,13 @@ pub(crate) struct ArtifactRequest<'a> {
     pub(crate) semantic: &'a SemanticSummary,
     pub(crate) args: &'a VizArgs,
     pub(crate) project: &'a str,
-    pub(crate) revision: &'a str,
+    pub(crate) source_identity: &'a SourceStamp,
+    pub(crate) source_drift: Option<&'a SourceDrift>,
 }
 
 pub(crate) fn write(request: &ArtifactRequest<'_>) -> Result<ArtifactSet> {
-    let output = request
-        .root
-        .join("target/architecture")
-        .join(request.revision);
+    let revision = request.source_identity.directory();
+    let output = request.root.join("target/architecture").join(revision);
     fs::create_dir_all(&output)
         .with_context(|| format!("create architecture output: {}", output.display()))?;
     prepare_page_output(&output)?;
@@ -148,11 +152,14 @@ pub(crate) fn write(request: &ArtifactRequest<'_>) -> Result<ArtifactSet> {
     if request.args.krate.is_none() {
         files.insert("workspace_mermaid", "workspace.mmd");
     }
+    let status = manifest_status(request.semantic, request.runtime, request.source_drift);
     let manifest = ArtifactManifest {
         files,
         schema_version: consts::SCHEMA_VERSION,
-        revision: request.revision,
-        status: overall_status(request.semantic, request.runtime),
+        revision,
+        source_identity: request.source_identity,
+        source_drift: request.source_drift,
+        status,
         view: request.args.view.as_str(),
         lod: request.args.lod.resolve(u8::from(request.model.lod)),
         package: request.args.krate.as_deref(),
@@ -248,9 +255,18 @@ fn architecture_document(request: &ArtifactRequest<'_>) -> String {
     let analysis = report::render(request.model, request.budgets);
     let metrics = report::render_metrics(request.metrics);
     let evidence = evidence_summary(request.semantic, request.runtime);
+    let status = manifest_status(request.semantic, request.runtime, request.source_drift);
+    let drift_line = request.source_drift.map_or_else(String::new, |drift| {
+        format!(
+            "Source drift: `{}` -> `{}` (`incomplete`)\n\n",
+            drift.before().directory(),
+            drift.after().directory()
+        )
+    });
     format!(
         "# {} Architecture\n\n\
          Status: **{}**\n\n\
+         {drift_line}\
          ## Architecture\n\n\
          ```mermaid\n\
          {}```\n\n\
@@ -264,7 +280,7 @@ fn architecture_document(request: &ArtifactRequest<'_>) -> String {
          - Unknown dynamic calls remain recorded in `graph.json`; the overview omits them instead of guessing a target.\n\
          - Runtime evidence proves only the configured observation; absence from a trace does not prove a path is dead.\n",
         request.project,
-        overall_status(request.semantic, request.runtime),
+        status,
         request.diagrams.index,
         request.model.nodes.len(),
         request.model.edges.len(),
@@ -337,6 +353,18 @@ fn evidence_summary(semantic: &SemanticSummary, runtime: &RuntimeSummary) -> Str
         output.push('\n');
     }
     output
+}
+
+fn manifest_status(
+    semantic: &SemanticSummary,
+    runtime: &RuntimeSummary,
+    source_drift: Option<&SourceDrift>,
+) -> &'static str {
+    if source_drift.is_some() {
+        "incomplete"
+    } else {
+        overall_status(semantic, runtime)
+    }
 }
 
 fn overall_status(semantic: &SemanticSummary, runtime: &RuntimeSummary) -> &'static str {

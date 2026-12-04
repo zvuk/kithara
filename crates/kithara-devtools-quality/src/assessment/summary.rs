@@ -11,7 +11,7 @@ use kithara_devtools_context::{Ctx, common::project::QualityRenderBudgets};
 use serde::Deserialize;
 
 use super::{
-    AssessmentDepth, AssessmentProfile, adapters, artifact, collect,
+    AssessmentDepth, AssessmentProfile, artifact, collect,
     model::{Assessment, CoverageStatus, StageStatus},
 };
 use crate::consts;
@@ -53,16 +53,20 @@ pub struct SummaryArgs {
 ///
 /// Returns an error if reading assessment artifacts or writing stdout fails.
 pub fn run(args: &SummaryArgs, ctx: &Ctx) -> Result<()> {
+    let source = collect::capture_source(ctx)?;
     let directory = args.directory.clone().unwrap_or_else(|| {
-        let revision = collect::revision(&ctx.root);
-        collect::output_directory(&ctx.root, &revision.directory, args.profile, args.depth)
+        collect::output_directory(&ctx.root, source.directory(), args.profile, args.depth)
     });
-    let crap_report = adapters::git_revision(&ctx.root, false).map(|revision| {
-        ctx.root
-            .join("target/quality-lab")
-            .join(revision)
-            .join("cargo-crap/report.json")
-    });
+    let crap_report = source
+        .is_clean_git()
+        .then(|| source.git_head())
+        .flatten()
+        .map(|revision| {
+            ctx.root
+                .join("target/quality-lab")
+                .join(revision)
+                .join("cargo-crap/report.json")
+        });
     let output = render(
         &directory,
         crap_report.as_deref(),

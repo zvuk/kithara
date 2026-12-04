@@ -13,6 +13,7 @@ use kithara_devtools_context::{
     common::project::QualityAssessmentStageConfig,
     stages::{SharedStage, StageCommand},
 };
+use kithara_devtools_ratchet::source_identity::{SourceDrift, SourceStamp};
 
 use super::{
     AssessArgs, AssessmentDepth, AssessmentProfile,
@@ -34,14 +35,19 @@ struct ArtifactStamp {
     len: u64,
 }
 
-pub(super) fn refresh(args: &AssessArgs, ctx: &Ctx, output: &Path) -> Result<Vec<StageEvidence>> {
+pub(super) fn refresh(
+    args: &AssessArgs,
+    ctx: &Ctx,
+    source: &SourceStamp,
+    output: &Path,
+) -> Result<Vec<StageEvidence>> {
     let logs = output.join("logs");
     let stages = output.join("stages");
     fs::create_dir_all(&logs)
         .with_context(|| format!("create assessment logs: {}", logs.display()))?;
     fs::create_dir_all(&stages)
         .with_context(|| format!("create assessment stages: {}", stages.display()))?;
-    let plans = plan(args, ctx)?;
+    let plans = plan(args, ctx, source)?;
     let mut evidence = Vec::with_capacity(plans.len());
     for stage in plans {
         let result = execute(&stage, &ctx.root, &logs)?;
@@ -85,13 +91,16 @@ pub(super) fn reuse(output: &Path) -> Result<Vec<StageEvidence>> {
 pub(super) fn record_revision_drift(
     root: &Path,
     output: &Path,
-    before: &str,
-    after: &str,
+    drift: &SourceDrift,
 ) -> Result<StageEvidence> {
     let log_path = output.join("logs/working-tree-stability.log");
     fs::write(
         &log_path,
-        format!("working tree changed during assessment\nbefore: {before}\nafter: {after}\n"),
+        format!(
+            "working tree changed during assessment\nbefore: {}\nafter: {}\n",
+            drift.before().directory(),
+            drift.after().directory()
+        ),
     )
     .with_context(|| format!("write assessment integrity log: {}", log_path.display()))?;
     let evidence = StageEvidence {
@@ -109,9 +118,9 @@ pub(super) fn record_revision_drift(
     Ok(evidence)
 }
 
-fn plan(args: &AssessArgs, ctx: &Ctx) -> Result<Vec<StagePlan>> {
-    let head = revision(&ctx.root).unwrap_or_else(|| "working-tree".to_owned());
-    let full_revision = full_revision(&ctx.root).unwrap_or_else(|| head.clone());
+fn plan(args: &AssessArgs, ctx: &Ctx, source: &SourceStamp) -> Result<Vec<StagePlan>> {
+    let head = source.directory();
+    let full_revision = source.git_head().unwrap_or(head);
     let mut stages = if args.depth == AssessmentDepth::Deep {
         let mut stages = vec![health_plan(ctx)];
         stages.extend(supplemental_plans(ctx, false));
@@ -119,8 +128,8 @@ fn plan(args: &AssessArgs, ctx: &Ctx) -> Result<Vec<StagePlan>> {
     } else {
         standard_plans(ctx)
     };
-    stages.push(similarity_plan(args, ctx, &head)?);
-    stages.push(architecture_plan(args, ctx, &head)?);
+    stages.push(similarity_plan(args, ctx, head)?);
+    stages.push(architecture_plan(args, ctx, head)?);
     if args.depth == AssessmentDepth::Deep {
         for configured in &ctx.config.quality.assessment.deep_stages {
             if configured.complete_only && args.profile != AssessmentProfile::Complete
@@ -128,12 +137,7 @@ fn plan(args: &AssessArgs, ctx: &Ctx) -> Result<Vec<StagePlan>> {
             {
                 continue;
             }
-            stages.push(configured_plan(
-                configured,
-                &ctx.root,
-                &full_revision,
-                &head,
-            ));
+            stages.push(configured_plan(configured, &ctx.root, full_revision, head));
         }
     }
     Ok(stages)
@@ -598,38 +602,6 @@ fn platform_matches(platforms: &[String]) -> bool {
             .any(|platform| platform == std::env::consts::OS)
 }
 
-fn revision(root: &Path) -> Option<String> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["rev-parse", "--short=12", "HEAD"])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    String::from_utf8(output.stdout)
-        .ok()
-        .map(|revision| revision.trim().to_owned())
-        .filter(|revision| !revision.is_empty())
-}
-
-fn full_revision(root: &Path) -> Option<String> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["rev-parse", "HEAD"])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    String::from_utf8(output.stdout)
-        .ok()
-        .map(|revision| revision.trim().to_owned())
-        .filter(|revision| !revision.is_empty())
-}
-
 fn relative(root: &Path, path: &Path) -> String {
     path.strip_prefix(root)
         .unwrap_or(path)
@@ -685,7 +657,8 @@ complete_only = true
             reuse_existing: false,
         };
 
-        let plan = plan(&args, &ctx).expect("assessment plan");
+        let source = super::super::collect::capture_source(&ctx).expect("source");
+        let plan = plan(&args, &ctx, &source).expect("assessment plan");
         let names = plan
             .iter()
             .map(|stage| stage.name.as_str())
@@ -727,7 +700,8 @@ complete_only = true
             reuse_existing: false,
         };
 
-        let plan = plan(&args, &ctx).expect("assessment plan");
+        let source = super::super::collect::capture_source(&ctx).expect("source");
+        let plan = plan(&args, &ctx, &source).expect("assessment plan");
         let names = plan
             .iter()
             .map(|stage| stage.name.as_str())

@@ -6,6 +6,7 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail};
 use kithara_devtools_context::common::project::QualityRenderBudgets;
+use kithara_devtools_ratchet::source_identity::SourceStamp;
 use serde::{Deserialize, Serialize};
 
 use super::model::{AnalysisStatus, Assessment, ToolCoverage, Verdict};
@@ -21,6 +22,8 @@ struct Manifest {
     profile: super::AssessmentProfile,
     files: BTreeMap<String, String>,
     revision: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_identity: Option<SourceStamp>,
     scope: String,
     verdict: Verdict,
     schema_version: u32,
@@ -42,6 +45,7 @@ pub(super) fn write(
         &Manifest {
             schema_version: assessment.schema_version,
             revision: assessment.revision.clone(),
+            source_identity: assessment.source_identity.clone(),
             status: assessment.status,
             profile: assessment.profile,
             depth: assessment.depth,

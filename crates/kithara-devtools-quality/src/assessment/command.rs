@@ -3,6 +3,7 @@ use std::{io::Write as _, path::PathBuf};
 use anyhow::{Result, bail};
 use clap::{Args, ValueEnum};
 use kithara_devtools_context::Ctx;
+use kithara_devtools_ratchet::source_identity::ClosingCheck;
 use serde::{Deserialize, Serialize};
 
 use super::{artifact, collect, model::AnalysisStatus, orchestrator};
@@ -82,24 +83,21 @@ pub struct AssessArgs {
 ///
 /// Returns an error if collecting signals, executing analyzers, or writing artifacts fails.
 pub fn run(args: &AssessArgs, ctx: &Ctx) -> Result<()> {
-    let draft = collect::collect(args, ctx, &[])?;
+    let start_source = collect::capture_source(ctx)?;
+    let draft = collect::collect(args, ctx, &start_source, &[])?;
     let mut stages = if args.reuse_existing {
         orchestrator::reuse(&draft.output_directory)?
     } else {
-        orchestrator::refresh(args, ctx, &draft.output_directory)?
+        orchestrator::refresh(args, ctx, &start_source, &draft.output_directory)?
     };
-    let current = collect::revision(&ctx.root);
-    if current.directory != draft.revision {
+    if let ClosingCheck::Drifted(drift) = collect::verify_closing_source(ctx, &start_source)? {
         stages.push(orchestrator::record_revision_drift(
             &ctx.root,
             &draft.output_directory,
-            &draft.revision,
-            &current.directory,
+            &drift,
         )?);
     }
-    let mut assessment = collect::collect(args, ctx, &stages)?;
-    assessment.revision = draft.revision;
-    assessment.content_digest = draft.content_digest;
+    let mut assessment = collect::collect(args, ctx, &start_source, &stages)?;
     assessment.output_directory = draft.output_directory;
     let artifacts = artifact::write(&assessment, &ctx.root, &ctx.config.quality.render)?;
     writeln!(
@@ -172,15 +170,24 @@ mod tests {
 
         run(&args, &ctx).expect("assessment");
 
-        let output = temp
-            .path()
-            .join("target/quality-assessment/working-tree/product-standard");
+        let source = collect::capture_source(&ctx).expect("capture source");
+        let output = collect::output_directory(
+            temp.path(),
+            source.directory(),
+            AssessmentProfile::Product,
+            AssessmentDepth::Standard,
+        );
         assert!(output.join("manifest.json").is_file());
         assert!(output.join("assessment.md").is_file());
         let assessment: Value = serde_json::from_slice(
             &fs::read(output.join("assessment.json")).expect("assessment JSON"),
         )
         .expect("valid assessment JSON");
+        assert_eq!(assessment["revision"], source.directory());
+        assert_eq!(
+            assessment["source_identity"]["directory"],
+            source.directory()
+        );
         assert_eq!(assessment["summary"]["debt_units"], 101);
         assert_eq!(assessment["summary"]["debt_threshold"], 100);
         assert_eq!(assessment["verdict"], "refactor");
@@ -226,9 +233,13 @@ mod tests {
             module: None,
             reuse_existing: true,
         };
-        let disconnected = collect::collect(&args, &ctx, &[]).expect("disconnected assessment");
+        let disconnected_source = collect::capture_source(&ctx).expect("disconnected source");
+        let disconnected = collect::collect(&args, &ctx, &disconnected_source, &[])
+            .expect("disconnected assessment");
         fs::write(&source, "pub struct Pair { a: u8, b: u8 } impl Pair { fn a(&self) { self.a; } fn b(&self) { self.a; } }").expect("connected source");
-        let connected = collect::collect(&args, &ctx, &[]).expect("connected assessment");
+        let connected_source = collect::capture_source(&ctx).expect("connected source");
+        let connected =
+            collect::collect(&args, &ctx, &connected_source, &[]).expect("connected assessment");
         assert_eq!(disconnected.lcom4.types[0].lcom4, 2);
         assert_eq!(connected.lcom4.types[0].lcom4, 1);
         assert_eq!(disconnected.verdict, connected.verdict);
@@ -283,41 +294,125 @@ mod tests {
             reuse_existing: true,
         };
 
+        let source = collect::capture_source(&ctx).expect("capture source");
         run(&args, &ctx).expect("product assessment");
-        let product: Value =
-            serde_json::from_slice(
-                &fs::read(temp.path().join(
-                    "target/quality-assessment/working-tree/product-standard/assessment.json",
-                ))
-                .expect("product assessment"),
+        let product: Value = serde_json::from_slice(
+            &fs::read(
+                collect::output_directory(
+                    temp.path(),
+                    source.directory(),
+                    AssessmentProfile::Product,
+                    AssessmentDepth::Standard,
+                )
+                .join("assessment.json"),
             )
-            .expect("product JSON");
+            .expect("product assessment"),
+        )
+        .expect("product JSON");
         assert_eq!(product["summary"]["debt_units"], 1);
 
         args.profile = AssessmentProfile::Complete;
         run(&args, &ctx).expect("complete assessment");
-        let complete: Value =
-            serde_json::from_slice(
-                &fs::read(temp.path().join(
-                    "target/quality-assessment/working-tree/complete-standard/assessment.json",
-                ))
-                .expect("complete assessment"),
+        let complete: Value = serde_json::from_slice(
+            &fs::read(
+                collect::output_directory(
+                    temp.path(),
+                    source.directory(),
+                    AssessmentProfile::Complete,
+                    AssessmentDepth::Standard,
+                )
+                .join("assessment.json"),
             )
-            .expect("complete JSON");
+            .expect("complete assessment"),
+        )
+        .expect("complete JSON");
         assert_eq!(complete["summary"]["debt_units"], 101);
 
         args.profile = AssessmentProfile::Product;
         args.krate = Some("dev-tool".to_owned());
         run(&args, &ctx).expect("explicit tooling assessment");
-        let selected: Value =
-            serde_json::from_slice(
-                &fs::read(temp.path().join(
-                    "target/quality-assessment/working-tree/product-standard/assessment.json",
-                ))
-                .expect("selected assessment"),
+        let selected: Value = serde_json::from_slice(
+            &fs::read(
+                collect::output_directory(
+                    temp.path(),
+                    source.directory(),
+                    AssessmentProfile::Product,
+                    AssessmentDepth::Standard,
+                )
+                .join("assessment.json"),
             )
-            .expect("selected JSON");
+            .expect("selected assessment"),
+        )
+        .expect("selected JSON");
         assert_eq!(selected["summary"]["debt_units"], 100);
         assert_eq!(selected["scope"]["name"], "dev-tool");
+    }
+
+    #[test]
+    fn closing_drift_records_broken_stability_stage_and_keeps_starting_stamp() {
+        let temp = tempdir().expect("tempdir");
+        let root = temp.path();
+        fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"demo\"]\nresolver = \"3\"\n",
+        )
+        .expect("workspace");
+        fs::create_dir_all(root.join("demo/src")).expect("demo dir");
+        fs::write(
+            root.join("demo/Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .expect("demo Cargo.toml");
+        fs::write(root.join("demo/src/lib.rs"), "pub fn initial() {}\n").expect("demo lib");
+        fs::create_dir_all(root.join(".config")).expect(".config");
+        fs::write(
+            root.join(".config/xtask.toml"),
+            "[[quality.assessment.deep_stages]]\n\
+             name = \"mutate-source\"\n\
+             tools = [\"mutate-source\"]\n\
+             command = [\"sh\", \"-c\", \"printf 'pub fn added() {}\\n' >> demo/src/lib.rs\"]\n",
+        )
+        .expect("xtask.toml");
+        let ctx = Ctx::load_from_manifest(&root.join("Cargo.toml")).expect("context");
+        let start_source = collect::capture_source(&ctx).expect("starting stamp");
+        let args = AssessArgs {
+            profile: AssessmentProfile::Product,
+            depth: AssessmentDepth::Deep,
+            krate: None,
+            module: None,
+            baseline: None,
+            reuse_existing: false,
+        };
+
+        let error = run(&args, &ctx).expect_err("mid-run drift must fail partial");
+        assert!(error.to_string().contains("quality assessment is partial"));
+
+        let output = collect::output_directory(
+            root,
+            start_source.directory(),
+            AssessmentProfile::Product,
+            AssessmentDepth::Deep,
+        );
+        let assessment: Value = serde_json::from_slice(
+            &fs::read(output.join("assessment.json")).expect("read assessment"),
+        )
+        .expect("parse assessment");
+        assert_eq!(assessment["revision"], start_source.directory());
+        assert_eq!(
+            assessment["source_identity"]["directory"],
+            start_source.directory()
+        );
+        assert!(
+            assessment["stages"]
+                .as_array()
+                .expect("stages")
+                .iter()
+                .any(|stage| {
+                    stage["name"] == "working-tree-stability" && stage["status"] == "broken"
+                })
+        );
+        let stability_log = fs::read_to_string(output.join("logs/working-tree-stability.log"))
+            .expect("stability log");
+        assert!(stability_log.contains(&format!("before: {}", start_source.directory())));
     }
 }

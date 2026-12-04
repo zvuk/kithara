@@ -9,8 +9,11 @@ use std::{
 use anyhow::{Context, Result, bail};
 use cargo_metadata::{Metadata, MetadataCommand};
 use clap::{Args, ValueEnum};
-use kithara_devtools_context::{Ctx, util::check_tool, verdict::NotClean};
-use kithara_devtools_ratchet::walker::{relative_to, walk_rs_files};
+use kithara_devtools_context::{Ctx, common::scope::Scope, util::check_tool, verdict::NotClean};
+use kithara_devtools_ratchet::{
+    source_identity::{self, CaptureRequest, ClosingCheck},
+    walker::{relative_to, walk_rs_files},
+};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -186,6 +189,11 @@ pub struct SimilarityArgs {
 /// # Errors
 /// Returns an error if metadata loading, source analysis, or gate checks fail.
 pub fn run(args: &SimilarityArgs, ctx: &Ctx) -> Result<()> {
+    let excluded_outputs = source_identity::default_excluded_outputs(ctx);
+    let capture_scope = Scope::default();
+    let capture_request = CaptureRequest::new(&ctx.root, &capture_scope, &excluded_outputs);
+    let start_source = source_identity::capture(&capture_request)?;
+
     let (threshold, min_lines, skip_test, fail_on_dup) = match args.profile {
         Profile::Audit => ("0.96", "12", true, true),
         Profile::Advisory => ("0.85", "10", true, false),
@@ -252,16 +260,22 @@ pub fn run(args: &SimilarityArgs, ctx: &Ctx) -> Result<()> {
         };
     }
     let chains = chains::detect(&sources, &config.chains)?;
-    let revision = revision(&ctx.root);
-    let output = ctx.root.join("target/similarity").join(&revision);
-    let artifacts = report::write(
-        &output,
-        &revision,
-        args.profile,
-        &roots,
-        args.include_default_excluded,
-        &native,
-        &chains,
+    let output = ctx
+        .root
+        .join("target/similarity")
+        .join(start_source.directory());
+    let artifacts = verify_and_write_report(
+        &capture_request,
+        &report::ReportRequest {
+            output: &output,
+            source_identity: &start_source,
+            source_drift: None,
+            profile: args.profile,
+            roots: &roots,
+            include_default_excluded: args.include_default_excluded,
+            report: &native,
+            chains: &chains,
+        },
     )?;
     writeln!(io::stdout().lock(), "==> {}", artifacts.document.display())?;
 
@@ -396,19 +410,24 @@ fn module_sources(
     Ok(modules)
 }
 
-fn revision(root: &Path) -> String {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["rev-parse", "--short=12", "HEAD"])
-        .output();
-    output
-        .ok()
-        .filter(|output| output.status.success())
-        .and_then(|output| String::from_utf8(output.stdout).ok())
-        .map(|revision| revision.trim().to_string())
-        .filter(|revision| !revision.is_empty())
-        .unwrap_or_else(|| "working-tree".to_string())
+fn verify_and_write_report(
+    capture_request: &CaptureRequest<'_>,
+    report_request: &report::ReportRequest<'_>,
+) -> Result<report::ArtifactSet> {
+    match source_identity::verify_closing(capture_request, report_request.source_identity)? {
+        ClosingCheck::Unchanged(_) => report::write(report_request),
+        ClosingCheck::Drifted(drift) => {
+            report::write(&report::ReportRequest {
+                source_drift: Some(&drift),
+                ..*report_request
+            })?;
+            bail!(
+                "source identity drifted during similarity analysis: {} -> {}",
+                drift.before().directory(),
+                drift.after().directory()
+            );
+        }
+    }
 }
 
 fn path_is_in_excluded_crate(path: &str, excluded: &[String]) -> bool {
@@ -545,6 +564,194 @@ mod tests {
         assert!(
             matches.is_ok(),
             "complete profile override should parse: {matches:?}"
+        );
+    }
+
+    fn init_similarity_git_fixture() -> (tempfile::TempDir, String) {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        fs::create_dir_all(root.join("crates/sample/src")).expect("create sample");
+        fs::write(root.join(".gitignore"), "/target/\n").expect("write gitignore");
+        fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/sample\"]\nresolver = \"2\"\n",
+        )
+        .expect("write workspace cargo");
+        fs::write(
+            root.join("crates/sample/Cargo.toml"),
+            "[package]\nname = \"sample\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .expect("write sample cargo");
+        fs::write(
+            root.join("crates/sample/src/lib.rs"),
+            "pub struct PairA { pub x: u32 }\npub fn one() -> u32 { 1 }\n",
+        )
+        .expect("write sample lib");
+        fs::create_dir_all(root.join(".config")).expect("create .config");
+        fs::write(
+            root.join(".config/xtask.toml"),
+            "[tools.similarity-rs]\nprogram = \"true\"\n",
+        )
+        .expect("write xtask.toml");
+        fs::write(
+            root.join(consts::SIMILARITY_CONFIG_REL),
+            "[gate]\nmin_behavior = 0.9\n",
+        )
+        .expect("write similarity.toml");
+        MetadataCommand::new()
+            .manifest_path(root.join("Cargo.toml"))
+            .exec()
+            .expect("generate workspace lockfile");
+        for args in [
+            vec!["init", "-q"],
+            vec!["config", "user.email", "test@example.com"],
+            vec!["config", "user.name", "Tester"],
+            vec![
+                "add",
+                ".gitignore",
+                "Cargo.toml",
+                "Cargo.lock",
+                "crates/sample/Cargo.toml",
+                "crates/sample/src/lib.rs",
+                ".config/xtask.toml",
+                consts::SIMILARITY_CONFIG_REL,
+            ],
+            vec!["commit", "-q", "-m", "initial"],
+        ] {
+            let status = Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(&args)
+                .status()
+                .expect("run git");
+            assert!(status.success(), "git {args:?} failed");
+        }
+        let head = String::from_utf8(
+            Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(["rev-parse", "--verify", "HEAD"])
+                .output()
+                .expect("git rev-parse")
+                .stdout,
+        )
+        .expect("utf8 head")
+        .trim()
+        .to_owned();
+        (temp, head)
+    }
+
+    #[test]
+    fn dirty_same_head_edits_produce_distinct_similarity_directories() {
+        let (temp, head) = init_similarity_git_fixture();
+        let root = temp.path();
+        let ctx = Ctx::load_from_manifest(&root.join("Cargo.toml")).expect("load ctx");
+        let args = SimilarityArgs {
+            gate: false,
+            profile: Profile::Advisory,
+            paths: vec!["crates/sample/src".to_owned()],
+            include_default_excluded: false,
+        };
+
+        fs::write(
+            root.join("crates/sample/src/lib.rs"),
+            "pub struct PairA { pub x: u32 }\npub fn one() -> u32 { 2 }\n",
+        )
+        .expect("first edit");
+        run(&args, &ctx).expect("first similarity run");
+
+        fs::write(
+            root.join("crates/sample/src/lib.rs"),
+            "pub struct PairA { pub x: u32 }\npub fn one() -> u32 { 3 }\n",
+        )
+        .expect("second edit");
+        run(&args, &ctx).expect("second similarity run");
+
+        let mut dirs: Vec<String> = fs::read_dir(root.join("target/similarity"))
+            .expect("read target/similarity")
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        dirs.sort();
+        assert_eq!(dirs.len(), 2, "expected two distinct dirty dirs: {dirs:?}");
+        for dir in &dirs {
+            assert!(dir.starts_with(&format!("{}-dirty-", &head[..12])));
+            let manifest: serde_json::Value = serde_json::from_slice(
+                &fs::read(
+                    root.join("target/similarity")
+                        .join(dir)
+                        .join("manifest.json"),
+                )
+                .expect("read manifest"),
+            )
+            .expect("parse manifest");
+            assert_eq!(manifest["revision"], dir.as_str());
+            assert_eq!(manifest["source_identity"]["provenance"], "git_dirty");
+            assert_eq!(manifest["source_identity"]["git_head"], head);
+            assert_eq!(manifest["source_identity"]["directory"], dir.as_str());
+        }
+    }
+
+    #[test]
+    fn closing_drift_marks_similarity_manifest_incomplete_and_errors() {
+        let (temp, _) = init_similarity_git_fixture();
+        let root = temp.path();
+        let ctx = Ctx::load_from_manifest(&root.join("Cargo.toml")).expect("load ctx");
+        let excluded = source_identity::default_excluded_outputs(&ctx);
+        let scope = Scope::default();
+        let req = CaptureRequest::new(root, &scope, &excluded);
+        let start_source = source_identity::capture(&req).expect("starting stamp");
+        let roots = vec!["crates/sample/src".to_owned()];
+        let sources = source_files(root, &roots, false).expect("sources");
+        let modules = module_sources(root, &sources).expect("modules");
+        let report =
+            analysis::analyze_sources(&sources, &modules, &SimilarityConfig::default(), false)
+                .expect("report");
+        let chains = chains::detect(&sources, &ChainConfig::default()).expect("chains");
+
+        // Mutate tracked source before closing verification.
+        fs::write(
+            root.join("crates/sample/src/lib.rs"),
+            "pub struct PairA { pub x: u32 }\npub fn one() -> u32 { 99 }\n",
+        )
+        .expect("drift edit");
+
+        let output = root
+            .join("target/similarity")
+            .join(start_source.directory());
+        let error = verify_and_write_report(
+            &req,
+            &report::ReportRequest {
+                output: &output,
+                source_identity: &start_source,
+                source_drift: None,
+                profile: Profile::Advisory,
+                roots: &roots,
+                include_default_excluded: false,
+                report: &report,
+                chains: &chains,
+            },
+        )
+        .err()
+        .expect("drift must fail");
+
+        assert!(error.to_string().contains("source identity drifted"));
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(output.join("manifest.json")).expect("read manifest"))
+                .expect("parse manifest");
+        assert_eq!(manifest["status"], "incomplete");
+        assert_eq!(manifest["revision"], start_source.directory());
+        assert_eq!(
+            manifest["source_identity"]["directory"],
+            start_source.directory()
+        );
+        assert_eq!(
+            manifest["source_drift"]["before"]["directory"],
+            start_source.directory()
+        );
+        assert_ne!(
+            manifest["source_drift"]["after"]["directory"],
+            start_source.directory()
         );
     }
 }

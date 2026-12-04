@@ -2,14 +2,20 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 use anyhow::{Context, Result};
 use cargo_metadata::{Metadata, Package};
 use glob::Pattern;
-use kithara_devtools_context::{Ctx, common::project::QualityAssessmentToolPolicyConfig};
-use kithara_devtools_ratchet::{baseline::Baseline, walker::walk_rs_files};
+use kithara_devtools_context::{
+    Ctx,
+    common::{project::QualityAssessmentToolPolicyConfig, scope::Scope as RatchetScope},
+};
+use kithara_devtools_ratchet::{
+    baseline::Baseline,
+    source_identity::{self, CaptureRequest, ClosingCheck, SourceStamp},
+    walker::walk_rs_files,
+};
 
 use super::{
     AssessArgs, AssessmentDepth, AssessmentProfile,
@@ -21,11 +27,6 @@ use super::{
 };
 use crate::consts;
 
-pub(super) struct Revision {
-    pub(super) digest: Option<String>,
-    pub(super) directory: String,
-}
-
 struct ScopeSelection {
     kind: &'static str,
     package_root: Option<PathBuf>,
@@ -33,20 +34,32 @@ struct ScopeSelection {
     module_paths: Vec<PathBuf>,
 }
 
+pub(super) fn capture_source(ctx: &Ctx) -> Result<SourceStamp> {
+    let excluded = source_identity::default_excluded_outputs(ctx);
+    let scope = RatchetScope::default();
+    source_identity::capture(&CaptureRequest::new(&ctx.root, &scope, &excluded))
+}
+
+pub(super) fn verify_closing_source(ctx: &Ctx, before: &SourceStamp) -> Result<ClosingCheck> {
+    let excluded = source_identity::default_excluded_outputs(ctx);
+    let scope = RatchetScope::default();
+    source_identity::verify_closing(&CaptureRequest::new(&ctx.root, &scope, &excluded), before)
+}
+
 pub(super) fn collect(
     args: &AssessArgs,
     ctx: &Ctx,
+    source: &SourceStamp,
     stages: &[StageEvidence],
 ) -> Result<Assessment> {
     let metadata = ctx.metadata()?;
     let selection = select_scope(args, metadata, &ctx.root)?;
     let (loc, workspace_loc) = scope_loc(args.profile, &selection, ctx, metadata)?;
     let debt_threshold = scaled_threshold(loc, workspace_loc, selection.kind);
-    let revision = revision(&ctx.root);
     let mut findings = baseline_findings(args.profile, &selection, ctx)?;
     let baseline_entries = findings.len();
     findings.extend(stage_findings(stages, &selection.name));
-    let adapted = adapters::collect(ctx, &revision.directory, &selection.name, args, stages)?;
+    let adapted = adapters::collect(ctx, source, &selection.name, args, stages)?;
     findings.extend(adapted.findings);
     let debt_units = findings.iter().map(|finding| finding.debt_units).sum();
     let mut tool_coverage = tool_coverage(args, ctx, stages, &adapted.coverage);
@@ -94,7 +107,7 @@ pub(super) fn collect(
         evidence_gaps,
     );
     let output_directory =
-        output_directory(&ctx.root, &revision.directory, args.profile, args.depth);
+        output_directory(&ctx.root, source.directory(), args.profile, args.depth);
     let selected_module = args
         .module
         .as_deref()
@@ -110,8 +123,9 @@ pub(super) fn collect(
     Ok(Assessment {
         lcom4,
         schema_version: consts::COLLECT_SCHEMA_VERSION,
-        revision: revision.directory,
-        content_digest: revision.digest,
+        revision: source.directory().to_owned(),
+        content_digest: source.content_digest().map(str::to_owned),
+        source_identity: Some(source.clone()),
         profile: args.profile,
         depth: args.depth,
         scope: Scope {
@@ -815,40 +829,6 @@ fn excluded_package_roots(ctx: &Ctx) -> Result<Vec<String>> {
     Ok(roots)
 }
 
-pub(super) fn revision(root: &Path) -> Revision {
-    let Some(head) = head_revision(root) else {
-        return Revision {
-            directory: "working-tree".to_owned(),
-            digest: None,
-        };
-    };
-    let status = git_output(
-        root,
-        &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
-    )
-    .unwrap_or_default();
-    if status.is_empty() {
-        return Revision {
-            directory: head,
-            digest: None,
-        };
-    }
-    let mut evidence = status.clone();
-    evidence.extend(git_output(root, &["diff", "--binary", "HEAD"]).unwrap_or_default());
-    let untracked = untracked_paths(&status);
-    for path in untracked {
-        evidence.extend(path.as_bytes());
-        if let Ok(bytes) = fs::read(root.join(&path)) {
-            evidence.extend(bytes);
-        }
-    }
-    let digest = stable_digest(&evidence);
-    Revision {
-        directory: format!("{head}-dirty-{digest}"),
-        digest: Some(digest),
-    }
-}
-
 pub(super) fn output_directory(
     root: &Path,
     revision: &str,
@@ -858,42 +838,6 @@ pub(super) fn output_directory(
     root.join("target/quality-assessment")
         .join(revision)
         .join(format!("{profile}-{depth}"))
-}
-
-fn head_revision(root: &Path) -> Option<String> {
-    let output = git_output(root, &["rev-parse", "--short=12", "HEAD"])?;
-    String::from_utf8(output)
-        .ok()
-        .map(|revision| revision.trim().to_owned())
-        .filter(|revision| !revision.is_empty())
-}
-
-fn git_output(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
-    Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(args)
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .map(|output| output.stdout)
-}
-
-fn untracked_paths(status: &[u8]) -> BTreeSet<String> {
-    status
-        .split(|byte| *byte == 0)
-        .filter_map(|entry| entry.strip_prefix(b"?? "))
-        .filter_map(|path| String::from_utf8(path.to_vec()).ok())
-        .collect()
-}
-
-fn stable_digest(bytes: &[u8]) -> String {
-    let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    for byte in bytes {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    format!("{hash:016x}")
 }
 
 fn normalize(path: &Path) -> String {
@@ -916,42 +860,6 @@ mod tests {
         assert_eq!(scaled_threshold(50, 1_000, "crate"), 5);
         assert_eq!(scaled_threshold(1, 100_000, "module"), 1);
         assert_eq!(scaled_threshold(50, 1_000, "workspace"), 100);
-    }
-
-    #[test]
-    fn dirty_digest_is_stable_for_the_same_content() {
-        assert_eq!(stable_digest(b"same"), stable_digest(b"same"));
-        assert_ne!(stable_digest(b"same"), stable_digest(b"different"));
-    }
-
-    #[test]
-    fn dirty_digest_tracks_files_inside_untracked_directories() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let run_git = |args: &[&str]| {
-            let status = Command::new("git")
-                .arg("-C")
-                .arg(temp.path())
-                .args(args)
-                .status()
-                .expect("run git");
-            assert!(status.success(), "git command failed: {args:?}");
-        };
-        run_git(&["init", "--quiet"]);
-        run_git(&["config", "user.email", "quality@example.invalid"]);
-        run_git(&["config", "user.name", "Quality Test"]);
-        fs::write(temp.path().join("tracked"), "tracked").expect("tracked file");
-        run_git(&["add", "tracked"]);
-        run_git(&["commit", "--quiet", "-m", "baseline"]);
-        fs::create_dir_all(temp.path().join("new/nested")).expect("untracked directory");
-        let untracked = temp.path().join("new/nested/value.txt");
-        fs::write(&untracked, "first").expect("first content");
-        let first = revision(temp.path());
-
-        fs::write(&untracked, "second").expect("second content");
-        let second = revision(temp.path());
-
-        assert_ne!(first.digest, second.digest);
-        assert_ne!(first.directory, second.directory);
     }
 
     #[test]
