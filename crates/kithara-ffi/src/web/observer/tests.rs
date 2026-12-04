@@ -33,7 +33,7 @@ mod types {
 }
 
 use types::{
-    FfiDecodeErrorKind, FfiItemConfig, FfiItemEvent, FfiKeySource, FfiPlayerEvent,
+    FfiDecodeErrorKind, FfiError, FfiItemConfig, FfiItemEvent, FfiKeySource, FfiPlayerEvent,
     FfiStretchBackendKind, FfiTrackFailureKind, FfiTrackStatus,
 };
 
@@ -374,6 +374,140 @@ async fn surface_settings_follow_owner_publication_and_report_refusal() {
     .expect("owner completion reaches the main-thread callback");
     assert_eq!(player.snapshot().current_time, Some(0.0));
     assert_eq!(player.snapshot().duration, None);
+}
+
+/// Requires the browser main thread and real clock (`flash=off`): `QueueBridge`,
+/// DOM click dispatch, and live `WebAudio` cannot run in a dedicated worker.
+#[wasm_bindgen_test]
+async fn surface_player_rate_validates_clamps_and_publishes_on_accept() {
+    assert!(thread::is_main_thread());
+    let player = Arc::new(surface_player());
+    let events = Arc::new(Mutex::new(Vec::new()));
+    player.set_observer(Arc::new(Events(Arc::clone(&events))));
+    let document = web_sys::window()
+        .expect("browser window")
+        .document()
+        .expect("browser document");
+
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let expected = PlayError::InvalidParameter {
+            name: "speed".to_owned(),
+            value: bad,
+        }
+        .to_string();
+        let rust_err = player.set_playing_rate(bad);
+        assert!(
+            matches!(&rust_err, Err(FfiError::InvalidArgument { reason }) if reason == &expected),
+            "nonfinite rate {bad} must fail with owner message: {rust_err:?}"
+        );
+        let js_err = player
+            .set_playing_rate_js(bad)
+            .expect_err("JS setter must reject nonfinite rate immediately");
+        let js_msg = js_err.as_string().unwrap_or_default();
+        assert!(
+            js_msg.contains(&expected),
+            "JS error {js_msg:?} must carry owner message {expected:?}"
+        );
+        assert_eq!(player.playing_rate(), 1.0);
+        assert_eq!(player.playing_rate_js(), 1.0);
+        assert_eq!(player.snapshot().playing_rate, 1.0);
+    }
+
+    player
+        .set_playing_rate(1.5)
+        .expect("admit finite rate through shared facade");
+    assert_eq!(
+        player.playing_rate(),
+        1.0,
+        "submission must not rewrite playing_rate before owner acceptance"
+    );
+    assert_eq!(
+        player.playing_rate_js(),
+        1.0,
+        "submission must not rewrite JS playing_rate before owner acceptance"
+    );
+    assert_eq!(
+        player.snapshot().playing_rate,
+        1.0,
+        "submission must not rewrite snapshot before owner acceptance"
+    );
+    wait_until(Duration::from_secs(5), "accepted 1.5x playing rate", || {
+        player.tick_js();
+        let click = web_sys::Event::new("click").expect("build a click event");
+        document.dispatch_event(&click).expect("dispatch the click");
+        player.playing_rate() == 1.5
+            && player.playing_rate_js() == 1.5
+            && player.snapshot().playing_rate == 1.5
+    })
+    .await
+    .expect("owner publishes accepted 1.5x playing rate");
+
+    player
+        .set_playing_rate_js(0.0)
+        .expect("admit zero rate for owner clamp");
+    wait_until(Duration::from_secs(5), "clamped zero rate", || {
+        player.tick_js();
+        let click = web_sys::Event::new("click").expect("build a click event");
+        document.dispatch_event(&click).expect("dispatch the click");
+        player.playing_rate() == kithara::play::MIN_SPEED
+            && player.playing_rate_js() == kithara::play::MIN_SPEED
+            && player.snapshot().playing_rate == kithara::play::MIN_SPEED
+    })
+    .await
+    .expect("owner clamps zero rate to MIN_SPEED");
+
+    player.set_playing_rate(0.75).expect("admit 0.75x rate");
+    wait_until(Duration::from_secs(5), "0.75x rate", || {
+        player.tick_js();
+        player.playing_rate() == 0.75
+            && player.playing_rate_js() == 0.75
+            && player.snapshot().playing_rate == 0.75
+    })
+    .await
+    .expect("owner publishes 0.75x rate");
+
+    player
+        .set_playing_rate(-1.0)
+        .expect("admit negative rate for owner clamp");
+    wait_until(Duration::from_secs(5), "clamped negative rate", || {
+        player.tick_js();
+        player.playing_rate() == kithara::play::MIN_SPEED
+            && player.playing_rate_js() == kithara::play::MIN_SPEED
+            && player.snapshot().playing_rate == kithara::play::MIN_SPEED
+    })
+    .await
+    .expect("owner clamps negative rate to MIN_SPEED");
+
+    player
+        .set_playing_rate_js(0.75)
+        .expect("admit 0.75x rate via JS setter");
+    wait_until(Duration::from_secs(5), "restored 0.75x rate", || {
+        player.tick_js();
+        player.playing_rate() == 0.75
+            && player.playing_rate_js() == 0.75
+            && player.snapshot().playing_rate == 0.75
+    })
+    .await
+    .expect("owner publishes 0.75x rate from JS setter");
+
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert!(matches!(
+            player.set_playing_rate(bad),
+            Err(FfiError::InvalidArgument { .. })
+        ));
+        assert!(player.set_playing_rate_js(bad).is_err());
+        assert_eq!(player.playing_rate(), 0.75);
+        assert_eq!(player.playing_rate_js(), 0.75);
+        assert_eq!(player.snapshot().playing_rate, 0.75);
+    }
+    assert!(
+        !events
+            .lock()
+            .iter()
+            .any(|event| matches!(event, FfiPlayerEvent::Error { .. })),
+        "unexpected error events: {:?}",
+        *events.lock()
+    );
 }
 
 #[wasm_bindgen_test]

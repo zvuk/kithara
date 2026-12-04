@@ -71,7 +71,7 @@ impl NativeInner {
             store,
             eq_band_count,
             auth_token,
-            playing_rate,
+            playing_rate: _,
             playback_order,
             action_at_item_end,
             crossfade_settings,
@@ -127,7 +127,6 @@ impl NativeInner {
             items: Arc::new(Mutex::default()),
         };
         inner.setup_network(auth_token);
-        inner.set_playing_rate(playing_rate)?;
         Ok(inner)
     }
 

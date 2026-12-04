@@ -52,26 +52,93 @@ fn playing_rate_roundtrip() {
     crate::mock::offline();
     let player = AudioPlayer::new(FfiPlayerConfig::for_test()).expect("create player");
     assert!((player.playing_rate() - 1.0).abs() < f32::EPSILON);
+    assert!((player.snapshot().playing_rate - 1.0).abs() < f32::EPSILON);
+
     player
         .set_playing_rate(0.5)
         .expect("a finite rate is accepted");
     assert!((player.playing_rate() - 0.5).abs() < f32::EPSILON);
+    assert!((player.snapshot().playing_rate - 0.5).abs() < f32::EPSILON);
+
+    player
+        .set_playing_rate(1.5)
+        .expect("a finite fast rate is accepted");
+    assert!((player.playing_rate() - 1.5).abs() < f32::EPSILON);
+    assert!((player.snapshot().playing_rate - 1.5).abs() < f32::EPSILON);
+
+    for clamped in [0.0_f32, -1.0] {
+        player
+            .set_playing_rate(clamped)
+            .expect("a finite sub-floor rate clamps via the owner");
+        assert!((player.playing_rate() - kithara::play::MIN_SPEED).abs() < f32::EPSILON);
+        assert!((player.snapshot().playing_rate - kithara::play::MIN_SPEED).abs() < f32::EPSILON);
+    }
+
+    drop(player);
+
+    let configured_fast = AudioPlayer::new(FfiPlayerConfig {
+        playing_rate: 1.5,
+        ..FfiPlayerConfig::for_test()
+    })
+    .expect("create player with finite initial rate");
+    assert!((configured_fast.playing_rate() - 1.5).abs() < f32::EPSILON);
+    assert!((configured_fast.snapshot().playing_rate - 1.5).abs() < f32::EPSILON);
+    drop(configured_fast);
+
+    let configured_clamped = AudioPlayer::new(FfiPlayerConfig {
+        playing_rate: 0.0,
+        ..FfiPlayerConfig::for_test()
+    })
+    .expect("create player with clamped initial rate");
+    assert!((configured_clamped.playing_rate() - kithara::play::MIN_SPEED).abs() < f32::EPSILON);
+    assert!(
+        (configured_clamped.snapshot().playing_rate - kithara::play::MIN_SPEED).abs()
+            < f32::EPSILON
+    );
 }
 
 #[kithara::test]
 fn a_non_numeric_playing_rate_is_refused() {
     crate::mock::offline();
     let player = AudioPlayer::new(FfiPlayerConfig::for_test()).expect("create player");
-    let refused = player.set_playing_rate(f32::NAN);
-    assert!(
-        matches!(refused, Err(FfiError::InvalidArgument { .. })),
-        "a non-numeric rate is an invalid argument, not {refused:?}"
-    );
-    assert!(
-        (player.playing_rate() - 1.0).abs() < f32::EPSILON,
-        "a refused rate leaves the playing rate as it was, not {}",
-        player.playing_rate()
-    );
+    player
+        .set_playing_rate(0.75)
+        .expect("set baseline finite rate");
+
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let expected = kithara::play::PlayError::InvalidParameter {
+            name: "speed".to_owned(),
+            value: bad,
+        }
+        .to_string();
+        let refused = player.set_playing_rate(bad);
+        assert!(
+            matches!(&refused, Err(FfiError::InvalidArgument { reason }) if reason == &expected),
+            "a nonfinite rate is an invalid argument, not {refused:?}"
+        );
+        assert!(
+            (player.playing_rate() - 0.75).abs() < f32::EPSILON,
+            "a refused rate leaves playing_rate unchanged, not {}",
+            player.playing_rate()
+        );
+        assert!(
+            (player.snapshot().playing_rate - 0.75).abs() < f32::EPSILON,
+            "a refused rate leaves snapshot.playing_rate unchanged, not {}",
+            player.snapshot().playing_rate
+        );
+        let init_refused = AudioPlayer::new(FfiPlayerConfig {
+            playing_rate: bad,
+            ..FfiPlayerConfig::for_test()
+        })
+        .err();
+        assert!(
+            matches!(
+                &init_refused,
+                Some(FfiError::InvalidArgument { reason }) if reason == &expected
+            ),
+            "nonfinite initial rate must fail with owner message, not {init_refused:?}"
+        );
+    }
 }
 
 #[kithara::test]

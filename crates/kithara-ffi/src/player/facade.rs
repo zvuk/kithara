@@ -39,9 +39,12 @@ impl AudioPlayer {
     /// Returns an error when the player configuration cannot be created,
     /// including a playing rate that is not a finite number.
     pub fn new(config: FfiPlayerConfig) -> Result<Arc<Self>, FfiError> {
-        Ok(Arc::new(Self {
+        let rate_change = super::rate::prepare_change(config.playing_rate)?;
+        let player = Arc::new(Self {
             inner: Inner::new(config)?,
-        }))
+        });
+        player.inner.configure_track(rate_change)?;
+        Ok(player)
     }
 
     pub fn action_at_item_end(&self) -> FfiActionAtItemEnd {
@@ -250,9 +253,9 @@ impl AudioPlayer {
     /// Returns [`FfiError::InvalidArgument`] for a rate that is not a finite
     /// number, and the player's refusal of the new rate; the playing rate
     /// stays as it was then.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn set_playing_rate(&self, rate: f32) -> Result<(), FfiError> {
-        self.inner.set_playing_rate(rate)
+        self.inner
+            .configure_track(super::rate::prepare_change(rate)?)
     }
 
     /// Change the queue repeat mode.
