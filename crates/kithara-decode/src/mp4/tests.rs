@@ -1,5 +1,5 @@
 use std::{
-    io::{Cursor, Seek, SeekFrom},
+    io::{Cursor, ErrorKind, Seek, SeekFrom},
     ops::ControlFlow,
 };
 
@@ -74,8 +74,46 @@ mod cursors {
             }
         }
     }
+
+    pub(super) struct TrickleCursor {
+        fail_pending_at: Option<usize>,
+        inner: Cursor<Vec<u8>>,
+    }
+
+    impl TrickleCursor {
+        pub(super) fn new(data: Vec<u8>, fail_pending_at: Option<usize>) -> Self {
+            Self {
+                fail_pending_at,
+                inner: Cursor::new(data),
+            }
+        }
+    }
+
+    impl Read for TrickleCursor {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let pos = usize::try_from(self.inner.position()).expect("cursor position fits usize");
+            if self.fail_pending_at == Some(pos) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::WouldBlock,
+                    "source pending",
+                ));
+            }
+            if buf.is_empty() {
+                return Ok(0);
+            }
+            self.inner.read(&mut buf[..1])
+        }
+    }
+
+    impl Seek for TrickleCursor {
+        delegate::delegate! {
+            to self.inner {
+                fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64>;
+            }
+        }
+    }
 }
-use cursors::{CountingCursor, NoEndSeekCursor};
+use cursors::{CountingCursor, NoEndSeekCursor, TrickleCursor};
 
 /// Fixture visitor that simply records every callback. Tests assert on the
 /// recorded sequence to verify scanner behavior.
@@ -771,4 +809,120 @@ fn parse_itunsmpb_rejects_short_or_malformed_input() {
     assert_eq!(parse_itunsmpb(b""), None);
     assert_eq!(parse_itunsmpb(b"only one"), None);
     assert_eq!(parse_itunsmpb(b" 00000000 ZZZZZZZZ 00000048 0"), None);
+}
+
+#[kithara::test]
+fn size_to_end_child_box_uses_parent_extent() {
+    let mut mdia_tail = Vec::new();
+    mdia_tail.extend_from_slice(&0u32.to_be_bytes());
+    mdia_tail.extend_from_slice(b"mdhd");
+    mdia_tail.extend_from_slice(&[0, 0, 0, 0]);
+    mdia_tail.extend_from_slice(&0u32.to_be_bytes());
+    mdia_tail.extend_from_slice(&0u32.to_be_bytes());
+    mdia_tail.extend_from_slice(&48_000u32.to_be_bytes());
+    mdia_tail.extend_from_slice(&96_000u32.to_be_bytes());
+    mdia_tail.extend_from_slice(&0u32.to_be_bytes());
+
+    let mut mdia_payload = Vec::new();
+    mdia_payload.extend_from_slice(&audio_handler());
+    mdia_payload.extend_from_slice(&mdia_tail);
+
+    let mut trak = Vec::new();
+    trak.extend_from_slice(&0u32.to_be_bytes());
+    trak.extend_from_slice(b"mdia");
+    trak.extend_from_slice(&mdia_payload);
+
+    let mut moov = Vec::new();
+    moov.extend_from_slice(&mvhd_v0(1_000));
+    moov.extend_from_slice(&0u32.to_be_bytes());
+    moov.extend_from_slice(b"trak");
+    moov.extend_from_slice(&trak);
+
+    let mut reader = Cursor::new(atom(*b"moov", &moov));
+    let recorded = record(&mut reader);
+    assert_eq!(recorded.tracks.len(), 1);
+    assert_eq!(
+        recorded.tracks[0].timing,
+        Some(Mp4MediaTiming {
+            timescale: 48_000,
+            duration: 96_000,
+        })
+    );
+}
+
+#[kithara::test]
+fn rejects_truncated_top_level_box_header_distinct_from_eof() {
+    let mut truncated = atom(*b"ftyp", b"isom");
+    truncated.extend_from_slice(b"\x00\x00\x08");
+    let mut reader = Cursor::new(truncated);
+    let mut visitor = RecordingVisitor::default();
+    let error = scan_mp4(&mut reader, &mut |event| visitor.visit(event), &pools())
+        .expect_err("truncated trailing top-level bytes must fail");
+    assert!(matches!(error, Mp4MetadataError::InvalidData(_)));
+
+    let clean_eof = atom(*b"ftyp", b"isom");
+    let mut eof_reader = Cursor::new(clean_eof);
+    let mut eof_visitor = RecordingVisitor::default();
+    scan_mp4(
+        &mut eof_reader,
+        &mut |event| eof_visitor.visit(event),
+        &pools(),
+    )
+    .expect("clean EOF after boxes succeeds");
+}
+
+#[kithara::test]
+fn rejects_truncated_and_invalid_extended_box_headers() {
+    let mut truncated_ext = atom(*b"ftyp", b"isom");
+    truncated_ext.extend_from_slice(&1u32.to_be_bytes());
+    truncated_ext.extend_from_slice(b"moov");
+    truncated_ext.extend_from_slice(&[0u8; 4]);
+    let mut reader = Cursor::new(truncated_ext);
+    let mut visitor = RecordingVisitor::default();
+    assert!(matches!(
+        scan_mp4(&mut reader, &mut |event| visitor.visit(event), &pools()),
+        Err(Mp4MetadataError::InvalidData(_))
+    ));
+
+    for bad_size in [0u64, 15u64, u64::MAX] {
+        let mut bad_ext = atom(*b"ftyp", b"isom");
+        bad_ext.extend_from_slice(&1u32.to_be_bytes());
+        bad_ext.extend_from_slice(b"free");
+        bad_ext.extend_from_slice(&bad_size.to_be_bytes());
+        let mut bad_reader = Cursor::new(bad_ext);
+        let mut bad_visitor = RecordingVisitor::default();
+        assert!(
+            matches!(
+                scan_mp4(
+                    &mut bad_reader,
+                    &mut |event| bad_visitor.visit(event),
+                    &pools()
+                ),
+                Err(Mp4MetadataError::InvalidData(_))
+            ),
+            "bad largesize={bad_size} must be rejected"
+        );
+    }
+}
+
+#[kithara::test]
+fn partial_reads_and_pending_io_preserve_streaming_readiness() {
+    let mut file = atom(*b"ftyp", b"isom");
+    file.extend_from_slice(&extended_atom(*b"free", &[0; 4]));
+    file.extend_from_slice(&make_track_mp4());
+
+    let mut trickle = TrickleCursor::new(file.clone(), None);
+    let recorded = record(&mut trickle);
+    assert_eq!(recorded.movie_timescale, Some(1_000));
+    assert_eq!(recorded.tracks.len(), 1);
+
+    let pending_at = atom(*b"ftyp", b"isom").len() + 3;
+    let mut pending = TrickleCursor::new(file, Some(pending_at));
+    let mut visitor = RecordingVisitor::default();
+    let error = scan_mp4(&mut pending, &mut |event| visitor.visit(event), &pools())
+        .expect_err("pending read mid-header must propagate I/O error");
+    assert!(matches!(
+        error,
+        Mp4MetadataError::Io(ref io_error) if io_error.kind() == ErrorKind::WouldBlock
+    ));
 }

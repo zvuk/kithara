@@ -1,12 +1,13 @@
 use std::{io::SeekFrom, ops::ControlFlow};
 
 use kithara_bufpool::{HasPool, PoolError, PoolRegion};
+use kithara_mp4::BoxHeader;
 use kithara_stream::AudioCodec;
 use thiserror::Error;
 
 use super::{
     Mp4Event,
-    boxes::{BoxRef, next_box, read_payload},
+    boxes::{next_box, read_payload},
     freeform::read_itunsmpb,
     parse::{
         parse_elst, parse_mdhd, parse_mvhd_timescale, parse_stsd_codec, parse_stsd_sample_rate,
@@ -239,7 +240,7 @@ where
         mut visit: F,
     ) -> Result<ControlFlow<()>, Mp4MetadataError>
     where
-        F: FnMut(&mut Self, BoxRef) -> Result<ControlFlow<()>, Mp4MetadataError>,
+        F: FnMut(&mut Self, BoxHeader) -> Result<ControlFlow<()>, Mp4MetadataError>,
     {
         while let Some(header) = next_box(self.reader, Some(end))? {
             let flow = visit(self, header)?;
@@ -258,7 +259,7 @@ where
         mut visit: F,
     ) -> Result<ControlFlow<()>, Mp4MetadataError>
     where
-        F: FnMut(&mut Self, BoxRef) -> Result<ControlFlow<()>, Mp4MetadataError>,
+        F: FnMut(&mut Self, BoxHeader) -> Result<ControlFlow<()>, Mp4MetadataError>,
     {
         self.walk_children(end, |this, header| {
             if header.kind == target_kind {
