@@ -83,6 +83,28 @@ fn fixture() -> TempDir {
 }
 
 #[test]
+fn duplicate_error_enum_check_accepts_workspace_without_crates_directory() {
+    let temp = fixture();
+    assert!(!temp.path().join("crates").exists());
+    let ctx = Ctx::load_from_manifest(&temp.path().join("Cargo.toml")).expect("consumer");
+    let report = temp.path().join("duplicate-errors.md");
+    run(
+        &ctx,
+        &[
+            "portable",
+            "lint",
+            "arch",
+            "--check",
+            "duplicate_error_enums",
+            "--report",
+            report.to_str().expect("report path"),
+        ],
+    )
+    .expect("portable arch check without conventional crates root");
+    assert!(report.is_file());
+}
+
+#[test]
 fn cargo_member_names_select_actual_sources_and_leave_vendor_unselected() {
     let temp = fixture();
     let ctx = Ctx::load_from_manifest(&temp.path().join("Cargo.toml")).expect("load consumer");

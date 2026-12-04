@@ -936,7 +936,6 @@ fn cross_tool_parity_resolves_identical_source_identity_across_git_and_unversion
     .expect("write similarity.toml");
     let ctx = Ctx::load_from_manifest(&root.join("Cargo.toml")).expect("load fixture context");
 
-    // 1. Unversioned workspace parity.
     kithara_devtools::run(&workspace_lod_command("0"), &ctx).expect("unversioned viz");
     kithara_devtools::run(&similarity_command(), &ctx).expect("unversioned similarity");
     let unv_viz_dir = single_subdir(&root.join("target/architecture"));
@@ -983,7 +982,6 @@ fn cross_tool_parity_resolves_identical_source_identity_across_git_and_unversion
         assert!(status.success(), "git {args:?} failed");
     }
 
-    // 2. Clean Git parity.
     kithara_devtools::run(&workspace_lod_command("0"), &ctx).expect("clean viz");
     kithara_devtools::run(&similarity_command(), &ctx).expect("clean similarity");
     let clean_viz_dir = single_subdir(&root.join("target/architecture"));
@@ -1004,7 +1002,6 @@ fn cross_tool_parity_resolves_identical_source_identity_across_git_and_unversion
         "git_clean"
     );
 
-    // 3. Same-HEAD dirty edit parity across two distinct edits.
     fs::remove_dir_all(root.join("target")).expect("clean target");
     let edited_file = root.join("flow/src/lib.rs");
     let original = fs::read_to_string(&edited_file).expect("read flow lib");

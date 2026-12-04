@@ -1,7 +1,7 @@
 use std::{
     fs,
     fs::File,
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, ErrorKind},
     path::{Path, PathBuf},
     process::Command,
 };
@@ -13,10 +13,11 @@ use kithara_devtools_context::common::{project::ProjectConfig, scope::Scope};
 use crate::exclude::module_files;
 
 /// Recursively collect all `.rs` files under `dir`, returning them sorted.
+/// An absent initial root contains no sources.
 ///
 /// # Errors
 ///
-/// Returns an error if a directory entry cannot be read while walking `dir`.
+/// Returns an error if an existing root or any descendant cannot be inspected.
 pub fn walk_rs_files(root: &Path) -> Result<Vec<PathBuf>> {
     let mut out = Vec::new();
     collect_rs_files(root, &mut out)?;
@@ -32,8 +33,14 @@ fn is_rs_file(path: &Path) -> bool {
 /// come from `--path`, which accepts a file, so a root that is not a directory
 /// must still be collected rather than silently yielding nothing.
 fn collect_rs_files(root: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
-    let metadata = fs::metadata(root)
-        .with_context(|| format!("inspect Rust source root {}", root.display()))?;
+    let metadata = match fs::metadata(root) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            return Err(error)
+                .with_context(|| format!("inspect Rust source root {}", root.display()));
+        }
+    };
     if metadata.is_file() {
         if is_rs_file(root) {
             out.push(root.to_path_buf());
@@ -101,17 +108,6 @@ pub fn workspace_rs_files_scoped(workspace_root: &Path, scope: &Scope) -> Result
     let excludes = WorkspaceScanExcludes::from_root(workspace_root)?;
     let targets = scope.root_targets();
     for root in scope.roots_with_defaults(workspace_root, &excludes.default_roots) {
-        let additional = scope
-            .extra_roots
-            .iter()
-            .any(|extra| workspace_root.join(extra.strip_prefix("./").unwrap_or(extra)) == root);
-        if additional
-            && !root.try_exists().with_context(|| {
-                format!("inspect additional Rust source root {}", root.display())
-            })?
-        {
-            continue;
-        }
         if targets.contains(&root) {
             out.extend(module_files(&root, |path| excludes.matches(path))?);
         } else {
@@ -303,7 +299,18 @@ mod tests {
         let error = walk_rs_files_inner(&file, &mut files).expect_err("enumeration must fail");
         assert!(error.downcast_ref::<std::io::Error>().is_some());
         assert!(files.is_empty());
-        assert!(walk_rs_files(&root.path().join("missing")).is_err());
+    }
+
+    #[test]
+    fn absent_initial_roots_yield_no_sources() {
+        let root = tempfile::tempdir().expect("tempdir");
+        for path in [root.path().join("missing"), root.path().join("missing.rs")] {
+            assert!(
+                walk_rs_files(&path)
+                    .expect("absent optional root")
+                    .is_empty()
+            );
+        }
     }
 
     #[test]

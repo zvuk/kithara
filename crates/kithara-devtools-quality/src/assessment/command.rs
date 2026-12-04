@@ -121,6 +121,68 @@ mod tests {
     use super::*;
 
     #[test]
+    fn product_assessment_accepts_members_without_src_directories() {
+        let temp = tempdir().expect("tempdir");
+        let root = temp.path();
+        fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers=['app','fixture','checks']\nresolver='3'\n",
+        )
+        .expect("workspace");
+        for (path, text) in [
+            (
+                "app/Cargo.toml",
+                "[package]\nname='app'\nversion='0.1.0'\nedition='2024'\n",
+            ),
+            ("app/src/lib.rs", "pub struct App;\n"),
+            (
+                "fixture/Cargo.toml",
+                "[package]\nname='fixture'\nversion='0.1.0'\nedition='2024'\n[lib]\npath='fixture.rs'\n",
+            ),
+            ("fixture/fixture.rs", "pub struct Fixture;\n"),
+            (
+                "checks/Cargo.toml",
+                "[package]\nname='checks'\nversion='0.1.0'\nedition='2024'\n[[test]]\nname='cases'\npath='cases.rs'\n",
+            ),
+            ("checks/cases.rs", "#[test]\nfn case() {}\n"),
+        ] {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().expect("parent")).expect("directory");
+            fs::write(path, text).expect("fixture file");
+        }
+        assert!(!root.join("fixture/src").exists());
+        assert!(!root.join("checks/src").exists());
+        let ctx = Ctx::load_from_manifest(&root.join("Cargo.toml")).expect("context");
+        let source = collect::capture_source(&ctx).expect("source");
+        let output = collect::output_directory(
+            root,
+            source.directory(),
+            AssessmentProfile::Product,
+            AssessmentDepth::Standard,
+        );
+        for package in [None, Some("fixture"), Some("checks")] {
+            let args = AssessArgs {
+                profile: AssessmentProfile::Product,
+                depth: AssessmentDepth::Standard,
+                krate: package.map(str::to_owned),
+                module: None,
+                baseline: None,
+                reuse_existing: true,
+            };
+            run(&args, &ctx).expect("product assessment without conventional src");
+            let assessment: Value = serde_json::from_slice(
+                &fs::read(output.join("assessment.json")).expect("assessment artifact"),
+            )
+            .expect("assessment JSON");
+            assert_eq!(assessment["scope"]["workspace_loc"], 1);
+            assert_eq!(
+                assessment["scope"]["loc"],
+                if package.is_none() { 1 } else { 0 }
+            );
+        }
+    }
+
+    #[test]
     fn assessment_writes_debt_verdict_and_stable_artifacts() {
         let temp = tempdir().expect("tempdir");
         fs::write(

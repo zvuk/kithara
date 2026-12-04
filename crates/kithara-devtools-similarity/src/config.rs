@@ -787,7 +787,6 @@ mod tests {
                 .expect("report");
         let chains = chains::detect(&sources, &ChainConfig::default()).expect("chains");
 
-        // Mutate tracked source before closing verification.
         fs::write(
             root.join("crates/sample/src/lib.rs"),
             "pub struct PairA { pub x: u32 }\npub fn one() -> u32 { 99 }\n",
