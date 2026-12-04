@@ -1,0 +1,19 @@
+id: block-on-call
+language: Rust
+rule:
+  any:
+    # Direct and turbofish calls: the call_expression's `function` is a
+    # `block_on` reference (free, method, qualified, or turbofish).
+    - kind: call_expression
+      has:
+        field: function
+        matches: block-on-fn-ref
+    # Macro-wrapped calls (`assert_eq!(runtime.block_on(fut), 1)`) keep the
+    # invocation as raw token trees, so match the `block_on` identifier that is
+    # immediately followed by `(` (a nested token_tree) or `::` (turbofish).
+    - kind: identifier
+      regex: '^block_on$'
+      precedes:
+        any:
+          - kind: token_tree
+          - pattern: '::'

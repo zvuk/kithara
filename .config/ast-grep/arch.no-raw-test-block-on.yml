@@ -49,10 +49,14 @@ rule:
     - kind: attribute_item
     - regex: '^#\[test\]$'
     - precedes:
-        kind: function_item
-        has:
-          kind: call_expression
-          stopBy: end
-          has:
-            field: function
-            regex: '(?:^|::|\.)block_on$'
+        all:
+          - kind: function_item
+          - has:
+              matches: block-on-call
+              stopBy: end
+        stopBy:
+          not:
+            any:
+              - kind: attribute_item
+              - kind: line_comment
+              - kind: block_comment

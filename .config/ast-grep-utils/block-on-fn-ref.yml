@@ -1,0 +1,33 @@
+id: block-on-fn-ref
+language: Rust
+rule:
+  any:
+    # Free function: `block_on(fut)`.
+    - kind: identifier
+      regex: '^block_on$'
+    # Method call: `runtime.block_on(fut)` (also across line breaks).
+    - kind: field_expression
+      has:
+        field: field
+        regex: '^block_on$'
+    # Qualified path: `futures_lite::future::block_on(fut)`.
+    - kind: scoped_identifier
+      has:
+        field: name
+        regex: '^block_on$'
+    # Turbofish: `block_on::<...>`, `runtime.block_on::<...>`, or
+    # `path::block_on::<...>` wraps one of the three shapes above.
+    - kind: generic_function
+      has:
+        field: function
+        any:
+          - kind: identifier
+            regex: '^block_on$'
+          - kind: field_expression
+            has:
+              field: field
+              regex: '^block_on$'
+          - kind: scoped_identifier
+            has:
+              field: name
+              regex: '^block_on$'
