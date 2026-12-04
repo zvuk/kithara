@@ -167,13 +167,6 @@ where
         ))
     }
 
-    delegate::delegate! {
-        to self.client {
-            #[expr($.map_err(OfflineRenderError::backend))]
-            fn position(&self) -> Result<u64, OfflineRenderError>;
-        }
-    }
-
     /// Renders `request` block by block, the Host's decks ticking ahead of
     /// each block.
     fn render(
@@ -190,7 +183,10 @@ where
                 actual: request.spec(),
             });
         }
-        let mut position = self.position()?;
+        let mut position = self
+            .client
+            .published_position()
+            .map_err(OfflineRenderError::backend)?;
         if request.frames().start < position {
             return Err(OfflineRenderError::RangeUnavailable {
                 requested: request.frames().start,

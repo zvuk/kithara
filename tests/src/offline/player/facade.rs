@@ -24,10 +24,12 @@ use kithara::{
 use kithara_command::When;
 use kithara_render::bridge::{DeckEvent, DeckSnapshot, RtMetricsSnapshot};
 
-use super::{
-    OfflineHostHarness, append_source_loaded,
+use super::super::{
+    LOCAL_LOAD_DEADLINE, OfflineHostHarness, append_source_loaded,
     host::{ObservedDeck, offline_pools},
 };
+#[cfg(not(target_arch = "wasm32"))]
+use super::render::OfflinePlayerRender;
 use crate::{
     assets_ext::memory_asset_store,
     bufpool_ext::{TestPools, pools},
@@ -38,7 +40,7 @@ use crate::{
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
 pub struct OfflinePlayer<F: TrackFactory = PlayerFactory> {
-    events: Mutex<EventReceiver<TestEvent>>,
+    events: Arc<Mutex<EventReceiver<TestEvent>>>,
     underruns: broadcast::Sender<DeckEvent>,
     host: OfflineHostHarness<TestPools>,
     queue: HostOwned<ObservedDeck<Queue<TestPools, F>>>,
@@ -210,7 +212,7 @@ where
         }
         Self {
             snapshot,
-            events: Mutex::new(events),
+            events: Arc::new(Mutex::new(events)),
             underruns,
             host,
             queue,
@@ -371,7 +373,7 @@ where
             &mut events,
             self.player(),
             id,
-            super::loader::LOCAL_LOAD_DEADLINE,
+            LOCAL_LOAD_DEADLINE,
         )
         .await
         .expect("configured fixture source is ready");
@@ -422,16 +424,53 @@ where
     /// A resident player then publishes what the block produced, as the app
     /// update loop would.
     pub async fn render(&self, frames: usize) -> Vec<f32> {
-        let output = self.host.render(frames).await;
-        self.tick_player().await;
-        output
+        #[cfg(target_arch = "wasm32")]
+        {
+            let output = self.host.render(frames).await;
+            self.tick_player().await;
+            output
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let control = self.queue.control().clone();
+            let (output, published) = self
+                .host
+                .render_then(frames, move || {
+                    assert!(
+                        !control.is_closed(),
+                        "the offline harness queue is closed; command a resident queue"
+                    );
+                    control.tick()
+                })
+                .await;
+            published.unwrap_or_else(|error| panic!("tick offline queue: {error}"));
+            output
+        }
+    }
+
+    /// Run a render sequence on the Host owner, preserving every callback boundary.
+    /// The caller maintains per-block liveness and the enclosing test deadline.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn on_owner<R>(
+        &self,
+        render: impl FnOnce(OfflinePlayerRender<'_>) -> R + Send + 'static,
+    ) -> R
+    where
+        R: Send + 'static,
+    {
+        let control = self.queue.control().clone();
+        let snapshot = Arc::clone(&self.snapshot);
+        let events = Arc::clone(&self.events);
+        self.host
+            .sequence(move |host| render(OfflinePlayerRender::new(host, control, snapshot, events)))
+            .await
     }
 
     /// Render and publish a block, retaining its actual owner-thread start time.
     pub async fn render_timed(&self, frames: usize) -> (Instant, Vec<f32>) {
-        let output = self.host.render_timed(frames).await;
+        let (started, output, ()) = self.host.render_timed(frames, |_| ()).await;
         self.tick_player().await;
-        output
+        (started, output)
     }
 
     /// Pump the player's notification ringbuf and drain `PlayerEvent`s
@@ -487,27 +526,10 @@ where
         drop(pcm_decks);
     }
 
+    /// Drain already-published events without another queue-owner turn.
     #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
-    fn drain_events(&self) -> Vec<TestEvent> {
-        let mut events = Vec::new();
-        let mut rx = self.events.lock();
-        loop {
-            hang_tick!(format!(
-                "offline player: draining {} observed events",
-                events.len()
-            ));
-            match rx.try_recv() {
-                Ok(envelope) => {
-                    events.push(envelope.event);
-                    hang_reset!();
-                }
-                Err(TryRecvError::Lagged(_)) => {
-                    hang_reset!();
-                }
-                Err(TryRecvError::Empty | TryRecvError::Closed) => break,
-            }
-        }
-        events
+    pub fn drain_events(&self) -> Vec<TestEvent> {
+        drain_events(&self.events)
     }
 
     /// Settles receipts and publishes observations through the queue owner.
@@ -516,6 +538,29 @@ where
             .await
             .unwrap_or_else(|error| panic!("tick offline queue: {error}"));
     }
+}
+
+#[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
+pub(super) fn drain_events(receiver: &Mutex<EventReceiver<TestEvent>>) -> Vec<TestEvent> {
+    let mut events = Vec::new();
+    let mut rx = receiver.lock();
+    loop {
+        hang_tick!(format!(
+            "offline player: draining {} observed events",
+            events.len()
+        ));
+        match rx.try_recv() {
+            Ok(envelope) => {
+                events.push(envelope.event);
+                hang_reset!();
+            }
+            Err(TryRecvError::Lagged(_)) => {
+                hang_reset!();
+            }
+            Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+        }
+    }
+    events
 }
 
 /// Test observation tags retained for scenario assertions.

@@ -477,6 +477,7 @@ delegate = "0.13"
 derive-where = "1.7"
 derive_more = { version = "2.1", features = ["debug", "deref", "deref_mut", "display", "error", "from", "into"] }
 dirs-next = "2.0"
+dispatch2 = { version = "0.3.1", default-features = false, features = ["std"] }
 fast-interleave = "0.1"
 fdk-aac-sys = "0.5.0"
 fearless_simd = "1.0"
@@ -830,8 +831,7 @@ codegen-units = 16
 panic = "unwind"
 strip = "none"
 
-# Product dependencies stay optimized; test packages spend their build in LLVM
-# and do not contain the runtime being measured. Cargo profile overrides require
+# Product dependencies stay optimized. Cargo profile overrides require
 # exact workspace package names, so each test package is listed here.
 [profile.test-release.package.kithara-analysis-tests]
 opt-level = 1

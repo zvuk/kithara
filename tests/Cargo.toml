@@ -308,6 +308,9 @@ kithara-render = { workspace = true }
 criterion = { workspace = true }
 metabench = { workspace = true }
 
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+dispatch2 = { workspace = true }
+
 [[test]]
 name = "suite_light"
 path = "crates/integration/tests/suite_light.rs"

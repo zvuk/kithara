@@ -122,7 +122,7 @@ mod tests {
     use std::{
         cell::Cell,
         rc::Rc,
-        sync::atomic::{AtomicBool, AtomicU8, Ordering},
+        sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
     };
 
     use kithara_platform::{
@@ -207,7 +207,14 @@ mod tests {
             .expect("start task");
         let (postbox, _mailbox) = kithara_command::mailbox::<(), PlayError>();
         let (sender, receiver) = mpsc::channel();
-        let client = Arc::new(OfflineSessionClient::new(postbox, sender, route));
+        let _position = Arc::new(AtomicU64::new(0));
+        let position_view = Arc::downgrade(&_position);
+        let client = Arc::new(OfflineSessionClient::new(
+            postbox,
+            sender,
+            route,
+            position_view,
+        ));
 
         client.waker(DeckMsg::Receipts).wake();
 
@@ -259,7 +266,14 @@ mod tests {
             .expect("start task");
         let (postbox, _mailbox) = kithara_command::mailbox::<(), PlayError>();
         let (sender, receiver) = mpsc::channel();
-        let client = Arc::new(OfflineSessionClient::new(postbox, sender, route));
+        let _position = Arc::new(AtomicU64::new(0));
+        let position_view = Arc::downgrade(&_position);
+        let client = Arc::new(OfflineSessionClient::new(
+            postbox,
+            sender,
+            route,
+            position_view,
+        ));
         let waker = client.waker(DeckMsg::Receipts);
         let progress = Arc::new(AtomicU8::new(0));
         let wake_progress = progress.clone();

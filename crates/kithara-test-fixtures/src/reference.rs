@@ -15,6 +15,17 @@ pub fn audio(asset: &Asset) -> io::Result<AudioReference> {
     read("reference", asset)
 }
 
+/// Read a selected range of independent PCM while retaining its full presentation extent.
+///
+/// # Errors
+/// Returns an error if its prepared record or selected range is invalid or unavailable.
+pub fn audio_range<F>(asset: &Asset, select: F) -> io::Result<AudioReference>
+where
+    F: FnOnce(AudioReferenceHeader) -> io::Result<std::ops::Range<u64>>,
+{
+    read_range("reference", asset, select)
+}
+
 /// Read authored fixture PCM with its original i16/32767 normalization.
 /// # Errors
 /// Returns an error if its prepared record is absent, unavailable or malformed.
@@ -40,7 +51,14 @@ pub fn source_range<F>(asset: &Asset, select: F) -> io::Result<AudioReference>
 where
     F: FnOnce(AudioReferenceHeader) -> io::Result<std::ops::Range<u64>>,
 {
-    let reference = lookup("source_pcm", asset)?;
+    read_range("source_pcm", asset, select)
+}
+
+fn read_range<F>(prefix: &str, asset: &Asset, select: F) -> io::Result<AudioReference>
+where
+    F: FnOnce(AudioReferenceHeader) -> io::Result<std::ops::Range<u64>>,
+{
+    let reference = lookup(prefix, asset)?;
     if let Some(path) = reference.try_path().map_err(io::Error::other)? {
         let mut file = std::fs::File::open(path)?;
         AudioReference::from_reader_range(&mut file, select)
