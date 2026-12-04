@@ -13,7 +13,6 @@ categories = ["multimedia::audio"]
 kithara-blob = { workspace = true }
 kithara-bufpool = { workspace = true }
 kithara-derive = { workspace = true, features = ["ranged"] }
-kithara-dsp = { workspace = true }
 kithara-platform = { workspace = true }
 
 delegate = { workspace = true }

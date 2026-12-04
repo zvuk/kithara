@@ -17,6 +17,7 @@
 )]
 
 mod backend;
+mod buffer;
 mod consts;
 /// Clock-free parameter progression in f64.
 pub mod curve;
@@ -47,9 +48,8 @@ mod vector;
 #[cfg(feature = "routes")]
 pub use backend::route::table::measured as routes;
 pub use backend::sanitize;
-pub use layout::{
-    deinterleave_channel_major, deinterleave_variable, downmix, interleave_channel_major,
-};
+pub use buffer::{append_interleaved, deinterleave_channels_into_at, interleave_into};
+pub use layout::{deinterleave_channel_major, deinterleave_variable, downmix};
 pub use vector::{
     add, affine, crossfade_linear, div, last_loud, mul_add, multiply_in_place,
     multiply_squared_in_place, narrow_f64, ramp, ratio_ramp, scale_add, scale_in_place, sub,

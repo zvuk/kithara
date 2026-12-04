@@ -13,6 +13,7 @@ use kithara_dsp::{
     },
     interp::{InterpError, Interpolation, interpolate, interpolate_frame, weighted_frames},
 };
+use kithara_signal::{AudioSpec, FrameCount, InterleavedView, PlanarBuffer};
 use kithara_test_utils::{bufpool::pools, kithara};
 
 #[global_allocator]
@@ -34,6 +35,27 @@ fn one_pole_process_and_reset_never_allocate() {
 }
 
 const FRAMES: usize = 1024;
+
+#[kithara::test(native)]
+fn typed_layout_operations_reuse_preallocated_signal_storage() {
+    let spec = AudioSpec::new(2, NonZeroU32::new(48_000).unwrap());
+    let input = [0.25; 16];
+    let source = InterleavedView::new(&input, spec, FrameCount::new(8)).unwrap();
+    let mut planar = PlanarBuffer::new(&pools(), spec, FrameCount::new(8)).unwrap();
+    let mut output = [0.0; 16];
+    let mut left = [0.0; 8];
+    let mut right = [0.0; 8];
+    assert_no_alloc(|| {
+        planar.clear();
+        kithara_dsp::append_interleaved(&mut planar, source).unwrap();
+        kithara_dsp::interleave_into(planar.view(), &mut output).unwrap();
+        kithara_dsp::deinterleave_channels_into_at(source, &mut [&mut left, &mut right], 0)
+            .unwrap();
+    });
+    assert_eq!(output, input);
+    assert_eq!(left, [0.25; 8]);
+    assert_eq!(right, [0.25; 8]);
+}
 const TWO: NonZeroUsize = NonZeroUsize::MIN.saturating_add(1);
 const SIX: NonZeroUsize = NonZeroUsize::MIN.saturating_add(5);
 const TWELVE: NonZeroUsize = NonZeroUsize::MIN.saturating_add(11);
@@ -87,21 +109,25 @@ fn layout_and_sanitize_never_allocate() {
 
 #[kithara::test(native)]
 fn channel_major_layout_never_allocates_at_any_channel_count() {
-    let mut planar = vec![0.25_f32; TWELVE.get() * PLANE.get()];
+    let counts = [NonZeroUsize::MIN, TWO, SIX, TWELVE];
+    let mut planes = counts.map(|channels| {
+        let spec = AudioSpec::new(u16::try_from(channels.get()).unwrap(), NonZeroU32::MIN);
+        let mut buffer = PlanarBuffer::new(&pools(), spec, FrameCount::new(PLANE.get())).unwrap();
+        buffer.as_samples_mut().fill(0.25);
+        buffer
+    });
     let mut interleaved = vec![0.0_f32; TWELVE.get() * FRAMES];
     assert_no_alloc(|| {
-        for channels in [NonZeroUsize::MIN, TWO, SIX, TWELVE] {
-            kithara_dsp::interleave_channel_major(
-                &planar,
-                PLANE,
-                3..3 + FRAMES,
+        for (channels, planar) in counts.into_iter().zip(&mut planes) {
+            kithara_dsp::interleave_into(
+                planar.view().range(3..3 + FRAMES).unwrap(),
                 &mut interleaved,
-                channels,
-            );
+            )
+            .unwrap();
             kithara_dsp::deinterleave_channel_major(
                 &interleaved,
                 channels,
-                &mut planar,
+                planar.as_samples_mut(),
                 PLANE,
                 3..3 + FRAMES,
             );

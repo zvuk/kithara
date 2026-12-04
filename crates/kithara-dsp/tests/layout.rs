@@ -1,8 +1,9 @@
 #![forbid(unsafe_code)]
 
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU32, NonZeroUsize};
 
-use kithara_test_utils::kithara;
+use kithara_signal::{AudioSpec, FrameCount, PlanarBuffer, SignalError};
+use kithara_test_utils::{bufpool::pools, kithara};
 
 const FRAMES: [usize; 9] = [0, 1, 3, 4, 5, 8, 16, 17, 1023];
 const STARTS: [usize; 2] = [0, 3];
@@ -79,41 +80,55 @@ fn deinterleave_variable_matches_fast_interleave() {
 }
 
 #[kithara::test]
-fn interleave_channel_major_matches_fast_interleave_over_its_planes() {
-    for inputs in 1..=MAX_CHANNEL_MAJOR {
-        for outputs in 1..=MAX_CHANNEL_MAJOR {
-            for frames in FRAMES {
-                for start in STARTS {
-                    for leftover in LEFTOVERS {
-                        let plane = start + frames + TAIL;
-                        let planar: Vec<f32> = (0..inputs * plane + leftover)
-                            .map(|slot| sample(slot / plane, slot % plane))
-                            .collect();
-                        let planes: Vec<&[f32]> = planar.chunks_exact(plane).collect();
-                        let mut expected = vec![UNWRITTEN; frames * outputs + TAIL];
-                        let mut actual = expected.clone();
-                        let range = start..start + frames;
-                        fast_interleave::interleave_variable(
-                            &planes,
-                            range.clone(),
-                            &mut expected,
-                            count(outputs),
-                        );
-                        kithara_dsp::interleave_channel_major(
-                            &planar,
-                            stride(plane),
-                            range,
-                            &mut actual,
-                            count(outputs),
-                        );
-                        assert_eq!(
-                            bits(&actual),
-                            bits(&expected),
-                            "{inputs} into {outputs} channels, {frames} frames from {start}, \
-                             {leftover} leftover"
-                        );
-                    }
+#[case::mono(1)]
+#[case::stereo(2)]
+#[case::three(3)]
+#[case::four(4)]
+#[case::five(5)]
+#[case::six(6)]
+#[case::seven(7)]
+#[case::eight(8)]
+#[case::nine(9)]
+#[case::ten(10)]
+#[case::eleven(11)]
+#[case::twelve(12)]
+fn typed_interleave_matches_fast_interleave_for_checked_views(#[case] inputs: usize) {
+    for frames in FRAMES {
+        for start in STARTS {
+            let plane = start + frames + TAIL;
+            let spec = AudioSpec::new(u16::try_from(inputs).unwrap(), NonZeroU32::MIN);
+            let mut planar = PlanarBuffer::new(&pools(), spec, FrameCount::new(plane)).unwrap();
+            for (slot, value) in planar.as_samples_mut().iter_mut().enumerate() {
+                *value = sample(slot / plane, slot % plane);
+            }
+            let view = planar.view().range(start..start + frames).unwrap();
+            let planes: Vec<&[f32]> = planar.view().channels().collect();
+            for capacity in 1..=MAX_CHANNEL_MAJOR {
+                let mut expected = vec![UNWRITTEN; frames * capacity + TAIL];
+                let mut actual = expected.clone();
+                if actual.len() < frames * inputs {
+                    let available = actual.len();
+                    assert_eq!(
+                        kithara_dsp::interleave_into(view, &mut actual),
+                        Err(SignalError::Capacity {
+                            required_samples: frames * inputs,
+                            available_samples: available
+                        })
+                    );
+                } else {
+                    fast_interleave::interleave_variable(
+                        &planes,
+                        start..start + frames,
+                        &mut expected,
+                        count(inputs),
+                    );
+                    kithara_dsp::interleave_into(view, &mut actual).unwrap();
                 }
+                assert_eq!(
+                    bits(&actual),
+                    bits(&expected),
+                    "{inputs} channels, {frames} frames from {start}, capacity {capacity}"
+                );
             }
         }
     }
@@ -162,22 +177,8 @@ fn deinterleave_channel_major_matches_fast_interleave_over_its_planes() {
 }
 
 #[kithara::test]
-fn a_short_plane_bounds_the_channel_major_layout() {
+fn a_short_plane_bounds_the_channel_major_split() {
     const U: f32 = UNWRITTEN;
-    let planar = [1.0_f32, 2.0, 3.0, -1.0, -2.0, -3.0, 9.0];
-
-    let mut mono = [U; 5];
-    kithara_dsp::interleave_channel_major(&planar[..3], stride(3), 0..5, &mut mono, count(1));
-    assert_eq!(bits(&mono), bits(&[1.0, 2.0, 3.0, U, U]));
-
-    let mut stereo = [U; 8];
-    kithara_dsp::interleave_channel_major(&planar, stride(3), 1..5, &mut stereo, count(2));
-    assert_eq!(bits(&stereo), bits(&[2.0, -2.0, 3.0, -3.0, U, U, U, U]));
-
-    let mut three = [U; 6];
-    kithara_dsp::interleave_channel_major(&planar, stride(3), 0..2, &mut three, count(3));
-    assert_eq!(bits(&three), bits(&[1.0, -1.0, U, 2.0, -2.0, U]));
-
     let mut planar = [U; 7];
     kithara_dsp::deinterleave_channel_major(
         &[1.0, -1.0, 2.0, -2.0, 3.0, -3.0],

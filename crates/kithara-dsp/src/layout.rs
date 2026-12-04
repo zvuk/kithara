@@ -4,56 +4,26 @@ use num_traits::cast::ToPrimitive;
 
 use crate::backend::{gather, platform, scatter};
 
-/// Interleaves `input_range` of every channel of channel-major `input`, whose
-/// channel `c` fills `input[c * stride..(c + 1) * stride]`, into `output`,
-/// which holds `num_out_channels` samples per frame.
-///
-/// Matches `fast_interleave::interleave_variable` for `f32` over
-/// `input.chunks_exact(stride)`, without a slice of channel references:
-/// samples past the last whole plane are ignored, slots of output channels
-/// past the plane count stay untouched, and any channel count runs without
-/// allocating. Where `fast_interleave` panics on a short slice, this
-/// interleaves the whole frames every slice holds and leaves the rest of
-/// `output` untouched.
-pub fn interleave_channel_major(
-    input: &[f32],
-    stride: NonZeroUsize,
-    input_range: Range<usize>,
+pub(super) fn interleave_planes<'a>(
+    mut planes: impl Iterator<Item = &'a [f32]>,
+    channels: usize,
     output: &mut [f32],
     num_out_channels: NonZeroUsize,
 ) {
-    let channels = (input.len() / stride).min(num_out_channels.get());
-    let mut frames = frame_bound(&input_range, output.len() / num_out_channels);
-    if channels > 0 {
-        frames = frames.min(stride.get().saturating_sub(input_range.start));
-    }
-    let Some(output) = frames
-        .checked_mul(num_out_channels.get())
-        .and_then(|samples| output.get_mut(..samples))
-    else {
-        return;
-    };
-    let window = input_range.start..input_range.start.saturating_add(frames);
-    let mut planes = input.chunks_exact(stride.get()).take(channels);
     match (num_out_channels.get(), channels) {
         (1, 1) => {
-            if let Some(mono) = planes.next().and_then(|mono| mono.get(window)) {
+            if let Some(mono) = planes.next() {
                 output.copy_from_slice(mono);
             }
         }
         (2, 2) => {
-            if let (Some(left), Some(right)) = (
-                planes.next().and_then(|left| left.get(window.clone())),
-                planes.next().and_then(|right| right.get(window)),
-            ) {
+            if let (Some(left), Some(right)) = (planes.next(), planes.next()) {
                 let _ = platform::interleave_pair(left, right, output);
             }
         }
         _ => {
             for (channel, plane) in planes.enumerate() {
-                if let (Some(plane), Some(slots)) =
-                    (plane.get(window.clone()), output.get_mut(channel..))
-                {
+                if let Some(slots) = output.get_mut(channel..) {
                     let _ = scatter(plane, slots, num_out_channels);
                 }
             }

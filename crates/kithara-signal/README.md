@@ -18,7 +18,8 @@ Value types for decoded audio, shared by decoders, playback, and analysis:
 format (`AudioSpec`), chunks and their timeline, frame and sample units,
 sample/time conversion, frame-range coverage, and the session output axis.
 `SourceSpan` keeps the exact source-to-output mapping through nested slices.
-No I/O, no threads, no backend features.
+No I/O, no threads, no DSP dependency or backend features. Layout conversion
+operations over these types are provided by `kithara-dsp`.
 
 ## Usage
 

@@ -4,6 +4,7 @@ use assert_no_alloc::*;
 use kithara::{
     self,
     bufpool::{PoolConfig, SampleBuffer},
+    dsp::{append_interleaved, interleave_into},
     play::WarpControls,
     resampler::{
         Resampler, ResamplerConfig, ResamplerControl, ResamplerMode, ResamplerOptions,
@@ -175,12 +176,9 @@ fn planar_append_and_interleave_are_allocation_free_past_eight_channels(allocati
         .unwrap_or_else(|error| panic!("fixture shape: {error}"));
 
     assert_no_alloc(|| {
-        planar
-            .append_interleaved(appended)
+        append_interleaved(&mut planar, appended)
             .unwrap_or_else(|error| panic!("reserved storage holds the frames: {error}"));
-        planar
-            .view()
-            .interleave_into(&mut output)
+        interleave_into(planar.view(), &mut output)
             .unwrap_or_else(|error| panic!("output holds the frames: {error}"));
     });
     assert_eq!(output, allocation_ramp[..samples]);

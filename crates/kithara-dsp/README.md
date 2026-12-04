@@ -27,21 +27,24 @@ with the `spectrum` feature.
 
 `filter::Crossover` prepares LR4 split and allpass state off the audio thread.
 
+Typed layout operations (`append_interleaved`, `deinterleave_channels_into_at`,
+`interleave_into`) consume the checked views and buffers owned by
+`kithara-signal`. Signal owns shape and storage; DSP owns conversion and kernels.
+
 ## Usage
 
 ```rust
-use std::num::NonZeroUsize;
+use std::num::NonZeroU32;
 
-// Two channels of three frames each, one after the other.
-let planar = [1.0_f32, 2.0, 3.0, -1.0, -2.0, -3.0];
-let stride = NonZeroUsize::new(3).expect("three frames per plane");
-let stereo = NonZeroUsize::new(2).expect("two channels");
-let mut interleaved = [0.0_f32; 6];
-kithara_dsp::interleave_channel_major(&planar, stride, 0..3, &mut interleaved, stereo);
-assert_eq!(
-    interleaved.map(f32::to_bits),
-    [1.0_f32, -1.0, 2.0, -2.0, 3.0, -3.0].map(f32::to_bits)
-);
+use kithara_signal::{AudioSpec, FrameCount, InterleavedView};
+
+let samples = [1.0_f32, -1.0, 2.0, -2.0, 3.0, -3.0];
+let spec = AudioSpec::new(2, NonZeroU32::new(48_000).expect("non-zero rate"));
+let source = InterleavedView::new(&samples, spec, FrameCount::new(3)).expect("three stereo frames");
+let (mut left, mut right) = ([0.0; 3], [0.0; 3]);
+kithara_dsp::deinterleave_channels_into_at(source, &mut [&mut left, &mut right], 0)
+    .expect("destinations fit");
+assert_eq!((left, right), ([1.0, 2.0, 3.0], [-1.0, -2.0, -3.0]));
 
 let mut samples = [f32::NAN, 0.5];
 kithara_dsp::sanitize(&mut samples);
@@ -56,7 +59,7 @@ assert_eq!(samples, [0.0, 0.5]);
 
 <tr><td><code>deinterleave_variable</code></td><td>One interleaved slice into planar channels; <code>fast_interleave</code>'s signature for <code>f32</code></td></tr>
 
-<tr><td><code>interleave_channel_major</code></td><td>Every plane of one strided channel-major slice into one interleaved slice, at any channel count without a slice of plane references</td></tr>
+<tr><td><code>interleave_into</code></td><td>A checked planar view into caller-owned interleaved storage, without a slice of plane references</td></tr>
 
 <tr><td><code>deinterleave_channel_major</code></td><td>One interleaved slice into every plane of one strided channel-major slice</td></tr>
 

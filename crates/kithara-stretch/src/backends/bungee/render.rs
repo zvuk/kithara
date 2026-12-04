@@ -1,3 +1,4 @@
+use kithara_dsp::interleave_into;
 use num_traits::ToPrimitive;
 
 use super::{buffer::signal_error, stream::StreamCore};
@@ -77,12 +78,14 @@ impl StreamCore {
                     expected: destination_end,
                 },
             )?;
-            self.output
-                .view()
-                .range(self.output_consumed..self.output_consumed + frames)
-                .map_err(signal_error)?
-                .interleave_into(destination)
-                .map_err(signal_error)?;
+            interleave_into(
+                self.output
+                    .view()
+                    .range(self.output_consumed..self.output_consumed + frames)
+                    .map_err(signal_error)?,
+                destination,
+            )
+            .map_err(signal_error)?;
         }
         self.output_consumed += frames;
         Ok(frames)

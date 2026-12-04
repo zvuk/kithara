@@ -1,8 +1,8 @@
-use std::{num::NonZeroUsize, ops::Range};
+use std::ops::Range;
 
 use kithara_bufpool::{HasPool, PoolRegion, SampleBuffer};
 
-use crate::{AudioSpec, FrameCount, InterleavedView, SignalError};
+use crate::{AudioSpec, FrameCount, SignalError};
 
 /// Pool-backed channel-major samples with independent logical length and stride.
 #[derive(Debug)]
@@ -51,45 +51,6 @@ impl PlanarBuffer {
         &mut self.samples
     }
 
-    /// Append every frame of `source` after the logical end of each channel,
-    /// growing pooled storage when necessary.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SignalError`] when `source` has another channel count or the
-    /// grown storage cannot be represented or reserved; the buffer is then
-    /// unchanged.
-    pub fn append_interleaved(&mut self, source: InterleavedView<'_>) -> Result<(), SignalError> {
-        let channel_count = self.spec.channel_count()?;
-        let source_channels = source.spec().channel_count()?;
-        if source_channels != channel_count {
-            return Err(SignalError::ChannelCount {
-                expected: channel_count.get(),
-                actual: source_channels.get(),
-            });
-        }
-        let start = self.frames.get();
-        let appended = source.frames().get();
-        let end = start
-            .checked_add(appended)
-            .ok_or_else(|| SignalError::SampleCountOverflow {
-                channels: channel_count.get(),
-                frames: appended,
-            })?;
-        self.reserve_frames(FrameCount::new(end))?;
-        if let Some(stride) = NonZeroUsize::new(self.stride.get()) {
-            kithara_dsp::deinterleave_channel_major(
-                source.samples(),
-                channel_count,
-                &mut self.samples,
-                stride,
-                start..end,
-            );
-        }
-        self.frames = FrameCount::new(end);
-        Ok(())
-    }
-
     /// Borrow one logical channel.
     ///
     /// # Errors
@@ -118,6 +79,27 @@ impl PlanarBuffer {
     /// Reset the logical queue while retaining pooled storage and stride.
     pub const fn clear(&mut self) {
         self.frames = FrameCount::new(0);
+    }
+
+    /// Extend the logical frame count and return the appended range.
+    /// All samples are initialized; spare values stay when the stride does not grow.
+    ///
+    /// # Errors
+    ///
+    /// Returns a signal error for size overflow or pool exhaustion.
+    pub fn extend_frames(&mut self, frames: FrameCount) -> Result<Range<usize>, SignalError> {
+        let start = self.frames.get();
+        let channels = self.spec.channel_count()?.get();
+        let end =
+            start
+                .checked_add(frames.get())
+                .ok_or_else(|| SignalError::SampleCountOverflow {
+                    channels,
+                    frames: frames.get(),
+                })?;
+        self.reserve_frames(FrameCount::new(end))?;
+        self.frames = FrameCount::new(end);
+        Ok(start..end)
     }
 
     #[must_use]
@@ -284,38 +266,17 @@ impl<'a> PlanarView<'a> {
         Ok(&self.samples[range])
     }
 
+    /// Borrow each logical channel, including empty channels, in channel order.
+    pub fn channels(self) -> impl ExactSizeIterator<Item = &'a [f32]> {
+        (0..usize::from(self.spec.channels)).map(move |channel| {
+            let start = channel * self.stride.get() + self.start;
+            &self.samples[start..start + self.frames.get()]
+        })
+    }
+
     #[must_use]
     pub const fn frames(&self) -> FrameCount {
         self.frames
-    }
-
-    /// Interleave this view into caller-owned storage.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SignalError`] when the shape is invalid or output is too small.
-    pub fn interleave_into<'out>(
-        &self,
-        output: &'out mut [f32],
-    ) -> Result<InterleavedView<'out>, SignalError> {
-        let required = self.spec.sample_count(self.frames)?.get();
-        if output.len() < required {
-            return Err(SignalError::Capacity {
-                required_samples: required,
-                available_samples: output.len(),
-            });
-        }
-        let output = &mut output[..required];
-        if let Some(stride) = NonZeroUsize::new(self.stride.get()) {
-            kithara_dsp::interleave_channel_major(
-                self.samples,
-                stride,
-                self.start..self.start + self.frames.get(),
-                output,
-                self.spec.channel_count()?,
-            );
-        }
-        InterleavedView::new(output, self.spec, self.frames)
     }
 
     /// Select a relative frame range without allocating channel metadata.
@@ -490,74 +451,6 @@ mod tests {
     }
 
     #[kithara::test]
-    #[case::mono(1)]
-    #[case::stereo(2)]
-    #[case::three_channels(3)]
-    #[case::wide_nine_channels(9)]
-    #[case::wide_twelve_channels(12)]
-    fn appended_frames_extend_every_channel_and_interleave_back(#[case] channels: u16) {
-        let pcm_ramp = pcm_ramp();
-        let negative_pcm_ramp = negative_pcm_ramp();
-        let width = usize::from(channels);
-        let spec = AudioSpec::new(channels, consts::INTERLEAVED_RATE);
-        let pools = pools_with_budget(1_024 * size_of::<f32>());
-        let mut planar =
-            PlanarBuffer::new(&pools, spec, FrameCount::new(2)).expect("planar storage fits");
-        for channel in 0..width {
-            planar
-                .channel_mut(channel)
-                .expect("channel exists")
-                .copy_from_slice(&negative_pcm_ramp[2 * channel..2 * channel + 2]);
-        }
-        let appended = &pcm_ramp[..5 * width];
-
-        planar
-            .append_interleaved(
-                InterleavedView::new(appended, spec, FrameCount::new(5))
-                    .expect("fixture shape is exact"),
-            )
-            .expect("the same channel count appends");
-
-        assert_eq!(planar.frames(), FrameCount::new(7));
-        for channel in 0..width {
-            let mut expected = negative_pcm_ramp[2 * channel..2 * channel + 2].to_vec();
-            expected.extend(appended.iter().skip(channel).step_by(width));
-            assert_eq!(planar.channel(channel).expect("channel exists"), expected);
-        }
-        let mut output = vec![f32::NAN; appended.len()];
-        let written = planar
-            .view()
-            .range(2..7)
-            .expect("appended frames lie inside")
-            .interleave_into(&mut output)
-            .expect("output fits");
-        assert_eq!(written.samples(), appended);
-    }
-
-    #[kithara::test]
-    fn appending_a_foreign_channel_count_leaves_the_buffer_untouched() {
-        let pcm_ramp = pcm_ramp();
-        let pools = pools_with_budget(64 * size_of::<f32>());
-        let mut planar =
-            PlanarBuffer::new(&pools, stereo(), FrameCount::new(1)).expect("planar storage fits");
-        let three = InterleavedView::new(
-            &pcm_ramp[..6],
-            AudioSpec::new(3, consts::INTERLEAVED_RATE),
-            FrameCount::new(2),
-        )
-        .expect("fixture shape is exact");
-
-        assert_eq!(
-            planar.append_interleaved(three),
-            Err(SignalError::ChannelCount {
-                expected: 2,
-                actual: 3,
-            })
-        );
-        assert_eq!(planar.frames(), FrameCount::new(1));
-    }
-
-    #[kithara::test]
     fn exact_budget_growth_is_not_rejected_by_amortization() {
         let exact_samples = 18;
         let pools = pools_with_budget(exact_samples * size_of::<f32>());
@@ -596,18 +489,62 @@ mod tests {
     }
 
     #[kithara::test]
-    fn caller_and_pool_capacity_failures_are_typed() {
-        let region = pools_with_budget(64 * size_of::<f32>());
-        let planar =
-            PlanarBuffer::new(&region, stereo(), FrameCount::new(2)).expect("planar storage fits");
-        assert_eq!(
-            planar.view().interleave_into(&mut [0.0; 3]),
-            Err(SignalError::Capacity {
-                required_samples: 4,
-                available_samples: 3,
-            })
-        );
+    fn logical_channels_preserve_ranged_stride_and_empty_channel_count() {
+        let pools = pools_with_budget(64 * size_of::<f32>());
+        let mut planar = PlanarBuffer::new(&pools, stereo(), FrameCount::new(4)).unwrap();
+        planar
+            .channel_mut(0)
+            .unwrap()
+            .copy_from_slice(&[1.0, 2.0, 3.0, 4.0]);
+        planar
+            .channel_mut(1)
+            .unwrap()
+            .copy_from_slice(&[5.0, 6.0, 7.0, 8.0]);
+        planar.resize_frames(FrameCount::new(3)).unwrap();
+        {
+            let mut channels = planar.view().range(1..3).unwrap().channels();
+            assert_eq!(channels.len(), 2);
+            assert_eq!(channels.next(), Some([2.0, 3.0].as_slice()));
+            assert_eq!(channels.next(), Some([6.0, 7.0].as_slice()));
+            assert_eq!(channels.next(), None);
+        }
 
+        planar.clear();
+        assert_eq!(
+            planar
+                .view()
+                .channels()
+                .map(<[f32]>::len)
+                .collect::<Vec<_>>(),
+            [0, 0]
+        );
+    }
+
+    #[kithara::test]
+    fn extending_frames_preserves_initialized_spare_values_and_returns_the_range() {
+        let pools = pools_with_budget(64 * size_of::<f32>());
+        let mut planar = PlanarBuffer::new(&pools, stereo(), FrameCount::new(4)).unwrap();
+        planar
+            .channel_mut(0)
+            .unwrap()
+            .copy_from_slice(&[1.0, 2.0, 3.0, 4.0]);
+        planar
+            .channel_mut(1)
+            .unwrap()
+            .copy_from_slice(&[5.0, 6.0, 7.0, 8.0]);
+        planar.resize_frames(FrameCount::new(2)).unwrap();
+        assert_eq!(planar.extend_frames(FrameCount::new(2)).unwrap(), 2..4);
+        assert_eq!(planar.channel(0).unwrap(), [1.0, 2.0, 3.0, 4.0]);
+        assert_eq!(planar.channel(1).unwrap(), [5.0, 6.0, 7.0, 8.0]);
+        assert!(matches!(
+            planar.extend_frames(FrameCount::new(usize::MAX)),
+            Err(SignalError::SampleCountOverflow { .. })
+        ));
+        assert_eq!(planar.frames(), FrameCount::new(4));
+    }
+
+    #[kithara::test]
+    fn pool_capacity_failure_is_typed() {
         let exhausted = pools_with_budget(0);
         assert!(matches!(
             PlanarBuffer::new(&exhausted, stereo(), FrameCount::new(2)),

@@ -14,6 +14,7 @@ use kithara_dsp::{
     interp::{Interpolation, interpolate, interpolate_frame, weighted_frames},
     spectrum::{Autocorrelation, Fft, FftLen, prediction_difference},
 };
+use kithara_signal::{AudioSpec, FrameCount, PlanarBuffer};
 use kithara_test_utils::bufpool::pools;
 use num_traits::{AsPrimitive, ToPrimitive};
 use realfft::{RealToComplex, RealToComplexEven};
@@ -219,9 +220,9 @@ fn kernels(c: &mut Criterion) {
         ));
         let planes = vec![vec![0.25_f32; frames]; consts::SIX.get()];
         let planar = planes.concat();
-        let stride = NonZeroUsize::new(frames).expect("bench sizes are non-zero");
         let mut restored = planes.clone();
         for channels in [consts::TWO, consts::SIX] {
+            let input = prepare_planar(&planar[..channels.get() * frames], channels, frames);
             let mut interleaved = vec![0.0_f32; channels.get() * frames];
             group.bench_with_input(
                 BenchmarkId::new(
@@ -265,13 +266,11 @@ fn kernels(c: &mut Criterion) {
                 &frames,
                 |b, _| {
                     b.iter(|| {
-                        kithara_dsp::interleave_channel_major(
-                            std::hint::black_box(&planar[..channels.get() * frames]),
-                            stride,
-                            0..frames,
+                        kithara_dsp::interleave_into(
+                            std::hint::black_box(input.view()),
                             &mut interleaved,
-                            channels,
-                        );
+                        )
+                        .expect("prepared output fits");
                     });
                 },
             );
