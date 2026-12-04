@@ -70,7 +70,7 @@ impl<T> Slots<T> {
         }
     }
 
-    /// The lowest slot no active track holds.
+    /// The lowest slot no active or staged track holds.
     pub(super) fn free_slot(&self) -> Option<Slot> {
         (0..self.capacity)
             .find(|index| {
@@ -81,24 +81,37 @@ impl<T> Slots<T> {
             .map(Slot::new)
     }
 
-    /// The track to evict for a new one: the quietest by the mixer's last
-    /// gain among those `evictable` allows; a fade nearer its end is quieter.
+    /// Prefer a slot held only by staged leaving receivers, then the quietest
+    /// evictable active receiver by gain; a fade nearer its end is quieter.
     pub(super) fn quietest(
         &self,
         deck: &DeckSnapshot,
         evictable: impl Fn(&Active<T>) -> bool,
     ) -> Option<usize> {
-        self.active
-            .iter()
+        self.iter()
             .enumerate()
+            .filter(|(index, candidate)| {
+                !self.is_replacement(*index)
+                    || (candidate.role == Role::Leaving
+                        && self
+                            .active
+                            .iter()
+                            .all(|active| active.slot != candidate.slot))
+            })
             .filter(|(_, active)| evictable(active))
-            .min_by(|(_, first), (_, second)| {
-                match (self.fade_end(first.slot), self.fade_end(second.slot)) {
-                    (Some(first), Some(second)) => first.cmp(&second),
-                    (Some(_), None) => std::cmp::Ordering::Less,
-                    (None, Some(_)) => std::cmp::Ordering::Greater,
-                    (None, None) => gain(deck, first.slot).total_cmp(&gain(deck, second.slot)),
-                }
+            .min_by(|(first_index, first), (second_index, second)| {
+                self.is_replacement(*second_index)
+                    .cmp(&self.is_replacement(*first_index))
+                    .then_with(
+                        || match (self.fade_end(first.slot), self.fade_end(second.slot)) {
+                            (Some(first), Some(second)) => first.cmp(&second),
+                            (Some(_), None) => std::cmp::Ordering::Less,
+                            (None, Some(_)) => std::cmp::Ordering::Greater,
+                            (None, None) => {
+                                gain(deck, first.slot).total_cmp(&gain(deck, second.slot))
+                            }
+                        },
+                    )
             })
             .map(|(index, _)| index)
     }
@@ -299,5 +312,23 @@ mod tests {
         });
 
         assert_eq!(victim, Some(1));
+    }
+    #[kithara::test]
+    #[case::only_leaving(false)]
+    #[case::current_elsewhere(true)]
+    fn a_staged_leaving_only_slot_is_preferred_to_an_active_receiver(#[case] current: bool) {
+        let mut slots = Slots::new(if current { 2 } else { 1 });
+        if current {
+            slots.push(active(1, Role::Current));
+        }
+        slots.stage(active(0, Role::Leaving));
+        assert_eq!(slots.free_slot(), None);
+        let victim = slots
+            .quietest(&deck(&[1.0, 0.0]), |_| true)
+            .and_then(|index| slots.get(index));
+        assert_eq!(
+            victim.map(|active| (active.slot, active.role)),
+            Some((Slot::new(0), Role::Leaving))
+        );
     }
 }

@@ -1,4 +1,4 @@
-use std::num::NonZeroUsize;
+use std::{num::NonZeroUsize, ops::ControlFlow};
 
 use kithara_command::Target;
 
@@ -38,6 +38,19 @@ impl TrackSlots {
         };
         *entry = Some(track);
         None
+    }
+
+    /// Seats the receiver, continuing with the previous occupant.
+    /// Breaks with the input when `slot` lies outside the deck.
+    pub(crate) fn replace(
+        &mut self,
+        slot: Slot,
+        track: PlayerTrack,
+    ) -> ControlFlow<PlayerTrack, Option<PlayerTrack>> {
+        let Some(entry) = self.slots.get_mut(slot.index()) else {
+            return ControlFlow::Break(track);
+        };
+        ControlFlow::Continue(entry.replace(track))
     }
 
     /// Take the track out of `slot`.

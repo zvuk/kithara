@@ -4748,3 +4748,190 @@ async fn a_seated_paused_replacement_owns_its_slot_until_its_receipt(
     ));
     rig.finish().await;
 }
+
+#[kithara::test(tokio)]
+#[case::paused(false)]
+#[case::playing(true)]
+async fn an_applied_cancelled_seat_releases_before_the_next_selection_enters(
+    #[by_ref] worker_owner: &WorkerOwner,
+    #[case] playing: bool,
+) {
+    let config = DeckMixerConfig::builder()
+        .slots(std::num::NonZeroUsize::new(1).expect("one shared slot"))
+        .build();
+    let mut rig = HandoverRig::playing_with_config(
+        &worker_owner.0,
+        ["item-1.wav", "item-2.wav", "item-3.wav"],
+        config,
+    )
+    .await;
+    rig.queue.current = None;
+    rig.queue.active.get_mut(0).expect("previous receiver").role = Role::Outgoing;
+    rig.select(1, Transition::None)
+        .expect("select the paused receiver");
+    rig.apply(QueueCommand::Pause { at: When::Next })
+        .expect("keep the selection paused");
+    rig.load(1, 50.0).await;
+    let pending = rig.queue.target.expect("paused target").continued;
+    assert!(
+        matches!(pending, Some(crate::queue::types::Continuation::Seat(_))),
+        "seat submitted: {pending:?}"
+    );
+    let receipts = rig
+        .deck
+        .block(SessionFrame::new(128), 0.0)
+        .expect("apply paused seat without routing its receipt");
+    rig.select(2, Transition::None)
+        .expect("accept the successor");
+    if !playing {
+        rig.apply(QueueCommand::Pause { at: When::Next })
+            .expect("paused successor");
+    }
+    rig.load(2, 60.0).await;
+    assert_eq!(
+        rig.queue.target.expect("accepted successor retained").to,
+        rig.ids[2]
+    );
+    assert!(
+        rig.queue.target.is_some_and(|target| !matches!(
+            target.continued,
+            Some(crate::queue::types::Continuation::Seat(_))
+        )),
+        "do not seat across a receiver's unfinished release"
+    );
+    rig.settle(receipts);
+    rig.on_pass(SessionFrame::new(192), |queue, out| {
+        Player::tick(queue, SessionFrame::new(192), out);
+    });
+    for at in [192, 320, 448] {
+        let receipts = rig
+            .deck
+            .block(SessionFrame::new(at), 0.0)
+            .expect("release then successor");
+        assert!(
+            receipts
+                .iter()
+                .all(|receipt| matches!(receipt.outcome(), Outcome::Applied { .. })),
+            "ordered receipts: {receipts:?}"
+        );
+        rig.settle(receipts);
+        rig.on_pass(SessionFrame::new(at), |queue, out| {
+            Player::tick(queue, SessionFrame::new(at), out);
+        });
+    }
+    assert_eq!(rig.queue.current, Some(rig.ids[2]));
+    assert!(rig.queue.target.is_none());
+    assert_eq!(rig.deck.mixer.held(Slot::new(0)), Some(rig.ids[2]));
+    rig.finish().await;
+}
+
+#[kithara::test(tokio)]
+#[case::only_leaving(1)]
+#[case::current_elsewhere(2)]
+async fn a_selection_after_cancelled_seat_receipt_keeps_the_staged_slot(
+    #[by_ref] worker_owner: &WorkerOwner,
+    #[case] slots: usize,
+) {
+    let config = DeckMixerConfig::builder()
+        .slots(std::num::NonZeroUsize::new(slots).expect("shared slots"))
+        .build();
+    let mut rig = HandoverRig::playing_with_config(
+        &worker_owner.0,
+        ["item-1.wav", "item-2.wav", "item-3.wav"],
+        config,
+    )
+    .await;
+    let current = rig.ids[0];
+    let cancelled_index = if slots == 1 {
+        rig.queue.current = None;
+        rig.queue.active.get_mut(0).expect("previous receiver").role = Role::Outgoing;
+        1
+    } else {
+        rig.arm(1).await;
+        rig.queue.deck.mixer.slots[0].gain = 1.0;
+        rig.queue.deck.mixer.slots[1].gain = 0.0;
+        2
+    };
+    rig.select(cancelled_index, Transition::None)
+        .expect("select the paused receiver");
+    rig.queue
+        .target
+        .as_mut()
+        .expect("target")
+        .set_playing(false);
+    rig.load(cancelled_index, 50.0).await;
+    let cancelled = rig.ids[cancelled_index];
+    let slot = rig.slot(cancelled_index);
+    assert_eq!(
+        usize::from(slot.get()),
+        slots - 1,
+        "the paused seat replaces the non-current receiver"
+    );
+    let receipts = rig
+        .deck
+        .block(SessionFrame::new(128), 0.0)
+        .expect("apply paused seat");
+    rig.apply(QueueCommand::Remove(cancelled))
+        .expect("cancel without releasing another current slot");
+    rig.settle(receipts);
+    let leaving = rig
+        .queue
+        .active
+        .position(|active| active.item == cancelled)
+        .expect("cancelled receiver awaits detach");
+    assert!(rig.queue.active.is_replacement(leaving));
+    assert_eq!(
+        rig.queue
+            .active
+            .get(leaving)
+            .expect("leaving receiver")
+            .role,
+        Role::Leaving
+    );
+    assert_eq!(rig.deck.mixer.held(slot), Some(cancelled));
+    rig.ids[1] = TrackId::allocate();
+    let successor = rig.ids[1];
+    rig.select(1, Transition::None)
+        .expect("a staged leaving-only slot remains selectable");
+    assert_eq!(
+        rig.slot(1),
+        slot,
+        "do not evict a current receiver on another slot"
+    );
+    if slots == 2 {
+        assert_eq!(rig.queue.current, Some(current));
+        assert!(matches!(
+            rig.queue
+                .current_track()
+                .expect("current receiver survives preparation")
+                .snapshot()
+                .as_ref()
+                .status,
+            PlayingStatus::Playing { .. }
+        ));
+    }
+    rig.load(1, 60.0).await;
+    rig.on_pass(SessionFrame::new(192), |queue, out| {
+        Player::tick(queue, SessionFrame::new(192), out);
+    });
+    for at in [192, 320, 448] {
+        let receipts = rig
+            .deck
+            .block(SessionFrame::new(at), 0.0)
+            .expect("release then successor");
+        assert!(
+            receipts
+                .iter()
+                .all(|receipt| matches!(receipt.outcome(), Outcome::Applied { .. })),
+            "ordered receipts: {receipts:?}"
+        );
+        rig.settle(receipts);
+        rig.on_pass(SessionFrame::new(at), |queue, out| {
+            Player::tick(queue, SessionFrame::new(at), out);
+        });
+    }
+    assert_eq!(rig.queue.current, Some(successor));
+    assert!(rig.queue.target.is_none());
+    assert_eq!(rig.deck.mixer.held(slot), Some(successor));
+    rig.finish().await;
+}

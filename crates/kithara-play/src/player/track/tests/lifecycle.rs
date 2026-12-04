@@ -1,3 +1,5 @@
+use kithara_command::Target;
+
 use super::*;
 
 /// What a track publishes about its lane and its place on the deck.
@@ -174,6 +176,143 @@ async fn a_track_loaded_off_the_deck_publishes_its_seat_once_seated() {
             ..seating
         }
     );
+}
+
+#[kithara::test]
+#[case::committed(false)]
+#[case::aborted_then_committed(true)]
+async fn a_reserved_track_can_join_a_timed_start_in_a_vacated_slot(#[case] abort: bool) {
+    let mut rig = rig();
+    let mut track = track(A);
+    track.seat = Seat::Unseated;
+    load(&mut track, &mut rig, Position::ZERO);
+    open(&mut track, &mut rig).await;
+    assert_eq!(track.status(), TrackStatus::Loaded);
+    assert!(!track.attached());
+    let at = When::At(frame(128));
+
+    if abort {
+        let aborted = rig
+            .with_outbox(|out| {
+                assert_eq!(
+                    out.pass().expect("observed deck").deck.slots[B.index()].state,
+                    SlotState::Empty
+                );
+                out.together_owned(at, |out| {
+                    track.apply(TrackCommand::Seat { slot: B, at }, out)?;
+                    Err::<(), _>(PlayError::Full("deck"))
+                })
+            })
+            .expect("live scope");
+        let Err((error, mut parts)) = aborted else {
+            panic!("the caller aborts the staged seat");
+        };
+        assert!(matches!(error, PlayError::Full("deck")));
+        track.finish_group(Err(&mut parts));
+        assert_eq!(track.status(), TrackStatus::Loaded);
+        assert!(!track.attached());
+        assert!(
+            track
+                .loading
+                .as_ref()
+                .is_some_and(|loading| loading.opened.is_some()),
+            "an aborted timed attachment returns the same prepared PCM to its owner"
+        );
+    }
+
+    let group = rig
+        .with_outbox(|out| {
+            assert_eq!(
+                out.pass().expect("observed deck").deck.slots[B.index()].state,
+                SlotState::Empty
+            );
+            out.together_owned(at, |out| {
+                track.apply(TrackCommand::Seat { slot: B, at }, out)?;
+                track.apply(
+                    TrackCommand::Fade {
+                        at,
+                        settings: CrossfadeSettings::default(),
+                        dir: FadeDir::In,
+                    },
+                    out,
+                )?;
+                Ok(())
+            })
+        })
+        .expect("live scope");
+    let seq = match group {
+        Ok(((), Some(seq))) => {
+            track.finish_group(Ok(seq));
+            seq
+        }
+        Ok(((), None)) => panic!("the grouped attachment has a receipt"),
+        Err((error, mut parts)) => {
+            track.finish_group(Err(&mut parts));
+            panic!("timed attachment: {error}");
+        }
+    };
+    assert_eq!(
+        track.seat.attaching().expect("staged attachment").caller,
+        seq
+    );
+    let mut receipts = rig.block(frame(128), 0.0);
+    let applied = receipts
+        .iter()
+        .find(|receipt| receipt.seq == seq)
+        .expect("timed attachment receipt");
+    assert!(matches!(applied.outcome, Outcome::Applied { at, .. } if at == frame(128)));
+    assert_eq!(rig.mixer.held(B), Some(track.item));
+    assert!(rig.mixer.receiver(B).is_some());
+    settle(&mut track, &mut rig, &mut receipts);
+    assert!(track.attached());
+    assert_eq!(track.status(), TrackStatus::Playing { since: frame(128) });
+}
+
+#[kithara::test]
+async fn a_full_timed_seat_keeps_prepared_pcm_for_the_next_seat() {
+    let mut rig = rig();
+    let mut track = track(A);
+    track.seat = Seat::Unseated;
+    load(&mut track, &mut rig, Position::ZERO);
+    open(&mut track, &mut rig).await;
+    let refused = rig
+        .with_outbox(|out| {
+            let available = out.deck_available();
+            assert!(available > 0);
+            for _ in 0..available {
+                out.deck(
+                    When::At(frame(128)),
+                    vec![DeckPart::Clock {
+                        slot: B,
+                        clock: track.clock,
+                    }],
+                )
+                .expect("fill the deck command queue");
+            }
+            assert_eq!(out.deck_available(), 0);
+            track.seat_at(B, When::At(frame(128)), out)
+        })
+        .expect("live scope");
+    assert!(matches!(refused, Err(PlayError::Full(_))), "{refused:?}");
+    assert!(!track.attached());
+    assert!(
+        track
+            .loading
+            .as_ref()
+            .is_some_and(|loading| loading.opened.is_some())
+    );
+    rig.block(frame(128), 0.0);
+    let sent = rig
+        .with_outbox(|out| track.seat_at(B, When::At(frame(256)), out))
+        .expect("live scope")
+        .expect("valid timed seat")
+        .expect("attachment receipt");
+    let mut receipts = rig.block(frame(256), 0.0);
+    assert!(receipts.iter().any(|receipt| receipt.seq == sent
+        && matches!(receipt.outcome, Outcome::Applied { at, .. } if at == frame(256))));
+    settle(&mut track, &mut rig, &mut receipts);
+    assert_eq!(rig.mixer.held(B), Some(track.item));
+    assert!(track.attached());
 }
 
 #[kithara::test]

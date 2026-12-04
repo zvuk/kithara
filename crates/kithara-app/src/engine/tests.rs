@@ -178,11 +178,11 @@ impl RenderSink for Capture {
 }
 
 /// Host output the engine loop rendered.
-struct Rendered {
+pub(super) struct Rendered {
     /// The first session frame.
     start: i64,
     /// Interleaved samples.
-    pcm: Vec<f32>,
+    pub(super) pcm: Vec<f32>,
 }
 
 /// A rig with SYNC pressed on deck A, and the task serving its analysis.
@@ -192,7 +192,7 @@ struct Synced<T> {
 }
 
 /// Renders `length` of host output as the engine loop would.
-fn capture(rig: &mut Rig, length: Duration) -> Rendered {
+pub(super) fn capture(rig: &mut Rig, length: Duration) -> Rendered {
     let start = rig.rendered_frames;
     let end = start + frames(rig, length);
     let mut sink = Capture::default();
