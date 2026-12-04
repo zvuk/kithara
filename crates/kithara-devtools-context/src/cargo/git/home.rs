@@ -175,8 +175,7 @@ fn clone_source(source: &Path, target: &Path, reference: Option<&Path>) -> Resul
         "clone",
         "--quiet",
         "--mirror",
-        "--local",
-        "--no-hardlinks",
+        "--no-local",
         "--dissociate",
     ]);
     if let Some(reference) = reference.filter(|path| !path.join("shallow").is_file()) {
@@ -803,6 +802,391 @@ mod tests {
     }
 
     #[test]
+    fn omitted_shallow_pin_is_fetched_with_its_boundary() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let original = source_fixture(root.path())?;
+        let revision = run_git(&original, &["rev-parse", "HEAD"])?;
+        let tree = run_git(&original, &["rev-parse", "HEAD^{tree}"])?;
+        let other = run_git(
+            &original,
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "commit-tree",
+                &tree,
+                "-m",
+                "advertised shallow root",
+            ],
+        )?;
+        run_git(&original, &["update-ref", "refs/heads/advertised", &other])?;
+        let source = root.path().join("checkout");
+        fs::create_dir(&source)?;
+        run_git(&source, &["init", "--quiet"])?;
+        let source_url =
+            Url::from_file_path(&original).map_err(|()| anyhow::anyhow!("source URL"))?;
+        run_git(
+            &source,
+            &[
+                "fetch",
+                "--quiet",
+                "--depth=1",
+                source_url.as_str(),
+                &revision,
+            ],
+        )?;
+        run_git(
+            &source,
+            &[
+                "fetch",
+                "--quiet",
+                "--depth=1",
+                source_url.as_str(),
+                &format!("{other}:refs/heads/advertised"),
+            ],
+        )?;
+        run_git(&source, &["checkout", "--quiet", "--detach", "FETCH_HEAD"])?;
+        let mirror = root.path().join("advertised-mirror");
+        clone_source(&source, &mirror, None)?;
+        assert!(
+            commit(&mirror, &revision)?.is_none(),
+            "clone must omit the requested pin"
+        );
+        assert!(
+            !fs::read_to_string(mirror.join("shallow"))?
+                .lines()
+                .any(|line| line == revision)
+        );
+
+        let url = Url::parse("https://example.invalid/reference.git")?;
+        let home = isolated_git_home(&root.path().join("shared"), || Ok(()))?;
+        home.seed_source(&url, &revision, &source)?;
+        let database = home.path().join("git/db").join(source_ident(&url)?);
+        assert!(
+            fs::read_to_string(database.join("shallow"))?
+                .lines()
+                .any(|line| line == revision)
+        );
+        assert_eq!(
+            run_git(
+                &database,
+                &["rev-parse", &format!("refs/commit/{revision}")]
+            )?,
+            revision
+        );
+        let project = source_consumer(root.path(), &url, &revision)?;
+        let output = lock_git_fixture(&project, home.path(), true)?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    fn linked_repository(
+        root: &Path,
+        source: &Path,
+        kind: &str,
+    ) -> Result<(PathBuf, Vec<PathBuf>)> {
+        fs::create_dir_all(root)?;
+        let git_dir = PathBuf::from(run_git(source, &["rev-parse", "--absolute-git-dir"])?);
+        let mut stores = vec![git_dir.clone()];
+        let mut access = source.to_path_buf();
+        match kind {
+            "objects" | "object-entry" => {
+                let objects = git_dir.join("objects");
+                let entry = if kind == "objects" {
+                    objects
+                } else {
+                    run_git(source, &["repack", "-a", "-d"])?;
+                    objects.join("pack")
+                };
+                let moved = root.join("object-store");
+                fs::rename(&entry, &moved)?;
+                std::os::unix::fs::symlink(&moved, &entry)?;
+                stores.push(moved);
+            }
+            "checkout" => {
+                access = root.join("linked-checkout");
+                std::os::unix::fs::symlink(source, &access)?;
+            }
+            "git" => {
+                let moved = root.join("git-metadata");
+                fs::rename(&git_dir, &moved)?;
+                std::os::unix::fs::symlink(&moved, &git_dir)?;
+                stores[0] = moved;
+            }
+            _ => anyhow::bail!("unknown repository link layout"),
+        }
+        Ok((access, stores))
+    }
+
+    #[cfg(unix)]
+    fn assert_linked_source_seed(source_kind: &str, reference_kind: Option<&str>) -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let source = source_fixture(root.path())?;
+        let revision = run_git(&source, &["rev-parse", "HEAD"])?;
+        let (source, mut stores) =
+            linked_repository(&root.path().join("source-links"), &source, source_kind)?;
+        let reference = if let Some(kind) = reference_kind {
+            let reference = root.path().join("reference");
+            require_git(
+                git()
+                    .args(["clone", "--quiet", "--no-local"])
+                    .arg(&source)
+                    .arg(&reference)
+                    .output()?,
+            )?;
+            let (reference, reference_stores) =
+                linked_repository(&root.path().join("reference-links"), &reference, kind)?;
+            stores.extend(reference_stores);
+            Some(reference)
+        } else {
+            None
+        };
+        let before = stores
+            .iter()
+            .map(|path| git_snapshot(path))
+            .collect::<Result<Vec<_>>>()?;
+        let url = Url::parse("https://example.invalid/reference.git")?;
+        let home = isolated_git_home(&root.path().join("shared"), || Ok(()))?;
+        let database = home.path().join("git/db").join(source_ident(&url)?);
+        clone_source(&source, &database, reference.as_deref())?;
+        assert_eq!(
+            stores
+                .iter()
+                .map(|path| git_snapshot(path))
+                .collect::<Result<Vec<_>>>()?,
+            before
+        );
+        for path in stores {
+            fs::remove_dir_all(path)?;
+        }
+        let project = source_consumer(root.path(), &url, &revision)?;
+        let output = lock_git_fixture(&project, home.path(), true)?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_source_layouts_seed_offline() -> Result<()> {
+        for kind in ["objects", "object-entry", "checkout", "git"] {
+            assert_linked_source_seed(kind, None)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_reference_combinations_seed_offline() -> Result<()> {
+        for (source, reference) in [
+            ("objects", "objects"),
+            ("object-entry", "object-entry"),
+            ("git", "checkout"),
+            ("checkout", "git"),
+        ] {
+            assert_linked_source_seed(source, Some(reference))?;
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_shared_databases_do_not_block_other_sources() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let source = source_fixture(root.path())?;
+        let revision = run_git(&source, &["rev-parse", "HEAD"])?;
+        let shared = root.path().join("shared");
+        let cached = cache_source(
+            &source,
+            &shared,
+            &Url::parse("https://example.invalid/unrelated.git")?,
+        )?;
+        let physical = root.path().join("cached-database");
+        fs::rename(&cached, &physical)?;
+        std::os::unix::fs::symlink(&physical, &cached)?;
+        let (_, stores) =
+            linked_repository(&root.path().join("cached-links"), &physical, "objects")?;
+        let before = git_snapshot(&shared.join("git"))?;
+        let store_before = stores
+            .iter()
+            .map(|path| git_snapshot(path))
+            .collect::<Result<Vec<_>>>()?;
+        let home = isolated_git_home(&shared, || Ok(()))?;
+        let url = Url::parse("https://example.invalid/reference.git")?;
+        home.seed_source(&url, &revision, &source)?;
+        let project = source_consumer(root.path(), &url, &revision)?;
+        let output = lock_git_fixture(&project, home.path(), true)?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(git_snapshot(&shared.join("git"))?, before);
+        assert_eq!(
+            stores
+                .iter()
+                .map(|path| git_snapshot(path))
+                .collect::<Result<Vec<_>>>()?,
+            store_before
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_seeds_support_full_shallow_full_transitions() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let source = source_fixture(root.path())?;
+        let shallow = checkout_layout(root.path(), &source, "shallow")?;
+        let revision = run_git(&source, &["rev-parse", "HEAD"])?;
+        let url = Url::parse("https://example.invalid/reference.git")?;
+        let home = isolated_git_home(&root.path().join("shared"), || Ok(()))?;
+        for (checkout, is_shallow) in [(&source, false), (&shallow, true), (&source, false)] {
+            assert_eq!(
+                run_git(checkout, &["rev-parse", "--is-shallow-repository"])?,
+                is_shallow.to_string()
+            );
+            home.seed_source(&url, &revision, checkout)?;
+            let database = home.path().join("git/db").join(source_ident(&url)?);
+            if !is_shallow {
+                assert_eq!(
+                    run_git(&database, &["rev-parse", "--is-shallow-repository"])?,
+                    "false"
+                );
+            }
+            run_git(&database, &["fsck", "--full", "--no-reflogs"])?;
+            assert_eq!(
+                run_git(&database, &["show", &format!("{revision}:lib.rs")])?,
+                "pub fn source() {}"
+            );
+            assert_eq!(
+                commit(&database, &revision)?.as_deref(),
+                Some(revision.as_str())
+            );
+        }
+        let project = source_consumer(root.path(), &url, &revision)?;
+        let output = lock_git_fixture(&project, home.path(), true)?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(())
+    }
+
+    fn export_state(home: &GitHome) -> Result<BTreeMap<PathBuf, Vec<String>>> {
+        let mut repositories = directories(&home.path().join("git/db"))?;
+        for group in directories(&home.path().join("git/checkouts"))? {
+            repositories.extend(directories(&group)?);
+        }
+        let queries: [&[&str]; 4] = [
+            &["rev-parse", "HEAD"],
+            &["for-each-ref", "--format=%(refname) %(objectname)"],
+            &["config", "--local", "--list"],
+            &["ls-tree", "-r", "HEAD"],
+        ];
+        repositories
+            .into_iter()
+            .map(|repository| {
+                let values = queries
+                    .iter()
+                    .map(|args| run_git(&repository, args))
+                    .collect::<Result<Vec<_>>>()?;
+                Ok((repository.strip_prefix(home.path())?.to_path_buf(), values))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn repeated_warm_preparation_and_export_are_idempotent() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let source = source_fixture(root.path())?;
+        let revision = run_git(&source, &["rev-parse", "HEAD"])?;
+        let shared = root.path().join("shared");
+        let url = Url::parse("https://example.invalid/reference.git")?;
+        cache_source(&source, &shared, &url)?;
+        let before = git_snapshot(&shared.join("git"))?;
+        let mut previous = None;
+        for index in 0..2 {
+            let worker = root.path().join(format!("preparation-{index}"));
+            fs::create_dir(&worker)?;
+            let home = isolated_git_home(&shared, || Ok(()))?;
+            home.seed_source(&url, &revision, &source)?;
+            let project = source_consumer(&worker, &url, &revision)?;
+            let output = lock_git_fixture(&project, home.path(), true)?;
+            ensure!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            home.materialize(|command| Ok(command.output()?))?;
+            let first = export_state(&home)?;
+            home.materialize(|command| Ok(command.output()?))?;
+            assert_eq!(export_state(&home)?, first);
+            if let Some(previous) = previous {
+                assert_eq!(first, previous);
+            }
+            previous = Some(first);
+        }
+        assert_eq!(git_snapshot(&shared.join("git"))?, before);
+        Ok(())
+    }
+
+    #[test]
+    fn simultaneous_preparations_share_only_immutable_cache_inputs() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let source = source_fixture(root.path())?;
+        let revision = run_git(&source, &["rev-parse", "HEAD"])?;
+        let shared = root.path().join("shared");
+        let url = Url::parse("https://example.invalid/reference.git")?;
+        cache_source(&source, &shared, &url)?;
+        let before = git_snapshot(&shared.join("git"))?;
+        let workers = (0..4)
+            .map(|index| {
+                let directory = root.path().join(format!("worker-{index}"));
+                fs::create_dir(&directory)?;
+                Ok(directory)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let start = std::sync::Barrier::new(workers.len());
+        std::thread::scope(|scope| -> Result<()> {
+            let mut handles = Vec::new();
+            for worker in &workers {
+                handles.push(scope.spawn(|| -> Result<()> {
+                    start.wait();
+                    let home = isolated_git_home(&shared, || Ok(()))?;
+                    home.seed_source(&url, &revision, &source)?;
+                    let project = source_consumer(worker, &url, &revision)?;
+                    let output = lock_git_fixture(&project, home.path(), true)?;
+                    ensure!(
+                        output.status.success(),
+                        "{}",
+                        String::from_utf8_lossy(&output.stderr)
+                    );
+                    home.materialize(|command| Ok(command.output()?))?;
+                    let states = export_state(&home)?;
+                    assert!(!states.is_empty());
+                    Ok(())
+                }));
+            }
+            for handle in handles {
+                handle.join().expect("preparation worker panicked")?;
+            }
+            Ok(())
+        })?;
+        assert_eq!(git_snapshot(&shared.join("git"))?, before);
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "invoked by the local fetch protocol parent"]
     fn local_fetch_protocol_child() -> Result<()> {
         warm_source_references_retain_unadvertised_pins_without_external_objects()
@@ -1117,7 +1501,7 @@ mod tests {
         Ok(())
     }
 
-    type GitSnapshot = BTreeMap<PathBuf, (Vec<u8>, SystemTime)>;
+    type GitSnapshot = BTreeMap<PathBuf, (fs::FileType, Vec<u8>, SystemTime)>;
 
     fn git_snapshot(root: &Path) -> Result<GitSnapshot> {
         let mut files = BTreeMap::new();
@@ -1125,12 +1509,21 @@ mod tests {
         while let Some(directory) = directories.pop() {
             for entry in fs::read_dir(directory)? {
                 let entry = entry?;
-                if entry.file_type()?.is_dir() {
+                let kind = entry.file_type()?;
+                if kind.is_dir() {
                     directories.push(entry.path());
                 } else {
+                    let bytes = if kind.is_symlink() {
+                        fs::read_link(entry.path())?
+                            .as_os_str()
+                            .as_encoded_bytes()
+                            .to_vec()
+                    } else {
+                        fs::read(entry.path())?
+                    };
                     files.insert(
                         entry.path().strip_prefix(root)?.to_path_buf(),
-                        (fs::read(entry.path())?, entry.metadata()?.modified()?),
+                        (kind, bytes, entry.metadata()?.modified()?),
                     );
                 }
             }
