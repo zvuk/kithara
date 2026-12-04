@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use kithara_platform::{CancelToken, sync::Arc};
+use kithara_platform::{CancelToken, sync::Arc, time::timeout, tokio};
 use kithara_test_utils::kithara;
 
 #[kithara::test(tokio, timeout(Duration::from_secs(5)))]
@@ -27,7 +27,7 @@ async fn select_cancel_branch_is_cancel_safe() {
     }
 
     master.cancel();
-    tokio::time::timeout(Duration::from_secs(2), token.cancelled())
+    timeout(Duration::from_secs(2), token.cancelled())
         .await
         .expect("cancelled() must resolve after the master cancel");
 }
@@ -50,7 +50,7 @@ async fn recreate_cancelled_in_loop_does_not_leak_slots() {
     }
 
     master.cancel();
-    tokio::time::timeout(Duration::from_secs(2), token.cancelled())
+    timeout(Duration::from_secs(2), token.cancelled())
         .await
         .expect("cancelled() must still resolve after slot churn");
 }
@@ -78,7 +78,7 @@ async fn late_task_registration_after_fire_resolves() {
     // must resolve, not park forever (the fired latch on the task path).
     let token = CancelToken::never();
     token.cancel();
-    tokio::time::timeout(Duration::from_secs(2), token.cancelled())
+    timeout(Duration::from_secs(2), token.cancelled())
         .await
         .expect("cancelled() first polled post-cancel must resolve");
 }
@@ -90,7 +90,7 @@ async fn flag_visible_after_cancelled_resolves() {
     let master = CancelToken::root();
     let token = master.child();
     let t = token.clone();
-    let handle = tokio::spawn(async move {
+    let handle = tokio::task::spawn(async move {
         t.cancelled().await;
         t.is_cancelled()
     });
@@ -98,7 +98,7 @@ async fn flag_visible_after_cancelled_resolves() {
 
     master.cancel();
 
-    let seen = tokio::time::timeout(Duration::from_secs(2), handle)
+    let seen = timeout(Duration::from_secs(2), handle)
         .await
         .expect("cancelled() must resolve")
         .expect("task must not panic");

@@ -223,7 +223,7 @@ impl<T: AtomicPrimitive + fmt::Debug, R: ReadOrder, W: WriteOrder> fmt::Debug
 /// Floating-point atomic value using relaxed loads and stores.
 pub type RelaxedAtomicF32 = AtomicValue<f32, Relaxed, Relaxed>;
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use kithara_test_utils::kithara;
 

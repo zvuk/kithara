@@ -1,6 +1,10 @@
-use kithara_test_utils::{kithara, test::usdt};
+use kithara_test_utils::kithara;
+#[cfg(not(target_arch = "wasm32"))]
+use kithara_test_utils::test::usdt;
 
-use super::{LaneError, SerialLane};
+#[cfg(not(target_arch = "wasm32"))]
+use super::LaneError;
+use super::SerialLane;
 use crate::{
     sync::{Arc, Condvar, Mutex},
     time::Duration,
@@ -161,6 +165,7 @@ async fn queued_jobs_run_after_the_last_handle_and_task_are_dropped() {
     assert_eq!(*order.lock(), [1, 2]);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[kithara::test(native, tokio, timeout(Duration::from_secs(10)))]
 async fn an_idle_lane_accepts_jobs_from_a_non_runtime_thread() {
     let lane = SerialLane::default();

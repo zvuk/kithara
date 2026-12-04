@@ -200,7 +200,9 @@ mod tests {
         tokio::task,
     };
     use kithara_stream::{ActivityWriter, AudioCodec, ContainerFormat, PlayheadState};
-    use kithara_test_utils::{kithara, test::usdt};
+    use kithara_test_utils::kithara;
+    #[cfg(not(target_arch = "wasm32"))]
+    use kithara_test_utils::test::usdt;
     use unimock::{MockFn, Unimock, matching};
 
     use super::*;
@@ -410,6 +412,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[kithara::test(tokio, native, timeout(Duration::from_secs(10)))]
     async fn teardown_releases_an_uncollected_acquisition_outside_tokio() {
         let trace = usdt::scope();
