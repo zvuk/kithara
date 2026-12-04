@@ -403,10 +403,10 @@ mod tests {
         let pins: toml::Value =
             toml::from_str(&fs::read_to_string(repo.join(".config/ci-pins.toml")).unwrap())
                 .unwrap();
-        let stable = pins["stable_toolchain"].as_str().unwrap();
         let nightly = pins["nightly_toolchain"].as_str().unwrap();
         let checkout = tempfile::tempdir().unwrap();
         let root = checkout.path();
+        let stable = crate::testing::active_toolchain(root);
         fs::create_dir(root.join("src")).unwrap();
         fs::write(root.join("src/lib.rs"), "pub fn subject() {}\n").unwrap();
         fs::write(
@@ -419,9 +419,12 @@ mod tests {
             "version = 4\n[[package]]\nname = \"subject\"\nversion = \"0.1.0\"\n",
         )
         .unwrap();
+        let cargo_home = root.join("cargo-home");
+        fs::create_dir(&cargo_home).unwrap();
         let lane = ResolvedLane {
             env: BTreeMap::from([
-                ("RUSTUP_TOOLCHAIN".to_owned(), stable.to_owned()),
+                ("RUSTUP_TOOLCHAIN".to_owned(), stable.clone()),
+                ("CARGO_HOME".to_owned(), cargo_home.display().to_string()),
                 (
                     "CARGO_TARGET_DIR".to_owned(),
                     root.join("target").display().to_string(),
@@ -444,7 +447,7 @@ mod tests {
         };
         let graph_cargo = pinned_cargo(nightly, &query.lane().env).unwrap();
         let graph = query.graph(root, &graph_cargo, &[]).unwrap();
-        let native_cargo = pinned_cargo(stable, &query.lane().env).unwrap();
+        let native_cargo = pinned_cargo(&stable, &query.lane().env).unwrap();
         let artifact = query
             .cargo_build(root, &native_cargo, &[])
             .arg("--message-format=json")
