@@ -484,8 +484,7 @@ impl AudioPlayer {
     /// Returns a JS error for a non-finite rate or failed worker admission.
     #[wasm_bindgen(js_name = setPlayingRate)]
     pub fn set_playing_rate_js(&self, rate: f32) -> Result<(), JsValue> {
-        self.inner
-            .set_playing_rate(rate)
+        self.set_playing_rate(rate)
             .map_err(|error| JsValue::from_str(&error.to_string()))
     }
 

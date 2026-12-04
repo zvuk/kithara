@@ -110,9 +110,36 @@ impl NativeInner {
             .map_err(Into::into)
     }
 
-    pub(crate) fn set_playing_rate(&self, rate: f32) -> Result<(), FfiError> {
-        self.queue
-            .configure_track(TrackSettingsChange::Speed(rate))
-            .map_err(Into::into)
+    pub(crate) fn configure_track(&self, change: TrackSettingsChange) -> Result<(), FfiError> {
+        self.queue.configure_track(change).map_err(Into::into)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ::kithara::play::PlayError;
+    use kithara_test_utils::kithara;
+
+    use crate::{config::FfiPlayerConfig, player::AudioPlayer, types::FfiError};
+
+    #[kithara::test]
+    fn closed_engine_refuses_playing_rate_synchronously_and_preserves_snapshot() {
+        crate::mock::offline();
+        let player = AudioPlayer::new(FfiPlayerConfig::for_test()).expect("create player");
+        player
+            .set_playing_rate(0.75)
+            .expect("apply finite rate before close");
+        assert!((player.playing_rate() - 0.75).abs() < f32::EPSILON);
+        assert!((player.snapshot().playing_rate - 0.75).abs() < f32::EPSILON);
+
+        player.inner.queue.close().expect("close queue owner");
+        let refused = player.set_playing_rate(1.5);
+        let expected = PlayError::Closed.to_string();
+        assert!(
+            matches!(&refused, Err(FfiError::Internal { description }) if description == &expected),
+            "closed owner refusal must surface synchronously, not {refused:?}"
+        );
+        assert!((player.playing_rate() - 0.75).abs() < f32::EPSILON);
+        assert!((player.snapshot().playing_rate - 0.75).abs() < f32::EPSILON);
     }
 }
