@@ -9,9 +9,6 @@ description = "AES-128 DRM decryption for streaming audio, extensible keys."
 keywords = ["drm", "aes", "audio", "hls", "streaming"]
 categories = ["multimedia::audio", "cryptography"]
 
-[package.metadata.cargo-machete]
-ignored = ["kithara-workspace-hack"]
-
 [dependencies]
 kithara-platform = { workspace = true }
 
