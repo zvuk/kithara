@@ -30,6 +30,9 @@ with the `spectrum` feature.
 Typed layout operations (`append_interleaved`, `deinterleave_channels_into_at`,
 `interleave_into`) consume the checked views and buffers owned by
 `kithara-signal`. Signal owns shape and storage; DSP owns conversion and kernels.
+Layout uses the shared route table with scalar, SIMD and Apple platform forms.
+Stereo uses the pair kernels; wider SIMD layouts use 4x4 transposes with bounded
+frame/channel tails. The `routes` feature exposes the measured forms.
 
 ## Usage
 

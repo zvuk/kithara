@@ -1,5 +1,6 @@
 mod ops;
 mod scan;
+mod transpose;
 
 #[cfg(any(test, not(any(target_os = "macos", target_os = "ios"))))]
 pub(crate) use ops::narrow_f64;
@@ -14,3 +15,4 @@ pub(super) use ops::{crossfade_linear_kernel, sanitize_kernel, scale_in_place_ke
 #[cfg(test)]
 pub(super) use ops::{multiply_squared_kernel, narrow_kernel};
 pub(super) use scan::{kernel as last_loud_kernel, padded};
+pub(in crate::backend) use transpose::transpose;

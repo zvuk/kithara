@@ -2,7 +2,7 @@ use std::num::NonZeroUsize;
 
 use kithara_signal::{InterleavedView, PlanarBuffer, PlanarView, SignalError};
 
-use crate::{deinterleave_channel_major, deinterleave_variable, layout::interleave_planes};
+use crate::{backend::layout, deinterleave_channel_major, deinterleave_variable};
 
 /// Append an interleaved view to a checked planar buffer.
 ///
@@ -86,7 +86,6 @@ pub fn interleave_into<'out>(
 ) -> Result<InterleavedView<'out>, SignalError> {
     let spec = source.spec();
     let frames = source.frames();
-    let channels = spec.channel_count()?;
     let required = spec.sample_count(frames)?.get();
     let available = output.len();
     let output = output.get_mut(..required).ok_or(SignalError::Capacity {
@@ -94,7 +93,7 @@ pub fn interleave_into<'out>(
         available_samples: available,
     })?;
     if !output.is_empty() {
-        interleave_planes(source.channels(), channels.get(), output, channels);
+        layout::interleave(source, output);
     }
     InterleavedView::new(output, spec, frames)
 }

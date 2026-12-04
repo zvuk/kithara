@@ -1083,6 +1083,7 @@ fn criterion_benchmarks(c: &mut Criterion) {
     ratio_ramp(c);
     narrow_f64(c);
     multiply_squared(c);
+    routed_layout(c);
     routed_ramp(c);
     routed_div(c);
     routed_mul_add(c);
@@ -1114,6 +1115,7 @@ fn canonical_id(value: impl std::fmt::Display) -> String {
 }
 
 include!("support/kernels.rs");
+include!("support/layout.rs");
 
 metabench::main!(
     criterion = criterion_benchmarks,
@@ -1123,6 +1125,7 @@ metabench::main!(
         KERNEL_CROSSFADE_LINEAR,
         KERNEL_CROSSFADE_PREVIOUS,
         KERNEL_LAYOUT,
+        KERNEL_LAYOUT_ROUTES,
         KERNEL_VECTOR,
         KERNEL_CURVE_HOLD,
         KERNEL_CURVE_LINEAR,
