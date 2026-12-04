@@ -6251,7 +6251,6 @@ dependencies = [
  "criterion",
  "delegate",
  "derive_more",
- "dispatch2",
  "fieldwork",
  "firewheel",
  "futures",

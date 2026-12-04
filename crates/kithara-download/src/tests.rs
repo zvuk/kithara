@@ -802,6 +802,32 @@ async fn a_downloader_settles_one_streaming_completion_at_a_time() {
     );
 }
 
+async fn streamed_request_lifecycle(events: &mut EventReceiver<TestEvent>) -> Vec<DownloaderEvent> {
+    let mut lifecycle = Vec::new();
+    loop {
+        let envelope = events.recv().await.expect("request lifecycle event");
+        if let TestEvent::Downloader(
+            event @ (DownloaderEvent::RequestEnqueued { .. }
+            | DownloaderEvent::RequestStarted { .. }
+            | DownloaderEvent::RequestCompleted { .. }
+            | DownloaderEvent::RequestFailed { .. }
+            | DownloaderEvent::RequestCancelled { .. }),
+        ) = envelope.event
+        {
+            let terminal = matches!(
+                &event,
+                DownloaderEvent::RequestCompleted { .. }
+                    | DownloaderEvent::RequestFailed { .. }
+                    | DownloaderEvent::RequestCancelled { .. }
+            );
+            lifecycle.push(event);
+            if terminal {
+                return lifecycle;
+            }
+        }
+    }
+}
+
 #[kithara::test(tokio, timeout(Duration::from_secs(5)))]
 async fn server_delay_is_part_of_streamed_request_duration() {
     const DELAY: Duration = Duration::from_millis(250);
@@ -842,16 +868,7 @@ async fn server_delay_is_part_of_streamed_request_duration() {
         .expect("request completion callback");
     assert_eq!(transferred, 20_000);
     assert!(error.is_none(), "streaming request failed: {error:?}");
-    let lifecycle: Vec<_> = std::iter::from_fn(|| events.try_recv().ok())
-        .filter_map(|envelope| match envelope.event {
-            TestEvent::Downloader(
-                event @ (DownloaderEvent::RequestEnqueued { .. }
-                | DownloaderEvent::RequestStarted { .. }
-                | DownloaderEvent::RequestCompleted { .. }),
-            ) => Some(event),
-            _ => None,
-        })
-        .collect();
+    let lifecycle = streamed_request_lifecycle(&mut events).await;
     let [
         DownloaderEvent::RequestEnqueued {
             request_id: enqueued,
@@ -908,13 +925,15 @@ async fn streamed_request_duration_uses_wall_time() {
     let handle = dl.register(peer, Some(bus));
 
     gate.wait().await;
-    let (bytes, duration) = std::iter::from_fn(|| events.try_recv().ok())
-        .find_map(|envelope| match envelope.event {
-            TestEvent::Downloader(DownloaderEvent::RequestCompleted {
+    let (bytes, duration) = streamed_request_lifecycle(&mut events)
+        .await
+        .into_iter()
+        .find_map(|event| match event {
+            DownloaderEvent::RequestCompleted {
                 bytes_transferred,
                 duration,
                 ..
-            }) => Some((bytes_transferred, duration)),
+            } => Some((bytes_transferred, duration)),
             _ => None,
         })
         .expect("streaming fetch completion event");
@@ -973,11 +992,11 @@ async fn completed_request_duration_excludes_real_time_spent_before_it() {
 
     gate.wait().await;
 
-    let duration = std::iter::from_fn(|| events.try_recv().ok())
-        .find_map(|envelope| match envelope.event {
-            TestEvent::Downloader(DownloaderEvent::RequestCompleted { duration, .. }) => {
-                Some(duration)
-            }
+    let duration = streamed_request_lifecycle(&mut events)
+        .await
+        .into_iter()
+        .find_map(|event| match event {
+            DownloaderEvent::RequestCompleted { duration, .. } => Some(duration),
             _ => None,
         })
         .expect("a streamed request publishes RequestCompleted");

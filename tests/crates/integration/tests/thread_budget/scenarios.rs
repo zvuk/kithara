@@ -5,13 +5,16 @@ use kithara::{
     audio::{AudioConfig, AudioControl},
     hls::{AbrMode, Hls, HlsConfig},
     platform::{
-        CancelToken, flash,
+        CancelToken, SerialLane, flash,
+        sync::{Arc, ThreadGate, WaitGate},
         thread::{active_named_thread_count, sleep as thread_sleep},
         time::{Duration, WallInstant},
         tokio::{runtime::Builder, sync::oneshot, task::spawn_blocking},
     },
     play::{PlayWorker, PlayWorkerConfig, TrackConfig},
 };
+#[cfg(not(target_os = "android"))]
+use kithara::{audio::AudioDecoderConfig, decode::DecoderBackend};
 use kithara_integration_tests::{
     TestServerHelper,
     bufpool_ext::{TestPools, pools},
@@ -20,7 +23,7 @@ use kithara_integration_tests::{
     kithara,
     waits::wait_thread_count_quiesced,
 };
-use kithara_test_utils::{TestTempDir, temp_dir};
+use kithara_test_utils::{TestTempDir, temp_dir, test::usdt};
 use tracing::info;
 
 use super::consts::{QUIESCE_WATCHDOG, RUNTIME_THREADS};
@@ -30,7 +33,7 @@ use super::native;
 fn run_with_bounded_runtime(test: impl Future<Output = ()>) {
     let runtime = Builder::new_multi_thread()
         .worker_threads(RUNTIME_THREADS)
-        .max_blocking_threads(RUNTIME_THREADS)
+        .max_blocking_threads(1)
         .thread_keep_alive(QUIESCE_WATCHDOG)
         .enable_all()
         .build()
@@ -38,31 +41,83 @@ fn run_with_bounded_runtime(test: impl Future<Output = ()>) {
     runtime.block_on(async {
         {
             let _clock_io = flash::real_io();
-            let mut jobs = Vec::new();
-            let mut releases = Vec::new();
-            for _ in 0..RUNTIME_THREADS {
-                let (ready, started) = oneshot::channel();
-                let (release, wait) = mpsc::channel();
-                jobs.push(spawn_blocking(move || {
-                    ready.send(()).expect("report blocking thread ready");
-                    wait.recv().expect("release blocking thread");
-                }));
-                releases.push(release);
-                started.await.expect("blocking thread must start");
-            }
-            for release in releases {
-                release.send(()).expect("release warmed blocking thread");
-            }
-            for job in jobs {
-                job.await.expect("blocking warm-up");
-            }
-            #[cfg(target_os = "macos")]
-            spawn_blocking(native::warm_system_executor)
-                .await
-                .expect("system executor warm-up");
+            let (ready, started) = oneshot::channel();
+            let (release, wait) = mpsc::channel();
+            let job = spawn_blocking(move || {
+                ready.send(()).expect("report blocking thread ready");
+                wait.recv().expect("release blocking thread");
+            });
+            started.await.expect("blocking thread must start");
+            release.send(()).expect("release warmed blocking thread");
+            job.await.expect("blocking warm-up");
+            warm_io_executor().await;
         }
         test.await;
     });
+}
+
+async fn warm_io_executor() {
+    let trace = usdt::scope();
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let budget = spawn_blocking(native::ThreadBudget::start)
+        .await
+        .expect("start I/O pool sampler");
+    let release = Arc::new(ThreadGate::default());
+    let since = release.current();
+    let (entered, started) = oneshot::channel();
+    let first = SerialLane::default().spawn({
+        let release = Arc::clone(&release);
+        move || {
+            entered.send(()).expect("I/O worker entered");
+            assert!(release.wait_timeout(since, Duration::from_secs(5)));
+        }
+    });
+    started.await.expect("I/O worker is occupied");
+    let mut jobs = vec![first];
+    for _ in 0..RUNTIME_THREADS {
+        let release = Arc::clone(&release);
+        jobs.push(SerialLane::default().spawn(move || {
+            assert!(release.wait_timeout(since, Duration::from_secs(5)));
+        }));
+    }
+    trace
+        .wait_for(|events| {
+            events
+                .iter()
+                .filter(|event| event.probe == "serial_lane_submitted")
+                .count()
+                == RUNTIME_THREADS + 1
+        })
+        .await;
+    drop(trace);
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let (before, peak, current) = spawn_blocking(move || budget.stop())
+        .await
+        .expect("sample the occupied I/O pool");
+    release.signal();
+    for job in jobs {
+        job.await.expect("I/O warm-up");
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        info!(before, peak, current, "shared I/O pool warm-up");
+        assert!(
+            current <= before + 1,
+            "I/O warm-up may add at most one shared native thread"
+        );
+        assert!(peak <= before + 1, "the I/O pool grew with queued lanes");
+    }
+}
+
+fn pipeline_audio_config(config: HlsConfig<TestPools>) -> AudioConfig<Hls<TestPools>> {
+    let builder = AudioConfig::for_stream(config);
+    #[cfg(not(target_os = "android"))]
+    let builder = builder.decoder(
+        AudioDecoderConfig::builder()
+            .backend(DecoderBackend::Symphonia)
+            .build(),
+    );
+    builder.build()
 }
 
 fn wait_for_named_threads(target: usize, timeout: Duration) -> usize {
@@ -154,7 +209,7 @@ async fn single_hls_pipeline(temp_dir: &TestTempDir) {
         .cancel(cancel.clone())
         .initial_abr_mode(AbrMode::manual(0))
         .build();
-    let config = AudioConfig::<Hls<TestPools>>::for_stream(hls_config).build();
+    let config = pipeline_audio_config(hls_config);
     let worker = PlayWorker::new(PlayWorkerConfig::builder(pools).build());
     let mut audio =
         kithara_integration_tests::mock::load_audio(&worker, (config, TrackConfig::default()))
@@ -237,7 +292,7 @@ async fn three_tracks_shared_worker(temp_dir: &TestTempDir) {
         .cancel(cancel.clone())
         .initial_abr_mode(AbrMode::manual(0))
         .build();
-    let config: AudioConfig<Hls<TestPools>> = AudioConfig::for_stream(hls_config).build();
+    let config: AudioConfig<Hls<TestPools>> = pipeline_audio_config(hls_config);
     let mut loader = kithara_integration_tests::mock::LaneLoader::new(&shared_worker)
         .expect("start shared-worker dispatcher");
     let a1 = loader
@@ -252,7 +307,7 @@ async fn three_tracks_shared_worker(temp_dir: &TestTempDir) {
         .cancel(cancel.clone())
         .initial_abr_mode(AbrMode::manual(1))
         .build();
-    let config: AudioConfig<Hls<TestPools>> = AudioConfig::for_stream(hls_config2).build();
+    let config: AudioConfig<Hls<TestPools>> = pipeline_audio_config(hls_config2);
     let a2 = loader
         .load((config, TrackConfig::default()))
         .await
@@ -265,7 +320,7 @@ async fn three_tracks_shared_worker(temp_dir: &TestTempDir) {
         .cancel(cancel.clone())
         .initial_abr_mode(AbrMode::manual(0))
         .build();
-    let config: AudioConfig<Hls<TestPools>> = AudioConfig::for_stream(drm_config).build();
+    let config: AudioConfig<Hls<TestPools>> = pipeline_audio_config(drm_config);
     let a3 = loader
         .load((config, TrackConfig::default()))
         .await

@@ -1,3 +1,5 @@
+#[cfg(not(target_arch = "wasm32"))]
+use std::num::NonZeroUsize;
 use std::{
     collections::VecDeque,
     future::Future,
@@ -38,7 +40,7 @@ struct Queue {
 
 /// FIFO synchronous I/O on one shared pool task per owner. Dropping handles or
 /// results does not cancel queued work; jobs and results must be `Send`.
-/// Native jobs use an independent I/O pool and retain their owner's Tokio context.
+/// Native jobs share one independent I/O thread and retain their owner's Tokio context.
 #[derive(Clone, Default)]
 pub struct SerialLane(Arc<Mutex<Queue>>);
 
@@ -74,13 +76,16 @@ impl SerialLane {
             let pending = PendingDrain(Some(Arc::clone(&self.0)));
             #[cfg(not(target_arch = "wasm32"))]
             {
+                blocking::set_max_blocking_threads(NonZeroUsize::MIN);
                 let context = runtime.clone();
                 let work = crate::thread::wrap_pool_task(move || {
                     let _entered = context.enter();
                     pending.run();
                 });
                 drop(spawn_on(&runtime, async move {
-                    blocking::unblock(work).await;
+                    let work = blocking::unblock(work);
+                    tracing::trace!(target: "kithara_platform_probe", probe = "serial_lane_submitted");
+                    work.await;
                 }));
             }
             #[cfg(target_arch = "wasm32")]

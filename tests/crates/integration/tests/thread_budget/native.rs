@@ -1,13 +1,9 @@
-#[cfg(target_os = "macos")]
-use std::sync::{Arc, Barrier};
 use std::{
     num::NonZeroUsize,
     sync::mpsc::{self, RecvTimeoutError, Sender},
     thread::{self, JoinHandle},
 };
 
-#[cfg(target_os = "macos")]
-use dispatch2::{DispatchQoS, DispatchQueue, GlobalQueueIdentifier};
 use kithara::{
     platform::{
         thread::{active_named_thread_count, sleep as thread_sleep, spawn_pool_thread},
@@ -20,8 +16,6 @@ use kithara_test_utils::test::native_thread_count;
 use tracing::info;
 
 use super::consts::QUIESCE_WATCHDOG;
-#[cfg(target_os = "macos")]
-use super::consts::RUNTIME_THREADS;
 
 pub(super) struct ThreadBudget {
     before: usize,
@@ -112,29 +106,12 @@ impl ThreadBudget {
         );
     }
 
-    fn stop(self) -> (usize, usize, usize) {
+    pub(super) fn stop(self) -> (usize, usize, usize) {
         self.stop
             .send(Command::Stop)
             .expect("stop native thread sampler");
         self.monitor.join().expect("native thread sampler")
     }
-}
-
-#[cfg(target_os = "macos")]
-pub(super) fn warm_system_executor() {
-    let queue = DispatchQueue::global_queue(GlobalQueueIdentifier::QualityOfService(
-        DispatchQoS::Default,
-    ));
-    let ready = Arc::new(Barrier::new(RUNTIME_THREADS + 1));
-    for _ in 0..RUNTIME_THREADS {
-        let ready = Arc::clone(&ready);
-        queue.exec_async(move || {
-            ready.wait();
-            ready.wait();
-        });
-    }
-    ready.wait();
-    ready.wait();
 }
 
 fn thread_count() -> usize {
