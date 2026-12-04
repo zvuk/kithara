@@ -172,7 +172,6 @@ impl Demuxer for AndroidMediaExtractorDemuxer {
         {
             self.segment = std::task::ready!(map.poll_segment_at_time(*pts));
         }
-        let metadata = self.segment.clone().map(PacketMetadata::from);
-        Poll::Ready(metadata.unwrap_or_default())
+        Poll::Ready(self.segment.clone().map_or_default(PacketMetadata::from))
     }
 }
