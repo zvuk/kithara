@@ -12,10 +12,15 @@ use std::{
 
 use tracing::{info, warn};
 
+use crate::ci::process::Process;
+
 /// Resolves and connects to every `host:port` in `endpoints`, logging how long
 /// each step took. Returns one line per endpoint that could not be reached,
-/// naming the step that failed.
-pub(super) fn unreachable(endpoints: &[&str], timeout: Duration) -> Vec<String> {
+/// naming the step that failed. Recording processes do not probe endpoints.
+pub(super) fn unreachable(process: &Process, endpoints: &[&str], timeout: Duration) -> Vec<String> {
+    if process.is_recording() {
+        return Vec::new();
+    }
     endpoints
         .iter()
         .filter_map(|endpoint| {
@@ -52,9 +57,10 @@ fn failed(endpoint: &str, step: &str, error: &str, started: Instant) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::net::TcpListener;
+    use std::{collections::BTreeMap, net::TcpListener};
 
     use super::*;
+    use crate::ci::process::Recording;
 
     const TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -62,7 +68,8 @@ mod tests {
     fn a_listening_endpoint_is_reachable() {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind a local endpoint");
         let endpoint = listener.local_addr().expect("local address").to_string();
-        assert!(unreachable(&[&endpoint], TIMEOUT).is_empty());
+        let process = Process::new(std::path::Path::new("/"), BTreeMap::new());
+        assert!(unreachable(&process, &[&endpoint], TIMEOUT).is_empty());
     }
 
     #[test]
@@ -71,7 +78,8 @@ mod tests {
             let listener = TcpListener::bind("127.0.0.1:0").expect("bind a local endpoint");
             listener.local_addr().expect("local address").to_string()
         };
-        let failures = unreachable(&[&closed, "not an endpoint"], TIMEOUT);
+        let process = Process::new(std::path::Path::new("/"), BTreeMap::new());
+        let failures = unreachable(&process, &[&closed, "not an endpoint"], TIMEOUT);
         assert_eq!(failures.len(), 2, "{failures:?}");
         assert!(
             failures[0].starts_with(&format!("{closed} (tcp: ")),
@@ -81,5 +89,11 @@ mod tests {
             failures[1].starts_with("not an endpoint (dns: "),
             "{failures:?}"
         );
+    }
+
+    #[test]
+    fn recording_does_not_resolve_or_connect_to_endpoints() {
+        let process = Process::recording(std::path::Path::new("/"), Recording::default());
+        assert!(unreachable(&process, &["not an endpoint"], TIMEOUT).is_empty());
     }
 }
