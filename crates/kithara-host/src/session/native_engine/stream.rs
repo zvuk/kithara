@@ -22,7 +22,7 @@ pub(crate) struct NativeStream {
 
 enum StreamKind {
     Cpal(CpalStream),
-    Paced(PacedStream),
+    Paced { _stream: PacedStream },
 }
 
 impl NativeStream {
@@ -33,28 +33,25 @@ impl NativeStream {
     ) -> Result<Self, String> {
         let stream = PacedStream::start(ctx, sample_rate, output_block_frames)?;
         Ok(Self {
-            kind: StreamKind::Paced(stream),
+            kind: StreamKind::Paced { _stream: stream },
         })
     }
 }
 
 impl StreamControl for NativeStream {
-    fn set_paused(&mut self, paused: bool) -> Result<(), String> {
+    fn suspend(&mut self) -> Result<bool, String> {
         match &mut self.kind {
-            StreamKind::Cpal(stream) => stream.set_paused(paused),
-            StreamKind::Paced(stream) => StreamControl::set_paused(stream, paused),
+            StreamKind::Cpal(stream) => stream.suspend(),
+            StreamKind::Paced { .. } => Ok(false),
         }
     }
 }
-
-impl StreamControl for PacedStream {}
 
 /// Owns the device callback, whose processor settles before returning to its context.
 pub(in crate::session::native_engine) struct CpalStream {
     stream: cpal::Stream,
     install: HeapProd<SessionProcessor>,
-    reset_clock: HeapProd<()>,
-    paused: bool,
+    pause_supported: bool,
     pub(in crate::session::native_engine) info: ActivateInfo,
 }
 
@@ -62,9 +59,7 @@ impl AcquiredOutput {
     pub(in crate::session::native_engine) fn open(self) -> Result<CpalStream, String> {
         let channels = usize::from(self.config.channels);
         let (install, incoming) = HeapRb::new(1).split();
-        let (reset_clock, clock_reset) = HeapRb::new(1).split();
-        let mut callback =
-            OutputCallback::new(incoming, clock_reset, channels, self.info.sample_rate);
+        let mut callback = OutputCallback::new(incoming, channels, self.info.sample_rate);
         let capacity = self.conversion_samples;
         let stream = match self.format {
             SampleFormat::F32 => self.device.build_output_stream(
@@ -88,8 +83,7 @@ impl AcquiredOutput {
         Ok(CpalStream {
             stream,
             install,
-            reset_clock,
-            paused: false,
+            pause_supported: true,
             info: self.info,
         })
     }
@@ -112,30 +106,13 @@ impl CpalStream {
             return Err("native processor installation is still occupied".into());
         }
         self.stream.play().map_err(|error| error.to_string())?;
-        self.paused = false;
         Ok(NativeStream {
             kind: StreamKind::Cpal(self),
         })
     }
 
-    pub(in crate::session::native_engine) fn set_paused(
-        &mut self,
-        paused: bool,
-    ) -> Result<(), String> {
-        if self.paused == paused {
-            return Ok(());
-        }
-        if paused {
-            self.stream.pause().map_err(|error| error.to_string())?;
-            self.paused = true;
-            tracing::debug!("paused idle native audio stream");
-        } else {
-            let _ = self.reset_clock.try_push(());
-            self.stream.play().map_err(|error| error.to_string())?;
-            self.paused = false;
-            tracing::debug!("resumed native audio stream");
-        }
-        Ok(())
+    pub(in crate::session::native_engine) fn suspend(&mut self) -> Result<bool, String> {
+        pause_if_supported(&mut self.pause_supported, || self.stream.pause())
     }
 }
 
@@ -166,4 +143,52 @@ fn converted<T: SizedSample + FromSample<f32>>(
 
 fn report_error(error: &cpal::Error) {
     tracing::error!(%error, "native output stream failed");
+}
+
+fn pause_if_supported<F>(supported: &mut bool, pause: F) -> Result<bool, String>
+where
+    F: FnOnce() -> Result<(), cpal::Error>,
+{
+    if !*supported {
+        return Ok(false);
+    }
+    match pause() {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == cpal::ErrorKind::UnsupportedOperation => {
+            *supported = false;
+            Ok(false)
+        }
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara_test_utils::kithara;
+
+    use super::*;
+
+    #[kithara::test]
+    fn an_unsupported_pause_disables_pausing_for_the_stream() {
+        let mut supported = true;
+        let unsupported = pause_if_supported(&mut supported, || {
+            Err(cpal::ErrorKind::UnsupportedOperation.into())
+        });
+        assert_eq!(unsupported, Ok(false));
+        assert!(!supported);
+        let skipped = pause_if_supported(&mut supported, || {
+            panic!("a stream that cannot pause is not asked again")
+        });
+        assert_eq!(skipped, Ok(false));
+    }
+
+    #[kithara::test]
+    fn a_failed_pause_is_reported_and_keeps_pausing_enabled() {
+        let mut supported = true;
+        let failed = pause_if_supported(&mut supported, || {
+            Err(cpal::ErrorKind::DeviceNotAvailable.into())
+        });
+        assert!(failed.is_err());
+        assert!(supported);
+    }
 }

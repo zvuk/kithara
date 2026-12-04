@@ -418,7 +418,14 @@ where
         ))
     }
 
+    fn require_continuous_output(&mut self) {
+        self.session.stream_activity.continuous = true;
+    }
+
     fn transport(&mut self) -> Option<crate::api::SessionTransportSnapshot> {
+        if self.session.output_phase == crate::session::state::OutputPhase::Suspended {
+            return None;
+        }
         self.session
             .transport_observation
             .as_mut()?

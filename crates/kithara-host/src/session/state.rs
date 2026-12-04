@@ -210,17 +210,18 @@ pub(crate) type DeviceBackend = Box<super::native_engine::NativeStream>;
 #[cfg(target_arch = "wasm32")]
 pub(crate) type DeviceBackend = super::web_output::WebOutput;
 
-/// Output intent while a stopped backend may still be returning.
+/// The output lifecycle, including a stopped idle route that retains its graph.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum OutputPhase {
     Idle,
     Starting,
     Running,
+    Suspended,
 }
 
 pub(crate) enum SessionStream<T = DeviceBackend> {
     Realtime {
-        backend: T,
+        _backend: T,
     },
     #[cfg(feature = "offline")]
     Offline(Box<crate::session::offline::backend::OfflineStream>),
@@ -372,7 +373,7 @@ impl<T, S> SessionState<T, S> {
             .and_then(|observation| observation.read().snapshot());
         self.timeline.observe(snapshot);
         let now = self.ctx.as_ref().and_then(|ctx| {
-            if !ctx.has_session_clock() {
+            if self.output_phase == OutputPhase::Suspended || !ctx.has_session_clock() {
                 return None;
             }
             Some(SessionFrame::new(ctx.audio_clock().samples.0))
@@ -444,11 +445,10 @@ impl<T, S> SessionState<T, S> {
     /// Puts every batch the owner staged on the transport's ring.
     pub(crate) fn publish_staged(&mut self) {
         if let Some(channel) = &mut self.channel {
-            if channel.has_staged() {
-                self.stream_activity.mark_pending();
-            }
-            if let Err(error) = channel.publish() {
-                warn!(%error, "host publication gate closed");
+            match channel.publish() {
+                Ok(0) => {}
+                Ok(_) => self.stream_activity.mark_pending(),
+                Err(error) => warn!(%error, "host publication gate closed"),
             }
         }
     }
@@ -531,7 +531,6 @@ fn create_firewheel_context<T, S>(state: &mut SessionState<T, S>) -> Result<(), 
     };
     state.ctx = Some(ctx);
     state.stream = Some(stream);
-    state.stream_activity.reset();
     state.channel = Some(channel);
     state.transport_observation = Some(transport_observation);
     #[cfg(target_arch = "wasm32")]
@@ -1083,7 +1082,9 @@ mod tests {
                             input_to_output_latency_seconds: 0.0,
                         })
                         .map_err(|error| error.to_string())?;
-                    Ok(SessionStream::Realtime { backend: processor })
+                    Ok(SessionStream::Realtime {
+                        _backend: processor,
+                    })
                 },
             )
         };
@@ -1110,7 +1111,7 @@ mod tests {
     fn the_output_chain_waits_for_a_running_context() {
         let rate = NonZeroU32::new(48_000).expect("fixture rate");
         let mut state = crate::session::tests::graph::state_for(rate, |_ctx, _rate, _decks| {
-            Ok(SessionStream::Realtime { backend: () })
+            Ok(SessionStream::Realtime { _backend: () })
         });
         state.output = SessionOutput::new(lookahead(), pools_with_budget(0));
         ensure_ctx(&mut state).expect("a stopped context starts without the output chain");

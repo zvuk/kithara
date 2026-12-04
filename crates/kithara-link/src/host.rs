@@ -102,11 +102,12 @@ pub struct LinkedHost<S, H> {
     schema: PhantomData<fn() -> S>,
 }
 
-impl<S, H> LinkedHost<S, H> {
+impl<S: 'static, H: HostOwner<S>> LinkedHost<S, H> {
     /// Starts with no tempo batches in flight.
     #[must_use]
     pub fn new(config: LinkedHostConfig<H>) -> Self {
-        let LinkedHostConfig { inner } = config;
+        let LinkedHostConfig { mut inner } = config;
+        inner.require_continuous_output();
         Self {
             inner,
             tempo: Vec::new(),
@@ -416,6 +417,7 @@ impl<S: 'static, H: HostOwner<S, Deck = LinkedHostDeck<S>>> HostOwner<S> for Lin
                 id: DeckId,
                 visit: &mut dyn FnMut(&mut Self::Deck, &mut Outbox<'_>, DeckPass<'_>),
             ) -> Result<(), PlayError>;
+            fn require_continuous_output(&mut self);
             fn clock(&self) -> Option<PassClock>;
             fn prepare_offline(&mut self) -> Result<(), PlayError>;
             fn render_offline(

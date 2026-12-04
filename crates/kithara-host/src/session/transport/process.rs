@@ -1,7 +1,7 @@
 use std::{iter, num::NonZeroU32, ops::Range};
 
 use firewheel::node::{ProcInfo, ProcStore};
-use kithara_command::{Due, LevelInbox, ScopeId, ScopedInbox};
+use kithara_command::{Due, LevelInbox, Protocol, ScopeId, ScopedInbox};
 use kithara_config::LiveConfig;
 use kithara_render::bridge::{DeckProtocol, DeckRefusal, SessionInbox};
 use kithara_signal::{SessionEpoch, SessionFrame};
@@ -12,13 +12,16 @@ use triple_buffer::Input;
 #[cfg(feature = "offline")]
 use super::OfflineInbox;
 use super::{
-    commit::{OutputActivity, SessionGridGeneration, TransportObservation, TransportProcessError},
+    commit::{SessionGridGeneration, TransportObservation, TransportProcessError},
     inbox::InboxExchange,
 };
 use crate::{
     api::{SessionTransportSnapshot, Tempo, TransportRevision},
     host::{HostSettings, HostSettingsChange},
-    session::queue::{HostPart, HostProtocol},
+    session::{
+        activity::OutputActivity,
+        queue::{HostPart, HostProtocol},
+    },
 };
 
 #[derive(Debug)]
@@ -140,12 +143,14 @@ pub(crate) fn applied_spans(
     })
 }
 
-pub(super) fn publish_observation(store: &mut ProcStore) -> Result<(), TransportProcessError> {
+fn publish_observation(store: &mut ProcStore) -> Result<(), TransportProcessError> {
     let observation = {
         let state = store
             .try_get::<TransportState>()
             .ok_or(TransportProcessError::MissingState)?;
-        TransportObservation::new(state.snapshot, state.session_grid, state.activity)
+        let mut observation = TransportObservation::new(state.snapshot, state.session_grid);
+        observation.activity = state.activity;
+        observation
     };
     store
         .try_get_mut::<TransportObservationInput>()
@@ -237,8 +242,13 @@ impl TransportState {
         Ok(())
     }
 
-    fn inbox_quiescent(&self) -> bool {
-        self.inbox.as_ref().is_some_and(ScopedInbox::is_quiescent)
+    fn inbox_quiescent(&mut self, start: SessionFrame) -> bool {
+        let Some(inbox) = &mut self.inbox else {
+            return false;
+        };
+        let mut quiet = level_quiescent(&inbox.root(), start);
+        inbox.visit_scopes(|level| quiet &= level_quiescent(&level, start));
+        quiet
     }
 
     pub(super) fn record_output_activity(&mut self, info: &ProcInfo, output_silent: bool) {
@@ -251,7 +261,7 @@ impl TransportState {
         let completed_frame = SessionFrame::new(info.clock_samples.0.saturating_add(frames));
         self.activity = Some(OutputActivity::new(
             completed_frame,
-            output_silent && self.inbox_quiescent(),
+            output_silent && self.inbox_quiescent(completed_frame),
         ));
     }
 
@@ -404,11 +414,6 @@ impl TransportState {
             .as_mut()
             .ok_or(TransportProcessError::MissingState)?
             .drain();
-        if !self.inbox_quiescent()
-            && let Some(activity) = self.activity
-        {
-            self.activity = Some(OutputActivity::new(activity.completed_frame(), false));
-        }
         self.closed.clear();
         self.current.offset = 0;
         let anchor = self.anchor_block(info);
@@ -547,4 +552,17 @@ impl SessionInbox for TransportState {
     fn scope(&mut self, id: ScopeId) -> Option<LevelInbox<'_, DeckProtocol>> {
         self.inbox.as_mut()?.scope(id)
     }
+}
+
+fn level_quiescent<P: Protocol<Clock = SessionFrame>>(
+    level: &LevelInbox<'_, P>,
+    start: SessionFrame,
+) -> bool {
+    !level.is_closing()
+        && level.frames_until_due(start).is_none()
+        && level.pending_commands().count()
+            == level
+                .parked_batches()
+                .map(<[P::Command]>::len)
+                .sum::<usize>()
 }

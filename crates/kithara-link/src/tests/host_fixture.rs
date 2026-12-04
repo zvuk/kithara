@@ -166,6 +166,7 @@ pub(super) struct HostScript {
     pub reject: Option<PlayError>,
     pub sent: Vec<(Seq, Tempo, When<SessionFrame>)>,
     pub answers: Vec<HostSettled>,
+    pub continuous_output: bool,
 }
 
 #[derive(Clone)]
@@ -343,6 +344,9 @@ impl HostOwner<TestPools> for ScriptedHost {
             .run_pass(|out, pass| visit(&mut record.deck, out, pass));
         Ok(())
     }
+    fn require_continuous_output(&mut self) {
+        self.control.edit(|script| script.continuous_output = true);
+    }
     fn clock(&self) -> Option<PassClock> {
         self.control.edit(|script| script.clock)
     }
@@ -384,6 +388,7 @@ pub(super) fn host() -> (Host, HostControl) {
         reject: None,
         sent: Vec::new(),
         answers: Vec::new(),
+        continuous_output: false,
     })));
     (
         LinkedHost::new(

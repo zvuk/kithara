@@ -124,7 +124,7 @@ impl WebOutput {
         S: kithara_bufpool::HasPool<f32> + Send + Sync + 'static,
     {
         let mut acquired = match previous {
-            Some(SessionStream::Realtime { backend }) => backend,
+            Some(SessionStream::Realtime { _backend }) => _backend,
             None => Self::acquire(graph, requested)?,
             #[cfg(feature = "offline")]
             Some(SessionStream::Offline(_)) => {
@@ -255,7 +255,7 @@ mod tests {
             &mut graph,
             44_100,
             &mut [],
-            Some(SessionStream::Realtime { backend: output }),
+            Some(SessionStream::Realtime { _backend: output }),
         )
         .expect("same acquired output installs the real processor");
         wait_until(

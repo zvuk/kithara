@@ -59,7 +59,7 @@ impl<T> GraphSession<T> {
     {
         Self {
             state: state_for(rate, move |ctx, rate, decks| {
-                start(ctx, rate, decks).map(|backend| SessionStream::Realtime { backend })
+                start(ctx, rate, decks).map(|backend| SessionStream::Realtime { _backend: backend })
             }),
             scopes: Vec::new(),
         }
@@ -141,6 +141,7 @@ impl<T> GraphSession<T> {
             .as_mut()
             .expect("graph channel")
             .publish()
+            .map(|_| ())
             .map_err(|_| PlayError::Closed)
     }
 
@@ -161,7 +162,7 @@ impl<T> GraphSession<T> {
 
     pub(crate) fn stream_mut(&mut self) -> Option<&mut T> {
         match self.state.stream.as_mut()? {
-            SessionStream::Realtime { backend } => Some(backend),
+            SessionStream::Realtime { _backend } => Some(_backend),
             #[cfg(feature = "offline")]
             SessionStream::Offline(_) => None,
         }

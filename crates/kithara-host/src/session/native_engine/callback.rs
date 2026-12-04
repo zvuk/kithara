@@ -11,10 +11,9 @@ use crate::session::processor::SessionProcessor;
 pub(super) struct OutputCallback {
     processor: Option<SessionProcessor>,
     incoming: HeapCons<SessionProcessor>,
-    clock_reset: HeapCons<()>,
     channels: usize,
     rate: NonZeroU32,
-    started: Instant,
+    processed_frames: u64,
     previous: Option<Instant>,
     predicted: Duration,
 }
@@ -22,17 +21,15 @@ pub(super) struct OutputCallback {
 impl OutputCallback {
     pub(super) fn new(
         incoming: HeapCons<SessionProcessor>,
-        clock_reset: HeapCons<()>,
         channels: usize,
         rate: NonZeroU32,
     ) -> Self {
         Self {
             processor: None,
             incoming,
-            clock_reset,
             channels,
             rate,
-            started: Instant::now(),
+            processed_frames: 0,
             previous: None,
             predicted: Duration::ZERO,
         }
@@ -60,19 +57,22 @@ impl OutputCallback {
         now: Instant,
         delay: Duration,
     ) -> BackendProcessInfo {
-        if self.clock_reset.try_pop().is_some() {
-            self.previous = None;
-        }
         let elapsed = self.previous.map(|previous| now.duration_since(previous));
         let late = elapsed.is_some_and(|elapsed| elapsed > self.predicted);
         self.previous = Some(now);
         let rate = f64::from(self.rate.get());
         let frame_count = u32::try_from(frames).expect("CPAL callback frame count fits u32");
         self.predicted = Duration::from_secs_f64(f64::from(frame_count) / rate * 1.5);
+        let sample_rate = u64::from(self.rate.get());
+        let duration_since_stream_start = Duration::from_secs(self.processed_frames / sample_rate)
+            + Duration::from_nanos(
+                (self.processed_frames % sample_rate) * 1_000_000_000 / sample_rate,
+            );
+        self.processed_frames = self.processed_frames.saturating_add(u64::from(frame_count));
         BackendProcessInfo {
             frames,
             process_timestamp: Some(now),
-            duration_since_stream_start: now.duration_since(self.started),
+            duration_since_stream_start,
             input_stream_status: StreamStatus::empty(),
             output_stream_status: if late {
                 StreamStatus::OUTPUT_UNDERFLOW
@@ -97,45 +97,65 @@ impl OutputCallback {
 #[cfg(test)]
 mod tests {
     use kithara_test_utils::kithara;
-    use ringbuf::{
-        HeapRb,
-        traits::{Producer, Split},
-    };
+    use ringbuf::{HeapRb, traits::Split};
 
     use super::*;
 
     #[kithara::test]
-    fn clock_reset_suppresses_underflow_after_pause_gap() {
-        let rate = NonZeroU32::new(48_000).expect("non-zero test rate");
-        let (_proc_tx, proc_rx) = HeapRb::new(1).split();
-        let (mut reset_tx, reset_rx) = HeapRb::new(1).split();
-        let mut callback = OutputCallback::new(proc_rx, reset_rx, 2, rate);
-
-        let t0 = Instant::now();
-        let first = callback.build_process_info(480, t0, Duration::ZERO);
+    fn callback_duration_tracks_rendered_samples_for_variable_blocks() {
+        let rate = NonZeroU32::new(44_100).expect("rate");
+        let mut graph =
+            crate::session::context::SessionGraph::new(firewheel::FirewheelConfig::default());
+        let mut processor = graph
+            .activate(firewheel::ActivateInfo {
+                sample_rate: rate,
+                max_block_frames: NonZeroU32::new(512).expect("block"),
+                num_stream_in_channels: 0,
+                num_stream_out_channels: 2,
+                input_to_output_latency_seconds: 0.0,
+            })
+            .expect("processor");
+        let (_install, incoming) = HeapRb::new(1).split();
+        let mut callback = OutputCallback::new(incoming, 2, rate);
+        let mut now = Instant::now();
+        for frames in [127, 480, 3, 511] {
+            let info = callback.build_process_info(frames, now, Duration::ZERO);
+            let samples = graph.audio_clock().samples.0;
+            let sample_time = Duration::from_secs_f64(
+                f64::from(u32::try_from(samples).expect("fixture clock fits u32"))
+                    / f64::from(rate.get()),
+            );
+            assert!(
+                info.duration_since_stream_start.abs_diff(sample_time) <= Duration::from_nanos(1)
+            );
+            assert_eq!(info.dropped_frames, 0);
+            processor.render(&mut vec![0.0; frames * 2], info);
+            assert_eq!(
+                graph.audio_clock().samples.0,
+                samples + i64::try_from(frames).expect("fixture block fits i64")
+            );
+            now += Duration::from_secs_f64(
+                f64::from(u32::try_from(frames).expect("fixture block fits u32"))
+                    / f64::from(rate.get()),
+            );
+        }
+    }
+    #[kithara::test]
+    fn a_reopened_callback_starts_a_fresh_clock_without_underflow() {
+        let rate = NonZeroU32::new(48_000).expect("rate");
+        let (_install, incoming) = HeapRb::new(1).split();
+        let mut callback = OutputCallback::new(incoming, 2, rate);
+        let now = Instant::now();
+        let first = callback.build_process_info(480, now + Duration::from_secs(5), Duration::ZERO);
+        assert_eq!(first.duration_since_stream_start, Duration::ZERO);
         assert_eq!(first.output_stream_status, StreamStatus::empty());
         assert_eq!(first.dropped_frames, 0);
-
-        let t1 = t0 + Duration::from_millis(10);
-        let regular = callback.build_process_info(480, t1, Duration::ZERO);
-        assert_eq!(regular.output_stream_status, StreamStatus::empty());
-        assert_eq!(regular.dropped_frames, 0);
-
-        // Long pause gap WITH reset clears the previous timestamp and suppresses underflow.
-        assert!(reset_tx.try_push(()).is_ok());
-        let t2 = t1 + Duration::from_secs(5);
-        let resumed = callback.build_process_info(480, t2, Duration::ZERO);
-        assert_eq!(resumed.output_stream_status, StreamStatus::empty());
-        assert_eq!(resumed.dropped_frames, 0);
-
-        let t3 = t2 + Duration::from_millis(10);
-        let post_resume = callback.build_process_info(480, t3, Duration::ZERO);
-        assert_eq!(post_resume.output_stream_status, StreamStatus::empty());
-        assert_eq!(post_resume.dropped_frames, 0);
-
-        // A genuine stall WITHOUT reset still reports OUTPUT_UNDERFLOW and dropped frames.
-        let t4 = t3 + Duration::from_secs(2);
-        let stalled = callback.build_process_info(480, t4, Duration::ZERO);
+        let stalled =
+            callback.build_process_info(480, now + Duration::from_secs(7), Duration::ZERO);
+        assert_eq!(
+            stalled.duration_since_stream_start,
+            Duration::from_millis(10)
+        );
         assert_eq!(stalled.output_stream_status, StreamStatus::OUTPUT_UNDERFLOW);
         assert_eq!(stalled.dropped_frames, 96_000);
     }

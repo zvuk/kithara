@@ -62,7 +62,7 @@ where
                 }
             }
             .map(|backend| SessionStream::Realtime {
-                backend: Box::new(backend),
+                _backend: Box::new(backend),
             })
         };
         let mut state = SessionState::new(

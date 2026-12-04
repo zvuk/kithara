@@ -53,10 +53,6 @@ impl<P: Protocol> Docket<P> {
         self.parked.iter().any(|sent| sent.seq == seq)
     }
 
-    pub(super) fn is_quiescent(&self) -> bool {
-        self.schedule.is_empty() && self.arrived.is_empty() && self.committed.is_empty()
-    }
-
     pub(super) fn committed(&self, seq: Seq) -> Option<&[P::Command]> {
         self.committed
             .iter()

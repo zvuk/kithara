@@ -1,7 +1,7 @@
-use kithara_signal::{SessionEpoch, SessionFrame};
+use kithara_signal::SessionEpoch;
 use kithara_warp::{BeatGridId, BeatGridRevision, BeatGridStamp};
 
-use crate::api::SessionTransportSnapshot;
+use crate::{api::SessionTransportSnapshot, session::activity::OutputActivity};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
@@ -83,24 +83,6 @@ impl SessionGridGeneration {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, fieldwork::Fieldwork)]
-#[fieldwork(get, vis = "pub(crate)")]
-pub(crate) struct OutputActivity {
-    #[field(get, copy)]
-    completed_frame: SessionFrame,
-    #[field(get, copy)]
-    quiescent: bool,
-}
-
-impl OutputActivity {
-    pub(crate) const fn new(completed_frame: SessionFrame, quiescent: bool) -> Self {
-        Self {
-            completed_frame,
-            quiescent,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, fieldwork::Fieldwork)]
 #[fieldwork(get, vis = "pub(crate)")]
 pub(crate) struct TransportObservation {
@@ -109,19 +91,18 @@ pub(crate) struct TransportObservation {
     #[field(get, copy)]
     session_grid: SessionGridGeneration,
     #[field(get, copy)]
-    activity: Option<OutputActivity>,
+    pub(super) activity: Option<OutputActivity>,
 }
 
 impl TransportObservation {
     pub(crate) const fn new(
         snapshot: Option<SessionTransportSnapshot>,
         session_grid: SessionGridGeneration,
-        activity: Option<OutputActivity>,
     ) -> Self {
         Self {
             snapshot,
             session_grid,
-            activity,
+            activity: None,
         }
     }
 }

@@ -4,9 +4,6 @@ use kithara_platform::time::Duration;
 
 pub(crate) const SESSION_PUMP_INTERVAL: Duration = Duration::from_millis(10);
 
-/// Consecutive quiescent audio blocks required before pausing an idle realtime stream.
-pub(crate) const IDLE_QUIESCENT_BLOCKS: u8 = 2;
-
 /// Web output is partitioned into the existing 128-frame graph processing quantum.
 #[cfg(target_arch = "wasm32")]
 pub(crate) const WEB_RENDER_QUANTUM: usize = 128;

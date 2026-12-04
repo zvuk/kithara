@@ -1,9 +1,6 @@
 use futures::task::AtomicWaker;
 use kithara_platform::sync::Arc;
-use ringbuf::{
-    HeapCons, HeapProd,
-    traits::{Consumer, Observer},
-};
+use ringbuf::{HeapCons, HeapProd, traits::Consumer};
 
 use super::{Item, ScopeDocket, ScopeId, ScopeReply};
 use crate::{
@@ -80,6 +77,16 @@ impl<R: Protocol, M: Protocol> ScopedInbox<R, M> {
         Some(scope.level(id.index, &mut self.scope_answers, &self.answered))
     }
 
+    /// Borrows each scope level, including unused and closing slots.
+    pub fn visit_scopes<F>(&mut self, mut visit: F)
+    where
+        F: FnMut(LevelInbox<'_, M>),
+    {
+        for (index, scope) in (0..).zip(&mut self.scopes) {
+            visit(scope.level(index, &mut self.scope_answers, &self.answered));
+        }
+    }
+
     /// Drains and refuses every At on every level, preserving Next, Deferred and parked batches.
     pub fn refuse_timed(&mut self, root: R::Refusal, scope: M::Refusal)
     where
@@ -105,17 +112,6 @@ impl<R: Protocol, M: Protocol> ScopedInbox<R, M> {
                     .retire();
             }
         }
-    }
-
-    /// Whether no pending, scheduled, arriving, committed, or closing work remains.
-    #[must_use]
-    pub fn is_quiescent(&self) -> bool {
-        self.pending.is_empty()
-            && self.root.is_quiescent()
-            && self
-                .scopes
-                .iter()
-                .all(|scope| !scope.lifecycle.closing && scope.docket.is_quiescent())
     }
 }
 

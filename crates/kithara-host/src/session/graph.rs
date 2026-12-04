@@ -175,7 +175,6 @@ pub(crate) fn idle<T, S>(state: &mut SessionState<T, S>) -> Result<(), SessionEr
     // transport first, which refuses its frames along with the axis.
     state.publish_staged();
     state.stream = None;
-    state.stream_activity.reset();
     #[cfg(target_arch = "wasm32")]
     state
         .ctx
