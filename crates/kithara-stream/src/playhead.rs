@@ -1,9 +1,21 @@
 #![forbid(unsafe_code)]
 
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use kithara_platform::time::Duration;
 use kithara_test_utils::kithara;
+
+/// Download-side cache coverage published via [`PlayheadWrite::set_cached`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CachedSpan {
+    /// Contiguous byte prefix from offset zero; projected onto the playhead's
+    /// duration at read time. A zero `total` leaves the published span unchanged.
+    BytePrefix { cached: u64, total: u64 },
+    /// Exact cached timeline endpoint, clamped to the playhead's
+    /// duration when known.
+    Duration(Duration),
+}
 
 /// Decoder-reported chunk position used to advance the playhead.
 ///
@@ -41,12 +53,11 @@ pub struct ChunkPosition {
 /// coherent value readers need — a lone atomic, no torn read across fields.
 #[derive(Debug)]
 pub struct PlayheadState {
-    /// Share of the media already on disk, in parts per million. Stored as a
-    /// dimensionless fraction rather than seconds because the download side
-    /// learns it in bytes long before the duration settles; [`Self::cached`]
-    /// projects it onto the timeline at read time using the duration that is
-    /// current then.
-    cached_ppm: AtomicU32,
+    /// Packed download-side cache coverage: bit 63 clear stores parts per
+    /// million (`0..=1_000_000`, projected onto `total_duration_ns` at read
+    /// time); bit 63 set stores an exact nanosecond span clamped to
+    /// `total_duration_ns` when known.
+    cached: AtomicU64,
     decoded_frontier_ns: AtomicU64,
     position_ns: AtomicU64,
     total_duration_ns: AtomicU64,
@@ -54,13 +65,14 @@ pub struct PlayheadState {
 
 /// Read-only view of the committed playhead.
 pub trait PlayheadRead: Send + Sync {
-    /// Span of the timeline that is already on disk, measured from the start.
+    /// Endpoint of the source's cached prefix or contiguous run at its reader,
+    /// measured from the timeline origin.
     ///
     /// This is what "available without more network" means to a host progress
-    /// bar. `Duration::ZERO` while the duration or the source's total size is
-    /// still unknown. Independent of [`Self::decoded_frontier`]: bytes can be
-    /// cached long before they are decoded, and a decoder can run ahead of what
-    /// the download side has reported.
+    /// bar. Returns `Duration::ZERO` when nothing is cached or a byte-prefix
+    /// source does not yet know its duration or total size. Independent of
+    /// [`Self::decoded_frontier`]: bytes can be cached long before they are
+    /// decoded, and a decoder can run ahead of what the download side reported.
     fn cached(&self) -> Duration;
     fn decoded_frontier(&self) -> Duration;
     fn duration(&self) -> Option<Duration>;
@@ -76,10 +88,9 @@ pub trait PlayheadWrite: PlayheadRead {
     fn advance_partial(&self, position: Duration, visible_origin: Option<Duration>);
     /// Pin after a seek to decoder truth, even when duration metadata is stale.
     fn land(&self, pos: &ChunkPosition);
-    /// Publish how much of the source is on disk, as a byte prefix measured
-    /// from offset zero. The source's download side is the only writer — it is
-    /// the canonical owner of what the asset store holds.
-    fn set_cached(&self, cached_bytes: u64, total_bytes: u64);
+    /// Publish source cache coverage. The source's download side is the only
+    /// writer and owns what the asset store holds.
+    fn set_cached(&self, cached: CachedSpan);
     fn set_decoded_frontier(&self, t: Duration);
     fn set_duration(&self, duration: Option<Duration>);
     /// Absolute seek/reset write, not capped by duration metadata.
@@ -87,8 +98,12 @@ pub trait PlayheadWrite: PlayheadRead {
 }
 
 impl PlayheadState {
-    /// Fixed-point scale for `cached_ppm`: the value meaning "fully cached".
+    /// Fixed-point scale for byte-prefix coverage: the value meaning "fully cached".
     const CACHED_FULL_PPM: u32 = 1_000_000;
+    /// Bit 63 selects an exact nanosecond duration over a byte-prefix fraction.
+    const CACHED_DURATION_TAG: u64 = 1 << 63;
+    /// Lower 63 bits hold the nanosecond payload when [`Self::CACHED_DURATION_TAG`] is set.
+    const CACHED_DURATION_MASK: u64 = !Self::CACHED_DURATION_TAG;
     /// Sentinel stored in `total_duration_ns` for "duration unknown".
     const NO_DURATION: u64 = u64::MAX;
 
@@ -98,7 +113,7 @@ impl PlayheadState {
             position_ns: AtomicU64::new(0),
             total_duration_ns: AtomicU64::new(Self::NO_DURATION),
             decoded_frontier_ns: AtomicU64::new(0),
-            cached_ppm: AtomicU32::new(0),
+            cached: AtomicU64::new(0),
         }
     }
 
@@ -127,7 +142,12 @@ impl Default for PlayheadState {
 
 impl PlayheadRead for PlayheadState {
     fn cached(&self) -> Duration {
-        let ppm = self.cached_ppm.load(Ordering::Relaxed);
+        let raw = self.cached.load(Ordering::Relaxed);
+        if raw & Self::CACHED_DURATION_TAG != 0 {
+            let span = Duration::from_nanos(raw & Self::CACHED_DURATION_MASK);
+            return self.duration().map_or(span, |duration| span.min(duration));
+        }
+        let ppm = u32::try_from(raw).unwrap_or(Self::CACHED_FULL_PPM);
         self.duration().map_or_else(Default::default, |duration| {
             duration.mul_f64(f64::from(ppm) / f64::from(Self::CACHED_FULL_PPM))
         })
@@ -164,16 +184,25 @@ impl PlayheadWrite for PlayheadState {
         self.write_ns(pos.end_position_ns);
     }
 
-    fn set_cached(&self, cached_bytes: u64, total_bytes: u64) {
-        let Some(total) = (total_bytes > 0).then(|| u128::from(total_bytes)) else {
-            return;
-        };
-        let cached = u128::from(cached_bytes.min(total_bytes));
-        let ppm = cached * u128::from(Self::CACHED_FULL_PPM) / total;
-        self.cached_ppm.store(
-            u32::try_from(ppm).unwrap_or(Self::CACHED_FULL_PPM),
-            Ordering::Relaxed,
-        );
+    fn set_cached(&self, cached: CachedSpan) {
+        match cached {
+            CachedSpan::BytePrefix { cached, total } => {
+                let Some(total_u128) = (total > 0).then(|| u128::from(total)) else {
+                    return;
+                };
+                let cached_u128 = u128::from(cached.min(total));
+                let ppm = cached_u128 * u128::from(Self::CACHED_FULL_PPM) / total_u128;
+                let encoded = u64::from(u32::try_from(ppm).unwrap_or(Self::CACHED_FULL_PPM));
+                self.cached.store(encoded, Ordering::Relaxed);
+            }
+            CachedSpan::Duration(span) => {
+                let nanos = u64::try_from(span.as_nanos())
+                    .unwrap_or(Self::CACHED_DURATION_MASK)
+                    .min(Self::CACHED_DURATION_MASK);
+                self.cached
+                    .store(Self::CACHED_DURATION_TAG | nanos, Ordering::Relaxed);
+            }
+        }
     }
 
     fn set_decoded_frontier(&self, t: Duration) {
@@ -355,7 +384,10 @@ mod tests {
     fn cached_projects_the_byte_prefix_onto_the_timeline() {
         let s = PlayheadState::new();
         s.set_duration(Some(Duration::from_secs(200)));
-        s.set_cached(250, 1000);
+        s.set_cached(CachedSpan::BytePrefix {
+            cached: 250,
+            total: 1000,
+        });
         assert_eq!(s.cached(), Duration::from_secs(50));
     }
 
@@ -363,7 +395,10 @@ mod tests {
     fn cached_covers_the_whole_track_once_every_byte_landed() {
         let s = PlayheadState::new();
         s.set_duration(Some(Duration::from_secs(187)));
-        s.set_cached(2_994_349, 2_994_349);
+        s.set_cached(CachedSpan::BytePrefix {
+            cached: 2_994_349,
+            total: 2_994_349,
+        });
         assert_eq!(s.cached(), Duration::from_secs(187));
     }
 
@@ -372,7 +407,10 @@ mod tests {
     #[kithara::test]
     fn cached_survives_a_duration_that_settles_after_the_bytes_landed() {
         let s = PlayheadState::new();
-        s.set_cached(1000, 1000);
+        s.set_cached(CachedSpan::BytePrefix {
+            cached: 1000,
+            total: 1000,
+        });
         assert_eq!(s.cached(), Duration::ZERO);
 
         s.set_duration(Some(Duration::from_secs(120)));
@@ -383,8 +421,38 @@ mod tests {
     fn cached_ignores_an_unknown_total_size() {
         let s = PlayheadState::new();
         s.set_duration(Some(Duration::from_secs(100)));
-        s.set_cached(500, 1000);
-        s.set_cached(900, 0);
+        s.set_cached(CachedSpan::BytePrefix {
+            cached: 500,
+            total: 1000,
+        });
+        s.set_cached(CachedSpan::BytePrefix {
+            cached: 900,
+            total: 0,
+        });
         assert_eq!(s.cached(), Duration::from_secs(50));
+    }
+
+    #[kithara::test]
+    fn cached_duration_reports_exact_span_and_clamps_to_duration() {
+        let s = PlayheadState::new();
+        s.set_duration(Some(Duration::from_secs(120)));
+        s.set_cached(CachedSpan::Duration(Duration::from_millis(42_500)));
+        assert_eq!(s.cached(), Duration::from_millis(42_500));
+
+        s.set_cached(CachedSpan::Duration(Duration::from_secs(180)));
+        assert_eq!(s.cached(), Duration::from_secs(120));
+
+        s.set_cached(CachedSpan::Duration(Duration::ZERO));
+        assert_eq!(s.cached(), Duration::ZERO);
+    }
+
+    #[kithara::test]
+    fn cached_duration_reports_before_duration_settles_and_clamps_once_known() {
+        let s = PlayheadState::new();
+        s.set_cached(CachedSpan::Duration(Duration::from_secs(30)));
+        assert_eq!(s.cached(), Duration::from_secs(30));
+
+        s.set_duration(Some(Duration::from_secs(20)));
+        assert_eq!(s.cached(), Duration::from_secs(20));
     }
 }

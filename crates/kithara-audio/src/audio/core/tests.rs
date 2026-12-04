@@ -9,7 +9,7 @@ use kithara_decode::TrackMetadata;
 use kithara_events::{DeferredBus, EventBus};
 use kithara_platform::{CancelScope, sync::Arc, time::Duration};
 use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec};
-use kithara_stream::{ActivityWriter, PlayheadState};
+use kithara_stream::{ActivityWriter, CachedSpan, PlayheadState};
 use kithara_test_fixtures::unit_fixtures::cursor_half;
 use kithara_test_utils::kithara;
 
@@ -628,7 +628,10 @@ fn audio_cache_read_view_follows_the_source_coverage_and_duration() {
     );
     let view = audio.playhead_read();
 
-    playhead.set_cached(1, 4);
+    playhead.set_cached(CachedSpan::BytePrefix {
+        cached: 1,
+        total: 4,
+    });
     assert_eq!(AudioRead::cached_span(&audio), Duration::ZERO);
     assert_eq!(view.cached(), Duration::ZERO);
 
@@ -639,11 +642,25 @@ fn audio_cache_read_view_follows_the_source_coverage_and_duration() {
     );
     assert_eq!(view.cached(), Duration::from_millis(46_750));
 
-    playhead.set_cached(4, 4);
+    playhead.set_cached(CachedSpan::BytePrefix {
+        cached: 4,
+        total: 4,
+    });
     assert_eq!(AudioRead::cached_span(&audio), Duration::from_secs(187));
     assert_eq!(view.cached(), Duration::from_secs(187));
 
-    playhead.set_cached(3, 0);
+    playhead.set_cached(CachedSpan::BytePrefix {
+        cached: 3,
+        total: 0,
+    });
+    assert_eq!(AudioRead::cached_span(&audio), Duration::from_secs(187));
+    assert_eq!(view.cached(), Duration::from_secs(187));
+
+    playhead.set_cached(CachedSpan::Duration(Duration::from_secs(90)));
+    assert_eq!(AudioRead::cached_span(&audio), Duration::from_secs(90));
+    assert_eq!(view.cached(), Duration::from_secs(90));
+
+    playhead.set_cached(CachedSpan::Duration(Duration::from_secs(240)));
     assert_eq!(AudioRead::cached_span(&audio), Duration::from_secs(187));
     assert_eq!(view.cached(), Duration::from_secs(187));
 }

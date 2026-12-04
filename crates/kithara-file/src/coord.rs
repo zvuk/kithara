@@ -3,7 +3,9 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use kithara_platform::sync::{Arc, Mutex, Notify};
-use kithara_stream::{Activity, ActivityWriter, PlayheadRead, PlayheadState, PlayheadWrite};
+use kithara_stream::{
+    Activity, ActivityWriter, CachedSpan, PlayheadRead, PlayheadState, PlayheadWrite,
+};
 use kithara_test_utils::kithara;
 
 #[derive(fieldwork::Fieldwork)]
@@ -94,7 +96,10 @@ impl FileCoord {
     #[kithara::probe(value)]
     pub(crate) fn set_download_pos(&self, value: u64) {
         if let Some(total) = self.total_bytes() {
-            self.playhead.set_cached(value, total);
+            self.playhead.set_cached(CachedSpan::BytePrefix {
+                cached: value,
+                total,
+            });
         }
     }
 
