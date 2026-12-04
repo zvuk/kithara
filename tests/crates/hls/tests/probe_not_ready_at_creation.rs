@@ -10,7 +10,10 @@
 //! construction satisfied by those 44 bytes and the withheld segment asserts
 //! nothing: construction with an init returns `Ok` in 0.25 s, while reading
 //! the withheld unit spends the 1.5 s blocking-read budget and then fails.
-use std::{cell::Cell, num::NonZeroUsize};
+use std::{
+    num::NonZeroUsize,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use kithara::{
     assets::{AssetStore, StorageBackend},
@@ -102,22 +105,17 @@ fn audio_config(
         .build()
 }
 
-// This manually driven one-worker runtime holds sync credit, so Flash cannot
-// advance the platform deadlines used by its I/O waits.
-#[kithara::test(
-    native,
-    flash(false),
-    timeout(Duration::from_secs(15)),
-    hang_timeout_secs(10)
-)]
-fn cold_aes_decoder_opens_with_one_shared_blocking_worker(fixture_config: HlsFixtureBuilder) {
+#[kithara::test(tokio, native, timeout(Duration::from_secs(15)), hang_timeout_secs(10))]
+async fn cold_aes_decoder_opens_with_one_shared_blocking_worker(fixture_config: HlsFixtureBuilder) {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .max_blocking_threads(1)
         .enable_all()
         .build()
         .expect("one shared runtime");
-    runtime.block_on(async {
+    let _trace = usdt::scope();
+    let handle = runtime.handle().clone();
+    let result = tokio::task::spawn_on(runtime.handle(), async move {
         let helper = TestServerHelper::new().await;
         let server = helper
             .create_hls(fixture_config.encryption(aes128_encryption()))
@@ -134,7 +132,7 @@ fn cold_aes_decoder_opens_with_one_shared_blocking_worker(fixture_config: HlsFix
                 NetOptions::default(),
                 cancel.child(),
             ))
-            .runtime(runtime.handle().clone())
+            .runtime(handle)
             .build(),
         );
         let stream = HlsConfig::for_url(server.master_url())
@@ -166,8 +164,7 @@ fn cold_aes_decoder_opens_with_one_shared_blocking_worker(fixture_config: HlsFix
                     .build(),
             )
             .build();
-        let trace = usdt::scope();
-        let body_released = Cell::new(false);
+        let body_released = AtomicBool::new(false);
         let opened = kithara::platform::time::timeout(Duration::from_secs(5), async {
             tokio::join!(
                 Audio::prepare(config, Arc::new(NoopWorkerWake), pools),
@@ -175,12 +172,12 @@ fn cold_aes_decoder_opens_with_one_shared_blocking_worker(fixture_config: HlsFix
                     wait_until(
                         Duration::from_secs(2),
                         "decoder probe entered the blocking worker",
-                        || !trace.events_of("stream_probe_entered").is_empty(),
+                        || !usdt::events_of("stream_probe_entered").is_empty(),
                     )
                     .await?;
                     assert!(gate.requested() > 0);
                     gate.release();
-                    body_released.set(true);
+                    body_released.store(true, Ordering::Release);
                     Ok::<_, String>(())
                 },
             )
@@ -188,9 +185,9 @@ fn cold_aes_decoder_opens_with_one_shared_blocking_worker(fixture_config: HlsFix
         .await;
         cancel.cancel();
         drop(fetcher);
-        assert_eq!(trace.events_of("stream_probe_entered").len(), 1);
+        assert_eq!(usdt::events_of("stream_probe_entered").len(), 1);
         assert!(
-            body_released.get(),
+            body_released.load(Ordering::Acquire),
             "body was released after the decoder occupied the worker"
         );
         let (audio, released) = opened
@@ -199,7 +196,10 @@ fn cold_aes_decoder_opens_with_one_shared_blocking_worker(fixture_config: HlsFix
         let audio = audio.expect("cold AES decoder");
         assert_eq!(audio.spec().sample_rate.get(), SAMPLE_RATE);
         assert_eq!(audio.spec().channels, CHANNELS);
-    });
+    })
+    .await;
+    runtime.shutdown_background();
+    result.expect("dedicated AES runtime task");
 }
 
 #[kithara::test(

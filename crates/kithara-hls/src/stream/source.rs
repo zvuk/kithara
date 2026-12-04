@@ -200,7 +200,7 @@ mod tests {
         tokio::task,
     };
     use kithara_stream::{ActivityWriter, AudioCodec, ContainerFormat, PlayheadState};
-    use kithara_test_utils::kithara;
+    use kithara_test_utils::{kithara, test::usdt};
     use unimock::{MockFn, Unimock, matching};
 
     use super::*;
@@ -410,96 +410,102 @@ mod tests {
         }
     }
 
-    #[kithara::test(native, timeout(Duration::from_secs(10)))]
-    fn teardown_releases_an_uncollected_acquisition_outside_tokio() {
-        blocking::set_max_blocking_threads(std::num::NonZeroUsize::MIN);
-        let runtime = kithara_platform::tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .max_blocking_threads(1)
-            .build()
-            .expect("owner runtime");
-        runtime.block_on(async {
-            let fixture = Fixture::with_look_ahead(Fixture::SEGMENT_BYTES);
-            let peer = Arc::clone(fixture.source.hls_peer.as_ref().expect("bound peer"));
-            let (_eviction_tx, eviction_rx) =
-                kithara_platform::tokio::sync::mpsc::unbounded_channel();
-            peer.activate(Arc::clone(&fixture.source.coord), eviction_rx);
+    #[kithara::test(tokio, native, timeout(Duration::from_secs(10)))]
+    async fn teardown_releases_an_uncollected_acquisition_outside_tokio() {
+        let trace = usdt::scope();
+        let fixture = Fixture::with_look_ahead(Fixture::SEGMENT_BYTES);
+        let peer = Arc::clone(fixture.source.hls_peer.as_ref().expect("bound peer"));
+        let (_eviction_tx, eviction_rx) = kithara_platform::tokio::sync::mpsc::unbounded_channel();
+        peer.activate(Arc::clone(&fixture.source.coord), eviction_rx);
 
-            let gate = Arc::new(ThreadGate::default());
-            let since = gate.current();
-            let (entered, running) = kithara_platform::tokio::sync::oneshot::channel();
-            drop(fixture.ctx.lane.spawn({
-                let gate = Arc::clone(&gate);
-                move || {
-                    entered.send(()).expect("lane entered");
-                    assert!(gate.wait_timeout(since, Duration::from_secs(5)));
-                }
-            }));
-            running.await.expect("lane is gated");
-            assert!(
-                kithara_download::Peer::poll_next(
-                    peer.as_ref(),
-                    &mut Context::from_waker(Waker::noop()),
-                    1,
-                )
+        let gate = Arc::new(ThreadGate::default());
+        let since = gate.current();
+        let (entered, running) = kithara_platform::tokio::sync::oneshot::channel();
+        drop(fixture.ctx.lane.spawn({
+            let gate = Arc::clone(&gate);
+            move || {
+                entered.send(()).expect("lane entered");
+                assert!(gate.wait_timeout(since, Duration::from_secs(5)));
+            }
+        }));
+        running.await.expect("lane is gated");
+        let poller = std::thread::spawn(move || {
+            assert!(kithara_platform::tokio::runtime::Handle::try_current().is_err());
+            kithara_download::Peer::poll_next(
+                peer.as_ref(),
+                &mut Context::from_waker(Waker::noop()),
+                1,
+            )
+        });
+        assert!(
+            task::spawn_sync(move || poller.join())
+                .await
+                .expect("poller joined")
+                .expect("off-runtime acquisition queued")
                 .is_pending()
-            );
-            gate.signal();
-            // The one-thread I/O pool runs this after the acquisition drain is idle.
-            blocking::unblock(|| ()).await;
-            let key = fixture
-                .ctx
-                .scope
-                .key(&AssetResource::Url(Fixture::segment_url(0)))
-                .expect("segment key");
-            assert_eq!(
-                fixture
-                    .ctx
-                    .config
-                    .store
-                    .resource_state(&key)
-                    .expect("state"),
-                kithara_assets::AssetResourceState::Active,
-                "the uncollected command retains its writer"
-            );
-            let kithara_assets::AcquisitionResult::Joined(reader) = fixture
+        );
+        gate.signal();
+        kithara_test_utils::wait_until(Duration::from_secs(5), "serial lane idle", || {
+            !trace.events_of("serial_lane_idle").is_empty()
+        })
+        .await
+        .expect("lane drain became idle");
+        let key = fixture
+            .ctx
+            .scope
+            .key(&AssetResource::Url(Fixture::segment_url(0)))
+            .expect("segment key");
+        assert_eq!(
+            fixture
                 .ctx
                 .config
                 .store
-                .acquire_resource(&key, None)
-                .expect("join the acquired writer")
-            else {
-                panic!("the uncollected acquisition must retain its writer");
-            };
-            let mut released = std::pin::pin!(reader.writer_released());
-            assert!(
-                poll_fn(|cx| Poll::Ready(released.as_mut().poll(cx)))
-                    .await
-                    .is_pending()
-            );
+                .resource_state(&key)
+                .expect("state"),
+            kithara_assets::AssetResourceState::Active,
+            "the uncollected command retains its writer"
+        );
+        let kithara_assets::AcquisitionResult::Joined(reader) = fixture
+            .ctx
+            .config
+            .store
+            .acquire_resource(&key, None)
+            .expect("join the acquired writer")
+        else {
+            panic!("the uncollected acquisition must retain its writer");
+        };
+        assert!(
+            poll_fn(|cx| {
+                let mut released = std::pin::pin!(reader.writer_released());
+                Poll::Ready(released.as_mut().poll(cx))
+            })
+            .await
+            .is_pending()
+        );
 
-            let reader = std::thread::spawn(move || {
-                assert!(kithara_platform::tokio::runtime::Handle::try_current().is_err());
-                drop(fixture.source);
-            });
-            task::spawn_sync(move || reader.join())
-                .await
-                .expect("reader joined")
-                .expect("source teardown must not require a current runtime");
-            fixture
-                .ctx
-                .lane
-                .spawn(|| ())
-                .await
-                .expect("cleanup submitted");
-            blocking::unblock(|| ()).await;
-            assert!(
-                poll_fn(|cx| Poll::Ready(released.as_mut().poll(cx)))
-                    .await
-                    .is_ready(),
-                "teardown must release the uncollected writer"
-            );
+        let closer = std::thread::spawn(move || {
+            assert!(kithara_platform::tokio::runtime::Handle::try_current().is_err());
+            drop(fixture.source);
         });
+        task::spawn_sync(move || closer.join())
+            .await
+            .expect("reader joined")
+            .expect("source teardown must not require a current runtime");
+        fixture
+            .ctx
+            .lane
+            .spawn(|| ())
+            .await
+            .expect("cleanup submitted");
+        assert!(
+            poll_fn(|cx| {
+                let mut released = std::pin::pin!(reader.writer_released());
+                Poll::Ready(released.as_mut().poll(cx))
+            })
+            .await
+            .is_ready(),
+            "teardown must release the uncollected writer"
+        );
     }
 
     #[kithara::test(tokio, native, timeout(Duration::from_secs(5)))]

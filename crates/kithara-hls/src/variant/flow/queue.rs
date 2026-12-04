@@ -39,18 +39,7 @@ where
         (from_seg..segs_len).all(|idx| self.segment_loaded(idx))
     }
 
-    /// True when a rebuild from `from_seg` would change nothing.
-    ///
-    /// Two conditions, and both are needed. Everything the rebuild would
-    /// enqueue is already `Loaded`, so it would only reseed entries `dispatch`
-    /// skips — that is [`Self::fetch_plan_satisfied`]. *And* the queue holds no
-    /// fetch for an unloaded segment behind `from_seg`. Those are entries a previous
-    /// request plan left there; they are not part of the plan a rebuild would produce,
-    /// and `fetch_plan_satisfied` never sees them because it only inspects
-    /// `[from_seg, num_segments)`. Its "dispatch skips them" argument does not
-    /// cover them either — nothing says a segment behind the new target is
-    /// loaded — so skipping the rebuild while they linger keeps dispatching
-    /// prefix fetches the seek target does not want.
+    /// A satisfied tail can be reused only when no entries remain behind its target.
     pub(in crate::variant) fn queue_matches_plan(&self, from_seg: u32) -> bool {
         if !self.fetch_plan_satisfied(from_seg) {
             return false;
@@ -60,9 +49,7 @@ where
             .queue
             .lock()
             .iter()
-            .any(|fetch| {
-                matches!(fetch, PlannedFetch::Segment(idx) if *idx < from_seg && !self.segment_loaded(*idx))
-            })
+            .any(|fetch| matches!(fetch, PlannedFetch::Segment(idx) if *idx < from_seg))
     }
 
     #[kithara::probe(
@@ -98,11 +85,16 @@ where
             PlannedFetch::Segment(segment) => !self.segment_loaded(segment),
         };
         let mut queue = self.flow.queue.lock();
-        if queue
-            .iter()
-            .copied()
-            .filter(pending)
-            .eq(plan.clone().filter(pending))
+        let prefix_matches = queue.iter().all(|fetch| {
+            !matches!(fetch, PlannedFetch::Segment(segment)
+                if *segment < from_seg && Some(*segment) != probe_seg)
+        });
+        if prefix_matches
+            && queue
+                .iter()
+                .copied()
+                .filter(pending)
+                .eq(plan.clone().filter(pending))
         {
             queue.supersede();
             return;

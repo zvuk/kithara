@@ -18,6 +18,7 @@ use crate::{
 
 /// Why a lane job produced no value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, derive_more::Display, derive_more::Error)]
+#[non_exhaustive]
 pub enum LaneError {
     /// The drain stopped before running the job.
     #[display("lane job was abandoned before it ran")]
@@ -35,21 +36,23 @@ struct Queue {
     serving: bool,
 }
 
-/// An owner's queue of short synchronous I/O jobs that shares one pool task.
-///
-/// At most one pool task serves a lane. It runs queued jobs in submission order
-/// until the queue is empty, then returns its thread to the pool, so a burst of
-/// events reuses one pool thread instead of growing the pool. Jobs always run:
-/// dropping a [`LaneTask`] or every lane handle does not cancel them.
-/// Jobs and results must be `Send` on every platform, including wasm workers.
-///
-/// Native jobs run on an I/O pool independent of Tokio's blocking workers.
-/// The first submission captures the Tokio context and lifetime for later jobs,
-/// including submissions from a thread outside that context.
+/// FIFO synchronous I/O on one shared pool task per owner. Dropping handles or
+/// results does not cancel queued work; jobs and results must be `Send`.
+/// Native jobs use an independent I/O pool and retain their owner's Tokio context.
 #[derive(Clone, Default)]
 pub struct SerialLane(Arc<Mutex<Queue>>);
 
 impl SerialLane {
+    /// Bind native submissions to their owning runtime before the first job.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[must_use]
+    pub fn new(runtime: Handle) -> Self {
+        Self(Arc::new(Mutex::new(Queue {
+            runtime: Some(runtime),
+            ..Queue::default()
+        })))
+    }
+
     /// Queue `job` behind the lane's earlier jobs.
     pub fn spawn<F, R>(&self, job: F) -> LaneTask<R>
     where
@@ -119,6 +122,7 @@ fn serve(queue: &Mutex<Queue>) {
             let Some(job) = queue.jobs.pop_front() else {
                 queue.serving = false;
                 drop(queue);
+                tracing::trace!(target: "kithara_platform_probe", probe = "serial_lane_idle");
                 return;
             };
             job

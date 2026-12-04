@@ -746,8 +746,6 @@ async fn terminal_event_follows_streaming_settlement(
     }
 }
 
-/// Fetches that finish together must not each claim a blocking-pool thread:
-/// every overlapping completion grows the pool by one thread.
 #[kithara::test(tokio, timeout(Duration::from_secs(5)))]
 async fn a_downloader_settles_one_streaming_completion_at_a_time() {
     const FETCHES: usize = 2;

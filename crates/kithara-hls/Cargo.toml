@@ -92,7 +92,6 @@ wasm-bindgen-test = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 axum = { workspace = true }
-blocking = { workspace = true }
 serde_yaml_ng = { workspace = true }
 
 [target.'cfg(not(target_os = "android"))'.dev-dependencies]

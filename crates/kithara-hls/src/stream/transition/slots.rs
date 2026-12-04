@@ -163,7 +163,7 @@ where
     /// A transition changed which sessions the peer serves, so a peer parked on an
     /// unchanged dispatch generation has to plan again. Call it with no transition
     /// lock held: the peer's state lock has the opposite order.
-    fn reopen_parked_peer(&self) {
+    pub(super) fn reopen_parked_peer(&self) {
         self.signal().wake_peer();
     }
 
@@ -182,10 +182,12 @@ where
         &self,
         state: &mut TransitionState<S>,
         claim: PendingAbrDecision,
-    ) {
-        if let Some(abort_intent) = state.incoming.as_ref().map(|slot| slot.claim != claim) {
-            self.discard_incoming(state, abort_intent);
-        }
+    ) -> bool {
+        state
+            .incoming
+            .as_ref()
+            .map(|slot| slot.claim != claim)
+            .is_some_and(|abort_intent| self.discard_incoming(state, abort_intent))
     }
 
     /// The variant a transition switches to; a missing one aborts the claim.
@@ -221,9 +223,13 @@ where
     /// Logging here is the only witness that a variant switch ended via `abort_intent` without ever
     /// committing, since no tick source re-derives that pending decision afterward.
     #[kithara::probe(abort_intent)]
-    pub(super) fn discard_incoming(&self, state: &mut TransitionState<S>, abort_intent: bool) {
+    pub(super) fn discard_incoming(
+        &self,
+        state: &mut TransitionState<S>,
+        abort_intent: bool,
+    ) -> bool {
         let Some(slot) = state.incoming.take() else {
-            return;
+            return false;
         };
         debug!(
             transition = ?slot.transition,
@@ -237,6 +243,7 @@ where
         if abort_intent {
             let _ = self.abr_state.abort_pending(slot.claim.ticket());
         }
+        true
     }
 
     /// Fetches for the variant that is audible right now.
@@ -312,7 +319,11 @@ where
         let mut state = self.sessions.transition.lock();
         let claim = match self.abr.pending_claim() {
             PendingAbrClaim::Absent => {
-                self.discard_incoming(&mut state, true);
+                let discarded = self.discard_incoming(&mut state, true);
+                drop(state);
+                if discarded {
+                    self.reopen_parked_peer();
+                }
                 return Ok(None);
             }
             PendingAbrClaim::Locked(claim) => {
@@ -322,7 +333,11 @@ where
                     let active_matches =
                         self.variant_index() == slot.transition.active_variant().get();
                     if !active_matches {
-                        self.discard_incoming(&mut state, false);
+                        let discarded = self.discard_incoming(&mut state, false);
+                        drop(state);
+                        if discarded {
+                            self.reopen_parked_peer();
+                        }
                         return Ok(None);
                     }
                     return Ok(Some(VariantReaderPlan::new(
@@ -331,7 +346,11 @@ where
                         slot.landing_time,
                     )));
                 }
-                self.discard_incoming(&mut state, true);
+                let discarded = self.discard_incoming(&mut state, true);
+                drop(state);
+                if discarded {
+                    self.reopen_parked_peer();
+                }
                 return Ok(None);
             }
             PendingAbrClaim::Ready(claim) => claim,
@@ -348,8 +367,11 @@ where
                 slot.landing_time,
             )));
         }
-        self.discard_other_incoming(&mut state, claim);
+        let discarded = self.discard_other_incoming(&mut state, claim);
         drop(state);
+        if discarded {
+            self.reopen_parked_peer();
+        }
 
         let target = self.incoming_target(transition, claim)?;
         if !self.claim_still_current(claim, transition) {

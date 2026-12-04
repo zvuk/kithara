@@ -2682,7 +2682,38 @@ async fn rebuild_fills_forward_window_from_seg() {
 }
 
 #[kithara::test(tokio)]
-async fn rebuild_keeps_the_satisfied_plan_when_queued_prefix_is_cached() {
+#[case::forward(None)]
+#[case::decoder_probe(Some(0))]
+async fn rebuilding_a_pending_tail_retires_its_loaded_prefix(#[case] probe: Option<u32>) {
+    let ctx = test_ctx(3);
+    let variant = make_var(0, 0, &[100; 4], &ctx);
+    for segment in variant.segments().iter().take(3) {
+        assert!(segment.state().mark_loaded());
+    }
+    for segment in 0..4 {
+        push_planned(&variant, segment);
+    }
+
+    variant.rebuild_queue(2, probe);
+
+    let expected = if probe.is_some() {
+        vec![0, 2, 3]
+    } else {
+        vec![2, 3]
+    };
+    assert_eq!(queue_seg_indices(&variant), expected);
+    assert_eq!(
+        variant.on_evict(variant.segments()[1].resource_id()),
+        Some(1)
+    );
+    assert!(
+        !variant.flow.queue.planned(PlannedFetch::Segment(1)),
+        "eviction must not resurrect a prefix outside the current plan"
+    );
+}
+
+#[kithara::test(tokio)]
+async fn rebuild_retires_a_loaded_prefix_before_eviction() {
     let ctx = test_ctx(3);
     let variant = make_var(0, 0, &[100; 10], &ctx);
     for segment in variant.segments() {
@@ -2692,11 +2723,16 @@ async fn rebuild_keeps_the_satisfied_plan_when_queued_prefix_is_cached() {
     push_planned(&variant, 3);
 
     assert!(
-        variant.queue_matches_plan(8),
-        "loaded prefix entries cannot dispatch work outside the satisfied target window"
+        !variant.queue_matches_plan(8),
+        "a loaded prefix still lies outside the new plan"
     );
     variant.rebuild(&ctx, 8);
-    assert_eq!(queue_seg_indices(&variant), vec![2, 3]);
+    assert_eq!(queue_seg_indices(&variant), vec![8, 9]);
+    assert_eq!(
+        variant.on_evict(variant.segments()[2].resource_id()),
+        Some(2)
+    );
+    assert!(!variant.flow.queue.planned(PlannedFetch::Segment(2)));
     assert!(
         active_session(&variant, &ctx, 800)
             .dispatch(&ctx, 3)
@@ -3369,15 +3405,15 @@ async fn unchanged_pending_tail_is_not_rebuilt_across_cached_seeks() {
         Ok(WaitOutcome::Ready)
     ));
     let trace = usdt::scope();
-    for from in [0, 1, 0] {
+    for from in [0, 1, 0, 1, 0] {
         let revision = variant.flow.queue.revision();
         variant.rebuild(&ctx, from);
         assert_ne!(variant.flow.queue.revision(), revision);
     }
     assert_eq!(
         trace.events_of("rebuild_queue").len(),
-        1,
-        "unchanged pending work must not be re-materialized for each seek"
+        2,
+        "only the initial tail and one prefix retirement may materialize a plan"
     );
     let pending: Vec<_> = variant
         .flow
@@ -3878,7 +3914,6 @@ async fn an_eviction_that_overtakes_the_settle_keeps_the_segment_owed() {
     );
 }
 
-/// A joined segment retains its claim until the shared writer publishes readiness.
 #[kithara::test(tokio)]
 async fn a_fetch_deferred_on_a_live_writer_loads_once_it_commits() {
     use kithara_platform::{sync::WaitGate, tokio::task::spawn_sync};

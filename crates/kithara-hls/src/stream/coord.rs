@@ -1635,6 +1635,76 @@ pub(super) mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[kithara::test(tokio, native)]
+    #[case::plan_absent(false, false)]
+    #[case::prepare_absent(true, false)]
+    #[case::plan_replaced(false, true)]
+    #[case::prepare_replaced(true, true)]
+    async fn discarding_an_incoming_reader_reopens_the_peer(
+        #[case] preparing: bool,
+        #[case] replaced: bool,
+    ) {
+        let (coord, _, _, abr_state) = switch_coord();
+        let transition = prepare_incoming(&coord, incremental_profile(32))
+            .expect("prepare incoming")
+            .expect("incoming transition");
+        let plan = coord
+            .plan_variant_reader(None)
+            .expect("existing plan")
+            .expect("incoming reader plan");
+        assert_eq!(plan.transition(), transition);
+        if replaced {
+            renew_switch_intent(&abr_state);
+        } else {
+            abr_state.request_target(VariantIndex::new(0), AbrReason::ManualOverride);
+        }
+        let (before, after) = dispatch_generation_after(&coord, || {
+            if preparing {
+                assert!(
+                    coord
+                        .prepare_planned_variant_reader(plan, incremental_profile(32))
+                        .expect("discard stale prepared reader")
+                        .is_none()
+                );
+            } else {
+                let result = coord.plan_variant_reader(None).expect("replan");
+                assert_eq!(result.is_some(), replaced);
+            }
+        });
+        assert!(!coord.has_incoming());
+        assert_ne!(before, after, "discard left the peer parked");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[kithara::test(tokio, native)]
+    async fn discarding_an_incoming_reader_reopens_the_peer_on_failed_prepare() {
+        let (coord, _, ctx, abr_state) = switch_coord();
+        prepare_incoming(&coord, incremental_profile(32))
+            .expect("prepare incoming")
+            .expect("incoming transition");
+        renew_switch_intent(&abr_state);
+        let (other, _) = sibling_coord(&coord, &ctx);
+        let plan = other
+            .plan_variant_reader(None)
+            .expect("replacement plan")
+            .expect("replacement reader");
+        let invalid = VariantReaderPlan::new(
+            plan.transition(),
+            MediaInfo::builder().container(ContainerFormat::Wav).build(),
+            plan.landing_time(),
+        );
+        let (before, after) = dispatch_generation_after(&coord, || {
+            assert!(
+                coord
+                    .prepare_planned_variant_reader(invalid, incremental_profile(32))
+                    .is_err()
+            );
+        });
+        assert!(!coord.has_incoming());
+        assert_ne!(before, after, "failed preparation discarded without a wake");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[kithara::test(tokio, native)]
     async fn aborting_the_incoming_variant_reopens_a_parked_peer() {
         let (coord, _bus, _ctx, _abr_state) = switch_coord();
         let transition = prepare_incoming(&coord, incremental_profile(32))

@@ -29,7 +29,11 @@ where
         let transition = plan.transition();
         let claim = match self.abr.pending_claim() {
             PendingAbrClaim::Absent => {
-                self.discard_incoming(&mut state, true);
+                let discarded = self.discard_incoming(&mut state, true);
+                drop(state);
+                if discarded {
+                    self.reopen_parked_peer();
+                }
                 return Ok(None);
             }
             PendingAbrClaim::Locked(claim) => {
@@ -41,7 +45,11 @@ where
                     }
                     let active_matches = self.variant_index() == transition.active_variant().get();
                     if !active_matches {
-                        self.discard_incoming(&mut state, false);
+                        let discarded = self.discard_incoming(&mut state, false);
+                        drop(state);
+                        if discarded {
+                            self.reopen_parked_peer();
+                        }
                         return Ok(None);
                     }
                     validate_hls_reader_plan(&plan, &slot.session.media_info(), slot.landing_time)?;
@@ -53,7 +61,11 @@ where
                     }
                     return Ok(Some(slot.transition));
                 }
-                self.discard_incoming(&mut state, true);
+                let discarded = self.discard_incoming(&mut state, true);
+                drop(state);
+                if discarded {
+                    self.reopen_parked_peer();
+                }
                 return Ok(None);
             }
             PendingAbrClaim::Ready(claim) => claim,
@@ -66,8 +78,11 @@ where
                 .as_ref()
                 .filter(|slot| slot.transition == transition)
                 .map(|slot| slot.claim != claim);
-            if let Some(abort_intent) = abort_intent {
-                self.discard_incoming(&mut state, abort_intent);
+            let discarded = abort_intent
+                .is_some_and(|abort_intent| self.discard_incoming(&mut state, abort_intent));
+            drop(state);
+            if discarded {
+                self.reopen_parked_peer();
             }
             return Ok(None);
         }
@@ -84,53 +99,63 @@ where
             }
             return Ok(Some(transition));
         }
-        self.discard_other_incoming(&mut state, claim);
-
-        let target = Arc::clone(self.incoming_target(transition, claim)?);
-        let landing_time = plan.landing_time();
-        validate_hls_reader_plan(&plan, &target.media_info(), landing_time)?;
-        let session = match HlsSession::incoming(
-            self.cancel.child(),
-            profile,
-            self.signal(),
-            transition,
-            target,
-            landing_time,
-        ) {
-            Ok(session) => Arc::new(session),
-            Err(error) => {
-                let _ = self.abr_state.abort_pending(claim.ticket());
-                return Err(error);
-            }
-        };
-        if !self.claim_still_current(claim, transition) {
-            session.abort();
-            let _ = self.abr_state.abort_pending(claim.ticket());
-            return Ok(None);
-        }
-
-        let reader = HlsSessionReader::open(
-            Arc::clone(&session),
-            session.new_reader_control(),
-            Some(ConstructionGate::default()),
-            Arc::clone(&self.emit),
-        );
-        let reader = OpenedVariantReader::new(plan, reader);
+        let discarded = self.discard_other_incoming(&mut state, claim);
         let outgoing = self.active_session();
-        self.sessions
-            .publish_exact_two(&mut state, Arc::clone(&outgoing), Arc::clone(&session));
-        state.incoming = Some(IncomingSlot {
-            claim,
-            landing_time,
-            profile,
-            session,
-            transition,
-            reader: Some(reader),
-        });
+        let result = (|| {
+            let target = Arc::clone(self.incoming_target(transition, claim)?);
+            let landing_time = plan.landing_time();
+            validate_hls_reader_plan(&plan, &target.media_info(), landing_time)?;
+            let session = match HlsSession::incoming(
+                self.cancel.child(),
+                profile,
+                self.signal(),
+                transition,
+                target,
+                landing_time,
+            ) {
+                Ok(session) => Arc::new(session),
+                Err(error) => {
+                    let _ = self.abr_state.abort_pending(claim.ticket());
+                    return Err(error);
+                }
+            };
+            if !self.claim_still_current(claim, transition) {
+                session.abort();
+                let _ = self.abr_state.abort_pending(claim.ticket());
+                return Ok(None);
+            }
+
+            let reader = HlsSessionReader::open(
+                Arc::clone(&session),
+                session.new_reader_control(),
+                Some(ConstructionGate::default()),
+                Arc::clone(&self.emit),
+            );
+            let reader = OpenedVariantReader::new(plan, reader);
+            self.sessions.publish_exact_two(
+                &mut state,
+                Arc::clone(&outgoing),
+                Arc::clone(&session),
+            );
+            state.incoming = Some(IncomingSlot {
+                claim,
+                landing_time,
+                profile,
+                session,
+                transition,
+                reader: Some(reader),
+            });
+            Ok(Some(transition))
+        })();
         drop(state);
-        self.retire_outgoing_lookahead(&outgoing);
-        self.signal().wake_peer();
-        Ok(Some(transition))
+        let prepared = matches!(&result, Ok(Some(_)));
+        if prepared {
+            self.retire_outgoing_lookahead(&outgoing);
+        }
+        if discarded || prepared {
+            self.reopen_parked_peer();
+        }
+        result
     }
 }
 
