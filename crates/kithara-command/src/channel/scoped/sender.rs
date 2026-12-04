@@ -94,6 +94,20 @@ impl<R: Protocol, M: Protocol> ScopedSender<R, M> {
         Ok(())
     }
 
+    /// Whether staged batches have not yet been published to the inbox.
+    #[must_use]
+    pub fn has_staged(&self) -> bool {
+        !self.staged.is_empty()
+    }
+
+    /// Whether staged, published, or closing scope work has not yet settled.
+    #[must_use]
+    pub fn has_pending_delivery(&self) -> bool {
+        !self.staged.is_empty()
+            || !self.commands.is_empty()
+            || self.slots.iter().any(|slot| slot.state == State::Closing)
+    }
+
     /// Publishes everything staged in this pass with one ring-index store.
     ///
     /// # Errors

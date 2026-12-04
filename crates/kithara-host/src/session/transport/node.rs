@@ -35,7 +35,7 @@ pub(crate) fn install(
     settings: HostSettings,
     config: ScopedConfig,
 ) -> Result<InstalledTransport, &'static str> {
-    let initial = TransportObservation::new(None, session_grid);
+    let initial = TransportObservation::new(None, session_grid, None);
     let (observation_input, observation_output) = triple_buffer(&initial);
     let (channel, inbox) = scoped_channel::<HostProtocol, DeckProtocol>(config);
     let store = ctx

@@ -86,7 +86,7 @@ where
         channel_config,
         |ctx, rate, decks, previous| {
             super::web_output::WebOutput::start::<S>(ctx, rate, decks, previous)
-                .map(|backend| SessionStream::Realtime { _backend: backend })
+                .map(|backend| SessionStream::Realtime { backend })
         },
     );
     session.delivery_delay = Some(SESSION_PUMP_INTERVAL);

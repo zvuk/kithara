@@ -12,7 +12,7 @@ use triple_buffer::Input;
 #[cfg(feature = "offline")]
 use super::OfflineInbox;
 use super::{
-    commit::{SessionGridGeneration, TransportObservation, TransportProcessError},
+    commit::{OutputActivity, SessionGridGeneration, TransportObservation, TransportProcessError},
     inbox::InboxExchange,
 };
 use crate::{
@@ -45,6 +45,7 @@ pub(crate) struct TransportState {
     revision: TransportRevision,
     snapshot: Option<SessionTransportSnapshot>,
     session_grid: SessionGridGeneration,
+    activity: Option<OutputActivity>,
 }
 
 /// The settings and the beat anchor the render graph applies from one frame
@@ -139,12 +140,12 @@ pub(crate) fn applied_spans(
     })
 }
 
-fn publish_observation(store: &mut ProcStore) -> Result<(), TransportProcessError> {
+pub(super) fn publish_observation(store: &mut ProcStore) -> Result<(), TransportProcessError> {
     let observation = {
         let state = store
             .try_get::<TransportState>()
             .ok_or(TransportProcessError::MissingState)?;
-        TransportObservation::new(state.snapshot, state.session_grid)
+        TransportObservation::new(state.snapshot, state.session_grid, state.activity)
     };
     store
         .try_get_mut::<TransportObservationInput>()
@@ -175,6 +176,7 @@ impl TransportState {
             reanchor_beat: None,
             revision: TransportRevision::first(),
             snapshot: None,
+            activity: None,
         }
     }
 
@@ -233,6 +235,24 @@ impl TransportState {
             .ok_or(TransportProcessError::MissingState)?
             .retire_closing();
         Ok(())
+    }
+
+    fn inbox_quiescent(&self) -> bool {
+        self.inbox.as_ref().is_some_and(ScopedInbox::is_quiescent)
+    }
+
+    pub(super) fn record_output_activity(&mut self, info: &ProcInfo, output_silent: bool) {
+        let Ok(frames) = i64::try_from(info.frames) else {
+            return;
+        };
+        if frames <= 0 {
+            return;
+        }
+        let completed_frame = SessionFrame::new(info.clock_samples.0.saturating_add(frames));
+        self.activity = Some(OutputActivity::new(
+            completed_frame,
+            output_silent && self.inbox_quiescent(),
+        ));
     }
 
     /// Puts the beat anchor on the first block of a stream: session beat 0 on
@@ -384,6 +404,11 @@ impl TransportState {
             .as_mut()
             .ok_or(TransportProcessError::MissingState)?
             .drain();
+        if !self.inbox_quiescent()
+            && let Some(activity) = self.activity
+        {
+            self.activity = Some(OutputActivity::new(activity.completed_frame(), false));
+        }
         self.closed.clear();
         self.current.offset = 0;
         let anchor = self.anchor_block(info);
@@ -424,6 +449,7 @@ impl TransportState {
         }
         self.current.anchor = None;
         self.boundary = None;
+        self.activity = None;
         generation
     }
 

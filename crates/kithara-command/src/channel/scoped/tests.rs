@@ -391,3 +391,127 @@ fn a_scoped_holder_rearms_on_receipt_and_release_stops_waking() {
     assert_eq!(wakes.count(), 2);
     assert!(matches!(sender.receipt(), Some(super::ScopedReceipt::Closed(closed)) if closed == id));
 }
+
+#[kithara::test]
+fn scoped_sender_delivery_and_inbox_quiescence_lifecycle() {
+    let (mut sender, mut inbox) = scoped_channel::<Test, Test>(ScopedConfig::builder().build());
+    let id = sender.open(0).expect("slot");
+    assert!(!sender.has_staged());
+    assert!(!sender.has_pending_delivery());
+    assert!(inbox.is_quiescent());
+
+    sender
+        .send(
+            When::Next,
+            Batch {
+                basis: Vec::new(),
+                commands: vec![1],
+            },
+        )
+        .expect("root next");
+    assert!(sender.has_staged());
+    assert!(sender.has_pending_delivery());
+    assert!(inbox.is_quiescent());
+
+    sender.publish().expect("publish next");
+    assert!(!sender.has_staged());
+    assert!(sender.has_pending_delivery());
+    assert!(!inbox.is_quiescent());
+
+    inbox.drain();
+    assert!(!sender.has_pending_delivery());
+    assert!(!inbox.is_quiescent());
+
+    let committed = inbox.root().next_due(0, 1).expect("due next").commit();
+    assert!(!inbox.is_quiescent());
+    assert!(inbox.root().complete(committed, ()));
+    assert!(inbox.is_quiescent());
+    assert!(matches!(
+        sender.receipt(),
+        Some(super::ScopedReceipt::Root(_))
+    ));
+
+    sender
+        .send(
+            When::At(20),
+            Batch {
+                basis: Vec::new(),
+                commands: vec![2],
+            },
+        )
+        .expect("root at");
+    sender.publish().expect("publish at");
+    inbox.drain();
+    assert!(!inbox.is_quiescent());
+    inbox.root().next_due(0, 21).expect("due at").apply(());
+    assert!(inbox.is_quiescent());
+    assert!(matches!(
+        sender.receipt(),
+        Some(super::ScopedReceipt::Root(_))
+    ));
+
+    sender
+        .send(
+            When::Deferred,
+            Batch {
+                basis: Vec::new(),
+                commands: vec![3],
+            },
+        )
+        .expect("root deferred");
+    sender.publish().expect("publish deferred");
+    inbox.drain();
+    assert!(!inbox.is_quiescent());
+    inbox
+        .root()
+        .next_deferred()
+        .expect("arrived deferred")
+        .park()
+        .expect("parked batch");
+    assert!(inbox.is_quiescent());
+
+    sender
+        .scope(id)
+        .expect("open scope")
+        .send(
+            When::Next,
+            Batch {
+                basis: Vec::new(),
+                commands: vec![4],
+            },
+        )
+        .expect("scope next");
+    sender.publish().expect("publish scope");
+    inbox.drain();
+    assert!(!inbox.is_quiescent());
+    inbox
+        .scope(id)
+        .expect("open scope")
+        .next_due(0, 1)
+        .expect("due scope")
+        .apply(());
+    assert!(inbox.is_quiescent());
+    assert!(matches!(
+        sender.receipt(),
+        Some(super::ScopedReceipt::Scope(scope_id, _)) if scope_id == id
+    ));
+
+    sender.close(id).expect("close scope");
+    assert!(sender.has_staged());
+    assert!(sender.has_pending_delivery());
+    sender.publish().expect("publish close");
+    assert!(!sender.has_staged());
+    assert!(sender.has_pending_delivery());
+    assert!(!inbox.is_quiescent());
+
+    inbox.drain();
+    assert!(!inbox.is_quiescent());
+    inbox.scope(id).expect("closing scope").retire();
+    assert!(inbox.is_quiescent());
+    assert!(sender.has_pending_delivery());
+    assert!(matches!(
+        sender.receipt(),
+        Some(super::ScopedReceipt::Closed(closed)) if closed == id
+    ));
+    assert!(!sender.has_pending_delivery());
+}

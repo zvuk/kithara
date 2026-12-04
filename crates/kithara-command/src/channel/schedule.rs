@@ -20,6 +20,7 @@ impl<P: Protocol> Schedule<P> {
             pub(super) fn earliest(&self) -> Option<&Sent<P>>;
             pub(super) fn pop(&mut self) -> Option<Sent<P>>;
             pub(super) fn iter(&self) -> impl Iterator<Item = &Sent<P>>;
+            pub(super) fn is_empty(&self) -> bool;
         }
     }
 

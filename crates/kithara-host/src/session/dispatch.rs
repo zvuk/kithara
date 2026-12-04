@@ -249,6 +249,7 @@ pub(super) fn restart_stream<T, S>(state: &mut SessionState<T, S>) -> Result<(),
             previous,
         )?;
         state.stream = Some(stream);
+        state.stream_activity.reset();
         if !ctx
             .output_ready()
             .map_err(|error| SessionError::StreamStart(error.to_string()))?
@@ -277,6 +278,7 @@ pub(super) fn restart_stream<T, S>(state: &mut SessionState<T, S>) -> Result<(),
         None,
     )?;
     state.stream = Some(stream);
+    state.stream_activity.reset();
     #[cfg(target_arch = "wasm32")]
     let starting = fw_ctx.output_starting();
     #[cfg(not(target_arch = "wasm32"))]

@@ -41,6 +41,7 @@ pub(crate) fn prepare_route_restart<T, S>(
     state.publish_staged();
     if was_running {
         state.stream = None;
+        state.stream_activity.reset();
         #[cfg(target_arch = "wasm32")]
         state
             .ctx

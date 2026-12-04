@@ -13,16 +13,16 @@ use ringbuf::{
 };
 
 use super::{callback::OutputCallback, device::AcquiredOutput, paced::PacedStream};
-use crate::session::{context::SessionGraph, processor::SessionProcessor};
+use crate::session::{activity::StreamControl, context::SessionGraph, processor::SessionProcessor};
 
 /// Owns the active realtime output stream, whose processor settles before returning to its context.
 pub(crate) struct NativeStream {
-    _kind: StreamKind,
+    kind: StreamKind,
 }
 
 enum StreamKind {
-    Cpal { _stream: CpalStream },
-    Paced { _stream: PacedStream },
+    Cpal(CpalStream),
+    Paced(PacedStream),
 }
 
 impl NativeStream {
@@ -31,17 +31,30 @@ impl NativeStream {
         sample_rate: u32,
         output_block_frames: Option<NonZeroU32>,
     ) -> Result<Self, String> {
-        let _stream = PacedStream::start(ctx, sample_rate, output_block_frames)?;
+        let stream = PacedStream::start(ctx, sample_rate, output_block_frames)?;
         Ok(Self {
-            _kind: StreamKind::Paced { _stream },
+            kind: StreamKind::Paced(stream),
         })
     }
 }
+
+impl StreamControl for NativeStream {
+    fn set_paused(&mut self, paused: bool) -> Result<(), String> {
+        match &mut self.kind {
+            StreamKind::Cpal(stream) => stream.set_paused(paused),
+            StreamKind::Paced(stream) => StreamControl::set_paused(stream, paused),
+        }
+    }
+}
+
+impl StreamControl for PacedStream {}
 
 /// Owns the device callback, whose processor settles before returning to its context.
 pub(in crate::session::native_engine) struct CpalStream {
     stream: cpal::Stream,
     install: HeapProd<SessionProcessor>,
+    reset_clock: HeapProd<()>,
+    paused: bool,
     pub(in crate::session::native_engine) info: ActivateInfo,
 }
 
@@ -49,7 +62,9 @@ impl AcquiredOutput {
     pub(in crate::session::native_engine) fn open(self) -> Result<CpalStream, String> {
         let channels = usize::from(self.config.channels);
         let (install, incoming) = HeapRb::new(1).split();
-        let mut callback = OutputCallback::new(incoming, channels, self.info.sample_rate);
+        let (reset_clock, clock_reset) = HeapRb::new(1).split();
+        let mut callback =
+            OutputCallback::new(incoming, clock_reset, channels, self.info.sample_rate);
         let capacity = self.conversion_samples;
         let stream = match self.format {
             SampleFormat::F32 => self.device.build_output_stream(
@@ -73,6 +88,8 @@ impl AcquiredOutput {
         Ok(CpalStream {
             stream,
             install,
+            reset_clock,
+            paused: false,
             info: self.info,
         })
     }
@@ -95,9 +112,30 @@ impl CpalStream {
             return Err("native processor installation is still occupied".into());
         }
         self.stream.play().map_err(|error| error.to_string())?;
+        self.paused = false;
         Ok(NativeStream {
-            _kind: StreamKind::Cpal { _stream: self },
+            kind: StreamKind::Cpal(self),
         })
+    }
+
+    pub(in crate::session::native_engine) fn set_paused(
+        &mut self,
+        paused: bool,
+    ) -> Result<(), String> {
+        if self.paused == paused {
+            return Ok(());
+        }
+        if paused {
+            self.stream.pause().map_err(|error| error.to_string())?;
+            self.paused = true;
+            tracing::debug!("paused idle native audio stream");
+        } else {
+            let _ = self.reset_clock.try_push(());
+            self.stream.play().map_err(|error| error.to_string())?;
+            self.paused = false;
+            tracing::debug!("resumed native audio stream");
+        }
+        Ok(())
     }
 }
 

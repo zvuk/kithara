@@ -22,6 +22,7 @@ use tracing::{debug, warn};
 use triple_buffer::Output;
 
 use super::{
+    activity::StreamActivity,
     dispatch::{restart_stream, sample_rate, start_stream, stream_shape, trace_stream_info},
     graph::tap,
     protocol::{SessionError, StartStreamFn},
@@ -55,6 +56,10 @@ impl Taps {
             Tap::Master => &mut self.master,
             Tap::Output => &mut self.output,
         }
+    }
+
+    pub(crate) const fn has_any(&self) -> bool {
+        self.master.is_some() || self.output.is_some()
     }
 }
 
@@ -215,7 +220,7 @@ pub(crate) enum OutputPhase {
 
 pub(crate) enum SessionStream<T = DeviceBackend> {
     Realtime {
-        _backend: T,
+        backend: T,
     },
     #[cfg(feature = "offline")]
     Offline(Box<crate::session::offline::backend::OfflineStream>),
@@ -280,6 +285,7 @@ pub(crate) struct SessionState<T, S> {
     /// an idle session must keep it rather than release it.
     pub(crate) retains_output: bool,
     pub(crate) output_phase: OutputPhase,
+    pub(crate) stream_activity: StreamActivity,
 }
 
 /// Current and retired contexts drop after streams and before other state.
@@ -343,6 +349,7 @@ impl<T, S> SessionState<T, S> {
             session_limiter_node_id: None,
             retains_output: false,
             output_phase: OutputPhase::Idle,
+            stream_activity: StreamActivity::default(),
             reserved_session_grid: Some(generation),
             settled: Vec::new(),
             iteration_clock: None,
@@ -436,10 +443,13 @@ impl<T, S> SessionState<T, S> {
 
     /// Puts every batch the owner staged on the transport's ring.
     pub(crate) fn publish_staged(&mut self) {
-        if let Some(channel) = &mut self.channel
-            && let Err(error) = channel.publish()
-        {
-            warn!(%error, "host publication gate closed");
+        if let Some(channel) = &mut self.channel {
+            if channel.has_staged() {
+                self.stream_activity.mark_pending();
+            }
+            if let Err(error) = channel.publish() {
+                warn!(%error, "host publication gate closed");
+            }
         }
     }
 }
@@ -521,6 +531,7 @@ fn create_firewheel_context<T, S>(state: &mut SessionState<T, S>) -> Result<(), 
     };
     state.ctx = Some(ctx);
     state.stream = Some(stream);
+    state.stream_activity.reset();
     state.channel = Some(channel);
     state.transport_observation = Some(transport_observation);
     #[cfg(target_arch = "wasm32")]
@@ -1072,9 +1083,7 @@ mod tests {
                             input_to_output_latency_seconds: 0.0,
                         })
                         .map_err(|error| error.to_string())?;
-                    Ok(SessionStream::Realtime {
-                        _backend: processor,
-                    })
+                    Ok(SessionStream::Realtime { backend: processor })
                 },
             )
         };
@@ -1101,7 +1110,7 @@ mod tests {
     fn the_output_chain_waits_for_a_running_context() {
         let rate = NonZeroU32::new(48_000).expect("fixture rate");
         let mut state = crate::session::tests::graph::state_for(rate, |_ctx, _rate, _decks| {
-            Ok(SessionStream::Realtime { _backend: () })
+            Ok(SessionStream::Realtime { backend: () })
         });
         state.output = SessionOutput::new(lookahead(), pools_with_budget(0));
         ensure_ctx(&mut state).expect("a stopped context starts without the output chain");

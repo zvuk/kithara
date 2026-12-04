@@ -108,7 +108,7 @@ fn proc_extra() -> (
     let session_grid = SessionGridGeneration::new(
         BeatGridId::allocate().expect("invariant: fixture grid identity space is available"),
     );
-    let initial = TransportObservation::new(None, session_grid);
+    let initial = TransportObservation::new(None, session_grid, None);
     let (observation_input, observation_output) = triple_buffer(&initial);
     let config = crate::HostConfig::builder(pools()).build().channel_config();
     let (queue, inbox) = scoped_channel(config);
@@ -249,7 +249,7 @@ fn owned_session() -> SessionState<(), TestPools> {
     let sample_rate = NonZeroU32::new(consts::TRANSPORT_SAMPLE_RATE)
         .expect("invariant: the fixture rate is non-zero");
     let mut state = graph::state_for(sample_rate, |_ctx, _sample_rate, _decks| {
-        Ok(SessionStream::Realtime { _backend: () })
+        Ok(SessionStream::Realtime { backend: () })
     });
     assert!(ensure_ctx(&mut state).is_ok());
     state

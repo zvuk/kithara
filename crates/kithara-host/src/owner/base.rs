@@ -533,6 +533,9 @@ where
         {
             tracing::warn!(%error, "empty stopped host context could not retire");
         }
+        if let Err(error) = crate::session::activity::sync_stream_activity(&mut self.session) {
+            tracing::warn!(%error, "host stream activity sync failed");
+        }
         self.publish_root();
         std::mem::take(&mut self.session.settled)
     }
