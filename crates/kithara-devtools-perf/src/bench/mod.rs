@@ -2,6 +2,7 @@ mod case;
 mod command;
 mod dispatch;
 mod executable;
+mod observation;
 mod result;
 mod source;
 

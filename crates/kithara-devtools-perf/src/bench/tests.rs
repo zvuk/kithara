@@ -530,10 +530,20 @@ struct Cli {
 fn bench_rejects_unknown_mode_and_allocator_policy() {
     for (option, value) in [
         ("--bench-mode", "gungraun"),
-        ("--bench-allocator-policy", "mimalloc"),
+        ("--bench-allocator-policy", "unknown"),
     ] {
         assert!(Cli::try_parse_from(["bench", "run", option, value]).is_err());
     }
+}
+
+#[test]
+fn bench_accepts_the_published_candidate_policy() {
+    let cli =
+        Cli::try_parse_from(["bench", "run", "--bench-allocator-policy", "mimalloc"]).unwrap();
+    let BenchCommand::Run(request) = cli.args.command else {
+        panic!("expected run command");
+    };
+    assert_eq!(request.allocator_policy, AllocatorPolicy::Mimalloc);
 }
 
 #[test]
