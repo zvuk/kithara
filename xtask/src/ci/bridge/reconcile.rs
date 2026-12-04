@@ -3699,6 +3699,7 @@ mod tests {
         config: BridgeConfig,
         pulls: RefCell<Vec<PullRequest>>,
         variable: RefCell<FakeVariable>,
+        source_failed: Cell<bool>,
         review_size_error: Cell<Option<&'static str>>,
         pipeline_state: RefCell<PipelineObservation>,
         next_pipeline_id: Cell<u64>,
@@ -3726,6 +3727,7 @@ mod tests {
                 config,
                 pulls: RefCell::new(Vec::new()),
                 variable: RefCell::new(FakeVariable::Value(None)),
+                source_failed: Cell::new(false),
                 review_size_error: Cell::new(None),
                 pipeline_state: RefCell::new(PipelineObservation::Running),
                 next_pipeline_id: Cell::new(42),
@@ -3767,7 +3769,7 @@ mod tests {
         }
 
         fn observe_source(&self, _pull: &PullRequest) -> (bool, Self::Source) {
-            (false, ())
+            (self.source_failed.get(), ())
         }
 
         fn report_review_size(&self, _pull: &PullRequest, _target_sha: &str) -> Result<()> {
@@ -4428,6 +4430,106 @@ mod tests {
         assert_eq!(
             fallback_url.as_deref(),
             Some(bridge.config.gitlab_pipeline_url(2355416).as_str())
+        );
+    }
+
+    #[test]
+    fn a_released_turned_ready_draft_does_not_redispatch_github_ci_on_the_next_tick() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let bridge = FakeBridge::new(vec![super::super::command::TrustedAuthorValue::Id(1001)]);
+        let mut pull = pull_with(
+            1,
+            consts::PULL_HEAD,
+            1001,
+            "trusted",
+            Some("trusted/kithara"),
+            Some(1001),
+            false,
+        );
+        pull.scope = Scope::Draft;
+        *bridge.pulls.borrow_mut() = vec![pull.clone()];
+
+        // Tick 1: draft starts pipeline 42 with no ready dispatch.
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+        assert_eq!(bridge.created_pipelines.borrow().len(), 1);
+        assert!(bridge.dispatches.borrow().is_empty());
+
+        // Tick 2: PR turns ready mid-run -> single GitHub CI dispatch and turned_ready = true.
+        pull.scope = Scope::Full;
+        *bridge.pulls.borrow_mut() = vec![pull.clone()];
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+        assert_eq!(bridge.dispatches.borrow().len(), 1);
+        let kept = ledger
+            .get(consts::PULL_HEAD, consts::CURRENT_BASE)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (
+                kept.scope,
+                kept.attempt,
+                kept.pipeline_id,
+                kept.turned_ready
+            ),
+            (Scope::Draft, 1, Some(42), true)
+        );
+
+        // Tick 3: source CI fails -> hold_for_source releases pipeline 42 while keeping turned_ready.
+        bridge.source_failed.set(true);
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+        assert_eq!(bridge.cancelled_refs.borrow().len(), 1);
+        assert_eq!(bridge.dispatches.borrow().len(), 1);
+        let released = ledger
+            .get(consts::PULL_HEAD, consts::CURRENT_BASE)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (
+                released.scope,
+                released.attempt,
+                released.pipeline_id,
+                released.turned_ready
+            ),
+            (Scope::Draft, 2, None, true)
+        );
+
+        // Tick 4: next tick promotes Draft -> Full without re-dispatching GitHub CI.
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+        assert_eq!(bridge.dispatches.borrow().len(), 1);
+        assert_eq!(bridge.created_pipelines.borrow().len(), 1);
+        let promoted = ledger
+            .get(consts::PULL_HEAD, consts::CURRENT_BASE)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (
+                promoted.scope,
+                promoted.attempt,
+                promoted.pipeline_id,
+                promoted.turned_ready
+            ),
+            (Scope::Full, 3, None, false)
+        );
+
+        // Tick 5: source CI recovers -> full pipeline 43 starts without re-dispatching GitHub CI.
+        bridge.source_failed.set(false);
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+        assert_eq!(bridge.dispatches.borrow().len(), 1);
+        assert_eq!(bridge.created_pipelines.borrow().len(), 2);
+
+        // Tick 6: full pipeline 43 passes -> posts success cleanly.
+        *bridge.pipeline_state.borrow_mut() = PipelineObservation::Succeeded;
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+        assert_eq!(bridge.dispatches.borrow().len(), 1);
+        let (state, detail, url) = bridge.statuses.borrow()[consts::PULL_HEAD].clone();
+        assert_eq!(state, "success");
+        assert!(
+            !detail.contains("the full run of the same merge follows"),
+            "{detail}"
+        );
+        assert_eq!(
+            url.as_deref(),
+            Some(bridge.config.gitlab_pipeline_url(43).as_str())
         );
     }
 }
