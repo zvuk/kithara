@@ -279,10 +279,11 @@ impl Fixture {
         let actual = super::binding::grid_beat_at(&grid, MapPosition::Session(frame(END)))
             .expect("published Host beat");
         assert_eq!(actual, expected, "tempo changes at its exact frame");
+        let events = usdt_trace::events();
         let mut onsets = Vec::new();
         let mut consumed = Vec::new();
         for (index, item) in self.items.iter().enumerate() {
-            let capture = Capture::for_track(u64::from(*item), RATE)
+            let capture = Capture::from_events(u64::from(*item), RATE, &events)
                 .expect("actual consumed source geometry");
             if index == 0 {
                 consumed = coordinates(&capture, WARM..END);
@@ -646,12 +647,13 @@ async fn same_queue_take(launch: bool, block: usize) -> QueueLaunchTake {
             136.0,
             "bar 35 is beat 136 on the shared session axis"
         );
-        let incumbent = Capture::for_track(u64::from(fixture.items[0]), RATE)
+        let events = usdt_trace::events();
+        let incumbent = Capture::from_events(u64::from(fixture.items[0]), RATE, &events)
             .expect("incumbent native source spans");
-        let candidate =
-            Capture::for_track(u64::from(candidate), RATE).expect("candidate native source spans");
+        let candidate = Capture::from_events(u64::from(candidate), RATE, &events)
+            .expect("candidate native source spans");
         assert_eq!(
-            Capture::for_track(u64::from(distant), RATE)
+            Capture::from_events(u64::from(distant), RATE, &events)
                 .expect("distant native source spans")
                 .first_frame(),
             None,
