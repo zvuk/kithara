@@ -4631,6 +4631,85 @@ async fn a_rejected_current_reselect_pause_retires_its_actual_sequence(
 }
 
 #[kithara::test(tokio)]
+#[case::late(Rejection::Late)]
+#[case::stale(Rejection::Stale)]
+async fn a_paused_replacement_survives_a_timing_rejection(
+    #[by_ref] worker_owner: &WorkerOwner,
+    #[case] rejection: Rejection<kithara_play::DeckRefusal>,
+) {
+    let config = DeckMixerConfig::builder()
+        .slots(std::num::NonZeroUsize::new(1).expect("one mixer slot"))
+        .build();
+    let mut rig = HandoverRig::playing_with_config(
+        &worker_owner.0,
+        ["item-1.wav", "item-2.wav", "item-3.wav"],
+        config,
+    )
+    .await;
+    rig.select(1, Transition::None).expect("select replacement");
+    rig.apply(QueueCommand::Pause { at: When::Next })
+        .expect("keep the replacement paused");
+    rig.load(1, 50.0).await;
+    let Some(crate::queue::types::Continuation::Seat(seat)) =
+        rig.queue.target.expect("paused target").continued
+    else {
+        panic!("the paused replacement has a native seat");
+    };
+    if matches!(rejection, Rejection::Stale) {
+        rig.on_pass(SessionFrame::new(0), |queue, out| {
+            let current = queue.active_current_index().expect("current receiver");
+            queue
+                .active
+                .get_mut(current)
+                .expect("current receiver")
+                .track
+                .apply(TrackCommand::Supersede, out)
+        })
+        .expect("invalidate the original seat basis");
+    }
+    let mut rejected = false;
+    for at in [192, 320, 448, 576] {
+        let receipts = rig
+            .deck
+            .block(SessionFrame::new(at), 0.0)
+            .expect("the native seat resolves");
+        for receipt in receipts {
+            let seq = receipt.seq();
+            let (outcome, mut batch) = receipt.into();
+            if seq == seat {
+                assert!(matches!(&outcome, Outcome::Rejected(reason) if *reason == rejection));
+                rejected = true;
+            }
+            rig.on_pass(SessionFrame::new(at + 128), |queue, out| {
+                Player::settle(
+                    queue,
+                    TrackReceipt::Deck {
+                        seq,
+                        outcome: &outcome,
+                        batch: &mut batch,
+                    },
+                    out,
+                )
+            });
+            if seq == seat {
+                assert!(
+                    rig.queue
+                        .target
+                        .is_some_and(|target| target.to == rig.ids[1]),
+                    "a timing rejection retains the paused target"
+                );
+            }
+        }
+    }
+    assert!(rejected);
+    assert_eq!(rig.queue.current, Some(rig.ids[1]));
+    assert!(rig.queue.target.is_none());
+    assert!(!rig.queue.control().is_playing());
+    assert_eq!(rig.deck.mixer.held(Slot::new(0)), Some(rig.ids[1]));
+    rig.finish().await;
+}
+
+#[kithara::test(tokio)]
 #[case::paused(false, false, false)]
 #[case::played(true, false, false)]
 #[case::played_then_paused(true, true, false)]

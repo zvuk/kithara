@@ -32,27 +32,49 @@ fn settle_receivers(
         let kithara_command::ScopedReceipt::Scope(_, receipt) = receipt else {
             continue;
         };
-        let seq = receipt.seq();
-        let (outcome, mut batch) = receipt.into();
-        with_mixer(mixer, &mut source.dispatcher, now, |out| {
-            for track in tracks.iter_mut() {
-                track.settle(
-                    TrackReceipt::Deck {
-                        seq,
-                        outcome: &outcome,
-                        batch: &mut batch,
-                    },
-                    out,
-                );
-            }
-        });
-        answers.push((seq, outcome));
+        answers.push(settle_receiver(mixer, source, now, tracks, receipt));
     }
     answers
 }
 
-#[kithara::test(native, tokio)]
-async fn a_rejected_timed_seat_keeps_its_prepared_source_and_pending_start() {
+fn settle_receiver(
+    mixer: &mut mock::MixerRig,
+    source: &mut Rig,
+    now: SessionFrame,
+    tracks: &mut [&mut Track],
+    receipt: Receipt<DeckProtocol>,
+) -> (Seq, Outcome<DeckProtocol>) {
+    let seq = receipt.seq();
+    let (outcome, mut batch) = receipt.into();
+    with_mixer(mixer, &mut source.dispatcher, now, |out| {
+        for track in tracks.iter_mut() {
+            track.settle(
+                TrackReceipt::Deck {
+                    seq,
+                    outcome: &outcome,
+                    batch: &mut batch,
+                },
+                out,
+            );
+        }
+    });
+    (seq, outcome)
+}
+
+fn receiver_receipt(mixer: &mut mock::MixerRig, wanted: Seq) -> Receipt<DeckProtocol> {
+    loop {
+        let kithara_command::ScopedReceipt::Scope(_, receipt) =
+            mixer.ring.receipt().expect("the native receiver answers")
+        else {
+            continue;
+        };
+        if receipt.seq() == wanted {
+            return receipt;
+        }
+    }
+}
+
+async fn opened_pair() -> (Rig, mock::MixerRig, Track, Track) {
     let mut source = rig();
     let shape = StreamShape::new(NonZeroU32::new(64).expect("quantum"), mock::SAMPLE_RATE);
     let mut mixer =
@@ -73,6 +95,13 @@ async fn a_rejected_timed_seat_keeps_its_prepared_source_and_pending_start() {
         frame(64),
         &mut [&mut predecessor, &mut selected],
     );
+    (source, mixer, predecessor, selected)
+}
+
+#[kithara::test(native, tokio)]
+async fn a_rejected_timed_seat_keeps_its_prepared_source_and_pending_start() {
+    let (mut source, mut mixer, mut predecessor, mut selected) = opened_pair().await;
+    let mut pcm = [[0.0; 64]; 2];
     let seat = with_mixer(&mut mixer, &mut source.dispatcher, frame(64), |out| {
         selected.apply(TrackCommand::Play { at: When::Next }, out)?;
         selected.apply(
@@ -130,6 +159,144 @@ async fn a_rejected_timed_seat_keeps_its_prepared_source_and_pending_start() {
             .item(),
         predecessor.item
     );
+}
+
+#[kithara::test(native, tokio)]
+async fn a_rejected_replacement_clears_queued_transport_before_reseating() {
+    let (mut source, mut mixer, mut predecessor, mut selected) = opened_pair().await;
+    let seat = with_mixer(&mut mixer, &mut source.dispatcher, frame(64), |out| {
+        let seat = selected.apply(
+            TrackCommand::Seat {
+                slot: A,
+                at: When::At(frame(128)),
+            },
+            out,
+        )?;
+        selected.apply(TrackCommand::Pause { at: When::Next }, out)?;
+        Ok::<_, PlayError>(seat)
+    })
+    .expect("seat and pause are admitted")
+    .expect("seat sequence");
+    assert!(!selected.playback_commands.is_empty());
+    let mut pcm = [[0.0; 64]; 2];
+    let [left, right] = &mut pcm;
+    mixer.block(frame(192), [left, right]).expect("late seat");
+    let receipt = receiver_receipt(&mut mixer, seat);
+    assert!(matches!(receipt.outcome(), Outcome::Rejected(_)));
+    settle_receiver(
+        &mut mixer,
+        &mut source,
+        frame(256),
+        &mut [&mut selected],
+        receipt,
+    );
+    assert!(selected.playback_commands.is_empty());
+    assert_eq!(selected.status(), TrackStatus::Loaded);
+    let reseat = with_mixer(&mut mixer, &mut source.dispatcher, frame(256), |out| {
+        selected.apply(
+            TrackCommand::Seat {
+                slot: B,
+                at: When::At(frame(384)),
+            },
+            out,
+        )
+    })
+    .expect("the receiver can be reseated")
+    .expect("reseat sequence");
+    let [left, right] = &mut pcm;
+    mixer
+        .block(frame(384), [left, right])
+        .expect("reseat lands");
+    let receipt = receiver_receipt(&mut mixer, reseat);
+    assert!(matches!(receipt.outcome(), Outcome::Applied { .. }));
+    with_mixer(&mut mixer, &mut source.dispatcher, frame(448), |out| {
+        selected.apply(TrackCommand::Release, out)
+    })
+    .expect("cancel while the landing receipt is held");
+    assert!(selected.seat.releasing());
+    settle_receiver(
+        &mut mixer,
+        &mut source,
+        frame(448),
+        &mut [&mut selected],
+        receipt,
+    );
+    with_mixer(&mut mixer, &mut source.dispatcher, frame(448), |out| {
+        selected.tick(frame(448), out);
+    });
+    let [left, right] = &mut pcm;
+    mixer
+        .block(frame(448), [left, right])
+        .expect("detach lands");
+    settle_receivers(
+        &mut mixer,
+        &mut source,
+        frame(512),
+        &mut [&mut predecessor, &mut selected],
+    );
+    assert_eq!(selected.status(), TrackStatus::Released);
+    assert!(!selected.attached());
+    assert!(
+        mixer.ends.snapshot.read().slots[B.index()]
+            .binding
+            .is_none()
+    );
+}
+
+#[kithara::test(native, tokio)]
+async fn a_rejected_replacement_clears_adoptions_while_its_source_is_unready() {
+    let (mut source, mut mixer, _predecessor, mut selected) = opened_pair().await;
+    let (sender, _inbox) = lane();
+    replace_lane_sender(&mut selected.lane, sender);
+    let seat = with_mixer(&mut mixer, &mut source.dispatcher, frame(64), |out| {
+        let seat = selected.apply(
+            TrackCommand::Seat {
+                slot: A,
+                at: When::At(frame(128)),
+            },
+            out,
+        )?;
+        selected.apply(
+            TrackCommand::SetHostRate {
+                rate: mock::SAMPLE_RATE,
+            },
+            out,
+        )?;
+        Ok::<_, PlayError>(seat)
+    })
+    .expect("seat and source adoption are admitted")
+    .expect("seat sequence");
+    assert!(!selected.adoptions.inflight.is_empty());
+    assert!(!selected.segment.ready);
+    selected.adoptions.newest_epoch = Some(selected.adoptions.inflight[0].caller);
+    selected.mark = Some(SlotMark {
+        session: frame(64),
+        lane: LaneFrame::default(),
+        position: Duration::ZERO,
+    });
+    selected.resume = selected.mark;
+    selected.repeat = true;
+    let mut pcm = [[0.0; 64]; 2];
+    let [left, right] = &mut pcm;
+    mixer
+        .block(frame(192), [left, right])
+        .expect("refused seat");
+    let receipt = receiver_receipt(&mut mixer, seat);
+    assert!(matches!(receipt.outcome(), Outcome::Rejected(_)));
+    settle_receiver(
+        &mut mixer,
+        &mut source,
+        frame(256),
+        &mut [&mut selected],
+        receipt,
+    );
+    assert!(selected.adoptions.inflight.is_empty());
+    assert_eq!(selected.adoptions.newest_epoch, None);
+    assert_eq!(selected.mark, None);
+    assert_eq!(selected.resume, None);
+    assert!(!selected.repeat);
+    assert_eq!(selected.status(), TrackStatus::Loading);
+    assert!(!selected.source_closed());
 }
 
 #[kithara::test(native, tokio)]
