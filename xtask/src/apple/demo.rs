@@ -1,6 +1,7 @@
 use std::{
     collections::BTreeMap,
     env, fs,
+    io::{ErrorKind, Write},
     path::{Path, PathBuf},
     process::Command,
 };
@@ -9,6 +10,7 @@ use anyhow::{Context, Result, bail};
 use kithara_devtools::{Ctx, common::tools::ToolsConfig};
 use regex::Regex;
 use serde::Deserialize;
+use tracing::warn;
 
 use super::{AppleCommand, require_local_framework};
 use crate::{ci::process::Process, consts};
@@ -37,6 +39,7 @@ fn execute(command: AppleCommand, process: &Process, tools: &ToolsConfig) -> Res
             skip_build,
         } => {
             prepare(skip_build, process, tools)?;
+            prepare_derived_data(process)?;
             process.run_command(
                 xcodebuild(process, tools, &scheme, &destination).args(["ARCHS=arm64", "build"]),
                 "build iOS demo",
@@ -46,6 +49,7 @@ fn execute(command: AppleCommand, process: &Process, tools: &ToolsConfig) -> Res
             let destination = ios_destination(process, tools)?;
             let server = test_server(process)?;
             prepare(skip_build, process, tools)?;
+            prepare_derived_data(process)?;
             let formatter = process
                 .environment_path("KITHARA_IOS_XCBEAUTIFY")
                 .filter(|path| !path.as_os_str().is_empty());
@@ -205,21 +209,113 @@ fn generate_project(process: &Process, tools: &ToolsConfig) -> Result<()> {
     result
 }
 
-fn derived_data_path(process: &Process) -> PathBuf {
-    if let Some(target_dir) = process
+/// Resolves symlinks on the deepest existing ancestor so Xcode receives the
+/// physical lane directory instead of CI's `build -> <slot>` alias, keeping
+/// `-fmodules-cache-path` and `ClangImporter` `realpath()` identical.
+fn canonicalize_existing(path: &Path) -> PathBuf {
+    let mut suffix = Vec::new();
+    let mut current = path;
+    loop {
+        if let Ok(canonical) = fs::canonicalize(current) {
+            return suffix
+                .into_iter()
+                .rev()
+                .fold(canonical, |acc, part| acc.join(part));
+        }
+        let Some(name) = current.file_name() else {
+            return path.to_path_buf();
+        };
+        suffix.push(name.to_os_string());
+        let Some(parent) = current.parent() else {
+            return path.to_path_buf();
+        };
+        current = parent;
+    }
+}
+
+pub(super) fn derived_data_path(process: &Process) -> PathBuf {
+    process
         .environment_path("CARGO_TARGET_DIR")
         .filter(|path| !path.as_os_str().is_empty())
-    {
-        let resolved = if target_dir.is_relative() {
-            process.root().join(target_dir)
-        } else {
-            target_dir
-        };
-        return resolved.join("apple-derived-data");
+        .map_or_else(
+            || {
+                let parent = process.root().join("apple/Examples/KitharaDemo/build");
+                canonicalize_existing(&parent).join("DerivedData")
+            },
+            |target_dir| {
+                let resolved = if target_dir.is_relative() {
+                    process.root().join(target_dir)
+                } else {
+                    target_dir
+                };
+                canonicalize_existing(&resolved).join(consts::APPLE_DERIVED_DATA_DIR)
+            },
+        )
+}
+
+/// Clears any unmarked or stale `DerivedData` root (e.g. one seeded before
+/// canonicalizing `-derivedDataPath`) once, then records the canonical root.
+pub(super) fn prepare_derived_data(process: &Process) -> Result<PathBuf> {
+    let derived = derived_data_path(process);
+    if process.is_recording() {
+        return Ok(derived);
     }
-    process
-        .root()
-        .join("apple/Examples/KitharaDemo/build/DerivedData")
+    let marker = derived.join(consts::APPLE_DERIVED_DATA_ROOT_MARKER);
+    let expected = format!("{}\n", derived.display());
+    match fs::symlink_metadata(&derived) {
+        Ok(metadata) => {
+            if metadata.file_type().is_dir()
+                && fs::read_to_string(&marker).ok().as_deref() == Some(expected.as_str())
+            {
+                return Ok(derived);
+            }
+            warn!(
+                path = %derived.display(),
+                "resetting Xcode DerivedData whose canonical root marker is missing or stale"
+            );
+            if metadata.file_type().is_dir() {
+                fs::remove_dir_all(&derived).with_context(|| {
+                    format!("remove stale DerivedData at {}", derived.display())
+                })?;
+            } else {
+                fs::remove_file(&derived).with_context(|| {
+                    format!("remove non-directory DerivedData at {}", derived.display())
+                })?;
+            }
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(error)
+                .with_context(|| format!("inspect DerivedData at {}", derived.display()));
+        }
+    }
+    fs::create_dir_all(&derived)
+        .with_context(|| format!("create DerivedData at {}", derived.display()))?;
+    write_marker_atomically(&derived, &marker, &expected)?;
+    Ok(derived)
+}
+
+fn write_marker_atomically(derived: &Path, marker: &Path, expected: &str) -> Result<()> {
+    let mut staged = tempfile::Builder::new()
+        .prefix(&format!("{}.", consts::APPLE_DERIVED_DATA_ROOT_MARKER))
+        .tempfile_in(derived)
+        .with_context(|| format!("stage DerivedData marker in {}", derived.display()))?;
+    staged
+        .write_all(expected.as_bytes())
+        .with_context(|| format!("write staged DerivedData marker in {}", derived.display()))?;
+    staged
+        .as_file()
+        .sync_all()
+        .with_context(|| format!("sync staged DerivedData marker in {}", derived.display()))?;
+    let staged_path = staged.into_temp_path();
+    fs::rename(&staged_path, marker).with_context(|| {
+        format!(
+            "publish DerivedData marker {} as {}",
+            staged_path.display(),
+            marker.display()
+        )
+    })?;
+    Ok(())
 }
 
 fn xcodebuild(process: &Process, tools: &ToolsConfig, scheme: &str, destination: &str) -> Command {
@@ -268,6 +364,7 @@ fn integration_regressions(
         filename = format!("kithara-integration-regressions-{name}.log");
     }
     prepare(false, process, tools)?;
+    prepare_derived_data(process)?;
     process.run_command(
         xcodebuild(process, tools, "KitharaDemoUnitTests_iOS", &destination).args([
             "build-for-testing",
@@ -728,10 +825,20 @@ exit "${PROBE_XCODE_STATUS:-0}"
         }
     }
 
+    fn derived_data_arg(process: &Process) -> String {
+        let tools = ToolsConfig::default();
+        xcodebuild(process, &tools, "KitharaDemoUnitTests_iOS", "dest")
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .windows(2)
+            .find_map(|pair| (pair[0] == "-derivedDataPath").then(|| pair[1].clone()))
+            .expect("xcodebuild command includes -derivedDataPath")
+    }
+
     #[test]
     fn xcodebuild_uses_lane_target_derived_data_when_cargo_target_dir_is_set() {
         let root = Path::new("/workspace/repo");
-        let tools = ToolsConfig::default();
 
         let absolute = Process::new(
             root,
@@ -740,16 +847,9 @@ exit "${PROBE_XCODE_STATUS:-0}"
                 "/cache/review/apple-ios-test-0".into(),
             )]),
         );
-        let args: Vec<_> = xcodebuild(&absolute, &tools, "KitharaDemoUnitTests_iOS", "dest")
-            .get_args()
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect();
-        let derived = args
-            .windows(2)
-            .find_map(|pair| (pair[0] == "-derivedDataPath").then_some(pair[1].as_str()));
         assert_eq!(
-            derived,
-            Some("/cache/review/apple-ios-test-0/apple-derived-data")
+            derived_data_arg(&absolute),
+            "/cache/review/apple-ios-test-0/apple-derived-data"
         );
 
         let relative = Process::new(
@@ -773,5 +873,135 @@ exit "${PROBE_XCODE_STATUS:-0}"
             derived_data_path(&process),
             root.join("apple/Examples/KitharaDemo/build/DerivedData")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn xcodebuild_resolves_symlinked_cargo_target_dir_for_derived_data() {
+        let directory = tempfile::tempdir().unwrap();
+        let base = directory.path().canonicalize().unwrap();
+        let target_root = base.join(".kithara.target");
+        let slot = target_root.join("apple-ios-test-0");
+        let alias = target_root.join("build");
+        fs::create_dir_all(&slot).unwrap();
+        std::os::unix::fs::symlink(&slot, &alias).unwrap();
+
+        let process = Process::new(
+            &base,
+            BTreeMap::from([("CARGO_TARGET_DIR".into(), alias.clone().into_os_string())]),
+        );
+        let expected = slot.join(consts::APPLE_DERIVED_DATA_DIR);
+        assert_eq!(derived_data_path(&process), expected);
+        assert_eq!(
+            derived_data_arg(&process),
+            expected.to_string_lossy().into_owned()
+        );
+
+        fs::create_dir_all(&expected).unwrap();
+        assert_eq!(derived_data_path(&process), expected);
+        assert_eq!(
+            derived_data_arg(&process),
+            expected.to_string_lossy().into_owned()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn prepare_derived_data_resets_unmarked_or_mismatched_cache_and_reuses_valid_cache() {
+        let directory = tempfile::tempdir().unwrap();
+        let base = directory.path().canonicalize().unwrap();
+        let target_root = base.join(".kithara.target");
+        let slot = target_root.join("apple-ios-test-0");
+        let alias = target_root.join("build");
+        fs::create_dir_all(&slot).unwrap();
+        std::os::unix::fs::symlink(&slot, &alias).unwrap();
+
+        let process = Process::new(
+            &base,
+            BTreeMap::from([("CARGO_TARGET_DIR".into(), alias.into_os_string())]),
+        );
+        let derived = slot.join(consts::APPLE_DERIVED_DATA_DIR);
+        let module_cache = derived.join("ModuleCache.noindex");
+        let stale_pcm = module_cache.join("stale.pcm");
+        fs::create_dir_all(&module_cache).unwrap();
+        fs::write(&stale_pcm, "poisoned").unwrap();
+
+        prepare_derived_data(&process).unwrap();
+        let marker = derived.join(consts::APPLE_DERIVED_DATA_ROOT_MARKER);
+        let expected_marker = format!("{}\n", derived.display());
+        assert!(!stale_pcm.exists());
+        assert_eq!(fs::read_to_string(&marker).unwrap(), expected_marker);
+
+        let fresh_pcm = module_cache.join("fresh.pcm");
+        fs::create_dir_all(&module_cache).unwrap();
+        fs::write(&fresh_pcm, "warm").unwrap();
+        prepare_derived_data(&process).unwrap();
+        assert!(fresh_pcm.exists());
+
+        fs::write(&marker, "/other/slot/apple-derived-data\n").unwrap();
+        prepare_derived_data(&process).unwrap();
+        assert!(!fresh_pcm.exists());
+        assert_eq!(fs::read_to_string(&marker).unwrap(), expected_marker);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn prepare_derived_data_unlinks_symlink_leaf_without_touching_target() {
+        let directory = tempfile::tempdir().unwrap();
+        let base = directory.path().canonicalize().unwrap();
+        let target_root = base.join(".kithara.target");
+        let slot = target_root.join("apple-ios-test-0");
+        let sibling = target_root.join("apple-test-0");
+        let alias = target_root.join("build");
+        fs::create_dir_all(&slot).unwrap();
+        fs::create_dir_all(&sibling).unwrap();
+        std::os::unix::fs::symlink(&slot, &alias).unwrap();
+        let sibling_keep = sibling.join("keep.txt");
+        fs::write(&sibling_keep, "preserve").unwrap();
+        let slot_leaf = slot.join(consts::APPLE_DERIVED_DATA_DIR);
+        std::os::unix::fs::symlink("../apple-test-0", &slot_leaf).unwrap();
+
+        let checkout = base.join("checkout");
+        let fallback_parent = checkout.join("apple/Examples/KitharaDemo/build");
+        let external = base.join("external-derived-data");
+        fs::create_dir_all(&fallback_parent).unwrap();
+        fs::create_dir_all(&external).unwrap();
+        let external_keep = external.join("keep.txt");
+        fs::write(&external_keep, "preserve").unwrap();
+        let fallback_leaf = fallback_parent.join("DerivedData");
+        std::os::unix::fs::symlink(&external, &fallback_leaf).unwrap();
+
+        let alias_process = Process::new(
+            &checkout,
+            BTreeMap::from([("CARGO_TARGET_DIR".into(), alias.into_os_string())]),
+        );
+        let fallback_process = Process::new(
+            &checkout,
+            BTreeMap::from([("CARGO_TARGET_DIR".into(), "".into())]),
+        );
+
+        for (process, expected_derived, keep) in [
+            (&alias_process, &slot_leaf, &sibling_keep),
+            (&fallback_process, &fallback_leaf, &external_keep),
+        ] {
+            assert_eq!(derived_data_path(process), *expected_derived);
+            let prepared = prepare_derived_data(process).unwrap();
+            assert_eq!(prepared, *expected_derived);
+            assert_eq!(fs::read_to_string(keep).unwrap(), "preserve");
+
+            let metadata = fs::symlink_metadata(&prepared).unwrap();
+            assert!(metadata.file_type().is_dir());
+            assert!(!metadata.file_type().is_symlink());
+
+            let entries: Vec<_> = fs::read_dir(&prepared)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(entries, [consts::APPLE_DERIVED_DATA_ROOT_MARKER]);
+            assert_eq!(
+                fs::read_to_string(prepared.join(consts::APPLE_DERIVED_DATA_ROOT_MARKER)).unwrap(),
+                format!("{}\n", prepared.display())
+            );
+        }
     }
 }

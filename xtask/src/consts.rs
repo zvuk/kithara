@@ -821,6 +821,8 @@ pub(crate) const REMEMBERED_RUNS: usize = 5;
 /// report from the simulator and a report from a container comparable.
 pub(crate) const REPORT_DIR: &str = ".ci-artifacts/junit";
 pub(crate) const IOS_ARTIFACTS_DIR: &str = ".ci-artifacts/ios";
+pub(crate) const APPLE_DERIVED_DATA_DIR: &str = "apple-derived-data";
+pub(crate) const APPLE_DERIVED_DATA_ROOT_MARKER: &str = ".kithara-derived-data-root";
 pub(crate) const IOS_RESULT_BUNDLE: &str = "ios-test.xcresult";
 pub(crate) const IOS_SWIFT_JUNIT: &str = "target/xcresult/ios-test.junit.xml";
 pub(crate) const IOS_RUST_JUNIT: &str = "target/nextest/ios/junit.xml";
