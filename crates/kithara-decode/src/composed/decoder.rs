@@ -557,10 +557,6 @@ where
     }
 
     delegate::delegate! {
-        to self.demuxer {
-            fn duration(&self) -> Option<crate::DecoderDuration>;
-            fn release_input(&mut self) -> InputState;
-        }
         to self {
             #[call(source_media_origin)]
             fn media_origin(&self) -> Option<Duration>;
@@ -569,6 +565,7 @@ where
             fn track_info(&self) -> crate::DecoderTrackInfo;
         }
         to self.demuxer {
+            fn duration(&self) -> Option<crate::DecoderDuration>;
             fn input_state(&self) -> InputState;
             fn release_input(&mut self) -> InputState;
         }
