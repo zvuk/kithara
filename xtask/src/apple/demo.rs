@@ -1,4 +1,9 @@
-use std::{collections::BTreeMap, env, fs, path::Path, process::Command};
+use std::{
+    collections::BTreeMap,
+    env, fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 use anyhow::{Context, Result, bail};
 use kithara_devtools::{Ctx, common::tools::ToolsConfig};
@@ -200,6 +205,23 @@ fn generate_project(process: &Process, tools: &ToolsConfig) -> Result<()> {
     result
 }
 
+fn derived_data_path(process: &Process) -> PathBuf {
+    if let Some(target_dir) = process
+        .environment_path("CARGO_TARGET_DIR")
+        .filter(|path| !path.as_os_str().is_empty())
+    {
+        let resolved = if target_dir.is_relative() {
+            process.root().join(target_dir)
+        } else {
+            target_dir
+        };
+        return resolved.join("apple-derived-data");
+    }
+    process
+        .root()
+        .join("apple/Examples/KitharaDemo/build/DerivedData")
+}
+
 fn xcodebuild(process: &Process, tools: &ToolsConfig, scheme: &str, destination: &str) -> Command {
     let mut command = process.command(tools.program("xcodebuild"));
     command
@@ -212,11 +234,7 @@ fn xcodebuild(process: &Process, tools: &ToolsConfig, scheme: &str, destination:
             destination,
             "-derivedDataPath",
         ])
-        .arg(
-            process
-                .root()
-                .join("apple/Examples/KitharaDemo/build/DerivedData"),
-        )
+        .arg(derived_data_path(process))
         .env("KITHARA_LOCAL_DEV", "1");
     command
 }
@@ -646,6 +664,7 @@ exit "${PROBE_XCODE_STATUS:-0}"
                     "http://127.0.0.1:1".into(),
                 ),
                 ("KITHARA_IOS_XCBEAUTIFY".into(), "".into()),
+                ("CARGO_TARGET_DIR".into(), "".into()),
             ]);
             let result_dir = if revision == "branch-b" {
                 vars.insert("KITHARA_IOS_RESULT_DIR".into(), "fixture-results".into());
@@ -707,5 +726,52 @@ exit "${PROBE_XCODE_STATUS:-0}"
             assert!(generate_project(&Process::new(&root, failed), &tools).is_err());
             assert_eq!(fs::read(spec).unwrap(), original);
         }
+    }
+
+    #[test]
+    fn xcodebuild_uses_lane_target_derived_data_when_cargo_target_dir_is_set() {
+        let root = Path::new("/workspace/repo");
+        let tools = ToolsConfig::default();
+
+        let absolute = Process::new(
+            root,
+            BTreeMap::from([(
+                "CARGO_TARGET_DIR".into(),
+                "/cache/review/apple-ios-test-0".into(),
+            )]),
+        );
+        let args: Vec<_> = xcodebuild(&absolute, &tools, "KitharaDemoUnitTests_iOS", "dest")
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let derived = args
+            .windows(2)
+            .find_map(|pair| (pair[0] == "-derivedDataPath").then_some(pair[1].as_str()));
+        assert_eq!(
+            derived,
+            Some("/cache/review/apple-ios-test-0/apple-derived-data")
+        );
+
+        let relative = Process::new(
+            root,
+            BTreeMap::from([("CARGO_TARGET_DIR".into(), "target/lane-slot".into())]),
+        );
+        assert_eq!(
+            derived_data_path(&relative),
+            root.join("target/lane-slot/apple-derived-data")
+        );
+    }
+
+    #[test]
+    fn xcodebuild_uses_demo_derived_data_without_cargo_target_dir() {
+        let root = Path::new("/workspace/repo");
+        let process = Process::new(
+            root,
+            BTreeMap::from([("CARGO_TARGET_DIR".into(), "".into())]),
+        );
+        assert_eq!(
+            derived_data_path(&process),
+            root.join("apple/Examples/KitharaDemo/build/DerivedData")
+        );
     }
 }
