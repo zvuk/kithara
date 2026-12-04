@@ -1204,4 +1204,81 @@ mod tests {
             "the password is settled after provisioning restarts the guest: {commands:?}"
         );
     }
+
+    #[test]
+    fn the_guest_verifies_both_rust_toolchain_pins_after_install() {
+        const BOUNDARY_SUFFIX: &str = r"(-|\s|$)";
+
+        let root = crate::testing::workspace::root();
+        let script = fs::read_to_string(root.join(consts::GUEST_PROVISION_SCRIPT)).unwrap();
+        assert!(
+            !script.starts_with('\u{feff}'),
+            "provision script must not start with a UTF-8 BOM"
+        );
+
+        let install_nightly = script
+            .find("& rustup toolchain install $settings.nightly_toolchain")
+            .expect("provision script must install nightly_toolchain");
+        let after_install = &script[install_nightly..];
+        let verify_start = after_install
+            .find("& rustup toolchain list")
+            .expect("provision script must run `& rustup toolchain list` after install");
+        let verify_tail = &after_install[verify_start..];
+        let verify_end = verify_tail
+            .find(". 'E:\\cache.ps1'")
+            .expect("post-install verification must complete before sourcing E:\\cache.ps1");
+        let verify_block = &verify_tail[..verify_end];
+
+        let boundary_match = format!(r#"-match "^$([regex]::Escape($pin)){BOUNDARY_SUFFIX}""#);
+        for snippet in [
+            "if ($LASTEXITCODE -ne 0) { throw ",
+            "foreach ($pin in @($settings.stable_toolchain, $settings.nightly_toolchain))",
+            "if (-not ($installedToolchains | Where-Object {",
+            boundary_match.as_str(),
+            "throw \"installed Rust toolchains do not include pinned toolchain $pin\"",
+        ] {
+            assert!(
+                verify_block.contains(snippet),
+                "post-install check missing `{snippet}` in:\n{verify_block}"
+            );
+        }
+
+        let matches_any = |pin: &str, lines: &[String]| {
+            let pattern =
+                regex::Regex::new(&format!("^{}{BOUNDARY_SUFFIX}", regex::escape(pin))).unwrap();
+            lines.iter().any(|line| pattern.is_match(line))
+        };
+
+        let pins = &fixture().pins;
+        let stable = pins.stable_toolchain.as_str();
+        let nightly = pins.nightly_toolchain.as_str();
+
+        let both_suffixed = vec![
+            format!("{stable}-x86_64-pc-windows-msvc (default)"),
+            format!("{nightly}-x86_64-pc-windows-msvc (active)"),
+        ];
+        assert!(matches_any(stable, &both_suffixed));
+        assert!(matches_any(nightly, &both_suffixed));
+
+        let bare_and_default = vec![stable.to_owned(), format!("{nightly} (default)")];
+        assert!(matches_any(stable, &bare_and_default));
+        assert!(matches_any(nightly, &bare_and_default));
+
+        let only_stable = vec![format!("{stable}-x86_64-pc-windows-msvc (default)")];
+        assert!(matches_any(stable, &only_stable));
+        assert!(!matches_any(nightly, &only_stable));
+
+        let only_nightly = vec![format!("{nightly}-x86_64-pc-windows-msvc (active)")];
+        assert!(!matches_any(stable, &only_nightly));
+        assert!(matches_any(nightly, &only_nightly));
+
+        let collisions = vec![
+            format!("{stable}0-x86_64-pc-windows-msvc (default)"),
+            format!("{nightly}0-x86_64-pc-windows-msvc"),
+            format!("prefix-{stable}-x86_64-pc-windows-msvc"),
+            format!("prefix-{nightly}-x86_64-pc-windows-msvc"),
+        ];
+        assert!(!matches_any(stable, &collisions));
+        assert!(!matches_any(nightly, &collisions));
+    }
 }
