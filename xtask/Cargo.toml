@@ -104,6 +104,7 @@ blake3 = { workspace = true, features = ["pure"] }
 [dev-dependencies]
 kithara-test-utils = { workspace = true, features = ["test"] }
 proc-macro2 = { workspace = true }
+quote = { workspace = true }
 syn = { workspace = true, features = ["visit"] }
 
 [[test]]

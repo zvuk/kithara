@@ -21,7 +21,7 @@ Cross-crate test-runtime support: `#[kithara::test]` macro re-exports, USDT prob
 ```rust
 use kithara_test_utils::kithara;
 
-#[kithara::test(tokio, timeout(std::time::Duration::from_secs(10)))]
+#[kithara::test(tokio, timeout(Long))]
 async fn smoke() {
     let mut prng = kithara_test_utils::Xorshift64::new(42);
     assert_ne!(prng.next_u64(), 42);
@@ -60,6 +60,19 @@ fn main() {
 Probe sites compile to no-ops unless the emitting crate's `usdt` feature is
 enabled. On macOS, `usdt` emits native DTrace probes; on other targets, it
 emits the same probe records through `tracing`.
+
+`TestBudget` resolves named wall-time allowances for real, Flash and Miri
+execution. On real clocks the levels are `Quick` (1 s), `Long` (30 s), `Heavy`
+(90 s) and `Network` (600 s, live-network and hand-run tests only). Every level
+is 1 s under Flash, including under RTSan. Under Miri `Quick` is 1 min and the
+other levels are 8 min. Explicit `timeout(...)` accepts these tier names
+(`Quick`, `Long`, `Heavy`, `Network`); legacy duration expressions and untimed
+`#[kithara::test]` attributes remain supported during the staged workspace
+budget migration. With defaults disabled, enable `test` for these APIs.
+
+Set `KITHARA_TEST_CLOCK_MEASUREMENT=1` to emit per-body clock receipts. Native
+tests read it at invocation time; Wasm tests read it at build time and report
+through the browser console without an OS process ID.
 
 ## Key Types
 

@@ -40,6 +40,7 @@ pub(crate) fn case_names(fn_name: &Ident, cases: &[Case]) -> syn::Result<Vec<Str
         if args.feature().is_some()
             || args.cfg().is_some()
             || args.ignore().is_some()
+            || args.timeout().is_some()
             || args.miri()
         {
             return Err(Error::new(
@@ -424,6 +425,16 @@ mod tests {
             name: Some(ident("a440")),
             index: 0,
             args: syn::parse_str("platform = apple").expect("valid platform case"),
+        };
+        assert!(case_names(&ident("sine_wav"), &[case]).is_err());
+    }
+
+    #[test]
+    fn a_timeout_case_option_is_rejected() {
+        let case = Case {
+            name: Some(ident("a440")),
+            index: 0,
+            args: syn::parse_str("1; timeout(Long)").expect("valid timeout case"),
         };
         assert!(case_names(&ident("sine_wav"), &[case]).is_err());
     }
