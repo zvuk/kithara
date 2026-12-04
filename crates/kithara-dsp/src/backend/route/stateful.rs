@@ -42,7 +42,7 @@ macro_rules! type_routes {
         pub(crate) mod $name {
             use $crate::backend::route::Route;
 
-            const ROUTE: Route = Route::for_target(Route::$apple, Route::$x86, Route::$other);
+            const ROUTE: Route = Route::for_apple_os(Route::$apple, Route::$x86, Route::$other);
 
             const _: () = {
                 let has_simd = !cfg!(any(target_os = "macos", target_os = "ios"))

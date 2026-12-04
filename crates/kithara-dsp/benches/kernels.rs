@@ -401,13 +401,17 @@ fn kernels(c: &mut Criterion) {
 fn routed_window(c: &mut Criterion) {
     let mut group = c.benchmark_group("routes/window");
     for frames in [128, 512] {
-        let mut noisy = vec![f32::from_bits(1); frames];
+        let noisy = vec![f32::from_bits(1); frames];
         for (name, kernel) in kithara_dsp::routes::sanitize::routes() {
             group.bench_with_input(
                 BenchmarkId::new("case", canonical_id(format!("sanitize_{name}_{frames}"))),
                 &frames,
                 |b, _| {
-                    b.iter(|| kernel(std::hint::black_box(&mut noisy)));
+                    b.iter_batched_ref(
+                        || noisy.clone(),
+                        |buf| kernel(std::hint::black_box(buf)),
+                        BatchSize::SmallInput,
+                    );
                 },
             );
         }
@@ -1048,42 +1052,56 @@ fn biquad(c: &mut Criterion) {
             );
         }
     }
-    let mut runner =
-        kithara_dsp::routes::biquad_cascade::Runner::new(consts::TWO, consts::TWO, low_pass)
-            .expect("routed biquad runner");
-    let mut route_planes = [vec![0.25_f32; FRAMES], vec![-0.25_f32; FRAMES]];
+    let route_template = [
+        tone(FRAMES),
+        tone(FRAMES).into_iter().map(|sample| -sample).collect(),
+    ];
     for (name, run) in kithara_dsp::routes::biquad_cascade::routes() {
         group.bench_function(
             BenchmarkId::new("case", canonical_id(format!("route_2ch_2_{name}"))),
             |b| {
-                b.iter(|| {
-                    runner.reset();
-                    let [ch0, ch1] = &mut route_planes;
-                    let _ = run(
-                        &mut runner,
-                        std::hint::black_box(&mut [ch0.as_mut_slice(), ch1.as_mut_slice()]),
-                        0..FRAMES,
-                    );
-                });
+                b.iter_batched_ref(
+                    || {
+                        (
+                            kithara_dsp::routes::biquad_cascade::Runner::new(
+                                consts::TWO,
+                                consts::TWO,
+                                low_pass,
+                            )
+                            .expect("routed biquad runner"),
+                            route_template.clone(),
+                        )
+                    },
+                    |(runner, [ch0, ch1])| {
+                        let _ = run(
+                            runner,
+                            std::hint::black_box(&mut [ch0.as_mut_slice(), ch1.as_mut_slice()]),
+                            0..FRAMES,
+                        );
+                    },
+                    BatchSize::NumIterations(64),
+                );
             },
         );
     }
     let coeffs = [[0.5_f32, 0.25, 0.125, -0.25, 0.125]; 4];
-    let mut state = [[0.0_f32; 4]; 4];
     for (name, kernel) in kithara_dsp::routes::cascade_process::routes() {
         group.bench_function(
             BenchmarkId::new("case", canonical_id(format!("cascade_process_{name}"))),
             |b| {
-                b.iter(|| {
-                    let [ch0, ch1] = &mut route_planes;
-                    kernel(
-                        std::hint::black_box(&coeffs),
-                        std::hint::black_box(&mut state),
-                        consts::TWO,
-                        std::hint::black_box(&mut [ch0.as_mut_slice(), ch1.as_mut_slice()]),
-                        0..FRAMES,
-                    );
-                });
+                b.iter_batched_ref(
+                    || ([[0.0_f32; 4]; 4], route_template.clone()),
+                    |(state, [ch0, ch1])| {
+                        kernel(
+                            std::hint::black_box(&coeffs),
+                            std::hint::black_box(state),
+                            consts::TWO,
+                            std::hint::black_box(&mut [ch0.as_mut_slice(), ch1.as_mut_slice()]),
+                            0..FRAMES,
+                        );
+                    },
+                    BatchSize::SmallInput,
+                );
             },
         );
     }

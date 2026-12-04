@@ -186,14 +186,43 @@ fn windows_with_distinct_sections_match_the_causal_stream() {
     }
 }
 
+fn oracle_stream(sections: &[[f32; 5]], input: &[&[f32]; 2]) -> [Vec<f64>; 2] {
+    input.map(|plane| {
+        let mut state = vec![[0.0_f64; 4]; sections.len()];
+        plane
+            .iter()
+            .map(|sample| {
+                sections.iter().zip(state.iter_mut()).fold(
+                    f64::from(*sample),
+                    |x, (section, delay)| {
+                        let [b0, b1, b2, a1, a2] = section.map(f64::from);
+                        let [x1, x2, y1, y2] = *delay;
+                        let y = b0.mul_add(
+                            x,
+                            b1.mul_add(x1, b2.mul_add(x2, (-a1).mul_add(y1, -a2 * y2))),
+                        );
+                        *delay = [x, x1, y, y1];
+                        y
+                    },
+                )
+            })
+            .collect()
+    })
+}
+
 #[kithara::test]
 fn every_routed_cascade_and_window_form_keeps_parity() {
+    type StreamOutput = ([Vec<f32>; 2], [Vec<f32>; 2]);
+    const TAIL_FRAMES: usize = 64;
     let input = harmonics();
     let template: [Vec<f32>; 2] = [
         input.first().expect("ch0").to_vec(),
         input.get(1).expect("ch1").to_vec(),
     ];
     let frames = template.first().expect("ch0").len();
+    let split = frames.wrapping_div(2);
+    let tail_zero = [vec![0.0_f32; TAIL_FRAMES], vec![0.0_f32; TAIL_FRAMES]];
+
     let mut ref_cascade = Cascade::new(TWO, TWO).expect("ref cascade");
     for (section, coeffs) in SECTIONS.iter().copied().enumerate() {
         ref_cascade
@@ -201,10 +230,15 @@ fn every_routed_cascade_and_window_form_keeps_parity() {
             .expect("section");
     }
     let mut expected = template.clone();
+    let mut expected_tail = tail_zero.clone();
     {
         let [ch0, ch1] = &mut expected;
         let mut expected_planes = [ch0.as_mut_slice(), ch1.as_mut_slice()];
-        dispatch!(Level::fallback(), simd => core::cascade_kernel(simd, &ref_cascade.coefficients, &mut ref_cascade.state, ref_cascade.sections, &mut expected_planes, 0..frames));
+        dispatch!(Level::fallback(), simd => core::cascade_kernel(simd, &ref_cascade.coefficients, &mut ref_cascade.state, ref_cascade.sections, &mut expected_planes, 0..split));
+        dispatch!(Level::fallback(), simd => core::cascade_kernel(simd, &ref_cascade.coefficients, &mut ref_cascade.state, ref_cascade.sections, &mut expected_planes, split..frames));
+        let [t0, t1] = &mut expected_tail;
+        let mut expected_tail_planes = [t0.as_mut_slice(), t1.as_mut_slice()];
+        dispatch!(Level::fallback(), simd => core::cascade_kernel(simd, &ref_cascade.coefficients, &mut ref_cascade.state, ref_cascade.sections, &mut expected_tail_planes, 0..TAIL_FRAMES));
     }
 
     for (name, run) in table::cascade_process::routes() {
@@ -213,6 +247,7 @@ fn every_routed_cascade_and_window_form_keeps_parity() {
             live.set_section(section, 0..2, coeffs).expect("section");
         }
         let mut actual = template.clone();
+        let mut actual_tail = tail_zero.clone();
         {
             let [ch0, ch1] = &mut actual;
             let mut planes = [ch0.as_mut_slice(), ch1.as_mut_slice()];
@@ -221,11 +256,46 @@ fn every_routed_cascade_and_window_form_keeps_parity() {
                 &mut live.state,
                 live.sections,
                 &mut planes,
-                0..frames,
+                0..split,
+            );
+            run(
+                &live.coefficients,
+                &mut live.state,
+                live.sections,
+                &mut planes,
+                split..frames,
+            );
+            let [t0, t1] = &mut actual_tail;
+            let mut tail_planes = [t0.as_mut_slice(), t1.as_mut_slice()];
+            run(
+                &live.coefficients,
+                &mut live.state,
+                live.sections,
+                &mut tail_planes,
+                0..TAIL_FRAMES,
             );
         }
         for (got, want) in actual.iter().flatten().zip(expected.iter().flatten()) {
             assert_eq!(got.to_bits(), want.to_bits(), "cascade_process {name}");
+        }
+        for (got, want) in actual_tail
+            .iter()
+            .flatten()
+            .zip(expected_tail.iter().flatten())
+        {
+            assert_eq!(got.to_bits(), want.to_bits(), "cascade_process tail {name}");
+        }
+        for (got, want) in live
+            .state
+            .iter()
+            .flatten()
+            .zip(ref_cascade.state.iter().flatten())
+        {
+            assert_eq!(
+                got.to_bits(),
+                want.to_bits(),
+                "cascade_process carried state {name}"
+            );
         }
     }
 
@@ -236,22 +306,106 @@ fn every_routed_cascade_and_window_form_keeps_parity() {
         std::f64::consts::FRAC_1_SQRT_2,
     )
     .expect("valid coeff");
+    let section_values = crate::filter::in_f32(coeff).expect("f32 coeffs");
+    let cascade_sections = [section_values, section_values];
+    let [tmpl0, tmpl1] = &template;
+    let quiet: [Vec<f32>; 2] = [
+        tmpl0.iter().map(|sample| sample * 1.0e-10_f32).collect(),
+        tmpl1.iter().map(|sample| sample * 1.0e-10_f32).collect(),
+    ];
+    let expected_route = if cfg!(any(target_os = "macos", target_os = "ios")) {
+        "platform"
+    } else {
+        "simd"
+    };
     let mut runner = table::biquad_cascade::Runner::new(TWO, TWO, coeff).expect("cascade runner");
-    let mut baseline: Option<[Vec<f32>; 2]> = None;
-    for (name, run) in table::biquad_cascade::routes() {
-        runner.reset();
-        let mut actual = template.clone();
-        {
-            let [ch0, ch1] = &mut actual;
-            let mut planes = [ch0.as_mut_slice(), ch1.as_mut_slice()];
-            run(&mut runner, &mut planes, 0..frames).expect("routed biquad cascade");
-        }
-        if let Some(want) = &baseline {
-            for (got, want) in actual.iter().flatten().zip(want.iter().flatten()) {
-                assert!((got - want).abs() <= 0.000_05, "biquad_cascade {name}");
+    for (label, stream) in [("loud", &template), ("quiet", &quiet)] {
+        let [s0, s1] = stream;
+        let full0: Vec<f32> = s0
+            .iter()
+            .copied()
+            .chain(std::iter::repeat_n(0.0_f32, TAIL_FRAMES))
+            .collect();
+        let full1: Vec<f32> = s1
+            .iter()
+            .copied()
+            .chain(std::iter::repeat_n(0.0_f32, TAIL_FRAMES))
+            .collect();
+        let [oracle0, oracle1] = oracle_stream(&cascade_sections, &[&full0, &full1]);
+        let (oracle_sig0, oracle_tail0) = oracle0.split_at(frames);
+        let (oracle_sig1, oracle_tail1) = oracle1.split_at(frames);
+        let signal_peak = oracle_sig0
+            .iter()
+            .chain(oracle_sig1)
+            .fold(0.0_f64, |peak, value| peak.max(value.abs()));
+        let tail_peak = oracle_tail0
+            .iter()
+            .chain(oracle_tail1)
+            .fold(0.0_f64, |peak, value| peak.max(value.abs()));
+        assert!(
+            signal_peak > 0.0 && tail_peak > 0.0,
+            "biquad_cascade {label} oracle peaks must stay positive"
+        );
+
+        let mut selected_out: Option<StreamOutput> = None;
+        let mut entry_out: Option<StreamOutput> = None;
+        for (name, run) in table::biquad_cascade::routes() {
+            runner.reset();
+            let mut actual = stream.clone();
+            let mut actual_tail = tail_zero.clone();
+            {
+                let [ch0, ch1] = &mut actual;
+                let mut planes = [ch0.as_mut_slice(), ch1.as_mut_slice()];
+                run(&mut runner, &mut planes, 0..split).expect("routed biquad cascade first half");
+                run(&mut runner, &mut planes, split..frames)
+                    .expect("routed biquad cascade second half");
+                let [t0, t1] = &mut actual_tail;
+                let mut tail_planes = [t0.as_mut_slice(), t1.as_mut_slice()];
+                run(&mut runner, &mut tail_planes, 0..TAIL_FRAMES)
+                    .expect("routed biquad cascade tail");
             }
-        } else {
-            baseline = Some(actual);
+            for (got, want) in actual
+                .iter()
+                .flatten()
+                .zip(oracle_sig0.iter().chain(oracle_sig1))
+            {
+                assert!(
+                    (f64::from(*got) - want).abs() <= 1.0e-5 * signal_peak,
+                    "biquad_cascade {label} {name}"
+                );
+            }
+            for (got, want) in actual_tail
+                .iter()
+                .flatten()
+                .zip(oracle_tail0.iter().chain(oracle_tail1))
+            {
+                assert!(
+                    (f64::from(*got) - want).abs() <= 1.0e-5 * tail_peak,
+                    "biquad_cascade tail {label} {name}"
+                );
+            }
+            if name == expected_route {
+                selected_out = Some((actual.clone(), actual_tail.clone()));
+            }
+            if name == "entry" {
+                entry_out = Some((actual, actual_tail));
+            }
+        }
+        let (sel_sig, sel_tail) = selected_out.expect("selected biquad_cascade route");
+        let (ent_sig, ent_tail) = entry_out.expect("entry biquad_cascade route");
+        for (got, want) in ent_sig.iter().flatten().zip(sel_sig.iter().flatten()) {
+            assert_eq!(
+                got.to_bits(),
+                want.to_bits(),
+                "biquad_cascade entry {label}"
+            );
+        }
+        for (got, want) in ent_tail.iter().flatten().zip(sel_tail.iter().flatten()) {
+            assert_eq!(
+                got.to_bits(),
+                want.to_bits(),
+                "biquad_cascade entry tail {label}"
+            );
         }
     }
 

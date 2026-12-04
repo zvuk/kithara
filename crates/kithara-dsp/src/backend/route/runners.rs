@@ -1,8 +1,8 @@
 use std::{num::NonZeroUsize, ops::Range};
 
 use crate::{
-    backend::cascade::core::Cascade,
-    filter::{Biquad, Coefficients, FilterError, in_f32},
+    backend::{cascade::core::Cascade, route::table},
+    filter::{Coefficients, FilterError, in_f32},
 };
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -51,7 +51,7 @@ macro_rules! define_cascade_runner {
         $vis struct CascadeRunner {
             platform: platform_cascade::State,
             simd: Cascade,
-            entry: Biquad,
+            entry: table::biquad_cascade::Cascade,
         }
 
         impl CascadeRunner {
@@ -66,10 +66,10 @@ macro_rules! define_cascade_runner {
             ) -> Result<Self, FilterError> {
                 let values = in_f32(coefficients)?;
                 let mut simd = Cascade::new(channels, sections)?;
-                let mut entry = Biquad::new(channels, sections)?;
+                let mut entry = table::biquad_cascade::Cascade::new(channels, sections)?;
                 for section in 0..sections.get() {
                     simd.set_section(section, 0..channels.get(), values)?;
-                    entry.retune(section, coefficients)?;
+                    entry.set_section(section, 0..channels.get(), values)?;
                 }
                 Ok(Self {
                     platform: $crate::backend::route::dispatch::if_apple_expr!(
@@ -122,7 +122,7 @@ impl CascadeRunner {
         self.simd.process(planes, range)
     }
 
-    /// Processes `range` through the public `Biquad` entry.
+    /// Processes `range` through the routed `table::biquad_cascade::Cascade` entry.
     ///
     /// # Errors
     /// [`FilterError`] on shape mismatch.

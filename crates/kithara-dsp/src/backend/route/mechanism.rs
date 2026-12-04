@@ -16,6 +16,16 @@ impl Route {
         }
     }
 
+    pub(super) const fn for_apple_os(apple: Self, x86: Self, other: Self) -> Self {
+        if cfg!(any(target_os = "macos", target_os = "ios")) {
+            apple
+        } else if cfg!(target_arch = "x86_64") {
+            x86
+        } else {
+            other
+        }
+    }
+
     pub(super) const fn select<F: Copy>(self, mut forms: &[(Self, Option<F>)]) -> Option<F> {
         while let Some((&(route, form), remaining)) = forms.split_first() {
             if matches!(

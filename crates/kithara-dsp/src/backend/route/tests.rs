@@ -74,6 +74,24 @@ fn simd_entry() -> Form {
 }
 
 #[kithara::test]
+fn apple_os_stateful_route_matches_target_os_before_arch() {
+    let selected = super::mechanism::Route::for_apple_os(
+        super::mechanism::Route::Platform,
+        super::mechanism::Route::Simd,
+        super::mechanism::Route::Scalar,
+    );
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    assert_eq!(selected.name(), "platform");
+    #[cfg(all(
+        not(any(target_os = "macos", target_os = "ios")),
+        target_arch = "x86_64"
+    ))]
+    assert_eq!(selected.name(), "simd");
+    #[cfg(not(any(target_os = "macos", target_os = "ios", target_arch = "x86_64")))]
+    assert_eq!(selected.name(), "scalar");
+}
+
+#[kithara::test]
 fn entry_executes_the_form_selected_by_its_cell() {
     assert_eq!(scalar_entry(), Form::Scalar);
     assert_eq!(simd_entry(), Form::Simd(discriminant(&Level::new())));
