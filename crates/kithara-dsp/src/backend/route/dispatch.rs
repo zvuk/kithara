@@ -98,9 +98,6 @@ macro_rules! dispatch_routes {
                             ),
                         ),
                     ];
-                    let _ = ROUTE
-                        .select(forms)
-                        .expect("selected kernel form is unavailable on this target");
                     forms
                         .iter()
                         .filter_map(|&(route, form)| form.map(|kernel| (route.name(), kernel)))

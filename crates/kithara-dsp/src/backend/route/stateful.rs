@@ -74,9 +74,6 @@ macro_rules! type_routes {
                             $crate::backend::route::stateful::type_routes!(@simd_fn $simd_apple ; $simd_run),
                         ),
                     ];
-                    let _ = ROUTE
-                        .select(forms)
-                        .expect("selected stateful backend is unavailable on this target");
                     forms
                         .iter()
                         .filter_map(|&(route, form)| form.map(|kernel| (route.name(), kernel)))
