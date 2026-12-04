@@ -160,20 +160,22 @@ mod tests {
 
     use super::{CodecDescriptor, aac_esds, aac_esds_with_asc};
 
-    /// The `AudioSpecificConfig` of AAC-LC at 44.1 kHz, stereo: audio object
-    /// type 2, sample rate index 4, channel configuration 2.
+    // The `AudioSpecificConfig` of AAC-LC at 44.1 kHz, stereo: audio object
+    // type 2, sample rate index 4, channel configuration 2.
     const LC_44K1_STEREO_ASC: [u8; 2] = [0x12, 0x10];
 
-    /// The `AudioSpecificConfig` of AAC-LC at 48 kHz, stereo: audio object
-    /// type 2, sample rate index 3, channel configuration 2.
+    // The `AudioSpecificConfig` of AAC-LC at 48 kHz, stereo: audio object
+    // type 2, sample rate index 3, channel configuration 2.
     const LC_48K_STEREO_ASC: [u8; 2] = [0x11, 0x90];
 
-    /// The `AudioSpecificConfig` of HE-AAC v1 at 44.1 kHz, stereo: audio
-    /// object type 5, sample rate index 4, channel configuration 2.
-    const HE_44K1_STEREO_ASC: [u8; 2] = [0x2b, 0x10];
+    // The `AudioSpecificConfig` of HE-AAC v1 at 44.1 kHz, stereo, as the
+    // FDK encoder emits it for the packaged HE-AAC fixture: audio object
+    // type 5 with implicit (backward compatible) signalling, a 4-byte
+    // configuration carrying the extension and core parameters.
+    const HE_44K1_STEREO_ASC: [u8; 4] = [0x2b, 0x92, 0x08, 0x00];
 
-    /// One pinned descriptor case: the bit rate it declares, the
-    /// `AudioSpecificConfig` it carries and the descriptor it must produce.
+    // One pinned descriptor case: the bit rate it declares, the
+    // `AudioSpecificConfig` it carries and the descriptor it must produce.
     struct PinnedDescriptor {
         bit_rate: u64,
         audio_specific_config: &'static [u8],
@@ -191,13 +193,7 @@ mod tests {
         assert!(sample_entry.ends_with(&codec_config));
     }
 
-    /// The ESDS descriptor the AAC writers emit, pinned byte for byte.
-    ///
-    /// The expected bytes are written out rather than rebuilt from the
-    /// writer's own steps, so a change to the writer cannot move the
-    /// expectation with it. Each entry names the `AudioSpecificConfig` the
-    /// descriptor carries and the bit rate it declares.
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn the_aac_descriptor_bytes_are_pinned() {
         let cases = [
             PinnedDescriptor {
@@ -213,9 +209,10 @@ mod tests {
                 bit_rate: 64_000,
                 audio_specific_config: &HE_44K1_STEREO_ASC,
                 descriptor: &[
-                    0x00, 0x00, 0x00, 0x27, 0x65, 0x73, 0x64, 0x73, 0x00, 0x00, 0x00, 0x00, 0x03,
-                    0x19, 0x00, 0x01, 0x00, 0x04, 0x11, 0x40, 0x15, 0x00, 0x00, 0x00, 0x00, 0x00,
-                    0xfa, 0x00, 0x00, 0x00, 0xfa, 0x00, 0x05, 0x02, 0x2b, 0x10, 0x06, 0x01, 0x02,
+                    0x00, 0x00, 0x00, 0x29, 0x65, 0x73, 0x64, 0x73, 0x00, 0x00, 0x00, 0x00, 0x03,
+                    0x1b, 0x00, 0x01, 0x00, 0x04, 0x13, 0x40, 0x15, 0x00, 0x00, 0x00, 0x00, 0x00,
+                    0xfa, 0x00, 0x00, 0x00, 0xfa, 0x00, 0x05, 0x04, 0x2b, 0x92, 0x08, 0x00, 0x06,
+                    0x01, 0x02,
                 ],
             },
             PinnedDescriptor {
@@ -250,31 +247,31 @@ mod tests {
         }
     }
 
-    /// The pinned bytes are a real comparison, not a tautology: a descriptor
-    /// with one byte changed does not match the expectation it would have had
-    /// otherwise.
-    #[kithara::test(native, flash(false))]
+    // The golden descriptors above are literals, so the comparison they make
+    // is against an expectation that does not come from the writer. This
+    // checks the comparison itself: a descriptor with one byte changed must
+    // not match the golden expectation it would otherwise have had.
+    #[kithara::test(native)]
     fn the_pinned_descriptor_comparison_detects_a_changed_byte() {
-        let expected: Vec<u8> = aac_esds_with_asc(128_000, &LC_44K1_STEREO_ASC);
+        const GOLDEN: &[u8] = &[
+            0x00, 0x00, 0x00, 0x27, 0x65, 0x73, 0x64, 0x73, 0x00, 0x00, 0x00, 0x00, 0x03, 0x19,
+            0x00, 0x01, 0x00, 0x04, 0x11, 0x40, 0x15, 0x00, 0x00, 0x00, 0x00, 0x01, 0xf4, 0x00,
+            0x00, 0x01, 0xf4, 0x00, 0x05, 0x02, 0x12, 0x10, 0x06, 0x01, 0x02,
+        ];
 
-        let mut changed = expected.clone();
+        let mut changed = GOLDEN.to_vec();
         let last = changed.len() - 1;
         changed[last] ^= 0x01;
-        assert_ne!(
-            changed, expected,
-            "flipping a descriptor byte must change it"
-        );
+        assert_ne!(changed, GOLDEN, "flipping a descriptor byte must change it");
         assert!(
-            !changed
-                .windows(expected.len())
-                .any(|window| window == expected.as_slice()),
-            "a changed descriptor must not still match the pinned expectation"
+            !changed.windows(GOLDEN.len()).any(|window| window == GOLDEN),
+            "a changed descriptor must not still match the golden expectation"
         );
     }
 
-    /// The AAC-LC writer and the shared writer it now uses agree byte for
-    /// byte, so the descriptor an LC sample entry carries is unchanged.
-    #[kithara::test(native, flash(false))]
+    // The AAC-LC writer and the shared writer it now uses agree byte for
+    // byte, so the descriptor an LC sample entry carries is unchanged.
+    #[kithara::test(native)]
     fn the_aac_lc_writer_matches_the_shared_writer() {
         for (sample_rate, channels) in [(44_100, 2), (48_000, 2), (48_000, 1), (22_050, 2)] {
             for bit_rate in [0, 64_000, 128_000, u64::from(u32::MAX) + 1] {
@@ -292,9 +289,9 @@ mod tests {
         }
     }
 
-    /// The AAC-LC sample entry carries the same descriptor it carried before
-    /// the writers were merged.
-    #[kithara::test(native, flash(false))]
+    // The AAC-LC sample entry carries the same descriptor it carried before
+    // the writers were merged.
+    #[kithara::test(native)]
     fn the_aac_lc_sample_entry_carries_the_shared_descriptor() {
         let descriptor = CodecDescriptor::for_codec(AudioCodec::AacLc).expect("lc descriptor");
         let sample_entry = descriptor.sample_entry(44_100, 2, 128_000, &[]);
