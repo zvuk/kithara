@@ -312,6 +312,15 @@ impl Packets {
         }
     }
 
+    pub(super) const fn input_state(&self) -> InputState {
+        match self.operation {
+            Operation::Idle => InputState::Idle,
+            Operation::Retired => InputState::Retired,
+            Operation::Reading | Operation::Seeking => InputState::Busy,
+            Operation::Retiring => InputState::Retiring,
+        }
+    }
+
     pub(super) fn release_input(&mut self) -> InputState {
         if matches!(self.operation, Operation::Reading | Operation::Seeking) {
             match self.receive(PrepareWait::Poll) {
@@ -344,12 +353,7 @@ impl Packets {
                 }
             }
         }
-        match self.operation {
-            Operation::Idle => InputState::Idle,
-            Operation::Retired => InputState::Retired,
-            Operation::Reading | Operation::Seeking => InputState::Busy,
-            Operation::Retiring => InputState::Retiring,
-        }
+        self.input_state()
     }
 
     /// The parser thread drops its input before it replies `Retired`.
@@ -401,7 +405,7 @@ fn run(
                         Err(error) => {
                             drop(completed.send(Reply::Seek(Err(error))));
                             drop(completed.send(Reply::Retired));
-                            control.wake_worker();
+                            control.notify_progress();
                             return;
                         }
                     }
@@ -418,17 +422,17 @@ fn run(
             drop(reader);
             drop(completed.send(reply));
             drop(completed.send(Reply::Retired));
-            control.wake_worker();
+            control.notify_progress();
             return;
         }
         if completed.send(reply).is_err() {
             return;
         }
-        control.wake_worker();
+        control.notify_progress();
     }
     drop(reader);
     drop(completed.send(Reply::Retired));
-    control.wake_worker();
+    control.notify_progress();
 }
 
 /// The isomp4 reader drops its atom cursor once it reads past the last atom,
@@ -488,6 +492,7 @@ mod tests {
             packet: None,
             control: control.clone(),
         };
+        assert_eq!(packets.input_state(), InputState::Idle);
         let pending = PendingReason::NotReady(NotReadyCause::OperationPending);
         for reason in [
             pending,
@@ -501,6 +506,7 @@ mod tests {
                 panic!("a retained read has no packet before completion");
             };
             assert_eq!(super::super::error::pending_reason(&error), Some(reason));
+            assert_eq!(packets.input_state(), InputState::Busy);
         }
         assert!(matches!(requested.try_recv(), Ok(Request::Read)));
         assert!(matches!(
@@ -515,6 +521,7 @@ mod tests {
             .read(PrepareWait::Poll)
             .expect("completed read")
             .expect("one packet");
+        assert_eq!(packets.input_state(), InputState::Idle);
         assert_eq!(read.track_id, 7);
         assert_eq!(read.pts, Timestamp::new(17));
         assert_eq!(read.dur, Duration::new(3));
@@ -533,6 +540,7 @@ mod tests {
                 .expect("pending seek")
                 .is_none()
         );
+        assert_eq!(packets.input_state(), InputState::Busy);
         assert_eq!(packets.pending_reason(), pending);
         let Err(error) = packets.read(PrepareWait::Poll) else {
             panic!("a pending seek cannot produce a read");
@@ -559,6 +567,7 @@ mod tests {
             .prepare_seek(PrepareWait::Poll)
             .expect("completed seek")
             .expect("seek landing");
+        assert_eq!(packets.input_state(), InputState::Idle);
         assert_eq!(actual.track_id, landed.track_id);
         assert_eq!(actual.required_ts, landed.required_ts);
         assert_eq!(actual.actual_ts, landed.actual_ts);
@@ -614,6 +623,7 @@ mod tests {
             assert!(packets.read(PrepareWait::Poll).is_err());
             assert!(matches!(requested.try_recv(), Ok(Request::Read)));
         }
+        assert_eq!(packets.input_state(), InputState::Busy);
         assert_eq!(packets.release_input(), InputState::Busy);
         assert!(
             !control.is_cancelled(),
@@ -631,14 +641,17 @@ mod tests {
         control.set_pending(PendingReason::Retry);
         assert!(completed.send(reply).is_ok());
         assert_eq!(packets.release_input(), InputState::Idle);
+        assert_eq!(packets.input_state(), InputState::Idle);
         assert!(!control.is_cancelled());
 
         assert!(packets.read(PrepareWait::Poll).is_err());
         assert!(matches!(requested.try_recv(), Ok(Request::Read)));
         assert_eq!(packets.release_input(), InputState::Busy);
+        assert_eq!(packets.input_state(), InputState::Busy);
         assert!(!control.is_cancelled());
         control.set_pending(PendingReason::NotReady(NotReadyCause::SourcePending));
         assert_eq!(packets.release_input(), InputState::Retiring);
+        assert_eq!(packets.input_state(), InputState::Retiring);
         assert!(
             control.is_cancelled(),
             "source wait must cancel the retained operation"
@@ -646,6 +659,7 @@ mod tests {
         assert!(matches!(requested.try_recv(), Ok(Request::Retire)));
         assert!(completed.send(Reply::Retired).is_ok());
         assert_eq!(packets.release_input(), InputState::Retired);
+        assert_eq!(packets.input_state(), InputState::Retired);
     }
 
     #[kithara::test]
