@@ -180,10 +180,7 @@ impl PlayerImpl {
             }
             Err((error, parts)) => {
                 if let Some(pcm) = parts.into_iter().find_map(|part| match part {
-                    DeckPart::Attach {
-                        slot: named, pcm, ..
-                    }
-                    | DeckPart::Replace {
+                    DeckPart::Replace {
                         slot: named, pcm, ..
                     } if named == slot => Some(pcm),
                     _ => None,

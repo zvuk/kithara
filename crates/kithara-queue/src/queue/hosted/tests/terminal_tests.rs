@@ -1397,11 +1397,14 @@ fn a_seek_waits_for_a_submitted_paused_replacement_seat(#[case] submitted: bool)
 }
 
 #[kithara::test]
-#[case::unheld(None)]
-#[case::another_current_slot(Some(Slot::new(1)))]
-#[case::same_current_slot(Some(Slot::new(0)))]
+#[case::unheld(None, PlayerTrackStatus::Released)]
+#[case::another_current_slot(Some(Slot::new(1)), PlayerTrackStatus::Playing { since: SessionFrame::new(0) })]
+#[case::same_current_slot(Some(Slot::new(0)), PlayerTrackStatus::Playing { since: SessionFrame::new(0) })]
+#[case::ended_current_slot(Some(Slot::new(0)), PlayerTrackStatus::Ended { at: SessionFrame::new(7) })]
+#[case::failed_current_slot(Some(Slot::new(0)), PlayerTrackStatus::Failed { at: SessionFrame::new(7), fault: decode_fault() })]
 fn a_submitted_paused_seat_only_blocks_cancellation_of_its_current_slot(
     #[case] current_slot: Option<Slot>,
+    #[case] current_status: PlayerTrackStatus,
 ) {
     use super::super::super::types::{Continuation, Target};
 
@@ -1411,6 +1414,7 @@ fn a_submitted_paused_seat_only_blocks_cancellation_of_its_current_slot(
     if let Some(slot) = current_slot {
         active.slot = slot;
         active.track.0.slot = Some(slot);
+        active.track.0.status = current_status;
     } else {
         active.role = Role::Leaving;
         active.track.0.status = PlayerTrackStatus::Released;
@@ -1495,11 +1499,25 @@ fn a_submitted_paused_seat_only_blocks_cancellation_of_its_current_slot(
 }
 
 #[kithara::test]
-fn a_replacement_keeps_its_target_until_the_previous_receiver_finishes_leaving() {
+#[case::attached(false, true)]
+#[case::failed_attached(true, true)]
+#[case::failed_detached(true, false)]
+fn a_replacement_keeps_its_target_until_the_previous_receiver_finishes_leaving(
+    #[case] failed: bool,
+    #[case] attached: bool,
+) {
     use super::super::super::types::Target;
     let (mut queue, _, current) = selected_second();
     let slot = queue.active.get(0).expect("old receiver").slot;
     queue.active.get_mut(0).expect("old receiver").role = Role::Leaving;
+    let old = queue.active.get_mut(0).expect("leaving receiver");
+    old.track.0.attached = attached;
+    if failed {
+        old.track.0.status = PlayerTrackStatus::Failed {
+            at: SessionFrame::new(7),
+            fault: decode_fault(),
+        };
+    }
     let mut track = queue
         .config
         .factory
@@ -1536,28 +1554,34 @@ fn a_replacement_keeps_its_target_until_the_previous_receiver_finishes_leaving()
     let (mut deck, _inbox) = channel(ChannelConfig::builder().build());
     let (mut dispatcher, _loads) = channel(ChannelConfig::builder().build());
     let mut out = Outbox::new(&mut deck, &mut dispatcher);
-    assert_eq!(
+    if attached {
+        assert_eq!(
+            queue
+                .transition_loaded(&mut out)
+                .expect("accepted selection remains pending"),
+            None
+        );
+        assert_eq!(
+            queue.target.expect("retain target until release").to,
+            current
+        );
+        assert!(queue.target.expect("target").continued.is_none());
+        queue
+            .active
+            .get_mut(0)
+            .expect("release completes")
+            .track
+            .0
+            .status = PlayerTrackStatus::Released;
+        queue.reap_released();
         queue
             .transition_loaded(&mut out)
-            .expect("accepted selection remains pending"),
-        None
-    );
-    assert_eq!(
-        queue.target.expect("retain target until release").to,
-        current
-    );
-    assert!(queue.target.expect("target").continued.is_none());
-    queue
-        .active
-        .get_mut(0)
-        .expect("release completes")
-        .track
-        .0
-        .status = PlayerTrackStatus::Released;
-    queue.reap_released();
-    queue
-        .transition_loaded(&mut out)
-        .expect("the released slot permits its successor");
+            .expect("the released slot permits its successor");
+    } else {
+        queue
+            .transition_loaded(&mut out)
+            .expect("a detached failed receiver cannot hold the slot");
+    }
     assert!(
         queue.target.is_none()
             || queue

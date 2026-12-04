@@ -1,3 +1,5 @@
+use std::ops::ControlFlow;
+
 use kithara_command::{Due, Seq, Target};
 use kithara_events::TrackId;
 use kithara_signal::{SegmentId, SessionFrame};
@@ -253,7 +255,10 @@ impl Deck {
         context_valid: bool,
         read_pcm: ReadPcm,
     ) -> Option<DeckPart> {
-        let mut old = self.tracks.replace(slot, track)?;
+        let mut old = match self.tracks.replace(slot, track) {
+            ControlFlow::Continue(old) => old?,
+            ControlFlow::Break(track) => return Some(returned_pcm(slot, track)),
+        };
         if old.state() == crate::bridge::SlotState::Playing {
             self.metrics.record_evicted_playing();
         }
@@ -315,5 +320,52 @@ impl Deck {
         }) {
             due.complete(seq, ());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara_test_utils::kithara;
+
+    use super::*;
+    use crate::rt::{
+        processor_fixture::{mixer, pcm_samples, shape},
+        track::PlayerResource,
+    };
+
+    #[kithara::test]
+    fn an_out_of_range_replacement_returns_its_pcm_without_touching_the_deck() {
+        let (mut mixer, _ends) = mixer();
+        let pcm = pcm_samples(1.0, &[0.5; 32], false);
+        let identity = std::ptr::from_ref(pcm.as_ref());
+        let mut track = PlayerTrack::builder()
+            .item_id(TrackId::allocate())
+            .sample_rate(shape().sample_rate)
+            .build(pcm);
+        track.start(Fade::Declick);
+        let slot = Slot::new(u16::MAX);
+        let before = mixer.mixer.deck.metrics.snapshot();
+        let returned = mixer
+            .mixer
+            .deck
+            .replace_track(slot, track, true, PlayerResource::read)
+            .expect("an invalid slot returns the incoming PCM");
+        let DeckPart::Returned(Returned::Pcm {
+            slot: named, pcm, ..
+        }) = returned
+        else {
+            panic!("the receiver must be returned off RT");
+        };
+        assert_eq!(named, slot);
+        assert!(std::ptr::eq(pcm.as_ref(), identity));
+        assert_eq!(mixer.mixer.deck.metrics.snapshot(), before);
+        assert!(
+            mixer
+                .mixer
+                .deck
+                .tracks
+                .slots()
+                .all(|slot| mixer.mixer.deck.tracks.at(slot).is_none())
+        );
     }
 }

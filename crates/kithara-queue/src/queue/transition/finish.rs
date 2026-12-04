@@ -46,11 +46,16 @@ where
         };
         // A seat exchanging the current receiver waits for its own receipt.
         if target.seated()
-            && let Some(current) = self.current_track()
+            && let Some(current) = self
+                .active_current_index()
+                .and_then(|index| self.active.get(index))
+                .filter(|current| {
+                    current.track.snapshot().as_ref().status != PlayingStatus::Released
+                })
             && let Some(incoming) = self
                 .incoming_index(target.to)
                 .and_then(|index| self.active.get(index))
-            && current.snapshot().as_ref().slot == Some(incoming.slot)
+            && current.slot == incoming.slot
         {
             return Err(QueueError::NotReady(target.to));
         }

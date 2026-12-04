@@ -3,8 +3,8 @@ use kithara_command::{Seq, When};
 use kithara_decode::TrackMetadata;
 use kithara_events::TrackId;
 use kithara_play::{
-    Bound, CrossfadeSettings, Outbox, OutputSnapshot, PlayError, Player, Settled, TrackCommand,
-    TrackFactory, TrackStatus as PlayingStatus,
+    Bound, CrossfadeSettings, Outbox, OutputSnapshot, PlayError, Player, Settled, Track,
+    TrackCommand, TrackFactory, TrackStatus as PlayingStatus,
 };
 use kithara_signal::SessionFrame;
 
@@ -491,6 +491,7 @@ where
                 && !self.active.iter().any(|other| {
                     other.slot == active.slot
                         && other.role == Role::Leaving
+                        && other.track.attached()
                         && other.track.snapshot().as_ref().status != PlayingStatus::Released
                 })
         })
