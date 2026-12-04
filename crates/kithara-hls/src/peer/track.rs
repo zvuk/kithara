@@ -150,7 +150,7 @@ mod tests {
     use super::*;
     use crate::{
         peer::live::tests::live_coord,
-        variant::tests::{live_manifest, test_ctx},
+        variant::tests::{live_manifest, live_master, test_ctx},
     };
 
     #[kithara::test(tokio)]
@@ -158,10 +158,7 @@ mod tests {
         let ctx = test_ctx(4);
         let (coord, _keys) = live_coord(&ctx);
         let variant = coord.active();
-        let master = crate::parse_master_playlist(
-            b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=128000,CODECS=\"mp4a.40.2\"\nradio.m3u8\n",
-        )
-        .expect("master");
+        let master = live_master();
         variant
             .refresh_playlist(
                 &live_manifest(2, 60, false),

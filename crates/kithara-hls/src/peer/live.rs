@@ -160,7 +160,7 @@ pub(super) mod tests {
         stream::HlsCoordEnv,
         variant::{
             PlaylistTail, VariantParts,
-            tests::{live_manifest, make_seg, test_ctx},
+            tests::{live_manifest, live_master, make_seg, test_ctx},
         },
     };
 
@@ -236,10 +236,7 @@ pub(super) mod tests {
         while !pending.is_finished() {
             yield_now().await;
         }
-        let master = crate::parse_master_playlist(
-            b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=128000,CODECS=\"mp4a.40.2\"\nradio.m3u8\n",
-        )
-        .expect("master");
+        let master = live_master();
         let refresh = LiveRefresh {
             loaders: vec![],
             master,

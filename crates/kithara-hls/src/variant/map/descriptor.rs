@@ -123,8 +123,7 @@ where
     /// Byte range a demuxer reads to re-establish container state after a
     /// format change (variant flip or codec change).
     ///
-    /// Fresh retained layouts expose their init or first retained media header.
-    /// A shifted or partially served layout cannot supply a container header.
+    /// Fresh layouts expose retained headers; shifted or partial layouts cannot.
     pub(crate) fn header_byte_range(&self) -> StreamResult<Range<u64>> {
         let catalogue = self.catalogue();
         if !catalogue.header_is_addressable() {
@@ -148,8 +147,7 @@ where
 
     /// Addressable init prefix range for the byte at `byte_offset`. Returns
     /// `None` when the byte falls outside this variant's *virtually
-    /// addressable* init range. Prefix retirement preserves the natural init;
-    /// a shifted or partially served layout does not. Reads/`contains` route through the init
+    /// addressable* init range. Retirement preserves the init; reads/`contains` use its resource.
     /// [`Segment`] ([`Self::init_read_at`] / [`Self::init_contains`]).
     pub(crate) fn init_descriptor_at(&self, byte_offset: u64) -> Option<Range<u64>> {
         if !self.catalogue().header_is_addressable() || !self.has_init() {

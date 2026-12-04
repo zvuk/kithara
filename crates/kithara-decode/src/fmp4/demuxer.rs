@@ -22,8 +22,10 @@ struct SegmentCursor {
     read: SegmentReadState,
     segment_index: u32,
     variant_index: usize,
+    decode_time: Duration,
 }
 
+#[derive(Clone, Copy)]
 struct SegmentSeek {
     target: Duration,
     reach: Duration,
@@ -103,6 +105,7 @@ where
             frames: None,
             segment_index: desc.segment_index,
             variant_index: desc.variant_index,
+            decode_time: desc.decode_time,
         });
         Ok(EnsureCursor::Ready)
     }
@@ -147,6 +150,7 @@ where
                     frames: None,
                     segment_index: earlier.segment_index,
                     variant_index: earlier.variant_index,
+                    decode_time: earlier.decode_time,
                 };
                 continue;
             }
@@ -324,37 +328,11 @@ where
         let seek_target =
             warmup_backoff(self.track_info.codec, self.track_info.sample_rate, &priming)
                 .map_or(target, |backoff| target.saturating_sub(backoff));
-        let Some(desc) = self.segments.segment_at_time(seek_target) else {
-            return Err(DecodeError::SeekFailed {
-                detail: "no segment covers the requested seek time",
-            });
-        };
-        if let Some(crate::DecoderDuration::MediaEnd(duration)) = self.duration()
-            && desc.decode_time >= duration
-        {
-            self.seek = None;
-            self.cursor = None;
-            self.pending = None;
-            self.next_segment_index = desc.segment_index.saturating_add(1);
-            return Ok(DemuxSeekOutcome::PastEof { duration });
-        }
-        let skip_to = intra_segment_landing(
-            seek_target,
-            &priming,
-            self.track_info.codec,
-            self.track_info.sample_rate,
-        );
-        self.next_segment_index = desc.segment_index.saturating_add(1);
-        self.cursor = Some(SegmentCursor {
-            read: SegmentReadState::new(desc.byte_range, self.pools.get::<u8>()),
-            frames: None,
-            segment_index: desc.segment_index,
-            variant_index: desc.variant_index,
-        });
+        self.cursor = None;
         self.seek = Some(SegmentSeek {
             target,
             reach: seek_target,
-            skip_to: skip_to.filter(|skip| *skip > desc.decode_time),
+            skip_to: None,
             priming,
         });
         self.prepare_seek_with_wait(wait)?
@@ -371,18 +349,70 @@ where
         &mut self,
         wait: PrepareWait,
     ) -> DecodeResult<Option<DemuxSeekOutcome>> {
-        if self.seek.is_none() {
+        let Some(seek) = self.seek else {
             return Ok(None);
-        }
+        };
+        let (target, seek_target, priming) = (seek.target, seek.reach, seek.priming);
         let gate = self.construction_gate.clone();
         let _scope = gate
             .as_ref()
             .filter(|_| wait == PrepareWait::Poll)
             .map(ConstructionGate::nonblocking);
+        if self.cursor.is_some() {
+            return self.prepare_selected_seek().map(Some);
+        }
+        let Some(desc) = self.segments.segment_at_time(seek_target) else {
+            let reason = read_publication_boundary(&mut self.source)?;
+            self.pending = Some(reason);
+            return Ok(Some(DemuxSeekOutcome::Pending(reason)));
+        };
+        if let Some(duration) = compute_duration(&self.segments)
+            && desc.decode_time >= duration
+        {
+            self.seek = None;
+            self.cursor = None;
+            self.pending = None;
+            self.next_segment_index = desc.segment_index.saturating_add(1);
+            return Ok(Some(DemuxSeekOutcome::PastEof { duration }));
+        }
+        let skip_to = intra_segment_landing(
+            seek_target,
+            &priming,
+            self.track_info.codec,
+            self.track_info.sample_rate,
+        );
+        self.next_segment_index = desc.segment_index.saturating_add(1);
+        self.cursor = Some(SegmentCursor {
+            read: SegmentReadState::new(desc.byte_range, self.pools.get::<u8>()),
+            frames: None,
+            segment_index: desc.segment_index,
+            variant_index: desc.variant_index,
+            decode_time: desc.decode_time,
+        });
+        self.seek = Some(SegmentSeek {
+            target,
+            reach: seek_target,
+            skip_to: skip_to.filter(|skip| *skip > desc.decode_time),
+            priming,
+        });
+        self.prepare_selected_seek().map(Some)
+    }
+
+    fn media_origin(&self) -> Option<Duration> {
+        Some(Duration::ZERO)
+    }
+
+    fn track_info(&self) -> &TrackInfo {
+        &self.track_info
+    }
+}
+
+impl<S: HasPool<u8>> Fmp4SegmentDemuxer<S> {
+    fn prepare_selected_seek(&mut self) -> DecodeResult<DemuxSeekOutcome> {
         match self.fill_cursor()? {
             FillStatus::Pending(reason) => {
                 self.pending = Some(reason);
-                return Ok(Some(DemuxSeekOutcome::Pending(reason)));
+                return Ok(DemuxSeekOutcome::Pending(reason));
             }
             FillStatus::Ready => self.pending = None,
         }
@@ -392,14 +422,9 @@ where
         let cursor = self.cursor.as_ref().ok_or(DecodeError::InvalidData {
             detail: "fMP4 seek cursor disappeared after reading",
         })?;
-        let desc = self.segments.segment_at_index(cursor.segment_index).ok_or(
-            DecodeError::InvalidData {
-                detail: "resolved fMP4 seek segment is missing from the layout",
-            },
-        )?;
         let preroll = match compute_preroll_byte(
             &PrerollProbe {
-                landed_at: desc.decode_time,
+                landed_at: cursor.decode_time,
                 target: seek.target,
                 segment_index: cursor.segment_index,
             },
@@ -411,19 +436,11 @@ where
             None if cursor.segment_index == 0 => PrerollHint::FirstSegment,
             None => PrerollHint::NotNeeded,
         };
-        Ok(Some(DemuxSeekOutcome::Landed {
-            landed_at: desc.decode_time,
+        Ok(DemuxSeekOutcome::Landed {
+            landed_at: cursor.decode_time,
             landed_byte: Some(cursor.read.range.start),
             preroll,
-        }))
-    }
-
-    fn media_origin(&self) -> Option<Duration> {
-        Some(Duration::ZERO)
-    }
-
-    fn track_info(&self) -> &TrackInfo {
-        &self.track_info
+        })
     }
 }
 

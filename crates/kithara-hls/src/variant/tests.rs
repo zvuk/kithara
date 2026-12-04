@@ -30,7 +30,7 @@ use crate::{
     HlsEvent,
     config::HlsConfig,
     consts,
-    playlist::{PlaylistState, SegmentState, VariantState},
+    playlist::{MediaPlaylist, ParsedMaster, PlaylistState, SegmentState, VariantState},
     segment::{
         Downloading, InitSegment, MediaSegment, PlannedFetch, Segment, SegmentContent, SegmentSize,
         SegmentSlotState,
@@ -3919,7 +3919,33 @@ async fn a_ready_gate_never_outruns_the_bytes() {
     );
 }
 use crate::variant::PlaylistTail;
-pub(crate) fn live_manifest(first: usize, count: usize, complete: bool) -> crate::MediaPlaylist {
+fn build_live_variant(
+    ctx: &PlanCtx,
+    master: &ParsedMaster,
+    media: &MediaPlaylist,
+) -> Arc<HlsVariant> {
+    let state = Arc::new(PlaylistState::build(
+        &master.variants,
+        std::slice::from_ref(media),
+    ));
+    HlsVariant::try_build(&state)
+        .ctx(ctx)
+        .playlist(media)
+        .decrypt_contexts(&vec![None; media.segments.len()])
+        .init_decrypt_ctx(None)
+        .variant_idx(0)
+        .call()
+        .expect("live variant")
+}
+
+pub(crate) fn live_master() -> ParsedMaster {
+    crate::parse_master_playlist(
+        b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=128000,CODECS=\"mp4a.40.2\"\nradio.m3u8\n",
+    )
+    .expect("master")
+}
+
+pub(crate) fn live_manifest(first: usize, count: usize, complete: bool) -> MediaPlaylist {
     let mut body = format!(
         "#EXTM3U\n#EXT-X-VERSION:4\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:{first}\n"
     );
@@ -3941,16 +3967,7 @@ pub(crate) fn live_manifest(first: usize, count: usize, complete: bool) -> crate
 #[kithara::test(tokio)]
 async fn live_fmp4_failed_tail_terminates_publication_wait() {
     let ctx = test_ctx(2);
-    let media = live_manifest(0, 2, false);
-    let variant = VariantParts {
-        init: make_init(64, &ctx.scope),
-        segments: (0..2)
-            .map(|index| make_seg(index, 32, &ctx.scope))
-            .collect(),
-        codec: Some(AudioCodec::AacLc),
-        container: Some(ContainerFormat::Fmp4),
-    }
-    .into_variant(0, &ctx, PlaylistTail::from(&media));
+    let (variant, _, _) = live_alias_fixture(&ctx);
     let end = variant.total_bytes();
     assert!(matches!(
         variant.poll_range(end..end + 1),
@@ -3966,23 +3983,9 @@ async fn live_fmp4_failed_tail_terminates_publication_wait() {
 #[kithara::test(tokio)]
 async fn live_catalogue_retires_prefix_without_reusing_indices_or_byte_offsets() {
     let ctx = test_ctx(3);
-    let master = crate::parse_master_playlist(
-        b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=128000,CODECS=\"mp4a.40.2\"\nradio.m3u8\n",
-    )
-    .expect("master");
+    let master = live_master();
     let media = live_manifest(0, 2, false);
-    let state = Arc::new(PlaylistState::build(
-        &master.variants[..],
-        &[media.clone()][..],
-    ));
-    let variant = HlsVariant::try_build(&state)
-        .ctx(&ctx)
-        .playlist(&media)
-        .decrypt_contexts(&[None, None])
-        .init_decrypt_ctx(None)
-        .variant_idx(0)
-        .call()
-        .expect("live variant");
+    let variant = build_live_variant(&ctx, &master, &media);
     let held = variant.catalogue();
     let first = Arc::downgrade(held.segment(0).expect("first segment"));
     for index in 1..120 {
@@ -4069,19 +4072,9 @@ async fn segment_aware_seek_alias_uses_global_index_after_live_prefix_retirement
         Url::parse("https://example.com/radio.m3u8").expect("URL"),
         b"#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:2\n#EXT-X-MAP:URI=\"init.mp4\",BYTERANGE=\"64@0\"\n#EXTINF:2.0,\n#EXT-X-BYTERANGE:100@0\nseg0.m4s\n#EXTINF:2.0,\n#EXT-X-BYTERANGE:200@0\nseg1.m4s\n#EXTINF:2.0,\n#EXT-X-BYTERANGE:300@0\nseg2.m4s\n#EXTINF:2.0,\n#EXT-X-BYTERANGE:400@0\nseg3.m4s\n",
     ).expect("fMP4 live playlist");
-    let master = crate::parse_master_playlist(
-        b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=128000,CODECS=\"mp4a.40.2\"\nradio.m3u8\n",
-    )
-    .expect("master");
-    let variant = VariantParts {
-        init: make_init(64, &ctx.scope),
-        segments: (0..4)
-            .map(|index| make_seg(index, u64::from(index + 1) * 100, &ctx.scope))
-            .collect(),
-        codec: Some(AudioCodec::AacLc),
-        container: Some(ContainerFormat::Fmp4),
-    }
-    .into_variant(0, &ctx, PlaylistTail::from(&media));
+    let master = live_master();
+    let variant = build_live_variant(&ctx, &master, &media);
+    settle_init(&variant, &ctx, 64);
     let mut refreshed = media;
     refreshed.segments.remove(0);
     variant
@@ -4106,14 +4099,8 @@ async fn segment_aware_seek_alias_uses_global_index_after_live_prefix_retirement
     assert_eq!(variant.find_at_offset(anchor + 700), None);
 }
 
-fn live_alias_fixture(
-    ctx: &PlanCtx,
-) -> (Arc<HlsVariant>, crate::ParsedMaster, crate::MediaPlaylist) {
+fn live_alias_fixture(ctx: &PlanCtx) -> (Arc<HlsVariant>, ParsedMaster, MediaPlaylist) {
     let media = live_manifest(0, 6, false);
-    let master = crate::parse_master_playlist(
-        b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=128000,CODECS=\"mp4a.40.2\"\nradio.m3u8\n",
-    )
-    .expect("master");
     let variant = VariantParts {
         init: make_init(64, &ctx.scope),
         segments: (0..6)
@@ -4127,7 +4114,7 @@ fn live_alias_fixture(
         write_seg_bytes(&variant, ctx, index, 32);
         settle_seg(&variant, ctx, index, 32);
     }
-    (variant, master, media)
+    (variant, live_master(), media)
 }
 
 #[kithara::test(tokio)]
@@ -4179,11 +4166,10 @@ async fn live_retirement_rebases_a_forward_fmp4_seek_alias() {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod alias_publication {
-    use std::{fmt, sync::atomic::AtomicU8};
+    use std::sync::atomic::AtomicU8;
 
     use tracing::{
         Dispatch, Event, Metadata, Subscriber,
-        field::Field,
         span::{Attributes, Id, Record},
         subscriber::NoSubscriber,
     };
@@ -4191,8 +4177,7 @@ mod alias_publication {
     use super::*;
 
     struct PauseLookup {
-        start: &'static str,
-        stop: &'static str,
+        field: &'static str,
         state: AtomicU8,
         gate: Arc<Barrier>,
     }
@@ -4201,26 +4186,19 @@ mod alias_publication {
             metadata.target() == "kithara_hls_probe"
         }
         fn event(&self, event: &Event<'_>) {
-            event.record(&mut |field: &Field, value: &dyn fmt::Debug| {
-                if field.name() != "probe" {
-                    return;
-                }
-                let value = format!("{value:?}");
-                if value == format!("{:?}", self.start) {
-                    let _ = self
-                        .state
-                        .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire);
-                }
-                if value == format!("{:?}", self.stop)
-                    && self
-                        .state
-                        .compare_exchange(1, 2, Ordering::AcqRel, Ordering::Acquire)
-                        .is_ok()
-                {
-                    self.gate.wait();
-                    self.gate.wait();
-                }
-            });
+            let fields = event.metadata().fields();
+            if fields.field("found_seg").is_some() {
+                self.state.fetch_max(1, Ordering::AcqRel);
+            }
+            if fields.field(self.field).is_some()
+                && self
+                    .state
+                    .compare_exchange(1, 2, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+            {
+                self.gate.wait();
+                self.gate.wait();
+            }
         }
         delegate::delegate! {
             to NoSubscriber::new() {
@@ -4254,15 +4232,9 @@ mod alias_publication {
             let variant = variant.clone();
             let gate = gate.clone();
             thread::spawn(move || {
-                let (start, stop) = if descriptor {
-                    ("descriptor_published", "descriptor_published")
-                } else {
-                    ("find_at_offset", "segment_aware_seek_alias_at")
-                };
                 let dispatch = Dispatch::new(PauseLookup {
-                    start,
-                    stop,
-                    state: AtomicU8::new(0),
+                    field: if descriptor { "idx" } else { "alias_segment" },
+                    state: AtomicU8::new(u8::from(descriptor)),
                     gate,
                 });
                 let mut bytes = [0xa5];
@@ -4276,10 +4248,7 @@ mod alias_publication {
                         ) && bytes == [0xa5]
                     }
                 });
-                assert!(
-                    pending,
-                    "a changed publication cannot supply bytes or a descriptor"
-                );
+                assert!(pending, "mixed publication");
             })
         };
         gate.wait();
@@ -4309,23 +4278,9 @@ async fn live_retention_budget_reserves_the_retained_predecessor(
     let ctx = test_ctx(3);
     let count = ctx.config.ephemeral_cache_max_media_window;
     assert_eq!(count, 60);
-    let master = crate::parse_master_playlist(
-        b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=128000,CODECS=\"mp4a.40.2\"\nradio.m3u8\n",
-    )
-    .expect("master");
+    let master = live_master();
     let media = live_manifest(0, count, false);
-    let state = Arc::new(PlaylistState::build(
-        &master.variants,
-        std::slice::from_ref(&media),
-    ));
-    let variant = HlsVariant::try_build(&state)
-        .ctx(&ctx)
-        .playlist(&media)
-        .decrypt_contexts(&vec![None; count])
-        .init_decrypt_ctx(None)
-        .variant_idx(0)
-        .call()
-        .expect("live variant");
+    let variant = build_live_variant(&ctx, &master, &media);
     assert_eq!(variant.catalogue().len(), count);
     let result = variant.refresh_playlist(
         &live_manifest(1, count, false),
@@ -4377,10 +4332,7 @@ async fn live_incoming_session_opens_after_prefix_retirement(
 ) {
     let ctx = test_ctx(4);
     let media = live_manifest(0, 4, false);
-    let master = crate::parse_master_playlist(
-        b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=128000,CODECS=\"mp4a.40.2\"\nradio.m3u8\n",
-    )
-    .expect("master");
+    let master = live_master();
     let variant = VariantParts {
         init: make_init(if has_init { 64 } else { 0 }, &ctx.scope),
         segments: (0..4)
@@ -4500,10 +4452,7 @@ async fn init_resolution_after_retirement_keeps_media_outside_the_header(
         Url::parse("https://example.com/radio.m3u8").expect("URL"),
         b"#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:2\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:2.0,\n#EXT-X-BYTERANGE:4096@0\nseg0.m4s\n#EXTINF:2.0,\n#EXT-X-BYTERANGE:4096@0\nseg1.m4s\n#EXTINF:2.0,\n#EXT-X-BYTERANGE:4096@0\nseg2.m4s\n",
     ).expect("fMP4 media");
-    let master = crate::parse_master_playlist(
-        b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=128000,CODECS=\"mp4a.40.2\"\nradio.m3u8\n",
-    )
-    .expect("master");
+    let master = live_master();
     let variant = VariantParts {
         init: Some(make_placeholder_init(16 * 1024, &ctx.scope)),
         segments: (0..3)
