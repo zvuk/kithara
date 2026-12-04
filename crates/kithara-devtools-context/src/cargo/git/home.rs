@@ -57,7 +57,7 @@ impl GitHome {
                         "-c",
                         "protocol.file.allow=always",
                         "-c",
-                        "uploadpack.allowAnySHA1InWant=true",
+                        "protocol.version=2",
                     ])
                     .arg("-C")
                     .arg(&target)
@@ -173,7 +173,7 @@ fn clone_source(source: &Path, target: &Path, reference: Option<&Path>) -> Resul
         "--no-hardlinks",
         "--dissociate",
     ]);
-    if let Some(reference) = reference {
+    if let Some(reference) = reference.filter(|path| !path.join("shallow").is_file()) {
         command.arg("--reference").arg(reference);
     }
     require_git(command.arg(&source).arg(target).output()?)?;
@@ -665,6 +665,143 @@ mod tests {
         assert!(
             output.status.success(),
             "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn warm_shallow_databases_can_be_seeded_from_available_checkouts() -> Result<()> {
+        for shared_cache in [false, true] {
+            let root = tempfile::tempdir()?;
+            let source = source_fixture(root.path())?;
+            let shallow = checkout_layout(root.path(), &source, "shallow")?;
+            let revision = run_git(&source, &["rev-parse", "HEAD"])?;
+            let shared = root.path().join("shared");
+            let url = Url::parse("https://example.invalid/reference.git")?;
+            if shared_cache {
+                cache_source(&shallow, &shared, &url)?;
+            }
+            let home = isolated_git_home(&shared, || Ok(()))?;
+            if !shared_cache {
+                home.seed_source(&url, &revision, &shallow)?;
+            }
+            let database = home.path().join("git/db").join(source_ident(&url)?);
+            assert!(database.join("shallow").is_file());
+            home.seed_source(&url, &revision, &source)?;
+            let project = source_consumer(root.path(), &url, &revision)?;
+            let output = lock_git_fixture(&project, home.path(), true)?;
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "invoked by the local fetch protocol parent"]
+    fn local_fetch_protocol_child() -> Result<()> {
+        warm_source_references_retain_unadvertised_pins_without_external_objects()
+    }
+
+    #[test]
+    fn local_pin_fetches_override_legacy_protocol_configuration() -> Result<()> {
+        for version in ["0", "1"] {
+            let output = Command::new(std::env::current_exe()?)
+                .args(crate::common::child_test_args(
+                    module_path!(),
+                    "local_fetch_protocol_child",
+                ))
+                .env("GIT_CONFIG_COUNT", "1")
+                .env("GIT_CONFIG_KEY_0", "protocol.version")
+                .env("GIT_CONFIG_VALUE_0", version)
+                .output()?;
+            assert!(
+                output.status.success(),
+                "protocol {version}: {}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "invoked by the materialization config scope parent"]
+    fn materialization_config_scope_child() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let source = source_fixture(root.path())?;
+        let revision = run_git(&source, &["rev-parse", "HEAD"])?;
+        let url = Url::from_file_path(&source).map_err(|()| anyhow::anyhow!("source URL"))?;
+        let home = isolated_git_home(&root.path().join("shared"), || Ok(()))?;
+        home.seed_source(&url, &revision, &source)?;
+        let project = source_consumer(root.path(), &url, &revision)?;
+        let output = lock_git_fixture(&project, home.path(), true)?;
+        ensure!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let mut repositories = directories(&home.path().join("git/db"))?;
+        for group in directories(&home.path().join("git/checkouts"))? {
+            repositories.extend(directories(&group)?);
+        }
+        for repository in &repositories {
+            for (key, value) in [
+                ("remote.local.with.dots.url", "/runner/local"),
+                ("remote.local.with.dots.fetch", "+refs/*:refs/*"),
+                ("remote.local.with.dots.mirror", "true"),
+                ("remote.pushDefault", "local.with.dots"),
+            ] {
+                run_git(repository, &["config", "--local", key, value])?;
+            }
+        }
+        home.materialize(|command| Ok(command.output()?))?;
+        for repository in &repositories {
+            let output = git()
+                .arg("-C")
+                .arg(repository)
+                .args([
+                    "config",
+                    "--local",
+                    "--name-only",
+                    "--get-regexp",
+                    r"^remote\..+\.",
+                ])
+                .output()?;
+            assert_eq!(output.status.code(), Some(1));
+            assert_eq!(
+                run_git(repository, &["config", "--get", "remote.env.with.dots.url"])?,
+                "https://example.invalid/nonlocal.git"
+            );
+            assert_eq!(
+                run_git(
+                    repository,
+                    &["config", "--local", "--get", "remote.pushDefault"]
+                )?,
+                "local.with.dots"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn materialization_removes_only_local_remote_sections() -> Result<()> {
+        let output = Command::new(std::env::current_exe()?)
+            .args(crate::common::child_test_args(
+                module_path!(),
+                "materialization_config_scope_child",
+            ))
+            .env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", "remote.env.with.dots.url")
+            .env("GIT_CONFIG_VALUE_0", "https://example.invalid/nonlocal.git")
+            .output()?;
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
         Ok(())

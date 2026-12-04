@@ -68,14 +68,13 @@ fn materialize_source<F>(
 where
     F: FnMut(&mut Command) -> Result<Output>,
 {
-    let output = require_git(execute(git().arg("-C").arg(repository).arg("remote"))?)?;
-    for remote in String::from_utf8(output.stdout)?.lines() {
+    for section in local_remote_sections(repository, execute)? {
         require_git(execute(
             git()
                 .arg("-C")
                 .arg(repository)
                 .args(["config", "--local", "--remove-section"])
-                .arg(format!("remote.{remote}")),
+                .arg(section),
         )?)?;
     }
     let head = revisions
@@ -137,4 +136,25 @@ where
         fs::remove_file(alternates).context("detach private Git object references")?;
     }
     Ok(())
+}
+
+fn local_remote_sections<F>(repository: &Path, execute: &mut F) -> Result<BTreeSet<String>>
+where
+    F: FnMut(&mut Command) -> Result<Output>,
+{
+    let output = execute(git().arg("-C").arg(repository).args([
+        "config",
+        "--local",
+        "--name-only",
+        "--get-regexp",
+        r"^remote\..+\.",
+    ]))?;
+    if output.status.code() == Some(1) {
+        return Ok(BTreeSet::new());
+    }
+    let output = require_git(output)?;
+    Ok(String::from_utf8(output.stdout)?
+        .lines()
+        .filter_map(|key| key.rsplit_once('.').map(|(section, _)| section.to_owned()))
+        .collect())
 }
