@@ -154,6 +154,7 @@ pub enum DeckPart {
         settings: CrossfadeSettings,
         dir: FadeDir,
     },
+    /// Seats the receiver stopped, whether the slot is empty or occupied.
     Replace {
         slot: Slot,
         item_id: TrackId,

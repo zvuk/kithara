@@ -256,7 +256,7 @@ impl Rig {
         Self::playback_rig(analysis, QueueConfigPatch::default())
     }
 
-    fn playback_rig(analysis: AnalysisHandle, queue: QueueConfigPatch) -> Self {
+    pub(super) fn playback_rig(analysis: AnalysisHandle, queue: QueueConfigPatch) -> Self {
         let (runtime, mut config) = test_fixture::runtime_and_config();
         config.queue = queue;
         let host = crate::pools::host(HostConfig::offline(config.worker.pools().clone()).build())

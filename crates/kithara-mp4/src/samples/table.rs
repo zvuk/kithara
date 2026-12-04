@@ -1,13 +1,15 @@
 use std::{
-    io::{Seek, SeekFrom},
+    io::{Read, Seek, SeekFrom},
     ops::Range,
 };
 
-use re_mp4::{BoxHeader, BoxType, MoofBox, ReadBox, TfhdBox, TrunBox};
+use re_mp4::{MoofBox, ReadBox, TfhdBox, TrunBox};
 
 use crate::{
+    consts,
     cursor::{ReadAt, ReadAtCursor},
     error::Mp4Error,
+    header::{BoxHeader, BoxHeaderError, BoxHeaderParse, MAX_BOX_HEADER_BYTES, parse_box_header},
 };
 
 /// One sample - a single access unit - inside a fragment.
@@ -39,42 +41,74 @@ pub fn read_samples<R: ReadAt>(
     total: u64,
     track_id: u32,
 ) -> Result<Vec<Sample>, Mp4Error> {
-    /// Bytes of a plain box header, which is what a size must at least cover.
-    const BOX_HEADER_BYTES: u64 = 8;
-
     let mut cursor = ReadAtCursor::new(source, total);
     let mut samples: Vec<Sample> = Vec::new();
 
     while position(&mut cursor)? < total {
         let box_start = position(&mut cursor)?;
-        let header =
-            BoxHeader::read(&mut cursor).map_err(|_| Mp4Error::new("unreadable box header"))?;
-        if header.size < BOX_HEADER_BYTES {
-            return Err(Mp4Error::new("invalid box size in media segment"));
-        }
-        let box_end = box_start.saturating_add(header.size);
+        let header = read_segment_header(&mut cursor, box_start, total, "unreadable box header")?;
 
-        if header.name != BoxType::MoofBox {
-            seek_to(&mut cursor, box_end)?;
+        if header.kind != consts::BOX_MOOF {
+            seek_to(&mut cursor, header.end)?;
             continue;
         }
 
-        let moof = MoofBox::read_box(&mut cursor, header.size)
+        let re_mp4_size = header
+            .payload_len()
+            .checked_add(consts::BOX_HEADER_LEN_U64)
+            .ok_or_else(|| Mp4Error::new("invalid box size in media segment"))?;
+        let moof = MoofBox::read_box(&mut cursor, re_mp4_size)
             .map_err(|_| Mp4Error::new("unreadable moof box"))?;
-        seek_to(&mut cursor, box_end)?;
+        seek_to(&mut cursor, header.end)?;
 
         let mdat_start = position(&mut cursor)?;
-        let mdat = BoxHeader::read(&mut cursor)
-            .map_err(|_| Mp4Error::new("unreadable box header after moof"))?;
-        if mdat.name != BoxType::MdatBox {
+        let mdat = read_segment_header(
+            &mut cursor,
+            mdat_start,
+            total,
+            "unreadable box header after moof",
+        )?;
+        if mdat.kind != consts::BOX_MDAT {
             return Err(Mp4Error::new("expected mdat box after moof"));
         }
-        seek_to(&mut cursor, mdat_start.saturating_add(mdat.size))?;
+        seek_to(&mut cursor, mdat.end)?;
 
-        collect_samples(&moof, box_start, track_id, total, &mut samples)?;
+        collect_samples(&moof, header.start, track_id, total, &mut samples)?;
     }
 
     Ok(samples)
+}
+
+fn read_segment_header<R: ReadAt>(
+    cursor: &mut ReadAtCursor<'_, R>,
+    start: u64,
+    total: u64,
+    truncated_detail: &'static str,
+) -> Result<BoxHeader, Mp4Error> {
+    let mut buf = [0u8; MAX_BOX_HEADER_BYTES];
+    let mut filled = 0;
+    let mut target = consts::BOX_HEADER_BYTES;
+
+    loop {
+        cursor
+            .read_exact(&mut buf[filled..target])
+            .map_err(|_| Mp4Error::new(truncated_detail))?;
+        filled = target;
+
+        match parse_box_header(&buf[..filled], start, Some(total)) {
+            Ok(BoxHeaderParse::Header(header)) => return Ok(header),
+            Ok(BoxHeaderParse::Incomplete { needed }) => target = needed,
+            Ok(BoxHeaderParse::ToEnd { .. }) => {
+                return Err(Mp4Error::new("invalid box size in media segment"));
+            }
+            Err(BoxHeaderError::Truncated) => return Err(Mp4Error::new(truncated_detail)),
+            Err(
+                BoxHeaderError::SizeSmallerThanHeader
+                | BoxHeaderError::SizeOverflow
+                | BoxHeaderError::ExceedsLimit,
+            ) => return Err(Mp4Error::new("invalid box size in media segment")),
+        }
+    }
 }
 
 /// Append the samples one `moof` addresses, resolving each `trun`'s base

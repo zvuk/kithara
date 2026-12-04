@@ -1,6 +1,6 @@
 use std::io::{Cursor, Read, Seek, SeekFrom};
 
-use re_mp4::{BoxHeader, BoxType};
+use kithara_mp4::{BoxHeader, BoxHeaderParse, parse_box_header};
 
 use crate::{DecodeError, DecodeResult, consts};
 
@@ -8,31 +8,18 @@ use crate::{DecodeError, DecodeResult, consts};
 /// `re_mp4` retains only profile/rate/channel fields, losing explicit HE-AAC extension bytes;
 /// returning the body verbatim preserves the complete configuration for fdk-aac.
 pub(super) fn extract_aac_asc_raw(bytes: &[u8]) -> DecodeResult<Vec<u8>> {
-    const FOURCC_MP4A: u32 = 0x6d70_3461;
-    const FOURCC_ESDS: u32 = 0x6573_6473;
+    let (_, esds) = open_audio_sample_config(
+        bytes,
+        consts::BOX_MP4A,
+        "expected mp4a sample entry",
+        consts::BOX_ESDS,
+        "esds box not found",
+    )?;
+    let dsi_start = advance_within(esds.payload_start, consts::FULL_BOX_HEADER_BYTES, esds.end)?;
 
-    let (mut cursor, entry_end) =
-        open_sample_entry(bytes, FOURCC_MP4A, "expected mp4a sample entry")?;
-
-    cursor
-        .seek(SeekFrom::Current(28))
-        .map_err(|e| DecodeError::parse("seek past mp4a header", e))?;
-
-    while cursor.position() < entry_end {
-        let (child_type, child_end) = read_child_header(&mut cursor, entry_end)?;
-        if u32::from(child_type) == FOURCC_ESDS {
-            cursor
-                .seek(SeekFrom::Current(4))
-                .map_err(|e| DecodeError::parse("seek past esds header", e))?;
-            return read_esds_decoder_specific_info(&mut cursor, child_end);
-        }
-        cursor
-            .seek(SeekFrom::Start(child_end))
-            .map_err(|e| DecodeError::parse("skip mp4a child", e))?;
-    }
-    Err(DecodeError::InvalidData {
-        detail: "esds box not found",
-    })
+    let mut cursor = Cursor::new(bytes);
+    cursor.set_position(dsi_start);
+    read_esds_decoder_specific_info(&mut cursor, esds.end)
 }
 
 /// Walk the descriptor chain `ES_Descriptor` → `DecoderConfigDescriptor`
@@ -138,96 +125,115 @@ fn read_descriptor_header(cursor: &mut Cursor<&[u8]>) -> DecodeResult<(u8, u32)>
 pub(super) fn parse_flac_sample_entry(
     bytes: &[u8],
 ) -> DecodeResult<(u32, u16, [u8; consts::FLAC_STREAMINFO_BYTES])> {
-    const FOURCC_DFLA: u32 = 0x6466_4c61;
-
-    let (mut cursor, entry_end) =
-        open_sample_entry(bytes, consts::FOURCC_FLAC, "expected fLaC sample entry")?;
-
-    cursor
-        .seek(SeekFrom::Current(8))
-        .map_err(|e| DecodeError::parse("seek past sample entry header", e))?;
-    let mut buf = [0u8; 20];
-    cursor
-        .read_exact(&mut buf)
-        .map_err(|e| DecodeError::parse("read sample entry", e))?;
-    let channels = u16::from_be_bytes([buf[8], buf[9]]);
-    let sample_rate_raw = u32::from_be_bytes([buf[16], buf[17], buf[18], buf[19]]);
-    let sample_rate = sample_rate_raw >> 16;
-
-    while cursor.position() < entry_end {
-        let (inner_type, inner_end) = read_child_header(&mut cursor, entry_end)?;
-        if u32::from(inner_type) == FOURCC_DFLA {
-            cursor
-                .seek(SeekFrom::Current(4 + 4))
-                .map_err(|e| DecodeError::parse("seek past dfLa header", e))?;
-            let mut payload = [0u8; consts::FLAC_STREAMINFO_BYTES];
-            cursor
-                .read_exact(&mut payload)
-                .map_err(|e| DecodeError::parse("read STREAMINFO", e))?;
-            return Ok((sample_rate, channels, payload));
-        }
-        cursor
-            .seek(SeekFrom::Start(inner_end))
-            .map_err(|e| DecodeError::parse("skip sample entry child", e))?;
-    }
-    Err(DecodeError::InvalidData {
-        detail: "dfLa box not found",
-    })
+    let (fixed, dfla) = open_audio_sample_config(
+        bytes,
+        consts::BOX_FLAC,
+        "expected fLaC sample entry",
+        consts::BOX_DFLA,
+        "dfLa box not found",
+    )?;
+    let channels = u16::from_be_bytes([fixed[16], fixed[17]]);
+    let sample_rate = u32::from_be_bytes([fixed[24], fixed[25], fixed[26], fixed[27]]) >> 16;
+    let streaminfo_start = advance_within(
+        dfla.payload_start,
+        consts::DFLA_METADATA_HEADER_BYTES,
+        dfla.end,
+    )?;
+    let (streaminfo, _) =
+        slice_fixed::<{ consts::FLAC_STREAMINFO_BYTES }>(bytes, streaminfo_start, dfla.end)?;
+    Ok((sample_rate, channels, *streaminfo))
 }
 
-fn open_sample_entry<'a>(
+fn open_audio_sample_config<'a>(
     bytes: &'a [u8],
-    expected: u32,
+    entry_kind: [u8; 4],
+    entry_detail: &'static str,
+    config_kind: [u8; 4],
+    config_detail: &'static str,
+) -> DecodeResult<(&'a [u8; consts::AUDIO_SAMPLE_ENTRY_BYTES], BoxHeader)> {
+    let entry = open_sample_entry(bytes, entry_kind, entry_detail)?;
+    let (fixed, child_start) =
+        slice_fixed::<{ consts::AUDIO_SAMPLE_ENTRY_BYTES }>(bytes, entry.payload_start, entry.end)?;
+    let config = descend_into(bytes, child_start, entry.end, config_kind, config_detail)?;
+    Ok((fixed, config))
+}
+
+fn open_sample_entry(
+    bytes: &[u8],
+    expected: [u8; 4],
     detail: &'static str,
-) -> DecodeResult<(Cursor<&'a [u8]>, u64)> {
-    let mut cursor = Cursor::new(bytes);
-    let mut end = bytes.len() as u64;
-    for target in [
-        BoxType::MoovBox,
-        BoxType::TrakBox,
-        BoxType::MdiaBox,
-        BoxType::MinfBox,
-        BoxType::StblBox,
-        BoxType::StsdBox,
-    ] {
-        end = descend_into(&mut cursor, end, target)?;
+) -> DecodeResult<BoxHeader> {
+    let mut pos = 0u64;
+    let mut end = u64::try_from(bytes.len()).map_err(|_| bounds_error())?;
+    for target in consts::SAMPLE_TABLE_PATH {
+        let header = descend_into(bytes, pos, end, target, "target box not found")?;
+        pos = header.payload_start;
+        end = header.end;
     }
-    cursor
-        .seek(SeekFrom::Current(8))
-        .map_err(|error| DecodeError::parse("seek past stsd header", error))?;
-    let (entry_type, entry_end) = read_child_header(&mut cursor, end)?;
-    if u32::from(entry_type) != expected {
+    let entry_start = advance_within(pos, consts::STSD_HEADER_BYTES, end)?;
+    let entry = read_child_header(bytes, entry_start, end)?;
+    if entry.kind != expected {
         return Err(DecodeError::InvalidData { detail });
     }
-    Ok((cursor, entry_end))
+    Ok(entry)
 }
 
-fn descend_into(cursor: &mut Cursor<&[u8]>, end: u64, target: BoxType) -> DecodeResult<u64> {
-    while cursor.position() < end {
-        let (box_type, child_end) = read_child_header(cursor, end)?;
-        if box_type == target {
-            return Ok(child_end);
+fn descend_into(
+    bytes: &[u8],
+    mut pos: u64,
+    end: u64,
+    target: [u8; 4],
+    not_found_detail: &'static str,
+) -> DecodeResult<BoxHeader> {
+    while pos < end {
+        let header = read_child_header(bytes, pos, end)?;
+        if header.kind == target {
+            return Ok(header);
         }
-        cursor
-            .seek(SeekFrom::Start(child_end))
-            .map_err(|error| DecodeError::parse("skip box", error))?;
+        pos = header.end;
     }
     Err(DecodeError::InvalidData {
-        detail: "target box not found",
+        detail: not_found_detail,
     })
 }
 
-fn read_child_header(cursor: &mut Cursor<&[u8]>, parent_end: u64) -> DecodeResult<(BoxType, u64)> {
-    let header = BoxHeader::read(cursor).map_err(|error| DecodeError::parse("re_mp4", error))?;
-    let end = header
-        .size
-        .checked_sub(8)
-        .and_then(|payload_size| cursor.position().checked_add(payload_size))
-        .filter(|end| *end >= cursor.position() && *end <= parent_end)
-        .ok_or(DecodeError::InvalidData {
-            detail: "sample entry box extends past parent",
-        })?;
-    Ok((header.name, end))
+fn read_child_header(bytes: &[u8], pos: u64, parent_end: u64) -> DecodeResult<BoxHeader> {
+    let start_idx = usize::try_from(pos).map_err(|_| bounds_error())?;
+    let available = bytes.get(start_idx..).ok_or_else(bounds_error)?;
+    match parse_box_header(available, pos, Some(parent_end)) {
+        Ok(BoxHeaderParse::Header(header)) => Ok(header),
+        Ok(BoxHeaderParse::Incomplete { .. } | BoxHeaderParse::ToEnd { .. }) | Err(_) => {
+            Err(bounds_error())
+        }
+    }
+}
+
+fn advance_within(pos: u64, delta: u64, limit: u64) -> DecodeResult<u64> {
+    pos.checked_add(delta)
+        .filter(|next| *next <= limit)
+        .ok_or_else(bounds_error)
+}
+
+fn slice_fixed<const N: usize>(
+    bytes: &[u8],
+    start: u64,
+    limit: u64,
+) -> DecodeResult<(&[u8; N], u64)> {
+    let len = u64::try_from(N).map_err(|_| bounds_error())?;
+    let end = advance_within(start, len, limit)?;
+    let start_idx = usize::try_from(start).map_err(|_| bounds_error())?;
+    let end_idx = usize::try_from(end).map_err(|_| bounds_error())?;
+    let array = bytes
+        .get(start_idx..end_idx)
+        .and_then(|slice| slice.try_into().ok())
+        .ok_or_else(bounds_error)?;
+    Ok((array, end))
+}
+
+fn bounds_error() -> DecodeError {
+    DecodeError::InvalidData {
+        detail: "sample entry box extends past parent",
+    }
 }
 
 #[cfg(test)]
@@ -284,6 +290,142 @@ mod tests {
             parse_flac_sample_entry(&extended_ancestors(&flac_init, &consts::SAMPLE_TABLE_PATH))
                 .expect("FLAC configuration in extended ancestors");
         assert_eq!(actual, expected);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn size_to_end_sample_entry(
+        bytes: &[u8],
+        path: &[[u8; 4]],
+        entry_tag: [u8; 4],
+        leaf_tag: [u8; 4],
+    ) -> Vec<u8> {
+        fn find_slice(bytes: &[u8], tag: [u8; 4]) -> &[u8] {
+            let mut offset = 0;
+            while offset + 8 <= bytes.len() {
+                let size = u32::from_be_bytes(
+                    bytes[offset..offset + 4]
+                        .try_into()
+                        .expect("fixture box size"),
+                ) as usize;
+                assert!(size >= 8 && offset + size <= bytes.len());
+                if bytes[offset + 4..offset + 8] == tag {
+                    return &bytes[offset + 8..offset + size];
+                }
+                offset += size;
+            }
+            panic!("fixture has no box {tag:?}");
+        }
+
+        let mut cursor = bytes;
+        for tag in path {
+            cursor = find_slice(cursor, *tag);
+        }
+        let stsd_prefix = &cursor[..8];
+        let entry_body = find_slice(&cursor[8..], entry_tag);
+        let leaf_body = find_slice(&entry_body[28..], leaf_tag);
+
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&0u32.to_be_bytes());
+        payload.extend_from_slice(&leaf_tag);
+        payload.extend_from_slice(leaf_body);
+
+        let mut entry = Vec::new();
+        entry.extend_from_slice(&0u32.to_be_bytes());
+        entry.extend_from_slice(&entry_tag);
+        entry.extend_from_slice(&entry_body[..28]);
+        entry.extend_from_slice(&payload);
+
+        let mut stsd = Vec::new();
+        stsd.extend_from_slice(&0u32.to_be_bytes());
+        stsd.extend_from_slice(b"stsd");
+        stsd.extend_from_slice(stsd_prefix);
+        stsd.extend_from_slice(&entry);
+
+        let mut wrapped = stsd;
+        for tag in path[..path.len() - 1].iter().rev() {
+            let mut box_bytes = Vec::with_capacity(8 + wrapped.len());
+            box_bytes.extend_from_slice(&0u32.to_be_bytes());
+            box_bytes.extend_from_slice(tag);
+            box_bytes.extend_from_slice(&wrapped);
+            wrapped = box_bytes;
+        }
+        wrapped
+    }
+
+    #[kithara::test(native)]
+    fn size_to_end_ancestors_preserve_aac_and_flac_decoder_configuration(
+        aac_init: Vec<u8>,
+        flac_init: Vec<u8>,
+    ) {
+        let expected_aac = extract_aac_asc_raw(&aac_init).expect("AAC fixture configuration");
+        let aac_to_end =
+            size_to_end_sample_entry(&aac_init, &consts::SAMPLE_TABLE_PATH, *b"mp4a", *b"esds");
+        assert_eq!(
+            extract_aac_asc_raw(&aac_to_end).expect("AAC configuration in size-to-end ancestors"),
+            expected_aac
+        );
+
+        let expected_flac =
+            parse_flac_sample_entry(&flac_init).expect("FLAC fixture configuration");
+        let flac_to_end =
+            size_to_end_sample_entry(&flac_init, &consts::SAMPLE_TABLE_PATH, *b"fLaC", *b"dfLa");
+        assert_eq!(
+            parse_flac_sample_entry(&flac_to_end)
+                .expect("FLAC configuration in size-to-end ancestors"),
+            expected_flac
+        );
+    }
+
+    #[kithara::test(native)]
+    fn malformed_box_headers_in_sample_entry_are_rejected() {
+        let truncated_eight = [0, 0, 0, 8, b'm', b'o'];
+        assert!(matches!(
+            extract_aac_asc_raw(&truncated_eight),
+            Err(DecodeError::InvalidData { .. })
+        ));
+
+        let truncated_ext = [0, 0, 0, 1, b'm', b'o', b'o', b'v', 0, 0, 0, 0];
+        assert!(matches!(
+            extract_aac_asc_raw(&truncated_ext),
+            Err(DecodeError::InvalidData { .. })
+        ));
+
+        let too_small = [0, 0, 0, 4, b'm', b'o', b'o', b'v'];
+        assert!(matches!(
+            extract_aac_asc_raw(&too_small),
+            Err(DecodeError::InvalidData { .. })
+        ));
+
+        let mut small_ext = Vec::new();
+        small_ext.extend_from_slice(&1u32.to_be_bytes());
+        small_ext.extend_from_slice(b"moov");
+        small_ext.extend_from_slice(&15u64.to_be_bytes());
+        assert!(matches!(
+            extract_aac_asc_raw(&small_ext),
+            Err(DecodeError::InvalidData { .. })
+        ));
+
+        let mut past_parent = Vec::new();
+        past_parent.extend_from_slice(&32u32.to_be_bytes());
+        past_parent.extend_from_slice(b"moov");
+        past_parent.extend_from_slice(&64u32.to_be_bytes());
+        past_parent.extend_from_slice(b"trak");
+        past_parent.extend_from_slice(&[0u8; 16]);
+        assert!(matches!(
+            extract_aac_asc_raw(&past_parent),
+            Err(DecodeError::InvalidData { .. })
+        ));
+
+        let mut overflow = Vec::new();
+        overflow.extend_from_slice(&8u32.to_be_bytes());
+        overflow.extend_from_slice(b"free");
+        overflow.extend_from_slice(&1u32.to_be_bytes());
+        overflow.extend_from_slice(b"moov");
+        overflow.extend_from_slice(&u64::MAX.to_be_bytes());
+        assert!(matches!(
+            extract_aac_asc_raw(&overflow),
+            Err(DecodeError::InvalidData { .. })
+        ));
     }
 
     #[kithara::test(native)]

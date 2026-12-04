@@ -1,79 +1,59 @@
 use std::io::ErrorKind;
 
 use kithara_bufpool::{ByteBuffer, HasPool, PoolRegion};
+use kithara_mp4::{BoxHeader, BoxHeaderParse, MAX_BOX_HEADER_BYTES, parse_box_header};
 
-use super::{
-    Mp4MetadataError,
-    parse::{invalid, read_be_u32, read_be_u64},
-};
+use super::{Mp4MetadataError, parse::invalid};
 use crate::traits::DecoderInput;
-
-/// Header information for one MP4 box, captured from a streaming reader.
-#[derive(Clone, Copy)]
-pub(super) struct BoxRef {
-    pub(super) kind: [u8; 4],
-    /// Absolute byte position one past the last byte of the box.
-    pub(super) end: u64,
-}
 
 pub(super) fn next_box(
     reader: &mut dyn DecoderInput,
     end: Option<u64>,
-) -> Result<Option<BoxRef>, Mp4MetadataError> {
+) -> Result<Option<BoxHeader>, Mp4MetadataError> {
     let start = reader.stream_position()?;
     if end.is_some_and(|limit| start >= limit) {
         return Ok(None);
     }
 
-    let mut header = [0; 8];
-    match reader.read_exact(&mut header) {
-        Ok(()) => {}
-        Err(error) if error.kind() == ErrorKind::UnexpectedEof => {
-            if end.is_some() {
-                return Err(invalid("truncated MP4 box header"));
-            }
-            return Ok(None);
-        }
-        Err(error) => return Err(error.into()),
-    }
-
-    let size32 = read_be_u32(&header[..4]).ok_or_else(|| invalid("truncated MP4 box size"))?;
-    let kind = [header[4], header[5], header[6], header[7]];
-
-    let (header_len, total_size) = match size32 {
-        1 => {
-            let mut extended = [0; 8];
-            reader.read_exact(&mut extended).map_err(|error| {
-                if error.kind() == ErrorKind::UnexpectedEof {
-                    invalid("truncated extended MP4 box size")
-                } else {
-                    error.into()
+    let mut buf = [0u8; MAX_BOX_HEADER_BYTES];
+    let mut filled = 0usize;
+    loop {
+        match parse_box_header(&buf[..filled], start, end)
+            .map_err(|error| invalid(error.to_string()))?
+        {
+            BoxHeaderParse::Header(header) => return Ok(Some(header)),
+            BoxHeaderParse::ToEnd { .. } => return Ok(None),
+            BoxHeaderParse::Incomplete { needed } => {
+                if needed <= filled || needed > buf.len() {
+                    return Err(invalid("truncated MP4 box header"));
                 }
-            })?;
-            let extended =
-                read_be_u64(&extended).ok_or_else(|| invalid("invalid extended MP4 box size"))?;
-            (16u64, extended)
+                let read = read_prefix(reader, &mut buf[filled..needed])?;
+                if filled == 0 && read == 0 && end.is_none() {
+                    return Ok(None);
+                }
+                filled += read;
+                if filled < needed {
+                    return Err(invalid("truncated MP4 box header"));
+                }
+            }
         }
-        0 => match end {
-            Some(limit) => (8u64, limit - start),
-            None => return Ok(None),
-        },
-        _ => (8u64, u64::from(size32)),
-    };
-
-    if total_size < header_len {
-        return Err(invalid("MP4 box size is smaller than its header"));
     }
+}
 
-    let box_end = start
-        .checked_add(total_size)
-        .ok_or_else(|| invalid("MP4 box size overflow"))?;
-
-    if end.is_some_and(|limit| box_end > limit) {
-        return Err(invalid("MP4 box extends past available bytes"));
+fn read_prefix(
+    reader: &mut dyn DecoderInput,
+    mut buf: &mut [u8],
+) -> Result<usize, Mp4MetadataError> {
+    let want = buf.len();
+    while !buf.is_empty() {
+        match reader.read(buf) {
+            Ok(0) => break,
+            Ok(read) => buf = &mut buf[read..],
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(error) => return Err(error.into()),
+        }
     }
-
-    Ok(Some(BoxRef { kind, end: box_end }))
+    Ok(want - buf.len())
 }
 
 pub(super) fn read_payload<S>(

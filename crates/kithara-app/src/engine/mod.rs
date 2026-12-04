@@ -2,6 +2,8 @@ mod build;
 mod command;
 mod error;
 mod owner;
+#[cfg(all(test, feature = "mock", feature = "gui"))]
+mod reload_tests;
 mod run;
 mod serve;
 mod snapshot;
@@ -14,6 +16,8 @@ pub(crate) use build::build;
 pub(crate) use command::{AppCmd, Command, DeckCmd, Envelope, MixCmd};
 pub(crate) use error::EngineError;
 pub(crate) use owner::Engine;
+#[cfg(all(test, feature = "mock", feature = "gui"))]
+pub(crate) use owner::mock;
 #[cfg(all(test, feature = "mock", feature = "gui"))]
 pub(crate) use owner::mock::render as render_fixture;
 pub(crate) use run::run;
