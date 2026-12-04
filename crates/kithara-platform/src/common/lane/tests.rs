@@ -163,7 +163,7 @@ async fn queued_jobs_run_after_the_last_handle_and_task_are_dropped() {
     assert_eq!(*order.lock(), [1, 2]);
 }
 
-#[kithara::test(native, flash(false), timeout(Duration::from_secs(10)))]
+#[kithara::test(native, timeout(Duration::from_secs(10)))]
 fn an_idle_lane_accepts_jobs_from_a_non_runtime_thread() {
     blocking::set_max_blocking_threads(std::num::NonZeroUsize::MIN);
     let runtime = Builder::new_current_thread()
@@ -187,7 +187,7 @@ fn an_idle_lane_accepts_jobs_from_a_non_runtime_thread() {
     });
 }
 
-#[kithara::test(native, flash(false), timeout(Duration::from_secs(10)))]
+#[kithara::test(native, timeout(Duration::from_secs(10)))]
 fn io_jobs_progress_while_the_runtime_blocking_worker_is_occupied() {
     let runtime = Builder::new_current_thread()
         .max_blocking_threads(1)
@@ -219,7 +219,7 @@ fn io_jobs_progress_while_the_runtime_blocking_worker_is_occupied() {
     });
 }
 
-#[kithara::test(native, flash(false), timeout(Duration::from_secs(10)))]
+#[kithara::test(native, timeout(Duration::from_secs(10)))]
 fn a_stopped_owner_runtime_abandons_current_and_subsequent_jobs() {
     let runtime = Builder::new_current_thread().build().expect("runtime");
     let handle = runtime.handle().clone();

@@ -102,6 +102,8 @@ fn audio_config(
         .build()
 }
 
+// This manually driven one-worker runtime holds sync credit, so Flash cannot
+// advance the platform deadlines used by its I/O waits.
 #[kithara::test(
     native,
     flash(false),
