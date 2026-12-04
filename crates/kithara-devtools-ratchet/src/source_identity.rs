@@ -9,10 +9,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, bail};
-use kithara_devtools_context::{
-    Ctx,
-    common::{project::ProjectConfig, scope::Scope},
-};
+use kithara_devtools_context::{Ctx, common::scope::Scope};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -135,7 +132,11 @@ struct GitWorktree {
 /// Collects normalized workspace-relative outputs excluded from source hashing.
 #[must_use]
 pub fn default_excluded_outputs(ctx: &Ctx) -> Vec<String> {
-    let mut raw = vec!["target".to_owned(), ctx.config.health.report_path.clone()];
+    let mut raw = vec![
+        "target".to_owned(),
+        ctx.config.health.logs_dir.clone(),
+        ctx.config.health.report_path.clone(),
+    ];
     for stage in &ctx.config.quality.assessment.deep_stages {
         for artifact in &stage.expected_artifacts {
             if !artifact.contains('{') {
@@ -200,12 +201,32 @@ fn capture_git(root: &Path, worktree: &GitWorktree, excluded: &[String]) -> Resu
     .context("inspect git status")?;
     let cached_diff = run_git_bytes(
         root,
-        &["diff", "--binary", "--cached", "HEAD", "--"],
+        &[
+            "diff",
+            "--binary",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--cached",
+            "HEAD",
+            "--",
+        ],
         &pathspecs,
     )
     .context("inspect staged git diff")?;
-    let worktree_diff = run_git_bytes(root, &["diff", "--binary", "--"], &pathspecs)
-        .context("inspect worktree git diff")?;
+    let worktree_diff = run_git_bytes(
+        root,
+        &[
+            "diff",
+            "--binary",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--",
+        ],
+        &pathspecs,
+    )
+    .context("inspect worktree git diff")?;
 
     if status.is_empty() && cached_diff.is_empty() && worktree_diff.is_empty() {
         return Ok(SourceStamp::git_clean(head));
@@ -250,12 +271,6 @@ fn collect_unversioned_files(
     excluded: &[String],
 ) -> Result<Vec<PathBuf>> {
     if !scope.is_empty() {
-        return workspace_rs_files_scoped(root, scope)
-            .with_context(|| format!("walk unversioned sources under {}", root.display()));
-    }
-    let config = ProjectConfig::load(root)
-        .with_context(|| format!("load workspace config under {}", root.display()))?;
-    if !config.workspace_scan.default_roots.is_empty() {
         return workspace_rs_files_scoped(root, scope)
             .with_context(|| format!("walk unversioned sources under {}", root.display()));
     }
@@ -474,21 +489,32 @@ fn normalize_rel_path(path: &Path) -> String {
         match component {
             Component::CurDir | Component::RootDir | Component::Prefix(_) => {}
             Component::ParentDir => {
-                if segments.pop().is_none() {
+                if !push_segment(&mut segments, "..") {
                     return String::new();
                 }
             }
             Component::Normal(part) => {
                 let text = part.to_string_lossy().replace('\\', "/");
                 for sub in text.split('/') {
-                    if !sub.is_empty() && sub != "." {
-                        segments.push(sub.to_owned());
+                    if !push_segment(&mut segments, sub) {
+                        return String::new();
                     }
                 }
             }
         }
     }
     segments.join("/")
+}
+
+fn push_segment(segments: &mut Vec<String>, sub: &str) -> bool {
+    match sub {
+        "" | "." => true,
+        ".." => segments.pop().is_some(),
+        _ => {
+            segments.push(sub.to_owned());
+            true
+        }
+    }
 }
 
 fn is_excluded_path(rel: &str, excluded: &str) -> bool {
@@ -503,7 +529,7 @@ mod tests {
     #[cfg(unix)]
     use std::os::unix::fs::{PermissionsExt, symlink};
 
-    use kithara_devtools_context::common::project::QualityAssessmentStageConfig;
+    use kithara_devtools_context::common::project::{ProjectConfig, QualityAssessmentStageConfig};
     use tempfile::{TempDir, tempdir};
 
     use super::*;
@@ -784,5 +810,144 @@ mod tests {
                 "target".to_owned(),
             ]
         );
+    }
+
+    #[test]
+    fn unversioned_empty_scope_walks_all_roots_regardless_of_default_roots() {
+        let temp = tempdir().expect("tempdir");
+        let root = temp.path();
+        fs::create_dir_all(root.join("crates/alpha/src")).expect("alpha");
+        fs::create_dir_all(root.join("xtask/src")).expect("xtask");
+        fs::create_dir_all(root.join(".config")).expect("config dir");
+        fs::write(root.join("crates/alpha/src/lib.rs"), "pub fn a() {}\n").expect("alpha src");
+        fs::write(root.join("xtask/src/main.rs"), "fn main() {}\n").expect("xtask src");
+        fs::write(
+            root.join(".config/xtask.toml"),
+            "[workspace-scan]\ndefault_roots = [\"crates\"]\nexclude = [\"crates/alpha/excluded/**\"]\n",
+        )
+        .expect("write config");
+
+        let scope = Scope::default();
+        let excluded = vec!["target".to_owned(), "artifacts/generated.rs".to_owned()];
+        let req = CaptureRequest::new(root, &scope, &excluded);
+        let before = capture(&req).expect("capture unversioned");
+
+        fs::write(root.join("xtask/src/main.rs"), "fn main() { let _ = 1; }\n")
+            .expect("edit xtask");
+        let after_xtask = capture(&req).expect("capture after xtask edit");
+        assert_ne!(
+            after_xtask, before,
+            "sources outside default_roots must alter the stamp"
+        );
+
+        fs::create_dir_all(root.join("crates/alpha/excluded")).expect("excluded dir");
+        fs::write(
+            root.join("crates/alpha/excluded/gen.rs"),
+            "pub fn gen() {}\n",
+        )
+        .expect("excluded src");
+        fs::create_dir_all(root.join("artifacts")).expect("artifacts");
+        fs::write(root.join("artifacts/generated.rs"), "pub fn gen() {}\n").expect("artifact");
+        let after_excluded = capture(&req).expect("capture after excluded edits");
+        assert_eq!(
+            after_excluded, after_xtask,
+            "excluded paths must not alter the stamp"
+        );
+    }
+
+    #[test]
+    fn git_diff_ignores_external_textconv_and_color_configuration() {
+        let (temp, _) = init_git_repo();
+        let root = temp.path();
+        fs::write(root.join("data.bin"), b"\x00\x01\x02\xff").expect("write bin");
+        fs::write(root.join(".gitattributes"), "data.bin diff=binconv\n").expect("attrs");
+        git(root, &["add", "data.bin", ".gitattributes"]);
+        git(root, &["commit", "-q", "-m", "add binary blob"]);
+
+        fs::write(root.join("src/lib.rs"), "pub fn value() -> u32 { 2 }\n").expect("stage edit");
+        git(root, &["add", "src/lib.rs"]);
+        fs::write(root.join("src/lib.rs"), "pub fn value() -> u32 { 3 }\n").expect("unstaged edit");
+        fs::write(root.join("data.bin"), b"\x00\x01\x03\xfe").expect("edit bin");
+
+        let scope = Scope::default();
+        let excluded = vec!["target".to_owned()];
+        let req = CaptureRequest::new(root, &scope, &excluded);
+        let control = capture(&req).expect("control capture");
+        assert_eq!(control.provenance(), SourceProvenance::GitDirty);
+
+        git(root, &["config", "color.diff", "always"]);
+        git(
+            root,
+            &["config", "diff.external", "kithara-no-such-diff-command"],
+        );
+        git(
+            root,
+            &[
+                "config",
+                "diff.binconv.textconv",
+                "kithara-no-such-textconv",
+            ],
+        );
+
+        let configured = capture(&req).expect("configured capture");
+        assert_eq!(
+            configured, control,
+            "git config must not alter captured diff bytes"
+        );
+    }
+
+    #[test]
+    fn health_logs_dir_is_excluded_and_does_not_self_drift() {
+        let (temp, _) = init_git_repo();
+        let root = temp.path();
+
+        let mut config = ProjectConfig::default();
+        config.health.logs_dir = "logs/health".to_owned();
+        let ctx = Ctx::new(root.to_path_buf(), config);
+
+        let excluded = default_excluded_outputs(&ctx);
+        assert!(
+            excluded.iter().any(|entry| entry == "logs/health"),
+            "logs_dir must be a default exclusion: {excluded:?}"
+        );
+
+        let scope = Scope::default();
+        let req = CaptureRequest::new(root, &scope, &excluded);
+        let before = capture(&req).expect("capture before logs");
+        assert_eq!(before.provenance(), SourceProvenance::GitClean);
+
+        fs::create_dir_all(root.join("logs/health")).expect("logs");
+        fs::write(root.join("logs/health/stage.log"), "stage output\n").expect("write log");
+
+        let after = capture(&req).expect("capture after logs");
+        assert_eq!(after, before, "health logs must not drift the source stamp");
+    }
+
+    #[test]
+    fn normalize_rel_path_treats_embedded_parent_dirs_like_components() {
+        assert_eq!(normalize_rel_path(Path::new("a/../b")), "b");
+        assert_eq!(normalize_rel_path(Path::new("a\\..\\b")), "b");
+        assert_eq!(normalize_rel_path(Path::new("a/..")), "");
+        assert_eq!(normalize_rel_path(Path::new("a\\..")), "");
+        assert_eq!(normalize_rel_path(Path::new("a/b/../../c")), "c");
+        assert_eq!(normalize_rel_path(Path::new("a\\b\\..\\..\\c")), "c");
+    }
+
+    #[test]
+    fn normalize_rel_path_rejects_escaping_parent_dirs() {
+        assert_eq!(normalize_rel_path(Path::new("..")), "");
+        assert_eq!(normalize_rel_path(Path::new("../x")), "");
+        assert_eq!(normalize_rel_path(Path::new("..\\x")), "");
+        assert_eq!(normalize_rel_path(Path::new("..\\..")), "");
+        assert_eq!(normalize_rel_path(Path::new("a\\..\\..\\b")), "");
+    }
+
+    #[test]
+    fn normalize_rel_path_collapses_curdir_and_empty_segments() {
+        assert_eq!(normalize_rel_path(Path::new("a//b/./c")), "a/b/c");
+        assert_eq!(normalize_rel_path(Path::new("a\\b")), "a/b");
+        assert_eq!(normalize_rel_path(Path::new("./a")), "a");
+        assert_eq!(normalize_rel_path(Path::new("")), "");
+        assert_eq!(normalize_rel_path(Path::new(".")), "");
     }
 }

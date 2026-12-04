@@ -348,6 +348,7 @@ mod tests {
         assert_eq!(selected["scope"]["name"], "dev-tool");
     }
 
+    #[cfg(unix)]
     #[test]
     fn closing_drift_records_broken_stability_stage_and_keeps_starting_stamp() {
         let temp = tempdir().expect("tempdir");

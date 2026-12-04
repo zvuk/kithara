@@ -192,7 +192,9 @@ pub fn run(args: &SimilarityArgs, ctx: &Ctx) -> Result<()> {
     let excluded_outputs = source_identity::default_excluded_outputs(ctx);
     let capture_scope = Scope::default();
     let capture_request = CaptureRequest::new(&ctx.root, &capture_scope, &excluded_outputs);
-    let start_source = source_identity::capture(&capture_request)?;
+    let start_source = (!args.gate)
+        .then(|| source_identity::capture(&capture_request))
+        .transpose()?;
 
     let (threshold, min_lines, skip_test, fail_on_dup) = match args.profile {
         Profile::Audit => ("0.96", "12", true, true),
@@ -259,6 +261,8 @@ pub fn run(args: &SimilarityArgs, ctx: &Ctx) -> Result<()> {
             Ok(())
         };
     }
+    let start_source =
+        start_source.context("similarity report requires captured source identity")?;
     let chains = chains::detect(&sources, &config.chains)?;
     let output = ctx
         .root
@@ -641,6 +645,7 @@ mod tests {
         (temp, head)
     }
 
+    #[cfg(unix)]
     #[test]
     fn dirty_same_head_edits_produce_distinct_similarity_directories() {
         let (temp, head) = init_similarity_git_fixture();
@@ -690,6 +695,26 @@ mod tests {
             assert_eq!(manifest["source_identity"]["git_head"], head);
             assert_eq!(manifest["source_identity"]["directory"], dir.as_str());
         }
+    }
+
+    #[test]
+    fn gate_does_not_capture_source_identity() {
+        let (temp, _) = init_similarity_git_fixture();
+        let ctx = Ctx::load_from_manifest(&temp.path().join("Cargo.toml")).expect("context");
+        fs::write(temp.path().join(".git/index"), b"invalid Git index").expect("broken index");
+        let excluded = source_identity::default_excluded_outputs(&ctx);
+        let scope = Scope::default();
+        assert!(
+            source_identity::capture(&CaptureRequest::new(temp.path(), &scope, &excluded)).is_err()
+        );
+        let args = SimilarityArgs {
+            gate: true,
+            profile: Profile::Audit,
+            paths: Vec::new(),
+            include_default_excluded: false,
+        };
+        run(&args, &ctx).expect("gate analyzes sources without artifact identity");
+        assert!(!temp.path().join("target/similarity").exists());
     }
 
     #[test]

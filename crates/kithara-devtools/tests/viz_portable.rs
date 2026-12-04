@@ -72,6 +72,7 @@ fn single_subdir(base: &Path) -> PathBuf {
     entries.into_iter().next().expect("single dir")
 }
 
+#[cfg(unix)]
 fn similarity_command() -> CoreCommand {
     let command = CoreCommand::augment_subcommands(clap::Command::new("xtask"));
     let matches = command
@@ -914,6 +915,7 @@ timeout_secs = 30
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn cross_tool_parity_resolves_identical_source_identity_across_git_and_unversioned() {
     let temp = tempdir().expect("tempdir");
