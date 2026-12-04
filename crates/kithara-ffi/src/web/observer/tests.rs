@@ -376,6 +376,8 @@ async fn surface_settings_follow_owner_publication_and_report_refusal() {
     assert_eq!(player.snapshot().duration, None);
 }
 
+/// Requires the browser main thread and real clock (`flash=off`): `QueueBridge`,
+/// DOM click dispatch, and live `WebAudio` cannot run in a dedicated worker.
 #[wasm_bindgen_test]
 async fn surface_player_rate_validates_clamps_and_publishes_on_accept() {
     assert!(thread::is_main_thread());
@@ -407,6 +409,7 @@ async fn surface_player_rate_validates_clamps_and_publishes_on_accept() {
             "JS error {js_msg:?} must carry owner message {expected:?}"
         );
         assert_eq!(player.playing_rate(), 1.0);
+        assert_eq!(player.playing_rate_js(), 1.0);
         assert_eq!(player.snapshot().playing_rate, 1.0);
     }
 
@@ -419,6 +422,11 @@ async fn surface_player_rate_validates_clamps_and_publishes_on_accept() {
         "submission must not rewrite playing_rate before owner acceptance"
     );
     assert_eq!(
+        player.playing_rate_js(),
+        1.0,
+        "submission must not rewrite JS playing_rate before owner acceptance"
+    );
+    assert_eq!(
         player.snapshot().playing_rate,
         1.0,
         "submission must not rewrite snapshot before owner acceptance"
@@ -427,7 +435,9 @@ async fn surface_player_rate_validates_clamps_and_publishes_on_accept() {
         player.tick_js();
         let click = web_sys::Event::new("click").expect("build a click event");
         document.dispatch_event(&click).expect("dispatch the click");
-        player.playing_rate() == 1.5 && player.snapshot().playing_rate == 1.5
+        player.playing_rate() == 1.5
+            && player.playing_rate_js() == 1.5
+            && player.snapshot().playing_rate == 1.5
     })
     .await
     .expect("owner publishes accepted 1.5x playing rate");
@@ -440,6 +450,7 @@ async fn surface_player_rate_validates_clamps_and_publishes_on_accept() {
         let click = web_sys::Event::new("click").expect("build a click event");
         document.dispatch_event(&click).expect("dispatch the click");
         player.playing_rate() == kithara::play::MIN_SPEED
+            && player.playing_rate_js() == kithara::play::MIN_SPEED
             && player.snapshot().playing_rate == kithara::play::MIN_SPEED
     })
     .await
@@ -448,7 +459,9 @@ async fn surface_player_rate_validates_clamps_and_publishes_on_accept() {
     player.set_playing_rate(0.75).expect("admit 0.75x rate");
     wait_until(Duration::from_secs(5), "0.75x rate", || {
         player.tick_js();
-        player.playing_rate() == 0.75 && player.snapshot().playing_rate == 0.75
+        player.playing_rate() == 0.75
+            && player.playing_rate_js() == 0.75
+            && player.snapshot().playing_rate == 0.75
     })
     .await
     .expect("owner publishes 0.75x rate");
@@ -459,6 +472,7 @@ async fn surface_player_rate_validates_clamps_and_publishes_on_accept() {
     wait_until(Duration::from_secs(5), "clamped negative rate", || {
         player.tick_js();
         player.playing_rate() == kithara::play::MIN_SPEED
+            && player.playing_rate_js() == kithara::play::MIN_SPEED
             && player.snapshot().playing_rate == kithara::play::MIN_SPEED
     })
     .await
@@ -469,7 +483,9 @@ async fn surface_player_rate_validates_clamps_and_publishes_on_accept() {
         .expect("admit 0.75x rate via JS setter");
     wait_until(Duration::from_secs(5), "restored 0.75x rate", || {
         player.tick_js();
-        player.playing_rate() == 0.75 && player.snapshot().playing_rate == 0.75
+        player.playing_rate() == 0.75
+            && player.playing_rate_js() == 0.75
+            && player.snapshot().playing_rate == 0.75
     })
     .await
     .expect("owner publishes 0.75x rate from JS setter");
@@ -481,6 +497,7 @@ async fn surface_player_rate_validates_clamps_and_publishes_on_accept() {
         ));
         assert!(player.set_playing_rate_js(bad).is_err());
         assert_eq!(player.playing_rate(), 0.75);
+        assert_eq!(player.playing_rate_js(), 0.75);
         assert_eq!(player.snapshot().playing_rate, 0.75);
     }
     assert!(

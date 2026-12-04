@@ -148,12 +148,13 @@ impl WasmInner {
 
 #[cfg(test)]
 mod tests {
-    use std::{num::NonZeroU32, sync::OnceLock};
+    use std::num::NonZeroU32;
 
     use ::kithara::{
         platform::{
             sync::{Arc, Mutex},
             thread,
+            time::Duration,
         },
         play::{
             DeckMixSettings, DeckPass, DeckProtocol, DeckSnapshot, DispatcherProtocol, HostedDeck,
@@ -163,18 +164,15 @@ mod tests {
         queue::{QueueCommand, QueueConfig},
         signal::{Count, SessionFrame},
     };
-    use kithara_command::{ChannelConfig, ScopedConfig, When, channel, scoped_channel};
-    use kithara_test_utils::kithara;
+    use kithara_command::{ChannelConfig, ScopedConfig, channel, scoped_channel};
+    use kithara_test_utils::{kithara, wait_until};
 
     use crate::{
         observer::PlayerObserver,
-        player::rate::prepare_change,
+        player::AudioPlayer,
         pools::FfiQueue,
         types::{FfiError, FfiPlayerEvent},
-        web::{
-            inner::{ItemRegistry, core::answer},
-            observer::router::Routes,
-        },
+        web::inner::core::answer,
     };
 
     struct EventRecorder(Arc<Mutex<Vec<FfiPlayerEvent>>>);
@@ -235,16 +233,20 @@ mod tests {
         HostedDeck::drain(queue, pass, &mut out);
     }
 
+    fn assert_rate(player: &AudioPlayer, expected: f32) {
+        assert_eq!(player.playing_rate(), expected);
+        assert_eq!(player.playing_rate_js(), expected);
+        assert_eq!(player.snapshot().playing_rate, expected);
+    }
+
     #[kithara::test(wasm)]
     async fn rate_command_validates_publishes_on_accept_and_reports_closed_owner_refusal() {
         let mut queue = queue();
         let control = queue.control();
-        let published = Arc::new(OnceLock::new());
-        assert!(published.set(control.clone()).is_ok());
-        let items = Arc::new(Mutex::new(ItemRegistry::default()));
-        let routes = Routes::new(items, published);
+        let player = Arc::new(AudioPlayer::new_js());
+        assert!(player.inner.bridge.queue.set(control.clone()).is_ok());
         let events = Arc::new(Mutex::new(Vec::new()));
-        routes.set_player(Arc::new(EventRecorder(Arc::clone(&events))));
+        player.set_observer(Arc::new(EventRecorder(Arc::clone(&events))));
 
         for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             let expected = PlayError::InvalidParameter {
@@ -252,34 +254,42 @@ mod tests {
                 value: bad,
             }
             .to_string();
-            assert!(matches!(
-                prepare_change(bad),
-                Err(FfiError::InvalidArgument { reason }) if reason == expected
-            ));
-            assert_eq!(control.default_rate(), 1.0);
+            let rust_err = player.set_playing_rate(bad);
+            assert!(
+                matches!(&rust_err, Err(FfiError::InvalidArgument { reason }) if reason == &expected),
+                "nonfinite rate {bad} must fail with owner message: {rust_err:?}"
+            );
+            let js_err = player
+                .set_playing_rate_js(bad)
+                .expect_err("JS setter must reject nonfinite rate immediately");
+            let js_msg = js_err.as_string().unwrap_or_default();
+            assert!(
+                js_msg.contains(&expected),
+                "JS error {js_msg:?} must carry owner message {expected:?}"
+            );
+            assert_rate(&player, 1.0);
         }
+        assert!(events.lock().is_empty());
 
         let mut expected_rate = 1.0_f32;
-        for (input, applied) in [
-            (1.5, 1.5),
-            (0.0, MIN_SPEED),
-            (-1.0, MIN_SPEED),
-            (0.75, 0.75),
+        for (input, applied, via_js) in [
+            (1.5, 1.5, false),
+            (0.0, MIN_SPEED, true),
+            (-1.0, MIN_SPEED, false),
+            (0.75, 0.75, true),
         ] {
-            let change = prepare_change(input).expect("finite rate prepares command");
-            let ticket = control
-                .post(QueueCommand::ConfigureTrack(change, When::Next))
-                .expect("post ConfigureTrack");
-            assert_eq!(
-                control.default_rate(),
-                expected_rate,
-                "enqueue must not publish rate before owner acceptance"
-            );
+            if via_js {
+                player
+                    .set_playing_rate_js(input)
+                    .expect("JS setter admits finite rate");
+            } else {
+                player
+                    .set_playing_rate(input)
+                    .expect("Rust facade setter admits finite rate");
+            }
+            assert_rate(&player, expected_rate);
             drain(&mut queue);
-            answer(ticket)
-                .await
-                .expect("owner accepts prepared rate change");
-            assert_eq!(control.default_rate(), applied);
+            assert_rate(&player, applied);
             expected_rate = applied;
         }
 
@@ -287,26 +297,48 @@ mod tests {
         drain(&mut queue);
         answer(close).await.expect("close queue");
 
-        let change = prepare_change(2.0).expect("finite rate prepares before owner close check");
-        let refused_ticket = control
-            .post(QueueCommand::ConfigureTrack(change, When::Next))
-            .expect("closed queue mailbox still accepts post nonblockingly");
-        assert_eq!(control.default_rate(), 0.75);
-
-        drain(&mut queue);
-        let error = answer(refused_ticket)
-            .await
-            .expect_err("closed owner refuses submitted rate command");
         let closed_message = PlayError::Closed.to_string();
-        assert!(matches!(
-            &error,
-            FfiError::Internal { description } if description == &closed_message
-        ));
-        routes.error(error.to_string());
-        assert!(events.lock().iter().any(|event| matches!(
-            event,
-            FfiPlayerEvent::Error { error } if error == &closed_message
-        )));
-        assert_eq!(control.default_rate(), 0.75);
+        player
+            .set_playing_rate(2.0)
+            .expect("closed queue mailbox still admits submission nonblockingly");
+        assert_rate(&player, 0.75);
+        drain(&mut queue);
+        wait_until(
+            Duration::from_secs(5),
+            "closed rate refusal via AudioPlayer",
+            || {
+                events.lock().iter().any(|event| {
+                    matches!(event, FfiPlayerEvent::Error { error } if error == &closed_message)
+                })
+            },
+        )
+        .await
+        .expect("closed owner refusal reaches PlayerObserver automatically");
+        assert_eq!(events.lock().len(), 1);
+        assert_rate(&player, 0.75);
+
+        player
+            .set_playing_rate_js(1.25)
+            .expect("JS setter admits submission nonblockingly on closed queue");
+        assert_rate(&player, 0.75);
+        drain(&mut queue);
+        wait_until(
+            Duration::from_secs(5),
+            "closed rate refusal via JS setter",
+            || {
+                events
+                    .lock()
+                    .iter()
+                    .filter(|event| {
+                        matches!(event, FfiPlayerEvent::Error { error } if error == &closed_message)
+                    })
+                    .count()
+                    == 2
+            },
+        )
+        .await
+        .expect("closed owner refusal from JS setter reaches PlayerObserver");
+        assert_eq!(events.lock().len(), 2);
+        assert_rate(&player, 0.75);
     }
 }

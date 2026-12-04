@@ -72,7 +72,6 @@ pub(crate) fn tick_and_poll() {
 }
 
 struct Engine {
-    queue: FfiQueueControl,
     resources: Mutex<ResourceBuilder>,
     analysis: mpsc::Sender<AnalysisRequest>,
 }
@@ -114,9 +113,8 @@ impl QueueBridge {
             crate::web::worker::worker_main(queue, host_sender, pools, requests);
         });
         std::mem::forget(worker);
-        self.queue.get_or_init(|| control.clone());
+        self.queue.get_or_init(|| control);
         Ok(self.engine.get_or_init(|| Engine {
-            queue: control,
             resources: Mutex::new(resources),
             analysis,
         }))
@@ -126,12 +124,21 @@ impl QueueBridge {
         self.queue.get()
     }
 
+    fn queue_control(&self) -> Result<&FfiQueueControl, FfiError> {
+        if let Some(queue) = self.queue.get() {
+            return Ok(queue);
+        }
+        self.engine()?;
+        self.queue.get().ok_or_else(|| FfiError::Internal {
+            description: "queue control unavailable".into(),
+        })
+    }
+
     pub(in crate::web) fn post(
         &self,
         command: QueueCommand<FfiPools>,
     ) -> Result<Ticket<QueueError>, FfiError> {
-        self.engine()?
-            .queue
+        self.queue_control()?
             .post(command)
             .map_err(|error| FfiError::Internal {
                 description: error.to_string(),
@@ -146,8 +153,8 @@ impl QueueBridge {
             #[expr($.map_or(0, |queue| queue.mixer_metrics().underruns()))]
             #[call(queue)]
             pub(crate) fn underruns(&self) -> u64;
-            #[expr(Ok($?.queue.clone()))]
-            #[call(engine)]
+            #[expr(Ok($?.clone()))]
+            #[call(queue_control)]
             pub(in crate::web) fn control(&self) -> Result<FfiQueueControl, FfiError>;
             #[expr($?.current().map(|entry| entry.id))]
             #[call(queue)]
