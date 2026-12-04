@@ -48,7 +48,7 @@ where
                 }
             }
             PlannedFetch::Segment(idx) => {
-                if let Some(slot) = self.catalogue().segment(idx as usize) {
+                if let Some(slot) = self.segments().segment(idx as usize) {
                     slot.set_loaded_size(final_len);
                 }
             }

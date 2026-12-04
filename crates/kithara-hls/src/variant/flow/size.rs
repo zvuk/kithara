@@ -120,11 +120,11 @@ where
         }
         let Some(end) = usize::try_from(segment)
             .ok()
-            .map(|idx| idx.min(self.catalogue().segment_end().saturating_sub(1) as usize))
+            .map(|idx| idx.min(self.segments().segment_end().saturating_sub(1) as usize))
         else {
             return false;
         };
-        let catalogue = self.catalogue();
+        let catalogue = self.segments();
         catalogue
             .segment_range(catalogue.first_segment() as usize..end + 1)
             .is_some_and(|prefix| prefix.iter().all(|segment| segment.size().is_exact()))
@@ -169,7 +169,7 @@ where
             return;
         }
         let last = self.segment_end().saturating_sub(1);
-        if last > 0 || !self.catalogue().is_empty() {
+        if last > 0 || !self.segments().is_empty() {
             self.request_exact_prefix_through(last);
         }
     }
@@ -184,8 +184,8 @@ where
             self.request_exact_size(SizeDemand::Init);
         }
         let last = segment.min(self.segment_end().saturating_sub(1));
-        for idx in (self.catalogue().first_segment()..=last).filter(|idx| {
-            self.catalogue()
+        for idx in (self.segments().first_segment()..=last).filter(|idx| {
+            self.segments()
                 .segment(*idx as usize)
                 .is_some_and(|segment| !segment.size().is_exact())
         }) {
@@ -194,7 +194,7 @@ where
     }
 
     fn request_exact_size(&self, demand: SizeDemand) {
-        let catalogue = self.catalogue();
+        let catalogue = self.segments();
         let segment = match demand {
             SizeDemand::Init => self.resources.init.as_ref(),
             SizeDemand::Segment(index) => catalogue.segment(index as usize).map(AsRef::as_ref),

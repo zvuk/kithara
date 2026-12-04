@@ -91,7 +91,7 @@ where
             lookahead,
         } = tokens;
         lookahead.lock().retain(|segment, _| {
-            self.catalogue()
+            self.segments()
                 .segment(*segment as usize)
                 .is_some_and(|entry| entry.state().is_downloading())
         });
@@ -171,7 +171,7 @@ where
                 break;
             };
             hang_reset!();
-            let catalogue = self.catalogue();
+            let catalogue = self.segments();
             let entry = match planned {
                 PlannedFetch::Init => self.init(),
                 PlannedFetch::Segment(seg_idx) => {
@@ -237,7 +237,7 @@ where
 
     fn prioritize_waiting_segment(&self, wait_segment: Option<u32>) {
         if let Some(segment) = wait_segment
-            && let Some(entry) = self.catalogue().segment(segment as usize)
+            && let Some(entry) = self.segments().segment(segment as usize)
             && !entry.state().is_loaded()
             && !entry.state().is_failed()
             && !entry.state().is_downloading()
@@ -257,7 +257,7 @@ where
         handle: FetchClaim<Downloading, S>,
         cancel: CancelToken,
     ) -> Option<FetchCmd> {
-        let catalogue = self.catalogue();
+        let catalogue = self.segments();
         let entry = catalogue.segment(seg_idx as usize)?;
         self.build_fetch_cmd(ctx, entry, handle, cancel)
     }

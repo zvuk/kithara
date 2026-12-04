@@ -21,7 +21,7 @@ where
             init.state().mark_evicted();
             return Some(-1);
         }
-        let catalogue = self.catalogue();
+        let catalogue = self.segments();
         let (seg_idx, seg) = catalogue
             .entries()
             .find(|(_, seg)| seg.resource_id() == key)?;

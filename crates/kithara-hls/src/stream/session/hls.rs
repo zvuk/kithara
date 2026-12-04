@@ -2,6 +2,7 @@ use std::{
     io::{self, Error, ErrorKind},
     ops::Range,
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    task::Poll,
 };
 
 use kithara_bufpool::HasPool;
@@ -397,24 +398,17 @@ where
         self.prepare_at(position)
     }
 
-    fn segment_at_index(&self, segment_index: u32) -> Option<SegmentDescriptor> {
-        self.variant.descriptor(segment_index as usize)
-    }
-
     delegate::delegate! {
         to self.variant {
-            #[call(init_byte_range)]
             fn init_segment_range(&self) -> Range<u64>;
-            #[call(stream_len)]
             fn len(&self) -> Option<u64>;
-            #[call(descriptor_after_byte)]
-            fn segment_after_byte(&self, byte: u64) -> Option<SegmentDescriptor>;
-            #[call(descriptor_at_byte)]
-            fn segment_at_byte(&self, byte: u64) -> Option<SegmentDescriptor>;
-            #[call(descriptor_at_time)]
-            fn segment_at_time(&self, position: Duration) -> Option<SegmentDescriptor>;
-            #[call(known_segment_count)]
             fn segment_count(&self) -> Option<u32>;
+            fn segment_at_index(&self, index: u32) -> Option<SegmentDescriptor>;
+            fn segment_after_byte(&self, byte: u64) -> Option<SegmentDescriptor>;
+            fn segment_at_byte(&self, byte: u64) -> Option<SegmentDescriptor>;
+            fn segment_at_time(&self, time: Duration) -> Option<SegmentDescriptor>;
+            fn poll_segment_at_byte(&self, byte: u64) -> Poll<Option<SegmentDescriptor>>;
+            fn poll_segment_at_time(&self, time: Duration) -> Poll<Option<SegmentDescriptor>>;
         }
     }
 }

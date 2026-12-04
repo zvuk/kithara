@@ -1,4 +1,7 @@
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering, fence};
+use std::{
+    sync::atomic::{AtomicBool, AtomicU64, Ordering, fence},
+    task::Poll,
+};
 
 use arc_swap::ArcSwap;
 use kithara_platform::{
@@ -335,7 +338,7 @@ impl Layout {
         forward_alias: Option<&AtomicSeekAlias>,
         init_size: impl FnOnce() -> u64,
     ) -> crate::HlsResult<std::ops::Range<u32>> {
-        let current = self.catalogue();
+        let current = self.segments();
         let reader_offset = reader.saturating_sub(current.first_segment) as usize;
         let remove = reader_offset
             .saturating_sub(1)
@@ -560,7 +563,7 @@ impl Layout {
         self.sizes_complete.load(Ordering::Acquire)
     }
 
-    pub(in crate::variant) fn catalogue(&self) -> arc_swap::Guard<Arc<Frame>> {
+    pub(in crate::variant) fn segments(&self) -> arc_swap::Guard<Arc<Frame>> {
         self.frame.load()
     }
 
@@ -575,21 +578,33 @@ impl Layout {
         self.total.load(Ordering::Acquire)
     }
 
-    /// Run one lock-free read against a stable layout publication. A writer
-    /// in progress or a publication change returns `None`; callers keep their
-    /// metadata gate closed and retry on the next tick.
+    pub(in crate::variant) fn published<T>(&self, read: impl FnOnce() -> T) -> T {
+        let _publication = self.write_lock.lock();
+        read()
+    }
+
+    pub(in crate::variant) fn poll_published<T>(&self, read: impl FnOnce() -> T) -> Poll<T> {
+        let before = self.publication_seq.load(Ordering::Acquire);
+        if before & 1 != 0 {
+            return Poll::Pending;
+        }
+        let value = read();
+        fence(Ordering::Acquire);
+        if before == self.publication_seq.load(Ordering::Acquire) {
+            Poll::Ready(value)
+        } else {
+            Poll::Pending
+        }
+    }
+
     pub(in crate::variant) fn try_published<T>(
         &self,
         read: impl FnOnce() -> Option<T>,
     ) -> Option<T> {
-        let before = self.publication_seq.load(Ordering::Acquire);
-        if before & 1 != 0 {
-            return None;
+        match self.poll_published(read) {
+            Poll::Ready(value) => value,
+            Poll::Pending => None,
         }
-        let value = read()?;
-        fence(Ordering::Acquire);
-        let after = self.publication_seq.load(Ordering::Acquire);
-        (before == after).then_some(value)
     }
 
     delegate::delegate! {

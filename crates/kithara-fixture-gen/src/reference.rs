@@ -166,7 +166,7 @@ fn without_leading_id3v2(mut input: &[u8]) -> &[u8] {
     input
 }
 
-pub(crate) fn output(command: &mut Command) -> std::process::Output {
+fn output(command: &mut Command) -> std::process::Output {
     let runtime = kithara_platform::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

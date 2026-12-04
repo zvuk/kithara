@@ -191,7 +191,7 @@ where
         } else {
             target_segment.saturating_sub(1)
         }
-        .max(self.catalogue().first_segment())
+        .max(self.segments().first_segment())
     }
 
     #[kithara::probe(byte, alias_segment = alias.segment)]
@@ -200,7 +200,7 @@ where
         alias: AliasSnapshot,
         byte: u64,
     ) -> Option<(u32, u64, u64)> {
-        let catalogue = self.catalogue();
+        let catalogue = self.segments();
         let local_start = alias.segment.checked_sub(catalogue.first_segment())? as usize;
         let mut offset = alias.anchor;
         for (idx, segment) in catalogue.entries().skip(local_start) {
@@ -224,7 +224,7 @@ where
             return false;
         }
         let start = start as usize;
-        let catalogue = self.catalogue();
+        let catalogue = self.segments();
         let Some(tail) = catalogue.segment_tail(start) else {
             return false;
         };

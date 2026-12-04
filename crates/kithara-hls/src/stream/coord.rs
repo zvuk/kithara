@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use std::ops::Range;
+use std::{ops::Range, task::Poll};
 
 use delegate::delegate;
 use kithara_abr::{AbrHandle, AbrState};
@@ -455,39 +455,24 @@ impl<S> ByteMap for HlsCoord<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    fn segment_after_byte(&self, byte: u64) -> Option<SegmentDescriptor> {
-        self.active().descriptor_after_byte(byte)
+    fn anchor_at_time(&self, position: Duration) -> StreamResult<Option<SourceSeekAnchor>> {
+        self.seek_time_anchor(position)
     }
-
-    fn segment_at_byte(&self, byte: u64) -> Option<SegmentDescriptor> {
-        self.active().descriptor_at_byte(byte)
-    }
-
-    fn segment_at_index(&self, segment_index: u32) -> Option<SegmentDescriptor> {
-        self.active().descriptor(segment_index as usize)
-    }
-
-    fn segment_at_time(&self, t: Duration) -> Option<SegmentDescriptor> {
-        self.active().descriptor_at_time(t)
-    }
-
-    delegate! {
-        to self {
-            #[call(seek_time_anchor)]
-            fn anchor_at_time(&self, position: Duration)
-            -> StreamResult<Option<SourceSeekAnchor>>;
-            #[expr($.init_byte_range())]
-            #[call(active)]
+    delegate::delegate! {
+        to self.active() {
             fn init_segment_range(&self) -> Range<u64>;
-            #[expr($.stream_len())]
-            #[call(active)]
             fn len(&self) -> Option<u64>;
-            #[expr($.known_segment_count())]
-            #[call(active)]
             fn segment_count(&self) -> Option<u32>;
+            fn segment_at_index(&self, index: u32) -> Option<SegmentDescriptor>;
+            fn segment_after_byte(&self, byte: u64) -> Option<SegmentDescriptor>;
+            fn segment_at_byte(&self, byte: u64) -> Option<SegmentDescriptor>;
+            fn segment_at_time(&self, time: Duration) -> Option<SegmentDescriptor>;
+            fn poll_segment_at_byte(&self, byte: u64) -> Poll<Option<SegmentDescriptor>>;
+            fn poll_segment_at_time(&self, time: Duration) -> Poll<Option<SegmentDescriptor>>;
         }
     }
 }
+
 #[cfg(test)]
 pub(super) mod tests {
     use std::{

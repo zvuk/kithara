@@ -1,3 +1,5 @@
+use std::task::Poll;
+
 use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_platform::{sync::Arc, time::Duration};
 use kithara_stream::{AudioCodec, ByteMap, ConstructionGate, PendingReason};
@@ -82,13 +84,16 @@ where
         if self.cursor.is_some() {
             return Ok(EnsureCursor::Ready);
         }
-        self.track_info.duration =
-            compute_duration(&self.segments).map(crate::DecoderDuration::MediaEnd);
+        self.track_info.duration = compute_duration(&self.segments, PrepareWait::Wait)
+            .map(crate::DecoderDuration::MediaEnd);
         if let Some(first) = self
             .segments
             .segment_after_byte(self.segments.init_segment_range().end)
+            && self.next_segment_index < first.segment_index
         {
-            self.next_segment_index = self.next_segment_index.max(first.segment_index);
+            return Err(DecodeError::InvalidData {
+                detail: "live reader fell behind the retained window",
+            });
         }
         let Some(desc) = self.segments.segment_at_index(self.next_segment_index) else {
             return if self
@@ -192,7 +197,7 @@ where
             return Err(DecodeError::Interrupted);
         }
         let init = parse_init(&init_state.buffer, &pools)?;
-        let duration = compute_duration(&segments);
+        let duration = compute_duration(&segments, PrepareWait::Wait);
         let track_info = build_track_info(&init, duration);
         let next_segment_index = segments
             .segment_after_byte(segments.init_segment_range().end)
@@ -224,8 +229,8 @@ impl<S> Demuxer for Fmp4SegmentDemuxer<S>
 where
     S: HasPool<u8> + Send + Sync,
 {
-    fn packet_metadata(&mut self) -> Option<PacketMetadata> {
-        Some(PacketMetadata {
+    fn packet_metadata(&mut self) -> Poll<PacketMetadata> {
+        Poll::Ready(PacketMetadata {
             segment_index: self.cursor.as_ref().map(|cursor| cursor.segment_index),
             variant_index: self.cursor.as_ref().map(|cursor| cursor.variant_index),
             source_bytes: 0,
@@ -233,7 +238,7 @@ where
     }
 
     fn duration(&self) -> Option<crate::DecoderDuration> {
-        compute_duration(&self.segments).map(crate::DecoderDuration::MediaEnd)
+        compute_duration(&self.segments, PrepareWait::Poll).map(crate::DecoderDuration::MediaEnd)
     }
 
     fn next_frame(&mut self) -> DecodeResult<DemuxOutcome<'_>> {
@@ -365,7 +370,7 @@ where
             self.pending = Some(reason);
             return Ok(Some(DemuxSeekOutcome::Pending(reason)));
         };
-        if let Some(duration) = compute_duration(&self.segments)
+        if let Some(duration) = compute_duration(&self.segments, PrepareWait::Wait)
             && desc.decode_time >= duration
         {
             self.seek = None;
@@ -514,9 +519,16 @@ fn build_track_info(init: &Fmp4InitInfo, duration: Option<Duration>) -> TrackInf
     }
 }
 
-fn compute_duration(segments: &Arc<dyn ByteMap>) -> Option<Duration> {
+fn compute_duration(segments: &Arc<dyn ByteMap>, wait: PrepareWait) -> Option<Duration> {
     segments.segment_count()?;
-    let last = segments.segment_at_time(Duration::from_secs(u64::MAX / 2))?;
+    let time = Duration::from_secs(u64::MAX / 2);
+    let last = match wait {
+        PrepareWait::Wait => segments.segment_at_time(time),
+        PrepareWait::Poll => match segments.poll_segment_at_time(time) {
+            Poll::Ready(segment) => segment,
+            Poll::Pending => None,
+        },
+    }?;
     last.decode_time.checked_add(last.duration)
 }
 

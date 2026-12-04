@@ -3,35 +3,63 @@ use std::{
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
-use axum::{Router, extract::Path, http::StatusCode, routing::get};
+use axum::{
+    Router,
+    extract::{Path, State},
+    http::StatusCode,
+    routing::get,
+};
 use bytes::Bytes;
-use kithara_assets::{AssetStore, StorageBackend};
-use kithara_download::{Downloader, DownloaderConfig};
-use kithara_net::{HttpClient, NetOptions};
-use kithara_platform::{CancelToken, sync::Arc, time::Duration, tokio::task::spawn_sync};
+use kithara_platform::{sync::Arc, time::Duration, tokio::task::spawn_sync};
 use kithara_stream::Stream;
 use kithara_test_utils::{TestHttpServer, kithara};
 
 use crate::{Hls, HlsConfig};
 
+type WindowState = (Arc<AtomicUsize>, Arc<AtomicBool>);
+type SessionState = (Arc<AtomicUsize>, Arc<AtomicUsize>, Arc<AtomicUsize>, bool);
+const MASTER: &str =
+    "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=128000,CODECS=\"mp4a.40.2\"\nradio.m3u8\n";
+
+async fn window(State((epoch, closed)): State<WindowState>) -> String {
+    crate::variant::tests::live_manifest_body(
+        epoch.load(Ordering::Acquire),
+        2,
+        closed.load(Ordering::Acquire),
+    )
+}
+
+async fn session_master(State((generation, requests, _, _)): State<SessionState>) -> String {
+    requests.fetch_add(1, Ordering::AcqRel);
+    let generation = generation.load(Ordering::Acquire);
+    format!(
+        "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=128000,CODECS=\"mp4a.40.2\"\nv/{generation}/radio.m3u8\n"
+    )
+}
+
+async fn session_media(
+    Path(requested): Path<usize>,
+    State((generation, _, stale, finite)): State<SessionState>,
+) -> (StatusCode, String) {
+    if requested != generation.load(Ordering::Acquire) {
+        stale.fetch_add(1, Ordering::AcqRel);
+        return (StatusCode::BAD_REQUEST, "expired session".into());
+    }
+    let mut body =
+        "#EXTM3U\n#EXT-X-TARGETDURATION:60\n#EXTINF:1.0,\n#EXT-X-BYTERANGE:32@0\n../../s0.aac\n"
+            .to_owned();
+    if finite {
+        body.push_str("#EXT-X-ENDLIST\n");
+    }
+    (StatusCode::OK, body)
+}
+
 fn live_config(server: &TestHttpServer) -> HlsConfig<crate::test_pools::TestPools> {
-    let pools = crate::test_pools::pools();
-    let store = AssetStore::builder(pools.clone())
-        .backend(StorageBackend::Memory)
-        .build();
-    let downloader = Downloader::new(
-        DownloaderConfig::for_client(HttpClient::new(
-            NetOptions::default(),
-            pools.clone(),
-            CancelToken::never(),
-        ))
-        .runtime(kithara_platform::tokio::runtime::Handle::current())
-        .build(),
-    );
+    let ctx = crate::variant::tests::test_ctx(4);
     HlsConfig::for_url(server.url("/master.m3u8"))
-        .store(store)
-        .downloader(downloader)
-        .pools(pools)
+        .store(ctx.scope.store().clone())
+        .downloader(ctx.config.downloader.clone())
+        .pools(ctx.config.pools.clone())
         .build()
 }
 
@@ -39,26 +67,10 @@ fn live_config(server: &TestHttpServer) -> HlsConfig<crate::test_pools::TestPool
 async fn moving_playlist_continues_past_its_first_window_and_only_endlist_ends_it() {
     let epoch = Arc::new(AtomicUsize::new(0));
     let closed = Arc::new(AtomicBool::new(false));
-    let handler_epoch = Arc::clone(&epoch);
-    let handler_closed = Arc::clone(&closed);
-    let mut app = Router::new().route(
-        "/master.m3u8",
-        get(|| async { "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=128000,CODECS=\"mp4a.40.2\"\nradio.m3u8\n" }),
-    ).route("/radio.m3u8", get(move || {
-        let epoch = Arc::clone(&handler_epoch);
-        let closed = Arc::clone(&handler_closed);
-        async move {
-            let first = epoch.load(Ordering::Acquire);
-            let mut manifest = format!("#EXTM3U\n#EXT-X-VERSION:4\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:{first}\n");
-            for index in first..first + 2 {
-                manifest.push_str(&format!("#EXTINF:1.0,\n#EXT-X-BYTERANGE:32@0\ns{index}.aac\n"));
-            }
-            if closed.load(Ordering::Acquire) {
-                manifest.push_str("#EXT-X-ENDLIST\n");
-            }
-            manifest
-        }
-    }));
+    let mut app = Router::new()
+        .route("/master.m3u8", get(|| async { MASTER }))
+        .route("/radio.m3u8", get(window))
+        .with_state((epoch.clone(), closed.clone()));
     for index in 0..15_u8 {
         let body = Bytes::from(vec![index; 32]);
         app = app.route(
@@ -96,17 +108,13 @@ async fn moving_playlist_continues_past_its_first_window_and_only_endlist_ends_i
         .await
         .expect("reader worker");
         stream = next;
-        assert_eq!(
-            bytes,
-            [u8::try_from(first).expect("fixture index") + 1; 32],
-            "each segment is delivered once, in order"
-        );
+        assert_eq!(bytes, [u8::try_from(first).expect("fixture index") + 1; 32]);
     }
     closed.store(true, Ordering::Release);
     let count = spawn_sync(move || stream.read(&mut [0; 1]).expect("closed live stream"))
         .await
         .expect("reader worker");
-    assert_eq!(count, 0, "ENDLIST owns natural EOF");
+    assert_eq!(count, 0);
 }
 
 #[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(10)))]
@@ -116,31 +124,11 @@ async fn new_source_reuses_only_masters_backed_by_complete_cached_media(#[case] 
     let generation = Arc::new(AtomicUsize::new(0));
     let masters = Arc::new(AtomicUsize::new(0));
     let stale = Arc::new(AtomicUsize::new(0));
-    let master_generation = Arc::clone(&generation);
-    let master_requests = Arc::clone(&masters);
-    let media_generation = Arc::clone(&generation);
-    let stale_requests = Arc::clone(&stale);
-    let app = Router::new().route("/master.m3u8", get(move || {
-        let generation = Arc::clone(&master_generation);
-        let requests = Arc::clone(&master_requests);
-        async move {
-            requests.fetch_add(1, Ordering::AcqRel);
-            let generation = generation.load(Ordering::Acquire);
-            format!("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=128000,CODECS=\"mp4a.40.2\"\nv/{generation}/radio.m3u8\n")
-        }
-    })).route("/v/{generation}/radio.m3u8", get(move |Path(requested): Path<usize>| {
-        let generation = Arc::clone(&media_generation);
-        let stale = Arc::clone(&stale_requests);
-        async move {
-            if requested != generation.load(Ordering::Acquire) {
-                stale.fetch_add(1, Ordering::AcqRel);
-                return (StatusCode::BAD_REQUEST, "expired session".to_string());
-            }
-            let mut body = "#EXTM3U\n#EXT-X-TARGETDURATION:60\n#EXTINF:1.0,\n#EXT-X-BYTERANGE:32@0\n../../s0.aac\n".to_string();
-            if finite { body.push_str("#EXT-X-ENDLIST\n"); }
-            (StatusCode::OK, body)
-        }
-    })).route("/s0.aac", get(|| async { vec![0xAA_u8; 32] }));
+    let app = Router::new()
+        .route("/master.m3u8", get(session_master))
+        .route("/v/{generation}/radio.m3u8", get(session_media))
+        .route("/s0.aac", get(|| async { vec![0xaa_u8; 32] }))
+        .with_state((generation.clone(), masters.clone(), stale.clone(), finite));
     let server = TestHttpServer::new(app).await;
     let config = live_config(&server);
     let first = Stream::<Hls<crate::test_pools::TestPools>>::new(config.clone())
@@ -154,10 +142,6 @@ async fn new_source_reuses_only_masters_backed_by_complete_cached_media(#[case] 
         .await
         .expect("new source must not reuse expired live references");
     assert_eq!(masters.load(Ordering::Acquire), if finite { 1 } else { 2 });
-    assert_eq!(
-        stale.load(Ordering::Acquire),
-        0,
-        "stale references must be rejected before a network failure"
-    );
+    assert_eq!(stale.load(Ordering::Acquire), 0);
     drop(second);
 }

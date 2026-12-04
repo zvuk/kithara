@@ -2,6 +2,7 @@ use std::{
     io::ErrorKind,
     num::NonZeroU16,
     sync::atomic::{AtomicU64, Ordering},
+    task::Poll,
 };
 
 use kithara_platform::{sync::Arc, time::Duration};
@@ -55,7 +56,7 @@ pub(crate) struct SymphoniaDemuxer {
 
 #[cfg(all(test, feature = "symphonia"))]
 mod raw_clock_tests {
-    use std::{collections::VecDeque, io::Cursor};
+    use std::{assert_matches, collections::VecDeque, io::Cursor};
 
     use kithara_mpa::MpaReader;
     use kithara_platform::time::Duration;
@@ -78,6 +79,7 @@ mod raw_clock_tests {
         CodecPriming, DecodeError, Decoder, DecoderBackend, DecoderChunkOutcome, DecoderConfig,
         DecoderFactory, DecoderSeekOutcome,
         demuxer::{DemuxOutcome, DemuxSeekOutcome, Demuxer},
+        fmp4::test_layout::{FakeSegmented, aac_one},
         test_pools::pools,
     };
 
@@ -125,6 +127,49 @@ mod raw_clock_tests {
         assert_eq!(next.1, head.1);
         assert_eq!(head.2, first.data.as_ref());
         assert_eq!(next.2, second.data.as_ref());
+    }
+
+    #[kithara::test(native)]
+    #[case::missing_position(None, false)]
+    #[case::init_prefix(Some(0), false)]
+    #[case::unmapped_position(Some(u64::MAX), false)]
+    #[case::publication(Some(1), true)]
+    fn permanent_mapping_absence_does_not_retain_a_packet(
+        #[case] position: Option<u64>,
+        #[case] publishing: bool,
+        aac_one: (Vec<u8>, FakeSegmented),
+    ) {
+        let publication = aac_one.1.publishing.clone();
+        publication.store(publishing, super::Ordering::Release);
+        let mut demuxer = SymphoniaDemuxer::from_reader_with_layout(
+            Box::new(reader()),
+            position.map(|pos| super::Arc::new(super::AtomicU64::new(pos))),
+            Some(super::Arc::new(aac_one.1)),
+            None,
+            kithara_stream::ReaderControl::new(None),
+        )
+        .expect("unmapped demuxer");
+        demuxer.prepare_frame().expect("native packet");
+        if publishing {
+            for _ in 0..2 {
+                let (outcome, _) = demuxer.next_packet_prepared().expect("publication pending");
+                assert_matches!(
+                    outcome,
+                    DemuxOutcome::Pending(kithara_stream::PendingReason::Retry)
+                );
+            }
+            publication.store(false, super::Ordering::Release);
+        }
+        let (outcome, metadata) = demuxer.next_packet_prepared().expect("optional mapping");
+        assert!(metadata.segment_index.is_none());
+        let DemuxOutcome::Frame(frame) = outcome else {
+            panic!("retained native packet");
+        };
+        let expected = reader()
+            .next_packet()
+            .expect("reference packet")
+            .expect("first packet");
+        assert_eq!(frame.data, expected.data.as_ref());
     }
 
     #[kithara::test]
@@ -745,14 +790,14 @@ impl SymphoniaDemuxer {
 }
 
 impl Demuxer for SymphoniaDemuxer {
-    fn packet_metadata(&mut self) -> Option<PacketMetadata> {
-        let (Some(map), Some(PreparedPacket::Frame { .. } | PreparedPacket::Eof)) =
-            (&self.byte_map, &self.prepared)
+    fn packet_metadata(&mut self) -> Poll<PacketMetadata> {
+        let (Some(map), Some(byte), Some(PreparedPacket::Frame { .. } | PreparedPacket::Eof)) =
+            (&self.byte_map, self.current_byte(), &self.prepared)
         else {
-            return Some(PacketMetadata::default());
+            return Poll::Ready(PacketMetadata::default());
         };
-        map.segment_at_byte(self.current_byte()?.saturating_sub(1))
-            .map(PacketMetadata::from)
+        map.poll_segment_at_byte(byte.saturating_sub(1))
+            .map(|segment| segment.map(PacketMetadata::from).unwrap_or_default())
     }
 
     fn duration(&self) -> Option<crate::DecoderDuration> {

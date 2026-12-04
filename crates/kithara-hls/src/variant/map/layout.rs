@@ -122,11 +122,11 @@ where
     }
 
     pub(crate) fn header_is_addressable(&self) -> bool {
-        self.catalogue().header_is_addressable()
+        self.segments().header_is_addressable()
     }
 
     delegate::delegate! {
-        to self.catalogue() {
+        to self.segments() {
             /// Exclusive global segment endpoint.
             #[must_use]
             pub(crate) fn segment_end(&self) -> u32;

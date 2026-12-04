@@ -280,8 +280,7 @@ mod tests {
         }
         assert_eq!(
             access_units(output),
-            access_units(signal_aac_saw_1s().bytes().to_vec()),
-            "independent FFmpeg remux retains every original AAC access unit"
+            access_units(signal_aac_saw_1s().bytes().to_vec())
         );
     }
 

@@ -21,7 +21,7 @@ where
     /// File the parked read on a fetch it needs bytes from, so the in-flight
     /// command's demand probe escalates it in the downloader queue.
     fn note_fetch_demand(&self, planned: PlannedFetch) {
-        let catalogue = self.catalogue();
+        let catalogue = self.segments();
         let state = match planned {
             PlannedFetch::Init => self.resources.init.as_ref().map(Segment::state),
             PlannedFetch::Segment(idx) => catalogue
@@ -108,7 +108,7 @@ where
                     seg_idx,
                     cursor,
                     size_exact = self
-                        .catalogue()
+                        .segments()
                         .segment(seg_idx as usize)
                         .is_some_and(|s| s.size().is_exact()),
                     loaded = self.segment_loaded(seg_idx),

@@ -1,6 +1,6 @@
 #![cfg(target_os = "android")]
 
-use std::sync::atomic::AtomicU64;
+use std::{sync::atomic::AtomicU64, task::Poll};
 
 use kithara_android::media::OwnedFormat;
 use kithara_platform::{sync::Arc, time::Duration};
@@ -166,13 +166,13 @@ impl Demuxer for AndroidMediaExtractorDemuxer {
         &self.track_info
     }
 
-    fn packet_metadata(&mut self) -> Option<PacketMetadata> {
+    fn packet_metadata(&mut self) -> Poll<PacketMetadata> {
         if let (Some(map), Some(PreparedPacket::Frame { pts, .. })) =
             (&self.byte_map, &self.prepared)
         {
-            self.segment = Some(map.segment_at_time(*pts)?);
+            self.segment = std::task::ready!(map.poll_segment_at_time(*pts));
         }
         let metadata = self.segment.clone().map(PacketMetadata::from);
-        Some(metadata.unwrap_or_default())
+        Poll::Ready(metadata.unwrap_or_default())
     }
 }

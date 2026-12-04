@@ -95,15 +95,45 @@ where
         Ok(master.clone())
     }
 
+    fn parse_entry(url: &Url, bytes: &[u8]) -> HlsResult<(ParsedMaster, Option<MediaPlaylist>)> {
+        let text = std::str::from_utf8(bytes)
+            .map_err(|error| HlsError::PlaylistParse(error.to_string()))?;
+        if text
+            .lines()
+            .any(|line| line.starts_with("#EXT-X-TARGETDURATION:"))
+        {
+            let media = parse_media_playlist(url.clone(), bytes)?;
+            let variant = super::VariantStream {
+                bandwidth: None,
+                codec: None,
+                name: None,
+                uri: url.to_string(),
+                id: VariantId(0),
+            };
+            Ok((
+                ParsedMaster {
+                    variants: vec![variant],
+                },
+                Some(media),
+            ))
+        } else {
+            Ok((parse_master_playlist(bytes)?, None))
+        }
+    }
+
     async fn fetch_master(&self, key: &ResourceKey, url: &Url) -> HlsResult<ParsedMaster> {
         let store = self.fetch.scope().store().clone();
-        store
+        let (master, media) = store
             .with_resource_transaction(key, || async {
                 if let Some(bytes) = self.fetch.try_cached(key, url).await? {
-                    if let Ok(master) = parse_master_playlist(&bytes)
-                        && self.cached_media_complete(&master, key, url).await?
-                    {
-                        return Ok(master);
+                    if let Ok((master, media)) = Self::parse_entry(url, &bytes) {
+                        let complete = match &media {
+                            Some(media) => media.has_end_list,
+                            None => self.cached_media_complete(&master, key, url).await?,
+                        };
+                        if complete {
+                            return Ok((master, media));
+                        }
                     }
                     self.fetch.invalidate(key).await?;
                 }
@@ -112,12 +142,21 @@ where
                         key,
                         url,
                         self.headers(),
-                        parse_master_playlist,
-                        |_| true,
+                        |bytes| Self::parse_entry(url, bytes),
+                        |(_, media)| media.as_ref().is_none_or(|media| media.has_end_list),
                     )
                     .await
             })
-            .await
+            .await?;
+        if let Some(media) = media {
+            let cell = self
+                .media
+                .entry(VariantId(0))
+                .or_insert_with(|| Arc::new(OnceCell::default()))
+                .clone();
+            cell.get_or_init(|| async { media }).await;
+        }
+        Ok(master)
     }
 
     async fn cached_media_complete(

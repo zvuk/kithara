@@ -1,3 +1,5 @@
+use std::task::Poll;
+
 use kithara_platform::time::Duration;
 pub(crate) use kithara_stream::PrerollHint;
 use kithara_stream::{AudioCodec, PendingReason};
@@ -10,10 +12,9 @@ use crate::{InputState, PrepareWait, codec::CodecPriming, error::DecodeResult};
 /// and emit raw codec frames with timing metadata. The codec layer
 /// ([`crate::codec::FrameCodec`]) consumes those frames into PCM.
 pub(crate) trait Demuxer: Send {
-    /// Identity of the prepared packet from one layout snapshot. `None` keeps
-    /// the packet unconsumed until publication completes; unsegmented input is ready.
-    fn packet_metadata(&mut self) -> Option<PacketMetadata> {
-        Some(PacketMetadata::default())
+    /// Pending publication retains the packet; a published missing mapping is optional identity.
+    fn packet_metadata(&mut self) -> Poll<PacketMetadata> {
+        Poll::Ready(PacketMetadata::default())
     }
 
     /// Total duration if the container can compute one (HLS playlist
@@ -41,7 +42,7 @@ pub(crate) trait Demuxer: Send {
     }
 
     fn next_packet_prepared(&mut self) -> DecodeResult<(DemuxOutcome<'_>, PacketMetadata)> {
-        let Some(metadata) = self.packet_metadata() else {
+        let Poll::Ready(metadata) = self.packet_metadata() else {
             return Ok((
                 DemuxOutcome::Pending(PendingReason::Retry),
                 PacketMetadata::default(),

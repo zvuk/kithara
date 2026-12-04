@@ -13,11 +13,11 @@ where
     S: HasPool<u8> + Send + Sync + 'static,
 {
     pub(crate) fn download_head(&self) -> u32 {
-        self.catalogue().download_head()
+        self.segments().download_head()
     }
 
     pub(crate) fn progress(&self, reader: usize) -> Option<AbrProgressSnapshot> {
-        let catalogue = self.catalogue();
+        let catalogue = self.segments();
         Some(AbrProgressSnapshot {
             reader_playback_time: catalogue.boundary_time(reader)?,
             download_head_playback_time: catalogue
@@ -114,7 +114,7 @@ where
     pub(crate) fn rebuild_with_decoder_probe(&self, _ctx: &PlanCtx<S>, from_seg: u32) {
         let from_seg = self.seek_readahead_start_segment(from_seg);
         self.set_segment_aware_seek_tail(from_seg);
-        let first = self.catalogue().first_segment();
+        let first = self.segments().first_segment();
         self.rebuild_queue(from_seg, (from_seg > first).then_some(first));
     }
 

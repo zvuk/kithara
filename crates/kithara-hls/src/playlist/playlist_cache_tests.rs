@@ -369,3 +369,36 @@ async fn invalid_network_playlist_is_not_cached() {
         AssetResourceState::Missing
     ));
 }
+
+#[kithara::test(tokio)]
+#[case::live(false)]
+#[case::vod(true)]
+async fn direct_media_is_fetched_once(#[case] finite: bool) {
+    let mut body = "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1.0,\ns0.aac\n".to_owned();
+    if finite {
+        body.push_str("#EXT-X-ENDLIST\n");
+    }
+    let (server, requests) = playlist_server(Bytes::from(body)).await;
+    let url = server.url("/master.m3u8");
+    let store = AssetStore::builder(crate::test_pools::pools())
+        .backend(StorageBackend::Memory)
+        .build();
+    let scope = test_scope(&store, &url, "direct-media");
+    let key = scope.key(&AssetResource::Url(url.clone())).expect("key");
+    let cache = test_cache(scope);
+    let master = cache
+        .master_playlist(&key, &url)
+        .await
+        .expect("direct master");
+    assert_eq!(master.variants.len(), 1);
+    assert_eq!(master.variants[0].uri, url.as_str());
+    assert_eq!(
+        cache
+            .media_playlist(&key, &url, super::VariantId(0))
+            .await
+            .expect("direct media")
+            .has_end_list,
+        finite
+    );
+    assert_eq!(requests.load(Ordering::Acquire), 1);
+}

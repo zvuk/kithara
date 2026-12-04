@@ -1,21 +1,13 @@
 #![cfg(any(target_os = "macos", target_os = "ios"))]
 
 use ::kithara::{
-    assets::{AssetStore, StorageBackend},
-    audio::AudioDecoderConfig,
-    decode::{DecoderBackend, GaplessMode},
-    download::{Downloader, DownloaderConfig},
-    net::{HttpClient, NetOptions},
-    platform::{
-        CancelToken,
-        time::{self, Duration, Instant},
-    },
-    play::{ResourceConfig, ResourceSrc},
+    decode::DecoderBackend,
+    platform::time::{self, Duration, Instant},
     queue::{QueueControl, TrackSource, Transition},
     stream::ContainerFormat,
 };
 use kithara_integration_tests::{
-    bufpool_ext::{TestPools, pools},
+    bufpool_ext::pools,
     hls_fixture::live::LiveRadio,
     offline::{OfflinePlayer, OfflinePlayerOptions},
 };
@@ -41,31 +33,7 @@ async fn block(player: &OfflinePlayer) -> Vec<f32> {
 #[case::fixed_sequence(true)]
 async fn live_radio_pause_survives_refresh_and_station_switch(#[case] fixed_sequence: bool) {
     let radio = LiveRadio::new(fixed_sequence, ContainerFormat::Adts).await;
-    let pools = pools();
-    let downloader = Downloader::new(
-        DownloaderConfig::for_client(HttpClient::new(
-            NetOptions::default(),
-            pools.clone(),
-            CancelToken::never(),
-        ))
-        .runtime(::kithara::platform::tokio::runtime::Handle::current())
-        .build(),
-    );
-    let config: ResourceConfig<TestPools> =
-        ResourceConfig::for_src(ResourceSrc::parse(radio.url().as_str()).expect("radio URL"))
-            .store(
-                AssetStore::builder(pools)
-                    .backend(StorageBackend::Memory)
-                    .build(),
-            )
-            .downloader(downloader)
-            .decoder(
-                AudioDecoderConfig::builder()
-                    .backend(DecoderBackend::Apple)
-                    .gapless_mode(GaplessMode::Disabled)
-                    .build(),
-            )
-            .build();
+    let config = radio.resource_config(DecoderBackend::Apple, pools());
     let player = OfflinePlayer::with_sample_rate(
         OfflinePlayerOptions::builder()
             .crossfade_duration(0.0)
@@ -77,10 +45,7 @@ async fn live_radio_pause_survives_refresh_and_station_switch(#[case] fixed_sequ
     let deadline = Instant::now() + Duration::from_secs(12);
     let mut sounding_past_window = false;
     while player.position() < 4.0 {
-        assert!(
-            Instant::now() < deadline,
-            "live playback must pass the initial two-second window"
-        );
+        assert!(Instant::now() < deadline);
         radio.advance(player.position().floor().to_usize().expect("live position"));
         let pcm = block(&player).await;
         if player.position() > 3.0 && rms(&pcm) > 0.01 {
@@ -98,7 +63,7 @@ async fn live_radio_pause_survives_refresh_and_station_switch(#[case] fixed_sequ
     radio.advance(4);
     let deadline = Instant::now() + Duration::from_secs(3);
     while radio.served_window() < 4 {
-        assert!(Instant::now() < deadline, "refresh must run during pause");
+        assert!(Instant::now() < deadline);
         assert_eq!(rms(&block(&player).await), 0.0);
         assert_eq!(player.player().rate(), 0.0);
         assert_eq!(player.position(), paused);
@@ -111,10 +76,7 @@ async fn live_radio_pause_survives_refresh_and_station_switch(#[case] fixed_sequ
     player.with_queue(QueueControl::play).await;
     let deadline = Instant::now() + Duration::from_secs(3);
     while player.position() < paused + 0.2 {
-        assert!(
-            Instant::now() < deadline,
-            "resume must produce more live PCM"
-        );
+        assert!(Instant::now() < deadline);
         block(&player).await;
     }
     assert!(rms(&block(&player).await) > 0.01);
@@ -139,17 +101,14 @@ async fn live_radio_pause_survives_refresh_and_station_switch(#[case] fixed_sequ
         .expect("switch station");
     let deadline = Instant::now() + Duration::from_secs(3);
     while player.player().current().map(|track| track.id) != Some(next) {
-        assert!(
-            Instant::now() < deadline,
-            "switch must release the live source"
-        );
+        assert!(Instant::now() < deadline);
         block(&player).await;
     }
     let mut peak = 0.0_f32;
     for _ in 0..8 {
         peak = peak.max(rms(&block(&player).await));
     }
-    assert!(peak > 0.01, "the selected station produces PCM");
+    assert!(peak > 0.01);
     assert_eq!(player.player().current().map(|track| track.id), Some(next));
     player.close().await;
 }

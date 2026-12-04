@@ -1,4 +1,4 @@
-use std::str;
+use std::{ops::Range, str};
 
 use hls_m3u8::{
     Decryptable, MasterPlaylist as HlsMasterPlaylist, MediaPlaylist as HlsMediaPlaylist,
@@ -182,8 +182,8 @@ pub struct MediaPlaylist {
 pub struct MediaSegment {
     /// Duration of the segment if known.
     pub duration: Duration,
-    /// Byte length from `#EXT-X-BYTERANGE` if present in the playlist.
-    pub byte_range_len: Option<u64>,
+    /// Resource byte range from `#EXT-X-BYTERANGE`.
+    pub byte_range: Option<Range<u64>>,
     /// Optional encryption information effective for this segment.
     pub key: Option<SegmentKey>,
     /// URL of the segment (absolute or relative to playlist URI).
@@ -349,7 +349,10 @@ pub fn parse_media_playlist(url: Url, data: &[u8]) -> HlsResult<MediaPlaylist> {
                 uri: seg.uri().to_string(),
                 duration: seg.duration.duration(),
                 key: seg_key,
-                byte_range_len: seg.byte_range.as_ref().map(|br| br.len() as u64),
+                byte_range: seg
+                    .byte_range
+                    .as_ref()
+                    .map(|range| (range.end() - range.len()) as u64..range.end() as u64),
             }
         })
         .collect();
@@ -697,7 +700,7 @@ mod tests {
             sequence,
             uri: uri.to_string(),
             duration: Duration::from_secs_f64(duration_secs),
-            byte_range_len: None,
+            byte_range: None,
             key: None,
         };
 

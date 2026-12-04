@@ -3,10 +3,11 @@ use std::{
     task::{Context, Poll},
 };
 
-use futures::{FutureExt, future::try_join_all};
+use futures::{FutureExt, future::join_all};
 use kithara_assets::AssetsError;
 use kithara_bufpool::HasPool;
 use kithara_platform::{
+    CancelToken,
     time::{self, Duration},
     tokio::task::{JoinHandle, spawn},
 };
@@ -21,6 +22,8 @@ use crate::{
     variant::PlanCtx,
 };
 
+type RefreshBatch = Vec<(usize, HlsResult<MediaPlaylist>)>;
+
 pub(super) enum RefreshProgress {
     Updated,
     Complete,
@@ -33,7 +36,7 @@ where
     loaders: Vec<VariantPlaylist<S>>,
     master: ParsedMaster,
     keys: KeyStore<S>,
-    pending: Option<JoinHandle<HlsResult<Vec<MediaPlaylist>>>>,
+    pending: Option<JoinHandle<HlsResult<RefreshBatch>>>,
     delay: Duration,
 }
 
@@ -66,15 +69,30 @@ where
     }
 
     fn request(
-        loaders: Vec<VariantPlaylist<S>>,
+        loaders: Vec<(usize, VariantPlaylist<S>)>,
         keys: KeyStore<S>,
         delay: Duration,
-    ) -> JoinHandle<HlsResult<Vec<MediaPlaylist>>> {
+        cancel: CancelToken,
+    ) -> JoinHandle<HlsResult<RefreshBatch>> {
         spawn(async move {
-            time::sleep(delay).await;
-            let media = try_join_all(loaders.iter().map(VariantPlaylist::refresh)).await?;
-            keys.prefetch_aes128_keys(&media).await?;
-            Ok(media)
+            kithara_platform::tokio::select! {
+                biased;
+                _ = cancel.cancelled() => Err(HlsError::Cancelled),
+                result = async {
+                    time::sleep(delay).await;
+                    Ok(join_all(loaders.into_iter().map(|(index, loader)| {
+                        let keys = keys.clone();
+                        async move {
+                            let result = async {
+                                let playlist = loader.refresh().await?;
+                                keys.prefetch_aes128_keys(std::slice::from_ref(&playlist)).await?;
+                                Ok(playlist)
+                            }.await;
+                            (index, result)
+                        }
+                    })).await)
+                } => result,
+            }
         })
     }
 
@@ -87,7 +105,17 @@ where
     ) -> Poll<HlsResult<RefreshProgress>> {
         // Initialize JS-backed timers on the downloader worker that polls this peer.
         let pending = self.pending.get_or_insert_with(|| {
-            Self::request(self.loaders.clone(), self.keys.clone(), self.delay)
+            Self::request(
+                self.loaders
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, _)| coord.variants[*index].is_open_live())
+                    .map(|(index, loader)| (index, loader.clone()))
+                    .collect(),
+                self.keys.clone(),
+                self.delay,
+                coord.cancel.clone(),
+            )
         });
         let media = match pending.poll_unpin(cx) {
             Poll::Pending => return Poll::Pending,
@@ -99,20 +127,36 @@ where
                 }
             })??,
         };
-        for (index, playlist) in media.iter().enumerate() {
-            let decrypt = resolve_variant_decrypt_contexts(&self.keys, playlist);
-            coord.variants[index].refresh_playlist(
-                playlist,
-                &self.master.variants[index],
-                &decrypt,
-                ctx,
-                reader,
-            )?;
+        let mut delay = None;
+        for (index, result) in media {
+            let variant = &coord.variants[index];
+            let result = result.and_then(|playlist| {
+                let decrypt = resolve_variant_decrypt_contexts(&self.keys, &playlist);
+                variant.refresh_playlist(
+                    &playlist,
+                    &self.master.variants[index],
+                    &decrypt,
+                    ctx,
+                    (index == coord.variant_index()).then_some(reader),
+                )?;
+                if !playlist.has_end_list {
+                    let interval = playlist.target_duration / 2;
+                    delay = Some(delay.map_or(interval, |current: Duration| current.min(interval)));
+                }
+                Ok(())
+            });
+            if let Err(error) = result {
+                if index == coord.variant_index() {
+                    return Poll::Ready(Err(error));
+                }
+                tracing::warn!(variant = index, %error, "inactive live rendition failed");
+                variant.fail_live(ctx);
+            }
         }
         coord
             .playhead_write()
             .set_duration(coord.active().duration_if_complete());
-        if let Some(delay) = Self::interval(&media) {
+        if let Some(delay) = delay {
             self.pending = None;
             self.delay = delay;
             cx.waker().wake_by_ref();
@@ -137,16 +181,15 @@ where
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(super) mod tests {
     use std::{
+        assert_matches,
         sync::atomic::{AtomicU32, Ordering},
         task::Context,
     };
 
     use futures::task::noop_waker;
     use kithara_abr::{Abr, AbrController, AbrMode, AbrSettings, VariantIndex};
-    use kithara_download::Peer;
     use kithara_events::DeferredBus;
     use kithara_platform::{
-        CancelToken,
         sync::Arc,
         tokio::{sync::mpsc, task::yield_now},
     };
@@ -155,9 +198,9 @@ pub(super) mod tests {
 
     use super::*;
     use crate::{
-        handle::StreamPeer,
         peer::{HlsPeer, track::HlsTrackState},
         stream::HlsCoordEnv,
+        test_pools::TestPools,
         variant::{
             PlaylistTail, VariantParts,
             tests::{live_manifest, live_master, make_seg, test_ctx},
@@ -165,40 +208,38 @@ pub(super) mod tests {
     };
 
     pub(in crate::peer) fn live_coord(
-        ctx: &PlanCtx<crate::test_pools::TestPools>,
-    ) -> (
-        Arc<HlsCoord<crate::test_pools::TestPools>>,
-        KeyStore<crate::test_pools::TestPools>,
-    ) {
-        let media = live_manifest(0, 60, false);
-        let variant = VariantParts {
-            init: None,
-            segments: (0..60)
-                .map(|index| make_seg(index, 32, &ctx.scope))
-                .collect(),
-            codec: Some(AudioCodec::AacLc),
-            container: Some(ContainerFormat::Adts),
-        }
-        .into_variant(0, ctx, PlaylistTail::from(&media));
+        ctx: &PlanCtx<TestPools>,
+        counts: &[usize],
+    ) -> (Arc<HlsCoord<TestPools>>, KeyStore<TestPools>) {
+        let variants = counts
+            .iter()
+            .enumerate()
+            .map(|(index, &count)| {
+                let media = live_manifest(0, count, false);
+                let count = u32::try_from(count).expect("window size");
+                VariantParts {
+                    init: None,
+                    segments: (0..count)
+                        .map(|segment| make_seg(segment, 32, &ctx.scope))
+                        .collect(),
+                    codec: Some(AudioCodec::AacLc),
+                    container: Some(ContainerFormat::Adts),
+                }
+                .into_variant(index, ctx, PlaylistTail::from(&media))
+            })
+            .collect::<Vec<_>>();
         let writer = ActivityWriter::new();
-        let cancel = CancelToken::never();
-        let peer = Arc::new(HlsPeer::<crate::test_pools::TestPools>::new(
+        let cancel = kithara_test_utils::cancel_token();
+        let peer = Arc::new(HlsPeer::<TestPools>::new(
             writer.reader(),
             AbrMode::Auto(Some(VariantIndex::new(0))),
             cancel.clone(),
         ));
-        let abr_peer: Arc<dyn Abr> = peer.clone();
         let controller = AbrController::new(AbrSettings::builder().cancel(cancel.clone()).build());
-        let abr = controller.register(&abr_peer);
-        let download_peer: Arc<dyn Peer> = peer.clone();
-        let stream_peer = StreamPeer::register(
-            &ctx.config.downloader,
-            download_peer,
-            ctx.bus.clone(),
-            ctx.scope.clone(),
-        );
+        let abr = controller.register(&(peer.clone() as Arc<dyn Abr>));
+        let handle = ctx.config.downloader.register(peer.clone(), None);
         let keys = KeyStore::new(
-            stream_peer.peer_handle(),
+            handle,
             ctx.scope.clone(),
             ctx.bus.clone(),
             None,
@@ -218,9 +259,30 @@ pub(super) mod tests {
             writer,
             abr,
             peer.abr_state(),
-            Arc::from(vec![variant]),
+            variants.into(),
         ));
         (coord, keys)
+    }
+
+    async fn ready_refresh(
+        keys: KeyStore<TestPools>,
+        batch: RefreshBatch,
+    ) -> LiveRefresh<TestPools> {
+        let mut master = live_master();
+        master
+            .variants
+            .resize(batch.len(), master.variants[0].clone());
+        let pending = spawn(async move { Ok(batch) });
+        while !pending.is_finished() {
+            yield_now().await;
+        }
+        LiveRefresh {
+            loaders: vec![],
+            master,
+            keys,
+            pending: Some(pending),
+            delay: Duration::from_secs(1),
+        }
     }
 
     #[kithara::test(tokio)]
@@ -228,22 +290,10 @@ pub(super) mod tests {
     #[case::parked_at_old_end(true)]
     async fn refresh_reconciles_the_reader_before_retiring_the_window(#[case] parked_at_end: bool) {
         let ctx = test_ctx(4);
-        let (coord, keys) = live_coord(&ctx);
+        let (coord, keys) = live_coord(&ctx, &[60]);
         coord.set_position(if parked_at_end { 60 * 32 } else { 32 });
         let reader = Arc::new(AtomicU32::new(if parked_at_end { 59 } else { 0 }));
-        let refreshed = live_manifest(1, 60, false);
-        let pending = spawn(async move { Ok(vec![refreshed]) });
-        while !pending.is_finished() {
-            yield_now().await;
-        }
-        let master = live_master();
-        let refresh = LiveRefresh {
-            loaders: vec![],
-            master,
-            keys,
-            pending: Some(pending),
-            delay: Duration::from_secs(1),
-        };
+        let refresh = ready_refresh(keys, vec![(0, Ok(live_manifest(1, 60, false)))]).await;
         let (_tx, rx) = mpsc::unbounded_channel();
         let mut track = HlsTrackState::new(coord.clone(), reader.clone(), rx, Some(refresh));
         let waker = noop_waker();
@@ -258,5 +308,49 @@ pub(super) mod tests {
         let expected = if parked_at_end { 60 } else { 1 };
         assert_eq!(outcome.seg_at_reader, expected);
         assert_eq!(reader.load(Ordering::Acquire), expected);
+    }
+    #[kithara::test(tokio)]
+    async fn cancellation_releases_a_delayed_refresh() {
+        let ctx = test_ctx(2);
+        let (coord, keys) = live_coord(&ctx, &[60]);
+        let pending = LiveRefresh::request(
+            vec![],
+            keys,
+            Duration::from_secs(3600),
+            coord.cancel.clone(),
+        );
+        coord.cancel.cancel();
+        assert_matches!(
+            pending.await.expect("refresh task"),
+            Err(HlsError::Cancelled)
+        );
+    }
+
+    #[kithara::test(tokio)]
+    #[case::independent_window(false)]
+    #[case::inactive_failure(true)]
+    async fn inactive_refresh_is_independent_of_active_reader(#[case] failed: bool) {
+        let ctx = test_ctx(4);
+        let (coord, keys) = live_coord(&ctx, &[60, 3]);
+        coord.set_position(50 * 32);
+        let inactive = if failed {
+            Err(HlsError::PlaylistParse("inactive failure".into()))
+        } else {
+            Ok(live_manifest(1, 3, false))
+        };
+        let mut refresh = ready_refresh(
+            keys,
+            vec![(0, Ok(live_manifest(1, 60, false))), (1, inactive)],
+        )
+        .await;
+        assert!(matches!(
+            refresh.poll(&mut Context::from_waker(&noop_waker()), &coord, &ctx, 50),
+            Poll::Ready(Ok(_))
+        ));
+        assert!(coord.active().is_open_live());
+        assert_eq!(coord.variants[1].is_open_live(), !failed);
+        if !failed {
+            assert_eq!(coord.variants[1].segment_byte_offset(0), Some(0));
+        }
     }
 }

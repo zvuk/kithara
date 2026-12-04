@@ -453,8 +453,8 @@ where
         }))
     }
 
-    pub(in crate::variant) fn catalogue(&self) -> arc_swap::Guard<Arc<super::map::offsets::Frame>> {
-        self.layout.catalogue()
+    pub(in crate::variant) fn segments(&self) -> arc_swap::Guard<Arc<super::map::offsets::Frame>> {
+        self.layout.segments()
     }
 
     pub(crate) fn event_bus(&self) -> EventBus {
@@ -462,7 +462,7 @@ where
     }
 
     pub(crate) fn is_encrypted_segment(&self, segment_index: u32) -> bool {
-        self.catalogue()
+        self.segments()
             .segment(segment_index as usize)
             .is_some_and(|segment| matches!(segment.content(), SegmentContent::Encrypted(_)))
     }

@@ -90,7 +90,10 @@ impl FromWithParams<&[VariantStream], &[MediaPlaylist]> for PlaylistState {
                         SegmentState {
                             url,
                             duration: seg.duration,
-                            byte_range_len: seg.byte_range_len,
+                            byte_range_len: seg
+                                .byte_range
+                                .as_ref()
+                                .map(|range| range.end - range.start),
                         }
                     })
                     .collect();
@@ -284,24 +287,11 @@ mod tests {
     fn test_segment_byte_range_len_absent() {
         let state = PlaylistState::new(vec![make_variant(0, 3)]);
 
-        assert_eq!(
-            state
-                .segment(0, 0)
-                .and_then(|segment| segment.byte_range_len),
-            None
-        );
-        assert_eq!(
-            state
-                .segment(0, 2)
-                .and_then(|segment| segment.byte_range_len),
-            None
-        );
-        assert_eq!(
-            state
-                .segment(0, 3)
-                .and_then(|segment| segment.byte_range_len),
-            None
-        );
+        let segment = state.segment(0, 0).expect("segment");
+        assert_eq!(segment.byte_range_len, None);
+        let segment = state.segment(0, 2).expect("segment");
+        assert_eq!(segment.byte_range_len, None);
+        assert!(state.segment(0, 3).is_none());
     }
 
     #[kithara::test]
@@ -311,36 +301,20 @@ mod tests {
             [Some(200), Some(300), Some(400), Some(500)],
         )]);
 
-        assert_eq!(
-            state
-                .segment(0, 0)
-                .and_then(|segment| segment.byte_range_len),
-            Some(200)
-        );
-        assert_eq!(
-            state
-                .segment(0, 3)
-                .and_then(|segment| segment.byte_range_len),
-            Some(500)
-        );
+        let segment = state.segment(0, 0).expect("segment");
+        assert_eq!(segment.byte_range_len, Some(200));
+        let segment = state.segment(0, 3).expect("segment");
+        assert_eq!(segment.byte_range_len, Some(500));
     }
 
     #[kithara::test]
     fn test_mixed_byte_ranges_do_not_mint_complete_segment_sizes() {
         let state = PlaylistState::new(vec![make_variant_with_byte_ranges(0, [Some(200), None])]);
 
-        assert_eq!(
-            state
-                .segment(0, 0)
-                .and_then(|segment| segment.byte_range_len),
-            Some(200)
-        );
-        assert_eq!(
-            state
-                .segment(0, 1)
-                .and_then(|segment| segment.byte_range_len),
-            None
-        );
+        let segment = state.segment(0, 0).expect("segment");
+        assert_eq!(segment.byte_range_len, Some(200));
+        let segment = state.segment(0, 1).expect("segment");
+        assert_eq!(segment.byte_range_len, None);
     }
 
     #[kithara::test]
@@ -351,22 +325,11 @@ mod tests {
 
     #[kithara::test]
     fn a_live_playlist_window_is_not_the_track_duration() {
-        let url = test_url("https://example.com/radio.m3u8");
-        let master = crate::parse_master_playlist(
-            b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=140800,CODECS=\"mp4a.40.2\"\nradio.m3u8\n",
-        )
-        .expect("radio master");
-        let playlist = crate::parse_media_playlist(
-            url,
-            b"#EXTM3U\n#EXT-X-TARGETDURATION:7\n#EXT-X-MEDIA-SEQUENCE:3945697\n\
-              #EXTINF:7.040,\nhigh3945698.adts\n#EXTINF:7.040,\nhigh3945699.adts\n",
-        )
-        .expect("open radio window");
-        let state = PlaylistState::build(&master.variants[..], &[playlist][..]);
+        let master = crate::variant::tests::live_master();
+        let media = crate::variant::tests::live_manifest(0, 2, false);
         assert_eq!(
-            state.track_duration(),
-            None,
-            "only ENDLIST closes a live timeline"
+            PlaylistState::build(&master.variants, &[media]).track_duration(),
+            None
         );
     }
 
@@ -394,14 +357,14 @@ mod tests {
                     uri: "segment-0.m4s".to_string(),
                     duration: Duration::from_secs(4),
                     key: None,
-                    byte_range_len: None,
+                    byte_range: None,
                 },
                 MediaSegment {
                     sequence: 1,
                     uri: "segment-1.m4s".to_string(),
                     duration: Duration::from_secs(4),
                     key: None,
-                    byte_range_len: None,
+                    byte_range: None,
                 },
             ],
             init_segment: Some(InitSegment {
@@ -439,11 +402,7 @@ mod tests {
             "init URL should contain init.mp4, got: {init}"
         );
 
-        assert_eq!(
-            state
-                .segment(0, 0)
-                .and_then(|segment| segment.byte_range_len),
-            None
-        );
+        let segment = state.segment(0, 0).expect("segment");
+        assert_eq!(segment.byte_range_len, None);
     }
 }

@@ -224,7 +224,7 @@ where
                 !segment.size().is_exact() && matches!(segment.content(), SegmentContent::Plain)
             }),
             SizeDemand::Segment(idx) => {
-                self.catalogue()
+                self.segments()
                     .segment(idx as usize)
                     .is_some_and(|segment| {
                         !segment.size().is_exact()
@@ -237,7 +237,7 @@ where
     fn size_probe_url(&self, demand: SizeDemand) -> Option<Url> {
         match demand {
             SizeDemand::Init => Some(self.resources.init.as_ref()?.url().clone()),
-            SizeDemand::Segment(idx) => Some(self.catalogue().segment(idx as usize)?.url().clone()),
+            SizeDemand::Segment(idx) => Some(self.segments().segment(idx as usize)?.url().clone()),
         }
     }
 
@@ -262,7 +262,7 @@ where
                 .filter(|segment| matches!(segment.content(), SegmentContent::Plain))
                 .is_some_and(|segment| segment.set_resolved_size(len)),
             SizeDemand::Segment(idx) => self
-                .catalogue()
+                .segments()
                 .segment(idx as usize)
                 .filter(|segment| matches!(segment.content(), SegmentContent::Plain))
                 .is_some_and(|segment| {

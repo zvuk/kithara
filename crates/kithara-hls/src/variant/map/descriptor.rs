@@ -1,9 +1,9 @@
-use std::{io::Error as IoError, ops::Range};
+use std::{io::Error as IoError, ops::Range, task::Poll};
 
 use kithara_bufpool::HasPool;
 use kithara_platform::time::Duration;
 use kithara_stream::{
-    SegmentDescriptor, SourceError, StreamError, StreamResult, needs_exact_byte_sizes,
+    ByteMap, SegmentDescriptor, SourceError, StreamError, StreamResult, needs_exact_byte_sizes,
 };
 use kithara_test_utils::kithara;
 
@@ -21,8 +21,8 @@ where
     /// fetch plan that must carry the init + first media bytes needed by a
     /// decoder recreate.
     pub(crate) fn demand_segment_at_offset(&self, byte_offset: u64) -> Option<u32> {
-        if self.init_descriptor_at(byte_offset).is_some() && !self.catalogue().is_empty() {
-            return Some(self.catalogue().first_segment());
+        if self.init_descriptor_at(byte_offset).is_some() && !self.segments().is_empty() {
+            return Some(self.segments().first_segment());
         }
         self.find_at_offset(byte_offset).map(|(idx, _, _)| idx)
     }
@@ -38,7 +38,7 @@ where
         idx: usize,
         alias: Option<AliasSnapshot>,
     ) -> Option<SegmentDescriptor> {
-        let catalogue = self.catalogue();
+        let catalogue = self.segments();
         let entry = catalogue.segment(idx)?.as_media()?;
         let seg_idx_u32 = u32::try_from(idx).ok()?;
         let byte_offset = match alias {
@@ -47,7 +47,7 @@ where
                     || (seg_idx_u32 > alias.segment
                         && !needs_exact_byte_sizes(self.profile.codec, self.profile.container)) =>
             {
-                let catalogue = self.catalogue();
+                let catalogue = self.segments();
                 let prefix = catalogue.segment_range(usize::try_from(alias.segment).ok()?..idx)?;
                 prefix.iter().try_fold(alias.anchor, |offset, segment| {
                     offset.checked_add(segment.len())
@@ -78,12 +78,12 @@ where
             return self.descriptor(usize::try_from(idx).ok()? + usize::from(offset < byte));
         }
         let mut idx = self.layout.bisect_left(byte);
-        self.catalogue().segment(idx)?;
+        self.segments().segment(idx)?;
         let off = self.layout.natural_offset(idx)?;
         if off < byte {
             idx += 1;
         }
-        self.catalogue().segment(idx)?;
+        self.segments().segment(idx)?;
         self.descriptor(idx)
     }
 
@@ -95,7 +95,7 @@ where
 
     fn descriptor_at_byte_published(&self, byte: u64) -> Option<SegmentDescriptor> {
         let (idx, off, size) = self.find_at_offset(byte)?;
-        let catalogue = self.catalogue();
+        let catalogue = self.segments();
         let entry = catalogue.segment(idx as usize)?.as_media()?;
         Some(
             SegmentDescriptor::builder()
@@ -114,7 +114,7 @@ where
             .try_published(|| self.descriptor(self.index_at_time(t)?))
     }
 
-    /// Header byte range for format-change resync — alias for
+    /// Header byte range for format-change resync; delegates to
     /// [`Self::header_byte_range`] under the `Source` trait's name.
     pub(crate) fn format_change_segment_range(&self) -> StreamResult<Range<u64>> {
         self.header_byte_range()
@@ -125,7 +125,7 @@ where
     ///
     /// Fresh layouts expose retained headers; shifted or partial layouts cannot.
     pub(crate) fn header_byte_range(&self) -> StreamResult<Range<u64>> {
-        let catalogue = self.catalogue();
+        let catalogue = self.segments();
         if !catalogue.header_is_addressable() {
             return Err(StreamError::Source(SourceError::FormatChangeNotApplicable));
         }
@@ -150,7 +150,7 @@ where
     /// addressable* init range. Retirement preserves the init; reads/`contains` use its resource.
     /// [`Segment`] ([`Self::init_read_at`] / [`Self::init_contains`]).
     pub(crate) fn init_descriptor_at(&self, byte_offset: u64) -> Option<Range<u64>> {
-        if !self.catalogue().header_is_addressable() || !self.has_init() {
+        if !self.segments().header_is_addressable() || !self.has_init() {
             return None;
         }
         let range = self.init_byte_range();
@@ -158,5 +158,40 @@ where
             return None;
         }
         Some(range)
+    }
+}
+
+impl<S> ByteMap for HlsVariant<S>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    fn segment_at_index(&self, index: u32) -> Option<SegmentDescriptor> {
+        self.layout.published(|| self.descriptor(index as usize))
+    }
+    fn segment_at_byte(&self, byte: u64) -> Option<SegmentDescriptor> {
+        self.layout.published(|| self.descriptor_at_byte(byte))
+    }
+    fn segment_at_time(&self, time: Duration) -> Option<SegmentDescriptor> {
+        self.layout.published(|| self.descriptor_at_time(time))
+    }
+    fn segment_after_byte(&self, byte: u64) -> Option<SegmentDescriptor> {
+        self.layout.published(|| self.descriptor_after_byte(byte))
+    }
+    fn poll_segment_at_byte(&self, byte: u64) -> Poll<Option<SegmentDescriptor>> {
+        self.layout.poll_published(|| self.descriptor_at_byte(byte))
+    }
+    fn poll_segment_at_time(&self, time: Duration) -> Poll<Option<SegmentDescriptor>> {
+        self.layout.poll_published(|| self.descriptor_at_time(time))
+    }
+
+    delegate::delegate! {
+        to self {
+            #[call(init_byte_range)]
+            fn init_segment_range(&self) -> Range<u64>;
+            #[call(stream_len)]
+            fn len(&self) -> Option<u64>;
+            #[call(known_segment_count)]
+            fn segment_count(&self) -> Option<u32>;
+        }
     }
 }

@@ -1,4 +1,8 @@
-use std::ops::Range;
+use std::{
+    ops::Range,
+    sync::atomic::{AtomicBool, Ordering},
+    task::Poll,
+};
 
 use kithara_platform::{sync::Arc, time::Duration};
 use kithara_stream::{ByteMap, SegmentDescriptor};
@@ -8,6 +12,7 @@ use kithara_test_utils::kithara;
 pub(crate) struct FakeSegmented {
     pub(crate) segments: Arc<Vec<SegmentDescriptor>>,
     init_range: Range<u64>,
+    pub(crate) publishing: Arc<AtomicBool>,
 }
 
 impl FakeSegmented {
@@ -47,6 +52,14 @@ impl ByteMap for FakeSegmented {
             }
         }
         None
+    }
+
+    fn poll_segment_at_byte(&self, byte: u64) -> Poll<Option<SegmentDescriptor>> {
+        if self.publishing.load(Ordering::Acquire) {
+            Poll::Pending
+        } else {
+            Poll::Ready(self.segment_at_byte(byte))
+        }
     }
 
     fn segment_at_index(&self, segment_index: u32) -> Option<SegmentDescriptor> {
@@ -140,6 +153,7 @@ pub(crate) fn build_test_layout(
         FakeSegmented {
             init_range: 0..init_len,
             segments: Arc::new(descs),
+            publishing: Arc::default(),
         },
     )
 }

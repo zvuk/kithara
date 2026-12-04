@@ -63,6 +63,7 @@ where
         self.waker = Some(cx.waker().clone());
         let coord = Arc::clone(&self.coord);
         if coord.cancel.is_cancelled() {
+            self.refresh = None;
             return None;
         }
         let ctx = self.plan_ctx();
@@ -156,7 +157,7 @@ mod tests {
     #[kithara::test(tokio)]
     async fn changed_live_variant_probes_the_first_retained_header() {
         let ctx = test_ctx(4);
-        let (coord, _keys) = live_coord(&ctx);
+        let (coord, keys) = live_coord(&ctx, &[60]);
         let variant = coord.active();
         let master = live_master();
         variant
@@ -165,7 +166,7 @@ mod tests {
                 &master.variants[0],
                 &vec![None; 60],
                 &ctx,
-                2,
+                Some(2),
             )
             .expect("retire first segment");
         assert_eq!(variant.segment_byte_offset(0), None);
@@ -185,5 +186,16 @@ mod tests {
         let commands = coord.dispatch_active(&ctx, 1);
         assert_eq!(commands.len(), 1);
         assert_eq!(commands[0].url().path(), "/seg1.m4s");
+        track.refresh = LiveRefresh::new(vec![], master, keys, &[live_manifest(2, 60, false)]);
+        track
+            .reconcile(&mut Context::from_waker(&noop_waker()))
+            .expect("delayed refresh");
+        coord.cancel.cancel();
+        assert!(
+            track
+                .reconcile(&mut Context::from_waker(&noop_waker()))
+                .is_none()
+        );
+        assert!(track.refresh.is_none());
     }
 }

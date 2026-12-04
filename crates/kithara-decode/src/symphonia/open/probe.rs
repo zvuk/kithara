@@ -234,6 +234,10 @@ mod tests {
 
     use kithara_test_fixtures::assets::signal_aac_saw_1s;
     use kithara_test_utils::kithara;
+    use symphonia_core::{
+        formats::{SeekMode, SeekTo},
+        units::Timestamp,
+    };
 
     use super::*;
 
@@ -244,12 +248,7 @@ mod tests {
 
     impl Read for RetainedInput {
         fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-            if self.bytes.position() < self.start {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "retired prefix read",
-                ));
-            }
+            assert!(self.bytes.position() >= self.start, "retired prefix read");
             self.bytes.read(out)
         }
     }
@@ -257,12 +256,7 @@ mod tests {
     impl Seek for RetainedInput {
         fn seek(&mut self, target: SeekFrom) -> io::Result<u64> {
             let position = self.bytes.seek(target)?;
-            if position < self.start {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "retired prefix seek",
-                ));
-            }
+            assert!(position >= self.start, "retired prefix seek");
             Ok(position)
         }
     }
@@ -277,22 +271,9 @@ mod tests {
             | (usize::from(bytes[4]) << 3)
             | usize::from(bytes[5] >> 5);
         let frame = &bytes[..length];
-        let size = u32::try_from(length).expect("frame length");
         let mut encoded = vec![0xaa; usize::try_from(origin).expect("origin")];
         encoded.extend_from_slice(frame);
-        encoded.extend_from_slice(&[
-            b'I',
-            b'D',
-            b'3',
-            3,
-            0,
-            0,
-            ((size >> 21) & 127) as u8,
-            ((size >> 14) & 127) as u8,
-            ((size >> 7) & 127) as u8,
-            (size & 127) as u8,
-        ]);
-        encoded.extend_from_slice(frame);
+        encoded.extend_from_slice(b"ID3\x03\0\0\0\0\0\x08\xff\xf1P\x80\x01\x1f\xfc\0");
         encoded.extend_from_slice(frame);
         let mut bytes = Cursor::new(encoded);
         bytes.set_position(origin);
@@ -307,22 +288,20 @@ mod tests {
         )
         .expect("retained ADTS reader");
         assert!(opened.byte_pos_handle.load(Ordering::Acquire) >= origin);
+        let reader = &mut opened.format_reader;
         for _ in 0..2 {
-            assert!(
-                opened
-                    .format_reader
-                    .next_packet()
-                    .expect("audio access unit")
-                    .is_some()
-            );
+            assert!(reader.next_packet().expect("audio access unit").is_some());
         }
-        assert!(
-            opened
-                .format_reader
-                .next_packet()
-                .expect("natural end")
-                .is_none(),
-            "AAC-looking bytes inside ID3 are not an audio access unit"
-        );
+        assert!(reader.next_packet().expect("natural end").is_none());
+        reader
+            .seek(
+                SeekMode::Accurate,
+                SeekTo::Timestamp {
+                    ts: Timestamp::ZERO,
+                    track_id: 0,
+                },
+            )
+            .expect("seek logical audio origin");
+        assert!(reader.next_packet().expect("first frame again").is_some());
     }
 }

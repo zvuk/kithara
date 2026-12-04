@@ -63,7 +63,6 @@ struct StubDemuxer {
     held: Vec<u8>,
     next: Vec<StubOutcome>,
     seek: Vec<DemuxSeekOutcome>,
-    metadata: Option<crate::demuxer::PacketMetadata>,
 }
 
 impl StubDemuxer {
@@ -75,7 +74,6 @@ impl StubDemuxer {
         Self {
             next,
             seek,
-            metadata: Some(crate::demuxer::PacketMetadata::default()),
             track: empty_track(),
             held: zero_packet.to_vec(),
         }
@@ -83,10 +81,6 @@ impl StubDemuxer {
 }
 
 impl Demuxer for StubDemuxer {
-    fn packet_metadata(&mut self) -> Option<crate::demuxer::PacketMetadata> {
-        self.metadata
-    }
-
     fn duration(&self) -> Option<crate::DecoderDuration> {
         None
     }
@@ -149,43 +143,6 @@ fn build(
             ..DecoderRuntime::for_test()
         },
     )
-}
-
-#[kithara::test]
-fn unpublished_packet_metadata_retains_pcm(trim_silence: Vec<f32>, zero_packet: &'static [u8]) {
-    let mut demuxer = StubDemuxer::with_outcomes(
-        zero_packet,
-        vec![StubOutcome::Frame {
-            pts: Duration::ZERO,
-            duration: Duration::from_micros(23),
-        }],
-        Vec::new(),
-    );
-    demuxer.metadata = None;
-    let mut decoder = build(&trim_silence, demuxer, Arc::default());
-    for _ in 0..2 {
-        decoder.prepare_next_chunk();
-        assert!(matches!(
-            decoder.next_chunk_prepared().expect("publication pending"),
-            DecoderChunkOutcome::Pending(PendingReason::Retry)
-        ));
-        assert_eq!(decoder.demuxer.next.len(), 1, "unconsumed packet");
-    }
-    decoder.demuxer.metadata = Some(crate::demuxer::PacketMetadata {
-        segment_index: Some(7),
-        variant_index: Some(3),
-        source_bytes: 0,
-    });
-    let DecoderChunkOutcome::Chunk(chunk) = decoder.next_chunk().expect("published PCM") else {
-        panic!("retained packet must decode");
-    };
-    assert_eq!(
-        (chunk.meta.segment_index, chunk.meta.variant_index),
-        (Some(7), Some(3))
-    );
-    assert_eq!(chunk.meta.timestamp, Duration::ZERO);
-    assert_eq!(chunk.samples.as_ref(), &trim_silence[..2]);
-    assert!(decoder.demuxer.next.is_empty());
 }
 
 #[kithara::test]

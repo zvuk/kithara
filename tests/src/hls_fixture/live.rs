@@ -1,10 +1,22 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use axum::{Router, routing::get};
-use kithara::{platform::sync::Arc, stream::ContainerFormat};
+use kithara::{
+    assets::{AssetStore, StorageBackend},
+    audio::AudioDecoderConfig,
+    bufpool::PoolRegion,
+    decode::{DecoderBackend, GaplessMode},
+    download::{Downloader, DownloaderConfig},
+    net::{HttpClient, NetOptions},
+    platform::{CancelToken, sync::Arc},
+    play::{ResourceConfig, ResourceSrc},
+    stream::ContainerFormat,
+};
 use kithara_test_fixtures::assets::{signal_aac_saw_1s, signal_mpegts_aac_saw_1s};
 use kithara_test_utils::TestHttpServer;
 use url::Url;
+
+use crate::bufpool_ext::TestPools;
 
 /// A controlled sliding AAC window whose media URLs always advance.
 pub struct LiveRadio {
@@ -62,6 +74,36 @@ impl LiveRadio {
             first,
             served,
         }
+    }
+
+    pub fn resource_config(
+        &self,
+        backend: DecoderBackend,
+        pools: PoolRegion<TestPools>,
+    ) -> ResourceConfig<TestPools> {
+        let downloader = Downloader::new(
+            DownloaderConfig::for_client(HttpClient::new(
+                NetOptions::default(),
+                pools.clone(),
+                CancelToken::never(),
+            ))
+            .runtime(kithara::platform::tokio::runtime::Handle::current())
+            .build(),
+        );
+        ResourceConfig::for_src(ResourceSrc::Url(self.url()))
+            .store(
+                AssetStore::builder(pools)
+                    .backend(StorageBackend::Memory)
+                    .build(),
+            )
+            .downloader(downloader)
+            .decoder(
+                AudioDecoderConfig::builder()
+                    .backend(backend)
+                    .gapless_mode(GaplessMode::Disabled)
+                    .build(),
+            )
+            .build()
     }
 
     pub fn url(&self) -> Url {

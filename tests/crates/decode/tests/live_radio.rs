@@ -1,14 +1,8 @@
 use ::kithara::{
-    assets::{AssetStore, StorageBackend},
-    audio::{AudioDecoderConfig, ReadOutcome},
-    decode::{DecoderBackend, GaplessMode},
-    download::{Downloader, DownloaderConfig},
-    net::{HttpClient, NetOptions},
-    platform::{
-        CancelToken,
-        time::{self, Duration},
-    },
-    play::{Resource, ResourceConfig, ResourceSrc},
+    audio::ReadOutcome,
+    decode::DecoderBackend,
+    platform::time::{self, Duration},
+    play::Resource,
     stream::ContainerFormat,
     worker::Wake,
 };
@@ -25,30 +19,7 @@ async fn radio_keeps_producing_pcm_after_the_first_live_window(
 ) {
     let radio = LiveRadio::new(false, container).await;
     let pools = pools();
-    let downloader = Downloader::new(
-        DownloaderConfig::for_client(HttpClient::new(
-            NetOptions::default(),
-            pools.clone(),
-            CancelToken::never(),
-        ))
-        .runtime(::kithara::platform::tokio::runtime::Handle::current())
-        .build(),
-    );
-    let config: ResourceConfig<kithara_integration_tests::bufpool_ext::TestPools> =
-        ResourceConfig::for_src(ResourceSrc::parse(radio.url().as_str()).expect("URL"))
-            .store(
-                AssetStore::builder(pools.clone())
-                    .backend(StorageBackend::Memory)
-                    .build(),
-            )
-            .downloader(downloader)
-            .decoder(
-                AudioDecoderConfig::builder()
-                    .backend(backend)
-                    .gapless_mode(GaplessMode::Disabled)
-                    .build(),
-            )
-            .build();
+    let config = radio.resource_config(backend, pools.clone());
     let mut resource = Resource::open(config, Wake::default(), pools)
         .await
         .expect("live radio resource");

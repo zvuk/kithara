@@ -1,10 +1,10 @@
-use std::ops::Range;
+use std::{ops::Range, task::Poll};
 
 use kithara_platform::time::Duration;
 
 use crate::{SegmentDescriptor, SourceSeekAnchor, StreamResult};
 
-/// Segment-table view exposed by segmented sources (HLS, fragmented
+/// Published segment-table view exposed by segmented sources (HLS, fragmented
 /// file-mp4).
 ///
 /// Carries the segment metadata that segment-aware decoders need to
@@ -13,6 +13,7 @@ use crate::{SegmentDescriptor, SourceSeekAnchor, StreamResult};
 /// `len`. Has no I/O surface: the byte cursor is the decoder's
 /// `Read + Seek` handle, queried independently. Sources that aren't
 /// segment-aware return `None` from [`crate::Source::byte_map`].
+/// Segment lookups may wait for publication; real-time callers use the `poll_` methods.
 pub trait ByteMap: Send + Sync + 'static {
     /// Resolve `position` to a source-specific seek anchor (segment
     /// boundary + byte offset). Non-segmented / non-anchoring layouts
@@ -52,6 +53,15 @@ pub trait ByteMap: Send + Sync + 'static {
     /// keeps non-segmented sources transparent.
     fn segment_at_byte(&self, _byte_offset: u64) -> Option<SegmentDescriptor> {
         None
+    }
+
+    /// Nonblocking lookup: pending publication differs from a published absent mapping.
+    fn poll_segment_at_byte(&self, byte: u64) -> Poll<Option<SegmentDescriptor>> {
+        Poll::Ready(self.segment_at_byte(byte))
+    }
+
+    fn poll_segment_at_time(&self, time: Duration) -> Poll<Option<SegmentDescriptor>> {
+        Poll::Ready(self.segment_at_time(time))
     }
 
     /// Descriptor for the segment at `segment_index` in the current

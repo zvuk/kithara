@@ -39,27 +39,21 @@ where
     if matches!(
         codec,
         AudioCodec::AacLc | AudioCodec::AacHe | AudioCodec::AacHeV2
-    ) && container == Some(ContainerFormat::MpegTs)
-    {
+    ) && matches!(
+        container,
+        Some(ContainerFormat::MpegTs | ContainerFormat::Adts)
+    ) {
         let target_output_rate = decoder_embedded_target_output_rate(&config);
         let gapless = config.gapless;
-        return super::super::transport::build_transport_decoder(source, config, |track| {
+        let open_codec = |track: &crate::demuxer::TrackInfo| {
             let track = super::super::adts::track_with_profile(track, codec)?;
             AppleCodec::open_with_config(&track, gapless, target_output_rate)
-        });
-    }
-
-    if matches!(
-        codec,
-        AudioCodec::AacLc | AudioCodec::AacHe | AudioCodec::AacHeV2
-    ) && container == Some(ContainerFormat::Adts)
-    {
-        let target_output_rate = decoder_embedded_target_output_rate(&config);
-        let gapless = config.gapless;
-        return super::super::adts::build_adts_decoder(source, config, |track| {
-            let track = super::super::adts::track_with_profile(track, codec)?;
-            AppleCodec::open_with_config(&track, gapless, target_output_rate)
-        });
+        };
+        return if container == Some(ContainerFormat::MpegTs) {
+            super::super::transport::build_transport_decoder(source, config, open_codec)
+        } else {
+            super::super::adts::build_adts_decoder(source, config, open_codec)
+        };
     }
 
     if should_use_segment_aware(codec, container, &config)
