@@ -26,6 +26,7 @@ pub(super) struct Gitlab<'a> {
 pub(super) enum Registration {
     Control,
     Device,
+    Measurement,
 }
 
 impl Registration {
@@ -33,6 +34,7 @@ impl Registration {
         match self {
             Self::Control => consts::MAC_CONTROL_RUNNER,
             Self::Device => consts::MAC_DEVICE_RUNNER,
+            Self::Measurement => consts::MAC_MEASURE_RUNNER,
         }
     }
 
@@ -40,6 +42,7 @@ impl Registration {
         match self {
             Self::Control => consts::MAC_CONTROL_TAG,
             Self::Device => consts::MAC_DEVICE_TAG,
+            Self::Measurement => consts::MAC_MEASURE_TAG,
         }
     }
 
@@ -47,6 +50,7 @@ impl Registration {
         match self {
             Self::Control => consts::MAC_CONTROL_DESCRIPTION,
             Self::Device => consts::MAC_DEVICE_DESCRIPTION,
+            Self::Measurement => consts::MAC_MEASURE_DESCRIPTION,
         }
     }
 
@@ -54,7 +58,12 @@ impl Registration {
         match self {
             Self::Control => "control",
             Self::Device => "device",
+            Self::Measurement => "measurement",
         }
+    }
+
+    const fn starts_paused(self) -> bool {
+        matches!(self, Self::Measurement)
     }
 }
 
@@ -85,6 +94,7 @@ struct Runner {
     run_untagged: bool,
     runner_type: String,
     projects: Vec<AssignedProject>,
+    paused: bool,
 }
 
 /// Leaves a token GitLab accepts in `root`, issuing a registration only when
@@ -154,6 +164,10 @@ pub(super) fn enrol(root: &Path, gitlab: &Gitlab<'_>, registration: Registration
             && matches!(runner.projects.as_slice(), [assigned] if assigned.id == project_id),
         "the {label} runner must belong only to project {project_id}"
     );
+    ensure!(
+        !registration.starts_paused() || runner.paused,
+        "the measurement runner must be paused outside an admission window"
+    );
     Ok(())
 }
 
@@ -187,6 +201,14 @@ fn issue(client: &Client, gitlab: &Gitlab<'_>, registration: Registration) -> Re
                 ("run_untagged", "false"),
                 ("locked", "true"),
                 ("access_level", "not_protected"),
+                (
+                    "paused",
+                    if registration.starts_paused() {
+                        "true"
+                    } else {
+                        "false"
+                    },
+                ),
             ])
             .send()
             .with_context(|| format!("issuing the {label} runner"))?,
@@ -272,8 +294,64 @@ mod tests {
             "tag_list": [registration.tag()],
             "run_untagged": false,
             "runner_type": "project_type",
-            "projects": [{"id": 42}]
+            "projects": [{"id": 42}],
+            "paused": matches!(registration, Registration::Measurement)
         })
+    }
+
+    #[test]
+    fn an_unpaused_measurement_registration_is_not_silently_reconfigured() {
+        for existing in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            if existing {
+                write_secure(
+                    &directory.path().join("runner-macos-measured.token"),
+                    "glrt-measure",
+                )
+                .unwrap();
+            }
+            let mut details = properties(Registration::Measurement);
+            details["paused"] = false.into();
+            let (api, seen) = gitlab(vec![
+                (
+                    "/personal_access_tokens/self",
+                    200,
+                    r#"{"scopes":["create_runner"]}"#.into(),
+                ),
+                (
+                    "/user/runners",
+                    201,
+                    r#"{"id":7,"token":"glrt-measure"}"#.into(),
+                ),
+                ("/runners/verify", 200, r#"{"id":7}"#.into()),
+                ("/runners/7", 200, details.to_string()),
+            ]);
+            let error = enrol(
+                directory.path(),
+                &Gitlab {
+                    api: &api,
+                    project: Some("42"),
+                    token: Some("glpat-fixture"),
+                },
+                Registration::Measurement,
+            )
+            .unwrap_err();
+            assert!(format!("{error:#}").contains("must be paused outside an admission window"));
+            let expected = if existing {
+                vec!["POST /runners/verify", "GET /runners/7"]
+            } else {
+                vec![
+                    "GET /personal_access_tokens/self",
+                    "POST /user/runners",
+                    "GET /runners/7",
+                ]
+            };
+            assert_eq!(paths(&seen), expected);
+            assert_eq!(
+                read_token(directory.path(), "macos-measured").unwrap(),
+                "glrt-measure"
+            );
+        }
     }
 
     #[test]
@@ -336,7 +414,11 @@ mod tests {
 
     #[test]
     fn a_missing_token_is_issued_once_under_its_service_tag_alone() {
-        for registration in [Registration::Control, Registration::Device] {
+        for registration in [
+            Registration::Control,
+            Registration::Device,
+            Registration::Measurement,
+        ] {
             let directory = tempfile::tempdir().expect("temporary directory");
             let (api, seen) = gitlab(vec![
                 (
@@ -386,6 +468,14 @@ mod tests {
                 ("project_id", "42"),
                 ("tag_list", registration.tag()),
                 ("run_untagged", "false"),
+                (
+                    "paused",
+                    if matches!(registration, Registration::Measurement) {
+                        "true"
+                    } else {
+                        "false"
+                    },
+                ),
             ] {
                 assert!(
                     fields
@@ -399,7 +489,11 @@ mod tests {
 
     #[test]
     fn wrong_runner_properties_stop_provisioning_without_reissuing_or_retagging() {
-        for registration in [Registration::Control, Registration::Device] {
+        for registration in [
+            Registration::Control,
+            Registration::Device,
+            Registration::Measurement,
+        ] {
             for (field, value) in [
                 ("tag_list", serde_json::json!(["kithara-macos"])),
                 (

@@ -84,12 +84,13 @@ registration protected. Cargo and nextest share the per-job budget
 Before first enabling the device process, gracefully drain and unload the old
 general runner. Let active jobs finish before activating the new processes.
 
-Control jobs build nothing and use `control.toml` (`concurrent = 1`, tag
-`kithara-macos-control`). Provisioning issues absent `runner-macos-control.token`
-and `runner-apple-device.token` files with `GITLAB_TOKEN` (`create_runner` scope).
-It requires metadata-read access and `CI_PROJECT_ID` to verify exact tags,
-untagged-job policy and project ownership. Drift fails without retagging or
-reissuing. Health monitors general, control and device processes.
+Control jobs build nothing: `control.toml`, one job, tag `kithara-macos-control`.
+Provisioning issues control, device and measurement tokens with `GITLAB_TOKEN`
+(`create_runner` scope). Metadata-read access and `CI_PROJECT_ID` verify exact
+tags, untagged policy and project ownership; drift fails without retagging or
+reissuing. `measured.toml` takes one job with tag `kithara-macos-measured`, issued
+paused; provisioning rejects unpaused measurement runners. Health monitors all
+four processes.
 
 Control and periodic agents run `shared-bin/kithara-ci`; `host:replace-binary`
 updates it after relevant main merges. Native Apple and dependency-audit jobs

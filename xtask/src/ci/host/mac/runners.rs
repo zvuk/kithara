@@ -30,19 +30,21 @@ enum LaunchdServiceState {
 impl<'a> RunnerManager<'a> {
     const LEGACY_MACOS_RUNNER_LABEL: &'static str = "com.zvuk.kithara-ci.macos-runner";
     /// Every CI user agent `activate` (re)loads, by the name in its label.
-    const AGENTS: [&'static str; 5] = [
+    const AGENTS: [&'static str; 6] = [
         "cleanup",
         "health",
         "gitlab-runner",
         "gitlab-runner-control",
         "gitlab-runner-device",
+        "gitlab-runner-measured",
     ];
     /// Runner agents that automatically reload their configuration and
     /// only require a launchd restart when their `.plist` definition changes.
-    const RUNNER_AGENTS: [&'static str; 3] = [
+    const RUNNER_AGENTS: [&'static str; 4] = [
         "gitlab-runner",
         "gitlab-runner-control",
         "gitlab-runner-device",
+        "gitlab-runner-measured",
     ];
     /// Longest timeout among jobs admitted by Mac runners (`release:publish`, 240m).
     const MAX_RUNNER_JOB_TIMEOUT_SECS: u64 = 240 * 60;
@@ -144,8 +146,17 @@ impl<'a> RunnerManager<'a> {
             &runner_root.join("device.toml"),
             &self.device_config(&tokens.device)?,
         )?;
+        write_secure(
+            &runner_root.join("measured.toml"),
+            &self.measurement_config(&tokens.measurement)?,
+        )?;
         let changed = self.install_runner_agents(&home)?;
-        for config in ["config.toml", "control.toml", "device.toml"] {
+        for config in [
+            "config.toml",
+            "control.toml",
+            "device.toml",
+            "measured.toml",
+        ] {
             let mut command = self.verify_command(&runner_root.join(config))?;
             self.process
                 .run_command(&mut command, "verify GitLab runners")?;
@@ -440,6 +451,10 @@ impl<'a> RunnerManager<'a> {
         self.shell_config(1, [(consts::MAC_DEVICE_DESCRIPTION.to_owned(), token, 1)])
     }
 
+    fn measurement_config(&self, token: &str) -> Result<String> {
+        self.shell_config(1, [(consts::MAC_MEASURE_DESCRIPTION.to_owned(), token, 1)])
+    }
+
     fn shell_config<'b>(
         &self,
         concurrency: usize,
@@ -555,6 +570,7 @@ impl<'a> RunnerManager<'a> {
         for registration in [
             control::Registration::Control,
             control::Registration::Device,
+            control::Registration::Measurement,
         ] {
             control::enrol(
                 &self.ci_home().join(".config/kithara-ci"),
@@ -585,6 +601,7 @@ impl<'a> RunnerManager<'a> {
             ("gitlab-runner", "config.toml"),
             ("gitlab-runner-control", "control.toml"),
             ("gitlab-runner-device", "device.toml"),
+            ("gitlab-runner-measured", "measured.toml"),
         ]
         .map(|(name, config)| {
             (
@@ -711,6 +728,7 @@ pub(super) struct Tokens {
     android: String,
     release: String,
     device: String,
+    measurement: String,
 }
 
 impl Tokens {
@@ -724,6 +742,7 @@ impl Tokens {
             android: read_token(root, "android")?,
             release: read_token(root, "release")?,
             device: read_token(root, consts::MAC_DEVICE_RUNNER)?,
+            measurement: read_token(root, consts::MAC_MEASURE_RUNNER)?,
         })
     }
 }
@@ -922,6 +941,7 @@ mod tests {
             android: "glrt-android".into(),
             release: "glrt-release".into(),
             device: "glrt-device".into(),
+            measurement: "glrt-measurement".into(),
         }
     }
 
@@ -929,6 +949,7 @@ mod tests {
         [
             manager.runner_config(tokens).unwrap(),
             manager.device_config(&tokens.device).unwrap(),
+            manager.measurement_config(&tokens.measurement).unwrap(),
         ]
         .into_iter()
         .flat_map(|text| {
@@ -936,6 +957,37 @@ mod tests {
             value["runners"].as_array().unwrap().clone()
         })
         .collect()
+    }
+
+    #[test]
+    fn the_measurement_process_has_only_its_single_registration() {
+        let config = fixture();
+        let process = Process::new(Path::new("/"), BTreeMap::new());
+        let manager = RunnerManager::new(&config, &process);
+        let tokens = tokens(&config);
+        let measured: toml::Value =
+            toml::from_str(&manager.measurement_config(&tokens.measurement).unwrap()).unwrap();
+        assert_eq!(measured["concurrent"].as_integer(), Some(1));
+        let registrations = measured["runners"].as_array().unwrap();
+        assert_eq!(registrations.len(), 1);
+        assert_eq!(registrations[0]["limit"].as_integer(), Some(1));
+        assert_eq!(
+            registrations[0]["token"].as_str(),
+            Some(tokens.measurement.as_str())
+        );
+        for ordinary in [
+            manager.runner_config(&tokens).unwrap(),
+            manager.device_config(&tokens.device).unwrap(),
+        ] {
+            let ordinary: toml::Value = toml::from_str(&ordinary).unwrap();
+            assert!(
+                ordinary["runners"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|runner| runner["token"].as_str() != Some(tokens.measurement.as_str()))
+            );
+        }
     }
 
     #[test]
@@ -1314,6 +1366,7 @@ mod tests {
             ("gitlab-runner", "config.toml"),
             ("gitlab-runner-control", "control.toml"),
             ("gitlab-runner-device", "device.toml"),
+            ("gitlab-runner-measured", "measured.toml"),
         ] {
             assert!(installed.contains(agent), "`{agent}` is not installed");
             let plist = fs::read_to_string(
@@ -1457,7 +1510,13 @@ mod tests {
             )
             .expect("write a runner token");
         };
-        for name in ["android", "release", "macos-1", "apple-device"] {
+        for name in [
+            "android",
+            "release",
+            "macos-1",
+            "apple-device",
+            "macos-measured",
+        ] {
             write(name);
         }
 
@@ -1491,7 +1550,7 @@ mod tests {
         let runners = build_registrations(&manager, &tokens);
         assert_eq!(
             runners.len(),
-            2 + config.host.job_concurrency,
+            3 + config.host.job_concurrency,
             "one registration per runner token"
         );
         assert_eq!(
@@ -1507,8 +1566,8 @@ mod tests {
                 .iter()
                 .filter(|runner| runner["executor"].as_str() == Some("shell"))
                 .count(),
-            2 + config.host.job_concurrency,
-            "the host registrations share the global job limit"
+            runners.len(),
+            "all build registrations use the native shell executor"
         );
         let shell_cache_roots: Vec<&str> = runners
             .iter()
@@ -1517,7 +1576,7 @@ mod tests {
             .filter_map(toml::Value::as_str)
             .filter(|entry| entry.starts_with("KITHARA_CI_CACHE_ROOT="))
             .collect();
-        assert_eq!(shell_cache_roots.len(), 2 + config.host.job_concurrency);
+        assert_eq!(shell_cache_roots.len(), runners.len());
         assert!(
             shell_cache_roots
                 .windows(2)
@@ -1752,7 +1811,7 @@ mod tests {
         let homes: Vec<&&str> = shell_homes.values().collect();
         assert_eq!(
             homes.len(),
-            2 + config.host.job_concurrency,
+            3 + config.host.job_concurrency,
             "every host runner names its home"
         );
         assert_eq!(
@@ -1937,7 +1996,8 @@ mod tests {
             BTreeSet::from([
                 "gitlab-runner",
                 "gitlab-runner-control",
-                "gitlab-runner-device"
+                "gitlab-runner-device",
+                "gitlab-runner-measured"
             ])
         );
         let second = manager.install_runner_agents(&manager.ci_home()).unwrap();
