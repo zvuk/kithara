@@ -1,0 +1,58 @@
+id: arch.no-raw-test-block-on
+message: |
+  A raw `#[test]` marks a function whose body drives `block_on(...)`.
+  Converting it to `#[kithara::test(native)]` would enable Flash and wrap the
+  synchronous body in `participate_sync`, which holds synchronous activity
+  credit while `block_on` awaits a virtual timer and deadlocks virtual-clock
+  advancement.
+
+  Convert the test to an async harness entry instead:
+
+      #[kithara::test(tokio, native)]
+      async fn t() { ... }
+
+  and drive the async work with `kithara_platform::tokio::task::spawn_on` (or
+  another `kithara_platform::tokio::task` entry) so the future participates in
+  the Flash virtual clock. Do not combine `participate_sync` with `block_on`.
+
+  Import the harness macro in the owning test module with
+  `use kithara_test_utils::kithara;`.
+severity: error
+language: Rust
+files:
+  - crates/**/*.rs
+  - tests/**/*.rs
+ignores:
+  - "**/kithara-devtools/**"
+  - "**/kithara-devtools-arch/**"
+  - "**/kithara-devtools-context/**"
+  - "**/kithara-devtools-idioms/**"
+  - "**/kithara-devtools-perf/**"
+  - "**/kithara-devtools-quality/**"
+  - "**/kithara-devtools-ratchet/**"
+  - "**/kithara-devtools-similarity/**"
+  - "**/kithara-devtools-stress/**"
+  - "**/kithara-devtools-style/**"
+  - "**/kithara-devtools-test/**"
+  - "**/kithara-devtools-viz/**"
+  - "**/kithara-encode/**"
+  - "**/kithara-fuzz/**"
+  - "**/kithara-integration-tests/**"
+  # `kithara-test-args`, `kithara-test-macros`, and `kithara-test-utils`
+  # implement the harness; their focused unit tests stay raw so the harness
+  # is not tested through itself.
+  - "**/kithara-test-args/**"
+  - "**/kithara-test-macros/**"
+  - "**/kithara-test-utils/**"
+rule:
+  all:
+    - kind: attribute_item
+    - regex: '^#\[test\]$'
+    - precedes:
+        kind: function_item
+        has:
+          kind: call_expression
+          stopBy: end
+          has:
+            field: function
+            regex: '(?:^|::|\.)block_on$'

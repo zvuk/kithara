@@ -905,6 +905,65 @@ mod tests {
     }
 
     #[test]
+    fn raw_test_without_block_on_autofixes_to_native() {
+        let source = "#[test]\nfn t() { assert!(true); }\n";
+        let (root, ctx, mut args) = grouped_fixture(source, "error");
+        let rules = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.config/ast-grep");
+        fs::copy(
+            rules.join("arch.no-raw-test.yml"),
+            root.path().join(".config/ast-grep/arch.no-raw-test.yml"),
+        )
+        .expect("copy rule");
+        args.fix = true;
+        super::run_native(&args, &ctx).expect("native rewrite");
+        assert_eq!(
+            fs::read_to_string(root.path().join("crates/example/src/lib.rs"))
+                .expect("fixed source"),
+            "#[kithara::test(native)]\nfn t() { assert!(true); }\n",
+        );
+    }
+
+    #[test]
+    fn raw_test_with_block_on_is_flagged_and_not_autofixed() {
+        for source in [
+            "#[test]\nfn t() { runtime.block_on(kithara_platform::time::sleep(1)); }\n",
+            "#[test]\nfn t() { block_on(async {}); }\n",
+            "#[test]\nfn t() { futures_lite::future::block_on(fut); }\n",
+        ] {
+            assert_eq!(
+                rule_hits("arch.no-raw-test-block-on.yml", source),
+                1,
+                "{source}"
+            );
+            assert_eq!(rule_hits("arch.no-raw-test.yml", source), 0, "{source}");
+        }
+        // `block_on_underrun` is a distinct primitive and still autofixes.
+        let underrun = "#[test]\nfn t() { runtime.block_on_underrun(false); }\n";
+        assert_eq!(rule_hits("arch.no-raw-test-block-on.yml", underrun), 0);
+        assert_eq!(rule_hits("arch.no-raw-test.yml", underrun), 1);
+
+        // Applying both rules leaves the block_on test untouched.
+        let source = "#[test]\nfn t() { runtime.block_on(kithara_platform::time::sleep(1)); }\n";
+        let (root, ctx, mut args) = grouped_fixture(source, "error");
+        let rules = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.config/ast-grep");
+        for rule in ["arch.no-raw-test.yml", "arch.no-raw-test-block-on.yml"] {
+            fs::copy(
+                rules.join(rule),
+                root.path().join(".config/ast-grep").join(rule),
+            )
+            .expect("copy rule");
+        }
+        args.fix = true;
+        super::run_native(&args, &ctx).expect("native rewrite");
+        assert_eq!(
+            fs::read_to_string(root.path().join("crates/example/src/lib.rs"))
+                .expect("unchanged source"),
+            source,
+            "block_on test must not be rewritten to #[kithara::test(native)]",
+        );
+    }
+
+    #[test]
     fn magic_number_rule_keeps_feature_enabled_and_non_test_code_visible() {
         for cfg in [
             "any(test, feature = \"mock\")",

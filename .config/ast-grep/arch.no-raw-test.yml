@@ -8,6 +8,10 @@ message: |
   or subprocesses, real hardware or GPU windows, or tests the Flash engine
   itself.
 
+  A `#[test]` whose body calls `block_on(...)` is NOT autofixed here; convert
+  it to `#[kithara::test(tokio, native)] async fn` plus `spawn_on` instead of
+  `participate_sync` + `block_on` (see `arch.no-raw-test-block-on`).
+
   Import the harness macro in the owning test module with
   `use kithara_test_utils::kithara;`.
 
@@ -44,4 +48,16 @@ rule:
   all:
     - kind: attribute_item
     - regex: '^#\[test\]$'
+    # A `#[test]` whose body drives `block_on(...)` must NOT become
+    # `#[kithara::test(native)]`: that wraps the sync body in `participate_sync`
+    # and deadlocks the virtual clock. `arch.no-raw-test-block-on` diagnoses it.
+    - not:
+        precedes:
+          kind: function_item
+          has:
+            kind: call_expression
+            stopBy: end
+            has:
+              field: function
+              regex: '(?:^|::|\.)block_on$'
 fix: "#[kithara::test(native)]"

@@ -6822,6 +6822,7 @@ scan_all_rules = [
   "arch.no-direct-thread-wait",
   "arch.no-flash-time-hacks",
   "arch.no-raw-test",
+  "arch.no-raw-test-block-on",
   "arch.test-modules-use-shared-primitives",
   "arch.tests-use-shared-primitives",
   "perf.no-local-test-pools",
