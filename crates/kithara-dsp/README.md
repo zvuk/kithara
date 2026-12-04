@@ -112,8 +112,9 @@ assert_eq!(samples, [0.0, 0.5]);
 
 ## Integration
 
-The shared kernel layer under `kithara-signal`, `kithara-resampler`,
-`kithara-decode`, `kithara-effects`, `kithara-warp`, and the analysis crates.
+The shared kernel layer built on `kithara-signal` and sitting under
+`kithara-resampler`, `kithara-decode`, `kithara-effects`, `kithara-warp`, and
+the analysis crates.
 The backend is chosen at compile time; on x86 the SIMD level is detected once
 per process.
 
