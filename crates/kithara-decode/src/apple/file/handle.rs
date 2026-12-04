@@ -4,12 +4,13 @@ use std::{
 };
 
 use kithara_apple::audio_toolbox::{
-    AUDIO_FILE_PROPERTY_AUDIO_DATA_PACKET_COUNT, AUDIO_FILE_PROPERTY_DATA_FORMAT,
-    AUDIO_FILE_PROPERTY_DATA_OFFSET, AUDIO_FILE_PROPERTY_MAGIC_COOKIE_DATA,
-    AUDIO_FILE_PROPERTY_MAXIMUM_PACKET_SIZE, AUDIO_FILE_PROPERTY_PACKET_SIZE_UPPER_BOUND,
-    AUDIO_FILE_PROPERTY_PACKET_TABLE_INFO, AUDIO_FILE_PROPERTY_PACKET_TO_BYTE, AUDIO_FORMAT_FLAC,
-    AudioBytePacketTranslation, AudioFile, AudioFilePacketRead, AudioFilePacketTableInfo,
-    AudioStreamBasicDescription, AudioStreamPacketDescription, SInt64, UInt32,
+    AUDIO_FILE_FLAC_TYPE, AUDIO_FILE_PROPERTY_AUDIO_DATA_PACKET_COUNT,
+    AUDIO_FILE_PROPERTY_DATA_FORMAT, AUDIO_FILE_PROPERTY_DATA_OFFSET,
+    AUDIO_FILE_PROPERTY_MAGIC_COOKIE_DATA, AUDIO_FILE_PROPERTY_MAXIMUM_PACKET_SIZE,
+    AUDIO_FILE_PROPERTY_PACKET_SIZE_UPPER_BOUND, AUDIO_FILE_PROPERTY_PACKET_TABLE_INFO,
+    AUDIO_FILE_PROPERTY_PACKET_TO_BYTE, AUDIO_FORMAT_FLAC, AudioBytePacketTranslation, AudioFile,
+    AudioFilePacketRead, AudioFilePacketTableInfo, AudioStreamBasicDescription,
+    AudioStreamPacketDescription, SInt64, UInt32,
 };
 use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_platform::sync::Arc;
@@ -106,28 +107,31 @@ impl AppleAudioFile {
     where
         S: HasPool<u8>,
     {
-        let has_size = !matches!(size, SizeMode::Unknown);
+        let known_size = !matches!(size, SizeMode::Unknown);
+        let include_size_callback = known_size || matches!(hint, None | Some(AUDIO_FILE_FLAC_TYPE));
         let ctx = CallbackCtx::new(source, size);
-        let handle = AudioFile::open_with_callbacks(ctx, hint, has_size).map_err(|status| {
-            DecodeError::BackendStatus {
-                code: status,
-                op: "AudioFileOpenWithCallbacks",
-            }
-        })?;
+        let handle =
+            AudioFile::open_with_callbacks(ctx, hint, include_size_callback).map_err(|status| {
+                DecodeError::BackendStatus {
+                    code: status,
+                    op: "AudioFileOpenWithCallbacks",
+                }
+            })?;
         handle.callbacks().last_error.set(None);
         let data_format = read_data_format(&handle)?;
-        let packet_count = if has_size && scan_packets {
+        let packet_count = if known_size && scan_packets {
             Some(read_packet_count(&handle)?)
         } else {
             None
         };
-        let max_packet_size = if has_size && scan_packets {
+        let max_packet_size = if known_size && scan_packets {
             read_max_packet_size(&handle).unwrap_or(0)
         } else {
             0
         };
 
-        let flac_frontier = if !scan_packets && data_format.format_id == AUDIO_FORMAT_FLAC {
+        let flac_frontier = if packet_count.is_none() && data_format.format_id == AUDIO_FORMAT_FLAC
+        {
             Some(Self::init_flac_frontier(&handle, pools)?)
         } else {
             None
@@ -214,23 +218,19 @@ impl AppleAudioFile {
         Self::open_inner(source, hint, SizeMode::Snapshot(end), false, pools)
     }
 
-    /// The source byte offset `AudioFileServices` maps `packet` to — the same
-    /// offset its own packet read seeks to, so a seek can report it as
-    /// `landed_byte` and keep the stream's byte cursor consistent with where
-    /// the decoder resumes.
+    /// Translate a packet to an absolute source byte offset.
     ///
-    /// `None` when `AudioFile` cannot map the packet. Measured: a size-less
-    /// open ([`SizeMode::Unknown`]) rejects every packet with
-    /// `kAudioFileInvalidPacketOffsetError` (`'pck?'`) — with no total it
-    /// cannot bound the packet, let alone average one. Only an open with a
-    /// known size answers; the size-less path needs its own estimate.
+    /// A staged FLAC index translates only packets below its frontier.
+    /// Non-FLAC translation requires a known source extent. `None` also covers
+    /// packets the native parser cannot map; callers may estimate a seek byte
+    /// from authoritative duration and source-length metadata.
     pub(crate) fn packet_to_byte(&self, packet: u64) -> Option<u64> {
-        // Forward translation can index unavailable bytes outside the staged packet read.
-        if self
-            .flac_frontier
-            .is_some_and(|frontier| packet >= frontier.packet)
-        {
-            return None;
+        match self.flac_frontier {
+            Some(frontier) if packet >= frontier.packet => return None,
+            None if matches!(self.handle.callbacks().size_mode(), SizeMode::Unknown) => {
+                return None;
+            }
+            _ => {}
         }
         let query = AudioBytePacketTranslation {
             packet: SInt64::try_from(packet).ok()?,

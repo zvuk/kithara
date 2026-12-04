@@ -41,13 +41,9 @@ fn sample_rate_from_asbd(rate: f64) -> Option<u32> {
 pub(crate) struct AppleAudioFileDemuxer {
     file: AppleAudioFile,
     read_buf: ByteBuffer,
-    /// Live source byte length (total), shared with the pipeline. Lets a
-    /// size-less seek report an estimated `landed_byte` so the stream's byte
-    /// cursor tracks where the decoder resumes: a size-less open is the one
-    /// case where `AudioFile` refuses to map packet→byte itself
-    /// (`kAudioFileInvalidPacketOffsetError`), and without an answer a
-    /// size-less seek leaves the stream position stale and the reopen read
-    /// mis-classifies as EOF. `None` / `0` when the total is unknown.
+    /// Authoritative source byte length shared with the pipeline; `None` or zero is unknown.
+    /// Together with track duration, it estimates seek positions when native
+    /// packet-to-byte translation is unavailable or unsafe to extend.
     byte_len: Option<Arc<AtomicU64>>,
     byte_map: Option<Arc<dyn ByteMap>>,
     /// `Some(packets_per_call)` for CBR (`LinearPCM`) — every `next_frame`
@@ -442,9 +438,8 @@ impl Demuxer for AppleAudioFileDemuxer {
         Ok(())
     }
 
-    /// Apple's own packet-to-byte mapping is preferred so `landed_byte` matches the offset its
-    /// packet read seeks to; a size-less open rejects it, so that open falls back to a linear
-    /// estimate.
+    /// Use native packet offsets when available without extending FLAC indexing.
+    /// An authoritative source length and track duration can otherwise estimate the seek byte.
     fn seek(&mut self, target: Duration, priming: CodecPriming) -> DecodeResult<DemuxSeekOutcome> {
         self.prepared = None;
         let spec = self.audio_spec()?;
@@ -618,11 +613,31 @@ mod tests {
     };
     use kithara_test_utils::kithara;
 
-    use super::{AppleAudioFileDemuxer, Duration, SourceOpenMode};
+    use super::{AppleAudioFile, AppleAudioFileDemuxer, Duration, SourceOpenMode, consts};
     use crate::{
         codec::CodecPriming,
         demuxer::{DemuxOutcome, DemuxSeekOutcome, Demuxer},
+        test_pools,
     };
+
+    #[kithara::test(platform = apple, native)]
+    #[case::wave_hint(Some(consts::FILE_WAVE_TYPE))]
+    #[case::auto_detect(None)]
+    fn unknown_size_non_flac_packet_offsets_remain_unknown(
+        #[case] hint: Option<u32>,
+        tone_wav: &'static [u8],
+    ) {
+        let total = u64::try_from(tone_wav.len()).expect("fixture length");
+        let source = NotReadySource::unknown_size(tone_wav.to_vec(), total);
+        let pools = test_pools::pools();
+        let file = AppleAudioFile::open_sized_streaming(Box::new(source), hint, &pools)
+            .expect("unknown-size WAV open");
+        assert!(file.data_format.bytes_per_frame > 0);
+        assert_eq!(file.packet_count, None);
+        for packet in [0, 1, 128] {
+            assert_eq!(file.packet_to_byte(packet), None, "packet {packet}");
+        }
+    }
 
     #[kithara::test(platform = apple)]
     fn open_wav_demuxer_track_info_and_first_frame(tone_wav: &'static [u8]) {
@@ -894,18 +909,31 @@ mod tests {
     }
 
     #[kithara::test(platform = apple, native)]
-    fn unknown_size_flac_produces_another_packet_as_the_resource_grows(flac_saw: &'static [u8]) {
+    #[case::streaming(SourceOpenMode::Streaming)]
+    #[case::complete(SourceOpenMode::Complete)]
+    fn unknown_size_flac_produces_another_packet_as_the_resource_grows(
+        #[case] open_mode: SourceOpenMode,
+        flac_saw: &'static [u8],
+    ) {
         let bytes = flac_saw.to_vec();
         let total = u64::try_from(bytes.len()).expect("fixture length fits in u64");
+        assert!(total > 64 * 1024, "fixture must exceed its ready prefix");
+        let mut complete = AppleAudioFileDemuxer::open_for_with_mode(
+            Box::new(Cursor::new(flac_saw)),
+            AudioCodec::Flac,
+            Some(ContainerFormat::Flac),
+            SourceOpenMode::Complete,
+        )
+        .expect("complete reference FLAC open");
         let source = NotReadySource::unknown_size(bytes, 64 * 1024);
         let ready = Arc::clone(&source.ready);
         let mut dx = AppleAudioFileDemuxer::open_for_with_mode(
             Box::new(source),
             AudioCodec::Flac,
             Some(ContainerFormat::Flac),
-            SourceOpenMode::Streaming,
+            open_mode,
         )
-        .expect("unknown-size streaming FLAC open");
+        .expect("unknown-size FLAC open");
 
         let mut produced = 0_usize;
         let mut pending_seen = false;
@@ -913,6 +941,13 @@ mod tests {
             match dx.next_frame() {
                 Ok(DemuxOutcome::Frame(frame)) => {
                     assert!(!frame.data.is_empty());
+                    let expected = complete.next_frame().expect("complete reference packet");
+                    let DemuxOutcome::Frame(expected) = expected else {
+                        panic!("growing FLAC must match the complete file, got {expected:?}");
+                    };
+                    assert_eq!(frame.pts, expected.pts);
+                    assert_eq!(frame.duration, expected.duration);
+                    assert_eq!(frame.data, expected.data);
                     produced += 1;
                     assert!(produced < 5000, "fixture never reached its ready frontier");
                 }
@@ -930,6 +965,14 @@ mod tests {
                         total,
                         "growing FLAC ended after {produced} packets"
                     );
+                    assert!(matches!(
+                        complete.next_frame().expect("complete reference EOF"),
+                        DemuxOutcome::Eof
+                    ));
+                    assert!(matches!(
+                        dx.next_frame().expect("stable growing FLAC EOF"),
+                        DemuxOutcome::Eof
+                    ));
                     return;
                 }
                 Ok(other) => panic!("unexpected growing FLAC outcome: {other:?}"),
@@ -942,13 +985,20 @@ mod tests {
     }
 
     #[kithara::test(platform = apple, native)]
-    fn flac_seek_into_a_waiting_packet_resumes_when_bytes_arrive() {
+    #[case::known_size(true)]
+    #[case::unknown_size(false)]
+    fn flac_seek_into_a_waiting_packet_resumes_when_bytes_arrive(#[case] known_size: bool) {
         let bytes = signal_profile_flac_flac_96000_2ch_24bit().bytes().to_vec();
         let total = u64::try_from(bytes.len()).expect("fixture length fits in u64");
         let prefix = 96 * 1024;
         assert!(total > prefix, "the fixture must exceed its ready prefix");
         let boundary = Arc::new(AtomicBool::new(false));
-        let source = NotReadySource::new(bytes, prefix, Some(Arc::clone(&boundary)));
+        let mut source = if known_size {
+            NotReadySource::new(bytes, prefix, None)
+        } else {
+            NotReadySource::unknown_size(bytes, prefix)
+        };
+        source.notify_not_ready = Some(Arc::clone(&boundary));
         let ready = Arc::clone(&source.ready);
         let mut dx = AppleAudioFileDemuxer::open_for_with_mode(
             Box::new(source),
@@ -977,37 +1027,31 @@ mod tests {
             "startup reads must stay inside the ready prefix"
         );
 
-        let seek_pending = match dx.seek(target, CodecPriming::default()) {
-            Ok(DemuxSeekOutcome::Landed { .. }) => {
-                let outcome = dx.next_frame().expect("target frame status");
-                assert!(
-                    matches!(outcome, DemuxOutcome::Pending(PendingReason::NotReady(_))),
-                    "the unavailable target must stay pending, got {outcome:?}"
-                );
-                false
+        let seek = dx
+            .seek(target, CodecPriming::default())
+            .expect("seek before target delivery");
+        assert!(matches!(
+            seek,
+            DemuxSeekOutcome::Landed {
+                landed_byte: None,
+                ..
             }
-            Err(error) => {
-                assert!(
-                    matches!(error.pending_reason(), Some(PendingReason::NotReady(_))),
-                    "the unavailable seek must preserve its pending reason, got {error:?}"
-                );
-                true
-            }
-            Ok(outcome) => panic!("seek inside the track must not end it, got {outcome:?}"),
-        };
+        ));
+        assert!(
+            !boundary.load(Ordering::Acquire),
+            "seek translation must not index unavailable bytes"
+        );
+        let outcome = dx.next_frame().expect("target frame status");
+        assert!(
+            matches!(outcome, DemuxOutcome::Pending(PendingReason::NotReady(_))),
+            "the unavailable target must stay pending, got {outcome:?}"
+        );
         assert!(
             boundary.load(Ordering::Acquire),
             "the target read must reach the unavailable bytes"
         );
 
         ready.store(total, Ordering::Release);
-        if seek_pending {
-            assert!(matches!(
-                dx.seek(target, CodecPriming::default())
-                    .expect("resumed seek"),
-                DemuxSeekOutcome::Landed { .. }
-            ));
-        }
         let outcome = dx.next_frame().expect("released target frame");
         let DemuxOutcome::Frame(frame) = outcome else {
             panic!("the same decoder must resume after its bytes arrive, got {outcome:?}");
@@ -1017,10 +1061,16 @@ mod tests {
     }
 
     #[kithara::test(platform = apple, native)]
-    fn indexed_flac_packet_resumes_when_its_bytes_are_unavailable() {
+    #[case::known_size(true)]
+    #[case::unknown_size(false)]
+    fn indexed_flac_packet_resumes_when_its_bytes_are_unavailable(#[case] known_size: bool) {
         let bytes = signal_profile_flac_flac_96000_2ch_24bit().bytes().to_vec();
         let total = u64::try_from(bytes.len()).expect("fixture length fits in u64");
-        let source = NotReadySource::new(bytes, total, None);
+        let source = if known_size {
+            NotReadySource::new(bytes, total, None)
+        } else {
+            NotReadySource::unknown_size(bytes, total)
+        };
         let ready = Arc::clone(&source.ready);
         let mut dx = AppleAudioFileDemuxer::open_for_with_mode(
             Box::new(source),
@@ -1040,8 +1090,14 @@ mod tests {
             }
         }
         let target = Duration::from_secs(1);
-        dx.seek(target, CodecPriming::default())
-            .expect("seek to an indexed packet");
+        assert!(matches!(
+            dx.seek(target, CodecPriming::default())
+                .expect("seek to an indexed packet"),
+            DemuxSeekOutcome::Landed {
+                landed_byte: Some(_),
+                ..
+            }
+        ));
         ready.store(64 * 1024, Ordering::Release);
         let outcome = dx.next_frame().expect("unavailable indexed packet status");
         assert!(
@@ -1058,8 +1114,11 @@ mod tests {
     }
 
     #[kithara::test(platform = apple, native)]
-    fn streaming_flac_walk_and_indexed_seeks_preserve_every_packet() {
+    #[case::known_size(true)]
+    #[case::unknown_size(false)]
+    fn streaming_flac_walk_and_indexed_seeks_preserve_every_packet(#[case] known_size: bool) {
         let bytes = signal_profile_flac_flac_96000_2ch_24bit().bytes().to_vec();
+        let total = u64::try_from(bytes.len()).expect("fixture length fits in u64");
         let mut complete = AppleAudioFileDemuxer::open_for_with_mode(
             Box::new(Cursor::new(bytes.clone())),
             AudioCodec::Flac,
@@ -1067,8 +1126,13 @@ mod tests {
             SourceOpenMode::Complete,
         )
         .expect("complete FLAC open");
+        let source = if known_size {
+            NotReadySource::new(bytes, total, None)
+        } else {
+            NotReadySource::unknown_size(bytes, total)
+        };
         let mut dx = AppleAudioFileDemuxer::open_for_with_mode(
-            Box::new(Cursor::new(bytes)),
+            Box::new(source),
             AudioCodec::Flac,
             Some(ContainerFormat::Flac),
             SourceOpenMode::Streaming,
@@ -1125,8 +1189,14 @@ mod tests {
                 .iter()
                 .find(|(pts, duration, _)| *pts <= target && *pts + *duration > target)
                 .expect("indexed target packet");
-            dx.seek(target, CodecPriming::default())
-                .expect("seek inside the complete index");
+            assert!(matches!(
+                dx.seek(target, CodecPriming::default())
+                    .expect("seek inside the complete index"),
+                DemuxSeekOutcome::Landed {
+                    landed_byte: Some(_),
+                    ..
+                }
+            ));
             let outcome = dx.next_frame().expect("read indexed packet");
             let DemuxOutcome::Frame(actual) = outcome else {
                 panic!("indexed target must produce its packet, got {outcome:?}");
