@@ -52,3 +52,9 @@ pub use player::{
 pub use ticker::QueueTicker;
 pub use window::{TimedPlayerEvent, WindowStats};
 pub use worker::OfflineWorker;
+
+#[cfg(all(
+    feature = "all",
+    not(any(target_arch = "wasm32", target_os = "android"))
+))]
+pub mod effect_reference;

@@ -1871,13 +1871,15 @@ mod tests {
     fn an_agent_missing_from_the_listing_reads_as_not_loaded() {
         let host = fixture().host;
         let states = agent_states_from("", &host.always_on_agents);
-        for name in [
-            "gitlab-runner",
-            "gitlab-runner-control",
-            "gitlab-runner-device",
-        ] {
-            assert_eq!(states.get(name), Some(&"not-loaded"));
-        }
+        assert_eq!(
+            states,
+            BTreeMap::from([
+                ("gitlab-runner", "not-loaded"),
+                ("gitlab-runner-control", "not-loaded"),
+                ("gitlab-runner-device", "not-loaded"),
+                ("gitlab-runner-measured", "not-loaded"),
+            ])
+        );
     }
 
     #[test]

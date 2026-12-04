@@ -6,9 +6,6 @@ license = "MIT OR Apache-2.0"
 publish = false
 description = "Layer the application configuration document and bake the references it names."
 
-[package.metadata.cargo-machete]
-ignored = ["kithara-workspace-hack"]
-
 [dependencies]
 serde_yaml_ng = { workspace = true }
 

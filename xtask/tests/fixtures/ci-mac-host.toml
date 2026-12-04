@@ -4,6 +4,7 @@ always_on_agents = [
   "gitlab-runner",
   "gitlab-runner-control",
   "gitlab-runner-device",
+  "gitlab-runner-measured",
 ]
 aggressive_cleanup_bytes = 270000000000
 android_home = "/Volumes/KitharaCI/toolchains/android"

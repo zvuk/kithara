@@ -1,3 +1,5 @@
+#[cfg(not(target_os = "android"))]
+use kithara::warp::WarpControls;
 use kithara::{
     audio::{
         AudioDecoderConfig, DecoderBackend as EventDecoderBackend, DecoderChangeCause, DecoderEvent,
@@ -6,7 +8,7 @@ use kithara::{
     events::TrackId,
     play::{DeckMixSettingsChange, Settled, TrackSettings, TrackSnapshot},
     signal::SegmentId,
-    warp::BeatGrid,
+    warp::{BeatGrid, WarpConfig},
 };
 use kithara_command::{Seq, When};
 use kithara_integration_tests::offline::linked::{LinkCapture, LinkReceiptOrigin, LinkSpeed};
@@ -566,20 +568,21 @@ fn linked_queue(
             ResourcePrep::builder()
                 .worker(worker.clone())
                 .block_on_underrun(true)
-                .warp(
-                    kithara::warp::WarpConfig::builder()
-                        .render_quantum_frames(
-                            NonZeroUsize::new(block_frames.min(128))
-                                .expect("fixture render quantum"),
-                        )
-                        .build(),
-                )
+                .warp(warp_config(block_frames))
                 .maybe_response_budget_frames(case.response_budget)
                 .build(),
         )
         .store(memory_asset_store())
         .build(),
     )
+}
+
+fn warp_config(block_frames: usize) -> WarpConfig {
+    WarpConfig::builder()
+        .render_quantum_frames(
+            NonZeroUsize::new(block_frames.min(128)).expect("fixture render quantum"),
+        )
+        .build()
 }
 
 /// Which decks a harness run hears.
@@ -611,7 +614,7 @@ impl Audible {
 /// Listening artifacts of each desktop harness run with the Host metronome.
 /// They encode through the app's recording stack, which no device build carries.
 #[cfg(not(target_os = "android"))]
-mod artifact {
+pub(super) mod artifact {
     use kithara_integration_tests::audio_artifact::{AudioArtifactTap, artifact_label};
 
     use super::{Audible, CHANNELS, Provider, SyncCase};
@@ -1427,6 +1430,56 @@ impl ProductHarness {
                 .unwrap_or_else(|error| panic!("{}: deliver grid {index}: {error}", case.id));
             hang_reset!();
         }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    pub(super) fn keylock_reference(
+        &mut self,
+        case: SyncCase,
+        deck: usize,
+        retained_frames: usize,
+        controls: WarpControls,
+    ) -> Result<super::control::KeylockReference, String> {
+        let selected = &self.decks[deck];
+        let item = selected.current().expect("key-lock capture item").id;
+        if selected
+            .track_source(item)
+            .as_ref()
+            .and_then(TrackSource::uri)
+            != Some(self.source_uris[deck].as_str())
+        {
+            return Err(format!(
+                "deck {deck}: selected source differs from the requested provider URI"
+            ));
+        }
+        let mark = self
+            .capture_marks
+            .iter()
+            .rev()
+            .find_map(|(_, owner, slot)| (*owner == item).then_some(slot.mark).flatten())
+            .ok_or_else(|| "key-lock capture has no consumed mark".to_owned())?;
+        let capture = super::consumed::Capture::for_track(u64::from(item), case.sample_rate)?;
+        let end = i64::try_from(self.output_frames).map_err(|error| error.to_string())?;
+        let frames = i64::try_from(retained_frames).map_err(|error| error.to_string())?;
+        let decoded = self.decoded[deck].lock().view().clone();
+        let asset = self
+            .provider
+            .control_reference(deck)
+            .ok_or_else(|| "key-lock source has no independent native fixture".to_owned())?;
+        let source =
+            kithara_test_fixtures::reference::audio(&asset).map_err(|error| error.to_string())?;
+        let config = warp_config(self.block_frames).starting_at(1.0, controls);
+        selected.observe(|observation| {
+            super::control::KeylockReference::new(
+                observation,
+                item,
+                mark,
+                &capture,
+                end - frames..end,
+                (decoded, source),
+                &config,
+            )
+        })
     }
 
     pub(crate) async fn physical_failures(

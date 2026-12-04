@@ -1140,7 +1140,8 @@ impl AudioObserver for DecodedObserver {
 }
 
 impl DecodedCapture {
-    fn sampler(
+    /// Read finite PCM through revision, spec, origin and coverage checks.
+    pub(super) fn sampler(
         &self,
         info: consumed::SourceIdentity,
     ) -> impl FnMut(i64, usize) -> Result<f32, String> + '_ {
@@ -1183,7 +1184,11 @@ impl DecodedCapture {
     }
 
     /// The accepted decoded chunk covering `frame` of the identified source.
-    fn chunk(&self, info: consumed::SourceIdentity, frame: u64) -> Result<&DecodedChunk, String> {
+    pub(super) fn chunk(
+        &self,
+        info: consumed::SourceIdentity,
+        frame: u64,
+    ) -> Result<&DecodedChunk, String> {
         let (_, chunk) = self
             .chunks
             .range(..=(info.source_revision, frame))

@@ -435,6 +435,7 @@ fn default_always_on_agents() -> Vec<String> {
         "gitlab-runner",
         "gitlab-runner-control",
         "gitlab-runner-device",
+        "gitlab-runner-measured",
     ]
     .map(String::from)
     .to_vec()
@@ -874,7 +875,8 @@ mod tests {
             [
                 "gitlab-runner",
                 "gitlab-runner-control",
-                "gitlab-runner-device"
+                "gitlab-runner-device",
+                "gitlab-runner-measured"
             ]
         );
         assert_eq!(host.active_lease_hours, 12);

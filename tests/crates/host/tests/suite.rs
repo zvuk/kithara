@@ -9,6 +9,8 @@ mod deck_fx;
 #[cfg(not(target_arch = "wasm32"))]
 mod deck_membership;
 #[cfg(not(target_arch = "wasm32"))]
+mod effect_geometry;
+#[cfg(not(target_arch = "wasm32"))]
 mod fx_programs;
 #[cfg(not(target_arch = "wasm32"))]
 mod mix_tap;
