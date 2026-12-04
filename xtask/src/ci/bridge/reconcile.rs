@@ -751,7 +751,7 @@ fn settled_status(entry: &LedgerEntry) -> Option<(&'static str, &str)> {
     let state = match entry.state {
         VerificationState::Testing => return None,
         VerificationState::Verified => {
-            if entry.turned_ready {
+            if entry.scope == Scope::Draft && entry.turned_ready {
                 "pending"
             } else {
                 "success"
@@ -800,7 +800,7 @@ fn verify_pull<B: PullBridge>(
         attempt: entry.attempt,
         scope: entry.scope,
         config,
-        ready_follows: entry.turned_ready,
+        ready_follows: entry.scope == Scope::Draft && entry.turned_ready,
     };
     let release = |id| {
         let unpassed = bridge.unpassed_downstream_jobs(id)?;
@@ -3699,6 +3699,7 @@ mod tests {
         config: BridgeConfig,
         pulls: RefCell<Vec<PullRequest>>,
         variable: RefCell<FakeVariable>,
+        source_failed: Cell<bool>,
         review_size_error: Cell<Option<&'static str>>,
         pipeline_state: RefCell<PipelineObservation>,
         next_pipeline_id: Cell<u64>,
@@ -3726,6 +3727,7 @@ mod tests {
                 config,
                 pulls: RefCell::new(Vec::new()),
                 variable: RefCell::new(FakeVariable::Value(None)),
+                source_failed: Cell::new(false),
                 review_size_error: Cell::new(None),
                 pipeline_state: RefCell::new(PipelineObservation::Running),
                 next_pipeline_id: Cell::new(42),
@@ -3767,7 +3769,7 @@ mod tests {
         }
 
         fn observe_source(&self, _pull: &PullRequest) -> (bool, Self::Source) {
-            (false, ())
+            (self.source_failed.get(), ())
         }
 
         fn report_review_size(&self, _pull: &PullRequest, _target_sha: &str) -> Result<()> {
@@ -4267,5 +4269,267 @@ mod tests {
             assert_eq!(bridge.statuses.borrow()[carried_sha].0, "success");
             assert_eq!(bridge.created_pipelines.borrow().len(), 1);
         }
+    }
+
+    #[test]
+    fn a_draft_turning_ready_mid_run_posts_success_once_its_full_run_passes() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let bridge = FakeBridge::new(vec![super::super::command::TrustedAuthorValue::Id(1001)]);
+        let mut pull = pull_with(
+            1,
+            consts::PULL_HEAD,
+            1001,
+            "trusted",
+            Some("owner/repo"),
+            Some(1001),
+            true,
+        );
+        pull.scope = Scope::Draft;
+        *bridge.pulls.borrow_mut() = vec![pull.clone()];
+
+        // Tick 1: draft starts pipeline 42 and stays pending.
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+        assert_eq!(bridge.created_pipelines.borrow().len(), 1);
+        assert_eq!(bridge.statuses.borrow()[consts::PULL_HEAD].0, "pending");
+
+        // Tick 2: PR turns ready while pipeline 42 is still running -> keep draft attempt with turned_ready.
+        pull.scope = Scope::Full;
+        *bridge.pulls.borrow_mut() = vec![pull.clone()];
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+        let kept = ledger
+            .get(consts::PULL_HEAD, consts::CURRENT_BASE)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (
+                kept.scope,
+                kept.attempt,
+                kept.pipeline_id,
+                kept.turned_ready
+            ),
+            (Scope::Draft, 1, Some(42), true)
+        );
+        assert_eq!(bridge.created_pipelines.borrow().len(), 1);
+        assert_eq!(bridge.statuses.borrow()[consts::PULL_HEAD].0, "pending");
+
+        // Tick 3: draft pipeline 42 passes -> stays pending waiting for the full run.
+        *bridge.pipeline_state.borrow_mut() = PipelineObservation::Succeeded;
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+        let finished_draft = ledger
+            .get(consts::PULL_HEAD, consts::CURRENT_BASE)
+            .unwrap()
+            .unwrap();
+        assert_eq!(finished_draft.state, VerificationState::Verified);
+        assert_eq!(bridge.statuses.borrow()[consts::PULL_HEAD].0, "pending");
+        assert!(
+            bridge.statuses.borrow()[consts::PULL_HEAD]
+                .1
+                .contains("the full run of the same merge follows")
+        );
+
+        // Tick 4: next tick reopens as Scope::Full attempt 2, clears turned_ready, and starts pipeline 43.
+        *bridge.pipeline_state.borrow_mut() = PipelineObservation::Running;
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+        let reopened = ledger
+            .get(consts::PULL_HEAD, consts::CURRENT_BASE)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (
+                reopened.scope,
+                reopened.attempt,
+                reopened.pipeline_id,
+                reopened.turned_ready
+            ),
+            (Scope::Full, 2, Some(43), false)
+        );
+        assert_eq!(bridge.created_pipelines.borrow().len(), 2);
+        assert_eq!(bridge.statuses.borrow()[consts::PULL_HEAD].0, "pending");
+
+        // Tick 5: full pipeline 43 passes -> posts success without the draft follow-up suffix.
+        *bridge.pipeline_state.borrow_mut() = PipelineObservation::Succeeded;
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+        let (state, detail, url) = &bridge.statuses.borrow()[consts::PULL_HEAD];
+        assert_eq!(state, "success");
+        assert!(
+            !detail.contains("the full run of the same merge follows"),
+            "{detail}"
+        );
+        assert_eq!(
+            url.as_deref(),
+            Some(bridge.config.gitlab_pipeline_url(43).as_str())
+        );
+    }
+
+    #[test]
+    fn stale_turned_ready_on_persisted_full_entry_recovers_to_success() {
+        let directory = tempfile::tempdir().unwrap();
+        let key = format!("{}:{}", consts::PULL_HEAD, consts::CURRENT_BASE);
+        let detail = "GitLab pipeline 2355416 passed merged with release 04fcb5a0a197; the full run of the same merge follows";
+        let persisted = serde_json::json!({
+            "verifications": {
+                key: {
+                    "state": "verified",
+                    "attempt": 2,
+                    "pipeline_id": 2355416,
+                    "announced": true,
+                    "detail": detail,
+                    "scope": "full",
+                    "updated_at": 1,
+                    "turned_ready": true
+                }
+            }
+        });
+        fs::write(
+            directory.path().join("verification-ledger.json"),
+            serde_json::to_vec_pretty(&persisted).unwrap(),
+        )
+        .unwrap();
+
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let entry = ledger
+            .get(consts::PULL_HEAD, consts::CURRENT_BASE)
+            .unwrap()
+            .unwrap();
+        assert_eq!(settled_status(&entry), Some(("success", detail)));
+
+        let mut draft_entry = entry.clone();
+        draft_entry.scope = Scope::Draft;
+        assert_eq!(settled_status(&draft_entry), Some(("pending", detail)));
+
+        let bridge = FakeBridge::new(vec![super::super::command::TrustedAuthorValue::Id(1001)]);
+        *bridge.pulls.borrow_mut() = vec![pull_with(
+            1,
+            consts::PULL_HEAD,
+            1001,
+            "trusted",
+            Some("owner/repo"),
+            Some(1001),
+            true,
+        )];
+        *bridge.pipeline_state.borrow_mut() = PipelineObservation::Succeeded;
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+        let (state, posted_detail, url) = bridge.statuses.borrow()[consts::PULL_HEAD].clone();
+        assert_eq!(state, "success");
+        assert!(
+            !posted_detail.contains("the full run of the same merge follows"),
+            "{posted_detail}"
+        );
+        assert_eq!(
+            url.as_deref(),
+            Some(bridge.config.gitlab_pipeline_url(2355416).as_str())
+        );
+        assert!(bridge.created_pipelines.borrow().is_empty());
+
+        bridge.statuses.borrow_mut().clear();
+        bridge.review_size_error.set(Some("git object missing"));
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+        let (fallback_state, _, fallback_url) = bridge.statuses.borrow()[consts::PULL_HEAD].clone();
+        assert_eq!(fallback_state, "success");
+        assert_eq!(
+            fallback_url.as_deref(),
+            Some(bridge.config.gitlab_pipeline_url(2355416).as_str())
+        );
+    }
+
+    #[test]
+    fn a_released_turned_ready_draft_does_not_redispatch_github_ci_on_the_next_tick() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let bridge = FakeBridge::new(vec![super::super::command::TrustedAuthorValue::Id(1001)]);
+        let mut pull = pull_with(
+            1,
+            consts::PULL_HEAD,
+            1001,
+            "trusted",
+            Some("trusted/kithara"),
+            Some(1001),
+            false,
+        );
+        pull.scope = Scope::Draft;
+        *bridge.pulls.borrow_mut() = vec![pull.clone()];
+
+        // Tick 1: draft starts pipeline 42 with no ready dispatch.
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+        assert_eq!(bridge.created_pipelines.borrow().len(), 1);
+        assert!(bridge.dispatches.borrow().is_empty());
+
+        // Tick 2: PR turns ready mid-run -> single GitHub CI dispatch and turned_ready = true.
+        pull.scope = Scope::Full;
+        *bridge.pulls.borrow_mut() = vec![pull.clone()];
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+        assert_eq!(bridge.dispatches.borrow().len(), 1);
+        let kept = ledger
+            .get(consts::PULL_HEAD, consts::CURRENT_BASE)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (
+                kept.scope,
+                kept.attempt,
+                kept.pipeline_id,
+                kept.turned_ready
+            ),
+            (Scope::Draft, 1, Some(42), true)
+        );
+
+        // Tick 3: source CI fails -> hold_for_source releases pipeline 42 while keeping turned_ready.
+        bridge.source_failed.set(true);
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+        assert_eq!(bridge.cancelled_refs.borrow().len(), 1);
+        assert_eq!(bridge.dispatches.borrow().len(), 1);
+        let released = ledger
+            .get(consts::PULL_HEAD, consts::CURRENT_BASE)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (
+                released.scope,
+                released.attempt,
+                released.pipeline_id,
+                released.turned_ready
+            ),
+            (Scope::Draft, 2, None, true)
+        );
+
+        // Tick 4: next tick promotes Draft -> Full without re-dispatching GitHub CI.
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+        assert_eq!(bridge.dispatches.borrow().len(), 1);
+        assert_eq!(bridge.created_pipelines.borrow().len(), 1);
+        let promoted = ledger
+            .get(consts::PULL_HEAD, consts::CURRENT_BASE)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (
+                promoted.scope,
+                promoted.attempt,
+                promoted.pipeline_id,
+                promoted.turned_ready
+            ),
+            (Scope::Full, 3, None, false)
+        );
+
+        // Tick 5: source CI recovers -> full pipeline 43 starts without re-dispatching GitHub CI.
+        bridge.source_failed.set(false);
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+        assert_eq!(bridge.dispatches.borrow().len(), 1);
+        assert_eq!(bridge.created_pipelines.borrow().len(), 2);
+
+        // Tick 6: full pipeline 43 passes -> posts success cleanly.
+        *bridge.pipeline_state.borrow_mut() = PipelineObservation::Succeeded;
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+        assert_eq!(bridge.dispatches.borrow().len(), 1);
+        let (state, detail, url) = bridge.statuses.borrow()[consts::PULL_HEAD].clone();
+        assert_eq!(state, "success");
+        assert!(
+            !detail.contains("the full run of the same merge follows"),
+            "{detail}"
+        );
+        assert_eq!(
+            url.as_deref(),
+            Some(bridge.config.gitlab_pipeline_url(43).as_str())
+        );
     }
 }
