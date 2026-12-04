@@ -158,6 +158,14 @@ fn bench_planes(c: &mut Criterion) {
     group.finish();
 }
 
+fn fixed_window(_plane: usize, section: usize) -> [f32; 5] {
+    if section == 0 {
+        [0.5, 0.25, 0.125, -0.25, 0.125]
+    } else {
+        [0.25, -0.125, 0.0625, -0.5, 0.125]
+    }
+}
+
 fn bench_windows(c: &mut Criterion) {
     let (mut together, mut individual) = filters();
     let mut group = c.benchmark_group("biquad_windows");
@@ -214,6 +222,23 @@ fn bench_windows(c: &mut Criterion) {
                 BatchSize::SmallInput,
             );
         });
+        for (name, kernel) in kithara_dsp::routes::biquad_window::routes() {
+            group.bench_function(BenchmarkId::new(format!("routes_{name}"), frames), |b| {
+                b.iter_batched_ref(
+                    || packed.clone(),
+                    |samples| {
+                        kernel(
+                            std::hint::black_box(samples.as_mut_slice()),
+                            PLANES.get(),
+                            SECTIONS.get(),
+                            fixed_window,
+                        );
+                        std::hint::black_box(samples);
+                    },
+                    BatchSize::SmallInput,
+                );
+            });
+        }
     }
     group.finish();
 }

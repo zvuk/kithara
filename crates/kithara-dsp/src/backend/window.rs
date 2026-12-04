@@ -1,15 +1,18 @@
 use std::ops::Mul;
 
-use fearless_simd::{Level, dispatch, f32x8, prelude::*};
+use fearless_simd::{f32x8, prelude::*};
 
-use crate::consts;
+use crate::{
+    backend::route::{route, table},
+    consts,
+};
 
 pub(crate) fn all_finite(samples: &[f32]) -> bool {
-    dispatch!(Level::new(), simd => all_finite_kernel(simd, samples))
+    route!(table::all_finite => (samples))
 }
 
 #[inline(always)]
-pub(super) fn all_finite_kernel<S: Simd>(simd: S, samples: &[f32]) -> bool {
+pub(in crate::backend) fn all_finite_kernel<S: Simd>(simd: S, samples: &[f32]) -> bool {
     // Four accumulators keep the max chains independent; one would serialise
     // the scan on the max latency.
     let mut largest = [S::u32s::splat(simd, 0); 4];
@@ -38,7 +41,7 @@ pub(crate) fn biquad_window<F>(
 ) where
     F: Fn(usize, usize) -> [f32; 5],
 {
-    dispatch!(Level::new(), simd => window_kernel(simd, samples, channels, sections, coefficients));
+    route!(table::biquad_window => (samples, channels, sections, coefficients));
 }
 
 #[inline(always)]

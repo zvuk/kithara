@@ -1311,7 +1311,7 @@ enum SpectrumPrepared {
     Fft {
         fft: Fft,
         frame: Vec<f32>,
-        bins: kithara_dsp::spectrum::Spectrum,
+        bins: Box<kithara_dsp::spectrum::Spectrum>,
     },
     Realfft {
         reference: RealToComplexEven<f32>,
@@ -1329,7 +1329,7 @@ fn prepare_spectrum(len: usize, implementation: SpectrumImplementation) -> Spect
     match implementation {
         SpectrumImplementation::Fft => {
             let fft = Fft::new(FftLen::new(len).expect("FFT length")).expect("FFT");
-            let bins = fft.spectrum(&region).expect("planes");
+            let bins = Box::new(fft.spectrum(&region).expect("planes"));
             SpectrumPrepared::Fft { fft, frame, bins }
         }
         SpectrumImplementation::Realfft => {

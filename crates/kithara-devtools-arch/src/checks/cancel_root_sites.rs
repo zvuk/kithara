@@ -171,7 +171,7 @@ fn is_test_or_bench_path(rel_str: &str) -> bool {
     rel_str.starts_with("tests/") || rel_str.contains("/tests/") || rel_str.contains("/benches/")
 }
 
-fn collect_test_ranges(items: &[Item], out: &mut Vec<(usize, usize)>) {
+pub(super) fn collect_test_ranges(items: &[Item], out: &mut Vec<(usize, usize)>) {
     for item in items {
         let attrs = item_attrs(item);
         let cfg_test = attrs_indicate_test(attrs);
@@ -277,7 +277,7 @@ fn item_end_line(item: &Item) -> Option<usize> {
 /// Strip the trailing `//` line comment so the pattern match only inspects code.
 /// Keeps the part before the first `//` that is not inside a string literal
 /// (best-effort: counts unescaped double-quotes).
-fn strip_line_comment(line: &str) -> &str {
+pub(super) fn strip_line_comment(line: &str) -> &str {
     let bytes = line.as_bytes();
     let mut in_string = false;
     let mut prev_backslash = false;

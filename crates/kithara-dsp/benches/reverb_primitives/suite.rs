@@ -137,6 +137,36 @@ fn one_pole<const CHANNELS: usize>(c: &mut Criterion) {
     group.finish();
 }
 
+fn routed_one_pole(c: &mut Criterion) {
+    let mut group = c.benchmark_group("routes/one_pole_low_pass");
+    for frames in [128, 512] {
+        let input = tone(frames);
+        let template = [input.clone(), input];
+        for (name, kernel) in kithara_dsp::routes::one_pole_low_pass::routes() {
+            let mut state = [0.0_f32; 2];
+            group.bench_function(
+                BenchmarkId::new("low_pass", format!("{name}_size_{frames}")),
+                |b| {
+                    b.iter_batched_ref(
+                        || template.clone(),
+                        |planes| {
+                            let [ch0, ch1] = planes;
+                            let mut slices = [ch0.as_mut_slice(), ch1.as_mut_slice()];
+                            kernel(
+                                std::hint::black_box(0.2),
+                                std::hint::black_box(&mut state),
+                                std::hint::black_box(&mut slices),
+                            )
+                        },
+                        BatchSize::NumIterations(64),
+                    );
+                },
+            );
+        }
+    }
+    group.finish();
+}
+
 fn blocks(c: &mut Criterion) {
     let mut group = c.benchmark_group("reverb_blocks");
     let region = pools();
@@ -205,6 +235,7 @@ fn blocks(c: &mut Criterion) {
 pub(crate) fn benchmarks(c: &mut Criterion) {
     routed_diffuse(c);
     routed_blend(c);
+    routed_one_pole(c);
     blocks(c);
     one_pole::<2>(c);
     one_pole::<8>(c);

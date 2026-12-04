@@ -53,6 +53,20 @@ fn last_loud(c: &mut Criterion) {
                     },
                 );
             }
+            for (name, search) in kithara_dsp::routes::last_loud::routes() {
+                assert_eq!(search(&samples, 1e-6), expected);
+                group.bench_function(
+                    BenchmarkId::new("case", canonical_id(format!("{shape}/route_{name}_{size}"))),
+                    |b| {
+                        b.iter(|| {
+                            std::hint::black_box(search(
+                                std::hint::black_box(&samples),
+                                std::hint::black_box(1e-6),
+                            ))
+                        });
+                    },
+                );
+            }
         }
     }
     group.finish();
@@ -202,6 +216,86 @@ fn svf_fixed(c: &mut Criterion) {
     group.finish();
 }
 
+fn routed_svf(c: &mut Criterion) {
+    let mut group = c.benchmark_group("routes/svf");
+    group.sample_size(20);
+    let rate = NonZeroU32::new(48_000).expect("rate");
+    for frames in [128, 512] {
+        let samples: Vec<_> = tone(frames)
+            .into_iter()
+            .map(|sample| 0.25 * sample)
+            .collect();
+        let template = [samples.clone(), samples];
+        let cutoffs = vec![4000.0; frames];
+        for response in [Response::LowPass, Response::HighPass] {
+            let design = SvfDesign::new(rate, 4000.0, FRAC_1_SQRT_2, response).expect("design");
+            for (name, kernel) in kithara_dsp::routes::svf_fixed::routes() {
+                group.bench_function(
+                    BenchmarkId::new(
+                        "case",
+                        canonical_id(format!("2ch_{response:?}/fixed_{name}_{frames}")),
+                    ),
+                    |b| {
+                        b.iter_batched_ref(
+                            || (StateVariableFilter::<2>::new(), template.clone()),
+                            |(filter, [ch0, ch1])| {
+                                let mut slices = [ch0.as_mut_slice(), ch1.as_mut_slice()];
+                                let _ = kernel(
+                                    filter,
+                                    std::hint::black_box(&mut slices),
+                                    0..frames,
+                                    std::hint::black_box(&design),
+                                );
+                            },
+                            BatchSize::SmallInput,
+                        );
+                    },
+                );
+            }
+            for (name, kernel) in kithara_dsp::routes::svf_process::routes() {
+                group.bench_function(
+                    BenchmarkId::new(
+                        "case",
+                        canonical_id(format!("2ch_{response:?}/process_{name}_{frames}")),
+                    ),
+                    |b| {
+                        b.iter_batched_ref(
+                            || (StateVariableFilter::<2>::new(), template.clone()),
+                            |(filter, [ch0, ch1])| {
+                                let mut slices = [ch0.as_mut_slice(), ch1.as_mut_slice()];
+                                let _ = kernel(
+                                    filter,
+                                    std::hint::black_box(&mut slices),
+                                    0..frames,
+                                    std::hint::black_box(&cutoffs),
+                                    (rate, FRAC_1_SQRT_2, response),
+                                );
+                            },
+                            BatchSize::SmallInput,
+                        );
+                    },
+                );
+            }
+        }
+        let mut gains = vec![0.0_f64; frames];
+        for (name, kernel) in kithara_dsp::routes::svf_gains::routes() {
+            group.bench_function(
+                BenchmarkId::new("case", canonical_id(format!("gains/{name}_{frames}"))),
+                |b| {
+                    b.iter(|| {
+                        kernel(
+                            std::hint::black_box(&cutoffs),
+                            std::hint::black_box(f64::from(rate.get())),
+                            std::hint::black_box(&mut gains),
+                        );
+                    });
+                },
+            );
+        }
+    }
+    group.finish();
+}
+
 mod consts {
     use super::NonZeroUsize;
 
@@ -304,6 +398,43 @@ fn kernels(c: &mut Criterion) {
     group.finish();
 }
 
+fn routed_window(c: &mut Criterion) {
+    let mut group = c.benchmark_group("routes/window");
+    for frames in [128, 512] {
+        let mut noisy = vec![f32::from_bits(1); frames];
+        for (name, kernel) in kithara_dsp::routes::sanitize::routes() {
+            group.bench_with_input(
+                BenchmarkId::new("case", canonical_id(format!("sanitize_{name}_{frames}"))),
+                &frames,
+                |b, _| {
+                    b.iter(|| kernel(std::hint::black_box(&mut noisy)));
+                },
+            );
+        }
+        let finite = vec![0.25_f32; frames];
+        for (name, kernel) in kithara_dsp::routes::all_finite::routes() {
+            group.bench_with_input(
+                BenchmarkId::new("case", canonical_id(format!("all_finite_{name}_{frames}"))),
+                &frames,
+                |b, _| {
+                    b.iter(|| kernel(std::hint::black_box(&finite)));
+                },
+            );
+        }
+        let quiet_planes: [&[f32]; 2] = [&finite, &finite];
+        for (name, kernel) in kithara_dsp::routes::first_quiet::routes() {
+            group.bench_with_input(
+                BenchmarkId::new("case", canonical_id(format!("first_quiet_{name}_{frames}"))),
+                &frames,
+                |b, _| {
+                    b.iter(|| kernel(std::hint::black_box(&quiet_planes), 0..frames, 1e-6));
+                },
+            );
+        }
+    }
+    group.finish();
+}
+
 /// `len` samples of a sine advancing [`consts::TONE_STEP`] rad per sample.
 fn tone(len: usize) -> Vec<f32> {
     std::iter::successors(Some(0.0_f32), |phase| Some(phase + consts::TONE_STEP))
@@ -336,6 +467,15 @@ fn vector(c: &mut Criterion) {
                 b.iter(|| kithara_dsp::sum_squares(std::hint::black_box(&samples)));
             },
         );
+        for (name, kernel) in kithara_dsp::routes::sum_squares::routes() {
+            group.bench_with_input(
+                BenchmarkId::new("case", canonical_id(format!("sum_squares_{name}_{size}"))),
+                &size,
+                |b, _| {
+                    b.iter(|| kernel(std::hint::black_box(&samples)));
+                },
+            );
+        }
     }
     group.finish();
 }
@@ -409,6 +549,28 @@ fn curve(c: &mut Criterion) {
                         );
                     },
                 );
+            }
+            if name == "cubic" {
+                for (form, kernel) in kithara_dsp::routes::parameter_cubic::routes() {
+                    group.bench_with_input(
+                        BenchmarkId::new("case", canonical_id(format!("{form}_{frames}"))),
+                        &positions,
+                        |b, positions| {
+                            b.iter_batched_ref(
+                                || positions.clone(),
+                                |values| {
+                                    kernel(
+                                        std::hint::black_box(values),
+                                        std::hint::black_box([0.75, 0.25]),
+                                        0.2,
+                                        0.6,
+                                    );
+                                },
+                                BatchSize::SmallInput,
+                            );
+                        },
+                    );
+                }
             }
         }
         group.finish();
@@ -507,6 +669,19 @@ fn narrow_f64(c: &mut Criterion) {
                 },
             );
         }
+        for (name, kernel) in kithara_dsp::routes::narrow_f64::routes() {
+            group.bench_function(
+                BenchmarkId::new("case", canonical_id(format!("route_{name}_{frames}"))),
+                |b| {
+                    b.iter(|| {
+                        kernel(
+                            std::hint::black_box(&input),
+                            std::hint::black_box(&mut output),
+                        );
+                    });
+                },
+            );
+        }
     }
     group.finish();
 }
@@ -545,6 +720,24 @@ fn multiply_squared(c: &mut Criterion) {
                                     *value = (*value * (square * square)) * gain;
                                 }
                             }
+                        },
+                        BatchSize::SmallInput,
+                    );
+                },
+            );
+        }
+        for (name, kernel) in kithara_dsp::routes::multiply_squared_in_place::routes() {
+            group.bench_function(
+                BenchmarkId::new("case", canonical_id(format!("route_{name}_{frames}"))),
+                |b| {
+                    b.iter_batched_ref(
+                        || input.clone(),
+                        |output| {
+                            kernel(
+                                std::hint::black_box(output),
+                                std::hint::black_box(&square),
+                                std::hint::black_box(&gains),
+                            );
                         },
                         BatchSize::SmallInput,
                     );
@@ -693,6 +886,42 @@ fn spectrum(c: &mut Criterion) {
                 });
             },
         );
+        let fft_len = FftLen::new(len).expect("bench lengths match supported FFT sizes");
+        let mut runner = kithara_dsp::routes::fft_dft::Runner::new(fft_len, &region)
+            .expect("routed fft runner builds");
+        let (mut re, mut im) = (vec![0.0_f32; fft_len.bins()], vec![0.0_f32; fft_len.bins()]);
+        for (name, run) in kithara_dsp::routes::fft_dft::routes() {
+            group.bench_with_input(
+                BenchmarkId::new("case", canonical_id(format!("route_{name}_{len}"))),
+                &len,
+                |b, _| {
+                    b.iter(|| {
+                        run(
+                            &mut runner,
+                            std::hint::black_box(&frame),
+                            [std::hint::black_box(&mut re), std::hint::black_box(&mut im)],
+                        )
+                        .is_ok()
+                    });
+                },
+            );
+        }
+        let mut mul_out = vec![0.0_f32; len];
+        for (name, kernel) in kithara_dsp::routes::multiply::routes() {
+            group.bench_with_input(
+                BenchmarkId::new("case", canonical_id(format!("multiply_{name}_{len}"))),
+                &len,
+                |b, _| {
+                    b.iter(|| {
+                        kernel(
+                            std::hint::black_box(&frame),
+                            std::hint::black_box(&window),
+                            std::hint::black_box(&mut mul_out),
+                        )
+                    });
+                },
+            );
+        }
     }
     group.finish();
 }
@@ -718,6 +947,22 @@ fn prediction(c: &mut Criterion) {
                 });
             },
         );
+        for (name, kernel) in kithara_dsp::routes::prediction_difference::routes() {
+            group.bench_with_input(
+                BenchmarkId::new("case", canonical_id(format!("route_{name}_{size}"))),
+                &size,
+                |b, _| {
+                    b.iter(|| {
+                        kernel(
+                            [std::hint::black_box(&re), std::hint::black_box(&im)],
+                            std::hint::black_box(&mut history)
+                                .each_mut()
+                                .map(Vec::as_mut_slice),
+                        )
+                    });
+                },
+            );
+        }
     }
     group.finish();
 }
@@ -743,6 +988,21 @@ fn autocorrelation(c: &mut Criterion) {
                 b.iter(|| acf.process(std::hint::black_box(&frame), &mut output));
             },
         );
+        for (name, kernel) in kithara_dsp::routes::correlate::routes() {
+            group.bench_with_input(
+                BenchmarkId::new("case", canonical_id(format!("correlate_{name}_{size}"))),
+                &size,
+                |b, _| {
+                    b.iter(|| {
+                        kernel(
+                            std::hint::black_box(&frame),
+                            std::hint::black_box(&frame[..size.min(64)]),
+                            std::hint::black_box(&mut output),
+                        )
+                    });
+                },
+            );
+        }
     }
     group.finish();
 }
@@ -787,6 +1047,45 @@ fn biquad(c: &mut Criterion) {
                 },
             );
         }
+    }
+    let mut runner =
+        kithara_dsp::routes::biquad_cascade::Runner::new(consts::TWO, consts::TWO, low_pass)
+            .expect("routed biquad runner");
+    let mut route_planes = [vec![0.25_f32; FRAMES], vec![-0.25_f32; FRAMES]];
+    for (name, run) in kithara_dsp::routes::biquad_cascade::routes() {
+        group.bench_function(
+            BenchmarkId::new("case", canonical_id(format!("route_2ch_2_{name}"))),
+            |b| {
+                b.iter(|| {
+                    runner.reset();
+                    let [ch0, ch1] = &mut route_planes;
+                    let _ = run(
+                        &mut runner,
+                        std::hint::black_box(&mut [ch0.as_mut_slice(), ch1.as_mut_slice()]),
+                        0..FRAMES,
+                    );
+                });
+            },
+        );
+    }
+    let coeffs = [[0.5_f32, 0.25, 0.125, -0.25, 0.125]; 4];
+    let mut state = [[0.0_f32; 4]; 4];
+    for (name, kernel) in kithara_dsp::routes::cascade_process::routes() {
+        group.bench_function(
+            BenchmarkId::new("case", canonical_id(format!("cascade_process_{name}"))),
+            |b| {
+                b.iter(|| {
+                    let [ch0, ch1] = &mut route_planes;
+                    kernel(
+                        std::hint::black_box(&coeffs),
+                        std::hint::black_box(&mut state),
+                        consts::TWO,
+                        std::hint::black_box(&mut [ch0.as_mut_slice(), ch1.as_mut_slice()]),
+                        0..FRAMES,
+                    );
+                });
+            },
+        );
     }
     group.finish();
 }
@@ -917,6 +1216,23 @@ fn interp(c: &mut Criterion) {
                 },
             );
         }
+        for (name, kernel) in kithara_dsp::routes::interpolate::routes() {
+            group.bench_with_input(
+                BenchmarkId::new("case", canonical_id(format!("route_{name}_{ratio}"))),
+                &ratio,
+                |b, _| {
+                    b.iter(|| {
+                        kernel(
+                            Interpolation::Hermite,
+                            std::hint::black_box(&window),
+                            std::hint::black_box(&positions),
+                            std::hint::black_box(&mut output),
+                        )
+                        .is_ok()
+                    });
+                },
+            );
+        }
     }
     group.finish();
 }
@@ -954,10 +1270,16 @@ fn previous_audio_crossfade(
 fn crossfade(c: &mut Criterion) {
     let old_sample = 0.314_159_f32;
     let new_sample = -0.271_828_f32;
-    let kernels: [(&str, Crossfade); 2] = [
-        ("crossfade_linear", kithara_dsp::crossfade_linear),
-        ("crossfade_previous_audio", previous_audio_crossfade),
+    let mut kernels: Vec<(String, Crossfade)> = vec![
+        ("crossfade_linear".to_owned(), kithara_dsp::crossfade_linear),
+        (
+            "crossfade_previous_audio".to_owned(),
+            previous_audio_crossfade,
+        ),
     ];
+    for (route_name, kernel) in kithara_dsp::routes::crossfade_linear::routes() {
+        kernels.push((format!("crossfade_linear_{route_name}"), kernel));
+    }
     for (name, kernel) in kernels {
         let mut group = c.benchmark_group(name);
         group.sample_size(20);
@@ -1076,14 +1398,16 @@ fn source_frames(c: &mut Criterion) {
 fn criterion_benchmarks(c: &mut Criterion) {
     last_loud(c);
     svf_fixed(c);
+    routed_svf(c);
     crossfade(c);
     kernels(c);
+    routed_layout(c);
     vector(c);
     curve(c);
     ratio_ramp(c);
     narrow_f64(c);
     multiply_squared(c);
-    routed_layout(c);
+    routed_window(c);
     routed_ramp(c);
     routed_div(c);
     routed_mul_add(c);

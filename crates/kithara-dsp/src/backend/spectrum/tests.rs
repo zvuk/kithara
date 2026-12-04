@@ -2,10 +2,13 @@ use fearless_simd::{Level, dispatch};
 use kithara_test_utils::{bufpool::pools, kithara};
 use num_traits::ToPrimitive;
 
-use super::{Dft, Work, correlate, kernels};
+use super::{Dft, Work, kernels};
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 use crate::backend::accelerate;
-use crate::spectrum::{FftLen, SpectrumError, oracle};
+use crate::{
+    backend::route::table,
+    spectrum::{FftLen, SpectrumError, hann, oracle},
+};
 
 const LENGTHS: [usize; 7] = [16, 48, 80, 240, 1024, 3072, 4096];
 const UNWRITTEN: f32 = -1.0;
@@ -23,24 +26,11 @@ struct Correlation {
 }
 
 fn correlations() -> Vec<Correlation> {
-    Vec::from([
-        Correlation {
-            name: "portable-native",
-            correlate,
-        },
-        Correlation {
-            name: "portable-fallback",
-            correlate: |signal, kernel, output| dispatch!(Level::fallback(), simd => kernels::correlate_kernel(simd, signal, kernel, output)),
-        },
-    ])
-}
-
-#[cfg(any(target_os = "macos", target_os = "ios"))]
-fn accelerate_correlations() -> Vec<Correlation> {
-    Vec::from([Correlation {
-        name: "accelerate",
-        correlate: accelerate::correlate,
-    }])
+    let fallback: Correlate = |signal, kernel, output| dispatch!(Level::fallback(), simd => kernels::correlate_kernel(simd, signal, kernel, output));
+    table::correlate::routes()
+        .chain([("fallback", fallback)])
+        .map(|(name, correlate)| Correlation { name, correlate })
+        .collect()
 }
 
 fn portable_forward(len: FftLen, signal: &[f32]) -> Result<[Vec<f32>; 2], SpectrumError> {
@@ -113,11 +103,36 @@ fn every_backend_dft_times_its_window_scale_tracks_a_direct_dft(
     }
 }
 
+#[kithara::test]
+fn every_routed_fft_dft_matches_the_windowed_direct_dft() {
+    for len in LENGTHS {
+        let signal = oracle::mix(len);
+        let len = FftLen::new(len).expect("the test lengths are FFT lengths");
+        let window = hann(len, 1.0);
+        let windowed: Vec<f32> = signal
+            .iter()
+            .zip(window.iter())
+            .map(|(sample, gain)| *sample * *gain)
+            .collect();
+        let want = oracle::dft(&windowed);
+        let mut runner = table::fft_dft::Runner::new(len, &pools()).expect("fft runner");
+        for (name, run) in table::fft_dft::routes() {
+            let (mut re, mut im) = (vec![UNWRITTEN; len.bins()], vec![UNWRITTEN; len.bins()]);
+            run(&mut runner, &signal, [&mut re, &mut im]).expect("routed forward DFT");
+            let snr = oracle::snr([&re, &im], &want);
+            assert!(
+                snr >= oracle::DFT_SNR_DB,
+                "{name} at {}: {snr} dB",
+                len.get()
+            );
+        }
+    }
+}
+
 /// Reductions stay within `N·ε·Σ|terms|` of the `f64` sum (spec, reduction
 /// level).
 #[kithara::test]
-#[case::portable(correlations)]
-#[case::accelerate(platform = apple, accelerate_correlations)]
+#[case::routed(correlations)]
 fn correlate_tracks_the_f64_sliding_dot_product_on_every_backend(
     #[case] rows: fn() -> Vec<Correlation>,
 ) {

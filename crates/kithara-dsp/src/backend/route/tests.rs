@@ -306,6 +306,104 @@ fn generic_platform_entry_routes_to_selected_form() {
     assert_eq!(s.form, Some(discriminant(&gen_probe::Form::Scalar)));
 }
 
+routes! {
+    platform_scalar_only_probe(samples: &mut [f32]) -> super::Form {
+        scalar: super::platform_scalar_plain;
+        platform: super::accelerated;
+        entry: super::platform_scalar_entry;
+        targets: [Platform, Scalar, Scalar];
+    }
+}
+
+super::dispatch::dispatch_routes! { @dispatch
+    dispatch_probe[const C: usize, I: std::ops::Deref<Target = [f32]>](
+        state: &mut super::gen_probe::State<C>,
+        input: &[I; C],
+    ) -> bool
+    => (
+        state: &mut super::gen_probe::State<2>,
+        input: &[&[f32]; 2],
+    ) -> bool {
+        simd: super::dispatch_probe_simd;
+        scalar: super::dispatch_probe_scalar;
+        entry: super::dispatch_probe_entry::<2, &[f32]>;
+        targets: [Scalar, Simd, Simd];
+    }
+}
+
+fn platform_scalar_plain(_: &mut [f32]) -> Form {
+    Form::Scalar
+}
+
+fn platform_scalar_entry(samples: &mut [f32]) -> Form {
+    route!(platform_scalar_only_probe => (samples))
+}
+
+fn dispatch_probe_simd<S: Simd, const C: usize, I: std::ops::Deref<Target = [f32]>>(
+    _simd: S,
+    state: &mut gen_probe::State<C>,
+    _input: &[I; C],
+) -> bool {
+    state.form = Some(discriminant(&gen_probe::Form::Simd));
+    false
+}
+
+fn dispatch_probe_scalar<const C: usize, I: std::ops::Deref<Target = [f32]>>(
+    state: &mut gen_probe::State<C>,
+    _input: &[I; C],
+) -> bool {
+    state.form = Some(discriminant(&gen_probe::Form::Scalar));
+    true
+}
+
+fn dispatch_probe_entry<const C: usize, I: std::ops::Deref<Target = [f32]>>(
+    state: &mut gen_probe::State<C>,
+    input: &[I; C],
+) -> bool {
+    route!(dispatch_probe => (state, input))
+}
+
+#[kithara::test]
+fn optional_simd_monomorphic_route_selects_platform_or_scalar() {
+    let mut samples = [0.25_f32, -0.5, 1.0];
+    let form = platform_scalar_entry(&mut samples);
+    #[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
+    assert_eq!(form, Form::Platform);
+    #[cfg(not(all(target_vendor = "apple", target_arch = "aarch64")))]
+    assert_eq!(form, Form::Scalar);
+    let names: Vec<_> = platform_scalar_only_probe::routes()
+        .map(|(name, _)| name)
+        .collect();
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    assert_eq!(names, ["platform", "scalar", "entry"]);
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    assert_eq!(names, ["scalar", "entry"]);
+}
+
+#[kithara::test]
+fn dispatch_generic_route_executes_selected_cell_and_exposes_routes() {
+    let mut state = gen_probe::State::<2> {
+        form: None,
+        _p: [0.0; 2],
+    };
+    let a = [1.0_f32, 2.0];
+    let b = [3.0_f32, 4.0];
+    let input = [&a[..], &b[..]];
+    let out = dispatch_probe_entry(&mut state, &input);
+    #[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
+    {
+        assert!(out);
+        assert_eq!(state.form, Some(discriminant(&gen_probe::Form::Scalar)));
+    }
+    #[cfg(not(all(target_vendor = "apple", target_arch = "aarch64")))]
+    {
+        assert!(!out);
+        assert_eq!(state.form, Some(discriminant(&gen_probe::Form::Simd)));
+    }
+    let names: Vec<_> = dispatch_probe::routes().map(|(name, _)| name).collect();
+    assert_eq!(names, ["simd", "scalar", "entry"]);
+}
+
 // Sibling-access witness: a sibling module reaches the crate-private generic invoke directly.
 pub(crate) mod gen_bridge {
     pub(crate) fn run_prepared<S: fearless_simd::Simd>(

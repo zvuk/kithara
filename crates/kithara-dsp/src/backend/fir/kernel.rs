@@ -11,21 +11,22 @@ impl<const TAPS: usize, const PHASES: usize, const CHANNELS: usize, const HISTOR
 {
     /// A `NaN` fails `simd_lt`, so every non-finite sample bounds at infinity.
     #[inline(always)]
-    pub(super) fn begin_block_kernel<S: Simd>(
-        &mut self,
+    pub(in crate::backend) fn begin_block_kernel<S: Simd>(
         simd: S,
+        detector: &mut Self,
         channels: &[&mut [f32]],
         threshold: f32,
-    ) {
-        self.shared_valid.fill(false);
+    ) -> bool {
+        detector.shared_valid.fill(false);
         if channels.is_empty() || channels.iter().any(|channel| channel.is_empty()) {
-            self.reconstruct = false;
-            return;
+            detector.reconstruct = false;
+            return false;
         }
         let infinity = S::f32s::splat(simd, f32::INFINITY);
         let mut bound = S::f32s::splat(simd, 0.0);
         for samples in channels.iter().map(|channel| &**channel).chain(
-            self.history
+            detector
+                .history
                 .iter()
                 .take(channels.len())
                 .map(<[f32; HISTORY]>::as_slice),
@@ -36,9 +37,9 @@ impl<const TAPS: usize, const PHASES: usize, const CHANNELS: usize, const HISTOR
             });
         }
         let maximum = bound.reduce_max();
-        self.reconstruct = maximum > threshold
+        detector.reconstruct = maximum > threshold
             || (0..PHASES).any(|phase| {
-                self.taps.iter().fold(0.0_f32, |sum, tap| {
+                detector.taps.iter().fold(0.0_f32, |sum, tap| {
                     tap.get(phase)
                         .copied()
                         .unwrap_or_default()
@@ -46,21 +47,22 @@ impl<const TAPS: usize, const PHASES: usize, const CHANNELS: usize, const HISTOR
                         .mul_add(maximum, sum)
                 }) > threshold
             });
+        detector.reconstruct
     }
 
     /// Sample magnitudes of a block whose reconstruction stays under the threshold.
     #[inline(always)]
-    pub(super) fn magnitude_kernel<S: Simd>(
-        &mut self,
+    pub(in crate::backend) fn magnitude_kernel<S: Simd>(
         simd: S,
+        detector: &mut Self,
         channel: usize,
         raw: &[f32],
         current: &[f32],
         peaks: &mut [f32],
     ) -> usize {
         let (Some(history), Some(valid)) = (
-            self.history.get_mut(channel),
-            self.shared_valid.get_mut(channel),
+            detector.history.get_mut(channel),
+            detector.shared_valid.get_mut(channel),
         ) else {
             return 0;
         };
@@ -88,9 +90,9 @@ impl<const TAPS: usize, const PHASES: usize, const CHANNELS: usize, const HISTOR
     }
 
     #[inline(never)]
-    pub(super) fn process_kernel<S: Simd>(
-        &mut self,
+    pub(in crate::backend) fn process_kernel<S: Simd>(
         simd: S,
+        detector: &mut Self,
         channel: usize,
         raw: &[f32],
         current: &[f32],
@@ -100,9 +102,9 @@ impl<const TAPS: usize, const PHASES: usize, const CHANNELS: usize, const HISTOR
             #[inline(always)]
             || {
                 let (Some(history), Some(shared), Some(valid)) = (
-                    self.history.get_mut(channel),
-                    self.shared_peak.get_mut(channel),
-                    self.shared_valid.get_mut(channel),
+                    detector.history.get_mut(channel),
+                    detector.shared_peak.get_mut(channel),
+                    detector.shared_valid.get_mut(channel),
                 ) else {
                     return 0;
                 };
@@ -140,7 +142,7 @@ impl<const TAPS: usize, const PHASES: usize, const CHANNELS: usize, const HISTOR
                             let mut ahead_sums = zero;
                             let mut behind_sums = zero;
                             let mut previous = history.first().copied().unwrap_or(0.0);
-                            for (tap, row) in self.taps.iter().enumerate() {
+                            for (tap, row) in detector.taps.iter().enumerate() {
                                 let input = if tap <= past.len() {
                                     *past.get(tap).unwrap_or(&sample)
                                 } else {
