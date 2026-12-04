@@ -434,3 +434,44 @@ async fn promotion_seals_a_retained_source_mapping_before_native_incoming_pcm(
     );
     assert_eq!(source.playhead.duration(), Some(Duration::from_millis(952)));
 }
+
+#[kithara::test(tokio)]
+#[kithara::hang_watchdog(timeout = Duration::from_secs(1))]
+async fn promoted_variant_with_shifted_subframe_phase_advances_discontinuity_revision() {
+    let outgoing = extent(Some(Duration::from_secs(1)), 0, true);
+    let mut incoming = extent(Some(Duration::from_secs(1)), 0, true);
+    incoming.subframe_phase = Duration::from_nanos(6_519);
+    let (mut source, control) = physical_fixture(outgoing, GaplessMode::MediaOnly).await;
+    let original = first_chunk(&mut source).await;
+    let old_revision = original.meta.source_revision;
+    start_physical_promotion(&mut source, &control, incoming, Duration::ZERO);
+    let first_incoming = loop {
+        hang_tick!();
+        yield_now().await;
+        source.prepare_deferred();
+        match source.step_track() {
+            TrackStep::Produced(fetch) => {
+                let chunk = produced_data(fetch);
+                if control.promote_calls() > 0 {
+                    break chunk;
+                }
+                assert_eq!(chunk.meta.source_revision, old_revision);
+                hang_reset!();
+            }
+            TrackStep::StateChanged | TrackStep::Blocked(_) => source.finish_deferred(),
+            TrackStep::Eof => panic!("promotion must expose the actual incoming tail"),
+            TrackStep::Failed(failure) => panic!("physical promotion failed: {failure:?}"),
+        }
+    };
+    let after = source.discontinuity().expect("incoming geometry stamp");
+    assert_ne!(after.revision(), old_revision);
+    assert_eq!(first_incoming.meta.source_revision, after.revision());
+    assert_eq!(first_incoming.meta.spec, original.meta.spec);
+    assert!(
+        first_incoming
+            .samples
+            .iter()
+            .all(|sample| sample.is_finite())
+    );
+    let _ = drain(&mut source, incoming).await;
+}

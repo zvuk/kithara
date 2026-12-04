@@ -1,14 +1,19 @@
+use kithara_platform::time::Duration;
+use kithara_signal::AudioChunkInfo;
 use kithara_stream::VariantTransition;
 
 use super::transition::{
     IncomingDecode, OutgoingFrontier, PreparedPromotion, PromotionJoin, PromotionReadiness,
     incoming_origin, promotion_readiness, shares_default_profile, trim_staged_head,
 };
-use crate::pipeline::decode::{core::ActiveDecode, generation::DecoderGeneration};
+use crate::pipeline::decode::{
+    core::ActiveDecode, generation::DecoderGeneration, resume::ResumeCursor,
+};
 
 impl ActiveDecode {
     pub(crate) fn commit_prepared_promotion(
         &mut self,
+        cursor: &ResumeCursor,
         mut prepared: PreparedPromotion,
     ) -> DecoderGeneration {
         if shares_default_profile(
@@ -20,12 +25,7 @@ impl ActiveDecode {
                 .align_timeline_gap(self.active.timeline_gap());
         }
         let incoming_profile = prepared.generation.spec();
-        if self.active.spec() != incoming_profile
-            || !self.active.has_same_source_basis(&prepared.generation)
-            || self.active.media_origin() != prepared.generation.media_origin()
-            || self.active.comparison_origin(self.gapless_mode())
-                != incoming_origin(&self.active, &prepared.generation, self.gapless_mode())
-        {
+        if self.promotion_breaks_source_clock(&prepared.generation, cursor) {
             self.discontinuity_revision = self.discontinuity_revision.wrapping_add(1);
         }
         match prepared.join {
@@ -48,6 +48,30 @@ impl ActiveDecode {
             PromotionJoin::Blend { .. } => self.blender.commit_join(),
         }
         std::mem::replace(&mut self.active, prepared.generation)
+    }
+
+    fn promotion_breaks_source_clock(
+        &self,
+        incoming: &DecoderGeneration,
+        cursor: &ResumeCursor,
+    ) -> bool {
+        let gapless_mode = self.gapless_mode();
+        if self.active.spec() != incoming.spec()
+            || !self.active.has_same_source_basis(incoming)
+            || self.active.media_origin() != incoming.media_origin()
+            || self.active.content_origin(gapless_mode) != incoming.content_origin(gapless_mode)
+            || self.active.comparison_origin(gapless_mode)
+                != incoming_origin(&self.active, incoming, gapless_mode)
+        {
+            return true;
+        }
+        let Some(previous) = cursor.decoded_source(self.discontinuity_revision) else {
+            return false;
+        };
+        let Some(next) = incoming.staged.front() else {
+            return false;
+        };
+        !chunks_join_clock(previous, next.meta, incoming.content_origin(gapless_mode))
     }
 
     pub(crate) fn outgoing_holdback_needs_pcm(&self) -> bool {
@@ -227,6 +251,24 @@ impl ActiveDecode {
             PromotionReadiness::AwaitingOutgoingFrontier
         )
     }
+}
+
+fn chunks_join_clock(
+    previous: AudioChunkInfo,
+    next: AudioChunkInfo,
+    next_media_origin: Option<Duration>,
+) -> bool {
+    if previous.spec != next.spec
+        || previous.frame_range().end != next.frame_offset
+        || previous.media_origin != next_media_origin
+    {
+        return false;
+    }
+    previous
+        .source_geometry()
+        .zip(next.source_geometry())
+        .and_then(|(previous, next)| previous.followed_by(next))
+        .is_some()
 }
 
 pub(crate) mod preparation {
