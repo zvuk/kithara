@@ -8,21 +8,21 @@ macro_rules! vector_routes {
                 scalar: crate::backend::layout::scalar::interleave;
                 platform: crate::backend::layout::platform::interleave;
                 entry: crate::backend::layout::interleave;
-                targets: [Platform, Simd, Simd];
+                targets: [Platform, Scalar, Simd];
             }
             layout_deinterleave_major(input: &[f32], channels: std::num::NonZeroUsize, output: &mut [f32], stride: std::num::NonZeroUsize, range: std::ops::Range<usize>) -> usize {
                 simd: crate::backend::layout::api::major_kernel;
                 scalar: crate::backend::layout::api::major_scalar;
                 platform: crate::backend::layout::platform::major;
                 entry: crate::backend::layout::major;
-                targets: [Platform, Simd, Simd];
+                targets: [Platform, Scalar, Simd];
             }
             layout_downmix(input: &[f32], channels: std::num::NonZeroUsize, output: &mut [f32]) -> usize {
                 simd: crate::backend::layout::simd::downmix_kernel;
                 scalar: crate::backend::layout::scalar::downmix;
                 platform: crate::backend::layout::platform::downmix;
                 entry: crate::backend::layout::downmix;
-                targets: [Platform, Simd, Simd];
+                targets: [Simd, Simd, Simd];
             }
             ramp(output: &mut [f32], start: f32, step: f32) -> usize {
                 simd: crate::backend::simd::ramp_kernel;
@@ -113,6 +113,6 @@ routes! { @export
         scalar: crate::backend::layout::scalar::split;
         platform: crate::backend::layout::platform::split;
         entry: crate::backend::layout::api::split_prepared;
-        targets: [Platform, Simd, Simd];
+        targets: [Platform, Scalar, Simd];
     }
 }
