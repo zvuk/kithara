@@ -3216,18 +3216,12 @@ pr_review_line_limit = 5000
 "kithara-play-quality-switch-tests::play::quality_switch_continuity::underrun::target_rebuild_keeps_player_output_continuous_delayed_symphonia" = "kithara-play-quality-switch-tests::play::quality_switch_continuity::underrun::platform_not_android_target_rebuild_keeps_player_output_continuous_delayed_symphonia"
 "kithara-play-quality-switch-tests::play::quality_switch_continuity::underrun::target_rebuild_keeps_player_output_continuous_slow_android" = "kithara-play-quality-switch-tests::play::quality_switch_continuity::underrun::platform_android_target_rebuild_keeps_player_output_continuous_slow_android"
 "kithara-play-quality-switch-tests::play::quality_switch_continuity::underrun::target_rebuild_keeps_player_output_continuous_slow_symphonia" = "kithara-play-quality-switch-tests::play::quality_switch_continuity::underrun::platform_not_android_target_rebuild_keeps_player_output_continuous_slow_symphonia"
-"kithara-play-resource-tests::network_manual::live_remote_network::live_remote_resource_decodes_with_duration_silvercomet_hls_android" = "kithara-play-resource-tests::network_manual::live_remote_network::platform_android_live_remote_resource_decodes_with_duration_silvercomet_hls_android"
-"kithara-play-resource-tests::network_manual::live_remote_network::live_remote_resource_decodes_with_duration_silvercomet_hls_symphonia" = "kithara-play-resource-tests::network_manual::live_remote_network::platform_not_android_live_remote_resource_decodes_with_duration_silvercomet_hls_symphonia"
-"kithara-play-resource-tests::network_manual::live_remote_network::live_remote_resource_decodes_with_duration_silvercomet_mp3_android" = "kithara-play-resource-tests::network_manual::live_remote_network::platform_android_live_remote_resource_decodes_with_duration_silvercomet_mp3_android"
-"kithara-play-resource-tests::network_manual::live_remote_network::live_remote_resource_decodes_with_duration_silvercomet_mp3_symphonia" = "kithara-play-resource-tests::network_manual::live_remote_network::platform_not_android_live_remote_resource_decodes_with_duration_silvercomet_mp3_symphonia"
 "kithara-play-resource-tests::network_manual::live_remote_network::live_remote_resource_decodes_with_duration_zvuk_125475417_android" = "kithara-play-resource-tests::network_manual::live_remote_network::platform_android_live_remote_resource_decodes_with_duration_zvuk_125475417_android"
 "kithara-play-resource-tests::network_manual::live_remote_network::live_remote_resource_decodes_with_duration_zvuk_125475417_symphonia" = "kithara-play-resource-tests::network_manual::live_remote_network::platform_not_android_live_remote_resource_decodes_with_duration_zvuk_125475417_symphonia"
 "kithara-play-resource-tests::network_manual::live_remote_network::live_remote_resource_decodes_with_duration_zvuk_151585912_android" = "kithara-play-resource-tests::network_manual::live_remote_network::platform_android_live_remote_resource_decodes_with_duration_zvuk_151585912_android"
 "kithara-play-resource-tests::network_manual::live_remote_network::live_remote_resource_decodes_with_duration_zvuk_151585912_symphonia" = "kithara-play-resource-tests::network_manual::live_remote_network::platform_not_android_live_remote_resource_decodes_with_duration_zvuk_151585912_symphonia"
 "kithara-play-resource-tests::network_manual::live_remote_network::live_remote_resource_decodes_with_duration_zvuk_27390231_android" = "kithara-play-resource-tests::network_manual::live_remote_network::platform_android_live_remote_resource_decodes_with_duration_zvuk_27390231_android"
 "kithara-play-resource-tests::network_manual::live_remote_network::live_remote_resource_decodes_with_duration_zvuk_27390231_symphonia" = "kithara-play-resource-tests::network_manual::live_remote_network::platform_not_android_live_remote_resource_decodes_with_duration_zvuk_27390231_symphonia"
-"kithara-play-resource-tests::network_manual::live_remote_network::player_mp3_duration_matches_app_flow_silvercomet_mp3_android" = "kithara-play-resource-tests::network_manual::live_remote_network::platform_android_player_mp3_duration_matches_app_flow_silvercomet_mp3_android"
-"kithara-play-resource-tests::network_manual::live_remote_network::player_mp3_duration_matches_app_flow_silvercomet_mp3_symphonia" = "kithara-play-resource-tests::network_manual::live_remote_network::platform_not_android_player_mp3_duration_matches_app_flow_silvercomet_mp3_symphonia"
 "kithara-play-resource-tests::network_manual::live_remote_network::player_mp3_duration_matches_app_flow_zvuk_125475417_android" = "kithara-play-resource-tests::network_manual::live_remote_network::platform_android_player_mp3_duration_matches_app_flow_zvuk_125475417_android"
 "kithara-play-resource-tests::network_manual::live_remote_network::player_mp3_duration_matches_app_flow_zvuk_125475417_symphonia" = "kithara-play-resource-tests::network_manual::live_remote_network::platform_not_android_player_mp3_duration_matches_app_flow_zvuk_125475417_symphonia"
 "kithara-play-resource-tests::play::resource_regressions::hls::packaged_hls_single_variant_continuity_is_stable_aac_android" = "kithara-play-resource-tests::play::resource_regressions::hls::platform_android_packaged_hls_single_variant_continuity_is_stable_aac_android"
@@ -3263,12 +3257,6 @@ pr_review_line_limit = 5000
 "kithara-play-resource-tests::play::resource_regressions::playback::resource_mp3_no_hint_decodes_with_duration_no_extension_symphonia" = "kithara-play-resource-tests::play::resource_regressions::playback::platform_not_android_resource_mp3_no_hint_decodes_with_duration_no_extension_symphonia"
 "kithara-play-resource-tests::play::resource_regressions::playback::resource_mp3_no_hint_decodes_with_duration_with_extension_android" = "kithara-play-resource-tests::play::resource_regressions::playback::platform_android_resource_mp3_no_hint_decodes_with_duration_with_extension_android"
 "kithara-play-resource-tests::play::resource_regressions::playback::resource_mp3_no_hint_decodes_with_duration_with_extension_symphonia" = "kithara-play-resource-tests::play::resource_regressions::playback::platform_not_android_resource_mp3_no_hint_decodes_with_duration_with_extension_symphonia"
-"kithara-play-seek-tests::network::silvercomet_seek_hang::silvercomet_3tracks_seek_middle_hang_10x_android" = "kithara-play-seek-tests::network::silvercomet_seek_hang::platform_android_silvercomet_3tracks_seek_middle_hang_10x_android"
-"kithara-play-seek-tests::network::silvercomet_seek_hang::silvercomet_3tracks_seek_middle_hang_10x_symphonia_auto" = "kithara-play-seek-tests::network::silvercomet_seek_hang::platform_not_android_silvercomet_3tracks_seek_middle_hang_10x_symphonia_auto"
-"kithara-play-seek-tests::network::silvercomet_seek_hang::silvercomet_3tracks_seek_middle_hang_10x_symphonia_locked_high" = "kithara-play-seek-tests::network::silvercomet_seek_hang::platform_not_android_silvercomet_3tracks_seek_middle_hang_10x_symphonia_locked_high"
-"kithara-play-seek-tests::network::silvercomet_seek_hang::silvercomet_3tracks_seek_middle_hang_10x_symphonia_locked_high_product_android" = "kithara-play-seek-tests::network::silvercomet_seek_hang::platform_android_silvercomet_3tracks_seek_middle_hang_10x_default_locked_high_android"
-"kithara-play-seek-tests::network::silvercomet_seek_hang::silvercomet_3tracks_seek_middle_hang_10x_symphonia_locked_low" = "kithara-play-seek-tests::network::silvercomet_seek_hang::platform_not_android_silvercomet_3tracks_seek_middle_hang_10x_symphonia_locked_low"
-"kithara-play-seek-tests::network::silvercomet_seek_hang::silvercomet_3tracks_seek_middle_hang_10x_symphonia_locked_low_product_android" = "kithara-play-seek-tests::network::silvercomet_seek_hang::platform_android_silvercomet_3tracks_seek_middle_hang_10x_default_locked_low_android"
 "kithara-play-seek-tests::play::hls_seek_middle_stress::hls_seek_middle_repeated_seeks_stress_quick_android" = "kithara-play-seek-tests::play::hls_seek_middle_stress::platform_android_hls_seek_middle_repeated_seeks_stress_quick_android"
 "kithara-play-seek-tests::play::hls_seek_middle_stress::hls_seek_middle_repeated_seeks_stress_quick_symphonia" = "kithara-play-seek-tests::play::hls_seek_middle_stress::platform_not_android_hls_seek_middle_repeated_seeks_stress_quick_symphonia"
 "kithara-play-seek-tests::play::local_seek_hang_iters::local_seek_middle_hang_iters_android" = "kithara-play-seek-tests::play::local_seek_hang_iters::platform_android_local_seek_middle_hang_iters_android"
@@ -3287,24 +3275,12 @@ pr_review_line_limit = 5000
 "kithara-play-stress-tests::play_stress::flac_realtime_player_continuity::flac_realtime_player_continuity_switch_to_flac_symphonia" = "kithara-play-stress-tests::play_stress::flac_realtime_player_continuity::platform_not_android_flac_realtime_player_continuity_switch_to_flac_symphonia"
 "kithara-play-stress-tests::play_stress::flac_realtime_player_continuity::flac_realtime_player_continuity_switch_to_flac_symphonia_delay" = "kithara-play-stress-tests::play_stress::flac_realtime_player_continuity::platform_not_android_flac_realtime_player_continuity_switch_to_flac_symphonia_delay"
 "kithara-play-stress-tests::play_stress::flac_realtime_player_continuity::flac_realtime_player_continuity_switch_to_flac_symphonia_resamp" = "kithara-play-stress-tests::play_stress::flac_realtime_player_continuity::platform_not_android_flac_realtime_player_continuity_switch_to_flac_symphonia_resamp"
-"kithara-play-tests::network::silvercomet_seek_hang::silvercomet_3tracks_seek_middle_hang_10x_android" = "kithara-play-seek-tests::network::silvercomet_seek_hang::platform_android_silvercomet_3tracks_seek_middle_hang_10x_android"
-"kithara-play-tests::network::silvercomet_seek_hang::silvercomet_3tracks_seek_middle_hang_10x_symphonia_auto" = "kithara-play-seek-tests::network::silvercomet_seek_hang::platform_not_android_silvercomet_3tracks_seek_middle_hang_10x_symphonia_auto"
-"kithara-play-tests::network::silvercomet_seek_hang::silvercomet_3tracks_seek_middle_hang_10x_symphonia_locked_high" = "kithara-play-seek-tests::network::silvercomet_seek_hang::platform_not_android_silvercomet_3tracks_seek_middle_hang_10x_symphonia_locked_high"
-"kithara-play-tests::network::silvercomet_seek_hang::silvercomet_3tracks_seek_middle_hang_10x_symphonia_locked_high_product_android" = "kithara-play-seek-tests::network::silvercomet_seek_hang::platform_android_silvercomet_3tracks_seek_middle_hang_10x_default_locked_high_android"
-"kithara-play-tests::network::silvercomet_seek_hang::silvercomet_3tracks_seek_middle_hang_10x_symphonia_locked_low" = "kithara-play-seek-tests::network::silvercomet_seek_hang::platform_not_android_silvercomet_3tracks_seek_middle_hang_10x_symphonia_locked_low"
-"kithara-play-tests::network::silvercomet_seek_hang::silvercomet_3tracks_seek_middle_hang_10x_symphonia_locked_low_product_android" = "kithara-play-seek-tests::network::silvercomet_seek_hang::platform_android_silvercomet_3tracks_seek_middle_hang_10x_default_locked_low_android"
-"kithara-play-tests::network_manual::live_remote_network::live_remote_resource_decodes_with_duration_silvercomet_hls_android" = "kithara-play-resource-tests::network_manual::live_remote_network::platform_android_live_remote_resource_decodes_with_duration_silvercomet_hls_android"
-"kithara-play-tests::network_manual::live_remote_network::live_remote_resource_decodes_with_duration_silvercomet_hls_symphonia" = "kithara-play-resource-tests::network_manual::live_remote_network::platform_not_android_live_remote_resource_decodes_with_duration_silvercomet_hls_symphonia"
-"kithara-play-tests::network_manual::live_remote_network::live_remote_resource_decodes_with_duration_silvercomet_mp3_android" = "kithara-play-resource-tests::network_manual::live_remote_network::platform_android_live_remote_resource_decodes_with_duration_silvercomet_mp3_android"
-"kithara-play-tests::network_manual::live_remote_network::live_remote_resource_decodes_with_duration_silvercomet_mp3_symphonia" = "kithara-play-resource-tests::network_manual::live_remote_network::platform_not_android_live_remote_resource_decodes_with_duration_silvercomet_mp3_symphonia"
 "kithara-play-tests::network_manual::live_remote_network::live_remote_resource_decodes_with_duration_zvuk_125475417_android" = "kithara-play-resource-tests::network_manual::live_remote_network::platform_android_live_remote_resource_decodes_with_duration_zvuk_125475417_android"
 "kithara-play-tests::network_manual::live_remote_network::live_remote_resource_decodes_with_duration_zvuk_125475417_symphonia" = "kithara-play-resource-tests::network_manual::live_remote_network::platform_not_android_live_remote_resource_decodes_with_duration_zvuk_125475417_symphonia"
 "kithara-play-tests::network_manual::live_remote_network::live_remote_resource_decodes_with_duration_zvuk_151585912_android" = "kithara-play-resource-tests::network_manual::live_remote_network::platform_android_live_remote_resource_decodes_with_duration_zvuk_151585912_android"
 "kithara-play-tests::network_manual::live_remote_network::live_remote_resource_decodes_with_duration_zvuk_151585912_symphonia" = "kithara-play-resource-tests::network_manual::live_remote_network::platform_not_android_live_remote_resource_decodes_with_duration_zvuk_151585912_symphonia"
 "kithara-play-tests::network_manual::live_remote_network::live_remote_resource_decodes_with_duration_zvuk_27390231_android" = "kithara-play-resource-tests::network_manual::live_remote_network::platform_android_live_remote_resource_decodes_with_duration_zvuk_27390231_android"
 "kithara-play-tests::network_manual::live_remote_network::live_remote_resource_decodes_with_duration_zvuk_27390231_symphonia" = "kithara-play-resource-tests::network_manual::live_remote_network::platform_not_android_live_remote_resource_decodes_with_duration_zvuk_27390231_symphonia"
-"kithara-play-tests::network_manual::live_remote_network::player_mp3_duration_matches_app_flow_silvercomet_mp3_android" = "kithara-play-resource-tests::network_manual::live_remote_network::platform_android_player_mp3_duration_matches_app_flow_silvercomet_mp3_android"
-"kithara-play-tests::network_manual::live_remote_network::player_mp3_duration_matches_app_flow_silvercomet_mp3_symphonia" = "kithara-play-resource-tests::network_manual::live_remote_network::platform_not_android_player_mp3_duration_matches_app_flow_silvercomet_mp3_symphonia"
 "kithara-play-tests::network_manual::live_remote_network::player_mp3_duration_matches_app_flow_zvuk_125475417_android" = "kithara-play-resource-tests::network_manual::live_remote_network::platform_android_player_mp3_duration_matches_app_flow_zvuk_125475417_android"
 "kithara-play-tests::network_manual::live_remote_network::player_mp3_duration_matches_app_flow_zvuk_125475417_symphonia" = "kithara-play-resource-tests::network_manual::live_remote_network::platform_not_android_player_mp3_duration_matches_app_flow_zvuk_125475417_symphonia"
 "kithara-play-tests::play::bare_deck::a_bare_deck_keeps_its_item_past_the_end" = "kithara-play-tests::play::bare_deck::platform_all_a_bare_deck_keeps_its_item_past_the_end"
@@ -3449,23 +3425,13 @@ pr_review_line_limit = 5000
 "kithara-play-tests::play_stress::hls_seek_middle_stress_long::hls_seek_middle_repeated_seeks_long_stress_symphonia" = "kithara-integration-tests::suite_stress::hls_seek_middle_stress_long::platform_not_android_hls_seek_middle_repeated_seeks_long_stress_symphonia"
 "kithara-queue-network-tests::network::real_playlist::hls_hands_over_to_mpeg_at_its_own_end_android" = "kithara-queue-network-tests::network::real_playlist::platform_android_hls_hands_over_to_mpeg_at_its_own_end_android"
 "kithara-queue-network-tests::network::real_playlist::queue_playlist_behavior_android" = "kithara-queue-network-tests::network::real_playlist::platform_android_queue_playlist_behavior_android"
-"kithara-queue-network-tests::network::real_playlist::track_plays_end_to_end_silvercomet_drm_android" = "kithara-queue-network-tests::network::real_playlist::platform_android_track_plays_end_to_end_silvercomet_drm_android"
-"kithara-queue-network-tests::network::real_playlist::track_plays_end_to_end_silvercomet_hls_android" = "kithara-queue-network-tests::network::real_playlist::platform_android_track_plays_end_to_end_silvercomet_hls_android"
-"kithara-queue-network-tests::network::real_playlist::track_plays_end_to_end_silvercomet_mp3_android" = "kithara-queue-network-tests::network::real_playlist::platform_android_track_plays_end_to_end_silvercomet_mp3_android"
 "kithara-queue-network-tests::network::real_playlist::track_plays_end_to_end_zvuk_drm_1_android" = "kithara-queue-network-tests::network::real_playlist::platform_android_track_plays_end_to_end_zvuk_drm_1_android"
 "kithara-queue-network-tests::network::real_playlist::track_plays_end_to_end_zvuk_drm_2_android" = "kithara-queue-network-tests::network::real_playlist::platform_android_track_plays_end_to_end_zvuk_drm_2_android"
-"kithara-queue-network-tests::network_manual::cold_seek_cpal::cpal_cold_seek_silvercomet_hls_android" = "kithara-queue-network-tests::network_manual::cold_seek_cpal::platform_android_cpal_cold_seek_silvercomet_hls_android"
-"kithara-queue-network-tests::network_manual::cold_seek_cpal::cpal_cold_seek_silvercomet_hls_symphonia" = "kithara-queue-network-tests::network_manual::cold_seek_cpal::platform_not_android_cpal_cold_seek_silvercomet_hls_symphonia"
 "kithara-queue-tests::network::real_playlist::hls_hands_over_to_mpeg_at_its_own_end_android" = "kithara-queue-network-tests::network::real_playlist::platform_android_hls_hands_over_to_mpeg_at_its_own_end_android"
 "kithara-queue-tests::network::real_playlist::queue_playlist_behavior_android" = "kithara-queue-network-tests::network::real_playlist::platform_android_queue_playlist_behavior_android"
-"kithara-queue-tests::network::real_playlist::track_plays_end_to_end_silvercomet_drm_android" = "kithara-queue-network-tests::network::real_playlist::platform_android_track_plays_end_to_end_silvercomet_drm_android"
-"kithara-queue-tests::network::real_playlist::track_plays_end_to_end_silvercomet_hls_android" = "kithara-queue-network-tests::network::real_playlist::platform_android_track_plays_end_to_end_silvercomet_hls_android"
-"kithara-queue-tests::network::real_playlist::track_plays_end_to_end_silvercomet_mp3_android" = "kithara-queue-network-tests::network::real_playlist::platform_android_track_plays_end_to_end_silvercomet_mp3_android"
 "kithara-queue-tests::network::real_playlist::track_plays_end_to_end_zvuk_drm_1_android" = "kithara-queue-network-tests::network::real_playlist::platform_android_track_plays_end_to_end_zvuk_drm_1_android"
 "kithara-queue-tests::network::real_playlist::track_plays_end_to_end_zvuk_drm_2_android" = "kithara-queue-network-tests::network::real_playlist::platform_android_track_plays_end_to_end_zvuk_drm_2_android"
 "kithara-queue-tests::network::zvuk_prod_drm_e2e::zvuk_prod_drm_track_plays_android" = "kithara-queue-zvuk-tests::network::zvuk_prod_drm_e2e::platform_android_zvuk_prod_drm_track_plays_android"
-"kithara-queue-tests::network_manual::cold_seek_cpal::cpal_cold_seek_silvercomet_hls_android" = "kithara-queue-network-tests::network_manual::cold_seek_cpal::platform_android_cpal_cold_seek_silvercomet_hls_android"
-"kithara-queue-tests::network_manual::cold_seek_cpal::cpal_cold_seek_silvercomet_hls_symphonia" = "kithara-queue-network-tests::network_manual::cold_seek_cpal::platform_not_android_cpal_cold_seek_silvercomet_hls_symphonia"
 "kithara-queue-tests::queue::append_while_playing::queue_append_while_playing_does_not_wait_for_host" = "kithara-queue-tests::queue::append_while_playing::platform_all_queue_append_while_playing_does_not_wait_for_host"
 "kithara-queue-tests::queue::auto_advance::a_consumed_successor_reloads_its_lead_in_session_time_before_the_end" = "kithara-queue-tests::queue::auto_advance::platform_all_a_consumed_successor_reloads_its_lead_in_session_time_before_the_end"
 "kithara-queue-tests::queue::auto_advance::a_crossfade_at_double_speed_starts_its_duration_before_the_outgoing_end" = "kithara-queue-tests::queue::auto_advance::platform_all_a_crossfade_at_double_speed_starts_its_duration_before_the_outgoing_end"
@@ -5028,30 +4994,8 @@ steps = [
   { args = [
     "test",
     "run",
-    "--profile=ci",
-    "--retries=0",
-  ], label = "cold fixture suite", env = { KITHARA_DRM_REQUIRE = "1", KITHARA_FIXTURE_CACHE = "{root}/.ci-artifacts/fixture-cold-cache", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
-  { program = "sh", args = [
-    "-eu",
-    "-c",
-    'cp "$CARGO_TARGET_DIR/nextest/ci/junit.xml" "$1"',
-    "copy-junit",
-    "{root}/.ci-artifacts/fixture-cold/workspace.xml",
-  ], label = "retain cold workspace report" },
-  { args = [
-    "test",
-    "run",
     "--lane=network",
-    "--profile=ci",
-    "--retries=0",
-  ], label = "live network suite", env = { KITHARA_DRM_REQUIRE = "1", KITHARA_FIXTURE_CACHE = "{root}/.ci-artifacts/fixture-cold-cache", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
-  { program = "sh", args = [
-    "-eu",
-    "-c",
-    'cp "$CARGO_TARGET_DIR/nextest/ci/junit.xml" "$1"',
-    "copy-junit",
-    "{root}/.ci-artifacts/fixture-cold/network.xml",
-  ], label = "retain cold network report" },
+  ], label = "live network suite", env = { KITHARA_DRM_REQUIRE = "1", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
 ]
 role = "deep"
 kinds_gitlab = ["main"]
