@@ -17,20 +17,26 @@ pub(crate) const PACKET_FRAMES: u32 = 1024;
 #[cfg(test)]
 pub(crate) const SAMPLE_RATE: u32 = 44_100;
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) const SAMPLE_TABLE_PATH: [[u8; 4]; 6] =
     [*b"moov", *b"trak", *b"mdia", *b"minf", *b"stbl", *b"stsd"];
 
 pub(crate) const REQUIRED_INPUT: ReaderInput = ReaderInput::InitOnly;
+pub(crate) const AUDIO_SAMPLE_ENTRY_BYTES: usize = 28;
+pub(crate) const DFLA_METADATA_HEADER_BYTES: u64 = 8;
 pub(crate) const FLAC_STREAMINFO_BYTES: usize = 34;
 pub(crate) const FOURCC_FLAC: u32 = 0x664c_6143;
+pub(crate) const FULL_BOX_HEADER_BYTES: u64 = 4;
+pub(crate) const STSD_HEADER_BYTES: u64 = 8;
 
 /// Length of the click-suppression fade after codec-priming trim.
 pub(crate) const FADE_IN_DURATION_MS: u64 = 3;
 
 pub(crate) const BOX_DATA: [u8; 4] = *b"data";
+pub(crate) const BOX_DFLA: [u8; 4] = *b"dfLa";
 pub(crate) const BOX_EDTS: [u8; 4] = *b"edts";
 pub(crate) const BOX_ELST: [u8; 4] = *b"elst";
+pub(crate) const BOX_ESDS: [u8; 4] = *b"esds";
+pub(crate) const BOX_FLAC: [u8; 4] = *b"fLaC";
 pub(crate) const BOX_FREEFORM: [u8; 4] = *b"----";
 pub(crate) const BOX_ILST: [u8; 4] = *b"ilst";
 pub(crate) const BOX_HDLR: [u8; 4] = *b"hdlr";
@@ -41,6 +47,7 @@ pub(crate) const BOX_META: [u8; 4] = *b"meta";
 pub(crate) const BOX_MINF: [u8; 4] = *b"minf";
 pub(crate) const BOX_MOOF: [u8; 4] = *b"moof";
 pub(crate) const BOX_MOOV: [u8; 4] = *b"moov";
+pub(crate) const BOX_MP4A: [u8; 4] = *b"mp4a";
 pub(crate) const BOX_MVEX: [u8; 4] = *b"mvex";
 pub(crate) const BOX_MVHD: [u8; 4] = *b"mvhd";
 pub(crate) const BOX_NAME: [u8; 4] = *b"name";
