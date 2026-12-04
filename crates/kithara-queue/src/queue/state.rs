@@ -11,6 +11,7 @@ use kithara_signal::{FrameCount, SessionFrame};
 
 use super::{
     command::{QueueMailbox, QueuePostbox},
+    meter::MeterReaders,
     slots::{Role, Slots},
     types::{PendingHandover, SeekPosition, Target},
     view::{DeckObservation, QueueView},
@@ -63,6 +64,7 @@ where
     pub(super) events: Vec<QueueEvent>,
     pub(super) clock: Option<(SessionFrame, FrameCount)>,
     pub(super) deck: DeckObservation,
+    pub(super) meters: MeterReaders,
 }
 
 impl<S, F> Queue<S, F>
@@ -130,6 +132,7 @@ where
             events: Vec::new(),
             clock: None,
             deck,
+            meters: MeterReaders::default(),
         }
     }
 

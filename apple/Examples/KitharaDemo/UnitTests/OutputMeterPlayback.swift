@@ -6,7 +6,7 @@ import UIKit
 
 extension IntegrationRegressionsIOS {
     @MainActor
-    @Test("The visible meter reads the stereo fixture and releases its measurement when hidden")
+    @Test("The visible meter reads the stereo fixture and closes its reader when hidden")
     func outputMeterPlayback() async throws {
         let player = KitharaPlayer()
         let url = try TestServerFixture.signal("output_meter_wav_sequence.wav")
@@ -15,13 +15,20 @@ extension IntegrationRegressionsIOS {
         )
         let previous = scene.keyWindow
         let window = UIWindow(windowScene: scene)
+        var opened: [OutputMeter] = []
         let showMeter = { (visible: Bool) in
-            DemoOutputMeter(player: player, isActive: visible) { error in
+            DemoOutputMeter(
+                openMeter: {
+                    let meter = try player.openOutputMeter()
+                    opened.append(meter)
+                    return meter
+                },
+                isActive: visible
+            ) { error in
                 Issue.record("Output meter command failed: \(error)")
             }
         }
         let host = UIHostingController(rootView: showMeter(true))
-        #expect(player.outputMeter() == nil)
         window.rootViewController = host
         window.makeKeyAndVisible()
         defer {
@@ -29,26 +36,29 @@ extension IntegrationRegressionsIOS {
             previous?.makeKey()
             player.stop()
         }
+        try await waitForMeter { !opened.isEmpty }
+        let shown = opened[0]
 
         try player.insert(KitharaPlayerItem(url: url.absoluteString))
         player.play()
-        try await waitForMeter { player.outputMeter().map { $0.left > 0.4 && $0.right < 0.01 } == true }
-        try await waitForMeter { player.outputMeter().map { $0.left < 0.01 && $0.right > 0.2 } == true }
+        try await waitForMeter { shown.latest().map { $0.left > 0.4 && $0.right < 0.01 } == true }
+        try await waitForMeter { shown.latest().map { $0.left < 0.01 && $0.right > 0.2 } == true }
         player.pause()
-        try await waitForMeter { player.outputMeter().map { $0.left == 0 && $0.right == 0 } == true }
+        try await waitForMeter { shown.latest() == OutputLevels(left: 0, right: 0) }
         player.play()
-        try await waitForMeter { player.outputMeter().map { $0.left < 0.01 && $0.right > 0.2 } == true }
-        try await waitForMeter { player.outputMeter().map { $0.left == 0 && $0.right == 0 } == true }
+        try await waitForMeter { shown.latest().map { $0.left < 0.01 && $0.right > 0.2 } == true }
+        try await waitForMeter { shown.latest() == OutputLevels(left: 0, right: 0) }
 
         host.rootView = showMeter(false)
-        try await waitForMeter { player.outputMeter() == nil }
+        try await waitForMeter { shown.latest() == nil }
+        #expect(opened.count == 1, "a hidden meter opens no reader")
         host.rootView = showMeter(true)
-        try await waitForMeter { player.outputMeter() != nil }
+        try await waitForMeter { opened.count == 2 }
+        let reshown = opened[1]
+        try await waitForMeter { reshown.latest() != nil }
 
-        player.stop()
-        try await waitForMeter { player.outputMeter().map { $0.left == 0 && $0.right == 0 } == true }
         window.rootViewController = nil
-        try await waitForMeter { player.outputMeter() == nil }
+        try await waitForMeter { reshown.latest() == nil }
     }
 
     @MainActor

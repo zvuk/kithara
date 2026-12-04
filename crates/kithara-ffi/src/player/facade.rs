@@ -10,7 +10,7 @@ use crate::{
     },
 };
 #[cfg(not(target_arch = "wasm32"))]
-use crate::{config::FfiPlayerConfig, types::FfiOutputMeterReport};
+use crate::{config::FfiPlayerConfig, meter::FfiOutputMeter};
 
 /// FFI-facing audio player. A thin facade over the platform-selected
 /// `Inner` engine (`NativeInner` on Apple / Android, `WasmInner` on
@@ -241,19 +241,13 @@ impl AudioPlayer {
         self.inner.set_muted(muted)
     }
 
-    /// Starts a new measurement of this player's post-fader output, or disables it.
+    /// Opens a reader of this player's output peaks after its volume and mute.
     ///
     /// # Errors
-    /// Returns the player's admission refusal.
+    /// Returns a closed player.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn set_output_meter_enabled(&self, enabled: bool) -> Result<(), FfiError> {
-        self.inner.set_output_meter_enabled(enabled)
-    }
-
-    /// Reads the latest complete window for the current meter activation.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn output_meter(&self) -> Option<FfiOutputMeterReport> {
-        self.inner.output_meter()
+    pub fn open_output_meter(&self) -> Result<Arc<FfiOutputMeter>, FfiError> {
+        self.inner.open_output_meter().map(Arc::new)
     }
 
     pub fn set_observer(self: &Arc<Self>, observer: Arc<dyn PlayerObserver>) {

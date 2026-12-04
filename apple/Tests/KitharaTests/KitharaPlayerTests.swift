@@ -73,32 +73,36 @@ struct KitharaPlayerTests {
         #expect(player.items().first === fresh)
     }
 
-    @Test("Output meter reads a complete window and restarts after stop")
-    func outputMeterRestartsAfterStop() async throws {
+    @Test("Output meter readers share a measurement with independent cursors")
+    func outputMeterReadersShareMeasurement() async throws {
         let player = KitharaPlayer()
-        #expect(player.outputMeter() == nil)
-        try player.setOutputMeterEnabled(true)
-        let first = try await nextOutputWindow(player, after: 0)
-        #expect(first.left == 0 && first.right == 0)
+        let first = try player.openOutputMeter()
+        let second = try player.openOutputMeter()
+        let silence = OutputLevels(left: 0, right: 0)
+        #expect(try await nextLevels(first) == silence)
+        #expect(second.poll() == silence, "another reader's poll does not consume the window")
+        #expect(first.latest() == silence)
+        #expect(first.latest() == silence, "latest never consumes")
 
-        player.stop()
-        try player.setOutputMeterEnabled(false)
-        #expect(player.outputMeter() == nil)
-        try player.setOutputMeterEnabled(true)
-        let resumed = try await nextOutputWindow(player, after: first.sequence)
-        #expect(resumed.left == 0 && resumed.right == 0)
-        try player.setOutputMeterEnabled(false)
+        first.close()
+        first.close()
+        #expect(first.latest() == nil)
+        #expect(first.poll() == nil)
+        #expect(try await nextLevels(second) == silence, "the remaining reader keeps reading")
+
+        second.close()
+        let reopened = try player.openOutputMeter()
+        #expect(try await nextLevels(reopened) == silence)
+        reopened.close()
+        #expect(reopened.poll() == nil)
     }
 
-    private func nextOutputWindow(
-        _ player: KitharaPlayer,
-        after sequence: UInt64
-    ) async throws -> OutputMeterReport {
+    private func nextLevels(_ meter: OutputMeter) async throws -> OutputLevels {
         let clock = ContinuousClock()
         let deadline = clock.now + .seconds(2)
         while clock.now < deadline {
-            if let report = player.outputMeter(), report.sequence > sequence {
-                return report
+            if let levels = meter.poll() {
+                return levels
             }
             try await clock.sleep(for: .milliseconds(20))
         }

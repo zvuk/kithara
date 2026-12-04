@@ -346,7 +346,7 @@ struct PlayerView: View {
 
             #if os(iOS)
             DemoOutputMeter(
-                player: viewModel.player,
+                openMeter: viewModel.player.openOutputMeter,
                 isActive: scenePhase == .active && scrollHeight > 0
                     && volumeFrame.maxY > 0 && volumeFrame.minY < scrollHeight
             ) { viewModel.errorMessage = $0.localizedDescription }

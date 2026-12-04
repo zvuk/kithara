@@ -226,17 +226,20 @@ impl<E: SessionInbox> DeckMixer<E> {
         let end = SessionFrame::new(
             i64::from(start).saturating_add(i64::try_from(frames).unwrap_or(i64::MAX)),
         );
-        if self.retired || context.is_none() {
-            self.deck.output_meter.reset();
-        } else if output_covers(buffers, frames, self.capacity)
-            && let Some([left, right]) = buffers.outputs.first_chunk::<2>()
-        {
-            self.deck.output_meter.measure(
-                start,
-                &left[..frames],
-                &right[..frames],
-                self.deck.sample_rate,
-            );
+        match buffers.outputs.first_chunk::<2>() {
+            Some([left, right])
+                if !self.retired
+                    && context.is_some()
+                    && output_covers(buffers, frames, self.capacity) =>
+            {
+                self.deck.output_meter.measure(
+                    start,
+                    &left[..frames],
+                    &right[..frames],
+                    self.deck.sample_rate,
+                );
+            }
+            _ => self.deck.output_meter.reset(),
         }
         self.publish(end);
         sounded

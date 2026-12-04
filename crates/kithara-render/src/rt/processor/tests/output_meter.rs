@@ -204,3 +204,103 @@ fn output_meter_reads_the_effect_tail_after_the_source_ends() {
         [0.125, 0.0625]
     );
 }
+
+#[kithara::test]
+fn output_meter_discards_report_and_partial_window_on_invalid_stereo_output() {
+    let (mut mixer, mut ends) = mixer();
+    send(&mut ends, When::Next, vec![DeckPart::OutputMeter(true)]);
+    for (start, frames) in [(0, 512), (512, 512), (1024, 446)] {
+        render_frames(&mut mixer, start, frames);
+    }
+    let first = ends
+        .deck
+        .snapshot
+        .read()
+        .output_meter
+        .expect("first window");
+    render_frames(&mut mixer, WINDOW, 1000);
+
+    let mut mono = vec![0.0_f32; 512];
+    let inputs: [&[f32]; 0] = [];
+    let mut outputs = [&mut mono[..]];
+    let mut buffers = ProcBuffers {
+        inputs: &inputs,
+        outputs: &mut outputs,
+    };
+    render_realtime(&mut mixer, EPOCH, WINDOW + 1000, 512, &mut buffers);
+    assert!(
+        ends.deck.snapshot.read().output_meter.is_none(),
+        "a block without stereo coverage invalidates the published window"
+    );
+
+    let resumed = WINDOW + 1512;
+    for (start, frames) in [(resumed, 512), (resumed + 512, 512), (resumed + 1024, 445)] {
+        render_frames(&mut mixer, start, frames);
+        assert!(
+            ends.deck.snapshot.read().output_meter.is_none(),
+            "frames before the invalid block do not complete a window"
+        );
+    }
+    render_frames(&mut mixer, resumed + WINDOW - 1, 1);
+    let recovered = ends
+        .deck
+        .snapshot
+        .read()
+        .output_meter
+        .expect("one complete window after recovery");
+    assert_eq!(recovered.activation, first.activation);
+    assert!(recovered.sequence > first.sequence);
+}
+
+#[kithara::test]
+fn output_meter_peaks_skip_non_finite_samples() {
+    let config = DeckMixerConfig::builder().eq_bands(0).build();
+    let (mut mixer, mut ends) = mixer_with_config(config, 64);
+    let mut samples = [0.0_f32, f32::NAN].repeat(WINDOW * 2);
+    for (frame, [left, right]) in [
+        (3, [f32::INFINITY, f32::INFINITY]),
+        (17, [-1.5, f32::NEG_INFINITY]),
+        (WINDOW - 2, [f32::NAN, f32::NAN]),
+        (WINDOW - 1, [f32::NEG_INFINITY, f32::INFINITY]),
+    ] {
+        samples[frame * 2] = left;
+        samples[frame * 2 + 1] = right;
+    }
+    send(
+        &mut ends,
+        When::Next,
+        vec![
+            DeckPart::Attach {
+                slot: A,
+                item_id: kithara_events::TrackId::allocate(),
+                pcm: pcm_samples(1.0, &samples, false),
+                segment: SegmentId::FIRST,
+            },
+            DeckPart::Start {
+                slot: A,
+                fade: Fade::Crossfade(CrossfadeSettings {
+                    duration: 0.0,
+                    ..CrossfadeSettings::default()
+                }),
+            },
+        ],
+    );
+    let activation = send(&mut ends, When::Next, vec![DeckPart::OutputMeter(true)]);
+    let mut start = 0;
+    for frames in [512, 512, 446] {
+        render_stereo(&mut mixer, EPOCH, start, frames);
+        start += frames;
+    }
+    let report = ends
+        .deck
+        .snapshot
+        .read()
+        .output_meter
+        .expect("complete window");
+    assert_eq!(report.activation, activation);
+    assert_eq!(
+        report.peaks,
+        [1.5, 0.0],
+        "finite peaks above full scale stay linear; no finite nonzero sample reads zero"
+    );
+}

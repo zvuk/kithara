@@ -27,7 +27,7 @@ import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import com.kithara.OutputMeterReport
+import com.kithara.OutputLevels
 import com.kithara.example.ui.player.PlayerScreenEvent
 import com.kithara.example.ui.theme.AccentGold
 import com.kithara.example.ui.theme.KitharaMuted
@@ -77,10 +77,10 @@ internal fun VolumeControl(
 }
 
 @Composable
-internal fun StereoOutputMeter(report: OutputMeterReport?, modifier: Modifier) {
+internal fun StereoOutputMeter(levels: OutputLevels?, modifier: Modifier) {
     Column(modifier = modifier.width(32.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        OutputBar("Left output", report?.left ?: 0f)
-        OutputBar("Right output", report?.right ?: 0f)
+        OutputBar("Left output", levels?.left ?: 0f)
+        OutputBar("Right output", levels?.right ?: 0f)
     }
 }
 

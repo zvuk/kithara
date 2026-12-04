@@ -178,20 +178,14 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
             }
         }
 
-    /** Starts a new output measurement, or disables measurement for this player. */
+    /** Opens a reader of this player's output peaks, after its volume and mute. Close it when done. */
     @Throws(KitharaError::class)
-    fun setOutputMeterEnabled(enabled: Boolean) {
+    fun openOutputMeter(): OutputMeter =
         try {
-            inner.setOutputMeterEnabled(enabled)
+            OutputMeter(inner.openOutputMeter())
         } catch (error: FfiException) {
             throw KitharaError.fromFfi(error)
         }
-    }
-
-    /** Latest complete post-fader stereo window, or null until one is available. */
-    fun outputMeter(): OutputMeterReport? = inner.outputMeter()?.let {
-        OutputMeterReport(it.left, it.right, it.sequence)
-    }
 
     /** Mute state; a refused change throws [KitharaError]. */
     var isMuted: Boolean

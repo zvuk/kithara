@@ -113,39 +113,41 @@ class HermeticPlaybackTest {
     }
 
     @Test
-    fun outputMeterFollowsRenderedPlaybackAndCanRestart() = runBlocking {
-        KitharaPlayer().use { player ->
-            assertNull(player.outputMeter())
+    fun outputMeterReadersFollowRenderedPlaybackAndOutliveThePlayer() = runBlocking {
+        val orphan = KitharaPlayer().use { player ->
             player.insert(KitharaPlayerItem(HermeticFixtures.outputMeter()))
-            player.setOutputMeterEnabled(true)
-            player.play()
+            player.openOutputMeter().use { meter ->
+                val watcher = player.openOutputMeter()
+                player.play()
+                awaitLevels(meter) { it.left > 0.4f && it.right < 0.01f }
+                awaitLevels(meter) { it.left < 0.01f && it.right > 0.2f }
+                assertTrue("each reader keeps its own cursor", watcher.poll() != null)
+                watcher.close()
+                watcher.close()
+                assertNull(watcher.poll())
+                assertNull(watcher.latest())
 
-            val left = awaitOutput(player) { it.left > 0.4f && it.right < 0.01f }
-            val right = awaitOutput(player) { it.left < 0.01f && it.right > 0.2f }
-            assertTrue(right.sequence > left.sequence)
-
-            player.stop()
-            val silence = awaitOutput(player) {
-                it.sequence > right.sequence && it.left == 0f && it.right == 0f
+                player.stop()
+                awaitLevels(meter) { it.left == 0f && it.right == 0f }
             }
-            player.setOutputMeterEnabled(false)
-            assertNull(player.outputMeter())
-            player.setOutputMeterEnabled(true)
-            val fresh = awaitOutput(player) { it.sequence > silence.sequence }
-            assertTrue(fresh.left == 0f && fresh.right == 0f)
+            player.openOutputMeter().also { reader ->
+                awaitLevels(reader) { it == OutputLevels(0f, 0f) }
+            }
         }
+        assertNull("a closed player invalidates its readers", orphan.latest())
+        orphan.close()
     }
 
-    private suspend fun awaitOutput(
-        player: KitharaPlayer,
-        matches: (OutputMeterReport) -> Boolean,
-    ): OutputMeterReport = withTimeout(20_000L) {
-        var report = player.outputMeter()
-        while (report == null || !matches(report)) {
+    private suspend fun awaitLevels(
+        meter: OutputMeter,
+        matches: (OutputLevels) -> Boolean,
+    ): OutputLevels = withTimeout(20_000L) {
+        var levels = meter.poll()
+        while (levels == null || !matches(levels)) {
             delay(20)
-            report = player.outputMeter()
+            levels = meter.poll()
         }
-        report
+        levels
     }
 
     private fun awaitAdvance(player: KitharaPlayer): Boolean {

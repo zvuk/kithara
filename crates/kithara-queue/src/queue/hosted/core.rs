@@ -408,6 +408,7 @@ where
         if self.active.parked_len() < parked {
             self.pump_loads(output, out);
         }
+        self.reconcile_output_meter(out);
         self.publish();
     }
 }

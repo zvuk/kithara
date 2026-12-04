@@ -14,7 +14,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.platform.app.InstrumentationRegistry
-import com.kithara.OutputMeterReport
+import com.kithara.OutputLevels
 import com.kithara.example.MainActivity
 import com.kithara.example.ui.player.VisibleOutputMeter
 import java.util.concurrent.atomic.AtomicBoolean
@@ -63,17 +63,17 @@ class OutputMeterVisibilityTest {
     fun removingTheMeterCancelsItsOnlyReader() {
         val visible = mutableStateOf(true)
         val collecting = AtomicBoolean(false)
-        val reports = flow {
+        val readings = flow {
             collecting.set(true)
             try {
-                emit(OutputMeterReport(0.5f, 0f, 1uL))
+                emit(OutputLevels(0.5f, 0f))
                 awaitCancellation()
             } finally {
                 collecting.set(false)
             }
         }
         compose.setContent {
-            if (visible.value) VisibleOutputMeter(reports)
+            if (visible.value) VisibleOutputMeter(readings)
         }
         compose.waitUntil(5_000) { collecting.get() }
         compose.onNodeWithContentDescription("Left output").assertExists()

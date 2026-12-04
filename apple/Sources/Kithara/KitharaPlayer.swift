@@ -275,19 +275,15 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
         }
     }
 
-    /// Starts a new measurement of this player's post-fader output or disables it.
-    public func setOutputMeterEnabled(_ enabled: Bool) throws {
+    /// Opens a reader of this player's output peaks, after its volume and mute.
+    ///
+    /// Metering is a capability of the concrete player, so
+    /// ``KitharaPlayerProtocol`` conformers need not provide it.
+    public func openOutputMeter() throws -> OutputMeter {
         do {
-            try _inner.setOutputMeterEnabled(enabled: enabled)
+            return OutputMeter(try _inner.openOutputMeter())
         } catch let error as FfiError {
             throw KitharaError(ffi: error)
-        }
-    }
-
-    /// The latest complete stereo window, or nil until one is available.
-    public func outputMeter() -> OutputMeterReport? {
-        _inner.outputMeter().map {
-            OutputMeterReport(left: $0.left, right: $0.right, sequence: $0.sequence)
         }
     }
 

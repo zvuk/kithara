@@ -3,16 +3,16 @@ import Kithara
 import SwiftUI
 
 struct DemoOutputMeter: View {
-    let player: KitharaPlayer
+    let openMeter: () throws -> OutputMeter
     let isActive: Bool
     let onError: (Error) -> Void
-    @State private var report: OutputMeterReport?
+    @State private var levels: OutputLevels?
     @State private var reader: Task<Void, Never>?
 
     var body: some View {
         VStack(spacing: 3) {
-            bar("Left output", peak: report?.left ?? 0)
-            bar("Right output", peak: report?.right ?? 0)
+            bar("Left output", peak: levels?.left ?? 0)
+            bar("Right output", peak: levels?.right ?? 0)
         }
         .frame(width: 32)
         .onAppear { setReading(isActive) }
@@ -36,35 +36,31 @@ struct DemoOutputMeter: View {
 
     private func setReading(_ reading: Bool) {
         guard reading != (reader != nil) else { return }
-        if !reading {
-            reader?.cancel()
-            reader = nil
-            report = nil
-        }
+        reader?.cancel()
+        reader = nil
+        levels = nil
+        guard reading else { return }
         do {
-            try player.setOutputMeterEnabled(reading)
+            let meter = try openMeter()
+            reader = Task { await read(meter) }
         } catch {
             onError(error)
-            return
-        }
-        if reading {
-            reader = Task { await read() }
         }
     }
 
-    private func read() async {
+    private func read(_ meter: OutputMeter) async {
+        defer { meter.close() }
         let clock = ContinuousClock()
         let tick = Duration.milliseconds(34)
-        var sequence: UInt64?
         var receivedAt = clock.now
         while !Task.isCancelled {
-            let latest = player.outputMeter()
             let now = clock.now
-            if let latest, latest.sequence != sequence {
-                sequence = latest.sequence
+            if let fresh = meter.poll() {
+                levels = fresh
                 receivedAt = now
+            } else if receivedAt.duration(to: now) >= tick * 3 {
+                levels = nil
             }
-            report = receivedAt.duration(to: now) < tick * 3 ? latest : nil
             try? await clock.sleep(for: tick)
         }
     }

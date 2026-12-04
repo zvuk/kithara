@@ -54,7 +54,7 @@ impl OutputMeter {
             for (peak, channel) in self.peaks.iter_mut().zip([left, right]) {
                 *peak = channel[offset..end]
                     .iter()
-                    .fold(*peak, |previous, sample| previous.max(sample.abs()));
+                    .fold(*peak, |peak, &sample| peak.max(finite_abs(sample)));
             }
             offset = end;
             self.frames += count;
@@ -69,5 +69,15 @@ impl OutputMeter {
                 self.peaks = [0.0; 2];
             }
         }
+    }
+}
+
+/// Non-finite samples contribute nothing; a select keeps the reduction vectorized.
+fn finite_abs(sample: f32) -> f32 {
+    let magnitude = sample.abs();
+    if magnitude < f32::INFINITY {
+        magnitude
+    } else {
+        0.0
     }
 }

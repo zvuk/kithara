@@ -430,8 +430,7 @@ where
     }
 
     /// Latest complete window from the current meter activation.
-    #[must_use]
-    pub fn output_meter(&self) -> Option<kithara_play::OutputMeterReport> {
+    pub(super) fn output_window(&self) -> Option<kithara_play::OutputMeterReport> {
         let view = self.view.read();
         let report = view.deck.mixer.output_meter?;
         (!view.deck.suspended && view.deck.meter_activation == Some(report.activation))

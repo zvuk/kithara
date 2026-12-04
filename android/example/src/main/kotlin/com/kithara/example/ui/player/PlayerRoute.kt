@@ -14,7 +14,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
-import com.kithara.OutputMeterReport
+import com.kithara.OutputLevels
 import com.kithara.example.ui.player.components.StereoOutputMeter
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
@@ -23,34 +23,34 @@ import kotlinx.coroutines.flow.collectLatest
 internal fun PlayerRoute(viewModel: PlayerViewModel) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
-    val reports = remember(viewModel) { viewModel.observeOutputMeter() }
+    val levels = remember(viewModel) { viewModel.observeOutputMeter() }
     PlayerScreen(
         uiState = uiState,
         onEvent = viewModel::onEvent,
-        volumeMeter = { VisibleOutputMeter(reports) },
+        volumeMeter = { VisibleOutputMeter(levels) },
     )
 }
 
 @Composable
-internal fun VisibleOutputMeter(reports: Flow<OutputMeterReport?>) {
+internal fun VisibleOutputMeter(readings: Flow<OutputLevels?>) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var placed by remember { mutableStateOf(false) }
-    var report by remember { mutableStateOf<OutputMeterReport?>(null) }
-    LaunchedEffect(lifecycle, reports) {
+    var levels by remember { mutableStateOf<OutputLevels?>(null) }
+    LaunchedEffect(lifecycle, readings) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             snapshotFlow { placed }.collectLatest { visible ->
                 if (visible) {
                     try {
-                        reports.collect { report = it }
+                        readings.collect { levels = it }
                     } finally {
-                        report = null
+                        levels = null
                     }
                 }
             }
         }
     }
     StereoOutputMeter(
-        report,
+        levels,
         Modifier.onGloballyPositioned { position ->
             val bounds = position.boundsInWindow()
             placed = bounds.width > 0f && bounds.height > 0f

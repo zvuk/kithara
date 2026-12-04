@@ -14,7 +14,7 @@ import com.kithara.KitharaPlayer
 import com.kithara.KitharaPlayerEvent
 import com.kithara.KitharaPlayerItem
 import com.kithara.LogLevel
-import com.kithara.OutputMeterReport
+import com.kithara.OutputLevels
 import com.kithara.PlayerStatus
 import com.kithara.TrackStatus
 import com.kithara.Transition
@@ -100,31 +100,26 @@ internal class PlayerViewModel(application: Application) : AndroidViewModel(appl
         }
     }
 
-    fun observeOutputMeter(): Flow<OutputMeterReport?> = flow {
-        player.setOutputMeterEnabled(true)
-        try {
-            var sequence: ULong? = null
-            var receivedAt = 0L
+    fun observeOutputMeter(): Flow<OutputLevels?> = flow {
+        player.openOutputMeter().use { meter ->
+            var levels: OutputLevels? = null
+            var receivedAt = SystemClock.elapsedRealtime()
             while (true) {
-                val report = player.outputMeter()
                 val now = SystemClock.elapsedRealtime()
-                if (report != null && report.sequence != sequence) {
-                    sequence = report.sequence
+                val fresh = meter.poll()
+                if (fresh != null) {
+                    levels = fresh
                     receivedAt = now
+                } else if (now - receivedAt >= 3 * METER_TICK_MILLIS) {
+                    levels = null
                 }
-                emit(report?.takeIf { now - receivedAt < 3 * METER_TICK_MILLIS })
+                emit(levels)
                 delay(METER_TICK_MILLIS)
-            }
-        } finally {
-            try {
-                player.setOutputMeterEnabled(false)
-            } catch (error: KitharaError) {
-                Log.w(TAG, "Output meter could not be disabled", error)
             }
         }
     }.catch { error ->
         if (error !is KitharaError) throw error
-        Log.w(TAG, "Output meter could not be enabled", error)
+        Log.w(TAG, "Output meter could not be opened", error)
         emit(null)
     }
 

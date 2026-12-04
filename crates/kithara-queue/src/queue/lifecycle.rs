@@ -518,6 +518,7 @@ where
         self.target = None;
         self.shutdown.cancel();
         self.deck.meter_activation = None;
+        self.reconcile_output_meter(out);
         self.tracks.cancel_loads();
         self.reap_released();
         Ok(sent)
