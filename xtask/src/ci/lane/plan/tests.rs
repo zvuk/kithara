@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 use serde_json::{Value, json};
 
@@ -560,6 +563,18 @@ fn mobile_review_checks_scope_by_closure_and_carry_required_reports() {
             "apple-ios-test-rust-junit".to_owned(),
         ])
     );
+    assert_eq!(
+        catalog.checks["windows-arm64"].reports,
+        BTreeSet::from(["windows-arm64-junit".to_owned()])
+    );
+    assert_eq!(
+        catalog.checks["windows-x64"].reports,
+        BTreeSet::from(["windows-x64-junit".to_owned()])
+    );
+    assert_eq!(
+        catalog.checks["windows"].reports,
+        BTreeSet::from(["cache-evidence".to_owned()])
+    );
     assert!(!android_def.path_globs.is_empty());
     assert!(!ios_def.path_globs.is_empty());
     assert!(
@@ -635,10 +650,23 @@ fn mobile_review_checks_scope_by_closure_and_carry_required_reports() {
 #[test]
 fn mobile_closure_harness_and_compiled_deps_select_expected_checks() {
     const SHARED_PATHS: &[&str] = &[
+        ".config/just/ci.just",
         ".config/just/platform.just",
+        ".config/just/tooling.just",
         "justfile",
         "tests/bin/test_server.rs",
+        "xtask/Cargo.toml",
+        "xtask/build.rs",
+        "xtask/src/child/mod.rs",
+        "xtask/src/ci/lane/direct.rs",
+        "xtask/src/ci/run.rs",
+        "xtask/src/ci/verdict.rs",
+        "xtask/src/lib.rs",
+        "xtask/src/main.rs",
         "xtask/src/test_server.rs",
+        "crates/kithara-devtools/Cargo.toml",
+        "crates/kithara-devtools-test/src/lib.rs",
+        "crates/kithara-devtools-trace-format/src/lib.rs",
         "crates/kithara-encode/src/lib.rs",
         "crates/kithara-fdk/src/lib.rs",
         "crates/kithara-fixture-gen/src/lib.rs",
@@ -647,12 +675,25 @@ fn mobile_closure_harness_and_compiled_deps_select_expected_checks() {
         "crates/kithara-record/src/lib.rs",
         "tests/crates/core/src/lib.rs",
     ];
+    const ANDROID_ONLY_PATHS: &[&str] = &[
+        ".github/workflows/android.yml",
+        ".gitlab/ci/android.yml",
+        "android/build.gradle.kts",
+        "crates/kithara-android/Cargo.toml",
+        "tests/crates/host/Cargo.toml",
+        "tests/crates/host/src/lib.rs",
+        "xtask/src/android/command.rs",
+    ];
     const IOS_ONLY_PATHS: &[&str] = &[
         ".config/just/test.just",
         "Package.resolved",
         "Package.swift",
+        "apple/project.yml",
+        "crates/kithara-apple/Cargo.toml",
         "tests/crates/dylib/src/lib.rs",
+        "xtask/src/apple/command.rs",
         "xtask/src/ci/lane/nextest.rs",
+        "xtask/src/ci/lane/tools.rs",
         "xtask/src/ci/xcresult.rs",
     ];
 
@@ -660,7 +701,11 @@ fn mobile_closure_harness_and_compiled_deps_select_expected_checks() {
     let catalog = Catalog::load(&root(), &ext.ci).unwrap();
 
     for kind in [PipelineKind::MergeRequest, PipelineKind::Quarantine] {
-        for (expect_android, paths) in [(true, SHARED_PATHS), (false, IOS_ONLY_PATHS)] {
+        for (expect_android, expect_ios, paths) in [
+            (true, true, SHARED_PATHS),
+            (true, false, ANDROID_ONLY_PATHS),
+            (false, true, IOS_ONLY_PATHS),
+        ] {
             for path in paths {
                 let planned = planned_definitions(&catalog, &ext, kind, Some(&[*path]));
                 assert_eq!(
@@ -668,11 +713,150 @@ fn mobile_closure_harness_and_compiled_deps_select_expected_checks() {
                     expect_android,
                     "{path} android-test selection mismatch on {kind:?}"
                 );
-                assert!(
+                assert_eq!(
                     planned.contains_key("apple-ios-test"),
-                    "{path} should select apple-ios-test on {kind:?}"
+                    expect_ios,
+                    "{path} apple-ios-test selection mismatch on {kind:?}"
                 );
             }
+        }
+    }
+}
+
+#[test]
+fn non_canonical_changed_paths_are_rejected() {
+    let ext = KitharaExt::load(&root()).unwrap();
+    let catalog = Catalog::load(&root(), &ext.ci).unwrap();
+
+    for bad in [
+        "",
+        ".",
+        "..",
+        "./crates/kithara-android/src/lib.rs",
+        "../crates/kithara-android/src/lib.rs",
+        "crates/../crates/kithara-android/src/lib.rs",
+        "crates//kithara-android/src/lib.rs",
+        "crates/kithara-android/",
+        "/crates/kithara-android/src/lib.rs",
+        "crates\\kithara-android\\src\\lib.rs",
+        "C:crates/kithara-android/src/lib.rs",
+        "C:/crates/kithara-android/src/lib.rs",
+    ] {
+        let mut request = plan_request(&[]);
+        request.changed_paths = Some(vec![bad.to_owned()]);
+        let rules = policy(&catalog, &request);
+        let err = resolve(&catalog, &ext.ci, request, &rules)
+            .err()
+            .expect("non-canonical path must be rejected");
+        assert!(
+            err.to_string().contains("canonical repo-relative paths"),
+            "{bad}: {err}"
+        );
+    }
+
+    let mut full_request = plan_request(&[]);
+    full_request.full = true;
+    full_request.changed_paths = Some(vec!["./crates/kithara-android/src/lib.rs".to_owned()]);
+    let full_rules = policy(&catalog, &full_request);
+    assert!(resolve(&catalog, &ext.ci, full_request, &full_rules).is_err());
+
+    let mut main_request = plan_request(&[]);
+    main_request.kind = PipelineKind::Main;
+    main_request.changed_paths = Some(vec!["../crates/kithara-android/src/lib.rs".to_owned()]);
+    let main_rules = policy(&catalog, &main_request);
+    assert!(resolve(&catalog, &ext.ci, main_request, &main_rules).is_err());
+}
+
+#[test]
+fn catalog_rejects_invalid_semantics_reports() {
+    let mut lane_ext = KitharaExt::load(&root()).unwrap();
+    lane_ext
+        .ci
+        .lanes
+        .get_mut("android-test")
+        .unwrap()
+        .semantics
+        .as_mut()
+        .unwrap()
+        .reports
+        .insert("../escape-junit".to_owned());
+    let err = Catalog::load(&root(), &lane_ext.ci)
+        .err()
+        .expect("lane invalid report ID must fail");
+    assert!(err.to_string().contains("invalid report ID"), "{err}");
+
+    let mut residual_ext = KitharaExt::load(&root()).unwrap();
+    residual_ext
+        .ci
+        .planning
+        .residuals
+        .get_mut("apple-ios-test")
+        .unwrap()
+        .semantics
+        .reports
+        .insert("dir/report-junit".to_owned());
+    let err = Catalog::load(&root(), &residual_ext.ci)
+        .err()
+        .expect("residual invalid report ID must fail");
+    assert!(err.to_string().contains("invalid report ID"), "{err}");
+}
+
+#[test]
+fn checks_with_path_globs_match_declared_sources_and_existing_targets() {
+    let ext = KitharaExt::load(&root()).unwrap();
+    let catalog = Catalog::load(&root(), &ext.ci).unwrap();
+
+    for (id, check) in &catalog.checks {
+        if check.path_globs.is_empty() {
+            continue;
+        }
+        for glob in &check.path_globs {
+            if !glob.contains(['*', '?', '[']) {
+                assert!(
+                    root().join(glob).exists(),
+                    "{id} exact path_globs entry does not exist: {glob}"
+                );
+            }
+            if let Some(prefix) = glob.strip_suffix("/**/*") {
+                assert!(
+                    root().join(prefix).is_dir(),
+                    "{id} recursive path_globs prefix is not a directory: {glob}"
+                );
+            }
+        }
+    }
+
+    for (id, extra) in ext
+        .ci
+        .planning
+        .residuals
+        .iter()
+        .chain(&ext.ci.planning.dedicated)
+    {
+        let globs = &catalog.checks[id].path_globs;
+        if globs.is_empty() {
+            continue;
+        }
+        let patterns: Vec<_> = globs
+            .iter()
+            .map(|glob| glob::Pattern::new(glob).unwrap())
+            .collect();
+        for src in &extra.sources {
+            assert!(
+                patterns
+                    .iter()
+                    .any(|pattern| pattern.matches_path(Path::new(src))),
+                "{id} path_globs does not match declared source `{src}`"
+            );
+        }
+        if root().join(&extra.owner).is_file() {
+            assert!(
+                patterns
+                    .iter()
+                    .any(|pattern| pattern.matches_path(Path::new(&extra.owner))),
+                "{id} path_globs does not match file owner `{}`",
+                extra.owner
+            );
         }
     }
 }

@@ -240,6 +240,9 @@ fn validate_semantics(semantics: &CiCheckSemantics) -> Result<()> {
                 .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"-_:".contains(&c))),
         "invalid abstract check capability"
     );
+    for report_id in &semantics.reports {
+        crate::config::validate_report_id("semantics.reports", report_id)?;
+    }
     Ok(())
 }
 
