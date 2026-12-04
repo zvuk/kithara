@@ -160,22 +160,16 @@ mod tests {
 
     use super::{CodecDescriptor, aac_esds, aac_esds_with_asc};
 
-    // The `AudioSpecificConfig` of AAC-LC at 44.1 kHz, stereo: audio object
-    // type 2, sample rate index 4, channel configuration 2.
+    // AAC-LC at 44.1 kHz, stereo: object type 2, sample rate index 4, channels 2.
     const LC_44K1_STEREO_ASC: [u8; 2] = [0x12, 0x10];
 
-    // The `AudioSpecificConfig` of AAC-LC at 48 kHz, stereo: audio object
-    // type 2, sample rate index 3, channel configuration 2.
+    // AAC-LC at 48 kHz, stereo: object type 2, sample rate index 3, channels 2.
     const LC_48K_STEREO_ASC: [u8; 2] = [0x11, 0x90];
 
-    // The `AudioSpecificConfig` of HE-AAC v1 at 44.1 kHz, stereo, as the
-    // FDK encoder emits it for the packaged HE-AAC fixture: audio object
-    // type 5 with implicit (backward compatible) signalling, a 4-byte
-    // configuration carrying the extension and core parameters.
+    // HE-AAC v1 with explicit hierarchical SBR at 44.1 kHz, stereo: a 22.05 kHz
+    // AAC-LC core upsampled to 44.1 kHz.
     const HE_44K1_STEREO_ASC: [u8; 4] = [0x2b, 0x92, 0x08, 0x00];
 
-    // One pinned descriptor case: the bit rate it declares, the
-    // `AudioSpecificConfig` it carries and the descriptor it must produce.
     struct PinnedDescriptor {
         bit_rate: u64,
         audio_specific_config: &'static [u8],
@@ -247,10 +241,6 @@ mod tests {
         }
     }
 
-    // The golden descriptors above are literals, so the comparison they make
-    // is against an expectation that does not come from the writer. This
-    // checks the comparison itself: a descriptor with one byte changed must
-    // not match the golden expectation it would otherwise have had.
     #[kithara::test(native)]
     fn the_pinned_descriptor_comparison_detects_a_changed_byte() {
         const GOLDEN: &[u8] = &[
@@ -259,18 +249,45 @@ mod tests {
             0x00, 0x01, 0xf4, 0x00, 0x05, 0x02, 0x12, 0x10, 0x06, 0x01, 0x02,
         ];
 
-        let mut changed = GOLDEN.to_vec();
-        let last = changed.len() - 1;
-        changed[last] ^= 0x01;
-        assert_ne!(changed, GOLDEN, "flipping a descriptor byte must change it");
+        assert_eq!(
+            aac_esds_with_asc(128_000, &LC_44K1_STEREO_ASC),
+            GOLDEN,
+            "the writer no longer produces the golden descriptor"
+        );
+
+        let mut changed_asc = LC_44K1_STEREO_ASC;
+        changed_asc[1] ^= 0x01;
+        assert_ne!(
+            aac_esds_with_asc(128_000, &changed_asc),
+            GOLDEN,
+            "a changed AudioSpecificConfig must change the descriptor"
+        );
+
+        assert_ne!(
+            aac_esds_with_asc(128_001, &LC_44K1_STEREO_ASC),
+            GOLDEN,
+            "a changed bit rate must change the descriptor"
+        );
+
+        let descriptor = CodecDescriptor::for_codec(AudioCodec::AacLc).expect("lc descriptor");
+        let sample_entry = descriptor.sample_entry(44_100, 2, 128_000, &[]);
         assert!(
-            !changed.windows(GOLDEN.len()).any(|window| window == GOLDEN),
-            "a changed descriptor must not still match the golden expectation"
+            sample_entry
+                .windows(GOLDEN.len())
+                .any(|window| window == GOLDEN),
+            "the LC sample entry no longer carries the golden descriptor"
+        );
+        let mut changed_entry = sample_entry.clone();
+        let last = changed_entry.len() - 1;
+        changed_entry[last] ^= 0x01;
+        assert!(
+            !changed_entry
+                .windows(GOLDEN.len())
+                .any(|window| window == GOLDEN),
+            "a changed sample entry must not still carry the golden descriptor"
         );
     }
 
-    // The AAC-LC writer and the shared writer it now uses agree byte for
-    // byte, so the descriptor an LC sample entry carries is unchanged.
     #[kithara::test(native)]
     fn the_aac_lc_writer_matches_the_shared_writer() {
         for (sample_rate, channels) in [(44_100, 2), (48_000, 2), (48_000, 1), (22_050, 2)] {
@@ -289,8 +306,6 @@ mod tests {
         }
     }
 
-    // The AAC-LC sample entry carries the same descriptor it carried before
-    // the writers were merged.
     #[kithara::test(native)]
     fn the_aac_lc_sample_entry_carries_the_shared_descriptor() {
         let descriptor = CodecDescriptor::for_codec(AudioCodec::AacLc).expect("lc descriptor");
