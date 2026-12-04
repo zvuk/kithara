@@ -3,6 +3,7 @@ use std::sync::atomic::Ordering;
 use kithara_bufpool::HasPool;
 use kithara_platform::time::Duration;
 use kithara_stream::{SourceSeekAnchor, StreamError, StreamResult, needs_exact_byte_sizes};
+use kithara_test_utils::kithara;
 
 use super::{seqlock::AliasSnapshot, size::ExactSeekDemand};
 use crate::{HlsError, variant::HlsVariant};
@@ -193,6 +194,7 @@ where
         .max(self.catalogue().first_segment())
     }
 
+    #[kithara::probe(byte, alias_segment = alias.segment)]
     fn segment_aware_seek_alias_at(
         &self,
         alias: AliasSnapshot,

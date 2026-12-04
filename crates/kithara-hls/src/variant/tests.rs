@@ -4106,10 +4106,10 @@ async fn segment_aware_seek_alias_uses_global_index_after_live_prefix_retirement
     assert_eq!(variant.find_at_offset(anchor + 700), None);
 }
 
-#[kithara::test(tokio)]
-async fn live_retirement_rebases_a_forward_fmp4_seek_alias() {
-    let ctx = test_ctx(4);
-    let mut media = live_manifest(0, 6, false);
+fn live_alias_fixture(
+    ctx: &PlanCtx,
+) -> (Arc<HlsVariant>, crate::ParsedMaster, crate::MediaPlaylist) {
+    let media = live_manifest(0, 6, false);
     let master = crate::parse_master_playlist(
         b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=128000,CODECS=\"mp4a.40.2\"\nradio.m3u8\n",
     )
@@ -4122,11 +4122,18 @@ async fn live_retirement_rebases_a_forward_fmp4_seek_alias() {
         codec: Some(AudioCodec::AacLc),
         container: Some(ContainerFormat::Fmp4),
     }
-    .into_variant(0, &ctx, PlaylistTail::from(&media));
+    .into_variant(0, ctx, PlaylistTail::from(&media));
     for index in 0..6 {
-        write_seg_bytes(&variant, &ctx, index, 32);
-        settle_seg(&variant, &ctx, index, 32);
+        write_seg_bytes(&variant, ctx, index, 32);
+        settle_seg(&variant, ctx, index, 32);
     }
+    (variant, master, media)
+}
+
+#[kithara::test(tokio)]
+async fn live_retirement_rebases_a_forward_fmp4_seek_alias() {
+    let ctx = test_ctx(4);
+    let (variant, master, mut media) = live_alias_fixture(&ctx);
     let anchor = 1_000;
     variant.set_seek_alias(anchor, 2);
     assert_eq!(
@@ -4167,6 +4174,128 @@ async fn live_retirement_rebases_a_forward_fmp4_seek_alias() {
             variant.poll_range(byte..byte + 32),
             Ok(WaitOutcome::Ready)
         ));
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod alias_publication {
+    use std::{fmt, sync::atomic::AtomicU8};
+
+    use tracing::{
+        Dispatch, Event, Metadata, Subscriber,
+        field::Field,
+        span::{Attributes, Id, Record},
+        subscriber::NoSubscriber,
+    };
+
+    use super::*;
+
+    struct PauseLookup {
+        start: &'static str,
+        stop: &'static str,
+        state: AtomicU8,
+        gate: Arc<Barrier>,
+    }
+    impl Subscriber for PauseLookup {
+        fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+            metadata.target() == "kithara_hls_probe"
+        }
+        fn event(&self, event: &Event<'_>) {
+            event.record(&mut |field: &Field, value: &dyn fmt::Debug| {
+                if field.name() != "probe" {
+                    return;
+                }
+                let value = format!("{value:?}");
+                if value == format!("{:?}", self.start) {
+                    let _ = self
+                        .state
+                        .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire);
+                }
+                if value == format!("{:?}", self.stop)
+                    && self
+                        .state
+                        .compare_exchange(1, 2, Ordering::AcqRel, Ordering::Acquire)
+                        .is_ok()
+                {
+                    self.gate.wait();
+                    self.gate.wait();
+                }
+            });
+        }
+        delegate::delegate! {
+            to NoSubscriber::new() {
+                fn new_span(&self, attrs: &Attributes<'_>) -> Id;
+                fn record(&self, span: &Id, values: &Record<'_>);
+                fn record_follows_from(&self, span: &Id, follows: &Id);
+                fn enter(&self, span: &Id);
+                fn exit(&self, span: &Id);
+            }
+        }
+    }
+    #[kithara::test(tokio)]
+    #[case::read(false)]
+    #[case::descriptor(true)]
+    async fn lookup_rejects_retirement_between_alias_and_catalogue(#[case] descriptor: bool) {
+        let ctx = test_ctx(4);
+        let (variant, master, mut media) = live_alias_fixture(&ctx);
+        variant.set_seek_alias(128, 2);
+        variant.layout.apply_commit(|| {
+            variant
+                .catalogue()
+                .segment(1)
+                .expect("preroll")
+                .set_loaded_size(64);
+            variant.init_route_size()
+        });
+        assert_eq!(variant.find_at_offset(192), Some((4, 192, 32)));
+        assert_eq!(variant.layout.find_at_offset(192), Some((3, 192, 32)));
+        let gate = Arc::new(Barrier::new(2));
+        let reader = {
+            let variant = variant.clone();
+            let gate = gate.clone();
+            thread::spawn(move || {
+                let (start, stop) = if descriptor {
+                    ("descriptor_published", "descriptor_published")
+                } else {
+                    ("find_at_offset", "segment_aware_seek_alias_at")
+                };
+                let dispatch = Dispatch::new(PauseLookup {
+                    start,
+                    stop,
+                    state: AtomicU8::new(0),
+                    gate,
+                });
+                let mut bytes = [0xa5];
+                let pending = tracing::dispatcher::with_default(&dispatch, || {
+                    if descriptor {
+                        variant.descriptor(4).is_none()
+                    } else {
+                        matches!(
+                            variant.read_at(192, &mut bytes).expect("read"),
+                            ReadOutcome::Pending(_)
+                        ) && bytes == [0xa5]
+                    }
+                });
+                assert!(
+                    pending,
+                    "a changed publication cannot supply bytes or a descriptor"
+                );
+            })
+        };
+        gate.wait();
+        media.segments.remove(0);
+        variant
+            .refresh_playlist(
+                &media,
+                &master.variants[0],
+                &vec![None; media.segments.len()],
+                &ctx,
+                if descriptor { 2 } else { 4 },
+            )
+            .expect("retire during lookup");
+        gate.wait();
+        reader.join().expect("lookup reader");
+        assert_eq!(variant.find_at_offset(192), Some((4, 192, 32)));
     }
 }
 

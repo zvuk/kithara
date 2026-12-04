@@ -7,7 +7,7 @@ use kithara_stream::{
 };
 use kithara_test_utils::kithara;
 
-use crate::variant::HlsVariant;
+use crate::variant::{HlsVariant, flow::seqlock::AliasSnapshot};
 
 impl<S> HlsVariant<S>
 where
@@ -28,10 +28,20 @@ where
     }
 
     pub(crate) fn descriptor(&self, idx: usize) -> Option<SegmentDescriptor> {
+        self.layout
+            .try_published(|| self.descriptor_published(idx, self.seek.alias.load()))
+    }
+
+    #[kithara::probe(idx)]
+    fn descriptor_published(
+        &self,
+        idx: usize,
+        alias: Option<AliasSnapshot>,
+    ) -> Option<SegmentDescriptor> {
         let catalogue = self.catalogue();
         let entry = catalogue.segment(idx)?.as_media()?;
         let seg_idx_u32 = u32::try_from(idx).ok()?;
-        let byte_offset = match self.seek.alias.load() {
+        let byte_offset = match alias {
             Some(alias)
                 if seg_idx_u32 == alias.segment
                     || (seg_idx_u32 > alias.segment
@@ -59,6 +69,11 @@ where
 
     #[kithara::probe(variant = self.variant as u64, byte)]
     pub(crate) fn descriptor_after_byte(&self, byte: u64) -> Option<SegmentDescriptor> {
+        self.layout
+            .try_published(|| self.descriptor_after_byte_published(byte))
+    }
+
+    fn descriptor_after_byte_published(&self, byte: u64) -> Option<SegmentDescriptor> {
         if let Some((idx, offset, _)) = self.seek_alias_at(byte) {
             return self.descriptor(usize::try_from(idx).ok()? + usize::from(offset < byte));
         }
@@ -74,6 +89,11 @@ where
 
     #[kithara::probe(variant = self.variant as u64, byte)]
     pub(crate) fn descriptor_at_byte(&self, byte: u64) -> Option<SegmentDescriptor> {
+        self.layout
+            .try_published(|| self.descriptor_at_byte_published(byte))
+    }
+
+    fn descriptor_at_byte_published(&self, byte: u64) -> Option<SegmentDescriptor> {
         let (idx, off, size) = self.find_at_offset(byte)?;
         let catalogue = self.catalogue();
         let entry = catalogue.segment(idx as usize)?.as_media()?;
@@ -90,7 +110,8 @@ where
 
     #[kithara::probe(variant = self.variant as u64)]
     pub(crate) fn descriptor_at_time(&self, t: Duration) -> Option<SegmentDescriptor> {
-        self.descriptor(self.index_at_time(t)?)
+        self.layout
+            .try_published(|| self.descriptor(self.index_at_time(t)?))
     }
 
     /// Header byte range for format-change resync — alias for
@@ -118,7 +139,7 @@ where
             .zip(catalogue.segment_byte_offset(first))
             .ok_or_else(|| {
                 StreamError::Source(SourceError::Other(Box::new(IoError::other(
-                    "variant has no segments — cannot derive header range",
+                    "variant has no segments -- cannot derive header range",
                 ))))
             })?;
         let size = segment.len();

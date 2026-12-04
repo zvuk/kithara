@@ -89,8 +89,10 @@ where
         served_from = u64::from(self.served_from())
     )]
     pub(crate) fn find_at_offset(&self, byte_offset: u64) -> Option<(u32, u64, u64)> {
-        self.seek_alias_at(byte_offset)
-            .or_else(|| self.layout.find_at_offset(byte_offset))
+        self.layout.try_published(|| {
+            self.seek_alias_at(byte_offset)
+                .or_else(|| self.layout.find_at_offset(byte_offset))
+        })
     }
 
     /// Whether full-range, exact geometry has no deferred prefix and needs no layout re-mint.
