@@ -13,7 +13,7 @@ use kithara_devtools::{
     common::project::{ProjectConfig, TestRunner},
     test::Configuration,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     ci::{CiPins, PipelineKind, declared_arg, declared_vars, process::Process},
@@ -29,7 +29,7 @@ pub(super) struct Entry {
     pub(super) native_graph_reason: Option<String>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub(super) struct Invocation {
     pub(super) program: String,
     pub(super) args: Vec<String>,

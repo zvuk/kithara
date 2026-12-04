@@ -132,7 +132,12 @@ fn work() -> anyhow::Result<()> {
     {
         return result;
     }
-    let _lease: Option<self_cache::GenerationLease> = self_cache::lease_current()?;
+    let _lease: Option<self_cache::GenerationLease> = if matches!(&cli.command, Command::Affected(args) if args.render)
+    {
+        None
+    } else {
+        self_cache::lease_current()?
+    };
     match &cli.command {
         Command::AgentHook => return agent_hook::run(),
         Command::SelfCache(args) => return self_cache::run(args),

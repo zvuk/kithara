@@ -308,7 +308,12 @@ impl UnitGraph {
         let expected = self
             .units
             .iter()
-            .filter(|unit| unit.mode != CompileMode::RunCustomBuild)
+            .filter(|unit| {
+                matches!(
+                    unit.mode,
+                    CompileMode::Build | CompileMode::Check | CompileMode::Test
+                )
+            })
             .map(|unit| {
                 artifact_key(
                     &unit.pkg_id,

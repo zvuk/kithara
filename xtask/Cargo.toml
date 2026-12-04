@@ -107,6 +107,10 @@ proc-macro2 = { workspace = true }
 syn = { workspace = true, features = ["visit"] }
 
 [[test]]
+name = "affected_render"
+required-features = ["cli"]
+
+[[test]]
 name = "agent_hook_runner"
 required-features = ["cli"]
 

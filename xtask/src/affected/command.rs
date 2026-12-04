@@ -6,7 +6,7 @@ use std::{
     },
     fs,
     io::{Seek as _, Write as _},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
@@ -22,14 +22,15 @@ use serde::Serialize;
 use tempfile::TempDir;
 
 use super::{
-    attribution::{self, Attribution, NamedInput, Workspace},
+    attribution::{self, Attribution, Inputs, NamedInput, Workspace},
     catalog::{self, Entry, Invocation, configurations},
     graphs,
     revisions::{self, BaseSource, Comparison},
 };
 use crate::{
     ci::{CiPins, PipelineKind},
-    config::KitharaExt,
+    config::{CiProjectConfig, KitharaExt},
+    consts,
 };
 
 #[derive(Debug, Args)]
@@ -40,6 +41,12 @@ pub(crate) struct AffectedArgs {
     /// Comparison base. Overrides `KITHARA_AFFECTED_BASE`.
     #[arg(long)]
     base: Option<String>,
+    /// Render each configuration's portable command for this revision as JSON.
+    #[arg(long, conflicts_with_all = ["base", "base_renderer"])]
+    pub(crate) render: bool,
+    /// Prebuilt base-revision xtask binary used to render the base checkout.
+    #[arg(long, conflicts_with = "render")]
+    base_renderer: Option<PathBuf>,
 }
 
 #[derive(Serialize)]
@@ -86,6 +93,49 @@ impl Planned {
     }
 }
 
+struct PlanContext<'a> {
+    root: &'a Path,
+    pins: &'a CiPins,
+    base: &'a str,
+    requested: &'a str,
+    kind: PipelineKind,
+    base_renderer: Option<&'a Path>,
+}
+
+#[derive(Clone, Copy)]
+struct CatalogSpec<'a> {
+    requested: &'a str,
+    kind: PipelineKind,
+    needs_graphs: bool,
+}
+
+struct RenderComparison {
+    head: BTreeMap<String, Invocation>,
+    base: BTreeMap<String, Invocation>,
+    just_environment: Option<(serde_json::Value, serde_json::Value)>,
+}
+
+fn catalog_entries(
+    root: &Path,
+    project: &ProjectConfig,
+    ci: &CiProjectConfig,
+    pins: &CiPins,
+    spec: CatalogSpec<'_>,
+) -> Result<BTreeMap<String, Entry>> {
+    if spec.requested == "stress" {
+        catalog::stress(root, project)
+    } else {
+        configurations(
+            root,
+            project,
+            ci,
+            pins,
+            (spec.requested != "on-demand").then_some(spec.kind),
+            spec.needs_graphs,
+        )
+    }
+}
+
 pub(crate) fn run(args: &AffectedArgs, ctx: &Ctx) -> Result<()> {
     let root = &ctx.root;
     let requested = args
@@ -99,26 +149,54 @@ pub(crate) fn run(args: &AffectedArgs, ctx: &Ctx) -> Result<()> {
         "on-demand" => PipelineKind::Platforms,
         other => PipelineKind::from_str(other, false).map_err(anyhow::Error::msg)?,
     };
-    let head = revisions::required_git(root, &["rev-parse", "HEAD"])?
-        .trim_end()
-        .to_owned();
     let ext = KitharaExt::from_ctx(ctx)?;
     ext.ci.validate()?;
     let pins = CiPins::load(&root.join(&ext.ci.pins))?;
-    let comparison = comparison(root, args, &requested, kind)?;
-    let needs_graphs = matches!(comparison, Comparison::Changes { .. });
-    let catalog = if requested == "stress" {
-        catalog::stress(root, &ctx.config)?
-    } else {
-        configurations(
+    if args.render {
+        let catalog = catalog_entries(
             root,
             &ctx.config,
             &ext.ci,
             &pins,
-            (requested != "on-demand").then_some(kind),
+            CatalogSpec {
+                requested: &requested,
+                kind,
+                needs_graphs: true,
+            },
+        )?;
+        let rendered = render_local(root, &catalog)?;
+        let mut stdout = std::io::stdout().lock();
+        serde_json::to_writer_pretty(&mut stdout, &rendered)?;
+        stdout.write_all(b"\n")?;
+        return Ok(());
+    }
+    let head = revisions::required_git(root, &["rev-parse", "HEAD"])?
+        .trim_end()
+        .to_owned();
+    let comparison = comparison(root, args, &requested, kind)?;
+    let needs_graphs = matches!(comparison, Comparison::Changes { .. });
+    let catalog = catalog_entries(
+        root,
+        &ctx.config,
+        &ext.ci,
+        &pins,
+        CatalogSpec {
+            requested: &requested,
+            kind,
             needs_graphs,
-        )?
-    };
+        },
+    )?;
+    let base_renderer = args
+        .base_renderer
+        .as_deref()
+        .map(|path| {
+            if path.is_relative() {
+                env::current_dir().map(|cwd| cwd.join(path))
+            } else {
+                Ok(path.to_path_buf())
+            }
+        })
+        .transpose()?;
     let (base, entries) = match comparison {
         Comparison::Full(reason) => (
             None,
@@ -146,7 +224,19 @@ pub(crate) fn run(args: &AffectedArgs, ctx: &Ctx) -> Result<()> {
                     );
                 }
             }
-            let entries = plan_changes(root, &pins, &base, kind, &paths, catalog, &named)?;
+            let entries = plan_changes(
+                &PlanContext {
+                    root,
+                    pins: &pins,
+                    base: &base,
+                    requested: &requested,
+                    kind,
+                    base_renderer: base_renderer.as_deref(),
+                },
+                &paths,
+                catalog,
+                &named,
+            )?;
             (Some(base), entries)
         }
     };
@@ -215,11 +305,28 @@ fn comparison(
     revisions::changes(root, source, args.base.as_deref().or(overridden.as_deref()))
 }
 
+struct GraphBase<'a> {
+    path: &'a str,
+    root: PathBuf,
+    workspace: Workspace,
+    runner_changed: bool,
+}
+
+struct EntryContext<'a> {
+    root: &'a Path,
+    cargo: &'a Path,
+    workspace: &'a Workspace,
+    inputs: &'a Inputs,
+    paths: &'a BTreeSet<String>,
+    snapshot: Option<&'a TempDir>,
+    render_reason: Option<&'a str>,
+    render_comparison: Option<&'a RenderComparison>,
+    graph_base: Option<&'a GraphBase<'a>>,
+    base_catalog: Option<&'a BTreeMap<String, Entry>>,
+}
+
 fn plan_changes(
-    root: &Path,
-    pins: &CiPins,
-    base: &str,
-    kind: PipelineKind,
+    context: &PlanContext<'_>,
     paths: &BTreeSet<String>,
     catalog: BTreeMap<String, Entry>,
     named: &BTreeMap<String, NamedInput>,
@@ -232,54 +339,42 @@ fn plan_changes(
     let changed_just = paths
         .iter()
         .any(|path| path == "justfile" || path.starts_with(".config/just/"));
-    let snapshot = (changed_graph.is_some() || changed_render.is_some())
-        .then(|| extract(root, base))
-        .transpose()?;
-    let base_catalog = snapshot
-        .as_ref()
-        .map(|snapshot| {
-            let project = ProjectConfig::load(snapshot.path())?;
-            let ext = KitharaExt::load(snapshot.path())?;
-            configurations(snapshot.path(), &project, &ext.ci, pins, Some(kind), true)
-        })
-        .transpose()?
-        .unwrap_or_default();
-    let just_environment = snapshot
-        .as_ref()
-        .filter(|_| changed_just)
-        .map(|base| {
-            Ok::<_, anyhow::Error>((just_environment(root)?, just_environment(base.path())?))
-        })
-        .transpose()?;
-    let toolchain = &pins.nightly_toolchain;
+    let toolchain = &context.pins.nightly_toolchain;
     let cargo = pinned_cargo(toolchain, &BTreeMap::new())?;
-    let mut workspace = graphs::workspace(root, &cargo, toolchain)?;
-    let runner = graphs::runner(root, &cargo, toolchain)?;
+    let mut workspace = graphs::workspace(context.root, &cargo, toolchain)?;
+    let runner = graphs::runner(context.root, &cargo, toolchain)?;
     workspace.index_graph(&runner, &BTreeMap::new())?;
-    let graph_base = changed_graph
-        .zip(snapshot.as_ref())
-        .map(|(path, snapshot)| {
-            Ok::<_, anyhow::Error>((
-                path,
-                snapshot.path(),
-                graphs::workspace(snapshot.path(), &cargo, toolchain)?,
-            ))
-        })
+    let mut snapshot = changed_graph
+        .is_some()
+        .then(|| extract(context.root, context.base))
         .transpose()?;
-    if let Some((path, base_root, base_workspace)) = &graph_base {
+    let graph_base = if let (Some(path), Some(dir)) = (changed_graph, snapshot.as_ref()) {
+        let base_root = dir.path();
+        let base_workspace = graphs::workspace(base_root, &cargo, toolchain)?;
         let base_runner = graphs::runner(base_root, &cargo, toolchain)?;
         base_workspace.validate_graph(&base_runner)?;
-        if !runner
+        let runner_changed = !runner
             .changed_targets(workspace.root(), &base_runner, base_workspace.root())?
-            .is_empty()
-        {
+            .is_empty();
+        if runner_changed && context.base_renderer.is_none() {
             return Ok(full_plan(
                 catalog,
                 &format!("runner build graph changed: {path}"),
             ));
         }
-    }
-    let mut graphs = graphs::configurations(root, &cargo, &catalog, &mut workspace)?;
+        Some(GraphBase {
+            path,
+            root: base_root.to_path_buf(),
+            workspace: base_workspace,
+            runner_changed,
+        })
+    } else {
+        None
+    };
+    let runner_graph_changed = graph_base
+        .as_ref()
+        .and_then(|base| base.runner_changed.then(|| base.path.to_owned()));
+    let mut graphs = graphs::configurations(context.root, &cargo, &catalog, &mut workspace)?;
     let attribution = workspace.attribute(paths, named)?;
     let inputs = match attribution {
         Attribution::Full(reason) => {
@@ -287,92 +382,143 @@ fn plan_changes(
         }
         Attribution::Changes(inputs) => inputs,
     };
-    if let Some(path) = graphs::runner_source(&runner, &inputs) {
+    let runner_source_changed = graphs::runner_source(&runner, &inputs);
+    if let Some(path) = &runner_source_changed
+        && context.base_renderer.is_none()
+    {
         return Ok(full_plan(
             catalog,
             &format!("runner source changed: {path}"),
         ));
     }
-
-    let mut entries = Vec::new();
-    for (id, mut entry) in catalog {
-        if let Some(reason) = entry.native_graph_reason.take() {
-            entries.push(Planned::full(entry, reason));
-            continue;
-        }
-        let baseline = base_catalog.get(&id);
-        if let (Some(path), Some(snapshot)) = (changed_render, &snapshot)
-            && render_changed(
-                root,
-                snapshot.path(),
-                &entry,
-                baseline,
-                just_environment.as_ref(),
-            )?
-        {
-            entries.push(Planned::full(
-                entry,
-                format!("rendered command changed: {path}"),
-            ));
-            continue;
-        }
-        if let Some(path) = inputs.configuration(&id).or_else(|| {
-            id.split_once('/')
-                .and_then(|(lane, _)| inputs.configuration(lane))
-        }) {
-            entries.push(Planned::full(
-                entry,
-                format!("declared runtime input changed: {path}"),
-            ));
-            continue;
-        }
-        let Some((query, graph)) = entry.test.as_ref().zip(graphs.remove(&id)) else {
-            entries.push(Planned::full(entry, "native test entrypoint"));
-            continue;
-        };
-        let (mut selected, mut reason) =
-            graphs::affected_tests(&graph, &workspace, &inputs, &query.lane().env);
-        if let Some((path, base_root, base_workspace)) = &graph_base {
-            let Some(base_query) = baseline.and_then(|baseline| baseline.test.as_ref()) else {
-                entries.push(Planned::full(
-                    entry,
-                    format!("base has no test configuration: {path}"),
-                ));
-                continue;
-            };
-            let base_graph = base_query.graph(base_root, &cargo, &[])?;
-            base_workspace.validate_graph(&base_graph)?;
-            let changed =
-                graph.changed_targets(workspace.root(), &base_graph, base_workspace.root())?;
-            if !changed.is_empty() {
-                reason.get_or_insert_with(|| (*path).clone());
-                selected.extend(changed);
-            }
-        }
-        if selected.is_empty() {
-            entries.push(Planned {
-                configuration: id,
-                decision: Decision::Skip,
-                reason: match paths.first() {
-                    Some(path) if paths.len() == 1 => format!("no build root reaches {path}"),
-                    Some(_) => format!(
-                        "no build root reaches any of {} changed inputs",
-                        paths.len()
-                    ),
-                    None => "no input changed".to_owned(),
-                },
-                command: None,
-                targets: Vec::new(),
-                full_target_count: Some(graph.targets().len()),
-            });
-            continue;
-        }
-        let reason = reason.context("selected targets must have an input witness")?;
-        entries.push(plan_selected(
-            root, &workspace, entry, &graph, &cargo, &selected, reason,
-        )?);
+    let render_reason = changed_render
+        .cloned()
+        .or(runner_graph_changed)
+        .or(runner_source_changed);
+    if render_reason.is_some() && snapshot.is_none() {
+        snapshot = Some(extract(context.root, context.base)?);
     }
-    Ok(entries)
+    let base_catalog = snapshot
+        .as_ref()
+        .filter(|_| {
+            changed_graph.is_some() || (render_reason.is_some() && context.base_renderer.is_none())
+        })
+        .map(|dir| load_base_catalog(dir.path(), context.pins, context.requested, context.kind))
+        .transpose()?;
+    let render_comparison = if let (Some(_), Some(dir)) = (&render_reason, &snapshot) {
+        Some(build_render_comparison(
+            context,
+            dir.path(),
+            &catalog,
+            base_catalog.as_ref(),
+            changed_just,
+        )?)
+    } else {
+        None
+    };
+
+    let entry_context = EntryContext {
+        root: context.root,
+        cargo: &cargo,
+        workspace: &workspace,
+        inputs: &inputs,
+        paths,
+        snapshot: snapshot.as_ref(),
+        render_reason: render_reason.as_deref(),
+        render_comparison: render_comparison.as_ref(),
+        graph_base: graph_base.as_ref(),
+        base_catalog: base_catalog.as_ref(),
+    };
+    catalog
+        .into_iter()
+        .map(|(id, entry)| {
+            let graph = graphs.remove(&id);
+            plan_entry(&entry_context, id, entry, graph)
+        })
+        .collect()
+}
+
+fn plan_entry(
+    context: &EntryContext<'_>,
+    id: String,
+    mut entry: Entry,
+    graph: Option<UnitGraph>,
+) -> Result<Planned> {
+    if let Some(reason) = entry.native_graph_reason.take() {
+        return Ok(Planned::full(entry, reason));
+    }
+    if let (Some(path), Some(dir), Some(comparison)) = (
+        context.render_reason,
+        context.snapshot,
+        context.render_comparison,
+    ) && render_changed(context.root, dir.path(), &entry, comparison)?
+    {
+        return Ok(Planned::full(
+            entry,
+            format!("rendered command changed: {path}"),
+        ));
+    }
+    if let Some(path) = context.inputs.configuration(&id).or_else(|| {
+        id.split_once('/')
+            .and_then(|(lane, _)| context.inputs.configuration(lane))
+    }) {
+        return Ok(Planned::full(
+            entry,
+            format!("declared runtime input changed: {path}"),
+        ));
+    }
+    let Some((query, graph)) = entry.test.as_ref().zip(graph) else {
+        return Ok(Planned::full(entry, "native test entrypoint"));
+    };
+    let (mut selected, mut reason) =
+        graphs::affected_tests(&graph, context.workspace, context.inputs, &query.lane().env);
+    if let Some(base) = context.graph_base {
+        let Some(base_query) = context
+            .base_catalog
+            .and_then(|catalog| catalog.get(&id))
+            .and_then(|baseline| baseline.test.as_ref())
+        else {
+            return Ok(Planned::full(
+                entry,
+                format!("base has no test configuration: {}", base.path),
+            ));
+        };
+        let base_graph = base_query.graph(&base.root, context.cargo, &[])?;
+        base.workspace.validate_graph(&base_graph)?;
+        let changed =
+            graph.changed_targets(context.workspace.root(), &base_graph, base.workspace.root())?;
+        if !changed.is_empty() {
+            reason.get_or_insert_with(|| base.path.to_owned());
+            selected.extend(changed);
+        }
+    }
+    if selected.is_empty() {
+        return Ok(Planned {
+            configuration: id,
+            decision: Decision::Skip,
+            reason: match context.paths.first() {
+                Some(path) if context.paths.len() == 1 => format!("no build root reaches {path}"),
+                Some(_) => format!(
+                    "no build root reaches any of {} changed inputs",
+                    context.paths.len()
+                ),
+                None => "no input changed".to_owned(),
+            },
+            command: None,
+            targets: Vec::new(),
+            full_target_count: Some(graph.targets().len()),
+        });
+    }
+    let reason = reason.context("selected targets must have an input witness")?;
+    plan_selected(
+        context.root,
+        context.workspace,
+        entry,
+        &graph,
+        context.cargo,
+        &selected,
+        reason,
+    )
 }
 
 fn full_plan(catalog: BTreeMap<String, Entry>, reason: &str) -> Vec<Planned> {
@@ -549,25 +695,110 @@ fn logical_command(entry: &Entry, root: &Path) -> Result<Invocation> {
     let command = if let Some(test) = &entry.test {
         Invocation::from_command(&test.command(None, root)?)
     } else {
-        entry.runner.clone()
+        let mut runner = entry.runner.clone();
+        if env::current_exe()
+            .ok()
+            .is_some_and(|exe| Path::new(&runner.program) == exe)
+        {
+            consts::SELF_PROGRAM.clone_into(&mut runner.program);
+        }
+        runner
     };
     Ok(command.portable(root))
+}
+
+fn load_base_catalog(
+    base_root: &Path,
+    pins: &CiPins,
+    requested: &str,
+    kind: PipelineKind,
+) -> Result<BTreeMap<String, Entry>> {
+    let project = ProjectConfig::load(base_root)?;
+    let ext = KitharaExt::load(base_root)?;
+    catalog_entries(
+        base_root,
+        &project,
+        &ext.ci,
+        pins,
+        CatalogSpec {
+            requested,
+            kind,
+            needs_graphs: true,
+        },
+    )
+}
+
+fn render_local(
+    root: &Path,
+    catalog: &BTreeMap<String, Entry>,
+) -> Result<BTreeMap<String, Invocation>> {
+    catalog
+        .iter()
+        .map(|(id, entry)| Ok((id.clone(), logical_command(entry, root)?)))
+        .collect()
+}
+
+fn render_with_binary(
+    binary: &Path,
+    checkout: &Path,
+    requested: &str,
+) -> Result<BTreeMap<String, Invocation>> {
+    let mut command = Command::new(binary);
+    command
+        .current_dir(checkout)
+        .env_remove("CARGO_TARGET_DIR")
+        .args(["affected", "--render", "--pipeline", requested]);
+    let output = checked(&mut command, "render base revision commands")?;
+    serde_json::from_slice(&output).context("parse base revision rendered commands")
+}
+
+fn build_render_comparison(
+    context: &PlanContext<'_>,
+    base_root: &Path,
+    catalog: &BTreeMap<String, Entry>,
+    base_catalog: Option<&BTreeMap<String, Entry>>,
+    changed_just: bool,
+) -> Result<RenderComparison> {
+    let head = render_local(context.root, catalog)?;
+    let base = if let Some(binary) = context.base_renderer {
+        render_with_binary(binary, base_root, context.requested)?
+    } else {
+        let base_catalog =
+            base_catalog.context("base catalog must be loaded without a base renderer")?;
+        render_local(base_root, base_catalog)?
+    };
+    let just_environment = changed_just
+        .then(|| {
+            Ok::<_, anyhow::Error>((
+                just_environment(context.root)?,
+                just_environment(base_root)?,
+            ))
+        })
+        .transpose()?;
+    Ok(RenderComparison {
+        head,
+        base,
+        just_environment,
+    })
 }
 
 fn render_changed(
     root: &Path,
     base_root: &Path,
     entry: &Entry,
-    baseline: Option<&Entry>,
-    just_environment: Option<&(serde_json::Value, serde_json::Value)>,
+    comparison: &RenderComparison,
 ) -> Result<bool> {
-    let Some(baseline) = baseline else {
+    let Some(base_render) = comparison.base.get(&entry.name) else {
         return Ok(true);
     };
-    if logical_command(entry, root)? != logical_command(baseline, base_root)? {
+    let head_render = comparison
+        .head
+        .get(&entry.name)
+        .context("head render missing entry")?;
+    if head_render != base_render {
         return Ok(true);
     }
-    let Some((head, base)) = just_environment else {
+    let Some((head, base)) = &comparison.just_environment else {
         return Ok(false);
     };
     Ok(just_environment_changed(head, base, entry) || recipe_changed(root, base_root, entry)?)
