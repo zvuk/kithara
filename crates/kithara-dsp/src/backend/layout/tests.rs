@@ -1,0 +1,127 @@
+use std::num::{NonZeroU32, NonZeroUsize};
+
+use fearless_simd::{Level, dispatch};
+use kithara_signal::{AudioSpec, FrameCount, PlanarBuffer};
+use kithara_test_utils::{bufpool::pools, kithara};
+
+use super::{Split, scalar, simd};
+use crate::backend::route::table;
+
+#[kithara::test]
+fn native_and_fallback_tiles_preserve_layout_bits_and_generic_split_guards() {
+    for channels in 1u16..=12 {
+        let count = NonZeroUsize::new(usize::from(channels)).unwrap();
+        for frames in [0usize, 1, 3, 4, 5, 7, 8, 9, 17, 257] {
+            let spec = AudioSpec::new(channels, NonZeroU32::MIN);
+            let mut source = PlanarBuffer::new(&pools(), spec, FrameCount::new(frames)).unwrap();
+            for (index, value) in source.as_samples_mut().iter_mut().enumerate() {
+                *value = f32::from_bits(u32::try_from(index).unwrap().wrapping_mul(0x9e37_79b9));
+            }
+            let length = frames.wrapping_mul(count.get());
+            let mut expected = vec![-1.0; length.saturating_add(3)];
+            assert_eq!(scalar::interleave(source.view(), &mut expected), frames);
+            for level in [Level::fallback(), Level::new()] {
+                let mut output = vec![-1.0; expected.len()];
+                assert_eq!(
+                    dispatch!(level, simd => simd::interleave_kernel(simd, source.view(), &mut output)),
+                    frames
+                );
+                assert!(
+                    output
+                        .iter()
+                        .map(|v| v.to_bits())
+                        .eq(expected.iter().map(|v| v.to_bits()))
+                );
+                let mut planes =
+                    vec![vec![-1.0; frames.saturating_add(5)]; count.get().saturating_add(1)];
+                let job = Split::prepared(
+                    expected.get(..length).unwrap(),
+                    count,
+                    planes.iter_mut().map(Vec::as_mut_slice),
+                    2..frames.saturating_add(2),
+                );
+                assert_eq!(
+                    dispatch!(level, simd => simd::split_kernel(simd, job)),
+                    frames
+                );
+                for (plane, original) in planes.iter().zip(source.view().channels()) {
+                    assert_eq!(plane.get(..2), Some([-1.0; 2].as_slice()));
+                    assert!(
+                        plane
+                            .get(2..frames.saturating_add(2))
+                            .unwrap()
+                            .iter()
+                            .map(|v| v.to_bits())
+                            .eq(original.iter().map(|v| v.to_bits()))
+                    );
+                    assert!(
+                        plane
+                            .get(frames.saturating_add(2)..)
+                            .unwrap()
+                            .iter()
+                            .all(|v| *v == -1.0)
+                    );
+                }
+                assert!(planes.last().unwrap().iter().all(|v| *v == -1.0));
+                let mut expected_mono = vec![-1.0; frames.saturating_add(3)];
+                let mut actual_mono = expected_mono.clone();
+                scalar::downmix(
+                    expected.get(..length).unwrap(),
+                    count,
+                    expected_mono.get_mut(..frames).unwrap(),
+                );
+                assert_eq!(
+                    dispatch!(level, simd => simd::downmix_kernel(simd,
+                    expected.get(..length).unwrap(), count, actual_mono.get_mut(..frames).unwrap())),
+                    frames
+                );
+                assert!(
+                    actual_mono
+                        .iter()
+                        .zip(&expected_mono)
+                        .all(|(got, want)| got.to_bits() == want.to_bits()
+                            || (got.is_nan() && want.is_nan()))
+                );
+            }
+        }
+    }
+}
+
+#[kithara::test]
+fn registered_layout_forms_execute_the_same_prepared_block() {
+    let count = NonZeroUsize::new(3).unwrap();
+    let spec = AudioSpec::new(3, NonZeroU32::MIN);
+    let mut source = PlanarBuffer::new(&pools(), spec, FrameCount::new(5)).unwrap();
+    for (index, value) in source.as_samples_mut().iter_mut().enumerate() {
+        *value = f32::from(u16::try_from(index).unwrap());
+    }
+    let mut expected = [0.0; 15];
+    scalar::interleave(source.view(), &mut expected);
+    for (name, form) in table::layout_interleave::routes() {
+        let mut actual = [0.0; 15];
+        assert_eq!(form(source.view(), &mut actual), 5, "{name}");
+        assert_eq!(actual, expected, "{name}");
+    }
+    for (name, form) in table::layout_deinterleave_major::routes() {
+        let mut actual = [0.0; 15];
+        assert_eq!(
+            form(
+                &expected,
+                count,
+                &mut actual,
+                NonZeroUsize::new(5).unwrap(),
+                0..5
+            ),
+            5,
+            "{name}"
+        );
+        assert_eq!(actual.as_slice(), source.as_samples(), "{name}");
+    }
+    let mut mean = [0.0; 5];
+    scalar::downmix(&expected, count, &mut mean);
+    for (name, form) in table::layout_downmix::routes() {
+        let mut actual = [0.0; 5];
+        assert_eq!(form(&expected, count, &mut actual), 5, "{name}");
+        assert_eq!(actual, mean, "{name}");
+    }
+}

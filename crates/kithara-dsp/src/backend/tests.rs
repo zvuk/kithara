@@ -16,7 +16,9 @@ use super::accelerate;
 use super::{
     cascade,
     curve::{self, fade},
-    delay, platform, portable, route, simd, strided, window,
+    delay,
+    layout::{pair as layout_pair, strided},
+    platform, portable, route, simd, window,
 };
 use crate::{
     curve::Progression,
@@ -297,15 +299,15 @@ fn pairs() -> Vec<Pairs> {
     Vec::from([
         Pairs {
             name: "portable-native",
-            deinterleave_pair: portable::deinterleave_pair,
-            downmix_pair: portable::downmix_pair,
-            interleave_pair: portable::interleave_pair,
+            deinterleave_pair: |input, left, right| dispatch!(Level::new(), simd => layout_pair::deinterleave_kernel(simd, input, left, right)),
+            downmix_pair: |input, output| dispatch!(Level::new(), simd => layout_pair::downmix_kernel(simd, input, output)),
+            interleave_pair: |left, right, output| dispatch!(Level::new(), simd => layout_pair::interleave_kernel(simd, left, right, output)),
         },
         Pairs {
             name: "portable-fallback",
-            deinterleave_pair: |input, left, right| dispatch!(Level::fallback(), simd => portable::deinterleave_pair_kernel(simd, input, left, right)),
-            downmix_pair: |input, mono| dispatch!(Level::fallback(), simd => portable::downmix_pair_kernel(simd, input, mono)),
-            interleave_pair: |left, right, output| dispatch!(Level::fallback(), simd => portable::interleave_pair_kernel(simd, left, right, output)),
+            deinterleave_pair: |input, left, right| dispatch!(Level::fallback(), simd => layout_pair::deinterleave_kernel(simd, input, left, right)),
+            downmix_pair: |input, mono| dispatch!(Level::fallback(), simd => layout_pair::downmix_kernel(simd, input, mono)),
+            interleave_pair: |left, right, output| dispatch!(Level::fallback(), simd => layout_pair::interleave_kernel(simd, left, right, output)),
         },
     ])
 }

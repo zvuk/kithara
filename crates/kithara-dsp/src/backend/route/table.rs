@@ -3,6 +3,27 @@ use super::mechanism::routes;
 macro_rules! vector_routes {
     ($($mode:tt)*) => {
         $crate::backend::route::mechanism::routes! { $($mode)*
+            layout_interleave(source: kithara_signal::PlanarView<'_>, output: &mut [f32]) -> usize {
+                simd: crate::backend::layout::simd::interleave_kernel;
+                scalar: crate::backend::layout::scalar::interleave;
+                platform: crate::backend::layout::platform::interleave;
+                entry: crate::backend::layout::interleave;
+                targets: [Platform, Scalar, Simd];
+            }
+            layout_deinterleave_major(input: &[f32], channels: std::num::NonZeroUsize, output: &mut [f32], stride: std::num::NonZeroUsize, range: std::ops::Range<usize>) -> usize {
+                simd: crate::backend::layout::api::major_kernel;
+                scalar: crate::backend::layout::api::major_scalar;
+                platform: crate::backend::layout::platform::major;
+                entry: crate::backend::layout::major;
+                targets: [Platform, Scalar, Simd];
+            }
+            layout_downmix(input: &[f32], channels: std::num::NonZeroUsize, output: &mut [f32]) -> usize {
+                simd: crate::backend::layout::simd::downmix_kernel;
+                scalar: crate::backend::layout::scalar::downmix;
+                platform: crate::backend::layout::platform::downmix;
+                entry: crate::backend::layout::downmix;
+                targets: [Simd, Simd, Simd];
+            }
             ramp(output: &mut [f32], start: f32, step: f32) -> usize {
                 simd: crate::backend::simd::ramp_kernel;
                 entry: crate::ramp;
@@ -81,5 +102,17 @@ routes! { @export
         scalar: crate::backend::svf::step_pair_scalar;
         entry: crate::backend::svf::step_pair;
         targets: [Scalar, Simd, Simd];
+    }
+}
+
+routes! { @export
+    layout_deinterleave['input, 'output, I: ExactSizeIterator<Item = &'output mut [f32]>](
+        job: crate::backend::layout::Split<'input, I>,
+    ) -> usize {
+        simd: crate::backend::layout::api::split_native;
+        scalar: crate::backend::layout::scalar::split;
+        platform: crate::backend::layout::platform::split;
+        entry: crate::backend::layout::api::split_prepared;
+        targets: [Platform, Scalar, Simd];
     }
 }

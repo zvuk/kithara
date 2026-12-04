@@ -1,5 +1,6 @@
 use std::ops::Range;
 
+use kithara_dsp::deinterleave_channels_into_at;
 use kithara_platform::time::Duration;
 use kithara_signal::{
     AudioChunk, AudioChunkInfo, AudioSpec, FrameCount, InterleavedView, SignalError,
@@ -160,7 +161,7 @@ impl ReadBuffer<'_, '_> {
                 let planes = output.len();
                 let (filled, unfilled) = output.split_at_mut(channels.min(planes));
                 let range = written..written + source.frames().get();
-                source.deinterleave_channels_into_at(filled, written)?;
+                deinterleave_channels_into_at(source, filled, written)?;
                 spread_leading_channel(filled, unfilled, range);
                 Ok(source.frames().get())
             }

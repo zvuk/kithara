@@ -17,7 +17,7 @@ ignored = ["serde"]
 [features]
 default = ["stretch-signalsmith"]
 stretch-signalsmith = ["dep:signalsmith-stretch", "dep:kithara-resampler"]
-stretch-bungee = ["dep:bungee-sys", "dep:kithara-resampler"]
+stretch-bungee = ["dep:bungee-sys", "dep:kithara-dsp", "dep:kithara-resampler"]
 stretch-glide = ["dep:kithara-resampler"]
 stretch-identity = []
 
@@ -25,6 +25,7 @@ stretch-identity = []
 kithara-bufpool = { workspace = true }
 kithara-config = { workspace = true }
 kithara-derive = { workspace = true, features = ["patch", "ranged"] }
+kithara-dsp = { workspace = true, optional = true }
 kithara-resampler = { workspace = true, optional = true, features = ["resample-glide"] }
 kithara-signal = { workspace = true }
 

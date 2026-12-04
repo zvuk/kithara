@@ -10,6 +10,7 @@ pub(crate) mod delay;
 mod envelope;
 mod fir;
 mod interpolate;
+pub(crate) mod layout;
 mod one_pole;
 #[cfg(any(test, not(any(target_os = "macos", target_os = "ios"))))]
 pub(crate) mod portable;
@@ -20,7 +21,6 @@ mod simd;
     any(test, not(any(target_os = "macos", target_os = "ios")))
 ))]
 mod spectrum;
-mod strided;
 mod svf;
 #[cfg(test)]
 mod tests;
@@ -43,5 +43,4 @@ pub(crate) use simd::{
     crossfade_linear, div, first_quiet, last_loud, mul_add, multiply_squared_in_place, ramp,
     scale_in_place,
 };
-pub(crate) use strided::{gather, scatter};
 pub(crate) use window::{all_finite, biquad_window};

@@ -1,6 +1,6 @@
 use std::{cmp::Ordering, num::NonZeroU128};
 
-use num_traits::Float;
+use num_traits::float::FloatCore;
 
 /// A nonnegative fraction with coprime numerator and denominator.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

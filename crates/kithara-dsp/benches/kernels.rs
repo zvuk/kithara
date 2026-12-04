@@ -14,6 +14,7 @@ use kithara_dsp::{
     interp::{Interpolation, interpolate, interpolate_frame, weighted_frames},
     spectrum::{Autocorrelation, Fft, FftLen, prediction_difference},
 };
+use kithara_signal::{AudioSpec, FrameCount, PlanarBuffer};
 use kithara_test_utils::bufpool::pools;
 use num_traits::{AsPrimitive, ToPrimitive};
 use realfft::{RealToComplex, RealToComplexEven};
@@ -219,9 +220,9 @@ fn kernels(c: &mut Criterion) {
         ));
         let planes = vec![vec![0.25_f32; frames]; consts::SIX.get()];
         let planar = planes.concat();
-        let stride = NonZeroUsize::new(frames).expect("bench sizes are non-zero");
         let mut restored = planes.clone();
         for channels in [consts::TWO, consts::SIX] {
+            let input = prepare_planar(&planar[..channels.get() * frames], channels, frames);
             let mut interleaved = vec![0.0_f32; channels.get() * frames];
             group.bench_with_input(
                 BenchmarkId::new(
@@ -265,13 +266,11 @@ fn kernels(c: &mut Criterion) {
                 &frames,
                 |b, _| {
                     b.iter(|| {
-                        kithara_dsp::interleave_channel_major(
-                            std::hint::black_box(&planar[..channels.get() * frames]),
-                            stride,
-                            0..frames,
+                        kithara_dsp::interleave_into(
+                            std::hint::black_box(input.view()),
                             &mut interleaved,
-                            channels,
-                        );
+                        )
+                        .expect("prepared output fits");
                     });
                 },
             );
@@ -1084,6 +1083,7 @@ fn criterion_benchmarks(c: &mut Criterion) {
     ratio_ramp(c);
     narrow_f64(c);
     multiply_squared(c);
+    routed_layout(c);
     routed_ramp(c);
     routed_div(c);
     routed_mul_add(c);
@@ -1115,6 +1115,7 @@ fn canonical_id(value: impl std::fmt::Display) -> String {
 }
 
 include!("support/kernels.rs");
+include!("support/layout.rs");
 
 metabench::main!(
     criterion = criterion_benchmarks,
@@ -1124,6 +1125,7 @@ metabench::main!(
         KERNEL_CROSSFADE_LINEAR,
         KERNEL_CROSSFADE_PREVIOUS,
         KERNEL_LAYOUT,
+        KERNEL_LAYOUT_ROUTES,
         KERNEL_VECTOR,
         KERNEL_CURVE_HOLD,
         KERNEL_CURVE_LINEAR,

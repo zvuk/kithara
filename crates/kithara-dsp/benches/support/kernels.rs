@@ -334,11 +334,17 @@ struct LayoutPrepared {
     channels: NonZeroUsize,
     operation: LayoutOperation,
     planes: Vec<Vec<f32>>,
-    planar: Vec<f32>,
-    stride: NonZeroUsize,
+    planar: PlanarBuffer,
     restored: Vec<Vec<f32>>,
     interleaved: Vec<f32>,
     noisy: Vec<f32>,
+}
+
+fn prepare_planar(samples: &[f32], channels: NonZeroUsize, frames: usize) -> PlanarBuffer {
+    let spec = AudioSpec::new(u16::try_from(channels.get()).expect("bench channel count"), NonZeroU32::MIN);
+    let mut buffer = PlanarBuffer::new(&pools(), spec, FrameCount::new(frames)).expect("prepared storage fits");
+    buffer.as_samples_mut().copy_from_slice(samples);
+    buffer
 }
 
 fn prepare_layout(
@@ -351,8 +357,7 @@ fn prepare_layout(
         frames,
         channels,
         operation,
-        planar: planes.concat(),
-        stride: NonZeroUsize::new(frames).expect("stride"),
+        planar: prepare_planar(&planes.concat()[..channels.get() * frames], channels, frames),
         restored: planes.clone(),
         interleaved: vec![0.0_f32; channels.get() * frames],
         noisy: vec![f32::from_bits(1); frames],
@@ -429,13 +434,10 @@ fn native_layout(mut prepared: LayoutPrepared) -> LayoutPrepared {
             &mut prepared.restored,
             0..prepared.frames,
         ),
-        LayoutOperation::Interleave => kithara_dsp::interleave_channel_major(
-            std::hint::black_box(&prepared.planar[..prepared.channels.get() * prepared.frames]),
-            prepared.stride,
-            0..prepared.frames,
-            &mut prepared.interleaved,
-            prepared.channels,
-        ),
+        LayoutOperation::Interleave => {
+            kithara_dsp::interleave_into(std::hint::black_box(prepared.planar.view()), &mut prepared.interleaved)
+                .expect("prepared output fits");
+        },
         LayoutOperation::Deinterleave => kithara_dsp::deinterleave_variable(
             std::hint::black_box(&prepared.interleaved),
             prepared.channels,

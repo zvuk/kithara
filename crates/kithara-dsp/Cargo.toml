@@ -22,6 +22,7 @@ spectrum = ["dep:fieldwork", "dep:realfft", "dep:rustfft"]
 
 [dependencies]
 kithara-bufpool = { workspace = true }
+kithara-signal = { workspace = true }
 
 biquad = { workspace = true }
 fearless_simd = { workspace = true }
@@ -41,6 +42,7 @@ realfft = { workspace = true, optional = true }
 rustfft = { workspace = true, optional = true }
 
 [dev-dependencies]
+kithara-core-test-fixtures = { workspace = true }
 kithara-test-fixtures = { workspace = true, default-features = false }
 kithara-test-utils = { workspace = true, features = ["test", "subscriber"] }
 

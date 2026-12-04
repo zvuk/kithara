@@ -151,9 +151,8 @@ fn prepare_layout_interleave(channels: u16) -> NativeWork<impl FnMut()> {
     let planar = PlanarBuffer::new(&pools, spec, frames).expect("planar");
     let mut interleaved = vec![0.0_f32; LAYOUT_FRAMES * width];
     NativeWork::new(move || {
-        planar
-            .view()
-            .interleave_into(std::hint::black_box(&mut interleaved))
+        interleave_into(planar
+            .view(), std::hint::black_box(&mut interleaved))
             .expect("interleave");
     })
 }
@@ -167,7 +166,7 @@ fn prepare_layout_deinterleave(channels: u16) -> NativeWork<impl FnMut()> {
     NativeWork::new(move || {
         let view = InterleavedView::new(&source, spec, frames).expect("interleaved view");
         let mut destinations: Vec<&mut [f32]> = planes.iter_mut().map(Vec::as_mut_slice).collect();
-        view.deinterleave_channels_into_at(std::hint::black_box(&mut destinations), 0)
+        deinterleave_channels_into_at(view, std::hint::black_box(&mut destinations), 0)
             .expect("deinterleave");
     })
 }

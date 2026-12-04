@@ -1,6 +1,7 @@
 use std::num::{NonZeroU32, NonZeroUsize};
 
 use kithara_bufpool::{HasPool, PoolRegion, SampleBuffer};
+use kithara_dsp::{append_interleaved, interleave_into};
 use kithara_platform::time::Duration;
 use kithara_resampler::{
     Resampler, ResamplerBackend, ResamplerConfig, ResamplerMode, ResamplerProcess,
@@ -192,11 +193,10 @@ where
         let base_len = self.input.frames().get();
         let source_frames = FrameCount::new(frames);
         let samples = spec.sample_count(source_frames)?.get();
-        self.input.append_interleaved(InterleavedView::new(
-            &chunk.samples[..samples],
-            spec,
-            source_frames,
-        )?)?;
+        append_interleaved(
+            &mut self.input,
+            InterleavedView::new(&chunk.samples[..samples], spec, source_frames)?,
+        )?;
         for channel in 0..channels {
             kithara_dsp::sanitize(&mut self.input.channel_mut(channel)?[base_len..]);
         }
@@ -426,7 +426,7 @@ where
         let mut samples = self.pools.get::<f32>();
         let sample_count = self.target_spec.sample_count(frames)?.get();
         samples.ensure_len(sample_count)?;
-        self.output.view().interleave_into(&mut samples)?;
+        interleave_into(self.output.view(), &mut samples)?;
         Ok(samples)
     }
 

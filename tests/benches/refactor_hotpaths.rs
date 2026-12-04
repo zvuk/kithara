@@ -38,6 +38,7 @@ use kithara::{
     signal::{AudioSpec, FrameCount, InterleavedView, PlanarBuffer},
     stream::Stream,
 };
+use kithara_dsp::{deinterleave_channels_into_at, interleave_into};
 use kithara_integration_tests::{
     auto,
     bufpool_ext::{TestPools, pools},
@@ -463,10 +464,7 @@ fn bench_layout(c: &mut Criterion) {
             BenchmarkId::new("case", format!("interleave_{channels}ch")),
             |b| {
                 b.iter(|| {
-                    planar
-                        .view()
-                        .interleave_into(std::hint::black_box(&mut interleaved))
-                        .is_ok()
+                    interleave_into(planar.view(), std::hint::black_box(&mut interleaved)).is_ok()
                 });
             },
         );
@@ -479,7 +477,7 @@ fn bench_layout(c: &mut Criterion) {
             BenchmarkId::new("case", format!("deinterleave_{channels}ch")),
             |b| {
                 b.iter(|| {
-                    view.deinterleave_channels_into_at(std::hint::black_box(&mut destinations), 0)
+                    deinterleave_channels_into_at(view, std::hint::black_box(&mut destinations), 0)
                         .is_ok()
                 });
             },
