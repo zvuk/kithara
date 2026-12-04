@@ -268,21 +268,6 @@ pub fn run(args: &SimilarityArgs, ctx: &Ctx) -> Result<()> {
         .root
         .join("target/similarity")
         .join(start_source.directory());
-    let artifacts = verify_and_write_report(
-        &capture_request,
-        &report::ReportRequest {
-            output: &output,
-            source_identity: &start_source,
-            source_drift: None,
-            profile: args.profile,
-            roots: &roots,
-            include_default_excluded: args.include_default_excluded,
-            report: &native,
-            chains: &chains,
-        },
-    )?;
-    writeln!(io::stdout().lock(), "==> {}", artifacts.document.display())?;
-
     let program = ctx.config.tools.program("similarity-rs");
     check_tool(
         program,
@@ -309,6 +294,20 @@ pub fn run(args: &SimilarityArgs, ctx: &Ctx) -> Result<()> {
     }
 
     let status = cmd.status()?;
+    let artifacts = verify_and_write_report(
+        &capture_request,
+        &report::ReportRequest {
+            output: &output,
+            source_identity: &start_source,
+            source_drift: None,
+            profile: args.profile,
+            roots: &roots,
+            include_default_excluded: args.include_default_excluded,
+            report: &native,
+            chains: &chains,
+        },
+    )?;
+    writeln!(io::stdout().lock(), "==> {}", artifacts.document.display())?;
     if !status.success() {
         return Err(NotClean::reported("similarity-rs"));
     }
@@ -472,6 +471,9 @@ fn default_roots(metadata: &Metadata, excluded: &[String], include_tests: bool) 
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+
     use super::*;
 
     #[test]
@@ -715,6 +717,57 @@ mod tests {
         };
         run(&args, &ctx).expect("gate analyzes sources without artifact identity");
         assert!(!temp.path().join("target/similarity").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn external_analyzer_drift_is_recorded_before_success() {
+        let (temp, _) = init_similarity_git_fixture();
+        let root = temp.path();
+        let program = root.join("analyzer.sh");
+        fs::write(&program, "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  printf 'similarity-rs 1\\n'\n  exit 0\nfi\nprintf '\\npub fn external_edit() {}\\n' >> crates/sample/src/lib.rs\n")
+            .expect("analyzer script");
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("executable");
+        fs::write(
+            root.join(".config/xtask.toml"),
+            format!("[tools.similarity-rs]\nprogram = {program:?}\n"),
+        )
+        .expect("analyzer config");
+        let ctx = Ctx::load_from_manifest(&root.join("Cargo.toml")).expect("context");
+        let excluded = source_identity::default_excluded_outputs(&ctx);
+        let scope = Scope::default();
+        let before = source_identity::capture(&CaptureRequest::new(root, &scope, &excluded))
+            .expect("starting source");
+        let args = SimilarityArgs {
+            gate: false,
+            profile: Profile::Advisory,
+            paths: vec!["crates/sample/src".to_owned()],
+            include_default_excluded: false,
+        };
+        let error = run(&args, &ctx).expect_err("external source drift must fail");
+        assert!(error.to_string().contains("source identity drifted"));
+        let manifest: serde_json::Value = serde_json::from_slice(
+            &fs::read(
+                root.join("target/similarity")
+                    .join(before.directory())
+                    .join("manifest.json"),
+            )
+            .expect("manifest"),
+        )
+        .expect("manifest JSON");
+        assert_eq!(manifest["status"], "incomplete");
+        assert_eq!(
+            manifest["source_identity"],
+            serde_json::to_value(&before).expect("stamp")
+        );
+        assert_eq!(
+            manifest["source_drift"]["before"]["directory"],
+            before.directory()
+        );
+        assert_ne!(
+            manifest["source_drift"]["after"]["directory"],
+            before.directory()
+        );
     }
 
     #[test]

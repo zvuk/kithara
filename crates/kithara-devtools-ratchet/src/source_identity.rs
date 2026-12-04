@@ -950,4 +950,40 @@ mod tests {
         assert_eq!(normalize_rel_path(Path::new("")), "");
         assert_eq!(normalize_rel_path(Path::new(".")), "");
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_subtrees_cannot_be_captured_or_verified() {
+        let temp = tempdir().expect("tempdir");
+        let blocked = temp.path().join("sources/nested");
+        fs::create_dir_all(&blocked).expect("nested directory");
+        fs::write(blocked.join("lib.rs"), "pub fn source() {}\n").expect("source");
+        let scope = Scope::default();
+        let request = CaptureRequest::new(temp.path(), &scope, &[]);
+        let before = capture(&request).expect("readable source");
+        let permissions = fs::metadata(&blocked)
+            .expect("directory metadata")
+            .permissions();
+        fs::set_permissions(&blocked, fs::Permissions::from_mode(0o000)).expect("deny traversal");
+        let denied = fs::read_dir(&blocked).is_err();
+        let captured = capture(&request);
+        let closing = verify_closing(&request, &before);
+        fs::set_permissions(&blocked, permissions).expect("restore traversal");
+        if denied {
+            assert!(
+                captured.is_err(),
+                "inaccessible inputs must not yield a source stamp"
+            );
+            assert!(
+                closing.is_err(),
+                "inaccessible inputs must not yield a closing verdict"
+            );
+        } else {
+            assert_eq!(captured.expect("privileged capture"), before);
+            assert_eq!(
+                closing.expect("privileged verification"),
+                ClosingCheck::Unchanged(before)
+            );
+        }
+    }
 }

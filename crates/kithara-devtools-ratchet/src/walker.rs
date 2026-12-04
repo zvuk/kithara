@@ -32,21 +32,26 @@ fn is_rs_file(path: &Path) -> bool {
 /// come from `--path`, which accepts a file, so a root that is not a directory
 /// must still be collected rather than silently yielding nothing.
 fn collect_rs_files(root: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
-    if is_rs_file(root) && root.is_file() {
-        out.push(root.to_path_buf());
+    let metadata = fs::metadata(root)
+        .with_context(|| format!("inspect Rust source root {}", root.display()))?;
+    if metadata.is_file() {
+        if is_rs_file(root) {
+            out.push(root.to_path_buf());
+        }
         return Ok(());
     }
     walk_rs_files_inner(root, out)
 }
 
 fn walk_rs_files_inner(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return Ok(());
-    };
+    let entries = fs::read_dir(dir)
+        .with_context(|| format!("read Rust source directory {}", dir.display()))?;
     for entry in entries {
         let entry = entry?;
         let path = entry.path();
-        if path.is_dir() {
+        let metadata = fs::metadata(&path)
+            .with_context(|| format!("inspect Rust source entry {}", path.display()))?;
+        if metadata.is_dir() {
             walk_rs_files_inner(&path, out)?;
         } else if is_rs_file(&path) {
             out.push(path);
@@ -96,6 +101,17 @@ pub fn workspace_rs_files_scoped(workspace_root: &Path, scope: &Scope) -> Result
     let excludes = WorkspaceScanExcludes::from_root(workspace_root)?;
     let targets = scope.root_targets();
     for root in scope.roots_with_defaults(workspace_root, &excludes.default_roots) {
+        let additional = scope
+            .extra_roots
+            .iter()
+            .any(|extra| workspace_root.join(extra.strip_prefix("./").unwrap_or(extra)) == root);
+        if additional
+            && !root.try_exists().with_context(|| {
+                format!("inspect additional Rust source root {}", root.display())
+            })?
+        {
+            continue;
+        }
         if targets.contains(&root) {
             out.extend(module_files(&root, |path| excludes.matches(path))?);
         } else {
@@ -277,6 +293,32 @@ impl WorkspaceScanExcludes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn directory_enumeration_errors_are_propagated() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let file = root.path().join("not-a-directory");
+        fs::write(&file, "content").expect("file");
+        let mut files = Vec::new();
+        let error = walk_rs_files_inner(&file, &mut files).expect_err("enumeration must fail");
+        assert!(error.downcast_ref::<std::io::Error>().is_some());
+        assert!(files.is_empty());
+        assert!(walk_rs_files(&root.path().join("missing")).is_err());
+    }
+
+    #[test]
+    fn absent_additional_workspace_roots_do_not_hide_selected_sources() {
+        let root = tempfile::tempdir().expect("tempdir");
+        fs::create_dir(root.path().join("src")).expect("source directory");
+        let file = root.path().join("src/lib.rs");
+        fs::write(&file, "pub struct Source;\n").expect("source");
+        let mut scope = Scope::new(Vec::new(), vec![PathBuf::from("src")]);
+        scope.extra_roots = vec![PathBuf::from("tests"), PathBuf::from("xtask")];
+        assert_eq!(
+            workspace_rs_files_scoped(root.path(), &scope).expect("sources"),
+            [file]
+        );
+    }
 
     #[test]
     fn a_file_root_yields_that_file() {

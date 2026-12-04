@@ -80,18 +80,13 @@ pub(super) fn collect(
         output.findings.extend(health_findings(&health, scope)?);
         output.coverage.extend(health_coverage(root, &health)?);
     }
-    let current_quality_lab = stages.iter().any(|stage| {
-        matches!(stage.name.as_str(), "quality-lab" | "coverage-risk")
-            && stage.status != StageStatus::Broken
-    });
-    if (source.is_clean_git() || current_quality_lab)
-        && let Some(revision) = source.git_head()
-    {
+    if let Some(revision) = source.git_head() {
         quality_lab(
             root,
             &root.join("target/quality-lab").join(revision),
             scope,
-            current_quality_lab,
+            source,
+            stages,
             &mut output,
         )?;
     }
@@ -173,7 +168,12 @@ fn similarity_coverage(
     Ok(available)
 }
 
-fn current_artifact(stages: &[StageEvidence], stage_name: &str, root: &Path, path: &Path) -> bool {
+pub(super) fn current_artifact(
+    stages: &[StageEvidence],
+    stage_name: &str,
+    root: &Path,
+    path: &Path,
+) -> bool {
     let expected = relative(root, path);
     stages.iter().any(|stage| {
         stage.name == stage_name
@@ -573,11 +573,21 @@ fn quality_lab(
     root: &Path,
     directory: &Path,
     scope: &str,
-    current: bool,
+    source: &SourceStamp,
+    stages: &[StageEvidence],
     output: &mut AdapterOutput,
 ) -> Result<()> {
     for profile in ["manual", "scheduled", "coverage"] {
         let path = directory.join(format!("{profile}-summary.json"));
+        let stage = if profile == "coverage" {
+            "coverage-risk"
+        } else {
+            "quality-lab"
+        };
+        let current = current_artifact(stages, stage, root, &path);
+        if !source.is_clean_git() && !current {
+            continue;
+        }
         let Some(value) = read_json(&path)? else {
             continue;
         };
@@ -999,7 +1009,7 @@ mod tests {
             hard_invariant: false,
             note: "Quality Lab stage".to_owned(),
             log: "logs/coverage-risk.log".to_owned(),
-            evidence_artifacts: Vec::new(),
+            evidence_artifacts: vec![relative(root, &directory.join("coverage-summary.json"))],
         };
         let failed = collect(&ctx, &dirty, "workspace", &args, slice::from_ref(&stage))
             .expect("broken Quality Lab stage");
@@ -1017,6 +1027,91 @@ mod tests {
             entry.tool == "cargo-crap" && entry.status == CoverageStatus::Executed
         }));
         assert_eq!(executed.findings.len(), 1);
+    }
+
+    #[test]
+    fn manual_stage_does_not_authorize_stale_coverage_on_dirty_source() {
+        let temp = init_dirty_adapter_fixture();
+        let root = temp.path();
+        let ctx = Ctx::load_from_manifest(&root.join("Cargo.toml")).expect("context");
+        fs::write(root.join("crates/demo/src/lib.rs"), "pub fn changed() {}\n")
+            .expect("dirty source");
+        let source = super::super::collect::capture_source(&ctx).expect("source");
+        let directory = root
+            .join("target/quality-lab")
+            .join(source.git_head().expect("head"));
+        fs::create_dir_all(&directory).expect("reports");
+        for (profile, tool, status) in [
+            ("manual", "cha", "clean"),
+            ("coverage", "cargo-crap", "findings"),
+        ] {
+            fs::write(
+                directory.join(format!("{profile}-summary.json")),
+                serde_json::to_vec(&serde_json::json!({"tools":[{"tool":tool,"status":status}]}))
+                    .expect("report JSON"),
+            )
+            .expect("report");
+        }
+        let manual = StageEvidence {
+            name: "quality-lab".to_owned(),
+            command: vec!["analyzer".to_owned()],
+            tools: vec!["cha".to_owned()],
+            status: StageStatus::Clean,
+            exit_code: Some(0),
+            hard_invariant: false,
+            note: "manual result".to_owned(),
+            log: "logs/manual.log".to_owned(),
+            evidence_artifacts: vec![relative(root, &directory.join("manual-summary.json"))],
+        };
+        let mut coverage = StageEvidence {
+            name: "coverage-risk".to_owned(),
+            tools: vec!["cargo-crap".to_owned()],
+            status: StageStatus::Broken,
+            exit_code: Some(1),
+            evidence_artifacts: Vec::new(),
+            ..manual.clone()
+        };
+        let args = AssessArgs {
+            profile: AssessmentProfile::Product,
+            depth: AssessmentDepth::Deep,
+            krate: None,
+            module: None,
+            baseline: None,
+            reuse_existing: false,
+        };
+        let rejected = collect(
+            &ctx,
+            &source,
+            "workspace",
+            &args,
+            &[manual.clone(), coverage.clone()],
+        )
+        .expect("manual-only evidence");
+        assert!(
+            rejected
+                .coverage
+                .iter()
+                .any(|entry| entry.tool == "cha" && entry.status == CoverageStatus::Executed)
+        );
+        assert!(
+            rejected
+                .coverage
+                .iter()
+                .all(|entry| entry.tool != "cargo-crap")
+        );
+        assert!(
+            rejected
+                .findings
+                .iter()
+                .all(|entry| entry.tool != "cargo-crap")
+        );
+        coverage.status = StageStatus::Findings;
+        coverage.evidence_artifacts =
+            vec![relative(root, &directory.join("coverage-summary.json"))];
+        let accepted = collect(&ctx, &source, "workspace", &args, &[manual, coverage])
+            .expect("current coverage evidence");
+        assert!(accepted.coverage.iter().any(|entry| entry.tool == "cargo-crap" && entry.status == CoverageStatus::Executed));
+        assert_eq!(accepted.findings.len(), 1);
     }
 
     #[test]
