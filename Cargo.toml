@@ -586,6 +586,7 @@ rten-tensor = "0.27"
 # and fall back to building compiler-rt from source with cmake.
 rtsan-standalone = "0.3.0"
 rubato = "5.0"
+rustc-stable-hash = "0.1.2"
 rustdoc-types = "0.60.0"
 rustfft = "6.4"
 same-file = "1.0.6"

@@ -31,12 +31,14 @@ fn instrumentation_fixture_child() -> Result<()> {
         env::var_os("KITHARA_TEST_UTILS_INSTRUMENTATION_ROOT")
             .context("instrumentation regression root")?,
     );
+    let cargo_home =
+        kithara_devtools::cargo::isolated_git_home(&root.join("cargo-home"), || Ok(()))?;
     let consumer = Consumer {
         cancel: &cancel,
         directory: &root.join("consumer"),
         capture: &root.join("capture"),
         target: &root.join("target"),
-        cargo_home: &root.join("cargo-home"),
+        cargo_home: &cargo_home,
     };
     let refused = child::output(
         consumer.cargo(&["run"]).env_remove("KITHARA_TEST_TRACE"),
@@ -216,6 +218,8 @@ fn compiler_environment(
 
 #[cfg(unix)]
 fn fixture_output(root: &Path, bin: &Path, case: &str, cancel: &child::Cancel) -> Result<Output> {
+    let cargo_home =
+        kithara_devtools::cargo::isolated_git_home(&root.join("cargo-home"), || Ok(()))?;
     let directory = root.join("consumer");
     let path = env::join_paths(
         std::iter::once(bin.to_path_buf())
@@ -240,7 +244,7 @@ fn fixture_output(root: &Path, bin: &Path, case: &str, cancel: &child::Cancel) -
                 directory: &directory,
                 capture: &root.join("capture"),
                 target: &root.join("target"),
-                cargo_home: &root.join("cargo-home"),
+                cargo_home: &cargo_home,
             },
             bin,
             case,
@@ -257,6 +261,8 @@ fn instrumentation_fixture(case: &str) -> Result<(tempfile::TempDir, Output)> {
     let root = tempfile::tempdir()?;
     let directory = root.path().join("consumer");
     let bin = root.path().join("bin");
+    let cargo_home =
+        kithara_devtools::cargo::isolated_git_home(&root.path().join("cargo-home"), || Ok(()))?;
     fs::create_dir(&directory)?;
     fs::create_dir(root.path().join("capture"))?;
     let executable =
@@ -267,7 +273,7 @@ fn instrumentation_fixture(case: &str) -> Result<(tempfile::TempDir, Output)> {
                     directory: &directory,
                     capture: &root.path().join("capture"),
                     target: &root.path().join("target"),
-                    cargo_home: &root.path().join("cargo-home"),
+                    cargo_home: &cargo_home,
                 },
                 matches!(case, "native" | "watchdog"),
             )?
@@ -579,13 +585,14 @@ fn direct_children_keep_the_consumer_and_compiler_cache_setup() -> Result<()> {
     let capture = root.path().join("capture");
     fs::create_dir(&directory)?;
     fs::create_dir(&capture)?;
-    let cargo_home = kithara_devtools::cargo::isolated_git_home(&root.path().join("shared-cargo"))?;
+    let cargo_home =
+        kithara_devtools::cargo::isolated_git_home(&root.path().join("shared-cargo"), || Ok(()))?;
     let consumer = Consumer {
         cancel: &cancel,
         directory: &directory,
         capture: &capture,
         target: &root.path().join("target"),
-        cargo_home: cargo_home.path(),
+        cargo_home: &cargo_home,
     };
     let cwd = consumer.checked(&mut Command::new("pwd"), "cwd", Some(10))?;
     assert_eq!(
@@ -604,7 +611,7 @@ fn direct_children_keep_the_consumer_and_compiler_cache_setup() -> Result<()> {
     assert!(
         command
             .get_envs()
-            .any(|(name, value)| name == "CARGO_HOME" && value == Some(home.as_os_str()))
+            .any(|(name, value)| name == "CARGO_HOME" && value == Some(home.path().as_os_str()))
     );
     assert!(
         command
@@ -633,12 +640,14 @@ fn failures_include_output_after_temporary_capture_is_removed() -> Result<()> {
         let root = tempfile::tempdir()?;
         let capture = root.path().join("capture");
         fs::create_dir(&capture)?;
+        let cargo_home =
+            kithara_devtools::cargo::isolated_git_home(&root.path().join("cargo-home"), || Ok(()))?;
         let consumer = Consumer {
             cancel: &cancel,
             directory: root.path(),
             capture: &capture,
             target: &root.path().join("target"),
-            cargo_home: &root.path().join("cargo-home"),
+            cargo_home: &cargo_home,
         };
         let error = consumer
             .checked(Command::new("sh").args(["-c", script]), "failure", None)
