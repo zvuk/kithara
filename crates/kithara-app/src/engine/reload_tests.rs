@@ -30,7 +30,6 @@ enum Source {
 #[kithara::test(
     native,
     tokio,
-    flash(false),
     tracing("kithara_app=debug,kithara_queue=debug,kithara_play=debug")
 )]
 #[case(false, Source::File)]

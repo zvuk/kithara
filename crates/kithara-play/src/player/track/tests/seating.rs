@@ -51,7 +51,7 @@ fn settle_receivers(
     answers
 }
 
-#[kithara::test(native, tokio, flash(false))]
+#[kithara::test(native, tokio)]
 async fn a_timed_seat_survives_an_earlier_attachment_missing_from_the_snapshot() {
     let mut source = rig();
     let shape = StreamShape::new(
@@ -140,7 +140,7 @@ async fn a_timed_seat_survives_an_earlier_attachment_missing_from_the_snapshot()
     assert!(pcm.iter().flatten().any(|sample| sample.abs() > 0.001));
 }
 
-#[kithara::test(native, tokio, flash(false))]
+#[kithara::test(native, tokio)]
 async fn a_timed_seat_survives_a_queued_detachment() {
     let mut source = rig();
     let shape = StreamShape::new(NonZeroU32::new(64).expect("quantum"), mock::SAMPLE_RATE);
@@ -199,7 +199,7 @@ fn render_seat_block(mixer: &mut mock::MixerRig, at: i64) {
     mixer.block(frame(at), [left, right]).expect("render block");
 }
 
-#[kithara::test(native, tokio, flash(false))]
+#[kithara::test(native, tokio)]
 #[case::attachment(false)]
 #[case::detachment(true)]
 async fn a_settled_receipt_does_not_make_an_older_snapshot_authoritative(#[case] detach: bool) {
