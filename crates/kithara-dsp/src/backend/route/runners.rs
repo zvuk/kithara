@@ -40,19 +40,7 @@ mod platform_cascade {
 
 #[cfg(not(any(target_os = "macos", target_os = "ios")))]
 mod platform_cascade {
-    use std::num::NonZeroUsize;
-
-    use crate::filter::FilterError;
-
     pub(super) type State = ();
-
-    pub(super) const fn new(
-        _channels: NonZeroUsize,
-        _sections: NonZeroUsize,
-        _values: [f32; 5],
-    ) -> Result<State, FilterError> {
-        Ok(())
-    }
 
     pub(super) const fn reset(_state: &mut State) {}
 }
@@ -84,7 +72,10 @@ macro_rules! define_cascade_runner {
                     entry.retune(section, coefficients)?;
                 }
                 Ok(Self {
-                    platform: platform_cascade::new(channels, sections, values)?,
+                    platform: $crate::backend::route::dispatch::if_apple_expr!(
+                        platform_cascade::new(channels, sections, values)?,
+                        ()
+                    ),
                     simd,
                     entry,
                 })
