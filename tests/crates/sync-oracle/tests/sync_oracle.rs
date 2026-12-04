@@ -94,7 +94,7 @@ fn rich_rhythmic_oracle_covers_style_tempo_and_negative_controls(
     );
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn short_authored_stems_keep_their_declared_tempo_and_frame_phase(
     rhythm_techno_132: [Vec<f32>; 4],
 ) {

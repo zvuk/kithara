@@ -1466,8 +1466,8 @@ impl ProductHarness {
             .provider
             .control_reference(deck)
             .ok_or_else(|| "key-lock source has no independent native fixture".to_owned())?;
-        let source = kithara_integration_tests::pcm_oracle::prepared_native(&asset)
-            .map_err(|error| error.to_string())?;
+        let source =
+            kithara_test_fixtures::reference::audio(&asset).map_err(|error| error.to_string())?;
         let config = warp_config(self.block_frames).starting_at(1.0, controls);
         selected.observe(|observation| {
             super::control::KeylockReference::new(

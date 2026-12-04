@@ -1,5 +1,5 @@
 use std::{
-    num::{NonZeroU32, NonZeroUsize},
+    num::{NonZeroU32, NonZeroU64, NonZeroUsize},
     ops::Range,
 };
 
@@ -11,10 +11,10 @@ use kithara::{
 };
 use kithara_integration_tests::{
     offline::linked::LinkObservation,
-    pcm_oracle::Audio,
     source_geometry::{Capture, Interval},
 };
 use kithara_render::bridge::SlotMark;
+use kithara_test_fixtures::reference::AudioReference;
 use kithara_test_utils::bufpool::{pools, sample_buffer};
 use num_traits::ToPrimitive;
 
@@ -58,7 +58,7 @@ fn replay_program(
 /// A sealed source, applied-law and native-window snapshot for key-lock PCM validation.
 pub(in super::super) struct KeylockReference {
     decoded: DecodedCapture,
-    expected_source: Audio,
+    expected_source: AudioReference,
     config: WarpConfig,
     entry: Interval,
     start: i64,
@@ -75,7 +75,7 @@ impl KeylockReference {
         mark: SlotMark,
         capture: &Capture,
         retained: Range<i64>,
-        source: (DecodedCapture, Audio),
+        source: (DecodedCapture, AudioReference),
         config: &WarpConfig,
     ) -> Result<Self, String> {
         if !config.controls().pitch().keylock()
@@ -165,6 +165,7 @@ impl KeylockReference {
         decoded.fixture_domain(
             self.meta(decoded, cursor, 1)?,
             &self.expected_source,
+            0,
             cursor,
         )?;
         let channels = usize::from(self.entry.identity.spec.channels);
@@ -272,7 +273,7 @@ impl KeylockReference {
             "retained_end": self.retained.end,
             "curve": format!("{:?}", self.initial_curve),
             "decoded_chunks": self.decoded.chunks.len(),
-            "fixture_frames": self.expected_source.samples.len() / usize::from(self.expected_source.channels),
+            "fixture_frames": self.expected_source.presentation_frames.map(NonZeroU64::get),
             "backend": self.config.backend().to_string(),
             "keylock": self.config.controls().pitch().keylock(),
             "quantum": self.config.render_quantum_frames().map(NonZeroUsize::get),
