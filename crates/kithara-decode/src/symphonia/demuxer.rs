@@ -23,7 +23,9 @@ use super::{
 };
 use crate::{
     CodecPriming, DecodeError, DecodeResult, InputState, PrepareWait,
-    demuxer::{DemuxOutcome, DemuxSeekOutcome, Demuxer, Frame, PreparedPacket, TrackInfo},
+    demuxer::{
+        DemuxOutcome, DemuxSeekOutcome, Demuxer, Frame, PacketMetadata, PreparedPacket, TrackInfo,
+    },
 };
 
 /// Demuxer adapter over Symphonia's [`FormatReader`].
@@ -743,20 +745,14 @@ impl SymphoniaDemuxer {
 }
 
 impl Demuxer for SymphoniaDemuxer {
-    fn current_segment_index(&self) -> Option<u32> {
-        let byte = self.current_byte()?;
-        self.byte_map
-            .as_ref()?
-            .segment_at_byte(byte.saturating_sub(1))
-            .map(|d| d.segment_index)
-    }
-
-    fn current_variant_index(&self) -> Option<usize> {
-        let byte = self.current_byte()?;
-        self.byte_map
-            .as_ref()?
-            .segment_at_byte(byte.saturating_sub(1))
-            .map(|d| d.variant_index)
+    fn packet_metadata(&mut self) -> Option<PacketMetadata> {
+        let (Some(map), Some(PreparedPacket::Frame { .. } | PreparedPacket::Eof)) =
+            (&self.byte_map, &self.prepared)
+        else {
+            return Some(PacketMetadata::default());
+        };
+        map.segment_at_byte(self.current_byte()?.saturating_sub(1))
+            .map(PacketMetadata::from)
     }
 
     fn duration(&self) -> Option<crate::DecoderDuration> {

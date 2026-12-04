@@ -3938,6 +3938,18 @@ fn build_live_variant(
         .expect("live variant")
 }
 
+fn refresh_live(variant: &HlsVariant, ctx: &PlanCtx, media: &MediaPlaylist, reader: u32) {
+    variant
+        .refresh_playlist(
+            media,
+            &live_master().variants[0],
+            &vec![None; media.segments.len()],
+            ctx,
+            reader,
+        )
+        .expect("refresh live window");
+}
+
 pub(crate) fn live_master() -> ParsedMaster {
     crate::parse_master_playlist(
         b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=128000,CODECS=\"mp4a.40.2\"\nradio.m3u8\n",
@@ -3967,7 +3979,7 @@ pub(crate) fn live_manifest(first: usize, count: usize, complete: bool) -> Media
 #[kithara::test(tokio)]
 async fn live_fmp4_failed_tail_terminates_publication_wait() {
     let ctx = test_ctx(2);
-    let (variant, _, _) = live_alias_fixture(&ctx);
+    let (variant, _) = live_alias_fixture(&ctx);
     let end = variant.total_bytes();
     assert!(matches!(
         variant.poll_range(end..end + 1),
@@ -3990,15 +4002,12 @@ async fn live_catalogue_retires_prefix_without_reusing_indices_or_byte_offsets()
     let first = Arc::downgrade(held.segment(0).expect("first segment"));
     for index in 1..120 {
         let global_index = u32::try_from(index).expect("fixture index");
-        variant
-            .refresh_playlist(
-                &live_manifest(index, 2, false),
-                &master.variants[0],
-                &[None, None],
-                &ctx,
-                global_index,
-            )
-            .expect("next window");
+        refresh_live(
+            &variant,
+            &ctx,
+            &live_manifest(index, 2, false),
+            global_index,
+        );
         let catalogue = variant.catalogue();
         assert!(catalogue.len() <= 4, "retained metadata is bounded");
         assert_eq!(catalogue.segment_end(), global_index + 2);
@@ -4033,24 +4042,14 @@ async fn live_catalogue_retires_prefix_without_reusing_indices_or_byte_offsets()
         "an outstanding reader keeps its segment alive"
     );
     drop(held);
-    variant
-        .refresh_playlist(
-            &live_manifest(120, 2, true),
-            &master.variants[0],
-            &[None, None],
-            &ctx,
-            120,
-        )
-        .expect("ENDLIST");
+    refresh_live(&variant, &ctx, &live_manifest(120, 2, true), 120);
     assert!(
         first.upgrade().is_none(),
         "the metadata writer reclaims the retired segment"
     );
     assert_eq!(variant.known_segment_count(), Some(122));
-    assert_eq!(
-        variant.duration_if_complete(),
-        Some(Duration::from_secs(122))
-    );
+    let duration = variant.duration_if_complete();
+    assert_eq!(duration, Some(Duration::from_secs(122)));
     assert_eq!(variant.stream_len(), Some(122 * 32));
     let key = variant
         .catalogue()
@@ -4058,48 +4057,10 @@ async fn live_catalogue_retires_prefix_without_reusing_indices_or_byte_offsets()
         .expect("retained segment")
         .resource_id()
         .clone();
-    assert_eq!(
-        variant.on_evict(&key),
-        Some(121),
-        "eviction preserves the global segment coordinate"
-    );
+    assert_eq!(variant.on_evict(&key), Some(121), "global eviction index");
 }
 
-#[kithara::test(tokio)]
-async fn segment_aware_seek_alias_uses_global_index_after_live_prefix_retirement() {
-    let ctx = test_ctx(3);
-    let media = crate::parse_media_playlist(
-        Url::parse("https://example.com/radio.m3u8").expect("URL"),
-        b"#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:2\n#EXT-X-MAP:URI=\"init.mp4\",BYTERANGE=\"64@0\"\n#EXTINF:2.0,\n#EXT-X-BYTERANGE:100@0\nseg0.m4s\n#EXTINF:2.0,\n#EXT-X-BYTERANGE:200@0\nseg1.m4s\n#EXTINF:2.0,\n#EXT-X-BYTERANGE:300@0\nseg2.m4s\n#EXTINF:2.0,\n#EXT-X-BYTERANGE:400@0\nseg3.m4s\n",
-    ).expect("fMP4 live playlist");
-    let master = live_master();
-    let variant = build_live_variant(&ctx, &master, &media);
-    settle_init(&variant, &ctx, 64);
-    let mut refreshed = media;
-    refreshed.segments.remove(0);
-    variant
-        .refresh_playlist(
-            &refreshed,
-            &master.variants[0],
-            &[None, None, None],
-            &ctx,
-            2,
-        )
-        .expect("retire prefix");
-    assert_eq!(variant.catalogue().first_segment(), 1);
-    assert_eq!(variant.catalogue().segment_end(), 4);
-    let anchor = 1_000;
-    variant.set_seek_alias(anchor, 2);
-    assert_eq!(variant.find_at_offset(anchor), Some((2, anchor, 300)));
-    assert_eq!(variant.find_at_offset(anchor + 299), Some((2, anchor, 300)));
-    assert_eq!(
-        variant.find_at_offset(anchor + 300),
-        Some((3, anchor + 300, 400))
-    );
-    assert_eq!(variant.find_at_offset(anchor + 700), None);
-}
-
-fn live_alias_fixture(ctx: &PlanCtx) -> (Arc<HlsVariant>, ParsedMaster, MediaPlaylist) {
+fn live_alias_fixture(ctx: &PlanCtx) -> (Arc<HlsVariant>, MediaPlaylist) {
     let media = live_manifest(0, 6, false);
     let variant = VariantParts {
         init: make_init(64, &ctx.scope),
@@ -4114,48 +4075,39 @@ fn live_alias_fixture(ctx: &PlanCtx) -> (Arc<HlsVariant>, ParsedMaster, MediaPla
         write_seg_bytes(&variant, ctx, index, 32);
         settle_seg(&variant, ctx, index, 32);
     }
-    (variant, live_master(), media)
+    (variant, media)
 }
 
 #[kithara::test(tokio)]
 async fn live_retirement_rebases_a_forward_fmp4_seek_alias() {
     let ctx = test_ctx(4);
-    let (variant, master, mut media) = live_alias_fixture(&ctx);
+    let (variant, mut media) = live_alias_fixture(&ctx);
+    media.segments.remove(0);
+    refresh_live(&variant, &ctx, &media, 2);
+    assert_eq!(variant.catalogue().first_segment(), 1);
     let anchor = 1_000;
     variant.set_seek_alias(anchor, 2);
-    assert_eq!(
-        variant.descriptor(4).expect("seek tail").byte_range,
-        anchor + 64..anchor + 96
-    );
+    assert_eq!(variant.find_at_offset(anchor), Some((2, anchor, 32)));
+    let tail = variant.descriptor(4).expect("seek tail");
+    assert_eq!(tail.byte_range, anchor + 64..anchor + 96);
     for reader in 4..=6 {
         media.segments.remove(0);
         let expected = reader.min(5);
         let byte = anchor + u64::from(expected - 2) * 32;
-        variant
-            .refresh_playlist(
-                &media,
-                &master.variants[0],
-                &vec![None; media.segments.len()],
-                &ctx,
-                reader,
-            )
-            .expect("retire seek prefix");
+        refresh_live(&variant, &ctx, &media, reader);
         assert_eq!(variant.catalogue().first_segment(), reader - 1);
-        assert_eq!(
-            variant
-                .descriptor(expected as usize)
-                .expect("retained descriptor")
-                .byte_range,
-            byte..byte + 32
-        );
+        let descriptor = variant
+            .descriptor(expected as usize)
+            .expect("retained descriptor");
+        assert_eq!(descriptor.byte_range, byte..byte + 32);
         assert_eq!(variant.find_at_offset(byte), Some((expected, byte, 32)));
         assert_eq!(
-            variant
-                .descriptor_at_byte(byte)
-                .expect("byte descriptor")
-                .segment_index,
-            expected
+            variant.find_at_offset(byte + 31),
+            Some((expected, byte, 32))
         );
+        assert_eq!(variant.find_at_offset(anchor + 128), None);
+        let descriptor = variant.descriptor_at_byte(byte).expect("byte descriptor");
+        assert_eq!(descriptor.segment_index, expected);
         assert_eq!(variant.total_bytes(), anchor + 4 * 32);
         assert!(matches!(
             variant.poll_range(byte..byte + 32),
@@ -4215,7 +4167,7 @@ mod alias_publication {
     #[case::descriptor(true)]
     async fn lookup_rejects_retirement_between_alias_and_catalogue(#[case] descriptor: bool) {
         let ctx = test_ctx(4);
-        let (variant, master, mut media) = live_alias_fixture(&ctx);
+        let (variant, mut media) = live_alias_fixture(&ctx);
         variant.set_seek_alias(128, 2);
         variant.layout.apply_commit(|| {
             variant
@@ -4253,15 +4205,7 @@ mod alias_publication {
         };
         gate.wait();
         media.segments.remove(0);
-        variant
-            .refresh_playlist(
-                &media,
-                &master.variants[0],
-                &vec![None; media.segments.len()],
-                &ctx,
-                if descriptor { 2 } else { 4 },
-            )
-            .expect("retire during lookup");
+        refresh_live(&variant, &ctx, &media, if descriptor { 2 } else { 4 });
         gate.wait();
         reader.join().expect("lookup reader");
         assert_eq!(variant.find_at_offset(192), Some((4, 192, 32)));
@@ -4300,15 +4244,12 @@ async fn live_retention_budget_reserves_the_retained_predecessor(
     assert_eq!(variant.catalogue().first_segment(), 0);
     assert_eq!(variant.catalogue().segment_end(), 61);
     for first in 2..4 {
-        variant
-            .refresh_playlist(
-                &live_manifest(first, count, false),
-                &master.variants[0],
-                &vec![None; count],
-                &ctx,
-                u32::try_from(first).expect("reader index"),
-            )
-            .expect("window advances within the same bound");
+        refresh_live(
+            &variant,
+            &ctx,
+            &live_manifest(first, count, false),
+            u32::try_from(first).expect("reader index"),
+        );
         let catalogue = variant.catalogue();
         assert_eq!(catalogue.len(), count + 1);
         assert_eq!(
@@ -4332,7 +4273,6 @@ async fn live_incoming_session_opens_after_prefix_retirement(
 ) {
     let ctx = test_ctx(4);
     let media = live_manifest(0, 4, false);
-    let master = live_master();
     let variant = VariantParts {
         init: make_init(if has_init { 64 } else { 0 }, &ctx.scope),
         segments: (0..4)
@@ -4351,15 +4291,7 @@ async fn live_incoming_session_opens_after_prefix_retirement(
     }
     let mut refreshed = media;
     refreshed.segments.remove(0);
-    variant
-        .refresh_playlist(
-            &refreshed,
-            &master.variants[0],
-            &[None, None, None],
-            &ctx,
-            2,
-        )
-        .expect("retire prefix");
+    refresh_live(&variant, &ctx, &refreshed, 2);
     assert_eq!(variant.catalogue().first_segment(), 1);
     let abr = AbrState::new(AbrMode::Auto(Some(VariantIndex::new(0))));
     abr.request_target(VariantIndex::new(1), AbrReason::ManualOverride);
@@ -4403,14 +4335,9 @@ async fn live_incoming_session_opens_after_prefix_retirement(
         ));
         let commands = session.dispatch_constructing(&ctx, 1);
         assert_eq!(commands.len(), 1);
-        assert!(
-            variant
-                .catalogue()
-                .segment(1)
-                .expect("first retained segment")
-                .state()
-                .is_downloading()
-        );
+        let catalogue = variant.catalogue();
+        let first = catalogue.segment(1).expect("first retained segment");
+        assert!(first.state().is_downloading());
         drop(commands);
         write_seg_bytes(&variant, &ctx, 1, 100);
         settle_seg(&variant, &ctx, 1, 100);
@@ -4452,7 +4379,6 @@ async fn init_resolution_after_retirement_keeps_media_outside_the_header(
         Url::parse("https://example.com/radio.m3u8").expect("URL"),
         b"#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:2\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:2.0,\n#EXT-X-BYTERANGE:4096@0\nseg0.m4s\n#EXTINF:2.0,\n#EXT-X-BYTERANGE:4096@0\nseg1.m4s\n#EXTINF:2.0,\n#EXT-X-BYTERANGE:4096@0\nseg2.m4s\n",
     ).expect("fMP4 media");
-    let master = live_master();
     let variant = VariantParts {
         init: Some(make_placeholder_init(16 * 1024, &ctx.scope)),
         segments: (0..3)
@@ -4468,9 +4394,7 @@ async fn init_resolution_after_retirement_keeps_media_outside_the_header(
     }
     let mut refreshed = media;
     refreshed.segments.remove(0);
-    variant
-        .refresh_playlist(&refreshed, &master.variants[0], &[None, None], &ctx, 2)
-        .expect("retire prefix before init resolves");
+    refresh_live(&variant, &ctx, &refreshed, 2);
     assert_eq!(variant.catalogue().first_segment(), 1);
     assert_eq!(variant.segment_byte_offset(1), Some(20 * 1024));
     let key = variant.init().expect("init").resource_id().clone();
@@ -4498,9 +4422,5 @@ async fn init_resolution_after_retirement_keeps_media_outside_the_header(
         variant.read_at(media_start, &mut bytes),
         Ok(ReadOutcome::Bytes(_))
     ));
-    assert_eq!(
-        bytes,
-        [0, 1, 2, 3, 4, 5, 6, 7],
-        "media reads must not return init bytes"
-    );
+    assert_eq!(bytes, [0, 1, 2, 3, 4, 5, 6, 7], "media must exclude init");
 }

@@ -259,16 +259,21 @@ mod tests {
     }
 
     #[kithara::test(native)]
-    #[case::open(false, 0)]
-    #[case::endlist(true, 0)]
-    #[case::fractional_head(false, 1)]
-    fn retained_adts_demuxer_seeks_at_window_head(#[case] complete: bool, #[case] extra_ms: u64) {
+    #[case::open(false, 0, 120)]
+    #[case::endlist(true, 0, 120)]
+    #[case::fractional_head(false, 1, 120)]
+    #[case::reopened(false, 0, 2)]
+    fn retained_adts_demuxer_seeks_at_window_head(
+        #[case] complete: bool,
+        #[case] extra_ms: u64,
+        #[case] start_secs: u64,
+    ) {
         let source = ReadSeekAdapter::new(
             Cursor::new(signal_aac_sine440_60s().bytes()),
             (!complete).then(|| Arc::new(AtomicU64::new(0))),
             true,
         );
-        let start = WallDuration::from_secs(120) + WallDuration::from_millis(extra_ms);
+        let start = WallDuration::from_secs(start_secs) + WallDuration::from_millis(extra_ms);
         let reader = AdtsFraming::open(
             MediaSourceStream::from(source),
             start,
@@ -287,7 +292,17 @@ mod tests {
         else {
             panic!("retained audio");
         };
+        assert!(frame.pts.abs_diff(start) < WallDuration::from_micros(23));
         let start = frame.pts;
+        let DemuxOutcome::Frame(next) = demuxer.next_frame().expect("second retained packet")
+        else {
+            panic!("retained audio");
+        };
+        assert!(
+            next.pts
+                .abs_diff(start + WallDuration::from_secs_f64(1024.0 / 44100.0))
+                < WallDuration::from_nanos(2)
+        );
         if complete {
             assert!(
                 matches!(demuxer.duration(), Some(crate::DecoderDuration::RawLength(end)) if end > start)
@@ -316,46 +331,5 @@ mod tests {
                 matches!(demuxer.next_frame().expect("landed packet"), DemuxOutcome::Frame(frame) if frame.pts == start)
             );
         }
-    }
-
-    #[kithara::test(native)]
-    fn retained_segment_keeps_its_global_sample_clock_when_reopened() {
-        let source =
-            ReadSeekAdapter::new(Cursor::new(signal_aac_sine440_60s().bytes()), None, true);
-        let mut reader = AdtsFraming::open(
-            MediaSourceStream::from(source),
-            WallDuration::from_secs(2),
-            FormatOptions::default(),
-        )
-        .expect("retained ADTS segment");
-        let first = Timestamp::new(88_200);
-        for packet in 0..2 {
-            assert_eq!(
-                reader
-                    .next_packet()
-                    .expect("access unit")
-                    .expect("frame")
-                    .pts,
-                Timestamp::new(88_200 + packet * 1024)
-            );
-        }
-        let landing = reader
-            .seek(
-                SeekMode::Accurate,
-                SeekTo::Timestamp {
-                    ts: first,
-                    track_id: 0,
-                },
-            )
-            .expect("seek retained origin");
-        assert_eq!(landing.actual_ts, first);
-        assert_eq!(
-            reader
-                .next_packet()
-                .expect("access unit")
-                .expect("frame")
-                .pts,
-            first
-        );
     }
 }

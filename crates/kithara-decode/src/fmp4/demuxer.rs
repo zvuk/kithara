@@ -12,7 +12,9 @@ use super::{
 use crate::{
     PrepareWait,
     codec::{CodecPriming, access_unit_frames, seek_warmup_access_units},
-    demuxer::{DemuxOutcome, DemuxSeekOutcome, Demuxer, Frame, PrerollHint, TrackInfo},
+    demuxer::{
+        DemuxOutcome, DemuxSeekOutcome, Demuxer, Frame, PacketMetadata, PrerollHint, TrackInfo,
+    },
     error::{DecodeError, DecodeResult},
     traits::BoxedSource,
 };
@@ -222,15 +224,12 @@ impl<S> Demuxer for Fmp4SegmentDemuxer<S>
 where
     S: HasPool<u8> + Send + Sync,
 {
-    delegate::delegate! {
-        to self.cursor {
-            #[expr($.map(|cursor| cursor.segment_index))]
-            #[call(as_ref)]
-            fn current_segment_index(&self) -> Option<u32>;
-            #[expr($.map(|cursor| cursor.variant_index))]
-            #[call(as_ref)]
-            fn current_variant_index(&self) -> Option<usize>;
-        }
+    fn packet_metadata(&mut self) -> Option<PacketMetadata> {
+        Some(PacketMetadata {
+            segment_index: self.cursor.as_ref().map(|cursor| cursor.segment_index),
+            variant_index: self.cursor.as_ref().map(|cursor| cursor.variant_index),
+            source_bytes: 0,
+        })
     }
 
     fn duration(&self) -> Option<crate::DecoderDuration> {

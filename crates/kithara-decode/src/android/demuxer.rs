@@ -9,7 +9,9 @@ use kithara_stream::{AudioCodec, ByteMap, PrerollHint, SegmentDescriptor};
 use super::extractor::{AndroidMediaExtractor, TrackFormatInfo};
 use crate::{
     codec::CodecPriming,
-    demuxer::{DemuxOutcome, DemuxSeekOutcome, Demuxer, Frame, PreparedPacket, TrackInfo},
+    demuxer::{
+        DemuxOutcome, DemuxSeekOutcome, Demuxer, Frame, PacketMetadata, PreparedPacket, TrackInfo,
+    },
     error::{DecodeError, DecodeResult},
     traits::BoxedSource,
 };
@@ -67,8 +69,8 @@ impl AndroidMediaExtractorDemuxer {
                 extractor,
                 track_info,
                 byte_map,
-                read_buf: vec![0u8; 64 * 1024],
                 segment: None,
+                read_buf: vec![0u8; 64 * 1024],
                 last_read_len: 0,
                 prepared: None,
             },
@@ -122,10 +124,6 @@ impl Demuxer for AndroidMediaExtractorDemuxer {
         let pts = u64::try_from(pts_us)
             .ok()
             .map_or(Duration::ZERO, Duration::from_micros);
-        self.segment = self
-            .byte_map
-            .as_ref()
-            .and_then(|map| map.segment_at_time(pts));
         self.last_read_len = n;
         self.prepared = Some(PreparedPacket::Frame {
             pts,
@@ -168,14 +166,13 @@ impl Demuxer for AndroidMediaExtractorDemuxer {
         &self.track_info
     }
 
-    delegate::delegate! {
-        to self.segment {
-            #[expr($.map(|segment| segment.segment_index))]
-            #[call(as_ref)]
-            fn current_segment_index(&self) -> Option<u32>;
-            #[expr($.map(|segment| segment.variant_index))]
-            #[call(as_ref)]
-            fn current_variant_index(&self) -> Option<usize>;
+    fn packet_metadata(&mut self) -> Option<PacketMetadata> {
+        if let (Some(map), Some(PreparedPacket::Frame { pts, .. })) =
+            (&self.byte_map, &self.prepared)
+        {
+            self.segment = Some(map.segment_at_time(*pts)?);
         }
+        let metadata = self.segment.clone().map(PacketMetadata::from);
+        Some(metadata.unwrap_or_default())
     }
 }

@@ -1426,17 +1426,16 @@ impl ByteMap for LiveSegmentWindow {
             .lock()
             .expect("publication")
             .1
-            .then(|| self.inner.len())
+            .then_some(self.inner.len())
             .flatten()
     }
     fn segment_at_index(&self, index: u32) -> Option<SegmentDescriptor> {
-        self.publication
-            .lock()
-            .expect("publication")
-            .0
-            .contains(&index)
-            .then(|| self.inner.segment_at_index(index))
-            .flatten()
+        let publication = self.publication.lock().expect("publication");
+        if publication.0.contains(&index) {
+            self.inner.segment_at_index(index)
+        } else {
+            None
+        }
     }
     fn segment_after_byte(&self, byte: u64) -> Option<SegmentDescriptor> {
         self.publication
@@ -1505,6 +1504,13 @@ fn live_fmp4_window_waits_for_publication_until_endlist(
 ) {
     let (blob, inner) = aac_three;
     let layout = Arc::new(LiveSegmentWindow::new(inner, first..first + 1));
+    let decoder = make_decoder_from_source(
+        Box::new(Cursor::new(blob.clone())),
+        layout.clone(),
+        pools(),
+        None,
+    );
+    assert_eq!(decoder.duration(), None);
     let byte_map: Arc<dyn ByteMap> = layout.clone();
     let source = LiveWindowSource {
         inner: Cursor::new(blob),
@@ -1562,7 +1568,16 @@ fn live_fmp4_window_waits_for_publication_until_endlist(
         assert!(frames > 0, "published media resumes");
     }
     *layout.publication.lock().expect("publication") = (2..3, true);
-    assert!(demuxer.duration().is_some());
+    let last = layout.inner.segment_at_index(2).expect("final segment");
+    let end = last.decode_time + last.duration;
+    assert_eq!(
+        demuxer.duration(),
+        Some(crate::DecoderDuration::MediaEnd(end))
+    );
+    assert_eq!(
+        decoder.duration(),
+        Some(crate::DecoderDuration::MediaEnd(end))
+    );
     assert!(matches!(
         demuxer.next_frame().expect("final extent"),
         DemuxOutcome::Eof
@@ -1629,21 +1644,10 @@ fn live_fmp4_lagging_cursor_resumes_in_retained_window(aac_three: (Vec<u8>, Fake
         demuxer.next_frame().expect("retained frame"),
         DemuxOutcome::Frame(_)
     ));
-    assert_eq!(demuxer.current_segment_index(), Some(2));
-}
-
-#[kithara::test]
-fn live_fmp4_decoder_publishes_duration_only_after_endlist(aac_three: (Vec<u8>, FakeSegmented)) {
-    let (blob, inner) = aac_three;
-    let last = inner.segment_at_index(2).expect("final segment");
-    let end = last.decode_time + last.duration;
-    let layout = Arc::new(LiveSegmentWindow::new(inner, 0..1));
-    let decoder =
-        make_decoder_from_source(Box::new(Cursor::new(blob)), layout.clone(), pools(), None);
-    assert_eq!(decoder.duration(), None);
-    *layout.publication.lock().expect("publication") = (0..3, true);
     assert_eq!(
-        decoder.duration(),
-        Some(crate::DecoderDuration::MediaEnd(end))
+        demuxer
+            .packet_metadata()
+            .and_then(|packet| packet.segment_index),
+        Some(2)
     );
 }

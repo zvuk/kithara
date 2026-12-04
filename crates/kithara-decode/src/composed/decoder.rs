@@ -188,15 +188,13 @@ where
             let needs_eof_drain = self
                 .codec
                 .needs_eof_drain(self.demuxer.track_info().sample_rate);
-            let mut packet = crate::demuxer::PacketMetadata {
-                segment_index: self.demuxer.current_segment_index(),
-                variant_index: self.demuxer.current_variant_index(),
-                source_bytes: 0,
-            };
+            let mut packet = crate::demuxer::PacketMetadata::default();
             let frame = if self.codec.has_output() {
                 None
             } else {
-                Some(match self.demuxer.next_frame_prepared()? {
+                let (outcome, metadata) = self.demuxer.next_packet_prepared()?;
+                packet = metadata;
+                Some(match outcome {
                     DemuxOutcome::Frame(frame) => frame,
                     DemuxOutcome::Pending(reason) => {
                         kithara::probe_event!(

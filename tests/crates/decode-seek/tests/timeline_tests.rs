@@ -2,7 +2,7 @@
 mod hls_timeline {
     use kithara::{
         assets::{AssetStore, StorageBackend},
-        decode::{DecoderConfig, DecoderFactory},
+        decode::{DecoderBackend, DecoderConfig, DecoderFactory},
         hls::{AbrMode, Hls, HlsConfig},
         platform::{CancelToken, sync::Arc, time::Duration, tokio},
         resampler::NoResamplerBackend,
@@ -48,7 +48,12 @@ mod hls_timeline {
         tracing("kithara_decode=debug,kithara_hls=debug,kithara_stream=debug"),
         platform = all,
     )]
-    async fn test_hls_timeline_segment_tracking(#[future(awt)] timeline_server: CreatedHls) {
+    #[case::symphonia(DecoderBackend::Symphonia)]
+    #[case::apple(platform = apple, DecoderBackend::Apple)]
+    async fn test_hls_timeline_segment_tracking(
+        #[future(awt)] timeline_server: CreatedHls,
+        #[case] backend: DecoderBackend,
+    ) {
         let server = timeline_server;
         let url = server.master_url();
         let temp_dir = TestTempDir::new();
@@ -76,6 +81,7 @@ mod hls_timeline {
             .maybe_container(Some(ContainerFormat::Wav))
             .build();
         let decoder_config = DecoderConfig::<NoResamplerBackend, TestPools>::builder()
+            .backend(backend)
             .pools(pools)
             .maybe_byte_map(stream.byte_map())
             .build();

@@ -10,16 +10,10 @@ use crate::{InputState, PrepareWait, codec::CodecPriming, error::DecodeResult};
 /// and emit raw codec frames with timing metadata. The codec layer
 /// ([`crate::codec::FrameCodec`]) consumes those frames into PCM.
 pub(crate) trait Demuxer: Send {
-    /// Segment index of the frame from the last `next_frame`.
-    /// `None` for non-segmented sources.
-    fn current_segment_index(&self) -> Option<u32> {
-        None
-    }
-
-    /// Variant index of the frame from the last `next_frame`.
-    /// `None` for non-segmented sources.
-    fn current_variant_index(&self) -> Option<usize> {
-        None
+    /// Identity of the prepared packet from one layout snapshot. `None` keeps
+    /// the packet unconsumed until publication completes; unsegmented input is ready.
+    fn packet_metadata(&mut self) -> Option<PacketMetadata> {
+        Some(PacketMetadata::default())
     }
 
     /// Total duration if the container can compute one (HLS playlist
@@ -46,8 +40,18 @@ pub(crate) trait Demuxer: Send {
         self.next_frame()
     }
 
+    fn next_packet_prepared(&mut self) -> DecodeResult<(DemuxOutcome<'_>, PacketMetadata)> {
+        let Some(metadata) = self.packet_metadata() else {
+            return Ok((
+                DemuxOutcome::Pending(PendingReason::Retry),
+                PacketMetadata::default(),
+            ));
+        };
+        Ok((self.next_frame_prepared()?, metadata))
+    }
+
     /// Prepare container storage and metadata outside the real-time decode core.
-    /// Segment and variant queries describe this prepared packet before it is borrowed.
+    /// Packet metadata describes this prepared packet before it is borrowed.
     ///
     /// # Errors
     /// Returns source, parser, or pool-budget failures encountered during preparation.
@@ -161,6 +165,16 @@ pub(crate) struct PacketMetadata {
     pub(crate) segment_index: Option<u32>,
     pub(crate) variant_index: Option<usize>,
     pub(crate) source_bytes: u64,
+}
+
+impl From<kithara_stream::SegmentDescriptor> for PacketMetadata {
+    fn from(segment: kithara_stream::SegmentDescriptor) -> Self {
+        Self {
+            segment_index: Some(segment.segment_index),
+            variant_index: Some(segment.variant_index),
+            source_bytes: 0,
+        }
+    }
 }
 
 /// Result of a [`Demuxer::next_frame`] call.

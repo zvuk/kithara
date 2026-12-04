@@ -270,7 +270,7 @@ mod apple_factory_tests {
         .expect("MPEG-TS AAC uses the selected Apple codec")
     }
 
-    #[kithara::test(platform = apple, flash(false))]
+    #[kithara::test(platform = apple)]
     #[case::lc(
         kithara_test_fixtures::assets::signal_mpegts_aac_saw_1s(),
         kithara_test_fixtures::assets::signal_aac_saw_1s(),
@@ -324,7 +324,7 @@ mod apple_factory_tests {
         assert!(peak > 0.1, "decoded authored audio, peak={peak}");
     }
 
-    #[kithara::test(platform = apple, flash(false))]
+    #[kithara::test(platform = apple)]
     fn a_truncated_transport_packet_does_not_become_decoder_eof() {
         let mut bytes = kithara_test_fixtures::assets::signal_mpegts_aac_saw_1s()
             .bytes()

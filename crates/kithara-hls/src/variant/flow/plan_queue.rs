@@ -233,7 +233,7 @@ mod tests {
         PlanQueue::new(8, 4)
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn live_window_moves_membership_without_reusing_retired_slots() {
         let queue = plan();
         queue

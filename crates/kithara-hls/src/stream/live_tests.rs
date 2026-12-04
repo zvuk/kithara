@@ -14,6 +14,27 @@ use kithara_test_utils::{TestHttpServer, kithara};
 
 use crate::{Hls, HlsConfig};
 
+fn live_config(server: &TestHttpServer) -> HlsConfig<crate::test_pools::TestPools> {
+    let pools = crate::test_pools::pools();
+    let store = AssetStore::builder(pools.clone())
+        .backend(StorageBackend::Memory)
+        .build();
+    let downloader = Downloader::new(
+        DownloaderConfig::for_client(HttpClient::new(
+            NetOptions::default(),
+            pools.clone(),
+            CancelToken::never(),
+        ))
+        .runtime(kithara_platform::tokio::runtime::Handle::current())
+        .build(),
+    );
+    HlsConfig::for_url(server.url("/master.m3u8"))
+        .store(store)
+        .downloader(downloader)
+        .pools(pools)
+        .build()
+}
+
 #[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(20)))]
 async fn moving_playlist_continues_past_its_first_window_and_only_endlist_ends_it() {
     let epoch = Arc::new(AtomicUsize::new(0));
@@ -49,24 +70,7 @@ async fn moving_playlist_continues_past_its_first_window_and_only_endlist_ends_i
         );
     }
     let server = TestHttpServer::new(app).await;
-    let pools = crate::test_pools::pools();
-    let store = AssetStore::builder(pools.clone())
-        .backend(StorageBackend::Memory)
-        .build();
-    let downloader = Downloader::new(
-        DownloaderConfig::for_client(HttpClient::new(
-            NetOptions::default(),
-            pools.clone(),
-            CancelToken::never(),
-        ))
-        .runtime(kithara_platform::tokio::runtime::Handle::current())
-        .build(),
-    );
-    let config = HlsConfig::for_url(server.url("/master.m3u8"))
-        .store(store)
-        .downloader(downloader)
-        .pools(pools)
-        .build();
+    let config = live_config(&server);
     let stream = Stream::<Hls<crate::test_pools::TestPools>>::new(config)
         .await
         .expect("live stream");
@@ -138,24 +142,7 @@ async fn new_source_reuses_only_masters_backed_by_complete_cached_media(#[case] 
         }
     })).route("/s0.aac", get(|| async { vec![0xAA_u8; 32] }));
     let server = TestHttpServer::new(app).await;
-    let pools = crate::test_pools::pools();
-    let store = AssetStore::builder(pools.clone())
-        .backend(StorageBackend::Memory)
-        .build();
-    let downloader = Downloader::new(
-        DownloaderConfig::for_client(HttpClient::new(
-            NetOptions::default(),
-            pools.clone(),
-            CancelToken::never(),
-        ))
-        .runtime(kithara_platform::tokio::runtime::Handle::current())
-        .build(),
-    );
-    let config = HlsConfig::for_url(server.url("/master.m3u8"))
-        .store(store)
-        .downloader(downloader)
-        .pools(pools)
-        .build();
+    let config = live_config(&server);
     let first = Stream::<Hls<crate::test_pools::TestPools>>::new(config.clone())
         .await
         .expect("first session");

@@ -258,7 +258,7 @@ mod tests {
         units
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     #[case::one_byte(1)]
     #[case::small_reads(17)]
     #[case::large_reads(4096)]
@@ -285,7 +285,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     #[case::bad_sync(0, 0)]
     #[case::transport_error(1, 0x80)]
     #[case::scrambled(3, 0xc0)]
@@ -300,7 +300,7 @@ mod tests {
         assert_eq!(error.kind(), ErrorKind::InvalidData);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn continuity_errors_without_a_declared_segment_boundary_are_terminal() {
         let asset = signal_mpegts_aac_saw_1s();
         let mut bytes = asset.bytes().to_vec();
@@ -316,7 +316,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_partial_transport_packet_is_not_a_clean_end() {
         let bytes = signal_mpegts_aac_saw_1s().bytes()[..187].to_vec();
         let mut reader = transport(Box::new(Cursor::new(bytes)));
@@ -326,7 +326,7 @@ mod tests {
         assert_eq!(error.kind(), ErrorKind::InvalidData);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn an_input_error_at_a_packet_boundary_is_not_end_of_stream() {
         let bytes = signal_mpegts_aac_saw_1s().bytes().to_vec();
         let mut reader = transport(Box::new(BrokenEnd(Cursor::new(bytes))));
