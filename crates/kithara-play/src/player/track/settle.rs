@@ -15,6 +15,7 @@ use super::{
         settings::TrackSettingsChange,
     },
     core::PlayerImpl,
+    seat::Seat,
     segment::{Adoption, Segment},
     state::{Position, TrackStatus},
 };
@@ -274,8 +275,19 @@ impl PlayerImpl {
 
     fn reject_attachment(&mut self, batch: &mut Batch<DeckProtocol>, out: &mut Outbox<'_>) -> bool {
         let releasing = self.seat.releasing();
+        let attaching = self.seat.attaching().copied();
+        let replacement = attaching.is_some_and(|attach| attach.replacement);
         self.seat.vacate();
         let returned = self.restore_attachment(&mut batch.commands);
+        // A refused replacement still owns its prepared PCM and pending start.
+        if replacement && returned && !releasing && !self.preparation_closed() {
+            self.seat = Seat::Unseated;
+            if self.play.is_none() {
+                self.play = attaching.and_then(|attach| attach.play);
+            }
+            self.reserved_ready();
+            return returned;
+        }
         self.loading = None;
         if releasing
             || !matches!(self.status, TrackStatus::Failed { .. })

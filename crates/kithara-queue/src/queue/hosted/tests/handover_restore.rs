@@ -4825,6 +4825,70 @@ async fn an_applied_cancelled_seat_releases_before_the_next_selection_enters(
     rig.finish().await;
 }
 
+#[kithara::test(tokio, tracing("kithara_queue=debug,kithara_play=debug"))]
+#[case::one_slot(1, Rejection::Stale)]
+#[case::two_slots(2, Rejection::Late)]
+#[case::four_slots(4, Rejection::Late)]
+async fn a_new_selection_enters_after_a_cancelled_crossfade_receipt(
+    #[by_ref] worker_owner: &WorkerOwner,
+    #[case] slots: usize,
+    #[case] rejection: Rejection<kithara_play::DeckRefusal>,
+) {
+    let config = DeckMixerConfig::builder()
+        .slots(std::num::NonZeroUsize::new(slots).expect("shared slots"))
+        .build();
+    let mut rig = HandoverRig::playing_with_config(
+        &worker_owner.0,
+        ["item-1.wav", "item-2.wav", "item-3.wav"],
+        config,
+    )
+    .await;
+    rig.select(1, Transition::Crossfade)
+        .expect("select the first replacement");
+    rig.load(1, 50.0).await;
+    let pending = rig.queue.pending_handover.expect("crossfade submitted");
+    let receipts = rig
+        .deck
+        .block(SessionFrame::new(128), 0.0)
+        .expect("apply crossfade without routing its receipt");
+    assert!(receipts.iter().any(|receipt| {
+        receipt.seq() == pending.seq && matches!(receipt.outcome(), Outcome::Applied { .. })
+    }));
+    rig.select(2, Transition::Crossfade)
+        .expect("accept the latest replacement");
+    rig.load(2, 60.0).await;
+    rig.settle(receipts);
+    let entry = rig
+        .queue
+        .pending_handover
+        .expect("the latest entry is submitted after the late receipt");
+    let mut rejected = false;
+    for at in [192, 320, 448, 576] {
+        rig.on_pass(SessionFrame::new(at), |queue, out| {
+            Player::tick(queue, SessionFrame::new(at), out);
+        });
+        let receipts = rig
+            .deck
+            .block(SessionFrame::new(at), 0.0)
+            .expect("release then latest replacement");
+        for receipt in &receipts {
+            if receipt.seq() == entry.seq {
+                assert!(
+                    matches!(receipt.outcome(), Outcome::Rejected(reason) if *reason == rejection),
+                    "the original entry receives its native rejection: {:?}",
+                    receipt.outcome()
+                );
+                rejected = true;
+            }
+        }
+        rig.settle(receipts);
+    }
+    assert!(rejected, "the original entry is rejected before recovery");
+    assert_eq!(rig.queue.current, Some(rig.ids[2]));
+    assert!(rig.queue.target.is_none());
+    rig.finish().await;
+}
+
 #[kithara::test(tokio)]
 #[case::only_leaving(1)]
 #[case::current_elsewhere(2)]

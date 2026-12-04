@@ -52,6 +52,87 @@ fn settle_receivers(
 }
 
 #[kithara::test(native, tokio)]
+async fn a_rejected_timed_seat_keeps_its_prepared_source_and_pending_start() {
+    let mut source = rig();
+    let shape = StreamShape::new(NonZeroU32::new(64).expect("quantum"), mock::SAMPLE_RATE);
+    let mut mixer =
+        mock::MixerRig::new(DeckMixerConfig::default(), shape, &pools()).expect("real renderer");
+    let mut predecessor = track(A);
+    let mut selected = track(A);
+    selected.seat = Seat::Unseated;
+    opened_on_mixer(&mut predecessor, &mut source, &mut mixer).await;
+    opened_on_mixer(&mut selected, &mut source, &mut mixer).await;
+    let mut pcm = [[0.0; 64]; 2];
+    let [left, right] = &mut pcm;
+    mixer
+        .block(frame(0), [left, right])
+        .expect("the predecessor attaches");
+    settle_receivers(
+        &mut mixer,
+        &mut source,
+        frame(64),
+        &mut [&mut predecessor, &mut selected],
+    );
+    let seat = with_mixer(&mut mixer, &mut source.dispatcher, frame(64), |out| {
+        selected.apply(TrackCommand::Play { at: When::Next }, out)?;
+        selected.apply(
+            TrackCommand::Seat {
+                slot: A,
+                at: When::At(frame(128)),
+            },
+            out,
+        )
+    })
+    .expect("the selected seat is admitted")
+    .expect("the seat has a receipt");
+    let [left, right] = &mut pcm;
+    mixer
+        .block(frame(192), [left, right])
+        .expect("the selected entry misses its frame");
+    let answers = settle_receivers(
+        &mut mixer,
+        &mut source,
+        frame(256),
+        &mut [&mut predecessor, &mut selected],
+    );
+    assert!(answers.iter().any(|(seq, outcome)| {
+        *seq == seat && matches!(outcome, Outcome::Rejected(Rejection::Late))
+    }));
+    assert_eq!(selected.status(), TrackStatus::Loaded);
+    assert!(!selected.attached());
+    assert!(!selected.source_closed());
+    with_mixer(&mut mixer, &mut source.dispatcher, frame(256), |out| {
+        selected.apply(
+            TrackCommand::Seat {
+                slot: B,
+                at: When::Next,
+            },
+            out,
+        )
+    })
+    .expect("the prepared receiver can take another slot");
+    let [left, right] = &mut pcm;
+    mixer
+        .block(frame(256), [left, right])
+        .expect("the retained start sounds the selected receiver");
+    settle_receivers(
+        &mut mixer,
+        &mut source,
+        frame(320),
+        &mut [&mut predecessor, &mut selected],
+    );
+    assert!(pcm.iter().flatten().any(|sample| sample.abs() > 0.001));
+    assert!(matches!(selected.status(), TrackStatus::Playing { .. }));
+    assert_eq!(
+        mixer.ends.snapshot.read().slots[A.index()]
+            .binding
+            .expect("the predecessor keeps its slot")
+            .item(),
+        predecessor.item
+    );
+}
+
+#[kithara::test(native, tokio)]
 async fn a_timed_seat_survives_an_earlier_attachment_missing_from_the_snapshot() {
     let mut source = rig();
     let shape = StreamShape::new(
