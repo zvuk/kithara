@@ -9,15 +9,12 @@ use iced::{
         overlay::Element,
         renderer,
     },
-    event::Status,
 };
-use kithara_platform::time::Instant;
 use num_traits::cast::AsPrimitive;
 
 use super::{program::targets, widget::PickerState};
 use crate::{
-    iced::{layer::draw_host_layer, picker::paint::PickerPaint, tree::engine as engine_event},
-    interact::iced as iced_interact,
+    iced::{layer::draw_host_layer, picker::paint::PickerPaint},
     render::{InputOwner, Published},
 };
 
@@ -120,10 +117,6 @@ impl overlay::Overlay<Published, Theme, Renderer> for PickerOverlay<'_, '_> {
         if matches!(self.owner, InputOwner::Engine) {
             return;
         }
-        let Some(input) = iced_interact::input(event) else {
-            return;
-        };
-        let before = self.state.snapshot();
         let targets = targets(
             self.path,
             self.anchor,
@@ -132,24 +125,7 @@ impl overlay::Overlay<Published, Theme, Renderer> for PickerOverlay<'_, '_> {
             self.paint.item_count(),
             self.paint.item_height(),
         );
-        let emission = self
-            .state
-            .engine_mut()
-            .and_then(|engine| engine.handle(input, &targets, Instant::now()));
-        self.state.refresh(self.path);
-        if let Some(action) = emission
-            .and_then(|emission| engine_event(&emission.path, emission.child, emission.outcome))
-        {
-            let (message, redraw, status) = action.into_inner();
-            shell.request_redraw_at(redraw);
-            if let Some(message) = message {
-                shell.publish(message);
-            }
-            if status == Status::Captured {
-                shell.capture_event();
-            }
-        }
-        if before != self.state.snapshot() {
+        if self.state.update(event, &targets, shell) {
             shell.request_redraw();
             shell.invalidate_layout();
         }
