@@ -4000,6 +4000,9 @@ async fn live_catalogue_retains_a_bounded_window(
     assert_eq!(ctx.config.ephemeral_cache_max_media_window, 60);
     let count_segments = u32::try_from(count).expect("window size");
     let variant = build_live_variant(&ctx, &live_master(), &live_manifest(0, count, false));
+    variant.rebuild_with_decoder_probe(&ctx, count_segments - 1);
+    assert!(queue_seg_indices(&variant).contains(&0));
+    assert!(!variant.segment_loaded(0));
     let held = variant.segments();
     let first = Arc::downgrade(held.segment(0).expect("first segment"));
     for index in 1..advances {
@@ -4022,6 +4025,7 @@ async fn live_catalogue_retains_a_bounded_window(
         let catalogue = variant.segments();
         assert_eq!(catalogue.len(), count + 1);
         assert_eq!(catalogue.first_segment(), global - 1);
+        assert!(queue_seg_indices(&variant).contains(&(global - 1)));
         assert_eq!(catalogue.segment_end() as usize, index + count);
         let last = global + count_segments - 1;
         assert_eq!(
@@ -4119,22 +4123,18 @@ async fn live_retirement_rebases_a_forward_fmp4_seek_alias() {
     assert_eq!(tail.byte_range, anchor + 64..anchor + 96);
     for reader in 4..=6 {
         advance_live(&variant, &ctx, &mut media, reader);
-        let expected = reader;
-        let byte = anchor + u64::from(expected - 2) * 32;
+        let byte = anchor + u64::from(reader - 2) * 32;
         assert_eq!(variant.segments().first_segment(), reader - 1);
         let descriptor = variant
-            .descriptor(expected as usize)
+            .descriptor(reader as usize)
             .expect("retained descriptor");
         assert_eq!(descriptor.byte_range, byte..byte + 32);
-        assert_eq!(variant.find_at_offset(byte), Some((expected, byte, 32)));
-        assert_eq!(
-            variant.find_at_offset(byte + 31),
-            Some((expected, byte, 32))
-        );
+        assert_eq!(variant.find_at_offset(byte), Some((reader, byte, 32)));
+        assert_eq!(variant.find_at_offset(byte + 31), Some((reader, byte, 32)));
         let end = anchor + u64::from(variant.segment_end() - 2) * 32;
         assert_eq!(variant.find_at_offset(end), None);
         let descriptor = variant.descriptor_at_byte(byte).expect("byte descriptor");
-        assert_eq!(descriptor.segment_index, expected);
+        assert_eq!(descriptor.segment_index, reader);
         assert_eq!(variant.total_bytes(), end);
         assert_matches!(variant.poll_range(byte..byte + 32), Ok(WaitOutcome::Ready));
     }
@@ -4246,16 +4246,12 @@ mod alias_publication {
 }
 
 #[kithara::test(tokio)]
-#[case::adts(ContainerFormat::Adts, false)]
-#[case::transport(ContainerFormat::MpegTs, false)]
-#[case::fmp4(ContainerFormat::Fmp4, true)]
-async fn live_incoming_session_opens_after_prefix_retirement(
-    #[case] container: ContainerFormat,
-    #[case] has_init: bool,
-) {
+#[case::adts(ContainerFormat::Adts)]
+#[case::transport(ContainerFormat::MpegTs)]
+#[case::fmp4(ContainerFormat::Fmp4)]
+async fn live_incoming_session_opens_after_prefix_retirement(#[case] container: ContainerFormat) {
     let ctx = test_ctx(4);
-    let (variant, media) = live_fixture(&ctx, container, 6);
-    let mut refreshed = media;
+    let (variant, mut refreshed) = live_fixture(&ctx, container, 6);
     advance_live(&variant, &ctx, &mut refreshed, 2);
     assert_eq!(variant.segments().first_segment(), 1);
     let abr = AbrState::new(AbrMode::Auto(Some(VariantIndex::new(0))));
@@ -4269,7 +4265,7 @@ async fn live_incoming_session_opens_after_prefix_retirement(
         VariantIndex::new(1),
     );
     let profile = ReaderProfile::new(
-        if has_init {
+        if container == ContainerFormat::Fmp4 {
             ReaderInput::InitOnly
         } else {
             ReaderInput::Incremental
@@ -4288,7 +4284,7 @@ async fn live_incoming_session_opens_after_prefix_retirement(
     .expect("incoming live variant");
     let header = variant.header_byte_range().expect("retained header");
     assert_eq!(session.position(), header.start);
-    if has_init {
+    if container == ContainerFormat::Fmp4 {
         assert_eq!(header, 0..64);
         assert_eq!(variant.init_descriptor_at(0), Some(header));
         assert_eq!(variant.demand_segment_at_offset(0), Some(1));
@@ -4340,8 +4336,7 @@ async fn init_resolution_after_retirement_keeps_media_outside_the_header(
     #[case] resolved_init: u64,
 ) {
     let ctx = test_ctx(4);
-    let (variant, media) = live_fixture(&ctx, ContainerFormat::Fmp4, 3);
-    let mut refreshed = media;
+    let (variant, mut refreshed) = live_fixture(&ctx, ContainerFormat::Fmp4, 3);
     advance_live(&variant, &ctx, &mut refreshed, 2);
     assert_eq!(variant.segments().first_segment(), 1);
     assert_eq!(variant.segment_byte_offset(1), Some(96));

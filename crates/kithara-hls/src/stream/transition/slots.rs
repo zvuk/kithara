@@ -163,6 +163,18 @@ where
         self.sessions.active()
     }
 
+    pub(crate) fn resident_reader_floor(&self, variant: usize, reader: u32) -> Option<u32> {
+        let residents = self.sessions.publication.load();
+        [Some(&residents.active), residents.incoming.as_ref()]
+            .into_iter()
+            .flatten()
+            .filter(|session| session.variant_index() == variant)
+            .map(|session| session.position())
+            .filter_map(|byte| self.variants[variant].published_reader_segment(byte))
+            .chain((residents.active.variant_index() == variant).then_some(reader))
+            .min()
+    }
+
     pub(in crate::stream) fn cancel_incoming_for_seek(&self) {
         let mut state = self.sessions.transition.lock();
         self.discard_incoming(&mut state, false);

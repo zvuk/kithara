@@ -157,7 +157,7 @@ mod tests {
     #[kithara::test(tokio)]
     async fn changed_live_variant_probes_the_first_retained_header() {
         let ctx = test_ctx(4);
-        let (coord, keys) = live_coord(&ctx, &[60]);
+        let (coord, keys, _) = live_coord(&ctx, &[60]);
         let variant = coord.active();
         let master = live_master();
         variant

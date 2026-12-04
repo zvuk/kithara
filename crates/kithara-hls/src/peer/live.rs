@@ -137,7 +137,7 @@ where
                     &self.master.variants[index],
                     &decrypt,
                     ctx,
-                    (index == coord.variant_index()).then_some(reader),
+                    coord.resident_reader_floor(index, reader),
                 )?;
                 if !playlist.has_end_list {
                     let interval = playlist.target_duration / 2;
@@ -182,18 +182,24 @@ where
 pub(super) mod tests {
     use std::{
         assert_matches,
+        num::NonZeroU64,
         sync::atomic::{AtomicU32, Ordering},
         task::Context,
     };
 
     use futures::task::noop_waker;
-    use kithara_abr::{Abr, AbrController, AbrMode, AbrSettings, VariantIndex};
+    use kithara_abr::{
+        Abr, AbrController, AbrMode, AbrReason, AbrSettings, AbrState, VariantIndex,
+    };
     use kithara_events::DeferredBus;
     use kithara_platform::{
         sync::Arc,
         tokio::{sync::mpsc, task::yield_now},
     };
-    use kithara_stream::{ActivityWriter, AudioCodec, ContainerFormat, PlayheadState};
+    use kithara_stream::{
+        ActivityWriter, AudioCodec, ContainerFormat, PlayheadState, ReaderInput, ReaderProfile,
+        ReaderWarmup, VariantControl,
+    };
     use kithara_test_utils::kithara;
 
     use super::*;
@@ -210,7 +216,7 @@ pub(super) mod tests {
     pub(in crate::peer) fn live_coord(
         ctx: &PlanCtx<TestPools>,
         counts: &[usize],
-    ) -> (Arc<HlsCoord<TestPools>>, KeyStore<TestPools>) {
+    ) -> (Arc<HlsCoord<TestPools>>, KeyStore<TestPools>, Arc<AbrState>) {
         let variants = counts
             .iter()
             .enumerate()
@@ -261,24 +267,21 @@ pub(super) mod tests {
             peer.abr_state(),
             variants.into(),
         ));
-        (coord, keys)
+        (coord, keys, peer.abr_state())
     }
 
     async fn ready_refresh(
         keys: KeyStore<TestPools>,
         batch: RefreshBatch,
     ) -> LiveRefresh<TestPools> {
-        let mut master = live_master();
-        master
-            .variants
-            .resize(batch.len(), master.variants[0].clone());
+        let variants = vec![live_master().variants[0].clone(); batch.len()];
         let pending = spawn(async move { Ok(batch) });
         while !pending.is_finished() {
             yield_now().await;
         }
         LiveRefresh {
             loaders: vec![],
-            master,
+            master: ParsedMaster { variants },
             keys,
             pending: Some(pending),
             delay: Duration::from_secs(1),
@@ -290,7 +293,7 @@ pub(super) mod tests {
     #[case::parked_at_old_end(true)]
     async fn refresh_reconciles_the_reader_before_retiring_the_window(#[case] parked_at_end: bool) {
         let ctx = test_ctx(4);
-        let (coord, keys) = live_coord(&ctx, &[60]);
+        let (coord, keys, _) = live_coord(&ctx, &[60]);
         coord.set_position(if parked_at_end { 60 * 32 } else { 32 });
         let reader = Arc::new(AtomicU32::new(if parked_at_end { 59 } else { 0 }));
         let refresh = ready_refresh(keys, vec![(0, Ok(live_manifest(1, 60, false)))]).await;
@@ -300,46 +303,40 @@ pub(super) mod tests {
         let outcome = track
             .reconcile(&mut Context::from_waker(&waker))
             .expect("active track");
-        assert_eq!(
-            coord.active().segment_end(),
-            61,
-            "reader in the window must not terminate refresh"
-        );
+        assert_eq!(coord.active().segment_end(), 61);
         let expected = if parked_at_end { 60 } else { 1 };
         assert_eq!(outcome.seg_at_reader, expected);
         assert_eq!(reader.load(Ordering::Acquire), expected);
     }
     #[kithara::test(tokio)]
-    async fn cancellation_releases_a_delayed_refresh() {
-        let ctx = test_ctx(2);
-        let (coord, keys) = live_coord(&ctx, &[60]);
-        let pending = LiveRefresh::request(
-            vec![],
-            keys,
-            Duration::from_secs(3600),
-            coord.cancel.clone(),
-        );
-        coord.cancel.cancel();
-        assert_matches!(
-            pending.await.expect("refresh task"),
-            Err(HlsError::Cancelled)
-        );
-    }
-
-    #[kithara::test(tokio)]
-    #[case::independent_window(false)]
-    #[case::inactive_failure(true)]
-    async fn inactive_refresh_is_independent_of_active_reader(#[case] failed: bool) {
+    #[case::independent_window(false, false)]
+    #[case::inactive_failure(true, false)]
+    #[case::constructing_reader(false, true)]
+    async fn inactive_refresh_is_independent_of_active_reader(
+        #[case] failed: bool,
+        #[case] incoming: bool,
+    ) {
         let ctx = test_ctx(4);
-        let (coord, keys) = live_coord(&ctx, &[60, 3]);
+        let (coord, keys, abr) = live_coord(&ctx, &[60, 3]);
         coord.set_position(50 * 32);
+        if incoming {
+            abr.request_target(VariantIndex::new(1), AbrReason::ManualOverride);
+            let plan = VariantControl::plan_variant_reader(&*coord, Some(Duration::from_secs(4)))
+                .expect("plan")
+                .expect("switch");
+            let profile =
+                ReaderProfile::new(ReaderInput::InitOnly, ReaderWarmup::None, NonZeroU64::MIN);
+            VariantControl::prepare_variant_reader(&*coord, plan, profile)
+                .expect("prepare")
+                .expect("incoming");
+        }
         let inactive = if failed {
             Err(HlsError::PlaylistParse("inactive failure".into()))
         } else {
-            Ok(live_manifest(1, 3, false))
+            Ok(live_manifest(if incoming { 2 } else { 1 }, 3, false))
         };
         let mut refresh = ready_refresh(
-            keys,
+            keys.clone(),
             vec![(0, Ok(live_manifest(1, 60, false))), (1, inactive)],
         )
         .await;
@@ -352,5 +349,16 @@ pub(super) mod tests {
         if !failed {
             assert_eq!(coord.variants[1].segment_byte_offset(0), Some(0));
         }
+        if incoming {
+            let header = &coord.dispatch_incoming(&ctx, 1)[0];
+            assert_eq!(header.url().path(), "/seg0.m4s");
+        }
+        let delay = Duration::from_secs(3600);
+        let pending = LiveRefresh::request(vec![], keys, delay, coord.cancel.clone());
+        coord.cancel.cancel();
+        assert_matches!(
+            pending.await.expect("refresh task"),
+            Err(HlsError::Cancelled)
+        );
     }
 }

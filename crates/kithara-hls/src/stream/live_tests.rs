@@ -9,7 +9,6 @@ use axum::{
     http::StatusCode,
     routing::get,
 };
-use bytes::Bytes;
 use kithara_platform::{sync::Arc, time::Duration, tokio::task::spawn_sync};
 use kithara_stream::Stream;
 use kithara_test_utils::{TestHttpServer, kithara};
@@ -72,13 +71,9 @@ async fn moving_playlist_continues_past_its_first_window_and_only_endlist_ends_i
         .route("/radio.m3u8", get(window))
         .with_state((epoch.clone(), closed.clone()));
     for index in 0..15_u8 {
-        let body = Bytes::from(vec![index; 32]);
         app = app.route(
             &format!("/s{index}.aac"),
-            get(move || {
-                let body = body.clone();
-                async move { body }
-            }),
+            get(move || async move { vec![index; 32] }),
         );
     }
     let server = TestHttpServer::new(app).await;

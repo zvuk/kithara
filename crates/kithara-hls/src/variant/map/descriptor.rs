@@ -13,6 +13,11 @@ impl<S> HlsVariant<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
+    pub(crate) fn published_reader_segment(&self, byte: u64) -> Option<u32> {
+        self.layout
+            .published(|| self.demand_segment_at_offset(byte))
+    }
+
     /// Segment that owns fetch demand for `byte_offset`.
     ///
     /// `find_at_offset` is intentionally media-only: bytes inside an fMP4 init
