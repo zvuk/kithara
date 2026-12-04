@@ -631,3 +631,48 @@ fn mobile_review_checks_scope_by_closure_and_carry_required_reports() {
         assert!(full.contains_key("apple-ios-test"));
     }
 }
+
+#[test]
+fn mobile_closure_harness_and_compiled_deps_select_expected_checks() {
+    const SHARED_PATHS: &[&str] = &[
+        ".config/just/platform.just",
+        "justfile",
+        "tests/bin/test_server.rs",
+        "xtask/src/test_server.rs",
+        "crates/kithara-encode/src/lib.rs",
+        "crates/kithara-fdk/src/lib.rs",
+        "crates/kithara-fixture-gen/src/lib.rs",
+        "crates/kithara-fixture-media/src/lib.rs",
+        "crates/kithara-link/src/lib.rs",
+        "crates/kithara-record/src/lib.rs",
+        "tests/crates/core/src/lib.rs",
+    ];
+    const IOS_ONLY_PATHS: &[&str] = &[
+        ".config/just/test.just",
+        "Package.resolved",
+        "Package.swift",
+        "tests/crates/dylib/src/lib.rs",
+        "xtask/src/ci/lane/nextest.rs",
+        "xtask/src/ci/xcresult.rs",
+    ];
+
+    let ext = KitharaExt::load(&root()).unwrap();
+    let catalog = Catalog::load(&root(), &ext.ci).unwrap();
+
+    for kind in [PipelineKind::MergeRequest, PipelineKind::Quarantine] {
+        for (expect_android, paths) in [(true, SHARED_PATHS), (false, IOS_ONLY_PATHS)] {
+            for path in paths {
+                let planned = planned_definitions(&catalog, &ext, kind, Some(&[*path]));
+                assert_eq!(
+                    planned.contains_key("android-test"),
+                    expect_android,
+                    "{path} android-test selection mismatch on {kind:?}"
+                );
+                assert!(
+                    planned.contains_key("apple-ios-test"),
+                    "{path} should select apple-ios-test on {kind:?}"
+                );
+            }
+        }
+    }
+}
