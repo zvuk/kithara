@@ -112,7 +112,7 @@ where
         }
         let discontinuous_advance = boundary_crossed && resolved != prev.saturating_add(1);
         let aligned_rescue =
-            variant_changed && demand_segment.is_some() && coord.active().served_from() == 0;
+            variant_changed && demand_segment.is_some() && coord.active().header_is_addressable();
         if aligned_rescue {
             coord.active().rebuild_with_decoder_probe(ctx, resolved);
         } else if discontinuous_advance {
@@ -139,5 +139,54 @@ where
             look_ahead_segments: self.coord.look_ahead_segments,
             signal: self.coord.signal(),
         }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use futures::task::noop_waker;
+    use kithara_test_utils::kithara;
+
+    use super::*;
+    use crate::{
+        peer::live::tests::live_coord,
+        variant::tests::{live_manifest, test_ctx},
+    };
+
+    #[kithara::test(tokio)]
+    async fn changed_live_variant_probes_the_first_retained_header() {
+        let ctx = test_ctx(4);
+        let (coord, _keys) = live_coord(&ctx);
+        let variant = coord.active();
+        let master = crate::parse_master_playlist(
+            b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=128000,CODECS=\"mp4a.40.2\"\nradio.m3u8\n",
+        )
+        .expect("master");
+        variant
+            .refresh_playlist(
+                &live_manifest(2, 60, false),
+                &master.variants[0],
+                &vec![None; 60],
+                &ctx,
+                2,
+            )
+            .expect("retire first segment");
+        assert_eq!(variant.segment_byte_offset(0), None);
+        assert_eq!(
+            variant.header_byte_range().expect("retained header").start,
+            32
+        );
+        coord.set_position(variant.segment_byte_offset(4).expect("retained position"));
+        let reader = Arc::new(AtomicU32::new(4));
+        let (_tx, rx) = mpsc::unbounded_channel();
+        let mut track = HlsTrackState::new(coord.clone(), reader, rx, None);
+        track.reader_variant = 1;
+        variant.rebuild(&ctx, 4);
+        track
+            .reconcile(&mut Context::from_waker(&noop_waker()))
+            .expect("changed variant");
+        let commands = coord.dispatch_active(&ctx, 1);
+        assert_eq!(commands.len(), 1);
+        assert_eq!(commands[0].url().path(), "/seg1.m4s");
     }
 }

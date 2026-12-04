@@ -41,7 +41,11 @@ impl LiveRadio {
             }));
         for index in 0..32 {
             let body = match container {
-                ContainerFormat::Adts => signal_aac_saw_1s().bytes().to_vec(),
+                ContainerFormat::Adts => {
+                    let mut body = b"ID3\x03\0\0\0\0\0\x07\xff\xf1\x50\x80\0\x1f\xfc".to_vec();
+                    body.extend_from_slice(signal_aac_saw_1s().bytes());
+                    body
+                }
                 ContainerFormat::MpegTs => signal_mpegts_aac_saw_1s().bytes().to_vec(),
                 other => panic!("unsupported live fixture container: {other:?}"),
             };

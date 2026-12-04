@@ -135,7 +135,7 @@ where
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
-mod tests {
+pub(super) mod tests {
     use std::{
         sync::atomic::{AtomicU32, Ordering},
         task::Context,
@@ -164,11 +164,12 @@ mod tests {
         },
     };
 
-    #[kithara::test(tokio)]
-    #[case::crossed_boundary(false)]
-    #[case::parked_at_old_end(true)]
-    async fn refresh_reconciles_the_reader_before_retiring_the_window(#[case] parked_at_end: bool) {
-        let ctx = test_ctx(4);
+    pub(in crate::peer) fn live_coord(
+        ctx: &PlanCtx<crate::test_pools::TestPools>,
+    ) -> (
+        Arc<HlsCoord<crate::test_pools::TestPools>>,
+        KeyStore<crate::test_pools::TestPools>,
+    ) {
         let media = live_manifest(0, 60, false);
         let variant = VariantParts {
             init: None,
@@ -178,7 +179,7 @@ mod tests {
             codec: Some(AudioCodec::AacLc),
             container: Some(ContainerFormat::Adts),
         }
-        .into_variant(0, &ctx, PlaylistTail::from(&media));
+        .into_variant(0, ctx, PlaylistTail::from(&media));
         let writer = ActivityWriter::new();
         let cancel = CancelToken::never();
         let peer = Arc::new(HlsPeer::<crate::test_pools::TestPools>::new(
@@ -219,6 +220,15 @@ mod tests {
             peer.abr_state(),
             Arc::from(vec![variant]),
         ));
+        (coord, keys)
+    }
+
+    #[kithara::test(tokio)]
+    #[case::crossed_boundary(false)]
+    #[case::parked_at_old_end(true)]
+    async fn refresh_reconciles_the_reader_before_retiring_the_window(#[case] parked_at_end: bool) {
+        let ctx = test_ctx(4);
+        let (coord, keys) = live_coord(&ctx);
         coord.set_position(if parked_at_end { 60 * 32 } else { 32 });
         let reader = Arc::new(AtomicU32::new(if parked_at_end { 59 } else { 0 }));
         let refreshed = live_manifest(1, 60, false);

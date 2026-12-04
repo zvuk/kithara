@@ -43,12 +43,10 @@ where
     /// Build a decoder from a `(demuxer, codec)` pair and its runtime wiring.
     pub(crate) fn new(demuxer: D, codec: C, runtime: DecoderRuntime<S>) -> Self {
         let spec = codec.spec();
-        let duration = demuxer.duration();
         Self {
             demuxer,
             codec,
             spec,
-            duration,
             origin: PcmOriginState::Observing(None),
             pools: runtime.pools,
             output: None,
@@ -390,14 +388,6 @@ where
     C: FrameCodec,
     S: HasPool<f32> + Send + Sync + 'static,
 {
-    fn duration(&self) -> Option<crate::DecoderDuration> {
-        self.duration
-    }
-
-    fn media_origin(&self) -> Option<Duration> {
-        self.source_media_origin()
-    }
-
     fn initial_pcm_origin(&self) -> Option<PcmOrigin> {
         match self.origin {
             PcmOriginState::Captured(origin) => Some(origin),
@@ -567,6 +557,14 @@ where
     }
 
     delegate::delegate! {
+        to self.demuxer {
+            fn duration(&self) -> Option<crate::DecoderDuration>;
+            fn release_input(&mut self) -> InputState;
+        }
+        to self {
+            #[call(source_media_origin)]
+            fn media_origin(&self) -> Option<Duration>;
+        }
         to self.codec {
             fn track_info(&self) -> crate::DecoderTrackInfo;
         }

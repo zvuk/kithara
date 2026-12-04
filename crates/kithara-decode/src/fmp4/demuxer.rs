@@ -5,7 +5,9 @@ use kithara_test_utils::kithara;
 
 use super::{
     parsing::{Fmp4Frame, Fmp4InitInfo, parse_init, parse_segment_frames},
-    reader::{FillStatus, LiveRange, SegmentReadState, fill_segment_buffer},
+    reader::{
+        FillStatus, LiveRange, SegmentReadState, fill_segment_buffer, read_publication_boundary,
+    },
 };
 use crate::{
     PrepareWait,
@@ -72,9 +74,17 @@ where
     /// which failed the incoming generation of an ABR up-switch and discarded
     /// the transition for good. [`ByteMap::segment_count`] separates the two:
     /// an index the layout counts is a segment still owed.
-    fn ensure_cursor(&mut self) -> EnsureCursor {
+    fn ensure_cursor(&mut self) -> DecodeResult<EnsureCursor> {
         if self.cursor.is_some() {
-            return EnsureCursor::Ready;
+            return Ok(EnsureCursor::Ready);
+        }
+        self.track_info.duration =
+            compute_duration(&self.segments).map(crate::DecoderDuration::MediaEnd);
+        if let Some(first) = self
+            .segments
+            .segment_after_byte(self.segments.init_segment_range().end)
+        {
+            self.next_segment_index = self.next_segment_index.max(first.segment_index);
         }
         let Some(desc) = self.segments.segment_at_index(self.next_segment_index) else {
             return if self
@@ -82,9 +92,9 @@ where
                 .segment_count()
                 .is_some_and(|count| self.next_segment_index >= count)
             {
-                EnsureCursor::Eof
+                Ok(EnsureCursor::Eof)
             } else {
-                EnsureCursor::Pending
+                read_publication_boundary(&mut self.source).map(EnsureCursor::Pending)
             };
         };
         self.next_segment_index = desc.segment_index.saturating_add(1);
@@ -94,7 +104,7 @@ where
             segment_index: desc.segment_index,
             variant_index: desc.variant_index,
         });
-        EnsureCursor::Ready
+        Ok(EnsureCursor::Ready)
     }
 
     /// Fill and parse the cursor's segment. After a seek, a segment whose own
@@ -178,6 +188,9 @@ where
         let init = parse_init(&init_state.buffer, &pools)?;
         let duration = compute_duration(&segments);
         let track_info = build_track_info(&init, duration);
+        let next_segment_index = segments
+            .segment_after_byte(segments.init_segment_range().end)
+            .map_or(0, |first| first.segment_index);
         Ok(Self {
             init,
             track_info,
@@ -185,7 +198,7 @@ where
             construction_gate,
             segments,
             pools,
-            next_segment_index: 0,
+            next_segment_index,
             cursor: None,
             seek: None,
             pending: Some(PendingReason::Retry),
@@ -197,7 +210,7 @@ enum EnsureCursor {
     Ready,
     /// The layout has not described this index yet and has not published a
     /// final extent, so the segment after it is still owed.
-    Pending,
+    Pending(PendingReason),
     Eof,
 }
 
@@ -217,7 +230,7 @@ where
     }
 
     fn duration(&self) -> Option<crate::DecoderDuration> {
-        self.track_info.duration
+        compute_duration(&self.segments).map(crate::DecoderDuration::MediaEnd)
     }
 
     fn next_frame(&mut self) -> DecodeResult<DemuxOutcome<'_>> {
@@ -267,9 +280,9 @@ where
             }) {
                 self.cursor = None;
             }
-            match self.ensure_cursor() {
-                EnsureCursor::Pending => {
-                    self.pending = Some(PendingReason::Retry);
+            match self.ensure_cursor()? {
+                EnsureCursor::Pending(reason) => {
+                    self.pending = Some(reason);
                     return Ok(());
                 }
                 EnsureCursor::Eof => {
@@ -316,7 +329,7 @@ where
                 detail: "no segment covers the requested seek time",
             });
         };
-        if let Some(crate::DecoderDuration::MediaEnd(duration)) = self.track_info.duration
+        if let Some(crate::DecoderDuration::MediaEnd(duration)) = self.duration()
             && desc.decode_time >= duration
         {
             self.seek = None;
@@ -486,6 +499,7 @@ fn build_track_info(init: &Fmp4InitInfo, duration: Option<Duration>) -> TrackInf
 }
 
 fn compute_duration(segments: &Arc<dyn ByteMap>) -> Option<Duration> {
+    segments.segment_count()?;
     let last = segments.segment_at_time(Duration::from_secs(u64::MAX / 2))?;
     last.decode_time.checked_add(last.duration)
 }

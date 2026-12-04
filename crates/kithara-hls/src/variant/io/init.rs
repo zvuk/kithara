@@ -88,7 +88,7 @@ where
 
     /// A declared unsized init reserves the addressable prefix even after a terminal failure.
     pub(in crate::variant) fn init_prefix_is_unsized(&self) -> bool {
-        self.has_init() && self.init_size() == 0 && self.served_from() == 0
+        self.has_init() && self.init_size() == 0 && self.header_is_addressable()
     }
 
     /// Read `range` of the init segment into `dst` via the [`Segment`]

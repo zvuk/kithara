@@ -930,7 +930,9 @@ async fn init_with_url_but_unknown_size_is_pending() {
 /// ("`re_mp4`: ftyp not found"). The read is held pending until the init sizes
 /// the prefix.
 #[kithara::test(tokio)]
-async fn read_at_zero_holds_pending_while_init_unsized() {
+#[case::initial(false)]
+#[case::retained(true)]
+async fn read_at_zero_holds_pending_while_init_unsized(#[case] retained: bool) {
     let ctx = test_ctx(3);
     let init_url: Url = "https://example.com/init.mp4".parse().expect("valid url");
     let init = Some(Segment::Init(InitSegment {
@@ -945,18 +947,43 @@ async fn read_at_zero_holds_pending_while_init_unsized() {
     }));
     let v = VariantParts {
         init,
-        segments: vec![make_seg(0, 1024, &ctx.scope)],
+        segments: (0..if retained { 4 } else { 1 })
+            .map(|index| make_seg(index, 1024, &ctx.scope))
+            .collect(),
         codec: None,
         container: None,
     }
-    .into_variant(0, &ctx, PlaylistTail::Complete);
+    .into_variant(
+        0,
+        &ctx,
+        if retained {
+            PlaylistTail::from(&live_manifest(0, 4, false))
+        } else {
+            PlaylistTail::Complete
+        },
+    );
 
+    if retained {
+        let master = crate::parse_master_playlist(
+            b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=128000\nradio.m3u8\n",
+        )
+        .expect("master");
+        let mut media = live_manifest(0, 4, false);
+        media.segments.remove(0);
+        v.refresh_playlist(&media, &master.variants[0], &[None, None, None], &ctx, 2)
+            .expect("retire prefix");
+        assert_eq!(v.catalogue().first_segment(), 1);
+    }
+    assert!(
+        v.init_prefix_is_unsized(),
+        "addressable unsized init must gate reads"
+    );
     assert!(
         v.has_init() && v.init_size() == 0,
         "precondition: a declared but unsized init"
     );
     assert!(
-        v.find_at_offset(0).is_some(),
+        retained || v.find_at_offset(0).is_some(),
         "the trap: segment 0 is addressable at offset 0 while the init is unsized"
     );
 
@@ -3909,6 +3936,31 @@ pub(crate) fn live_manifest(first: usize, count: usize, complete: bool) -> crate
         body.as_bytes(),
     )
     .expect("live manifest")
+}
+
+#[kithara::test(tokio)]
+async fn live_fmp4_failed_tail_terminates_publication_wait() {
+    let ctx = test_ctx(2);
+    let media = live_manifest(0, 2, false);
+    let variant = VariantParts {
+        init: make_init(64, &ctx.scope),
+        segments: (0..2)
+            .map(|index| make_seg(index, 32, &ctx.scope))
+            .collect(),
+        codec: Some(AudioCodec::AacLc),
+        container: Some(ContainerFormat::Fmp4),
+    }
+    .into_variant(0, &ctx, PlaylistTail::from(&media));
+    let end = variant.total_bytes();
+    assert!(matches!(
+        variant.poll_range(end..end + 1),
+        Err(StreamError::Source(SourceError::WaitBudgetExceeded))
+    ));
+    variant.fail_live(&ctx);
+    assert!(matches!(
+        variant.poll_range(end..end + 1),
+        Err(StreamError::Source(SourceError::SegmentUnavailable))
+    ));
 }
 
 #[kithara::test(tokio)]

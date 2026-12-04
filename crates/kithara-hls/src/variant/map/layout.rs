@@ -119,6 +119,10 @@ where
         });
     }
 
+    pub(crate) fn header_is_addressable(&self) -> bool {
+        self.catalogue().header_is_addressable()
+    }
+
     delegate::delegate! {
         to self.catalogue() {
             /// Exclusive global segment endpoint.

@@ -264,7 +264,33 @@ impl<R: Seek> Seek for ReadSeekAdapter<R> {
                     io::Error::new(io::ErrorKind::InvalidInput, "source seek overflow")
                 })?)
             }
-            other => other,
+            current @ SeekFrom::Current(offset) => {
+                self.byte_pos
+                    .load(Ordering::Acquire)
+                    .checked_add_signed(offset)
+                    .filter(|target| *target >= self.origin)
+                    .ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::InvalidInput, "seek before source origin")
+                    })?;
+                current
+            }
+            SeekFrom::End(offset) if self.origin > 0 => {
+                let end = self.byte_len.load(Ordering::Acquire);
+                if end == 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "source length unknown",
+                    ));
+                }
+                let target = end
+                    .checked_add_signed(offset)
+                    .filter(|target| *target >= self.origin)
+                    .ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::InvalidInput, "seek before source origin")
+                    })?;
+                SeekFrom::Start(target)
+            }
+            other @ SeekFrom::End(_) => other,
         };
         let new_pos = self.inner.seek(physical_seek)?;
         if !matches!(pos, SeekFrom::Current(0)) {
@@ -304,6 +330,22 @@ mod tests {
     use symphonia_core::io::MediaSource;
 
     use super::*;
+
+    #[kithara::test]
+    #[case::current(SeekFrom::Current(-1))]
+    #[case::end(SeekFrom::End(-9))]
+    fn rejected_seek_preserves_retained_origin(#[case] seek: SeekFrom) {
+        let mut source = Cursor::new(vec![0; 16]);
+        source.set_position(8);
+        let mut adapter = ReadSeekAdapter::new(source, None, true);
+        assert_eq!(
+            adapter.seek(seek).expect_err("pre-origin seek").kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(adapter.inner.position(), 8);
+        assert_eq!(adapter.byte_pos_handle().load(Ordering::Acquire), 8);
+        assert_eq!(adapter.stream_position().expect("logical position"), 0);
+    }
 
     struct PrefixErrorSource {
         cursor: Cursor<Vec<u8>>,

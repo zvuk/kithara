@@ -45,6 +45,7 @@ pub(crate) struct SymphoniaDemuxer {
     time_base: TimeBase,
     /// Declared native origin translated to the public raw PCM basis.
     timestamp_origin: Timestamp,
+    seek_start: Timestamp,
     media_origin: Option<Duration>,
     track_info: TrackInfo,
     track_id: u32,
@@ -683,6 +684,11 @@ impl SymphoniaDemuxer {
             .duration_from(timestamp_origin)
             .and_then(|duration| time_base.calc_duration(duration))
             .and_then(time_to_duration);
+        let seek_start = if track.start_ts > Timestamp::ZERO {
+            track.start_ts
+        } else {
+            timestamp_origin
+        };
         let format_reader = Packets::new(
             format_reader,
             track_id,
@@ -697,6 +703,7 @@ impl SymphoniaDemuxer {
             native_params,
             time_base,
             timestamp_origin,
+            seek_start,
             media_origin,
             byte_pos_handle,
             byte_map,
@@ -817,6 +824,11 @@ impl Demuxer for SymphoniaDemuxer {
         let priming_secs = f64::from(u32::try_from(priming.frames).unwrap_or(u32::MAX)) / sr;
         let packet_secs = f64::from(mdct_packet_frames(self.track_info.codec)) / sr;
         let backup_duration = Duration::from_secs_f64(priming_secs.max(packet_secs));
+        if target < self.ts_to_duration(self.seek_start)? {
+            return Err(DecodeError::SeekFailed {
+                detail: "seek target precedes the retained track start",
+            });
+        }
         let effective_target = target.saturating_sub(backup_duration);
         if let Some(crate::DecoderDuration::MediaEnd(duration)) = self.track_info.duration
             && self
@@ -828,7 +840,9 @@ impl Demuxer for SymphoniaDemuxer {
             return Ok(DemuxSeekOutcome::PastEof { duration });
         }
         let seek_to = SeekTo::Timestamp {
-            ts: self.duration_to_native_timestamp(effective_target)?,
+            ts: self
+                .duration_to_native_timestamp(effective_target)?
+                .max(self.seek_start),
             track_id: self.track_id,
         };
         self.pending_seek = Some(priming);

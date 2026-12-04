@@ -1,5 +1,3 @@
-#![cfg(any(target_os = "macos", target_os = "ios"))]
-
 use ::kithara::{
     assets::{AssetStore, StorageBackend},
     audio::{AudioDecoderConfig, ReadOutcome},
@@ -17,9 +15,9 @@ use ::kithara::{
 use kithara_integration_tests::{bufpool_ext::pools, hls_fixture::live::LiveRadio};
 use kithara_test_utils::kithara;
 
-#[kithara::test(platform = apple, tokio, multi_thread, timeout(Duration::from_secs(30)))]
-#[case::adts_apple(ContainerFormat::Adts, DecoderBackend::Apple)]
-#[case::transport_apple(ContainerFormat::MpegTs, DecoderBackend::Apple)]
+#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(30)))]
+#[case::adts_apple(platform = apple, ContainerFormat::Adts, DecoderBackend::Apple)]
+#[case::transport_apple(platform = apple, ContainerFormat::MpegTs, DecoderBackend::Apple)]
 #[case::adts_symphonia(ContainerFormat::Adts, DecoderBackend::Symphonia)]
 async fn radio_keeps_producing_pcm_after_the_first_live_window(
     #[case] container: ContainerFormat,
