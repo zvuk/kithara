@@ -159,8 +159,7 @@ where
         }
     }
 
-    /// RT-reachable lock-free clear: safe because the base is single-writer (on-core), so the `Some
-    /// -> None` store never races a concurrent base writer.
+    /// RT-reachable lock-free clear; a concurrent retirement rebase preserves the absent state.
     pub(crate) fn retire_seek_projection_if_moved(&self, pos: u64) {
         if self.seek.alias.load().is_some_and(|alias| {
             !alias.covers_position(pos)

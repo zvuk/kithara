@@ -7,7 +7,7 @@ use kithara_platform::{
 };
 use kithara_test_utils::kithara;
 
-use crate::segment::Segment;
+use crate::{segment::Segment, variant::flow::seqlock::AtomicSeekAlias};
 
 #[derive(Clone)]
 pub(crate) enum PlaylistTail {
@@ -332,6 +332,7 @@ impl Layout {
         playlist: &crate::playlist::MediaPlaylist,
         reader: u32,
         limit: usize,
+        forward_alias: Option<&AtomicSeekAlias>,
         init_size: impl FnOnce() -> u64,
     ) -> crate::HlsResult<std::ops::Range<u32>> {
         let current = self.catalogue();
@@ -357,7 +358,28 @@ impl Layout {
                 crate::HlsError::PlaylistParse("too many retired live segments".into())
             })?;
         drop(current);
-        self.mutate_frame(init_size, |frame, init_size| {
+        self.mutate_frame(init_size, |frame, init_size| -> crate::HlsResult<()> {
+            if let Some(seek_alias) = forward_alias
+                && let Some(mut alias) = seek_alias.load().filter(|alias| alias.segment < first)
+            {
+                let prefix = frame
+                    .segment_range(alias.segment as usize..first as usize)
+                    .ok_or_else(|| {
+                        crate::HlsError::SegmentNotFound(
+                            "live seek alias origin is not retained".into(),
+                        )
+                    })?;
+                alias.anchor = prefix
+                    .iter()
+                    .try_fold(alias.anchor, |offset, segment| {
+                        offset.checked_add(segment.len())
+                    })
+                    .ok_or_else(|| {
+                        crate::HlsError::PlaylistParse("live seek alias offset overflow".into())
+                    })?;
+                alias.segment = first;
+                seek_alias.rebase(alias);
+            }
             if remove > 0 {
                 frame.retired_media_bytes += frame.offsets[remove] - frame.offsets[0];
             }
@@ -371,7 +393,8 @@ impl Layout {
             frame.served_until = end;
             frame.tail = PlaylistTail::from(playlist);
             frame.recompute(init_size);
-        });
+            Ok(())
+        })?;
         Ok(first..end)
     }
 
@@ -478,17 +501,22 @@ impl Layout {
     /// to the owned copy, materialises the EOF snapshot, swaps the new frame
     /// in, and republishes the atomics. Concurrent writers cannot lose an
     /// update because each runs the whole cycle under `write_lock`.
-    fn mutate_frame(&self, store: impl FnOnce() -> u64, f: impl FnOnce(&mut Frame, u64)) {
+    fn mutate_frame<T>(
+        &self,
+        store: impl FnOnce() -> u64,
+        f: impl FnOnce(&mut Frame, u64) -> T,
+    ) -> T {
         let mut retired = self.write_lock.lock();
         self.begin_publication();
         let init_size = store();
         let mut frame = (**self.frame.load()).clone();
-        f(&mut frame, init_size);
+        let result = f(&mut frame, init_size);
         let snapshot = frame.snapshot(init_size);
         let displaced = self.frame.swap(Arc::new(frame));
         self.republish(snapshot);
         self.finish_publication();
         retired.retire(displaced);
+        result
     }
 
     pub(in crate::variant) fn natural_offset(&self, idx: usize) -> Option<u64> {

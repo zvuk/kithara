@@ -4107,6 +4107,70 @@ async fn segment_aware_seek_alias_uses_global_index_after_live_prefix_retirement
 }
 
 #[kithara::test(tokio)]
+async fn live_retirement_rebases_a_forward_fmp4_seek_alias() {
+    let ctx = test_ctx(4);
+    let mut media = live_manifest(0, 6, false);
+    let master = crate::parse_master_playlist(
+        b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=128000,CODECS=\"mp4a.40.2\"\nradio.m3u8\n",
+    )
+    .expect("master");
+    let variant = VariantParts {
+        init: make_init(64, &ctx.scope),
+        segments: (0..6)
+            .map(|index| make_seg(index, 32, &ctx.scope))
+            .collect(),
+        codec: Some(AudioCodec::AacLc),
+        container: Some(ContainerFormat::Fmp4),
+    }
+    .into_variant(0, &ctx, PlaylistTail::from(&media));
+    for index in 0..6 {
+        write_seg_bytes(&variant, &ctx, index, 32);
+        settle_seg(&variant, &ctx, index, 32);
+    }
+    let anchor = 1_000;
+    variant.set_seek_alias(anchor, 2);
+    assert_eq!(
+        variant.descriptor(4).expect("seek tail").byte_range,
+        anchor + 64..anchor + 96
+    );
+    for reader in 4..=6 {
+        media.segments.remove(0);
+        let expected = reader.min(5);
+        let byte = anchor + u64::from(expected - 2) * 32;
+        variant
+            .refresh_playlist(
+                &media,
+                &master.variants[0],
+                &vec![None; media.segments.len()],
+                &ctx,
+                reader,
+            )
+            .expect("retire seek prefix");
+        assert_eq!(variant.catalogue().first_segment(), reader - 1);
+        assert_eq!(
+            variant
+                .descriptor(expected as usize)
+                .expect("retained descriptor")
+                .byte_range,
+            byte..byte + 32
+        );
+        assert_eq!(variant.find_at_offset(byte), Some((expected, byte, 32)));
+        assert_eq!(
+            variant
+                .descriptor_at_byte(byte)
+                .expect("byte descriptor")
+                .segment_index,
+            expected
+        );
+        assert_eq!(variant.total_bytes(), anchor + 4 * 32);
+        assert!(matches!(
+            variant.poll_range(byte..byte + 32),
+            Ok(WaitOutcome::Ready)
+        ));
+    }
+}
+
+#[kithara::test(tokio)]
 #[case::reader_inside_advertised_window(1, true)]
 #[case::reader_before_advertised_window(0, false)]
 async fn live_retention_budget_reserves_the_retained_predecessor(

@@ -1,6 +1,7 @@
 use kithara_bufpool::HasPool;
 use kithara_drm::DecryptContext;
 use kithara_platform::{sync::Arc, time::Duration};
+use kithara_stream::needs_exact_byte_sizes;
 
 use crate::{
     HlsError, HlsResult,
@@ -95,9 +96,13 @@ where
             .ephemeral_cache_max_media_window
             .max(playlist.segments.len())
             .max(2);
-        let window = self
-            .layout
-            .append_live(entries, playlist, reader, limit, || self.init_route_size())?;
+        let forward_alias = (!needs_exact_byte_sizes(self.profile.codec, self.profile.container))
+            .then_some(&self.seek.alias);
+        let window =
+            self.layout
+                .append_live(entries, playlist, reader, limit, forward_alias, || {
+                    self.init_route_size()
+                })?;
         self.flow.queue.set_window(window.clone());
         self.rebuild(ctx, reader.max(window.start));
         ctx.signal.fire();

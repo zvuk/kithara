@@ -97,7 +97,7 @@ pub(super) struct VariantSeek {
     /// Lock-free, allocation-free seek-alias snapshot. The produce-core read
     /// path ([`HlsVariant::seek_alias_at`], reached on every `find_at_offset`)
     /// and the steady-read-path clear (`advance`) touch only atomics; the base
-    /// is single-writer (on-core), the resolved exact anchor is published
+    /// updates serialize through layout metadata publication; the exact anchor is published
     /// off-RT under a generation tag. See `flow/seqlock.rs`.
     pub(super) alias: AtomicSeekAlias,
     pub(super) segment_aware_tail: AtomicU32,
