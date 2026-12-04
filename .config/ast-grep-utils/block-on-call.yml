@@ -3,17 +3,24 @@ language: Rust
 rule:
   any:
     # Direct and turbofish calls: the call_expression's `function` is a
-    # `block_on` reference (free, method, qualified, or turbofish).
+    # `block_on` reference (free, method, qualified, parenthesized, or turbofish).
     - kind: call_expression
       has:
         field: function
         matches: block-on-fn-ref
     # Macro-wrapped calls (`assert_eq!(runtime.block_on(fut), 1)`) keep the
     # invocation as raw token trees, so match the `block_on` identifier that is
-    # immediately followed by `(` (a nested token_tree) or `::` (turbofish).
+    # followed by `(` (a nested token_tree) or `::` (turbofish). Skip comments
+    # so `runtime.block_on /* gap */ (fut)` is still caught, but stop at any
+    # other token that would end the invocation.
     - kind: identifier
       regex: '^block_on$'
       precedes:
         any:
           - kind: token_tree
           - pattern: '::'
+        stopBy:
+          not:
+            any:
+              - kind: line_comment
+              - kind: block_comment

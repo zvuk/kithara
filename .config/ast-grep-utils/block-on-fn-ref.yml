@@ -16,18 +16,12 @@ rule:
         field: name
         regex: '^block_on$'
     # Turbofish: `block_on::<...>`, `runtime.block_on::<...>`, or
-    # `path::block_on::<...>` wraps one of the three shapes above.
+    # `path::block_on::<...>` wraps another reference in its `function` field.
     - kind: generic_function
       has:
         field: function
-        any:
-          - kind: identifier
-            regex: '^block_on$'
-          - kind: field_expression
-            has:
-              field: field
-              regex: '^block_on$'
-          - kind: scoped_identifier
-            has:
-              field: name
-              regex: '^block_on$'
+        matches: block-on-fn-ref
+    # Parenthesized callee: `(block_on)(fut)`; nested parens recurse here.
+    - kind: parenthesized_expression
+      has:
+        matches: block-on-fn-ref
