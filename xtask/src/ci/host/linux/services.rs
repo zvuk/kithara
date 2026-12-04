@@ -667,6 +667,7 @@ pub(super) fn health(process: &Process, host: &LinuxHost) -> Result<()> {
     }
     super::pressure::report();
     unavailable.extend(super::reach::unreachable(
+        process,
         &consts::EXTERNAL_ENDPOINTS,
         consts::EXTERNAL_CONNECT_TIMEOUT,
     ));

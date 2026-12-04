@@ -14,7 +14,7 @@ exclude = ["tests/**"]
 [package.metadata.cargo-machete]
 # `unimock` is reached only through `kithara_test_macros::mock`, whose
 # expansion names it; no source line in this crate spells the crate out.
-ignored = ["kithara-workspace-hack", "unimock"]
+ignored = ["unimock"]
 
 [package.metadata.kithara.doc-tests]
 features = ["dsp"]
