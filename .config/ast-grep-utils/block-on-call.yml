@@ -14,7 +14,7 @@ rule:
     # so `runtime.block_on /* gap */ (fut)` is still caught, but stop at any
     # other token that would end the invocation.
     - kind: identifier
-      regex: '^block_on$'
+      regex: '^(r#)?block_on$'
       precedes:
         any:
           - kind: token_tree
@@ -24,3 +24,16 @@ rule:
             any:
               - kind: line_comment
               - kind: block_comment
+    # A parenthesized callee inside a macro
+    # (`assert_eq!((futures_lite::future::block_on)(timer_future), ())`) ends
+    # the identifier's own group, so the identifier precedes nothing. Its
+    # enclosing group is itself the callee because a call's argument group
+    # follows it.
+    - kind: identifier
+      regex: '^(r#)?block_on$'
+      inside:
+        kind: token_tree
+        stopBy: end
+        precedes:
+          kind: token_tree
+          stopBy: end

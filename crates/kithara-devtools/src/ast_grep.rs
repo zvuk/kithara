@@ -955,6 +955,13 @@ mod tests {
             "#[test]\nfn t() { (futures_lite::future::block_on)(fut); }\n",
             "#[test]\nfn t() { ((block_on))(fut); }\n",
             "#[test]\nfn t() { (runtime.block_on)(fut); }\n",
+            "#[test]\nfn t() { assert_eq!((futures_lite::future::block_on)(timer_future), ()); }\n",
+            "#[test]\nfn t() { assert_eq!((runtime.block_on)(fut), 1); }\n",
+            "#[test]\nfn t() { futures_lite::future::r#block_on(timer_future); }\n",
+            "#[test]\nfn t() { runtime.r#block_on(timer_future); }\n",
+            "#[test]\nfn t() { r#block_on(timer_future); }\n",
+            "#[test]\nfn t() { assert_eq!(runtime.r#block_on(fut), 1); }\n",
+            "#[test]\nfn t() { (futures_lite::future::r#block_on)(timer_future); }\n",
             "#[test]\nfn t() {\n    runtime.\n        block_on(fut);\n}\n",
             "#[test]\n#[ignore]\nfn t() { runtime.block_on(fut); }\n",
             "#[test]\n/// doc\nfn t() { runtime.block_on(fut); }\n",
@@ -975,6 +982,7 @@ mod tests {
             "#[test]\nfn t() { assert!(block_on); }\n",
             "#[test]\nfn t() { let s = \"block_on(fut)\"; }\n",
             "#[test]\nfn t() { /* block_on(fut) */ }\n",
+            "#[test]\nfn t() { assert_eq!(some_fn(block_on), 1); }\n",
         ] {
             assert_eq!(
                 rule_hits("arch.no-raw-test-block-on.yml", source),
