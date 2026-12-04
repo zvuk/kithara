@@ -93,7 +93,7 @@ export function restoreTimers(watch) {
         }
     }
 
-    #[kithara::test(wasm, serial, flash(false))]
+    #[kithara::test(wasm, serial)]
     async fn dropping_a_pending_sleep_cancels_its_browser_timer() {
         let timers = Timers(watch_timers());
         let (first, armed) = {
@@ -107,7 +107,7 @@ export function restoreTimers(watch) {
         assert_eq!(remaining, 0, "dropping sleep must clear its timer");
     }
 
-    #[kithara::test(wasm, serial, flash(false))]
+    #[kithara::test(wasm, serial)]
     async fn completed_timeout_cancels_its_pending_browser_deadline() {
         let timers = Timers(watch_timers());
         let (ready, work) = oneshot::channel();

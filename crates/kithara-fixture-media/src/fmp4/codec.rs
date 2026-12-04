@@ -185,7 +185,7 @@ mod tests {
 
     use super::CodecDescriptor;
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn flac_descriptor_emits_flac_sample_entry_and_dfla() {
         let codec_config = vec![0x12; 34];
         let descriptor = CodecDescriptor::for_codec(AudioCodec::Flac).expect("flac descriptor");

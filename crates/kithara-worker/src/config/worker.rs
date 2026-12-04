@@ -128,7 +128,7 @@ mod tests {
 
     use super::{ComputePool, OwnedPoolConfig, PoolConfig, WorkerConfig, WorkerConfigPatch};
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_patch_writes_only_the_field_it_names() {
         let seeded_pool = OwnedPoolConfig::new(NonZeroUsize::new(3).expect("nonzero"), "seed");
         let mut config = WorkerConfig::new()
@@ -151,7 +151,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn compute_pool_owned_parses_name_and_threads() {
         let pool: ComputePool =
             serde_yaml_ng::from_str("mode: owned\nname: analysis\nthreads: 2\n")
@@ -166,7 +166,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn compute_pool_rejects_a_shared_mode() {
         let error = serde_yaml_ng::from_str::<ComputePool>("mode: shared\n")
             .expect_err("a document cannot name a live pool it does not own");
@@ -174,7 +174,7 @@ mod tests {
         assert!(error.to_string().contains("shared"), "{error}");
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_disabled_pool_refuses_a_key_it_cannot_use() {
         let error = serde_yaml_ng::from_str::<ComputePool>("mode: disabled\nthreads: 4\n")
             .expect_err("a key the disabled mode cannot use must not be dropped in silence");
@@ -182,7 +182,7 @@ mod tests {
         assert!(error.to_string().contains("threads"), "{error}");
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_pool_section_carries_the_documents_thread_count_and_name() {
         let mut config = WorkerConfig::new().with_owned_pool(OwnedPoolConfig::new(
             NonZeroUsize::new(5).expect("nonzero"),
@@ -205,7 +205,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_disabled_document_replaces_the_pool_the_builder_installed() {
         let mut config = WorkerConfig::new().with_owned_pool(OwnedPoolConfig::new(
             NonZeroUsize::new(5).expect("nonzero"),
@@ -226,7 +226,7 @@ mod tests {
 
     /// The variant that carries a live `rayon::ThreadPool` is not on the wire,
     /// so a document naming it is refused rather than silently ignored.
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_pool_section_cannot_name_the_shared_variant() {
         let error = serde_yaml_ng::from_str::<WorkerConfigPatch>("pool:\n  mode: shared\n")
             .expect_err("a document cannot hand over a pool only code can construct");

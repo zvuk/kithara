@@ -182,7 +182,7 @@ mod tests {
     use super::pump_pcm_samples;
     use crate::{test_pcm::TestPcm, test_pools};
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn i16_input_scales_onto_the_full_scale_f32_range(encode_scale_i16: &'static [u8]) {
         let pcm = TestPcm::from_bytes(encode_scale_i16.to_vec(), 48_000, 1);
 
@@ -196,7 +196,7 @@ mod tests {
         assert_eq!(samples, [-1.0, -0.5, 0.0, 0.5, 32_767.0 / 32_768.0]);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn an_incomplete_trailing_frame_is_dropped_at_eof(encode_partial_i16: &'static [u8]) {
         let pcm = TestPcm::from_bytes(encode_partial_i16.to_vec(), 48_000, 2);
 

@@ -25,7 +25,7 @@ mod tests {
 
     use super::{PoolConfig, PoolConfigPatch};
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_patch_writes_only_the_field_it_names() {
         let mut config = PoolConfig::builder()
             .max_buffers(8)

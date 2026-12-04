@@ -2080,7 +2080,7 @@ impl RenderProgress {
     }
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn render_progress_incremental_detection_matches_full_rescan() {
     let reference_push =
         |progress: &mut RenderProgress, block: &[f32], detect_descending_from: Option<usize>| {
@@ -2151,7 +2151,7 @@ fn render_progress_incremental_detection_matches_full_rescan() {
     assert_eq!(actual.descending_seen_at, Some(7 * BLOCK_FRAMES));
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn render_progress_revalidates_descending_detection_after_peak_growth() {
     let make_block = |index: usize, pattern: Wave, gain: f32| -> Vec<f32> {
         (0..BLOCK_FRAMES)

@@ -376,7 +376,7 @@ mod tests {
     use super::{AnalysisWorker, AnalysisWorkerConfig};
     use crate::AnalyzerBuilder;
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn beat_without_a_detector_is_not_an_effective_analyzer() {
         let cancel = CancelToken::never();
         let worker = AnalysisWorker::new(

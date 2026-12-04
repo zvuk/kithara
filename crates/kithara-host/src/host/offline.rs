@@ -320,7 +320,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn offline_builder_configures_the_host_directly() {
         let sample_rate = NonZeroU32::new(48_000).expect("test sample rate is non-zero");
         let block_frames = NonZeroU32::new(128).expect("test block size is non-zero");
@@ -367,7 +367,7 @@ mod tests {
         assert_eq!(host.sample_rate(), highest);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn realtime_host_rejects_offline_rendering() {
         let mut host = Host::<TestPools>::new(HostConfig::builder(pools()).build())
             .expect("fixture realtime Host");

@@ -84,7 +84,7 @@ impl Drop for DeckSession {
     }
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn the_offline_cursor_publishes_only_completed_blocks_and_closes_before_shutdown_returns() {
     let session = DeckSession::spawn();
     assert!(matches!(session.client.published_position(), Ok(0)));

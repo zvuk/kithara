@@ -254,7 +254,7 @@ mod tests {
     use super::{FfiRealtimeOutput, ProcessHost, RealtimeOutput};
     use crate::types::FfiError;
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn process_host_output_allows_prestart_change_and_rejects_poststart_conflict() {
         let mut slot = ProcessHost::default();
         assert_eq!(slot.output, RealtimeOutput::Device);

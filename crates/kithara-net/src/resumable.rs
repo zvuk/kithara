@@ -752,7 +752,7 @@ mod tests {
         assert!(matches!(result, Err(NetError::RetryExhausted { .. })));
     }
 
-    #[kithara::test(tokio, multi_thread, flash(false), timeout(Duration::from_secs(1)))]
+    #[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(1)))]
     async fn cancellation_interrupts_an_inflight_refetch() {
         let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
         let entered = Arc::new(Mutex::new(Some(entered_tx)));
@@ -787,7 +787,7 @@ mod tests {
         assert!(matches!(result, Err(NetError::Cancelled)));
     }
 
-    #[kithara::test(tokio, multi_thread, flash(false), timeout(Duration::from_secs(1)))]
+    #[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(1)))]
     async fn cancellation_interrupts_retry_backoff() {
         // `delay_for_attempt(0)` is ZERO — the first retry is immediate, so a
         // cancel aimed at it races a sleep of no length and proves nothing about

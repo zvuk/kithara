@@ -827,7 +827,6 @@ impl NetObserver for BackoffStarted {
 
 #[kithara::test(
     tokio,
-    flash(false),
     timeout(Duration::from_secs(2)),
     hang_timeout_secs(1),
     platform = [default, android(feature = "client-host")],

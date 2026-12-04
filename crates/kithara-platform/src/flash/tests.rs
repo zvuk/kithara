@@ -567,11 +567,9 @@ fn elapsed_tracks_virtual_clock() {
     assert_eq!(start.elapsed(), Duration::from_secs(5));
 }
 
-/// The two arithmetic tests below are pure `Instant` math: no ambient, so
-/// `Instant::now()` is the REAL arm (a lock-free monotonic read off the
-/// process clock anchor) and no engine state — global or local — is touched.
-/// Instance-agnostic, hence no GUARD, no reset, no local engine.
-#[kithara::test(native, flash(false))]
+/// The two arithmetic tests below are pure `Instant` math, independent of
+/// clock mode, with no scheduler state to guard or reset.
+#[kithara::test(native)]
 fn arithmetic_saturates_and_orders() {
     let now = Instant::now();
     let later = now + Duration::from_secs(1);
@@ -582,7 +580,7 @@ fn arithmetic_saturates_and_orders() {
     assert_eq!(now.saturating_duration_since(later), Duration::ZERO);
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn base_keeps_backward_offset_positive() {
     let now = Instant::now();
     let earlier = now - Duration::from_secs(3600);

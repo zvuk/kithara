@@ -569,7 +569,7 @@ fn moving_target_advance(blocks: usize, frames: usize) -> f64 {
     feature = "stretch-bungee",
     feature = "stretch-glide"
 ))]
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn a_moving_target_advances_the_same_whatever_the_partitioning() {
     let one_block = moving_target_advance(1, 2_048);
     let many_blocks = moving_target_advance(16, 128);
@@ -586,7 +586,7 @@ fn a_moving_target_advances_the_same_whatever_the_partitioning() {
     feature = "stretch-bungee",
     feature = "stretch-glide"
 ))]
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn a_settled_target_keeps_its_exact_multiplier() {
     let fx = moving_target_renderer();
 

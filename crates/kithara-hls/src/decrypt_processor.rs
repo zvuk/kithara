@@ -56,7 +56,7 @@ mod tests {
 
     use super::*;
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn debug_redacts_key_material() {
         let key = [0xab; 16];
         let iv = [0xcd; 16];
@@ -67,7 +67,7 @@ mod tests {
         assert!(!dbg.contains("205"), "leaked iv byte 0xCD (205): {dbg}");
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn identity_is_key_followed_by_iv() {
         let key = [0xab; 16];
         let iv = [0xcd; 16];

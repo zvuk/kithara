@@ -6,7 +6,7 @@ use kithara::{
 
 const POSITIONS: [f32; 7] = [0.0, 5.0e-6, 0.1, 0.5, 0.9, 0.999_995, 1.0];
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn host_crossfader_speaks_the_equal_power_curve() {
     for position in POSITIONS {
         let (a, b) = fade::gains_at(FadeCurve::EqualPower3dB, position);
@@ -24,7 +24,7 @@ fn host_crossfader_speaks_the_equal_power_curve() {
     }
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 #[case::linear(CrossfadeCurve::Linear, FadeCurve::Linear)]
 #[case::equal_power(CrossfadeCurve::EqualPower, FadeCurve::EqualPower3dB)]
 fn play_crossfade_at_the_centre_pivot_speaks_the_same_curve(

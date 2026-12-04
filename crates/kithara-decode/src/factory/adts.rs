@@ -82,7 +82,7 @@ mod tests {
         test_pools::{TestPools, pools},
     };
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     #[case::known(false)]
     #[case::unknown(true)]
     fn adts_packets_keep_the_core_sample_clock_without_a_published_length(
@@ -128,7 +128,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     #[case::stereo([0xff, 0xf1, 0x50, 0x80, 0, 0, 0], [0x12, 0x10])]
     #[case::program_config([0xff, 0xf1, 0x50, 0, 0, 0, 0], [0x12, 0])]
     fn adts_configuration_preserves_the_encoded_channel_configuration(
@@ -141,7 +141,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     #[case::sync([0, 0xf1, 0x50, 0x80, 0, 0, 0])]
     #[case::frequency([0xff, 0xf1, 0x74, 0x80, 0, 0, 0])]
     fn invalid_adts_configuration_is_rejected(#[case] header: [u8; 7]) {

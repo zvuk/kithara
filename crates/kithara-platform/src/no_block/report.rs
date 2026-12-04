@@ -239,7 +239,7 @@ mod tests {
     use super::*;
     use crate::consts;
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn classify_splits_cpu_spin_blocked_and_unclassified() {
         assert_eq!(
             classify(consts::WALL, Some(Duration::from_millis(49))),
@@ -255,7 +255,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn nextest_prefix_includes_run_attempt_and_canonical_test_identity() {
         let prefix = nextest_prefix_from(
             Some("run-id"),
@@ -273,7 +273,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn nextest_prefix_falls_back_to_test_and_stress_identity() {
         assert_eq!(
             nextest_prefix_from(
@@ -288,12 +288,12 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn nextest_prefix_is_empty_without_nextest_metadata() {
         assert_eq!(nextest_prefix_from(None, None, None, None, None), "");
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn nextest_prefix_encodes_and_bounds_untrusted_metadata() {
         assert_eq!(
             nextest_prefix_from(Some("run\n:id]"), None, None, None, None),

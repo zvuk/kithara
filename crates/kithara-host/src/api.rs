@@ -59,7 +59,7 @@ mod tests {
 
     use super::*;
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_b_endpoints_are_exact() {
         assert_eq!(crossfader_gain(CrossfaderBus::A, 0.0).unwrap(), 1.0);
         assert_eq!(crossfader_gain(CrossfaderBus::A, 1.0).unwrap(), 0.0);
@@ -67,14 +67,14 @@ mod tests {
         assert_eq!(crossfader_gain(CrossfaderBus::B, 1.0).unwrap(), 1.0);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn center_is_equal_power() {
         let center = 0.5_f32.sqrt();
         assert!((crossfader_gain(CrossfaderBus::A, 0.5).unwrap() - center).abs() < 1e-6);
         assert!((crossfader_gain(CrossfaderBus::B, 0.5).unwrap() - center).abs() < 1e-6);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn bypass_is_always_unity() {
         for &position in &[0.0, 0.25, 0.5, 0.75, 1.0] {
             assert_eq!(
@@ -84,7 +84,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn invalid_position_is_rejected() {
         assert!(crossfader_gain(CrossfaderBus::A, -0.1).is_err());
         assert!(crossfader_gain(CrossfaderBus::A, 1.1).is_err());

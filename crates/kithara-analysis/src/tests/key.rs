@@ -104,7 +104,7 @@ fn key_of(analysis: &TrackAnalysis) -> KeyEstimate {
     analysis.key().expect("a tonal track states a key")
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn out_of_order_coverage_settles_on_the_in_order_key() {
     let pcm = a_minor();
     let frames = u64::try_from(pcm.len()).unwrap_or(0);
@@ -163,7 +163,7 @@ fn store(progress: &AnalysisProgress, chunk_frames: NonZeroU64) -> Vec<u8> {
     bytes
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn a_stored_pass_resumes_to_the_uninterrupted_key() {
     let pcm = a_minor();
     let frames = u64::try_from(pcm.len()).unwrap_or(0);
@@ -205,7 +205,7 @@ fn a_stored_pass_resumes_to_the_uninterrupted_key() {
     assert_eq!(read_back.latest().analysis().key(), resumed.key());
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn a_pass_whose_key_estimator_fails_ends_unsettled_without_publishing() {
     /// Room for the analyzers, short of the buffer the key estimator
     /// folds one long stereo chunk into.

@@ -246,7 +246,7 @@ mod document_tests {
         .build()
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_document_sets_the_reader_capacity_and_leaves_the_poll_interval() {
         let patch: FileConfigPatch =
             serde_yaml_ng::from_str("reader_event_capacity: 512\n").expect("the document types");
@@ -269,7 +269,7 @@ mod document_tests {
     /// what makes the assertion meaningful: serde's "expected one of" list
     /// names the real key, so a `contains` on the real name alone would pass
     /// vacuously.
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn an_unknown_field_is_rejected_and_named() {
         let error =
             serde_yaml_ng::from_str::<FileConfigPatch>("reader_event_capacity_bytes: 512\n")
@@ -281,7 +281,7 @@ mod document_tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_document_reads_the_poll_interval_from_humantime_text() {
         let patch: FileConfigPatch =
             serde_yaml_ng::from_str("tmp_claim_poll_interval: 25ms\n").expect("the document types");
@@ -292,7 +292,7 @@ mod document_tests {
         assert_eq!(config.tmp_claim_poll_interval, Duration::from_millis(25));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_document_sets_the_consumed_codec_extension() {
         let patch: FileConfigPatch =
             serde_yaml_ng::from_str("extension: wav\n").expect("the document types");
@@ -305,7 +305,7 @@ mod document_tests {
 
     /// The per-call wiring is not reachable from a document: naming it is
     /// refused rather than parsed and dropped.
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn the_per_call_wiring_is_not_a_document_key() {
         let error = serde_yaml_ng::from_str::<FileConfigPatch>("discriminator: deck-0\n")
             .expect_err("per-call wiring is handed over in code, not named in a document");

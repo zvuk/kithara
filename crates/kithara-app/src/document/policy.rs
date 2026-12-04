@@ -216,7 +216,7 @@ mod tests {
         Url::parse(text).expect("valid url")
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_declared_header_reaches_the_matching_resource() {
         let policy = policy(consts::PROVIDER);
 
@@ -234,7 +234,7 @@ mod tests {
 
     /// A grant sets the current token on the key requests of a provider its
     /// domain holds whole; a provider reaching past the domain is refused.
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_grant_reaches_only_the_key_requests_of_a_provider_inside_its_domain() {
         const HEADER: &str = "X-Auth-Token";
         let drm = |domains: &str, declared: &str| -> Drm {
@@ -302,7 +302,7 @@ mod tests {
         assert_eq!(headers(&outside), (declared.clone(), declared));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_host_no_rule_names_gets_no_headers() {
         let policy = policy(consts::PROVIDER);
 
@@ -313,7 +313,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_hex_salt_is_lowercase_hex_of_the_declared_length() {
         let policy = policy(consts::PROVIDER);
 
@@ -330,7 +330,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn an_alphanumeric_salt_takes_the_declared_alphabet_and_length() {
         let policy = policy(&format!(
             "{PROVIDER}      seed:\n        length: 16\n        alphabet: alphanumeric\n",
@@ -346,7 +346,7 @@ mod tests {
         assert!(salt.chars().all(|c| c.is_ascii_alphanumeric()), "{salt}");
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn each_key_request_carries_a_fresh_salt() {
         let policy = policy(consts::PROVIDER);
         let key_url = url("https://example.com/keyserver/key");
@@ -360,7 +360,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn declaring_the_generated_header_is_refused() {
         let document: Document = serde_yaml_ng::from_str(concat!(
             "drm:\n  providers:\n    - name: example\n      domains: [example.com]\n",
@@ -389,14 +389,14 @@ mod tests {
         document.drm
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_hex_salt_of_no_length_is_refused() {
         let error = drm_policy(&seed(0, "hex"), &[]).expect_err("an empty salt is not a salt");
 
         assert!(matches!(error, PolicyError::EmptySeed { .. }), "{error}");
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn an_alphanumeric_salt_of_no_length_is_refused() {
         let error =
             drm_policy(&seed(0, "alphanumeric"), &[]).expect_err("an empty salt is not a salt");
@@ -404,7 +404,7 @@ mod tests {
         assert!(matches!(error, PolicyError::EmptySeed { .. }), "{error}");
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn an_odd_hex_salt_length_is_refused() {
         let error = drm_policy(&seed(7, "hex"), &[]).expect_err("hex needs whole bytes");
 
@@ -424,7 +424,7 @@ mod tests {
 
     /// `app.yaml` warns that the prod WAF validates alphabet and length and
     /// answers 418 on deviation. Nothing else pins the shipped shape.
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn the_shipped_prod_provider_salts_with_eight_lowercase_hex_characters() {
         let salt = shipped_salt("https://cdn-hls-slicer.zvuk.com/drm/track/0/key.bin");
 
@@ -438,7 +438,7 @@ mod tests {
 
     /// The 8-char hex prod format on stage silently corrupts decrypt output, so
     /// the stage shape is pinned separately from prod's.
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn the_shipped_stage_provider_salts_with_sixteen_alphanumeric_characters() {
         let salt = shipped_salt("https://ecs-stage-slicer-01.zvq.me/drm/track/0/key.bin");
 
@@ -446,7 +446,7 @@ mod tests {
         assert!(salt.chars().all(|c| c.is_ascii_alphanumeric()), "{salt}");
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn every_shipped_provider_domain_reaches_its_rule() {
         let document: Document =
             serde_yaml_ng::from_str(BAKED_DOCUMENT).expect("the baked document parses");

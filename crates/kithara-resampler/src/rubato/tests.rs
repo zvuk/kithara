@@ -10,7 +10,7 @@ use crate::{
     ResamplerOptions, ResamplerQuality, ResamplerSettings, create_resampler, test_pools::pools,
 };
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn rubato_backend_reports_fixed_ratio_standalone_support() {
     let capabilities = RubatoBackend::new().capabilities();
 
@@ -19,14 +19,14 @@ fn rubato_backend_reports_fixed_ratio_standalone_support() {
     assert!(capabilities.contains(ResamplerCapabilities::STANDALONE));
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn rubato_sinc_keeps_the_explicit_cutoff() {
     let parameters = SincInterpolationParameters::from(ResamplerQuality::High);
 
     assert_eq!(parameters.f_cutoff, Some(0.95));
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn rubato_resamples_borrowed_planar_slices(rubato_stereo: Vec<f32>) {
     let channels = NonZeroUsize::new(2).unwrap_or_else(|| panic!("test channels"));
     let settings = ResamplerSettings::builder()
@@ -65,7 +65,7 @@ fn rubato_resamples_borrowed_planar_slices(rubato_stereo: Vec<f32>) {
     assert!(process.second() > 0);
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn rubato_resamples_nine_channels_without_touching_extra_output(rubato_nine: Vec<f32>) {
     let channels = NonZeroUsize::new(9).unwrap_or_else(|| panic!("test channels"));
     let settings = ResamplerSettings::builder()
@@ -107,7 +107,7 @@ fn rubato_resamples_nine_channels_without_touching_extra_output(rubato_nine: Vec
     assert!(output[channels.get()].iter().all(|sample| *sample == 1.0));
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn rubato_factory_output_has_no_ratio_control_surface() {
     let channels = NonZeroUsize::new(1).unwrap_or_else(|| panic!("test channels"));
     let settings = ResamplerSettings::builder()
@@ -131,7 +131,7 @@ fn rubato_factory_output_has_no_ratio_control_surface() {
     assert!(resampler.control_mut().is_none());
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn rubato_fft_is_selected_by_backend_config() {
     let channels = NonZeroUsize::new(1).unwrap_or_else(|| panic!("test channels"));
     let settings = ResamplerSettings::builder()

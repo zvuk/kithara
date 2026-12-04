@@ -182,7 +182,7 @@ mod tests {
         buf
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn extracts_lame_trim_from_xing_frame() {
         let buf = build_mpeg1_stereo_xing(576, 960);
         let lame = read_lame_trim(&buf).expect("BUG: lame");
@@ -191,7 +191,7 @@ mod tests {
         assert_eq!(lame.sample_rate, 44_100);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn returns_none_when_tag_missing() {
         let buf = vec![0xff, 0xfb, 0x90, 0x00, 0, 0, 0, 0];
         assert!(read_lame_trim(&buf).is_none());

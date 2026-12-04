@@ -643,7 +643,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn packaged_delay_padding_can_extend_playlist_tail() {
         let spec = crate::test_server::HlsFixtureBuilder::new()
             .variant_count(1)

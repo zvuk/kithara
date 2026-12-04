@@ -372,7 +372,7 @@ mod tests {
             write(state, key, WriteValue::Trigger)
         }
 
-        #[kithara::test(native, flash(false))]
+        #[kithara::test(native)]
         fn the_transport_answers_the_writes_it_declares() {
             let mut rig = Rig::offline();
             let (a, b) = (rig.deck("a"), rig.deck("b"));
@@ -418,7 +418,7 @@ mod tests {
             ));
         }
 
-        #[kithara::test(native, flash(false))]
+        #[kithara::test(native)]
         fn a_synced_tempo_fader_sends_nothing() {
             let mut rig = Rig::offline();
             let a = rig.deck("a");
@@ -435,7 +435,7 @@ mod tests {
             assert!(press(state, "deck.tempo.reset@deck=a").is_none());
         }
 
-        #[kithara::test(native, flash(false))]
+        #[kithara::test(native)]
         fn the_wave_window_answers_its_zoom_writes() {
             let mut rig = Rig::offline();
             let state = &mut rig.ui;
@@ -452,7 +452,7 @@ mod tests {
             assert_eq!(zoom(state), Some(0.5));
         }
 
-        #[kithara::test(native, flash(false))]
+        #[kithara::test(native)]
         fn the_mixer_answers_the_writes_it_declares() {
             let mut rig = Rig::offline();
             let a = rig.deck("a");
@@ -506,7 +506,7 @@ mod tests {
             }
         }
 
-        #[kithara::test(native, flash(false))]
+        #[kithara::test(native)]
         fn each_deck_picks_the_quality_its_row_names() {
             let mut rig = Rig::offline();
             let a = rig.deck("a");
@@ -546,7 +546,7 @@ mod tests {
             assert!(press(state, "deck.stream.select_variant@deck=a,variant=0").is_none());
         }
 
-        #[kithara::test(native, flash(false))]
+        #[kithara::test(native)]
         fn the_app_menu_answers_the_writes_it_declares() {
             let mut rig = Rig::offline();
             let state = &mut rig.ui;
@@ -566,7 +566,7 @@ mod tests {
             assert!(!state.ui.cache.modules.is_on("ov"));
         }
 
-        #[kithara::test(native, flash(false))]
+        #[kithara::test(native)]
         fn library_followup_width_writes_stay_with_their_source() {
             let mut rig = Rig::offline();
             rig.send(
@@ -625,7 +625,7 @@ mod tests {
             rig.close().await;
         }
 
-        #[kithara::test(native, tokio, flash(false))]
+        #[kithara::test(native, tokio)]
         async fn a_row_dropped_on_deck_b_loads_onto_deck_b(tone_mp3: String, long_wav: String) {
             with_rig(move |rig| {
                 rig.drop_on("b", &long_wav);
@@ -792,7 +792,7 @@ mod tests {
             .await;
         }
 
-        #[kithara::test(native, tokio, flash(false))]
+        #[kithara::test(native, tokio)]
         async fn the_same_source_dropped_twice_stays_one_entry_and_current(
             tone_mp3: String,
             short_wav: String,

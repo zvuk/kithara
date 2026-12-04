@@ -471,7 +471,7 @@ mod tests {
     /// The Cochlea oracles are seconds of arithmetic. Unsanctioned they are
     /// measured against the poll budget of whatever async test calls them,
     /// which is what failed the matrix on a loaded CI host.
-    #[kithara::test(flash(false))]
+    #[kithara::test]
     async fn cochlea_oracles_are_sanctioned_offline_work(oracle_stem_a: Vec<f32>) {
         let _mode = force_panic_mode();
         let capture = oracle_stem_a;
@@ -492,7 +492,7 @@ mod tests {
         let _ = measure_audio_level("no-block-guard", AudioRole::FinalMix, SOURCE_RATE, capture);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn matched_mix_rejects_global_attenuation_and_each_missing_deck(
         oracle_stem_a: Vec<f32>,
         oracle_stem_b: Vec<f32>,

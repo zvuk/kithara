@@ -668,7 +668,7 @@ mod tests {
         assert!(error.to_string().contains("Nyquist"));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn resolves_packaged_audio_start_frame_on_sine() {
         let spec = HlsSpec {
             packaged_audio: Some(PackagedAudioRequest {

@@ -75,7 +75,7 @@ fn times(model: &BeatGridModel) -> Vec<(i64, f64)> {
 }
 
 /// Detected frames become media seconds here and nowhere else.
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn a_pass_publishes_its_beats_as_media_seconds_on_its_own_grid() {
     let beats: Vec<u64> = (0..4).map(|beat| beat * consts::PERIOD_48).collect();
     let model = grid(&analysis(
@@ -114,7 +114,7 @@ fn tempos(model: &BeatGridModel) -> Vec<f64> {
 /// A detector reads beats on its own frame clock, so a steady track
 /// arrives with gaps a whole detector frame apart; the tempo is the
 /// track's, and the rounding is not.
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn beats_rounded_to_the_detector_clock_state_the_steady_tempo() {
     const DETECTOR_FPS: f64 = 50.0;
     const TEMPO: f64 = 120.02;
@@ -142,7 +142,7 @@ fn beats_rounded_to_the_detector_clock_state_the_steady_tempo() {
 }
 
 /// A tempo the music really changes is not rounding: each side keeps its own.
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 #[case::sixteen(16u64)]
 #[case::sixty_four(64u64)]
 fn a_real_tempo_change_keeps_both_tempos(#[case] count: u64) {
@@ -168,7 +168,7 @@ fn a_real_tempo_change_keeps_both_tempos(#[case] count: u64) {
 
 /// The model carries no sample rate, so two passes over the same music
 /// must agree once their frames are read against their own rates.
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn the_same_music_states_the_same_grid_from_either_source_rate() {
     let at_48: Vec<u64> = (0..4).map(|beat| beat * consts::PERIOD_48).collect();
     let at_44_1: Vec<u64> = (0..4).map(|beat| beat * consts::PERIOD_44_1).collect();
@@ -192,7 +192,7 @@ fn the_same_music_states_the_same_grid_from_either_source_rate() {
 }
 
 /// The gap between two analysed islands costs the grid no beats.
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn islands_keep_the_ordinals_the_music_gives_them() {
     let beats = [
         0,
@@ -223,7 +223,7 @@ fn islands_keep_the_ordinals_the_music_gives_them() {
 /// A track a hair slower than its stated tempo drifts a whole beat off
 /// the stated period within a few minutes; every beat it keeps is still
 /// one beat after the one before it.
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn a_tempo_drifting_from_the_stated_one_keeps_every_beat() {
     let slow = consts::PERIOD_48 + consts::PERIOD_48 / 100;
     let beats: Vec<u64> = (0..100).map(|beat| beat * slow).collect();
@@ -246,7 +246,7 @@ fn a_tempo_drifting_from_the_stated_one_keeps_every_beat() {
     );
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 #[case::stray_marker(1)]
 #[case::offbeat_intro(2)]
 #[case::wrong_detector_tempo(3)]
@@ -327,7 +327,7 @@ fn half_beats(half_beats: impl Iterator<Item = u64>) -> Vec<u64> {
 /// A tracker that slips half a beat onto the off-beats for a phrase and
 /// back names no whole beat there; the music on either side is still one
 /// run of whole beats, counted across the slip.
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn a_phrase_tracked_half_a_beat_off_leaves_the_beats_around_it_counted() {
     let beats = half_beats(
         (0..20)
@@ -348,7 +348,7 @@ fn a_phrase_tracked_half_a_beat_off_leaves_the_beats_around_it_counted() {
 
 /// A stray first marker half a beat before the music names no beat of
 /// it, and does not cost the music its beats.
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn a_stray_first_marker_does_not_cost_the_music_its_beats() {
     let beats = half_beats(std::iter::once(0).chain((1..20).map(|beat| 2 * beat + 1)));
     let model = grid(&analysis(
@@ -368,7 +368,7 @@ fn a_stray_first_marker_does_not_cost_the_music_its_beats() {
 }
 
 /// A pass that does not yet know the length still states what it heard.
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn an_unknown_length_does_not_withhold_the_grid() {
     let model = grid(&analysis(
         consts::RATE_48,
@@ -382,7 +382,7 @@ fn an_unknown_length_does_not_withhold_the_grid() {
     assert_eq!(model.as_raw().beats.len(), 2);
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn a_later_pass_publishes_the_same_grid_as_final() {
     let beats = [0, consts::PERIOD_48];
     let provisional = grid(&analysis(
@@ -411,7 +411,7 @@ fn a_later_pass_publishes_the_same_grid_as_final() {
 
 /// An artifact built entirely by extrapolation reports no tempo, and a
 /// typed refusal is what a caller gets - the waveform is untouched.
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn a_degraded_artifact_states_no_grid() {
     let degraded = artifact_analysis(
         consts::RATE_48,
@@ -426,7 +426,7 @@ fn a_degraded_artifact_states_no_grid() {
     );
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn a_pass_without_a_beat_artifact_states_no_grid() {
     let waveform_only = TrackAnalysis::builder()
         .media_origin(Duration::ZERO)
@@ -446,7 +446,7 @@ fn a_pass_without_a_beat_artifact_states_no_grid() {
 /// A marker too far from a whole beat names none, so the grid leaves it
 /// out rather than guessing an ordinal for it; the markers that do name a
 /// beat follow the fitted line, with a gap where nothing was proved.
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn a_marker_that_names_no_beat_is_left_out_of_the_grid() {
     let model = grid(&analysis(
         consts::RATE_48,
@@ -469,7 +469,7 @@ fn a_marker_that_names_no_beat_is_left_out_of_the_grid() {
     );
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn the_bar_the_downbeats_keep_becomes_the_meter() {
     let beats: Vec<u64> = (0..9).map(|beat| beat * consts::PERIOD_48).collect();
     let model = grid(&analysis(
@@ -492,7 +492,7 @@ fn the_bar_the_downbeats_keep_becomes_the_meter() {
 
 /// A bar line off every beat casts no vote, and the one left measures no
 /// bar: the pass states no bars rather than a phase nothing repeats.
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn one_placed_bar_line_measures_no_bar() {
     let beats: Vec<u64> = (0..5).map(|beat| beat * consts::PERIOD_48).collect();
     let model = grid(&analysis(
@@ -523,7 +523,7 @@ fn downbeat_ordinals(model: &BeatGridModel) -> Vec<i64> {
 
 /// A detector hears a bar line on the wrong beat now and then; the bars
 /// around it outvote it instead of withdrawing the whole grid.
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn a_bar_line_on_the_wrong_beat_is_outvoted() {
     let beats: Vec<u64> = (0..21).map(|beat| beat * consts::PERIOD_48).collect();
     let model = grid(&analysis(
@@ -546,7 +546,7 @@ fn a_bar_line_on_the_wrong_beat_is_outvoted() {
 
 /// A bar the detector skipped is still a bar: the phase the others agree
 /// on states it on the agreed meter.
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn a_bar_the_detector_skipped_is_stated_on_the_agreed_phase() {
     let beats: Vec<u64> = (0..17).map(|beat| beat * consts::PERIOD_48).collect();
     let model = grid(&analysis(
@@ -561,7 +561,7 @@ fn a_bar_the_detector_skipped_is_stated_on_the_agreed_phase() {
 }
 
 /// Bar lines split evenly between two phases prove neither.
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn bar_lines_split_between_two_phases_state_no_bar() {
     let beats: Vec<u64> = (0..15).map(|beat| beat * consts::PERIOD_48).collect();
     let model = grid(&analysis(
@@ -577,7 +577,7 @@ fn bar_lines_split_between_two_phases_state_no_bar() {
 }
 
 /// Extrapolation stops where the media does.
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn a_marker_past_the_stated_length_is_dropped_rather_than_published() {
     let beats: Vec<u64> = (0..4).map(|beat| beat * consts::PERIOD_48).collect();
     let model = grid(&analysis(

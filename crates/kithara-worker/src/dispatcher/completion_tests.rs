@@ -112,7 +112,7 @@ impl Task for JoinSelf {
     }
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn explicit_completion_refuses_self_join_and_keeps_sibling_dispatchers_alive() {
     let worker = Worker::new(WorkerConfig::new());
     let dispatcher = worker.dispatcher(DispatcherConfig::builder().name("self-join").build());
@@ -148,7 +148,7 @@ impl Observer for PanickingObserver {
     }
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn explicit_completion_preserves_the_scheduler_panic_for_later_callers() {
     let worker = Worker::new(WorkerConfig::new());
     let dispatcher = worker.dispatcher(

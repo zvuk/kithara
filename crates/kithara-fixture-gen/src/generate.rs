@@ -1143,7 +1143,7 @@ mod tests {
     }
 
     #[cfg(feature = "remote")]
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn missing_remote_credentials_propagate_unavailability_without_partial_files() {
         child_payload();
         let _ = recorded_test(
@@ -1154,7 +1154,7 @@ mod tests {
     }
 
     #[cfg(feature = "remote")]
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn legacy_drm_bundle_cache_entry_is_not_reused_after_format_bump() {
         child_payload();
         let _ = recorded_test(

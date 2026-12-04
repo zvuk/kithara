@@ -2271,7 +2271,7 @@ mod answered {
         }
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     #[kithara::hang_watchdog]
     fn a_number_written_to_the_tempo_sets_that_tempo() {
         let mut rig = Rig::offline();
@@ -2290,7 +2290,7 @@ mod answered {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     #[kithara::hang_watchdog]
     fn every_write_the_studio_declares_is_answered() {
         let mut declared = BTreeMap::new();
@@ -2396,7 +2396,7 @@ fn a_source_page_gesture_reaches_its_source_through_the_app_dispatch() {
 }
 
 #[cfg(feature = "zvuk")]
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn zvuk_documents_bind_search_and_streaming_to_their_source() {
     let runtime = test_fixture::runtime();
     let config = test_fixture::config(runtime.handle());

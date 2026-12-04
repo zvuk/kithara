@@ -112,7 +112,7 @@ export function captureClockReport(run) {
         fn capture_clock_report(run: &JsValue) -> Result<Option<String>, JsValue>;
     }
 
-    #[kithara::test(wasm, flash(false))]
+    #[kithara::test(wasm)]
     async fn a_browser_clock_report_includes_the_body_wait_without_a_process_id() {
         let wall_started = WallInstant::now();
         let (flash, started) = clock_snapshot(true);
@@ -144,7 +144,7 @@ export function captureClockReport(run) {
         }
     }
 
-    #[kithara::test(wasm, flash(false))]
+    #[kithara::test(wasm)]
     fn browser_clock_measurement_follows_the_build_setting() {
         let measurement = ClockMeasurement::start("browser-opt-in", true);
         let run = Closure::once(move || drop(measurement));

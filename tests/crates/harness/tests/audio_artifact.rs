@@ -22,7 +22,7 @@ fn read(reader: &AssetReader<TestPools>) -> Vec<u8> {
     bytes
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn timeline_svg_preserves_output_and_source_coordinates() {
     let temp = tempdir().expect("temporary artifact directory");
     let set =
@@ -47,7 +47,7 @@ fn timeline_svg_preserves_output_and_source_coordinates() {
     assert!(svg.contains("class=\"event presented\""));
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn timeline_coalesces_adjacent_presented_spans() {
     let mut timeline = ArtifactTimeline::default();
     timeline.span("deck", 0, 128, "presented", "PCM", Some((20, 148)));
@@ -58,7 +58,7 @@ fn timeline_coalesces_adjacent_presented_spans() {
     assert!(timeline.svg().contains("output 0..256, source 20..276"));
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn recording_core_writes_float_wav_through_disk_assets() {
     let temp = tempdir().expect("temporary artifact directory");
     let previous_store = AssetStore::builder(pools())
@@ -137,7 +137,7 @@ fn recording_core_writes_float_wav_through_disk_assets() {
     assert!(temp.path().join("index.jsonl").is_file());
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn recording_core_preserves_payload_across_packet_boundary() {
     let temp = tempdir().expect("temporary artifact directory");
     let set = AudioArtifactSet::new(temp.path(), "packets", 48_000, 1).expect("audio artifact set");

@@ -98,7 +98,7 @@ mod tests {
         .expect("offline AAC-LC encode")
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn the_offline_wrapper_keeps_every_streamed_access_unit(encode_saw_i16: &'static [u8]) {
         let pcm = TestPcm::from_bytes(
             encode_saw_i16.to_vec(),
@@ -121,7 +121,7 @@ mod tests {
         assert_eq!(offline.access_units, streamed);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn offline_track_holds_the_golden_shape(encode_saw_i16: &'static [u8]) {
         let track = encode_offline(&TestPcm::from_bytes(
             encode_saw_i16.to_vec(),

@@ -90,7 +90,7 @@ mod document_tests {
     /// attribute survived generation. `limits`, `max_arena_bytes` and
     /// `screen_cache` are `UiConfigPatch`'s only declared fields, and
     /// `palette` is neither a substring of any of them nor contains one.
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn an_unknown_field_is_rejected_and_named() {
         let error = serde_yaml_ng::from_str::<UiConfigPatch>("palette: dark\n")
             .expect_err("a typo must not be silently ignored");
@@ -102,7 +102,7 @@ mod document_tests {
     /// reachable: registering a kind takes code, not configuration (see the
     /// field's doc comment), so a document value here would type and then be
     /// refused wherever no code registered a matching kind.
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn the_code_owned_custom_kinds_field_is_not_a_document_key() {
         let error = serde_yaml_ng::from_str::<UiConfigPatch>("custom_kinds: [gallery]\n")
             .expect_err("a code-registered set must not be document-settable");
@@ -117,7 +117,7 @@ mod document_tests {
     /// `kithara-app`), so a document value here would type and then be
     /// overwritten before it ever reached a compiled document.
     #[cfg(any(feature = "render", feature = "vello"))]
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn the_built_draw_buffers_field_is_not_a_document_key() {
         let error = serde_yaml_ng::from_str::<UiConfigPatch>("draw_buffers: null\n")
             .expect_err("a built value must not be document-settable");
@@ -125,7 +125,7 @@ mod document_tests {
         assert!(error.to_string().contains("draw_buffers"), "{error}");
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn the_arena_byte_cap_lands_without_moving_the_screen_cache() {
         let patch: UiConfigPatch =
             serde_yaml_ng::from_str("max_arena_bytes: 131072\n").expect("the document types");
@@ -146,7 +146,7 @@ mod document_tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_limits_section_reaches_the_nested_limits_without_moving_max_nodes() {
         let patch: UiConfigPatch =
             serde_yaml_ng::from_str("limits:\n  max_depth: 12\n").expect("the document types");
@@ -166,7 +166,7 @@ mod document_tests {
     /// `max_bytes`, `max_depth` and `max_nodes` are its only declared
     /// fields, and `ceiling` is neither a substring of any of them nor
     /// contains one.
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn an_unknown_limits_field_is_rejected_and_named() {
         let error = serde_yaml_ng::from_str::<LimitsPatch>("ceiling: 4\n")
             .expect_err("a typo must not be silently ignored");
@@ -180,7 +180,7 @@ mod document_tests {
     /// nor contains one. `max_bytes` also names an unrelated `Limits` field
     /// with a 256 `KiB` default rather than this struct's 64 `MiB` one --
     /// picking it here would prove nothing about which struct refused.
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn an_unknown_draw_pool_field_is_rejected_and_named() {
         let error = serde_yaml_ng::from_str::<DrawPoolLimitsPatch>("cushion: 4\n")
             .expect_err("a typo must not be silently ignored");
@@ -193,7 +193,7 @@ mod document_tests {
     /// names `DrawPoolLimits`, not `Limits.max_bytes` (256 `KiB` default) --
     /// this struct's own `max_bytes` default is 64 `MiB`.
     #[cfg(any(feature = "render", feature = "vello"))]
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_draw_pool_limits_document_reaches_the_draw_buffers_a_ui_config_is_built_with() {
         let patch: DrawPoolLimitsPatch =
             serde_yaml_ng::from_str("max_buffers: 4\n").expect("the document types");

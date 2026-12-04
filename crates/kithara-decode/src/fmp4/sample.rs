@@ -286,7 +286,7 @@ mod tests {
         assert_eq!(actual, expected);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn decoder_specific_info_cannot_extend_past_the_es_descriptor() {
         let bytes = [
             0x03, 0x03, 0, 0, 0, 0x04, 0x11, 0x40, 0x15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x05,

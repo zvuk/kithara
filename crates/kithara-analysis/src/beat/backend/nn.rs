@@ -59,7 +59,7 @@ mod tests {
             .build()
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_non_default_beat_config_reaches_the_picker(nn_tone: Vec<f32>) {
         let pcm = nn_tone;
 
@@ -93,7 +93,7 @@ mod tests {
     }
 
     #[cfg(feature = "beat-cuda")]
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     #[ignore = "requires native GPU ONNX Runtime and NVIDIA CUDA/cuDNN"]
     fn the_caller_environment_reaches_cuda_detector_construction(nn_tone: Vec<f32>) {
         let beat = BeatConfig::builder()
