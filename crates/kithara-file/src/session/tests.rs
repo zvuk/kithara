@@ -289,7 +289,7 @@ fn file_source_phase_at_range(
 }
 
 #[kithara::test]
-fn file_source_phase_at_known_end_waits_until_active_commit() {
+fn file_source_phase_at_known_end_is_eof_before_active_commit() {
     let data = b"hello";
     let (res, _writer) = create_active_resource(data);
     let coord = make_coord();
@@ -298,7 +298,32 @@ fn file_source_phase_at_known_end_waits_until_active_commit() {
     coord.set_total_bytes(Some(total));
     let source = make_source(res, coord, bus);
 
-    assert_eq!(source.phase_at(total..total + 1), SourcePhase::Waiting);
+    assert_eq!(source.phase_at(total..total + 1), SourcePhase::Eof);
+}
+
+#[kithara::test(native, timeout(Duration::from_secs(2)))]
+fn file_source_blocking_wait_clamps_a_late_tail_at_known_eof() {
+    let (reader, writer) = create_active_resource(b"head");
+    let coord = make_coord();
+    coord.set_total_bytes(Some(1024));
+    let mut source = make_source(reader, coord, EventBus::new(16));
+    let control = kithara_stream::ReaderControl::new(None);
+    let waiting = control.clone();
+    let landing = kithara_platform::thread::spawn(move || {
+        kithara_test_utils::wait_until_blocking(Duration::from_secs(1), "tail wait", || {
+            waiting.pending_reason().is_some()
+        })
+        .expect("reader enters the blocking wait");
+        writer.write_at(1000, &[1; 24]).expect("tail bytes land");
+        writer
+    });
+    assert_eq!(
+        source
+            .wait_range(1000..66536, None, Some(&control))
+            .expect("tail ready without prefix commit"),
+        WaitOutcome::Ready
+    );
+    let _writer = landing.join().expect("landing thread");
 }
 
 #[kithara::test]

@@ -43,11 +43,15 @@ where
         let end = pos
             .checked_add(chunk_len)
             .ok_or_else(|| Error::other("file download offset overflow"))?;
-        match self.epoch.write_at(pos, chunk).current() {
+        let inner = self.inner.upgrade();
+        let final_len = inner
+            .as_ref()
+            .and_then(|inner| inner.source.coord.total_bytes());
+        match self.epoch.write_at(pos, chunk, final_len).current() {
             Some(Ok(())) => {
                 self.offset.store(end, Ordering::Release);
-                if let Some(inner) = self.inner.upgrade() {
-                    inner.source.coord.set_download_pos(end);
+                if let Some(inner) = inner {
+                    inner.refresh_cached();
                 }
                 Ok(())
             }
@@ -208,9 +212,16 @@ pub(super) fn response_contract(
     end_exclusive: Option<u64>,
 ) -> ResponseContract {
     let range_requested = end_exclusive.is_some() || resume_from > 0;
-    let content_length = headers
+    let Ok(content_length) = headers
         .get("content-length")
-        .and_then(|value| value.parse::<u64>().ok());
+        .map(str::parse::<u64>)
+        .transpose()
+    else {
+        return ResponseContract {
+            invalid: true,
+            total: None,
+        };
+    };
     if let Some(value) = headers.get("content-range") {
         let Some((response_start, response_end, total)) = parse_content_range(value) else {
             return ResponseContract {
@@ -224,9 +235,8 @@ pub(super) fn response_contract(
         let invalid = response_start != resume_from
             || total.is_none_or(|total| response_end >= total)
             || end_exclusive.is_some_and(|requested_end| response_end >= requested_end)
-            || content_length
-                .zip(span)
-                .is_none_or(|(content_length, span)| content_length != span);
+            || span.is_none()
+            || content_length.is_some_and(|content_length| Some(content_length) != span);
         return ResponseContract {
             invalid,
             total: if invalid { None } else { total },

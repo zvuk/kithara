@@ -9,8 +9,9 @@ use kithara_test_utils::kithara;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CachedSpan {
-    /// Contiguous byte prefix from offset zero; projected onto the playhead's
-    /// duration at read time. A zero `total` leaves the published span unchanged.
+    /// Byte endpoint of contiguous cached coverage from the active reader cursor;
+    /// projected onto the playhead's duration at read time. A zero `total` leaves
+    /// the published span unchanged.
     BytePrefix { cached: u64, total: u64 },
     /// Exact cached timeline endpoint, clamped to the playhead's
     /// duration when known.

@@ -13,7 +13,7 @@ use symphonia_core::codecs::audio::AudioCodecParameters;
 use symphonia_core::{
     codecs::CodecParameters,
     errors::Error as SymphoniaError,
-    formats::{FormatReader, SeekMode, SeekTo, TrackType},
+    formats::{FormatReader, SeekMode, SeekTo, TrackType, well_known::FORMAT_ID_MP3},
     units::{Duration as SymphoniaDuration, Time, TimeBase, Timestamp},
 };
 
@@ -35,6 +35,7 @@ pub(crate) struct SymphoniaDemuxer {
     #[cfg(any(feature = "symphonia", feature = "android"))]
     pub(crate) native_params: AudioCodecParameters,
     format_reader: Packets,
+    seek_mode: SeekMode,
     prepared: Option<PreparedPacket>,
     byte_map: Option<Arc<dyn kithara_stream::ByteMap>>,
     /// Live byte cursor of the underlying media source. Populated by
@@ -746,6 +747,11 @@ impl SymphoniaDemuxer {
         let native_params = native_params.clone();
         let format = format_reader.format_info().format;
         let track_info = build_track_info(&track, &native_params, format)?;
+        let seek_mode = if format == FORMAT_ID_MP3 && track_info.duration.is_some() {
+            SeekMode::Coarse
+        } else {
+            SeekMode::Accurate
+        };
         let time_base = track.time_base.ok_or(DecodeError::InvalidData {
             detail: "audio track has no time base",
         })?;
@@ -781,6 +787,7 @@ impl SymphoniaDemuxer {
             byte_pos_handle,
             byte_map,
             format_reader,
+            seek_mode,
             pending_seek: None,
             prepared: None,
         })
@@ -923,7 +930,7 @@ impl Demuxer for SymphoniaDemuxer {
         self.pending_seek = Some(priming);
         match self
             .format_reader
-            .seek(SeekMode::Accurate, seek_to, wait)
+            .seek(self.seek_mode, seek_to, wait)
             .map_err(|e| classify_seek_err(&e))?
         {
             Some(seeked) => {

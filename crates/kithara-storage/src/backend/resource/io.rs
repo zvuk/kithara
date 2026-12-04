@@ -179,6 +179,28 @@ mod tests {
         .expect("open mem must succeed")
     }
 
+    #[kithara::test]
+    fn cached_gap_snapshot_does_not_take_the_reader_wait_gate() {
+        let core = open_mem();
+        core.write_at_inner(8, b"tail").expect("tail bytes");
+        let gate = core.inner.gate.lock();
+        assert_eq!(core.next_gap_inner(8, 16), Some(12..16));
+        assert_eq!(core.next_gap_inner(0, 16), Some(0..8));
+        drop(gate);
+        core.abandon_inner();
+    }
+
+    #[kithara::test]
+    fn cached_gap_snapshot_clamps_commit_and_reopens_the_extent_on_reactivation() {
+        let core = open_mem();
+        core.write_at_inner(0, b"head").expect("head bytes");
+        core.commit_inner(Some(4)).expect("commit");
+        assert_eq!(core.next_gap_inner(0, 16), None);
+        core.reactivate_inner().expect("reactivate");
+        assert_eq!(core.next_gap_inner(0, 16), Some(4..16));
+        core.abandon_inner();
+    }
+
     /// Open a fresh, uncommitted mmap-backed resource at `path` (mode/len at
     /// builder defaults). The caller keeps the backing `TempDir` alive for the
     /// duration of the test.

@@ -2,15 +2,17 @@
 
 use std::fmt;
 
-use dashmap::mapref::entry::Entry;
+use dashmap::mapref::entry::{Entry, OccupiedEntry};
 use kithara_bufpool::HasPool;
 use kithara_platform::sync::Arc;
 use kithara_storage::StorageResult;
 
-use super::{SessionPhase, WriterIdentity};
+use super::{PendingResource, SessionPhase, WriterIdentity};
 use crate::{
     error::{AssetsError, AssetsResult},
-    resource::WriteSide,
+    layout::ResourceKey,
+    resource::{ReadSide, WriteSide},
+    store::AssetWriter,
 };
 
 /// Result of an epoch-scoped writer operation.
@@ -83,6 +85,19 @@ where
         };
         drop(state);
 
+        WriterOutcome::Current(
+            self.commit_writer(occupied, writer, final_len)
+                .map_err(AssetsError::from),
+        )
+    }
+
+    fn commit_writer(
+        &self,
+        occupied: OccupiedEntry<'_, ResourceKey, Arc<PendingResource<S>>>,
+        writer: AssetWriter<S>,
+        final_len: Option<u64>,
+    ) -> StorageResult<()> {
+        let session = &self.identity.session;
         match writer.commit(final_len) {
             Ok(reader) => {
                 let (old_reader, wakers) = {
@@ -97,10 +112,10 @@ where
                 for waker in wakers {
                     waker.wake();
                 }
-                WriterOutcome::Current(Ok(()))
+                Ok(())
             }
             Err(error) => {
-                let primary = AssetsError::from(error);
+                let primary = error;
                 let (old_reader, wakers) = {
                     let mut state = session.slot.state.lock();
                     (state.reader.take(), state.terminal_wakers())
@@ -125,7 +140,7 @@ where
                 for waker in wakers {
                     waker.wake();
                 }
-                WriterOutcome::Current(Err(primary))
+                Err(primary)
             }
         }
     }
@@ -234,12 +249,26 @@ where
         WriterOutcome::Current(cleanup)
     }
 
-    /// Write through the canonical writer when this epoch is current.
-    pub fn write_at(&self, offset: u64, data: &[u8]) -> WriterOutcome<StorageResult<()>> {
-        if !self.current_entry() {
+    /// Write through the current epoch and commit complete extents before notifying readers.
+    ///
+    /// `final_len` is the validated resource extent; `None` leaves completion to the producer.
+    ///
+    /// # Panics
+    /// Panics if an active session loses its canonical writer.
+    pub fn write_at(
+        &self,
+        offset: u64,
+        data: &[u8],
+        final_len: Option<u64>,
+    ) -> WriterOutcome<StorageResult<()>> {
+        let session = &self.identity.session;
+        let Entry::Occupied(occupied) = session.inner.slots.entry(session.key.clone()) else {
+            return WriterOutcome::Stale;
+        };
+        if !Arc::ptr_eq(occupied.get(), &session.slot) {
             return WriterOutcome::Stale;
         }
-        let state = self.identity.session.slot.state.lock();
+        let mut state = session.slot.state.lock();
         if !state.is_current_writer(&self.identity.claim) {
             return WriterOutcome::Stale;
         }
@@ -247,11 +276,28 @@ where
             return WriterOutcome::Stale;
         };
         let result = writer.write_at(offset, data);
+        if result.is_ok()
+            && final_len.is_some_and(|len| {
+                state
+                    .reader
+                    .as_ref()
+                    .is_some_and(|reader| reader.contains_range(0..len))
+            })
+        {
+            state.phase = SessionPhase::Finishing;
+            state.writer_claim = None;
+            let Some(writer) = state.writer.take() else {
+                panic!("BUG: active pending resource lost its writer");
+            };
+            drop(state);
+            return WriterOutcome::Current(self.commit_writer(occupied, writer, final_len));
+        }
         let wakers = result
             .as_ref()
             .ok()
             .map_or_else(Default::default, |()| state.reader_wakers());
         drop(state);
+        drop(occupied);
         for waker in wakers {
             waker.wake();
         }

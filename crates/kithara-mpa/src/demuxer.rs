@@ -5,7 +5,10 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use std::io::{ErrorKind, Seek, SeekFrom};
+use std::{
+    io::{ErrorKind, Seek, SeekFrom},
+    ops::Range,
+};
 
 use num_traits::ToPrimitive;
 use symphonia_core::{
@@ -25,7 +28,9 @@ use tracing::{debug, info, warn};
 use crate::{
     common::{FrameHeader, MpegLayer},
     consts, header,
-    tags::{is_maybe_info_tag, is_maybe_vbri_tag, try_read_info_tag, try_read_vbri_tag},
+    tags::{
+        XingInfoTag, is_maybe_info_tag, is_maybe_vbri_tag, try_read_info_tag, try_read_vbri_tag,
+    },
 };
 
 /// MPEG1 and MPEG2 audio elementary stream reader.
@@ -41,6 +46,72 @@ pub struct MpaReader<'s> {
     tracks: Vec<Track>,
     first_packet_pos: u64,
     pending_seek: Option<PendingSeek>,
+    seek_index: Option<MpegSeekIndex>,
+}
+
+struct MpegSeekIndex {
+    start: u64,
+    len: u64,
+    toc: Option<[u8; consts::XING_LAYOUT_TOC_LEN]>,
+}
+
+impl MpegSeekIndex {
+    fn new(header_range: Range<u64>, tag: &XingInfoTag) -> Option<Self> {
+        let len = u64::from(tag.num_bytes.filter(|bytes| *bytes > 0)?);
+        if tag.is_cbr || tag.toc.is_none() {
+            return Some(Self {
+                start: header_range.end,
+                len: len
+                    .checked_sub(header_range.end.checked_sub(header_range.start)?)
+                    .filter(|len| *len > 0)?,
+                toc: None,
+            });
+        }
+        let toc = tag.toc?;
+        if !toc.windows(2).all(|pair| pair[0] <= pair[1]) {
+            return None;
+        }
+        Some(Self {
+            start: header_range.start,
+            len,
+            toc: Some(toc),
+        })
+    }
+
+    fn byte_at(&self, elapsed: u128, duration: u128) -> u64 {
+        let Some(toc) = &self.toc else {
+            let offset = elapsed * u128::from(self.len) / duration;
+            return self
+                .start
+                .saturating_add(u64::try_from(offset).unwrap_or(self.len));
+        };
+        let scaled = elapsed * 100;
+        let index = usize::try_from(scaled / duration).unwrap_or(99).min(99);
+        let remainder = scaled - index as u128 * duration;
+        let low = u128::from(toc[index]);
+        let high = toc.get(index + 1).map_or(256, |value| u128::from(*value));
+        let offset =
+            (low * duration + (high - low) * remainder) * u128::from(self.len) / (256 * duration);
+        self.start
+            .saturating_add(u64::try_from(offset).unwrap_or(self.len))
+    }
+
+    fn elapsed_at(&self, byte: u64, duration: u128) -> u128 {
+        let offset = u128::from(byte.saturating_sub(self.start).min(self.len));
+        let Some(toc) = &self.toc else {
+            return offset * duration / u128::from(self.len);
+        };
+        let scaled = offset * 256;
+        let len = u128::from(self.len);
+        let index = toc
+            .partition_point(|value| u128::from(*value) * len <= scaled)
+            .saturating_sub(1)
+            .min(99);
+        let low = u128::from(toc[index]) * len;
+        let high = toc.get(index + 1).map_or(256, |value| u128::from(*value)) * len;
+        let remainder = scaled.saturating_sub(low) * duration / (high - low).max(1);
+        (index as u128 * duration + remainder) / 100
+    }
 }
 
 impl Scoreable for MpaReader<'_> {
@@ -255,12 +326,12 @@ impl<'s> MpaReader<'s> {
         packet_buf: &mut [u8],
     ) -> Result<()> {
         let audio_byte_len = match self.reader.byte_len() {
-            Some(byte_len) => u128::from(byte_len - self.first_packet_pos),
-            None => return seek_error(SeekErrorKind::Unseekable),
+            Some(byte_len) if byte_len > self.first_packet_pos => byte_len - self.first_packet_pos,
+            _ => return seek_error(SeekErrorKind::Unseekable),
         };
 
         let max_ts = match max_ts {
-            Some(max_ts) if max_ts >= min_ts => max_ts,
+            Some(max_ts) if max_ts > min_ts => max_ts,
             _ => return seek_error(SeekErrorKind::Unseekable),
         };
 
@@ -269,31 +340,36 @@ impl<'s> MpaReader<'s> {
 
         let total_dur = u128::from(max_ts.abs_delta(min_ts).get());
 
-        let seek_pos_rel =
-            (u128::from(required_ts.abs_delta(min_ts).get()) * audio_byte_len) / total_dur;
-
-        let seek_pos = (seek_pos_rel + u128::from(self.first_packet_pos))
-            .saturating_sub(consts::MAX_MPEG_FRAME_SIZE as u128);
-
-        self.reader.seek(SeekFrom::Start(
-            seek_pos
-                .try_into()
-                .map_err(|_| Error::SeekError(SeekErrorKind::OutOfRange))?,
-        ))?;
+        let linear_index = MpegSeekIndex {
+            start: self.first_packet_pos,
+            len: audio_byte_len,
+            toc: None,
+        };
+        let index = self.seek_index.as_ref().unwrap_or(&linear_index);
+        let elapsed = u128::from(required_ts.abs_delta(min_ts).get());
+        let estimate = index.byte_at(elapsed, total_dur);
+        let seek_pos = estimate
+            .saturating_sub(consts::MAX_MPEG_FRAME_SIZE as u64)
+            .max(self.first_packet_pos);
+        self.reader.seek(SeekFrom::Start(seek_pos))?;
+        if seek_pos == self.first_packet_pos {
+            self.next_packet_ts = min_ts;
+            return Ok(());
+        }
 
         let header = read_mpeg_frame_strict_into(&mut self.reader, packet_buf)?;
 
-        let audio_byte_pos = u128::from(self.reader.pos() - self.first_packet_pos);
-
+        let index = self.seek_index.as_ref().unwrap_or(&linear_index);
+        let elapsed = index.elapsed_at(self.reader.pos(), total_dur);
         let dur_to_pkt = Duration::from(
-            u64::try_from((audio_byte_pos * total_dur) / audio_byte_len)
-                .map_err(|_| Error::SeekError(SeekErrorKind::OutOfRange))?,
+            u64::try_from(elapsed).map_err(|_| Error::SeekError(SeekErrorKind::OutOfRange))?,
         );
 
         let pkt_dur = header.duration();
 
         let aligned = dur_to_pkt
-            .align_down(pkt_dur)
+            .checked_add(Duration::from(pkt_dur.get() / 2))
+            .and_then(|duration| duration.align_down(pkt_dur))
             .ok_or(Error::SeekError(SeekErrorKind::OutOfRange))?;
         self.next_packet_ts = min_ts.checked_add(aligned).unwrap_or(max_ts);
 
@@ -510,7 +586,9 @@ impl<'s> MpaReader<'s> {
 
         track.with_codec_params(CodecParameters::Audio(codec_params));
 
+        let mut seek_index = None;
         if let Some(info_tag) = try_read_info_tag(packet, &header) {
+            seek_index = MpegSeekIndex::new(mss.pos() - packet.len() as u64..mss.pos(), &info_tag);
             if let Some(lame_tag) = info_tag.lame {
                 track
                     .with_delay(lame_tag.enc_delay)
@@ -568,6 +646,7 @@ impl<'s> MpaReader<'s> {
             first_packet_pos,
             next_packet_ts,
             pending_seek: None,
+            seek_index,
             reader: mss,
             media_info: MediaInfo::from_track(&track),
             tracks: vec![track],
