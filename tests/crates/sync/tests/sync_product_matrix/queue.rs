@@ -1,6 +1,10 @@
 #![cfg(not(target_os = "android"))]
 
-use std::{collections::BTreeMap, ops::Range};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+    ops::Range,
+};
 
 use kithara::{
     events::TrackId,
@@ -14,12 +18,13 @@ use kithara::{
     signal::{AudioChunkInfo, SegmentId, SourceSpan},
     warp::{Beat, BeatGrid, BeatGridQuery, BeatGridSnapshot, MapPoint, MapPosition, Pitch},
 };
-use kithara_command::{Seq, When};
+use kithara_command::{Rejection, Seq, When, mailbox};
 use kithara_integration_tests::{
     audio_artifact::{AudioArtifactTap, artifact_label},
     offline::linked::{LinkCapture, LinkReceiptOrigin, LinkVerdict},
 };
 use kithara_render::bridge::{Fade, FadeDir, Slot, SlotSnapshot, SlotState};
+use kithara_test_fixtures::reference::{AudioReference, AudioReferenceHeader};
 use kithara_test_utils::tracing;
 
 use super::{
@@ -157,10 +162,12 @@ struct Voice {
 }
 
 impl Voice {
-    fn native_reference(&self) -> kithara_integration_tests::pcm_oracle::Audio {
+    fn native_reference(&self, range: Range<u64>) -> AudioReference {
         let started = WallInstant::now();
-        let fixture = kithara_integration_tests::pcm_oracle::prepared_native(&self.asset)
-            .expect("independent native PCM of this named musical fixture");
+        let fixture = kithara_test_fixtures::reference::audio_range(&self.asset, |header| {
+            native_reference_range(header, range)
+        })
+        .expect("independent native PCM of this named musical fixture");
         let reference_secs = started.elapsed().as_secs_f64();
         let reference_bytes = fixture.samples.len() * size_of::<f32>();
         assert_eq!(
@@ -170,8 +177,11 @@ impl Voice {
         );
         if self.kind == MusicCase::Natural {
             assert_eq!(
-                fixture.samples.len() / 2,
-                RATE as usize * 12,
+                fixture
+                    .presentation_frames
+                    .expect("exact native presentation")
+                    .get(),
+                u64::from(RATE) * 12,
                 "the fixed fixture is twelve seconds of stereo music"
             );
         }
@@ -180,6 +190,48 @@ impl Voice {
             reference_secs, reference_bytes);
         fixture
     }
+}
+
+fn native_reference_range(
+    header: AudioReferenceHeader,
+    range: Range<u64>,
+) -> io::Result<Range<u64>> {
+    let end = header
+        .presentation_frames
+        .ok_or_else(|| io::Error::other("reference has no exact native presentation"))?;
+    if end.get() > header.total_frames {
+        return Err(io::Error::other("native reference payload is truncated"));
+    }
+    if range.end > end.get() {
+        return Err(io::Error::other(
+            "native reference range exceeds its presentation",
+        ));
+    }
+    Ok(range)
+}
+
+#[kithara::test(native)]
+fn native_reference_range_rejects_encoder_padding_after_presentation() {
+    let reference = AudioReference {
+        samples: (0..24_u8).map(|sample| f32::from(sample) * 0.125).collect(),
+        sample_rate: RATE,
+        channels: 2,
+        presentation_frames: std::num::NonZeroU64::new(10),
+    };
+    let bytes = Vec::try_from(&reference).expect("valid padded native reference");
+    let read = |range| {
+        AudioReference::from_reader_range(&mut io::Cursor::new(&bytes), |header| {
+            assert_eq!(header.total_frames, 12);
+            native_reference_range(header, range)
+        })
+    };
+    let selected = read(4..10).expect("the final presentation frame is admitted");
+    assert_eq!(selected.samples, reference.samples[8..20]);
+    assert_eq!(selected.presentation_frames, reference.presentation_frames);
+    assert!(
+        read(4..11).is_err(),
+        "encoder padding is not native presentation"
+    );
 }
 
 struct Interval {
@@ -487,7 +539,6 @@ fn voice_intervals(
     consumed: &Capture,
     bounded_end: Option<(TrackId, SessionFrame)>,
 ) -> Vec<Interval> {
-    let fixture = voice.native_reference();
     let mut result = Vec::new();
     let &(_, slot, start, _) = capture
         .starts
@@ -550,6 +601,10 @@ fn voice_intervals(
         .expect("first actual source span origin");
     let mut recording = voice.decoded.lock();
     let decoded = recording.view();
+    let fixture_range = decoded
+        .fixture_range(identity)
+        .expect("captured fixture range");
+    let fixture = voice.native_reference(fixture_range.clone());
     let physical_basis = decoded.physical_basis_lookup(identity);
     let (initial_origin, initial_basis) = physical_basis(initial_raw)
         .unwrap_or_else(|error| panic!("item {:?}: {error}", voice.item));
@@ -575,7 +630,7 @@ fn voice_intervals(
         "UNSUPPORTED_ORACLE_WITNESS: first no-keylock quantum exceeds the guaranteed residency capacity"
     );
     let physical_domain = decoded
-        .fixture_domain(first_info, &fixture, origin)
+        .fixture_domain(first_info, &fixture, fixture_range.start, origin)
         .unwrap_or_else(|error| panic!("named source {:?}: {error}", voice.item));
     let slices = consumed
         .covered(frame(start)..end)
@@ -912,6 +967,104 @@ fn reference(
     expected
 }
 
+#[derive(Default)]
+struct LaneOutcomes {
+    recorded: usize,
+    answered: BTreeSet<(TrackId, Seq)>,
+}
+
+impl LaneOutcomes {
+    fn observe(&mut self, observation: &LinkObservation) {
+        assert!(
+            observation.placement_receipts.len() >= self.recorded,
+            "Lane receipt history is append-only"
+        );
+        for (item, origin, receipt) in &observation.placement_receipts[self.recorded..] {
+            if *origin == LinkReceiptOrigin::Lane {
+                let seq = match receipt {
+                    kithara::play::Settled::Applied { seq, .. }
+                    | kithara::play::Settled::Rejected { seq, .. } => *seq,
+                    kithara::play::Settled::Pending => continue,
+                };
+                self.answered.insert((*item, seq));
+            }
+        }
+        self.recorded = observation.placement_receipts.len();
+    }
+    fn settled(&mut self, o: &LinkObservation, now: SessionFrame) -> bool {
+        self.observe(o);
+        cue_preparations_settled(o)
+            && o.speeds.iter().all(|speed| {
+                !matches!(
+                    speed.before.status,
+                    kithara::play::TrackStatus::Playing { .. }
+                ) || matches!(speed.at, When::At(at) if at > now)
+                    || self.answered.contains(&(speed.item, speed.seq))
+                    || native_end_precludes_speed(o.capture.as_ref(), speed.item, speed.at)
+            })
+    }
+}
+
+#[kithara::test(native)]
+fn lane_outcome_index_retains_origin_and_item_custody_as_history_grows() {
+    let (posts, _owner) = mailbox::<(), ()>();
+    let first = posts.post(()).expect("first sequence").seq();
+    let second = posts.post(()).expect("second sequence").seq();
+    let item = TrackId::from(1);
+    let other = TrackId::from(2);
+    let mut observation = LinkObservation::default();
+    let mut outcomes = LaneOutcomes::default();
+    observation.placement_receipts.push((
+        item,
+        LinkReceiptOrigin::Deck,
+        kithara::play::Settled::Applied {
+            seq: first,
+            at: SessionFrame::new(0),
+        },
+    ));
+    observation.placement_receipts.push((
+        item,
+        LinkReceiptOrigin::Lane,
+        kithara::play::Settled::Pending,
+    ));
+    outcomes.observe(&observation);
+    assert!(outcomes.answered.is_empty());
+    observation.placement_receipts.push((
+        item,
+        LinkReceiptOrigin::Lane,
+        kithara::play::Settled::Applied {
+            seq: first,
+            at: SessionFrame::new(0),
+        },
+    ));
+    outcomes.observe(&observation);
+    assert!(outcomes.answered.contains(&(item, first)));
+    assert!(!outcomes.answered.contains(&(other, first)));
+    assert!(!outcomes.answered.contains(&(item, second)));
+    observation.placement_receipts.push((
+        item,
+        LinkReceiptOrigin::Lane,
+        kithara::play::Settled::Rejected {
+            seq: second,
+            reason: Rejection::Stale,
+        },
+    ));
+    observation.placement_receipts.push((
+        other,
+        LinkReceiptOrigin::Lane,
+        kithara::play::Settled::Applied {
+            seq: first,
+            at: SessionFrame::new(0),
+        },
+    ));
+    outcomes.observe(&observation);
+    outcomes.observe(&observation);
+    assert!(outcomes.answered.contains(&(item, second)));
+    assert!(outcomes.answered.contains(&(other, first)));
+    assert_eq!(outcomes.answered.len(), 3);
+    assert_eq!(outcomes.recorded, observation.placement_receipts.len());
+}
+
 struct QueueMusic {
     kind: MusicCase,
     forward_oracle: bool,
@@ -1011,7 +1164,7 @@ fn a_pending_cue_allows_the_consumer_turn_that_releases_its_producer() {
     let _trace = usdt_trace::scope();
     let item = TrackId::allocate();
     let other = TrackId::allocate();
-    let (posts, _mailbox) = kithara_command::mailbox::<(), ()>();
+    let (posts, _mailbox) = mailbox::<(), ()>();
     let initial = posts.post(()).expect("initial cue").seq();
     let replacement = posts.post(()).expect("replacement cue").seq();
     let old_segment = SegmentId::FIRST;
@@ -1390,6 +1543,15 @@ impl QueueMusic {
         let mut playing = false;
         let mut postroll = None;
         let mut next_beat = None;
+        let mut lane_outcomes = LaneOutcomes::default();
+        let control = self.deck.control().clone();
+        let mut grid = self
+            .host
+            .with(move |host| {
+                control.tick().expect("normal app Queue tick");
+                host.snapshot()
+            })
+            .await;
         loop {
             let (starts, first_start) = self.deck.observe(|o| {
                 let capture = o.capture.as_ref().expect("capture");
@@ -1416,14 +1578,6 @@ impl QueueMusic {
                 elapsed <= max_frames,
                 "the fixed Queue scenario must finish within its declared frame bound"
             );
-            let control = self.deck.control().clone();
-            let grid = self
-                .host
-                .with(move |host| {
-                    control.tick().expect("normal app Queue tick");
-                    host.snapshot()
-                })
-                .await;
             let now = SessionFrame::new(i64::try_from(self.host.position()).expect("Host frame"));
             self.deck.observe(|o| {
                 let capture = o.capture.as_ref().expect("typed capture");
@@ -1464,7 +1618,7 @@ impl QueueMusic {
             {
                 data.selected_items.push(current.id);
             }
-            let snapshot = self.settled_snapshot().await;
+            let snapshot = self.settled_snapshot(&mut lane_outcomes).await;
             let consumed: Vec<_> = snapshot
                 .iter()
                 .map(|(track, slot)| (track.track.item, *slot))
@@ -1519,7 +1673,7 @@ impl QueueMusic {
             }
             let (frames, boundary) = pull_frames(&consumed, &grid, now);
             let render_started = WallInstant::now();
-            self.render_block(frames, &mut data).await;
+            let (_, next_grid) = self.render_block(frames, &mut data).await;
             render_time += render_started.elapsed();
             if next_beat == Some(frame(now))
                 && snapshot.iter().any(|(_, slot)| {
@@ -1529,11 +1683,12 @@ impl QueueMusic {
                         })
                 })
             {
-                let copied = self.settled_snapshot().await;
+                let copied = self.settled_snapshot(&mut lane_outcomes).await;
                 let law_started = WallInstant::now();
                 self.inspect_bindings(&snapshot, &grid, (now, true), Some(&copied), &mut data);
                 law_time += law_started.elapsed();
             }
+            grid = next_grid;
             next_beat = Some(boundary);
             hang_reset!();
         }
@@ -1792,28 +1947,24 @@ impl QueueMusic {
         }
     }
 
-    async fn settled_snapshot(&self) -> Vec<(LinkedSnapshot<TrackSnapshot>, SlotSnapshot)> {
+    async fn settled_snapshot(
+        &self,
+        outcomes: &mut LaneOutcomes,
+    ) -> Vec<(LinkedSnapshot<TrackSnapshot>, SlotSnapshot)> {
         let position = self.host.position();
         let now = SessionFrame::new(i64::try_from(position).expect("Host frame"));
-        self.deck.read_snapshot().await;
-        kithara_test_utils::wait_until(Duration::from_secs(5), "Queue Lane outcomes", || {
-            let settled = self.deck.observe(|o| {
-                cue_preparations_settled(o) && o.speeds.iter().all(|speed| {
-                    !matches!(
-                        speed.before.status,
-                        kithara::play::TrackStatus::Playing { .. }
-                    ) || matches!(speed.at, When::At(at) if at > now)
-                        || o.placement_receipts.iter().any(|(item, origin, receipt)| {
-                            *item == speed.item
-                                && *origin == LinkReceiptOrigin::Lane
-                                && matches!(receipt,
-                                    kithara::play::Settled::Applied { seq, .. }
-                                    | kithara::play::Settled::Rejected { seq, .. }
-                                    if *seq == speed.seq)
-                        })
-                        || native_end_precludes_speed(o.capture.as_ref(), speed.item, speed.at)
-                })
-            });
+        let mut on_owner = std::mem::take(outcomes);
+        let (updated, mut snapshot, settled) = self
+            .deck
+            .read_snapshot_with(move |o, snapshot| {
+                let settled = on_owner.settled(o, now);
+                (on_owner, snapshot, settled)
+            })
+            .await;
+        *outcomes = updated;
+        if !settled {
+            kithara_test_utils::wait_until(Duration::from_secs(5), "Queue Lane outcomes", || {
+            let settled = self.deck.observe(|o| outcomes.settled(o, now));
             if !settled {
                 drop(
                     self.deck
@@ -1853,12 +2004,13 @@ impl QueueMusic {
                 "due Lane commands must settle before checking the consumed boundary: {error}; {state}"
             );
         });
+            snapshot = self.deck.read_snapshot().await;
+        }
         assert_eq!(
             self.host.position(),
             position,
             "Lane settlement renders no PCM"
         );
-        let snapshot = self.deck.read_snapshot().await;
         self.deck.observe(|observation| {
             assert!(
                 cue_preparations_settled(observation),
@@ -2029,8 +2181,19 @@ impl QueueMusic {
         }
     }
 
-    async fn render_block(&mut self, frames: usize, data: &mut CapturedMusic) -> Instant {
-        let (started, output) = self.host.render_timed(frames).await;
+    async fn render_block(
+        &mut self,
+        frames: usize,
+        data: &mut CapturedMusic,
+    ) -> (Instant, BeatGridSnapshot) {
+        let control = self.deck.control().clone();
+        let (started, output, grid) = self
+            .host
+            .render_timed(frames, move |host| {
+                control.tick().expect("normal app Queue tick");
+                host.snapshot()
+            })
+            .await;
         let block = self.master.drain();
         assert_eq!(self.master.drops(), 0, "Master tap retains every sample");
         assert_eq!(block.len(), frames * 2, "actual Master frame count");
@@ -2048,7 +2211,7 @@ impl QueueMusic {
         }
         data.output.extend(output);
         data.pcm.extend(block);
-        started
+        (started, grid)
     }
 
     fn publish(
@@ -3763,7 +3926,7 @@ async fn queued_music_render_reports_its_engine_callback_start() {
         waiting.await.expect("owner entered the queued operation");
     }
     let mut data = CapturedMusic::default();
-    let (started, ()) =
+    let ((started, _), ()) =
         kithara::platform::tokio::join!(case.render_block(BLOCK, &mut data), async {
             time::sleep(Duration::from_millis(100)).await;
             release.send(()).expect("owner waits for release");

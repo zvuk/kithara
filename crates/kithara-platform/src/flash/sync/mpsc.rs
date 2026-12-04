@@ -81,13 +81,16 @@ impl<T> Clone for Sender<T> {
 }
 
 impl<T> Drop for Sender<T> {
-    /// Takes the queue lock before notifying on the last sender's drop, serializing with a receiver
-    /// registering its waiter under the same lock so the disconnect is never missed.
+    /// Disconnect wakes registered receivers. A queued value has already
+    /// notified the sole waiter, so it needs no second wake.
     fn drop(&mut self) {
         if self.0.senders.fetch_sub(1, Ordering::AcqRel) == 1 {
             let guard = self.0.queue.lock();
-            self.0.cv.notify_all();
+            let notify = guard.waiters > 1 || (guard.waiters == 1 && guard.items.is_empty());
             drop(guard);
+            if notify {
+                self.0.cv.notify_all();
+            }
         }
     }
 }
@@ -191,9 +194,62 @@ impl<T> Drop for Receiver<T> {
 
 #[cfg(test)]
 mod tests {
-    use kithara_test_utils::kithara;
+    use kithara_test_utils::{kithara, test::wall_sleep};
 
-    use super::{TryRecvError, channel};
+    use super::{Sender, TryRecvError, channel};
+    use crate::{
+        sync::Arc,
+        thread::spawn_named,
+        time::{Duration, WallInstant},
+    };
+
+    fn wait_for_receivers<T>(sender: &Sender<T>, count: usize) {
+        let deadline = WallInstant::now() + Duration::from_secs(1);
+        while sender.0.queue.lock().waiters != count {
+            assert!(
+                WallInstant::now() < deadline,
+                "receivers must register before disconnect"
+            );
+            wall_sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[kithara::test(timeout(Duration::from_secs(2)))]
+    fn last_sender_disconnect_wakes_a_registered_receiver() {
+        let (sender, receiver) = channel::<u8>();
+        let joined = spawn_named("mpsc-disconnect", move || receiver.recv());
+        wait_for_receivers(&sender, 1);
+        drop(sender);
+        assert!(joined.join().expect("receiver exits").is_err());
+    }
+
+    #[kithara::test(timeout(Duration::from_secs(2)))]
+    fn queued_value_precedes_disconnect_for_a_registered_receiver() {
+        let (sender, receiver) = channel();
+        let joined = spawn_named("mpsc-last-value", move || receiver.recv());
+        wait_for_receivers(&sender, 1);
+        sender.send(7).expect("send last value");
+        drop(sender);
+        assert_eq!(joined.join().expect("receiver exits"), Ok(7));
+    }
+
+    #[kithara::test(timeout(Duration::from_secs(2)))]
+    fn last_sender_disconnect_wakes_every_registered_receiver() {
+        let (sender, receiver) = channel::<u8>();
+        let receiver = Arc::new(receiver);
+        let mut joined = Vec::new();
+        for _ in 0..2 {
+            let receiver = Arc::clone(&receiver);
+            joined.push(spawn_named("mpsc-multiple-disconnect", move || {
+                receiver.recv()
+            }));
+        }
+        wait_for_receivers(&sender, 2);
+        drop(sender);
+        for joined in joined {
+            assert!(joined.join().expect("receiver exits").is_err());
+        }
+    }
 
     #[kithara::test]
     fn dropping_receiver_drops_queued_messages() {

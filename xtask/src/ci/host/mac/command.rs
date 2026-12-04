@@ -349,6 +349,7 @@ mod tests {
 
         let stable = config.pins.stable_toolchain.as_str();
         let stable_triple = format!("{stable}-aarch64-apple-darwin");
+        let nightly_triple = format!("{}-aarch64-apple-darwin", config.pins.nightly_toolchain);
         let components = consts::MAC_STABLE_COMPONENTS
             .iter()
             .map(|(_, prefix)| {
@@ -374,7 +375,7 @@ mod tests {
             )
             .with_reply(
                 &["rustup", "toolchain", "list"],
-                &format!("{stable_triple} (default)\n"),
+                &format!("{stable_triple} (default)\n{nightly_triple}\n"),
             )
             .with_reply(&["rustup", "component", "list"], &components)
             .with_reply(&["rustup", "target", "list"], &targets);
@@ -485,6 +486,7 @@ mod tests {
 
         let stable = config.pins.stable_toolchain.as_str();
         let stable_triple = format!("{stable}-aarch64-apple-darwin");
+        let nightly_triple = format!("{}-aarch64-apple-darwin", config.pins.nightly_toolchain);
         let components = consts::MAC_STABLE_COMPONENTS
             .iter()
             .map(|(_, prefix)| {
@@ -517,7 +519,7 @@ mod tests {
                 )
                 .with_reply(
                     &["rustup", "toolchain", "list"],
-                    &format!("{stable_triple} (default)\n"),
+                    &format!("{stable_triple} (default)\n{nightly_triple}\n"),
                 )
                 .with_reply(&["rustup", "component", "list"], &components)
                 .with_reply(&["rustup", "target", "list"], &targets_missing_android)
@@ -592,6 +594,7 @@ mod tests {
     fn matching_rustup_recording(config: &CiConfig) -> crate::ci::process::Recording {
         let stable = config.pins.stable_toolchain.as_str();
         let stable_triple = format!("{stable}-aarch64-apple-darwin");
+        let nightly_triple = format!("{}-aarch64-apple-darwin", config.pins.nightly_toolchain);
         let components = consts::MAC_STABLE_COMPONENTS
             .iter()
             .map(|(_, prefix)| {
@@ -613,7 +616,7 @@ mod tests {
             )
             .with_reply(
                 &["rustup", "toolchain", "list"],
-                &format!("{stable_triple} (default)\n"),
+                &format!("{stable_triple} (default)\n{nightly_triple}\n"),
             )
             .with_reply(&["rustup", "component", "list"], &components)
             .with_reply(&["rustup", "target", "list"], &targets)
@@ -771,6 +774,7 @@ mod tests {
         fs::write(&shared_binary, b"previous-binary").unwrap();
 
         let stable_triple = format!("{}-aarch64-apple-darwin", config.pins.stable_toolchain);
+        let nightly_triple = format!("{}-aarch64-apple-darwin", config.pins.nightly_toolchain);
         let components = consts::MAC_STABLE_COMPONENTS
             .iter()
             .map(|(_, prefix)| {
@@ -798,7 +802,7 @@ mod tests {
             &format!(
                 "#!/bin/sh\ncase \"$1\" in\n\
                  default) printf '%s (default)\\n' '{stable_triple}' ;;\n\
-                 toolchain) printf '%s (default)\\n' '{stable_triple}' ;;\n\
+                 toolchain) printf '%s (default)\\n%s\\n' '{stable_triple}' '{nightly_triple}' ;;\n\
                  component) printf '%s\\n' '{components}' ;;\n\
                  target) printf '%s\\n' '{targets}' ;;\n\
                  esac\n"

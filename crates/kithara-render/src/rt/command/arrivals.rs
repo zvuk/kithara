@@ -268,11 +268,7 @@ impl Deck {
                     *entry = Some(*segment);
                 }
                 DeckPart::Replace { slot, segment, .. } => {
-                    let Some(entry) = self
-                        .held
-                        .get_mut(slot.index())
-                        .filter(|entry| entry.is_some())
-                    else {
+                    let Some(entry) = self.held.get_mut(slot.index()) else {
                         return Err(DeckRefusal::Empty { slot: *slot });
                     };
                     *entry = Some(*segment);

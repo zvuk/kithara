@@ -531,10 +531,6 @@ where
             .map(|outcome| self.apply_seek_outcome(outcome)))
     }
 
-    fn release_input(&mut self) -> InputState {
-        self.demuxer.release_input()
-    }
-
     fn spec(&self) -> AudioSpec {
         self.spec
     }
@@ -573,6 +569,10 @@ where
     delegate::delegate! {
         to self.codec {
             fn track_info(&self) -> crate::DecoderTrackInfo;
+        }
+        to self.demuxer {
+            fn input_state(&self) -> InputState;
+            fn release_input(&mut self) -> InputState;
         }
     }
 }

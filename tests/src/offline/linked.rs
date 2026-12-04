@@ -41,9 +41,12 @@ pub enum LinkVerdict {
     Refused,
 }
 
+type SnapshotRead =
+    Box<dyn FnOnce(&LinkObservation, Vec<(LinkedSnapshot<TrackSnapshot>, SlotSnapshot)>) + Send>;
+
 pub enum LinkProbeCommand<S: HasPool<u8> + Send + Sync + 'static> {
     ReadSnapshot {
-        answer: oneshot::Sender<Vec<(LinkedSnapshot<TrackSnapshot>, SlotSnapshot)>>,
+        read: SnapshotRead,
     },
     Track {
         item: TrackId,
@@ -993,8 +996,25 @@ where
         read(&self.observation.lock())
     }
     pub async fn read_snapshot(&self) -> Vec<(LinkedSnapshot<TrackSnapshot>, SlotSnapshot)> {
+        self.read_snapshot_with(|_, snapshot| snapshot).await
+    }
+
+    /// Read tracks and their recorded outcomes in the same owner pass.
+    pub async fn read_snapshot_with<R>(
+        &self,
+        read: impl FnOnce(&LinkObservation, Vec<(LinkedSnapshot<TrackSnapshot>, SlotSnapshot)>) -> R
+        + Send
+        + 'static,
+    ) -> R
+    where
+        R: Send + 'static,
+    {
         let (answer, reply) = oneshot::channel();
-        self.probe(LinkProbeCommand::ReadSnapshot { answer });
+        self.probe(LinkProbeCommand::ReadSnapshot {
+            read: Box::new(move |observation, snapshot| {
+                drop(answer.send(read(observation, snapshot)));
+            }),
+        });
         reply
             .await
             .expect("Linked snapshot query reaches its owner")
@@ -1254,7 +1274,7 @@ where
         let commands = std::mem::take(&mut self.commands.lock().commands);
         for command in commands {
             match command {
-                LinkProbeCommand::ReadSnapshot { answer } => {
+                LinkProbeCommand::ReadSnapshot { read } => {
                     let snapshot = self
                         .inner
                         .tracks_active()
@@ -1265,7 +1285,7 @@ where
                             Some((snapshot, consumed))
                         })
                         .collect();
-                    let _ = answer.send(snapshot);
+                    read(&self.observation.lock(), snapshot);
                 }
                 LinkProbeCommand::Track { item, command } => {
                     let track = self

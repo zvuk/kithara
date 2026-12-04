@@ -1497,6 +1497,7 @@ mod tests {
 
     fn rustup_recording(cfg: &CiConfig) -> Recording {
         let stable = format!("{}-aarch64-apple-darwin", cfg.pins.stable_toolchain);
+        let nightly = format!("{}-aarch64-apple-darwin", cfg.pins.nightly_toolchain);
         let components = consts::MAC_STABLE_COMPONENTS
             .iter()
             .map(|(_, prefix)| {
@@ -1515,7 +1516,7 @@ mod tests {
             .with_reply(&["rustup", "default"], &format!("{stable} (default)\n"))
             .with_reply(
                 &["rustup", "toolchain", "list"],
-                &format!("{stable} (default)\n"),
+                &format!("{stable} (default)\n{nightly}\n"),
             )
             .with_reply(&["rustup", "component", "list"], &components)
             .with_reply(&["rustup", "target", "list"], &targets)

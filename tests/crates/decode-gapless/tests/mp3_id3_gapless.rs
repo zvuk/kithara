@@ -73,7 +73,12 @@ fn decode_visible(bytes: Vec<u8>) -> Vec<f32> {
     samples
 }
 
-#[kithara::test(native, timeout(Duration::from_secs(2)), hang_timeout_secs(1))]
+#[kithara::test(
+    native,
+    platform = [default, android],
+    timeout(Duration::from_secs(2)),
+    hang_timeout_secs(1)
+)]
 #[case::one_small_v23("one_small_v23", id3(3, false, &sync_payload(64)))]
 #[case::oversized_v23("oversized_v23", id3(3, false, &sync_payload(32 * 1024)))]
 #[case::footer_then_oversized("footer_then_oversized", [

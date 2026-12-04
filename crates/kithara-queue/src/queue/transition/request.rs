@@ -3,15 +3,15 @@ use kithara_command::{Seq, When};
 use kithara_decode::TrackMetadata;
 use kithara_events::TrackId;
 use kithara_play::{
-    Bound, CrossfadeSettings, Outbox, OutputSnapshot, PlayError, Player, Settled, TrackCommand,
-    TrackFactory, TrackStatus as PlayingStatus,
+    Bound, CrossfadeSettings, Outbox, OutputSnapshot, PlayError, Player, Settled, Track,
+    TrackCommand, TrackFactory, TrackStatus as PlayingStatus,
 };
 use kithara_signal::SessionFrame;
 
 use super::super::{
     Queue, Transition,
     command::play_error,
-    slots::{LoadState, Role},
+    slots::{Active, LoadState, Role},
     types::{Continuation, SeekPosition, Target, TargetBound},
 };
 use crate::{AdvanceReason, QueueError, QueueEvent, RepeatMode, TrackSource, TrackStatus};
@@ -465,15 +465,9 @@ where
         if self.end_failed_source_change(index, out)? {
             return Ok(false);
         }
-        let Some(active) = self.active.get(index) else {
+        let Some(active) = self.preparing_target(index) else {
             return Ok(false);
         };
-        if !matches!(active.role, Role::Incoming)
-            || (matches!(active.load, Some(LoadState::Opening(_)))
-                && !self.active.is_replacement(index))
-        {
-            return Ok(false);
-        }
         let initial_attachment = target.playing && self.initial_attachment(index)?;
         if !initial_attachment && !holds_media(&active.track.snapshot().as_ref().status) {
             return Ok(false);
@@ -487,6 +481,20 @@ where
             self.seek_to(to, out).map_err(play_error)?;
         }
         Ok(true)
+    }
+
+    fn preparing_target(&self, index: usize) -> Option<&Active<F::Track>> {
+        self.active.get(index).filter(|active| {
+            matches!(active.role, Role::Incoming)
+                && (!matches!(active.load, Some(LoadState::Opening(_)))
+                    || self.active.is_replacement(index))
+                && !self.active.iter().any(|other| {
+                    other.slot == active.slot
+                        && other.role == Role::Leaving
+                        && other.track.attached()
+                        && other.track.snapshot().as_ref().status != PlayingStatus::Released
+                })
+        })
     }
 
     /// Commits the opened load of the target, or cancels the target when the

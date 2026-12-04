@@ -87,6 +87,8 @@ pub(crate) struct PaintKey<Painter, Data> {
 /// The key a painted control keeps between frames.
 pub(crate) type ControlKey<Painter> = PaintKey<Painter, <Painter as ControlPainter>::Data>;
 
+type ControlState<Painter> = PaintState<ControlKey<Painter>, Painter>;
+
 /// The same key made of borrows, which is what a frame asks with.
 type ControlProbe<'a, Painter> = PaintKey<&'a Painter, &'a <Painter as ControlPainter>::Data>;
 
@@ -130,29 +132,31 @@ where
 
 /// What one painted canvas keeps between frames: the shaping context, and the
 /// picture it drew kept beside the key it was drawn from.
-pub(crate) struct PaintState<Key>
+pub(crate) struct PaintState<Key, Painter = ()>
 where
     Key: PartialEq,
 {
     marks: Marks<Key>,
+    painter: RefCell<Option<Painter>>,
     scale: Cell<f32>,
     text: RefCell<Option<TextContext>>,
 }
 
-impl<Key> Default for PaintState<Key>
+impl<Key, Painter> Default for PaintState<Key, Painter>
 where
     Key: PartialEq,
 {
     fn default() -> Self {
         Self {
             marks: Marks::default(),
+            painter: RefCell::default(),
             scale: Cell::new(1.0),
             text: RefCell::default(),
         }
     }
 }
 
-impl<Key> PaintState<Key>
+impl<Key, Painter> PaintState<Key, Painter>
 where
     Key: PartialEq,
 {
@@ -263,29 +267,36 @@ where
 {
     fn build_draw_list(
         &self,
-        state: &PaintState<ControlKey<Painter>>,
-        draw: impl FnOnce(&mut DrawListBuilder, &mut TextContext),
+        state: &ControlState<Painter>,
+        draw: impl FnOnce(&Painter, &mut DrawListBuilder, &mut TextContext),
     ) -> DrawList {
         let mut text = state.text.borrow_mut();
         let text = text.get_or_insert_with(|| self.text_resources.into());
+        let mut kept = state.painter.borrow_mut();
+        if kept
+            .as_ref()
+            .is_some_and(|painter| painter != &self.painter)
+        {
+            *kept = None;
+        }
+        let painter = kept.get_or_insert_with(|| self.painter.clone());
         let mut builder = self
             .pools
             .as_ref()
             .map_or_else(DrawListBuilder::default, DrawBuffers::list);
-        builder.transformed(self.transform, |builder| draw(builder, text));
+        builder.transformed(self.transform, |builder| draw(painter, builder, text));
         builder.finish()
     }
 
     pub(crate) fn draw_list(
         &self,
-        state: &PaintState<ControlKey<Painter>>,
+        state: &ControlState<Painter>,
         bounds: Rect,
         visual: VisualState,
     ) -> DrawList {
         let scale = state.scale.get();
-        self.build_draw_list(state, |builder, text| {
-            self.painter
-                .draw_at_scale(builder, text, &self.data, bounds, visual, scale);
+        self.build_draw_list(state, |painter, builder, text| {
+            painter.draw_at_scale(builder, text, &self.data, bounds, visual, scale);
         })
     }
 
@@ -300,13 +311,12 @@ where
 
     pub(crate) fn indexed_draw_list(
         &self,
-        state: &PaintState<ControlKey<Painter>>,
+        state: &ControlState<Painter>,
         bounds: Rect,
         visual: IndexedVisual,
     ) -> DrawList {
-        self.build_draw_list(state, |builder, text| {
-            self.painter
-                .draw_indexed(builder, text, &self.data, bounds, visual);
+        self.build_draw_list(state, |painter, builder, text| {
+            painter.draw_indexed(builder, text, &self.data, bounds, visual);
         })
     }
 
@@ -339,7 +349,7 @@ where
 
     /// The box the toolkit settles on: what the painter asks for, resolved
     /// against the room it is offered and the size it measures for itself.
-    fn node(&self, state: &PaintState<ControlKey<Painter>>, limits: &layout::Limits) -> Node {
+    fn node(&self, state: &ControlState<Painter>, limits: &layout::Limits) -> Node {
         let (width, height) = self.length();
         let mut text = state.text.borrow_mut();
         let text = text.get_or_insert_with(|| self.text_resources.into());
@@ -352,7 +362,7 @@ where
     }
     fn paint_indexed_into(
         &self,
-        state: &PaintState<ControlKey<Painter>>,
+        state: &ControlState<Painter>,
         renderer: &mut Renderer,
         bounds: Rectangle,
         visual: IndexedVisual,
@@ -375,7 +385,7 @@ where
     /// control that did not change is not tessellated again.
     fn paint_into(
         &self,
-        state: &PaintState<ControlKey<Painter>>,
+        state: &ControlState<Painter>,
         renderer: &mut Renderer,
         bounds: Rectangle,
         visual: VisualState,
@@ -394,7 +404,7 @@ where
 
     fn paint_visual_into(
         &self,
-        state: &PaintState<ControlKey<Painter>>,
+        state: &ControlState<Painter>,
         renderer: &mut Renderer,
         bounds: Rectangle,
         visual: Visual,
@@ -456,7 +466,7 @@ where
 
     fn replay_into(
         &self,
-        state: &PaintState<ControlKey<Painter>>,
+        state: &ControlState<Painter>,
         renderer: &mut Renderer,
         bounds: Rectangle,
     ) {
@@ -522,7 +532,7 @@ where
     ) {
         let bounds = layout.bounds();
         self.paint_visual_into(
-            tree.state.downcast_ref::<PaintState<ControlKey<Painter>>>(),
+            tree.state.downcast_ref::<ControlState<Painter>>(),
             renderer,
             bounds,
             Visual::Whole(hovered(Painter::READS_POINTER, bounds, cursor)),
@@ -530,10 +540,7 @@ where
     }
 
     fn layout(&mut self, tree: &mut Tree, _renderer: &Renderer, limits: &layout::Limits) -> Node {
-        self.node(
-            tree.state.downcast_ref::<PaintState<ControlKey<Painter>>>(),
-            limits,
-        )
+        self.node(tree.state.downcast_ref::<ControlState<Painter>>(), limits)
     }
 
     fn size(&self) -> IcedSize<Length> {
@@ -542,11 +549,11 @@ where
     }
 
     fn state(&self) -> State {
-        State::new(PaintState::<ControlKey<Painter>>::default())
+        State::new(ControlState::<Painter>::default())
     }
 
     fn tag(&self) -> Tag {
-        Tag::of::<PaintState<ControlKey<Painter>>>()
+        Tag::of::<ControlState<Painter>>()
     }
 
     fn update(
@@ -565,7 +572,7 @@ where
             && *scale > 0.0
         {
             tree.state
-                .downcast_ref::<PaintState<ControlKey<Painter>>>()
+                .downcast_ref::<ControlState<Painter>>()
                 .scale
                 .set(*scale);
         }
@@ -625,7 +632,7 @@ where
 {
     crossing: Crossing,
     index: IndexPress,
-    paint: PaintState<ControlKey<Painter>>,
+    paint: ControlState<Painter>,
     press: Press,
     drag: ScalarState,
     span: SpanState,
@@ -2546,7 +2553,7 @@ mod cached {
     /// One frame of the immediate-mode host: the element is built afresh, and
     /// the canvas state is the one thing that survived the last frame.
     fn frame<Painter>(
-        state: &PaintState<ControlKey<Painter>>,
+        state: &ControlState<Painter>,
         painter: Painter,
         data: Painter::Data,
         bounds: Rect,

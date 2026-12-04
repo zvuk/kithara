@@ -3,7 +3,7 @@ use kithara_test_utils::kithara;
 
 use super::{
     bars,
-    strips::{StripGeometry, StripRequest, StripScope, WaveStrips, rgba_bytes},
+    strips::{StripGeometry, StripRequest, StripScope, WaveBuckets, WaveStrips, rgba_bytes},
     zoom_math::max_bucket,
 };
 use crate::{
@@ -179,9 +179,12 @@ fn hero_strips_switch_band_mode_without_a_new_bucket_revision() {
         1.0,
     )
     .unwrap();
+    let mut cache = WaveStrips::default();
+    let source = cache.bind(WaveBuckets::Borrowed(&buckets));
     let mut request = StripRequest {
         buckets: &buckets,
         scope: StripScope {
+            source,
             bands: WaveBands::Four,
             revision: 7,
             bucket_count: buckets.len(),
@@ -198,10 +201,9 @@ fn hero_strips_switch_band_mode_without_a_new_bucket_revision() {
         first_bar: 0,
         colors: colors(),
     };
-    let mut cache = WaveStrips::default();
-    let four = cache.strip_image(&request).unwrap();
+    let four = cache.strip_images(&request).unwrap()[0].image.clone();
     request.scope.bands = WaveBands::Three;
-    let three = cache.strip_image(&request).unwrap();
+    let three = cache.strip_images(&request).unwrap()[0].image.clone();
     assert_ne!(four.rgba(), three.rgba());
     for image in [&four, &three] {
         let width = usize::try_from(image.width()).unwrap();
@@ -216,6 +218,6 @@ fn hero_strips_switch_band_mode_without_a_new_bucket_revision() {
         );
     }
     request.scope.bands = WaveBands::Four;
-    let again = cache.strip_image(&request).unwrap();
+    let again = cache.strip_images(&request).unwrap()[0].image.clone();
     assert!(Arc::ptr_eq(four.rgba().unwrap(), again.rgba().unwrap()));
 }

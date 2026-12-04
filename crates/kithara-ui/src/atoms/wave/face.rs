@@ -5,7 +5,7 @@ use num_traits::cast::AsPrimitive;
 use super::{
     bars::CoveragePalette,
     overlay::{Overlay, OverlayPalette},
-    paint::{WavePaint, WavePalette},
+    paint::{WavePaint, WavePalette, WaveView},
     snapshot::{OverlayData, WaveformData},
     strips::WaveStrips,
 };
@@ -13,7 +13,7 @@ use crate::{
     draw::{DrawListBuilder, Rect, Rgba},
     hosts::model::derived,
     module::WaveStyle,
-    render::{ReadValue, Reads, Skin, WaveformView, Zoom, theme::RenderPalette},
+    render::{ReadValue, Reads, Skin, Zoom, theme::RenderPalette},
     shaping::TextContext,
     skin::{ColorRole, WaveSkin},
 };
@@ -139,17 +139,7 @@ impl Wave {
             palette: self.palette,
             progress: data.progress,
             style: self.style,
-            waveform: data.waveform.as_ref().map(|waveform| WaveformView {
-                buckets: &waveform.buckets,
-                bands: waveform.bands,
-                revision: waveform.revision,
-                beats: &waveform.beats,
-                downbeats: &waveform.downbeats,
-                unready: &waveform.unready,
-                bpm: None,
-                r#loop: waveform.loop_region,
-                cues: &waveform.cues,
-            }),
+            waveform: data.waveform.as_ref().map(WaveView::from),
             zoom: data.zoom.into(),
         }
     }

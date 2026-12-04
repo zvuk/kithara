@@ -137,12 +137,12 @@ fn slice<'a>(
         .ok_or_else(|| invalid(format!("{label} is truncated")))
 }
 
-pub(super) fn read_be_u32(data: &[u8]) -> Option<u32> {
+fn read_be_u32(data: &[u8]) -> Option<u32> {
     let bytes: [u8; 4] = data.get(..4)?.try_into().ok()?;
     Some(u32::from_be_bytes(bytes))
 }
 
-pub(super) fn read_be_u64(data: &[u8]) -> Option<u64> {
+fn read_be_u64(data: &[u8]) -> Option<u64> {
     let bytes: [u8; 8] = data.get(..8)?.try_into().ok()?;
     Some(u64::from_be_bytes(bytes))
 }

@@ -155,12 +155,12 @@ mod tests {
         let syntax = syn::parse_file(
             r#"
             mod nested {
-                #[kithara::test(miri, tokio, timeout(std::time::Duration::from_secs(3)))]
+                #[kithara::test(miri, tokio, timeout(Long))]
                 async fn selected() {}
                 #[kithara::test] fn ordinary() {}
                 #[kithara::test(tokio)] async fn native() {}
                 #[kithara::test]
-                #[case::small(1; miri)]
+                #[case::small(1; timeout(Heavy), miri)]
                 #[case::large(2)]
                 fn sized(#[case] size: u8) {}
             }
@@ -172,6 +172,19 @@ mod tests {
         );
         let invalid = syn::parse_file("#[kithara::test(miri, typo)] fn broken() {}")?;
         assert!(marked_tests(&invalid).is_err());
+        for broken in [
+            "#[kithara::test(miri, timeout(Short))] fn broken() {}",
+            "#[kithara::test]\n#[case::bad(1; timeout(std::time::Duration::from_secs(3)), miri)]\nfn broken(#[case] v: u8) {}",
+        ] {
+            let parsed = syn::parse_file(broken)?;
+            let error = marked_tests(&parsed).expect_err("invalid tier or case literal must fail");
+            assert!(
+                error
+                    .to_string()
+                    .contains("timeout requires a TestBudget tier name"),
+                "{broken}: {error}"
+            );
+        }
         Ok(())
     }
 }

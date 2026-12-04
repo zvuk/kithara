@@ -1,5 +1,7 @@
 mod reference;
 mod sampling;
+#[cfg(test)]
+mod tests;
 
 pub(super) use reference::{
     CONTROL_GAIN, DecodedCapture, DecodedRecorder, MixDeckInput, SourceSpeeds, capture,

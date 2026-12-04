@@ -1369,6 +1369,27 @@ fn compose(prefix: String, name: &str, a: u64, b: u64, host: &str) {
     }
 
     #[test]
+    fn direct_time_rule_sees_foreign_clocks_inside_attributes() {
+        for foreign in [
+            "::std::time::Duration::from_millis(1)",
+            "std::time::Duration::from_millis(1)",
+            "::tokio::time::Duration::from_millis(1)",
+            "web_time::Duration::from_millis(1)",
+        ] {
+            let source = format!("#[kithara::test(timeout({foreign}))]\nfn timed() {{}}");
+            assert_eq!(
+                rule_hits("arch.no-direct-time.yml", &source),
+                1,
+                "{foreign}"
+            );
+        }
+        let source = "#[kithara::test(timeout(Duration::from_millis(1)))]\nfn scoped() {}\n\
+            #[kithara::test(timeout(kithara_platform::time::Duration::from_millis(1)))]\n\
+            fn platform() {}";
+        assert_eq!(rule_hits("arch.no-direct-time.yml", source), 0);
+    }
+
+    #[test]
     fn lifetime_rule_reports_type_level_single_letters_only() {
         let source = r#"
 struct Reader<'a> { buf: &'a [u8] }

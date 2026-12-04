@@ -4,13 +4,17 @@ use kithara_command::Ticket;
 use kithara_platform::sync::Notify;
 use kithara_platform::{
     maybe_send::MaybeSend,
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
 };
 use kithara_play::PlayError;
 
 use super::{
     OfflineSessionError, OfflineTaskRoute,
-    task::{OfflineMsg, OfflineRequest},
+    task::{OfflineMsg, RenderRequest},
 };
 use crate::session::{
     decks::{DeckInbox, DeckMsg},
@@ -21,6 +25,7 @@ pub(crate) struct OfflineSessionClient<C> {
     postbox: HostPostbox<C>,
     cmd_tx: Arc<Mutex<mpsc::Sender<OfflineMsg>>>,
     control: OfflineTaskRoute,
+    position: Weak<AtomicU64>,
 }
 
 impl<C> OfflineSessionClient<C> {
@@ -28,18 +33,22 @@ impl<C> OfflineSessionClient<C> {
         postbox: HostPostbox<C>,
         cmd_tx: mpsc::Sender<OfflineMsg>,
         control: OfflineTaskRoute,
+        position: Weak<AtomicU64>,
     ) -> Self {
         Self {
             postbox,
             cmd_tx: Arc::new(Mutex::new(cmd_tx)),
             control,
+            position,
         }
     }
-    pub(crate) fn position(&self) -> Result<u64, OfflineSessionError> {
-        let (answer, receipt) = mpsc::channel();
-        self.send(OfflineMsg::Request(OfflineRequest::Position(answer)))
-            .map_err(|_| OfflineSessionError::SessionGone)?;
-        receive(&receipt, "position").map_err(|_| OfflineSessionError::SessionGone)
+    /// Last completed render, without posting another session operation.
+    pub(crate) fn published_position(&self) -> Result<u64, OfflineSessionError> {
+        let position = self
+            .position
+            .upgrade()
+            .ok_or(OfflineSessionError::SessionGone)?;
+        Ok(position.load(Ordering::Acquire))
     }
     pub(crate) fn render(
         &self,
@@ -47,7 +56,7 @@ impl<C> OfflineSessionClient<C> {
         frames: u32,
     ) -> Result<SampleBuffer, OfflineSessionError> {
         let (answer, receipt) = mpsc::channel();
-        self.send(OfflineMsg::Request(OfflineRequest::Render {
+        self.send(OfflineMsg::Render(RenderRequest {
             position,
             frames,
             answer,
@@ -136,5 +145,39 @@ fn receive<R>(receipt: &mpsc::Receiver<R>, operation: &str) -> Result<R, mpsc::R
             return result;
         }
         hang_tick!(format!("offline session has not answered {operation}"));
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use kithara_command::mailbox;
+    use kithara_platform::{sync::mpsc::TryRecvError, time::Duration};
+    use kithara_test_utils::kithara;
+    use kithara_worker::{DispatcherConfig, TaskConfig, Worker, WorkerConfig};
+
+    use super::*;
+
+    #[kithara::test(native, flash(false), timeout(Duration::from_secs(2)))]
+    fn published_cursor_reads_do_not_need_a_session_turn() {
+        let worker = Worker::new(WorkerConfig::new());
+        let dispatcher = worker.dispatcher(DispatcherConfig::builder().name("cursor-view").build());
+        let pending = dispatcher
+            .reserve(TaskConfig::new())
+            .expect("task reservation");
+        let route = OfflineTaskRoute::new(&pending);
+        let (postbox, _mailbox) = mailbox::<(), PlayError>();
+        let (sender, receiver) = mpsc::channel();
+        let position = Arc::new(AtomicU64::new(0));
+        let view = Arc::downgrade(&position);
+        let client = OfflineSessionClient::new(postbox, sender, route, view);
+        assert!(matches!(client.published_position(), Ok(0)));
+        position.store(128, Ordering::Release);
+        assert!(matches!(client.published_position(), Ok(128)));
+        assert!(matches!(receiver.try_recv(), Err(TryRecvError::Empty)));
+        drop(position);
+        assert!(matches!(
+            client.published_position(),
+            Err(OfflineSessionError::SessionGone)
+        ));
     }
 }

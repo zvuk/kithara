@@ -30,8 +30,10 @@ ignores:
   - "**/kithara-encode/**"
   - "**/kithara-fuzz/**"
   - "**/kithara-integration-tests/**"
-  # `kithara-test-macros` and `kithara-test-utils` implement the harness; their
-  # focused unit tests stay raw so the harness is not tested through itself.
+  # `kithara-test-args`, `kithara-test-macros`, and `kithara-test-utils`
+  # implement the harness; their focused unit tests stay raw so the harness
+  # is not tested through itself.
+  - "**/kithara-test-args/**"
   - "**/kithara-test-macros/**"
   - "**/kithara-test-utils/**"
 rule:

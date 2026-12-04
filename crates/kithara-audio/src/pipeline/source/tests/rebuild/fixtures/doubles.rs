@@ -22,6 +22,8 @@ pub(in crate::pipeline::source) struct TestDecoder {
     pub(in crate::pipeline::source) id: u64,
     pub(in crate::pipeline::source) defer_seek: bool,
     pub(in crate::pipeline::source) pending_reason: kithara_stream::PendingReason,
+    pub(in crate::pipeline::source) input_state: Arc<Mutex<kithara_decode::InputState>>,
+    pub(in crate::pipeline::source) chunk_pending: Option<kithara_stream::PendingReason>,
     pending_seek: bool,
     pub(in crate::pipeline::source) seek_calls: Arc<AtomicU64>,
     pub(in crate::pipeline::source) seek_preparations: Arc<AtomicU64>,
@@ -43,6 +45,8 @@ impl TestDecoder {
             pending_reason: kithara_stream::PendingReason::NotReady(
                 kithara_stream::NotReadyCause::SourcePending,
             ),
+            input_state: Arc::new(Mutex::new(kithara_decode::InputState::Idle)),
+            chunk_pending: None,
             pending_seek: false,
             seek_calls: Arc::new(AtomicU64::new(0)),
             seek_preparations: Arc::new(AtomicU64::new(0)),
@@ -68,7 +72,14 @@ impl Decoder for TestDecoder {
         if self.prepare_at_byte.is_some() {
             assert!(self.preparations.load(Ordering::Relaxed) > 0);
         }
+        if let Some(reason) = self.chunk_pending {
+            return Ok(DecoderChunkOutcome::Pending(reason));
+        }
         Ok(DecoderChunkOutcome::Eof)
+    }
+
+    fn input_state(&self) -> kithara_decode::InputState {
+        *self.input_state.lock()
     }
 
     fn prepare_next_chunk(&mut self) {

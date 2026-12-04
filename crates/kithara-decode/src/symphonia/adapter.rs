@@ -111,6 +111,14 @@ impl<R: Read + Seek + Send + Sync + 'static> From<ReadSeekAdapter<R>>
     }
 }
 
+impl<R> ReadSeekAdapter<R> {
+    fn clear_pending(&self) {
+        if let Some(control) = &self.control {
+            control.clear_pending();
+        }
+    }
+}
+
 impl<R: Read> Read for ReadSeekAdapter<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let direct_demand = buf.len() > self.refill_limit;
@@ -147,12 +155,13 @@ impl<R: Read> Read for ReadSeekAdapter<R> {
                 .as_ref()
                 .map(|control| (control, control.revision()));
             match self.inner.read(&mut buf[read..]) {
-                Ok(0) => break,
+                Ok(0) => {
+                    self.clear_pending();
+                    break;
+                }
                 Ok(len) => {
                     read += len;
-                    if let Some(control) = &self.control {
-                        control.clear_pending();
-                    }
+                    self.clear_pending();
                     if !direct_demand {
                         break;
                     }
@@ -161,6 +170,7 @@ impl<R: Read> Read for ReadSeekAdapter<R> {
                     if resume_pending_read(readiness, &error)? {
                         continue;
                     }
+                    self.clear_pending();
                     if read == 0 {
                         return Err(error);
                     }
@@ -591,6 +601,32 @@ mod tests {
 
         handle.store(2000, Ordering::Release);
         assert_eq!(adapter.byte_len(), Some(2000));
+    }
+
+    #[kithara::test]
+    fn read_clears_stale_pending_on_eof_and_terminal_error() {
+        let control = ReaderControl::new(None);
+        let mut eof_adapter = ReadSeekAdapter::new(Cursor::new(Vec::<u8>::new()), None, true)
+            .with_control(control.clone());
+        control.set_pending(PendingReason::Retry);
+        assert_eq!(eof_adapter.read(&mut [0; 4]).expect("eof read"), 0);
+        assert_eq!(control.pending_reason(), None);
+
+        let mut error_adapter = prefix_error_adapter(true, true);
+        let error_control = error_adapter
+            .control
+            .as_ref()
+            .expect("input control")
+            .clone();
+        error_adapter
+            .seek(SeekFrom::Start(3))
+            .expect("error position");
+        error_control.set_pending(PendingReason::Retry);
+        let error = error_adapter
+            .read(&mut [0; 4])
+            .expect_err("terminal read error");
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+        assert_eq!(error_control.pending_reason(), None);
     }
 
     #[kithara::test]

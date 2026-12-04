@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     env, fs,
     path::{Path as FsPath, PathBuf},
     process::{Command, Stdio},
@@ -13,6 +14,7 @@ use regex::Regex;
 use super::demo;
 use crate::{
     apple_docgen,
+    ci::process::Process,
     config::{AppleConfig, KitharaExt, ReleaseConfig},
     consts,
 };
@@ -1733,31 +1735,24 @@ fn run_app(
 
     println!("==> Building {scheme} ({configuration}) for simulator {simulator}");
     let destination = format!("platform=iOS Simulator,id={uuid}");
+    let process = Process::new(&workspace_root, BTreeMap::new());
+    let derived_data = demo::prepare_derived_data(&process)?;
     let program = tools.program("xcodebuild");
-    let mut build = Command::new(program);
-    build
-        .args([
-            "-project",
-            xcodeproj.to_str().context("xcodeproj path is not UTF-8")?,
-            "-scheme",
-            &scheme,
-            "-configuration",
-            configuration,
-            "-destination",
-            &destination,
-            "-derivedDataPath",
-            "build/DerivedData",
-            "build",
-        ])
-        .current_dir(&demo_dir);
-    let status = build
-        .status()
-        .with_context(|| format!("failed to run {program}"))?;
+    let status = app_xcodebuild(
+        &demo_dir,
+        &scheme,
+        configuration,
+        &destination,
+        &derived_data,
+        tools,
+    )?
+    .status()
+    .with_context(|| format!("failed to run {program}"))?;
     if !status.success() {
         bail!("{program} failed");
     }
 
-    let app_path = locate_built_app(&demo_dir, &scheme, configuration)?;
+    let app_path = locate_built_app(&derived_data, &scheme, configuration)?;
 
     println!("==> Installing {} on simulator", app_path.display());
     let program = tools.program("xcrun");
@@ -1865,9 +1860,40 @@ fn open_simulator_app() {
     let _ = Command::new("open").args(["-a", "Simulator"]).status();
 }
 
-fn locate_built_app(demo_dir: &FsPath, scheme: &str, configuration: &str) -> Result<PathBuf> {
-    let products_dir = demo_dir
-        .join("build/DerivedData/Build/Products")
+fn app_xcodebuild(
+    demo_dir: &FsPath,
+    scheme: &str,
+    configuration: &str,
+    destination: &str,
+    derived_data: &FsPath,
+    tools: &ToolsConfig,
+) -> Result<Command> {
+    let xcodeproj = demo_dir.join("KitharaDemo.xcodeproj");
+    let program = tools.program("xcodebuild");
+    let mut build = Command::new(program);
+    build
+        .args([
+            "-project",
+            xcodeproj.to_str().context("xcodeproj path is not UTF-8")?,
+            "-scheme",
+            scheme,
+            "-configuration",
+            configuration,
+            "-destination",
+            destination,
+            "-derivedDataPath",
+            derived_data
+                .to_str()
+                .context("DerivedData path is not UTF-8")?,
+            "build",
+        ])
+        .current_dir(demo_dir);
+    Ok(build)
+}
+
+fn locate_built_app(derived_data: &FsPath, scheme: &str, configuration: &str) -> Result<PathBuf> {
+    let products_dir = derived_data
+        .join("Build/Products")
         .join(format!("{configuration}-iphonesimulator"));
 
     // The xcodegen project splits per-platform schemes (`KitharaDemo_iOS`,
@@ -2363,5 +2389,52 @@ public typealias SeekCallback = KitharaFFI.SeekCallback
         assert!(out.contains("let ffiTrackId: FfiTrackId"), "{out}");
         assert!(!out.contains("KitharaFFI."), "{out}");
         assert!(!out.contains("SeekCallback ="), "{out}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn apple_run_uses_canonical_derived_data_and_locates_built_app() {
+        let directory = tempfile::tempdir().unwrap();
+        let base = directory.path().canonicalize().unwrap();
+        let workspace_root = base.join("checkout");
+        let demo_dir = workspace_root.join("apple/Examples/KitharaDemo");
+        let target_root = base.join(".kithara.target");
+        let slot = target_root.join("apple-ios-test-0");
+        let alias = target_root.join("build");
+        fs::create_dir_all(&demo_dir).unwrap();
+        fs::create_dir_all(&slot).unwrap();
+        std::os::unix::fs::symlink(&slot, &alias).unwrap();
+
+        let process = Process::new(
+            &workspace_root,
+            BTreeMap::from([("CARGO_TARGET_DIR".into(), alias.into_os_string())]),
+        );
+        let derived_data = demo::prepare_derived_data(&process).unwrap();
+        assert_eq!(derived_data, slot.join(consts::APPLE_DERIVED_DATA_DIR));
+
+        let build = app_xcodebuild(
+            &demo_dir,
+            "KitharaDemo_iOS",
+            "Debug",
+            "platform=iOS Simulator,id=owned",
+            &derived_data,
+            &ToolsConfig::default(),
+        )
+        .unwrap();
+        let args: Vec<_> = build
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let flag_value = args
+            .windows(2)
+            .find_map(|pair| (pair[0] == "-derivedDataPath").then(|| pair[1].clone()));
+        assert_eq!(flag_value.as_deref(), derived_data.to_str());
+
+        let app_bundle = derived_data.join("Build/Products/Debug-iphonesimulator/KitharaDemo.app");
+        fs::create_dir_all(&app_bundle).unwrap();
+        assert_eq!(
+            locate_built_app(&derived_data, "KitharaDemo_iOS", "Debug").unwrap(),
+            app_bundle
+        );
     }
 }

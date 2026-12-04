@@ -8,6 +8,9 @@ use std::{
 
 pub use crate::time::Instant;
 
+/// Whether this build contains the Flash clock backend.
+pub const AVAILABLE: bool = false;
+
 /// Off the sim path a spawned task needs no quiescence accounting, so the
 /// participant wrapper is the future itself. Under `flash` this is the
 /// engine's gate wrapper counted in `active_async`.

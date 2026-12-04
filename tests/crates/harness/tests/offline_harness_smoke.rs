@@ -59,6 +59,35 @@ fn file_resource(
     config
 }
 
+#[cfg(feature = "flash")]
+#[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
+fn render_live_sequence(
+    mut render: kithara_integration_tests::offline::OfflinePlayerRender<'_>,
+) -> (u64, Duration) {
+    let started = time::Instant::now();
+    for block in 0..6 {
+        hang_tick!(format!("live owner sequence block {block}"));
+        kithara::platform::thread::sleep(Duration::from_secs(1));
+        let samples = render.render(BLOCK_FRAMES);
+        assert_eq!(samples, vec![0.0; BLOCK_FRAMES * OUTPUT_CHANNELS]);
+        hang_reset!();
+    }
+    (render.position(), started.elapsed())
+}
+
+#[kithara::test(tokio, feature = "flash", timeout(Duration::from_secs(12)))]
+async fn progressing_owner_sequence_outlives_one_block_liveness_budget() {
+    let harness = OfflinePlayer::with_sample_rate(
+        OfflinePlayerOptions::builder().build(),
+        consts::SAMPLE_RATE,
+    )
+    .await;
+    let (position, elapsed) = harness.on_owner(render_live_sequence).await;
+    assert_eq!(position, (6 * BLOCK_FRAMES) as u64);
+    assert!(elapsed >= Duration::from_secs(6));
+    harness.close().await;
+}
+
 #[kithara::flash(io)]
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
 async fn render_target(harness: &OfflinePlayer) -> Vec<f32> {

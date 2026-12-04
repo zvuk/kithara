@@ -6,7 +6,8 @@ use std::{
 };
 
 use kithara_decode::{
-    DecodeError, DecodeResult, Decoder, DecoderChunkOutcome, GaplessMode, GaplessProfile, PcmOrigin,
+    DecodeError, DecodeResult, Decoder, DecoderChunkOutcome, GaplessMode, GaplessProfile,
+    PcmOrigin, PrepareWait,
 };
 use kithara_platform::time::Duration;
 use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec};
@@ -349,11 +350,12 @@ impl DecoderGeneration {
     pub(crate) fn prepare_incoming(
         &mut self,
         target: super::transition_promotion::preparation::IncomingPreparation,
+        wait: PrepareWait,
     ) -> DecodeResult<super::transition::IncomingPrime> {
         if let Some(gate) = &self.construction_gate {
             gate.arm();
         }
-        let outcome = catch_unwind(AssertUnwindSafe(|| target.prepare(self)));
+        let outcome = catch_unwind(AssertUnwindSafe(|| target.prepare(self, wait)));
         if let Some(gate) = &self.construction_gate {
             gate.disarm();
         }
@@ -1180,7 +1182,7 @@ mod tests {
 
         assert_eq!(
             generation
-                .prepare_incoming(preparation)
+                .prepare_incoming(preparation, PrepareWait::Wait)
                 .expect("incoming preparation"),
             IncomingPrime::Pending
         );

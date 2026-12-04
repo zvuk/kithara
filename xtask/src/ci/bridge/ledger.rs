@@ -209,6 +209,7 @@ impl Ledger {
                             });
                             reopen(entry)?;
                             entry.scope = Scope::Full;
+                            entry.turned_ready = false;
                         }
                     }
                     let entry = entry.clone();
@@ -927,12 +928,75 @@ mod tests {
             .unwrap();
         let full = ledger.reserve("head", "base", Scope::Full).unwrap();
         assert_eq!(
-            (full.scope, full.attempt, full.repeats),
+            (full.scope, full.attempt, full.turned_ready, full.repeats),
             (
                 Scope::Full,
                 draft.attempt + 1,
+                false,
                 Some(Repeat::RestOfDraft { tests: None })
             )
+        );
+    }
+
+    #[test]
+    fn releasing_or_retrying_a_turned_ready_draft_preserves_ready_dispatch_dedup() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+
+        let draft = ledger.reserve("head", "base", Scope::Draft).unwrap();
+        ledger.attach("head", "base", draft.attempt, 42).unwrap();
+        assert!(ledger.turns_ready("head", "base", Scope::Full).unwrap());
+        ledger.reserve("head", "base", Scope::Full).unwrap();
+
+        ledger
+            .release("head", "base", draft.attempt, 42, vec!["linux:test".into()])
+            .unwrap();
+        let released = ledger.get("head", "base").unwrap().unwrap();
+        assert_eq!(
+            (
+                released.scope,
+                released.attempt,
+                released.pipeline_id,
+                released.turned_ready
+            ),
+            (Scope::Draft, draft.attempt + 1, None, true)
+        );
+        assert!(!ledger.turns_ready("head", "base", Scope::Full).unwrap());
+
+        let full = ledger.reserve("head", "base", Scope::Full).unwrap();
+        assert_eq!(
+            (full.scope, full.attempt, full.turned_ready, full.repeats),
+            (Scope::Full, draft.attempt + 2, false, None)
+        );
+
+        let retry_draft = ledger.reserve("head-retry", "base", Scope::Draft).unwrap();
+        ledger
+            .attach("head-retry", "base", retry_draft.attempt, 43)
+            .unwrap();
+        ledger.reserve("head-retry", "base", Scope::Full).unwrap();
+        ledger
+            .finish(
+                "head-retry",
+                "base",
+                retry_draft.attempt,
+                43,
+                VerificationState::Rejected,
+                None,
+            )
+            .unwrap();
+
+        let retried = ledger.retry("head-retry", "base").unwrap();
+        assert_eq!((retried.scope, retried.turned_ready), (Scope::Draft, true));
+        assert!(
+            !ledger
+                .turns_ready("head-retry", "base", Scope::Full)
+                .unwrap()
+        );
+
+        let promoted = ledger.reserve("head-retry", "base", Scope::Full).unwrap();
+        assert_eq!(
+            (promoted.scope, promoted.turned_ready),
+            (Scope::Full, false)
         );
     }
 

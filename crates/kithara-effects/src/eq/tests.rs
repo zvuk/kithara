@@ -449,3 +449,545 @@ fn explicit_takeover_finishes_owned_routing_after_the_gain_has_settled() {
             .all(|value| value.to_bits() == (-0.125 * linear).to_bits())
     );
 }
+
+struct ScalarTptSection {
+    state: [f64; 2],
+    gain: f64,
+    response: kithara_dsp::filter::Response,
+    quiet: usize,
+    reset: bool,
+}
+
+impl ScalarTptSection {
+    fn new(response: kithara_dsp::filter::Response, frequency: f64, rate: u32) -> Self {
+        Self {
+            state: [0.0; 2],
+            gain: (std::f64::consts::PI * frequency / f64::from(rate)).tan(),
+            response,
+            quiet: 0,
+            reset: true,
+        }
+    }
+
+    fn run(&mut self, input: f32) -> f32 {
+        const SILENT_PEAK: f32 = 1.0e-9;
+        const SECTION_MEMORY: usize = 2;
+
+        if self.reset && input.to_bits() == 0 {
+            self.quiet = self.quiet.saturating_add(1).min(SECTION_MEMORY);
+            return input;
+        }
+        let damping = 1.0 / std::f64::consts::FRAC_1_SQRT_2;
+        let a1 = (1.0 + self.gain * (self.gain + damping)).recip();
+        let a2 = self.gain * a1;
+        let a3 = self.gain * a2;
+        let [s1, s2] = self.state;
+        let x = f64::from(input);
+        let v3 = x - s2;
+        let v1 = a1 * s1 + a2 * v3;
+        let v2 = s2 + a2 * s1 + a3 * v3;
+        self.state = [2.0 * v1 - s1, 2.0 * v2 - s2];
+        let output = (match self.response {
+            kithara_dsp::filter::Response::LowPass => v2,
+            kithara_dsp::filter::Response::HighPass => x - damping * v1 - v2,
+            kithara_dsp::filter::Response::AllPass => x - 2.0 * damping * v1,
+        })
+        .to_f32()
+        .expect("bounded scalar TPT oracle sample");
+        self.reset = false;
+        if input.abs() <= SILENT_PEAK && output.abs() <= SILENT_PEAK {
+            self.quiet = self.quiet.saturating_add(1).min(SECTION_MEMORY);
+            if self.quiet == SECTION_MEMORY {
+                self.state = [0.0; 2];
+                self.reset = true;
+            }
+        } else {
+            self.quiet = 0;
+        }
+        output
+    }
+}
+
+struct ScalarTptEq {
+    low: Vec<[ScalarTptSection; 2]>,
+    high: Vec<[ScalarTptSection; 2]>,
+    allpass: Vec<Vec<ScalarTptSection>>,
+    gains: Vec<kithara_dsp::param::SmoothingFilter>,
+    targets: Vec<f32>,
+    coeff: kithara_dsp::param::SmoothingFilterCoeff,
+    settle_ratio: f32,
+}
+
+impl ScalarTptEq {
+    fn new(
+        bands: &[EqBandConfig],
+        rate: std::num::NonZeroU32,
+        smoothing: kithara_dsp::param::SmootherConfig,
+    ) -> Self {
+        let nyquist = f64::from(rate.get()) * 0.5;
+        let cutoffs: Vec<f64> = bands
+            .windows(2)
+            .map(|pair| f64::from((pair[0].frequency() * pair[1].frequency()).sqrt()))
+            .filter(|frequency| *frequency < nyquist)
+            .collect();
+        let low = cutoffs
+            .iter()
+            .map(|&cutoff| {
+                std::array::from_fn(|_| {
+                    ScalarTptSection::new(
+                        kithara_dsp::filter::Response::LowPass,
+                        cutoff,
+                        rate.get(),
+                    )
+                })
+            })
+            .collect();
+        let high = cutoffs
+            .iter()
+            .map(|&cutoff| {
+                std::array::from_fn(|_| {
+                    ScalarTptSection::new(
+                        kithara_dsp::filter::Response::HighPass,
+                        cutoff,
+                        rate.get(),
+                    )
+                })
+            })
+            .collect();
+        let allpass = (0..cutoffs.len())
+            .map(|band| {
+                cutoffs
+                    .iter()
+                    .skip(band.saturating_add(1))
+                    .map(|&cutoff| {
+                        ScalarTptSection::new(
+                            kithara_dsp::filter::Response::AllPass,
+                            cutoff,
+                            rate.get(),
+                        )
+                    })
+                    .collect()
+            })
+            .collect();
+        let targets: Vec<f32> = bands.iter().map(|band| band.gain_db().linear()).collect();
+        let gains = targets
+            .iter()
+            .copied()
+            .map(kithara_dsp::param::SmoothingFilter::new)
+            .collect();
+        let coeff = kithara_dsp::param::SmoothingFilterCoeff::new(
+            rate,
+            smoothing.smooth_seconds,
+            smoothing.settle_ratio,
+        );
+        Self {
+            low,
+            high,
+            allpass,
+            gains,
+            targets,
+            coeff,
+            settle_ratio: smoothing.settle_ratio,
+        }
+    }
+
+    fn set_gain(&mut self, band: usize, gain: GainDb) {
+        self.targets[band] = gain.linear();
+    }
+
+    fn process_sample(&mut self, sample: f32) -> f32 {
+        for (filter, target) in self.gains.iter_mut().zip(&self.targets) {
+            filter.process(*target, self.coeff);
+            filter.try_settle(
+                *target,
+                kithara_dsp::param::DEFAULT_GAIN_SPAN,
+                self.settle_ratio,
+            );
+        }
+        let mut high = kithara_signal::sanitize_sample(sample);
+        let mut bands = Vec::with_capacity(self.low.len().saturating_add(1));
+        for (lowpass, highpass) in self.low.iter_mut().zip(&mut self.high) {
+            let low = lowpass[0].run(high);
+            bands.push(lowpass[1].run(low));
+            let next = highpass[0].run(high);
+            high = highpass[1].run(next);
+        }
+        for (band, allpass) in bands.iter_mut().zip(&mut self.allpass) {
+            for section in allpass {
+                *band = section.run(*band);
+            }
+        }
+        bands.push(high);
+        let acc = bands
+            .iter()
+            .zip(&self.gains)
+            .fold(0.0_f32, |acc, (band, filter)| band.mul_add(filter.z1, acc));
+        kithara_signal::sanitize_sample(acc)
+    }
+}
+
+#[kithara::test]
+#[case(3)]
+#[case(10)]
+fn isolator_and_stereo_eq_match_independent_scalar_tpt_oracle(#[case] count: usize) {
+    for rate_hz in [44_100, 48_000] {
+        let rate = std::num::NonZeroU32::new(rate_hz).expect("non-zero oracle sample rate");
+        verify_scalar_tpt_oracle_at_rate(count, rate);
+    }
+}
+
+fn verify_scalar_tpt_oracle_at_rate(count: usize, rate: std::num::NonZeroU32) {
+    const INITIAL_DB: [f32; 3] = [-12.0, 6.0, -3.0];
+
+    let config = EqConfig::builder(pools()).build();
+    let mut bands = generate_log_spaced_bands(count);
+    for (index, band) in bands.iter_mut().enumerate() {
+        band.set_gain_db(GainDb::checked(INITIAL_DB[index % INITIAL_DB.len()]).expect("db"));
+    }
+
+    let mut stereo = StereoEq::with_layout(
+        &config,
+        rate,
+        Box::new(EqLayout::new(&config, &bands, rate).expect("stereo oracle layout")),
+    );
+    let mut iso_mono = IsolatorEq::<1>::new(&config, &bands, rate.get()).expect("mono isolator");
+    let mut iso_quad = IsolatorEq::<4>::new(&config, &bands, rate.get()).expect("quad isolator");
+
+    let mut oracle_left = ScalarTptEq::new(&bands, rate, config.smoothing());
+    let mut oracle_right = ScalarTptEq::new(&bands, rate, config.smoothing());
+    let mut oracle_mono = ScalarTptEq::new(&bands, rate, config.smoothing());
+    let mut oracle_quad = [
+        ScalarTptEq::new(&bands, rate, config.smoothing()),
+        ScalarTptEq::new(&bands, rate, config.smoothing()),
+        ScalarTptEq::new(&bands, rate, config.smoothing()),
+        ScalarTptEq::new(&bands, rate, config.smoothing()),
+    ];
+
+    for (block, frames) in [0, 1, 7, 127, 255, 256, 257, 1024].into_iter().enumerate() {
+        // Band 0 stays at MAX (+6 dB) while bands 1..count move across MIN, DEFAULT, -6 dB,
+        // so bypass/silence fast-paths stay disengaged while smoothing and band isolation run.
+        for band in 0..count {
+            let gain = if band == 0 {
+                GainDb::MAX
+            } else {
+                match (block + band) % 4 {
+                    0 => GainDb::MIN,
+                    1 => GainDb::DEFAULT,
+                    2 => GainDb::MAX,
+                    _ => GainDb::checked(-6.0).expect("valid -6 dB gain"),
+                }
+            };
+            stereo.set_gain(band, gain);
+            iso_mono.set_gain(band, gain);
+            iso_quad.set_gain(band, gain);
+            oracle_left.set_gain(band, gain);
+            oracle_right.set_gain(band, gain);
+            oracle_mono.set_gain(band, gain);
+            for ch in &mut oracle_quad {
+                ch.set_gain(band, gain);
+            }
+        }
+
+        let base_left = oracle_block_input(block, frames);
+        let base_right: Vec<f32> = base_left.iter().map(|s| -0.75 * *s).collect();
+        check_stereo_oracle_block(
+            &mut stereo,
+            &mut oracle_left,
+            &mut oracle_right,
+            &base_left,
+            &base_right,
+            block,
+        );
+        check_isolator_oracle_chunks(
+            &mut iso_mono,
+            &mut iso_quad,
+            &mut oracle_mono,
+            &mut oracle_quad,
+            &base_left,
+            rate,
+        );
+    }
+}
+
+fn oracle_block_input(block: usize, frames: usize) -> Vec<f32> {
+    let mut input: Vec<f32> = (0..frames)
+        .map(|frame| {
+            if block == 7 {
+                return 0.0;
+            }
+            let phase =
+                f64::from(u16::try_from((frame * 19 + block * 13) % 251).expect("bounded phase"))
+                    / 251.0;
+            (0.35 * (std::f64::consts::TAU * phase).sin())
+                .to_f32()
+                .expect("bounded test input")
+        })
+        .collect();
+    if block == 3 {
+        for (slot, value) in input.iter_mut().zip([
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::from_bits(1),
+            -f32::from_bits(1),
+            -0.0,
+        ]) {
+            *slot = value;
+        }
+    }
+    input
+}
+
+fn check_stereo_oracle_block(
+    stereo: &mut StereoEq,
+    oracle_left: &mut ScalarTptEq,
+    oracle_right: &mut ScalarTptEq,
+    base_left: &[f32],
+    base_right: &[f32],
+    block: usize,
+) {
+    const TAIL_SENTINEL: f32 = -0.3125;
+    const TOLERANCE: f32 = 1.0e-5;
+
+    let frames = base_left.len();
+    let left_longer = block % 2 == 1;
+    let mut left = base_left.to_vec();
+    let mut right = base_right.to_vec();
+    if left_longer {
+        left.extend_from_slice(&[TAIL_SENTINEL; 3]);
+    } else {
+        right.extend_from_slice(&[TAIL_SENTINEL; 3]);
+    }
+    stereo.process(&mut left, &mut right);
+
+    if left_longer {
+        assert_eq!(
+            &left[frames..],
+            &[TAIL_SENTINEL; 3],
+            "unprocessed left tail"
+        );
+    } else {
+        assert_eq!(
+            &right[frames..],
+            &[TAIL_SENTINEL; 3],
+            "unprocessed right tail"
+        );
+    }
+    for (index, (&actual, &input)) in left[..frames].iter().zip(base_left).enumerate() {
+        let expected = oracle_left.process_sample(input);
+        assert!(
+            actual.is_finite() && (actual - expected).abs() <= TOLERANCE,
+            "stereo left block={block} frame={index}: {actual} vs {expected}"
+        );
+    }
+    for (index, (&actual, &input)) in right[..frames].iter().zip(base_right).enumerate() {
+        let expected = oracle_right.process_sample(input);
+        assert!(
+            actual.is_finite() && (actual - expected).abs() <= TOLERANCE,
+            "stereo right block={block} frame={index}: {actual} vs {expected}"
+        );
+    }
+}
+
+fn check_isolator_oracle_chunks(
+    iso_mono: &mut IsolatorEq<1>,
+    iso_quad: &mut IsolatorEq<4>,
+    oracle_mono: &mut ScalarTptEq,
+    oracle_quad: &mut [ScalarTptEq; 4],
+    base_left: &[f32],
+    rate: std::num::NonZeroU32,
+) {
+    const TOLERANCE: f32 = 1.0e-5;
+
+    for (chunk_idx, mono_in) in base_left.chunks(crate::consts::EQ_BLOCK_FRAMES).enumerate() {
+        let chunk_start = chunk_idx * crate::consts::EQ_BLOCK_FRAMES;
+        let mono_out = iso_mono.process_block([mono_in])[0].to_vec();
+
+        let c0 = mono_in.to_vec();
+        let c1: Vec<f32> = mono_in.iter().map(|s| -0.5 * *s).collect();
+        let c2: Vec<f32> = mono_in.iter().map(|s| 0.25 * *s).collect();
+        let c3: Vec<f32> = mono_in.iter().map(|s| -0.875 * *s).collect();
+        let quad_out = iso_quad.process_block([&c0, &c1, &c2, &c3]);
+
+        for offset in 0..mono_in.len() {
+            let exp_mono = oracle_mono.process_sample(c0[offset]);
+            assert!(
+                mono_out[offset].is_finite() && (mono_out[offset] - exp_mono).abs() <= TOLERANCE,
+                "mono isolator rate={rate} frame={}: {} vs {exp_mono}",
+                chunk_start + offset,
+                mono_out[offset]
+            );
+            let quad_in = [c0[offset], c1[offset], c2[offset], c3[offset]];
+            for ch in 0..4 {
+                let exp_ch = oracle_quad[ch].process_sample(quad_in[ch]);
+                let act_ch = quad_out[ch][offset];
+                assert!(
+                    act_ch.is_finite() && (act_ch - exp_ch).abs() <= TOLERANCE,
+                    "quad isolator ch={ch} rate={rate} frame={}: {act_ch} vs {exp_ch}",
+                    chunk_start + offset
+                );
+            }
+        }
+    }
+}
+
+#[kithara::test]
+#[case(3)]
+#[case(10)]
+fn isolator_preserves_band_order_and_fused_mul_add_accumulation(#[case] count: usize) {
+    const FRAMES: usize = 512;
+    const GAINS_DB: [f32; 3] = [-9.0, 4.5, -2.5];
+
+    let config = EqConfig::builder(pools()).build();
+    let mut bands = generate_log_spaced_bands(count);
+    for (index, band) in bands.iter_mut().enumerate() {
+        band.set_gain_db(GainDb::checked(GAINS_DB[index % GAINS_DB.len()]).expect("valid gain"));
+    }
+
+    let mut isolator = IsolatorEq::<1>::new(&config, &bands, TEST_RATE.get()).expect("isolator");
+    let mut stereo = StereoEq::with_layout(
+        &config,
+        TEST_RATE,
+        Box::new(EqLayout::new(&config, &bands, TEST_RATE).expect("stereo layout")),
+    );
+
+    let cutoffs: Vec<_> = bands
+        .windows(2)
+        .map(|pair| {
+            kithara_dsp::filter::Hertz::from_hz(f64::from(
+                (pair[0].frequency() * pair[1].frequency()).sqrt(),
+            ))
+            .expect("positive crossover cutoff")
+        })
+        .collect();
+    let mut raw_crossover = kithara_dsp::filter::Crossover::new(
+        std::num::NonZeroUsize::MIN,
+        &cutoffs,
+        kithara_dsp::filter::Hertz::from_hz(f64::from(TEST_RATE.get())).expect("positive rate"),
+    )
+    .expect("raw crossover");
+
+    let input: Vec<f32> = (0..FRAMES)
+        .map(|frame| {
+            let t = frame.to_f64().expect("frame fits f64") / f64::from(TEST_RATE.get());
+            (0.15
+                * ((std::f64::consts::TAU * 100.0 * t).sin()
+                    + (std::f64::consts::TAU * 1_000.0 * t).sin()
+                    + (std::f64::consts::TAU * 8_000.0 * t).sin()))
+            .to_f32()
+            .expect("bounded multitone")
+        })
+        .collect();
+
+    let mut sanitized_input = input.clone();
+    kithara_dsp::sanitize(&mut sanitized_input);
+    let mut band_planes = vec![0.0_f32; count * FRAMES];
+    let split = raw_crossover.split(
+        &[sanitized_input.as_slice()],
+        &mut [band_planes.as_mut_slice()],
+    );
+    assert_eq!(split, FRAMES);
+
+    let mut expected_fused = vec![0.0_f32; FRAMES];
+    let mut wrong_order = vec![0.0_f32; FRAMES];
+    let linear_gains: Vec<f32> = bands.iter().map(|band| band.gain_db().linear()).collect();
+    for (band_slice, &gain) in band_planes
+        .as_chunks::<FRAMES>()
+        .0
+        .iter()
+        .zip(&linear_gains)
+    {
+        for (acc, &sample) in expected_fused.iter_mut().zip(band_slice) {
+            *acc = sample.mul_add(gain, *acc);
+        }
+    }
+    for (band_slice, &gain) in band_planes
+        .as_chunks::<FRAMES>()
+        .0
+        .iter()
+        .zip(linear_gains.iter().rev())
+    {
+        for (acc, &sample) in wrong_order.iter_mut().zip(band_slice) {
+            *acc = sample.mul_add(gain, *acc);
+        }
+    }
+
+    let mut stereo_left = input.clone();
+    let mut stereo_right: Vec<f32> = input.iter().map(|s| -*s).collect();
+    stereo.process(&mut stereo_left, &mut stereo_right);
+
+    for (chunk_idx, chunk) in input.chunks(crate::consts::EQ_BLOCK_FRAMES).enumerate() {
+        let start = chunk_idx * crate::consts::EQ_BLOCK_FRAMES;
+        let [iso_out] = isolator.process_block([chunk]);
+        for (offset, (&iso_sample, &stereo_sample)) in iso_out
+            .iter()
+            .zip(&stereo_left[start..start + chunk.len()])
+            .enumerate()
+        {
+            let expected = expected_fused[start + offset];
+            assert!(
+                iso_sample.to_bits().abs_diff(expected.to_bits()) <= 1,
+                "isolator fused ULP drift at frame {}: {iso_sample} vs {expected}",
+                start + offset
+            );
+            assert!(
+                stereo_sample.to_bits().abs_diff(expected.to_bits()) <= 1,
+                "stereo fused ULP drift at frame {}: {stereo_sample} vs {expected}",
+                start + offset
+            );
+        }
+    }
+
+    let order_divergence = expected_fused
+        .iter()
+        .zip(&wrong_order)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        order_divergence > 1.0e-2,
+        "reversed band gains must diverge significantly: {order_divergence}"
+    );
+}
+
+#[kithara::test]
+fn invalid_tpt_crossover_designs_return_eq_error_filter() {
+    let config = EqConfig::builder(pools()).build();
+
+    // Valid finite strictly increasing band frequencies whose geometric mean overflows f32.
+    let overflow_bands = [
+        EqBandConfig::builder().frequency(1.0e25_f32).build(),
+        EqBandConfig::builder().frequency(1.0e35_f32).build(),
+    ];
+    assert!(matches!(
+        EqLayout::new(&config, &overflow_bands, TEST_RATE),
+        Err(EqError::Filter(FilterError::Parameters))
+    ));
+    assert!(matches!(
+        IsolatorEq::<1>::new(&config, &overflow_bands, TEST_RATE.get()),
+        Err(EqError::Filter(FilterError::Parameters))
+    ));
+
+    // Zero-channel isolator is refused with EqError::Filter(FilterError::Shape).
+    let three_bands = generate_log_spaced_bands(3);
+    assert!(matches!(
+        IsolatorEq::<0>::new(&config, &three_bands, TEST_RATE.get()),
+        Err(EqError::Filter(FilterError::Shape))
+    ));
+
+    // Extreme low 1 Hz stream rate builds only the below-Nyquist single active band without
+    // duplicating input across unavailable bands.
+    let mut low_rate_bands = generate_log_spaced_bands(3);
+    low_rate_bands[0].set_gain_db(GainDb::checked(-6.0).expect("band 0 gain"));
+    low_rate_bands[1].set_gain_db(GainDb::MAX);
+    low_rate_bands[2].set_gain_db(GainDb::MAX);
+    let min_rate = std::num::NonZeroU32::MIN;
+    let layout = EqLayout::new(&config, &low_rate_bands, min_rate).expect("1 Hz active prefix");
+    let mut eq = StereoEq::with_layout(&config, min_rate, Box::new(layout));
+    let (mut left, mut right) = ([0.5; 4], [-0.25; 4]);
+    eq.process(&mut left, &mut right);
+    let expected_gain = low_rate_bands[0].gain_db().linear();
+    for (&l, &r) in left.iter().zip(&right) {
+        assert!((l - 0.5 * expected_gain).abs() <= 1.0e-5, "left {l}");
+        assert!((r + 0.25 * expected_gain).abs() <= 1.0e-5, "right {r}");
+    }
+}

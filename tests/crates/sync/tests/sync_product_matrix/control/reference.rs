@@ -7,7 +7,9 @@ use kithara::{
     signal::{AudioChunk, AudioChunkInfo, SourceInverse, SourceSpan},
 };
 use kithara_integration_tests::{
-    offline::{OfflinePlayer, OfflinePlayerOptions, linked::LinkReceiptOrigin},
+    offline::{
+        OfflinePlayer, OfflinePlayerOptions, OfflinePlayerRender, linked::LinkReceiptOrigin,
+    },
     pcm_oracle::Audio,
 };
 use kithara_render::bridge::DeckSnapshot;
@@ -262,6 +264,7 @@ impl ControlCapture {
             )
             .ok_or_else(|| "control source origin overflows".to_owned())?;
         self.check_capture_clock(points)?;
+        let mut previous_packet = None;
         for point in points {
             if point.deck.sample_rate != spec.sample_rate.get()
                 || point.session != first.session + point.frame as u64
@@ -351,7 +354,11 @@ impl ControlCapture {
                     rate.1
                 ));
             }
-            self.check_packet_law(info, span, source, rate)?;
+            let packet = (info.lane_frame, span);
+            if previous_packet != Some(packet) {
+                self.check_packet_law(info, span, source, rate)?;
+                previous_packet = Some(packet);
+            }
         }
         Ok((origin, rate))
     }
@@ -799,49 +806,11 @@ pub(in super::super) async fn capture(
     let capture_frames: usize = (f64::from(sample_rate) * 60.0 / target_bpm * 6.0)
         .round()
         .as_();
-    for block in 0..(capture_frames / 12).div_ceil(BLOCK_FRAMES) {
-        hang_tick!(format!(
-            "provider control {target_bpm}: settling block {block}"
-        ));
-        let _ = harness.render(BLOCK_FRAMES).await;
-        let _ = harness.tick_and_drain().await;
-        hang_reset!();
-    }
-    let mut captured = Vec::with_capacity(capture_frames * usize::from(CHANNELS));
-    let observe = |frame, rendered_frames| ControlPoint {
-        frame,
-        rendered_frames,
-        session: harness.host().position(),
-        deck: harness.deck_snapshot(),
-    };
-    let mut points = vec![observe(0, 0)];
-    while captured.len() < capture_frames * usize::from(CHANNELS) {
-        hang_tick!(format!(
-            "provider control {source} at {target_bpm}: {} samples",
-            captured.len()
-        ));
-        let remaining = capture_frames - captured.len() / usize::from(CHANNELS);
-        let point = points.last().expect("control has an initial capture point");
-        let slot = playing_slot(point).expect("control has one Playing source");
-        let mark = slot.mark.expect("control has a consumed lane mark");
-        let info = slot.source.expect("control has consumed source metadata");
-        let span = info.source_span.expect("control has an exact source span");
-        let packet_remaining = info
-            .lane_frame
-            .checked_add(span.output_frames())
-            .and_then(|end| end.checked_sub(mark.lane.frame))
-            .expect("control mark lies within its consumed source span");
-        let frames = remaining.min(CONTROL_CAPTURE_FRAMES).min(
-            usize::try_from(packet_remaining.max(1)).expect("control packet length fits usize"),
-        );
-        let block = harness.render(frames).await;
-        assert_eq!(block.len(), frames * usize::from(CHANNELS));
-        captured.extend(block);
-        let _ = harness.tick_and_drain().await;
-        points.push(observe(captured.len() / usize::from(CHANNELS), frames));
-        hang_reset!();
-    }
-    captured.truncate(capture_frames * usize::from(CHANNELS));
+    let (captured, points) = harness
+        .on_owner(move |mut render| {
+            capture_control(&mut render, &source, target_bpm, capture_frames)
+        })
+        .await;
     harness.close().await;
     let landing = (|| {
         let observation = observation.lock();
@@ -925,6 +894,63 @@ pub(in super::super) async fn capture(
             decoded,
         },
     )
+}
+
+#[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
+fn capture_control(
+    render: &mut OfflinePlayerRender<'_>,
+    source: &str,
+    target_bpm: f64,
+    capture_frames: usize,
+) -> (Vec<f32>, Vec<ControlPoint>) {
+    for block in 0..(capture_frames / 12).div_ceil(BLOCK_FRAMES) {
+        hang_tick!(format!(
+            "provider control {target_bpm}: settling block {block}"
+        ));
+        let _ = render.render(BLOCK_FRAMES);
+        let _ = render.drain_events();
+        hang_reset!();
+    }
+    let mut captured = Vec::with_capacity(capture_frames * usize::from(CHANNELS));
+    let observe = |render: &OfflinePlayerRender<'_>, frame, rendered_frames| ControlPoint {
+        frame,
+        rendered_frames,
+        session: render.position(),
+        deck: render.deck_snapshot(),
+    };
+    let mut points = vec![observe(render, 0, 0)];
+    while captured.len() < capture_frames * usize::from(CHANNELS) {
+        hang_tick!(format!(
+            "provider control {source} at {target_bpm}: {} samples",
+            captured.len()
+        ));
+        let remaining = capture_frames - captured.len() / usize::from(CHANNELS);
+        let point = points.last().expect("control has an initial capture point");
+        let slot = playing_slot(point).expect("control has one Playing source");
+        let mark = slot.mark.expect("control has a consumed lane mark");
+        let info = slot.source.expect("control has consumed source metadata");
+        let span = info.source_span.expect("control has an exact source span");
+        let packet_remaining = info
+            .lane_frame
+            .checked_add(span.output_frames())
+            .and_then(|end| end.checked_sub(mark.lane.frame))
+            .expect("control mark lies within its consumed source span");
+        let frames = remaining.min(CONTROL_CAPTURE_FRAMES).min(
+            usize::try_from(packet_remaining.max(1)).expect("control packet length fits usize"),
+        );
+        let block = render.render(frames);
+        assert_eq!(block.len(), frames * usize::from(CHANNELS));
+        captured.extend(block);
+        let _ = render.drain_events();
+        points.push(observe(
+            render,
+            captured.len() / usize::from(CHANNELS),
+            frames,
+        ));
+        hang_reset!();
+    }
+    captured.truncate(capture_frames * usize::from(CHANNELS));
+    (captured, points)
 }
 
 type DecodedChunk = (AudioChunkInfo, Arc<SampleBuffer>);
@@ -1437,10 +1463,28 @@ impl DecodedCapture {
         Ok([expected, wrong_cue])
     }
 
+    pub(in super::super) fn fixture_range(
+        &self,
+        info: consumed::SourceIdentity,
+    ) -> Result<std::ops::Range<u64>, String> {
+        let mut ranges = self
+            .chunks
+            .values()
+            .filter(|(chunk, _)| info.describes(chunk))
+            .map(|(chunk, _)| chunk.frame_range());
+        let first = ranges
+            .next()
+            .ok_or_else(|| "fixture has no captured source PCM".to_owned())?;
+        Ok(ranges.fold(first, |range, next| {
+            range.start.min(next.start)..range.end.max(next.end)
+        }))
+    }
+
     pub(in super::super) fn fixture_domain(
         &self,
         info: AudioChunkInfo,
-        reference: &Audio,
+        reference: &kithara_test_fixtures::reference::AudioReference,
+        reference_start: u64,
         witnessed_first: u64,
     ) -> Result<std::ops::Range<u64>, String> {
         if self.rejected
@@ -1451,8 +1495,10 @@ impl DecodedCapture {
             return Err("source fixture has no exact native PCM identity/spec/origin".to_owned());
         }
         let channels = usize::from(reference.channels);
-        let end =
-            u64::try_from(reference.samples.len() / channels).map_err(|error| error.to_string())?;
+        let end = reference
+            .presentation_frames
+            .ok_or_else(|| "fixture has no exact native presentation".to_owned())?
+            .get();
         let declared_end = info
             .media_end
             .ok_or_else(|| "source has no actual declared EOF".to_owned())?;
@@ -1498,8 +1544,18 @@ impl DecodedCapture {
                 }
                 frontier = frontier.max(range.end);
             }
-            let begin = usize::try_from(range.start).map_err(|error| error.to_string())? * channels;
-            let through = usize::try_from(range.end).map_err(|error| error.to_string())? * channels;
+            let begin = range
+                .start
+                .checked_sub(reference_start)
+                .and_then(|frame| usize::try_from(frame).ok())
+                .and_then(|frame| frame.checked_mul(channels))
+                .ok_or_else(|| "captured source precedes the named fixture range".to_owned())?;
+            let through = range
+                .end
+                .checked_sub(reference_start)
+                .and_then(|frame| usize::try_from(frame).ok())
+                .and_then(|frame| frame.checked_mul(channels))
+                .ok_or_else(|| "captured source exceeds the named fixture range".to_owned())?;
             let expected = reference.samples.get(begin..through).ok_or_else(|| {
                 "captured source extends past the named native fixture".to_owned()
             })?;
@@ -1890,8 +1946,10 @@ impl SourceSpeeds {
             .get()
             .checked_mul(denominator.get())
             .ok_or_else(|| "physical source denominator overflows".to_owned())?;
+        let shift = (step | step_denominator).trailing_zeros();
+        let key = (step >> shift, step_denominator >> shift);
         if let Some((last, speed)) = self.last
-            && last == (step, step_denominator)
+            && last == key
         {
             return Ok(speed);
         }
@@ -1902,7 +1960,7 @@ impl SourceSpeeds {
             .map(|(advance, period)| advance / period)
             .filter(|speed| speed.is_finite() && *speed > 0.0)
             .ok_or_else(|| "physical source speed cannot be represented".to_owned())?;
-        self.last = Some(((step, step_denominator), speed));
+        self.last = Some((key, speed));
         Ok(speed)
     }
 }
@@ -3105,6 +3163,50 @@ fn decoded_test_chunk(frame_offset: u64, samples: &[f32]) -> AudioChunk {
         },
         sample_buffer(&pools(), samples),
     )
+}
+
+#[kithara::test(native)]
+fn fixture_range_retains_true_eof_and_checks_every_captured_chunk() {
+    let rate = NonZeroU32::new(48_000).expect("test rate");
+    let spec = AudioSpec::new(CHANNELS, rate);
+    let mut capture = DecodedCapture::default();
+    let pcm = [0.125, -0.25, 0.5, -0.75];
+    for start in [32, 34] {
+        let info = AudioChunkInfo {
+            spec,
+            frame_offset: start,
+            frames: 2,
+            source_revision: 7,
+            media_origin: Some(Duration::ZERO),
+            media_end: Some(spec.duration_for(48).expect("true EOF")),
+            source_span: Some(SourceSpan::new(start, start + 2, rate, 2).expect("native span")),
+            ..AudioChunkInfo::default()
+        };
+        capture
+            .chunks
+            .insert((7, start), (info, Arc::new(sample_buffer(&pools(), &pcm))));
+    }
+    let info = capture.chunks[&(7, 32)].0;
+    let mut reference = kithara_test_fixtures::reference::AudioReference {
+        sample_rate: rate.get(),
+        channels: CHANNELS,
+        presentation_frames: std::num::NonZeroU64::new(48),
+        samples: pcm.into_iter().cycle().take(8).collect(),
+    };
+    assert_eq!(capture.fixture_range(info.into()).unwrap(), 32..36);
+    assert_eq!(capture.fixture_domain(info, &reference, 32, 32), Ok(32..48));
+    reference.samples[7] += 0.25;
+    assert!(capture.fixture_domain(info, &reference, 32, 32).is_err());
+    reference.samples[7] -= 0.25;
+    reference.presentation_frames = std::num::NonZeroU64::new(36);
+    assert!(capture.fixture_domain(info, &reference, 32, 32).is_err());
+    reference.presentation_frames = std::num::NonZeroU64::new(48);
+    reference.samples.truncate(4);
+    assert!(capture.fixture_domain(info, &reference, 32, 32).is_err());
+    reference.samples.extend(pcm);
+    assert!(capture.fixture_domain(info, &reference, 33, 32).is_err());
+    capture.chunks.remove(&(7, 32));
+    assert!(capture.fixture_domain(info, &reference, 32, 32).is_err());
 }
 
 #[kithara::test(native)]

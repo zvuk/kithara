@@ -4,7 +4,8 @@
 )]
 
 use kithara_test_args::{
-    PlatformEntry, PlatformSelector, TestArgs, TestFlags, TestPlatform, default_platforms,
+    PlatformEntry, PlatformSelector, TestArgs, TestFlags, TestPlatform, TestTimeout,
+    default_platforms,
 };
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
@@ -83,19 +84,23 @@ fn generate(args: TestArgs, func: ItemFn) -> syn::Result<TokenStream2> {
         }
     } else {
         for case in &cases {
+            let mut case_args = args.clone();
+            if let Some(budget) = case.args.timeout() {
+                case_args.set_timeout(Some(TestTimeout::Budget(budget.clone())));
+            }
             let platforms = if case.args.platform().is_empty() {
                 args.platform()
             } else {
                 case.args.platform()
             };
-            for (platform, default_guard) in platform_variants(&args, platforms)? {
+            for (platform, default_guard) in platform_variants(&case_args, platforms)? {
                 let mut case_attributes = attributes.clone();
                 case_attributes.extend(default_guard);
                 let base_name = resolve_platform(&func.sig.ident, platform, &mut case_attributes)?;
                 case_attributes.extend(case.attributes());
                 let name = case_ident(&base_name, case);
                 tests.extend(variant.emit(
-                    &args,
+                    &case_args,
                     case_attributes,
                     &name,
                     Some(case.args.values()),
@@ -287,8 +292,8 @@ fn generate_wasm_only(ctx: &GenCtx<'_>) -> TokenStream2 {
     let ambient = make_ambient_stmt(ctx.args);
     let body_stmts = ctx.body_stmts;
     let full = quote! { { #test_setup #scoped #preamble #ambient #(#body_stmts)* } };
-    let with_timeout = wrap_with_timeout(&full, ctx.args.timeout(), true, name);
-    let wrapped = finalize_body(&with_timeout, ctx.args, name, true);
+    let with_timeout = wrap_with_timeout(&full, ctx.args, true, name, ctx.ret_type);
+    let wrapped = finalize_body(&with_timeout, ctx.args, name, true, false);
     let serial_guard = make_wasm_serial_guard(ctx.args);
     let remaining_attrs = ctx.remaining_attrs;
     let worker_config = make_dedicated_worker_config(remaining_attrs);
@@ -466,9 +471,7 @@ mod tests {
 
     #[test]
     fn borrowed_timeout_fixture_is_created_outside_async_poll() -> syn::Result<()> {
-        let args = syn::parse_str::<TestArgs>(
-            "tokio, native, timeout(std::time::Duration::from_secs(1))",
-        )?;
+        let args = syn::parse_str::<TestArgs>("tokio, native, timeout(Quick)")?;
         let function = syn::parse_str("async fn contract(#[by_ref] owner: &Owner) {}")?;
         let mut expanded = syn::parse2::<syn::File>(generate(args, function)?)?;
         let mut context = FixtureContext::default();
@@ -930,6 +933,28 @@ mod tests {
     }
 
     #[test]
+    fn case_budgets_apply_to_every_platform_variant() -> syn::Result<()> {
+        let tests = emitted_test_sources(
+            "native, platform = [apple, android], timeout(Long)",
+            "#[case::inherited(1)] #[case::overridden(2; timeout(Heavy))] fn contract(#[case] value: u8) {}",
+        )?;
+        assert_eq!(tests.len(), 4);
+        for (name, budget) in [
+            ("platform_apple_contract_inherited", "Long"),
+            ("platform_android_contract_inherited", "Long"),
+            ("platform_apple_contract_overridden", "Heavy"),
+            ("platform_android_contract_overridden", "Heavy"),
+        ] {
+            let (_, source) = tests.iter().find(|(test, _)| test == name).expect(name);
+            assert!(
+                source.contains(&format!("TestBudget :: {budget} . timeout")),
+                "{name}: {source}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn all_platforms_emit_each_case_once_without_restricting_the_target() -> syn::Result<()> {
         let tests = emitted_test_sources(
             "native, platform = all",
@@ -1107,9 +1132,7 @@ mod tests {
 
     #[test]
     fn serial_browser_guard_precedes_body_timeout() -> syn::Result<()> {
-        let args = syn::parse_str::<TestArgs>(
-            "browser, serial, timeout(std::time::Duration::from_secs(10))",
-        )?;
+        let args = syn::parse_str::<TestArgs>("browser, serial, timeout(Long)")?;
         let function = syn::parse_str("async fn stress() {}")?;
 
         let expanded = generate(args, function)?.to_string();
@@ -1138,15 +1161,9 @@ mod tests {
             ("", "fn contract() {}"),
             ("", "async fn contract() {}"),
             ("tokio", "async fn contract() {}"),
-            (
-                "tokio, timeout(std::time::Duration::from_secs(5))",
-                "async fn contract() {}",
-            ),
+            ("tokio, timeout(Long)", "async fn contract() {}"),
             ("tokio, native", "async fn contract() {}"),
-            (
-                "tokio, native, timeout(std::time::Duration::from_secs(5))",
-                "async fn contract() {}",
-            ),
+            ("tokio, native, timeout(Long)", "async fn contract() {}"),
             ("browser", "async fn contract() {}"),
         ] {
             let args = syn::parse_str::<TestArgs>(attrs)?;
@@ -1167,8 +1184,6 @@ mod tests {
         for source in [
             "#[should_panic]\nfn contract() {}",
             "#[should_panic(expected = \"boom\")]\nasync fn contract() {}",
-            "#[cfg_attr(not(target_arch = \"wasm32\"), should_panic(expected = \"boom\"))]\n\
-             fn contract() {}",
         ] {
             let args = syn::parse_str::<TestArgs>("")?;
             let function = syn::parse_str(source)?;
@@ -1200,7 +1215,7 @@ mod tests {
             "native",
             "serial",
             "native, browser",
-            "native, timeout(std::time::Duration::from_secs(2))",
+            "native, timeout(Long)",
         ] {
             let args = syn::parse_str::<TestArgs>(attrs)?;
             let function = syn::parse_str("fn contract() -> Result<(), String> { Ok(()) }")?;
@@ -1264,10 +1279,10 @@ mod tests {
     #[test]
     fn case_options_apply_only_to_their_own_case() -> syn::Result<()> {
         let tests = emitted_test_sources(
-            "tokio, native",
+            "tokio, native, timeout(Quick)",
             r#"
         #[case::short(1)]
-        #[case::long(2; ignore(not(flash), "real-clock run on demand"))]
+        #[case::long(2; timeout(Heavy), ignore(not(flash), "real-clock run on demand"))]
         #[case::apple(3; cfg(apple), miri)]
         async fn contract(#[case] value: u8) {}
         "#,
@@ -1280,9 +1295,11 @@ mod tests {
             ["contract_short", "contract_long", "contract_apple"]
         );
 
+        assert!(short.contains("TestBudget :: Quick . timeout"), "{short}");
         assert!(!short.contains("ignore = \"real-clock"), "{short}");
         assert!(!short.contains("# [cfg (any"), "{short}");
 
+        assert!(long.contains("TestBudget :: Heavy . timeout"), "{long}");
         assert!(
             long.contains(
                 "# [cfg_attr (not (feature = \"flash\") , ignore = \"real-clock run on demand\")]"
@@ -1352,6 +1369,9 @@ mod tests {
     fn malformed_case_options_are_compile_errors() -> syn::Result<()> {
         for case in [
             "#[case::x(1; retries(3))]",
+            "#[case::x(1; timeout(Long), timeout(Heavy))]",
+            "#[case::x(1; timeout(Duration::from_secs(5)))]",
+            "#[case::x(1; timeout(Short))]",
             "#[case::x(1; cfg(maybe(flash)))]",
             "#[case::x(1; cfg(not()))]",
             "#[case::x(1; cfg(not(flash, apple)))]",

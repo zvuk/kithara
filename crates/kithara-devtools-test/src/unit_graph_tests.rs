@@ -1,8 +1,13 @@
-use std::{collections::BTreeSet, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+    process::Command,
+};
 
 use serde_json::{Value, json};
 
-use super::unit_graph::UnitGraph;
+use super::unit_graph::{UnitGraph, pinned_cargo};
 
 fn unit(package: &str, dependencies: &[usize]) -> Value {
     json!({
@@ -262,4 +267,199 @@ fn native_artifacts_must_cover_the_graph_and_keep_its_feature_sets() {
     assert_eq!(missing[0]["features"], json!([]));
     assert_eq!(unexpected[0]["package"], "shared");
     assert_eq!(unexpected[0]["features"], json!(["extra"]));
+}
+
+#[test]
+fn doctest_and_build_script_execution_units_do_not_expect_compiler_artifacts() {
+    let macro_target = json!({
+        "name": "macro_helper",
+        "kind": ["proc-macro"],
+        "crate_types": ["proc-macro"],
+        "src_path": "/macro_helper/src/lib.rs",
+        "edition": "2024",
+    });
+    let build_script_target = json!({
+        "name": "build_script_build",
+        "kind": ["custom-build"],
+        "crate_types": ["bin"],
+        "src_path": "/consumer/build.rs",
+        "edition": "2024",
+    });
+    let value = json!({
+        "version": 1,
+        "units": [
+            {
+                "pkg_id": "macro_helper",
+                "target": macro_target,
+                "profile": {"name": "test", "opt_level": "0"},
+                "platform": null,
+                "mode": "build",
+                "features": [],
+                "dependencies": [],
+            },
+            {
+                "pkg_id": "macro_helper",
+                "target": macro_target,
+                "profile": {"name": "test", "opt_level": "3"},
+                "platform": null,
+                "mode": "test",
+                "features": [],
+                "dependencies": [],
+            },
+            {
+                "pkg_id": "macro_helper",
+                "target": macro_target,
+                "profile": {"name": "test", "opt_level": "3"},
+                "platform": null,
+                "mode": "doctest",
+                "features": [],
+                "dependencies": [],
+            },
+            {
+                "pkg_id": "consumer",
+                "target": build_script_target,
+                "profile": {"name": "test", "opt_level": "0"},
+                "platform": null,
+                "mode": "run-custom-build",
+                "features": [],
+                "dependencies": [],
+            },
+        ],
+        "roots": [1, 2],
+    });
+    let graph = parsed(&value);
+    let build_artifact = json!({
+        "reason": "compiler-artifact",
+        "package_id": "macro_helper",
+        "target": macro_target,
+        "profile": {"opt_level": "0", "test": false},
+        "features": [],
+    });
+    let test_artifact = json!({
+        "reason": "compiler-artifact",
+        "package_id": "macro_helper",
+        "target": macro_target,
+        "profile": {"opt_level": "3", "test": true},
+        "features": [],
+    });
+    let encode = |items: &[Value]| {
+        items
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    graph
+        .verify_artifacts(encode(&[build_artifact.clone(), test_artifact.clone()]).as_bytes())
+        .unwrap();
+    assert!(
+        graph
+            .verify_artifacts(encode(&[test_artifact]).as_bytes())
+            .is_err()
+    );
+    assert!(
+        graph
+            .verify_artifacts(encode(&[build_artifact]).as_bytes())
+            .is_err()
+    );
+}
+
+#[test]
+fn proc_macro_doctest_units_match_native_artifacts() {
+    let repo = crate::testing::root();
+    let pins: toml::Value =
+        toml::from_str(&fs::read_to_string(repo.join(".config/ci-pins.toml")).unwrap()).unwrap();
+    let nightly = pins["nightly_toolchain"].as_str().unwrap();
+    let active = std::env::var("RUSTUP_TOOLCHAIN")
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| {
+            let output = Command::new("rustup")
+                .args(["show", "active-toolchain"])
+                .current_dir(&repo)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8(output.stdout)
+                .unwrap()
+                .split_whitespace()
+                .next()
+                .unwrap()
+                .to_owned()
+        });
+    let checkout = tempfile::tempdir().unwrap();
+    let root = checkout.path();
+    let cargo_home = root.join("cargo-home");
+    fs::create_dir(&cargo_home).unwrap();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nresolver = \"3\"\nmembers = [\"subject\", \"subject_macro\"]\n\n[profile.dev]\nopt-level = 1\n\n[profile.dev.build-override]\nopt-level = 0\n",
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("subject_macro/src")).unwrap();
+    fs::write(root.join("subject_macro/src/lib.rs"), "").unwrap();
+    fs::write(
+        root.join("subject_macro/Cargo.toml"),
+        "[package]\nname = \"subject_macro\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[lib]\nproc-macro = true\n",
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("subject/src")).unwrap();
+    fs::write(root.join("subject/src/lib.rs"), "pub fn subject() {}\n").unwrap();
+    fs::write(
+        root.join("subject/Cargo.toml"),
+        "[package]\nname = \"subject\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\nsubject_macro = { path = \"../subject_macro\" }\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("Cargo.lock"),
+        "version = 4\n\n[[package]]\nname = \"subject\"\nversion = \"0.1.0\"\ndependencies = [\n \"subject_macro\",\n]\n\n[[package]]\nname = \"subject_macro\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let target_dir = root.join("target");
+    let configure = |command: &mut Command| {
+        command
+            .current_dir(root)
+            .env("RUSTUP_TOOLCHAIN", &active)
+            .env("CARGO_TARGET_DIR", &target_dir)
+            .env("CARGO_HOME", &cargo_home)
+            .env("CARGO_NET_OFFLINE", "true")
+            .env("RUSTC_WRAPPER", "")
+            .env("RUSTC_WORKSPACE_WRAPPER", "")
+            .env_remove("RUSTFLAGS")
+            .env_remove("CARGO_ENCODED_RUSTFLAGS");
+    };
+    let graph_cargo = pinned_cargo(nightly, &BTreeMap::new()).unwrap();
+    let mut graph_cmd = Command::new(&graph_cargo);
+    graph_cmd.args([
+        "test",
+        "--no-run",
+        "--locked",
+        "--workspace",
+        "--unit-graph",
+        "-Z",
+        "unstable-options",
+    ]);
+    configure(&mut graph_cmd);
+    let graph = UnitGraph::from_command(graph_cmd).unwrap();
+    let mut native_cmd = Command::new("cargo");
+    native_cmd.args([
+        "test",
+        "--no-run",
+        "--locked",
+        "--workspace",
+        "--message-format=json",
+    ]);
+    configure(&mut native_cmd);
+    let artifact = native_cmd.output().unwrap();
+    assert!(
+        artifact.status.success(),
+        "{}",
+        String::from_utf8_lossy(&artifact.stderr)
+    );
+    graph.verify_artifacts(&artifact.stdout).unwrap();
 }

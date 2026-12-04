@@ -5,7 +5,12 @@ use kithara_command::{Live, ScopedConfig, mailbox};
 use kithara_config::Config;
 use kithara_platform::{
     maybe_send::MaybeSend,
-    sync::{Arc, mpsc, mpsc::TryRecvError},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+        mpsc::TryRecvError,
+    },
     time::Duration,
 };
 use kithara_play::PlayError;
@@ -36,27 +41,25 @@ pub(crate) mod consts {
 pub(in crate::session::offline) enum OfflineMsg {
     Posted,
     Deck(DeckMsg),
-    Request(OfflineRequest),
+    Render(RenderRequest),
     Shutdown(mpsc::Sender<()>),
 }
 
-pub(in crate::session::offline) enum OfflineRequest {
-    Position(mpsc::Sender<u64>),
-    Render {
-        position: u64,
-        frames: u32,
-        answer: mpsc::Sender<Result<SampleBuffer, OfflineSessionError>>,
-    },
+pub(in crate::session::offline) struct RenderRequest {
+    pub(super) position: u64,
+    pub(super) frames: u32,
+    pub(super) answer: mpsc::Sender<Result<SampleBuffer, OfflineSessionError>>,
 }
 
 struct OfflineSessionTask<S, O: HostOwner<S>> {
     cmd_rx: mpsc::Receiver<OfflineMsg>,
     mailbox: HostMailbox<O::Command>,
     owner: O,
-    /// Dropped after the owner, acknowledging that retained controls are closed.
+    /// The sole cursor value, published through weak read views.
+    position: Arc<AtomicU64>,
+    /// Dropped after the owner and cursor publisher, acknowledging their closure.
     shutdown_completion: Option<mpsc::Sender<()>>,
     posts: OwnerPosts,
-    position: u64,
     max_block_frames: NonZeroU32,
     pools: PoolRegion<S>,
     marker: PhantomData<fn() -> S>,
@@ -84,38 +87,31 @@ impl<S, O: HostOwner<S>> OfflineSessionTask<S, O>
 where
     S: HasPool<f32>,
 {
-    fn answer_request(&mut self, request: OfflineRequest) -> bool {
-        match request {
-            OfflineRequest::Position(answer) => {
-                let _ = answer.send(self.position);
-                false
-            }
-            OfflineRequest::Render {
-                position,
-                frames,
-                answer,
-            } => {
-                let prepared = self.owner.prepare_offline();
-                self.owner.begin_pass();
-                self.posts.pass(&mut self.owner, true);
-                let result = prepared
-                    .map_err(OfflineSessionError::Owner)
-                    .and_then(|()| self.render(position, frames));
-                if result.is_ok() {
-                    self.owner.begin_pass();
-                    self.posts.pass(&mut self.owner, false);
-                }
-                drop(answer.send(result));
-                true
-            }
+    fn answer_request(&mut self, request: RenderRequest) {
+        let RenderRequest {
+            position,
+            frames,
+            answer,
+        } = request;
+        let prepared = self.owner.prepare_offline();
+        self.owner.begin_pass();
+        self.posts.pass(&mut self.owner, true);
+        let result = prepared
+            .map_err(OfflineSessionError::Owner)
+            .and_then(|()| self.render(position, frames));
+        if result.is_ok() {
+            self.owner.begin_pass();
+            self.posts.pass(&mut self.owner, false);
         }
+        drop(answer.send(result));
     }
 
     fn render(&mut self, position: u64, frames: u32) -> Result<SampleBuffer, OfflineSessionError> {
-        if position != self.position {
+        let current = self.position.load(Ordering::Relaxed);
+        if position != current {
             return Err(OfflineSessionError::CursorChanged {
                 expected: position,
-                actual: self.position,
+                actual: current,
             });
         }
         if frames == 0 || frames > self.max_block_frames.get() {
@@ -139,7 +135,7 @@ where
         self.owner
             .render_offline(position, frames, &mut output)
             .map_err(OfflineSessionError::Owner)?;
-        self.position = next;
+        self.position.store(next, Ordering::Release);
         Ok(output)
     }
 }
@@ -169,11 +165,18 @@ where
     } = config;
     let (cmd_tx, cmd_rx) = mpsc::channel();
     let (postbox, mailbox) = mailbox();
+    let position = Arc::new(AtomicU64::new(0));
+    let published_position = Arc::downgrade(&position);
     let pending = dispatcher.reserve(task_config).map_err(|error| {
         PlayError::Internal(format!("offline session task reservation: {error}"))
     })?;
     let route = OfflineTaskRoute::new(&pending);
-    let client = Arc::new(OfflineSessionClient::new(postbox, cmd_tx, route.clone()));
+    let client = Arc::new(OfflineSessionClient::new(
+        postbox,
+        cmd_tx,
+        route.clone(),
+        published_position,
+    ));
     let inbox: Arc<dyn DeckInbox> = client.clone();
     let factory = move |_| {
         let start = move |ctx: &mut SessionGraph,
@@ -207,9 +210,9 @@ where
             cmd_rx,
             mailbox,
             owner: layer(HostCore::new(state, inbox)),
+            position,
             shutdown_completion: None,
             posts: OwnerPosts::new(),
-            position: 0,
             max_block_frames,
             pools,
             marker: PhantomData,
@@ -253,7 +256,7 @@ where
     fn tick(&mut self) -> TickResult {
         self.owner.begin_pass();
         let mut progress = false;
-        let mut requests: Vec<OfflineRequest> = Vec::new();
+        let mut requests: Vec<RenderRequest> = Vec::new();
         let mut stopped = false;
         loop {
             hang_tick!();
@@ -266,7 +269,7 @@ where
                     message.run(&mut self.owner);
                     progress = true;
                 }
-                Ok(OfflineMsg::Request(request)) => {
+                Ok(OfflineMsg::Render(request)) => {
                     requests.push(request);
                     progress = true;
                 }
@@ -286,14 +289,13 @@ where
             hang_reset!();
         }
         self.posts.drain(&mut self.owner, &mut self.mailbox);
-        let mut published = false;
+        if requests.is_empty() {
+            self.posts.pass(&mut self.owner, false);
+        }
         for request in requests {
             hang_tick!();
-            published |= self.answer_request(request);
+            self.answer_request(request);
             hang_reset!();
-        }
-        if !published {
-            self.posts.pass(&mut self.owner, false);
         }
         if stopped {
             TickResult::Done
