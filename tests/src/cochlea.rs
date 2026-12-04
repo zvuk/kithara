@@ -264,15 +264,7 @@ fn synchronization_failures_with(
                 continue;
             };
             let period = f64::from(sample_rate) * SECONDS_PER_MINUTE / actual;
-            exact_lattice = marker_period.is_some_and(|marker_period| {
-                let marker_period = marker_period as f64;
-                (marker_period - period).abs() < period * PERIOD_SEARCH_FRACTION
-                    && markers.windows(2).all(|pair| {
-                        let gap = (pair[1] - pair[0]) as f64;
-                        let beats = (gap / marker_period).round();
-                        beats >= 1.0 && (gap - beats * marker_period).abs() <= beats
-                    })
-            });
+            exact_lattice = exact_marker_lattice(&markers, period);
             if exact_lattice && let Some(marker_period) = marker_period {
                 let beats = markers
                     .windows(2)
@@ -363,6 +355,28 @@ fn synchronization_failures_with(
         }
     }
     failures
+}
+
+fn exact_marker_lattice(markers: &[usize], period: f64) -> bool {
+    if markers.len() < 3 || !period.is_finite() || period <= 0.0 {
+        return false;
+    }
+    let Some(spacing) = markers.windows(2).map(|pair| pair[1] - pair[0]).min() else {
+        return false;
+    };
+    if spacing == 0 {
+        return false;
+    }
+    let spacing = spacing as f64;
+    let octave = (spacing / period).log2().round();
+    let compatible = period * 2.0_f64.powf(octave);
+    compatible.is_finite()
+        && (spacing - compatible).abs() < compatible * PERIOD_SEARCH_FRACTION
+        && markers.windows(2).all(|pair| {
+            let gap = (pair[1] - pair[0]) as f64;
+            let beats = (gap / spacing).round();
+            beats >= 1.0 && (gap - beats * spacing).abs() <= beats
+        })
 }
 
 fn refined_tempo(tempo: &TempoReport) -> Option<f64> {
@@ -800,6 +814,22 @@ mod tests {
     use kithara_test_utils::kithara;
 
     use super::*;
+
+    #[kithara::test]
+    fn exact_marker_lattice_requires_repeated_octave_compatible_spacing() {
+        for period in [500.0, 1000.0, 2000.0] {
+            assert!(exact_marker_lattice(&[0, 1000, 2000, 4000], period));
+        }
+        for markers in [
+            vec![0, 1000],
+            vec![0, 750, 1500],
+            vec![0, 1500, 3000],
+            vec![0, 1000, 2350],
+            vec![0, 0, 1000],
+        ] {
+            assert!(!exact_marker_lattice(&markers, 1000.0), "{markers:?}");
+        }
+    }
 
     #[kithara::test(native)]
     #[case::cd_rate(44_100)]

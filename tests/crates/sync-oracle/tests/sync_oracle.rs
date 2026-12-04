@@ -94,6 +94,30 @@ fn rich_rhythmic_oracle_covers_style_tempo_and_negative_controls(
     );
 }
 
+#[kithara::test(native)]
+fn short_authored_stems_keep_their_declared_tempo_and_frame_phase(
+    rhythm_techno_132: [Vec<f32>; 4],
+) {
+    let [aligned, one_frame_late, _, _] = rhythm_techno_132;
+    let second_samples = SAMPLE_RATE as usize * usize::from(CHANNELS);
+    let aligned = &aligned[second_samples..4 * second_samples];
+    let shifted = &one_frame_late[second_samples..4 * second_samples];
+    let label = "short authored stems";
+    assert!(
+        marked_synchronization_failures(label, &[aligned], CHANNELS, SAMPLE_RATE, 132.0).is_empty(),
+        "the retained fixture window must contain exact 132 BPM markers",
+    );
+    let failures = synchronization_failures(label, &[aligned], CHANNELS, SAMPLE_RATE, 132.0);
+    assert!(failures.is_empty(), "{failures:?}");
+    assert_eq!(
+        synchronization_failures(label, &[aligned, shifted], CHANNELS, SAMPLE_RATE, 132.0),
+        [
+            format!("{label}: beat phase spread is 1 frame"),
+            format!("{label}: tracks have no common downbeat phase reference"),
+        ],
+    );
+}
+
 #[kithara::test(native, flash(false))]
 fn static_rhythmic_oracle_accepts_aligned_stems_and_rejects_one_frame_phase_error(
     deck_a: Vec<f32>,

@@ -47,7 +47,7 @@ const WET_AT: usize = DRY_AT + 4096;
 const DELAY: usize = 256;
 const DELAY_CAPACITY: usize = 2 * DELAY;
 /// The -120 dBFS floor at or under which a sample counts as silent.
-const FLOOR: f32 = 1e-6;
+pub(super) const FLOOR: f32 = 1e-6;
 
 /// A memoryless effect: its wet signal is `curve` of each input sample.
 #[derive(Debug)]

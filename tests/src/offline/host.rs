@@ -582,12 +582,11 @@ where
     }
 
     pub async fn attach_tap(&self, tap: Tap, capacity: usize) -> Result<TapProbe, PlayError> {
-        let (pcm_tx, pcm_rx) = HeapRb::<f32>::new(capacity).split();
-        let drops = Arc::new(AtomicU64::new(0));
+        let (writer, probe) = TapProbe::channel(capacity);
         let mut outputs = OutputGroup::new();
-        outputs.push(MixTapWriter::new(pcm_tx, Arc::clone(&drops)));
+        outputs.push(writer);
         self.attach_outputs(tap, outputs).await?;
-        Ok(TapProbe { drops, pcm: pcm_rx })
+        Ok(probe)
     }
 
     pub async fn attach_outputs(&self, tap: Tap, outputs: OutputGroup) -> Result<(), PlayError> {
@@ -715,6 +714,15 @@ pub struct TapProbe {
 }
 
 impl TapProbe {
+    pub(crate) fn channel(capacity: usize) -> (MixTapWriter, Self) {
+        let (pcm_tx, pcm_rx) = HeapRb::<f32>::new(capacity).split();
+        let drops = Arc::new(AtomicU64::new(0));
+        (
+            MixTapWriter::new(pcm_tx, Arc::clone(&drops)),
+            Self { drops, pcm: pcm_rx },
+        )
+    }
+
     pub fn drain(&mut self) -> Vec<f32> {
         self.pcm.pop_iter().collect()
     }
