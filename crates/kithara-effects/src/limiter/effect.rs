@@ -403,7 +403,7 @@ mod tests {
         values.iter().copied().map(f32::to_bits).collect()
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn bounded_blocks_preserve_pcm_and_following_attack_and_release() {
         let values = [
             0.0_f32,
@@ -556,7 +556,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn an_unprocessed_channel_tail_still_controls_the_detector() {
         for tail in [2.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             let mut actual = limiter(48_000, 50.0);
@@ -606,7 +606,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn inter_sample_peaks_are_held_under_the_ceiling(limiter_intersample: Vec<f32>) {
         let mut lim = limiter(44_100, 50.0);
         let mut left = limiter_intersample.clone();
@@ -627,7 +627,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn more_channels_than_the_detector_tracks_are_rejected() {
         let rate = NonZeroU32::new(44_100).unwrap();
         let wide = NonZeroUsize::new(9).unwrap();
@@ -730,7 +730,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn an_overload_is_cut_to_the_ceiling_and_no_further(limiter_sine: Vec<f32>) {
         let mut lim = limiter(44_100, 50.0);
         let mut left = limiter_sine.clone();
@@ -757,7 +757,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn block_length_does_not_change_what_the_detector_sees(limiter_intersample: Vec<f32>) {
         let mut whole = limiter(44_100, 50.0);
         let mut left = limiter_intersample.clone();
@@ -789,7 +789,7 @@ mod tests {
         assert!(chopped < 1.0, "the seam reaches full scale: {chopped}");
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn below_ceiling_is_bit_exact_unity(limiter_smooth: Vec<f32>) {
         let mut lim = limiter(44_100, 50.0);
         let input = limiter_smooth.clone();
@@ -800,7 +800,7 @@ mod tests {
         assert_eq!(right, input);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn positive_peak_clamped_to_ceiling(limiter_peak: Vec<f32>) {
         let mut lim = limiter(44_100, 50.0);
         let mut left = limiter_peak.clone();
@@ -815,7 +815,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn negative_peak_clamped_to_ceiling(limiter_negative: Vec<f32>) {
         let mut lim = limiter(44_100, 50.0);
         let mut left = limiter_negative.clone();
@@ -830,7 +830,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn no_sample_exceeds_ceiling_over_varied_input(
         limiter_right: Vec<f32>,
         limiter_left: Vec<f32>,
@@ -848,7 +848,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn channels_link_by_frame_peak(limiter_quiet: Vec<f32>, limiter_two: Vec<f32>) {
         let mut lim = limiter(44_100, 50.0);
         let mut left = limiter_two.clone();
@@ -868,7 +868,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn attack_is_immediate_from_first_frame(limiter_attack: Vec<f32>) {
         let mut lim = limiter(44_100, 50.0);
         let mut left = limiter_attack.clone();
@@ -886,7 +886,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn release_recovers_monotonically_toward_unity(
         limiter_half: Vec<f32>,
         limiter_spike: Vec<f32>,
@@ -916,7 +916,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn release_slope_is_sample_rate_derived(limiter_half: Vec<f32>, limiter_spike: Vec<f32>) {
         let drive = |lim: &mut PeakLimiter| {
             let mut sl = limiter_spike.clone();
@@ -947,7 +947,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn silence_stays_silent_and_finite(limiter_silence: Vec<f32>) {
         let mut lim = limiter(44_100, 50.0);
         let mut left = limiter_silence.clone();
@@ -959,7 +959,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn non_finite_frame_stays_silent_without_ducking_the_next_block(
         limiter_recovery: Vec<f32>,
         limiter_negative_infinity: Vec<f32>,
@@ -980,7 +980,7 @@ mod tests {
         assert_eq!(right, [signal; 64], "the block after lost level");
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_configured_ceiling_bounds_the_output(limiter_attack: Vec<f32>) {
         let ceiling = 0.5;
         let mut lim = PeakLimiter::new(

@@ -38,7 +38,7 @@ mod tests {
 
     use super::expand_inner;
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn refuses_payload_variants() {
         let input = syn::parse_quote!(
             enum Value {

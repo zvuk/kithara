@@ -809,7 +809,7 @@ mod tests {
         derive(input).expect("the derive expands").to_string()
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_generic_configuration_yields_a_patch_with_no_generics() {
         let input: DeriveInput = parse_quote! {
             pub struct HlsConfig<S> {
@@ -833,7 +833,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn an_optional_field_reaches_the_patch_as_its_own_type() {
         let input: DeriveInput = parse_quote! {
             struct Config {
@@ -849,7 +849,7 @@ mod tests {
         assert!(!expanded.contains("Option < Option"));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_nested_field_recurses_into_the_owning_crates_patch() {
         let input: DeriveInput = parse_quote! {
             struct Config {
@@ -864,7 +864,7 @@ mod tests {
         assert!(expanded.contains("self . beat . apply (patch . beat)"));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_gated_field_gates_its_merge_too() {
         let input: DeriveInput = parse_quote! {
             struct Config {
@@ -882,7 +882,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn an_unknown_option_names_what_the_derive_accepts() {
         let input: DeriveInput = parse_quote! {
             struct Config {
@@ -902,7 +902,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn conflicting_field_deserializers_are_rejected() {
         let input: DeriveInput = parse_quote! {
             struct Config {
@@ -918,7 +918,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn humantime_is_the_supported_duration_shorthand() {
         let input: DeriveInput = parse_quote! {
             struct Config {
@@ -934,7 +934,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_configuration_that_judges_itself_commits_only_a_judged_whole() {
         let input: DeriveInput = parse_quote! {
             #[patch(validate = Self::validated, error = TempoError)]
@@ -968,7 +968,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_skipped_field_is_carried_into_the_judged_whole_untouched() {
         let input: DeriveInput = parse_quote! {
             #[patch(validate = Self::validated, error = Refusal)]
@@ -991,7 +991,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_fallible_nested_field_carries_its_refusal_under_its_own_key() {
         let input: DeriveInput = parse_quote! {
             #[patch(fallible)]
@@ -1025,7 +1025,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_gated_fallible_field_gates_its_error_variant_too() {
         let input: DeriveInput = parse_quote! {
             #[patch(fallible)]
@@ -1046,7 +1046,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_configuration_that_cannot_refuse_keeps_an_infallible_merge() {
         let input: DeriveInput = parse_quote! {
             struct Config {
@@ -1066,7 +1066,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn fallible_without_nested_is_refused() {
         let input: DeriveInput = parse_quote! {
             struct Config {
@@ -1080,7 +1080,7 @@ mod tests {
         assert!(error.to_string().contains("needs `nested`"), "{error}");
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_nested_refusal_the_struct_did_not_declare_is_refused() {
         let input: DeriveInput = parse_quote! {
             struct Config {
@@ -1097,7 +1097,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_declared_refusal_outlives_the_feature_that_gated_its_only_fallible_key() {
         let input: DeriveInput = parse_quote! {
             #[patch(fallible)]
@@ -1118,7 +1118,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_check_without_its_error_is_refused() {
         let input: DeriveInput = parse_quote! {
             #[patch(validate = Self::validated)]
@@ -1135,7 +1135,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_configuration_keeps_its_patch_options_in_its_config_groups() {
         let input: DeriveInput = parse_quote! {
             #[config(default, patch(validate = Self::validated, error = TempoError))]
@@ -1181,7 +1181,7 @@ mod tests {
         assert!(expanded.contains("Invalid (TempoError)"));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_native_patch_beside_its_config_group_is_refused() {
         for input in [
             parse_quote! {
@@ -1208,7 +1208,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_patch_option_outside_its_group_is_refused() {
         for input in [
             parse_quote! {
@@ -1233,7 +1233,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_wired_field_types_as_the_wire_and_lands_converted() {
         let input: DeriveInput = parse_quote! {
             struct WorkerConfig {
@@ -1254,7 +1254,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_wire_without_its_conversion_is_refused() {
         let input: DeriveInput = parse_quote! {
             struct WorkerConfig {
@@ -1271,7 +1271,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_wire_that_also_asks_to_recurse_is_refused() {
         let input: DeriveInput = parse_quote! {
             struct WorkerConfig {

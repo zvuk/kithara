@@ -207,7 +207,7 @@ mod tests {
 
     use super::{Asset, AssetEntry, AssetError, OnceLock};
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn unavailable_asset_returns_the_build_failure() {
         static ENTRY: AssetEntry = AssetEntry {
             name: "remote_reference",

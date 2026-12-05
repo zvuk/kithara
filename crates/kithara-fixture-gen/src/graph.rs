@@ -120,7 +120,7 @@ mod tests {
 
     use super::{GraphError, Node, levels, order};
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn dependencies_precede_their_consumers() {
         let nodes = [
             Node {
@@ -143,7 +143,7 @@ mod tests {
         assert_eq!(names, ["audio", "score", "analysis"]);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn independent_nodes_share_a_level() {
         let nodes = [
             Node {
@@ -175,7 +175,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn missing_dependency_names_both_assets() {
         let nodes = [Node {
             name: "analysis",
@@ -191,7 +191,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn dependency_cycle_reports_the_closed_path() {
         let nodes = [
             Node {

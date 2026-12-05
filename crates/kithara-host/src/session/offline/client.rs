@@ -157,7 +157,7 @@ mod tests {
 
     use super::*;
 
-    #[kithara::test(native, flash(false), timeout(Duration::from_secs(2)))]
+    #[kithara::test(native, timeout(Duration::from_secs(2)))]
     fn published_cursor_reads_do_not_need_a_session_turn() {
         let worker = Worker::new(WorkerConfig::new());
         let dispatcher = worker.dispatcher(DispatcherConfig::builder().name("cursor-view").build());

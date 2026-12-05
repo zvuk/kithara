@@ -862,7 +862,7 @@ mod tests {
         (state, requests, cancel)
     }
 
-    #[kithara::test(native, tokio, flash(false))]
+    #[kithara::test(native, tokio)]
     async fn a_deck_observes_a_track_added_to_its_empty_queue() {
         let (host, queue) = queue_off().await;
         let (state, mut requests, cancel) = deck(&host, &queue).await;
@@ -884,7 +884,7 @@ mod tests {
         host.close().await;
     }
 
-    #[kithara::test(native, tokio, flash(false))]
+    #[kithara::test(native, tokio)]
     async fn a_deck_lets_go_of_a_removed_track() {
         let (host, queue) = queue_off().await;
         let (track_id, _) = track(&host, 1, "file:///tmp/track-1.mp3").await;
@@ -993,7 +993,7 @@ mod tests {
         host.close().await;
     }
 
-    #[kithara::test(native, tokio, flash(false))]
+    #[kithara::test(native, tokio)]
     async fn a_deck_lets_go_of_its_track_before_asking_for_the_next() {
         let (host, queue) = queue_off().await;
         let (first_id, _) = track(&host, 1, "file:///tmp/track-1.mp3").await;
@@ -1017,7 +1017,7 @@ mod tests {
         host.close().await;
     }
 
-    #[kithara::test(native, tokio, flash(false))]
+    #[kithara::test(native, tokio)]
     async fn a_lagged_deck_resyncs_from_its_queue(tone_mp3: String) {
         let (host, queue) = queue_off().await;
         let (first_id, _) = track(&host, 1, &tone_mp3).await;
@@ -1113,7 +1113,7 @@ mod tests {
         .expect("a grid names a tempo")
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_published_tempo_carries_the_confidence_its_grid_reports() {
         let info = published(&analysed(vec![(0, Some(0.4)), (22_050, Some(0.8))]));
 
@@ -1125,7 +1125,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_tempo_with_nothing_detected_publishes_no_confidence() {
         let info = published(&analysed(vec![(0, None), (22_050, None)]));
 
@@ -1138,7 +1138,7 @@ mod tests {
     /// The deck announces the first beat where the grid puts it on the media
     /// timeline, not where a proportion of whatever length the engine reports
     /// would land.
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_published_tempo_names_the_first_beat_in_media_seconds() {
         let info = published(&analysed(vec![(22_050, Some(0.9)), (44_100, Some(0.9))]));
 
@@ -1200,7 +1200,7 @@ mod tests {
     /// the listener, the listener puts it in the deck's state, and the deck
     /// announces the tempo and the beats from the grid that publication
     /// states - including the revision that follows the first.
-    #[kithara::test(native, tokio, flash(false))]
+    #[kithara::test(native, tokio)]
     async fn the_deck_follows_the_grid_each_publication_states(tone_mp3: String) {
         let (host, queue) = queue_off().await;
         let (state, requests, cancel) = deck(&host, &queue).await;
@@ -1266,7 +1266,7 @@ mod tests {
         host.close().await;
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn frames_to_fractions_maps_and_clamps() {
         assert!(frames_to_fractions(&[], 100).is_empty(), "empty input");
         assert!(
@@ -1290,14 +1290,14 @@ mod tests {
         assert!(clamped[0] < clamped[1], "ascending preserved");
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_fully_covered_track_has_no_unready_ranges() {
         let full = covered(&[(0, 1_000)], Some(1_000));
 
         assert!(unready_ranges(&full).is_empty());
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_partly_covered_track_names_the_holes_it_left() {
         let partial = covered(&[(0, 200), (400, 600), (800, 900)], Some(1_000));
 
@@ -1313,7 +1313,7 @@ mod tests {
         assert_eq!(ranges[2], [0.9, 1.0], "{ranges:?}");
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_track_of_unknown_length_claims_nothing_unready() {
         let live = covered(&[(0, 200), (400, 600)], None);
 
@@ -1323,7 +1323,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn growing_coverage_only_shrinks_the_unready_set() {
         let revisions = [
             &[(0, 200)][..],
@@ -1353,7 +1353,7 @@ mod tests {
         assert!(ui.unready_ranges.is_empty(), "the last revision covers all");
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn codec_label_maps_known_hls_codecs() {
         assert_eq!(codec_label("mp4a.40.2"), Some("AAC"));
         assert_eq!(codec_label("mp4a.40.5"), Some("AAC"));

@@ -166,7 +166,7 @@ async fn downloader_loop_drives_interval_gated_abr_tick_without_fetch_work() {
     );
 }
 
-#[kithara::test(tokio, flash(false), timeout(Duration::from_secs(2)))]
+#[kithara::test(tokio, timeout(Duration::from_secs(2)))]
 async fn cancelled_abr_deadline_does_not_stop_the_downloader_loop() {
     const INTERVAL: Duration = Duration::from_millis(100);
 
@@ -226,7 +226,7 @@ async fn cancelled_abr_deadline_does_not_stop_the_downloader_loop() {
     assert_eq!(second_state.pending_target(), Some(VariantIndex::new(3)));
 }
 
-#[kithara::test(tokio, flash(false), timeout(Duration::from_secs(2)))]
+#[kithara::test(tokio, timeout(Duration::from_secs(2)))]
 async fn cancelled_abr_deadline_rearms_the_next_live_peer() {
     const INTERVAL: Duration = Duration::from_millis(500);
     const STAGGER: Duration = Duration::from_millis(50);
@@ -1965,7 +1965,7 @@ enum TestEvent {
     Downloader(DownloaderEvent),
 }
 
-#[kithara::test(tokio, native, flash(false), timeout(Duration::from_secs(2)))]
+#[kithara::test(tokio, native, timeout(Duration::from_secs(2)))]
 async fn a_peer_registered_outside_a_runtime_leaves_the_loop_serving() {
     let config = test_config();
     let (downloader, _idle_handle) = std::thread::scope(|scope| {

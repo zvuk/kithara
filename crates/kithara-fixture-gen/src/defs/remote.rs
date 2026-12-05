@@ -176,7 +176,7 @@ mod tests {
 
     use super::*;
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     #[case::cipher_key(consts::CIPHER_ENV)]
     #[case::auth_token(consts::AUTH_ENV)]
     #[case::sp_zv_token(consts::SP_ZV_ENV)]
@@ -203,7 +203,7 @@ mod tests {
         assert!(error.to_string().contains(missing), "{error}");
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn options_pins_account_headers_to_https_zvuk_keyserver_origin() {
         let vars = HashMap::from([
             (consts::CIPHER_ENV, "cipher-key"),

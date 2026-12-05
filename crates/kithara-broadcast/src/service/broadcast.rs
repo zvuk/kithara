@@ -390,7 +390,7 @@ mod tests {
         Broadcast::start(config()).expect("on air")
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn native_encoder_delay_is_available_before_publication_and_after_finish() {
         let encoder = kithara_encode::StreamEncoder::builder()
             .backend(kithara_encode::StreamBackend::Fdk)
@@ -408,7 +408,7 @@ mod tests {
         assert_eq!(handle.status().encoder_delay_frames, native_delay);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn an_unsupported_profile_fails_without_fallback() {
         let config = BroadcastConfig::builder(Worker::new(WorkerConfig::new()), pools())
             .codec(AudioCodec::Pcm)
@@ -432,7 +432,7 @@ mod tests {
         output.write_stereo(LEFT.len(), &LEFT, &RIGHT);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn live_output_is_the_public_pcm_intake() {
         let (mut output, handle) = start();
 
@@ -443,7 +443,7 @@ mod tests {
         assert!(playlist(&handle).contains("#EXT-X-ENDLIST\n"));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn dropping_the_output_finishes_the_stream() {
         let (mut output, handle) = start();
         write_second(&mut output);
@@ -455,7 +455,7 @@ mod tests {
         assert!(playlist(&handle).contains("#EXT-X-ENDLIST\n"));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn an_intake_gap_marks_the_next_segment_discontinuous() {
         let (mut output, handle) = start();
         write_second(&mut output);
@@ -471,7 +471,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn stopping_twice_is_the_same_as_stopping_once() {
         let (mut output, handle) = start();
         write_second(&mut output);

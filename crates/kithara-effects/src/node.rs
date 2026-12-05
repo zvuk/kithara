@@ -295,7 +295,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn silent_blocks_preserve_the_same_limiter_lifecycle() {
         let rate = rate(48_000);
         let config = LimiterConfig::default();

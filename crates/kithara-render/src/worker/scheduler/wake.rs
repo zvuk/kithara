@@ -39,7 +39,7 @@ mod tests {
     };
     use kithara_test_utils::kithara;
 
-    #[kithara::test(flash(false))]
+    #[kithara::test]
     fn cross_thread_wake_after_snapshot_is_observed() {
         #[cfg(not(target_arch = "wasm32"))]
         {

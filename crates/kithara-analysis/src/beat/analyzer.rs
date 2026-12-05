@@ -557,7 +557,7 @@ mod tests {
     };
     use crate::{BeatAnalysisConfig, beat::BeatPassConfig, consts};
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_block_boundary_moves_a_mark_without_touching_its_confidence() {
         let marks = vec![BeatMark::new(0.25, 0.9), BeatMark::new(0.75, 0.1)];
 
@@ -575,7 +575,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn two_windows_reporting_one_beat_keep_the_surer_answer() {
         let mut marks = vec![
             BeatMark::new(1.0, 0.4),
@@ -750,7 +750,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn observed_leading_origin_preserves_detector_input_and_raw_beats(clicks_120_20s: Vec<f32>) {
         let pcm: Vec<_> = clicks_120_20s
             .iter()

@@ -409,7 +409,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(tokio, native, flash(false), timeout(Duration::from_secs(5)))]
+    #[kithara::test(tokio, native, timeout(Duration::from_secs(5)))]
     async fn peer_activation_needs_no_background_executor() {
         let fixture = Fixture::with_look_ahead(Fixture::SEGMENT_BYTES);
         let peer = Arc::clone(fixture.source.hls_peer.as_ref().expect("fixture peer"));

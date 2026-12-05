@@ -30,7 +30,7 @@ mod tests {
 
     use super::*;
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn service_class_order_and_worker_priority_match() {
         assert!(ServiceClass::Idle < ServiceClass::Warm);
         assert!(ServiceClass::Warm < ServiceClass::Audible);

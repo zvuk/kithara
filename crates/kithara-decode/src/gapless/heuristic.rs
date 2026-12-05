@@ -27,7 +27,7 @@ mod document_tests {
 
     use super::GaplessMode;
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     #[case::media_only("mode: media_only\n", GaplessMode::MediaOnly)]
     #[case::codec_priming("mode: codec_priming\n", GaplessMode::CodecPriming)]
     fn a_unit_mode_types_from_its_tag_alone(#[case] document: &str, #[case] expected: GaplessMode) {
@@ -41,7 +41,7 @@ mod document_tests {
     /// `GaplessMode` is adjacently tagged instead. Prove the refusal holds
     /// on the outer `mode`/`params` object, not just assume it from the
     /// container attribute being present.
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     #[case::sibling_key("mode: media_only\nvolume: 1\n", "volume")]
     #[case::silence_trim("mode: silence_trim\nparams:\n  threshold_db: 60.0\n", "silence_trim")]
     fn a_document_naming_an_unknown_key_or_mode_is_refused(

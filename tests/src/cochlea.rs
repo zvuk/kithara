@@ -1083,7 +1083,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn comparator_rejects_one_missing_quantum_and_one_clipped_frame(cochlea_control: Vec<f32>) {
         let sample_rate = 48_000;
         let channels = 2;
@@ -1091,7 +1091,7 @@ mod tests {
         assert_oracle_load_bearing(&control, channels, sample_rate, 512);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn report_fields_match_the_cochlea_probe(
         cochlea_loudness: Vec<f32>,
         cochlea_control: Vec<f32>,

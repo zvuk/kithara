@@ -143,7 +143,7 @@ mod tests {
         .expect("preference job must finish");
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     async fn the_preference_survives_restart_and_failed_saves_keep_accepted_state() {
         let dir = TestTempDir::new();
         let path = dir.path().join("streaming.json");
@@ -173,7 +173,7 @@ mod tests {
         assert!(path.is_dir());
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     async fn a_malformed_preference_is_reported_without_overwriting_it() {
         let dir = TestTempDir::new();
         let path = dir.path().join("streaming.json");

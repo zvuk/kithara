@@ -693,7 +693,7 @@ fn request_target_accepts_manual_pin_target() {
 
 /// Wall-clock interval measured against the instant `AbrState` captured at
 /// construction: both must come from the same clock, so this one opts out
-#[kithara::test(flash(false))]
+#[kithara::test]
 fn min_switch_interval_prevents_oscillation() {
     let state = AbrState::new(AbrMode::Auto(Some(VariantIndex::new(0))));
     let variants = test_variants_3();
@@ -768,7 +768,7 @@ fn a_refused_commit_does_not_restart_the_switch_interval() {
 
 /// Wall-clock interval measured against the instant `AbrState` captured at
 /// construction: both must come from the same clock, so this one opts out
-#[kithara::test(flash(false))]
+#[kithara::test]
 fn min_switch_interval_guards_the_first_switch_of_a_session() {
     let state = AbrState::new(AbrMode::Auto(Some(VariantIndex::new(0))));
     let variants = test_variants_3();
@@ -1393,7 +1393,7 @@ async fn tick_already_optimal_retracts_stale_throughput_pending() {
 
 /// Wall-clock interval measured against the instant `AbrState` captured at
 /// construction: both must come from the same clock, so this one opts out
-#[kithara::test(flash(false))]
+#[kithara::test]
 fn tick_min_interval_hold_preserves_pending() {
     let settings = AbrSettings::builder()
         .min_switch_interval(Duration::from_secs(30))

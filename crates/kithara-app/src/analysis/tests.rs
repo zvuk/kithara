@@ -690,7 +690,7 @@ async fn a_close_without_a_value_is_retried_on_the_next_subscribe(tone_mp3: Stri
     run.close().await;
 }
 
-#[kithara::test(native, tokio, flash(false))]
+#[kithara::test(native, tokio)]
 async fn a_failed_pass_is_not_reopened_by_queue_warm(tone_mp3: String) {
     let cancel = CancelToken::root();
     let mut run = close_run(&cancel, &tone_mp3, None).await;
@@ -704,7 +704,7 @@ async fn a_failed_pass_is_not_reopened_by_queue_warm(tone_mp3: String) {
     run.close().await;
 }
 
-#[kithara::test(native, tokio, flash(false))]
+#[kithara::test(native, tokio)]
 #[case::one_track(1)]
 #[case::beyond_cache_capacity(128)]
 async fn obsolete_unheld_entries_are_reclaimed(
@@ -742,7 +742,7 @@ async fn obsolete_unheld_entries_are_reclaimed(
     host.close().await;
 }
 
-#[kithara::test(native, tokio, flash(false))]
+#[kithara::test(native, tokio)]
 async fn removed_background_work_is_not_requeued_or_started(
     rhythm_a_mp3: String,
     rhythm_b_mp3: String,
@@ -780,7 +780,7 @@ async fn removed_background_work_is_not_requeued_or_started(
     host.close().await;
 }
 
-#[kithara::test(native, tokio, flash(false))]
+#[kithara::test(native, tokio)]
 async fn a_completed_pass_releases_its_publication_after_the_last_subscriber_leaves(
     tone_mp3: String,
 ) {
@@ -824,7 +824,7 @@ async fn resumable_progress(url: &str) -> AnalysisProgress {
     }
 }
 
-#[kithara::test(native, tokio, flash(false))]
+#[kithara::test(native, tokio)]
 async fn a_close_on_an_unsettled_value_is_resumed_on_the_next_subscribe(long_wav: String) {
     let url = long_wav;
     let checkpoint = resumable_progress(&url).await;
@@ -852,7 +852,7 @@ async fn a_close_on_an_unsettled_value_is_resumed_on_the_next_subscribe(long_wav
     run.close().await;
 }
 
-#[kithara::test(native, tokio, flash(false))]
+#[kithara::test(native, tokio)]
 async fn a_rejected_checkpoint_opens_a_fresh_pass(long_wav: String) {
     let url = long_wav;
     let checkpoint = resumable_progress(&url).await;
@@ -1116,7 +1116,7 @@ async fn try_drive_once(progress: impl Future<Output = bool>) -> Result<bool, ti
     result
 }
 
-#[kithara::test(native, tokio, flash(false))]
+#[kithara::test(native, tokio)]
 async fn a_fresh_pass_publishes_above_the_seeded_revision(short_wav: String) {
     let url = short_wav;
     let cancel = CancelToken::root();

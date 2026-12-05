@@ -478,7 +478,7 @@ mod tests {
             .to_string()
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn duplicate_options_are_rejected_instead_of_overriding_configuration() {
         for options in [
             quote!(default, default),
@@ -501,7 +501,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn the_builder_is_a_bon_function_over_every_field_but_the_skipped_ones() {
         let expanded = expansion(quote! {
             #[config(builder(state_mod(vis = "pub")))]
@@ -531,7 +531,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_document_config_can_keep_serde_construction_without_a_builder() {
         let expanded = expansion(quote! {
             #[config(builder(none))]
@@ -546,7 +546,7 @@ mod tests {
         assert!(expanded.contains("Clone :: clone (& self . threshold)"));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn accessors_return_a_reference_or_a_copy() {
         let expanded = expansion(quote! {
             pub(crate) struct Settings {
@@ -561,7 +561,7 @@ mod tests {
         assert!(expanded.contains("pub (crate) fn ratio (& self) -> f64 { self . ratio }"));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn field_overrides_disable_inherited_getters() {
         let expanded = expansion(quote! {
             #[config(owner_access, fields(value, get(copy), live))]
@@ -606,7 +606,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn shared_field_grammar_rejects_conflicts_at_both_scopes() {
         for options in [
             quote!(value, nested),
@@ -643,7 +643,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn debug_omits_skipped_fields_and_bounds_generic_field_types() {
         let expanded = expansion(quote! {
             #[config(debug)]
@@ -664,7 +664,7 @@ mod tests {
         assert!(expanded.contains(". finish_non_exhaustive ()"));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_wrapped_field_takes_its_wire_value_through_the_builder() {
         let expanded = expansion(quote! {
             struct Settings {
@@ -678,7 +678,7 @@ mod tests {
         ));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn construction_inputs_have_a_builder_without_a_retained_snapshot() {
         let expanded = expansion(quote! {
             #[config(construction)]
@@ -696,7 +696,7 @@ mod tests {
         assert!(!expanded.contains("kithara_config :: Config for Input"));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn construction_inputs_reject_retained_only_options() {
         for options in [
             quote!(construction, default),
@@ -718,7 +718,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn validated_builders_require_a_declared_domain_check() {
         assert_eq!(
             refusal(quote! {
@@ -753,7 +753,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn malformed_field_declarations_are_rejected() {
         for field in [
             quote!(#[config(value, builder(default), builder(required))] field: u32),
@@ -776,7 +776,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn debug_skip_requires_a_generated_debug() {
         assert_eq!(
             refusal(quote! {
@@ -789,7 +789,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn sdk_field_limit_requires_positive_value_role() {
         let projected = expansion(quote! {
             struct Source {

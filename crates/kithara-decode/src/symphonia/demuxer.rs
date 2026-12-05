@@ -1166,7 +1166,7 @@ mod tests {
         ));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn would_block_uses_source_pending_reason() {
         let error = SymphoniaError::IoError(io::Error::from(ErrorKind::WouldBlock));
 

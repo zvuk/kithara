@@ -297,7 +297,7 @@ enum Mixer {
     Crossfading,
 }
 
-#[kithara::test(native, tokio, flash(false))]
+#[kithara::test(native, tokio)]
 #[case::logical_duration(QualityCheck::Extent, Mixer::Free)]
 #[case::playhead(QualityCheck::Position, Mixer::Free)]
 #[case::pause_during_preparation(QualityCheck::Pause, Mixer::Free)]

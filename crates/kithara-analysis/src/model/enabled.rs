@@ -61,7 +61,7 @@ mod tests {
             .build()
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn the_tag_names_the_detector_that_was_built() {
         let pools = kithara_test_utils::bufpool::pools();
         assert!(
@@ -76,7 +76,7 @@ mod tests {
     }
 
     #[cfg(all(feature = "beat-nn", feature = "beat-dsp"))]
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn each_detector_fingerprints_differently() {
         let config = config();
         assert_ne!(
@@ -87,7 +87,7 @@ mod tests {
     }
 
     #[cfg(feature = "beat-nn")]
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn the_tag_names_the_model_the_network_carries() {
         let tag = tag_for(BeatDetectorKind::NnBeatThis, &config());
         assert!(
@@ -97,7 +97,7 @@ mod tests {
     }
 
     #[cfg(all(feature = "beat-nn", feature = "beat-dsp"))]
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_build_carrying_both_uses_the_network() {
         assert_eq!(SELECTED_DETECTOR, BeatDetectorKind::NnBeatThis);
     }

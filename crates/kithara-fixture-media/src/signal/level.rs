@@ -72,7 +72,7 @@ mod tests {
 
     use super::{deinterleave_left, max_silence_run, mean_abs, peak, rms};
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_full_scale_square_has_unit_rms_and_peak() {
         let square = [1.0_f32, -1.0, 1.0, -1.0];
         assert!((rms(&square) - 1.0).abs() < f32::EPSILON);
@@ -80,20 +80,20 @@ mod tests {
         assert!((mean_abs(&square) - 1.0).abs() < f32::EPSILON);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn silence_has_zero_rms() {
         assert_eq!(rms(&[0.0; 4]), 0.0);
         assert_eq!(rms(&[]), 0.0);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn the_longest_quiet_stretch_is_counted_inside_the_window() {
         let samples = [0.5_f32, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.5];
         assert_eq!(max_silence_run(&samples, 0, samples.len(), 0.1), 3);
         assert_eq!(max_silence_run(&samples, 0, 4, 0.1), 2);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn the_left_channel_is_every_first_sample_of_a_frame() {
         assert_eq!(deinterleave_left(&[1.0, 2.0, 3.0, 4.0], 2), vec![1.0, 3.0]);
     }

@@ -83,7 +83,7 @@ mod tests {
         web::resources::{ResourceBuilder, consts},
     };
 
-    #[kithara::test(wasm, flash(false))]
+    #[kithara::test(wasm)]
     fn shared_store_keeps_two_hls_working_sets() {
         let state = ResourceBuilder::new(pools::build().expect("resource pools"));
         assert_eq!(

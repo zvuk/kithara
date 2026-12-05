@@ -105,7 +105,7 @@ mod tests {
         compute::{Budget, ComputeRuntime, ComputeSubmitError},
     };
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn owned_pool_failure_returns_payload_and_releases_both_permits() {
         let runtime = ComputeRuntime::new(
             WorkerConfig::new()
@@ -133,7 +133,7 @@ mod tests {
         assert_eq!(runtime.budget.active(), 0);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn worker_budget_reads_the_retained_config_on_each_submission() {
         let pool = Arc::new(
             rayon::ThreadPoolBuilder::new()

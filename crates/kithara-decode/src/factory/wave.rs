@@ -53,7 +53,7 @@ mod tests {
         traits::BoxedSource,
     };
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn native_wave_preserves_every_float_bit_and_seek_position() {
         let bytes = signal_profile_wav_pcm_f32le_192000_2ch_32bit().bytes();
         let mut source: BoxedSource = Box::new(Cursor::new(bytes));

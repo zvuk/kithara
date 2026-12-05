@@ -64,7 +64,7 @@ enum LocalName {
     Local,
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn mirrors_struct_fields_and_complete_enum_variants() {
     assert_eq!(
         Target::from(Source {
@@ -87,7 +87,7 @@ fn mirrors_struct_fields_and_complete_enum_variants() {
     );
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn mirrors_borrowed_fields_only_with_declared_operations() {
     assert_eq!(
         BorrowedTarget::from(&BorrowedSource::Count(5)),
@@ -97,7 +97,7 @@ fn mirrors_borrowed_fields_only_with_declared_operations() {
     assert_eq!(BorrowedTarget::from(&source), BorrowedTarget::Text("value"));
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn mirrors_into_an_explicitly_renamed_variant() {
     assert!(matches!(
         ExternalName::from(LocalName::Local),
@@ -105,7 +105,7 @@ fn mirrors_into_an_explicitly_renamed_variant() {
     ));
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn mirrors_into_a_struct_without_its_skipped_fields() {
     let wide = Wide {
         kept: 2,

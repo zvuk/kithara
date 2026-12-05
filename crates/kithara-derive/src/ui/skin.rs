@@ -93,7 +93,7 @@ mod tests {
 
     use super::derive;
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn walks_fields_in_declaration_order_and_skips_each_domain_explicitly() -> syn::Result<()> {
         let input: DeriveInput = parse_quote! {
             struct Section {
@@ -119,7 +119,7 @@ mod tests {
         Ok(())
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn refuses_non_structs() {
         let input: DeriveInput = parse_quote! { enum Section { A } };
         assert!(derive(&input).is_err());

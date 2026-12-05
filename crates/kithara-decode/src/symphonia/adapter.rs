@@ -400,7 +400,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn available_prefix_returns_before_waiting_for_future_input() {
         let (observed_tx, observed_rx) = mpsc::channel();
         let mut adapter = prefix_error_adapter(true, false);

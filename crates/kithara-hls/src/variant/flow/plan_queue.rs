@@ -279,7 +279,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_replaced_plan_is_visible_without_the_lock() {
         let queue = plan();
 
@@ -292,7 +292,7 @@ mod tests {
         assert!(!queue.planned(PlannedFetch::Segment(1)));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_popped_fetch_leaves_the_mirror() {
         let queue = plan();
         queue
@@ -307,7 +307,7 @@ mod tests {
         assert!(!queue.planned(PlannedFetch::Segment(1)));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_requeued_fetch_reenters_the_mirror() {
         let queue = plan();
 
@@ -316,7 +316,7 @@ mod tests {
         assert!(queue.planned(PlannedFetch::Segment(3)));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_segment_outside_the_map_is_never_planned() {
         let queue = plan();
 
@@ -329,7 +329,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn reader_priority_preserves_init_membership_and_plan_identity() {
         let queue = plan();
         queue.lock().replace_with(
@@ -366,7 +366,7 @@ mod tests {
         assert!(!queue.planned(PlannedFetch::Segment(2)));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn reader_priority_inserts_missing_demand_once() {
         let queue = plan();
         queue
@@ -391,7 +391,7 @@ mod tests {
         assert!(!queue.planned(PlannedFetch::Segment(3)));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_replaced_plan_rejects_a_stale_requeue() {
         let queue = plan();
         queue
@@ -410,7 +410,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_requeued_fetch_reenters_in_plan_order() {
         let queue = plan();
         queue
