@@ -69,7 +69,9 @@ pub trait HostOwner<S>:
     /// [`SessionError::DeckNotFound`](crate::session::SessionError::DeckNotFound) if the
     /// deck is absent, or [`PlayError::Closed`] if its channel or scope is retired.
     fn with_deck(&mut self, id: DeckId, visit: DeckVisit<'_, Self::Deck>) -> Result<(), PlayError>;
-    /// The current pass's clock, absent before a render graph exists.
+    /// Keeps the session clock advancing even when its output is silent.
+    fn require_continuous_output(&mut self);
+    /// The current pass's clock, absent before a render graph exists or while suspended.
     fn clock(&self) -> Option<PassClock>;
     /// Prepares the offline stream before the block's owner publication.
     ///

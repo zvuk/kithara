@@ -691,3 +691,11 @@ fn leaving_the_timeline_releases_every_host_synced_descendant() {
         });
     }
 }
+
+/// Link maps its beat timeline onto the session clock, so the Host it wraps
+/// must not suspend that clock while nothing sounds.
+#[kithara::test]
+fn a_linked_host_requires_a_continuous_output_clock() {
+    let (_host, control) = host();
+    assert!(control.edit(|script| script.continuous_output));
+}

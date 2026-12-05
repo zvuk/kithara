@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use std::task::Waker;
+use std::{sync::OnceLock, task::Waker};
 
 use kithara_bufpool::HasPool;
 use kithara_platform::{
@@ -98,6 +98,7 @@ impl<S> DemandState<S> {
 
 pub(crate) struct PendingResource<S> {
     pub(crate) state: Mutex<DemandState<S>>,
+    pub(super) declared_len: OnceLock<u64>,
     pub(super) writer_cancel: CancelToken,
     pub(super) remove: RemoveResource,
 }
@@ -116,6 +117,7 @@ where
         Self {
             writer_cancel,
             remove,
+            declared_len: OnceLock::new(),
             state: Mutex::new(DemandState {
                 entries: vec![consumer],
                 phase: SessionPhase::Active,

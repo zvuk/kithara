@@ -1,3 +1,4 @@
+use kithara_abr::AbrProgressSnapshot;
 use kithara_bufpool::HasPool;
 use kithara_test_utils::kithara;
 use tracing::debug;
@@ -11,17 +12,17 @@ impl<S> HlsVariant<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    /// Index of the first non-`Loaded` segment — interpreted as the
-    /// "download head" by the ABR controller. Returns `num_segments()`
-    /// when every segment is `Loaded`. Scans linearly; cheap because it
-    /// only runs from `Abr::progress` (ABR tick cadence).
     pub(crate) fn download_head(&self) -> u32 {
-        let head = self
-            .segments
-            .iter()
-            .position(|s| !s.state().is_loaded())
-            .unwrap_or(self.segments.len());
-        u32::try_from(head).unwrap_or(u32::MAX)
+        self.segments().download_head()
+    }
+
+    pub(crate) fn progress(&self, reader: usize) -> Option<AbrProgressSnapshot> {
+        let catalogue = self.segments();
+        Some(AbrProgressSnapshot {
+            reader_playback_time: catalogue.boundary_time(reader)?,
+            download_head_playback_time: catalogue
+                .boundary_time(catalogue.download_head() as usize)?,
+        })
     }
 
     /// True when every fetch a rebuild from `from_seg` would enqueue is
@@ -35,22 +36,11 @@ where
         if self.needs_init_fetch() {
             return false;
         }
-        let segs_len = self.num_segments();
+        let segs_len = self.segment_end();
         (from_seg..segs_len).all(|idx| self.segment_loaded(idx))
     }
 
-    /// True when a rebuild from `from_seg` would change nothing.
-    ///
-    /// Two conditions, and both are needed. Everything the rebuild would
-    /// enqueue is already `Loaded`, so it would only reseed entries `dispatch`
-    /// skips — that is [`Self::fetch_plan_satisfied`]. *And* the queue holds no
-    /// fetch for an unloaded segment behind `from_seg`. Those are entries a previous
-    /// request plan left there; they are not part of the plan a rebuild would produce,
-    /// and `fetch_plan_satisfied` never sees them because it only inspects
-    /// `[from_seg, num_segments)`. Its "dispatch skips them" argument does not
-    /// cover them either — nothing says a segment behind the new target is
-    /// loaded — so skipping the rebuild while they linger keeps dispatching
-    /// prefix fetches the seek target does not want.
+    /// A satisfied tail can be reused only when no entries remain behind its target.
     pub(in crate::variant) fn queue_matches_plan(&self, from_seg: u32) -> bool {
         if !self.fetch_plan_satisfied(from_seg) {
             return false;
@@ -60,9 +50,7 @@ where
             .queue
             .lock()
             .iter()
-            .any(|fetch| {
-                matches!(fetch, PlannedFetch::Segment(idx) if *idx < from_seg && !self.segment_loaded(*idx))
-            })
+            .any(|fetch| matches!(fetch, PlannedFetch::Segment(idx) if *idx < from_seg))
     }
 
     #[kithara::probe(
@@ -81,9 +69,8 @@ where
         self.rebuild_queue(from_seg, None);
     }
 
-    #[kithara::probe]
     pub(in crate::variant) fn rebuild_queue(&self, from_seg: u32, probe_seg: Option<u32>) {
-        let segs_len = self.num_segments();
+        let segs_len = self.segment_end();
         let init = self
             .needs_init_fetch()
             .then_some(PlannedFetch::Init)
@@ -93,18 +80,37 @@ where
             .map(PlannedFetch::Segment)
             .into_iter();
         let tail = (from_seg..segs_len).map(PlannedFetch::Segment);
-        self.flow
-            .queue
-            .lock()
-            .replace_with(init.chain(probe).chain(tail));
+        let plan = init.chain(probe).chain(tail);
+        let pending = |planned: &PlannedFetch| match *planned {
+            PlannedFetch::Init => self.needs_init_fetch(),
+            PlannedFetch::Segment(segment) => !self.segment_loaded(segment),
+        };
+        let mut queue = self.flow.queue.lock();
+        let prefix_matches = queue.iter().all(|fetch| {
+            !matches!(fetch, PlannedFetch::Segment(segment)
+                if *segment < from_seg && Some(*segment) != probe_seg)
+        });
+        if prefix_matches
+            && queue
+                .iter()
+                .copied()
+                .filter(pending)
+                .eq(plan.clone().filter(pending))
+        {
+            queue.supersede();
+            return;
+        }
+        queue.replace_with(plan);
+        drop(queue);
+        kithara::probe_event!(rebuild_queue);
         debug!(
             variant = self.variant,
             from_seg, probe_seg, segs_len, "fetch plan rebuilt"
         );
     }
 
-    /// Same as [`Self::rebuild`] but also enqueues `seg 0` when `from_seg > 0`, so the
-    /// decoder factory's probe has the container header to construct the codec.
+    /// Also enqueues the first retained segment when the tail starts later, so
+    /// the decoder factory's probe can read the container header.
     #[kithara::probe(
         variant = self.variant as u64,
         from_seg,
@@ -113,7 +119,8 @@ where
     pub(crate) fn rebuild_with_decoder_probe(&self, _ctx: &PlanCtx<S>, from_seg: u32) {
         let from_seg = self.seek_readahead_start_segment(from_seg);
         self.set_segment_aware_seek_tail(from_seg);
-        self.rebuild_queue(from_seg, (from_seg > 0).then_some(0));
+        let first = self.segments().first_segment();
+        self.rebuild_queue(from_seg, (from_seg > first).then_some(first));
     }
 
     /// Put a fetch that failed recoverably back on the plan.

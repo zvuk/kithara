@@ -69,7 +69,7 @@ For HLS / cross-codec recreate paths, prefer `DecoderFactory::create_from_media_
 
 <tr><td><code>symphonia</code></td><td>Symphonia</td><td>Software decoding; all formats</td><td>Cross-platform</td></tr>
 
-<tr><td><code>apple</code></td><td>Apple AudioToolbox</td><td>Hardware-accelerated; fMP4, ADTS, MP3, FLAC, CAF</td><td>macOS / iOS</td></tr>
+<tr><td><code>apple</code></td><td>Apple AudioToolbox</td><td>Hardware-accelerated; fMP4, MPEG-TS AAC, ADTS, MP3, FLAC, CAF</td><td>macOS / iOS</td></tr>
 
 <tr><td><code>android</code></td><td>Android MediaCodec</td><td>Hardware frame decoding with native container readers; PCM WAV uses the RIFF parser and PCM converter to preserve its original sample precision; no runtime backend fallback</td><td>Android</td></tr>
 

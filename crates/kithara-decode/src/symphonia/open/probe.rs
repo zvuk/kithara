@@ -10,10 +10,10 @@ use kithara_stream::ContainerFormat;
 use symphonia::{
     core::{
         formats::{FormatOptions, FormatReader, probe::Hint, well_known::FORMAT_ID_WAVE},
-        io::{MediaSourceStream, ReadBytes},
+        io::MediaSourceStream,
         meta::MetadataOptions,
     },
-    default::formats::{AdtsReader, AiffReader, FlacReader, IsoMp4Reader, OggReader, WavReader},
+    default::formats::{AiffReader, FlacReader, IsoMp4Reader, OggReader, WavReader},
 };
 
 use super::super::{SymphoniaConfig, adapter::ReadSeekAdapter, codec::get_probe};
@@ -54,13 +54,19 @@ where
         ContainerFormat::MpegAudio | ContainerFormat::Mp4 | ContainerFormat::Ogg
     );
     let mut source: crate::traits::BoxedSource = Box::new(source);
-    let audio_start = crate::factory::skip_id3_tags(&mut source)?;
+    let origin = source.stream_position()?;
+    let audio_start = crate::factory::skip_id3_tags(&mut source, origin)?;
+    let start_time = if container == ContainerFormat::Adts {
+        crate::factory::adts_source_start(config.byte_map.as_deref(), audio_start)?
+    } else {
+        kithara_platform::time::Duration::ZERO
+    };
     let wav_block_align = if container == ContainerFormat::Wav {
         Some(crate::factory::sniff_wav_format(&mut source)?.1)
     } else {
         None
     };
-    source.seek(SeekFrom::Start(0))?;
+    source.seek(SeekFrom::Start(audio_start))?;
     let mut adapter = ReadSeekAdapter::new(
         source,
         config.byte_len_handle.as_ref().map(Arc::clone),
@@ -70,17 +76,20 @@ where
         control.require_blocking();
         adapter = adapter.with_control(control.clone());
     }
+    if container == ContainerFormat::Ogg {
+        adapter.resolve_byte_len();
+    }
 
     let byte_len_handle = adapter.byte_len_handle();
     let seek_enabled_handle = adapter.seek_enabled_handle();
     let byte_pos_handle = adapter.byte_pos_handle();
 
-    let mut mss = MediaSourceStream::from(adapter);
-    mss.ignore_bytes(audio_start)
-        .map_err(DecodeError::backend)?;
+    let mss = MediaSourceStream::from(adapter);
 
     tracing::debug!(?container, "Creating format reader directly (no probe)");
-    let format_reader = create_reader_for_container(mss, container, format_opts)?;
+    let segment_source = config.byte_map.clone().map(|map| (map, audio_start));
+    let format_reader =
+        create_reader_for_container(mss, container, format_opts, start_time, segment_source)?;
 
     seek_enabled_handle.store(true, Ordering::Release);
     tracing::debug!("Re-enabled seek after decoder initialization");
@@ -169,6 +178,8 @@ fn create_reader_for_container(
     mss: MediaSourceStream<'static>,
     container: ContainerFormat,
     format_opts: FormatOptions,
+    start_time: kithara_platform::time::Duration,
+    segment_source: Option<(Arc<dyn kithara_stream::ByteMap>, u64)>,
 ) -> DecodeResult<Box<dyn FormatReader>> {
     match container {
         ContainerFormat::Mp4 => {
@@ -189,7 +200,9 @@ fn create_reader_for_container(
             Ok(Box::new(reader))
         }
         ContainerFormat::Adts => {
-            let reader = AdtsReader::try_new(mss, format_opts).map_err(DecodeError::backend)?;
+            let reader = crate::factory::AdtsFraming::open(mss, start_time, format_opts)
+                .map_err(DecodeError::backend)?
+                .with_source(segment_source);
             Ok(Box::new(reader))
         }
         ContainerFormat::Flac => {

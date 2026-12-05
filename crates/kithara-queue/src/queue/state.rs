@@ -11,6 +11,7 @@ use kithara_signal::{FrameCount, SessionFrame};
 
 use super::{
     command::{QueueMailbox, QueuePostbox},
+    meter::MeterReaders,
     slots::{Role, Slots},
     types::{PendingHandover, SeekPosition, Target},
     view::{DeckObservation, QueueView},
@@ -63,6 +64,7 @@ where
     pub(super) events: Vec<QueueEvent>,
     pub(super) clock: Option<(SessionFrame, FrameCount)>,
     pub(super) deck: DeckObservation,
+    pub(super) meters: MeterReaders,
 }
 
 impl<S, F> Queue<S, F>
@@ -130,6 +132,7 @@ where
             events: Vec::new(),
             clock: None,
             deck,
+            meters: MeterReaders::default(),
         }
     }
 
@@ -293,6 +296,22 @@ where
             .iter()
             .map(|record| record.id)
             .collect()
+    }
+
+    pub(super) fn initial_load_pending(&self) -> bool {
+        !self.shutdown.is_cancelled()
+            && self.current.is_none()
+            && self.target.is_none()
+            && !self
+                .active
+                .iter()
+                .any(|active| active.role == Role::Current)
+            && self.tracks.records().iter().any(|record| {
+                !matches!(
+                    record.status,
+                    crate::TrackStatus::Cancelled | crate::TrackStatus::Failed(_)
+                )
+            })
     }
 
     pub(super) fn navigation_cursor(&self) -> Option<TrackId> {
@@ -1321,5 +1340,44 @@ pub(crate) mod tests {
         answered(close).expect("unstarted fixture must close");
         assert!(queue.shutdown.is_cancelled());
         assert!(matches!(queue.ensure_open(), Err(PlayError::Closed)));
+    }
+
+    #[kithara::test]
+    fn closed_non_empty_queue_does_not_demand_output(#[by_ref] worker_owner: &WorkerOwner) {
+        let (mut queue, mut rig) = make_queue(&worker_owner.0);
+        let control = queue.control();
+        let append = control
+            .postbox
+            .post(QueueCommand::Append {
+                position: Position::ZERO,
+                id: TrackId(1),
+                source: "https://example.com/a.mp3".into(),
+            })
+            .expect("admit append");
+        let post = queue.mailbox.drain().next().expect("queued append");
+        let result = with_outbox(&mut queue, &mut rig, |queue, _, out| {
+            queue.apply_command(post.command, None, out)
+        });
+        assert!(result.is_ok());
+        post.answer.answer(result.map(|_| ()));
+        answered(append).expect("append settles");
+        assert!(!queue.tracks.records().is_empty());
+        assert!(queue.current.is_none());
+        assert!(queue.initial_load_pending());
+        assert!(HostedDeck::wants_output(&queue));
+
+        let close = control
+            .postbox
+            .post(QueueCommand::Close)
+            .expect("post close");
+        with_outbox(&mut queue, &mut rig, |queue, pass, out| {
+            HostedDeck::drain(queue, pass, out);
+        });
+        answered(close).expect("close settles");
+        assert!(queue.shutdown.is_cancelled());
+        assert!(!queue.tracks.records().is_empty());
+        assert!(queue.current.is_none());
+        assert!(!queue.initial_load_pending());
+        assert!(!HostedDeck::wants_output(&queue));
     }
 }

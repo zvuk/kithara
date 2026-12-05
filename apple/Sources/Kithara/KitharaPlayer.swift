@@ -275,6 +275,18 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
         }
     }
 
+    /// Opens a reader of this player's output peaks, after its volume and mute.
+    ///
+    /// Metering is a capability of the concrete player, so
+    /// ``KitharaPlayerProtocol`` conformers need not provide it.
+    public func openOutputMeter() throws -> OutputMeter {
+        do {
+            return OutputMeter(try _inner.openOutputMeter())
+        } catch let error as FfiError {
+            throw KitharaError(ffi: error)
+        }
+    }
+
     // MARK: - EQ
 
     /// Number of EQ bands (fixed at creation).

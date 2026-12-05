@@ -2,6 +2,7 @@ pub(super) mod cas_anchor;
 pub(super) mod cursor;
 pub(super) mod evict;
 pub(super) mod lifecycle;
+pub(super) mod live;
 pub(super) mod plan_queue;
 pub(super) mod probe;
 pub(super) mod queue;

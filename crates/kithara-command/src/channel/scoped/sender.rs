@@ -94,17 +94,17 @@ impl<R: Protocol, M: Protocol> ScopedSender<R, M> {
         Ok(())
     }
 
-    /// Publishes everything staged in this pass with one ring-index store.
+    /// Publishes everything staged in this pass with one ring-index store, returning its item count.
     ///
     /// # Errors
     /// On [`Closed`], discards unpublished batches on the owner thread.
-    pub fn publish(&mut self) -> Result<(), Closed> {
+    pub fn publish(&mut self) -> Result<usize, Closed> {
         if self.gate.is_closed() {
             self.staged.clear();
             return Err(Closed);
         }
         if self.staged.is_empty() {
-            return Ok(());
+            return Ok(0);
         }
         if !self.gate.enter() {
             self.staged.clear();
@@ -113,7 +113,7 @@ impl<R: Protocol, M: Protocol> ScopedSender<R, M> {
         let staged = self.staged.len();
         let published = self.commands.push_iter(self.staged.drain(..));
         debug_assert_eq!(published, staged, "admitted pass fits in the command ring");
-        Ok(())
+        Ok(published)
     }
 
     /// Reads and settles one root receipt without consuming scope replies.

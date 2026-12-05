@@ -14,17 +14,16 @@ where
     /// without a reader are rebuilt lazily on the next ABR flip).
     #[kithara::probe(variant = self.variant as u64)]
     pub(crate) fn on_evict(&self, key: &ResourceKey) -> Option<i32> {
-        self.segments.release(key);
-        if let Some(init) = self.segments.init.as_ref()
+        self.resources.release(key);
+        if let Some(init) = self.resources.init.as_ref()
             && init.resource_id() == key
         {
             init.state().mark_evicted();
             return Some(-1);
         }
-        let (seg_idx, seg) = self
-            .segments
-            .iter()
-            .enumerate()
+        let catalogue = self.segments();
+        let (seg_idx, seg) = catalogue
+            .entries()
             .find(|(_, seg)| seg.resource_id() == key)?;
         seg.state().mark_evicted();
         i32::try_from(seg_idx).ok()

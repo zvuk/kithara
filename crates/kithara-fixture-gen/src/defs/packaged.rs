@@ -179,6 +179,16 @@ fn he_aac(codec: AudioCodec, bit_rate: u64) -> Vec<u8> {
     aac_bytes(codec, bit_rate)
 }
 
+#[kithara::asset(ext = "ts", content_type = "audio/mp2t", fragment, depends_on = ["he_aac_{case}"])]
+#[case::v1()]
+#[case::v2()]
+fn he_mpegts(inputs: &[&[u8]]) -> Vec<u8> {
+    let [input] = inputs else {
+        panic!("MPEG-TS fixture requires one AAC input");
+    };
+    crate::reference::transport(input, "mp4")
+}
+
 #[kithara::asset(ext = "mp4", content_type = "audio/mp4", embed)]
 #[case::declared(true)]
 #[case::undeclared(false)]

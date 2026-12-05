@@ -41,6 +41,7 @@ serde_json = { version = "1", features = ["alloc", "float_roundtrip"] }
 simd-adler32 = { version = "0.3" }
 simdutf8 = { version = "0.1", default-features = false, features = ["std"] }
 smallvec = { version = "1", default-features = false, features = ["const_new", "union"] }
+symphonia-metadata = { version = "0.6", default-features = false, features = ["ape", "flac", "id3v1", "riff-id3", "riff-info", "vorbis"] }
 tempfile = { version = "3" }
 thiserror = { version = "2" }
 thunderdome = { version = "0.6", default-features = false, features = ["std"] }
@@ -78,6 +79,7 @@ serde_json = { version = "1", features = ["alloc", "float_roundtrip"] }
 simd-adler32 = { version = "0.3" }
 simdutf8 = { version = "0.1", default-features = false, features = ["std"] }
 smallvec = { version = "1", default-features = false, features = ["const_new", "union"] }
+symphonia-metadata = { version = "0.6", default-features = false, features = ["ape", "flac", "id3v1", "riff-id3", "riff-info", "vorbis"] }
 syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3", features = ["extra-traits", "fold", "full", "visit", "visit-mut"] }
 syn-f595c2ba2a3f28df = { package = "syn", version = "2", features = ["extra-traits", "full", "visit", "visit-mut"] }
 tempfile = { version = "3" }
@@ -127,6 +129,7 @@ rustc-hash = { version = "1" }
 rustix = { version = "1", features = ["event", "mm", "net", "pipe", "process", "shm", "system", "termios", "time"] }
 serde_core = { version = "1" }
 serde_json = { version = "1", default-features = false, features = ["raw_value"] }
+simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
 slab = { version = "0.4" }
 sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
@@ -177,6 +180,7 @@ rustc-hash = { version = "1" }
 rustix = { version = "1", features = ["event", "mm", "net", "pipe", "process", "shm", "system", "termios", "time"] }
 serde_core = { version = "1" }
 serde_json = { version = "1", default-features = false, features = ["raw_value"] }
+simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
 slab = { version = "0.4" }
 sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
@@ -226,6 +230,7 @@ rustix = { version = "1", features = ["fs", "termios"] }
 rustls-pki-types = { version = "1", features = ["std"] }
 serde_core = { version = "1" }
 serde_json = { version = "1", default-features = false, features = ["raw_value"] }
+simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
 slab = { version = "0.4" }
 sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
 time = { version = "0.3", features = ["formatting", "macros", "parsing"] }
@@ -278,6 +283,7 @@ rustix = { version = "1", features = ["fs", "termios"] }
 rustls-pki-types = { version = "1", features = ["std"] }
 serde_core = { version = "1" }
 serde_json = { version = "1", default-features = false, features = ["raw_value"] }
+simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
 slab = { version = "0.4" }
 sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
 time = { version = "0.3", features = ["formatting", "macros", "parsing"] }
@@ -328,6 +334,7 @@ rustix = { version = "1", features = ["fs", "termios"] }
 rustls-pki-types = { version = "1", features = ["std"] }
 serde_core = { version = "1" }
 serde_json = { version = "1", default-features = false, features = ["raw_value"] }
+simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
 slab = { version = "0.4" }
 sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
 time = { version = "0.3", features = ["formatting", "macros", "parsing"] }
@@ -380,6 +387,7 @@ rustix = { version = "1", features = ["fs", "termios"] }
 rustls-pki-types = { version = "1", features = ["std"] }
 serde_core = { version = "1" }
 serde_json = { version = "1", default-features = false, features = ["raw_value"] }
+simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
 slab = { version = "0.4" }
 sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
 time = { version = "0.3", features = ["formatting", "macros", "parsing"] }
@@ -412,6 +420,7 @@ regex-automata = { version = "0.4", default-features = false, features = ["dfa-o
 rustix = { version = "1", features = ["fs", "termios"] }
 serde_core = { version = "1" }
 serde_json = { version = "1", default-features = false, features = ["raw_value"] }
+simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
 slab = { version = "0.4" }
 sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt", "sync", "time"] }
@@ -443,6 +452,7 @@ regex-automata = { version = "0.4", default-features = false, features = ["dfa-o
 rustix = { version = "1", features = ["fs", "termios"] }
 serde_core = { version = "1" }
 serde_json = { version = "1", default-features = false, features = ["raw_value"] }
+simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
 slab = { version = "0.4" }
 sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt", "sync", "time"] }
@@ -485,6 +495,7 @@ rustc-hash = { version = "1" }
 rustix = { version = "1", features = ["fs", "termios"] }
 serde_core = { version = "1" }
 serde_json = { version = "1", default-features = false, features = ["raw_value"] }
+simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
 slab = { version = "0.4" }
 sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
@@ -530,6 +541,7 @@ rustc-hash = { version = "1" }
 rustix = { version = "1", features = ["fs", "termios"] }
 serde_core = { version = "1" }
 serde_json = { version = "1", default-features = false, features = ["raw_value"] }
+simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
 slab = { version = "0.4" }
 sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
@@ -573,6 +585,7 @@ rustc-hash = { version = "1" }
 rustix = { version = "1", features = ["fs", "termios"] }
 serde_core = { version = "1" }
 serde_json = { version = "1", default-features = false, features = ["raw_value"] }
+simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
 slab = { version = "0.4" }
 sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
@@ -618,6 +631,7 @@ rustc-hash = { version = "1" }
 rustix = { version = "1", features = ["fs", "termios"] }
 serde_core = { version = "1" }
 serde_json = { version = "1", default-features = false, features = ["raw_value"] }
+simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
 slab = { version = "0.4" }
 sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
@@ -643,6 +657,7 @@ libc = { version = "0.2" }
 log = { version = "0.4", default-features = false, features = ["std"] }
 parking_lot = { version = "0.12" }
 raw-window-handle = { version = "0.6", default-features = false, features = ["std"] }
+simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
 slab = { version = "0.4" }
 tracing-core = { version = "0.1" }
 wasm-bindgen = { version = "0.2" }
@@ -666,6 +681,7 @@ libc = { version = "0.2" }
 log = { version = "0.4", default-features = false, features = ["std"] }
 parking_lot = { version = "0.12" }
 raw-window-handle = { version = "0.6", default-features = false, features = ["std"] }
+simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
 slab = { version = "0.4" }
 tracing-core = { version = "0.1" }
 wasm-bindgen = { version = "0.2" }

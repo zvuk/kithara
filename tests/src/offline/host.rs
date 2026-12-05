@@ -85,6 +85,7 @@ where
 
     delegate::delegate! {
         to self.inner {
+            fn wants_output(&self) -> bool;
             fn worker(&self) -> Option<&PlayWorker<S>>;
             fn mixer_config(&self) -> DeckMixerConfig;
             fn close(&mut self, out: &mut Outbox<'_>) -> Result<(), PlayError>;

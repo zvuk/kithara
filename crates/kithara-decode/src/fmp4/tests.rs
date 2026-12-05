@@ -1,4 +1,5 @@
 use std::{
+    assert_matches,
     io::{self, Cursor, ErrorKind, Seek, SeekFrom},
     num::NonZeroU32,
     ops::Range,
@@ -20,7 +21,9 @@ use kithara_stream::{ByteMap, ConstructionGate, NotReadyCause, PendingReason, Se
 use kithara_test_fixtures::unit_fixtures::{aac_init, aac_segment};
 use kithara_test_utils::kithara;
 
-use super::test_layout::{FakeSegmented, aac_five, aac_one, aac_three, flac_three};
+use super::test_layout::{
+    FakeSegmented, LiveWindowSource, aac_five, aac_one, aac_three, flac_three,
+};
 #[cfg(feature = "resample-rubato")]
 use crate::DecoderResamplerConfig;
 #[cfg(all(android_backend, not(feature = "symphonia")))]
@@ -30,10 +33,10 @@ use crate::apple::AppleCodec as TestCodec;
 #[cfg(feature = "symphonia")]
 use crate::symphonia::SymphoniaCodec as TestCodec;
 use crate::{
-    PrepareWait,
+    DecodeError, DecoderDuration, PrepareWait,
     codec::CodecPriming,
     composed::{ComposedDecoder, DecoderRuntime},
-    demuxer::{DemuxOutcome, Demuxer},
+    demuxer::{DemuxOutcome, DemuxSeekOutcome, Demuxer},
     fmp4::{
         Fmp4SegmentDemuxer,
         parsing::{parse_init, parse_segment_frames},
@@ -924,7 +927,7 @@ fn seek_emits_notneeded_for_first_segment_flac(flac_three: (Vec<u8>, FakeSegment
     let outcome = demuxer
         .seek(Duration::ZERO, CodecPriming::default())
         .expect("BUG: seek to start on FLAC");
-    let crate::demuxer::DemuxSeekOutcome::Landed { preroll, .. } = outcome else {
+    let DemuxSeekOutcome::Landed { preroll, .. } = outcome else {
         panic!("expected Landed, got {outcome:?}");
     };
     assert_eq!(
@@ -1401,4 +1404,112 @@ fn aac_head_strip_exceeds_the_bias_the_timeline_models(aac_init: Vec<u8>, aac_se
         "EOF must recover all delayed real PCM"
     );
     assert_eq!(emitted + recovered, supplied);
+}
+
+const SOURCE_PENDING: PendingReason = PendingReason::NotReady(NotReadyCause::SourcePending);
+
+#[kithara::test]
+#[case::initial(0, false, Ok(SOURCE_PENDING))]
+#[case::retained(1, false, Ok(SOURCE_PENDING))]
+#[case::unpublished_seek(0, true, Ok(SOURCE_PENDING))]
+#[case::retired(0, false, Ok(PendingReason::SessionRetired))]
+#[case::variant(0, false, Ok(PendingReason::VariantChange))]
+#[case::failed(0, false, Err(ErrorKind::Other))]
+fn live_fmp4_window_waits_for_publication_until_endlist(
+    aac_three: (Vec<u8>, FakeSegmented),
+    #[case] first: u32,
+    #[case] withdraw_on_read: bool,
+    #[case] status: Result<PendingReason, ErrorKind>,
+) {
+    let (blob, inner) = aac_three;
+    let layout = Arc::new(inner);
+    *layout.publication.lock() = (first..first + 1, false);
+    let decoder = make_decoder_from_source(
+        Box::new(Cursor::new(blob.clone())),
+        layout.clone(),
+        pools(),
+        None,
+    );
+    assert_eq!(decoder.duration(), None);
+    let byte_map: Arc<dyn ByteMap> = layout.clone();
+    let source = LiveWindowSource {
+        inner: Cursor::new(blob),
+        layout: layout.clone(),
+        status,
+        withdraw_on_read,
+    };
+    let mut demuxer = Fmp4SegmentDemuxer::open(Box::new(source), byte_map, pools(), None)
+        .expect("live fMP4 demuxer");
+    for available in first + 1..=3 {
+        *layout.publication.lock() = (available - 1..available, false);
+        assert_eq!(demuxer.duration(), None);
+        if withdraw_on_read && available == first + 1 {
+            *layout.publication.lock() = (0..0, false);
+            assert_matches!(
+                demuxer
+                    .seek(Duration::ZERO, CodecPriming::default())
+                    .expect("pending seek"),
+                DemuxSeekOutcome::Pending(_)
+            );
+            *layout.publication.lock() = (0..1, false);
+            assert_matches!(
+                demuxer.prepare_seek().expect("resume seek"),
+                Some(DemuxSeekOutcome::Landed { .. })
+            );
+            *layout.publication.lock() = (0..1, false);
+        }
+        if available > first + 1 {
+            let target = layout
+                .segment_at_index(available - 1)
+                .expect("new segment")
+                .decode_time;
+            assert_matches!(
+                demuxer
+                    .seek(target, CodecPriming::default())
+                    .expect("post-window seek"),
+                DemuxSeekOutcome::Landed { .. }
+            );
+        }
+        let mut frames = 0;
+        loop {
+            match demuxer.next_frame() {
+                Ok(DemuxOutcome::Frame(_)) => frames += 1,
+                Ok(DemuxOutcome::Pending(reason)) => {
+                    assert_eq!(Ok(reason), status);
+                    if reason != SOURCE_PENDING {
+                        assert!(frames > 0);
+                        return;
+                    }
+                    break;
+                }
+                Err(DecodeError::Io { source }) if status == Err(source.kind()) => {
+                    assert!(frames > 0);
+                    return;
+                }
+                outcome => panic!("unexpected live outcome: {outcome:?}"),
+            }
+        }
+        assert!(frames > 0);
+    }
+    *layout.publication.lock() = (2..3, true);
+    let last = layout.segment_at_index(2).expect("final segment");
+    let end = last.decode_time + last.duration;
+    assert_eq!(demuxer.duration(), Some(DecoderDuration::MediaEnd(end)));
+    assert_eq!(decoder.duration(), Some(DecoderDuration::MediaEnd(end)));
+    assert_matches!(
+        demuxer.next_frame().expect("final extent"),
+        DemuxOutcome::Eof
+    );
+}
+
+#[kithara::test]
+fn live_fmp4_lagging_cursor_fails_after_retirement(aac_three: (Vec<u8>, FakeSegmented)) {
+    let (blob, inner) = aac_three;
+    let layout = Arc::new(inner);
+    *layout.publication.lock() = (0..1, false);
+    let mut demuxer =
+        Fmp4SegmentDemuxer::open(Box::new(Cursor::new(blob)), layout.clone(), pools(), None)
+            .expect("demuxer");
+    *layout.publication.lock() = (2..3, true);
+    assert_matches!(demuxer.next_frame(), Err(DecodeError::InvalidData { .. }));
 }

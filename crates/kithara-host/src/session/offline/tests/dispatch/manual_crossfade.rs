@@ -52,6 +52,10 @@ impl ManualDeck {
 }
 
 impl HostedDeck<TestPools> for ManualDeck {
+    fn wants_output(&self) -> bool {
+        self.loads.iter().any(Option::is_some) || self.tracks.iter().any(PlayerImpl::wants_output)
+    }
+
     fn worker(&self) -> Option<&PlayWorker<TestPools>> {
         Some(&self.prep.worker)
     }

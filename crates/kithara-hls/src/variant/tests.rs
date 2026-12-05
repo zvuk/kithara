@@ -1,4 +1,5 @@
 use std::{
+    assert_matches,
     num::NonZeroU64,
     sync::{Barrier, OnceLock, atomic::Ordering},
     thread,
@@ -15,13 +16,14 @@ use kithara_platform::{
     CancelToken,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
+    traits::FromWithParams,
 };
 use kithara_storage::WaitOutcome;
 use kithara_stream::{
-    AudioCodec, ContainerFormat, ReadOutcome, ReaderInput, ReaderProfile, ReaderWarmup,
-    SourceError, SourcePhase, StreamError, VariantTransition, VariantTransitionId,
+    AudioCodec, ByteMap as _, ContainerFormat, ReadOutcome, ReaderInput, ReaderProfile,
+    ReaderWarmup, SourceError, SourcePhase, StreamError, VariantTransition, VariantTransitionId,
 };
-use kithara_test_utils::kithara;
+use kithara_test_utils::{kithara, test::usdt};
 use url::Url;
 
 use super::{DispatchTokens, SizeDemand, VariantParts, segment_placeholder_size};
@@ -29,7 +31,7 @@ use crate::{
     HlsEvent,
     config::HlsConfig,
     consts,
-    playlist::{PlaylistState, SegmentState, VariantState},
+    playlist::{MediaPlaylist, ParsedMaster, PlaylistState, SegmentState, VariantState},
     segment::{
         Downloading, InitSegment, MediaSegment, PlannedFetch, Segment, SegmentContent, SegmentSize,
         SegmentSlotState,
@@ -43,7 +45,7 @@ type HlsVariant = super::HlsVariant<crate::test_pools::TestPools>;
 type PlanCtx = super::PlanCtx<crate::test_pools::TestPools>;
 type TestAssetScope = AssetScope<crate::test_pools::TestPools>;
 
-pub(super) fn test_ctx(prefetch_budget: usize) -> PlanCtx {
+pub(crate) fn test_ctx(prefetch_budget: usize) -> PlanCtx {
     ctx_over(
         &AssetStore::builder(crate::test_pools::pools())
             .backend(StorageBackend::Memory)
@@ -74,6 +76,7 @@ fn ctx_over(
     prefetch_budget: usize,
 ) -> PlanCtx {
     PlanCtx {
+        lane: kithara_platform::SerialLane::default(),
         bus: EventBus::new(8),
         scope: store
             .scope::<crate::Hls<crate::test_pools::TestPools>>(&AssetSource::Remote {
@@ -167,7 +170,7 @@ fn make_media_seg(idx: u32, size: SegmentSize, scope: &TestAssetScope) -> Segmen
     })
 }
 
-fn make_seg(idx: u32, size: u64, scope: &TestAssetScope) -> Segment {
+pub(crate) fn make_seg(idx: u32, size: u64, scope: &TestAssetScope) -> Segment {
     make_media_seg(idx, SegmentSize::seed(size), scope)
 }
 
@@ -204,7 +207,7 @@ fn make_var(variant: usize, init_size: u64, media_sizes: &[u64], ctx: &PlanCtx) 
         codec: None,
         container: None,
     }
-    .into_variant(variant, ctx)
+    .into_variant(variant, ctx, PlaylistTail::Complete)
 }
 
 fn make_playlist_state(
@@ -225,6 +228,7 @@ fn make_playlist_state(
         })
         .collect();
     Arc::new(PlaylistState::new(vec![VariantState {
+        has_end_list: true,
         codec,
         container,
         init_url: None,
@@ -243,7 +247,7 @@ async fn media_info_carries_playlist_container() {
         codec: playlist_state.variant_codec(0),
         container: playlist_state.variant_container(0),
     }
-    .into_variant(0, &ctx);
+    .into_variant(0, &ctx, PlaylistTail::Complete);
 
     let info = v.media_info();
     assert_eq!(info.codec, Some(AudioCodec::AacLc));
@@ -307,7 +311,7 @@ async fn cache_complete_publishes_once_after_full_commit() {
         codec: Some(AudioCodec::AacLc),
         container: Some(ContainerFormat::Fmp4),
     }
-    .into_variant(0, &ctx);
+    .into_variant(0, &ctx, PlaylistTail::Complete);
 
     if let Some(init) = v.init() {
         let key = init.resource_id().clone();
@@ -320,7 +324,7 @@ async fn cache_complete_publishes_once_after_full_commit() {
         writer.commit(Some(8)).unwrap();
         init.state().mark_loaded();
     }
-    for segment in v.segments() {
+    for segment in v.segments().iter() {
         let key = segment.resource_id().clone();
         let AcquisitionResult::Pending(writer) =
             ctx.scope.store().acquire_resource(&key, None).unwrap()
@@ -359,8 +363,8 @@ async fn range_ready_clamps_tail_seek_alias_to_eof() {
         codec: Some(AudioCodec::AacHeV2),
         container: Some(ContainerFormat::Fmp4),
     }
-    .into_variant(0, &ctx);
-    for segment in v.segments() {
+    .into_variant(0, &ctx, PlaylistTail::Complete);
+    for segment in v.segments().iter() {
         let key = segment.resource_id().clone();
         let AcquisitionResult::Pending(writer) = ctx
             .scope
@@ -397,7 +401,7 @@ async fn segment_aware_seek_alias_routes_tail_by_segment_index() {
         codec: Some(AudioCodec::Flac),
         container: Some(ContainerFormat::Fmp4),
     }
-    .into_variant(0, &ctx);
+    .into_variant(0, &ctx, PlaylistTail::Complete);
     let anchor = 1_000;
 
     v.set_seek_alias(anchor, 2);
@@ -419,7 +423,7 @@ async fn segment_aware_seek_descriptors_keep_the_readers_coordinates_after_prefi
         codec: Some(AudioCodec::Flac),
         container: Some(ContainerFormat::Fmp4),
     }
-    .into_variant(0, &ctx);
+    .into_variant(0, &ctx, PlaylistTail::Complete);
     let anchor = variant
         .prepare_seek_time_anchor(Duration::from_secs(4))
         .expect("seek anchor")
@@ -475,7 +479,7 @@ async fn late_prefix_size_probe_keeps_preroll_reads_on_their_resource(#[case] co
         codec: Some(codec),
         container: Some(ContainerFormat::Fmp4),
     }
-    .into_variant(0, &ctx);
+    .into_variant(0, &ctx, PlaylistTail::Complete);
     for idx in [1_u32, 2] {
         let key = variant.segments()[idx as usize].resource_id().clone();
         let AcquisitionResult::Pending(writer) = ctx
@@ -534,7 +538,7 @@ async fn dispatch_windows_follow_seek_alias_after_prefix_growth(
         codec: Some(AudioCodec::Flac),
         container: Some(ContainerFormat::Fmp4),
     }
-    .into_variant(0, &ctx);
+    .into_variant(0, &ctx, PlaylistTail::Complete);
     let anchor = variant
         .prepare_seek_time_anchor(Duration::from_secs(4))
         .expect("seek anchor")
@@ -554,6 +558,62 @@ async fn dispatch_windows_follow_seek_alias_after_prefix_growth(
 }
 
 #[kithara::test(tokio)]
+#[case::unchanged_cursor(false)]
+#[case::advanced_during_dispatch(true)]
+async fn default_byte_window_publishes_its_resume_threshold(#[case] advanced: bool) {
+    use std::cell::Cell;
+
+    use kithara_stream::{DeferredWake, mock::CountingWorkerWake};
+    use kithara_test_utils::mock::CallCounter;
+
+    let mut ctx = test_ctx(4);
+    Arc::get_mut(&mut ctx.config)
+        .expect("unshared test config")
+        .look_ahead_bytes = advanced.then_some(consts::DEFAULT_LOOK_AHEAD_BYTES);
+    let size = consts::DEFAULT_LOOK_AHEAD_BYTES + 100;
+    let variant = VariantParts {
+        init: None,
+        segments: (0..3)
+            .map(|idx| make_placeholder_seg(idx, size, &ctx.scope))
+            .collect(),
+        codec: Some(AudioCodec::Flac),
+        container: Some(ContainerFormat::Fmp4),
+    }
+    .into_variant(0, &ctx, PlaylistTail::Complete);
+    variant.rebuild(&ctx, 0);
+    let wakes = CallCounter::default();
+    ctx.signal.set_peer_wake(
+        Arc::new(DeferredWake::default()),
+        Arc::new(CountingWorkerWake::new(wakes.clone())),
+    );
+    let sampled = Cell::new(false);
+    let cancel = CancelToken::never();
+    let lookahead = Mutex::default();
+    let commands = variant.dispatch_from(
+        &ctx,
+        4,
+        || {
+            if sampled.replace(true) && advanced {
+                100
+            } else {
+                0
+            }
+        },
+        None,
+        true,
+        DispatchTokens {
+            metadata: cancel.clone(),
+            fetch: cancel,
+            lookahead: &lookahead,
+        },
+    );
+    assert_eq!(commands.len(), 1);
+    assert_eq!(wakes.get(), usize::from(advanced));
+    assert!(!variant.take_prefetch_resume_at(99));
+    assert_eq!(variant.take_prefetch_resume_at(100), !advanced);
+}
+
+#[kithara::test(tokio)]
 async fn segment_aware_byte_seek_retires_stale_time_alias() {
     let ctx = test_ctx(3);
     let variant = VariantParts {
@@ -564,7 +624,7 @@ async fn segment_aware_byte_seek_retires_stale_time_alias() {
         codec: Some(AudioCodec::AacLc),
         container: Some(ContainerFormat::Fmp4),
     }
-    .into_variant(0, &ctx);
+    .into_variant(0, &ctx, PlaylistTail::Complete);
     let anchor = variant
         .prepare_seek_time_anchor(Duration::from_secs(4))
         .expect("time seek")
@@ -617,7 +677,7 @@ async fn reset_to_full_range_uses_live_init_size() {
     let ctx = test_ctx(3);
     let v = make_var(0, 600, &[400, 400], &ctx);
 
-    v.layout.apply_commit(v.segments(), || {
+    v.layout.apply_commit(|| {
         v.apply_loaded_size(PlannedFetch::Init, 588);
         v.init_size()
     });
@@ -724,7 +784,7 @@ async fn find_at_offset_reflects_post_commit_size_shrink() {
     let (idx, off, size) = v.find_at_offset(450).expect("seg 1 before shrink");
     assert_eq!((idx, off, size), (1, 400, 400));
 
-    v.layout.apply_commit(v.segments(), || {
+    v.layout.apply_commit(|| {
         v.segments()[0].size().set_exact(384);
         v.init_size()
     });
@@ -754,7 +814,7 @@ async fn total_bytes_lock_free_tracks_commit() {
     let v = make_var(0, 200, &[400, 400, 400, 400], &ctx);
     assert_eq!(v.total_bytes(), 200 + 400 * 4, "init + 4 media segments");
 
-    v.layout.apply_commit(v.segments(), || {
+    v.layout.apply_commit(|| {
         v.segments()[0].size().set_exact(384);
         v.init_size()
     });
@@ -880,7 +940,7 @@ async fn variant_init_pending_stays_pending_after_commit_shrink() {
     let ctx = test_ctx(3);
     let v = make_var(0, 200, &[400, 400], &ctx);
 
-    v.layout.apply_commit(v.segments(), || {
+    v.layout.apply_commit(|| {
         v.apply_loaded_size(PlannedFetch::Init, 160);
         v.init_size()
     });
@@ -904,6 +964,7 @@ async fn init_with_url_but_unknown_size_is_pending() {
     let ctx = test_ctx(3);
     let url: Url = "https://example.com/init.mp4".parse().expect("valid url");
     let playlist = PlaylistState::new(vec![VariantState {
+        has_end_list: true,
         codec: None,
         container: None,
         init_url: Some(url),
@@ -927,7 +988,9 @@ async fn init_with_url_but_unknown_size_is_pending() {
 /// ("`re_mp4`: ftyp not found"). The read is held pending until the init sizes
 /// the prefix.
 #[kithara::test(tokio)]
-async fn read_at_zero_holds_pending_while_init_unsized() {
+#[case::initial(false)]
+#[case::retained(true)]
+async fn read_at_zero_holds_pending_while_init_unsized(#[case] retained: bool) {
     let ctx = test_ctx(3);
     let init_url: Url = "https://example.com/init.mp4".parse().expect("valid url");
     let init = Some(Segment::Init(InitSegment {
@@ -942,18 +1005,41 @@ async fn read_at_zero_holds_pending_while_init_unsized() {
     }));
     let v = VariantParts {
         init,
-        segments: vec![make_seg(0, 1024, &ctx.scope)],
+        segments: (0..if retained { 4 } else { 1 })
+            .map(|index| make_seg(index, 1024, &ctx.scope))
+            .collect(),
         codec: None,
         container: None,
     }
-    .into_variant(0, &ctx);
+    .into_variant(
+        0,
+        &ctx,
+        if retained {
+            PlaylistTail::from(&live_manifest(0, 4, false))
+        } else {
+            PlaylistTail::Complete
+        },
+    );
 
+    if retained {
+        let mut media = live_manifest(0, 4, false);
+        advance_live(&v, &ctx, &mut media, 2);
+        assert_eq!(v.segments().first_segment(), 1);
+    }
+    assert_eq!(
+        v.published_reader_segment(0),
+        Some(v.segments().first_segment())
+    );
+    assert!(
+        v.init_prefix_is_unsized(),
+        "addressable unsized init must gate reads"
+    );
     assert!(
         v.has_init() && v.init_size() == 0,
         "precondition: a declared but unsized init"
     );
     assert!(
-        v.find_at_offset(0).is_some(),
+        retained || v.find_at_offset(0).is_some(),
         "the trap: segment 0 is addressable at offset 0 while the init is unsized"
     );
 
@@ -1023,7 +1109,7 @@ async fn failed_init_prevents_loaded_media_from_satisfying_the_read(#[case] init
         codec: None,
         container: None,
     }
-    .into_variant(0, &ctx);
+    .into_variant(0, &ctx, PlaylistTail::Complete);
     write_seg_bytes(&v, &ctx, 0, 64);
     settle_seg(&v, &ctx, 0, 64);
     assert!(v.segment_loaded(0));
@@ -1069,7 +1155,7 @@ async fn an_unsized_init_keeps_its_own_reader_demand() {
         codec: None,
         container: None,
     }
-    .into_variant(0, &ctx);
+    .into_variant(0, &ctx, PlaylistTail::Complete);
     write_seg_bytes(&v, &ctx, 0, 64);
     settle_seg(&v, &ctx, 0, 64);
     assert!(v.segment_contains(0, 0..64));
@@ -1121,6 +1207,7 @@ async fn seek_point_at_time_returns_bounds_and_clamps() {
 async fn descriptor_after_byte_finds_next_segment() {
     let ctx = test_ctx(3);
     let v = make_var(0, 0, &[100, 100, 100], &ctx);
+    assert!(v.descriptor(3).is_none());
     let d = v.descriptor_after_byte(50).expect("descriptor");
     assert_eq!(d.segment_index, 1);
     let d = v.descriptor_after_byte(100).expect("descriptor");
@@ -1153,7 +1240,7 @@ async fn segment_aware_rebuild_at_time_prefetches_seek_preroll_segment() {
         codec: Some(AudioCodec::AacLc),
         container: Some(ContainerFormat::Fmp4),
     }
-    .into_variant(0, &ctx);
+    .into_variant(0, &ctx, PlaylistTail::Complete);
 
     let target = v
         .prepare_seek_time_anchor(Duration::from_secs(4))
@@ -1185,7 +1272,7 @@ async fn segment_aware_seek_time_anchor_leaves_the_fetch_plan_to_the_peer() {
         codec: Some(AudioCodec::AacLc),
         container: Some(ContainerFormat::Fmp4),
     }
-    .into_variant(0, &ctx);
+    .into_variant(0, &ctx, PlaylistTail::Complete);
 
     v.rebuild(&ctx, 0);
     let plan_before = queue_seg_indices(&v);
@@ -1217,7 +1304,7 @@ async fn segment_aware_rebuild_with_decoder_probe_fetches_recreate_preroll_segme
         codec: Some(AudioCodec::AacLc),
         container: Some(ContainerFormat::Fmp4),
     }
-    .into_variant(0, &ctx);
+    .into_variant(0, &ctx, PlaylistTail::Complete);
 
     v.rebuild_with_decoder_probe(&ctx, 2);
 
@@ -1238,7 +1325,7 @@ async fn exact_size_rebuild_at_time_starts_at_target_segment() {
         codec: Some(AudioCodec::Pcm),
         container: Some(ContainerFormat::Wav),
     }
-    .into_variant(0, &ctx);
+    .into_variant(0, &ctx, PlaylistTail::Complete);
 
     let target = v
         .prepare_seek_time_anchor(Duration::from_secs(4))
@@ -1266,7 +1353,7 @@ async fn exact_size_rebuild_with_decoder_probe_starts_tail_at_target_segment() {
         codec: Some(AudioCodec::Pcm),
         container: Some(ContainerFormat::Wav),
     }
-    .into_variant(0, &ctx);
+    .into_variant(0, &ctx, PlaylistTail::Complete);
 
     v.rebuild_with_decoder_probe(&ctx, 2);
 
@@ -1283,7 +1370,7 @@ async fn incoming_reader_preparation_keeps_the_landing_fetch_anchor() {
         codec: Some(AudioCodec::Pcm),
         container: Some(ContainerFormat::Wav),
     }
-    .into_variant(0, &ctx);
+    .into_variant(0, &ctx, PlaylistTail::Complete);
     let profile = ReaderProfile::new(
         ReaderInput::Incremental,
         ReaderWarmup::None,
@@ -1317,7 +1404,7 @@ async fn an_init_less_reader_plans_the_header_segment_behind_its_tail() {
         codec: Some(AudioCodec::Pcm),
         container: Some(ContainerFormat::Wav),
     }
-    .into_variant(0, &ctx);
+    .into_variant(0, &ctx, PlaylistTail::Complete);
     let profile = ReaderProfile::new(
         ReaderInput::InitOnly,
         ReaderWarmup::None,
@@ -1344,7 +1431,7 @@ async fn a_map_bearing_reader_leaves_the_header_to_its_init_fetch() {
         codec: Some(AudioCodec::Pcm),
         container: Some(ContainerFormat::Wav),
     }
-    .into_variant(0, &ctx);
+    .into_variant(0, &ctx, PlaylistTail::Complete);
     let profile = ReaderProfile::new(
         ReaderInput::InitOnly,
         ReaderWarmup::None,
@@ -1367,7 +1454,7 @@ async fn incoming_session_leads_with_the_landing_and_skips_everything_before_it(
         codec: Some(AudioCodec::Flac),
         container: Some(ContainerFormat::Fmp4),
     }
-    .into_variant(1, &ctx);
+    .into_variant(1, &ctx, PlaylistTail::Complete);
     let abr = AbrState::new(AbrMode::Auto(Some(VariantIndex::new(0))));
     abr.request_target(VariantIndex::new(1), AbrReason::ManualOverride);
     let claim = abr
@@ -1422,7 +1509,7 @@ async fn incoming_session_dispatches_only_the_decoder_construction_window() {
         codec: Some(AudioCodec::Flac),
         container: Some(ContainerFormat::Fmp4),
     }
-    .into_variant(1, &ctx);
+    .into_variant(1, &ctx, PlaylistTail::Complete);
     let abr = AbrState::new(AbrMode::Auto(Some(VariantIndex::new(0))));
     abr.request_target(VariantIndex::new(1), AbrReason::ManualOverride);
     let claim = abr
@@ -1508,7 +1595,7 @@ async fn incoming_session_is_ready_once_its_construction_fetches_land() {
         codec: Some(AudioCodec::Flac),
         container: Some(ContainerFormat::Fmp4),
     }
-    .into_variant(1, &ctx);
+    .into_variant(1, &ctx, PlaylistTail::Complete);
     let abr = AbrState::new(AbrMode::Auto(Some(VariantIndex::new(0))));
     abr.request_target(VariantIndex::new(1), AbrReason::ManualOverride);
     let claim = abr
@@ -1718,7 +1805,7 @@ async fn a_seek_supersedes_claims_from_the_previous_plan() {
         codec: Some(AudioCodec::AacLc),
         container: Some(ContainerFormat::Fmp4),
     }
-    .into_variant(0, &ctx);
+    .into_variant(0, &ctx, PlaylistTail::Complete);
     let claim = v.segments()[0]
         .state()
         .try_claim(
@@ -1975,7 +2062,7 @@ fn exact_seek_probe_urls(
         init,
         segments,
     }
-    .into_variant(0, &ctx);
+    .into_variant(0, &ctx, PlaylistTail::Complete);
     let anchor = EXACT_SEEK_SEGMENT_BYTES * u64::from(consts::EXACT_SEEK_LANDING);
     v.set_prefetch_anchor(anchor);
     v.layout.with_metadata_update(|| {
@@ -2055,7 +2142,7 @@ async fn exact_byte_seek_inside_init_does_not_wait_for_media_sizes(#[case] init_
         codec: Some(AudioCodec::Pcm),
         container: Some(ContainerFormat::Wav),
     }
-    .into_variant(0, &ctx);
+    .into_variant(0, &ctx, PlaylistTail::Complete);
     variant.register_session_seek(0, true);
     assert_eq!(
         variant.exact_byte_metadata_phase(),
@@ -2093,7 +2180,7 @@ fn exact_seek_session() -> (Arc<HlsVariant>, HlsSession, u64) {
         codec: Some(AudioCodec::Pcm),
         container: Some(ContainerFormat::Wav),
     }
-    .into_variant(0, &ctx);
+    .into_variant(0, &ctx, PlaylistTail::Complete);
     let stale_anchor = 512;
     v.set_prefetch_anchor(stale_anchor);
     v.set_seek_alias(stale_anchor, 2);
@@ -2179,7 +2266,7 @@ async fn exact_seek_projection_tracks_size_revisions_until_reader_moves() {
     v.apply_resolved_size(SizeDemand::Segment(1), 100);
     assert_eq!(session.position(), 200);
 
-    v.layout.apply_commit(v.segments(), || {
+    v.layout.apply_commit(|| {
         v.apply_loaded_size(PlannedFetch::Segment(0), 150);
         v.init_route_size()
     });
@@ -2197,7 +2284,7 @@ async fn exact_seek_projection_retires_after_the_first_consumed_byte() {
     v.apply_resolved_size(SizeDemand::Segment(1), 100);
     assert_eq!(session.position(), 200);
 
-    v.layout.apply_commit(v.segments(), || {
+    v.layout.apply_commit(|| {
         v.apply_loaded_size(PlannedFetch::Segment(0), 101);
         v.init_route_size()
     });
@@ -2221,7 +2308,7 @@ async fn late_rebuild_at_time_does_not_reopen_consumed_exact_seek_projection() {
         codec: Some(AudioCodec::Pcm),
         container: Some(ContainerFormat::Wav),
     }
-    .into_variant(0, &ctx);
+    .into_variant(0, &ctx, PlaylistTail::Complete);
     let stale_anchor = 512;
     v.set_prefetch_anchor(stale_anchor);
     v.set_seek_alias(stale_anchor, 2);
@@ -2319,7 +2406,7 @@ async fn exact_init_gate_stays_closed_until_layout_is_published() {
         codec: None,
         container: Some(ContainerFormat::Fmp4),
     }
-    .into_variant(0, &ctx);
+    .into_variant(0, &ctx, PlaylistTail::Complete);
     v.apply_resolved_size(SizeDemand::Segment(0), 100);
     v.set_exact_byte_seek_demand(300);
     assert_eq!(
@@ -2358,7 +2445,7 @@ async fn eof_gate_rejects_a_torn_layout_publication() {
         codec: Some(AudioCodec::Pcm),
         container: Some(ContainerFormat::Wav),
     }
-    .into_variant(0, &ctx);
+    .into_variant(0, &ctx, PlaylistTail::Complete);
     let writer_started = Arc::new(Barrier::new(2));
     let writer_finished = Arc::new(Barrier::new(2));
     let publisher = {
@@ -2367,8 +2454,8 @@ async fn eof_gate_rejects_a_torn_layout_publication() {
         let writer_finished = Arc::clone(&writer_finished);
         thread::spawn(move || {
             writer_started.wait();
-            v.layout.apply_commit(v.segments(), || {
-                for segment in v.segments() {
+            v.layout.apply_commit(|| {
+                for segment in v.segments().iter() {
                     segment.set_loaded_size(256);
                 }
                 v.init_route_size()
@@ -2398,7 +2485,7 @@ async fn ready_gate_rejects_a_torn_layout_publication() {
         codec: Some(AudioCodec::Pcm),
         container: Some(ContainerFormat::Wav),
     }
-    .into_variant(0, &ctx);
+    .into_variant(0, &ctx, PlaylistTail::Complete);
     let writer_started = Arc::new(Barrier::new(2));
     let writer_finished = Arc::new(Barrier::new(2));
     let publisher = {
@@ -2407,8 +2494,8 @@ async fn ready_gate_rejects_a_torn_layout_publication() {
         let writer_finished = Arc::clone(&writer_finished);
         thread::spawn(move || {
             writer_started.wait();
-            v.layout.apply_commit(v.segments(), || {
-                for segment in v.segments() {
+            v.layout.apply_commit(|| {
+                for segment in v.segments().iter() {
                     segment.set_loaded_size(256);
                 }
                 v.init_route_size()
@@ -2439,7 +2526,7 @@ async fn range_gate_rejects_eof_ready_cross_publication() {
         codec: Some(AudioCodec::Pcm),
         container: Some(ContainerFormat::Wav),
     }
-    .into_variant(0, &ctx);
+    .into_variant(0, &ctx, PlaylistTail::Complete);
     let writer_started = Arc::new(Barrier::new(2));
     let writer_finished = Arc::new(Barrier::new(2));
     let publisher = {
@@ -2448,8 +2535,8 @@ async fn range_gate_rejects_eof_ready_cross_publication() {
         let writer_finished = Arc::clone(&writer_finished);
         thread::spawn(move || {
             writer_started.wait();
-            v.layout.apply_commit(v.segments(), || {
-                for segment in v.segments() {
+            v.layout.apply_commit(|| {
+                for segment in v.segments().iter() {
                     segment.set_loaded_size(100);
                 }
                 v.init_route_size()
@@ -2479,7 +2566,7 @@ async fn exact_session_seek_uses_the_session_cursor_to_detect_movement() {
         codec: Some(AudioCodec::Pcm),
         container: Some(ContainerFormat::Wav),
     }
-    .into_variant(0, &ctx);
+    .into_variant(0, &ctx, PlaylistTail::Complete);
     let stale_projection = 512;
     v.clear_exact_byte_seek();
     let session = HlsSession::active(
@@ -2512,7 +2599,7 @@ async fn raw_byte_seek_registers_lazy_exact_demand_only_after_cursor_moves() {
         codec: Some(AudioCodec::Pcm),
         container: Some(ContainerFormat::Wav),
     }
-    .into_variant(0, &ctx);
+    .into_variant(0, &ctx, PlaylistTail::Complete);
     let session = active_session(&v, &ctx, 0);
 
     session.seek_to_byte(0);
@@ -2625,21 +2712,57 @@ async fn rebuild_fills_forward_window_from_seg() {
 }
 
 #[kithara::test(tokio)]
-async fn rebuild_keeps_the_satisfied_plan_when_queued_prefix_is_cached() {
+#[case::forward(None)]
+#[case::decoder_probe(Some(0))]
+async fn rebuilding_a_pending_tail_retires_its_loaded_prefix(#[case] probe: Option<u32>) {
+    let ctx = test_ctx(3);
+    let variant = make_var(0, 0, &[100; 4], &ctx);
+    for segment in variant.segments().iter().take(3) {
+        assert!(segment.state().mark_loaded());
+    }
+    for segment in 0..4 {
+        push_planned(&variant, segment);
+    }
+
+    variant.rebuild_queue(2, probe);
+
+    let expected = if probe.is_some() {
+        vec![0, 2, 3]
+    } else {
+        vec![2, 3]
+    };
+    assert_eq!(queue_seg_indices(&variant), expected);
+    assert_eq!(
+        variant.on_evict(variant.segments()[1].resource_id()),
+        Some(1)
+    );
+    assert!(
+        !variant.flow.queue.planned(PlannedFetch::Segment(1)),
+        "eviction must not resurrect a prefix outside the current plan"
+    );
+}
+
+#[kithara::test(tokio)]
+async fn rebuild_retires_a_loaded_prefix_before_eviction() {
     let ctx = test_ctx(3);
     let variant = make_var(0, 0, &[100; 10], &ctx);
-    for segment in variant.segments() {
+    for segment in variant.segments().iter() {
         segment.state().mark_loaded();
     }
     push_planned(&variant, 2);
     push_planned(&variant, 3);
 
     assert!(
-        variant.queue_matches_plan(8),
-        "loaded prefix entries cannot dispatch work outside the satisfied target window"
+        !variant.queue_matches_plan(8),
+        "a loaded prefix still lies outside the new plan"
     );
     variant.rebuild(&ctx, 8);
-    assert_eq!(queue_seg_indices(&variant), vec![2, 3]);
+    assert_eq!(queue_seg_indices(&variant), vec![8, 9]);
+    assert_eq!(
+        variant.on_evict(variant.segments()[2].resource_id()),
+        Some(2)
+    );
+    assert!(!variant.flow.queue.planned(PlannedFetch::Segment(2)));
     assert!(
         active_session(&variant, &ctx, 800)
             .dispatch(&ctx, 3)
@@ -2674,7 +2797,7 @@ async fn rebuild_drops_prefix_fetches_when_forward_window_is_cached() {
 async fn skeleton_types_instantiate() {
     let ctx = test_ctx(3);
     let v = make_var(0, 200, &[], &ctx);
-    assert_eq!(v.num_segments(), 0);
+    assert_eq!(v.segment_end(), 0);
 }
 
 #[kithara::test(tokio)]
@@ -2702,7 +2825,7 @@ async fn dispatch_drm_segment_routes_through_with_ctx() {
         container: None,
         segments: vec![seg],
     }
-    .into_variant(0, &ctx);
+    .into_variant(0, &ctx, PlaylistTail::Complete);
     push_planned(&v, 0);
     let session = active_session(&v, &ctx, 0);
     let cmds = session.dispatch(&ctx, 10);
@@ -3265,7 +3388,7 @@ async fn lookahead_registry_releases_completed_fetches_across_seeks() {
         let mut commands = variant.dispatch_from(
             &ctx,
             4,
-            u64::from(segment) * 100,
+            || u64::from(segment) * 100,
             None,
             true,
             DispatchTokens {
@@ -3290,6 +3413,56 @@ async fn lookahead_registry_releases_completed_fetches_across_seeks() {
         "all segment bodies completed before seeking back"
     );
     assert!(lookahead.lock().is_empty());
+}
+
+#[kithara::test(tokio)]
+async fn unchanged_pending_tail_is_not_rebuilt_across_cached_seeks() {
+    let ctx = test_ctx(3);
+    let variant = make_var(0, 0, &[100; 3], &ctx);
+    variant.rebuild(&ctx, 0);
+    let session = active_session(&variant, &ctx, 0);
+    let mut commands = session.dispatch(&ctx, 3);
+    assert_eq!(commands.len(), 3);
+    for (index, command) in commands.iter_mut().enumerate() {
+        command.take_writer().expect("body writer")(&[9; 100]).expect("body bytes");
+        if index < 2 {
+            command.take_on_complete().expect("completion")(100, None, None);
+        }
+    }
+    assert!(!variant.segment_loaded(2));
+    assert!(matches!(
+        variant.wait_range(200..300, Some(Duration::ZERO)),
+        Ok(WaitOutcome::Ready)
+    ));
+    let trace = usdt::scope();
+    for from in [0, 1, 0, 1, 0] {
+        let revision = variant.flow.queue.revision();
+        variant.rebuild(&ctx, from);
+        assert_ne!(variant.flow.queue.revision(), revision);
+    }
+    assert_eq!(
+        trace.events_of("rebuild_queue").len(),
+        2,
+        "only the initial tail and one prefix retirement may materialize a plan"
+    );
+    let pending: Vec<_> = variant
+        .flow
+        .queue
+        .lock()
+        .iter()
+        .copied()
+        .filter(|planned| match *planned {
+            PlannedFetch::Init => true,
+            PlannedFetch::Segment(segment) => !variant.segment_loaded(segment),
+        })
+        .collect();
+    assert_eq!(pending, [PlannedFetch::Segment(2)]);
+    drop(commands);
+    assert_eq!(
+        session.dispatch(&ctx, 3).len(),
+        1,
+        "claim recovery remains planned"
+    );
 }
 
 /// A recoverably failed fetch re-enters the plan in plan order, not at the
@@ -3338,7 +3511,7 @@ fn drifting_seek_session() -> (PlanCtx, Arc<HlsVariant>, HlsSession, u64) {
         codec: Some(AudioCodec::AacLc),
         container: Some(ContainerFormat::Fmp4),
     }
-    .into_variant(0, &ctx);
+    .into_variant(0, &ctx, PlaylistTail::Complete);
     let anchor = v
         .prepare_seek_time_anchor(Duration::from_secs(21))
         .expect("seek point")
@@ -3358,7 +3531,10 @@ fn drifting_seek_session() -> (PlanCtx, Arc<HlsVariant>, HlsSession, u64) {
 /// Settle a segment through the production path (`into_loaded` →
 /// `HlsVariant::apply_commit`), exactly like a fetch completing.
 fn settle_seg(v: &Arc<HlsVariant>, ctx: &PlanCtx, idx: u32, len: u64) {
-    let claim = v.segments()[idx as usize]
+    let claim = v
+        .segments()
+        .segment(idx as usize)
+        .expect("retained segment")
         .state()
         .try_claim(
             PlannedFetch::Segment(idx),
@@ -3475,7 +3651,7 @@ async fn the_next_space_re_mint_applies_the_deferred_prefix_settle() {
 /// Settle the init through the production path, like `settle_seg`.
 fn settle_init(v: &Arc<HlsVariant>, ctx: &PlanCtx, len: u64) {
     let claim = v
-        .segments
+        .resources
         .init
         .as_ref()
         .expect("init slot")
@@ -3504,7 +3680,7 @@ async fn an_init_settle_lands_immediately_while_a_seek_tail_is_live() {
         codec: Some(AudioCodec::AacLc),
         container: Some(ContainerFormat::Fmp4),
     }
-    .into_variant(0, &ctx);
+    .into_variant(0, &ctx, PlaylistTail::Complete);
     v.prepare_seek_time_anchor(Duration::from_secs(21))
         .expect("seek point")
         .expect("anchor");
@@ -3517,7 +3693,7 @@ async fn an_init_settle_lands_immediately_while_a_seek_tail_is_live() {
         "the init settle keys the frame immediately despite the live tail"
     );
     assert!(
-        v.segments
+        v.resources
             .init
             .as_ref()
             .expect("init slot")
@@ -3542,7 +3718,7 @@ async fn an_exact_size_revision_parks_and_fails_the_skip_formula() {
         codec: Some(AudioCodec::AacLc),
         container: Some(ContainerFormat::Fmp4),
     }
-    .into_variant(0, &ctx);
+    .into_variant(0, &ctx, PlaylistTail::Complete);
     v.prepare_seek_time_anchor(Duration::from_secs(21))
         .expect("seek point")
         .expect("anchor");
@@ -3590,7 +3766,12 @@ async fn a_settle_after_the_space_re_mint_applies_immediately() {
 }
 
 fn write_seg_bytes(v: &Arc<HlsVariant>, ctx: &PlanCtx, idx: u32, len: u64) {
-    let key = v.segments()[idx as usize].resource_id().clone();
+    let key = v
+        .segments()
+        .segment(idx as usize)
+        .expect("retained segment")
+        .resource_id()
+        .clone();
     let AcquisitionResult::Pending(writer) = ctx
         .scope
         .store()
@@ -3613,16 +3794,17 @@ async fn reading_waits_for_available_segment_bytes_before_opening_storage() {
         codec: None,
         container: None,
     }
-    .into_variant(0, &ctx);
+    .into_variant(0, &ctx, PlaylistTail::Complete);
     assert!(!v.segments()[0].size().is_exact());
     v.read_at(0, &mut [0; 8]).expect("read unsized segment");
-    assert_eq!(v.segments.opens.load(Ordering::Relaxed), 0);
+    assert_eq!(v.resources.opens.load(Ordering::Relaxed), 0);
     v.segments()[0].size().set_exact(64);
     v.read_at(0, &mut [0; 8])
         .expect("read sized but absent segment");
-    assert_eq!(v.segments.opens.load(Ordering::Relaxed), 0);
+    assert_eq!(v.resources.opens.load(Ordering::Relaxed), 0);
 
-    let key = v.segments()[0].resource_id();
+    let catalogue = v.segments();
+    let key = catalogue[0].resource_id();
     let AcquisitionResult::Pending(writer) = ctx
         .scope
         .store()
@@ -3656,13 +3838,13 @@ async fn reading_across_segment_boundary_opens_each_resource_once() {
         ReadOutcome::Bytes(_)
     ));
     assert_eq!(bytes, [0, 1, 2, 3, 4, 5, 6, 7]);
-    let opens = v.segments.opens.load(Ordering::Relaxed);
+    let opens = v.resources.opens.load(Ordering::Relaxed);
     assert!(matches!(
         v.read_at(64, &mut bytes).expect("next segment"),
         ReadOutcome::Bytes(_)
     ));
     assert_eq!(bytes, [0, 1, 2, 3, 4, 5, 6, 7]);
-    assert_eq!(v.segments.opens.load(Ordering::Relaxed), opens + 1);
+    assert_eq!(v.resources.opens.load(Ordering::Relaxed), opens + 1);
 }
 
 /// A chunked run over one slot opens its resource once.
@@ -3688,7 +3870,7 @@ async fn reading_a_segment_in_chunks_opens_its_resource_once() {
     }
 
     assert_eq!(
-        v.segments.opens.load(Ordering::Relaxed),
+        v.resources.opens.load(Ordering::Relaxed),
         1,
         "eight chunks over one segment must open its resource once"
     );
@@ -3731,14 +3913,14 @@ async fn an_evicted_slot_is_opened_again() {
         matches!(outcome, ReadOutcome::Bytes(_)),
         "the slot serves before eviction, got {outcome:?}"
     );
-    let before = v.segments.opens.load(Ordering::Relaxed);
+    let before = v.resources.opens.load(Ordering::Relaxed);
 
     let key = v.segments()[0].resource_id().clone();
     assert_eq!(v.on_evict(&key), Some(0), "seg 0 belongs to this variant");
     let _outcome = v.read_at(0, &mut buf).expect("read after eviction");
 
     assert!(
-        v.segments.opens.load(Ordering::Relaxed) > before,
+        v.resources.opens.load(Ordering::Relaxed) > before,
         "a read after eviction must open the resource again"
     );
 }
@@ -3771,11 +3953,10 @@ async fn an_eviction_that_overtakes_the_settle_keeps_the_segment_owed() {
     );
 }
 
-/// Eviction leaves an in-flight slot to its claim, so a cancelled fetch must settle
-/// it itself: bytes another writer committed meanwhile make it loaded, not a
-/// `Downloading` slot with no fetch behind it.
 #[kithara::test(tokio)]
 async fn a_fetch_deferred_on_a_live_writer_loads_once_it_commits() {
+    use kithara_platform::{sync::WaitGate, tokio::task::spawn_sync};
+
     let ctx = test_ctx(1);
     let v = make_var(0, 0, &[64], &ctx);
     let root = CancelToken::root();
@@ -3792,13 +3973,22 @@ async fn a_fetch_deferred_on_a_live_writer_loads_once_it_commits() {
     push_planned(&v, 0);
 
     assert!(session.dispatch(&ctx, 1).is_empty());
-    assert!(!v.segments()[0].state().is_downloading());
+    assert!(v.segments()[0].state().is_downloading());
 
+    let ready = ctx.signal.ready_gate();
+    let since = ready.current();
     writer.write_at(0, &[7; 64]).expect("write segment");
     writer.commit(Some(64)).expect("commit segment");
-    assert!(session.dispatch(&ctx, 1).is_empty());
+    assert!(
+        spawn_sync(move || ready.wait_timeout(since, Duration::from_secs(1)))
+            .await
+            .expect("shared writer readiness")
+    );
 
     assert!(v.segments()[0].state().is_loaded());
+    let mut bytes = [0; 64];
+    assert!(matches!(v.read_at(0, &mut bytes), Ok(ReadOutcome::Bytes(count)) if count.get() == 64));
+    assert_eq!(bytes, [7; 64]);
 }
 
 fn disk_ctx(root: &std::path::Path) -> PlanCtx {
@@ -3842,4 +4032,489 @@ async fn a_ready_gate_never_outruns_the_bytes() {
         "gate and read disagree, so the reader spins with no exit: \
          gate={gate:?} read={read:?}"
     );
+}
+use crate::variant::PlaylistTail;
+
+fn build_live_variant(
+    ctx: &PlanCtx,
+    master: &ParsedMaster,
+    media: &MediaPlaylist,
+) -> Arc<HlsVariant> {
+    let state = Arc::new(PlaylistState::build(
+        &master.variants,
+        std::slice::from_ref(media),
+    ));
+    HlsVariant::try_build(&state)
+        .ctx(ctx)
+        .playlist(media)
+        .decrypt_contexts(&vec![None; media.segments.len()])
+        .init_decrypt_ctx(None)
+        .variant_idx(0)
+        .call()
+        .expect("live variant")
+}
+
+fn refresh_live(variant: &HlsVariant, ctx: &PlanCtx, media: &MediaPlaylist, reader: u32) {
+    variant
+        .refresh_playlist(
+            media,
+            &live_master().variants[0],
+            &vec![None; media.segments.len()],
+            ctx,
+            Some(reader),
+        )
+        .expect("refresh live window");
+}
+
+fn advance_live(variant: &Arc<HlsVariant>, ctx: &PlanCtx, media: &mut MediaPlaylist, reader: u32) {
+    let mut next = media.segments.last().expect("live tail").clone();
+    media.segments.remove(0);
+    next.sequence += 1;
+    next.uri = format!("next-{}", next.sequence);
+    media.segments.push(next);
+    refresh_live(variant, ctx, media, reader);
+    let index = variant.segment_end() - 1;
+    let len = variant.segment_size(index as usize).expect("media size");
+    write_seg_bytes(variant, ctx, index, len);
+    settle_seg(variant, ctx, index, len);
+}
+
+pub(crate) fn live_master() -> ParsedMaster {
+    crate::parse_master_playlist(
+        b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=128000,CODECS=\"mp4a.40.2\"\nradio.m3u8\n",
+    )
+    .expect("master")
+}
+
+pub(crate) fn live_manifest_body(first: usize, count: usize, complete: bool) -> String {
+    let mut body = format!(
+        "#EXTM3U\n#EXT-X-VERSION:4\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:{first}\n"
+    );
+    for index in first..first + count {
+        body.push_str(&format!(
+            "#EXTINF:1.0,\n#EXT-X-BYTERANGE:32@0\ns{index}.aac\n"
+        ));
+    }
+    if complete {
+        body.push_str("#EXT-X-ENDLIST\n");
+    }
+    body
+}
+
+pub(crate) fn live_manifest(first: usize, count: usize, complete: bool) -> MediaPlaylist {
+    crate::parse_media_playlist(
+        Url::parse("https://example.com/radio.m3u8").expect("URL"),
+        live_manifest_body(first, count, complete).as_bytes(),
+    )
+    .expect("live manifest")
+}
+
+#[kithara::test(tokio)]
+#[case::rolling(2, false, 120, false)]
+#[case::window_boundary(60, false, 4, true)]
+#[case::lagging(60, true, 4, false)]
+async fn live_catalogue_retains_a_bounded_window(
+    #[case] count: usize,
+    #[case] lagging: bool,
+    #[case] advances: usize,
+    #[case] close_at_head: bool,
+) {
+    let ctx = test_ctx(3);
+    let count_segments = u32::try_from(count).expect("window size");
+    let variant = build_live_variant(&ctx, &live_master(), &live_manifest(0, count, false));
+    variant.rebuild_with_decoder_probe(&ctx, count_segments - 1);
+    assert!(queue_seg_indices(&variant).contains(&0));
+    assert!(!variant.segment_loaded(0));
+    let held = variant.segments();
+    let first = Arc::downgrade(held.segment(0).expect("first segment"));
+    for index in 1..advances {
+        let global = u32::try_from(index).expect("fixture index");
+        let media = live_manifest(index, count, false);
+        let before = variant.segments();
+        let mut queued = queue_seg_indices(&variant);
+        let result = variant.refresh_playlist(
+            &media,
+            &live_master().variants[0],
+            &vec![None; count],
+            &ctx,
+            Some(if lagging { 0 } else { global }),
+        );
+        if lagging {
+            assert_matches!(result, Err(crate::HlsError::SegmentNotFound(_)));
+            assert!(Arc::ptr_eq(&before, &variant.segments()));
+            assert_eq!(variant.segments().len(), count);
+            assert_eq!(variant.segments().first_segment(), 0);
+            return;
+        }
+        result.expect("reader is within the window");
+        let catalogue = variant.segments();
+        assert_eq!(catalogue.len(), count + 1);
+        assert_eq!(catalogue.first_segment(), global - 1);
+        assert_eq!(catalogue.segment_end() as usize, index + count);
+        let last = global + count_segments - 1;
+        queued.retain(|segment| *segment >= catalogue.first_segment());
+        queued.push(last);
+        assert_eq!(queue_seg_indices(&variant), queued);
+        assert_eq!(
+            variant.segment_byte_offset(last),
+            Some(u64::from(last) * 32)
+        );
+        assert_eq!(variant.known_segment_count(), None);
+        let progress = variant.progress(index).expect("live timeline");
+        assert_eq!(
+            progress.reader_playback_time,
+            Duration::from_secs(index as u64)
+        );
+        assert_eq!(
+            progress.download_head_playback_time,
+            Duration::from_secs(u64::from(global - 1))
+        );
+        assert_eq!(
+            catalogue.boundary_time(index + count),
+            Some(Duration::from_secs((index + count) as u64))
+        );
+        assert_eq!(catalogue.boundary_time(index + count + 1), None);
+        if global > 1 {
+            assert_eq!(catalogue.boundary_time(index - 2), None);
+        }
+    }
+    drop(held);
+    let closing_first = advances - usize::from(close_at_head);
+    let reader = if close_at_head {
+        variant.segments().first_segment()
+    } else {
+        u32::try_from(advances).expect("reader index")
+    };
+    refresh_live(
+        &variant,
+        &ctx,
+        &live_manifest(closing_first, count, true),
+        reader,
+    );
+    assert!(first.upgrade().is_none());
+    let end = u32::try_from(closing_first + count).expect("window end");
+    assert_eq!(variant.known_segment_count(), Some(end));
+    assert_eq!(
+        variant.duration_if_complete(),
+        Some(Duration::from_secs(u64::from(end)))
+    );
+    assert_eq!(variant.stream_len(), Some(u64::from(end) * 32));
+    let key = variant
+        .segments()
+        .segment(end as usize - 1)
+        .expect("last segment")
+        .resource_id()
+        .clone();
+    assert_eq!(
+        variant.on_evict(&key),
+        Some(i32::try_from(end - 1).expect("evicted index"))
+    );
+}
+
+pub(crate) fn radio_parts(ctx: &PlanCtx, container: ContainerFormat, count: u32) -> VariantParts {
+    VariantParts {
+        init: (container == ContainerFormat::Fmp4).then(|| make_placeholder_init(64, &ctx.scope)),
+        segments: (0..count)
+            .map(|index| make_seg(index, 32, &ctx.scope))
+            .collect(),
+        codec: Some(AudioCodec::AacLc),
+        container: Some(container),
+    }
+}
+
+fn live_fixture(
+    ctx: &PlanCtx,
+    container: ContainerFormat,
+    count: u32,
+) -> (Arc<HlsVariant>, MediaPlaylist) {
+    let media = live_manifest(0, count as usize, false);
+    let variant =
+        radio_parts(ctx, container, count).into_variant(1, ctx, PlaylistTail::from(&media));
+    for index in 0..count {
+        if index == 1 && container != ContainerFormat::Fmp4 {
+            continue;
+        }
+        write_seg_bytes(&variant, ctx, index, 32);
+        settle_seg(&variant, ctx, index, 32);
+    }
+    (variant, media)
+}
+
+#[kithara::test(tokio)]
+async fn live_retirement_rebases_a_forward_fmp4_seek_alias() {
+    let ctx = test_ctx(4);
+    let (variant, mut media) = live_fixture(&ctx, ContainerFormat::Fmp4, 6);
+    let frame = variant.segments();
+    let revision = variant.flow.queue.revision();
+    refresh_live(&variant, &ctx, &media, 0);
+    assert!(Arc::ptr_eq(&frame, &variant.segments()));
+    assert_eq!(revision, variant.flow.queue.revision());
+    drop(frame);
+    advance_live(&variant, &ctx, &mut media, 2);
+    assert_eq!(variant.segments().first_segment(), 1);
+    let anchor = 1_000;
+    variant.set_seek_alias(anchor, 2);
+    assert_eq!(variant.find_at_offset(anchor), Some((2, anchor, 32)));
+    let tail = variant.descriptor(4).expect("seek tail");
+    assert_eq!(tail.byte_range, anchor + 64..anchor + 96);
+    for reader in 4..=6 {
+        advance_live(&variant, &ctx, &mut media, reader);
+        let byte = anchor + u64::from(reader - 2) * 32;
+        assert_eq!(variant.segments().first_segment(), reader - 1);
+        assert_matches!(
+            variant.poll_range(64..65),
+            Err(StreamError::Source(SourceError::SegmentUnavailable))
+        );
+        assert_matches!(
+            variant.read_at(64, &mut [0; 1]),
+            Err(StreamError::Source(SourceError::SegmentUnavailable))
+        );
+        let descriptor = variant
+            .descriptor(reader as usize)
+            .expect("retained descriptor");
+        assert_eq!(descriptor.byte_range, byte..byte + 32);
+        assert_eq!(variant.find_at_offset(byte), Some((reader, byte, 32)));
+        assert_eq!(variant.find_at_offset(byte + 31), Some((reader, byte, 32)));
+        let end = anchor + u64::from(variant.segment_end() - 2) * 32;
+        assert_eq!(variant.find_at_offset(end), None);
+        let descriptor = variant.descriptor_at_byte(byte).expect("byte descriptor");
+        assert_eq!(descriptor.segment_index, reader);
+        assert_eq!(variant.total_bytes(), end);
+        assert_matches!(variant.poll_range(byte..byte + 32), Ok(WaitOutcome::Ready));
+    }
+    let end = variant.total_bytes();
+    assert_matches!(
+        variant.poll_range(end..end + 1),
+        Err(StreamError::Source(SourceError::WaitBudgetExceeded))
+    );
+    variant.fail_live(&ctx);
+    assert_matches!(
+        variant.poll_range(end..end + 1),
+        Err(StreamError::Source(SourceError::SegmentUnavailable))
+    );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod alias_publication {
+    use std::sync::atomic::AtomicU8;
+
+    use tracing::{
+        Dispatch, Event, Metadata, Subscriber,
+        span::{Attributes, Id, Record},
+        subscriber::NoSubscriber,
+    };
+
+    use super::*;
+
+    struct PauseLookup {
+        field: &'static str,
+        state: AtomicU8,
+        gate: Arc<Barrier>,
+    }
+    impl Subscriber for PauseLookup {
+        fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+            metadata.target() == "kithara_hls_probe"
+        }
+        fn event(&self, event: &Event<'_>) {
+            let fields = event.metadata().fields();
+            if fields.field("found_seg").is_some() {
+                self.state.fetch_max(1, Ordering::AcqRel);
+            }
+            if fields.field(self.field).is_some()
+                && self
+                    .state
+                    .compare_exchange(1, 2, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+            {
+                self.gate.wait();
+                self.gate.wait();
+            }
+        }
+        fn new_span(&self, attrs: &Attributes<'_>) -> Id {
+            NoSubscriber::new().new_span(attrs)
+        }
+        fn record(&self, _: &Id, _: &Record<'_>) {}
+        fn record_follows_from(&self, _: &Id, _: &Id) {}
+        fn enter(&self, _: &Id) {}
+        fn exit(&self, _: &Id) {}
+    }
+    #[kithara::test(tokio)]
+    #[case::read(false)]
+    #[case::descriptor(true)]
+    async fn lookup_rejects_retirement_between_alias_and_catalogue(#[case] descriptor: bool) {
+        let ctx = test_ctx(4);
+        let (variant, mut media) = live_fixture(&ctx, ContainerFormat::Fmp4, 6);
+        variant.set_seek_alias(128, 2);
+        variant.layout.apply_commit(|| {
+            variant
+                .segments()
+                .segment(1)
+                .expect("preroll")
+                .set_loaded_size(64);
+            variant.init_route_size()
+        });
+        assert_eq!(variant.find_at_offset(192), Some((4, 192, 32)));
+        assert_eq!(variant.layout.find_at_offset(192), Some((3, 192, 32)));
+        let gate = Arc::new(Barrier::new(2));
+        let reader = {
+            let variant = variant.clone();
+            let gate = gate.clone();
+            thread::spawn(move || {
+                let dispatch = Dispatch::new(PauseLookup {
+                    field: if descriptor { "idx" } else { "alias_segment" },
+                    state: AtomicU8::new(u8::from(descriptor)),
+                    gate,
+                });
+                let mut bytes = [0xa5];
+                let pending = tracing::dispatcher::with_default(&dispatch, || {
+                    if descriptor {
+                        variant.descriptor(4).is_none()
+                    } else {
+                        matches!(
+                            variant.read_at(192, &mut bytes).expect("read"),
+                            ReadOutcome::Pending(_)
+                        ) && bytes == [0xa5]
+                    }
+                });
+                assert!(pending);
+            })
+        };
+        gate.wait();
+        advance_live(&variant, &ctx, &mut media, if descriptor { 2 } else { 4 });
+        gate.wait();
+        reader.join().expect("lookup reader");
+        assert_eq!(variant.find_at_offset(192), Some((4, 192, 32)));
+    }
+}
+
+#[kithara::test(tokio)]
+#[case::adts(ContainerFormat::Adts)]
+#[case::transport(ContainerFormat::MpegTs)]
+#[case::fmp4(ContainerFormat::Fmp4)]
+async fn live_incoming_session_opens_after_prefix_retirement(#[case] container: ContainerFormat) {
+    let ctx = test_ctx(4);
+    let (variant, mut refreshed) = live_fixture(&ctx, container, 6);
+    advance_live(&variant, &ctx, &mut refreshed, 2);
+    assert_eq!(variant.segments().first_segment(), 1);
+    let from = VariantIndex::new(0);
+    let to = VariantIndex::new(1);
+    let abr = AbrState::new(AbrMode::Auto(Some(from)));
+    abr.request_target(to, AbrReason::ManualOverride);
+    let claim = abr.claim_pending_decision(from).expect("switch claim");
+    let transition = VariantTransition::new(VariantTransitionId::new(claim.ticket()), from, to);
+    let input = match container {
+        ContainerFormat::Fmp4 => ReaderInput::InitOnly,
+        _ => ReaderInput::Incremental,
+    };
+    let ahead = NonZeroU64::new(64).expect("read ahead");
+    let profile = ReaderProfile::new(input, ReaderWarmup::None, ahead);
+    let session = HlsSession::incoming(
+        CancelToken::never(),
+        profile,
+        ctx.signal.clone(),
+        transition,
+        Arc::clone(&variant),
+        Duration::from_secs(6),
+    )
+    .expect("incoming live variant");
+    let header = variant.header_byte_range().expect("retained header");
+    assert_eq!(session.position(), header.start);
+    if container == ContainerFormat::Fmp4 {
+        assert_eq!(header, 0..64);
+        assert_eq!(variant.init_descriptor_at(0), Some(header));
+        assert_eq!(variant.demand_segment_at_offset(0), Some(1));
+    } else {
+        assert_eq!(header, 32..64);
+        assert_matches!(
+            session.wait_range(header.start..header.start + 8, Some(Duration::ZERO), None),
+            Err(StreamError::Source(SourceError::WaitBudgetExceeded))
+        );
+        let commands = session.dispatch_constructing(&ctx, 1);
+        assert_eq!(commands.len(), 1);
+        let catalogue = variant.segments();
+        let first = catalogue.segment(1).expect("first retained segment");
+        assert!(first.state().is_downloading());
+        drop(commands);
+        write_seg_bytes(&variant, &ctx, 1, 32);
+        settle_seg(&variant, &ctx, 1, 32);
+        assert_matches!(
+            variant.poll_range(session.position()..session.position() + 8),
+            Ok(WaitOutcome::Ready)
+        );
+        assert_matches!(
+            variant.read_at(session.position(), &mut [0; 8]),
+            Ok(ReadOutcome::Bytes(_))
+        );
+    }
+    assert_eq!(variant.seek_readahead_start_segment(1), 1);
+    let target = Duration::from_secs(2);
+    variant.prepare_seek_time_anchor(target).expect("seek");
+    let max_bytes = NonZeroU64::new(1024).expect("warmup");
+    let behind = ReaderWarmup::ReadBehind { max_bytes };
+    let warmup = ReaderProfile::new(ReaderInput::Incremental, behind, ahead);
+    variant.prepare_reader(warmup, target).expect("warmup");
+    variant.rebuild_with_decoder_probe(&ctx, 1);
+    assert!(queue_seg_indices(&variant).iter().all(|index| *index >= 1));
+}
+#[kithara::test(tokio)]
+#[case::grow(128)]
+#[case::shrink(32)]
+async fn init_resolution_after_retirement_keeps_media_outside_the_header(
+    #[case] resolved_init: u64,
+) {
+    let ctx = test_ctx(4);
+    let (variant, mut refreshed) = live_fixture(&ctx, ContainerFormat::Fmp4, 3);
+    advance_live(&variant, &ctx, &mut refreshed, 2);
+    assert_eq!(variant.segments().first_segment(), 1);
+    assert_eq!(variant.segment_byte_offset(1), Some(96));
+    assert!(variant.segment_contains(1, 0..8));
+    settle_init(&variant, &ctx, resolved_init);
+    let media_start = variant.segment_byte_offset(1).expect("retained media");
+    assert_eq!(media_start, resolved_init + 32);
+    assert!(media_start >= variant.init_byte_range().end);
+    let mut bytes = [0; 8];
+    assert_matches!(
+        variant.read_at(media_start, &mut bytes),
+        Ok(ReadOutcome::Bytes(_))
+    );
+    assert_eq!(bytes, [0, 1, 2, 3, 4, 5, 6, 7]);
+}
+
+#[kithara::test(tokio)]
+#[case::repeated_uri(false)]
+#[case::shared_resource_ranges(true)]
+async fn live_refresh_matches_segment_identity(#[case] ranged: bool) {
+    let ctx = test_ctx(4);
+    let mut before = live_manifest(2, 3, false);
+    let mut after = live_manifest(2, 5, false);
+    for playlist in [&mut before, &mut after] {
+        for segment in &mut playlist.segments {
+            segment.uri = if ranged || segment.sequence % 2 == 0 {
+                "shared.aac".into()
+            } else {
+                format!("s{}.aac", segment.sequence)
+            };
+            segment.byte_range =
+                ranged.then_some(segment.sequence * 32..segment.sequence * 32 + 32);
+        }
+    }
+    let variant = build_live_variant(&ctx, &live_master(), &before);
+    refresh_live(&variant, &ctx, &after, 1);
+    assert_eq!(variant.segment_end(), 5);
+    assert_eq!(variant.duration_if_complete(), None);
+}
+
+#[kithara::test(tokio)]
+async fn byte_map_distinguishes_publication_from_absence() {
+    let ctx = test_ctx(2);
+    let variant = make_var(0, 64, &[32], &ctx);
+    variant.layout.with_metadata_update(|| {
+        assert!(variant.poll_segment_at_byte(64).is_pending());
+        assert!(variant.poll_segment_at_time(Duration::ZERO).is_pending());
+    });
+    assert_matches!(
+        variant.poll_segment_at_byte(0),
+        std::task::Poll::Ready(None)
+    );
+    assert!(variant.segment_at_byte(64).is_some());
 }

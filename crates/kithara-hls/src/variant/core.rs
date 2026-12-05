@@ -9,6 +9,7 @@ use kithara_bufpool::HasPool;
 use kithara_drm::DecryptContext;
 use kithara_events::EventBus;
 use kithara_platform::{
+    SerialLane,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -16,6 +17,7 @@ use kithara_storage::ResourceStatus;
 use kithara_stream::{AudioCodec, ContainerFormat, StreamError, StreamResult};
 
 use super::{
+    PlaylistTail,
     flow::{
         cas_anchor::CasAnchorCell,
         plan_queue::PlanQueue,
@@ -29,7 +31,7 @@ use crate::{
     HlsError, HlsEvent, HlsResult,
     config::HlsConfig,
     consts,
-    playlist::PlaylistState,
+    playlist::{MediaPlaylist, PlaylistState, state::SegmentState},
     segment::{MediaSegment, Segment, SegmentContent, SegmentSize, SegmentSlotState},
     signal::SizeSignal,
 };
@@ -44,6 +46,8 @@ where
     /// Prepared window derived from the store's ephemeral cache capacity.
     pub(crate) look_ahead_segments: Option<usize>,
     pub(crate) signal: SizeSignal,
+    /// The stream's blocking-pool lane.
+    pub(crate) lane: SerialLane,
 }
 
 pub(crate) struct HlsVariant<S>
@@ -60,7 +64,7 @@ where
     pub(super) flow: VariantFlow,
     pub(super) profile: VariantProfile,
     pub(super) seek: VariantSeek,
-    pub(super) segments: VariantSegments<S>,
+    pub(super) resources: VariantResources<S>,
     pub(super) variant: usize,
 }
 
@@ -96,7 +100,7 @@ pub(super) struct VariantSeek {
     /// Lock-free, allocation-free seek-alias snapshot. The produce-core read
     /// path ([`HlsVariant::seek_alias_at`], reached on every `find_at_offset`)
     /// and the steady-read-path clear (`advance`) touch only atomics; the base
-    /// is single-writer (on-core), the resolved exact anchor is published
+    /// updates serialize through layout metadata publication; the exact anchor is published
     /// off-RT under a generation tag. See `flow/seqlock.rs`.
     pub(super) alias: AtomicSeekAlias,
     pub(super) segment_aware_tail: AtomicU32,
@@ -123,8 +127,7 @@ pub(super) struct VariantSeek {
     pub(super) size_demand: Mutex<SizeDemandState>,
 }
 
-#[derive(derive_more::Deref)]
-pub(super) struct VariantSegments<S>
+pub(super) struct VariantResources<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
@@ -144,25 +147,16 @@ where
     /// is keyed on the playlist `#EXT-X-MAP` URL, never on the known byte size
     /// — see [`Self::build_init_entry`].
     pub(super) init: Option<Segment>,
-    /// Media entry table — the fetch path and descriptor builders index it
-    /// for `url` / `content` / `decode_time`.
-    #[deref]
-    entries: Vec<Segment>,
 }
 
-impl<S> VariantSegments<S>
+impl<S> VariantResources<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    fn new(
-        scope: kithara_assets::AssetScope<S>,
-        init: Option<Segment>,
-        entries: Vec<Segment>,
-    ) -> Self {
+    fn new(scope: kithara_assets::AssetScope<S>, init: Option<Segment>) -> Self {
         Self {
             scope,
             init,
-            entries,
             held: HeldReaders {
                 init: Mutex::default(),
                 media: Mutex::default(),
@@ -336,6 +330,7 @@ where
     pub(crate) fn try_build<'a>(
         #[builder(start_fn)] playlist_state: &Arc<PlaylistState>,
         ctx: &'a PlanCtx<S>,
+        playlist: &'a MediaPlaylist,
         decrypt_contexts: &'a [Option<DecryptContext>],
         #[builder(required)] init_decrypt_ctx: Option<DecryptContext>,
         variant_idx: usize,
@@ -356,14 +351,19 @@ where
             init,
             segments,
         }
-        .into_variant(variant_idx, ctx))
+        .into_variant(variant_idx, ctx, PlaylistTail::from(playlist)))
     }
 }
 
 impl VariantParts {
     /// Bare assembly used by unit tests inside this module.
     #[must_use]
-    pub(crate) fn into_variant<S>(self, variant: usize, ctx: &PlanCtx<S>) -> Arc<HlsVariant<S>>
+    pub(crate) fn into_variant<S>(
+        self,
+        variant: usize,
+        ctx: &PlanCtx<S>,
+        tail: PlaylistTail,
+    ) -> Arc<HlsVariant<S>>
     where
         S: HasPool<u8> + Send + Sync + 'static,
     {
@@ -374,19 +374,21 @@ impl VariantParts {
             segments,
         } = self;
         let init_size = init_size_of(&init);
-        let layout = Layout::new(init_size, &segments);
+        let segments: Arc<[Arc<Segment>]> = segments.into_iter().map(Arc::new).collect();
+        let segment_count = segments.len();
+        let layout = Layout::new(init_size, segments, tail);
         Arc::new(HlsVariant {
             config: Arc::clone(&ctx.config),
             variant,
             layout,
-            flow: VariantFlow::new(segments.len()),
+            flow: VariantFlow::new(segment_count),
             profile: VariantProfile {
                 codec,
                 container,
                 bus: ctx.bus.clone(),
             },
             seek: VariantSeek::new(HlsVariant::<S>::NO_SEEK_TAIL),
-            segments: VariantSegments::new(ctx.scope.clone(), init, segments),
+            resources: VariantResources::new(ctx.scope.clone(), init),
             cache_complete_emitted: AtomicBool::new(false),
         })
     }
@@ -408,7 +410,6 @@ where
         variant_idx: usize,
         ctx: &PlanCtx<S>,
     ) -> HlsResult<Vec<Segment>> {
-        let scope = &ctx.scope;
         let Some(num) = playlist_state.num_segments(variant_idx) else {
             return Ok(Vec::new());
         };
@@ -416,31 +417,47 @@ where
         let mut decode_time = Duration::ZERO;
         let mut entries: Vec<Segment> = Vec::with_capacity(num);
         for seg_idx in 0..num {
-            let Some(url) = playlist_state.segment_url(variant_idx, seg_idx) else {
+            let Some(state) = playlist_state.segment(variant_idx, seg_idx) else {
                 break;
             };
-            let duration = playlist_state
-                .segment_decode_range(variant_idx, seg_idx)
-                .map_or(Duration::ZERO, |(start, end)| end.saturating_sub(start));
-            let decrypt_ctx = decrypt_contexts.get(seg_idx).cloned().flatten();
-            let size = playlist_state
-                .segment_byte_range_len(variant_idx, seg_idx)
-                .map_or_else(
-                    || SegmentSize::placeholder(segment_placeholder_size(duration, bandwidth_bps)),
-                    SegmentSize::seed,
-                );
-            entries.push(Segment::Media(MediaSegment {
-                resource_id: scope.key(&AssetResource::Url(url.clone()))?,
-                url,
-                state: SegmentSlotState::missing(),
-                size,
-                content: SegmentContent::from(decrypt_ctx),
+            let duration = state.duration;
+            let content = SegmentContent::from(decrypt_contexts.get(seg_idx).cloned().flatten());
+            entries.push(Self::build_media_entry(
+                state,
+                content,
                 decode_time,
-                duration,
-            }));
+                bandwidth_bps,
+                ctx,
+            )?);
             decode_time = decode_time.saturating_add(duration);
         }
         Ok(entries)
+    }
+
+    pub(in crate::variant) fn build_media_entry(
+        state: SegmentState,
+        content: SegmentContent,
+        decode_time: Duration,
+        bandwidth_bps: Option<u64>,
+        ctx: &PlanCtx<S>,
+    ) -> HlsResult<Segment> {
+        let size = state.byte_range_len.map_or_else(
+            || SegmentSize::placeholder(segment_placeholder_size(state.duration, bandwidth_bps)),
+            SegmentSize::seed,
+        );
+        Ok(Segment::Media(MediaSegment {
+            resource_id: ctx.scope.key(&AssetResource::Url(state.url.clone()))?,
+            url: state.url,
+            state: SegmentSlotState::missing(),
+            size,
+            content,
+            decode_time,
+            duration: state.duration,
+        }))
+    }
+
+    pub(in crate::variant) fn segments(&self) -> arc_swap::Guard<Arc<super::map::offsets::Frame>> {
+        self.layout.segments()
     }
 
     pub(crate) fn event_bus(&self) -> EventBus {
@@ -448,12 +465,15 @@ where
     }
 
     pub(crate) fn is_encrypted_segment(&self, segment_index: u32) -> bool {
-        self.segments
-            .get(segment_index as usize)
+        self.segments()
+            .segment(segment_index as usize)
             .is_some_and(|segment| matches!(segment.content(), SegmentContent::Encrypted(_)))
     }
 
     pub(crate) fn maybe_publish_cache_complete(&self) {
+        if !self.layout.is_complete() {
+            return;
+        }
         if !self.fetch_plan_satisfied(0) {
             return;
         }

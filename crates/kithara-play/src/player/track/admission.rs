@@ -29,6 +29,10 @@ use super::{
 use crate::{Bound, PlayError, Player};
 
 impl Track for PlayerImpl {
+    fn wants_output(&self) -> bool {
+        Self::wants_output(self)
+    }
+
     fn admit(
         &mut self,
         change: TrackSettingsChange,

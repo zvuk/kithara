@@ -1,7 +1,7 @@
 use std::{iter, num::NonZeroU32, ops::Range};
 
 use firewheel::node::{ProcInfo, ProcStore};
-use kithara_command::{Due, LevelInbox, ScopeId, ScopedInbox};
+use kithara_command::{Due, LevelInbox, Protocol, ScopeId, ScopedInbox};
 use kithara_config::LiveConfig;
 use kithara_render::bridge::{DeckProtocol, DeckRefusal, SessionInbox};
 use kithara_signal::{SessionEpoch, SessionFrame};
@@ -18,7 +18,10 @@ use super::{
 use crate::{
     api::{SessionTransportSnapshot, Tempo, TransportRevision},
     host::{HostSettings, HostSettingsChange},
-    session::queue::{HostPart, HostProtocol},
+    session::{
+        activity::OutputActivity,
+        queue::{HostPart, HostProtocol},
+    },
 };
 
 #[derive(Debug)]
@@ -45,6 +48,7 @@ pub(crate) struct TransportState {
     revision: TransportRevision,
     snapshot: Option<SessionTransportSnapshot>,
     session_grid: SessionGridGeneration,
+    activity: Option<OutputActivity>,
 }
 
 /// The settings and the beat anchor the render graph applies from one frame
@@ -144,7 +148,9 @@ fn publish_observation(store: &mut ProcStore) -> Result<(), TransportProcessErro
         let state = store
             .try_get::<TransportState>()
             .ok_or(TransportProcessError::MissingState)?;
-        TransportObservation::new(state.snapshot, state.session_grid)
+        let mut observation = TransportObservation::new(state.snapshot, state.session_grid);
+        observation.activity = state.activity;
+        observation
     };
     store
         .try_get_mut::<TransportObservationInput>()
@@ -175,6 +181,7 @@ impl TransportState {
             reanchor_beat: None,
             revision: TransportRevision::first(),
             snapshot: None,
+            activity: None,
         }
     }
 
@@ -233,6 +240,29 @@ impl TransportState {
             .ok_or(TransportProcessError::MissingState)?
             .retire_closing();
         Ok(())
+    }
+
+    fn inbox_quiescent(&mut self, start: SessionFrame) -> bool {
+        let Some(inbox) = &mut self.inbox else {
+            return false;
+        };
+        let mut quiet = level_quiescent(&inbox.root(), start);
+        inbox.visit_scopes(|level| quiet &= level_quiescent(&level, start));
+        quiet
+    }
+
+    pub(super) fn record_output_activity(&mut self, info: &ProcInfo, output_silent: bool) {
+        let Ok(frames) = i64::try_from(info.frames) else {
+            return;
+        };
+        if frames <= 0 {
+            return;
+        }
+        let completed_frame = SessionFrame::new(info.clock_samples.0.saturating_add(frames));
+        self.activity = Some(OutputActivity::new(
+            completed_frame,
+            output_silent && self.inbox_quiescent(completed_frame),
+        ));
     }
 
     /// Puts the beat anchor on the first block of a stream: session beat 0 on
@@ -424,6 +454,7 @@ impl TransportState {
         }
         self.current.anchor = None;
         self.boundary = None;
+        self.activity = None;
         generation
     }
 
@@ -520,5 +551,50 @@ impl TransportState {
 impl SessionInbox for TransportState {
     fn scope(&mut self, id: ScopeId) -> Option<LevelInbox<'_, DeckProtocol>> {
         self.inbox.as_mut()?.scope(id)
+    }
+}
+
+fn level_quiescent<P: Protocol<Clock = SessionFrame>>(
+    level: &LevelInbox<'_, P>,
+    start: SessionFrame,
+) -> bool {
+    !level.is_closing()
+        && level.frames_until_due(start).is_none()
+        && !level.has_deferred()
+        && !level.has_committed()
+}
+
+#[cfg(test)]
+mod activity_tests {
+    use kithara_command::{Batch, Port, ScopedConfig, When, scoped_channel};
+    use kithara_test_utils::kithara;
+
+    use super::*;
+
+    #[kithara::test]
+    #[case::deferred(true)]
+    #[case::committed(false)]
+    fn an_empty_unfinished_batch_keeps_output_required(#[case] deferred: bool) {
+        let (mut sender, mut inbox) =
+            scoped_channel::<HostProtocol, DeckProtocol>(ScopedConfig::builder().build());
+        sender
+            .send(
+                if deferred { When::Deferred } else { When::Next },
+                Batch {
+                    basis: Vec::new(),
+                    commands: Vec::new(),
+                },
+            )
+            .expect("empty fence");
+        sender.publish().expect("publication");
+        inbox.drain();
+        if !deferred {
+            inbox
+                .root()
+                .next_due(SessionFrame::new(0), 1)
+                .expect("due fence")
+                .commit();
+        }
+        assert!(!level_quiescent(&inbox.root(), SessionFrame::new(0)));
     }
 }

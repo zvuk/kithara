@@ -65,6 +65,7 @@ impl<S, O: HostOwner<S>> HostOwner<S> for RenderClock<O> {
                 id: DeckId,
                 visit: &mut dyn FnMut(&mut Self::Deck, &mut Outbox<'_>, DeckPass<'_>),
             ) -> Result<(), PlayError>;
+            fn require_continuous_output(&mut self);
             fn clock(&self) -> Option<PassClock>;
             fn prepare_offline(&mut self) -> Result<(), PlayError>;
             fn transport(&mut self) -> Option<SessionTransportSnapshot>;

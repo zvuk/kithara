@@ -231,12 +231,10 @@ where
                 .build();
             let info = merge_user_and_stream_media_info(user_info.clone(), info);
             let source = reader.into_inner();
-            let decoder = match info {
+            match info {
                 Some(info) => DecoderFactory::create_from_media_info(source, &info, config),
                 None => DecoderFactory::create_with_probe(source, hint.as_deref(), config),
-            }?;
-            decoder.update_byte_len(byte_len);
-            Ok(decoder)
+            }
         },
         configured,
     )
@@ -316,6 +314,7 @@ fn probe_blocking<T>(mut stream: Stream<T>) -> Result<Stream<T>, DecodeError>
 where
     T: StreamType,
 {
+    kithara::probe_event!(stream_probe_entered);
     stream
         .seek(SeekFrom::Start(0))
         .map_err(|source| DecodeError::Io { source })?;

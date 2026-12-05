@@ -26,7 +26,7 @@ where
     pub(crate) fn authoritative_len(&self) -> Option<u64> {
         self.layout.try_published(|| {
             let total = self.total_bytes();
-            (total > 0 && self.sizes_complete()).then_some(total)
+            (self.layout.is_complete() && total > 0 && self.sizes_complete()).then_some(total)
         })
     }
 
@@ -44,7 +44,7 @@ where
                 offset,
                 total,
                 served_from = self.served_from(),
-                segments = self.num_segments(),
+                segments = self.segment_end(),
                 sizes_complete = self.sizes_complete(),
                 "minting byte EOF"
             );
@@ -63,7 +63,8 @@ where
     }
 
     pub(crate) fn eof_ready(&self) -> bool {
-        self.sizes_complete() || self.segment_aware_seek_tail_complete()
+        self.layout.is_complete()
+            && (self.sizes_complete() || self.segment_aware_seek_tail_complete())
     }
 
     /// Reader-facing lookup in **virtual** byte space. A live seek alias
@@ -82,28 +83,27 @@ where
         byte_offset,
         found_seg = self
             .seek_alias_at(byte_offset)
-            .or_else(|| self.layout.find_at_offset(byte_offset, &self.segments))
+            .or_else(|| self.layout.find_at_offset(byte_offset))
             .map_or(u64::MAX, |(i, _, _)| u64::from(i)),
         is_aliased = self.seek_alias_at(byte_offset).is_some(),
         served_from = u64::from(self.served_from())
     )]
     pub(crate) fn find_at_offset(&self, byte_offset: u64) -> Option<(u32, u64, u64)> {
-        self.seek_alias_at(byte_offset)
-            .or_else(|| self.layout.find_at_offset(byte_offset, &self.segments))
+        self.layout.try_published(|| {
+            self.seek_alias_at(byte_offset)
+                .or_else(|| self.layout.find_at_offset(byte_offset))
+        })
     }
 
     /// Whether full-range, exact geometry has no deferred prefix and needs no layout re-mint.
     /// A live seek tail alone changes nothing, but even an already-exact size can have a parked revision.
     /// Gates seek reset and [`Self::reset_layout_to_full_range`]; locks deferred state, so off-RT only.
     pub(crate) fn layout_seek_invariant(&self) -> bool {
-        self.layout.is_canonical_complete(&self.segments)
-            && self.seek.deferred_prefix.lock().is_empty()
+        self.layout.is_canonical_complete() && self.seek.deferred_prefix.lock().is_empty()
     }
 
-    /// Number of media segments in this variant, saturated to `u32::MAX`.
-    #[must_use]
-    pub(crate) fn num_segments(&self) -> u32 {
-        u32::try_from(self.segments.len()).unwrap_or(u32::MAX)
+    pub(crate) fn known_segment_count(&self) -> Option<u32> {
+        self.layout.is_complete().then(|| self.segment_end())
     }
 
     /// Resets under the layout's write lock so the seek tail's freeze retirement and the sizes
@@ -112,7 +112,7 @@ where
         if self.layout_seek_invariant() {
             return;
         }
-        self.layout.reset(&self.segments, || {
+        self.layout.reset(|| {
             self.clear_segment_aware_seek_tail();
             for (idx, len) in self.seek.deferred_prefix.lock().drain(..) {
                 self.apply_loaded_size(PlannedFetch::Segment(idx), len);
@@ -121,7 +121,16 @@ where
         });
     }
 
+    pub(crate) fn header_is_addressable(&self) -> bool {
+        self.segments().header_is_addressable()
+    }
+
     delegate::delegate! {
+        to self.segments() {
+            /// Exclusive global segment endpoint.
+            #[must_use]
+            pub(crate) fn segment_end(&self) -> u32;
+        }
         to self {
             /// Init segment range in **natural** byte space — always
             /// `0..init_size`, regardless of post-commit `served_from`. Returns

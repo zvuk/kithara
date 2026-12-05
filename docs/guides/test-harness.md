@@ -94,6 +94,17 @@ revision.
 ### Axes
 
 - `flash` is the default axis and defaults ON.
+- `flash(false)` MUST NOT be added to ordinary unit or deterministic
+  async/integration tests; reserve it strictly for tests whose contract
+  genuinely requires real wall-clock timing, OS signals or subprocesses,
+  hardware or GPU windows, live network, or testing the Flash runtime itself
+  (and document why when retained).
+- A raw `#[test]` whose body drives `block_on(...)` must not be converted to
+  `#[kithara::test(native)]`: that wraps the synchronous body in
+  `participate_sync`, which holds synchronous activity credit while `block_on`
+  awaits a virtual timer and deadlocks virtual-clock advancement. Convert it to
+  `#[kithara::test(tokio, native)] async fn` and drive the async work with
+  `spawn_on` instead (`arch.no-raw-test-block-on` flags this as an error).
 - `no-block` is off by default; enable with `--no-block=on` for poll-blocking
   detector coverage.
 - `load` is off by default; `--load=on` spins one thread per CPU beside every
@@ -110,6 +121,8 @@ revision.
   code path must be load-bearing.
 - Flash-sensitive changes should verify the relevant runtime surface. If
   `flash=off` is required because the test is real-time or live I/O, say so.
+- `flash(false)` follows the same restriction as `### Axes` above; document why
+  when retained.
 - Loom models run through `just test run --loom=on`; add `--flash=on` only when
   the modeled contract also requires Flash virtual-time behavior.
 

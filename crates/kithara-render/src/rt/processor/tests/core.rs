@@ -207,6 +207,16 @@ pub(super) fn render_frames_in(
     start: usize,
     frames: usize,
 ) -> Vec<f32> {
+    let [left, _] = render_stereo(mixer, epoch, start, frames);
+    left
+}
+
+pub(super) fn render_stereo(
+    mixer: &mut TestMixer,
+    epoch: SessionEpoch,
+    start: usize,
+    frames: usize,
+) -> [Vec<f32>; 2] {
     let mut left = vec![0.0f32; frames];
     let mut right = vec![0.0f32; frames];
     let inputs: [&[f32]; 0] = [];
@@ -217,7 +227,7 @@ pub(super) fn render_frames_in(
     };
     mixer.inbox.0.drain();
     render_realtime(mixer, epoch, start, frames, &mut buffers);
-    left
+    [left, right]
 }
 
 #[kithara::rtsan_forbid_blocking]

@@ -2,6 +2,7 @@ mod core;
 #[cfg(any(test, feature = "mock"))]
 pub(crate) mod mock;
 mod offline;
+mod output_meter;
 mod shape;
 
 pub use core::DeckMixer;

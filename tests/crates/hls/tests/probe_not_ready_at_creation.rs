@@ -10,11 +10,15 @@
 //! construction satisfied by those 44 bytes and the withheld segment asserts
 //! nothing: construction with an init returns `Ok` in 0.25 s, while reading
 //! the withheld unit spends the 1.5 s blocking-read budget and then fails.
-use std::num::NonZeroUsize;
+use std::{
+    num::NonZeroUsize,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use kithara::{
     assets::{AssetStore, StorageBackend},
-    audio::AudioConfig,
+    audio::{Audio, AudioConfig, AudioDecoderConfig},
+    decode::DecoderBackend,
     download::{Downloader, DownloaderConfig},
     hls::{Hls, HlsConfig},
     net::{NetOptions, RetryPolicy},
@@ -25,14 +29,16 @@ use kithara::{
         tokio,
     },
     play::{LoadRefusal, PlayWorker, PlayWorkerConfig, TrackConfig},
-    stream::{AudioCodec, ContainerFormat, MediaInfo},
+    stream::{AudioCodec, ContainerFormat, MediaInfo, Stream, mock::NoopWorkerWake},
 };
 use kithara_integration_tests::{
     CreatedHls, HlsFixtureBuilder, TestServerHelper, auto,
     bufpool_ext::{Pools, TestPools, pools},
+    hls_server::aes128_encryption,
     test_defaults::SawWav,
 };
 use kithara_test_fixtures::hls_fixtures::{hls_header_boundary, hls_pcm_boundary};
+use kithara_test_utils::{test::usdt, wait_until};
 use tracing::info;
 
 const SAMPLE_RATE: u32 = 44_100;
@@ -97,6 +103,103 @@ fn audio_config(
     AudioConfig::<Hls<TestPools>>::for_stream(hls_config)
         .media_info(wav_info)
         .build()
+}
+
+#[kithara::test(tokio, native, timeout(Duration::from_secs(15)), hang_timeout_secs(10))]
+async fn cold_aes_decoder_opens_with_one_shared_blocking_worker(fixture_config: HlsFixtureBuilder) {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .max_blocking_threads(1)
+        .enable_all()
+        .build()
+        .expect("one shared runtime");
+    let _trace = usdt::scope();
+    let handle = runtime.handle().clone();
+    let result = tokio::task::spawn_on(runtime.handle(), async move {
+        let helper = TestServerHelper::new().await;
+        let server = helper
+            .create_hls(fixture_config.encryption(aes128_encryption()))
+            .await
+            .expect("cold AES fixture");
+        let gate = helper.register_segment_gate(server.token(), 0, 0);
+        let cancel = CancelToken::never();
+        let pools = pools();
+        let store = AssetStore::builder(pools.clone())
+            .backend(StorageBackend::Memory)
+            .build();
+        let downloader = Downloader::new(
+            DownloaderConfig::for_client(TestServerHelper::shared_client(
+                NetOptions::default(),
+                cancel.child(),
+            ))
+            .runtime(handle)
+            .build(),
+        );
+        let stream = HlsConfig::for_url(server.master_url())
+            .store(store)
+            .pools(pools.clone())
+            .cancel(cancel.clone())
+            .initial_abr_mode(auto(0))
+            .downloader(downloader)
+            .build();
+        // Start the withheld fetch before decoder construction can occupy the worker.
+        let fetcher = Stream::<Hls<TestPools>>::new(stream.clone())
+            .await
+            .expect("fetch-only stream");
+        wait_until(Duration::from_secs(2), "withheld AES GET", || {
+            gate.requested() > 0
+        })
+        .await
+        .expect("fetch reached its gate before decoder construction");
+        let config = AudioConfig::<Hls<TestPools>>::for_stream(stream)
+            .media_info(
+                MediaInfo::builder()
+                    .codec(AudioCodec::Pcm)
+                    .container(ContainerFormat::Wav)
+                    .build(),
+            )
+            .decoder(
+                AudioDecoderConfig::builder()
+                    .backend(DecoderBackend::Symphonia)
+                    .build(),
+            )
+            .build();
+        let body_released = AtomicBool::new(false);
+        let opened = kithara::platform::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                Audio::prepare(config, Arc::new(NoopWorkerWake), pools),
+                async {
+                    wait_until(
+                        Duration::from_secs(2),
+                        "decoder probe entered the blocking worker",
+                        || !usdt::events_of("stream_probe_entered").is_empty(),
+                    )
+                    .await?;
+                    assert!(gate.requested() > 0);
+                    gate.release();
+                    body_released.store(true, Ordering::Release);
+                    Ok::<_, String>(())
+                },
+            )
+        })
+        .await;
+        cancel.cancel();
+        drop(fetcher);
+        assert_eq!(usdt::events_of("stream_probe_entered").len(), 1);
+        assert!(
+            body_released.load(Ordering::Acquire),
+            "body was released after the decoder occupied the worker"
+        );
+        let (audio, released) = opened
+            .expect("commit/decrypt must run while the lone blocking worker waits for AES bytes");
+        released.expect("decoder probe held the blocking worker before the body was released");
+        let audio = audio.expect("cold AES decoder");
+        assert_eq!(audio.spec().sample_rate.get(), SAMPLE_RATE);
+        assert_eq!(audio.spec().channels, CHANNELS);
+    })
+    .await;
+    runtime.shutdown_background();
+    result.expect("dedicated AES runtime task");
 }
 
 #[kithara::test(

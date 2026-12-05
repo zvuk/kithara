@@ -80,7 +80,7 @@ where
 
     fn size(&self) -> Size<Length> {
         let size = self.program.size();
-        Size::new(iced_length(size.width), iced_length(size.height))
+        Size::new(size.width.into(), size.height.into())
     }
 
     fn state(&self) -> State {
@@ -89,15 +89,6 @@ where
 
     fn tag(&self) -> Tag {
         Tag::of::<(P::State, Option<PointerId>)>()
-    }
-}
-
-const fn iced_length(length: SolveLength) -> Length {
-    match length {
-        SolveLength::Fill => Length::Fill,
-        SolveLength::FillPortion(portion) => Length::FillPortion(portion),
-        SolveLength::Shrink => Length::Shrink,
-        SolveLength::Fixed(value) => Length::Fixed(value),
     }
 }
 
@@ -331,13 +322,13 @@ mod tests {
 
     #[kithara::test]
     fn neutral_lengths_keep_their_iced_layout_meaning() {
-        assert_eq!(iced_length(SolveLength::Fill), Length::Fill);
+        assert_eq!(Length::from(SolveLength::Fill), Length::Fill);
         assert_eq!(
-            iced_length(SolveLength::FillPortion(3)),
+            Length::from(SolveLength::FillPortion(3)),
             Length::FillPortion(3)
         );
-        assert_eq!(iced_length(SolveLength::Shrink), Length::Shrink);
-        assert_eq!(iced_length(SolveLength::Fixed(24.0)), Length::Fixed(24.0));
+        assert_eq!(Length::from(SolveLength::Shrink), Length::Shrink);
+        assert_eq!(Length::from(SolveLength::Fixed(24.0)), Length::Fixed(24.0));
     }
 
     #[kithara::test]

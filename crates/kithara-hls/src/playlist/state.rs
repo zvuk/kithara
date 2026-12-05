@@ -21,6 +21,7 @@ pub struct SegmentState {
 /// Per-variant parsed data.
 #[derive(Debug)]
 pub struct VariantState {
+    pub has_end_list: bool,
     /// Audio codec (parsed from CODECS attribute).
     pub codec: Option<AudioCodec>,
     /// Container format (detected from segment URIs).
@@ -89,12 +90,16 @@ impl FromWithParams<&[VariantStream], &[MediaPlaylist]> for PlaylistState {
                         SegmentState {
                             url,
                             duration: seg.duration,
-                            byte_range_len: seg.byte_range_len,
+                            byte_range_len: seg
+                                .byte_range
+                                .as_ref()
+                                .map(|range| range.end - range.start),
                         }
                     })
                     .collect();
 
                 VariantState {
+                    has_end_list: playlist.has_end_list,
                     codec,
                     container,
                     init_url,
@@ -108,6 +113,15 @@ impl FromWithParams<&[VariantStream], &[MediaPlaylist]> for PlaylistState {
 }
 
 impl PlaylistState {
+    pub(crate) fn segment(&self, variant: VariantIndex, index: usize) -> Option<SegmentState> {
+        self.variants
+            .get(variant)?
+            .read()
+            .segments
+            .get(index)
+            .cloned()
+    }
+
     pub(crate) fn init_url(&self, variant: VariantIndex) -> Option<Url> {
         let lock = self.variants.get(variant)?;
         let state = lock.read();
@@ -122,52 +136,19 @@ impl PlaylistState {
         Some(state.segments.len())
     }
 
-    pub(crate) fn segment_byte_range_len(
-        &self,
-        variant: VariantIndex,
-        index: usize,
-    ) -> Option<u64> {
-        let lock = self.variants.get(variant)?;
-        let state = lock.read();
-        state.segments.get(index)?.byte_range_len
-    }
-
-    pub(crate) fn segment_decode_range(
-        &self,
-        variant: VariantIndex,
-        index: usize,
-    ) -> Option<(Duration, Duration)> {
-        let lock = self.variants.get(variant)?;
-        let state = lock.read();
-        if index >= state.segments.len() {
-            return None;
-        }
-        let result = state
-            .segments
-            .iter()
-            .scan(Duration::ZERO, |elapsed, segment| {
-                let start = *elapsed;
-                let end = start.saturating_add(segment.duration);
-                *elapsed = end;
-                Some((start, end))
-            })
-            .nth(index);
-        drop(state);
-        result
-    }
-
-    pub(crate) fn segment_url(&self, variant: VariantIndex, index: usize) -> Option<Url> {
-        let lock = self.variants.get(variant)?;
-        let state = lock.read();
-        state.segments.get(index).map(|s| s.url.clone())
-    }
-
     /// Total media duration across parsed variants.
     ///
     /// Variants are expected to describe the same timeline. We keep the
     /// maximum duration to tolerate incomplete alternate renditions.
     #[must_use]
     pub fn track_duration(&self) -> Option<Duration> {
+        if self
+            .variants
+            .iter()
+            .any(|variant| !variant.read().has_end_list)
+        {
+            return None;
+        }
         self.variants
             .iter()
             .map(|lock| {
@@ -253,6 +234,7 @@ mod tests {
             })
             .collect();
         VariantState {
+            has_end_list: true,
             segments,
             codec: Some(AudioCodec::AacLc),
             container: Some(ContainerFormat::Fmp4),
@@ -286,18 +268,18 @@ mod tests {
         assert_eq!(state.variant_codec(0), Some(AudioCodec::Flac));
         assert_eq!(state.variant_container(0), Some(ContainerFormat::Fmp4));
 
-        let url = state.segment_url(0, 0).unwrap();
+        let url = state.segment(0, 0).unwrap().url;
         assert!(url.as_str().contains("segment-0.m4s"));
-        let url1 = state.segment_url(0, 1).unwrap();
+        let url1 = state.segment(0, 1).unwrap().url;
         assert!(url1.as_str().contains("segment-1.m4s"));
-        assert_eq!(state.segment_url(0, 2), None);
+        assert!(state.segment(0, 2).is_none());
 
         let init = state.init_url(0).unwrap();
         assert!(init.as_str().contains("init.mp4"));
 
         assert_eq!(state.variant_codec(5), None);
         assert_eq!(state.variant_container(5), None);
-        assert_eq!(state.segment_url(5, 0), None);
+        assert!(state.segment(5, 0).is_none());
         assert_eq!(state.init_url(5), None);
     }
 
@@ -305,9 +287,11 @@ mod tests {
     fn test_segment_byte_range_len_absent() {
         let state = PlaylistState::new(vec![make_variant(0, 3)]);
 
-        assert_eq!(state.segment_byte_range_len(0, 0), None);
-        assert_eq!(state.segment_byte_range_len(0, 2), None);
-        assert_eq!(state.segment_byte_range_len(0, 3), None);
+        let segment = state.segment(0, 0).expect("segment");
+        assert_eq!(segment.byte_range_len, None);
+        let segment = state.segment(0, 2).expect("segment");
+        assert_eq!(segment.byte_range_len, None);
+        assert!(state.segment(0, 3).is_none());
     }
 
     #[kithara::test]
@@ -317,16 +301,20 @@ mod tests {
             [Some(200), Some(300), Some(400), Some(500)],
         )]);
 
-        assert_eq!(state.segment_byte_range_len(0, 0), Some(200));
-        assert_eq!(state.segment_byte_range_len(0, 3), Some(500));
+        let segment = state.segment(0, 0).expect("segment");
+        assert_eq!(segment.byte_range_len, Some(200));
+        let segment = state.segment(0, 3).expect("segment");
+        assert_eq!(segment.byte_range_len, Some(500));
     }
 
     #[kithara::test]
     fn test_mixed_byte_ranges_do_not_mint_complete_segment_sizes() {
         let state = PlaylistState::new(vec![make_variant_with_byte_ranges(0, [Some(200), None])]);
 
-        assert_eq!(state.segment_byte_range_len(0, 0), Some(200));
-        assert_eq!(state.segment_byte_range_len(0, 1), None);
+        let segment = state.segment(0, 0).expect("segment");
+        assert_eq!(segment.byte_range_len, Some(200));
+        let segment = state.segment(0, 1).expect("segment");
+        assert_eq!(segment.byte_range_len, None);
     }
 
     #[kithara::test]
@@ -335,18 +323,14 @@ mod tests {
         assert_eq!(state.track_duration(), Some(Duration::from_secs(16)));
     }
 
-    #[kithara::test(wasm)]
-    #[case::first(0, Some((Duration::from_secs(0), Duration::from_secs(4))))]
-    #[case::second(1, Some((Duration::from_secs(4), Duration::from_secs(8))))]
-    #[case::third(2, Some((Duration::from_secs(8), Duration::from_secs(12))))]
-    #[case::last(3, Some((Duration::from_secs(12), Duration::from_secs(16))))]
-    #[case::out_of_range(4, None)]
-    fn test_segment_decode_range(
-        #[case] index: usize,
-        #[case] expected: Option<(Duration, Duration)>,
-    ) {
-        let state = PlaylistState::new(vec![make_variant(0, 4)]);
-        assert_eq!(state.segment_decode_range(0, index), expected);
+    #[kithara::test]
+    fn a_live_playlist_window_is_not_the_track_duration() {
+        let master = crate::variant::tests::live_master();
+        let media = crate::variant::tests::live_manifest(0, 2, false);
+        assert_eq!(
+            PlaylistState::build(&master.variants, &[media]).track_duration(),
+            None
+        );
     }
 
     #[kithara::test]
@@ -364,6 +348,8 @@ mod tests {
         }];
 
         let playlist = MediaPlaylist {
+            has_end_list: true,
+            target_duration: Duration::from_secs(4),
             url: test_url("https://cdn.example.com/audio/v0.m3u8"),
             segments: vec![
                 MediaSegment {
@@ -371,14 +357,14 @@ mod tests {
                     uri: "segment-0.m4s".to_string(),
                     duration: Duration::from_secs(4),
                     key: None,
-                    byte_range_len: None,
+                    byte_range: None,
                 },
                 MediaSegment {
                     sequence: 1,
                     uri: "segment-1.m4s".to_string(),
                     duration: Duration::from_secs(4),
                     key: None,
-                    byte_range_len: None,
+                    byte_range: None,
                 },
             ],
             init_segment: Some(InitSegment {
@@ -398,13 +384,13 @@ mod tests {
         assert_eq!(state.variant_codec(0), Some(AudioCodec::AacLc));
         assert_eq!(state.variant_container(0), Some(ContainerFormat::Fmp4));
 
-        let seg0_url = state.segment_url(0, 0).unwrap();
+        let seg0_url = state.segment(0, 0).unwrap().url;
         assert!(
             seg0_url.as_str().contains("segment-0.m4s"),
             "segment URL should contain segment-0.m4s, got: {seg0_url}"
         );
 
-        let seg1_url = state.segment_url(0, 1).unwrap();
+        let seg1_url = state.segment(0, 1).unwrap().url;
         assert!(
             seg1_url.as_str().contains("segment-1.m4s"),
             "segment URL should contain segment-1.m4s, got: {seg1_url}"
@@ -416,6 +402,7 @@ mod tests {
             "init URL should contain init.mp4, got: {init}"
         );
 
-        assert_eq!(state.segment_byte_range_len(0, 0), None);
+        let segment = state.segment(0, 0).expect("segment");
+        assert_eq!(segment.byte_range_len, None);
     }
 }

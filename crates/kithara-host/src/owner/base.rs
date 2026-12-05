@@ -418,7 +418,14 @@ where
         ))
     }
 
+    fn require_continuous_output(&mut self) {
+        self.session.stream_activity.continuous = true;
+    }
+
     fn transport(&mut self) -> Option<crate::api::SessionTransportSnapshot> {
+        if self.session.output_phase == crate::session::state::OutputPhase::Suspended {
+            return None;
+        }
         self.session
             .transport_observation
             .as_mut()?
@@ -527,11 +534,24 @@ where
         self.session.publish_staged();
         self.retire_stopped_scopes();
         self.route_receipts(self.clock());
+        self.session.publish_staged();
         if self.session.stream.is_none()
             && self.decks.0.is_empty()
             && let Err(error) = graph::drop_idle_context(&mut self.session)
         {
             tracing::warn!(%error, "empty stopped host context could not retire");
+        }
+        let deck_demand = !self.retired_dispatches.is_empty()
+            || !self.retired_lanes.is_empty()
+            || self
+                .decks
+                .0
+                .iter()
+                .any(|(_, record)| !record.dispatches.is_empty() || record.deck.wants_output());
+        if let Err(error) =
+            crate::session::activity::sync_stream_activity(&mut self.session, deck_demand)
+        {
+            tracing::warn!(%error, "host stream activity sync failed");
         }
         self.publish_root();
         std::mem::take(&mut self.session.settled)

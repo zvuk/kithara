@@ -21,6 +21,8 @@ object HermeticFixtures {
 
     fun mp3(): String = TestServerFixture.signal(MP3_SIGNAL)
 
+    fun outputMeter(): String = TestServerFixture.signal("output_meter_wav_sequence.wav")
+
     fun hls(): String = TestServerFixture.createHls("{$PACKAGED_AAC_LC,$LADDER}")
 
     fun encryptedHls(): String = TestServerFixture.createHls(

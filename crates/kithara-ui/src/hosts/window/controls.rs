@@ -1,4 +1,5 @@
 use crate::{
+    atoms::design::quad::border,
     draw::{DrawList, DrawListBuilder, Pt, Rect, Rgba},
     hosts::layer::{HostLayer, LayerHit, WindowLayerProgram},
     interact::{CursorShape, Hit, Input, Outcome, PointerPhase},
@@ -193,21 +194,7 @@ impl ControlsProgram {
 }
 
 fn paint_frame(builder: &mut DrawListBuilder, bounds: Rect, frame: FrameSkin, color: Rgba) {
-    if frame.border_width <= 0.0 {
-        return;
-    }
-    let inset = frame.border_width / 2.0;
-    builder.stroke_rounded_rect(
-        Rect {
-            h: (bounds.h - frame.border_width).max(0.0),
-            w: (bounds.w - frame.border_width).max(0.0),
-            x: bounds.x + inset,
-            y: bounds.y + inset,
-        },
-        frame.radius,
-        color,
-        frame.border_width,
-    );
+    border(builder, bounds, frame, color);
 }
 
 fn paint_glyph(

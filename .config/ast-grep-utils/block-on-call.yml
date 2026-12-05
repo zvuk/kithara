@@ -1,0 +1,43 @@
+id: block-on-call
+language: Rust
+rule:
+  any:
+    # Direct and turbofish calls: the call_expression's `function` is a
+    # `block_on` reference (free, method, qualified, parenthesized, or turbofish).
+    - kind: call_expression
+      has:
+        field: function
+        matches: block-on-fn-ref
+    # Macro-wrapped calls (`assert_eq!(runtime.block_on(fut), 1)`) keep the
+    # invocation as raw token trees, so match the `block_on` identifier that is
+    # followed by `(` (a nested token_tree) or `::` (turbofish). Skip comments
+    # so `runtime.block_on /* gap */ (fut)` is still caught, but stop at any
+    # other token that would end the invocation.
+    - kind: identifier
+      regex: '^(r#)?block_on$'
+      precedes:
+        any:
+          - kind: token_tree
+          - pattern: '::'
+        stopBy:
+          not:
+            any:
+              - kind: line_comment
+              - kind: block_comment
+    # A parenthesized callee inside a macro
+    # (`assert_eq!((futures_lite::future::block_on)(timer_future), ())`) ends
+    # the identifier's own group, so the identifier precedes nothing. Its
+    # enclosing group is the callee when the call's argument group follows it
+    # immediately, which keeps an argument such as `some_fn(block_on)` out.
+    - kind: identifier
+      regex: '^(r#)?block_on$'
+      inside:
+        kind: token_tree
+        stopBy: end
+        precedes:
+          kind: token_tree
+          stopBy:
+            not:
+              any:
+                - kind: line_comment
+                - kind: block_comment

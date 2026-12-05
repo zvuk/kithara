@@ -98,18 +98,34 @@ struct LoadedPlaylists {
     resources: BTreeMap<Url, Kind>,
 }
 
+fn load_master(
+    clients: FetchClients<'_>,
+    master_url: &Url,
+) -> Result<MasterPlaylist<'static>, HydrateError> {
+    let master_bytes = fetch_anonymous(clients, master_url, ResumePolicy::None)?;
+    PlaylistOps::parse_playlist(
+        &master_bytes,
+        master_url,
+        |text| MasterPlaylist::try_from(text).map(MasterPlaylist::into_owned),
+        |url, source| HydrateError::Master { url, source },
+    )
+}
+
+fn parse_media(bytes: &[u8], url: &Url) -> Result<MediaPlaylist<'static>, HydrateError> {
+    PlaylistOps::parse_playlist(
+        bytes,
+        url,
+        |text| text.parse::<MediaPlaylist>().map(MediaPlaylist::into_owned),
+        |url, source| HydrateError::MediaPlaylist { url, source },
+    )
+}
+
 fn load_playlists(
     clients: FetchClients<'_>,
     pool: &rayon::ThreadPool,
     master_url: &Url,
 ) -> Result<LoadedPlaylists, HydrateError> {
-    let master_bytes = fetch_anonymous(clients, master_url, ResumePolicy::None)?;
-    let master = PlaylistOps::parse_playlist(
-        &master_bytes,
-        master_url,
-        |text| MasterPlaylist::try_from(text).map(MasterPlaylist::into_owned),
-        |url, source| HydrateError::Master { url, source },
-    )?;
+    let master = load_master(clients, master_url)?;
     let urls = playlist_urls(&master, master_url)?;
     let playlist_bytes = pool.install(|| {
         urls.par_iter()
@@ -121,12 +137,7 @@ fn load_playlists(
     let mut playlists = Vec::with_capacity(playlist_bytes.len());
     let mut resources = BTreeMap::new();
     for (url, bytes) in playlist_bytes {
-        let playlist = PlaylistOps::parse_playlist(
-            &bytes,
-            &url,
-            |text| text.parse::<MediaPlaylist>().map(MediaPlaylist::into_owned),
-            |url, source| HydrateError::MediaPlaylist { url, source },
-        )?;
+        let playlist = parse_media(&bytes, &url)?;
         collect_drm_resources(&playlist, &url, &mut resources)?;
         PlaylistOps::insert_kind(&mut resources, &url, Kind::Playlist)?;
         playlists.push((url, playlist));
@@ -281,13 +292,7 @@ pub(crate) fn flatten(master_url: &Url, options: &Options) -> Result<Vec<u8>, Hy
         public: &public,
         refresh: options.refresh,
     };
-    let master_bytes = fetch_anonymous(clients, master_url, ResumePolicy::None)?;
-    let master = PlaylistOps::parse_playlist(
-        &master_bytes,
-        master_url,
-        |text| MasterPlaylist::try_from(text).map(MasterPlaylist::into_owned),
-        |url, source| HydrateError::Master { url, source },
-    )?;
+    let master = load_master(clients, master_url)?;
     let widest = master
         .variant_streams
         .iter()
@@ -301,12 +306,7 @@ pub(crate) fn flatten(master_url: &Url, options: &Options) -> Result<Vec<u8>, Hy
         })?;
     let playlist_url = PlaylistOps::resolve(master_url, widest.1)?;
     let bytes = fetch_anonymous(clients, &playlist_url, ResumePolicy::None)?;
-    let playlist = PlaylistOps::parse_playlist(
-        &bytes,
-        &playlist_url,
-        |text| text.parse::<MediaPlaylist>().map(MediaPlaylist::into_owned),
-        |url, source| HydrateError::MediaPlaylist { url, source },
-    )?;
+    let playlist = parse_media(&bytes, &playlist_url)?;
     let mut resources = BTreeMap::new();
     collect_drm_resources(&playlist, &playlist_url, &mut resources)?;
     let parts = PlaylistOps::parts(&playlist, &playlist_url)?;

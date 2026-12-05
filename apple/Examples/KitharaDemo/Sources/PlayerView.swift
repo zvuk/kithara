@@ -26,6 +26,12 @@ extension Color {
 
 struct PlayerView: View {
     @StateObject private var viewModel = PlayerViewModel()
+    #if os(iOS)
+    @Environment(\.scenePhase) private var scenePhase
+    @FocusState private var isURLFocused: Bool
+    @State private var scrollHeight: CGFloat = 0
+    @State private var volumeFrame: CGRect = .null
+    #endif
 
     var body: some View {
         ScrollView {
@@ -51,6 +57,11 @@ struct PlayerView: View {
             .padding(18)
             .frame(maxWidth: .infinity)
         }
+        #if os(iOS)
+        .scrollDismissesKeyboard(.interactively)
+        .coordinateSpace(name: "playerViewport")
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { scrollHeight = $0 }
+        #endif
         .scrollIndicators(.hidden)
         .background(Color.kitharaBg.ignoresSafeArea())
     }
@@ -146,9 +157,15 @@ struct PlayerView: View {
                 #if os(iOS)
                 .textInputAutocapitalization(.never)
                 .keyboardType(.URL)
+                .focused($isURLFocused)
+                .submitLabel(.done)
+                .onSubmit { isURLFocused = false }
                 #endif
 
             Button {
+                #if os(iOS)
+                isURLFocused = false
+                #endif
                 viewModel.addTrack()
             } label: {
                 Text("Add")
@@ -326,7 +343,20 @@ struct PlayerView: View {
                 .font(.system(size: 12, design: .monospaced))
                 .foregroundStyle(Color.kitharaMuted)
                 .frame(width: 36, alignment: .trailing)
+
+            #if os(iOS)
+            DemoOutputMeter(
+                openMeter: viewModel.player.openOutputMeter,
+                isActive: scenePhase == .active && scrollHeight > 0
+                    && volumeFrame.maxY > 0 && volumeFrame.minY < scrollHeight
+            ) { viewModel.errorMessage = $0.localizedDescription }
+            #endif
         }
+        #if os(iOS)
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("playerViewport")) } action: {
+            volumeFrame = $0
+        }
+        #endif
         .padding(12)
         .background(Color.kitharaPanel)
         .clipShape(RoundedRectangle(cornerRadius: 10))

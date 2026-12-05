@@ -3,6 +3,7 @@ use std::sync::atomic::Ordering;
 use kithara_bufpool::HasPool;
 use kithara_platform::time::Duration;
 use kithara_stream::{SourceSeekAnchor, StreamError, StreamResult, needs_exact_byte_sizes};
+use kithara_test_utils::kithara;
 
 use super::{seqlock::AliasSnapshot, size::ExactSeekDemand};
 use crate::{HlsError, variant::HlsVariant};
@@ -93,7 +94,7 @@ where
     }
 
     /// Reset variant to a "fresh" single-variant layout: `byte_shift = 0`,
-    /// `served_from = 0`, `served_until = num_segments`. Called from
+    /// `served_from = first_segment`, `served_until = segment_end`. Called from
     /// [`HlsCoord::reset_for_seek`] so a random seek collapses the
     /// cross-variant byte continuity layering — variants archived from
     /// earlier auto-switches no longer co-serve the byte address space,
@@ -159,8 +160,7 @@ where
         }
     }
 
-    /// RT-reachable lock-free clear: safe because the base is single-writer (on-core), so the `Some
-    /// -> None` store never races a concurrent base writer.
+    /// RT-reachable lock-free clear; a concurrent retirement rebase preserves the absent state.
     pub(crate) fn retire_seek_projection_if_moved(&self, pos: u64) {
         if self.seek.alias.load().is_some_and(|alias| {
             !alias.covers_position(pos)
@@ -185,26 +185,25 @@ where
         (byte < end).then_some((alias.segment, alias.anchor, size))
     }
 
-    pub(crate) const fn seek_readahead_start_segment(&self, target_segment: u32) -> u32 {
+    pub(crate) fn seek_readahead_start_segment(&self, target_segment: u32) -> u32 {
         if needs_exact_byte_sizes(self.profile.codec, self.profile.container) {
             target_segment
         } else {
             target_segment.saturating_sub(1)
         }
+        .max(self.segments().first_segment())
     }
 
+    #[kithara::probe(byte, alias_segment = alias.segment)]
     fn segment_aware_seek_alias_at(
         &self,
         alias: AliasSnapshot,
         byte: u64,
     ) -> Option<(u32, u64, u64)> {
+        let catalogue = self.segments();
+        let local_start = alias.segment.checked_sub(catalogue.first_segment())? as usize;
         let mut offset = alias.anchor;
-        for (idx, segment) in self
-            .segments
-            .iter()
-            .enumerate()
-            .skip(alias.segment as usize)
-        {
+        for (idx, segment) in catalogue.entries().skip(local_start) {
             let size = segment.len();
             let end = offset.saturating_add(size);
             if byte < end {
@@ -225,7 +224,8 @@ where
             return false;
         }
         let start = start as usize;
-        let Some(tail) = self.segments.get(start..) else {
+        let catalogue = self.segments();
+        let Some(tail) = catalogue.segment_tail(start) else {
             return false;
         };
         !tail.is_empty() && tail.iter().all(|segment| segment.size().is_exact())

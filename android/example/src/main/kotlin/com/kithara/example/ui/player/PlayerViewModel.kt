@@ -1,6 +1,7 @@
 package com.kithara.example.ui.player
 
 import android.app.Application
+import android.os.SystemClock
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -13,6 +14,7 @@ import com.kithara.KitharaPlayer
 import com.kithara.KitharaPlayerEvent
 import com.kithara.KitharaPlayerItem
 import com.kithara.LogLevel
+import com.kithara.OutputLevels
 import com.kithara.PlayerStatus
 import com.kithara.TrackStatus
 import com.kithara.Transition
@@ -23,6 +25,10 @@ import com.kithara.ffi.FfiAbrMode
 import com.kithara.okhttp.OkHttpTransport
 import java.io.File
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -92,6 +98,29 @@ internal class PlayerViewModel(application: Application) : AndroidViewModel(appl
             it.pause()
             it.removeAllItems()
         }
+    }
+
+    fun observeOutputMeter(): Flow<OutputLevels?> = flow {
+        player.openOutputMeter().use { meter ->
+            var levels: OutputLevels? = null
+            var receivedAt = SystemClock.elapsedRealtime()
+            while (true) {
+                val now = SystemClock.elapsedRealtime()
+                val fresh = meter.poll()
+                if (fresh != null) {
+                    levels = fresh
+                    receivedAt = now
+                } else if (now - receivedAt >= 3 * METER_TICK_MILLIS) {
+                    levels = null
+                }
+                emit(levels)
+                delay(METER_TICK_MILLIS)
+            }
+        }
+    }.catch { error ->
+        if (error !is KitharaError) throw error
+        Log.w(TAG, "Output meter could not be opened", error)
+        emit(null)
     }
 
     private fun onUrlChanged(value: String) {
@@ -453,6 +482,7 @@ internal class PlayerViewModel(application: Application) : AndroidViewModel(appl
         source.substringAfterLast(File.separatorChar).ifBlank { source }
 }
 
+private const val METER_TICK_MILLIS = 34L
 private const val TAG = "KitharaExample"
 private const val CACHE_DIR_NAME = "kithara-cache"
 private const val EQ_BAND_COUNT = 10

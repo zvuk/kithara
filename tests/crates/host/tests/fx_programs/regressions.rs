@@ -75,6 +75,7 @@ impl HostedDeck<TestPools> for EqInbox {
 
     delegate::delegate! {
         to self.queue {
+            fn wants_output(&self) -> bool;
             fn worker(&self) -> Option<&PlayWorker<TestPools>>;
             fn mixer_config(&self) -> DeckMixerConfig;
             fn close(&mut self, out: &mut Outbox<'_>) -> Result<(), PlayError>;

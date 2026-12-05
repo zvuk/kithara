@@ -80,6 +80,7 @@ where
         headers: &Headers,
         resume_from: u64,
         end_exclusive: Option<u64>,
+        epoch: &WriterEpoch<S>,
     ) -> bool {
         let contract = response_contract(headers, resume_from, end_exclusive);
         if contract.invalid {
@@ -93,6 +94,9 @@ where
             return false;
         }
         if let Some(total_bytes) = contract.total {
+            if epoch.declare_len(total_bytes).current() != Some(true) {
+                return false;
+            }
             self.source.coord.set_total_bytes(Some(total_bytes));
             if previous_total != Some(total_bytes) {
                 self.publish_total_bytes_resolved(total_bytes, TotalBytesSource::ContentLength);

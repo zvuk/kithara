@@ -409,6 +409,7 @@ where
         if self.active.parked_len() < parked {
             self.pump_loads(output, out);
         }
+        self.reconcile_output_meter(out);
         self.publish();
     }
 }
@@ -419,6 +420,13 @@ where
     F: TrackFactory + Send + 'static,
     F::Track: Send + 'static,
 {
+    fn wants_output(&self) -> bool {
+        self.target.is_some()
+            || self.pending_handover.is_some()
+            || self.active.tracks().any(Track::wants_output)
+            || self.initial_load_pending()
+    }
+
     fn mixer_config(&self) -> DeckMixerConfig {
         self.config.mixer
     }
@@ -490,6 +498,7 @@ where
             && let Some(rate) = NonZeroU32::new(rate)
             && let Err(error) = self.set_host_rate(rate, out)
         {
+            self.deck.mixer.output_meter = None;
             warn!(%error, "queue tracks could not adopt the output rate");
             return;
         }
@@ -501,6 +510,9 @@ where
             self.announce(QueueEvent::CurrentTrackChanged { id: self.current });
         }
         self.deck.mixer.clone_from(pass.deck);
+        if pass.deck.sample_rate != rate {
+            self.deck.mixer.output_meter = None;
+        }
         self.deck.mixer.sample_rate = rate;
         if !had_clock {
             tracing::debug!(

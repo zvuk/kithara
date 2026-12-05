@@ -154,6 +154,22 @@ where
         state.is_current_writer(&self.identity.claim)
     }
 
+    /// Announce the immutable reader-visible extent while this epoch is current.
+    /// Returns false if an earlier announcement for this resource disagrees.
+    pub fn declare_len(&self, len: u64) -> WriterOutcome<bool> {
+        if !self.current_entry() {
+            return WriterOutcome::Stale;
+        }
+        let slot = &self.identity.session.slot;
+        let state = slot.state.lock();
+        if !state.is_current_writer(&self.identity.claim) {
+            return WriterOutcome::Stale;
+        }
+        let accepted = *slot.declared_len.get_or_init(|| len) == len;
+        drop(state);
+        WriterOutcome::Current(accepted)
+    }
+
     /// Relinquish writer ownership without abandoning the shared writer.
     pub fn relinquish(&self) -> WriterOutcome<()> {
         let session = &self.identity.session;

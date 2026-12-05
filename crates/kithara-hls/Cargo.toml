@@ -13,6 +13,7 @@ categories = ["multimedia::audio", "network-programming"]
 
 [features]
 default = ["client-reqwest", "tls-rustls"]
+flash = ["kithara-platform/flash", "kithara-test-utils/flash"]
 usdt = ["kithara-test-utils/usdt"]
 no-block = ["kithara-platform/no-block", "kithara-test-utils/no-block"]
 # HTTP backend forwarding to every kithara-net-reaching dep.
@@ -83,6 +84,7 @@ kithara-abr = { workspace = true, default-features = false, features = ["mock"] 
 kithara-bufpool = { workspace = true }
 kithara-hls = { path = ".", default-features = false, features = ["usdt"] }
 kithara-net = { workspace = true, default-features = false }
+kithara-stream = { workspace = true, features = ["mock"] }
 kithara-test-utils = { path = "../kithara-test-utils", features = ["test", "usdt", "mock", "hang", "http-server"] }
 
 tempfile = { workspace = true }

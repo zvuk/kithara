@@ -39,6 +39,7 @@ pub(in crate::rt) fn shifted_slot(part: &DeckPart) -> Option<Slot> {
         | DeckPart::Chain { .. }
         | DeckPart::Clock { .. }
         | DeckPart::Mix(_)
+        | DeckPart::OutputMeter(_)
         | DeckPart::Eq(_)
         | DeckPart::Fx(_)
         | DeckPart::ContinueSource { .. }

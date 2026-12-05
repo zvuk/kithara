@@ -50,6 +50,77 @@ const fn settle_for(err: &AssetsError, failures: u8, budget: u8) -> AcquireSettl
     }
 }
 
+struct PrefetchWindow {
+    byte_cap: Option<u64>,
+    construction_end: Option<u32>,
+    segment_cap: Option<u32>,
+    byte_window: u64,
+}
+
+impl PrefetchWindow {
+    fn new<S>(
+        variant: &HlsVariant<S>,
+        ctx: &PlanCtx<S>,
+        construction_segment_end: Option<u32>,
+        prefetch_base: u64,
+    ) -> Self
+    where
+        S: HasPool<u8> + Send + Sync + 'static,
+    {
+        let byte_window = ctx
+            .config
+            .look_ahead_bytes
+            .unwrap_or(consts::DEFAULT_LOOK_AHEAD_BYTES);
+        let byte_cap = construction_segment_end
+            .is_none()
+            .then(|| prefetch_base.saturating_add(byte_window));
+        let segment_cap = construction_segment_end
+            .is_none()
+            .then(|| variant.prefetch_segment_cap(ctx, prefetch_base))
+            .flatten();
+        Self {
+            byte_cap,
+            construction_end: construction_segment_end,
+            segment_cap,
+            byte_window,
+        }
+    }
+
+    fn pop_next<S>(
+        &self,
+        variant: &HlsVariant<S>,
+        ctx: &PlanCtx<S>,
+    ) -> Result<(PlannedFetch, PlanRevision), Option<u64>>
+    where
+        S: HasPool<u8> + Send + Sync + 'static,
+    {
+        let mut queue = variant.flow.queue.lock();
+        match queue.front().copied() {
+            None => Err(None),
+            Some(PlannedFetch::Init) => queue.pop_front().ok_or(None),
+            Some(PlannedFetch::Segment(seg_idx)) => {
+                if self.construction_end.is_some_and(|end| seg_idx > end) {
+                    return Err(None);
+                }
+                if let Some(cap) = self.byte_cap
+                    && let Some(seg_off) = variant
+                        .descriptor(seg_idx as usize)
+                        .map(|descriptor| descriptor.byte_range.start)
+                    && seg_off > cap
+                {
+                    return Err(Some(seg_off.saturating_sub(self.byte_window)));
+                }
+                if let Some(cap) = self.segment_cap
+                    && seg_idx > cap
+                {
+                    return Err(variant.segment_window_entry_byte(ctx, seg_idx));
+                }
+                queue.pop_front().ok_or(None)
+            }
+        }
+    }
+}
+
 impl<S> HlsVariant<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
@@ -80,19 +151,21 @@ where
         self: &Arc<Self>,
         ctx: &PlanCtx<S>,
         budget: usize,
-        position: u64,
+        position: impl Fn() -> u64,
         construction_segment_end: Option<u32>,
         audible: bool,
         tokens: DispatchTokens<'_>,
     ) -> Vec<FetchCmd> {
+        let current_position = position;
+        let position = current_position();
         let DispatchTokens {
             metadata,
             fetch: cancel,
             lookahead,
         } = tokens;
         lookahead.lock().retain(|segment, _| {
-            self.segments
-                .get(*segment as usize)
+            self.segments()
+                .segment(*segment as usize)
                 .is_some_and(|entry| entry.state().is_downloading())
         });
         let mut out: Vec<FetchCmd> = Vec::new();
@@ -108,72 +181,29 @@ where
             .then(|| self.demand_segment_at_offset(position))
             .flatten()
             .max(wait_segment);
-        let owed = |seg_idx: u32| !audible || owed_through.is_some_and(|last| seg_idx <= last);
-        let beyond_owed = |seg_idx: u32| {
-            audible && owed_through.is_some_and(|last| seg_idx > last.saturating_add(1))
-        };
         let mut remaining = budget;
         self.dispatch_size_demands(ctx, &mut out, &mut remaining, &metadata);
         let prefetch_base = position
             .max(self.prefetch_anchor())
             .max(wait_end.unwrap_or_default().saturating_sub(1));
-        let prefetch_byte_cap = construction_segment_end
-            .is_none()
-            .then(|| {
-                Some(
-                    prefetch_base.saturating_add(
-                        ctx.config
-                            .look_ahead_bytes
-                            .unwrap_or(consts::DEFAULT_LOOK_AHEAD_BYTES),
-                    ),
-                )
-            })
-            .flatten();
-        let prefetch_segment_cap = construction_segment_end
-            .is_none()
-            .then(|| self.prefetch_segment_cap(ctx, prefetch_base))
-            .flatten();
+        let window = PrefetchWindow::new(self, ctx, construction_segment_end, prefetch_base);
         let mut resume_at: Option<u64> = None;
         while remaining > 0 {
             hang_tick!();
-            let planned = {
-                let mut queue = self.flow.queue.lock();
-                match queue.front().copied() {
-                    None => break,
-                    Some(PlannedFetch::Init) => queue.pop_front(),
-                    Some(PlannedFetch::Segment(seg_idx)) => {
-                        if construction_segment_end.is_some_and(|end| seg_idx > end) {
-                            break;
-                        }
-                        if let Some(cap) = prefetch_byte_cap
-                            && let Some(seg_off) = self
-                                .descriptor(seg_idx as usize)
-                                .map(|descriptor| descriptor.byte_range.start)
-                            && seg_off > cap
-                        {
-                            resume_at = ctx
-                                .config
-                                .look_ahead_bytes
-                                .map(|window| seg_off.saturating_sub(window));
-                            break;
-                        }
-                        if let Some(cap) = prefetch_segment_cap
-                            && seg_idx > cap
-                        {
-                            resume_at = self.segment_window_entry_byte(ctx, seg_idx);
-                            break;
-                        }
-                        queue.pop_front()
-                    }
+            let (planned, plan_revision) = match window.pop_next(self, ctx) {
+                Ok(item) => item,
+                Err(defer_at) => {
+                    resume_at = defer_at;
+                    break;
                 }
             };
-            let Some((planned, plan_revision)) = planned else {
-                break;
-            };
             hang_reset!();
+            let catalogue = self.segments();
             let entry = match planned {
                 PlannedFetch::Init => self.init(),
-                PlannedFetch::Segment(seg_idx) => self.segments.get(seg_idx as usize),
+                PlannedFetch::Segment(seg_idx) => {
+                    catalogue.segment(seg_idx as usize).map(AsRef::as_ref)
+                }
             };
             let Some(entry) = entry else {
                 continue;
@@ -184,12 +214,12 @@ where
                 Arc::downgrade(self),
                 ctx.signal.clone(),
             ) else {
-                if !entry.state().is_loaded() && !entry.state().is_failed() {
+                if should_defer(entry) {
                     deferred.push((planned, plan_revision));
                 }
                 continue;
             };
-            if let Some(actual) = entry.committed_len(&self.segments.scope) {
+            if let Some(actual) = entry.committed_len(&self.resources.scope) {
                 handle.into_loaded(actual);
                 ctx.signal.fire();
                 continue;
@@ -197,44 +227,34 @@ where
             let cmd = match planned {
                 PlannedFetch::Init => self.build_fetch_cmd(ctx, entry, handle, cancel.clone()),
                 PlannedFetch::Segment(seg_idx) => {
-                    let token = if beyond_owed(seg_idx) {
-                        let token = cancel.child();
-                        lookahead.lock().insert(seg_idx, token.clone());
-                        token
-                    } else {
-                        cancel.clone()
-                    };
+                    let beyond_owed = is_beyond_owed(seg_idx, audible, owed_through);
+                    let token = token_for_segment(seg_idx, beyond_owed, &cancel, lookahead);
                     self.emit_fetch_cmd(ctx, seg_idx, handle, token)
                 }
             };
             let Some(mut cmd) = cmd else {
-                if !entry.state().is_loaded() && !entry.state().is_failed() {
+                if should_defer(entry) {
                     deferred.push((planned, plan_revision));
                 }
                 continue;
             };
-            if match planned {
-                PlannedFetch::Init => true,
-                PlannedFetch::Segment(seg_idx) => owed(seg_idx),
-            } {
+            if is_owed_planned(planned, audible, owed_through) {
                 cmd.set_priority(RequestPriority::High);
             }
             out.push(cmd);
             remaining -= 1;
         }
-        if !deferred.is_empty() {
-            let mut queue = self.flow.queue.lock();
-            for (planned, revision) in deferred {
-                queue.requeue_if_current(planned, revision);
-            }
-        }
+        requeue_deferred(self, deferred);
         self.defer_prefetch_until(resume_at.unwrap_or(consts::NO_PREFETCH_DEFERRAL));
+        if self.take_prefetch_resume_at(current_position()) {
+            ctx.signal.wake_peer();
+        }
         out
     }
 
     fn prioritize_waiting_segment(&self, wait_segment: Option<u32>) {
         if let Some(segment) = wait_segment
-            && let Some(entry) = self.segments.get(segment as usize)
+            && let Some(entry) = self.segments().segment(segment as usize)
             && !entry.state().is_loaded()
             && !entry.state().is_failed()
             && !entry.state().is_downloading()
@@ -254,7 +274,8 @@ where
         handle: FetchClaim<Downloading, S>,
         cancel: CancelToken,
     ) -> Option<FetchCmd> {
-        let entry = &self.segments[seg_idx as usize];
+        let catalogue = self.segments();
+        let entry = catalogue.segment(seg_idx as usize)?;
         self.build_fetch_cmd(ctx, entry, handle, cancel)
     }
 
@@ -265,8 +286,10 @@ where
         handle: FetchClaim<Downloading, S>,
         cancel: CancelToken,
     ) -> Option<FetchCmd> {
-        let resource_handle = entry.resource(&self.segments.scope);
-        let resource = match resource_handle.acquire(entry.content()) {
+        let resource_handle = entry.resource(&self.resources.scope);
+        let acquired = resource_handle.acquire(entry.content());
+        kithara::probe_event!(segment_resource_acquired, acquired = acquired.is_ok());
+        let resource = match acquired {
             Ok(r) => {
                 entry.state().clear_acquire_failures();
                 r
@@ -281,6 +304,7 @@ where
             resource,
             handle,
             ctx.signal.clone(),
+            &ctx.lane,
             cancel,
         )
     }
@@ -331,6 +355,51 @@ where
                 ctx.signal.fire();
             }
         }
+    }
+}
+
+fn should_defer(entry: &Segment) -> bool {
+    !entry.state().is_loaded() && !entry.state().is_failed()
+}
+
+fn is_owed_planned(planned: PlannedFetch, audible: bool, owed_through: Option<u32>) -> bool {
+    match planned {
+        PlannedFetch::Init => true,
+        PlannedFetch::Segment(seg_idx) => {
+            !audible || owed_through.is_some_and(|last| seg_idx <= last)
+        }
+    }
+}
+
+fn is_beyond_owed(seg_idx: u32, audible: bool, owed_through: Option<u32>) -> bool {
+    audible && owed_through.is_some_and(|last| seg_idx > last.saturating_add(1))
+}
+
+fn token_for_segment(
+    seg_idx: u32,
+    beyond_owed: bool,
+    cancel: &CancelToken,
+    lookahead: &Mutex<BTreeMap<u32, CancelToken>>,
+) -> CancelToken {
+    if beyond_owed {
+        let token = cancel.child();
+        lookahead.lock().insert(seg_idx, token.clone());
+        token
+    } else {
+        cancel.clone()
+    }
+}
+
+fn requeue_deferred<S>(variant: &HlsVariant<S>, deferred: Vec<(PlannedFetch, PlanRevision)>)
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    if deferred.is_empty() {
+        return;
+    }
+    let mut queue = variant.flow.queue.lock();
+    for (planned, revision) in deferred {
+        queue.requeue_if_current(planned, revision);
     }
 }
 

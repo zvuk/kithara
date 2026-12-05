@@ -1,8 +1,16 @@
 id: arch.no-raw-test
 message: |
   Product crates must use the Kithara test harness instead of raw `#[test]`.
-  The native and flash(false) flags preserve the execution surface and clock
-  semantics of an existing Rust test; broader coverage remains explicit.
+  The `native` flag preserves the native execution surface of an existing
+  Rust test; broader coverage remains explicit. `flash` defaults ON and MUST
+  remain ON for ordinary tests. `flash(false)` is allowed ONLY when a test
+  genuinely requires real wall-clock timing, live network or I/O, OS signals
+  or subprocesses, real hardware or GPU windows, or tests the Flash engine
+  itself.
+
+  A `#[test]` whose body calls `block_on(...)` is NOT autofixed here; convert
+  it to `#[kithara::test(tokio, native)] async fn` plus `spawn_on` instead of
+  `participate_sync` + `block_on` (see `arch.no-raw-test-block-on`).
 
   Import the harness macro in the owning test module with
   `use kithara_test_utils::kithara;`.
@@ -40,4 +48,22 @@ rule:
   all:
     - kind: attribute_item
     - regex: '^#\[test\]$'
-fix: "#[kithara::test(native, flash(false))]"
+    # A `#[test]` whose body drives `block_on(...)` must NOT become
+    # `#[kithara::test(native)]`: that wraps the sync body in `participate_sync`
+    # and deadlocks the virtual clock. `arch.no-raw-test-block-on` diagnoses it.
+    # `precedes` skips intervening attributes and comments so an `#[ignore]` or
+    # doc comment between `#[test]` and `fn` does not defeat the detection.
+    - not:
+        precedes:
+          all:
+            - kind: function_item
+            - has:
+                matches: block-on-call
+                stopBy: end
+          stopBy:
+            not:
+              any:
+                - kind: attribute_item
+                - kind: line_comment
+                - kind: block_comment
+fix: "#[kithara::test(native)]"

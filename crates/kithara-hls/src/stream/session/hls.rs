@@ -2,6 +2,7 @@ use std::{
     io::{self, Error, ErrorKind},
     ops::Range,
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    task::Poll,
 };
 
 use kithara_bufpool::HasPool;
@@ -90,7 +91,7 @@ where
 
     pub(super) fn advance_from(&self, position: SessionPosition, bytes: u64) {
         let next = position.byte.wrapping_add(bytes);
-        self.position.store(next, Ordering::Release);
+        self.position.store(next, Ordering::SeqCst);
         if bytes == 0 {
             return;
         }
@@ -132,7 +133,7 @@ where
         self.variant.dispatch_from(
             ctx,
             budget,
-            self.projected_position().byte,
+            || self.projected_position().byte,
             construction_segment_end,
             self.active.load(Ordering::Acquire),
             self.cancel.dispatch_tokens(),
@@ -214,12 +215,13 @@ where
         content_time: Duration,
     ) -> StreamResult<Self> {
         let preparation = variant.prepare_reader(profile, content_time)?;
+        let position = variant.header_byte_range()?.start;
         Ok(Self {
             signal,
             variant,
             active: AtomicBool::new(false),
             cancel: SessionCancel::new(cancel),
-            position: AtomicU64::new(0),
+            position: AtomicU64::new(position),
             readiness: SessionReadiness::Profiled {
                 profile,
                 preparation: Mutex::new(preparation),
@@ -271,7 +273,7 @@ where
     }
 
     pub(super) fn projected_position(&self) -> SessionPosition {
-        let provisional = self.position.load(Ordering::Acquire);
+        let provisional = self.position.load(Ordering::SeqCst);
         let Some(projection) = self.variant.resolved_seek_projection(provisional) else {
             return SessionPosition {
                 byte: provisional,
@@ -298,13 +300,13 @@ where
     }
 
     pub(crate) fn seek_to_byte(&self, position: u64) {
-        let previous = self.position.swap(position, Ordering::AcqRel);
+        let previous = self.position.swap(position, Ordering::SeqCst);
         let moved = previous != position;
         self.variant.register_session_seek(position, moved);
     }
 
     pub(crate) fn set_position(&self, position: u64) {
-        self.position.store(position, Ordering::Release);
+        self.position.store(position, Ordering::SeqCst);
     }
 
     /// Whether the reader's own consumption has made a deferred prefetch
@@ -312,7 +314,7 @@ where
     /// that answers this; the variant only owns the threshold.
     pub(crate) fn take_prefetch_resume(&self) -> bool {
         self.variant
-            .take_prefetch_resume_at(self.position.load(Ordering::Acquire))
+            .take_prefetch_resume_at(self.position.load(Ordering::SeqCst))
     }
 
     pub(crate) fn variant(&self) -> Arc<HlsVariant<S>> {
@@ -396,25 +398,17 @@ where
         self.prepare_at(position)
     }
 
-    fn segment_at_index(&self, segment_index: u32) -> Option<SegmentDescriptor> {
-        self.variant.descriptor(segment_index as usize)
-    }
-
     delegate::delegate! {
         to self.variant {
-            #[call(init_byte_range)]
             fn init_segment_range(&self) -> Range<u64>;
-            #[call(stream_len)]
             fn len(&self) -> Option<u64>;
-            #[call(descriptor_after_byte)]
-            fn segment_after_byte(&self, byte: u64) -> Option<SegmentDescriptor>;
-            #[call(descriptor_at_byte)]
-            fn segment_at_byte(&self, byte: u64) -> Option<SegmentDescriptor>;
-            #[call(descriptor_at_time)]
-            fn segment_at_time(&self, position: Duration) -> Option<SegmentDescriptor>;
-            #[expr(Some($))]
-            #[call(num_segments)]
             fn segment_count(&self) -> Option<u32>;
+            fn segment_at_index(&self, index: u32) -> Option<SegmentDescriptor>;
+            fn segment_after_byte(&self, byte: u64) -> Option<SegmentDescriptor>;
+            fn segment_at_byte(&self, byte: u64) -> Option<SegmentDescriptor>;
+            fn segment_at_time(&self, time: Duration) -> Option<SegmentDescriptor>;
+            fn poll_segment_at_byte(&self, byte: u64) -> Poll<Option<SegmentDescriptor>>;
+            fn poll_segment_at_time(&self, time: Duration) -> Poll<Option<SegmentDescriptor>>;
         }
     }
 }

@@ -49,6 +49,7 @@ impl SymphoniaDemuxer {
         } = open;
         let config = SymphoniaConfig::builder()
             .maybe_byte_len_handle(byte_len_handle)
+            .maybe_byte_map(byte_map.clone())
             .maybe_hint(hint)
             .reader_control(control.clone())
             .build();

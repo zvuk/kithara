@@ -449,6 +449,7 @@ blake3 = { version = "1.8", default-features = false }
 block2 = "0.6.2"
 
 # storage (range maps + mmap)
+blocking = "1.7.0"
 bon = "3.10"
 brotli = "8.0.4"
 bungee-sys = "0.1.1"
@@ -539,6 +540,7 @@ memory-stats = "1.2"
 metabench = "0.3.0"
 mimalloc = { version = "0.1.52", default-features = false }
 mmap-io = { version = "1.0", default-features = false }
+mpeg2ts-reader = "0.18.2"
 naga = { version = "27", features = ["wgsl-in", "termcolor"] }
 ndk-context = "0.1.1"
 # The filterset parser of the pinned `cargo-nextest` (`.config/ci-pins.toml`),

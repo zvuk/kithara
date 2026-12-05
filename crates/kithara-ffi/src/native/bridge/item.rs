@@ -1,15 +1,14 @@
 use kithara::{
     abr::{AbrEvent, AbrMode},
-    events::{Envelope, EventReceiver},
+    events::EventReceiver,
     platform::{
         CancelToken,
         sync::{Arc, Mutex},
-        tokio,
-        tokio::sync::broadcast,
     },
 };
 use kithara_audio::AudioEvent;
 
+use super::pump::spawn_event_pump;
 use crate::{
     core::event_set::ItemBusEvent,
     item::{ItemView, settle_failed},
@@ -188,25 +187,11 @@ impl ItemEventBridge {
     /// and refreshes the shared [`ItemView`] cache backing the item's
     /// synchronous getters (`duration_sec`, `is_live_stream`, …).
     pub(crate) fn spawn(
-        mut rx: EventReceiver<ItemBusEvent>,
+        rx: EventReceiver<ItemBusEvent>,
         mut tracker: ItemTracker,
         cancel: CancelToken,
     ) -> Self {
-        let task_cancel = cancel.clone();
-        tokio::task::spawn_on(&crate::FFI_RUNTIME, async move {
-            loop {
-                tokio::select! {
-                    () = task_cancel.cancelled() => break,
-                    event = rx.recv() => {
-                        match event {
-                            Ok(Envelope { event, .. }) => tracker.dispatch(&event),
-                            Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                            Err(broadcast::error::RecvError::Closed) => break,
-                        }
-                    }
-                }
-            }
-        });
+        spawn_event_pump(rx, cancel.clone(), move |event| tracker.dispatch(event));
         Self { cancel }
     }
 }
@@ -221,14 +206,19 @@ impl Drop for ItemEventBridge {
 mod tests {
     use kithara::{
         abr::{AbrEvent, AbrMode, AbrReason, VariantDuration, VariantIndex, VariantInfo},
-        platform::sync::{Arc, Mutex},
+        events::{EventBus, EventReceiver},
+        platform::{
+            CancelToken,
+            sync::{Arc, Mutex},
+        },
     };
     use kithara_file::{FileError, FileEvent};
 
-    use super::ItemTracker;
+    use super::{ItemEventBridge, ItemTracker};
     use crate::{
         core::event_set::ItemBusEvent,
         item::{AudioPlayerItem, ItemView},
+        native::bridge::tests::PumpLog,
         observer::ItemObserver,
         types::{FfiError, FfiItemConfig, FfiItemEvent, FfiVariant},
     };
@@ -489,5 +479,122 @@ mod tests {
             [FfiItemEvent::VariantsDiscovered { variants }]
                 if variants.len() == 1 && variants[0].index == 0
         ));
+    }
+
+    /// Owned by the pump task alone, so its drop is that task's end.
+    struct LoggedItemObserver(Arc<PumpLog<FfiItemEvent>>);
+
+    impl ItemObserver for LoggedItemObserver {
+        fn on_event(&self, event: FfiItemEvent) {
+            self.0.record(event);
+        }
+    }
+
+    impl Drop for LoggedItemObserver {
+        fn drop(&mut self) {
+            self.0.release();
+        }
+    }
+
+    /// One item-bus event the tracker forwards as a single observer event,
+    /// carrying its own identity in the applied variant index.
+    fn applied_variant(index: usize) -> ItemBusEvent {
+        ItemBusEvent::Abr(AbrEvent::VariantApplied {
+            from: VariantIndex::new(0),
+            to: VariantIndex::new(index),
+            reason: AbrReason::UpSwitch,
+        })
+    }
+
+    /// Spawn the real item bridge on `rx`, with a tracker of its own whose
+    /// observer records into `log` and reports the pump's end.
+    fn pump_item(
+        rx: EventReceiver<ItemBusEvent>,
+        log: &Arc<PumpLog<FfiItemEvent>>,
+        cancel: CancelToken,
+    ) -> ItemEventBridge {
+        let observer: Arc<dyn ItemObserver> = Arc::new(LoggedItemObserver(Arc::clone(log)));
+        ItemEventBridge::spawn(rx, ItemTracker::new(observer, item_state()), cancel)
+    }
+
+    fn applied_indices(log: &PumpLog<FfiItemEvent>) -> Vec<u32> {
+        log.take_events()
+            .into_iter()
+            .filter_map(|event| match event {
+                FfiItemEvent::VariantApplied { variant } => Some(variant.index),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The item pump hands every envelope to the tracker in publication
+    /// order, so a member channel's sequence reaches the observer exactly as
+    /// the bus sent it.
+    #[kithara::test]
+    fn the_item_pump_dispatches_in_publication_order() {
+        let bus = EventBus::new(8);
+        let log = Arc::new(PumpLog::default());
+        let bridge = pump_item(bus.subscribe(), &log, CancelToken::root());
+
+        for index in 0..3 {
+            bus.publish(applied_variant(index));
+        }
+        log.wait_for_events(3);
+
+        assert_eq!(applied_indices(&log), [0, 1, 2]);
+        drop(bridge);
+    }
+
+    /// A burst that outruns the item bus drops its oldest envelopes; the pump
+    /// keeps going through the lag gap and delivers what the bus kept, still
+    /// in publication order.
+    #[kithara::test]
+    fn a_lagged_item_bus_still_reaches_the_retained_events() {
+        const CAPACITY: usize = 2;
+
+        let bus = EventBus::new(CAPACITY);
+        let rx = bus.subscribe::<ItemBusEvent>();
+        let log = Arc::new(PumpLog::default());
+        for index in 0..=CAPACITY {
+            bus.publish(applied_variant(index));
+        }
+        let bridge = pump_item(rx, &log, CancelToken::root());
+        log.wait_for_events(2);
+
+        assert_eq!(applied_indices(&log), [1, 2]);
+        drop(bridge);
+    }
+
+    /// Cancelling the token ends the item pump: it releases the tracker, and
+    /// nothing published afterwards reaches the observer.
+    #[kithara::test]
+    fn a_cancelled_item_pump_stops_dispatching() {
+        let bus = EventBus::new(8);
+        let log = Arc::new(PumpLog::default());
+        let cancel = CancelToken::root();
+        let bridge = pump_item(bus.subscribe(), &log, cancel.clone());
+        bus.publish(applied_variant(1));
+        log.wait_for_events(1);
+
+        cancel.cancel();
+        log.wait_for_release();
+
+        bus.publish(applied_variant(2));
+        assert_eq!(applied_indices(&log), [1]);
+        drop(bridge);
+    }
+
+    /// A closed item bus ends the pump and releases its tracker.
+    #[kithara::test]
+    fn a_closed_item_bus_ends_the_pump() {
+        let bus = EventBus::new(8);
+        let log = Arc::new(PumpLog::default());
+        let bridge = pump_item(bus.subscribe(), &log, CancelToken::root());
+
+        drop(bus);
+
+        log.wait_for_release();
+        assert!(log.take_events().is_empty());
+        drop(bridge);
     }
 }

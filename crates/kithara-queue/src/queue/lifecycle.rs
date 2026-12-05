@@ -53,15 +53,7 @@ where
         output: Option<&OutputSnapshot>,
         out: &mut Outbox<'_>,
     ) {
-        if self.clock.is_none()
-            || output.is_none()
-            || self.current.is_some()
-            || self.target.is_some()
-            || self
-                .active
-                .iter()
-                .any(|active| active.role == Role::Current)
-        {
+        if self.clock.is_none() || output.is_none() || !self.initial_load_pending() {
             return;
         }
         if let Err(error) = self.next_target(
@@ -517,6 +509,8 @@ where
         let sent = self.release_all(out)?;
         self.target = None;
         self.shutdown.cancel();
+        self.deck.meter_activation = None;
+        self.reconcile_output_meter(out);
         self.tracks.cancel_loads();
         self.reap_released();
         Ok(sent)
@@ -1252,6 +1246,33 @@ mod tests {
             events.try_recv().is_err(),
             "config failure must not emit Loading"
         );
+    }
+    #[kithara::test]
+    fn initial_load_output_demand_ignores_failed_and_cancelled_entries(
+        #[by_ref] worker_owner: &WorkerOwner,
+    ) {
+        let (mut queue, _rig) = make_queue(&worker_owner.0);
+        queue.clock = None;
+        let id = TrackId::allocate();
+        queue.insert_entry(
+            id,
+            TrackSource::Uri("file:///unopened.wav".to_owned()),
+            Position::ZERO,
+            Placement::Append,
+        );
+        assert!(queue.initial_load_pending());
+        assert!(queue.wants_output());
+        for status in [
+            TrackStatus::Failed("fixture failure".to_owned()),
+            TrackStatus::Cancelled,
+        ] {
+            queue.tracks.records_mut()[0].status = status;
+            assert!(!queue.initial_load_pending());
+            assert!(!queue.wants_output());
+        }
+        queue.tracks.records_mut()[0].status = TrackStatus::Pending;
+        assert!(queue.initial_load_pending());
+        assert!(queue.wants_output());
     }
 }
 

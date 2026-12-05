@@ -2,7 +2,7 @@ use std::sync::atomic::AtomicU64;
 
 use kithara_config::Config;
 use kithara_platform::sync::Arc;
-use kithara_stream::ReaderControl;
+use kithara_stream::{ByteMap, ReaderControl};
 
 /// Minimal configuration carried into the probe / direct-reader path.
 #[derive(Default, Config)]
@@ -11,6 +11,9 @@ pub(crate) struct SymphoniaConfig {
     /// Handle for dynamic byte length updates (HLS).
     #[config(skip = "transferred to the Symphonia reader")]
     pub(crate) byte_len_handle: Option<Arc<AtomicU64>>,
+    /// Source-owned segment timeline used during reader bootstrap.
+    #[config(skip = "transferred to the demuxer")]
+    pub(crate) byte_map: Option<Arc<dyn ByteMap>>,
     #[config(skip = "transferred to the native parser input")]
     pub(crate) reader_control: Option<ReaderControl>,
     /// File extension hint for Symphonia probe (e.g., `"mp3"`, `"aac"`).

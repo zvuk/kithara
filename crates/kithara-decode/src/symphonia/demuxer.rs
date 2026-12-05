@@ -2,6 +2,7 @@ use std::{
     io::ErrorKind,
     num::NonZeroU16,
     sync::atomic::{AtomicU64, Ordering},
+    task::Poll,
 };
 
 use kithara_platform::{sync::Arc, time::Duration};
@@ -23,7 +24,9 @@ use super::{
 };
 use crate::{
     CodecPriming, DecodeError, DecodeResult, InputState, PrepareWait,
-    demuxer::{DemuxOutcome, DemuxSeekOutcome, Demuxer, Frame, PreparedPacket, TrackInfo},
+    demuxer::{
+        DemuxOutcome, DemuxSeekOutcome, Demuxer, Frame, PacketMetadata, PreparedPacket, TrackInfo,
+    },
 };
 
 /// Demuxer adapter over Symphonia's [`FormatReader`].
@@ -45,6 +48,7 @@ pub(crate) struct SymphoniaDemuxer {
     time_base: TimeBase,
     /// Declared native origin translated to the public raw PCM basis.
     timestamp_origin: Timestamp,
+    seek_start: Timestamp,
     media_origin: Option<Duration>,
     track_info: TrackInfo,
     track_id: u32,
@@ -52,7 +56,7 @@ pub(crate) struct SymphoniaDemuxer {
 
 #[cfg(all(test, feature = "symphonia"))]
 mod raw_clock_tests {
-    use std::{collections::VecDeque, io::Cursor};
+    use std::{assert_matches, collections::VecDeque, io::Cursor};
 
     use kithara_mpa::MpaReader;
     use kithara_platform::time::Duration;
@@ -75,6 +79,7 @@ mod raw_clock_tests {
         CodecPriming, DecodeError, Decoder, DecoderBackend, DecoderChunkOutcome, DecoderConfig,
         DecoderFactory, DecoderSeekOutcome,
         demuxer::{DemuxOutcome, DemuxSeekOutcome, Demuxer},
+        fmp4::test_layout::{FakeSegmented, aac_one},
         test_pools::pools,
     };
 
@@ -122,6 +127,49 @@ mod raw_clock_tests {
         assert_eq!(next.1, head.1);
         assert_eq!(head.2, first.data.as_ref());
         assert_eq!(next.2, second.data.as_ref());
+    }
+
+    #[kithara::test(native)]
+    #[case::missing_position(None, false)]
+    #[case::init_prefix(Some(0), false)]
+    #[case::unmapped_position(Some(u64::MAX), false)]
+    #[case::publication(Some(1), true)]
+    fn permanent_mapping_absence_does_not_retain_a_packet(
+        #[case] position: Option<u64>,
+        #[case] publishing: bool,
+        aac_one: (Vec<u8>, FakeSegmented),
+    ) {
+        let publication = aac_one.1.publishing.clone();
+        publication.store(publishing, super::Ordering::Release);
+        let mut demuxer = SymphoniaDemuxer::from_reader_with_layout(
+            Box::new(reader()),
+            position.map(|pos| super::Arc::new(super::AtomicU64::new(pos))),
+            Some(super::Arc::new(aac_one.1)),
+            None,
+            kithara_stream::ReaderControl::new(None),
+        )
+        .expect("unmapped demuxer");
+        demuxer.prepare_frame().expect("native packet");
+        if publishing {
+            for _ in 0..2 {
+                let (outcome, _) = demuxer.next_packet_prepared().expect("publication pending");
+                assert_matches!(
+                    outcome,
+                    DemuxOutcome::Pending(kithara_stream::PendingReason::Retry)
+                );
+            }
+            publication.store(false, super::Ordering::Release);
+        }
+        let (outcome, metadata) = demuxer.next_packet_prepared().expect("optional mapping");
+        assert!(metadata.segment_index.is_none());
+        let DemuxOutcome::Frame(frame) = outcome else {
+            panic!("retained native packet");
+        };
+        let expected = reader()
+            .next_packet()
+            .expect("reference packet")
+            .expect("first packet");
+        assert_eq!(frame.data, expected.data.as_ref());
     }
 
     #[kithara::test]
@@ -379,9 +427,9 @@ mod raw_clock_tests {
 
 #[cfg(all(test, feature = "symphonia"))]
 mod ogg_raw_clock_tests {
-    use std::io::Cursor;
+    use std::{io::Cursor, sync::atomic::AtomicU64};
 
-    use kithara_platform::time::Duration;
+    use kithara_platform::{sync::Arc, time::Duration};
     use kithara_stream::{AudioCodec, ContainerFormat, MediaInfo};
     use kithara_test_fixtures::assets::{
         signal_profile_ogg_vorbis_44100_2ch, signal_profile_opus_libopus_48000_2ch,
@@ -412,6 +460,27 @@ mod ogg_raw_clock_tests {
 
     fn duration(frames: u64, rate: u32) -> Duration {
         Duration::from_nanos(frames * 1_000_000_000 / u64::from(rate))
+    }
+
+    #[kithara::test]
+    fn ogg_duration_is_resolved_when_the_opening_length_snapshot_is_unknown() {
+        let bytes = signal_profile_ogg_vorbis_44100_2ch().bytes();
+        let config = DecoderConfig::<kithara_resampler::NoResamplerBackend, TestPools>::builder()
+            .backend(DecoderBackend::Symphonia)
+            .byte_len_handle(Arc::new(AtomicU64::new(0)))
+            .pools(pools())
+            .build();
+        let media = MediaInfo::builder()
+            .codec(AudioCodec::Vorbis)
+            .container(ContainerFormat::Ogg)
+            .build();
+        let decoder = DecoderFactory::create_from_media_info(Cursor::new(bytes), &media, config)
+            .expect("Ogg decoder opens");
+        assert_eq!(
+            decoder.duration(),
+            Some(crate::DecoderDuration::RawLength(duration(266_240, 44_100))),
+            "seekable Ogg must establish its terminal granule before playback"
+        );
     }
 
     #[kithara::test]
@@ -683,6 +752,11 @@ impl SymphoniaDemuxer {
             .duration_from(timestamp_origin)
             .and_then(|duration| time_base.calc_duration(duration))
             .and_then(time_to_duration);
+        let seek_start = if track.start_ts > Timestamp::ZERO {
+            track.start_ts
+        } else {
+            timestamp_origin
+        };
         let format_reader = Packets::new(
             format_reader,
             track_id,
@@ -697,6 +771,7 @@ impl SymphoniaDemuxer {
             native_params,
             time_base,
             timestamp_origin,
+            seek_start,
             media_origin,
             byte_pos_handle,
             byte_map,
@@ -736,20 +811,14 @@ impl SymphoniaDemuxer {
 }
 
 impl Demuxer for SymphoniaDemuxer {
-    fn current_segment_index(&self) -> Option<u32> {
-        let byte = self.current_byte()?;
-        self.byte_map
-            .as_ref()?
-            .segment_at_byte(byte.saturating_sub(1))
-            .map(|d| d.segment_index)
-    }
-
-    fn current_variant_index(&self) -> Option<usize> {
-        let byte = self.current_byte()?;
-        self.byte_map
-            .as_ref()?
-            .segment_at_byte(byte.saturating_sub(1))
-            .map(|d| d.variant_index)
+    fn packet_metadata(&mut self) -> Poll<PacketMetadata> {
+        let (Some(map), Some(byte), Some(PreparedPacket::Frame { .. } | PreparedPacket::Eof)) =
+            (&self.byte_map, self.current_byte(), &self.prepared)
+        else {
+            return Poll::Ready(PacketMetadata::default());
+        };
+        map.poll_segment_at_byte(byte.saturating_sub(1))
+            .map(|segment| segment.map_or_else(PacketMetadata::default, PacketMetadata::from))
     }
 
     fn duration(&self) -> Option<crate::DecoderDuration> {
@@ -817,6 +886,19 @@ impl Demuxer for SymphoniaDemuxer {
         let priming_secs = f64::from(u32::try_from(priming.frames).unwrap_or(u32::MAX)) / sr;
         let packet_secs = f64::from(mdct_packet_frames(self.track_info.codec)) / sr;
         let backup_duration = Duration::from_secs_f64(priming_secs.max(packet_secs));
+        let seek_start = self
+            .byte_map
+            .as_ref()
+            .and_then(|map| map.segment_after_byte(map.init_segment_range().end))
+            .map_or(Ok(self.seek_start), |first| {
+                self.duration_to_native_timestamp(first.decode_time)
+                    .map(|timestamp| timestamp.max(self.seek_start))
+            })?;
+        if target < self.ts_to_duration(seek_start)? {
+            return Err(DecodeError::SeekFailed {
+                detail: "seek target precedes the retained track start",
+            });
+        }
         let effective_target = target.saturating_sub(backup_duration);
         if let Some(crate::DecoderDuration::MediaEnd(duration)) = self.track_info.duration
             && self
@@ -828,7 +910,9 @@ impl Demuxer for SymphoniaDemuxer {
             return Ok(DemuxSeekOutcome::PastEof { duration });
         }
         let seek_to = SeekTo::Timestamp {
-            ts: self.duration_to_native_timestamp(effective_target)?,
+            ts: self
+                .duration_to_native_timestamp(effective_target)?
+                .max(seek_start),
             track_id: self.track_id,
         };
         self.pending_seek = Some(priming);

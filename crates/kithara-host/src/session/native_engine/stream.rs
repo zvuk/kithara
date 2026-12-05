@@ -13,15 +13,15 @@ use ringbuf::{
 };
 
 use super::{callback::OutputCallback, device::AcquiredOutput, paced::PacedStream};
-use crate::session::{context::SessionGraph, processor::SessionProcessor};
+use crate::session::{activity::StreamControl, context::SessionGraph, processor::SessionProcessor};
 
 /// Owns the active realtime output stream, whose processor settles before returning to its context.
 pub(crate) struct NativeStream {
-    _kind: StreamKind,
+    kind: StreamKind,
 }
 
 enum StreamKind {
-    Cpal { _stream: CpalStream },
+    Cpal(CpalStream),
     Paced { _stream: PacedStream },
 }
 
@@ -31,10 +31,19 @@ impl NativeStream {
         sample_rate: u32,
         output_block_frames: Option<NonZeroU32>,
     ) -> Result<Self, String> {
-        let _stream = PacedStream::start(ctx, sample_rate, output_block_frames)?;
+        let stream = PacedStream::start(ctx, sample_rate, output_block_frames)?;
         Ok(Self {
-            _kind: StreamKind::Paced { _stream },
+            kind: StreamKind::Paced { _stream: stream },
         })
+    }
+}
+
+impl StreamControl for NativeStream {
+    fn suspend(&mut self) -> Result<bool, String> {
+        match &mut self.kind {
+            StreamKind::Cpal(stream) => stream.suspend(),
+            StreamKind::Paced { .. } => Ok(false),
+        }
     }
 }
 
@@ -42,6 +51,7 @@ impl NativeStream {
 pub(in crate::session::native_engine) struct CpalStream {
     stream: cpal::Stream,
     install: HeapProd<SessionProcessor>,
+    pause_supported: bool,
     pub(in crate::session::native_engine) info: ActivateInfo,
 }
 
@@ -73,6 +83,7 @@ impl AcquiredOutput {
         Ok(CpalStream {
             stream,
             install,
+            pause_supported: true,
             info: self.info,
         })
     }
@@ -96,8 +107,13 @@ impl CpalStream {
         }
         self.stream.play().map_err(|error| error.to_string())?;
         Ok(NativeStream {
-            _kind: StreamKind::Cpal { _stream: self },
+            kind: StreamKind::Cpal(self),
         })
+    }
+
+    /// Probes and pauses the CPAL stream with `Stream::pause()` before idle cleanup drops it.
+    pub(in crate::session::native_engine) fn suspend(&mut self) -> Result<bool, String> {
+        pause_if_supported(&mut self.pause_supported, || self.stream.pause())
     }
 }
 
@@ -128,4 +144,52 @@ fn converted<T: SizedSample + FromSample<f32>>(
 
 fn report_error(error: &cpal::Error) {
     tracing::error!(%error, "native output stream failed");
+}
+
+fn pause_if_supported<F>(supported: &mut bool, pause: F) -> Result<bool, String>
+where
+    F: FnOnce() -> Result<(), cpal::Error>,
+{
+    if !*supported {
+        return Ok(false);
+    }
+    match pause() {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == cpal::ErrorKind::UnsupportedOperation => {
+            *supported = false;
+            Ok(false)
+        }
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara_test_utils::kithara;
+
+    use super::*;
+
+    #[kithara::test]
+    fn an_unsupported_pause_disables_pausing_for_the_stream() {
+        let mut supported = true;
+        let unsupported = pause_if_supported(&mut supported, || {
+            Err(cpal::ErrorKind::UnsupportedOperation.into())
+        });
+        assert_eq!(unsupported, Ok(false));
+        assert!(!supported);
+        let skipped = pause_if_supported(&mut supported, || {
+            panic!("a stream that cannot pause is not asked again")
+        });
+        assert_eq!(skipped, Ok(false));
+    }
+
+    #[kithara::test]
+    fn a_failed_pause_is_reported_and_keeps_pausing_enabled() {
+        let mut supported = true;
+        let failed = pause_if_supported(&mut supported, || {
+            Err(cpal::ErrorKind::DeviceNotAvailable.into())
+        });
+        assert!(failed.is_err());
+        assert!(supported);
+    }
 }

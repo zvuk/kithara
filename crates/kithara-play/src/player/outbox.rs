@@ -161,6 +161,20 @@ impl<'a> Outbox<'a> {
             })
     }
 
+    /// Starts a fresh deck meter window or disables metering on the next block.
+    ///
+    /// # Errors
+    /// Returns the deck channel's admission refusal.
+    pub fn set_output_meter_enabled(&mut self, enabled: bool) -> Result<Seq, PlayError> {
+        deck_sent(self.deck.send(
+            When::Next,
+            Batch {
+                basis: Vec::new(),
+                commands: vec![DeckPart::OutputMeter(enabled)],
+            },
+        ))
+    }
+
     /// Sends `changes` of the deck's FX units to apply at `at`, whole or not at all.
     ///
     /// # Errors
@@ -535,6 +549,7 @@ pub(crate) fn slots(part: &DeckPart) -> impl Iterator<Item = Slot> {
         }
         DeckPart::Clock { .. }
         | DeckPart::Mix(_)
+        | DeckPart::OutputMeter(_)
         | DeckPart::Eq(_)
         | DeckPart::Fx(_)
         | DeckPart::Program { .. }

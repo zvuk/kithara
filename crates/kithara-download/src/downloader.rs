@@ -6,7 +6,7 @@ use kithara_events::EventBus;
 #[cfg(target_arch = "wasm32")]
 use kithara_platform::thread::{keep_worker_alive, spawn};
 use kithara_platform::{
-    CancelScope, CancelToken,
+    CancelScope, CancelToken, SerialLane,
     sync::{Arc, Mutex},
     time::Duration,
     tokio,
@@ -80,6 +80,9 @@ pub(super) struct DownloaderInner {
     /// Global in-flight fetch counter. Limits total concurrent HTTP
     /// connections across all peers and command types.
     pub(super) inflight: Arc<AtomicUsize>,
+    /// Streaming completions and queued cancellations settle on this lane, so
+    /// fetches that finish together share one blocking-pool thread.
+    pub(super) lane: SerialLane,
     pub(super) cancel: CancelToken,
     pub(super) config: super::config::DownloaderConfig,
     /// Receiver — taken once by [`ensure_spawned`](Downloader::ensure_spawned).
@@ -122,6 +125,10 @@ impl Downloader {
         let mut abr_settings = std::mem::take(&mut config.abr_settings);
         abr_settings.cancel = Some(cancel.clone());
         let abr = AbrController::new(abr_settings);
+        #[cfg(not(target_arch = "wasm32"))]
+        let lane = SerialLane::new(config.runtime.clone());
+        #[cfg(target_arch = "wasm32")]
+        let lane = SerialLane::default();
         Self {
             _owner: Arc::new(LoopOwner {
                 cancel: cancel.clone(),
@@ -131,6 +138,7 @@ impl Downloader {
                 abr,
                 cancel,
                 inflight: Arc::new(AtomicUsize::new(0)),
+                lane,
                 fetch_waker: Arc::new(AtomicWaker::new()),
                 register_tx: tx,
                 register_rx: Mutex::new(Some(rx)),
@@ -198,12 +206,12 @@ impl Downloader {
         inner: Arc<DownloaderInner>,
         mut register_rx: mpsc::UnboundedReceiver<RegisteredPeerEntry>,
     ) {
-        let mut registry = Registry::default();
+        let mut registry = Registry::new(inner.lane.clone());
 
         loop {
             let progress = tokio::select! {
                 biased;
-                () = inner.cancel.cancelled() => return,
+                () = inner.cancel.cancelled() => break,
                 p = registry.tick(&inner, &mut register_rx) => p,
             };
 
@@ -217,6 +225,7 @@ impl Downloader {
                 FetchProgress::Idle => {}
             }
         }
+        registry.shutdown().await;
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -234,5 +243,36 @@ impl Downloader {
             keep_worker_alive();
             drop(task::spawn(Self::run(inner, rx)));
         });
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use kithara_net::{HttpClient, NetOptions};
+    use kithara_test_utils::{bufpool::pools, cancel_token, kithara};
+
+    use super::*;
+
+    #[kithara::test(tokio, native, timeout(Duration::from_secs(5)))]
+    async fn an_unused_registry_closes_outside_its_runtime() {
+        let downloader = Downloader::new(
+            crate::DownloaderConfig::for_client(HttpClient::new(
+                NetOptions::default(),
+                pools(),
+                cancel_token(),
+            ))
+            .runtime(tokio::runtime::Handle::current())
+            .build(),
+        );
+        let registry = Registry::new(downloader.inner.lane.clone());
+        let closer = std::thread::spawn(move || {
+            assert!(tokio::runtime::Handle::try_current().is_err());
+            drop(registry);
+        });
+        task::spawn_sync(move || closer.join())
+            .await
+            .expect("closer joined")
+            .expect("first lane submission needs no thread-local runtime");
+        assert_eq!(downloader.inner.lane.spawn(|| 7).await, Ok(7));
     }
 }

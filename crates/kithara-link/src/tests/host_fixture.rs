@@ -81,6 +81,10 @@ impl ObservedDeck {
 }
 
 impl HostedDeck<TestPools> for ObservedDeck {
+    fn wants_output(&self) -> bool {
+        HostedDeck::wants_output(&self.inner)
+    }
+
     delegate::delegate! {
         to self.inner {
             fn worker(&self) -> Option<&PlayWorker<TestPools>>;
@@ -166,6 +170,7 @@ pub(super) struct HostScript {
     pub reject: Option<PlayError>,
     pub sent: Vec<(Seq, Tempo, When<SessionFrame>)>,
     pub answers: Vec<HostSettled>,
+    pub continuous_output: bool,
 }
 
 #[derive(Clone)]
@@ -343,6 +348,9 @@ impl HostOwner<TestPools> for ScriptedHost {
             .run_pass(|out, pass| visit(&mut record.deck, out, pass));
         Ok(())
     }
+    fn require_continuous_output(&mut self) {
+        self.control.edit(|script| script.continuous_output = true);
+    }
     fn clock(&self) -> Option<PassClock> {
         self.control.edit(|script| script.clock)
     }
@@ -384,6 +392,7 @@ pub(super) fn host() -> (Host, HostControl) {
         reject: None,
         sent: Vec::new(),
         answers: Vec::new(),
+        continuous_output: false,
     })));
     (
         LinkedHost::new(
