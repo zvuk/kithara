@@ -53,11 +53,10 @@ rule:
           - pattern: '#[cfg(target_os = "android")]'
           - precedes:
               all:
-                - any:
-                    - pattern: "mod buffer;"
-                    - pattern: "mod http;"
-                    - pattern: "pub mod media;"
-                    - pattern: "mod method;"
+                - kind: mod_item
+                - not:
+                    has:
+                      kind: declaration_list
                 - not:
                     follows:
                       all:
@@ -108,10 +107,12 @@ rule:
                   - precedes:
                       all:
                         - any:
-                            - pattern: "mod native;"
-                            - pattern: "pub(crate) use core::registry;"
-                            - pattern: "pub(crate) use native::{EventBridge, FFI_RUNTIME, Inner, Router};"
-                            - pattern: "pub use native::{asset, cipher, config, logging, salt};"
+                            - all:
+                                - kind: mod_item
+                                - not:
+                                    has:
+                                      kind: declaration_list
+                            - kind: use_declaration
                         - not:
                             follows:
                               all:
@@ -137,8 +138,12 @@ rule:
                   - precedes:
                       all:
                         - any:
-                            - pattern: "pub mod web;"
-                            - pattern: "pub(crate) use web::inner::Inner;"
+                            - all:
+                                - kind: mod_item
+                                - not:
+                                    has:
+                                      kind: declaration_list
+                            - kind: use_declaration
                         - not:
                             follows:
                               all:
@@ -164,9 +169,16 @@ rule:
                   - precedes:
                       all:
                         - any:
-                            - pattern: "uniffi::setup_scaffolding!();"
-                            - pattern: "use kithara::events::TrackId;"
-                            - pattern: "uniffi::custom_type!(TrackId, u64, { remote });"
+                            - kind: use_declaration
+                            - all:
+                                - kind: macro_invocation
+                                - regex: '^uniffi::'
+                            - all:
+                                - kind: expression_statement
+                                - has:
+                                    all:
+                                      - kind: macro_invocation
+                                      - regex: '^uniffi::'
                         - not:
                             follows:
                               all:
@@ -214,8 +226,10 @@ rule:
           - pattern: '#[cfg(target_os = "android")]'
           - precedes:
               all:
-                - any:
-                    - pattern: "pub(crate) mod android;"
+                - kind: mod_item
+                - not:
+                    has:
+                      kind: declaration_list
                 - not:
                     follows:
                       all:

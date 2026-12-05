@@ -204,7 +204,7 @@ fn target_scan(root: &Path, path: &str) -> Vec<Value> {
 }
 
 #[test]
-fn target_gate_rule_allows_only_existing_structural_abi_items() {
+fn target_gate_rule_allows_current_structural_abi_items() {
     for path in [
         "crates/kithara-android/src/lib.rs",
         "crates/kithara-ffi/src/lib.rs",
@@ -221,6 +221,118 @@ fn target_gate_rule_allows_only_existing_structural_abi_items() {
         let foreign = "crates/kithara-audio/src/lib.rs";
         write_source(fixture.path(), foreign, &source);
         assert!(!target_scan(fixture.path(), foreign).is_empty(), "{path}");
+    }
+}
+
+#[test]
+fn target_gate_rule_allows_only_root_abi_shapes_under_exact_gates() {
+    let fixture = target_fixture();
+    for (path, gate, declarations) in [
+        (
+            "crates/kithara-android/src/lib.rs",
+            "target_os = \"android\"",
+            &["mod extra;", "pub mod extra;"][..],
+        ),
+        (
+            "crates/kithara-ffi/src/lib.rs",
+            "not(target_arch = \"wasm32\")",
+            &[
+                "mod extra;",
+                "pub use native::{asset, cipher, config, logging, meter, salt};",
+            ][..],
+        ),
+        (
+            "crates/kithara-ffi/src/lib.rs",
+            "target_arch = \"wasm32\"",
+            &["pub mod extra;", "pub(crate) use extra::Inner;"][..],
+        ),
+        (
+            "crates/kithara-ffi/src/lib.rs",
+            "all(feature = \"uniffi\", not(target_arch = \"wasm32\"))",
+            &[
+                "use other::TrackId;",
+                "uniffi::extra!();",
+                "uniffi::extra! {};",
+                "uniffi::extra! {}",
+                "uniffi::extra![];",
+            ][..],
+        ),
+        (
+            "crates/kithara-ffi/src/native/mod.rs",
+            "target_os = \"android\"",
+            &["pub(crate) mod extra;"][..],
+        ),
+    ] {
+        for declaration in declarations {
+            let source = format!("#[cfg({gate})]\n{declaration}");
+            write_source(fixture.path(), path, &source);
+            assert!(
+                target_scan(fixture.path(), path).is_empty(),
+                "{path}: {source}"
+            );
+            for foreign in [
+                "crates/kithara-audio/src/lib.rs",
+                "crates/kithara-android/src/media/sys.rs",
+            ] {
+                write_source(fixture.path(), foreign, &source);
+                assert_eq!(
+                    target_scan(fixture.path(), foreign).len(),
+                    1,
+                    "{foreign}: {source}"
+                );
+            }
+            let nested = format!("mod nested {{ {source} }}");
+            write_source(fixture.path(), path, &nested);
+            assert_eq!(
+                target_scan(fixture.path(), path).len(),
+                1,
+                "{path}: {nested}"
+            );
+            for redirect in [
+                "#[path = \"business.rs\"]",
+                "#[cfg_attr(feature = \"mock\", path = \"business.rs\")]",
+            ] {
+                for redirected in [
+                    format!("{redirect}\n{source}"),
+                    format!("#[cfg({gate})]\n{redirect}\n{declaration}"),
+                ] {
+                    write_source(fixture.path(), path, &redirected);
+                    assert_eq!(
+                        target_scan(fixture.path(), path).len(),
+                        1,
+                        "{path}: {redirected}"
+                    );
+                }
+            }
+        }
+        for declaration in [
+            "fn gate() {}",
+            "struct Gate;",
+            "impl Gate {}",
+            "const GATE: bool = true;",
+            "static GATE: bool = true;",
+            "trait Gate {}",
+            "mod extra {}",
+        ] {
+            let source = format!("#[cfg({gate})]\n{declaration}");
+            write_source(fixture.path(), path, &source);
+            assert_eq!(
+                target_scan(fixture.path(), path).len(),
+                1,
+                "{path}: {source}"
+            );
+        }
+        let wrong_gate = "#[cfg(target_os = \"linux\")] mod extra;";
+        write_source(fixture.path(), path, wrong_gate);
+        assert_eq!(target_scan(fixture.path(), path).len(), 1, "{path}");
+    }
+    let path = "crates/kithara-ffi/src/lib.rs";
+    for declaration in ["other::extra!();", "uniffi_extra::extra!();", "mod extra;"] {
+        let source = format!(
+            "#[cfg(all(feature = \"uniffi\", not(target_arch = \"wasm32\")))]\n{declaration}"
+        );
+        write_source(fixture.path(), path, &source);
+        assert_eq!(target_scan(fixture.path(), path).len(), 1, "{source}");
     }
 }
 

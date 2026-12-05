@@ -97,7 +97,7 @@ mod tests {
                 atomic::{AtomicU32, Ordering},
             },
             thread,
-            time::Duration,
+            time::{Duration, WallInstant},
         },
         worker::{Worker, WorkerConfig},
     };
@@ -205,11 +205,11 @@ mod tests {
         let (stream, session, shutdown) = on_air(48_000);
         session.outputs.lock().take();
 
-        for _ in 0..1_000 {
-            if !Backend::is_live(&stream) {
-                break;
-            }
+        let deadline = WallInstant::now() + Duration::from_secs(5);
+        while Backend::is_live(&stream) {
+            assert!(WallInstant::now() < deadline, "the broadcast did not drain");
             thread::paced_backoff(Duration::from_millis(1));
+            thread::yield_now();
         }
 
         assert!(!Backend::is_live(&stream));
