@@ -212,6 +212,7 @@ impl<S, P: HostedDeck<S>> HostedDeck<S> for ThreadProbe<P> {
 
     delegate! {
         to self.inner {
+            fn wants_output(&self) -> bool;
             fn worker(&self) -> Option<&PlayWorker<S>>;
             fn mixer_config(&self) -> DeckMixerConfig;
             fn settle(&mut self, receipt: TrackReceipt<'_>, pass: DeckPass<'_>, out: &mut Outbox<'_>);

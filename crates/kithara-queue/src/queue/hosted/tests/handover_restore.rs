@@ -4631,6 +4631,186 @@ async fn a_rejected_current_reselect_pause_retires_its_actual_sequence(
 }
 
 #[kithara::test(tokio)]
+#[case::stop_before_stale(false)]
+#[case::stale_before_stop(true)]
+async fn a_withdrawn_replacement_recovers_paused_in_either_receipt_order(
+    #[by_ref] worker_owner: &WorkerOwner,
+    #[case] stale_first: bool,
+) {
+    let config = DeckMixerConfig::builder()
+        .slots(std::num::NonZeroUsize::new(1).expect("one mixer slot"))
+        .build();
+    let mut rig = HandoverRig::playing_with_config(
+        &worker_owner.0,
+        ["item-1.wav", "item-2.wav", "item-3.wav"],
+        config,
+    )
+    .await;
+    rig.queue.current = None;
+    rig.queue.active.get_mut(0).expect("outgoing receiver").role = Role::Outgoing;
+    rig.select(1, Transition::Crossfade)
+        .expect("select the staged replacement");
+    rig.load(1, 50.0).await;
+    let pending = rig.queue.pending_handover.expect("replacement entry");
+    assert!(pending.replacement);
+    rig.apply(QueueCommand::Pause { at: When::Next })
+        .expect("withdraw and pause the pending replacement");
+    let target = rig.queue.target.expect("paused target");
+    assert!(!target.playing);
+    assert_eq!(target.stale, Some(pending.seq));
+    let mut receipts = rig
+        .deck
+        .block(SessionFrame::new(128), 7.0)
+        .expect("stop and stale replacement resolve");
+    assert_eq!(receipts.len(), 2);
+    let stop = receipts
+        .iter()
+        .find(|receipt| receipt.seq() != pending.seq)
+        .expect("the stop has a separate receipt");
+    assert!(matches!(stop.outcome(), Outcome::Applied { .. }));
+    let stop = stop.seq();
+    receipts.sort_by_key(|receipt| (receipt.seq() == pending.seq) != stale_first);
+    assert_eq!(
+        receipts[0].seq(),
+        if stale_first { pending.seq } else { stop }
+    );
+    let mut initial_receipts = Some(receipts);
+    for at in [128, 256, 384, 512] {
+        let receipts = match initial_receipts.take() {
+            Some(receipts) => receipts,
+            None => rig
+                .deck
+                .block(SessionFrame::new(at), 7.0)
+                .expect("paused reseat resolves"),
+        };
+        for receipt in receipts {
+            let seq = receipt.seq();
+            let (outcome, mut batch) = receipt.into();
+            if seq == pending.seq {
+                assert!(matches!(outcome, Outcome::Rejected(Rejection::Stale)));
+            }
+            rig.on_pass(SessionFrame::new(at + 128), |queue, out| {
+                Player::settle(
+                    queue,
+                    TrackReceipt::Deck {
+                        seq,
+                        outcome: &outcome,
+                        batch: &mut batch,
+                    },
+                    out,
+                )
+            });
+            if seq == stop || seq == pending.seq {
+                assert_ne!(rig.queue.current, Some(rig.ids[1]));
+                let incoming = rig
+                    .queue
+                    .incoming_index(rig.ids[1])
+                    .expect("incoming receiver");
+                assert_eq!(
+                    rig.queue
+                        .active
+                        .get(incoming)
+                        .expect("incoming receiver")
+                        .track
+                        .snapshot()
+                        .as_ref()
+                        .position,
+                    Position::ZERO,
+                    "the incumbent's stop cannot move the unlanded replacement"
+                );
+            }
+            if seq == pending.seq {
+                assert_eq!(rig.queue.target.expect("retained target").stale, None);
+            }
+        }
+    }
+    assert_eq!(rig.queue.current, Some(rig.ids[1]));
+    assert!(rig.queue.target.is_none());
+    assert!(!rig.queue.control().is_playing());
+    assert_eq!(rig.deck.mixer.held(Slot::new(0)), Some(rig.ids[1]));
+    rig.finish().await;
+}
+
+#[kithara::test(tokio)]
+#[case::late(Rejection::Late)]
+#[case::stale(Rejection::Stale)]
+async fn a_paused_replacement_survives_a_timing_rejection(
+    #[by_ref] worker_owner: &WorkerOwner,
+    #[case] rejection: Rejection<kithara_play::DeckRefusal>,
+) {
+    let config = DeckMixerConfig::builder()
+        .slots(std::num::NonZeroUsize::new(1).expect("one mixer slot"))
+        .build();
+    let mut rig = HandoverRig::playing_with_config(
+        &worker_owner.0,
+        ["item-1.wav", "item-2.wav", "item-3.wav"],
+        config,
+    )
+    .await;
+    rig.select(1, Transition::None).expect("select replacement");
+    rig.apply(QueueCommand::Pause { at: When::Next })
+        .expect("keep the replacement paused");
+    rig.load(1, 50.0).await;
+    let Some(crate::queue::types::Continuation::Seat(seat)) =
+        rig.queue.target.expect("paused target").continued
+    else {
+        panic!("the paused replacement has a native seat");
+    };
+    if matches!(rejection, Rejection::Stale) {
+        rig.on_pass(SessionFrame::new(0), |queue, out| {
+            let current = queue.active_current_index().expect("current receiver");
+            queue
+                .active
+                .get_mut(current)
+                .expect("current receiver")
+                .track
+                .apply(TrackCommand::Supersede, out)
+        })
+        .expect("invalidate the original seat basis");
+    }
+    let mut rejected = false;
+    for at in [192, 320, 448, 576] {
+        let receipts = rig
+            .deck
+            .block(SessionFrame::new(at), 0.0)
+            .expect("the native seat resolves");
+        for receipt in receipts {
+            let seq = receipt.seq();
+            let (outcome, mut batch) = receipt.into();
+            if seq == seat {
+                assert!(matches!(&outcome, Outcome::Rejected(reason) if *reason == rejection));
+                rejected = true;
+            }
+            rig.on_pass(SessionFrame::new(at + 128), |queue, out| {
+                Player::settle(
+                    queue,
+                    TrackReceipt::Deck {
+                        seq,
+                        outcome: &outcome,
+                        batch: &mut batch,
+                    },
+                    out,
+                )
+            });
+            if seq == seat {
+                assert!(
+                    rig.queue
+                        .target
+                        .is_some_and(|target| target.to == rig.ids[1]),
+                    "a timing rejection retains the paused target"
+                );
+            }
+        }
+    }
+    assert!(rejected);
+    assert_eq!(rig.queue.current, Some(rig.ids[1]));
+    assert!(rig.queue.target.is_none());
+    assert!(!rig.queue.control().is_playing());
+    assert_eq!(rig.deck.mixer.held(Slot::new(0)), Some(rig.ids[1]));
+    rig.finish().await;
+}
+
+#[kithara::test(tokio)]
 #[case::paused(false, false, false)]
 #[case::played(true, false, false)]
 #[case::played_then_paused(true, true, false)]
@@ -4822,6 +5002,70 @@ async fn an_applied_cancelled_seat_releases_before_the_next_selection_enters(
     assert_eq!(rig.queue.current, Some(rig.ids[2]));
     assert!(rig.queue.target.is_none());
     assert_eq!(rig.deck.mixer.held(Slot::new(0)), Some(rig.ids[2]));
+    rig.finish().await;
+}
+
+#[kithara::test(tokio, tracing("kithara_queue=debug,kithara_play=debug"))]
+#[case::one_slot(1, Rejection::Stale)]
+#[case::two_slots(2, Rejection::Late)]
+#[case::four_slots(4, Rejection::Late)]
+async fn a_new_selection_enters_after_a_cancelled_crossfade_receipt(
+    #[by_ref] worker_owner: &WorkerOwner,
+    #[case] slots: usize,
+    #[case] rejection: Rejection<kithara_play::DeckRefusal>,
+) {
+    let config = DeckMixerConfig::builder()
+        .slots(std::num::NonZeroUsize::new(slots).expect("shared slots"))
+        .build();
+    let mut rig = HandoverRig::playing_with_config(
+        &worker_owner.0,
+        ["item-1.wav", "item-2.wav", "item-3.wav"],
+        config,
+    )
+    .await;
+    rig.select(1, Transition::Crossfade)
+        .expect("select the first replacement");
+    rig.load(1, 50.0).await;
+    let pending = rig.queue.pending_handover.expect("crossfade submitted");
+    let receipts = rig
+        .deck
+        .block(SessionFrame::new(128), 0.0)
+        .expect("apply crossfade without routing its receipt");
+    assert!(receipts.iter().any(|receipt| {
+        receipt.seq() == pending.seq && matches!(receipt.outcome(), Outcome::Applied { .. })
+    }));
+    rig.select(2, Transition::Crossfade)
+        .expect("accept the latest replacement");
+    rig.load(2, 60.0).await;
+    rig.settle(receipts);
+    let entry = rig
+        .queue
+        .pending_handover
+        .expect("the latest entry is submitted after the late receipt");
+    let mut rejected = false;
+    for at in [192, 320, 448, 576] {
+        rig.on_pass(SessionFrame::new(at), |queue, out| {
+            Player::tick(queue, SessionFrame::new(at), out);
+        });
+        let receipts = rig
+            .deck
+            .block(SessionFrame::new(at), 0.0)
+            .expect("release then latest replacement");
+        for receipt in &receipts {
+            if receipt.seq() == entry.seq {
+                assert!(
+                    matches!(receipt.outcome(), Outcome::Rejected(reason) if *reason == rejection),
+                    "the original entry receives its native rejection: {:?}",
+                    receipt.outcome()
+                );
+                rejected = true;
+            }
+        }
+        rig.settle(receipts);
+    }
+    assert!(rejected, "the original entry is rejected before recovery");
+    assert_eq!(rig.queue.current, Some(rig.ids[2]));
+    assert!(rig.queue.target.is_none());
     rig.finish().await;
 }
 

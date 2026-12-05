@@ -124,6 +124,7 @@ impl<S: 'static> LinkedHostDeck<S> {
 impl<S: 'static> HostedDeck<S> for LinkedHostDeck<S> {
     delegate::delegate! {
         to self.hosted() {
+            fn wants_output(&self) -> bool;
             fn worker(&self) -> Option<&PlayWorker<S>>;
             fn resource_prep(&self) -> Option<&ResourcePrep<S>>;
             fn mixer_config(&self) -> DeckMixerConfig;

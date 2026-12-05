@@ -13,7 +13,9 @@ message: |
   shared helper use `kithara_integration_tests::flash_pace::virtual_pace`.
 
   To DISABLE flash for a whole test use the test macro:
-  `#[kithara::test(.., flash(false))]`.
+  `#[kithara::test(.., flash(false))]`. This is only for tests that genuinely
+  require real wall-clock timing, live I/O, or Flash-runtime-exempt semantics;
+  it is not for ordinary unit or integration tests.
 
   See kithara-platform `flash/api.rs` and kithara-test-macros `flash.rs`.
 

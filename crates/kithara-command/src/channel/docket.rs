@@ -49,6 +49,14 @@ impl<P: Protocol> Docket<P> {
         }
     }
 
+    pub(super) fn has_deferred(&self) -> bool {
+        !self.arrived.is_empty()
+    }
+
+    pub(super) fn has_committed(&self) -> bool {
+        !self.committed.is_empty()
+    }
+
     pub(super) fn is_parked(&self, seq: Seq) -> bool {
         self.parked.iter().any(|sent| sent.seq == seq)
     }

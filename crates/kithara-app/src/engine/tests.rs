@@ -1101,6 +1101,20 @@ fn until_level(rig: &mut Rig, what: &str, span: Duration, target: f32) {
     );
 }
 
+/// Renders until the deck holds a settled level above the audio tolerance, and
+/// returns it: silence cannot qualify as the deck's level.
+fn settled_level(rig: &mut Rig, what: &str) -> f32 {
+    let level = Cell::new(None);
+    let audible = |level: f32| level.abs() > consts::LEVEL_TOLERANCE;
+    rig.until(
+        what,
+        Rig::playout(bar(consts::TRACK_BPM)),
+        |rig| level.set(plateau(rig)),
+        |_| level.get().is_some_and(audible),
+    );
+    level.get().expect("the deck settles on an audible level")
+}
+
 /// A synced deck is sent to an already loaded track, which the list holds past
 /// another loaded track.
 #[kithara::test(native, tokio)]
@@ -1127,7 +1141,7 @@ async fn a_synced_deck_sounds_a_track_past_a_loaded_one(
                     .all(|track| track.status == TrackStatus::Loaded)
             },
         );
-        let before = plateau(rig).expect("deck A holds one level");
+        let before = settled_level(rig, "deck A holds an audible level");
         let last = rig.queues[0].tracks()[2].id;
         rig.queues[0]
             .select(last, Transition::Crossfade)

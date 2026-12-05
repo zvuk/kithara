@@ -1,16 +1,12 @@
-use std::task::Waker;
-
 use kithara_beat::{BeatGridModel, BeatGridState};
 use kithara_command::{Rejection, Seq, When};
 use kithara_play::{
-    Bound, DeckControl, DeckPass, HostedDeck, Outbox, PlayError, PlayWorker, Player, Position,
-    SeekBatch, Settled, Track, TrackCommand, TrackReceipt, TrackSettings, TrackSettingsChange,
-    TrackStatus,
+    Bound, Outbox, PlayError, Player, Position, SeekBatch, Settled, Track, TrackCommand,
+    TrackReceipt, TrackSettings, TrackSettingsChange, TrackStatus,
 };
 use kithara_render::{
     LaneFrame,
     bridge::{DeckPart, Returned},
-    rt::DeckMixerConfig,
 };
 use kithara_signal::{FrameCount, SessionFrame};
 use tracing::warn;
@@ -604,6 +600,7 @@ impl<P: Track> Track for Linked<P> {
 
     delegate::delegate! {
         to self.inner {
+            fn wants_output(&self) -> bool;
             fn projected(&self) -> TrackSettings;
             fn source_request(&self) -> Option<Seq>;
             fn source_closed(&self) -> bool;
@@ -619,39 +616,6 @@ impl<P: Track> Track for Linked<P> {
                 sample_rate: std::num::NonZeroU32,
             ) -> Result<Option<SessionFrame>, PlayError>;
         }
-    }
-}
-
-impl<P: DeckControl> DeckControl for Linked<P> {
-    type Control = P::Control;
-
-    fn control(&self) -> Self::Control {
-        self.inner.control()
-    }
-}
-
-impl<S, P> HostedDeck<S> for Linked<P>
-where
-    P: Track + HostedDeck<S>,
-{
-    delegate::delegate! {
-        to self.inner {
-            fn worker(&self) -> Option<&PlayWorker<S>>;
-            fn resource_prep(&self) -> Option<&kithara_play::ResourcePrep<S>>;
-            fn mixer_config(&self) -> DeckMixerConfig;
-            fn drain(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>);
-            fn close(&mut self, out: &mut Outbox<'_>) -> Result<(), PlayError>;
-            fn hold(&mut self, waker: Waker);
-            fn release(&mut self);
-        }
-    }
-
-    fn settle(&mut self, receipt: TrackReceipt<'_>, _pass: DeckPass<'_>, out: &mut Outbox<'_>) {
-        Player::settle(self, receipt, out);
-    }
-
-    fn tick(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
-        Player::tick(self, pass.now, out);
     }
 }
 

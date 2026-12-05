@@ -1,6 +1,6 @@
-use std::convert::Infallible;
 #[cfg(panic = "unwind")]
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::{convert::Infallible, num::NonZeroU16};
 
 use kithara_platform::{
     thread,
@@ -249,6 +249,55 @@ fn inspecting_retained_commands_neither_executes_nor_answers_them() {
     assert_eq!(commands, [1, 3, 4]);
 }
 
+#[kithara::test]
+fn visiting_scopes_reaches_each_slot_with_its_retained_and_closing_work() {
+    let (mut sender, mut inbox) = scoped_channel::<Test, Test>(
+        ScopedConfig::builder()
+            .scopes(NonZeroU16::new(3).expect("three slots"))
+            .build(),
+    );
+    let busy = sender.open(0).expect("busy slot");
+    let closing = sender.open(0).expect("closing slot");
+    sender
+        .scope(busy)
+        .expect("busy scope")
+        .send(
+            When::At(20),
+            Batch {
+                basis: Vec::new(),
+                commands: vec![7],
+            },
+        )
+        .expect("scope batch");
+    sender.close(closing).expect("live scope");
+    assert_eq!(sender.publish().expect("scope work"), 2);
+    assert_eq!(sender.publish().expect("empty publication"), 0);
+    inbox.drain();
+
+    let mut seen = Vec::new();
+    inbox.visit_scopes(|level| {
+        seen.push((
+            level.pending_commands().copied().collect::<Vec<_>>(),
+            level.is_closing(),
+        ));
+    });
+
+    assert_eq!(seen.get(usize::from(busy.index)), Some(&(vec![7], false)));
+    assert_eq!(
+        seen.get(usize::from(closing.index)),
+        Some(&(Vec::new(), true))
+    );
+    assert!(
+        seen.iter()
+            .enumerate()
+            .filter(
+                |(index, _)| ![usize::from(busy.index), usize::from(closing.index)].contains(index)
+            )
+            .all(|(_, slot)| *slot == (Vec::new(), false)),
+        "unused slots hold no work"
+    );
+}
+
 #[cfg(panic = "unwind")]
 #[kithara::test]
 fn a_foreign_generation_is_answered_whole_and_never_routed() {
@@ -391,4 +440,38 @@ fn a_scoped_holder_rearms_on_receipt_and_release_stops_waking() {
     inbox.scope(id).expect("closing").retire();
     assert_eq!(wakes.count(), 2);
     assert!(matches!(sender.receipt(), Some(super::ScopedReceipt::Closed(closed)) if closed == id));
+}
+
+#[kithara::test]
+fn empty_batches_retain_their_deferred_and_committed_custody() {
+    let (mut sender, mut inbox) = scoped_channel::<Test, Test>(ScopedConfig::builder().build());
+    sender
+        .send(
+            When::Deferred,
+            Batch {
+                basis: Vec::new(),
+                commands: Vec::new(),
+            },
+        )
+        .expect("deferred");
+    sender.publish().expect("publication");
+    inbox.drain();
+    assert!(inbox.root().has_deferred());
+    assert!(!inbox.root().has_committed());
+    let deferred = inbox
+        .root()
+        .next_deferred()
+        .expect("arrival")
+        .park()
+        .expect("park");
+    assert!(!inbox.root().has_deferred());
+    assert!(inbox.root().is_parked(deferred));
+    let committed = inbox
+        .root()
+        .resume(deferred, 0, 0)
+        .expect("resumed")
+        .commit();
+    assert!(inbox.root().has_committed());
+    inbox.root().complete(committed, ());
+    assert!(!inbox.root().has_committed());
 }

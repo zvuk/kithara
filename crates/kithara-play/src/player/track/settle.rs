@@ -272,24 +272,6 @@ impl PlayerImpl {
         None
     }
 
-    fn reject_attachment(&mut self, batch: &mut Batch<DeckProtocol>, out: &mut Outbox<'_>) -> bool {
-        let releasing = self.seat.releasing();
-        self.seat.vacate();
-        let returned = self.restore_attachment(&mut batch.commands);
-        self.loading = None;
-        if releasing
-            || !matches!(self.status, TrackStatus::Failed { .. })
-                && self.preparation_failure().is_none()
-        {
-            self.status = TrackStatus::Released;
-        }
-        self.leave_deck();
-        if let Err(error) = self.release_lane(out) {
-            warn!(%error, "refused attachment waits for lane release room");
-        }
-        returned
-    }
-
     fn settle_parts(
         &mut self,
         batch: &Batch<DeckProtocol>,
@@ -298,6 +280,11 @@ impl PlayerImpl {
         at: SessionFrame,
         out: &mut Outbox<'_>,
     ) {
+        let dependent_applied = self.seat.attaching().is_some_and(|attach| attach.obsolete)
+            && !self.preparation_closed();
+        if self.seat.attached_at().is_none() && !dependent_applied {
+            return;
+        }
         for part in &batch.commands {
             match part {
                 DeckPart::Start { slot, .. } | DeckPart::Chain { to: slot, .. }

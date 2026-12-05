@@ -78,6 +78,16 @@ impl<R: Protocol, M: Protocol> ScopedInbox<R, M> {
         Some(scope.level(id.index, &mut self.scope_answers, &self.answered))
     }
 
+    /// Borrows each scope level, including unused and closing slots.
+    pub fn visit_scopes<F>(&mut self, mut visit: F)
+    where
+        F: FnMut(LevelInbox<'_, M>),
+    {
+        for (index, scope) in (0..).zip(&mut self.scopes) {
+            visit(scope.level(index, &mut self.scope_answers, &self.answered));
+        }
+    }
+
     /// Drains and refuses every At on every level, preserving Next, Deferred and parked batches.
     pub fn refuse_timed(&mut self, root: R::Refusal, scope: M::Refusal)
     where

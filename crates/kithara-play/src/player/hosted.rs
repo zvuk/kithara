@@ -20,6 +20,9 @@ pub trait DeckControl {
 /// and the dispatcher for each pass, and hands it every receipt and event of
 /// its slots.
 pub trait HostedDeck<S>: Send + 'static {
+    /// Whether pending deck work needs the output clock to advance.
+    fn wants_output(&self) -> bool;
+
     /// The worker and typed pools shared by the deck's resource loads.
     fn worker(&self) -> Option<&PlayWorker<S>>;
 

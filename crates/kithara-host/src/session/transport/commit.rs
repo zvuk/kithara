@@ -1,7 +1,7 @@
 use kithara_signal::SessionEpoch;
 use kithara_warp::{BeatGridId, BeatGridRevision, BeatGridStamp};
 
-use crate::api::SessionTransportSnapshot;
+use crate::{api::SessionTransportSnapshot, session::activity::OutputActivity};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
@@ -90,6 +90,8 @@ pub(crate) struct TransportObservation {
     snapshot: Option<SessionTransportSnapshot>,
     #[field(get, copy)]
     session_grid: SessionGridGeneration,
+    #[field(get, copy)]
+    pub(super) activity: Option<OutputActivity>,
 }
 
 impl TransportObservation {
@@ -100,6 +102,7 @@ impl TransportObservation {
         Self {
             snapshot,
             session_grid,
+            activity: None,
         }
     }
 }

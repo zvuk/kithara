@@ -231,19 +231,7 @@ where
         {
             self.target.as_mut().ok_or(PlayError::NotReady)?.chained = false;
             if self.target.is_some_and(|target| !target.playing) {
-                if matches!(
-                    self.active
-                        .get(index)
-                        .ok_or(PlayError::NoActiveSlot)?
-                        .track
-                        .snapshot()
-                        .as_ref()
-                        .status,
-                    PlayingStatus::Paused { .. }
-                ) {
-                    self.target.as_mut().ok_or(PlayError::NotReady)?.stale = None;
-                }
-                return Ok(());
+                return self.recover_paused_withdrawal(index);
             }
             let target = self.target.as_mut().ok_or(PlayError::NotReady)?;
             target.stale = None;
@@ -272,6 +260,19 @@ where
             }
             Ok(())
         }
+    }
+
+    fn recover_paused_withdrawal(&mut self, index: usize) -> Result<(), PlayError> {
+        let active = self.active.get(index).ok_or(PlayError::NoActiveSlot)?;
+        if self.active.is_replacement(index)
+            || matches!(
+                active.track.snapshot().as_ref().status,
+                PlayingStatus::Paused { .. }
+            )
+        {
+            self.target.as_mut().ok_or(PlayError::NotReady)?.stale = None;
+        }
+        Ok(())
     }
 
     pub(in crate::queue) fn enter_target(
@@ -422,11 +423,10 @@ where
 
     fn continuation_rejected(
         &mut self,
-        index: usize,
         reason: &Rejection<PlayError>,
         out: &mut Outbox<'_>,
     ) -> Result<(), PlayError> {
-        if outlives(reason, self.active.is_replacement(index)) {
+        if outlives(reason) {
             Ok(())
         } else {
             self.cancel_target(out).map_err(play_error)
@@ -460,7 +460,7 @@ where
         if continued.is_some() {
             self.target.as_mut().ok_or(PlayError::NotReady)?.continued = None;
             if let Settled::Rejected { reason, .. } = settled {
-                return self.continuation_rejected(index, reason, out);
+                return self.continuation_rejected(reason, out);
             }
         }
         if !applied || !paused || !enters(target, continued) {
@@ -492,8 +492,7 @@ fn enters(target: Target, continued: Option<Continuation>) -> bool {
     continued.is_some() || !target.playing && target.stale.is_some()
 }
 
-/// Whether a paused target outlives the rejection of its continuation; a
-/// refused seat releases the replacement, so it cannot retry.
-fn outlives<R>(reason: &Rejection<R>, replacement: bool) -> bool {
-    matches!(reason, Rejection::Late | Rejection::Stale) && !replacement
+/// Whether a paused target survives a timing rejection of its continuation.
+fn outlives<R>(reason: &Rejection<R>) -> bool {
+    matches!(reason, Rejection::Late | Rejection::Stale)
 }
