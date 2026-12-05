@@ -50,7 +50,11 @@ where
         AudioCodec::AacLc | AudioCodec::AacHe | AudioCodec::AacHeV2
     ) && container == Some(ContainerFormat::Adts)
     {
-        return super::super::adts::build_adts_decoder(source, config);
+        return super::super::adts::build_adts_decoder(
+            source,
+            config,
+            crate::android::AndroidCodec::open_with_config,
+        );
     }
 
     if android_standalone_supports(codec, container) {

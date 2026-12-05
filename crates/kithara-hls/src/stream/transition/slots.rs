@@ -78,6 +78,16 @@ where
         self.publication.load().incoming.as_ref().map(Arc::clone)
     }
 
+    pub(in crate::stream) fn reader_floor(&self, variant: usize, reader: u32) -> Option<u32> {
+        let residents = self.publication.load();
+        std::iter::once(&residents.active)
+            .chain(residents.incoming.as_ref())
+            .filter(|session| session.variant_index() == variant)
+            .filter_map(|s| s.variant().published_reader_segment(s.position()))
+            .chain((residents.active.variant_index() == variant).then_some(reader))
+            .min()
+    }
+
     /// Retain replaced snapshots until readers release them; only writers reclaim.
     fn publish(&self, state: &mut TransitionState<S>, residents: ResidentSessions<S>) {
         let displaced = self.publication.swap(Arc::new(residents));

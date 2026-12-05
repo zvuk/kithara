@@ -1,16 +1,39 @@
-use std::ops::Range;
+use std::{
+    io::{self, Cursor, ErrorKind, Read, Seek, SeekFrom},
+    ops::Range,
+    sync::atomic::{AtomicBool, Ordering},
+    task::Poll,
+};
 
-use kithara_platform::{sync::Arc, time::Duration};
-use kithara_stream::{ByteMap, SegmentDescriptor};
+use kithara_platform::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use kithara_stream::{ByteMap, PendingReason, SegmentDescriptor};
 use kithara_test_utils::kithara;
 
 #[derive(Clone)]
 pub(crate) struct FakeSegmented {
     pub(crate) segments: Arc<Vec<SegmentDescriptor>>,
     init_range: Range<u64>,
+    pub(crate) publishing: Arc<AtomicBool>,
+    pub(crate) publication: Arc<Mutex<(Range<u32>, bool)>>,
 }
 
 impl FakeSegmented {
+    pub(crate) fn new(init_range: Range<u64>, segments: Vec<SegmentDescriptor>) -> Self {
+        let count = u32::try_from(segments.len()).expect("fixture count");
+        Self {
+            segments: Arc::new(segments),
+            init_range,
+            publishing: Arc::default(),
+            publication: Arc::new(Mutex::new((0..count, true))),
+        }
+    }
+    fn retained(&self) -> impl Iterator<Item = &SegmentDescriptor> + Clone {
+        let window = self.publication.lock().0.clone();
+        window.filter_map(|index| self.segments.get(index as usize))
+    }
     /// The same segments described with a playlist duration of `extinf`
     /// each, so the running EXTINF sum drifts from the segments' own times.
     pub(crate) fn with_extinf(self, extinf: Duration) -> Self {
@@ -35,37 +58,50 @@ impl ByteMap for FakeSegmented {
     fn init_segment_range(&self) -> Range<u64> {
         self.init_range.clone()
     }
-
     fn len(&self) -> Option<u64> {
-        self.segments.last().map(|s| s.byte_range.end)
-    }
-
-    fn segment_after_byte(&self, byte_offset: u64) -> Option<SegmentDescriptor> {
-        for desc in self.segments.iter() {
-            if desc.byte_range.start >= byte_offset {
-                return Some(desc.clone());
-            }
+        if !self.publication.lock().1 {
+            return None;
         }
-        None
+        self.segments.last().map(|segment| segment.byte_range.end)
+    }
+    fn segment_after_byte(&self, byte_offset: u64) -> Option<SegmentDescriptor> {
+        self.retained()
+            .find(|desc| desc.byte_range.start >= byte_offset)
+            .cloned()
+    }
+    fn segment_at_byte(&self, byte: u64) -> Option<SegmentDescriptor> {
+        self.retained()
+            .find(|segment| segment.byte_range.contains(&byte))
+            .cloned()
+    }
+    fn poll_segment_at_byte(&self, byte: u64) -> Poll<Option<SegmentDescriptor>> {
+        if self.publishing.load(Ordering::Acquire) {
+            Poll::Pending
+        } else {
+            Poll::Ready(self.segment_at_byte(byte))
+        }
     }
 
     fn segment_at_index(&self, segment_index: u32) -> Option<SegmentDescriptor> {
-        let index = usize::try_from(segment_index).ok()?;
-        self.segments.get(index).cloned()
+        let window = self.publication.lock().0.clone();
+        window
+            .contains(&segment_index)
+            .then(|| self.segments.get(segment_index as usize).cloned())
+            .flatten()
     }
 
     fn segment_at_time(&self, t: Duration) -> Option<SegmentDescriptor> {
-        for desc in self.segments.iter() {
-            let end = desc.decode_time.saturating_add(desc.duration);
-            if t < end {
-                return Some(desc.clone());
-            }
-        }
-        self.segments.last().cloned()
+        let mut segments = self.retained();
+        let last = segments.clone().last();
+        segments
+            .find(|desc| t < desc.decode_time.saturating_add(desc.duration))
+            .or(last)
+            .cloned()
     }
 
     fn segment_count(&self) -> Option<u32> {
-        u32::try_from(self.segments.len()).ok()
+        let publication = self.publication.lock();
+        publication.1.then_some(publication.0.end)
     }
 }
 
@@ -135,13 +171,7 @@ pub(crate) fn build_test_layout(
         byte_cursor = end;
     }
 
-    (
-        blob,
-        FakeSegmented {
-            init_range: 0..init_len,
-            segments: Arc::new(descs),
-        },
-    )
+    (blob, FakeSegmented::new(0..init_len, descs))
 }
 
 #[kithara::fixture]
@@ -159,4 +189,48 @@ pub(crate) fn aac_five() -> (Vec<u8>, FakeSegmented) {
 #[kithara::fixture]
 pub(crate) fn flac_three() -> (Vec<u8>, FakeSegmented) {
     build_test_layout(TestLayoutCodec::Flac, 3)
+}
+
+pub(crate) struct LiveWindowSource {
+    pub(crate) inner: Cursor<Vec<u8>>,
+    pub(crate) layout: Arc<FakeSegmented>,
+    pub(crate) status: Result<PendingReason, ErrorKind>,
+    pub(crate) withdraw_on_read: bool,
+}
+impl Read for LiveWindowSource {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if let Some(first) = self
+            .layout
+            .segment_after_byte(self.layout.init_segment_range().end)
+            && self.inner.position() >= self.layout.init_segment_range().end
+            && self.inner.position() < first.byte_range.start
+        {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                "retired prefix read",
+            ));
+        }
+        let end = self.layout.segment_at_time(Duration::MAX).map_or_else(
+            || self.layout.init_segment_range().end,
+            |segment| segment.byte_range.end,
+        );
+        if self.inner.position() >= end && !self.layout.publication.lock().1 {
+            return Err(match self.status {
+                Ok(reason) => io::Error::new(ErrorKind::Interrupted, reason),
+                Err(kind) => io::Error::new(kind, "live publication failed"),
+            });
+        }
+        let n = self.inner.read(buf)?;
+        if self.inner.position() > self.layout.init_segment_range().end
+            && std::mem::take(&mut self.withdraw_on_read)
+        {
+            *self.layout.publication.lock() = (0..0, false);
+        }
+        Ok(n)
+    }
+}
+impl Seek for LiveWindowSource {
+    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
+        self.inner.seek(from)
+    }
 }

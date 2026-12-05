@@ -21,9 +21,12 @@ where
     /// File the parked read on a fetch it needs bytes from, so the in-flight
     /// command's demand probe escalates it in the downloader queue.
     fn note_fetch_demand(&self, planned: PlannedFetch) {
+        let catalogue = self.segments();
         let state = match planned {
-            PlannedFetch::Init => self.segments.init.as_ref().map(Segment::state),
-            PlannedFetch::Segment(idx) => self.segments.get(idx as usize).map(Segment::state),
+            PlannedFetch::Init => self.resources.init.as_ref().map(Segment::state),
+            PlannedFetch::Segment(idx) => catalogue
+                .segment(idx as usize)
+                .map(|segment| segment.state()),
         };
         if let Some(state) = state {
             state.note_reader_demand();
@@ -91,7 +94,7 @@ where
         while cursor < read_end {
             hang_tick!();
             let Some((seg_idx, seg_off, seg_size)) = self.find_at_offset(cursor) else {
-                break;
+                return self.unmapped_read(cursor..read_end, written);
             };
             let seg_end = seg_off + seg_size;
             let slice_end = read_end.min(seg_end);
@@ -105,8 +108,8 @@ where
                     seg_idx,
                     cursor,
                     size_exact = self
-                        .segments
-                        .get(seg_idx as usize)
+                        .segments()
+                        .segment(seg_idx as usize)
                         .is_some_and(|s| s.size().is_exact()),
                     loaded = self.segment_loaded(seg_idx),
                     "read_at: segment bytes unavailable"
@@ -124,6 +127,13 @@ where
             }
         }
 
+        Ok(Self::wrap(written))
+    }
+
+    fn unmapped_read(&self, range: Range<u64>, written: usize) -> StreamResult<ReadOutcome> {
+        if written == 0 && self.range_has_failed(&range) {
+            return Err(StreamError::Source(HlsError::SegmentUnavailable.into()));
+        }
         Ok(Self::wrap(written))
     }
 

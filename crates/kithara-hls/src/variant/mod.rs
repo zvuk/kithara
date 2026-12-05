@@ -15,8 +15,9 @@ pub(crate) use self::{
     core::{HlsVariant, PlanCtx},
     flow::{plan_queue::PlanRevision, seek::ResolvedSeekProjection},
     io::dispatch::DispatchTokens,
+    map::offsets::PlaylistTail,
     profile::VariantReaderPreparation,
 };
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

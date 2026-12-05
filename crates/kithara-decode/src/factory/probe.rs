@@ -30,8 +30,8 @@ pub(super) fn resolve_codec_container(
 }
 
 /// Position the encoded input at its first audio/container byte.
-pub(crate) fn skip_id3_tags(source: &mut BoxedSource) -> DecodeResult<u64> {
-    let mut offset = 0u64;
+pub(crate) fn skip_id3_tags(source: &mut BoxedSource, origin: u64) -> DecodeResult<u64> {
+    let mut offset = origin;
     loop {
         source.seek(SeekFrom::Start(offset))?;
         let mut prefix = [0; 10];
@@ -101,7 +101,7 @@ pub(crate) fn wav_data_range(source: &mut BoxedSource) -> DecodeResult<std::ops:
 }
 
 pub(super) fn wav_container_end(source: &mut BoxedSource) -> DecodeResult<u64> {
-    let origin = skip_id3_tags(source)?;
+    let origin = skip_id3_tags(source, 0)?;
     let mut header = [0; 12];
     source.read_exact(&mut header)?;
     if &header[..4] != b"RIFF" || &header[8..] != b"WAVE" {
@@ -324,6 +324,28 @@ pub(super) const fn codec_from_container(container: ContainerFormat) -> Option<A
         | ContainerFormat::Ogg
         | ContainerFormat::Caf => None,
     }
+}
+
+#[cfg(any(
+    apple_backend,
+    android_backend,
+    feature = "symphonia",
+    all(test, feature = "android", feature = "symphonia")
+))]
+pub(super) fn audio_specific_config(header: [u8; 7]) -> DecodeResult<[u8; 2]> {
+    let sync = u16::from_be_bytes([header[0], header[1]]);
+    let frequency = (header[2] >> 2) & 0x0f;
+    if sync & 0xfff6 != 0xfff0 || frequency >= 13 {
+        return Err(DecodeError::InvalidData {
+            detail: "invalid ADTS configuration header",
+        });
+    }
+    let object_type = (header[2] >> 6) + 1;
+    let channels = ((header[2] & 1) << 2) | (header[3] >> 6);
+    Ok([
+        (object_type << 3) | (frequency >> 1),
+        (frequency << 7) | (channels << 3),
+    ])
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

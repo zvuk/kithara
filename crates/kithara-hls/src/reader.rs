@@ -297,6 +297,7 @@ mod tests {
 
     fn playlist_state() -> Arc<PlaylistState> {
         Arc::new(PlaylistState::new(vec![VariantState {
+            has_end_list: true,
             codec: Some(AudioCodec::AacLc),
             container: Some(ContainerFormat::Fmp4),
             init_url: None,
@@ -354,7 +355,7 @@ mod tests {
             codec: playlist.variant_codec(0),
             container: playlist.variant_container(0),
         }
-        .into_variant(0, &ctx);
+        .into_variant(0, &ctx, crate::variant::PlaylistTail::Complete);
         let state = Arc::new(AbrState::new(AbrMode::Auto(Some(VariantIndex::new(0)))));
         let cancel = CancelToken::never();
         let peer: Arc<dyn Abr> = Arc::new(Unimock::new((

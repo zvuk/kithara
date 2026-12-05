@@ -11,3 +11,5 @@ pub(crate) use coord::HlsCoord;
 pub(crate) use coord::HlsCoordEnv;
 pub use hls::Hls;
 pub(crate) use session::HlsSession;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod live_tests;

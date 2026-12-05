@@ -14,7 +14,7 @@
 
 # kithara-hls
 
-HLS (HTTP Live Streaming) VOD orchestration: playlist parsing, segment fetching, adaptive-bitrate decisions, cross-codec variant switching, AES-128-CBC decryption, and persistent caching. Implements `kithara_stream::StreamType` for use with `Stream<Hls<S>>`, backed by an application-owned `PoolRegion<S>`.
+HLS (HTTP Live Streaming) orchestration for VOD and live radio: playlist parsing, segment fetching, adaptive-bitrate decisions, cross-codec variant switching, AES-128-CBC decryption, and persistent caching. Implements `kithara_stream::StreamType` for use with `Stream<Hls<S>>`, backed by an application-owned `PoolRegion<S>`.
 
 ## Usage
 
@@ -60,6 +60,15 @@ async fn open_hls(master_playlist_url: Url, downloader: Downloader) -> Result<St
 ```
 
 `HlsConfig<S>` is a [`bon`](https://crates.io/crates/bon) builder. Start with `HlsConfig::for_url(url)`, set the required shared Downloader with `.downloader(downloader)`, asset store with `.store(store)` and its matching region with `.pools(pools)`, then call `.build()`. Both values use the same schema `S`; cloned regions retain one shared hard budget. The same chain accepts key options, cache discriminator, cancel token, and event bus, plus the streaming knobs that do not depend on `S` — `size_probe_method`, `download_batch_size`, `acquire_attempt_budget`, the ephemeral-cache bounds, `event_channel_capacity`, and `look_ahead_bytes` — as setters of their own.
+
+Open media playlists have unknown duration and byte length. Playback waits at
+window boundaries until refreshed segments arrive; only `EXT-X-ENDLIST` closes
+the timeline. Live metadata retention uses `ephemeral_cache_max_media_window`,
+with room for at least one advertised window plus one predecessor for decoder
+preroll. A reader that falls behind that
+bound fails instead of jumping to a new live position. A new source refreshes masters whose cached media playlists
+are incomplete or absent, so live session references are not reused. Masters
+backed by complete cached media playlists retain persistent VOD reuse.
 
 ## Key Types
 

@@ -18,7 +18,7 @@ use crate::{
     HlsEvent, HlsFailure,
     config::HlsConfig,
     handle::StreamPeer,
-    peer::HlsPeer,
+    peer::{HlsPeer, LiveRefresh},
     playlist::{
         KeyStore, MasterPlaylist, MediaPlaylist, ParsedMaster, PlaylistCache, PlaylistState,
         load_variant_playlists, resolve_init_decrypt_ctx, resolve_variant_decrypt_contexts,
@@ -94,7 +94,8 @@ where
             scope,
         );
 
-        let (master, media_playlists) = load_playlists(&stream_peer, &bus, &config).await?;
+        let (master, media_playlists, loaders) =
+            load_playlists(&stream_peer, &bus, &config).await?;
 
         let key_store = KeyStore::with_options(
             stream_peer.peer_handle(),
@@ -144,6 +145,7 @@ where
                 let init_decrypt_ctx = resolve_init_decrypt_ctx(&key_store, mp);
                 let decrypt_contexts = resolve_variant_decrypt_contexts(&key_store, mp);
                 HlsVariant::try_build(&playlist_state)
+                    .playlist(mp)
                     .ctx(&plan_ctx)
                     .decrypt_contexts(&decrypt_contexts)
                     .init_decrypt_ctx(init_decrypt_ctx)
@@ -172,7 +174,8 @@ where
 
         let mut source = HlsSource::new(Arc::clone(&coord), emit, stream_scope);
 
-        hls_peer.activate(coord, evict_rx);
+        let refresh = LiveRefresh::new(loaders, master, key_store, &media_playlists);
+        hls_peer.activate(coord, evict_rx, refresh);
 
         source.set_peer_handle(stream_peer.peer_handle());
         source.set_hls_peer(hls_peer);
@@ -192,7 +195,14 @@ async fn load_playlists<S>(
     stream_peer: &StreamPeer<S>,
     bus: &EventBus,
     config: &HlsConfig<S>,
-) -> Result<(ParsedMaster, Vec<MediaPlaylist>), SourceError>
+) -> Result<
+    (
+        ParsedMaster,
+        Vec<MediaPlaylist>,
+        Vec<crate::playlist::variant_playlist::VariantPlaylist<S>>,
+    ),
+    SourceError,
+>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
@@ -216,7 +226,7 @@ where
         SourceError::from(err)
     })?;
 
-    let media_playlists = load_variant_playlists(
+    let (media_playlists, loaders) = load_variant_playlists(
         &playlist_cache,
         &stream_peer.scope(),
         &config.url,
@@ -229,7 +239,7 @@ where
         SourceError::from(err)
     })?;
 
-    Ok((master, media_playlists))
+    Ok((master, media_playlists, loaders))
 }
 
 fn publish_playlist_error(bus: &EventBus, err: &crate::HlsError) {

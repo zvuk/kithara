@@ -1,4 +1,4 @@
-use std::{num::NonZeroU64, ops::Range};
+use std::ops::Range;
 
 use kithara_bufpool::HasPool;
 use kithara_platform::time::Duration;
@@ -72,7 +72,7 @@ where
         Ok(self.demand_segment_at_offset(self.header_byte_range()?.start))
     }
 
-    /// The plan covers one segment behind the landing regardless of container: a demuxer parks at
+    /// The plan covers one segment behind the landing, bounded by the retained prefix: a demuxer parks at
     /// the packet boundary at or before the landing time, so when the landing is a segment start,
     /// the first packet read begins in the prior segment.
     pub(crate) fn prepare_reader(
@@ -81,34 +81,57 @@ where
         content_time: Duration,
     ) -> StreamResult<VariantReaderPreparation> {
         self.reset_to_full_range();
-        let landing = self.descriptor_at_time(content_time).ok_or_else(|| {
-            StreamError::Source(
-                HlsError::SegmentNotFound(format!(
-                    "reader landing not found: variant={} target_ms={}",
-                    self.variant,
-                    content_time.as_millis()
-                ))
-                .into(),
-            )
-        })?;
-        let landing_byte = landing.byte_range.start;
-        let warmup_start = profile.warmup().max_bytes().map_or(landing_byte, |bytes| {
-            landing_byte.saturating_sub(bytes.get())
-        });
-        let landing_segment = landing.segment_index;
-        let forward_segment = self.demand_segment_at_offset(warmup_start).ok_or_else(|| {
-            StreamError::Source(
-                HlsError::SegmentNotFound(format!(
-                    "reader warmup not mapped: variant={} byte={warmup_start}",
-                    self.variant
-                ))
-                .into(),
-            )
-        })?;
+        let (landing, first_segment, warmup_start, forward_segment, header_segment) =
+            self.layout.published(|| {
+                let landing = self.descriptor_at_time(content_time).ok_or_else(|| {
+                    StreamError::Source(
+                        HlsError::SegmentNotFound(format!(
+                            "reader landing not found: variant={} target_ms={}",
+                            self.variant,
+                            content_time.as_millis()
+                        ))
+                        .into(),
+                    )
+                })?;
+                let landing_byte = landing.byte_range.start;
+                let first_segment = self.segments().first_segment();
+                let first_byte = self.segment_byte_offset(first_segment).ok_or_else(|| {
+                    StreamError::Source(
+                        HlsError::SegmentNotFound("retained reader prefix is unmapped".into())
+                            .into(),
+                    )
+                })?;
+                let warmup_start = profile
+                    .warmup()
+                    .max_bytes()
+                    .map_or(landing_byte, |bytes| {
+                        landing_byte.saturating_sub(bytes.get())
+                    })
+                    .max(first_byte);
+                let forward_segment =
+                    self.demand_segment_at_offset(warmup_start).ok_or_else(|| {
+                        StreamError::Source(
+                            HlsError::SegmentNotFound(format!(
+                                "reader warmup not mapped: variant={} byte={warmup_start}",
+                                self.variant
+                            ))
+                            .into(),
+                        )
+                    })?;
 
+                let header_segment = self.header_segment(profile.input())?;
+                Ok::<_, StreamError>((
+                    landing,
+                    first_segment,
+                    warmup_start,
+                    forward_segment,
+                    header_segment,
+                ))
+            })?;
+        let landing_byte = landing.byte_range.start;
+        let landing_segment = landing.segment_index;
         self.set_prefetch_anchor(warmup_start);
-        let tail_start = forward_segment.saturating_sub(1);
-        let header_segment = self.header_segment(profile.input())?;
+        let tail_start = forward_segment.saturating_sub(1).max(first_segment);
         self.set_segment_aware_seek_tail(tail_start);
         if !self.queue_matches_plan(tail_start)
             || header_segment.is_some_and(|seg| !self.segment_loaded(seg))
@@ -136,7 +159,7 @@ where
             landing_segment,
             first_segment: forward_segment,
             read_ahead: profile.read_ahead_bytes().get(),
-            warmup: profile.warmup().max_bytes().map_or(0, NonZeroU64::get),
+            warmup: landing_byte.saturating_sub(warmup_start),
             input: profile.input(),
         })
     }

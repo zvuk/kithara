@@ -21,7 +21,7 @@ pub(super) fn build_wave_decoder(
         impl HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
     >,
 ) -> DecodeResult<Box<dyn Decoder>> {
-    let audio_start = skip_id3_tags(&mut source)?;
+    let audio_start = skip_id3_tags(&mut source, 0)?;
     let (_, block_align) = sniff_wav_format(&mut source)?;
     source.seek(SeekFrom::Start(0))?;
     let demuxer = open_reader(source, &mut config, Some(block_align), |mut stream| {

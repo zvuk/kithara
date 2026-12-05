@@ -4,8 +4,7 @@ use std::{
 };
 
 /// Single-writer seqlock version counter: even = stable, odd = write in progress. The
-/// produce-core SET path is the only body writer; off-RT readers (settle) and on-core
-/// readers retry on a torn snapshot.
+/// body writers serialize through the layout metadata lock; readers retry torn snapshots.
 struct SeqVersion {
     version: AtomicU32,
 }
@@ -44,7 +43,7 @@ impl SeqVersion {
 
 /// A generation-tagged seqlock cell holding `{segment, anchor}` plus a
 /// present/absent generation. The body (`segment`/`anchor`) is written only by
-/// the on-core SET path (single writer); `active` is the present generation
+/// serialized layout metadata path; `active` is the present generation
 /// (0 = `None`), which off-RT consumers may CAS to 0. Reads are lock-free and
 /// allocation-free on both produce-core and off-RT threads.
 pub(in crate::variant) struct SeqAnchorCell {
@@ -52,7 +51,7 @@ pub(in crate::variant) struct SeqAnchorCell {
     /// Present generation: 0 = absent, otherwise the current monotonic generation.
     active: AtomicU64,
     anchor: AtomicU64,
-    /// Monotonic generation source. Bumped only by the on-core SET path.
+    /// Monotonic generation source for serialized base writes.
     next_gen: AtomicU64,
     seq: SeqVersion,
 }
@@ -110,6 +109,24 @@ impl SeqAnchorCell {
         }
     }
 
+    /// Rebase under the same writer serialization as SET, preserving concurrent clears.
+    fn rebase(&self, entry: AnchorEntry) {
+        if self.active.load(Ordering::Acquire) != entry.generation {
+            return;
+        }
+        let generation = self.next_gen();
+        self.seq.begin();
+        self.segment.store(entry.segment, Ordering::Relaxed);
+        self.anchor.store(entry.anchor, Ordering::Relaxed);
+        let _ = self.active.compare_exchange(
+            entry.generation,
+            generation,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+        self.seq.end();
+    }
+
     /// Wraps around 2^64 generations, treated as practically unreachable; 0 stays reserved to mean
     /// absent.
     fn next_gen(&self) -> u64 {
@@ -126,7 +143,7 @@ impl SeqAnchorCell {
         }
     }
 
-    /// On-core single-writer publish. Hides the demand (`active = 0`) for the
+    /// Serialized base publish. Hides the demand (`active = 0`) for the
     /// duration of the body write so a racing off-RT reader never pairs a fresh
     /// generation with a half-written body.
     pub(in crate::variant) fn set(&self, segment: u32, anchor: u64) {
@@ -140,8 +157,8 @@ impl SeqAnchorCell {
     }
 }
 
-/// Lock-free, allocation-free seek-alias snapshot. The base `{segment, anchor}`
-/// is a single-writer [`SeqAnchorCell`] (on-core SET/CLEAR); `exact_anchor` is
+/// Lock-free, allocation-free seek-alias snapshot. Layout metadata publication
+/// serializes base writes to [`SeqAnchorCell`]; `exact_anchor` is
 /// resolved off-RT and tagged with the base generation it belongs to, so a
 /// stale resolver can never attach an exact anchor to a newer alias base.
 pub(in crate::variant) struct AtomicSeekAlias {
@@ -228,7 +245,15 @@ impl AtomicSeekAlias {
         self.exact_gen.store(base.generation, Ordering::Release);
     }
 
-    /// On-core single-writer publish of a fresh base; clears any prior exact
+    pub(in crate::variant) fn rebase(&self, alias: AliasSnapshot) {
+        self.base.rebase(AnchorEntry {
+            segment: alias.segment,
+            anchor: alias.anchor,
+            generation: alias.generation,
+        });
+    }
+
+    /// Publish under layout metadata serialization; clears any prior exact
     /// anchor before the new generation goes live.
     pub(in crate::variant) fn set(&self, anchor: u64, segment: u32) {
         self.exact_gen.store(0, Ordering::Release);
@@ -265,5 +290,37 @@ impl AtomicOptU64 {
     pub(in crate::variant) fn store(&self, value: Option<u64>) {
         self.value
             .store(value.unwrap_or(Self::NONE_VALUE), Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara_test_utils::kithara;
+
+    use super::*;
+
+    #[kithara::test]
+    fn alias_rebase_preserves_clears_and_rejects_stale_generations() {
+        let alias = AtomicSeekAlias::new();
+        alias.set(100, 2);
+        alias.resolve(2, 100, 900);
+        let mut previous = alias.load().expect("alias");
+        previous.anchor = 132;
+        previous.segment = 3;
+        alias.rebase(previous);
+        let current = alias.load().expect("rebased alias");
+        assert_eq!(
+            (current.segment, current.anchor, current.exact_anchor),
+            (3, 132, None)
+        );
+        assert_ne!(current.generation, previous.generation);
+        assert!(!alias.clear_if_generation(previous.generation));
+        alias.clear();
+        alias.rebase(current);
+        assert!(alias.load().is_none());
+        alias.set(700, 7);
+        alias.rebase(current);
+        let current = alias.load().expect("new seek survives stale rebase");
+        assert_eq!((current.segment, current.anchor), (7, 700));
     }
 }

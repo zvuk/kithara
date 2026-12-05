@@ -4,7 +4,9 @@ use std::{
 };
 
 use kithara_bufpool::ByteBuffer;
-use kithara_stream::{ByteMap, PendingReason, StreamPending, StreamReadError, VariantChangeError};
+use kithara_stream::{
+    ByteMap, NotReadyCause, PendingReason, StreamPending, StreamReadError, VariantChangeError,
+};
 use kithara_test_utils::kithara;
 
 use crate::{
@@ -37,6 +39,15 @@ fn seek_input(source: &mut BoxedSource, position: u64) -> DecodeResult<FillStatu
             }
             Err(error.into())
         }
+    }
+}
+
+pub(super) fn read_publication_boundary(source: &mut BoxedSource) -> DecodeResult<PendingReason> {
+    // The next segment fill seeks to its descriptor and rereads this readiness byte.
+    match source.try_read(&mut [0]).map_err(map_stream_err)? {
+        InputReadOutcome::Pending(reason) => Ok(reason),
+        InputReadOutcome::Bytes(_) => Ok(PendingReason::Retry),
+        InputReadOutcome::Eof => Ok(PendingReason::NotReady(NotReadyCause::SourcePending)),
     }
 }
 

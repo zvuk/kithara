@@ -43,12 +43,10 @@ where
     /// Build a decoder from a `(demuxer, codec)` pair and its runtime wiring.
     pub(crate) fn new(demuxer: D, codec: C, runtime: DecoderRuntime<S>) -> Self {
         let spec = codec.spec();
-        let duration = demuxer.duration();
         Self {
             demuxer,
             codec,
             spec,
-            duration,
             origin: PcmOriginState::Observing(None),
             pools: runtime.pools,
             output: None,
@@ -190,15 +188,13 @@ where
             let needs_eof_drain = self
                 .codec
                 .needs_eof_drain(self.demuxer.track_info().sample_rate);
-            let mut packet = crate::demuxer::PacketMetadata {
-                segment_index: self.demuxer.current_segment_index(),
-                variant_index: self.demuxer.current_variant_index(),
-                source_bytes: 0,
-            };
+            let mut packet = crate::demuxer::PacketMetadata::default();
             let frame = if self.codec.has_output() {
                 None
             } else {
-                Some(match self.demuxer.next_frame_prepared()? {
+                let (outcome, metadata) = self.demuxer.next_packet_prepared()?;
+                packet = metadata;
+                Some(match outcome {
                     DemuxOutcome::Frame(frame) => frame,
                     DemuxOutcome::Pending(reason) => {
                         kithara::probe_event!(
@@ -390,14 +386,6 @@ where
     C: FrameCodec,
     S: HasPool<f32> + Send + Sync + 'static,
 {
-    fn duration(&self) -> Option<crate::DecoderDuration> {
-        self.duration
-    }
-
-    fn media_origin(&self) -> Option<Duration> {
-        self.source_media_origin()
-    }
-
     fn initial_pcm_origin(&self) -> Option<PcmOrigin> {
         match self.origin {
             PcmOriginState::Captured(origin) => Some(origin),
@@ -567,10 +555,15 @@ where
     }
 
     delegate::delegate! {
+        to self {
+            #[call(source_media_origin)]
+            fn media_origin(&self) -> Option<Duration>;
+        }
         to self.codec {
             fn track_info(&self) -> crate::DecoderTrackInfo;
         }
         to self.demuxer {
+            fn duration(&self) -> Option<crate::DecoderDuration>;
             fn input_state(&self) -> InputState;
             fn release_input(&mut self) -> InputState;
         }

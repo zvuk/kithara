@@ -1,4 +1,7 @@
-use std::io::{self, Error as IoError, ErrorKind, Read};
+use std::{
+    io::{self, Error as IoError, ErrorKind, Read},
+    task::Poll,
+};
 
 use kithara_platform::time::Duration;
 use kithara_storage::WaitOutcome;
@@ -7,7 +10,9 @@ use kithara_test_utils::kithara;
 use super::{
     Stream, StreamPending, StreamReadError, StreamReadOutcome, StreamType, VariantChangeError,
 };
-use crate::{NotReadyCause, PendingReason, ReadOutcome, Source, SourceError, StreamError, consts};
+use crate::{
+    ByteMap, NotReadyCause, PendingReason, ReadOutcome, Source, SourceError, StreamError, consts,
+};
 
 /// Per-probe wait policy threaded into [`Stream::try_read_with`]. Internal
 /// plumbing, NOT a public knob — it selects the `Source::wait_range` timeout
@@ -23,6 +28,25 @@ pub(super) enum WaitMode {
 }
 
 impl WaitMode {
+    fn unit_end(self, map: Option<&dyn ByteMap>, pos: u64) -> Poll<Option<u64>> {
+        let Some(map) = map else {
+            return Poll::Ready(None);
+        };
+        let init = map.init_segment_range();
+        if init.contains(&pos) {
+            return Poll::Ready(Some(init.end));
+        }
+        match self {
+            Self::Probe => map
+                .poll_segment_at_byte(pos)
+                .map(|segment| segment.map(|segment| segment.byte_range.end)),
+            Self::Block => Poll::Ready(
+                map.segment_at_byte(pos)
+                    .map(|segment| segment.byte_range.end),
+            ),
+        }
+    }
+
     const fn timeout(self, probe: Duration) -> Option<Duration> {
         match self {
             Self::Probe => Some(probe),
@@ -75,18 +99,9 @@ impl<T: StreamType> Stream<T> {
         loop {
             let pos = self.source.position();
             let requested_end = pos.saturating_add(buf.len() as u64);
-            let unit_end = if self.source.peer_wake().is_some() {
-                self.source.byte_map().and_then(|map| {
-                    let init = map.init_segment_range();
-                    if init.contains(&pos) {
-                        Some(init.end)
-                    } else {
-                        map.segment_at_byte(pos)
-                            .map(|segment| segment.byte_range.end)
-                    }
-                })
-            } else {
-                None
+            let map = self.source.peer_wake().and_then(|_| self.source.byte_map());
+            let Poll::Ready(unit_end) = wait.unit_end(map.as_deref(), pos) else {
+                return Ok(StreamReadOutcome::Pending(PendingReason::Retry));
             };
             let range = pos..unit_end.map_or(requested_end, |end| end.min(requested_end));
             let read_len = usize::try_from(range.end.saturating_sub(pos))

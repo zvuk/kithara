@@ -89,7 +89,9 @@ where
     fn exact_byte_position_ready(&self, byte: u64) -> bool {
         self.layout
             .try_published(|| {
-                let ready = if self.init_descriptor_at(byte).is_some() {
+                let ready = if self.range_has_failed(&(byte..byte.saturating_add(1))) {
+                    true
+                } else if self.init_descriptor_at(byte).is_some() {
                     self.exact_init_complete()
                 } else if self.sizes_complete() && self.exact_init_complete() {
                     true
@@ -103,7 +105,7 @@ where
     }
 
     fn exact_init_complete(&self) -> bool {
-        self.segments
+        self.resources
             .init
             .as_ref()
             .is_none_or(|init| init.size().is_exact())
@@ -111,7 +113,7 @@ where
 
     fn exact_prefix_complete_now(&self, segment: u32) -> bool {
         if self
-            .segments
+            .resources
             .init
             .as_ref()
             .is_some_and(|init| !init.size().is_exact())
@@ -120,12 +122,13 @@ where
         }
         let Some(end) = usize::try_from(segment)
             .ok()
-            .map(|idx| idx.min(self.segments.len().saturating_sub(1)))
+            .map(|idx| idx.min(self.segments().segment_end().saturating_sub(1) as usize))
         else {
             return false;
         };
-        self.segments
-            .get(..=end)
+        let catalogue = self.segments();
+        catalogue
+            .segment_range(catalogue.first_segment() as usize..end + 1)
             .is_some_and(|prefix| prefix.iter().all(|segment| segment.size().is_exact()))
     }
 
@@ -167,25 +170,25 @@ where
             self.request_exact_prefix_through(segment);
             return;
         }
-        let last = self.num_segments().saturating_sub(1);
-        if last > 0 || !self.segments.is_empty() {
+        let last = self.segment_end().saturating_sub(1);
+        if last > 0 || !self.segments().is_empty() {
             self.request_exact_prefix_through(last);
         }
     }
 
     fn request_exact_prefix_through(&self, segment: u32) {
         if self
-            .segments
+            .resources
             .init
             .as_ref()
             .is_some_and(|init| !init.size().is_exact())
         {
             self.request_exact_size(SizeDemand::Init);
         }
-        let last = segment.min(self.num_segments().saturating_sub(1));
-        for idx in (0..=last).filter(|idx| {
-            self.segments
-                .get(*idx as usize)
+        let last = segment.min(self.segment_end().saturating_sub(1));
+        for idx in (self.segments().first_segment()..=last).filter(|idx| {
+            self.segments()
+                .segment(*idx as usize)
                 .is_some_and(|segment| !segment.size().is_exact())
         }) {
             self.request_exact_size(SizeDemand::Segment(idx));
@@ -193,9 +196,10 @@ where
     }
 
     fn request_exact_size(&self, demand: SizeDemand) {
+        let catalogue = self.segments();
         let segment = match demand {
-            SizeDemand::Init => self.segments.init.as_ref(),
-            SizeDemand::Segment(index) => self.segments.get(index as usize),
+            SizeDemand::Init => self.resources.init.as_ref(),
+            SizeDemand::Segment(index) => catalogue.segment(index as usize).map(AsRef::as_ref),
         };
         let Some(segment) = segment.filter(|segment| !segment.size().is_exact()) else {
             return;
@@ -286,7 +290,7 @@ mod tests {
             codec: None,
             container: None,
         }
-        .into_variant(0, &ctx);
+        .into_variant(0, &ctx, crate::variant::PlaylistTail::Complete);
 
         assert!(variant.size_probe_allowed(demand));
         assert!(variant.apply_resolved_size(demand, 100));

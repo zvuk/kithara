@@ -25,7 +25,7 @@ apple-fused-src = ["kithara/apple-fused-src", "kithara-integration-tests/apple-f
 kithara = { workspace = true, default-features = false, features = ["test", "usdt", "audio", "decode", "file", "hls", "mock", "offline", "resample-rubato", "resampler", "signal", "stream", "tokio-net", "tokio-rt-multi-thread"] }
 kithara-integration-tests = { workspace = true, default-features = false, features = ["audio", "cochlea"] }
 kithara-test-fixtures = { workspace = true, default-features = false, features = ["encoded", "packaged", "signal", "wav"] }
-kithara-test-utils = { workspace = true, features = ["test", "usdt", "hang", "mock", "temp-dir"] }
+kithara-test-utils = { workspace = true, features = ["test", "usdt", "hang", "mock", "temp-dir", "http-server"] }
 
 derive_more = { workspace = true }
 num-traits = { workspace = true }
