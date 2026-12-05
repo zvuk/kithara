@@ -282,7 +282,10 @@ impl<R: Seek> Seek for ReadSeekAdapter<R> {
             .ok_or_else(|| {
                 io::Error::new(io::ErrorKind::InvalidInput, "seek outside source origin")
             })?;
-            SeekFrom::Start(target)
+            match pos {
+                SeekFrom::Current(_) => pos,
+                _ => SeekFrom::Start(target),
+            }
         };
         let new_pos = self.inner.seek(physical_seek)?;
         if !matches!(pos, SeekFrom::Current(0)) {
@@ -333,6 +336,14 @@ mod tests {
         assert_eq!(adapter.inner.position(), 8);
         assert_eq!(adapter.byte_pos_handle().load(Ordering::Acquire), 8);
         assert_eq!(adapter.stream_position().expect("logical position"), 0);
+        for (delta, physical) in [(0, 12), (1, 13), (-1, 11)] {
+            adapter.inner.set_position(12);
+            let actual = adapter
+                .seek(SeekFrom::Current(delta))
+                .expect("relative seek");
+            assert_eq!(actual, physical - 8);
+            assert_eq!(adapter.inner.position(), physical);
+        }
     }
 
     struct PrefixErrorSource {

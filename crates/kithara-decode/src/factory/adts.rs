@@ -241,10 +241,15 @@ impl AdtsFraming {
     fn position_for_seek(&mut self, required_ts: Timestamp) -> Result<()> {
         if let Some((map, origin)) = &self.segment_source {
             let base = self.tracks[0].time_base.ok_or(Self::OUT_OF_RANGE)?;
-            let time = base
-                .calc_time(required_ts)
-                .and_then(crate::symphonia::track::time_to_duration)
+            let next = required_ts
+                .checked_add(Duration::from(1_u64))
                 .ok_or(Self::OUT_OF_RANGE)?;
+            let upper = base.calc_time(next).ok_or(Self::OUT_OF_RANGE)?;
+            // Fractional upper edges round into this bin; exact edges exclude a nanosecond.
+            let exact_edge = base.calc_timestamp(upper) == Some(next);
+            let time = crate::symphonia::track::time_to_duration(upper)
+                .ok_or(Self::OUT_OF_RANGE)?
+                .saturating_sub(WallDuration::from_nanos(u64::from(exact_edge)));
             let segment = map
                 .segment_at_time(time)
                 .filter(|segment| segment.byte_range.end > *origin)
@@ -507,33 +512,40 @@ mod tests {
     }
     #[cfg(feature = "symphonia")]
     #[kithara::test(native)]
-    #[case::native_original(0, false, true, Duration::ZERO, false)]
-    #[case::native_retained(1, false, true, Duration::ZERO, false)]
-    #[case::software_original(0, true, true, Duration::ZERO, false)]
-    #[case::software_retained(1, true, true, Duration::ZERO, false)]
-    #[case::unmapped_original(0, true, false, Duration::ZERO, false)]
-    #[case::unmapped_retained(1, true, false, Duration::ZERO, false)]
-    #[case::long_origin(0, false, true, Duration::from_secs(120), false)]
-    #[case::endlist(0, false, true, Duration::from_secs(120), true)]
-    #[case::fractional_origin(0, false, true, Duration::from_secs(120) + Duration::from_nanos(1), false)]
-    #[case::reopened_origin(0, false, true, Duration::from_secs(2), false)]
+    #[case::native_original(0, false, true, Duration::ZERO, false, 32_000)]
+    #[case::native_retained(1, false, true, Duration::ZERO, false, 32_000)]
+    #[case::software_original(0, true, true, Duration::ZERO, false, 32_000)]
+    #[case::software_retained(1, true, true, Duration::ZERO, false, 32_000)]
+    #[case::unmapped_original(0, true, false, Duration::ZERO, false, 32_000)]
+    #[case::unmapped_retained(1, true, false, Duration::ZERO, false, 32_000)]
+    #[case::long_origin(0, false, true, Duration::from_secs(120), false, 32_000)]
+    #[case::endlist(0, false, true, Duration::from_secs(120), true, 32_000)]
+    #[case::fractional_origin(0, false, true, Duration::from_secs(120) + Duration::from_nanos(1), false, 32_000)]
+    #[case::reopened_origin(0, false, true, Duration::from_secs(2), false, 32_000)]
+    #[case::fractional_44k1(1, false, true, Duration::from_nanos(1_973_696_000), false, 44_100)]
+    #[case::bin_edge_44k1(1, true, true, Duration::from_nanos(1_973_696_144), false, 44_100)]
     fn live_adts_backward_seek_anchors_in_the_current_window(
         #[case] opened: u32,
         #[case] software: bool,
         #[case] mapped: bool,
         #[case] start: Duration,
         #[case] complete: bool,
+        #[case] rate: u32,
     ) {
         use kithara_stream::{PendingReason, ReaderControl, SegmentDescriptor};
 
         use crate::fmp4::test_layout::{FakeSegmented, LiveWindowSource};
+        let at = |n: u32| start + Duration::from_secs_f64(f64::from(n) * 1024.0 / f64::from(rate));
+        let tolerance = Duration::from_nanos(if rate == 44_100 { 22_676 } else { 2 });
+        let config_byte = if rate == 44_100 { 0x50 } else { 0x54 };
+        let priming = CodecPriming::default();
         let tag = b"ID3\x03\0\0\0\0\0\x08\xff\xf1P\x80\x01\x1f\xfc\0";
         let span = u64::try_from(tag.len() + 8).expect("segment span");
         let bytes = (0..4_u8)
             .flat_map(|index| {
                 tag.iter()
                     .copied()
-                    .chain([0xff, 0xf1, 0x54, 0x80, 1, 0x1f, 0xfc, index])
+                    .chain([0xff, 0xf1, config_byte, 0x80, 1, 0x1f, 0xfc, index])
             })
             .collect();
         let segments = (0..4_u32)
@@ -542,39 +554,33 @@ mod tests {
                     .segment_index(index)
                     .variant_index(0)
                     .byte_range(u64::from(index) * span..u64::from(index + 1) * span)
-                    .decode_time(start + Duration::from_millis(u64::from(index) * 32))
-                    .duration(Duration::from_millis(32))
+                    .decode_time(at(index))
+                    .duration(at(1) - at(0))
                     .build()
             })
             .collect();
         let layout = Arc::new(FakeSegmented::new(0..0, segments));
-        *layout.publication.lock() = (opened..4, complete);
+        *layout.publication.lock() = (0..4, complete || !mapped);
         let mut cursor = Cursor::new(bytes);
         cursor.set_position(layout.segments[opened as usize].byte_range.start);
-        let source: BoxedSource = if mapped {
-            Box::new(LiveWindowSource {
-                inner: cursor,
-                layout: layout.clone(),
-                status: Ok(PendingReason::Retry),
-                withdraw_on_read: false,
-            })
-        } else {
-            Box::new(cursor)
-        };
+        let source: BoxedSource = Box::new(LiveWindowSource {
+            inner: cursor,
+            layout: layout.clone(),
+            status: Ok(PendingReason::Retry),
+            withdraw_on_read: false,
+        });
         let length = Arc::new(AtomicU64::new(if complete { span * 4 } else { 0 }));
         let mut demuxer = if software {
-            SymphoniaDemuxer::open_file(
-                source,
-                crate::symphonia::FileOpen {
-                    byte_len_handle: mapped.then_some(length),
-                    byte_map: mapped.then(|| layout.clone() as Arc<dyn ByteMap>),
-                    container: Some(kithara_stream::ContainerFormat::Adts),
-                    hint: None,
-                    control: ReaderControl::new(None),
-                },
-            )
-            .expect("software ADTS")
-            .0
+            let open = crate::symphonia::FileOpen {
+                byte_len_handle: mapped.then_some(length),
+                byte_map: mapped.then(|| layout.clone() as Arc<dyn ByteMap>),
+                container: Some(kithara_stream::ContainerFormat::Adts),
+                hint: None,
+                control: ReaderControl::new(None),
+            };
+            SymphoniaDemuxer::open_file(source, open)
+                .expect("software ADTS")
+                .0
         } else {
             let mut config: DecoderConfig<NoResamplerBackend, TestPools> =
                 DecoderConfig::builder().pools(pools()).build();
@@ -586,45 +592,35 @@ mod tests {
             for index in opened..4 {
                 assert_eq!(next_adts_frame(&mut demuxer).data, [index.to_le_bytes()[0]]);
             }
-            assert_matches!(
-                demuxer.next_frame().expect("finite extent"),
-                DemuxOutcome::Eof
-            );
+            let tail = demuxer.next_frame().expect("finite extent");
+            assert_matches!(tail, DemuxOutcome::Eof);
             demuxer
-                .seek(Duration::ZERO, CodecPriming::default())
+                .seek(Duration::ZERO, priming)
                 .expect("rewind retained origin");
-            assert_eq!(
-                next_adts_frame(&mut demuxer).data,
-                [opened.to_le_bytes()[0]]
-            );
+            let frame = next_adts_frame(&mut demuxer);
+            assert_eq!(frame.data, [opened.to_le_bytes()[0]]);
             return;
         }
-        let origin = start + Duration::from_millis(u64::from(opened) * 32);
-        assert!(next_adts_frame(&mut demuxer).pts.abs_diff(origin) < Duration::from_nanos(2));
+        let origin = at(opened);
+        assert!(next_adts_frame(&mut demuxer).pts.abs_diff(origin) < tolerance);
         let next = next_adts_frame(&mut demuxer).pts;
-        assert!(next.abs_diff(origin + Duration::from_millis(32)) < Duration::from_nanos(2));
+        assert!(next.abs_diff(at(opened + 1)) < tolerance);
         if complete {
             assert_matches!(demuxer.duration(), Some(crate::DecoderDuration::RawLength(end)) if end > origin);
         } else {
             assert_eq!(demuxer.duration(), None);
         }
+        let landed = demuxer.seek(origin, priming).expect("seek origin");
+        assert_matches!(landed, DemuxSeekOutcome::Landed { .. });
         for first in opened + 1..3 {
-            demuxer
-                .seek(start + Duration::from_millis(96), CodecPriming::default())
-                .expect("seek tail");
-            assert_matches!(
-                demuxer.next_frame().expect("tail packet"),
-                DemuxOutcome::Frame(_)
-            );
+            demuxer.seek(at(3), priming).expect("seek tail");
+            next_adts_frame(&mut demuxer);
             *layout.publication.lock() = (first..4, complete);
-            let head = start + Duration::from_millis(u64::from(first) * 32);
-            assert!(
-                demuxer
-                    .seek(head - Duration::from_millis(1), CodecPriming::default())
-                    .is_err()
-            );
-            assert_matches!(demuxer.seek_with_wait(head, CodecPriming::default(), crate::PrepareWait::Wait).expect("seek retained head"), DemuxSeekOutcome::Landed { landed_at, .. } if landed_at.abs_diff(head) < Duration::from_nanos(2));
-            assert_matches!(demuxer.next_frame().expect("head packet"), DemuxOutcome::Frame(frame) if frame.pts.abs_diff(head) < Duration::from_nanos(2) && frame.data == [first.to_le_bytes()[0]]);
+            let head = at(first);
+            let before = head - Duration::from_millis(1);
+            assert!(demuxer.seek(before, priming).is_err());
+            assert_matches!(demuxer.seek_with_wait(head, priming, crate::PrepareWait::Wait).expect("seek retained head"), DemuxSeekOutcome::Landed { landed_at, .. } if landed_at.abs_diff(head) < tolerance);
+            assert_matches!(demuxer.next_frame().expect("head packet"), DemuxOutcome::Frame(frame) if frame.pts.abs_diff(head) < tolerance && frame.data == [first.to_le_bytes()[0]]);
         }
     }
 }
