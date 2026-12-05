@@ -74,11 +74,10 @@ fn receiver_receipt(mixer: &mut mock::MixerRig, wanted: Seq) -> Receipt<DeckProt
     }
 }
 
-async fn opened_pair() -> (Rig, mock::MixerRig, Track, Track) {
+async fn opened_pair(config: DeckMixerConfig) -> (Rig, mock::MixerRig, Track, Track) {
     let mut source = rig();
     let shape = StreamShape::new(NonZeroU32::new(64).expect("quantum"), mock::SAMPLE_RATE);
-    let mut mixer =
-        mock::MixerRig::new(DeckMixerConfig::default(), shape, &pools()).expect("real renderer");
+    let mut mixer = mock::MixerRig::new(config, shape, &pools()).expect("real renderer");
     let mut predecessor = track(A);
     let mut selected = track(A);
     selected.seat = Seat::Unseated;
@@ -100,7 +99,8 @@ async fn opened_pair() -> (Rig, mock::MixerRig, Track, Track) {
 
 #[kithara::test(native, tokio)]
 async fn a_rejected_timed_seat_keeps_its_prepared_source_and_pending_start() {
-    let (mut source, mut mixer, mut predecessor, mut selected) = opened_pair().await;
+    let (mut source, mut mixer, mut predecessor, mut selected) =
+        opened_pair(DeckMixerConfig::default()).await;
     let mut pcm = [[0.0; 64]; 2];
     let seat = with_mixer(&mut mixer, &mut source.dispatcher, frame(64), |out| {
         selected.apply(TrackCommand::Play { at: When::Next }, out)?;
@@ -163,7 +163,8 @@ async fn a_rejected_timed_seat_keeps_its_prepared_source_and_pending_start() {
 
 #[kithara::test(native, tokio)]
 async fn a_rejected_replacement_clears_queued_transport_before_reseating() {
-    let (mut source, mut mixer, mut predecessor, mut selected) = opened_pair().await;
+    let (mut source, mut mixer, mut predecessor, mut selected) =
+        opened_pair(DeckMixerConfig::default()).await;
     let seat = with_mixer(&mut mixer, &mut source.dispatcher, frame(64), |out| {
         let seat = selected.apply(
             TrackCommand::Seat {
@@ -245,7 +246,8 @@ async fn a_rejected_replacement_clears_queued_transport_before_reseating() {
 
 #[kithara::test(native, tokio)]
 async fn a_rejected_replacement_clears_adoptions_while_its_source_is_unready() {
-    let (mut source, mut mixer, _predecessor, mut selected) = opened_pair().await;
+    let (mut source, mut mixer, _predecessor, mut selected) =
+        opened_pair(DeckMixerConfig::default()).await;
     let (sender, _inbox) = lane();
     replace_lane_sender(&mut selected.lane, sender);
     let seat = with_mixer(&mut mixer, &mut source.dispatcher, frame(64), |out| {
@@ -297,6 +299,65 @@ async fn a_rejected_replacement_clears_adoptions_while_its_source_is_unready() {
     assert!(!selected.repeat);
     assert_eq!(selected.status(), TrackStatus::Loading);
     assert!(!selected.source_closed());
+}
+
+#[kithara::test(native, tokio)]
+async fn a_stop_receipt_cannot_settle_an_unlanded_replacement() {
+    let mut declick = DeckMixerConfig::default().declick();
+    declick.smooth_seconds = 0.0;
+    let config = DeckMixerConfig::builder().declick(declick).build();
+    let (mut source, mut mixer, mut predecessor, mut selected) = opened_pair(config).await;
+    with_mixer(&mut mixer, &mut source.dispatcher, frame(64), |out| {
+        predecessor.apply(TrackCommand::Play { at: When::Next }, out)
+    })
+    .expect("the predecessor starts");
+    let mut pcm = [[0.0; 64]; 2];
+    let [left, right] = &mut pcm;
+    mixer.block(frame(64), [left, right]).expect("old audio");
+    settle_receivers(
+        &mut mixer,
+        &mut source,
+        frame(128),
+        &mut [&mut predecessor, &mut selected],
+    );
+    assert!(mixer.ends.snapshot.read().slots[A.index()].position > 0.0);
+    assert_eq!(selected.position, Position::ZERO);
+    let (seat, stop) = with_mixer(&mut mixer, &mut source.dispatcher, frame(128), |out| {
+        let seat = selected.apply(
+            TrackCommand::Seat {
+                slot: A,
+                at: When::At(frame(256)),
+            },
+            out,
+        )?;
+        let stop = selected.apply(TrackCommand::Pause { at: When::Next }, out)?;
+        Ok::<_, PlayError>((seat.expect("seat sequence"), stop.expect("stop sequence")))
+    })
+    .expect("future replacement and immediate stop are admitted");
+    let mut answers = Vec::new();
+    for at in [128, 192, 256] {
+        let [left, right] = &mut pcm;
+        mixer.block(frame(at), [left, right]).expect("native block");
+        answers.extend(settle_receivers(
+            &mut mixer,
+            &mut source,
+            frame(at + 64),
+            &mut [&mut predecessor, &mut selected],
+        ));
+    }
+    let stop_index = answers
+        .iter()
+        .position(|(seq, outcome)| *seq == stop && matches!(outcome, Outcome::Applied { .. }));
+    let seat_index = answers.iter().position(|(seq, outcome)| {
+        *seq == seat && matches!(outcome, Outcome::Rejected(Rejection::Stale))
+    });
+    assert!(
+        matches!((stop_index, seat_index), (Some(stop), Some(seat)) if stop < seat),
+        "FIFO Stop must precede the stale replacement: {answers:?}"
+    );
+    assert_eq!(selected.position, Position::ZERO);
+    assert_eq!(selected.status(), TrackStatus::Loaded);
+    assert!(!selected.attached());
 }
 
 #[kithara::test(native, tokio)]

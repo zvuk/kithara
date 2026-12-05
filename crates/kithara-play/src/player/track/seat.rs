@@ -13,6 +13,7 @@ pub(super) struct Attaching {
     pub(super) at: When<SessionFrame>,
     pub(super) replacement: bool,
     pub(super) play: Option<When<SessionFrame>>,
+    /// An applied transport descendant determines its status, or preparation failed.
     pub(super) obsolete: bool,
 }
 

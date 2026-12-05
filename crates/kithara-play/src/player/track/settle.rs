@@ -280,6 +280,11 @@ impl PlayerImpl {
         at: SessionFrame,
         out: &mut Outbox<'_>,
     ) {
+        let dependent_applied = self.seat.attaching().is_some_and(|attach| attach.obsolete)
+            && !self.preparation_closed();
+        if self.seat.attached_at().is_none() && !dependent_applied {
+            return;
+        }
         for part in &batch.commands {
             match part {
                 DeckPart::Start { slot, .. } | DeckPart::Chain { to: slot, .. }

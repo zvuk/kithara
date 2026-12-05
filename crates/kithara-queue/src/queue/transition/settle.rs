@@ -230,19 +230,7 @@ where
         {
             self.target.as_mut().ok_or(PlayError::NotReady)?.chained = false;
             if self.target.is_some_and(|target| !target.playing) {
-                if matches!(
-                    self.active
-                        .get(index)
-                        .ok_or(PlayError::NoActiveSlot)?
-                        .track
-                        .snapshot()
-                        .as_ref()
-                        .status,
-                    PlayingStatus::Paused { .. }
-                ) {
-                    self.target.as_mut().ok_or(PlayError::NotReady)?.stale = None;
-                }
-                return Ok(());
+                return self.recover_paused_withdrawal(index);
             }
             let target = self.target.as_mut().ok_or(PlayError::NotReady)?;
             target.stale = None;
@@ -271,6 +259,19 @@ where
             }
             Ok(())
         }
+    }
+
+    fn recover_paused_withdrawal(&mut self, index: usize) -> Result<(), PlayError> {
+        let active = self.active.get(index).ok_or(PlayError::NoActiveSlot)?;
+        if self.active.is_replacement(index)
+            || matches!(
+                active.track.snapshot().as_ref().status,
+                PlayingStatus::Paused { .. }
+            )
+        {
+            self.target.as_mut().ok_or(PlayError::NotReady)?.stale = None;
+        }
+        Ok(())
     }
 
     pub(in crate::queue) fn enter_target(
