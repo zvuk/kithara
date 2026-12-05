@@ -11,12 +11,13 @@ use ::kithara::{
     queue::TrackStatus,
     ui::render::{ControlAction, WriteValue},
 };
+use keyring_core::mock::Store;
 use kithara_app_library::{Context, Environment, PageStatus, Secrets};
 use kithara_app_zvuk::Source;
 use kithara_test_utils::{TestTempDir, kithara, off_thread::OffThread};
 
 use super::pipeline::rows;
-use crate::{config::AppConfig, document::Config, gui::rig::Rig, pools};
+use crate::{config::AppConfig, document::Config, gui::rig::Rig, pools, secret};
 
 fn until(rig: &mut Rig, what: &str, mut done: impl FnMut(&mut Rig) -> bool) {
     let deadline = WallInstant::now() + Duration::from_secs(15);
@@ -36,18 +37,12 @@ fn until(rig: &mut Rig, what: &str, mut done: impl FnMut(&mut Rig) -> bool) {
 #[kithara::test(native, tokio, flash(false), platform = apple, tracing("off"))]
 #[case::apple(DecoderBackend::default())]
 #[case::software(DecoderBackend::Symphonia)]
-#[ignore = "requires baked DRM config, Keychain authorization for this test binary and CoreAudio output"]
-async fn baked_configuration_keychain_and_coreaudio_play_playlist_rows(
-    #[case] backend: DecoderBackend,
-) {
-    for name in [
-        "KITHARA_DRM_PROD_KEY",
-        "KITHARA_DRM_PROD_SP_ZV_TOKEN",
-        "KITHARA_DRM_PROD_AUTH_TOKEN",
-    ] {
+#[ignore = "requires baked DRM config, a supplied Zvuk account token and CoreAudio output"]
+async fn baked_configuration_and_coreaudio_play_playlist_rows(#[case] backend: DecoderBackend) {
+    for name in ["KITHARA_DRM_PROD_KEY", "KITHARA_DRM_PROD_SP_ZV_TOKEN"] {
         assert!(
             std::env::var_os(name).is_none(),
-            "native probe must use baked config and Keychain"
+            "native probe must use baked DRM parameters"
         );
     }
     let rig = OffThread::spawn("zvuk-coreaudio", move || {
@@ -62,7 +57,10 @@ async fn baked_configuration_keychain_and_coreaudio_play_playlist_rows(
         let cancel = CancelToken::root();
         let pools = pools::build(&document.pools()).unwrap();
         let net = AppConfig::client(&document, &pools, &cancel, false);
-        let environment = Environment::new(runtime.handle().clone(), net.clone(), Secrets::native(None));
+        let token = secret("KITHARA_DRM_PROD_AUTH_TOKEN").expect("supply the Zvuk account token");
+        let secrets = Secrets::new(Store::new());
+        secrets.set("zvuk", &token).expect("the session store accepts the token");
+        let environment = Environment::new(runtime.handle().clone(), net.clone(), secrets);
         let registered = (Source::FACTORY.register)(&environment,
             Context::new(cancel.child(), document.sources()["zvuk"].clone())
                 .with_settings_path(Some(settings))).unwrap();
@@ -73,7 +71,7 @@ async fn baked_configuration_keychain_and_coreaudio_play_playlist_rows(
         Ok::<_, Infallible>((Rig::configured(runtime, &config, vec![registered], host), cache, grant))
     }).await.unwrap();
     rig.call(|(rig, _cache, grant)| {
-        until(rig, "Keychain account restoration", |_| {
+        until(rig, "supplied account restoration", |_| {
             grant.token().is_some()
         });
         let zvuk = rig
