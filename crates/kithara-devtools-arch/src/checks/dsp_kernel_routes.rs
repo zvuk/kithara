@@ -8,16 +8,16 @@ use std::{
 use anyhow::Result;
 use kithara_devtools_context::common::scope::Scope;
 use kithara_devtools_ratchet::{
-    exclude::{attrs_are_test_only, attrs_have_test_marker, item_is_test_only},
+    exclude::{attrs_are_test_only, attrs_have_test_marker, item_attrs, item_is_test_only},
     violation::Violation,
     walker::{relative_to, workspace_rs_files_scoped},
 };
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use quote::ToTokens;
 use syn::{
-    Attribute, Expr, ExprCall, ExprMethodCall, ExprPath, ImplItem, Item, LitStr, Meta,
-    Path as SynPath, Stmt, Token,
-    parse::Parser as _,
+    Arm, Attribute, Expr, ExprCall, ExprMethodCall, ExprPath, Ident, ImplItem, Item, LitBool,
+    LitStr, Meta, Path as SynPath, Stmt, Token, parenthesized,
+    parse::{Parse, ParseStream, Parser as _},
     parse_file, parse2,
     punctuated::Punctuated,
     spanned::Spanned,
@@ -504,6 +504,205 @@ fn check_bench_src_includes(
     Ok(())
 }
 
+#[derive(Clone)]
+enum CfgPredicate {
+    Bool(bool),
+    Atom(String),
+    All(Vec<Self>),
+    Any(Vec<Self>),
+    Not(Box<Self>),
+}
+
+impl Parse for CfgPredicate {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        if input.peek(LitBool) {
+            return Ok(Self::Bool(input.parse::<LitBool>()?.value));
+        }
+        let key: Ident = input.parse()?;
+        if input.peek(syn::token::Paren) {
+            let content;
+            parenthesized!(content in input);
+            let args: Vec<_> = Punctuated::<Self, Token![,]>::parse_terminated(&content)?
+                .into_iter()
+                .collect();
+            return match key.to_string().as_str() {
+                "all" => Ok(Self::All(args)),
+                "any" => Ok(Self::Any(args)),
+                "not" => match <[Self; 1]>::try_from(args) {
+                    Ok([inner]) => Ok(Self::Not(Box::new(inner))),
+                    Err(_) => Err(syn::Error::new(key.span(), "expected one arg in `not`")),
+                },
+                _ => Err(syn::Error::new(key.span(), "unsupported cfg predicate")),
+            };
+        }
+        if input.peek(Token![=]) {
+            let _: Token![=] = input.parse()?;
+            let value: LitStr = input.parse()?;
+            return Ok(Self::Atom(format!("{key}={}", value.value())));
+        }
+        Ok(Self::Atom(key.to_string()))
+    }
+}
+
+impl CfgPredicate {
+    fn eval_opt(&self, mask: Option<(&[String], usize)>, test_build: Option<bool>) -> Option<bool> {
+        match self {
+            Self::Bool(v) => Some(*v),
+            Self::Atom(a) if a == "test" && test_build.is_some() => test_build,
+            Self::Atom(a) => mask.map(|(atoms, bits)| {
+                atoms
+                    .iter()
+                    .position(|k| k == a)
+                    .is_some_and(|idx| (bits >> idx) & 1 == 1)
+            }),
+            Self::Not(inner) => inner.eval_opt(mask, test_build).map(|v| !v),
+            Self::All(items) | Self::Any(items) => {
+                let short = matches!(self, Self::Any(_));
+                let mut all_known = true;
+                for item in items {
+                    match item.eval_opt(mask, test_build) {
+                        Some(b) if b == short => return Some(short),
+                        Some(_) => {}
+                        None => all_known = false,
+                    }
+                }
+                all_known.then_some(!short)
+            }
+        }
+    }
+
+    fn collect_atoms(&self, test_build: Option<bool>, out: &mut BTreeSet<String>) {
+        if self.eval_opt(None, test_build).is_some() {
+            return;
+        }
+        match self {
+            Self::Bool(_) => {}
+            Self::Atom(atom) => {
+                out.insert(atom.clone());
+            }
+            Self::Not(inner) => inner.collect_atoms(test_build, out),
+            Self::All(items) | Self::Any(items) => {
+                for item in items {
+                    item.collect_atoms(test_build, out);
+                }
+            }
+        }
+    }
+}
+
+fn assignment_is_consistent(atoms: &[String], mask: usize) -> bool {
+    const SINGLE: [&str; 7] = [
+        "target_arch",
+        "target_os",
+        "target_env",
+        "target_abi",
+        "target_endian",
+        "target_pointer_width",
+        "target_vendor",
+    ];
+    let mut seen = BTreeSet::new();
+    atoms.iter().enumerate().all(|(idx, atom)| {
+        (mask >> idx) & 1 == 0
+            || atom
+                .split_once('=')
+                .filter(|(k, _)| SINGLE.contains(k))
+                .is_none_or(|(key, _)| seen.insert(key))
+    })
+}
+
+fn meta_to_cfg_predicate(meta: &Meta) -> Option<CfgPredicate> {
+    let Meta::List(list) = meta else {
+        return None;
+    };
+    if list.path.is_ident("cfg") {
+        return parse2(list.tokens.clone()).ok();
+    }
+    if !list.path.is_ident("cfg_attr") {
+        return None;
+    }
+    let (cond, attrs) = (|input: ParseStream<'_>| {
+        let cond: CfgPredicate = input.parse()?;
+        let _: Token![,] = input.parse()?;
+        let attrs = Punctuated::<Meta, Token![,]>::parse_terminated(input)?;
+        Ok((cond, attrs))
+    })
+    .parse2(list.tokens.clone())
+    .ok()?;
+    let nested: Vec<_> = attrs.iter().filter_map(meta_to_cfg_predicate).collect();
+    (!nested.is_empty()).then(|| {
+        CfgPredicate::Any(vec![
+            CfgPredicate::Not(Box::new(cond)),
+            CfgPredicate::All(nested),
+        ])
+    })
+}
+
+fn extract_cfg_predicates(attrs: &[Attribute]) -> Vec<CfgPredicate> {
+    attrs
+        .iter()
+        .filter_map(|attr| meta_to_cfg_predicate(&attr.meta))
+        .collect()
+}
+
+fn combined_cfgs(inherited: &[CfgPredicate], attrs: &[Attribute]) -> Vec<CfgPredicate> {
+    let mut out = inherited.to_vec();
+    out.extend(extract_cfg_predicates(attrs));
+    out
+}
+
+fn cfg_is_satisfiable(predicates: &[CfgPredicate], test_build: Option<bool>) -> bool {
+    if predicates.is_empty() {
+        return true;
+    }
+    let root = CfgPredicate::All(predicates.to_vec());
+    if let Some(known) = root.eval_opt(None, test_build) {
+        return known;
+    }
+    let mut atom_set = BTreeSet::new();
+    root.collect_atoms(test_build, &mut atom_set);
+    let atoms: Vec<String> = atom_set.into_iter().collect();
+    atoms.len() > 10
+        || (0_usize..(1_usize << atoms.len())).any(|mask| {
+            assignment_is_consistent(&atoms, mask)
+                && root.eval_opt(Some((&atoms, mask)), test_build) == Some(true)
+        })
+}
+
+fn stmt_attrs(stmt: &Stmt) -> &[Attribute] {
+    match stmt {
+        Stmt::Local(local) => &local.attrs,
+        Stmt::Item(item) => item_attrs(item),
+        Stmt::Macro(mac) => &mac.attrs,
+        Stmt::Expr(_, _) => &[],
+    }
+}
+
+fn expr_attrs(expr: &Expr) -> &[Attribute] {
+    match expr {
+        Expr::Block(e) => &e.attrs,
+        Expr::Call(e) => &e.attrs,
+        Expr::MethodCall(e) => &e.attrs,
+        Expr::Macro(e) => &e.attrs,
+        Expr::If(e) => &e.attrs,
+        Expr::Match(e) => &e.attrs,
+        Expr::ForLoop(e) => &e.attrs,
+        Expr::While(e) => &e.attrs,
+        Expr::Loop(e) => &e.attrs,
+        Expr::Closure(e) => &e.attrs,
+        Expr::Tuple(e) => &e.attrs,
+        Expr::Array(e) => &e.attrs,
+        Expr::Path(e) => &e.attrs,
+        Expr::Assign(e) => &e.attrs,
+        Expr::Return(e) => &e.attrs,
+        Expr::Unsafe(e) => &e.attrs,
+        Expr::Async(e) => &e.attrs,
+        Expr::Let(e) => &e.attrs,
+        Expr::Paren(e) => &e.attrs,
+        Expr::Group(e) => &e.attrs,
+        _ => &[],
+    }
+}
+
 #[derive(Default)]
 struct SymbolNode {
     route_calls: BTreeSet<String>,
@@ -530,20 +729,18 @@ impl CallGraph {
         id
     }
 
-    fn visit_block_into(&mut self, node_id: usize, block: &syn::Block) {
-        let mut visitor = BodyVisitor {
+    fn visitor(
+        &mut self,
+        current: usize,
+        cfgs: &[CfgPredicate],
+        test_build: Option<bool>,
+    ) -> BodyVisitor<'_> {
+        BodyVisitor {
             graph: self,
-            current: node_id,
-        };
-        visitor.visit_block(block);
-    }
-
-    fn visit_expr_into(&mut self, node_id: usize, expr: &Expr) {
-        let mut visitor = BodyVisitor {
-            graph: self,
-            current: node_id,
-        };
-        visitor.visit_expr(expr);
+            current,
+            cfgs: cfgs.to_vec(),
+            test_build,
+        }
     }
 
     fn reachable_routes(&self, roots: &[usize]) -> BTreeSet<String> {
@@ -576,9 +773,19 @@ impl CallGraph {
 struct BodyVisitor<'a> {
     graph: &'a mut CallGraph,
     current: usize,
+    cfgs: Vec<CfgPredicate>,
+    test_build: Option<bool>,
 }
 
 impl<'ast> Visit<'ast> for BodyVisitor<'_> {
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        self.with_attrs(expr_attrs(expr), |this| visit::visit_expr(this, expr));
+    }
+
+    fn visit_arm(&mut self, arm: &'ast Arm) {
+        self.with_attrs(&arm.attrs, |this| visit::visit_arm(this, arm));
+    }
+
     fn visit_expr_call(&mut self, call: &'ast ExprCall) {
         if call.args.is_empty()
             && let Expr::Path(expr_path) = &*call.func
@@ -611,38 +818,42 @@ impl<'ast> Visit<'ast> for BodyVisitor<'_> {
     }
 
     fn visit_stmt(&mut self, stmt: &'ast Stmt) {
-        if let Stmt::Item(item) = stmt {
-            self.visit_local_item(item);
-            return;
-        }
-        visit::visit_stmt(self, stmt);
+        self.with_attrs(stmt_attrs(stmt), |this| {
+            if let Stmt::Item(item) = stmt {
+                this.visit_local_item(item);
+            } else {
+                visit::visit_stmt(this, stmt);
+            }
+        });
     }
 }
 
 impl BodyVisitor<'_> {
+    fn with_attrs(&mut self, attrs: &[Attribute], f: impl FnOnce(&mut Self)) {
+        let saved = self.cfgs.len();
+        self.cfgs.extend(extract_cfg_predicates(attrs));
+        if cfg_is_satisfiable(&self.cfgs, self.test_build) {
+            f(self);
+        }
+        self.cfgs.truncate(saved);
+    }
+
+    fn with_local_child(&mut self, ident: &Ident, f: impl FnOnce(&mut Self)) {
+        let child_id = self.graph.new_node();
+        self.graph.nodes[self.current]
+            .local_children
+            .insert(ident.to_string(), child_id);
+        let prev = self.current;
+        self.current = child_id;
+        f(self);
+        self.current = prev;
+    }
+
     fn visit_local_item(&mut self, item: &Item) {
         match item {
-            Item::Fn(function) => {
-                let child_id = self.graph.new_node();
-                self.graph.nodes[self.current]
-                    .local_children
-                    .insert(function.sig.ident.to_string(), child_id);
-                self.graph.visit_block_into(child_id, &function.block);
-            }
-            Item::Const(constant) => {
-                let child_id = self.graph.new_node();
-                self.graph.nodes[self.current]
-                    .local_children
-                    .insert(constant.ident.to_string(), child_id);
-                self.graph.visit_expr_into(child_id, &constant.expr);
-            }
-            Item::Static(static_item) => {
-                let child_id = self.graph.new_node();
-                self.graph.nodes[self.current]
-                    .local_children
-                    .insert(static_item.ident.to_string(), child_id);
-                self.graph.visit_expr_into(child_id, &static_item.expr);
-            }
+            Item::Fn(f) => self.with_local_child(&f.sig.ident, |this| this.visit_block(&f.block)),
+            Item::Const(c) => self.with_local_child(&c.ident, |this| this.visit_expr(&c.expr)),
+            Item::Static(s) => self.with_local_child(&s.ident, |this| this.visit_expr(&s.expr)),
             _ => {}
         }
     }
@@ -735,15 +946,20 @@ fn collect_ident_tokens(stream: &TokenStream, out: &mut BTreeSet<String>) {
 fn register_parity_items(
     items: &[Item],
     in_test_ctx: bool,
+    inherited_cfgs: &[CfgPredicate],
     graph: &mut CallGraph,
     roots: &mut Vec<usize>,
 ) {
     for item in items {
+        let cfgs = combined_cfgs(inherited_cfgs, item_attrs(item));
+        if !cfg_is_satisfiable(&cfgs, Some(true)) {
+            continue;
+        }
         let child_ctx = in_test_ctx || item_is_test_only(item);
         match item {
             Item::Mod(item_mod) => {
                 if let Some((_, inner)) = &item_mod.content {
-                    register_parity_items(inner, child_ctx, graph, roots);
+                    register_parity_items(inner, child_ctx, &cfgs, graph, roots);
                 }
             }
             Item::Fn(function) => {
@@ -751,22 +967,28 @@ fn register_parity_items(
                     continue;
                 }
                 let node_id = graph.register_named_node(function.sig.ident.to_string());
-                graph.visit_block_into(node_id, &function.block);
+                graph
+                    .visitor(node_id, &cfgs, Some(true))
+                    .visit_block(&function.block);
                 if is_test_entrypoint(&function.attrs) {
                     record_test_attr_refs(&function.attrs, &mut graph.nodes[node_id]);
                     roots.push(node_id);
                 }
             }
             Item::Impl(item_impl) => {
-                register_parity_impl_items(item_impl, child_ctx, graph, roots);
+                register_parity_impl_items(item_impl, child_ctx, &cfgs, graph, roots);
             }
             Item::Const(constant) if child_ctx => {
                 let node_id = graph.register_named_node(constant.ident.to_string());
-                graph.visit_expr_into(node_id, &constant.expr);
+                graph
+                    .visitor(node_id, &cfgs, Some(true))
+                    .visit_expr(&constant.expr);
             }
             Item::Static(static_item) if child_ctx => {
                 let node_id = graph.register_named_node(static_item.ident.to_string());
-                graph.visit_expr_into(node_id, &static_item.expr);
+                graph
+                    .visitor(node_id, &cfgs, Some(true))
+                    .visit_expr(&static_item.expr);
             }
             _ => {}
         }
@@ -776,28 +998,38 @@ fn register_parity_items(
 fn register_parity_impl_items(
     item_impl: &syn::ItemImpl,
     in_test_ctx: bool,
+    inherited_cfgs: &[CfgPredicate],
     graph: &mut CallGraph,
     roots: &mut Vec<usize>,
 ) {
     for member in &item_impl.items {
+        let attrs = match member {
+            ImplItem::Fn(method) => &method.attrs,
+            ImplItem::Const(constant) => &constant.attrs,
+            _ => continue,
+        };
+        let cfgs = combined_cfgs(inherited_cfgs, attrs);
+        if !cfg_is_satisfiable(&cfgs, Some(true)) {
+            continue;
+        }
         match member {
-            ImplItem::Fn(method) => {
-                let member_ctx = in_test_ctx
-                    || attrs_are_test_only(&method.attrs)
-                    || attrs_have_test_marker(&method.attrs);
-                if !member_ctx {
-                    continue;
-                }
+            ImplItem::Fn(method)
+                if in_test_ctx || attrs_are_test_only(attrs) || attrs_have_test_marker(attrs) =>
+            {
                 let node_id = graph.register_named_node(method.sig.ident.to_string());
-                graph.visit_block_into(node_id, &method.block);
-                if is_test_entrypoint(&method.attrs) {
-                    record_test_attr_refs(&method.attrs, &mut graph.nodes[node_id]);
+                graph
+                    .visitor(node_id, &cfgs, Some(true))
+                    .visit_block(&method.block);
+                if is_test_entrypoint(attrs) {
+                    record_test_attr_refs(attrs, &mut graph.nodes[node_id]);
                     roots.push(node_id);
                 }
             }
-            ImplItem::Const(constant) if in_test_ctx || attrs_are_test_only(&constant.attrs) => {
+            ImplItem::Const(constant) if in_test_ctx || attrs_are_test_only(attrs) => {
                 let node_id = graph.register_named_node(constant.ident.to_string());
-                graph.visit_expr_into(node_id, &constant.expr);
+                graph
+                    .visitor(node_id, &cfgs, Some(true))
+                    .visit_expr(&constant.expr);
             }
             _ => {}
         }
@@ -830,8 +1062,18 @@ fn check_parity_coverage(
         let Ok(file) = parse_file(&content) else {
             continue;
         };
+        let file_cfgs = extract_cfg_predicates(&file.attrs);
+        if !cfg_is_satisfiable(&file_cfgs, Some(true)) {
+            continue;
+        }
         let file_in_test = is_test_file(&rel) || attrs_are_test_only(&file.attrs);
-        register_parity_items(&file.items, file_in_test, &mut graph, &mut roots);
+        register_parity_items(
+            &file.items,
+            file_in_test,
+            &file_cfgs,
+            &mut graph,
+            &mut roots,
+        );
     }
 
     let tested = graph.reachable_routes(&roots);
@@ -976,25 +1218,33 @@ struct BenchRegistry {
 }
 
 impl BenchRegistry {
-    fn register_items(&mut self, items: &[Item]) {
+    fn register_items(&mut self, items: &[Item], inherited_cfgs: &[CfgPredicate]) {
         for item in items {
+            let cfgs = combined_cfgs(inherited_cfgs, item_attrs(item));
+            if !cfg_is_satisfiable(&cfgs, None) {
+                continue;
+            }
             match item {
                 Item::Mod(item_mod) => {
                     if let Some((_, inner)) = &item_mod.content {
-                        self.register_items(inner);
+                        self.register_items(inner, &cfgs);
                     }
                 }
-                Item::Fn(function) => self.register_fn(function),
-                Item::Impl(item_impl) => self.register_impl(item_impl),
+                Item::Fn(function) => self.register_fn(function, &cfgs),
+                Item::Impl(item_impl) => self.register_impl(item_impl, &cfgs),
                 Item::Const(constant) => {
                     let id = self.graph.register_named_node(constant.ident.to_string());
-                    self.graph.visit_expr_into(id, &constant.expr);
+                    self.graph
+                        .visitor(id, &cfgs, None)
+                        .visit_expr(&constant.expr);
                 }
                 Item::Static(static_item) => {
                     let id = self
                         .graph
                         .register_named_node(static_item.ident.to_string());
-                    self.graph.visit_expr_into(id, &static_item.expr);
+                    self.graph
+                        .visitor(id, &cfgs, None)
+                        .visit_expr(&static_item.expr);
                 }
                 Item::Macro(item_macro) => self.register_macro(&item_macro.mac),
                 _ => {}
@@ -1002,10 +1252,12 @@ impl BenchRegistry {
         }
     }
 
-    fn register_fn(&mut self, function: &syn::ItemFn) {
+    fn register_fn(&mut self, function: &syn::ItemFn, cfgs: &[CfgPredicate]) {
         let fn_name = function.sig.ident.to_string();
         let node_id = self.graph.register_named_node(fn_name.clone());
-        self.graph.visit_block_into(node_id, &function.block);
+        self.graph
+            .visitor(node_id, cfgs, None)
+            .visit_block(&function.block);
         if fn_name == "main"
             || function
                 .attrs
@@ -1031,16 +1283,29 @@ impl BenchRegistry {
         }
     }
 
-    fn register_impl(&mut self, item_impl: &syn::ItemImpl) {
+    fn register_impl(&mut self, item_impl: &syn::ItemImpl, inherited_cfgs: &[CfgPredicate]) {
         for member in &item_impl.items {
+            let attrs = match member {
+                ImplItem::Fn(method) => &method.attrs,
+                ImplItem::Const(constant) => &constant.attrs,
+                _ => continue,
+            };
+            let cfgs = combined_cfgs(inherited_cfgs, attrs);
+            if !cfg_is_satisfiable(&cfgs, None) {
+                continue;
+            }
             match member {
                 ImplItem::Fn(method) => {
                     let id = self.graph.register_named_node(method.sig.ident.to_string());
-                    self.graph.visit_block_into(id, &method.block);
+                    self.graph
+                        .visitor(id, &cfgs, None)
+                        .visit_block(&method.block);
                 }
                 ImplItem::Const(constant) => {
                     let id = self.graph.register_named_node(constant.ident.to_string());
-                    self.graph.visit_expr_into(id, &constant.expr);
+                    self.graph
+                        .visitor(id, &cfgs, None)
+                        .visit_expr(&constant.expr);
                 }
                 _ => {}
             }
@@ -1240,7 +1505,10 @@ fn check_bench_coverage(
         let files = collect_bench_target_files(&entry, &bench_root)?;
         let mut registry = BenchRegistry::default();
         for file in &files {
-            registry.register_items(&file.items);
+            let file_cfgs = extract_cfg_predicates(&file.attrs);
+            if cfg_is_satisfiable(&file_cfgs, None) {
+                registry.register_items(&file.items, &file_cfgs);
+            }
         }
         let roots = registry.resolve_roots();
         benched.extend(registry.graph.reachable_routes(&roots));
@@ -1650,6 +1918,54 @@ mod spectrum_items {
             report.contains("crates/dsp/benches/kernels.rs:10"),
             "{report}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn disabled_test_cfgs_do_not_satisfy_parity_coverage() -> Result<()> {
+        let dir = tempdir()?;
+        let bench_all = "fn b() { let _ = (dsp::routes::ramp::routes(), dsp::routes::first_quiet::routes(), dsp::routes::fft_dft::routes()); }\ncriterion_group!(benches, b);\ncriterion_main!(benches);";
+        write_workspace(
+            dir.path(),
+            "#[cfg(not(test))]\n#[test]\nfn top() { let _ = table::ramp::routes(); }",
+            concat!(
+                "#[cfg(not(test))] #[test] fn f1() { let _ = table::ramp::routes(); }\n",
+                "#[cfg(all(feature = \"routes\", not(test)))] #[test] fn f2() { let _ = table::ramp::routes(); }\n",
+                "#[cfg(not(any(test, feature = \"routes\")))] #[test] fn f3() { let _ = table::first_quiet::routes(); }\n",
+                "#[cfg(any())] #[test] fn f4() { let _ = table::first_quiet::routes(); }\n",
+                "#[cfg(false)] #[test] fn f5() { let _ = table::first_quiet::routes(); }\n",
+                "#[cfg_attr(test, cfg(not(test)))] #[test] fn f6() { let _ = table::fft_dft::routes(); }\n",
+                "#[cfg(feature = \"a\")] mod c { #[cfg(not(feature = \"a\"))] #[test] fn f7() { let _ = table::fft_dft::routes(); } }\n",
+                "#[cfg(not(test))] mod m { #[test] fn f8() { let _ = table::ramp::routes(); } }\n",
+                "#[test] fn inner() { #[cfg(not(test))] { let _ = table::fft_dft::routes(); } }\n",
+            ),
+            bench_all,
+        )?;
+        fs::create_dir_all(dir.path().join("crates/dsp/tests"))?;
+        fs::write(
+            dir.path().join("crates/dsp/tests/disabled.rs"),
+            "#![cfg(not(test))]\n#[test] fn ext() { let _ = (dsp::routes::ramp::routes(), dsp::routes::first_quiet::routes(), dsp::routes::fft_dft::routes()); }\n",
+        )?;
+        let report = run_check(dir.path())?.join("\n");
+        for route in ["ramp", "first_quiet", "fft_dft"] {
+            assert!(
+                report.contains(&format!("`{route}` has no parity test")),
+                "{route}: {report}"
+            );
+        }
+
+        let live = tempdir()?;
+        write_workspace(
+            live.path(),
+            "pub fn ok() {}",
+            concat!(
+                "#[cfg(any(not(test), feature = \"routes\"))] #[test] fn p1() { let _ = table::ramp::routes(); }\n",
+                "#[cfg(all(test, feature = \"routes\"))] #[test] fn p2() { let _ = table::first_quiet::routes(); }\n",
+                "#[cfg(not(all(not(test), feature = \"routes\")))] #[test] fn p3() { let _ = table::fft_dft::routes(); }\n",
+            ),
+            bench_all,
+        )?;
+        assert!(run_check(live.path())?.is_empty());
         Ok(())
     }
 }

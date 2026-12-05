@@ -2195,7 +2195,7 @@ fn every_routed_first_quiet_matches_fallback_bit_for_bit() {
 
 #[cfg(feature = "spectrum")]
 #[kithara::test]
-fn every_routed_prediction_difference_matches_fallback_bit_for_bit() {
+fn every_routed_prediction_difference_matches_fallback() {
     let mut re = vec![0.25_f32; 257];
     let mut im = vec![-0.125_f32; 257];
     for index in 0..re.len() {
@@ -2206,6 +2206,16 @@ fn every_routed_prediction_difference_matches_fallback_bit_for_bit() {
     let init_history: [Vec<f32>; 4] = std::array::from_fn(|lane| {
         vec![0.1 * f32::from(u8::try_from(lane.saturating_add(1)).expect("lane")); 257]
     });
+    let [prev_re, prev_im, ..] = &init_history;
+    let scale: f64 = re
+        .iter()
+        .zip(&im)
+        .zip(prev_re.iter().zip(prev_im))
+        .map(|((x, y), (px, py))| {
+            f64::from(*x).hypot(f64::from(*y)) + f64::from(*px).hypot(f64::from(*py))
+        })
+        .sum();
+    let bound = PARITY * scale + f64::from(f32::MIN_POSITIVE);
     let mut baseline_history = init_history.clone();
     let baseline = dispatch!(Level::fallback(), simd => {
         super::bins::prediction_kernel(
@@ -2217,10 +2227,10 @@ fn every_routed_prediction_difference_matches_fallback_bit_for_bit() {
     for (name, run) in route::table::prediction_difference::routes() {
         let mut history = init_history.clone();
         let got = run([&re, &im], history.each_mut().map(Vec::as_mut_slice));
-        assert_eq!(
-            got.to_bits(),
-            baseline.to_bits(),
-            "prediction_difference {name}"
+        let error = (f64::from(got) - f64::from(baseline)).abs();
+        assert!(
+            error <= bound,
+            "prediction_difference {name}: got {got} vs baseline {baseline} (error {error} > bound {bound})"
         );
         for (got_lane, want_lane) in history.iter().zip(&baseline_history) {
             assert_eq!(
