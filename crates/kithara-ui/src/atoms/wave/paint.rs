@@ -10,12 +10,12 @@ use super::{
     zoom_math::max_bucket,
 };
 use crate::{
-    atoms::design::quad::rule,
+    atoms::design::quad::{border, rule},
     draw::{DrawListBuilder, Rect, Rgba},
     module::WaveStyle,
     render::{WaveBands, WaveBucket, WaveformView},
     shaping::TextContext,
-    skin::{FrameSkin, WaveSkin},
+    skin::WaveSkin,
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -256,7 +256,7 @@ impl WavePaint<'_> {
         } else if self.hero() {
             strips.clear();
         }
-        draw_border(list, bounds, self.metrics.frame, self.border);
+        border(list, bounds, self.metrics.frame, self.border);
     }
 }
 
@@ -296,24 +296,6 @@ fn draw_bars(
             played.map_or(colors, |played| played.colors(center_x, colors)),
         );
     }
-}
-
-fn draw_border(list: &mut DrawListBuilder, bounds: Rect, skin: FrameSkin, color: Rgba) {
-    if skin.border_width <= 0.0 {
-        return;
-    }
-    let inset = skin.border_width / 2.0;
-    list.stroke_rounded_rect(
-        Rect {
-            h: (bounds.h - skin.border_width).max(0.0),
-            w: (bounds.w - skin.border_width).max(0.0),
-            x: bounds.x + inset,
-            y: bounds.y + inset,
-        },
-        skin.radius,
-        color,
-        skin.border_width,
-    );
 }
 
 #[cfg(test)]

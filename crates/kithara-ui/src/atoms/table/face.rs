@@ -4,6 +4,7 @@ use num_traits::ToPrimitive;
 
 use crate::{
     atoms::{
+        design::quad::border,
         icon::mark::Marked,
         table::{
             BadgeLetter, ColumnLayout, Table, TableCell, TableMetrics, TableRow, TableRowData,
@@ -643,21 +644,7 @@ fn shape(
 }
 
 fn paint_frame(list: &mut DrawListBuilder, bounds: Rect, frame: FrameSkin, skin: &Skin) {
-    if frame.border_width <= 0.0 {
-        return;
-    }
-    let inset = frame.border_width / 2.0;
-    list.stroke_rounded_rect(
-        Rect {
-            h: (bounds.h - frame.border_width).max(0.0),
-            w: (bounds.w - frame.border_width).max(0.0),
-            x: bounds.x + inset,
-            y: bounds.y + inset,
-        },
-        frame.radius,
-        skin.rgba(frame.border),
-        frame.border_width,
-    );
+    border(list, bounds, frame, skin.rgba(frame.border));
 }
 
 fn paint_scrollbar(

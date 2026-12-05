@@ -116,6 +116,23 @@ mod tests {
         }
     }
 
+    /// A frame with a corner radius of its own, so the roundness a skin asks
+    /// for is not confused with the roundness the box happens to have.
+    const fn rounded(border_width: f32, radius: f32) -> FrameSkin {
+        FrameSkin {
+            border_width,
+            border: ColorRole::Line,
+            radius,
+        }
+    }
+
+    /// The commands a frame draws, read out of a list the frame wrote into.
+    fn framed_commands(border_width: f32, radius: f32, color: Rgba) -> Vec<DrawCmd> {
+        let mut list = DrawListBuilder::default();
+        border(&mut list, consts::BOX, rounded(border_width, radius), color);
+        list.finish().commands().to_vec()
+    }
+
     /// A frame drawn on the edge of the box bleeds half its width outside, which
     /// makes neighbouring controls overlap. It has to be inset instead.
     #[kithara::test]
@@ -135,6 +152,82 @@ mod tests {
                 pen: Pen { width: 2.0, .. },
                 ..
             }]
+        ));
+    }
+
+    /// A skin that asks for no frame draws no frame at all, rather than a
+    /// hairline nobody asked for.
+    #[kithara::test]
+    fn a_border_of_no_width_draws_nothing() {
+        assert!(framed_commands(0.0, 0.0, consts::INK).is_empty());
+    }
+
+    /// A width below zero is not a thinner frame, it is no frame: a pen
+    /// cannot be drawn with a negative width.
+    #[kithara::test]
+    fn a_border_of_negative_width_draws_nothing() {
+        assert!(framed_commands(-2.0, 0.0, consts::INK).is_empty());
+    }
+
+    /// A frame wider than the box it frames has nowhere to sit, so its inner
+    /// edges collapse onto the middle of the box rather than inverting.
+    #[kithara::test]
+    fn a_border_wider_than_its_box_clamps_the_inner_edges() {
+        let commands = framed_commands(64.0, 0.0, consts::INK);
+
+        assert!(matches!(
+            commands.as_slice(),
+            [DrawCmd::Stroke {
+                geom: Geom::Rect(Rect {
+                    h: 0.0,
+                    w: 0.0,
+                    x: 36.0,
+                    y: 38.0,
+                }),
+                pen: Pen { width: 64.0, .. },
+                ..
+            }]
+        ));
+    }
+
+    /// The roundness a skin asks for is the roundness of the frame, and a frame
+    /// with no radius is a plain rectangle.
+    #[kithara::test]
+    fn a_border_keeps_the_radius_the_skin_gives_it() {
+        let commands = framed_commands(2.0, 6.0, consts::INK);
+
+        assert!(matches!(
+            commands.as_slice(),
+            [DrawCmd::Stroke {
+                geom: Geom::RoundedRect {
+                    rect: Rect {
+                        h: 18.0,
+                        w: 38.0,
+                        x: 5.0,
+                        y: 7.0,
+                    },
+                    radius: 6.0,
+                },
+                ..
+            }]
+        ));
+    }
+
+    /// The frame is drawn in the colour the caller names, not in one the
+    /// primitive picks.
+    #[kithara::test]
+    fn a_border_is_drawn_in_the_colour_the_caller_names() {
+        let asked = Rgba {
+            a: 0.5,
+            b: 0.25,
+            g: 0.75,
+            r: 0.125,
+        };
+        let commands = framed_commands(2.0, 0.0, asked);
+
+        assert!(matches!(
+            commands.as_slice(),
+            [DrawCmd::Stroke { color, .. }] if *color == asked
         ));
     }
 

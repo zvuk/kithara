@@ -29,7 +29,6 @@ use crate::{
     hosts::{
         controls::{Drag, Grip, IndexEvent, IndexPress, Indexing, Press, Span},
         event::span_event,
-        solve,
     },
     iced::{
         controls::{Marked, Marks, Probe, snapped},
@@ -344,7 +343,7 @@ where
     fn length(&self) -> (Length, Length) {
         let size =
             PainterLength::length(&self.painter, &mut self.text_resources.into(), &self.data);
-        (iced_length(size.width), iced_length(size.height))
+        (size.width.into(), size.height.into())
     }
 
     /// The box the toolkit settles on: what the painter asks for, resolved
@@ -501,17 +500,6 @@ const fn local(bounds: Rectangle) -> Rect {
         w: bounds.width,
         x: 0.0,
         y: 0.0,
-    }
-}
-
-/// The solver's length in the toolkit's words. The two vocabularies agree case
-/// for case; only the solver's can be spoken by a painter.
-fn iced_length(length: solve::Length) -> Length {
-    match length {
-        solve::Length::Fill => Length::Fill,
-        solve::Length::FillPortion(factor) => Length::FillPortion(factor),
-        solve::Length::Fixed(value) => Length::Fixed(value),
-        solve::Length::Shrink => Length::Shrink,
     }
 }
 
@@ -2469,7 +2457,7 @@ mod lengths {
                 ButtonStyle::VisNav,
             ] {
                 assert_eq!(
-                    iced_length(declared_width(style, skin)),
+                    Length::from(declared_width(style, skin)),
                     paint(style, skin).length().0,
                     "the two hosts must weigh a {style:?} button the same"
                 );
