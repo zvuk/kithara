@@ -64,6 +64,13 @@ where
         self.session.slot.writer_cancel.clone()
     }
 
+    /// Validated reader-visible extent announced by the resource's writer.
+    /// This does not imply byte availability or commitment.
+    #[must_use]
+    pub fn declared_len(&self) -> Option<u64> {
+        self.session.slot.declared_len.get().copied()
+    }
+
     /// Take the writer role when no current writer exists.
     #[must_use]
     pub fn try_take_writer(&self) -> Option<WriterHandle<S>> {

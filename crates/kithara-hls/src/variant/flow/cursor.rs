@@ -14,7 +14,7 @@ where
     /// deferred. Written by [`HlsVariant::dispatch`] on every pass, so it
     /// always describes the decision the peer last took.
     pub(in crate::variant) fn defer_prefetch_until(&self, byte: u64) {
-        self.flow.prefetch_resume_at.store(byte, Ordering::Release);
+        self.flow.prefetch_resume_at.store(byte, Ordering::SeqCst);
     }
 
     pub(crate) fn prefetch_anchor(&self) -> u64 {
@@ -63,13 +63,18 @@ where
     /// instead answers a different question — where the reader is *aimed*, not
     /// how far it has *consumed* — and leaves the peer asleep on real progress.
     pub(crate) fn take_prefetch_resume_at(&self, consumed: u64) -> bool {
-        let at = self.flow.prefetch_resume_at.load(Ordering::Acquire);
+        let at = self.flow.prefetch_resume_at.load(Ordering::SeqCst);
         at != consts::NO_PREFETCH_DEFERRAL
             && consumed >= at
             && self
                 .flow
                 .prefetch_resume_at
-                .swap(consts::NO_PREFETCH_DEFERRAL, Ordering::AcqRel)
-                != consts::NO_PREFETCH_DEFERRAL
+                .compare_exchange(
+                    at,
+                    consts::NO_PREFETCH_DEFERRAL,
+                    Ordering::SeqCst,
+                    Ordering::SeqCst,
+                )
+                .is_ok()
     }
 }

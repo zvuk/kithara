@@ -22,7 +22,8 @@ use kithara_events::{Envelope, EventBus, EventReceiver};
 use kithara_net::{Headers as ResponseHeaders, HttpClient, NetError as FetchError, NetOptions};
 use kithara_platform::{
     CancelToken,
-    sync::{Arc, Mutex, Notify},
+    sync::{Arc, Condvar, CondvarGate, Mutex, Notify, WaitGate},
+    thread,
     time::{self, Duration, Instant, WallInstant},
     tokio::task::{spawn as tokio_spawn, yield_now},
 };
@@ -494,7 +495,6 @@ async fn a_cancelled_queued_fetch_settles_without_capacity() {
     peer.yielded.notified().await;
 
     epoch.cancel();
-    let _new_handle = dl.register(Arc::new(MockPeer::new()), None);
     gate.wait().await;
 
     assert_eq!(gate.done.load(Ordering::SeqCst), 1);
@@ -502,6 +502,53 @@ async fn a_cancelled_queued_fetch_settles_without_capacity() {
         errors.lock().as_slice(),
         [Some(FetchError::Cancelled)]
     ));
+}
+
+#[kithara::test(tokio, timeout(Duration::from_secs(5)))]
+#[case::epoch_cancelled(false)]
+#[case::downloader_stopped(true)]
+async fn queued_streaming_cancellation_completes_off_the_async_runtime_thread(
+    #[case] shutdown: bool,
+) {
+    let runtime_thread = thread::current().id();
+    let cancel = CancelToken::never();
+    let epoch = CancelToken::never();
+    let (complete, completed) = kithara_platform::tokio::sync::oneshot::channel();
+    let mut command = FetchCmd::head(Url::parse("http://example.test/queued").expect("test URL"))
+        .writer(Box::new(|_| Ok(())))
+        .on_complete(Box::new(move |bytes, _, error| {
+            complete
+                .send((thread::current().id(), bytes, error.cloned()))
+                .ok();
+        }))
+        .build();
+    command.cancel = Some(epoch.clone());
+    let peer = Arc::new(QueuedPeer {
+        cancel: CancelToken::never(),
+        cmds: Mutex::new(Some(vec![command])),
+        yielded: Notify::default(),
+    });
+    let downloader = Downloader::new(DownloaderConfig {
+        cancel: Some(cancel.clone()),
+        max_concurrent: 0,
+        ..test_config()
+    });
+    let _handle = downloader.register(peer.clone(), None);
+    peer.yielded.notified().await;
+
+    if shutdown {
+        cancel.cancel();
+    } else {
+        epoch.cancel();
+    }
+
+    let (completion_thread, bytes, error) = completed.await.expect("cancelled completion");
+    assert_eq!(bytes, 0);
+    assert!(matches!(error, Some(FetchError::Cancelled)));
+    assert_ne!(
+        completion_thread, runtime_thread,
+        "queued cancellation ran on the async runtime thread"
+    );
 }
 
 /// A downloader with no parent cancel is shut down by its last handle: the loop
@@ -584,6 +631,204 @@ async fn run_real_time_ahead(by: Duration) {
 }
 
 #[kithara::test(tokio, timeout(Duration::from_secs(5)))]
+async fn streaming_completion_runs_off_the_async_runtime_thread() {
+    let runtime_thread = thread::current().id();
+    let app = Router::new().route("/segment", get(|| async { "segment" }));
+    let server = TestHttpServer::new(app).await;
+    let (complete, completed) = kithara_platform::tokio::sync::oneshot::channel();
+    let command = FetchCmd::get(server.url("/segment"))
+        .writer(Box::new(|_| Ok(())))
+        .on_complete(Box::new(move |bytes, _, error| {
+            complete
+                .send((thread::current().id(), bytes, error.cloned()))
+                .ok();
+        }))
+        .build();
+    let downloader = Downloader::new(test_config());
+    let _peer = downloader.register(
+        Arc::new(QueuedPeer {
+            cancel: CancelToken::never(),
+            cmds: Mutex::new(Some(vec![command])),
+            yielded: Notify::default(),
+        }),
+        None,
+    );
+
+    let (completion_thread, bytes, error) = completed.await.expect("streaming completion");
+    assert!(error.is_none(), "streaming request failed: {error:?}");
+    assert_eq!(bytes, 7);
+    assert_ne!(
+        completion_thread, runtime_thread,
+        "streaming completion ran on the async runtime thread"
+    );
+}
+
+#[kithara::test(native, tokio, timeout(Duration::from_secs(10)))]
+#[case::success(false, false)]
+#[case::failure(true, false)]
+#[case::cancelled(false, true)]
+async fn terminal_event_follows_streaming_settlement(
+    #[case] reject: bool,
+    #[case] cancelled: bool,
+) {
+    let app = Router::new().route(
+        "/segment",
+        get(|| async { ([("content-type", "text/html")], "segment") }),
+    );
+    let server = TestHttpServer::new(app).await;
+    let release = Arc::new(CondvarGate::<u64>::default());
+    let since = release.current();
+    let (entered, started) = kithara_platform::tokio::sync::oneshot::channel();
+    let (complete, completed) = kithara_platform::tokio::sync::oneshot::channel();
+    let cancel = CancelToken::never();
+    if cancelled {
+        cancel.cancel();
+    }
+    let command = FetchCmd::get(server.url("/segment"))
+        .cancel(cancel)
+        .maybe_validator(if reject {
+            Some(crate::reject_html_response)
+        } else {
+            None
+        })
+        .writer(Box::new(|_| Ok(())))
+        .on_complete(Box::new({
+            let release = Arc::clone(&release);
+            move |_, _, _| {
+                entered.send(()).expect("settlement entered");
+                assert!(release.wait_timeout(since, Duration::from_secs(5)));
+                complete.send(()).expect("settlement finished");
+            }
+        }))
+        .build();
+    let bus = EventBus::new(64);
+    let mut events = bus.subscribe();
+    let downloader = Downloader::new(test_config());
+    let _peer = downloader.register(
+        Arc::new(QueuedPeer {
+            cancel: CancelToken::never(),
+            cmds: Mutex::new(Some(vec![command])),
+            yielded: Notify::default(),
+        }),
+        Some(bus),
+    );
+    started.await.expect("settlement is running");
+    let premature = std::iter::from_fn(|| events.try_recv().ok()).any(|env| {
+        matches!(
+            env.event,
+            TestEvent::Downloader(
+                DownloaderEvent::RequestCompleted { .. }
+                    | DownloaderEvent::RequestFailed { .. }
+                    | DownloaderEvent::RequestCancelled { .. }
+            )
+        )
+    });
+    release.signal();
+    completed.await.expect("settlement completed");
+    assert!(!premature, "terminal event preceded streaming settlement");
+    loop {
+        let env = events.recv().await.expect("terminal event");
+        match env.event {
+            TestEvent::Downloader(DownloaderEvent::RequestCompleted { .. }) => {
+                assert!(!reject && !cancelled);
+                break;
+            }
+            TestEvent::Downloader(DownloaderEvent::RequestFailed { .. }) => {
+                assert!(reject && !cancelled);
+                break;
+            }
+            TestEvent::Downloader(DownloaderEvent::RequestCancelled { .. }) => {
+                assert!(cancelled);
+                break;
+            }
+            _ => {}
+        }
+    }
+}
+
+#[kithara::test(tokio, timeout(Duration::from_secs(5)))]
+async fn a_downloader_settles_one_streaming_completion_at_a_time() {
+    const FETCHES: usize = 2;
+    const OVERLAP_HOLD: Duration = Duration::from_millis(200);
+
+    let app = Router::new().route("/segment", get(|| async { "segment" }));
+    let server = TestHttpServer::new(app).await;
+    // (completions settling now, completions entered so far)
+    let settling = Arc::new((Mutex::new((0usize, 0usize)), Condvar::default()));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let gate = CompletionGate::new(FETCHES);
+    let commands = (0..FETCHES)
+        .map(|_| {
+            let settling = Arc::clone(&settling);
+            let peak = Arc::clone(&peak);
+            let gate = Arc::clone(&gate);
+            FetchCmd::get(server.url("/segment"))
+                .writer(Box::new(|_| Ok(())))
+                .on_complete(Box::new(move |_, _, _| {
+                    let (active, overlap) = &*settling;
+                    let mut state = active.lock();
+                    state.0 += 1;
+                    state.1 += 1;
+                    peak.fetch_max(state.0, Ordering::SeqCst);
+                    overlap.notify_all();
+                    // Hold the first completion open so a concurrent one can overlap it.
+                    let deadline = overlap.instant() + OVERLAP_HOLD;
+                    while state.1 == 1 && overlap.instant() < deadline {
+                        state = overlap.wait_timeout(state, deadline);
+                    }
+                    state.0 -= 1;
+                    drop(state);
+                    gate.complete();
+                }))
+                .build()
+        })
+        .collect();
+    let downloader = Downloader::new(test_config());
+    let _peer = downloader.register(
+        Arc::new(QueuedPeer {
+            cancel: CancelToken::never(),
+            cmds: Mutex::new(Some(commands)),
+            yielded: Notify::default(),
+        }),
+        None,
+    );
+
+    gate.wait().await;
+
+    assert_eq!(
+        peak.load(Ordering::SeqCst),
+        1,
+        "streaming completions of one downloader overlapped"
+    );
+}
+
+async fn streamed_request_lifecycle(events: &mut EventReceiver<TestEvent>) -> Vec<DownloaderEvent> {
+    let mut lifecycle = Vec::new();
+    loop {
+        let envelope = events.recv().await.expect("request lifecycle event");
+        if let TestEvent::Downloader(
+            event @ (DownloaderEvent::RequestEnqueued { .. }
+            | DownloaderEvent::RequestStarted { .. }
+            | DownloaderEvent::RequestCompleted { .. }
+            | DownloaderEvent::RequestFailed { .. }
+            | DownloaderEvent::RequestCancelled { .. }),
+        ) = envelope.event
+        {
+            let terminal = matches!(
+                &event,
+                DownloaderEvent::RequestCompleted { .. }
+                    | DownloaderEvent::RequestFailed { .. }
+                    | DownloaderEvent::RequestCancelled { .. }
+            );
+            lifecycle.push(event);
+            if terminal {
+                return lifecycle;
+            }
+        }
+    }
+}
+
+#[kithara::test(tokio, timeout(Duration::from_secs(5)))]
 async fn server_delay_is_part_of_streamed_request_duration() {
     const DELAY: Duration = Duration::from_millis(250);
 
@@ -623,16 +868,7 @@ async fn server_delay_is_part_of_streamed_request_duration() {
         .expect("request completion callback");
     assert_eq!(transferred, 20_000);
     assert!(error.is_none(), "streaming request failed: {error:?}");
-    let lifecycle: Vec<_> = std::iter::from_fn(|| events.try_recv().ok())
-        .filter_map(|envelope| match envelope.event {
-            TestEvent::Downloader(
-                event @ (DownloaderEvent::RequestEnqueued { .. }
-                | DownloaderEvent::RequestStarted { .. }
-                | DownloaderEvent::RequestCompleted { .. }),
-            ) => Some(event),
-            _ => None,
-        })
-        .collect();
+    let lifecycle = streamed_request_lifecycle(&mut events).await;
     let [
         DownloaderEvent::RequestEnqueued {
             request_id: enqueued,
@@ -689,13 +925,15 @@ async fn streamed_request_duration_uses_wall_time() {
     let handle = dl.register(peer, Some(bus));
 
     gate.wait().await;
-    let (bytes, duration) = std::iter::from_fn(|| events.try_recv().ok())
-        .find_map(|envelope| match envelope.event {
-            TestEvent::Downloader(DownloaderEvent::RequestCompleted {
+    let (bytes, duration) = streamed_request_lifecycle(&mut events)
+        .await
+        .into_iter()
+        .find_map(|event| match event {
+            DownloaderEvent::RequestCompleted {
                 bytes_transferred,
                 duration,
                 ..
-            }) => Some((bytes_transferred, duration)),
+            } => Some((bytes_transferred, duration)),
             _ => None,
         })
         .expect("streaming fetch completion event");
@@ -754,11 +992,11 @@ async fn completed_request_duration_excludes_real_time_spent_before_it() {
 
     gate.wait().await;
 
-    let duration = std::iter::from_fn(|| events.try_recv().ok())
-        .find_map(|envelope| match envelope.event {
-            TestEvent::Downloader(DownloaderEvent::RequestCompleted { duration, .. }) => {
-                Some(duration)
-            }
+    let duration = streamed_request_lifecycle(&mut events)
+        .await
+        .into_iter()
+        .find_map(|event| match event {
+            DownloaderEvent::RequestCompleted { duration, .. } => Some(duration),
             _ => None,
         })
         .expect("a streamed request publishes RequestCompleted");
@@ -1313,8 +1551,12 @@ impl Peer for TaggedPriorityPeer {
                         move |_bytes,
                               _headers: Option<&kithara_net::Headers>,
                               _err: Option<&kithara_net::NetError>| {
-                            let order = gate.complete();
-                            log.lock().push((tag, order));
+                            {
+                                let mut log = log.lock();
+                                let order = log.len();
+                                log.push((tag, order));
+                            }
+                            gate.complete();
                         },
                     ))
                     .build()

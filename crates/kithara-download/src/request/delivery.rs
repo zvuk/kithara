@@ -92,8 +92,12 @@ pub(crate) struct DeliveryContext<'a> {
 ///
 /// Collects the body on the downloader's possibly-separate worker so only `Send` bytes cross back
 /// to the caller; the raw HTTP body stream is `!Send` on wasm.
+/// Returns the streaming completion for the caller to run after the network deadline is disarmed.
 #[kithara::probe(request_id)]
-pub(crate) async fn deliver(request_id: RequestId, ctx: DeliveryContext<'_>) {
+pub(crate) async fn deliver(
+    request_id: RequestId,
+    ctx: DeliveryContext<'_>,
+) -> Option<impl FnOnce() + Send + use<>> {
     let DeliveryContext {
         target,
         result,
@@ -106,7 +110,7 @@ pub(crate) async fn deliver(request_id: RequestId, ctx: DeliveryContext<'_>) {
         bus,
         cancellation,
     } = ctx;
-    match target {
+    let (bytes, headers, error, terminal) = match target {
         ResponseTarget::Channel(tx) => {
             let collected = match result {
                 Ok(resp) => {
@@ -116,20 +120,15 @@ pub(crate) async fn deliver(request_id: RequestId, ctx: DeliveryContext<'_>) {
                 Err(e) => Err(e),
             };
             tx.send(collected).ok();
+            return None;
         }
-        ResponseTarget::Streaming => match result {
-            Ok(resp) => {
+        ResponseTarget::Streaming => match (result, writer) {
+            (Ok(resp), Some(mut writer)) => {
                 let headers = resp.headers.clone();
-                let Some(mut w) = writer else {
-                    if let Some(cb) = on_complete_cb {
-                        cb(0, Some(&headers), None);
-                    }
-                    return;
-                };
                 if let Some(cb) = on_response_cb {
                     cb(&headers);
                 }
-                let write_result = resp.body.write_all(|chunk| w(chunk)).await;
+                let write_result = resp.body.write_all(|chunk| writer(chunk)).await;
                 let elapsed = started.elapsed();
                 match write_result {
                     Ok(total) => {
@@ -142,44 +141,43 @@ pub(crate) async fn deliver(request_id: RequestId, ctx: DeliveryContext<'_>) {
                         if total > 0 {
                             abr.record_bandwidth(peer_id, total, elapsed, BandwidthSource::Network);
                         }
-                        if let Some(bus) = bus.as_ref() {
-                            bus.publish(DownloaderEvent::RequestCompleted {
-                                request_id,
-                                bytes_transferred: total,
-                                duration: elapsed,
-                                bandwidth_bps: bandwidth_bps(total, elapsed),
-                            });
-                        }
-                        if let Some(cb) = on_complete_cb {
-                            cb(total, Some(&headers), None);
-                        }
+                        let event = DownloaderEvent::RequestCompleted {
+                            request_id,
+                            bytes_transferred: total,
+                            duration: elapsed,
+                            bandwidth_bps: bandwidth_bps(total, elapsed),
+                        };
+                        (total, Some(headers), None, Some(event))
                     }
-                    Err(ref e) => {
-                        publish_failure_or_cancel(bus.as_ref(), request_id, e, cancellation);
-                        if let Some(cb) = on_complete_cb {
-                            cb(0, Some(&headers), Some(e));
-                        }
+                    Err(error) => {
+                        let event = failure_or_cancel_event(request_id, &error, cancellation);
+                        (0, Some(headers), Some(error), Some(event))
                     }
                 }
             }
-            Err(ref e) => {
-                publish_failure_or_cancel(bus.as_ref(), request_id, e, cancellation);
-                if let Some(cb) = on_complete_cb {
-                    cb(0, None, Some(e));
-                }
+            (Ok(resp), None) => (0, Some(resp.headers), None, None),
+            (Err(error), _) => {
+                let event = failure_or_cancel_event(request_id, &error, cancellation);
+                (0, None, Some(error), Some(event))
             }
         },
-    }
+    };
+    (on_complete_cb.is_some() || (bus.is_some() && terminal.is_some())).then_some(move || {
+        if let Some(cb) = on_complete_cb {
+            cb(bytes, headers.as_ref(), error.as_ref());
+        }
+        if let (Some(bus), Some(event)) = (bus, terminal) {
+            bus.publish(event);
+        }
+    })
 }
 
-/// Publish `RequestFailed` (network error) or `RequestCancelled`
-/// (cancel token fired) depending on the error variant.
-fn publish_failure_or_cancel(
-    bus: Option<&EventBus>,
+/// Capture the terminal event before handing streaming settlement off.
+fn failure_or_cancel_event(
     request_id: RequestId,
     err: &NetError,
     cancellation: Cancellation<'_>,
-) {
+) -> DownloaderEvent {
     if matches!(err, NetError::Cancelled) {
         let reason = cancellation.reason();
         let bytes_transferred = 0_u64;
@@ -190,16 +188,18 @@ fn publish_failure_or_cancel(
             bytes_transferred,
             was_in_flight = true
         );
-        publish_cancelled(bus, request_id, reason, bytes_transferred);
+        DownloaderEvent::RequestCancelled {
+            request_id,
+            reason,
+            bytes_transferred,
+        }
     } else {
         let retryable = err.retryability() == Retryability::Transient;
         kithara::probe_event!(fail_request, request_id, retryable);
-        if let Some(bus) = bus {
-            bus.publish(DownloaderEvent::RequestFailed {
-                request_id,
-                retryable,
-                error: err.clone(),
-            });
+        DownloaderEvent::RequestFailed {
+            request_id,
+            retryable,
+            error: err.clone(),
         }
     }
 }

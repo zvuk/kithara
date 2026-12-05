@@ -21,7 +21,7 @@ use kithara_stream::{
     AudioCodec, ContainerFormat, ReadOutcome, ReaderInput, ReaderProfile, ReaderWarmup,
     SourceError, SourcePhase, StreamError, VariantTransition, VariantTransitionId,
 };
-use kithara_test_utils::kithara;
+use kithara_test_utils::{kithara, test::usdt};
 use url::Url;
 
 use super::{DispatchTokens, SizeDemand, VariantParts, segment_placeholder_size};
@@ -74,6 +74,7 @@ fn ctx_over(
     prefetch_budget: usize,
 ) -> PlanCtx {
     PlanCtx {
+        lane: kithara_platform::SerialLane::default(),
         bus: EventBus::new(8),
         scope: store
             .scope::<crate::Hls<crate::test_pools::TestPools>>(&AssetSource::Remote {
@@ -551,6 +552,62 @@ async fn dispatch_windows_follow_seek_alias_after_prefix_growth(
     assert_eq!(urls, vec![segment_url(2), segment_url(3)]);
     assert!(!variant.take_prefetch_resume_at(resume_byte - 1));
     assert!(variant.take_prefetch_resume_at(resume_byte));
+}
+
+#[kithara::test(tokio)]
+#[case::unchanged_cursor(false)]
+#[case::advanced_during_dispatch(true)]
+async fn default_byte_window_publishes_its_resume_threshold(#[case] advanced: bool) {
+    use std::cell::Cell;
+
+    use kithara_stream::{DeferredWake, mock::CountingWorkerWake};
+    use kithara_test_utils::mock::CallCounter;
+
+    let mut ctx = test_ctx(4);
+    Arc::get_mut(&mut ctx.config)
+        .expect("unshared test config")
+        .look_ahead_bytes = advanced.then_some(consts::DEFAULT_LOOK_AHEAD_BYTES);
+    let size = consts::DEFAULT_LOOK_AHEAD_BYTES + 100;
+    let variant = VariantParts {
+        init: None,
+        segments: (0..3)
+            .map(|idx| make_placeholder_seg(idx, size, &ctx.scope))
+            .collect(),
+        codec: Some(AudioCodec::Flac),
+        container: Some(ContainerFormat::Fmp4),
+    }
+    .into_variant(0, &ctx);
+    variant.rebuild(&ctx, 0);
+    let wakes = CallCounter::default();
+    ctx.signal.set_peer_wake(
+        Arc::new(DeferredWake::default()),
+        Arc::new(CountingWorkerWake::new(wakes.clone())),
+    );
+    let sampled = Cell::new(false);
+    let cancel = CancelToken::never();
+    let lookahead = Mutex::default();
+    let commands = variant.dispatch_from(
+        &ctx,
+        4,
+        || {
+            if sampled.replace(true) && advanced {
+                100
+            } else {
+                0
+            }
+        },
+        None,
+        true,
+        DispatchTokens {
+            metadata: cancel.clone(),
+            fetch: cancel,
+            lookahead: &lookahead,
+        },
+    );
+    assert_eq!(commands.len(), 1);
+    assert_eq!(wakes.get(), usize::from(advanced));
+    assert!(!variant.take_prefetch_resume_at(99));
+    assert_eq!(variant.take_prefetch_resume_at(100), !advanced);
 }
 
 #[kithara::test(tokio)]
@@ -2625,7 +2682,38 @@ async fn rebuild_fills_forward_window_from_seg() {
 }
 
 #[kithara::test(tokio)]
-async fn rebuild_keeps_the_satisfied_plan_when_queued_prefix_is_cached() {
+#[case::forward(None)]
+#[case::decoder_probe(Some(0))]
+async fn rebuilding_a_pending_tail_retires_its_loaded_prefix(#[case] probe: Option<u32>) {
+    let ctx = test_ctx(3);
+    let variant = make_var(0, 0, &[100; 4], &ctx);
+    for segment in variant.segments().iter().take(3) {
+        assert!(segment.state().mark_loaded());
+    }
+    for segment in 0..4 {
+        push_planned(&variant, segment);
+    }
+
+    variant.rebuild_queue(2, probe);
+
+    let expected = if probe.is_some() {
+        vec![0, 2, 3]
+    } else {
+        vec![2, 3]
+    };
+    assert_eq!(queue_seg_indices(&variant), expected);
+    assert_eq!(
+        variant.on_evict(variant.segments()[1].resource_id()),
+        Some(1)
+    );
+    assert!(
+        !variant.flow.queue.planned(PlannedFetch::Segment(1)),
+        "eviction must not resurrect a prefix outside the current plan"
+    );
+}
+
+#[kithara::test(tokio)]
+async fn rebuild_retires_a_loaded_prefix_before_eviction() {
     let ctx = test_ctx(3);
     let variant = make_var(0, 0, &[100; 10], &ctx);
     for segment in variant.segments() {
@@ -2635,11 +2723,16 @@ async fn rebuild_keeps_the_satisfied_plan_when_queued_prefix_is_cached() {
     push_planned(&variant, 3);
 
     assert!(
-        variant.queue_matches_plan(8),
-        "loaded prefix entries cannot dispatch work outside the satisfied target window"
+        !variant.queue_matches_plan(8),
+        "a loaded prefix still lies outside the new plan"
     );
     variant.rebuild(&ctx, 8);
-    assert_eq!(queue_seg_indices(&variant), vec![2, 3]);
+    assert_eq!(queue_seg_indices(&variant), vec![8, 9]);
+    assert_eq!(
+        variant.on_evict(variant.segments()[2].resource_id()),
+        Some(2)
+    );
+    assert!(!variant.flow.queue.planned(PlannedFetch::Segment(2)));
     assert!(
         active_session(&variant, &ctx, 800)
             .dispatch(&ctx, 3)
@@ -3265,7 +3358,7 @@ async fn lookahead_registry_releases_completed_fetches_across_seeks() {
         let mut commands = variant.dispatch_from(
             &ctx,
             4,
-            u64::from(segment) * 100,
+            || u64::from(segment) * 100,
             None,
             true,
             DispatchTokens {
@@ -3290,6 +3383,56 @@ async fn lookahead_registry_releases_completed_fetches_across_seeks() {
         "all segment bodies completed before seeking back"
     );
     assert!(lookahead.lock().is_empty());
+}
+
+#[kithara::test(tokio)]
+async fn unchanged_pending_tail_is_not_rebuilt_across_cached_seeks() {
+    let ctx = test_ctx(3);
+    let variant = make_var(0, 0, &[100; 3], &ctx);
+    variant.rebuild(&ctx, 0);
+    let session = active_session(&variant, &ctx, 0);
+    let mut commands = session.dispatch(&ctx, 3);
+    assert_eq!(commands.len(), 3);
+    for (index, command) in commands.iter_mut().enumerate() {
+        command.take_writer().expect("body writer")(&[9; 100]).expect("body bytes");
+        if index < 2 {
+            command.take_on_complete().expect("completion")(100, None, None);
+        }
+    }
+    assert!(!variant.segment_loaded(2));
+    assert!(matches!(
+        variant.wait_range(200..300, Some(Duration::ZERO)),
+        Ok(WaitOutcome::Ready)
+    ));
+    let trace = usdt::scope();
+    for from in [0, 1, 0, 1, 0] {
+        let revision = variant.flow.queue.revision();
+        variant.rebuild(&ctx, from);
+        assert_ne!(variant.flow.queue.revision(), revision);
+    }
+    assert_eq!(
+        trace.events_of("rebuild_queue").len(),
+        2,
+        "only the initial tail and one prefix retirement may materialize a plan"
+    );
+    let pending: Vec<_> = variant
+        .flow
+        .queue
+        .lock()
+        .iter()
+        .copied()
+        .filter(|planned| match *planned {
+            PlannedFetch::Init => true,
+            PlannedFetch::Segment(segment) => !variant.segment_loaded(segment),
+        })
+        .collect();
+    assert_eq!(pending, [PlannedFetch::Segment(2)]);
+    drop(commands);
+    assert_eq!(
+        session.dispatch(&ctx, 3).len(),
+        1,
+        "claim recovery remains planned"
+    );
 }
 
 /// A recoverably failed fetch re-enters the plan in plan order, not at the
@@ -3771,11 +3914,10 @@ async fn an_eviction_that_overtakes_the_settle_keeps_the_segment_owed() {
     );
 }
 
-/// Eviction leaves an in-flight slot to its claim, so a cancelled fetch must settle
-/// it itself: bytes another writer committed meanwhile make it loaded, not a
-/// `Downloading` slot with no fetch behind it.
 #[kithara::test(tokio)]
 async fn a_fetch_deferred_on_a_live_writer_loads_once_it_commits() {
+    use kithara_platform::{sync::WaitGate, tokio::task::spawn_sync};
+
     let ctx = test_ctx(1);
     let v = make_var(0, 0, &[64], &ctx);
     let root = CancelToken::root();
@@ -3792,13 +3934,22 @@ async fn a_fetch_deferred_on_a_live_writer_loads_once_it_commits() {
     push_planned(&v, 0);
 
     assert!(session.dispatch(&ctx, 1).is_empty());
-    assert!(!v.segments()[0].state().is_downloading());
+    assert!(v.segments()[0].state().is_downloading());
 
+    let ready = ctx.signal.ready_gate();
+    let since = ready.current();
     writer.write_at(0, &[7; 64]).expect("write segment");
     writer.commit(Some(64)).expect("commit segment");
-    assert!(session.dispatch(&ctx, 1).is_empty());
+    assert!(
+        spawn_sync(move || ready.wait_timeout(since, Duration::from_secs(1)))
+            .await
+            .expect("shared writer readiness")
+    );
 
     assert!(v.segments()[0].state().is_loaded());
+    let mut bytes = [0; 64];
+    assert!(matches!(v.read_at(0, &mut bytes), Ok(ReadOutcome::Bytes(count)) if count.get() == 64));
+    assert_eq!(bytes, [7; 64]);
 }
 
 fn disk_ctx(root: &std::path::Path) -> PlanCtx {

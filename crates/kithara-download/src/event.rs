@@ -90,6 +90,7 @@ pub enum CancelReason {
 /// fetches; a root-bus subscriber sees fetches from every peer.
 ///
 /// Every variant for a single fetch carries the same [`RequestId`].
+/// Streaming terminal events follow the completion callback and its synchronous cleanup.
 #[derive(Debug, Clone, Event)]
 pub enum DownloaderEvent {
     /// Request was accepted by the Downloader and placed into a
@@ -121,7 +122,7 @@ pub enum DownloaderEvent {
     RequestCompleted {
         request_id: RequestId,
         bytes_transferred: u64,
-        /// Total wall time from `RequestStarted` to here.
+        /// Wall time from `RequestStarted` until the HTTP body finished.
         duration: Duration,
         /// Pre-computed (`bytes / duration` → bps) so subscribers
         /// don't repeat the math.

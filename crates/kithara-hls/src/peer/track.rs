@@ -7,6 +7,7 @@ use kithara_assets::ResourceKey;
 use kithara_bufpool::HasPool;
 use kithara_platform::{sync::Arc, tokio::sync::mpsc};
 
+use super::scheduler::Dispatch;
 use crate::{stream::HlsCoord, variant::PlanCtx};
 
 pub(super) struct HlsTrackState<S>
@@ -14,6 +15,7 @@ where
     S: HasPool<u8> + Send + Sync + 'static,
 {
     pub(super) coord: Arc<HlsCoord<S>>,
+    pub(super) dispatch: Dispatch,
     /// Reused from the parent peer: the reader's last-known segment index,
     /// observed by ABR progress and initialized when the peer activates.
     reader_segment: Arc<AtomicUsize>,
@@ -47,6 +49,7 @@ where
         Self {
             reader_variant: coord.variant_index(),
             coord,
+            dispatch: Dispatch::default(),
             reader_segment,
             eviction_rx,
             waker: None,
@@ -95,9 +98,11 @@ where
             variant_changed && demand_segment.is_some() && coord.active().served_from() == 0;
         if aligned_rescue {
             coord.active().rebuild_with_decoder_probe(ctx, resolved);
+            coord.dispatch_inputs_changed();
         } else if discontinuous_advance {
             let active = coord.active();
             active.rebuild(ctx, active.seek_readahead_start_segment(resolved));
+            coord.dispatch_inputs_changed();
         }
         resolved
     }
@@ -113,6 +118,7 @@ where
 
     fn plan_ctx(&self) -> PlanCtx<S> {
         PlanCtx {
+            lane: self.coord.lane.clone(),
             bus: self.coord.emit.bus().clone(),
             scope: self.coord.scope.clone(),
             config: Arc::clone(&self.coord.config),

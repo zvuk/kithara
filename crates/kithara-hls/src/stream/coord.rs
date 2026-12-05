@@ -1,6 +1,9 @@
 #![forbid(unsafe_code)]
 
-use std::ops::Range;
+use std::{
+    ops::Range,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use delegate::delegate;
 use kithara_abr::{AbrHandle, AbrState};
@@ -8,7 +11,7 @@ use kithara_assets::{AssetScope, ResourceKey};
 use kithara_bufpool::HasPool;
 use kithara_events::DeferredBus;
 use kithara_platform::{
-    CancelToken,
+    CancelToken, SerialLane,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -46,6 +49,7 @@ where
     pub(crate) config: Arc<HlsConfig<S>>,
     pub(crate) look_ahead_segments: Option<usize>,
     pub(crate) signal: SizeSignal,
+    pub(crate) lane: SerialLane,
 }
 
 /// Coordinator over fixed variants and one authoritative active reader session.
@@ -61,6 +65,8 @@ where
     pub(crate) cancel: CancelToken,
     pub(crate) config: Arc<HlsConfig<S>>,
     pub(crate) look_ahead_segments: Option<usize>,
+    /// Blocking-pool lane for this stream's acquisition and settlement jobs.
+    pub(crate) lane: SerialLane,
     pub(super) abr_state: Arc<AbrState>,
     /// One authoritative active session and at most one exact incoming session.
     pub(super) sessions: SessionSlots<S>,
@@ -70,6 +76,8 @@ where
     activity: Activity,
     activity_writer: Mutex<Option<ActivityWriter>>,
     signal: SizeSignal,
+    /// Version of the inputs to the resident plans' next dispatch.
+    dispatch_generation: AtomicU64,
 }
 
 impl<S> HlsCoord<S>
@@ -122,7 +130,17 @@ where
             emit: env.emit,
             sessions: SessionSlots::new(active_session),
             signal: env.signal,
+            lane: env.lane,
+            dispatch_generation: AtomicU64::default(),
         }
+    }
+
+    pub(crate) fn dispatch_generation(&self) -> u64 {
+        self.dispatch_generation.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn dispatch_inputs_changed(&self) {
+        self.dispatch_generation.fetch_add(1, Ordering::Release);
     }
 
     pub(crate) fn activity(&self) -> Activity {
@@ -331,6 +349,7 @@ where
         self.prepare_for_seek();
         let anchor = self.active_session().seek_time_anchor(position)?;
         self.signal().fire();
+        self.signal().wake_peer();
         Ok(anchor)
     }
 }
@@ -560,11 +579,20 @@ pub(super) mod tests {
         v0_segments: u32,
         v1_segments: u32,
     ) -> SwitchCoordSlots {
+        switch_coord_with_backend(reason, v0_segments, v1_segments, StorageBackend::Memory)
+    }
+
+    fn switch_coord_with_backend(
+        reason: AbrReason,
+        v0_segments: u32,
+        v1_segments: u32,
+        backend: StorageBackend,
+    ) -> SwitchCoordSlots {
         let bus = EventBus::new(8);
         let cancel = CancelToken::never();
         let store = Arc::new(
             AssetStore::builder(crate::test_pools::pools())
-                .backend(StorageBackend::Memory)
+                .backend(backend)
                 .cancel(cancel.clone())
                 .build(),
         );
@@ -573,6 +601,7 @@ pub(super) mod tests {
             Arc::new(OnceLock::new()),
         );
         let ctx = PlanCtx {
+            lane: SerialLane::default(),
             bus: bus.clone(),
             scope: store
                 .scope::<crate::Hls<crate::test_pools::TestPools>>(&AssetSource::Remote {
@@ -643,6 +672,7 @@ pub(super) mod tests {
         abr_state.request_target(VariantIndex::new(1), reason);
         let coord = Arc::new(HlsCoord::new(
             HlsCoordEnv {
+                lane: ctx.lane.clone(),
                 cancel,
                 signal,
                 scope: ctx.scope.clone(),
@@ -657,6 +687,348 @@ pub(super) mod tests {
             variants,
         ));
         (coord, bus, ctx, abr_state, v0_slots)
+    }
+
+    #[kithara::test(tokio, native, timeout(Duration::from_secs(5)))]
+    async fn segment_acquisition_runs_off_the_async_runtime_thread() {
+        use std::future::poll_fn;
+
+        use kithara_download::Peer;
+        use kithara_platform::{thread, tokio::sync::mpsc::unbounded_channel};
+        use kithara_test_utils::test::usdt;
+
+        let runtime_thread = thread::current().id();
+        let dir = tempfile::tempdir().expect("disk asset directory");
+        let (coord, _, _, _, _) = switch_coord_with_backend(
+            AbrReason::ManualOverride,
+            1,
+            1,
+            StorageBackend::Disk {
+                root: dir.path().into(),
+            },
+        );
+        let activity = ActivityWriter::new();
+        let peer = Arc::new(crate::peer::HlsPeer::new(
+            activity.reader(),
+            AbrMode::default(),
+            coord.cancel.clone(),
+        ));
+        let (_evict, eviction_rx) = unbounded_channel();
+        peer.activate(coord, eviction_rx);
+        let _scope = usdt::scope();
+
+        let commands = poll_fn(|cx| peer.poll_next(cx, 1))
+            .await
+            .expect("one segment command");
+        assert_eq!(commands.len(), 1);
+        let acquisitions = usdt::events_of("segment_resource_acquired");
+        assert!(!acquisitions.is_empty(), "segment acquisition probe");
+        assert!(
+            acquisitions
+                .iter()
+                .any(|event| event.field("acquired") == Some(1))
+        );
+        for acquire in acquisitions {
+            assert_ne!(
+                acquire.thread, runtime_thread,
+                "segment acquisition ran on the async runtime thread"
+            );
+        }
+    }
+
+    #[kithara::test(tokio, native, timeout(Duration::from_secs(5)))]
+    async fn two_idle_hls_peers_do_not_rescan_on_shared_downloader_polls() {
+        use axum::{Router, routing::get};
+        use kithara_download::FetchCmd;
+        use kithara_test_utils::{TestHttpServer, test::usdt};
+
+        let server =
+            TestHttpServer::new(Router::new().route("/wake", get(|| async { "wake" }))).await;
+        let (first, _, ctx, _, first_slots) = switch_coord_slots(AbrReason::ManualOverride, 1, 1);
+        let (second, second_slots) = sibling_coord(&first, &ctx);
+        assert!(first_slots[0].mark_loaded());
+        assert!(second_slots[0].mark_loaded());
+        let downloader = first.config.downloader.clone();
+        let scope = usdt::scope();
+        let handles =
+            [first, second].map(|coord| downloader.register(activate_test_peer(coord), None));
+
+        scope
+            .wait_for(|events| {
+                events
+                    .iter()
+                    .filter(|e| e.probe == "acquisition_collected")
+                    .count()
+                    >= 2
+            })
+            .await;
+        for handle in &handles {
+            handle
+                .execute(FetchCmd::get(server.url("/wake")).build())
+                .await
+                .expect("unrelated registry work completed");
+        }
+        assert_eq!(
+            scope.events_of("acquisition_queued").len(),
+            2,
+            "idle peers queued another acquisition"
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn sibling_coord(
+        first: &Arc<TestHlsCoord>,
+        ctx: &TestPlanCtx,
+    ) -> (Arc<TestHlsCoord>, Vec<Arc<SegmentSlotState>>) {
+        let signal = SizeSignal::new(
+            Arc::new(kithara_platform::sync::CondvarGate::default()),
+            Arc::new(OnceLock::new()),
+        );
+        let slots = [missing_slots(1), missing_slots(1)];
+        let variants = [0, 1].map(|index| {
+            VariantParts {
+                init: None,
+                segments: media_segments(ctx, &segment_urls(index, 1), &slots[index]),
+                codec: Some(AudioCodec::AacLc),
+                container: Some(ContainerFormat::Fmp4),
+            }
+            .into_variant(index, ctx)
+        });
+        let second = Arc::new(HlsCoord::new(
+            HlsCoordEnv {
+                lane: SerialLane::default(),
+                cancel: first.cancel.child(),
+                signal,
+                scope: ctx.scope.clone(),
+                config: Arc::clone(&ctx.config),
+                look_ahead_segments: None,
+                emit: Arc::clone(&first.emit),
+            },
+            Arc::new(PlayheadState::new()),
+            ActivityWriter::new(),
+            first.abr.clone(),
+            Arc::clone(&first.abr_state),
+            variants.into(),
+        ));
+        (second, slots[0].clone())
+    }
+
+    #[kithara::test(tokio, native, timeout(Duration::from_secs(5)))]
+    #[case::committed(true)]
+    #[case::abandoned(false)]
+    async fn shared_writer_release_reopens_idle_peer(#[case] committed: bool) {
+        use std::{future::poll_fn, task::Poll};
+
+        use kithara_download::Peer;
+        use kithara_test_utils::test::usdt;
+
+        let (first, _, ctx, _, _) = switch_coord_slots(AbrReason::ManualOverride, 1, 1);
+        let (second, slots) = sibling_coord(&first, &ctx);
+        let first = activate_test_peer(first);
+        let second = activate_test_peer(second);
+        let scope = usdt::scope();
+        let mut command = poll_fn(|cx| first.poll_next(cx, 1))
+            .await
+            .expect("first peer owns the writer")
+            .pop()
+            .expect("segment command");
+        poll_fn(|cx| {
+            assert!(second.poll_next(cx, 1).is_pending());
+            if scope.events_of("acquisition_collected").len() >= 2 {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
+
+        command.take_writer().expect("segment writer")(&[0x5c; 8]).expect("segment bytes");
+        let error = (!committed).then_some(kithara_net::NetError::Cancelled);
+        command.take_on_complete().expect("first peer settlement")(8, None, error.as_ref());
+
+        poll_fn(|cx| {
+            let batch = second.poll_next(cx, 1);
+            if committed {
+                assert!(batch.is_pending());
+                if slots[0].is_loaded() {
+                    return Poll::Ready(());
+                }
+            } else if let Poll::Ready(Some(batch)) = batch {
+                assert_eq!(batch.len(), 1);
+                return Poll::Ready(());
+            }
+            Poll::Pending
+        })
+        .await;
+        assert_eq!(scope.events_of("joined_writer_released").len(), 1);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn occupy_lane(
+        lane: &SerialLane,
+    ) -> (std::sync::mpsc::Sender<()>, kithara_platform::LaneTask<()>) {
+        let (entered, started) = kithara_platform::tokio::sync::oneshot::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        let worker = lane.spawn(move || {
+            let _ = entered.send(());
+            let _ = released.recv();
+        });
+        started.await.expect("lane occupied");
+        (release, worker)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn activate_test_peer(
+        coord: Arc<TestHlsCoord>,
+    ) -> Arc<crate::peer::HlsPeer<crate::test_pools::TestPools>> {
+        let peer = Arc::new(crate::peer::HlsPeer::new(
+            coord.activity(),
+            AbrMode::manual(0),
+            coord.cancel.clone(),
+        ));
+        let (_evict, eviction_rx) = kithara_platform::tokio::sync::mpsc::unbounded_channel();
+        peer.activate(coord, eviction_rx);
+        peer
+    }
+
+    #[kithara::test(tokio, native, timeout(Duration::from_secs(5)))]
+    async fn completed_acquisition_releases_its_claim_off_runtime_on_teardown() {
+        use std::task::{Context, Waker};
+
+        use kithara_download::Peer;
+        use kithara_test_utils::test::usdt;
+
+        let (coord, _, _, _, slots) = switch_coord_slots(AbrReason::ManualOverride, 1, 1);
+        let peer = activate_test_peer(Arc::clone(&coord));
+        let (release, occupied) = occupy_lane(&coord.lane).await;
+        let scope = usdt::scope();
+        assert!(
+            peer.poll_next(&mut Context::from_waker(Waker::noop()), 1)
+                .is_pending()
+        );
+        release.send(()).expect("release blocking worker");
+        occupied.await.expect("blocking worker released");
+        coord
+            .lane
+            .spawn(|| {})
+            .await
+            .expect("acquisition result published");
+
+        coord.cancel.cancel();
+        assert!(
+            peer.poll_next(&mut Context::from_waker(Waker::noop()), 1)
+                .is_ready()
+        );
+        coord
+            .lane
+            .spawn(|| {})
+            .await
+            .expect("claim cleanup finished");
+
+        assert!(
+            !slots[0].is_downloading(),
+            "completed acquisition stranded its claim"
+        );
+        let released = scope.events_of("segment_claim_released");
+        drop(scope);
+        assert_eq!(released.len(), 1);
+        assert_ne!(
+            released[0].thread,
+            kithara_platform::thread::current().id(),
+            "acquisition result dropped its writer on Tokio"
+        );
+    }
+
+    #[kithara::test(tokio, native, timeout(Duration::from_secs(5)))]
+    #[case::capacity_exhausted(false)]
+    #[case::track_cancelled(true)]
+    async fn pending_acquisition_has_one_owner(#[case] cancel_track: bool) {
+        use std::{
+            future::poll_fn,
+            task::{Context, Waker},
+        };
+
+        use kithara_download::Peer;
+        use kithara_test_utils::test::usdt;
+
+        let (coord, _, _, _, slots) = switch_coord_slots(AbrReason::ManualOverride, 1, 1);
+        let peer = activate_test_peer(Arc::clone(&coord));
+        let (release, occupied) = occupy_lane(&coord.lane).await;
+        let _scope = usdt::scope();
+        assert!(
+            peer.poll_next(&mut Context::from_waker(Waker::noop()), 1)
+                .is_pending()
+        );
+
+        if cancel_track {
+            coord.cancel.cancel();
+            peer.teardown();
+        }
+        release.send(()).expect("release blocking worker");
+        occupied.await.expect("worker released");
+        if cancel_track {
+            coord
+                .lane
+                .spawn(|| {})
+                .await
+                .expect("acquisition queue drained");
+            assert_eq!(usdt::count("dispatch_from"), 0, "teardown dispatched work");
+            assert!(!slots[0].is_downloading(), "teardown left a claim");
+        } else {
+            let batch = poll_fn(|cx| peer.poll_next(cx, 0))
+                .await
+                .expect("the downloader owns the acquired batch");
+            assert_eq!(batch.len(), 1);
+        }
+    }
+
+    #[kithara::test(tokio, native, timeout(Duration::from_secs(5)))]
+    async fn settlement_is_observed_across_an_empty_acquisition() {
+        use std::{
+            future::poll_fn,
+            task::{Context, Poll, Waker},
+        };
+
+        use kithara_download::Peer;
+        use kithara_test_utils::test::usdt;
+
+        let (coord, _, _, _, slots) = switch_coord_slots(AbrReason::ManualOverride, 1, 1);
+        let peer = activate_test_peer(Arc::clone(&coord));
+        let _scope = usdt::scope();
+        let mut command = poll_fn(|cx| peer.poll_next(cx, 1))
+            .await
+            .expect("initial segment batch")
+            .pop()
+            .expect("segment command");
+        command.take_writer().expect("segment writer")(&[0x5c; 8]).expect("segment bytes");
+        let initial_dispatches = usdt::count("dispatch_from");
+        let (release, occupied) = occupy_lane(&coord.lane).await;
+        assert!(
+            peer.poll_next(&mut Context::from_waker(Waker::noop()), 1)
+                .is_pending()
+        );
+
+        release.send(()).expect("release blocking worker");
+        occupied.await.expect("worker released");
+        coord
+            .lane
+            .spawn(|| {})
+            .await
+            .expect("empty acquisition result published");
+        command.take_on_complete().expect("segment settlement")(8, None, None);
+        assert!(slots[0].is_loaded(), "settlement published the slot");
+
+        poll_fn(|cx| {
+            assert!(peer.poll_next(cx, 1).is_pending());
+            // Two active-plan probes in the empty scan and at least one
+            // in the rescan for the settlement that arrived meanwhile.
+            if usdt::count("dispatch_from") >= initial_dispatches + 3 {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
     }
 
     /// The switch fixture's coordinator, bus, plan context, ABR state, and the
@@ -1248,6 +1620,177 @@ pub(super) mod tests {
         assert_eq!(reader.transition(), current);
         assert!(coord.abort_variant(current));
         assert!(current_cancel.is_cancelled());
+    }
+
+    /// A peer parked on an unchanged dispatch generation re-plans only when the
+    /// generation moves, so a transition that changes what the peer serves has to
+    /// move it.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn dispatch_generation_after(coord: &Arc<TestHlsCoord>, act: impl FnOnce()) -> (u64, u64) {
+        let _peer = activate_test_peer(Arc::clone(coord));
+        let before = coord.dispatch_generation();
+        act();
+        (before, coord.dispatch_generation())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[kithara::test(tokio, native)]
+    #[case::plan_absent(false, false)]
+    #[case::prepare_absent(true, false)]
+    #[case::plan_replaced(false, true)]
+    #[case::prepare_replaced(true, true)]
+    async fn discarding_an_incoming_reader_reopens_the_peer(
+        #[case] preparing: bool,
+        #[case] replaced: bool,
+    ) {
+        let (coord, _, _, abr_state) = switch_coord();
+        let transition = prepare_incoming(&coord, incremental_profile(32))
+            .expect("prepare incoming")
+            .expect("incoming transition");
+        let plan = coord
+            .plan_variant_reader(None)
+            .expect("existing plan")
+            .expect("incoming reader plan");
+        assert_eq!(plan.transition(), transition);
+        if replaced {
+            renew_switch_intent(&abr_state);
+        } else {
+            abr_state.request_target(VariantIndex::new(0), AbrReason::ManualOverride);
+        }
+        let (before, after) = dispatch_generation_after(&coord, || {
+            if preparing {
+                assert!(
+                    coord
+                        .prepare_planned_variant_reader(plan, incremental_profile(32))
+                        .expect("discard stale prepared reader")
+                        .is_none()
+                );
+            } else {
+                let result = coord.plan_variant_reader(None).expect("replan");
+                assert_eq!(result.is_some(), replaced);
+            }
+        });
+        assert!(!coord.has_incoming());
+        assert_ne!(before, after, "discard left the peer parked");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[kithara::test(tokio, native)]
+    async fn discarding_an_incoming_reader_reopens_the_peer_on_failed_prepare() {
+        let (coord, _, ctx, abr_state) = switch_coord();
+        prepare_incoming(&coord, incremental_profile(32))
+            .expect("prepare incoming")
+            .expect("incoming transition");
+        renew_switch_intent(&abr_state);
+        let (other, _) = sibling_coord(&coord, &ctx);
+        let plan = other
+            .plan_variant_reader(None)
+            .expect("replacement plan")
+            .expect("replacement reader");
+        let invalid = VariantReaderPlan::new(
+            plan.transition(),
+            MediaInfo::builder().container(ContainerFormat::Wav).build(),
+            plan.landing_time(),
+        );
+        let (before, after) = dispatch_generation_after(&coord, || {
+            assert!(
+                coord
+                    .prepare_planned_variant_reader(invalid, incremental_profile(32))
+                    .is_err()
+            );
+        });
+        assert!(!coord.has_incoming());
+        assert_ne!(before, after, "failed preparation discarded without a wake");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[kithara::test(tokio, native)]
+    async fn aborting_the_incoming_variant_reopens_a_parked_peer() {
+        let (coord, _bus, _ctx, _abr_state) = switch_coord();
+        let transition = prepare_incoming(&coord, incremental_profile(32))
+            .expect("prepare incoming")
+            .expect("pending switch");
+
+        let (before, after) =
+            dispatch_generation_after(&coord, || assert!(coord.abort_variant(transition)));
+
+        assert_ne!(before, after, "abort left the peer parked");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[kithara::test(tokio, native)]
+    async fn taking_the_prepared_reader_reopens_a_parked_peer() {
+        let (coord, _bus, ctx, _abr_state) = switch_coord();
+        let transition = prepare_incoming(&coord, incremental_profile(32))
+            .expect("prepare incoming")
+            .expect("pending switch");
+        let mut command = coord
+            .dispatch_incoming(&ctx, 1)
+            .pop()
+            .expect("incoming fetch");
+        command.take_writer().expect("streaming writer")(&[1; 32]).expect("construction bytes");
+
+        let (before, after) = dispatch_generation_after(&coord, || {
+            assert!(matches!(
+                coord
+                    .take_prepared_variant_reader(transition)
+                    .expect("take ready reader"),
+                VariantReaderTake::Ready(_)
+            ));
+        });
+
+        assert_ne!(before, after, "taking the reader left the peer parked");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[kithara::test(tokio, native)]
+    async fn promoting_the_incoming_variant_reopens_a_parked_peer() {
+        let (coord, _bus, ctx, _abr_state) = switch_coord();
+        let transition = prepare_incoming(&coord, incremental_profile(32))
+            .expect("prepare incoming")
+            .expect("pending switch");
+        take_ready_incremental_reader(&coord, &ctx, transition);
+
+        let (before, after) = dispatch_generation_after(&coord, || {
+            assert_eq!(
+                coord.promote_planned_variant(transition),
+                VariantPromotion::Promoted
+            );
+        });
+
+        assert_ne!(before, after, "promotion left the peer parked");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[kithara::test(tokio, native)]
+    async fn a_deferred_promotion_leaves_the_peer_parked() {
+        let (coord, _bus, _ctx, _abr_state) = switch_coord();
+        let transition = prepare_incoming(&coord, incremental_profile(32))
+            .expect("prepare incoming")
+            .expect("pending switch");
+
+        let (before, after) = dispatch_generation_after(&coord, || {
+            assert_eq!(
+                coord.promote_planned_variant(transition),
+                VariantPromotion::Deferred
+            );
+        });
+
+        assert_eq!(before, after, "a deferral changed nothing the peer serves");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[kithara::test(tokio, native)]
+    async fn seeking_to_a_time_reopens_a_parked_peer() {
+        let (coord, _bus, _ctx, _abr_state) = switch_coord();
+
+        let (before, after) = dispatch_generation_after(&coord, || {
+            coord
+                .seek_time_anchor(Duration::from_millis(100))
+                .expect("seek inside the first segment");
+        });
+
+        assert_ne!(before, after, "a seek left the peer parked");
     }
 
     #[kithara::test(tokio)]

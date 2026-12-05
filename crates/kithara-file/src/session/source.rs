@@ -208,6 +208,7 @@ where
         self.source
             .coord
             .total_bytes()
+            .or_else(|| self.resource_lease.as_ref()?.declared_len())
             .or_else(|| self.asset.reader.len())
     }
 

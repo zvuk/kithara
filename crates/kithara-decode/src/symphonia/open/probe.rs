@@ -70,6 +70,9 @@ where
         control.require_blocking();
         adapter = adapter.with_control(control.clone());
     }
+    if container == ContainerFormat::Ogg {
+        adapter.resolve_byte_len();
+    }
 
     let byte_len_handle = adapter.byte_len_handle();
     let seek_enabled_handle = adapter.seek_enabled_handle();
