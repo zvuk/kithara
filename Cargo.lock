@@ -4910,6 +4910,7 @@ version = "0.0.1-alpha5"
 dependencies = [
  "arc-swap",
  "async-trait",
+ "axum",
  "bon",
  "bytes",
  "clap",
@@ -6714,13 +6715,17 @@ version = "0.0.1-alpha5"
 dependencies = [
  "aes 0.9.3",
  "bytes",
+ "keyring-core",
  "kithara",
  "kithara-app",
+ "kithara-app-library",
+ "kithara-app-zvuk",
  "kithara-integration-tests",
  "kithara-test-dylib",
  "kithara-test-utils",
  "reqwest",
  "tracing",
+ "url",
 ]
 
 [[package]]

@@ -169,12 +169,13 @@ kithara-app-document = { workspace = true }
 
 [dev-dependencies]
 kithara = { workspace = true, default-features = false, features = ["test", "usdt", "download", "offline", "ui-capture"] }
-kithara-app = { path = ".", default-features = false, features = ["mock", "usdt"] }
+kithara-app = { path = ".", default-features = false, features = ["mock", "usdt", "zvuk"] }
 kithara-encode = { workspace = true, default-features = false }
 kithara-test-fixtures = { workspace = true, default-features = false }
 kithara-test-utils = { workspace = true, features = ["test", "usdt", "mock", "hang", "temp-dir"] }
 
 async-trait = { workspace = true }
+axum = { workspace = true }
 futures = { workspace = true }
 iced_runtime = { workspace = true }
 keyring-core = { workspace = true }
