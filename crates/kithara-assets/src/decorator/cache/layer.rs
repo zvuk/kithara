@@ -710,31 +710,49 @@ mod tests {
         CachedAssets::new(disk, capacity, None, false)
     }
 
+    /// A `CachePolicy` whose capacity and byte limit stay adjustable after
+    /// construction, so a test can arm byte enforcement after seeding committed
+    /// entries without trimming them during setup.
     #[derive(Clone)]
-    struct MockCachePolicy(Arc<Mutex<NonZeroUsize>>);
+    struct MockCachePolicy {
+        capacity: Arc<Mutex<NonZeroUsize>>,
+        max_bytes: Arc<Mutex<Option<u64>>>,
+    }
+
+    impl MockCachePolicy {
+        fn new(capacity: NonZeroUsize, max_bytes: Option<u64>) -> Self {
+            Self {
+                capacity: Arc::new(Mutex::new(capacity)),
+                max_bytes: Arc::new(Mutex::new(max_bytes)),
+            }
+        }
+
+        fn set_max_bytes(&self, max_bytes: Option<u64>) {
+            *self.max_bytes.lock() = max_bytes;
+        }
+    }
 
     impl CachePolicy for MockCachePolicy {
         fn capacity(&self) -> NonZeroUsize {
-            *self.0.lock()
+            *self.capacity.lock()
         }
 
         fn max_bytes(&self) -> Option<u64> {
-            None
+            *self.max_bytes.lock()
         }
     }
 
     #[kithara::test(timeout(Duration::from_secs(5)))]
     fn cache_reads_capacity_from_its_policy_on_each_insert() {
         let dir = tempfile::tempdir().unwrap();
-        let capacity = Arc::new(Mutex::new(NonZeroUsize::new(3).unwrap()));
+        let policy = MockCachePolicy::new(NonZeroUsize::new(3).unwrap(), None);
         let disk = Arc::new(DiskAssetStore::new(dir.path(), CancelToken::never()));
-        let cached =
-            CachedAssets::with_policy(disk, MockCachePolicy(Arc::clone(&capacity)), None, false);
+        let cached = CachedAssets::with_policy(disk, policy.clone(), None, false);
         for i in 0..3 {
             let key = ResourceKey::relative(consts::LAYER_ROOT, format!("seg_{i}.m4s"));
             commit_writer(cached.acquire_resource(&key, None).unwrap(), b"data");
         }
-        *capacity.lock() = NonZeroUsize::new(1).unwrap();
+        *policy.capacity.lock() = NonZeroUsize::new(1).unwrap();
         let key = ResourceKey::relative(consts::LAYER_ROOT, "seg_3.m4s");
         commit_writer(cached.acquire_resource(&key, None).unwrap(), b"data");
         assert_eq!(cached.cache.lock().len(), 1);
@@ -1306,7 +1324,11 @@ mod tests {
             crate::test_pools::pools(),
         ));
         let (mut invalidations, cb) = record_invalidations();
-        let cached = CachedAssets::new(mem, NonZeroUsize::new(3).unwrap(), Some(cb), true);
+        // Start unbounded so setup commits do not trim, but keep enforcement
+        // armed (a `Some` limit is required at construction); lower it below
+        // the retained bytes just before exercising the hit path.
+        let policy = MockCachePolicy::new(NonZeroUsize::new(3).unwrap(), Some(u64::MAX));
+        let cached = CachedAssets::with_policy(mem, policy.clone(), Some(cb), true);
 
         let key = ResourceKey::relative(consts::LAYER_ROOT, "audio.mp3");
 
@@ -1323,6 +1345,11 @@ mod tests {
         // A committed entry is a cache hit, not an insertion.
         writer.write_at(0, b"data").unwrap();
         drop(writer.commit(Some(4)).unwrap());
+
+        // Arm byte enforcement below the retained 4 bytes so any accidental
+        // completion or enforcement on the hit path trims and invalidates.
+        policy.set_max_bytes(Some(2));
+
         let AcquisitionResult::Ready(_) = cached.acquire_resource(&key, None).unwrap() else {
             panic!("an acquire of a committed entry must be a ready hit");
         };
@@ -1344,7 +1371,18 @@ mod tests {
             crate::test_pools::pools(),
         ));
         let (mut invalidations, cb) = record_invalidations();
-        let cached = CachedAssets::new(mem, NonZeroUsize::new(3).unwrap(), Some(cb), true);
+        // Start unbounded so the seed commit does not trim, but keep
+        // enforcement armed (a `Some` limit is required at construction).
+        let policy = MockCachePolicy::new(NonZeroUsize::new(1).unwrap(), Some(u64::MAX));
+        let cached = CachedAssets::with_policy(mem, policy.clone(), Some(cb), true);
+
+        // Seed a committed entry so an accidental cache insertion (or its
+        // enforcement) must displace or trim it and fire an invalidation.
+        let seeded = ResourceKey::relative(consts::LAYER_ROOT, "seeded.m4s");
+        commit_writer(cached.acquire_resource(&seeded, None).unwrap(), b"data");
+
+        // Arm byte enforcement below the retained 4 bytes.
+        policy.set_max_bytes(Some(2));
 
         let key = ResourceKey::absolute(&path).unwrap();
         let opened = cached.open_resource(&key, None).unwrap();
@@ -1355,8 +1393,15 @@ mod tests {
             drained(&mut invalidations).is_empty(),
             "absolute open must not invalidate"
         );
-        assert!(
-            cached.cache.lock().is_empty(),
+        let cached_keys: Vec<ResourceKey> = cached
+            .cache
+            .lock()
+            .iter()
+            .map(|(k, _)| k.key.clone())
+            .collect();
+        assert_eq!(
+            cached_keys,
+            [seeded],
             "absolute open must not touch the cache"
         );
     }
@@ -1366,11 +1411,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let disk = Arc::new(DiskAssetStore::new(dir.path(), CancelToken::never()));
         let (mut invalidations, cb) = record_invalidations();
-        let cached = CachedAssets::new(
+        let cached = CachedAssets::with_max_bytes(
             Arc::clone(&disk),
             NonZeroUsize::new(3).unwrap(),
             Some(cb),
-            false,
+            true,
+            Some(2),
         );
 
         let key = ResourceKey::relative(consts::LAYER_ROOT, "dead.m4s");
@@ -1390,6 +1436,21 @@ mod tests {
         assert!(
             drained(&mut invalidations).is_empty(),
             "dead-entry open bypass must not invalidate"
+        );
+        // The dead entry must stay dead, not be re-inserted as the reopened
+        // committed resource.
+        let cache_key = CacheKey {
+            key: key.clone(),
+            identity: None,
+            ctx: None,
+        };
+        assert!(
+            cached
+                .cache
+                .lock()
+                .peek(&cache_key)
+                .is_some_and(CacheEntry::is_dead),
+            "the dead entry must remain dead, not be replaced by the reopened resource"
         );
     }
 }
