@@ -17,10 +17,7 @@ use kithara_platform::{
 use kithara_stream::{Activity, DeferredWake, WorkerWake};
 use kithara_test_utils::kithara;
 
-use super::{
-    scheduler::SessionTurns,
-    track::{HlsTrackState, PollOutcome},
-};
+use super::track::{HlsTrackState, PollOutcome};
 use crate::{stream::HlsCoord, variant::PlanCtx};
 
 struct PeerPollWake<S>(Weak<HlsPeer<S>>)
@@ -73,7 +70,6 @@ where
     /// [`Self::set_abr_variants`] after the master + media playlists
     /// have been parsed; never mutated again for the peer's lifetime.
     variants: Mutex<Vec<VariantInfo>>,
-    session_turns: SessionTurns,
 }
 
 impl<S> HlsPeer<S>
@@ -91,7 +87,6 @@ where
             variants: Mutex::default(),
             reader_segment: Arc::new(AtomicU32::new(0)),
             reader_advanced: Arc::new(DeferredWake::default()),
-            session_turns: SessionTurns::default(),
         }
     }
 
@@ -115,6 +110,7 @@ where
             .map_or(0, |(idx, _, _)| idx);
         let active = coord.active();
         let plan_ctx = PlanCtx {
+            lane: coord.lane.clone(),
             config: Arc::clone(&coord.config),
             look_ahead_segments: coord.look_ahead_segments,
             bus: active.event_bus(),
@@ -151,8 +147,8 @@ where
 
     /// Release the coordinator and eviction receiver retained by the peer.
     pub(crate) fn teardown(&self) {
-        let mut guard = self.state.lock();
-        *guard = None;
+        let state = self.state.lock().take();
+        drop(state);
     }
 
     /// A wake that finds no waker is silently dropped; the caller has no way to tell that apart
@@ -161,8 +157,11 @@ where
         let waker = self
             .state
             .lock()
-            .as_ref()
-            .and_then(|state| state.waker.clone())
+            .as_mut()
+            .and_then(|state| {
+                state.coord.dispatch_inputs_changed();
+                state.waker.clone()
+            })
             .or_else(|| self.pending_waker.lock().clone());
         tracing::trace!(found = waker.is_some(), "hls peer wake requested");
         if let Some(waker) = waker {
@@ -218,26 +217,28 @@ where
     fn poll_next(&self, cx: &mut Context<'_>, budget: usize) -> Poll<Option<Vec<FetchCmd>>> {
         let outcome = match self.poll_state_phase(cx) {
             PollPhase::NotActivated => return Poll::Pending,
-            PollPhase::Terminated => return Poll::Ready(None),
+            PollPhase::Terminated => {
+                self.teardown();
+                return Poll::Ready(None);
+            }
             PollPhase::Continue(o) => *o,
         };
 
+        let plan_changed = outcome.needs_retick || !outcome.evictions.is_empty();
         for key in outcome.evictions {
             outcome
                 .coord
                 .broadcast_eviction(&outcome.ctx, &key, outcome.seg_at_reader);
         }
 
-        if budget == 0 {
-            return Poll::Pending;
+        if let Some(state) = self.state.lock().as_mut() {
+            if plan_changed {
+                state.coord.dispatch_inputs_changed();
+            }
+            state.dispatch.poll(cx, &outcome.coord, outcome.ctx, budget)
+        } else {
+            Poll::Ready(None)
         }
-        let cmds = self
-            .session_turns
-            .dispatch(&outcome.coord, &outcome.ctx, budget);
-        if cmds.is_empty() {
-            return Poll::Pending;
-        }
-        Poll::Ready(Some(cmds))
     }
 
     fn priority(&self) -> RequestPriority {

@@ -449,6 +449,7 @@ blake3 = { version = "1.8", default-features = false }
 block2 = "0.6.2"
 
 # storage (range maps + mmap)
+blocking = "1.7.0"
 bon = "3.10"
 brotli = "8.0.4"
 bungee-sys = "0.1.1"

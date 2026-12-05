@@ -91,7 +91,7 @@ where
 
     pub(super) fn advance_from(&self, position: SessionPosition, bytes: u64) {
         let next = position.byte.wrapping_add(bytes);
-        self.position.store(next, Ordering::Release);
+        self.position.store(next, Ordering::SeqCst);
         if bytes == 0 {
             return;
         }
@@ -133,7 +133,7 @@ where
         self.variant.dispatch_from(
             ctx,
             budget,
-            self.projected_position().byte,
+            || self.projected_position().byte,
             construction_segment_end,
             self.active.load(Ordering::Acquire),
             self.cancel.dispatch_tokens(),
@@ -273,7 +273,7 @@ where
     }
 
     pub(super) fn projected_position(&self) -> SessionPosition {
-        let provisional = self.position.load(Ordering::Acquire);
+        let provisional = self.position.load(Ordering::SeqCst);
         let Some(projection) = self.variant.resolved_seek_projection(provisional) else {
             return SessionPosition {
                 byte: provisional,
@@ -300,13 +300,13 @@ where
     }
 
     pub(crate) fn seek_to_byte(&self, position: u64) {
-        let previous = self.position.swap(position, Ordering::AcqRel);
+        let previous = self.position.swap(position, Ordering::SeqCst);
         let moved = previous != position;
         self.variant.register_session_seek(position, moved);
     }
 
     pub(crate) fn set_position(&self, position: u64) {
-        self.position.store(position, Ordering::Release);
+        self.position.store(position, Ordering::SeqCst);
     }
 
     /// Whether the reader's own consumption has made a deferred prefetch
@@ -314,7 +314,7 @@ where
     /// that answers this; the variant only owns the threshold.
     pub(crate) fn take_prefetch_resume(&self) -> bool {
         self.variant
-            .take_prefetch_resume_at(self.position.load(Ordering::Acquire))
+            .take_prefetch_resume_at(self.position.load(Ordering::SeqCst))
     }
 
     pub(crate) fn variant(&self) -> Arc<HlsVariant<S>> {

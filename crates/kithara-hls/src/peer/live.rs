@@ -250,6 +250,7 @@ pub(super) mod tests {
         );
         let coord = Arc::new(HlsCoord::new(
             HlsCoordEnv {
+                lane: ctx.lane.clone(),
                 emit: Arc::new(DeferredBus::new(ctx.bus.clone(), 8)),
                 scope: ctx.scope.clone(),
                 cancel,

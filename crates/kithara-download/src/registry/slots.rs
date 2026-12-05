@@ -1,11 +1,20 @@
 use std::{collections::VecDeque, future::Future, mem::take, ops::Range};
 
-use kithara_platform::sync::Notify;
+use futures::task::AtomicWaker;
+use kithara_platform::{
+    CancelWakerGuard,
+    sync::{Arc, Notify},
+};
 use kithara_test_utils::kithara;
 use thunderdome::Index;
 use tracing::trace;
 
-use crate::{DownloaderEvent, RequestPriority, batch::BatchGroup, consts, peer::SlotEntry};
+use crate::{
+    DownloaderEvent, RequestPriority,
+    batch::{BatchGroup, CancelledBatch},
+    consts,
+    peer::SlotEntry,
+};
 
 #[repr(usize)]
 enum Slot {
@@ -30,10 +39,29 @@ pub(super) const fn slot_index(peer_prio: RequestPriority, cmd_prio: RequestPrio
 #[derive(Default)]
 pub(super) struct Slots {
     urgent_notify: Notify,
-    slots: [VecDeque<SlotEntry>; consts::SLOT_COUNT],
+    cancel_waker: Arc<AtomicWaker>,
+    slots: [VecDeque<Queued>; consts::SLOT_COUNT],
+}
+
+struct Queued {
+    entry: SlotEntry,
+    _cancel_wakes: Vec<CancelWakerGuard>,
 }
 
 impl Slots {
+    pub(super) fn register_waker(&self, waker: &std::task::Waker) {
+        self.cancel_waker.register(waker);
+    }
+
+    fn queued(&self, entry: SlotEntry) -> Queued {
+        let waker = Arc::clone(&self.cancel_waker);
+        let guards = entry.cmd.cancel.on_cancel(move || waker.wake());
+        Queued {
+            entry,
+            _cancel_wakes: guards,
+        }
+    }
+
     pub(super) fn len(&self) -> usize {
         self.slots.iter().map(VecDeque::len).sum()
     }
@@ -52,13 +80,18 @@ impl Slots {
     }
 
     pub(super) fn take(&mut self, range: Range<usize>) -> BatchGroup {
-        BatchGroup::from_iter(self.slots[range].iter_mut().flat_map(|slot| slot.drain(..)))
+        BatchGroup::from_iter(
+            self.slots[range]
+                .iter_mut()
+                .flat_map(|slot| slot.drain(..))
+                .map(|queued| queued.entry),
+        )
     }
 
-    pub(super) fn cancel_all(&mut self) {
+    pub(super) fn cancel_all(&mut self, cancelled: &mut CancelledBatch) {
         for slot in &mut self.slots {
-            for SlotEntry { cmd, peer_cancel } in slot.drain(..) {
-                crate::batch::deliver_cancelled_with_event(cmd, &peer_cancel);
+            for entry in slot.drain(..) {
+                cancelled.push(entry.entry);
             }
         }
     }
@@ -75,7 +108,8 @@ impl Slots {
         let url = entry.cmd.cmd.url.clone();
         let method = entry.cmd.cmd.method;
 
-        self.slots[slot].push_back(entry);
+        let queued = self.queued(entry);
+        self.slots[slot].push_back(queued);
 
         if slot <= 1 {
             self.urgent_notify.notify_one();
@@ -103,7 +137,8 @@ impl Slots {
                 .and_then(&peer_priority)
                 .unwrap_or(RequestPriority::Low);
             let slot = slot_index(peer_priority, entry.cmd.effective_priority());
-            self.slots[slot].push_front(entry);
+            let queued = self.queued(entry);
+            self.slots[slot].push_front(queued);
         }
     }
 
@@ -116,16 +151,19 @@ impl Slots {
     /// Each slot is rebuilt in one pass rather than patched by index: a
     /// slot can be both a source and a destination in the same pass, and
     /// a `push_front` shifts every index recorded before it.
-    pub(super) fn reschedule(&mut self, peer_priority: impl Fn(Index) -> Option<RequestPriority>) {
-        let mut escalated: Vec<(usize, SlotEntry)> = Vec::new();
-        let mut demoted: Vec<(usize, SlotEntry)> = Vec::new();
+    pub(super) fn reschedule(
+        &mut self,
+        peer_priority: impl Fn(Index) -> Option<RequestPriority>,
+        cancelled: &mut CancelledBatch,
+    ) {
+        let mut escalated: Vec<(usize, Queued)> = Vec::new();
+        let mut demoted: Vec<(usize, Queued)> = Vec::new();
 
         for (slot_idx, slot) in self.slots.iter_mut().enumerate() {
             for slot_entry in take(slot) {
-                let cmd = &slot_entry.cmd;
+                let cmd = &slot_entry.entry.cmd;
                 if cmd.cancel.is_cancelled() {
-                    let SlotEntry { cmd, peer_cancel } = slot_entry;
-                    crate::batch::deliver_cancelled_with_event(cmd, &peer_cancel);
+                    cancelled.push(slot_entry.entry);
                     continue;
                 }
                 let Some(peer_idx) = cmd.peer else {
@@ -133,8 +171,7 @@ impl Slots {
                     continue;
                 };
                 let Some(priority) = peer_priority(peer_idx) else {
-                    let SlotEntry { cmd, peer_cancel } = slot_entry;
-                    crate::batch::deliver_cancelled_with_event(cmd, &peer_cancel);
+                    cancelled.push(slot_entry.entry);
                     continue;
                 };
                 let correct_slot = slot_index(priority, cmd.effective_priority());

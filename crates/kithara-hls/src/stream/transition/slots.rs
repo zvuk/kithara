@@ -78,6 +78,16 @@ where
         self.publication.load().incoming.as_ref().map(Arc::clone)
     }
 
+    pub(in crate::stream) fn reader_floor(&self, variant: usize, reader: u32) -> Option<u32> {
+        let residents = self.publication.load();
+        std::iter::once(&residents.active)
+            .chain(residents.incoming.as_ref())
+            .filter(|session| session.variant_index() == variant)
+            .filter_map(|s| s.variant().published_reader_segment(s.position()))
+            .chain((residents.active.variant_index() == variant).then_some(reader))
+            .min()
+    }
+
     /// Retain replaced snapshots until readers release them; only writers reclaim.
     fn publish(&self, state: &mut TransitionState<S>, residents: ResidentSessions<S>) {
         let displaced = self.publication.swap(Arc::new(residents));
@@ -156,23 +166,19 @@ where
         }
         self.discard_incoming(&mut state, true);
         drop(state);
+        self.reopen_parked_peer();
         true
+    }
+
+    /// A transition changed which sessions the peer serves, so a peer parked on an
+    /// unchanged dispatch generation has to plan again. Call it with no transition
+    /// lock held: the peer's state lock has the opposite order.
+    pub(super) fn reopen_parked_peer(&self) {
+        self.signal().wake_peer();
     }
 
     pub(crate) fn active_session(&self) -> Arc<HlsSession<S>> {
         self.sessions.active()
-    }
-
-    pub(crate) fn resident_reader_floor(&self, variant: usize, reader: u32) -> Option<u32> {
-        let residents = self.sessions.publication.load();
-        [Some(&residents.active), residents.incoming.as_ref()]
-            .into_iter()
-            .flatten()
-            .filter(|session| session.variant_index() == variant)
-            .map(|session| session.position())
-            .filter_map(|byte| self.variants[variant].published_reader_segment(byte))
-            .chain((residents.active.variant_index() == variant).then_some(reader))
-            .min()
     }
 
     pub(in crate::stream) fn cancel_incoming_for_seek(&self) {
@@ -186,10 +192,12 @@ where
         &self,
         state: &mut TransitionState<S>,
         claim: PendingAbrDecision,
-    ) {
-        if let Some(abort_intent) = state.incoming.as_ref().map(|slot| slot.claim != claim) {
-            self.discard_incoming(state, abort_intent);
-        }
+    ) -> bool {
+        state
+            .incoming
+            .as_ref()
+            .map(|slot| slot.claim != claim)
+            .is_some_and(|abort_intent| self.discard_incoming(state, abort_intent))
     }
 
     /// The variant a transition switches to; a missing one aborts the claim.
@@ -225,9 +233,13 @@ where
     /// Logging here is the only witness that a variant switch ended via `abort_intent` without ever
     /// committing, since no tick source re-derives that pending decision afterward.
     #[kithara::probe(abort_intent)]
-    pub(super) fn discard_incoming(&self, state: &mut TransitionState<S>, abort_intent: bool) {
+    pub(super) fn discard_incoming(
+        &self,
+        state: &mut TransitionState<S>,
+        abort_intent: bool,
+    ) -> bool {
         let Some(slot) = state.incoming.take() else {
-            return;
+            return false;
         };
         debug!(
             transition = ?slot.transition,
@@ -241,6 +253,7 @@ where
         if abort_intent {
             let _ = self.abr_state.abort_pending(slot.claim.ticket());
         }
+        true
     }
 
     /// Fetches for the variant that is audible right now.
@@ -316,7 +329,11 @@ where
         let mut state = self.sessions.transition.lock();
         let claim = match self.abr.pending_claim() {
             PendingAbrClaim::Absent => {
-                self.discard_incoming(&mut state, true);
+                let discarded = self.discard_incoming(&mut state, true);
+                drop(state);
+                if discarded {
+                    self.reopen_parked_peer();
+                }
                 return Ok(None);
             }
             PendingAbrClaim::Locked(claim) => {
@@ -326,7 +343,11 @@ where
                     let active_matches =
                         self.variant_index() == slot.transition.active_variant().get();
                     if !active_matches {
-                        self.discard_incoming(&mut state, false);
+                        let discarded = self.discard_incoming(&mut state, false);
+                        drop(state);
+                        if discarded {
+                            self.reopen_parked_peer();
+                        }
                         return Ok(None);
                     }
                     return Ok(Some(VariantReaderPlan::new(
@@ -335,7 +356,11 @@ where
                         slot.landing_time,
                     )));
                 }
-                self.discard_incoming(&mut state, true);
+                let discarded = self.discard_incoming(&mut state, true);
+                drop(state);
+                if discarded {
+                    self.reopen_parked_peer();
+                }
                 return Ok(None);
             }
             PendingAbrClaim::Ready(claim) => claim,
@@ -352,8 +377,11 @@ where
                 slot.landing_time,
             )));
         }
-        self.discard_other_incoming(&mut state, claim);
+        let discarded = self.discard_other_incoming(&mut state, claim);
         drop(state);
+        if discarded {
+            self.reopen_parked_peer();
+        }
 
         let target = self.incoming_target(transition, claim)?;
         if !self.claim_still_current(claim, transition) {
@@ -377,6 +405,14 @@ where
         &self,
         transition: VariantTransition,
     ) -> VariantPromotion {
+        let promotion = self.promote_incoming(transition);
+        if promotion != VariantPromotion::Deferred {
+            self.reopen_parked_peer();
+        }
+        promotion
+    }
+
+    fn promote_incoming(&self, transition: VariantTransition) -> VariantPromotion {
         let mut state = self.sessions.transition.lock();
         let Some(slot) = state.incoming.as_ref() else {
             return VariantPromotion::Stale;
@@ -451,7 +487,7 @@ where
         &self,
         transition: VariantTransition,
     ) -> StreamResult<VariantReaderTake> {
-        let mut wake_when_unlocked: Option<Arc<HlsSession<S>>> = None;
+        let mut wake_when_unlocked = false;
         let mut state = self.sessions.transition.lock();
         let result = if let Some(slot) = state.incoming.as_mut() {
             if slot.transition != transition {
@@ -466,6 +502,7 @@ where
                     }
                     PendingAbrClaim::Locked(_) | PendingAbrClaim::Absent => {
                         self.discard_incoming(&mut state, true);
+                        wake_when_unlocked = true;
                         Ok(VariantReaderTake::Stale)
                     }
                     PendingAbrClaim::Ready(claim)
@@ -473,19 +510,26 @@ where
                             || self.variant_index() != transition.active_variant().get() =>
                     {
                         self.discard_incoming(&mut state, true);
+                        wake_when_unlocked = true;
                         Ok(VariantReaderTake::Stale)
                     }
                     PendingAbrClaim::Ready(_) => match slot.session.is_ready() {
                         Ok(false) => {
-                            wake_when_unlocked = Some(Arc::clone(&slot.session));
+                            wake_when_unlocked = true;
                             Ok(VariantReaderTake::Preparing)
                         }
-                        Ok(true) => Ok(slot
-                            .reader
-                            .take()
-                            .map_or(VariantReaderTake::Taken, VariantReaderTake::Ready)),
+                        Ok(true) => {
+                            Ok(slot
+                                .reader
+                                .take()
+                                .map_or(VariantReaderTake::Taken, |reader| {
+                                    wake_when_unlocked = true;
+                                    VariantReaderTake::Ready(reader)
+                                }))
+                        }
                         Err(error) => {
                             self.discard_incoming(&mut state, true);
+                            wake_when_unlocked = true;
                             Err(error)
                         }
                     },
@@ -496,8 +540,8 @@ where
             Ok(VariantReaderTake::Stale)
         };
         drop(state);
-        if let Some(session) = wake_when_unlocked {
-            session.wake_peer_for_readiness();
+        if wake_when_unlocked {
+            self.reopen_parked_peer();
         }
         result
     }

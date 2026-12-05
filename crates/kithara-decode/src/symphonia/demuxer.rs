@@ -427,9 +427,9 @@ mod raw_clock_tests {
 
 #[cfg(all(test, feature = "symphonia"))]
 mod ogg_raw_clock_tests {
-    use std::io::Cursor;
+    use std::{io::Cursor, sync::atomic::AtomicU64};
 
-    use kithara_platform::time::Duration;
+    use kithara_platform::{sync::Arc, time::Duration};
     use kithara_stream::{AudioCodec, ContainerFormat, MediaInfo};
     use kithara_test_fixtures::assets::{
         signal_profile_ogg_vorbis_44100_2ch, signal_profile_opus_libopus_48000_2ch,
@@ -460,6 +460,27 @@ mod ogg_raw_clock_tests {
 
     fn duration(frames: u64, rate: u32) -> Duration {
         Duration::from_nanos(frames * 1_000_000_000 / u64::from(rate))
+    }
+
+    #[kithara::test]
+    fn ogg_duration_is_resolved_when_the_opening_length_snapshot_is_unknown() {
+        let bytes = signal_profile_ogg_vorbis_44100_2ch().bytes();
+        let config = DecoderConfig::<kithara_resampler::NoResamplerBackend, TestPools>::builder()
+            .backend(DecoderBackend::Symphonia)
+            .byte_len_handle(Arc::new(AtomicU64::new(0)))
+            .pools(pools())
+            .build();
+        let media = MediaInfo::builder()
+            .codec(AudioCodec::Vorbis)
+            .container(ContainerFormat::Ogg)
+            .build();
+        let decoder = DecoderFactory::create_from_media_info(Cursor::new(bytes), &media, config)
+            .expect("Ogg decoder opens");
+        assert_eq!(
+            decoder.duration(),
+            Some(crate::DecoderDuration::RawLength(duration(266_240, 44_100))),
+            "seekable Ogg must establish its terminal granule before playback"
+        );
     }
 
     #[kithara::test]

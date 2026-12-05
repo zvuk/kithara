@@ -9,6 +9,7 @@ use kithara_bufpool::HasPool;
 use kithara_drm::DecryptContext;
 use kithara_events::EventBus;
 use kithara_platform::{
+    SerialLane,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -45,6 +46,8 @@ where
     /// Prepared window derived from the store's ephemeral cache capacity.
     pub(crate) look_ahead_segments: Option<usize>,
     pub(crate) signal: SizeSignal,
+    /// The stream's blocking-pool lane.
+    pub(crate) lane: SerialLane,
 }
 
 pub(crate) struct HlsVariant<S>

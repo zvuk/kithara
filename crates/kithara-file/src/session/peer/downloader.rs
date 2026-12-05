@@ -138,7 +138,14 @@ where
             if response_epoch.is_current() {
                 let invalid = weak_for_response.upgrade().map_or_else(
                     || response_contract(headers, start, end_exclusive).invalid,
-                    |inner| !inner.capture_content_metadata(headers, start, end_exclusive),
+                    |inner| {
+                        !inner.capture_content_metadata(
+                            headers,
+                            start,
+                            end_exclusive,
+                            &response_epoch,
+                        )
+                    },
                 );
                 invalid_for_response.store(invalid, Ordering::Release);
             }
@@ -913,14 +920,34 @@ mod tests {
         use super::*;
 
         #[kithara::test]
+        fn joined_reader_knows_the_validated_extent_before_commit() {
+            let (store, key, first, writer) = fresh_session(None);
+            let mut headers = Headers::default();
+            headers.insert("content-length", "12");
+            assert!(first.capture_content_metadata(&headers, 0, None, &writer.epoch()));
+            assert!(matches!(
+                writer.epoch().write_at(0, b"head"),
+                WriterOutcome::Current(Ok(()))
+            ));
+            let coord = make_coord();
+            let (reader, lease, joined_writer) = attach_pending(&store, &key, &coord, None);
+            assert!(joined_writer.is_none());
+            assert!(reader.contains_range(0..4));
+            assert_eq!(reader.len(), None);
+            assert!(matches!(reader.status(), ResourceStatus::Active));
+            let joined = make_inner(reader, lease, coord, EventBus::new(16));
+            assert_eq!(joined.known_len(), Some(12));
+        }
+
+        #[kithara::test]
         fn remote_capture_metadata_publishes_opened() {
-            let (_store, _key, inner, _writer) = fresh_session(None);
+            let (_store, _key, inner, writer) = fresh_session(None);
             let mut rx = inner.source.bus.subscribe();
             let mut headers = Headers::default();
             headers.insert("content-type", "audio/mpeg");
             headers.insert("content-length", "12");
 
-            assert!(inner.capture_content_metadata(&headers, 0, None));
+            assert!(inner.capture_content_metadata(&headers, 0, None, &writer.epoch()));
 
             assert!(matches!(
                 rx.try_recv(),
@@ -944,13 +971,13 @@ mod tests {
 
         #[kithara::test]
         fn conflicting_response_total_is_rejected_before_body() {
-            let (_store, _key, inner, _writer) = fresh_session(None);
+            let (_store, _key, inner, writer) = fresh_session(None);
             inner.source.coord.set_total_bytes(Some(100));
             let mut headers = Headers::default();
             headers.insert("content-range", "bytes 16-31/200");
             headers.insert("content-length", "16");
 
-            assert!(!inner.capture_content_metadata(&headers, 16, Some(32)));
+            assert!(!inner.capture_content_metadata(&headers, 16, Some(32), &writer.epoch()));
             assert_eq!(inner.source.coord.total_bytes(), Some(100));
             assert!(!inner.asset.reader.contains_range(0..1));
         }
@@ -994,7 +1021,7 @@ mod tests {
             let (store, key, inner, writer) = fresh_session(Some(16));
             let mut headers = Headers::default();
             headers.insert("content-length", "6");
-            inner.capture_content_metadata(&headers, 0, Some(16));
+            inner.capture_content_metadata(&headers, 0, Some(16), &writer.epoch());
             assert_eq!(inner.source.coord.total_bytes(), Some(6));
             let epoch = writer.epoch();
             assert!(matches!(
@@ -1131,7 +1158,12 @@ mod tests {
             if let Some(end) = head.end_exclusive {
                 headers.insert("content-range", format!("bytes 0-{}/{total}", end - 1));
             }
-            assert!(successor.capture_content_metadata(&headers, head.start, head.end_exclusive));
+            assert!(successor.capture_content_metadata(
+                &headers,
+                head.start,
+                head.end_exclusive,
+                &head.epoch
+            ));
             assert_eq!(successor.source.coord.total_bytes(), Some(total));
             successor.complete_fetch(
                 &head.epoch,
@@ -1161,7 +1193,8 @@ mod tests {
                 assert!(successor.capture_content_metadata(
                     &headers,
                     tail.start,
-                    tail.end_exclusive
+                    tail.end_exclusive,
+                    &tail.epoch,
                 ));
                 assert!(matches!(
                     tail.epoch.write_at(tail.start, b"tail"),

@@ -18,7 +18,7 @@ use kithara_platform::time::Instant;
 use super::{overlay::PickerPortal, program::targets};
 use crate::{
     draw::Rect,
-    engine::{Descriptor, Engine, PickerSnapshot},
+    engine::{Descriptor, Engine, PickerSnapshot, Target},
     hosts::picker::picker_selected_index,
     iced::{picker::paint::PickerPaint, tree::engine as engine_event},
     interact::iced as iced_interact,
@@ -95,6 +95,10 @@ impl PickerWidget<'_> {
 
     /// One input through the leaf's own engine, which is what opens the menu
     /// and moves the highlight before the menu exists to answer for itself.
+    ///
+    /// The leaf answers for the face it was given and for the open state it
+    /// holds now, so it sets the targets itself and leaves the rest of the
+    /// update to the state.
     fn open(
         &self,
         tree: &mut Tree,
@@ -102,10 +106,7 @@ impl PickerWidget<'_> {
         face: Rectangle,
         cursor: mouse::Cursor,
         shell: &mut Shell<'_, Published>,
-    ) {
-        let Some(input) = iced_interact::input(event) else {
-            return;
-        };
+    ) -> bool {
         let state = tree.state.downcast_mut::<PickerState>();
         let targets = targets(
             &self.path,
@@ -115,23 +116,7 @@ impl PickerWidget<'_> {
             self.paint.item_count(),
             self.paint.item_height(),
         );
-        let emission = state
-            .engine_mut()
-            .and_then(|engine| engine.handle(input, &targets, Instant::now()));
-        state.refresh(&self.path);
-        let Some(action) = emission
-            .and_then(|emission| engine_event(&emission.path, emission.child, emission.outcome))
-        else {
-            return;
-        };
-        let (message, redraw, status) = action.into_inner();
-        shell.request_redraw_at(redraw);
-        if let Some(message) = message {
-            shell.publish(message);
-        }
-        if status == Status::Captured {
-            shell.capture_event();
-        }
+        state.update(event, &targets, shell)
     }
 }
 
@@ -258,7 +243,6 @@ impl IcedWidget<Published, Theme, Renderer> for PickerWidget<'_> {
         shell: &mut Shell<'_, Published>,
         viewport: &Rectangle,
     ) {
-        let before = tree.state.downcast_ref::<PickerState>().snapshot();
         self.anchor.as_widget_mut().update(
             &mut tree.children[0],
             event,
@@ -269,22 +253,19 @@ impl IcedWidget<Published, Theme, Renderer> for PickerWidget<'_> {
             shell,
             viewport,
         );
-        if self.owner == InputOwner::Leaf {
-            self.open(
+        if self.owner == InputOwner::Leaf
+            && self.open(
                 tree,
                 event,
                 self.face_bounds(layout.bounds()),
                 cursor,
                 shell,
-            );
-        }
-        let after = tree.state.downcast_ref::<PickerState>().snapshot();
-        if before != after {
+            )
+        {
             shell.request_redraw();
             shell.invalidate_layout();
         }
     }
-
     delegate::delegate! {
         to self.anchor.as_widget() {
             fn size(&self) -> Size<Length>;
@@ -338,8 +319,45 @@ impl PickerState {
         state
     }
 
-    pub(super) fn engine_mut(&mut self) -> Option<&mut Engine> {
+    fn engine_mut(&mut self) -> Option<&mut Engine> {
         self.engine.as_mut()
+    }
+
+    /// One local picker update: translate the event, dispatch it to the local
+    /// engine, refresh the cached snapshot and publish what the engine
+    /// emitted.
+    ///
+    /// The caller owns the targets, so the leaf answers for its own face and
+    /// the menu for its open anchor; both leave the dispatch, the refresh and
+    /// the emission here. The returned flag says whether the cached snapshot
+    /// changed, which is what the caller redraws for.
+    pub(super) fn update(
+        &mut self,
+        event: &Event,
+        targets: &[Target<'_>],
+        shell: &mut Shell<'_, Published>,
+    ) -> bool {
+        let before = self.snapshot;
+        let Some(input) = iced_interact::input(event) else {
+            return false;
+        };
+        let emission = self
+            .engine_mut()
+            .and_then(|engine| engine.handle(input, targets, Instant::now()));
+        self.refresh();
+        if let Some(action) = emission
+            .and_then(|emission| engine_event(&emission.path, emission.child, emission.outcome))
+        {
+            let (message, redraw, status) = action.into_inner();
+            shell.request_redraw_at(redraw);
+            if let Some(message) = message {
+                shell.publish(message);
+            }
+            if status == Status::Captured {
+                shell.capture_event();
+            }
+        }
+        before != self.snapshot
     }
 
     fn reconcile(
@@ -355,17 +373,17 @@ impl PickerState {
                 self.engine
                     .get_or_insert_with(Engine::default)
                     .reconcile([Descriptor::picker(path.to_owned(), item_count, selected)]);
-                self.refresh(path);
+                self.refresh();
             }
             InputOwner::Engine => self.engine = None,
         }
     }
 
-    pub(super) fn refresh(&mut self, path: &str) {
+    fn refresh(&mut self) {
         if let Some(snapshot) = self
             .engine
             .as_ref()
-            .and_then(|engine| engine.picker_snapshot(path))
+            .and_then(|engine| engine.picker_snapshot(&self.path))
         {
             self.snapshot = snapshot;
         }
@@ -532,6 +550,138 @@ mod tests {
                 highlighted: Some(0),
             }
         );
+    }
+
+    /// The one local update the leaf and its menu share: it dispatches the
+    /// input to the local engine, refreshes the cached snapshot from it and
+    /// publishes what the engine emitted. The flag it returns is what says
+    /// the cached snapshot changed.
+    #[kithara::test]
+    fn the_local_update_dispatches_refreshes_and_publishes_in_one_step() {
+        let skin = builtin::skin();
+        let item_height = skin.tree.scope_item_height;
+        let face = Rect {
+            h: item_height,
+            w: 72.0,
+            x: 0.0,
+            y: 0.0,
+        };
+        let mut state = PickerState::new("library/context", 2, None, InputOwner::Leaf);
+        let cursor = mouse::Cursor::Available(Point::new(40.0, item_height / 2.0));
+        let mut messages = Vec::new();
+        let mut shell = Shell::new(&mut messages);
+
+        let changed = {
+            let targets = targets(
+                "library/context",
+                Rectangle {
+                    height: face.h,
+                    width: face.w,
+                    x: face.x,
+                    y: face.y,
+                },
+                cursor,
+                false,
+                2,
+                item_height,
+            );
+            state.update(
+                &Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                &targets,
+                &mut shell,
+            )
+        };
+        drop(shell);
+
+        assert!(
+            changed,
+            "a press that opens the menu must say the cached snapshot changed"
+        );
+        assert!(
+            state.snapshot().open,
+            "the refresh must pick up the open state the engine recorded"
+        );
+        assert!(
+            messages.is_empty(),
+            "opening the menu says nothing to the document yet"
+        );
+
+        let mut messages = Vec::new();
+        let mut shell = Shell::new(&mut messages);
+        let changed = {
+            let targets = targets(
+                "library/context",
+                Rectangle {
+                    height: face.h,
+                    width: face.w,
+                    x: face.x,
+                    y: face.y,
+                },
+                cursor,
+                true,
+                2,
+                item_height,
+            );
+            state.update(&key_event(Named::Enter, Code::Enter), &targets, &mut shell)
+        };
+        drop(shell);
+
+        assert!(
+            changed,
+            "the selection closes the menu, which changes the cached snapshot"
+        );
+        assert!(
+            !state.snapshot().open,
+            "the refresh must pick up the closed state the engine recorded"
+        );
+        assert_eq!(
+            messages,
+            [Published::Gesture {
+                path: "library/context".to_owned(),
+                action: ControlAction::SelectIndex(0),
+            }],
+            "the emission must reach the shell from the same update"
+        );
+    }
+
+    /// The engine-owned picker runs the same local update, but it has no
+    /// local engine to answer with, so the update leaves the cached snapshot
+    /// and the document alone.
+    #[kithara::test]
+    fn the_local_update_is_inert_for_an_engine_owned_picker() {
+        let mut state = PickerState::new("library/context", 2, Some(0), InputOwner::Engine);
+        let mut messages = Vec::new();
+        let mut shell = Shell::new(&mut messages);
+
+        let changed = {
+            let targets = targets(
+                "library/context",
+                Rectangle::with_size(Size::new(72.0, 24.0)),
+                mouse::Cursor::Available(Point::new(40.0, 12.0)),
+                false,
+                2,
+                24.0,
+            );
+            state.update(
+                &Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                &targets,
+                &mut shell,
+            )
+        };
+        drop(shell);
+
+        assert!(
+            !changed,
+            "a picker with no local engine cannot change its cached snapshot"
+        );
+        assert_eq!(
+            state.snapshot(),
+            PickerSnapshot {
+                open: false,
+                highlighted: Some(0),
+            }
+        );
+        assert!(messages.is_empty());
     }
 
     fn dispatch(

@@ -90,6 +90,14 @@ impl<R: Seek> ReadSeekAdapter<R> {
         Arc::clone(&self.byte_pos)
     }
 
+    pub(crate) fn resolve_byte_len(&mut self) {
+        if self.byte_len.load(Ordering::Acquire) == 0
+            && let Some(len) = Self::probe_byte_len(&mut self.inner)
+        {
+            self.byte_len.store(len, Ordering::Release);
+        }
+    }
+
     fn probe_byte_len(reader: &mut R) -> Option<u64> {
         let current = reader.stream_position().ok()?;
         let end = reader.seek(SeekFrom::End(0)).ok()?;
