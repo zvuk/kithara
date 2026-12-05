@@ -22,7 +22,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Record, serde_json::Error> {
     serde_json::from_value(value)
 }
 
-struct UniqueValue(Value);
+pub(super) struct UniqueValue(pub(super) Value);
 
 impl<'de> Deserialize<'de> for UniqueValue {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {

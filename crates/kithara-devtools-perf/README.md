@@ -41,6 +41,88 @@ live/peak observations cannot be attributed to mimalloc. Observation payloads
 must be JSON objects, with unique keys at every depth. Repeated owner fields
 across records also reject rather than replacing an earlier observation.
 
+### Paired allocator diagnostics
+
+`just perf bench qualify` builds separate System/mimalloc targets, performs an
+untimed exact-case preflight, then runs the frozen order in fresh allocation
+processes. Pass the declaration JSON in `BENCH_QUALIFICATION`:
+
+```json
+{
+  "format_version": 1,
+  "system": {
+    "target": "package:system_bench:",
+    "policy": "system",
+    "cases": [
+      {
+        "id": "session/file",
+        "parameters": { "fixture_sha256": "exact-fixture-digest", "frames": "48000" },
+        "boundary": {
+          "setup": "prepared input outside collection",
+          "action": "one complete session",
+          "drop": "inside collection",
+          "async_completion": "all owned work joined before return"
+        }
+      }
+    ]
+  },
+  "candidate": {
+    "target": "package:mimalloc_bench:",
+    "policy": "mimalloc",
+    "cases": []
+  },
+  "filter": "session/file",
+  "pairs": 8,
+  "warmup_pairs": 0,
+  "pair_order": [
+    ["system", "candidate"], ["candidate", "system"],
+    ["system", "candidate"], ["candidate", "system"],
+    ["system", "candidate"], ["candidate", "system"],
+    ["system", "candidate"], ["candidate", "system"]
+  ],
+  "confidence": 0.95,
+  "metrics": {
+    "allocated_bytes": { "primary": true, "useful_gain": 0.05, "non_regression": 0.05 }
+  },
+  "host_policy": {
+    "power_source": "ac",
+    "thermal_state": "nominal",
+    "max_competing_cpu_percent": 10.0
+  }
+}
+```
+
+Replace both target selectors with complete IDs from `just perf bench list`,
+including required features. Copy the exact System `cases` array to the
+candidate arm; unequal or empty declarations reject. Freeze the declaration
+and pair budget after the System pilot, before observing candidate results.
+Run from a clean source checkout. Every case must supply one allocator selection,
+its effective `case` declaration, nonempty `phases` (named nanoseconds), `cpu`
+(`user_seconds`, `system_seconds`), positive `frames.rendered`, and `os_memory`
+(`rss_bytes`, optional `physical_footprint_bytes`) through the existing observation
+stream. Its `host` observation uses the power/thermal/competing-CPU fields produced
+by the host observation owner. Missing observations or a host-policy violation
+reject. Heap/guard windows retain their original policy/backend restrictions.
+
+Each unique `bench-results/qualification-*` directory retains the declaration,
+source/toolchain provenance, exact executables, preflight output, every planned
+invocation and its outcome. The receipt binds metadata and raw result digests;
+changed metadata, binaries, parameters, boundaries, ordering, failed or missing
+invocations reject. No failed invocation is retried in that run.
+
+`decision.json` reports each case independently using a conservative sign-based
+confidence interval for the median paired fractional difference. Bounds are
+fractions (0.05 means five percent). A candidate needs a primary improvement
+strictly beyond its useful-gain bound and all other metric upper bounds within
+their non-regression bounds. Mixed, noisy, missing or insufficient samples remain
+inconclusive. Metrics are allocation count/bytes, process CPU seconds, RSS and
+optional physical footprint; paired frame counts must match.
+
+These decisions describe allocation diagnostics. Separate Criterion timing,
+full-cycle audio admission, native host sampling throughout the workload and
+ordinary app/FFI corroboration remain required before a shipping allocator
+verdict. This command does not change shipping defaults.
+
 ## Key Types
 
 - `PerfArgs` and `run`: CLI arguments and execution entry point for performance suites.
